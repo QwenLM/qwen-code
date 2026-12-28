@@ -14,8 +14,18 @@ import type {
 } from './managed-agent-provider';
 import type { ManagedGitTarget } from './ManagedWorkspaceNavigation';
 import type { GitScope, WorkspaceGitReadClient } from './managed-workspace-git';
+import { normalizeGitCwd } from './managed-workspace-git';
 
 type Workspace = Pick<GitScope, 'workspaceId' | 'cwdRelative'>;
+
+function isAccessLoss(error: unknown): boolean {
+  return (
+    error instanceof JavaManagedAgentHttpError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 429
+  );
+}
 
 function sessionScope(
   session?: ManagedAgentSessionSummary,
@@ -73,15 +83,23 @@ export function useManagedGitDialog({
   } = selected ?? {};
   const contextRevision = summary?.workspace?.contextRevision;
   const [refresh, setRefresh] = useState(0);
+  const normalizedCwd = useMemo(() => {
+    if (!cwdRelative) return undefined;
+    try {
+      return normalizeGitCwd(cwdRelative);
+    } catch {
+      return undefined;
+    }
+  }, [cwdRelative]);
   const key =
     interactive &&
     discovery &&
     id &&
-    cwdRelative &&
+    normalizedCwd &&
     (!workspaceId || workspaceId === id)
       ? JSON.stringify({
           workspaceId: id,
-          cwdRelative,
+          cwdRelative: normalizedCwd,
           sessionId,
           worktreeId,
           worktreeRevision,
@@ -89,6 +107,7 @@ export function useManagedGitDialog({
       : undefined;
   const [grant, setGrant] = useState<{
     key: string;
+    discovery: NonNullable<ManagedAgentProvider['gitDiscovery']>;
     gitInspect: boolean;
   }>();
   useEffect(() => {
@@ -100,14 +119,20 @@ export function useManagedGitDialog({
       ({ gitInspect }) => {
         if (abort.signal.aborted) return;
         setGrant((current) =>
-          current?.key === key && current.gitInspect === gitInspect
+          current?.key === key &&
+          current.discovery === discovery &&
+          current.gitInspect === gitInspect
             ? current
-            : { key, gitInspect },
+            : { key, discovery, gitInspect },
         );
       },
-      () => {
-        if (!abort.signal.aborted)
-          setGrant((current) => (current?.key === key ? undefined : current));
+      (error: unknown) => {
+        if (!abort.signal.aborted && isAccessLoss(error))
+          setGrant((current) =>
+            current?.key === key && current.discovery === discovery
+              ? undefined
+              : current,
+          );
       },
     );
     return () => {
@@ -117,10 +142,14 @@ export function useManagedGitDialog({
   }, [key, discovery, refresh, contextRevision]);
   const access = useMemo(
     () =>
-      grant && key && grant.key === key
+      grant &&
+      key &&
+      discovery &&
+      grant.key === key &&
+      grant.discovery === discovery
         ? { scope: JSON.parse(key) as GitScope, gitInspect: grant.gitInspect }
         : undefined,
-    [grant, key],
+    [grant, key, discovery],
   );
   const client = useMemo<
     | Pick<WorkspaceGitReadClient, 'readWorkspaceGit' | 'inspectWorkspaceGit'>

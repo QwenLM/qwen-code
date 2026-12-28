@@ -9,6 +9,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { ManagedSessionsPage } from './ManagedSessionsPage';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
 import type { ManagedAgentProvider } from './managed-agent-provider';
@@ -261,7 +262,12 @@ it('keeps an open dialog and its in-flight read across unchanged focus revalidat
     .fn()
     .mockReturnValueOnce(first)
     .mockReturnValueOnce(pendingRecheck.promise)
-    .mockRejectedValueOnce(new Error('revoked'));
+    .mockRejectedValueOnce(
+      new JavaManagedAgentHttpError(503, 'workspace_files_busy', 'Busy'),
+    )
+    .mockRejectedValueOnce(
+      new JavaManagedAgentHttpError(403, 'forbidden', 'Denied'),
+    );
   const providerBase = (): ManagedAgentProvider => ({
     storageKey: 'git-focus',
     canCancel: false,
@@ -345,16 +351,25 @@ it('keeps an open dialog and its in-flight read across unchanged focus revalidat
     expect(signal?.aborted).toBe(false);
 
     await act(async () => window.dispatchEvent(new Event('focus')));
+    for (let attempt = 0; capabilities.mock.calls.length < 3; attempt++) {
+      if (attempt > 20) break;
+      await act(async () => new Promise((done) => setTimeout(done, 10)));
+    }
+    expect(capabilities).toHaveBeenCalledTimes(3);
+    expect(document.querySelector('[role=dialog]')).toBe(openedDialog);
+    expect(signal?.aborted).toBe(false);
+
+    await act(async () => window.dispatchEvent(new Event('focus')));
     for (
       let attempt = 0;
-      capabilities.mock.calls.length < 3 ||
+      capabilities.mock.calls.length < 4 ||
       document.querySelector('[role=dialog]') !== null;
       attempt++
     ) {
       if (attempt > 20) break;
       await act(async () => new Promise((done) => setTimeout(done, 10)));
     }
-    expect(capabilities).toHaveBeenCalledTimes(3);
+    expect(capabilities).toHaveBeenCalledTimes(4);
     expect(document.querySelector('[role=dialog]')).toBeNull();
     expect(signal?.aborted).toBe(true);
   } finally {

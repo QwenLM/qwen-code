@@ -21,6 +21,25 @@ export interface GitScope {
   worktreeRevision?: number;
 }
 
+export function normalizeGitCwd(value: string): string {
+  if (
+    value.length < 1 ||
+    [...value].length > 1024 ||
+    /[\u0000-\u001f\u007f\\]/.test(value) ||
+    value.startsWith('/')
+  )
+    throw new Error('Invalid relative directory');
+  const segments: string[] = [];
+  for (const segment of value.split('/')) {
+    if (segment === '..') throw new Error('Invalid relative directory');
+    if (!segment || segment === '.') continue;
+    segments.push(segment);
+  }
+  const joined = segments.join('/');
+  if (/^[A-Za-z]:/.test(joined)) throw new Error('Invalid relative directory');
+  return joined || '.';
+}
+
 export type Query =
   | { operation: 'status' }
   | { operation: 'diff' }

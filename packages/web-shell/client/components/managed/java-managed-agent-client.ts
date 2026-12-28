@@ -19,6 +19,7 @@ import type {
   ManagedRuntimeSkillOwner,
 } from './managed-extension-types';
 import type { components } from './generated/managed-agent-api';
+import { normalizeGitCwd } from './managed-workspace-git';
 import type { GitScope, Locator, Query, Result } from './managed-workspace-git';
 import type {
   Request as InspectRequest,
@@ -415,6 +416,12 @@ export class JavaManagedAgentClient {
       worktreeId,
       worktreeRevision,
     } = scope;
+    let cwd: string;
+    try {
+      cwd = normalizeGitCwd(cwdRelative);
+    } catch {
+      throw new Error('Invalid workspace Git scope');
+    }
     if (
       !workspaceId?.trim() ||
       !cwdRelative?.trim() ||
@@ -436,7 +443,7 @@ export class JavaManagedAgentClient {
         operation: 'capabilities',
         ...(sessionId !== undefined
           ? { sessionId }
-          : { workspaceId, cwdRelative }),
+          : { workspaceId, cwdRelative: cwd }),
       },
       signal,
     );
@@ -447,7 +454,7 @@ export class JavaManagedAgentClient {
       data['gitRead'] !== true ||
       typeof data['gitInspect'] !== 'boolean' ||
       data['workspaceId'] !== workspaceId ||
-      data['cwdRelative'] !== cwdRelative ||
+      data['cwdRelative'] !== cwd ||
       data['sessionId'] !== sessionId ||
       data['worktreeId'] !== worktreeId ||
       data['worktreeRevision'] !== worktreeRevision ||

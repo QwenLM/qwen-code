@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
+import { normalizeGitCwd } from './managed-workspace-git';
 import { makeManagedSessionSummary } from './managed-sessions-page.test-helpers';
 import { useManagedGitDialog } from './use-managed-git-dialog';
 
@@ -127,6 +128,112 @@ it('drops late grants and removes access on focus revalidation or worktree chang
     });
     expect(fetch).toHaveBeenCalledTimes(3);
     expect(container.textContent).toBe('off');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it.each([
+  ['./src/', 'src'],
+  ['./', '.'],
+  ['.', '.'],
+  ['a//./b', 'a/b'],
+  ['dir with spaces/子目录', 'dir with spaces/子目录'],
+])('normalizes relative directory %s like the server', (input, expected) => {
+  expect(normalizeGitCwd(input)).toBe(expected);
+});
+
+it.each([
+  '../escape',
+  'a/../b',
+  '/absolute',
+  './C:x',
+  'C:x',
+  'a\\b',
+  'bad\0path',
+  '',
+])('rejects invalid relative directory %s', (input) => {
+  expect(() => normalizeGitCwd(input)).toThrow();
+});
+
+it('sends normalized cwdRelative and matches the normalized server echo', async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(
+      reply({
+        workspaceId: 'ws',
+        cwdRelative: 'src',
+        v: 1,
+        gitRead: true,
+        gitInspect: false,
+      }),
+    );
+  const client = host(fetch).gitDiscovery!;
+  await expect(
+    client.capabilities(
+      { workspaceId: 'ws', cwdRelative: './src/' },
+      new AbortController().signal,
+    ),
+  ).resolves.toEqual({ gitInspect: false });
+  expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
+    operation: 'capabilities',
+    workspaceId: 'ws',
+    cwdRelative: 'src',
+  });
+  await expect(
+    client.capabilities(
+      { workspaceId: 'ws', cwdRelative: '../escape' },
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow();
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('never reuses a grant across provider instances even with the same storageKey', async () => {
+  const firstFetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValue(reply(data));
+  const secondFetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockReturnValue(new Promise(() => {}));
+  const p1 = {
+    ...host(firstFetch),
+    storageKey: 'same',
+  };
+  const p2 = {
+    ...host(secondFetch),
+    storageKey: 'same',
+  };
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  function Probe({ provider }: { provider: typeof p1 }) {
+    const summary = makeManagedSessionSummary('s', {
+      workspace,
+      worktree: {
+        ...session,
+        id: 't',
+        revision: 2,
+        state: 'ready',
+        branch: 'test',
+        baseCommit: 'abc',
+        operationId: 'op',
+      },
+    });
+    const git = useManagedGitDialog({
+      provider,
+      interactive: true,
+      sessionId: 's',
+      summary,
+    });
+    return <div>{git.access ? 'granted' : 'off'}</div>;
+  }
+  try {
+    await act(async () => root.render(<Probe provider={p1} />));
+    expect(container.textContent).toBe('granted');
+    await act(async () => root.render(<Probe provider={p2} />));
+    expect(container.textContent).toBe('off');
+    expect(secondFetch).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => root.unmount());
     container.remove();
