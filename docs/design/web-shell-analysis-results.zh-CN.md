@@ -33,7 +33,7 @@ data-result/v1 {"columns":[{"name":"region","type":"text"},{"name":"units","type
 - 普通 MCP `content: [{type: 'text', text: T}]` 经 `mcp-tool.ts`、ACP 结果发射器、SDK 会话记录和 `transcriptToMessages.ts`。`ToolGroup.tsx` 仅在交互模式、已完成且未取消的通用详情接收无歧义的单条文本。保留参数、MCP App 优先级、专用工具、托管详情投影、错误、readonly/document 和 `transcript` 构建原有路径。
 - `ManagedToolResultPanel.tsx`：Java `ManagedToolResultProjector` 取首个非空流，清理后限 8,192 字节 / 200 行。`ManagedArtifactService.result` 跨流聚合权限。要求 reader/session/client/item 匹配、执行成功、进程管道完整捕获、已提交、上游与预览均未截断、已发布的 stdout 覆盖完整匹配且可用的产物、结果**和**所选产物均可读、版本及已读页面匹配。只解释 `preview.text`，不解释任意字节或托管聊天 `rawOutput`。保留已获准文本和原始流控件。不新增读取。归属改变或证明缺失不得保留卡片。
 - 契约、卡片和六语文案局限于 `client/components`。使用有界原生表格，不做预览集总计或引入第二套数据引擎。提供可键盘滚动的单元格、字段类型、可选 SQL、带表头的已展示行安全 TSV 复制和纯文本原文回看。不信任内容；转义控制字符、隔离方向、展平剪贴板分隔符并防范电子表格公式注入。状态仅属当前结果，不持久缓存。
-- `SqlResultPreview`（结果卡 SQL 标签与只读分析历程预览共用）在已有标签后展示所供 `execution` 字段的本地化标签；字段缺失时外观不变。将 `status` 映射为本地化文本，按当前语言格式化 `durationMs` 与 `timestamp`，用 `<time dateTime>` 渲染 `timestamp`，并用 `sanitizeControlChars` 与 `<bdi>` 清理 `engine`。绝不把元信息渲染为 HTML、链接或推导 SQL；不用于信任、新鲜度、权限或额外读取。
+- `SqlResultPreview`（结果卡 SQL 标签与只读分析历程预览共用）在已有标签后展示所供 `execution` 字段的本地化标签；`DataResultCard` 在 SQL 预览未显示时也会在结果卡标签行展示这些标签，字段缺失时外观不变。将 `status` 映射为本地化文本，按当前语言格式化 `durationMs` 与 `timestamp`，用 `<time dateTime>` 渲染 `timestamp`，并用 `sanitizeControlChars` 与 `<bdi>` 清理 `engine`。绝不把元信息渲染为 HTML、链接或推导 SQL；不用于信任、新鲜度、权限或额外读取。
 - Managed 继续使用 `approvedDataPreview` 与逐字节页面校验；获准的 `data-result/v2` 预览可在 SQL 视图中只读展示其执行元信息，不提供起草控件、不新增读取或更改权限。`resultValue` 保持 v1 编码不变并按固定字段顺序追加可选 v2 元信息；偏好身份见[结果架设计](web-shell-result-shelf.zh-CN.md)。
 
 ## 验证与交接

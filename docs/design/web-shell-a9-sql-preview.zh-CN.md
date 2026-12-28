@@ -8,7 +8,7 @@
 
 ## 输入与决策
 
-仅接收通过现有 ACP 或托管访问及完整性检查并校验过的 `DataResult`。生产者必须在发布前对所有读者做好脱敏。绝不从参数、行或原文推导 SQL。无 `displaySql` 不渲染。展示、复制和草稿均使用 `sanitizeControlChars` 处理后的文本。草稿额外转义 `@` 以避免触发提及路由，同时转义剩余的格式字符和 Unicode 行、段分隔符。保留制表符、换行、注释、掩码、SQL 运算符和 `$1` 等参数。软换行开关不改写 SQL。展示 `rows.length`、`truncated`、可选 `totalRows` 和已有的 `source`、`resultId`、`revision` 标签。总数未知就保留未知。`data-result/v1` 不提供执行元信息；`data-result/v2` 可按[结果契约](web-shell-analysis-results.zh-CN.md)增加可选的有界 `execution` 字段。仅在共用的 SQL 预览中展示所供 `status`、`durationMs`、`timestamp` 和 `engine`：将状态白名单映射为本地化文本，解析 UTC 时间并按当前语言格式化耗时与时间，用 `<time dateTime>` 渲染时间，并将引擎标签作为不可信文本清理且隔离方向。缺失字段保持现有外观不变。绝不把元信息渲染为 HTML 或链接，不从其推导 SQL，也不用于信任、新鲜度、权限、排序或额外读取。
+仅接收通过现有 ACP 或托管访问及完整性检查并校验过的 `DataResult`。生产者必须在发布前对所有读者做好脱敏。绝不从参数、行或原文推导 SQL。无 `displaySql` 时 SQL 预览不渲染；结果卡仍在标签行展示所供执行元信息。展示、复制和草稿均使用 `sanitizeControlChars` 处理后的文本。草稿额外转义 `@` 以避免触发提及路由，同时转义剩余的格式字符和 Unicode 行、段分隔符。保留制表符、换行、注释、掩码、SQL 运算符和 `$1` 等参数。软换行开关不改写 SQL。展示 `rows.length`、`truncated`、可选 `totalRows` 和已有的 `source`、`resultId`、`revision` 标签。总数未知就保留未知。`data-result/v1` 不提供执行元信息；`data-result/v2` 可按[结果契约](web-shell-analysis-results.zh-CN.md)增加可选的有界 `execution` 字段。在共用的 SQL 预览中展示所供 `status`、`durationMs`、`timestamp` 和 `engine`，并在 SQL 预览未显示时于结果卡标签行展示：将状态白名单映射为本地化文本，解析 UTC 时间并按当前语言格式化耗时与时间，用 `<time dateTime>` 渲染时间，并将引擎标签作为不可信文本清理且隔离方向。缺失字段保持现有外观不变。绝不把元信息渲染为 HTML 或链接，不从其推导 SQL，也不用于信任、新鲜度、权限、排序或额外读取。
 
 ## 接线
 

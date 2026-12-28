@@ -24,6 +24,14 @@ export interface DataResult {
 
 const v1Prefix = 'data-result/v1 ';
 const v2Prefix = 'data-result/v2 ';
+export type DataResultSource = 'data-result/v1' | 'data-result/v2';
+export function dataResultSource(text: string): DataResultSource | undefined {
+  return text.startsWith(v2Prefix)
+    ? 'data-result/v2'
+    : text.startsWith(v1Prefix)
+      ? 'data-result/v1'
+      : undefined;
+}
 const keys = [
   'columns',
   'rows',
@@ -152,19 +160,16 @@ function valid(
 
 export function parseDataResult(text: string): DataResult | undefined {
   if (text.length > 24000) return undefined;
-  const prefix = text.startsWith(v2Prefix)
-    ? v2Prefix
-    : text.startsWith(v1Prefix)
-      ? v1Prefix
-      : undefined;
-  if (!prefix) return undefined;
+  const source = dataResultSource(text);
+  if (!source) return undefined;
+  const prefix = source === 'data-result/v2' ? v2Prefix : v1Prefix;
   const json = text.slice(prefix.length, text.endsWith('\n') ? -1 : undefined);
   try {
     const value: unknown = JSON.parse(json);
     // Only re-encode the validated shallow shape. Duplicate keys and rounded
     // numeric literals must never silently change the displayed result.
     if (
-      valid(value, prefix === v2Prefix ? v2Keys : keys) &&
+      valid(value, source === 'data-result/v2' ? v2Keys : keys) &&
       JSON.stringify(value) === json
     )
       return value;
@@ -189,7 +194,6 @@ export function acpDataResult(tool: ACPToolCall): DataResult | undefined {
   const text = part.content.text;
   if (
     typeof text !== 'string' ||
-    (!text.startsWith(v1Prefix) && !text.startsWith(v2Prefix)) ||
     Object.keys(part.content).length !== 2 ||
     (tool.rawOutput !== undefined && tool.rawOutput !== text)
   )

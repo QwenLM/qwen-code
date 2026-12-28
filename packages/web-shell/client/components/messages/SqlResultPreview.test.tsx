@@ -6,7 +6,6 @@ import { I18nProvider } from '../../i18n';
 import type { WebShellLanguage } from '../../i18n-language';
 import { writeClipboardText } from '../../utils/clipboard';
 import type { DataResult } from './data-result';
-import { dataResultMessages } from './data-result-messages';
 import { SqlResultPreview } from './SqlResultPreview';
 
 vi.mock('../../utils/clipboard', () => ({ writeClipboardText: vi.fn() }));
@@ -82,15 +81,7 @@ it('shows bounded execution metadata without rendering HTML or direction control
     'en',
   );
   expect(host.textContent).toContain('Status: Succeeded');
-  expect(host.textContent).toContain(
-    'Duration: ' +
-      new Intl.NumberFormat('en-US', {
-        style: 'unit',
-        unit: 'second',
-        unitDisplay: 'short',
-        maximumFractionDigits: 1,
-      }).format(1.25),
-  );
+  expect(host.textContent).toContain('Duration: 1.2 sec');
   const time = host.querySelector('time')!;
   expect(time.getAttribute('datetime')).toBe('2026-12-28T10:15:30Z');
   expect(time.closest('bdi')).not.toBeNull();
@@ -108,10 +99,81 @@ it('shows bounded execution metadata without rendering HTML or direction control
     'zh-CN',
   );
   expect(host.textContent).toContain('状态: 已取消');
-  expect(host.textContent).toContain('耗时: ');
-  expect(host.textContent).toContain('0');
+  expect(host.textContent).toContain('耗时: 0毫秒');
   expect(host.textContent).toContain('引擎: SQLite');
 });
+
+it.each([
+  [0, '0 ms'],
+  [59_999, '59.9 sec'],
+  [90_000, '1.5 min'],
+  [3_599_999, '59.9 min'],
+  [7_200_000, '2 hr'],
+])('truncates %i ms to %s', (durationMs, expected) => {
+  render({ ...result, execution: { durationMs } });
+  expect(host.textContent).toContain(`Duration: ${expected}`);
+});
+
+const localized = {
+  en: {
+    status: 'Status',
+    failed: 'Failed',
+    duration: 'Duration',
+    elapsed: '500 ms',
+    time: 'Time',
+    engine: 'Engine',
+  },
+  'zh-CN': {
+    status: '状态',
+    failed: '失败',
+    duration: '耗时',
+    elapsed: '500毫秒',
+    time: '时间',
+    engine: '引擎',
+  },
+  'zh-TW': {
+    status: '狀態',
+    failed: '失敗',
+    duration: '耗時',
+    elapsed: '500 毫秒',
+    time: '時間',
+    engine: '引擎',
+  },
+  ja: {
+    status: 'ステータス',
+    failed: '失敗',
+    duration: '所要時間',
+    elapsed: '500 ms',
+    time: '時刻',
+    engine: 'エンジン',
+  },
+  ru: {
+    status: 'Статус',
+    failed: 'Ошибка',
+    duration: 'Длительность',
+    elapsed: '500 мс',
+    time: 'Время',
+    engine: 'Движок',
+  },
+  ar: {
+    status: 'الحالة',
+    failed: 'فشل',
+    duration: 'المدة',
+    elapsed: '500 ملي ث',
+    time: 'الوقت',
+    engine: 'المحرك',
+  },
+} as const satisfies Record<
+  WebShellLanguage,
+  {
+    status: string;
+    failed: string;
+    duration: string;
+    elapsed: string;
+    time: string;
+    engine: string;
+  }
+>;
 
 it.each(['en', 'zh-CN', 'zh-TW', 'ja', 'ru', 'ar'] as const)(
   'localizes execution metadata labels in %s',
@@ -129,13 +191,15 @@ it.each(['en', 'zh-CN', 'zh-TW', 'ja', 'ru', 'ar'] as const)(
       undefined,
       language,
     );
-    const messages = dataResultMessages[language];
+    const expected = localized[language];
     expect(host.textContent).toContain(
-      `${messages.status}: ${messages.failed}`,
+      `${expected.status}: ${expected.failed}`,
     );
-    expect(host.textContent).toContain(`${messages.duration}:`);
-    expect(host.textContent).toContain(`${messages.time}:`);
-    expect(host.textContent).toContain(`${messages.engine}: DB`);
+    expect(host.textContent).toContain(
+      `${expected.duration}: ${expected.elapsed}`,
+    );
+    expect(host.textContent).toContain(`${expected.time}:`);
+    expect(host.textContent).toContain(`${expected.engine}: DB`);
   },
 );
 

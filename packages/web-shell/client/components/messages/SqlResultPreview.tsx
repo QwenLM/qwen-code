@@ -29,9 +29,59 @@ function formatDuration(durationMs: number, language: string) {
       maximumFractionDigits: 1,
     }).format(value);
   if (durationMs < 1000) return format('millisecond', durationMs);
-  if (durationMs < 60_000) return format('second', durationMs / 1000);
-  if (durationMs < 3_600_000) return format('minute', durationMs / 60_000);
-  return format('hour', durationMs / 3_600_000);
+  const [unit, scale] =
+    durationMs < 60_000
+      ? (['second', 1000] as const)
+      : durationMs < 3_600_000
+        ? (['minute', 60_000] as const)
+        : (['hour', 3_600_000] as const);
+  return format(unit, Math.floor((durationMs * 10) / scale) / 10);
+}
+
+export function ExecutionMetadata({
+  execution,
+}: {
+  execution?: DataResult['execution'];
+}) {
+  const { language } = useI18n();
+  if (!execution) return null;
+  const m = dataResultMessages[language];
+  const statusKey = execution.status
+    ? statusMessages[execution.status]
+    : undefined;
+  const executionStatus = statusKey ? m[statusKey] : undefined;
+  return (
+    <>
+      {executionStatus && (
+        <span>
+          {m.status}: <bdi>{executionStatus}</bdi>
+        </span>
+      )}
+      {execution.durationMs !== undefined && (
+        <span>
+          {m.duration}:{' '}
+          <bdi>{formatDuration(execution.durationMs, language)}</bdi>
+        </span>
+      )}
+      {execution.timestamp && (
+        <span>
+          {m.time}:{' '}
+          <bdi>
+            <time dateTime={execution.timestamp}>
+              {new Date(execution.timestamp).toLocaleString(
+                localeFor(language),
+              )}
+            </time>
+          </bdi>
+        </span>
+      )}
+      {execution.engine && (
+        <span>
+          {m.engine}: <bdi>{sanitizeControlChars(execution.engine)}</bdi>
+        </span>
+      )}
+    </>
+  );
 }
 
 function CopySql({ sql }: { sql: string }) {
@@ -88,10 +138,6 @@ export function SqlResultPreview({
   const sql = sanitizeControlChars(displaySql);
   const m = dataResultMessages[language];
   const labels = sqlResultMessages[language];
-  const statusKey = execution?.status
-    ? statusMessages[execution.status]
-    : undefined;
-  const executionStatus = statusKey ? m[statusKey] : undefined;
   return (
     <div className="min-w-0 space-y-2 text-xs text-foreground [overflow-wrap:anywhere]">
       <div className="flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
@@ -121,34 +167,7 @@ export function SqlResultPreview({
             {m.revision}: <bdi>{sanitizeControlChars(revision)}</bdi>
           </span>
         )}
-        {executionStatus && (
-          <span>
-            {m.status}: <bdi>{executionStatus}</bdi>
-          </span>
-        )}
-        {execution?.durationMs !== undefined && (
-          <span>
-            {m.duration}:{' '}
-            <bdi>{formatDuration(execution.durationMs, language)}</bdi>
-          </span>
-        )}
-        {execution?.timestamp && (
-          <span>
-            {m.time}:{' '}
-            <bdi>
-              <time dateTime={execution.timestamp}>
-                {new Date(execution.timestamp).toLocaleString(
-                  localeFor(language),
-                )}
-              </time>
-            </bdi>
-          </span>
-        )}
-        {execution?.engine && (
-          <span>
-            {m.engine}: <bdi>{sanitizeControlChars(execution.engine)}</bdi>
-          </span>
-        )}
+        <ExecutionMetadata execution={execution} />
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button
