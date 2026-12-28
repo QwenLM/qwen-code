@@ -251,10 +251,10 @@ measured document-runtime size.
 
 - **Export renderer budget.** The sidebar and header components are not
   reachable from the document entry, but the catalog keys and the catalog
-  store's workspace-page peek are. On this branch the document renderer JS
-  measures **2,162,952 bytes**, re-tracked to `MEASURED_DOCUMENT_RUNTIME_BYTES`
-  **2,162,952**, warning **2,163,665** and ceiling **2,164,665** with the
-  existing 713 / 1,713 byte margins. Re-measure in CI before trusting it.
+  store's workspace-page peek are. On the tree merged with main, the document
+  renderer JS measures **2,179,323 bytes** locally (Node 24.18.1), below main's
+  `MEASURED_DOCUMENT_RUNTIME_BYTES` **2,180,518**, warning **2,181,231** and
+  ceiling **2,182,231**, so the build runs with no warning and keeps main's pin.
 - **TS file-size ratchet.** Pinned files keep their net line growth at zero or
   minimal. Header logic lives in `SessionStackHeaderEntry.tsx` rather than in
   `App.tsx`.
