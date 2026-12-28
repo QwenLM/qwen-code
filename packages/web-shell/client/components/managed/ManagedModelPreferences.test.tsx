@@ -248,6 +248,7 @@ it('does not create a workspace draft for an inherited stale user effort', async
 });
 it('keeps a discarded stale layer dismissed after switching scope', async () => {
   const limited = [{ modelId: 'a', label: 'Alpha', reasoningEfforts: ['low'] }];
+  const bodies: Record<string, unknown>[] = [];
   const provider = createJavaManagedAgentProvider({
     baseUrl: 'https://example.test',
     productScope: 'actor-a',
@@ -256,13 +257,10 @@ it('keeps a discarded stale layer dismissed after switching scope', async () => 
       if (String(url).endsWith('/workspaces/query'))
         return Response.json(workspacesJson());
       if (String(url).endsWith('/model-preferences/query')) {
-        const body = JSON.parse(String(init?.body ?? '{}')) as {
-          workspaceId?: string;
-        };
+        bodies.push(JSON.parse(String(init?.body ?? '{}')));
         return Response.json({
           models: limited,
           user: { modelId: 'a', reasoningEffort: 'max' },
-          ...(body.workspaceId ? { workspace: undefined } : {}),
         });
       }
       return Response.json({ models: limited });
@@ -278,6 +276,8 @@ it('keeps a discarded stale layer dismissed after switching scope', async () => 
   expect(save().disabled).toBe(true);
   await choose(0, 'User');
   await settle();
+  expect(guarded).toHaveLength(1);
+  expect(bodies.at(-1)).toEqual({});
   expect(save().disabled).toBe(true);
 });
 it('does not auto-draft from the previous scope snapshot when switching workspaces', async () => {
@@ -421,7 +421,11 @@ it('ignores a late workspace response after switching back to personal settings'
   await choose(0, 'User');
   await act(async () =>
     pending.resolve(
-      Response.json({ models, user, workspace: { modelId: 'b' } }),
+      Response.json({
+        models,
+        user: { modelId: 'b' },
+        workspace: { modelId: 'b' },
+      }),
     ),
   );
   expect(container.textContent).toContain('Alpha');
