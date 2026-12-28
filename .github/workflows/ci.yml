@@ -102,8 +102,8 @@ env:
   # step re-runs every suite after `npm ci`, and a push to main always
   # classifies `full` (classify_pr computes a profile only for pull_request),
   # so what the fast lane skips is still re-checked post-merge.
-  HELPER_TESTS_DEP_FREE: '.github/scripts/approval-gate.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/ci/lint-needs-install.test.mjs .github/scripts/ci/pr-test-scope.test.mjs .github/scripts/ci/run-unit-test-lanes.test.mjs .github/scripts/ci/select-scripts-tests.test.mjs .github/scripts/ci/merge-base-tip.test.mjs .github/scripts/ci/release-sync.workflow.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/ci/maven-transfer-failure.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/check-harness-direct-edits.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-test-file-size.test.mjs .github/scripts/check-test-duration.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs .github/scripts/ecs-runner/install-qwen-maven.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs .github/scripts/renew-desktop-rpm-root.test.mjs .github/scripts/codeql-timings.test.mjs'
-  HELPER_TESTS: '.github/scripts/approval-gate.test.mjs .github/scripts/harness-skip-parity.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/ci/lint-needs-install.test.mjs .github/scripts/ci/pr-test-scope.test.mjs .github/scripts/ci/run-unit-test-lanes.test.mjs .github/scripts/ci/select-scripts-tests.test.mjs .github/scripts/ci/merge-base-tip.test.mjs .github/scripts/ci/release-sync.workflow.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/ci/maven-transfer-failure.test.mjs .github/scripts/classify-release-notes.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/resolve-sandbox-image.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-publish.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/qwen-triage-workflow.test.mjs .github/scripts/assign-issue-owner.test.mjs .github/scripts/auto-minimize-spam.test.mjs .github/scripts/ci-runner-routing.test.mjs .github/scripts/ci-runner-routing.harness-pnpm-smoke.test.mjs .github/scripts/ci-runner-routing.web-shell-visuals.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/assign-pr-owner.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/check-lint-gate-freshness.test.mjs .github/scripts/ci-disk-pressure.test.mjs .github/scripts/e2e-build.test.mjs integration-tests/concurrent-runner/export-html-from-chatrecord-jsonl.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/ecs-runner/review-scratch-cleanup.test.mjs .github/scripts/check-harness-direct-edits.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-test-file-size.test.mjs .github/scripts/check-test-duration.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs .github/scripts/ecs-runner/install-qwen-maven.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs .github/scripts/renew-desktop-rpm-root.test.mjs .github/scripts/codeql-timings.test.mjs'
+  HELPER_TESTS_DEP_FREE: '.github/scripts/approval-gate.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/ci/comment-only-diff.test.mjs .github/scripts/ci/lint-needs-install.test.mjs .github/scripts/ci/pr-test-scope.test.mjs .github/scripts/ci/run-unit-test-lanes.test.mjs .github/scripts/ci/select-scripts-tests.test.mjs .github/scripts/ci/merge-base-tip.test.mjs .github/scripts/ci/release-sync.workflow.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/ci/maven-transfer-failure.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/check-harness-direct-edits.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-test-file-size.test.mjs .github/scripts/check-test-duration.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs .github/scripts/ecs-runner/install-qwen-maven.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs .github/scripts/renew-desktop-rpm-root.test.mjs .github/scripts/codeql-timings.test.mjs'
+  HELPER_TESTS: '.github/scripts/approval-gate.test.mjs .github/scripts/harness-skip-parity.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/ci/comment-only-diff.test.mjs .github/scripts/ci/lint-needs-install.test.mjs .github/scripts/ci/pr-test-scope.test.mjs .github/scripts/ci/run-unit-test-lanes.test.mjs .github/scripts/ci/select-scripts-tests.test.mjs .github/scripts/ci/merge-base-tip.test.mjs .github/scripts/ci/release-sync.workflow.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/ci/maven-transfer-failure.test.mjs .github/scripts/classify-release-notes.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/resolve-sandbox-image.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-publish.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/qwen-triage-workflow.test.mjs .github/scripts/assign-issue-owner.test.mjs .github/scripts/auto-minimize-spam.test.mjs .github/scripts/ci-runner-routing.test.mjs .github/scripts/ci-runner-routing.harness-pnpm-smoke.test.mjs .github/scripts/ci-runner-routing.web-shell-visuals.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/assign-pr-owner.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/check-lint-gate-freshness.test.mjs .github/scripts/ci-disk-pressure.test.mjs .github/scripts/e2e-build.test.mjs integration-tests/concurrent-runner/export-html-from-chatrecord-jsonl.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/ecs-runner/review-scratch-cleanup.test.mjs .github/scripts/check-harness-direct-edits.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-test-file-size.test.mjs .github/scripts/check-test-duration.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs .github/scripts/ecs-runner/install-qwen-maven.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs .github/scripts/renew-desktop-rpm-root.test.mjs .github/scripts/codeql-timings.test.mjs'
   # The growth ratchet and its vitest mirror compare each workflow against
   # the PR's base commit to tell "this PR grew the file" apart from "the
   # baseline went stale on main" (#9904). Wired once here so every lane
@@ -158,6 +158,7 @@ jobs:
       # Untrusted forks route to the disposable ARM64 pool; see pick_runner.
       lint_runner: '${{ steps.pick_runner.outputs.lint_runner }}'
       ci_profile: '${{ steps.ci_profile.outputs.ci_profile }}'
+      comment_only: '${{ steps.ci_profile.outputs.comment_only }}'
       web_shell_smoke: '${{ steps.ci_profile.outputs.web_shell_smoke }}'
       isolated_workspace: '${{ steps.ci_profile.outputs.isolated_workspace }}'
       run_ci_meta_tests: '${{ steps.ci_profile.outputs.run_ci_meta_tests }}'
@@ -414,8 +415,10 @@ jobs:
           BASE_REF: "${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref || '' }}"
           SCOPE_BASE: '${{ github.event.pull_request.base.sha }}'
           SCOPE_HEAD: '${{ github.event.pull_request.head.sha }}'
+          PR_CHANGED_FILES: '${{ github.event.pull_request.changed_files }}'
           PR_NUMBER: "${{ github.event_name == 'pull_request' && github.event.pull_request.number || '' }}"
         run: |-
+          classify_rc=1
           profile=full
           if [[ "${GITHUB_EVENT_NAME}" == "pull_request" && -n "${PR_NUMBER}" ]]; then
             set +e
@@ -438,6 +441,7 @@ jobs:
             *)
               echo "::error::Trusted CI profile classifier returned '${profile}'; running full CI."
               profile=full
+              classify_rc=1
               ;;
           esac
           echo "ci_profile=${profile}" >> "${GITHUB_OUTPUT}"
@@ -466,6 +470,9 @@ jobs:
           unit_test_only=false
           classifier=trusted-ci-classifier/.github/scripts/ci/isolated-workspace.mjs
           scope_classifier=trusted-ci-classifier/.github/scripts/ci/pr-test-scope.mjs
+          compare_json=''
+          candidate_tip=''
+          candidate_merge_base=''
           if [[ "$profile" == full && "$GITHUB_EVENT_NAME" == pull_request && -f "$classifier" ]]; then
             compare_json="$(mktemp "${RUNNER_TEMP:-/tmp}/pr-compare-files.XXXXXX")"
             if gh api "repos/$GITHUB_REPOSITORY/compare/$SCOPE_BASE...$SCOPE_HEAD" --jq 'if (.merge_base_commit | type == "object" and (.sha | type == "string" and test("^[0-9a-f]{40}$"))) and (.files | type == "array") then .files else [] end' > "$compare_json"; then
@@ -491,8 +498,8 @@ jobs:
               fi
             else
               echo "::warning::Could not fetch compare files for PR scope. Keeping full CI."
+              : > "$compare_json"
             fi
-            rm -f "$compare_json"
             if [[ -n "$workspace" && "$workspace" != "packages/web-shell" ]]; then
               web_shell_smoke=false
               echo "Standalone workspace: $workspace"
@@ -541,6 +548,18 @@ jobs:
           echo "merge_base_tip_sha=${merge_base_tip_sha}" >> "${GITHUB_OUTPUT}"
           echo "merge_base_sha=${merge_base_sha}" >> "${GITHUB_OUTPUT}"
 
+          comment_only=false
+          detector=trusted-ci-classifier/.github/scripts/ci/classify-comment-only.mjs
+          if [[ -s "$compare_json" && "$classify_rc" == 0 && -f "$detector" &&
+                "$candidate_tip" == "$SCOPE_BASE" && "$candidate_merge_base" =~ ^[0-9a-f]{40}$ ]]; then
+            if verdict="$(MERGE_BASE="$candidate_merge_base" node "$detector" < "$compare_json")" && [[ "$verdict" == true ]]; then
+              comment_only=true
+              echo 'Only non-directive comments changed. Keeping full lint and skipping build and tests.'
+            fi
+          fi
+          if [[ -n "$compare_json" ]]; then rm -f -- "$compare_json"; fi
+          echo "comment_only=$comment_only" >> "$GITHUB_OUTPUT"
+
   #
   # Test: Node
   #
@@ -569,7 +588,8 @@ jobs:
           (needs.classify_pr.outputs.ci_profile == 'docs_only' ||
            needs.classify_pr.outputs.ci_profile == 'github_ci_only' ||
            needs.classify_pr.outputs.ci_profile == 'ci_meta_only' ||
-           needs.classify_pr.outputs.ci_profile == 'java_only')
+           needs.classify_pr.outputs.ci_profile == 'java_only' ||
+           (needs.classify_pr.outputs.ci_profile == 'full' && needs.classify_pr.outputs.comment_only == 'true'))
         )
       }}
     runs-on: '${{ fromJSON(needs.classify_pr.outputs.pr_test_runner || ''["ubuntu-latest"]'') }}'
@@ -1879,7 +1899,8 @@ jobs:
               (needs.classify_pr.outputs.ci_profile == 'docs_only' ||
                needs.classify_pr.outputs.ci_profile == 'github_ci_only' ||
                needs.classify_pr.outputs.ci_profile == 'ci_meta_only' ||
-               needs.classify_pr.outputs.ci_profile == 'java_only') &&
+               needs.classify_pr.outputs.ci_profile == 'java_only' ||
+               (needs.classify_pr.outputs.ci_profile == 'full' && needs.classify_pr.outputs.comment_only == 'true')) &&
               needs.lint_and_static.result == 'success' && 'skipped' || 'success'
             }}
           BUILD_RESULT: '${{ needs.test_build.result }}'

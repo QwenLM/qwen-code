@@ -22,7 +22,6 @@ import {
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
   SKIP_RETRY_DELAY_EXT_METHOD,
-  START_TURN_METHOD,
   TURN_SKILL_LEASE_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import type { ChildUnderTest } from '@qwen-code/acp-protocol/conformance/child-under-test.js';
@@ -56,6 +55,10 @@ const child: ChildUnderTest = {
       name: 'Write',
       input: { file_path, content },
     }),
+    runInBackground: (input) => ({
+      name: 'Bash',
+      input: { command: input.command, run_in_background: true },
+    }),
   },
   unsupported: {
     capabilities: {
@@ -85,18 +88,16 @@ const child: ChildUnderTest = {
     childToDaemonRequests: {
       [MID_TURN_GOAL_HANDOFF_METHOD]: NOT_YET,
       [PUBLISH_VIDEO_ARTIFACT_METHOD]: NOT_YET,
-      [START_TURN_METHOD]: NOT_YET,
     },
     childToDaemonNotifications: {
-      [CHILD_NOTIFICATIONS.endTurn]: NOT_YET,
       [CHILD_NOTIFICATIONS.promptSuggestion]: NOT_YET,
       [CHILD_NOTIFICATIONS.recency]: NOT_YET,
       [CHILD_NOTIFICATIONS.recordingDegraded]: NOT_YET,
       [CHILD_NOTIFICATIONS.terminalSequence]: NOT_YET,
       [CHILD_NOTIFICATIONS.mcpBudgetEvent]: NOT_YET,
-      [RETRY_STATUS_NOTIFICATION_METHOD]: NOT_YET,
+      [RETRY_STATUS_NOTIFICATION_METHOD]:
+        'upstream harness does not emit RetryAttempt/api_retry on initial HTTP 429 retries yet',
       [MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD]: NOT_YET,
-      [START_TURN_METHOD]: NOT_YET,
     },
   },
 };
