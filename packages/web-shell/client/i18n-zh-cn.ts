@@ -1341,7 +1341,7 @@ export const ZH: Messages = {
     ? {}
     : {
         'approval.autoMode.external_read':
-          '在自动模式下，读取工作区外的文件需要手动批准。',
+          '在自动模式下，此次读取工作区外的文件需要手动批准。',
         'approval.autoMode.external_write':
           '在自动模式下，写入工作区外的文件需要手动批准。',
         'approval.autoMode.external_directory':

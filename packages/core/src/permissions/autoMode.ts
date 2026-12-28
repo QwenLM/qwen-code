@@ -820,12 +820,17 @@ export async function evaluateAutoMode(
       readFilePath &&
       toolMatchesRuleToolName(ToolNames.READ_FILE, input.ctx.toolName) &&
       !isMcpToolCall(input.ctx) &&
-      !input.config.getWorkspaceContext().isPathWithinWorkspace(readFilePath) &&
-      (input.config.requireExternalReadApprovalInAuto ||
-        isProtectedExternalRead(readFilePath, input.ctx.toolName)) &&
-      !(await input.hasSessionAccess?.(readFilePath))
+      !input.config.getWorkspaceContext().isPathWithinWorkspace(readFilePath)
     ) {
-      return { via: 'fallback', reason: 'external_read' };
+      if (isProtectedExternalRead(readFilePath, input.ctx.toolName)) {
+        return { via: 'fallback', reason: 'external_read' };
+      }
+      if (
+        input.config.requireExternalReadApprovalInAuto &&
+        !(await input.hasSessionAccess?.(readFilePath))
+      ) {
+        return { via: 'fallback', reason: 'external_read' };
+      }
     }
     if (
       !input.forceReview &&

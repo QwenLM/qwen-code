@@ -37,7 +37,7 @@ function render(request: PermissionRequest) {
 
 it('localizes tagged AUTO guidance on language changes and preserves other text', () => {
   const message =
-    'Reads outside the workspace require manual approval in AUTO mode.';
+    'This read outside the workspace requires manual approval in AUTO mode.';
   const adapted = extractPendingPermission([
     {
       id: 'permission-read',

@@ -293,11 +293,19 @@ describe('evaluatePermissionFlow', () => {
     );
   });
 
-  it.each(['/net/host/share/file', String.raw`\\server\share\file`])(
-    'requires human confirmation for network reads in AUTO even with an allow rule: %s',
-    async (filePath) => {
+  it.each([
+    [ApprovalMode.DEFAULT, '/net/host/share/file'],
+    [ApprovalMode.AUTO_EDIT, '/net/host/share/file'],
+    [ApprovalMode.PLAN, '/net/host/share/file'],
+    [ApprovalMode.AUTO, '/net/host/share/file'],
+    [ApprovalMode.DEFAULT, String.raw`\\server\share\file`],
+    [ApprovalMode.AUTO, String.raw`\\server\share\file`],
+    [ApprovalMode.AUTO, String.raw`\??\UNC\server\share\file`],
+  ])(
+    'requires human confirmation for network reads in %s even with an allow rule: %s',
+    async (mode, filePath) => {
       const config = mockConfig({
-        getApprovalMode: () => ApprovalMode.AUTO,
+        getApprovalMode: () => mode,
         getPermissionManager: vi.fn().mockReturnValue(mockPm('allow')),
       });
       const result = await evaluatePermissionFlow(
@@ -310,6 +318,39 @@ describe('evaluatePermissionFlow', () => {
       );
       expect(result.finalPermission).toBe('ask');
       expect(result.requiresUserInteraction).toBe(true);
+    },
+  );
+
+  it('allows network reads in YOLO without forcing user interaction', async () => {
+    const config = mockConfig({
+      getApprovalMode: () => ApprovalMode.YOLO,
+      getPermissionManager: vi.fn().mockReturnValue(mockPm('allow')),
+    });
+    const result = await evaluatePermissionFlow(
+      config,
+      mockInvocation(),
+      ToolNames.READ_FILE,
+      { file_path: String.raw`\\server\share\file` },
+    );
+    expect(result.finalPermission).toBe('allow');
+    expect(result.requiresUserInteraction).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'does not treat POSIX double-slash local paths as network reads',
+    async () => {
+      const config = mockConfig({
+        getApprovalMode: () => ApprovalMode.AUTO,
+        getPermissionManager: vi.fn().mockReturnValue(mockPm('allow')),
+      });
+      const result = await evaluatePermissionFlow(
+        config,
+        mockInvocation(),
+        ToolNames.READ_FILE,
+        { file_path: '//tmp/local-report.md' },
+      );
+      expect(result.finalPermission).toBe('allow');
+      expect(result.requiresUserInteraction).toBe(false);
     },
   );
 

@@ -1309,7 +1309,7 @@ ${v.url}`
   'approval.explanationFailed': '説明に失敗しました',
   'approval.reExplain': 'もう一度説明',
   'approval.autoMode.external_read':
-    '自動モードでワークスペース外のファイルを読み取るには手動承認が必要です。',
+    '自動モードでこのワークスペース外の読み取りを行うには手動承認が必要です。',
   'approval.autoMode.external_write':
     '自動モードでワークスペース外に書き込むには手動承認が必要です。',
   'approval.autoMode.external_directory':

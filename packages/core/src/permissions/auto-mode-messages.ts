@@ -8,7 +8,7 @@ import type { AutoModeFallbackConfirmation } from '../tools/tools.js';
 
 export const AUTO_MODE_MESSAGES = {
   external_read:
-    'Reads outside the workspace require manual approval in AUTO mode.',
+    'This read outside the workspace requires manual approval in AUTO mode.',
   external_write:
     'Writes outside the workspace require manual approval in AUTO mode.',
   external_directory:

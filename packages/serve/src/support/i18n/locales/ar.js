@@ -24,8 +24,8 @@ function arPlural(count, zero, one, two, few, many, other) {
 }
 
 export default {
-  'Reads outside the workspace require manual approval in AUTO mode.':
-    'تتطلب القراءة خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
+  'This read outside the workspace requires manual approval in AUTO mode.':
+    'تتطلب هذه القراءة خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
   'Writes outside the workspace require manual approval in AUTO mode.':
     'تتطلب الكتابة خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
   'Commands outside the workspace require manual approval in AUTO mode.':

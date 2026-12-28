@@ -18,8 +18,8 @@ function counted(one, few, many) {
 }
 
 export default {
-  'Reads outside the workspace require manual approval in AUTO mode.':
-    'В автоматическом режиме чтение за пределами рабочей области требует ручного подтверждения.',
+  'This read outside the workspace requires manual approval in AUTO mode.':
+    'В автоматическом режиме это чтение за пределами рабочей области требует ручного подтверждения.',
   'Writes outside the workspace require manual approval in AUTO mode.':
     'В автоматическом режиме запись за пределами рабочей области требует ручного подтверждения.',
   'Commands outside the workspace require manual approval in AUTO mode.':

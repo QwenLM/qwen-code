@@ -8,8 +8,8 @@
 // The key serves as both the translation key and the default English text
 
 export default {
-  'Reads outside the workspace require manual approval in AUTO mode.':
-    'Reads outside the workspace require manual approval in AUTO mode.',
+  'This read outside the workspace requires manual approval in AUTO mode.':
+    'This read outside the workspace requires manual approval in AUTO mode.',
   'Writes outside the workspace require manual approval in AUTO mode.':
     'Writes outside the workspace require manual approval in AUTO mode.',
   'Commands outside the workspace require manual approval in AUTO mode.':

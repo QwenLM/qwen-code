@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   afterAll,
   afterEach,
@@ -28,7 +29,10 @@ import {
   getAutoMemoryRoot,
 } from '../memory/paths.js';
 import { WorkspaceContext } from '../utils/workspaceContext.js';
-import { getFileReadDefaultPermission } from './file-read-permission.js';
+import {
+  getFileReadDefaultPermission,
+  isNetworkReadPath,
+} from './file-read-permission.js';
 
 const skipOnWindows = process.platform === 'win32';
 
@@ -181,7 +185,38 @@ describe('blockReadsOutsideWorkingDirectories', () => {
         'allow',
       );
     }
+    expect(
+      (await check(ToolNames.LSP, { filePath: layout.secretFile }))
+        .finalPermission,
+    ).toBe('deny');
+    expect(
+      (
+        await check(ToolNames.LSP, {
+          callHierarchyItem: { uri: pathToFileURL(layout.secretFile).href },
+        })
+      ).finalPermission,
+    ).toBe('deny');
+    expect(
+      (
+        await check(ToolNames.LSP, {
+          filePath: path.join(layout.workspace, 'src.ts'),
+        })
+      ).finalPermission,
+    ).toBe('allow');
   });
+
+  it.skipIf(skipOnWindows)(
+    'detects local symlinks pointing to network shares without probing the target',
+    () => {
+      const netLink = path.join(layout.workspace, 'net-share-link');
+      const uncLink = path.join(layout.workspace, 'unc-share-link');
+      fs.symlinkSync('/net/fileserver/share/report.txt', netLink);
+      fs.symlinkSync(String.raw`\\fileserver\share\report.txt`, uncLink);
+      expect(isNetworkReadPath(netLink)).toBe(true);
+      expect(isNetworkReadPath(uncLink)).toBe(true);
+      expect(isNetworkReadPath(layout.workspace)).toBe(false);
+    },
+  );
 
   it.skipIf(skipOnWindows)(
     'blocks a workspace link to an outside file',

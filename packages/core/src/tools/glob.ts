@@ -155,6 +155,18 @@ class GlobToolInvocation extends BaseToolInvocation<
    * searches require user confirmation.
    */
   override async getDefaultPermission(): Promise<PermissionDecision> {
+    // Patterns with parent traversal, absolute roots, or home prefixes can
+    // reach outside the workspace even when `path` is omitted or in-workspace.
+    const pattern = this.params.pattern;
+    if (
+      /(?:^|[/\\,{])(?:\.\.|\\\.\\\.|\[\.\]\[?\.\])(?:[/\\,}]|$)/.test(
+        pattern,
+      ) ||
+      path.isAbsolute(pattern) ||
+      pattern.startsWith('~')
+    ) {
+      return 'ask';
+    }
     if (!this.params.path) {
       return 'allow'; // Default workspace directory
     }

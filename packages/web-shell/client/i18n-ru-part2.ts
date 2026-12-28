@@ -204,7 +204,7 @@ export const RU_PART2: Record<
   'approval.explanationFailed': 'Не удалось объяснить',
   'approval.reExplain': 'Объяснить снова',
   'approval.autoMode.external_read':
-    'В автоматическом режиме чтение за пределами рабочей области требует ручного подтверждения.',
+    'В автоматическом режиме это чтение за пределами рабочей области требует ручного подтверждения.',
   'approval.autoMode.external_write':
     'В автоматическом режиме запись за пределами рабочей области требует ручного подтверждения.',
   'approval.autoMode.external_directory':

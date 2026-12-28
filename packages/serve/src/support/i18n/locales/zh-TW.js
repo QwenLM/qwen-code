@@ -9,8 +9,8 @@
 // then extensively hand-corrected for Taiwan vocabulary conventions.
 // This file is the authoritative source — do not overwrite with auto-generated output.
 export default {
-  'Reads outside the workspace require manual approval in AUTO mode.':
-    '在自動模式下，讀取工作區外的檔案需要手動核准。',
+  'This read outside the workspace requires manual approval in AUTO mode.':
+    '在自動模式下，此次讀取工作區外的檔案需要手動核准。',
   'Writes outside the workspace require manual approval in AUTO mode.':
     '在自動模式下，寫入工作區外的檔案需要手動核准。',
   'Commands outside the workspace require manual approval in AUTO mode.':

@@ -370,6 +370,13 @@ export const WORKSPACE_RESTRICTED_ROOT_SETTINGS = [
  */
 export const WORKSPACE_TIGHTEN_ONLY_SETTINGS = [
   {
+    section: 'permissions',
+    key: 'blockReadsOutsideWorkingDirectories',
+    // Only `true` turns the read boundary on; anything else leaves external
+    // reads governed by the approval mode.
+    strictness: (value: unknown): number => (value === true ? 1 : 0),
+  },
+  {
     section: 'tools',
     key: 'workflowNameOnly',
     // Only `true` turns the lock on; anything else leaves the model free to

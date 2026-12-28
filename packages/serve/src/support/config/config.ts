@@ -92,6 +92,7 @@ import type {
   Settings,
 } from '@qwen-code/settings/config/settings.js';
 import {
+  isWorkspaceOnlyApprovalMode,
   loadSettings,
   resolveToolMode,
   SettingScope,
@@ -1609,6 +1610,16 @@ export async function loadCliConfig(
     approvalMode = ApprovalMode.AUTO;
   }
 
+  // Whether an operator (CLI flag or User/System settings) explicitly selected
+  // the approval mode, as opposed to the built-in AUTO default or a repository's
+  // workspace settings.
+  const operatorApprovalModeRequested =
+    Boolean(argv.approvalMode || argv.yolo) ||
+    (!bareMode &&
+      !safeMode &&
+      Boolean(settings.tools?.approvalMode) &&
+      !isWorkspaceOnlyApprovalMode(settings));
+
   // Force approval mode to default if the folder is not trusted.
   if (
     !trustedFolder &&
@@ -2419,9 +2430,10 @@ export async function loadCliConfig(
       ask: mergedAsk.length > 0 ? mergedAsk : undefined,
       deny: mergedDeny.length > 0 ? mergedDeny : undefined,
       allowOnly: allowOnlyTools,
-      // A script that inherited AUTO never opted into reading external files.
+      // A script that inherited AUTO (or only got it from workspace settings)
+      // never opted into reading external files.
       requireExternalReadApprovalInAuto:
-        !interactive && !isAcpMode && !approvalModeRequested,
+        !interactive && !isAcpMode && !operatorApprovalModeRequested,
       blockReadsOutsideWorkingDirectories:
         settings.permissions?.blockReadsOutsideWorkingDirectories,
       autoMode:

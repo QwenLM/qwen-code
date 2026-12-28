@@ -508,7 +508,7 @@ Set `agents.defaultBackground` to `false` to run top-level regular subagents in 
 
 The permissions system provides fine-grained control over which tools can run, which require confirmation, and which are blocked.
 
-Set `permissions.blockReadsOutsideWorkingDirectories` to `true` to [block built-in reads and searches outside working directories](../features/auto-mode.md#reads-outside-the-working-directories) in every mode. It defaults to `false`. A block from any trusted settings scope takes precedence over allow rules.
+Set `permissions.blockReadsOutsideWorkingDirectories` to `true` to [block built-in reads, searches, and `lsp` lookups outside working directories](../features/auto-mode.md#reads-outside-the-working-directories) in every mode. It defaults to `false`. A block from any trusted settings scope takes precedence over allow rules and ignores workspace-supplied `context.includeDirectories`.
 
 **Decision priority (highest first): `deny` > `ask` > `allow` > _(default/interactive mode)_**
 

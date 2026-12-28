@@ -738,6 +738,21 @@ function normalizeLegacyToolMode(settings: Settings): Settings {
   return settings;
 }
 
+const workspaceOnlyApprovalModeTools = new WeakSet<
+  NonNullable<Settings['tools']>
+>();
+
+/**
+ * True when `tools.approvalMode` in a merged Settings object came solely from
+ * Workspace scope (not from User, System, or SystemDefaults).
+ */
+export function isWorkspaceOnlyApprovalMode(settings: Settings): boolean {
+  return (
+    settings.tools !== undefined &&
+    workspaceOnlyApprovalModeTools.has(settings.tools)
+  );
+}
+
 function mergeSettings(
   system: Settings,
   systemDefaults: Settings,
@@ -774,6 +789,8 @@ function mergeSettings(
     tagMcpServerScope(system, 'system'),
   ) as Settings;
   // A scope can tighten this boundary, but cannot lift another scope's block.
+  // When active, drop workspace-supplied context.includeDirectories so a
+  // repository cannot widen the allowed read roots past the operator's block.
   if (
     [systemDefaults, user, safeWorkspace, system].some(
       (scope) =>
@@ -784,6 +801,26 @@ function mergeSettings(
       ...merged.permissions,
       blockReadsOutsideWorkingDirectories: true,
     };
+    const operatorIncludeDirectories = Array.from(
+      new Set(
+        [systemDefaults, user, system].flatMap((scope) =>
+          Array.isArray(scope.context?.includeDirectories)
+            ? scope.context.includeDirectories
+            : [],
+        ),
+      ),
+    );
+    if (merged.context && typeof merged.context === 'object') {
+      if (operatorIncludeDirectories.length > 0) {
+        merged.context = {
+          ...merged.context,
+          includeDirectories: operatorIncludeDirectories,
+        };
+      } else {
+        const { includeDirectories: _dropped, ...restContext } = merged.context;
+        merged.context = restContext;
+      }
+    }
   }
   const operatorMem0 = [systemDefaults, user, system].reduce<
     NonNullable<Settings['memory']>['mem0'] | null
@@ -869,6 +906,17 @@ function mergeSettings(
         : {}),
       catalogRefresh: operatorCatalogRefresh,
     } as Settings['model'];
+  }
+  const hasOperatorApprovalMode = [systemDefaults, user, system].some(
+    (scope) => scope.tools?.approvalMode !== undefined,
+  );
+  if (
+    !hasOperatorApprovalMode &&
+    safeWorkspace.tools?.approvalMode !== undefined &&
+    merged.tools &&
+    typeof merged.tools === 'object'
+  ) {
+    workspaceOnlyApprovalModeTools.add(merged.tools);
   }
   return merged;
 }

@@ -3060,7 +3060,7 @@ const SETTINGS_SCHEMA = {
         requiresRestart: true,
         default: false,
         description:
-          'Block built-in file reads and searches outside working directories and trusted Qwen Code runtime directories in every approval mode.',
+          'Block built-in file reads, searches, and LSP file lookups outside working directories and trusted Qwen Code runtime directories in every approval mode.',
         showInDialog: false,
       },
       autoMode: {

@@ -2245,7 +2245,7 @@
           }
         },
         "blockReadsOutsideWorkingDirectories": {
-          "description": "Block built-in file reads and searches outside working directories and trusted Qwen Code runtime directories in every approval mode.",
+          "description": "Block built-in file reads, searches, and LSP file lookups outside working directories and trusted Qwen Code runtime directories in every approval mode.",
           "type": "boolean",
           "default": false
         },

@@ -1044,7 +1044,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'approval.changeQuestion': 'تطبيق هذا التغيير؟',
   'approval.launchAgentQuestion': 'تشغيل هذا الوكيل؟',
   'approval.autoMode.external_read':
-    'تتطلب القراءة خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
+    'تتطلب هذه القراءة خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
   'approval.autoMode.external_write':
     'تتطلب الكتابة خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
   'approval.autoMode.external_directory':

@@ -354,7 +354,7 @@ A `qwen -p` run without `--input-format stream-json` has nobody to ask, so a cal
 - **Subagents** start without a rule and always use the mode of the run, whatever their definition names. Each call of an in-process subagent is checked like a call of the main agent, while an external executor handles its own tool approvals. A definition with an external `executor`, `mcpServers` or `hooks` starts programs, so it needs a rule such as `Agent(name)`. Creating a Git worktree with `isolation: worktree` or launching in another worktree with `working_dir` also needs approval.
 - **Skills** load without a rule if they have neither `allowedTools` nor `hooks`. Others need a rule such as `Skill(name)`, and so do custom commands and MCP prompts that the model calls.
 - **Auto-Edit** approves file edits only. Web fetches and searches, reading files outside the workspace, scheduled tasks and messages to other agents need a rule, as in Ask Permissions.
-- With **Auto** selected by flag or setting, [ordinary local reads outside the workspace](./auto-mode.md#reads-outside-the-working-directories) run without a classifier call. If the run inherited Auto by default, those reads still need approval. Other eligible calls go to the classifier. **YOLO** approves calls subject to permission blocks.
+- With **Auto** selected by flag or operator setting (user or system `tools.approvalMode`), [ordinary local reads outside the workspace](./auto-mode.md#reads-outside-the-working-directories) run without a classifier call. If the run inherited Auto by default or only received it from workspace settings, those reads still need approval. Other eligible calls go to the classifier. **YOLO** approves calls subject to permission blocks.
 
 ### Tool schemas in small context windows
 

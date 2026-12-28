@@ -617,9 +617,29 @@ describe('evaluateAutoMode', () => {
   it('asks for protected external reads, writes, and external shell directories', async () => {
     for (const ctx of [
       onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.ssh/id_ed25519')),
+      onFile(
+        ToolNames.READ_FILE,
+        path.join(os.homedir(), '.qwen/settings.json'),
+      ),
+      onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.qwen/.env')),
+      onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.zsh_history')),
+      onFile(
+        ToolNames.READ_FILE,
+        path.join(os.homedir(), '.config/git/credentials'),
+      ),
+      onFile(
+        ToolNames.READ_FILE,
+        path.join(os.homedir(), '.config/gcloud/credentials.db'),
+      ),
+      onFile(
+        ToolNames.READ_FILE,
+        path.join(os.homedir(), '.claude/.credentials.json'),
+      ),
+      onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.codex/auth.json')),
       onFile(ToolNames.ZOOM_IMAGE, path.join(os.homedir(), '.ssh/image.png')),
       onFile(ToolNames.GREP, path.join(os.homedir(), '.aws')),
       onFile(ToolNames.GREP, os.homedir()),
+      onFile(ToolNames.GREP, path.join(os.homedir(), '.config')),
       onFile(ToolNames.GREP, path.join(os.homedir(), '.config/gh')),
       onFile(ToolNames.GREP, path.join(os.homedir(), '.docker')),
       onFile(ToolNames.GLOB, path.join(os.homedir(), '.ssh')),
@@ -657,12 +677,17 @@ describe('evaluateAutoMode', () => {
 
   it('keeps every external boundary when session access resolves false', async () => {
     const access = { hasSessionAccess: vi.fn(async () => false) };
+    const implicitHeadless = Object.assign(makeConfig([PROJECT]), {
+      requireExternalReadApprovalInAuto: true,
+    });
     const shell = { toolName: ToolNames.SHELL, cwd: '/other' };
+    expect(
+      await evaluate(onFile(ToolNames.READ_FILE, '/other/report.txt'), {
+        ...access,
+        config: implicitHeadless,
+      }),
+    ).toEqual({ via: 'fallback', reason: 'external_read' });
     for (const [ctx, reason] of [
-      [
-        onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.netrc')),
-        'external_read',
-      ],
       [onFile(ToolNames.WRITE_FILE, '/other/a'), 'external_write'],
       [shell, 'external_directory'],
       [{ ...shell, command: 'npm test' }, 'external_directory'],
@@ -670,6 +695,25 @@ describe('evaluateAutoMode', () => {
       expect(await evaluate(ctx, access)).toEqual({ via: 'fallback', reason });
     }
     expect(access.hasSessionAccess).toHaveBeenCalledTimes(4);
+    expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it('never lets session grants bypass protected external reads', async () => {
+    const access = { hasSessionAccess: vi.fn(async () => true) };
+    for (const ctx of [
+      onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.netrc')),
+      onFile(
+        ToolNames.READ_FILE,
+        path.join(os.homedir(), '.qwen/settings.json'),
+      ),
+      onFile(ToolNames.GREP, os.homedir()),
+    ]) {
+      expect(await evaluate(ctx, access)).toEqual({
+        via: 'fallback',
+        reason: 'external_read',
+      });
+    }
+    expect(access.hasSessionAccess).not.toHaveBeenCalled();
     expect(classifyAction).not.toHaveBeenCalled();
   });
 
@@ -1147,7 +1191,7 @@ describe('applyAutoModeDecision', () => {
       kind: 'fallback',
       reason: 'external_read',
       message:
-        'Reads outside the workspace require manual approval in AUTO mode.',
+        'This read outside the workspace requires manual approval in AUTO mode.',
     });
     expect(
       apply(

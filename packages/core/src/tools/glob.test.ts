@@ -1106,6 +1106,21 @@ describe('GlobTool', () => {
         .getDefaultPermission();
       expect(permission).toBe('ask');
     });
+
+    it.each([
+      '../.ssh/*',
+      '{**/*.ts,../web/*}',
+      '[.][.]/web/secret.txt',
+      '~/secret/*',
+    ])(
+      'should return ask for escaping pattern without path: %s',
+      async (pattern) => {
+        const permission = await globTool
+          .build({ pattern })
+          .getDefaultPermission();
+        expect(permission).toBe('ask');
+      },
+    );
   });
 });
 

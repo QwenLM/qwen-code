@@ -7,8 +7,8 @@
 // Traduccions en català per al CLI de Qwen Code per Jordi Mas i Hernàndez <jmas@softcatala.org>
 
 export default {
-  'Reads outside the workspace require manual approval in AUTO mode.':
-    'En mode automàtic, llegir fora de l’espai de treball requereix aprovació manual.',
+  'This read outside the workspace requires manual approval in AUTO mode.':
+    'En mode automàtic, aquesta lectura fora de l’espai de treball requereix aprovació manual.',
   'Writes outside the workspace require manual approval in AUTO mode.':
     'En mode automàtic, escriure fora de l’espai de treball requereix aprovació manual.',
   'Commands outside the workspace require manual approval in AUTO mode.':

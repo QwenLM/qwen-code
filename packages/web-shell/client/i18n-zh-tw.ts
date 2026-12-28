@@ -1254,7 +1254,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'approval.explanationFailed': '解釋失敗',
   'approval.reExplain': '重新解釋',
   'approval.autoMode.external_read':
-    '在自動模式下，讀取工作區外的檔案需要手動核准。',
+    '在自動模式下，此次讀取工作區外的檔案需要手動核准。',
   'approval.autoMode.external_write':
     '在自動模式下，寫入工作區外的檔案需要手動核准。',
   'approval.autoMode.external_directory':

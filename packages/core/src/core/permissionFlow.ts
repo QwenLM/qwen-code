@@ -19,6 +19,7 @@
  * `invocation.getConfirmationDetails()`.
  */
 
+import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import type { AnyToolInvocation } from '../tools/tools.js';
 import type { Config } from '../config/config.js';
@@ -28,6 +29,7 @@ import {
   getFileReadDefaultPermission,
   isNetworkReadPath,
 } from '../tools/file-read-permission.js';
+import { resolvePath } from '../utils/paths.js';
 import {
   canUsePlanFullAccess,
   getPlanExecutionPolicy,
@@ -181,6 +183,33 @@ export interface PermissionFlowResult {
  *   returns something other than the standard values (e.g. an edge case
  *   in the tool's getDefaultPermission implementation).
  */
+function resolveLspReadPath(
+  toolParams: Record<string, unknown>,
+  targetDir: string,
+): string | undefined {
+  const callHierarchyItem = toolParams['callHierarchyItem'] as
+    | { uri?: unknown }
+    | undefined;
+  const raw =
+    typeof toolParams['filePath'] === 'string' && toolParams['filePath']
+      ? toolParams['filePath']
+      : typeof callHierarchyItem?.uri === 'string' && callHierarchyItem.uri
+        ? callHierarchyItem.uri
+        : undefined;
+  if (!raw) return undefined;
+  if (raw.startsWith('file://')) {
+    try {
+      return fileURLToPath(raw);
+    } catch {
+      return undefined;
+    }
+  }
+  if (/^\\\\/.test(raw) || /^\\\?\?\\UNC\\/i.test(raw)) {
+    return raw;
+  }
+  return raw.includes('://') ? undefined : resolvePath(targetDir, raw);
+}
+
 export async function evaluatePermissionFlow(
   config: Config,
   invocation: AnyToolInvocation,
@@ -204,16 +233,22 @@ export async function evaluatePermissionFlow(
 
   // ── L4: PermissionManager override ──────────────────────────────────
   const pm = config.getPermissionManager?.();
+  const matchParams = invocation.getPermissionMatchParams?.() ?? toolParams;
+  const targetDir = config.getTargetDir?.() ?? '';
   const pmCtx = buildPermissionCheckContext(
     toolName,
     // Some tools scope their rules by values derived during the L3 check.
-    invocation.getPermissionMatchParams?.() ?? toolParams,
-    config.getTargetDir?.() ?? '',
+    matchParams,
+    targetDir,
     invocation.permissionAliases,
     invocation.mcpIdentity,
   );
   const readPath =
-    readTool && !invocation.mcpIdentity ? pmCtx.filePath : undefined;
+    readTool && !invocation.mcpIdentity
+      ? pmCtx.filePath
+      : toolName === ToolNames.LSP && !invocation.mcpIdentity
+        ? resolveLspReadPath(matchParams, targetDir)
+        : undefined;
   // Check the canonical target even when the host supplies file IO or a tool
   // would allow the lexical path. No rule or approval mode can lift this block.
   if (
@@ -253,7 +288,7 @@ export async function evaluatePermissionFlow(
   const requiresUserInteraction =
     invocation.requiresUserInteraction?.() === true ||
     (!!readPath &&
-      config.getApprovalMode?.() === ApprovalMode.AUTO &&
+      config.getApprovalMode?.() !== ApprovalMode.YOLO &&
       isNetworkReadPath(readPath));
   const effectivePermission =
     requiresUserInteraction && finalPermission !== 'deny'

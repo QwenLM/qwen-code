@@ -108,15 +108,18 @@ only. Editing the report or running a command there still needs approval.
 
 - In an interactive or ACP session, this applies whenever Auto is active.
   With `-p`, piped input, or stream-JSON input, select Auto explicitly with
-  `--approval-mode auto` or `tools.approvalMode`. When a script inherits Auto
-  by default, external reads still need approval. A one-shot run declines
-  calls that require a prompt.
+  `--approval-mode auto` or `tools.approvalMode` in user or system settings
+  (a repository's workspace `tools.approvalMode` does not lift this guard).
+  When a script inherits Auto by default, external reads still need approval.
+  A one-shot run declines calls that require a prompt.
 - Matching `permissions.ask` and `permissions.deny` rules still apply. For
   example, `"Read(~/Documents/**)"` in `permissions.ask` prompts for reads
   under Documents. Without prior approval, external targets such as
-  `~/.ssh`, `~/.aws`, the home directory itself, filesystem roots, and `/proc`
-  still require confirmation. Checks include symlink targets. Network paths
-  such as `/net` and UNC shares prompt even with an allow rule.
+  `~/.ssh`, `~/.aws`, `~/.qwen` outside Qwen's managed read roots (including
+  `settings.json`), shell history files, the home directory itself, filesystem
+  roots, and `/proc` still require confirmation. Checks include symlink
+  targets. Network paths such as `/net` and UNC shares prompt in every
+  non-YOLO mode even with an allow rule.
 
 To block external reads in every mode, including YOLO, set this in
 `~/.qwen/settings.json` and restart the session:
@@ -130,10 +133,12 @@ To block external reads in every mode, including YOLO, set this in
 ```
 
 The block takes precedence over allow rules. A `true` value in any loaded,
-trusted scope wins. Add another working directory with `--include-directories`
-to include its files. Qwen Code's own file read roots, such as installed
-skills, saved plans, and runtime outputs, stay available. This setting covers
-the five built-in file tools. Shell commands, hooks, and MCP servers have
+trusted scope wins, and workspace-supplied `context.includeDirectories` are
+ignored while the block is active. Add another working directory with
+`--include-directories` or user/system `context.includeDirectories` to include
+its files. Qwen Code's own file read roots, such as installed skills, saved
+plans, and runtime outputs, stay available. This setting covers the five
+built-in file tools and `lsp`. Shell commands, hooks, and MCP servers have
 separate permissions.
 
 ## Hard rules still win

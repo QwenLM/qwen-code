@@ -1615,6 +1615,27 @@ function isReadOperation(op: ShellOperation): boolean {
   );
 }
 
+const PROTECTED_EXTERNAL_READ_HOME_DIRS = [
+  '.config/gh',
+  '.config/gcloud',
+  '.docker',
+  '.claude',
+  '.codex',
+  'library/keychains',
+];
+
+const PROTECTED_EXTERNAL_READ_HOME_FILES = [
+  '.config/git/credentials',
+  '.env',
+  '.env.local',
+  '.bash_history',
+  '.zsh_history',
+  '.sh_history',
+  '.fish_history',
+  '.local/share/fish/fish_history',
+  '.claude.json',
+];
+
 /** A search of a credential's parent can return the same bytes as a direct read. */
 export function isProtectedExternalRead(
   filePath: string,
@@ -1622,27 +1643,47 @@ export function isProtectedExternalRead(
 ): boolean {
   const recursive = toolName === ToolNames.GREP || toolName === ToolNames.GLOB;
   const homes = getCanonicalHomes();
-  return getCanonicalPathAliases(path.resolve(filePath)).some((target) => {
-    if (
-      isSensitiveCredentialPath(target) ||
-      /^(?:[a-z]:)?\/$/i.test(target) ||
-      /^\/(?:proc|sys|dev)(?:\/|$)/.test(target) ||
-      homes.some((home) => isSameOrAncestor(target, home))
-    )
-      return true;
-    if (!recursive) return false;
-    return (
-      target === '/etc' ||
-      getCanonicalPathAliases(Storage.getGlobalQwenDir()).some((root) =>
-        isSameOrAncestor(target, root),
-      ) ||
-      homes.some((home) =>
-        HOME_CREDENTIAL_FILES.some((file) =>
-          isSameOrAncestor(target, path.posix.join(home, file)),
-        ),
+  const qwenRoots = getCanonicalPathAliases(Storage.getGlobalQwenDir());
+  return getCanonicalPathAliases(path.resolve(expandHomePrefix(filePath))).some(
+    (target) => {
+      const targetLower = target.toLowerCase();
+      if (
+        isSensitiveCredentialPath(target) ||
+        targetLower === '/etc/gshadow' ||
+        targetLower === '/etc/master.passwd' ||
+        /^(?:[a-z]:)?\/$/i.test(target) ||
+        /^\/(?:proc|sys|dev)(?:\/|$)/.test(target) ||
+        homes.some((home) => isSameOrAncestor(target, home)) ||
+        qwenRoots.some((root) => isSameOrAncestor(root, target)) ||
+        homes.some((home) => {
+          const prefix = `${home.toLowerCase()}/`;
+          if (!targetLower.startsWith(prefix)) return false;
+          const rel = targetLower.slice(prefix.length);
+          return (
+            PROTECTED_EXTERNAL_READ_HOME_DIRS.some(
+              (dir) => rel === dir || rel.startsWith(`${dir}/`),
+            ) || PROTECTED_EXTERNAL_READ_HOME_FILES.includes(rel)
+          );
+        })
       )
-    );
-  });
+        return true;
+      if (!recursive) return false;
+      return (
+        target === '/etc' ||
+        qwenRoots.some((root) => isSameOrAncestor(target, root)) ||
+        homes.some((home) => {
+          const homeLower = home.toLowerCase();
+          return [
+            ...HOME_CREDENTIAL_FILES,
+            ...PROTECTED_EXTERNAL_READ_HOME_DIRS,
+            ...PROTECTED_EXTERNAL_READ_HOME_FILES,
+          ].some((entry) =>
+            isSameOrAncestor(targetLower, path.posix.join(homeLower, entry)),
+          );
+        })
+      );
+    },
+  );
 }
 
 function isSensitiveReadOperation(op: ShellOperation): boolean {

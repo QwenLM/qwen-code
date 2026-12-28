@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
 import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
@@ -11,12 +12,72 @@ import { isAnyAutoMemPath } from '../memory/paths.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import { isSubpaths, realpathNearestExisting } from '../utils/paths.js';
 
+function isNetworkPathSpelling(filePath: string): boolean {
+  // Windows UNC paths (\\server\share, \\?\UNC\..., NT \??\UNC\..., or
+  // //server/share on win32) and POSIX /net automount paths.
+  if (
+    /^\\\\/.test(filePath) ||
+    /^\\\?\?\\UNC\\/i.test(filePath) ||
+    /^\/net(?:\/|$)/.test(filePath)
+  ) {
+    return true;
+  }
+  return process.platform === 'win32' && /^\/\//.test(filePath);
+}
+
+function followFirstLocalSymlink(absPath: string): string | null {
+  const { root } = path.parse(absPath);
+  const segments = absPath
+    .slice(root.length)
+    .split(/[\\/]+/)
+    .filter(Boolean);
+  let prefix = root;
+  for (let i = 0; i < segments.length; i++) {
+    prefix = path.join(prefix, segments[i]!);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(prefix);
+    } catch {
+      return null;
+    }
+    if (stat.isSymbolicLink()) {
+      let target: string;
+      try {
+        target = fs.readlinkSync(prefix);
+      } catch {
+        return null;
+      }
+      if (isNetworkPathSpelling(target)) {
+        return target;
+      }
+      const base = path.isAbsolute(target)
+        ? target
+        : path.resolve(path.dirname(prefix), target);
+      const rest = segments.slice(i + 1);
+      return rest.length > 0 ? path.join(base, ...rest) : base;
+    }
+  }
+  return null;
+}
+
 export function isNetworkReadPath(filePath: string): boolean {
-  // Check UNC spelling before resolving a path can collapse its leading slashes.
-  const network = /^(?:[\\/]{2}|\\\?\?\\UNC\\|\/net(?:\/|$))/i;
-  return (
-    network.test(filePath) || network.test(realpathNearestExisting(filePath))
-  );
+  // Check raw spelling before resolving so leading UNC slashes cannot collapse
+  // and Windows never probes a UNC target via stat/realpath.
+  if (isNetworkPathSpelling(filePath)) {
+    return true;
+  }
+  let current = path.resolve(filePath);
+  for (let hop = 0; hop < 40; hop++) {
+    const next = followFirstLocalSymlink(current);
+    if (next === null) {
+      return false;
+    }
+    if (isNetworkPathSpelling(next)) {
+      return true;
+    }
+    current = path.resolve(next);
+  }
+  return false;
 }
 
 export function getFileReadDefaultPermission(
