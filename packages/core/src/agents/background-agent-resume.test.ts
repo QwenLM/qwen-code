@@ -2222,6 +2222,36 @@ describe('BackgroundAgentResumeService', () => {
     },
   );
 
+  it.each([false, true])(
+    'uses the terminal background approval listener when resuming a fork (available: %s)',
+    async (hasApprovalListener) => {
+      const agentId = 'fork-resume-approval';
+      seedResumableForkTask('session-1', agentId);
+      if (hasApprovalListener) registry.setApprovalChangeCallback(vi.fn());
+      const bridge = vi.spyOn(registry, 'bridgeApprovalEvents');
+      const create = vi
+        .spyOn(AgentHeadless, 'create')
+        .mockResolvedValue(stubSubagent() as unknown as AgentHeadless);
+      const { service, config } = createService({
+        currentForkRuntime: {
+          systemInstruction: 'Current parent prompt',
+          advertisedTools: [{ name: 'Read' }],
+        },
+      });
+      config.isInteractive = () => true;
+      config.getExperimentalZedIntegration = () => false;
+      expect(
+        await service.resumeBackgroundAgent(agentId, 'continue'),
+      ).toBeDefined();
+      expect(create.mock.calls[0][1].getShouldAvoidPermissionPrompts()).toBe(
+        !hasApprovalListener,
+      );
+      expect(bridge).toHaveBeenCalledTimes(hasApprovalListener ? 1 : 0);
+      await waitForStatus(agentId, 'completed');
+      create.mockRestore();
+    },
+  );
+
   it('restores the persisted disallowedTools blocklist on fork resume', async () => {
     // R29-1: the launch sidecar persisted only executionAllowedTools, so a
     // backgrounded fork resumed with its mcp__* allowlist but without the

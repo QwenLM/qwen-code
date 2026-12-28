@@ -697,6 +697,19 @@ export async function createApprovalModeOverride(
   }
 }
 
+export function shouldBubbleBackgroundApproval(
+  config: Config,
+  subagentConfig: SubagentConfig | undefined,
+  isFork: boolean,
+): boolean {
+  return (
+    subagentConfig?.approvalMode === BUBBLE_APPROVAL_MODE &&
+    config.isInteractive() &&
+    // An unanswered fork prompt holds the slots that other Agent calls need.
+    (!isFork || config.getBackgroundTaskRegistry().hasApprovalChangeCallback())
+  );
+}
+
 /**
  * Stamps a background agent's prompt-avoidance policy onto its per-launch /
  * per-resume override config. Background agents have no inline UI, so their
@@ -3867,11 +3880,9 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           runWithAgentContext(hookOpts.agentId, run, depth),
         );
 
-      const shouldBubble = Boolean(
+      const shouldBubble =
         shouldRunInBackground &&
-          subagentConfig.approvalMode === BUBBLE_APPROVAL_MODE &&
-          this.config.isInteractive(),
-      );
+        shouldBubbleBackgroundApproval(this.config, subagentConfig, isFork);
       if (shouldRunInBackground) {
         stampBackgroundPromptPolicy(agentConfig, shouldBubble);
       }

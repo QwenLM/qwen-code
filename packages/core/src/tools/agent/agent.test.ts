@@ -198,6 +198,7 @@ const emitterCore = () => ({
 const baseRegistry = () => ({
   assertCanStartBackgroundAgent: vi.fn(),
   canStartBackgroundAgent: vi.fn().mockReturnValue(true),
+  hasApprovalChangeCallback: vi.fn().mockReturnValue(false),
   tryReserveBackgroundSlot: vi
     .fn()
     .mockReturnValue({ id: Symbol('background-slot') }),
@@ -357,7 +358,6 @@ describe('AgentTool', () => {
       queueMessage: vi.fn(),
       // agent.ts later calls the returned unsubscribe; vi.fn() would throw.
       bridgeApprovalEvents: vi.fn().mockReturnValue(vi.fn()),
-      hasApprovalChangeCallback: vi.fn().mockReturnValue(false),
       assertCanStartBackgroundAgent: vi.fn(),
     };
     const stubMonitorRegistry = {
@@ -4210,14 +4210,17 @@ describe('AgentTool', () => {
     });
 
     it.each([
-      ['non-interactive', false, false],
-      ['non-interactive', false, undefined],
-      ['interactive', true, false],
-      ['interactive', true, undefined],
-    ])(
+      ['non-interactive', false, false, false, false],
+      ['non-interactive', false, false, undefined, false],
+      ['terminal with approvals', true, true, false, false],
+      ['terminal with approvals', true, true, undefined, false],
+      ['terminal without approvals', true, false, undefined, false],
+      ['ACP without background approvals', true, false, undefined, true],
+    ] as const)(
       'runs a fork of a %s session in the background',
-      async (_, interactive, run_in_background) => {
+      async (_, interactive, hasApprovalListener, run_in_background, acp) => {
         vi.mocked(config.isInteractive).mockReturnValue(interactive);
+        vi.mocked(config.getExperimentalZedIntegration).mockReturnValue(acp);
         vi.mocked(config.getAgentsSettings).mockReturnValue({
           defaultBackground: false,
         });
@@ -4233,6 +4236,9 @@ describe('AgentTool', () => {
           ...chatWith({}),
         });
         const stubRegistry = config.getBackgroundTaskRegistry();
+        vi.mocked(stubRegistry.hasApprovalChangeCallback).mockReturnValue(
+          hasApprovalListener,
+        );
 
         const result = await runFork(
           forkParams('fork task', { run_in_background }),
@@ -4250,7 +4256,10 @@ describe('AgentTool', () => {
         );
         const lastCreate = vi.mocked(AgentHeadless.create).mock.calls.at(-1)!;
         expect(lastCreate[1].getShouldAvoidPermissionPrompts()).toBe(
-          !interactive,
+          !hasApprovalListener,
+        );
+        expect(stubRegistry.bridgeApprovalEvents).toHaveBeenCalledTimes(
+          hasApprovalListener ? 1 : 0,
         );
         expect(JSON.stringify(lastCreate[2])).toContain('FORK7348_PARENT_7XQ9');
 
