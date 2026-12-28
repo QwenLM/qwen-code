@@ -15,12 +15,14 @@ Personal Workers bind workspaces to nodes. CI needs replaceable capacity, not re
 
 ## Operational constraints
 
-Within one Gateway database the first enable permanently pairs one node with one repository/pool ID. Drain and revocation do not release this identity: a disconnected manager may still be cleaning up. Use a new ID and a new pairing for replacements. Never clone a device configuration. Reports expire after 30 seconds; enabling requires the current revision. Token rotation, changes to labels, repository, pool or slots invalidate approval. A manager reporting `running` is not proof of an idle GitHub runner.
+Within each Gateway tenant the first enable permanently pairs one node with one repository/pool ID. Drain and revocation retain this binding because a disconnected manager may still be cleaning up. Use a new ID and a new pairing for replacements. Never clone a device configuration. Reports expire after 30 seconds. Enabling requires the current revision. Token rotation and changes to labels, repository, pool or slots invalidate approval. A manager reporting `running` does not guarantee an idle GitHub runner.
+
+Different tenants can use the same repository and pool ID. GitHub has no Gateway tenant boundary, so fleet managers derive a stable physical pool name from the paired node ID, repository and pool ID. Docker labels and GitHub registration names use that name to keep orphan recovery local to the pairing. Reports retain the configured pool ID.
 
 Recovery checks all existing slots in the pool, including those above a reduced limit. Only provisioning uses the new limit. Hosts can report up to 100 labels.
 
-For the smoke job configure `self-hosted`, `Linux`, `qwen-managed` labels on dedicated hosts with Node.js 22 or newer in the runner image. See [operator instructions](../../scripts/ci/ephemeral-runner/README.md#optional-managed-fleet-local-execution-host). Open Local service status in managed-only mode. Manual refresh also discovers hosts after an empty or failed first load.
+For the smoke job configure `self-hosted`, `Linux`, `qwen-managed` labels on dedicated hosts with Node.js 22 or newer in the runner image. See [operator instructions](../../scripts/ci/ephemeral-runner/README.md#optional-managed-fleet-local-execution-host). Open Local service status in managed-only mode. The host list follows the five-second refresh cycle and Pause/Resume controls. Manual refresh also discovers hosts after an empty or failed first load.
 
 ## Acceptance
 
-Verify independent nodes, denied cross-owner updates, restart persistence, stale reports, drain and resume, manager cleanup and a manual GitHub run. Check existing workers without reports remain unchanged. Resource reports are advisory, not reservations.
+Verify independent nodes, denied cross-owner updates, restart persistence, stale reports, drain and resume, manager cleanup and a manual GitHub run. Verify that two tenants can enable identically named pools and that recovery preserves the other pairing's offline registrations. Check existing workers without reports remain unchanged. Resource reports are advisory, not reservations.

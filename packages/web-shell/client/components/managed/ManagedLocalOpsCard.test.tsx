@@ -727,11 +727,18 @@ describe('ManagedLocalOpsCard', () => {
           },
         },
       });
+      let nodeReads = 0;
       const request = vi.fn(async (path: string) => {
-        if (
-          path === '/managed/local/worker' ||
-          path === '/v1/personal-workers/nodes'
-        )
+        if (path === '/v1/personal-workers/nodes') {
+          nodeReads++;
+          return Response.json({
+            nodes:
+              nodeReads === 1
+                ? []
+                : [{ nodeId: 'ci', fleet: { enabled: true } }],
+          });
+        }
+        if (path === '/managed/local/worker')
           return new Response(null, { status: 404 });
         fetchCalls += 1;
         return new Response(JSON.stringify(degradedPayload), {
@@ -792,10 +799,14 @@ describe('ManagedLocalOpsCard', () => {
       expect(copyBtn.textContent).toBe('Copied');
 
       // 5s interval polls silently while visible.
+      expect(nodeReads).toBe(1);
+      expect(container.textContent).not.toContain('GitHub Actions');
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
       expect(fetchCalls).toBe(2);
+      expect(nodeReads).toBe(2);
+      expect(container.textContent).toContain('Report expired');
 
       // Hidden document suppresses timer polls; returning to visible triggers a catch-up poll.
       docHidden = true;
@@ -823,12 +834,14 @@ describe('ManagedLocalOpsCard', () => {
         await vi.advanceTimersByTimeAsync(15_000);
       });
       expect(fetchCalls).toBe(3);
+      expect(nodeReads).toBe(3);
 
       // Resuming immediately catches up and restarts the 5s timer.
       await act(async () => {
         pauseBtn.click();
       });
       expect(fetchCalls).toBe(4);
+      expect(nodeReads).toBe(4);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });

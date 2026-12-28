@@ -321,6 +321,7 @@ function ManagedLocalOpsCardBody({
       request={requester}
       fleetOnly
       refreshKey={fleetRefreshKey}
+      pollKey={standalonePollKey}
     />
   ) : null;
   if (unavailable) return fleet;

@@ -44,7 +44,8 @@ export async function runFleet(
   const { repo, poolId, labels, slots, stateDir } = config;
   if (config.dockerHost !== undefined)
     throw new Error('Fleet requires local Docker');
-  let manager = makeManager(config);
+  const newManager = () => makeManager(config, { fleetNodeId: worker.nodeId });
+  let manager = newManager();
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   if (signal.aborted) return;
   let state = 'draining';
@@ -58,7 +59,7 @@ export async function runFleet(
       state = 'stopped';
     } catch (error) {
       console.error('fleet: cleanup failed; remaining in drain', error.message);
-      manager = makeManager(config);
+      manager = newManager();
     }
     completion = undefined;
   }
@@ -77,9 +78,10 @@ export async function runFleet(
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
       const reported = state;
       let enabled = false;
-      let status;
+      let failure;
       try {
         const { bavail, bsize } = await statfs(stateDir);
+        failure = 'transport or invalid response';
         deadline.throwIfAborted();
         const response = await request(url, {
           method: 'POST',
@@ -100,21 +102,19 @@ export async function runFleet(
           }),
         });
         if (!response.ok) {
-          status = response.status;
+          failure = `HTTP ${response.status}`;
           void response.body?.cancel().catch(() => {});
           throw new Error();
         }
         const reply = await response.json();
         if (typeof reply?.enabled !== 'boolean') throw new Error();
         enabled = reply.enabled;
-      } catch {
+      } catch (error) {
         if (!signal.aborted) {
-          const reason = status
-            ? `HTTP ${status}`
-            : deadline.aborted
-              ? 'timeout'
-              : 'transport or invalid response';
-          console.error(`fleet: report failed (${reason}); disabling runners`);
+          if (!failure)
+            failure = `disk check failed (${error?.code ?? 'unknown'})`;
+          else if (deadline.aborted) failure = 'timeout';
+          console.error(`fleet: report failed (${failure}); disabling runners`);
         }
       }
       if (!enabled || deadline.aborted) drain();
@@ -128,7 +128,7 @@ export async function runFleet(
           .finally(() => {
             clearTimeout(lease);
             state = 'draining';
-            manager = makeManager(config);
+            manager = newManager();
             return reconcile();
           });
       }
