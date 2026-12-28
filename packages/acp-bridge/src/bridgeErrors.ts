@@ -840,6 +840,24 @@ export class BranchWhilePromptActiveError extends Error {
     this.name = 'BranchWhilePromptActiveError';
     this.sessionId = sessionId;
   }
+
+  static forState(
+    sessionId: string,
+    state: {
+      checkoutSideRequestCount: number;
+      pendingPromptCount: number;
+      promptActive: boolean;
+      backgroundTurn?: unknown;
+    },
+  ): BranchWhilePromptActiveError {
+    return new BranchWhilePromptActiveError(
+      sessionId,
+      state.checkoutSideRequestCount > 0 &&
+        state.pendingPromptCount === 0 &&
+        !state.promptActive &&
+        !state.backgroundTurn,
+    );
+  }
 }
 
 export class CdWhilePromptActiveError extends Error {
