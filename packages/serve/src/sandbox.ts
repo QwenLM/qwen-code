@@ -8,6 +8,8 @@ import { exec, execSync, spawn, type ChildProcess } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
+import { Writable, type Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { quote, parse } from 'shell-quote';
 import {
   getUserSettingsDir,
@@ -270,6 +272,8 @@ export interface StartSandboxOptions {
    * cannot see.
    */
   forwardStdin?: boolean;
+  /** Relay headless Docker output through pipes owned by this launcher. */
+  forwardOutput?: boolean;
 }
 
 function shouldForwardSandboxStdin(options?: StartSandboxOptions): boolean {
@@ -299,6 +303,34 @@ function attachSandboxStdinForwarder(child: ChildProcess): () => void {
     process.stdin.unpipe(childStdin);
     process.stdin.pause();
   };
+}
+
+async function relaySandboxOutput(source: Readable, output: Writable) {
+  const relay = new Writable({
+    write(chunk: Buffer, _encoding, callback) {
+      output.write(chunk, (error) => {
+        // Writable reports errors to the callback before emitting 'error'.
+        if (error) setImmediate(callback, error);
+        else callback();
+      });
+    },
+  });
+  const onOutputError = (error: Error) => {
+    relay.destroy(error);
+  };
+  output.on('error', onOutputError);
+  try {
+    await pipeline(source, relay);
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      (error as NodeJS.ErrnoException).code !== 'EPIPE'
+    ) {
+      throw error;
+    }
+  } finally {
+    output.off('error', onOutputError);
+  }
 }
 
 export async function start_sandbox(
@@ -1076,18 +1108,41 @@ export async function start_sandbox(
   // spawn child and let it inherit stdio (or forward stdin when Node's
   // Readable stream has already read/buffered fd 0, e.g. standby bind).
   const forwardStdin = shouldForwardSandboxStdin(options);
+  const forwardOutput =
+    options?.forwardOutput === true &&
+    config.command === 'docker' &&
+    process.platform !== 'win32' &&
+    !process.stdin.isTTY &&
+    !process.stdout.isTTY;
   if (!forwardStdin) {
     process.stdin.pause();
   }
   sandboxProcess = spawn(config.command, args, {
-    stdio: forwardStdin ? ['pipe', 'inherit', 'inherit'] : 'inherit',
+    // Docker copies both streams over one connection. On launcher exit, a
+    // blocked write to either pipe can fail and release that connection.
+    stdio:
+      forwardStdin || forwardOutput
+        ? [
+            forwardStdin ? 'pipe' : 'inherit',
+            forwardOutput ? 'pipe' : 'inherit',
+            forwardOutput ? 'pipe' : 'inherit',
+          ]
+        : 'inherit',
     ...(childEnv ? { env: { ...process.env, ...childEnv } } : {}),
   });
   const detachStdinForwarder = forwardStdin
     ? attachSandboxStdinForwarder(sandboxProcess)
     : undefined;
+  const stdoutRelayed =
+    forwardOutput && sandboxProcess.stdout
+      ? relaySandboxOutput(sandboxProcess.stdout, process.stdout)
+      : undefined;
+  const stderrRelayed =
+    forwardOutput && sandboxProcess.stderr
+      ? relaySandboxOutput(sandboxProcess.stderr, process.stderr)
+      : undefined;
 
-  return new Promise<number>((resolve, reject) => {
+  const closed = new Promise<number>((resolve, reject) => {
     sandboxProcess.on('error', (err) => {
       detachStdinForwarder?.();
       writeStderrLine(`Sandbox process error: ${err}`);
@@ -1108,6 +1163,8 @@ export async function start_sandbox(
       resolve(code ?? 1);
     });
   });
+  const [code] = await Promise.all([closed, stdoutRelayed, stderrRelayed]);
+  return code;
 }
 
 // Helper functions to ensure sandbox image is present

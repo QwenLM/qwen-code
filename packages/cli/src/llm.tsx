@@ -906,6 +906,13 @@ export async function main() {
         process.env[MODEL_CATALOG_REFRESH_ENV] = 'off';
       }
 
+      const sandboxStdioOptions = standbyBind
+        ? { forwardStdin: true }
+        : sandboxConfig.command === 'docker' &&
+            !isAcpMode &&
+            !isInteractiveInvocation(argv)
+          ? { forwardOutput: true }
+          : undefined;
       await relaunchOnExitCode(
         () =>
           start_sandbox(
@@ -914,7 +921,7 @@ export async function main() {
             partialConfig,
             sandboxArgs,
             privateAcpChildEnv,
-            standbyBind ? { forwardStdin: true } : undefined,
+            sandboxStdioOptions,
           ),
         {
           onUpdateRelaunch,
@@ -1793,9 +1800,9 @@ export async function main() {
         nonInteractiveConfig,
         settings,
       );
-      let stoppedBySignal: boolean;
+      let stopped: boolean;
       try {
-        stoppedBySignal = await runNonInteractiveStreamJson(
+        stopped = await runNonInteractiveStreamJson(
           nonInteractiveConfig,
           trimmedInput.length > 0 ? trimmedInput : '',
           settings,
@@ -1803,7 +1810,7 @@ export async function main() {
       } finally {
         await runExitCleanup();
       }
-      await flushStdout(stoppedBySignal ? STOPPED_FLUSH_LIMIT_MS : undefined);
+      await flushStdout(stopped ? STOPPED_FLUSH_LIMIT_MS : undefined);
       // `runNonInteractiveStreamJson` doesn't return an explicit exit
       // code yet, so a cleanup task that mutates `process.exitCode`
       // could clobber a non-zero failure signal. This is currently safe

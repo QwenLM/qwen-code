@@ -2897,7 +2897,7 @@ describe('llm.tsx main function', () => {
     }
   });
 
-  it('passes host update capability into a container sandbox', async () => {
+  it('passes host update capability and output forwarding to headless Docker', async () => {
     const originalCapability = process.env['QWEN_CODE_HOST_UPDATE_RELAUNCH'];
 
     try {
@@ -2912,6 +2912,10 @@ describe('llm.tsx main function', () => {
         true,
       );
       expect(process.env['QWEN_CODE_HOST_UPDATE_RELAUNCH']).toBe('true');
+      const { start_sandbox } = await import('@qwen-code/serve/sandbox.js');
+      expect(vi.mocked(start_sandbox).mock.calls[0]?.[5]).toEqual({
+        forwardOutput: true,
+      });
     } finally {
       if (originalCapability === undefined) {
         delete process.env['QWEN_CODE_HOST_UPDATE_RELAUNCH'];

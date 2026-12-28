@@ -6,7 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-describe('stdout after a stop during one-shot JSON error cleanup', () => {
+describe('stdout after a stop during one-shot terminal reporting', () => {
   let exitListeners: Set<(code: number) => void>;
   beforeEach(() => {
     exitListeners = new Set(process.listeners('exit'));
@@ -132,6 +132,93 @@ describe('stdout after a stop during one-shot JSON error cleanup', () => {
         finishCleanup();
         finishWrite?.();
         await run;
+      }
+    },
+  );
+
+  it.each(['json', 'text', 'stream-json'] as const)(
+    'bounds stdout when a %s run returns its result after the budget expires',
+    async (format) => {
+      vi.resetModules();
+      const {
+        createNonInteractiveCliTestFixture,
+        createStreamFromEvents,
+        setupMetricsMock,
+      } = await import('./non-interactive-cli.test-support.js');
+      const { runNonInteractive } = await import('./nonInteractiveCli.js');
+      const { flushStdout } = await import('./utils/flush-stdout.js');
+      const { LlmEventType } = await import(
+        '@qwen-code/qwen-code-core/core/turn.js'
+      );
+      const { OutputFormat } = await import(
+        '@qwen-code/qwen-code-core/output/types.js'
+      );
+      const { mockConfig, mockSettings, mockLlmClient, processStdoutSpy } =
+        await createNonInteractiveCliTestFixture();
+      setupMetricsMock();
+      vi.useFakeTimers();
+      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+        {
+          json: OutputFormat.JSON,
+          text: OutputFormat.TEXT,
+          'stream-json': OutputFormat.STREAM_JSON,
+        }[format],
+      );
+      vi.mocked(mockConfig.getMaxWallTimeSeconds).mockReturnValue(1);
+      mockLlmClient.sendMessageStream.mockReturnValue(
+        createStreamFromEvents([
+          { type: LlmEventType.Content, value: 'Final answer' },
+          {
+            type: LlmEventType.Finished,
+            value: { reason: undefined, usageMetadata: undefined },
+          },
+        ]),
+      );
+      let releaseRecording!: () => void;
+      const recording = new Promise<void>((resolve) => {
+        releaseRecording = resolve;
+      });
+      const recorder = mockConfig.getChatRecordingService()!;
+      vi.mocked(recorder.flush).mockReturnValueOnce(recording);
+
+      const abortController = new AbortController();
+      const run = runNonInteractive(
+        mockConfig,
+        mockSettings,
+        'Prompt',
+        'test',
+        {
+          abortController,
+        },
+      );
+      await vi.waitFor(() => expect(recorder.flush).toHaveBeenCalledOnce(), {
+        interval: 1,
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(abortController.signal.aborted).toBe(true);
+      releaseRecording();
+      await expect(run).resolves.toBe(0);
+
+      Object.defineProperty(process.stdout, 'writableLength', {
+        configurable: true,
+        value: 1,
+      });
+      vi.spyOn(process, 'once').mockReturnValue(process);
+      let finishWrite: (() => void) | undefined;
+      processStdoutSpy.mockImplementation((chunk, done) => {
+        if (chunk === '') finishWrite = done;
+        return true;
+      });
+      const finished = vi.fn();
+      const flushing = flushStdout().then(finished);
+      try {
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(finished).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(finished).toHaveBeenCalledOnce();
+      } finally {
+        finishWrite?.();
+        await flushing;
       }
     },
   );

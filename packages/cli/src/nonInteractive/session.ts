@@ -84,6 +84,7 @@ class Session {
   private readonly sessionAbortController: AbortController;
   private readonly memoryWaitStopController = new AbortController();
   private activeTurnAbortController: AbortController | null = null;
+  private lastTurnBudgetExceeded = false;
   private config: Config;
   private sessionId: string;
   private promptIdCounter: number | null = null;
@@ -587,6 +588,7 @@ class Session {
         captureMonitorNotifications: false,
         captureMonitorRegistrations: false,
         recoverableCancellation: true,
+        onBudgetExceeded: this.markTurnBudgetExceeded,
       });
     } catch (error) {
       debugLogger.error('[Session] Query execution error:', error);
@@ -689,6 +691,7 @@ class Session {
         captureMonitorNotifications: false,
         captureMonitorRegistrations: false,
         recoverableCancellation: true,
+        onBudgetExceeded: this.markTurnBudgetExceeded,
         onResultEmitted: () => {
           resultAlreadyEmitted = true;
         },
@@ -763,6 +766,7 @@ class Session {
           captureMonitorNotifications: false,
           captureMonitorRegistrations: false,
           recoverableCancellation: true,
+          onBudgetExceeded: this.markTurnBudgetExceeded,
         },
       );
     } finally {
@@ -890,6 +894,7 @@ class Session {
   }
 
   private startTurn(): AbortController {
+    this.lastTurnBudgetExceeded = false;
     const controller = new AbortController();
     if (this.sessionAbortController.signal.aborted) {
       controller.abort(this.sessionAbortController.signal.reason);
@@ -897,6 +902,10 @@ class Session {
     this.activeTurnAbortController = controller;
     return controller;
   }
+
+  private readonly markTurnBudgetExceeded = (): void => {
+    this.lastTurnBudgetExceeded = true;
+  };
 
   private finishTurn(controller: AbortController): void {
     if (this.activeTurnAbortController === controller) {
@@ -1170,7 +1179,7 @@ class Session {
         this.cleanupSignalHandlers();
       }
     }
-    return this.isShuttingDown;
+    return this.isShuttingDown || this.lastTurnBudgetExceeded;
   }
 }
 

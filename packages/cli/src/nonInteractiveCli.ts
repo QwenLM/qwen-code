@@ -571,6 +571,8 @@ export interface RunNonInteractiveOptions {
   captureMonitorNotifications?: boolean;
   captureMonitorRegistrations?: boolean;
   onResultEmitted?: () => void;
+  /** Keep an expired turn budget visible to the session's final stdout wait. */
+  onBudgetExceeded?: () => void;
   /** Stop memory waiting at the session EOF deadline without cancelling a turn. */
   memoryWaitStopSignal?: AbortSignal;
   /**
@@ -1008,11 +1010,11 @@ export async function runNonInteractive(
       },
       abortController,
     );
-    let exitingAfterError = false;
     const stampBudgetAbort = () => {
       const exceeded = budgetEnforcer.getExceeded();
       if (!exceeded) return;
-      if (isOneShot && exitingAfterError) notifyRunStopped();
+      if (isOneShot) notifyRunStopped();
+      options.onBudgetExceeded?.();
       endActiveInteraction('error', {
         errorMessage: exceeded.message,
         errorType: 'run_budget_exceeded',
@@ -3647,7 +3649,6 @@ export async function runNonInteractive(
           throw abortError;
         }
       }
-      exitingAfterError = true;
       await cancelWorkflowRuns();
       await handleError(
         error,
