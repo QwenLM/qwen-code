@@ -2771,9 +2771,19 @@ function redactEscapedQuotedSensitiveValues(line: string): string {
   return changed ? out + line.slice(cursor) : line;
 }
 
-function isRedactedMarkerDelimiter(ch: string | undefined): boolean {
+function isRedactedMarkerDelimiter(
+  ch: string | undefined,
+  line: string,
+  index: number,
+): boolean {
   if (ch === undefined) return true;
-  return /\s/.test(ch) || ',;})]"'.includes(ch) || ch === "'" || ch === ']';
+  if (ch === "'") {
+    // Closing quotes precede whitespace or EOL; an opening quote must not
+    // terminate the tail (e.g. password: [REDACTED]'secret).
+    const next = line[index + 1];
+    return next === undefined || /\s/.test(next);
+  }
+  return /\s/.test(ch) || ',;})]"'.includes(ch) || ch === ']';
 }
 
 function redactRedactedMarkerTails(line: string): string {
@@ -2798,15 +2808,15 @@ function redactRedactedMarkerTails(line: string): string {
       continue;
     }
     if (
-      (line[after] === ' ' || line[after] === '\t') &&
-      /authorization|cookie/i.test(prefix)
+      (line[after] === ' ' && /authorization|cookie/i.test(prefix)) ||
+      (line[after] === '\t' && /cookie/i.test(prefix))
     ) {
       match = REDACTED_MARKER_PREFIX_RE.exec(line);
       continue;
     }
-    if (!isRedactedMarkerDelimiter(line[after])) {
+    if (!isRedactedMarkerDelimiter(line[after], line, after)) {
       let end = after;
-      while (!isRedactedMarkerDelimiter(line[end])) {
+      while (!isRedactedMarkerDelimiter(line[end], line, end)) {
         end += 1;
       }
       let next = end;
@@ -2817,7 +2827,7 @@ function redactRedactedMarkerTails(line: string): string {
         line[after] === '\\' &&
         next < line.length &&
         next > end &&
-        !isRedactedMarkerDelimiter(line[next]) &&
+        !isRedactedMarkerDelimiter(line[next], line, next) &&
         !/^[A-Za-z_][A-Za-z0-9_.-]*\s*[:=]/.test(line.slice(next))
       ) {
         out += line.slice(cursor, match.index) + prefix;
@@ -2839,7 +2849,7 @@ function redactRedactedMarkerTails(line: string): string {
       }
       if (
         next < line.length &&
-        !isRedactedMarkerDelimiter(line[next]) &&
+        !isRedactedMarkerDelimiter(line[next], line, next) &&
         !/^[A-Za-z_][A-Za-z0-9_.-]*\s*[:=]/.test(line.slice(next))
       ) {
         out += line.slice(cursor, match.index) + prefix;

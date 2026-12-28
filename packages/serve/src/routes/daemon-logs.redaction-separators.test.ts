@@ -626,4 +626,60 @@ describe('daemon log redaction separator rounds', () => {
     expect(redacted).toContain('cookie: [REDACTED]');
     expect(redacted).toContain('set-cookie: [REDACTED]');
   });
+
+  it('redacts round-92 single-quote and TAB marker tails without over-redacting closing quotes', () => {
+    const redacted = redactDaemonLogText(
+      [
+        `password: [REDACTED]'squotePasswordSecret`,
+        `password: [REDACTED]''squoteTwicePasswordSecret`,
+        `password: [REDACTED]'squoteQuotedPasswordSecret' status=200`,
+        `passwd: [REDACTED]'squotePasswdSecret`,
+        `secret: [REDACTED]'squoteSecretSecret`,
+        `token: [REDACTED]'squoteTokenSecret`,
+        `apiKey: [REDACTED]'squoteApiKeySecret`,
+        `x-api-key: [REDACTED]'squoteXApiKeySecret`,
+        `client_secret: [REDACTED]'squoteClientSecretSecret`,
+        `authorization: [REDACTED]\ttabAuthorizationMarkerSecret`,
+        `proxy-authorization: [REDACTED]\ttabProxyAuthorizationMarkerSecret`,
+        `cookie: [REDACTED]\u000bbareCookieMarkerSecret`,
+        `set-cookie: [REDACTED]\u2003bareSetCookieMarkerSecret`,
+        String.raw`rejected header 'cookie: [REDACTED]' status=400`,
+        String.raw`note='Cookie: [REDACTED]' status=200`,
+        String.raw`password: [REDACTED]\u000b backslashedMarkerSecret`,
+        `password: [REDACTED] 'wsQuoteMarkerSecret`,
+        `password: [REDACTED]\t'wsTabQuoteMarkerSecret`,
+        `authorization: [REDACTED] status=200`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'squotePasswordSecret',
+      'squoteTwicePasswordSecret',
+      'squoteQuotedPasswordSecret',
+      'squotePasswdSecret',
+      'squoteSecretSecret',
+      'squoteTokenSecret',
+      'squoteApiKeySecret',
+      'squoteXApiKeySecret',
+      'squoteClientSecretSecret',
+      'tabAuthorizationMarkerSecret',
+      'tabProxyAuthorizationMarkerSecret',
+      'bareCookieMarkerSecret',
+      'bareSetCookieMarkerSecret',
+      'backslashedMarkerSecret',
+      'wsQuoteMarkerSecret',
+      'wsTabQuoteMarkerSecret',
+    ]) {
+      expect(redacted).not.toContain(secret);
+    }
+    expect(redacted).toContain(
+      String.raw`rejected header 'cookie: [REDACTED]' status=400`,
+    );
+    expect(redacted).toContain(
+      String.raw`note='Cookie: [REDACTED]' status=200`,
+    );
+    expect(redacted).toContain('authorization: [REDACTED] status=200');
+    expect(redacted).toContain('password: [REDACTED]');
+    expect(redacted).toContain('cookie: [REDACTED]');
+    expect(redacted).toContain('set-cookie: [REDACTED]');
+  });
 });

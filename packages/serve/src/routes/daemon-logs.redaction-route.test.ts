@@ -857,6 +857,12 @@ describe('daemon log route redaction matrix', () => {
       `set-cookie: [REDACTED]\u2003routeCookieMarkerTailSecret2 status=200`,
       `cookie: [REDACTED]\u00a0 routeCookieMarkerTailSecret3 status=200`,
       String.raw`set-cookie: [REDACTED]\u000b routeCookieMarkerTailSecret4 status=200`,
+      `password: [REDACTED]'routeSquotePasswordMarkerSecret`,
+      `password: [REDACTED]''routeTwiceSquotePasswordMarkerSecret`,
+      `authorization: [REDACTED]\trouteTabAuthorizationMarkerSecret`,
+      `proxy-authorization: [REDACTED]\trouteTabProxyAuthorizationMarkerSecret`,
+      `cookie: [REDACTED]\u000brouteBareCookieMarkerSecret`,
+      `set-cookie: [REDACTED]\u2003routeBareSetCookieMarkerSecret`,
     ];
     await fs.writeFile(
       logPath,
@@ -1031,6 +1037,12 @@ describe('daemon log route redaction matrix', () => {
       'routeCookieMarkerTailSecret2',
       'routeCookieMarkerTailSecret3',
       'routeCookieMarkerTailSecret4',
+      'routeSquotePasswordMarkerSecret',
+      'routeTwiceSquotePasswordMarkerSecret',
+      'routeTabAuthorizationMarkerSecret',
+      'routeTabProxyAuthorizationMarkerSecret',
+      'routeBareCookieMarkerSecret',
+      'routeBareSetCookieMarkerSecret',
       'dop_v1_' + '0123456789abcdef'.repeat(4),
     ]) {
       expect(combined).not.toContain(secret);
