@@ -21,7 +21,7 @@ import {
   resolveFileWritePath,
 } from '../utils/fileWriteTarget.js';
 import { fileReadPermission } from '../permissions/file-read.js';
-import fs from 'node:fs';
+import type { Stats } from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import * as Diff from 'diff';
@@ -45,7 +45,6 @@ import {
 import { ToolErrorType } from './tool-error.js';
 import { createToolParameterDiagnosticData } from './tool-parameter-diagnostics.js';
 import { makeRelative, shortenPath } from '../utils/paths.js';
-import { isFsTouchUnsafePath } from '../utils/pathShape.js';
 import { isNodeError } from '../utils/errors.js';
 import { DEFAULT_DIFF_OPTIONS, getDiffStat } from './diffOptions.js';
 import type {
@@ -59,13 +58,18 @@ import {
   FileNotTextError,
   notTextWriteRefusal,
   preserveBOM,
-  readFileWithMetadata,
+  readFileWithMetadataAsync,
   writeTextContent,
   type LineEndingType,
   type NotTextReason,
 } from '../utils/fileWriteUtils.js';
 import { validateAutoMemoryWriteScope } from '../memory/structured-memory-store.js';
 import { resolvePlanModeWritePath } from './plan-mode-memory-write.js';
+import { isRecord } from '../utils/markdownUtils.js';
+import {
+  PARAM_FILE_PATH,
+  WRITE_FILE_PARAM_CONTENT,
+} from './definitions/base-declarations.js';
 import { resolvePromptBundleForModel } from '../prompts/bundle-resolver.js';
 import { getWriteFileDescription } from './definitions/tool-prompts/write-file.js';
 
@@ -118,9 +122,9 @@ async function readOriginalContent(
   error?: { message: string; code?: string };
 }> {
   try {
-    // Use readFileWithMetadata to detect encoding and line endings
+    // Use the async metadata reader to detect encoding and line endings
     // while reading the file content. This resolves symlinks automatically.
-    const meta = readFileWithMetadata(filePath);
+    const meta = await readFileWithMetadataAsync(filePath);
     return {
       originalContent: meta.content,
       fileExists: true,
@@ -206,6 +210,33 @@ class WriteFileToolInvocation extends BaseToolInvocation<
   private async prepareWrite(
     ctx?: ToolUseContext,
   ): Promise<WritePreparationResult> {
+    try {
+      const stats = await fsPromises.stat(this.resolvedPath);
+      if (stats.isDirectory()) {
+        const message = `Path is a directory, not a file: ${this.resolvedPath}`;
+        return {
+          error: {
+            llmContent: message,
+            returnDisplay: message,
+            error: { message, type: ToolErrorType.FILE_WRITE_FAILURE },
+          },
+        };
+      }
+    } catch (statError: unknown) {
+      if (!isNodeError(statError) || statError.code !== 'ENOENT') {
+        const message = `Error accessing path properties for validation: ${this.resolvedPath}. Reason: ${
+          statError instanceof Error ? statError.message : String(statError)
+        }`;
+        return {
+          error: {
+            llmContent: message,
+            returnDisplay: message,
+            error: { message, type: ToolErrorType.FILE_WRITE_FAILURE },
+          },
+        };
+      }
+    }
+
     const permission = await fileReadPermission(
       {
         signal: ctx?.signal ?? new AbortController().signal,
@@ -264,7 +295,7 @@ class WriteFileToolInvocation extends BaseToolInvocation<
     if (fileExists) {
       try {
         const lastWriteTime = Math.floor(
-          fs.statSync(this.resolvedPath).mtimeMs,
+          (await fsPromises.stat(this.resolvedPath)).mtimeMs,
         );
         const lastRead = readBaselineFor(
           fileReadState.get(this.resolvedPath),
@@ -441,16 +472,19 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       // Write content via atomic write (temp file + rename), preserving the
       // original file's encoding and line endings for existing files.
       // For new files, use utf8 encoding with LF line endings.
+      let beforeWriteStat: Stats | undefined;
       await writeTextContent(
         target.ioPath,
         content,
         isNewFile ? 'utf8' : encoding,
         isNewFile ? 'LF' : lineEndings,
-        () => {
+        async () => {
           ctx?.signal.throwIfAborted();
-          target.recheckBeforeWrite();
+          beforeWriteStat = target.recheckBeforeWrite();
           if (!fileExists) return;
-          const beforeWrite = readFileWithMetadata(this.resolvedPath);
+          const beforeWrite = await readFileWithMetadataAsync(
+            this.resolvedPath,
+          );
           if (beforeWrite.notText)
             throw new FileNotTextError(beforeWrite.notText);
           if (beforeWrite.content !== originalContent)
@@ -466,6 +500,14 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       let writtenState: FileState | undefined;
       try {
         const postWriteStat = await fsPromises.stat(this.resolvedPath);
+        if (ctx?.messageId) {
+          ctx.fileHistory?.recordFileWrite(
+            target.ioPath,
+            ctx.messageId,
+            beforeWriteStat,
+            postWriteStat,
+          );
+        }
         const fileStateCache = fileReadState;
         fileStateCache.set(this.resolvedPath, {
           content: normalizeFileStateContent(content),
@@ -632,11 +674,41 @@ export class WriteFileTool
   }
 
   override getSchema(modelId?: string) {
-    return {
+    const bundle = resolvePromptBundleForModel(modelId);
+    const base = {
       ...CORE_TOOL_SET.Write,
-      description: getWriteFileDescription(
-        resolvePromptBundleForModel(modelId),
-      ),
+      description: getWriteFileDescription(bundle),
+    };
+    const jsonSchema = CORE_TOOL_SET.Write.parametersJsonSchema;
+    if (
+      bundle !== 'lean' ||
+      !isRecord(jsonSchema) ||
+      !isRecord(jsonSchema['properties'])
+    ) {
+      return base;
+    }
+    const properties = jsonSchema['properties'];
+    return {
+      ...base,
+      parametersJsonSchema: {
+        ...jsonSchema,
+        properties: {
+          ...properties,
+          [PARAM_FILE_PATH]: {
+            ...(isRecord(properties[PARAM_FILE_PATH])
+              ? properties[PARAM_FILE_PATH]
+              : {}),
+            description: 'The absolute path of the file to create or overwrite.',
+          },
+          [WRITE_FILE_PARAM_CONTENT]: {
+            ...(isRecord(properties[WRITE_FILE_PARAM_CONTENT])
+              ? properties[WRITE_FILE_PARAM_CONTENT]
+              : {}),
+            description:
+              'The complete content to write to the file. Include all code and text that should remain.',
+          },
+        },
+      },
     };
   }
 
@@ -661,29 +733,9 @@ export class WriteFileTool
       return `Missing or empty "file_path"`;
     }
 
-    const resolvedPath = resolvePlanModeWritePath(this.config, filePath);
-
-    // SECURITY: not a verdict — an fs-touch avoidance. The checks below call
-    // existsSync/statSync, which on a network path performs the SMB/NTLM
-    // handshake, and this runs before the permission layer has decided
-    // anything. The permission layer denies network writes outright.
-    if (isFsTouchUnsafePath(filePath) || isFsTouchUnsafePath(resolvedPath)) {
-      return null;
-    }
-
-    try {
-      if (fs.existsSync(resolvedPath)) {
-        const stats = fs.lstatSync(resolvedPath);
-        if (stats.isDirectory()) {
-          return `Path is a directory, not a file: ${resolvedPath}`;
-        }
-      }
-    } catch (statError: unknown) {
-      return `Error accessing path properties for validation: ${resolvedPath}. Reason: ${
-        statError instanceof Error ? statError.message : String(statError)
-      }`;
-    }
-
+    // Filesystem probes are deliberately async in prepareWrite: this method
+    // runs synchronously before the permission layer and a sync stat on a
+    // mapped SMB drive would block the daemon event loop.
     return null;
   }
 

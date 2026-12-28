@@ -41,6 +41,7 @@ describe('monitor and sub-session fleet i18n catalog parity', () => {
       ['ZH_TW', monitorReal.MONITOR_MESSAGES_ZH_TW],
       ['RU', monitorReal.MONITOR_MESSAGES_RU],
       ['AR', monitorReal.MONITOR_MESSAGES_AR],
+      ['JA', monitorReal.MONITOR_MESSAGES_JA],
     ] as const) {
       expect(`${name}:${Object.keys(pack).sort().join(',')}`).toBe(
         `${name}:${enKeys.join(',')}`,
@@ -57,6 +58,41 @@ describe('monitor and sub-session fleet i18n catalog parity', () => {
     }
     const pairs = transcriptStubPairs();
     expect(pairs.filter(([from]) => from === MODULE)).toEqual([[MODULE, STUB]]);
+  });
+
+  it('interpolates Japanese monitor and fleet counts from the English keys callers pass', () => {
+    const t = getTranslator('ja');
+    expect(
+      t('monitor.lineage.clusterSummary', {
+        active: 3,
+        attention: 2,
+        total: 5,
+      }),
+    ).toBe('3 アクティブ · 2 注意 · 5 合計');
+    expect(t('subSessionFleet.summary', { completed: 2, total: 5 })).toBe(
+      '2/5 完了',
+    );
+    expect(
+      t('subSessionFleet.progressLabel', {
+        completed: 2,
+        running: 1,
+        waiting: 1,
+        failed: 1,
+        total: 5,
+      }),
+    ).toBe(
+      'サブセッション群の進捗: 2 件完了、 1 件実行中、1 待機中, 1 件失敗 / 全 5',
+    );
+    expect(t('subSessionFleet.chip.title', { completed: 2, total: 5 })).toBe(
+      'サブセッション群 (2/5)',
+    );
+    expect(
+      t('subSessionFleet.chip.running', {
+        completed: 2,
+        running: 3,
+        total: 5,
+      }),
+    ).toBe('3 サブセッション (2/5)');
   });
 
   it('singularizes English counts of one for errors and review threads', () => {
@@ -87,7 +123,7 @@ describe('monitor and sub-session fleet i18n catalog parity', () => {
     for (const key of Object.keys(monitorReal.MONITOR_MESSAGES_EN)) {
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);

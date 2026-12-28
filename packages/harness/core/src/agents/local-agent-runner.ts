@@ -29,6 +29,10 @@ import {
 } from '../utils/task/diskOutput.js';
 import { registerAgentTask } from './agent-task-runtime.js';
 import { isAgentSessionsEnabled } from './agent-session-feature.js';
+import {
+  capRetainedAgentMessages,
+  hasOwnedBackgroundShell,
+} from './background-shell-continuation.js';
 import { ProgressTracker } from './progressTracker.js';
 import {
   resolveAgentModel,
@@ -39,6 +43,7 @@ import {
 } from './run-agent.js';
 import {
   AgentTerminateMode,
+  isCompletedAgentTerminateMode,
   type AgentInputs,
   type LocalAgentDefinition,
   type SubagentProgress,
@@ -75,9 +80,11 @@ export interface RunLocalAgentInvocationParams {
   onQueryEvent?: (event: QueryEvent) => void;
   completionBehavior?: CompletionBehavior;
   emitSdkSideEvents?: boolean;
-  emitSdkTaskNotification?: boolean;
+  emitSdkTaskNotification?: boolean | (() => boolean);
   registerTask?: boolean;
   agentId?: string;
+  taskId?: string;
+  ownerAgentId?: string;
   resumeFromTranscript?: boolean;
   additionalTools?: AnyDeclarativeTool[];
   toolConstraints?: AgentToolConstraints;
@@ -116,6 +123,8 @@ export async function runLocalAgentInvocation(
     emitSdkTaskNotification = emitSdkSideEvents,
     registerTask = true,
     agentId: requestedAgentId,
+    taskId: requestedTaskId,
+    ownerAgentId: requestedOwnerAgentId,
     resumeFromTranscript = false,
     additionalTools,
     toolConstraints,
@@ -137,6 +146,21 @@ export async function runLocalAgentInvocation(
   const executionAbortController = new AbortController();
   const runLifecycle: { settlement?: Promise<void> } = {};
   const queryText = getAgentQueryText(agentArgs);
+  const agentId = requestedAgentId ?? createAgentId();
+  const taskId = requestedTaskId ?? createAgentId();
+  const existingTask = context.taskRegistry?.get?.(`a-${agentId}`);
+  const priorRetainedMessages =
+    existingTask?.type === 'local_agent'
+      ? existingTask.retainedMessages
+      : undefined;
+  const priorWorktreeBranch =
+    existingTask?.type === 'local_agent'
+      ? existingTask.worktreeBranch
+      : undefined;
+  const priorWorktreeOwnership =
+    existingTask?.type === 'local_agent'
+      ? existingTask.worktreeOwnership
+      : undefined;
   const label = invocationName?.trim() || description.trim() || definition.name;
   const executionHandle = ExecutionLifecycleService.createExecution(
     '',
@@ -150,7 +174,10 @@ export async function runLocalAgentInvocation(
     label,
     completionBehavior,
     {
+      taskId,
       sessionId: context.config.getSessionId(),
+      toolUseId: parentToolUseId,
+      backgroundControlType: 'local_agent',
       customContext: snapshotCustomContext(customContext),
     },
   );
@@ -159,8 +186,6 @@ export async function runLocalAgentInvocation(
     throw new Error('Failed to allocate an execution ID for subagent task');
   }
 
-  const agentId = requestedAgentId ?? createAgentId();
-  const taskId = createAgentId();
   const sessionPersistence = context.config.getSessionPersistence();
   const artifactContext = getSubagentArtifactContext(context.config);
   const transcriptPath = sessionPersistence
@@ -170,15 +195,19 @@ export async function runLocalAgentInvocation(
         agentId,
       )
     : '';
-  const resumeState = toAgentResumeState(
+  const loadedTranscript =
     sessionPersistence && resumeFromTranscript
       ? await readSubagentTranscript(
           artifactContext,
           context.config.getSessionId(),
           agentId,
         )
-      : undefined,
-  );
+      : undefined;
+  const resumeState =
+    toAgentResumeState(loadedTranscript) ??
+    (resumeFromTranscript && priorRetainedMessages
+      ? { messages: priorRetainedMessages }
+      : undefined);
   const outputPath = transcriptPath
     ? await initTaskOutputAsSymlink(taskId, transcriptPath)
     : '';
@@ -205,17 +234,22 @@ export async function runLocalAgentInvocation(
 
   const taskRegistry =
     registerTask && isAgentSessionsEnabled() ? context.taskRegistry : undefined;
+  const ownerAgentId = requestedOwnerAgentId ?? getAgentContext()?.agentId;
   if (taskRegistry) {
     const agentTask: AgentUnifiedTask = {
       id: `a-${agentId}`,
       publicId: taskId,
       sessionId: context.config.getSessionId(),
+      businessId: parentBusinessInfo?.id,
+      ownerAgentId,
+      parentBusinessInfo,
       type: taskType,
       status: 'running',
       description,
       startTime: Date.now(),
       notified: completionBehavior === 'silent',
       executionId,
+      toolUseId: parentToolUseId,
       outputPath,
       completionBehavior,
       agentId,
@@ -226,6 +260,11 @@ export async function runLocalAgentInvocation(
       prompt: queryText ?? '',
       color: definition.color,
       isBackgrounded: false,
+      worktreePath: cwdOverride,
+      worktreeBranch: priorWorktreeBranch,
+      worktreeOwnership: priorWorktreeOwnership,
+      waitingForBackgroundShell: false,
+      retainedMessages: priorRetainedMessages,
       taskId,
       abortController: executionAbortController,
     };
@@ -268,7 +307,6 @@ export async function runLocalAgentInvocation(
     resolveRunSettlement = resolve;
   });
   try {
-    const ownerAgentContext = getAgentContext();
     const outcome = await runAgent({
       definition,
       context,
@@ -297,41 +335,73 @@ export async function runLocalAgentInvocation(
       onExtensionResult: params.onExtensionResult,
       emitSdkSideEvents,
       emitSdkTaskNotification,
+      inheritedWorktreeOwnership: priorWorktreeOwnership,
       resumeState,
       preserveTaskOnTeammateIdle,
       additionalTools,
       toolConstraints,
       subscribeMcpProgress,
       parentRequestSetId,
-      ownerAgentId: ownerAgentContext?.agentId,
+      ownerAgentId,
       runInBackground: completionBehavior === 'notify',
       parentBusinessInfo,
       customContext,
       internalExecutionOwner,
     });
 
+    const isCompleted = isCompletedAgentTerminateMode(outcome.terminateReason);
     const isGoal = outcome.terminateReason === AgentTerminateMode.GOAL;
+    const liveEntry = taskRegistry?.get?.(`a-${agentId}`);
+    const waiting =
+      isGoal &&
+      Boolean(
+        taskRegistry &&
+          typeof taskRegistry.hasOwnedBackgroundShell === 'function' &&
+          liveEntry?.type === 'local_agent' &&
+          liveEntry.isBackgrounded &&
+          hasOwnedBackgroundShell(
+            taskRegistry,
+            context.config.getSessionId(),
+            agentId,
+          ),
+      );
+    const retainedMessages = !sessionPersistence
+      ? capRetainedAgentMessages(outcome.messages)
+      : undefined;
+    const finalWorktreePath =
+      outcome.worktreePath ??
+      (priorWorktreeOwnership ? undefined : cwdOverride);
+    const finalWorktreeBranch =
+      outcome.worktreeBranch ??
+      (finalWorktreePath ? priorWorktreeBranch : undefined);
     taskRegistry?.update(
       `a-${agentId}`,
-      preserveTaskOnTeammateIdle && isGoal
+      preserveTaskOnTeammateIdle && isCompleted
         ? {
             status: 'running',
             isIdle: true,
             result: outcome.finalResult,
-            worktreePath: outcome.worktreePath,
+            worktreePath: finalWorktreePath,
+            worktreeBranch: finalWorktreeBranch,
+            worktreeOwnership: outcome.worktreeOwnership,
+            waitingForBackgroundShell: false,
           }
         : {
-            status: isGoal ? 'completed' : 'failed',
+            status: isCompleted ? 'completed' : 'failed',
             endTime: Date.now(),
             notified: completionBehavior === 'silent',
             result: outcome.finalResult,
-            worktreePath: outcome.worktreePath,
+            worktreePath: finalWorktreePath,
+            worktreeBranch: finalWorktreeBranch,
+            worktreeOwnership: outcome.worktreeOwnership,
+            waitingForBackgroundShell: waiting,
+            retainedMessages,
           },
       executionId,
     );
     ExecutionLifecycleService.completeExecution(executionId, {
-      exitCode: isGoal ? 0 : 1,
-      error: isGoal ? null : new Error(outcome.finalResult),
+      exitCode: isCompleted ? 0 : 1,
+      error: isCompleted ? null : new Error(outcome.finalResult),
     });
     return outcome;
   } catch (error) {
@@ -343,6 +413,8 @@ export async function runLocalAgentInvocation(
       status: isAbort ? 'killed' : 'failed',
       endTime: Date.now(),
       notified: completionBehavior === 'silent',
+      waitingForBackgroundShell: false,
+      retainedMessages: undefined,
       error: errorMessage,
     } as Partial<AgentUnifiedTask>, executionId);
     ExecutionLifecycleService.completeExecution(executionId, {

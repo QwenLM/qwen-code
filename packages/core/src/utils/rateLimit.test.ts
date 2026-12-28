@@ -427,6 +427,50 @@ describe('rate-limit retry diagnostics', () => {
     ).toBe(300_000);
   });
 
+  it('supports jitter and separate Retry-After ceiling when configured', () => {
+    expect(
+      getRateLimitRetryDelayMs(1, {
+        initialDelayMs: 15_000,
+        maxDelayMs: 60_000,
+        jitterRatio: 0.25,
+        random: () => 0,
+      }),
+    ).toBe(11_250);
+    expect(
+      getRateLimitRetryDelayMs(1, {
+        initialDelayMs: 15_000,
+        maxDelayMs: 60_000,
+        jitterRatio: 0.25,
+        random: () => 1,
+      }),
+    ).toBe(18_750);
+    // Upper jitter stays clamped at maxDelayMs.
+    expect(
+      getRateLimitRetryDelayMs(3, {
+        initialDelayMs: 15_000,
+        maxDelayMs: 60_000,
+        jitterRatio: 0.25,
+        random: () => 1,
+      }),
+    ).toBe(60_000);
+
+    // Explicit Retry-After honors retryAfterMaxDelayMs above exponential maxDelayMs without jitter.
+    const retryAfterError = Object.assign(new Error('Too many requests'), {
+      status: 429,
+      headers: { 'retry-after': '180' },
+    });
+    expect(
+      getRateLimitRetryDelayMs(1, {
+        initialDelayMs: 15_000,
+        maxDelayMs: 60_000,
+        retryAfterMaxDelayMs: 300_000,
+        jitterRatio: 0.25,
+        random: () => 0,
+        error: retryAfterError,
+      }),
+    ).toBe(180_000);
+  });
+
   it('should read Retry-After from response headers', () => {
     const error = Object.assign(new Error('Too many requests'), {
       status: 429,

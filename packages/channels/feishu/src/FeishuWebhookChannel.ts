@@ -8,6 +8,7 @@ import { createHmac } from 'node:crypto';
 import {
   ChannelBase,
   ChannelProactiveDeliveryError,
+  ChannelProactiveDeliverySizeError,
   isChannelProactiveDeliveryError,
 } from '@qwen-code/channel-base';
 import type {
@@ -182,8 +183,7 @@ export class FeishuWebhookChannel extends ChannelBase {
       }
       const body = JSON.stringify(payload);
       if (Buffer.byteLength(body, 'utf8') > MAX_REQUEST_BYTES) {
-        throw new ChannelProactiveDeliveryError(
-          'permanent',
+        throw new ChannelProactiveDeliverySizeError(
           'Feishu webhook request exceeds the local 20,000-byte limit.',
         );
       }

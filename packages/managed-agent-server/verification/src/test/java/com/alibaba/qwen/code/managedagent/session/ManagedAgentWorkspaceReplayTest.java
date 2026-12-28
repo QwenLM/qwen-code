@@ -45,6 +45,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -223,6 +224,28 @@ class ManagedAgentWorkspaceReplayTest {
                         .isInstanceOfSatisfying(ManagedAgentException.class, error ->
                                 assertThat(error.getCode())
                                         .isEqualTo("workspace_unavailable")));
+    }
+
+    // A fresh admission's transaction already found the worktree ready, so
+    // dispatching it reads the worktree only in the pre-admission check; a
+    // replay never ran that transaction and still reads it before dispatch.
+    @Test
+    void aFreshSubmitDispatchesWithoutReReadingItsWorktree() {
+        freshDatabase();
+        String tenant = UUID.randomUUID().toString();
+        String sessionId = boundSession(tenant);
+        store = spy(store);
+        ManagedAgentService service = service(new AtomicBoolean(true));
+        List<InputBlock> input = List.of(new InputBlock("text", "go"));
+
+        String turnId = service.submitTurn(tenant, "actor-a", "submit", sessionId, input).turnId();
+        verify(store).findSessionWorktree(tenant, sessionId);
+        verify(coordinator).dispatch(tenant, sessionId, turnId);
+
+        clearInvocations(store, coordinator);
+        assertThat(service.submitTurn(tenant, "actor-a", "submit", sessionId, input).replayed()).isTrue();
+        verify(store).findSessionWorktree(tenant, sessionId);
+        verify(coordinator).dispatch(tenant, sessionId, turnId);
     }
 
     // A delete-tolerant rename replay shows the Session as last visible, but

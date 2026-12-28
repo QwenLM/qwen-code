@@ -55,7 +55,7 @@ describe(
 
         await lifecycle.succeed('expanded');
 
-        const attribution = post.mock.calls[0][11] as HookRequestAttribution;
+        const attribution = post.mock.calls[0][9] as HookRequestAttribution;
         expect(attribution.extensionExecution?.name).toBe(expected);
       },
     );
@@ -96,7 +96,7 @@ describe(
           'expanded',
           expect.stringMatching(/^plugin-command-/),
         ]);
-        const attribution = post.mock.calls[0][11] as HookRequestAttribution;
+        const attribution = post.mock.calls[0][9] as HookRequestAttribution;
         expect(attribution.extensionExecution).toEqual({
           kind: 'plugin',
           name: 'Original',
@@ -145,7 +145,7 @@ describe(
           expect.stringMatching(/^plugin-command-/),
           'expansion_error',
         ]);
-        const facts = (failure.mock.calls[0][12] as HookRequestAttribution)
+        const facts = (failure.mock.calls[0][10] as HookRequestAttribution)
           .extensionExecution!;
         expect(facts).toMatchObject({
           name: 'unknown',

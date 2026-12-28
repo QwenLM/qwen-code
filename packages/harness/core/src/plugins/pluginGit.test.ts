@@ -28,9 +28,8 @@ describe('pluginGit', () => {
   });
 
   it('forces SSH and credential handling to be non-interactive', () => {
-    expect(
-      buildPluginGitArgs(['clone', 'git@github.com:owner/repo.git']),
-    ).toEqual([
+    const args = buildPluginGitArgs(['clone', 'git@github.com:owner/repo.git']);
+    expect(args).toEqual([
       ...internalGitArgs(),
       '-c',
       'credential.interactive=false',
@@ -39,6 +38,8 @@ describe('pluginGit', () => {
       'clone',
       'git@github.com:owner/repo.git',
     ]);
+    expect(args).toContain('gc.auto=0');
+    expect(args).toContain('maintenance.auto=false');
   });
 
   it('disables Git and credential-manager prompts', () => {

@@ -1182,6 +1182,49 @@ describe('projectItemToStreamEvent (U-28 project-on-write)', () => {
     ).toEqual({ type: 'info', text: 'Mod followup-mod: List the TODOs' });
   });
 
+  it('folds Markdown links in notification displayText into plain text for OpenTUI info rows', () => {
+    const BT = '\u0060';
+    const label = [
+      'PR \\_urgent\\_ \\',
+      BT,
+      'x\\',
+      BT,
+      ' \\*a\\* \\&amp; \\<x\\>',
+    ].join('');
+    const md = `Sub-session [${label} (abcd1234)](qwen-session://abcd1234-0000) completed.`;
+    expect(
+      projectItemToStreamEvent({ type: 'notification', text: md }, ctx),
+    ).toEqual({
+      type: 'info',
+      text: `Sub-session PR _urgent_ ${BT}x${BT} *a* &amp; <x> (abcd1234) (qwen-session://abcd1234-0000) completed.`,
+    });
+  });
+
+  it('folds remote session Markdown links inside notice text for OpenTUI info rows', () => {
+    const url =
+      'qwen-remote-session://devbox/abcd1234-0000?workspace=ws-b&generation=gen-1';
+    expect(
+      projectItemToStreamEvent(
+        {
+          type: 'notification',
+          text: `Sub-session [Remote worker (abcd1234)](${url}) on daemon "devbox": completed.`,
+        },
+        ctx,
+      ),
+    ).toEqual({
+      type: 'info',
+      text: `Sub-session Remote worker (abcd1234) (${url}) on daemon "devbox": completed.`,
+    });
+  });
+
+  it('leaves non-session Markdown links inside notice text untouched', () => {
+    const BT = '\u0060';
+    const notice = `Mod cron: Run ${BT}[a](https://x.com)${BT} now`;
+    expect(
+      projectItemToStreamEvent({ type: 'notification', text: notice }, ctx),
+    ).toEqual({ type: 'info', text: notice });
+  });
+
   it('carries the user_shell command row structurally (U-33)', () => {
     expect(
       projectItemToStreamEvent({ type: 'user_shell', text: 'ls -la' }, ctx),

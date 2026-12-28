@@ -14,6 +14,7 @@ import {
 import { useI18n } from '../../../i18n';
 import { isSettingVisibleInScope } from '../settings-search';
 import { Button } from '../../ui/button';
+import { UnsavedIndicatorDot } from '../ModelPreferencesSection';
 import { CategoryIcon } from './SettingsRow';
 import type { Scope, SettingsPageCategory } from './settings-formatting';
 
@@ -23,6 +24,7 @@ export interface SettingsCategoryNavProps {
   isFiltering: boolean;
   scope: Scope;
   workspaceSettingsWritable: boolean;
+  hasDirtyModelDefaults?: boolean;
   onSelectCategory: (categoryId: string) => void;
   categoryButtonRefs: MutableRefObject<Map<string, HTMLButtonElement>>;
 }
@@ -33,6 +35,7 @@ export function SettingsCategoryNav({
   isFiltering,
   scope,
   workspaceSettingsWritable,
+  hasDirtyModelDefaults = false,
   onSelectCategory,
   categoryButtonRefs,
 }: SettingsCategoryNavProps) {
@@ -135,6 +138,9 @@ export function SettingsCategoryNav({
             <span className="min-w-0 flex-1 truncate text-start">
               {category.label}
             </span>
+            {category.id === 'Model' && hasDirtyModelDefaults && (
+              <UnsavedIndicatorDot indicator="model-category" />
+            )}
             {category.id !== 'Archived' && (
               <span className="text-xs tabular-nums text-muted-foreground">
                 {(() => {

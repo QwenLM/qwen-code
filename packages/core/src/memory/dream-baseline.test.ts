@@ -102,6 +102,54 @@ it('runs a bounded capacity pass even with an empty delta and keeps pending tran
   expect(plan).toHaveBeenCalledTimes(2);
 });
 
+it('keeps an unchanged batch eligible when headless writes were denied', async () => {
+  await fs.writeFile(
+    path.join(getAutoMemoryRoot(project), 'large.md'),
+    largeTopic,
+  );
+  const plan = mockPlanner();
+  const config = Object.assign(dreamConfig('read-only'), {
+    getPermissionManager: () => ({
+      evaluate: async ({ toolName }: { toolName: string }) =>
+        ['edit', 'write_file'].includes(toolName) ? 'deny' : 'default',
+    }),
+  });
+  const blocked = await new MemoryManager().scheduleDream({
+    projectRoot: project,
+    sessionId: 'read-only',
+    config,
+    now: new Date(Date.UTC(2026, 0, 1)),
+  });
+  await blocked.promise;
+  expect(blocked.status).toBe('skipped');
+  expect(plan).not.toHaveBeenCalled();
+  const writable = await schedule('writable', 1);
+  expect((await writable.promise)?.status).toBe('completed');
+});
+
+it('defers overlapping inputs after a partial write without consuming the next batch', async () => {
+  const root = getAutoMemoryRoot(project);
+  const files = Array.from({ length: 13 }, (_, i) => 'topic-' + i + '.md');
+  await Promise.all(
+    files.map((file) => fs.writeFile(path.join(root, file), largeTopic)),
+  );
+  const plan = mockPlanner().mockImplementationOnce(async () => {
+    await fs.writeFile(
+      path.join(root, files[0]),
+      largeTopic.replace('x'.repeat(3000), 'Short.'),
+    );
+    throw new Error('turn limit');
+  });
+  const first = await schedule('first', 0);
+  expect((await first.promise)?.status).toBe('failed');
+  expect((await schedule('restart', 2)).skippedReason).toBe('min_hours');
+  const next = await schedule('later', 24);
+  expect((await next.promise)?.status).toBe('completed');
+  expect(plan.mock.calls[1]?.[3]?.delta?.changed.sort()).toEqual(
+    files.slice(1).sort(),
+  );
+});
+
 it('does not retry a failed capacity batch across restarts until its content changes', async () => {
   const file = path.join(getAutoMemoryRoot(project), 'large.md');
   await fs.writeFile(file, largeTopic);

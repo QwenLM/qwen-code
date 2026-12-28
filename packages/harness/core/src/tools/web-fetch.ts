@@ -35,6 +35,11 @@ import { WEB_FETCH_TOOL_NAME, WEB_FETCH_DISPLAY_NAME } from './tool-names.js';
 import { runLogger } from '../utils/runLogger.js';
 import { CORE_TOOL_SET } from './definitions/coreTools.js';
 import {
+  MAX_DIRECT_MATERIAL_LENGTH,
+  getWebFetchDescription,
+} from './definitions/tool-prompts/web-fetch.js';
+import { resolvePromptBundleForModel } from '../prompts/bundle-resolver.js';
+import {
   isPreapprovedHost,
   type PreapprovedHostChecker,
 } from './web-fetch-preapproved.js';
@@ -43,7 +48,7 @@ import type { GetModelPolicyCallback } from '../core/model-policy.js';
 import { readLimitedResponseBody, unmanagedRequest } from '../utils/fetch.js';
 import { BRAND_CLI_BIN, BRAND_WEBSITE_URL } from '../config/brand.js';
 import { getVersion } from '../utils/version.js';
-import { getClientMetadata } from '../config/brand.js';
+import { getClientMetadata } from '../config/clientIdentity.js';
 import { readRetryAfterHeaderMs } from '../utils/retry-after.js';
 import {
   isSessionIdInvariantError,
@@ -75,7 +80,6 @@ const MAX_CACHE_SIZE = 52_428_800; // 52 MB
 const INVALID_SESSION_CONTEXT_MESSAGE =
   'WebFetch is unavailable because its model session context is invalid. Continue without WebFetch.';
 const MAX_MARKDOWN_LENGTH = 100_000;
-const MAX_DIRECT_MATERIAL_LENGTH = 50_000;
 const WEB_FETCH_MODEL_POLICY = 'webfetch_model_policy';
 const WEB_FETCH_TASK_ID = 'agent_summary';
 const WEB_FETCH_MAX_OUTPUT_TOKENS = 8192;
@@ -678,8 +682,7 @@ function makeSecondaryModelPrompt(
 Web page content:
 ---
 ${markdownContent}
----
-${bodyTruncated ? '\n[Page body truncated] You are seeing only part of the page body. Do not conclude that information is absent from the full page merely because it is missing from this excerpt.\n' : ''}
+---${bodyTruncated ? '\n\n[Page body truncated] You are seeing only part of the page body. Do not conclude that information is absent from the full page merely because it is missing from this excerpt.' : ''}
 
 ${prompt}
 
@@ -735,6 +738,7 @@ class WebFetchToolInvocation extends BaseToolInvocation<
       ctx.config?.getModelPolicy,
       ctx.updateOutput,
       ctx.modelKey,
+      ctx.agentLoopContext ?? ctx.config,
     );
   }
 
@@ -787,10 +791,15 @@ class WebFetchToolInvocation extends BaseToolInvocation<
     getModelPolicy?: GetModelPolicyCallback,
     updateOutput?: (output: ToolLiveOutput) => void,
     modelKey?: string,
+    caller: Pick<AgentLoopContext, 'getParentToolSchemas'> = this.context
+      .config,
   ): Promise<ToolResult> {
     const startTime = performance.now();
     // Snapshot once per call, including calls that reuse cached content.
     const direct = this.useDirectMode(modelKey);
+    const declaredToolNames = new Set(
+      caller.getParentToolSchemas?.()?.map(({ name }) => name),
+    );
     const observation: Record<
       string,
       Record<string, string | number | boolean | undefined>
@@ -850,6 +859,7 @@ class WebFetchToolInvocation extends BaseToolInvocation<
           startTime,
           observation,
           direct,
+          declaredToolNames,
         ),
         deadlineResult,
       ]);
@@ -951,6 +961,7 @@ class WebFetchToolInvocation extends BaseToolInvocation<
       Record<string, string | number | boolean | undefined>
     >,
     direct: boolean,
+    declaredToolNames: ReadonlySet<string>,
   ): Promise<ToolResult> {
     try {
       const { url, prompt } = this.params;
@@ -1061,6 +1072,7 @@ To complete your request, I need to fetch content from the redirected URL. Pleas
           url,
           fetchedAt: response.fetchedAt,
           projectTempDir: this.context.config.storage.getProjectTempDir(),
+          declaredToolNames,
           sessionId,
           signal,
         });
@@ -1125,7 +1137,7 @@ To complete your request, I need to fetch content from the redirected URL. Pleas
           )
             throw error;
           summary =
-            'Summary unavailable. The fetched page source is saved locally; use Read or Grep to inspect it.';
+            'Summary unavailable. The fetched page source is saved locally.';
           if (isWebFetchDiagnosticError(error)) summaryDiagnostic = error.data;
           runLogger.warn(
             '[WebFetch] summary failed; returning saved source',
@@ -1136,7 +1148,7 @@ To complete your request, I need to fetch content from the redirected URL. Pleas
         const truncationNotice = bodyTruncated
           ? '\n\nSummary input was truncated: only part of the page body was available for summarization.' +
             (source
-              ? ' Use Read or Grep on the complete local file below to check omitted content.'
+              ? ' Check the complete local file below for omitted content.'
               : '')
           : '';
         result = summary + truncationNotice;
@@ -1478,6 +1490,23 @@ export class WebFetchTool extends BaseDeclarativeTool<
       CORE_TOOL_SET.WebFetch.parametersJsonSchema,
       true, // isOutputMarkdown
       true, // canUpdateOutput
+    );
+  }
+
+  override getSchema(modelId?: string) {
+    return {
+      ...super.getSchema(modelId),
+      description: getWebFetchDescription(resolvePromptBundleForModel(modelId)),
+    };
+  }
+
+  override getModelDescription(
+    modelId: string,
+    declaredToolNames: ReadonlySet<string>,
+  ): string {
+    return getWebFetchDescription(
+      resolvePromptBundleForModel(modelId),
+      declaredToolNames,
     );
   }
 

@@ -14,26 +14,35 @@ import { commandMetadata } from './command-metadata.js';
 // different entry points deadlock vite-node's circular-dependency check with
 // no test timeout.
 import { mcpCommand } from './mcp.js';
+import { backupCommand } from './backup.js';
 import { memoryCommand } from './memory.js';
 import { extensionsCommand } from './extensions.js';
 import { authCommand } from './auth.js';
 import { hooksCommand } from './hooks.js';
-import { channelCommand } from './channel.js';
+import { channelCommand } from '@qwen-code/serve/support/commands/channel.js';
 import { boardCommand } from './board.js';
-import { serveCommand } from './serve.js';
-import { daemonCommand } from './daemon.js';
-import { attachCommand } from './attach.js';
+import { serveCommand } from '@qwen-code/serve/support/commands/serve.js';
+import { daemonCommand } from '@qwen-code/serve/support/commands/daemon.js';
+import { attachCommand } from '@qwen-code/serve/support/commands/attach.js';
 import { sessionsCommand } from './sessions.js';
 import { agentsCommand } from './agents.js';
 import { batchCommand } from './batch.js';
 import { updateCommand } from './update.js';
 import { sandboxCommand } from './sandbox.js';
+import { workerCommand } from './worker.js';
 
 const expected = [
   {
     key: 'mcp',
     command: 'mcp',
     describe: 'Manage MCP servers',
+    aliases: [],
+  },
+  {
+    key: 'backup',
+    command: 'backup',
+    describe:
+      'Back up and restore Qwen data or offline Managed H2 using a directory or OSS',
     aliases: [],
   },
   {
@@ -122,10 +131,17 @@ const expected = [
       'Inspect tool confinement, verify it, or run one confined command',
     aliases: [],
   },
+  {
+    key: 'worker',
+    command: 'worker <command>',
+    describe: 'Connect this machine as a Personal NAT Worker',
+    aliases: [],
+  },
 ];
 
 const originals = [
   mcpCommand,
+  backupCommand,
   memoryCommand,
   extensionsCommand,
   authCommand,
@@ -140,6 +156,7 @@ const originals = [
   batchCommand,
   updateCommand,
   sandboxCommand,
+  workerCommand,
 ];
 
 describe('top-level command metadata contract', () => {

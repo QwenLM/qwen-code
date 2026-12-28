@@ -80,7 +80,7 @@ vi.mock('./config/parse-arguments.js', () => ({
   parseArguments: vi.fn(),
 }));
 
-vi.mock('./config/config.js', () => ({
+vi.mock('@qwen-code/serve/support/config/config.js', () => ({
   loadCliConfig: vi.fn(),
   isDebugMode: vi.fn(() => false),
   buildDisabledSkillNamesProvider: vi.fn(() => () => new Set<string>()),
@@ -160,6 +160,7 @@ vi.mock('./acp-integration/acpAgent.js', () => ({
 
 vi.mock('./acp-integration/acp-standby-handoff.js', () => ({
   maybeAwaitAcpStandbyBind: vi.fn().mockResolvedValue(undefined),
+  consumeColdDirectBindBootstrapEnv: vi.fn(() => undefined),
 }));
 
 vi.mock('./nonInteractiveCli.js', () => ({
