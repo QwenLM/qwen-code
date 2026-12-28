@@ -205,6 +205,11 @@ setInterval(() => {}, 1000);
       await expect(executeSshBootstrap(probe)).rejects.toMatchObject({
         code: 'EACCES',
       });
+      for (const readOnlyCwd of [1, 'true', 'false']) {
+        await expect(
+          executeSshBootstrap({ ...probe, readOnlyCwd }),
+        ).rejects.toMatchObject({ code: 'EACCES' });
+      }
     }
     const discovery = { ...probe, readOnlyCwd: true };
     await expect(executeSshBootstrap(discovery)).resolves.toMatchObject({

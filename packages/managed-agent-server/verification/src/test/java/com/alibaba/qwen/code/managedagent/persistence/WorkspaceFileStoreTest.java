@@ -280,6 +280,28 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
     }
 
     @Test
+    void discoveryRejectsWorkspaceRootReplacementDuringHelp() throws Exception {
+        var local = org.mockito.Mockito.mock(WorkspaceFileProcess.class);
+        files.configureLocalFiles(local);
+        var locator = new WorkspaceFileStore.Locator(null, workspace, "src");
+        Path root = Path.of(guard.fileRoot(files.scope("tenant", "actor", workspace, "src").binding()).get("root"));
+        Path moved = root.resolveSibling(root.getFileName() + "-replaced");
+        Files.createDirectories(root.resolve("src"));
+        when(local.gitSupport(anyString(), anyString())).thenAnswer(call -> {
+            Files.move(root, moved);
+            Files.createDirectories(root.resolve("src"));
+            return WorkspaceFileProcess.GitSupport.READ;
+        });
+        assertThatThrownBy(() -> files.git("tenant", "actor", locator, Map.of("operation", "capabilities")))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        e -> {
+                            assertThat(e.getStatus()).isEqualTo(409);
+                            assertThat(e.getCode()).isEqualTo("workspace_file_scope_changed");
+                        });
+        org.mockito.Mockito.verify(local).gitSupport(anyString(), anyString());
+    }
+
+    @Test
     void discoveryIsScopedToTheActorAndLocatorAndRechecksAfterHelp() {
         var local = org.mockito.Mockito.mock(WorkspaceFileProcess.class);
         files.configureLocalFiles(local);

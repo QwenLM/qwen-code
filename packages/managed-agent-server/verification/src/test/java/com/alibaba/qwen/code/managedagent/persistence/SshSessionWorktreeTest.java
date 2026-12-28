@@ -270,6 +270,44 @@ class SshSessionWorktreeTest {
     }
 
     @Test
+    void discoveryRechecksSshWorktreeAfterRemoteProbe() {
+        var fileStore = readySessionFiles();
+        var wt = org.mockito.Mockito.mock(com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles.class);
+        when(wt.currentBranch("ok")).thenReturn("main");
+        var postRemote = new java.util.concurrent.atomic.AtomicInteger();
+        when(wt.verify(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any())).thenAnswer(inv -> {
+            if (connections.discoveryProbed && postRemote.incrementAndGet() == 2) {
+                throw new com.alibaba.qwen.code.managedagent.exception.ManagedAgentException(409, "worktree_stale", "stale");
+            }
+            return "ok";
+        });
+        fileStore.configureWorktreeFiles(wt);
+        assertThatThrownBy(() -> fileStore.git(TENANT, ACTOR, new WorkspaceFileStore.Locator(SESSION_ID, null, null),
+                Map.of("operation", "capabilities")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(409);
+                    assertThat(e.getCode()).isEqualTo("workspace_git_scope_invalid");
+                });
+    }
+
+    @Test
+    void discoveryRejectsConfiguredNodeVersionDriftFromPinnedRegistration() {
+        var fileStore = readySessionFiles();
+        org.springframework.test.util.ReflectionTestUtils.setField(sshService, "nodes",
+                Map.of("build-01", new SshRuntimeSettings.Node("build-01", "Build 01", "dev@10.0.0.21", "/usr/bin/node", "/usr/bin/qwen",
+                        "/var/lib/qwen-state", List.of("/data/work"), 41270, "0.31.0",
+                        List.of(new SshRuntimeSettings.Access(TENANT, ACTOR)))));
+        connections.gitQwenVersion = "0.31.0";
+        connections.worktreeQwenVersion = "0.31.0";
+        assertThatThrownBy(() -> fileStore.git(TENANT, ACTOR, new WorkspaceFileStore.Locator(SESSION_ID, null, null),
+                Map.of("operation", "capabilities")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(502);
+                    assertThat(e.getCode()).isEqualTo("workspace_git_unavailable");
+                });
+    }
+
+    @Test
     void busyGitReadsDoNotStartRemoteVerification() {
         var fileStore = readySessionFiles();
         var locator = new WorkspaceFileStore.Locator(SESSION_ID, null, null);
@@ -703,6 +741,7 @@ class SshSessionWorktreeTest {
         String verifyBranch;
         String worktreeQwenVersion = "0.30.9";
         String gitQwenVersion = worktreeQwenVersion;
+        boolean discoveryProbed;
         Runnable onVerify;
         RuntimeException failure;
         RuntimeException verifyFailure;
@@ -804,6 +843,7 @@ class SshSessionWorktreeTest {
                 assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
                 gitRequest = request;
                 if (Map.of("protocolVersion", 1, "operation", "capabilities").equals(request.get("git"))) {
+                    discoveryProbed = true;
                     return Map.of("workspaceGit", 1);
                 }
                 return Map.of("qwenVersion", gitQwenVersion, "git", Map.of("protocolVersion", 1, "operation", "log",
