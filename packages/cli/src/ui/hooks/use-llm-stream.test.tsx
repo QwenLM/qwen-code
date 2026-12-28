@@ -539,9 +539,29 @@ describe('useLlmStream', () => {
     mockUseDualOutput.mockReset().mockReturnValue(null);
   });
 
-  afterEach(() => {
+  // Register the release when the mock is created. Cancellation can arrive
+  // before the generator starts, and a blocked read otherwise leaves the
+  // loop's cancellation timer running past jsdom teardown.
+  const heldStreamReleases: Array<() => void> = [];
+  function createHeldStream(content?: string) {
+    const held = new Promise<void>((release) => {
+      heldStreamReleases.push(release);
+    });
+    return (async function* () {
+      if (content !== undefined) {
+        yield { type: ServerLlmEventType.Content, value: content };
+      }
+      await held;
+    })();
+  }
+
+  afterEach(async () => {
     vi.useRealTimers();
     vi.unstubAllEnvs();
+    if (heldStreamReleases.length === 0) return;
+    await act(async () => {
+      for (const release of heldStreamReleases.splice(0)) release();
+    });
   });
 
   const mockLoadedSettings: LoadedSettings = {
@@ -1499,11 +1519,7 @@ describe('useLlmStream', () => {
   });
 
   it('lights the workflow indicator only on actual application and ignores cancelled callbacks', async () => {
-    const stream = (async function* () {
-      yield { type: 'content', value: 'working' };
-      await new Promise<void>(() => {});
-    })();
-    mockSendMessageStream.mockReturnValue(stream);
+    mockSendMessageStream.mockReturnValue(createHeldStream('working'));
     const { result } = renderTestHook();
     const humanInput = { text: 'ultracode inspect' };
     await act(async () => {
@@ -2242,12 +2258,7 @@ describe('useLlmStream', () => {
     const pasteExpansions = new Map([[placeholder, body]]);
     const logMessage = vi.fn();
     const cancel = vi.fn();
-    mockSendMessageStream.mockReturnValue(
-      (async function* () {
-        yield { type: 'content', value: 'working' };
-        await new Promise<void>(() => {});
-      })(),
-    );
+    mockSendMessageStream.mockReturnValue(createHeldStream('working'));
     const { result } = renderTestHook([], undefined, undefined, cancel, {
       logMessage,
     } as unknown as NonNullable<Parameters<typeof useLlmStream>[20]>);
@@ -15510,7 +15521,9 @@ describe('useLlmStream', () => {
           });
           expect(mods.stopSubmittedPrompts).toHaveBeenCalledOnce();
           expect(queued).toEqual([]);
-          release();
+          await act(async () => {
+            release();
+          });
         });
 
         it('drops the queued prompts when the person declines every tool the turn asked for', async () => {
@@ -15724,11 +15737,7 @@ describe('useLlmStream', () => {
 
         it('tells the cancel handler the person stopped a Mod’s prompt, not their own', async () => {
           const { mods, queue } = installQueue();
-          // A stream that never ends until the person stops it.
-          admitted(async function* () {
-            await new Promise(() => {});
-            yield* finished();
-          });
+          admitted(() => createHeldStream());
           const onCancelSubmit = vi.fn();
           const { result } = renderTestHook(
             [],
@@ -15753,11 +15762,7 @@ describe('useLlmStream', () => {
 
         it('does not mark the person’s own cancelled turn as a Mod’s', async () => {
           installQueue();
-          // A stream that never ends until the person stops it.
-          admitted(async function* () {
-            await new Promise(() => {});
-            yield* finished();
-          });
+          admitted(() => createHeldStream());
           const onCancelSubmit = vi.fn();
           const { result } = renderTestHook(
             [],
@@ -16238,10 +16243,7 @@ describe('useLlmStream', () => {
           (mockConfig.getCronScheduler as unknown as Mock).mockReturnValue({
             cancelAllWakeups,
           });
-          admitted(async function* () {
-            yield { type: ServerLlmEventType.Content, value: 'Part 1' };
-            await new Promise(() => {});
-          });
+          admitted(() => createHeldStream('Part 1'));
           const onCancelSubmit = vi.fn();
           const { result } = renderTestHook(
             [],
@@ -16301,10 +16303,7 @@ describe('useLlmStream', () => {
           (args[3] as { onPromptAdmitted?: () => void }).onPromptAdmitted?.();
           // A turn.start guard, answered before React commits the turn.
           aborted = startTurn.mock.calls[0][2]();
-          return (async function* () {
-            yield { type: ServerLlmEventType.Content, value: 'Part' };
-            await new Promise(() => {});
-          })();
+          return createHeldStream('Part');
         });
         const { result } = renderTestHook();
         await act(async () => {
@@ -16571,12 +16570,7 @@ describe('useLlmStream', () => {
     });
 
     it('should cancel an in-progress stream when cancelOngoingRequest is called', async () => {
-      const mockStream = (async function* () {
-        yield { type: 'content', value: 'Part 1' };
-        // Keep the stream open
-        await new Promise(() => {});
-      })();
-      mockSendMessageStream.mockReturnValue(mockStream);
+      mockSendMessageStream.mockReturnValue(createHeldStream('Part 1'));
 
       const { result } = renderTestHook();
 
@@ -16696,11 +16690,7 @@ describe('useLlmStream', () => {
       // `lastTurnUserItemRef.current = { text: trimmedQuery }` cannot
       // sneak through.
       const cancelSubmitSpy = vi.fn();
-      const mockStream = (async function* () {
-        yield { type: 'content', value: 'Part 1' };
-        await new Promise(() => {});
-      })();
-      mockSendMessageStream.mockReturnValue(mockStream);
+      mockSendMessageStream.mockReturnValue(createHeldStream('Part 1'));
 
       const { result } = renderTestHook(
         [],
@@ -16752,11 +16742,7 @@ describe('useLlmStream', () => {
       const envelopeQuery =
         '<system-reminder>managed</system-reminder>\n\nFirst query';
       const cancelSubmitSpy = vi.fn();
-      const mockStream = (async function* () {
-        yield { type: 'content', value: 'Part 1' };
-        await new Promise(() => {});
-      })();
-      mockSendMessageStream.mockReturnValue(mockStream);
+      mockSendMessageStream.mockReturnValue(createHeldStream('Part 1'));
 
       const { result } = renderTestHook(
         [],
@@ -16769,6 +16755,7 @@ describe('useLlmStream', () => {
         result.current.submitQuery(envelopeQuery, SendMessageType.UserQuery);
       });
 
+      await waitFor(() => expect(mockSendMessageStream).toHaveBeenCalledOnce());
       expect(mockSendMessageStream.mock.calls[0][0]).toBe(envelopeQuery);
       expect(mockAddItem).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'user', text: 'First query' }),
@@ -16815,11 +16802,7 @@ describe('useLlmStream', () => {
       // null so AppContainer's auto-restore guard can't wrongly target
       // an older user prompt on top of a non-USER turn cancel.
       const cancelSubmitSpy = vi.fn();
-      const mockStream = (async function* () {
-        yield { type: 'content', value: 'Part 1' };
-        await new Promise(() => {});
-      })();
-      mockSendMessageStream.mockReturnValue(mockStream);
+      mockSendMessageStream.mockReturnValue(createHeldStream('Part 1'));
 
       const { result } = renderHook(() =>
         useLlmStream(
@@ -16870,16 +16853,8 @@ describe('useLlmStream', () => {
       // and let AppContainer's auto-restore truncate the original
       // prompt.
       const cancelSubmitSpy = vi.fn();
-      // Two held-open streams; require-yield wants at least one yield.
-      // (Stream type 'content' is harmless here — these tests only
-      // assert on lastTurnUserItem, not on the content flag.)
-      const heldStream = () =>
-        (async function* () {
-          yield { type: ServerLlmEventType.Content, value: 'x' };
-          await new Promise(() => {});
-        })();
-      mockSendMessageStream.mockReturnValueOnce(heldStream());
-      mockSendMessageStream.mockReturnValueOnce(heldStream());
+      mockSendMessageStream.mockReturnValueOnce(createHeldStream('x'));
+      mockSendMessageStream.mockReturnValueOnce(createHeldStream('x'));
 
       const { result } = renderHook(() =>
         useLlmStream(
@@ -17015,11 +16990,7 @@ describe('useLlmStream', () => {
 
     it('should call setShellInputFocused(false) when cancelOngoingRequest is called', async () => {
       const setShellInputFocusedSpy = vi.fn();
-      const mockStream = (async function* () {
-        yield { type: 'content', value: 'Part 1' };
-        await new Promise(() => {}); // Keep stream open
-      })();
-      mockSendMessageStream.mockReturnValue(mockStream);
+      mockSendMessageStream.mockReturnValue(createHeldStream('Part 1'));
 
       const { result } = renderHook(() =>
         useLlmStream(
@@ -17149,11 +17120,7 @@ describe('useLlmStream', () => {
       // guarantees setIsResponding(false) and setShellInputFocused(false)
       // both run.
       const setShellInputFocusedSpy = vi.fn();
-      const mockStream = (async function* () {
-        yield { type: 'content', value: 'Part 1' };
-        await new Promise(() => {}); // keep stream open
-      })();
-      mockSendMessageStream.mockReturnValue(mockStream);
+      mockSendMessageStream.mockReturnValue(createHeldStream('Part 1'));
 
       const { result } = renderHook(() =>
         useLlmStream(
@@ -17233,11 +17200,7 @@ describe('useLlmStream', () => {
         cancelAllWakeups,
       });
 
-      const mockStream = (async function* () {
-        yield { type: 'content', value: 'Part 1' };
-        await new Promise(() => {}); // keep the tick open
-      })();
-      mockSendMessageStream.mockReturnValue(mockStream);
+      mockSendMessageStream.mockReturnValue(createHeldStream('Part 1'));
 
       const { result } = renderTestHook();
 
@@ -17268,11 +17231,7 @@ describe('useLlmStream', () => {
         cancelAllWakeups,
       });
 
-      const mockStream = (async function* () {
-        yield { type: 'content', value: 'Part 1' };
-        await new Promise(() => {}); // keep the tick open
-      })();
-      mockSendMessageStream.mockReturnValue(mockStream);
+      mockSendMessageStream.mockReturnValue(createHeldStream('Part 1'));
 
       const { result } = renderTestHook();
 
@@ -17301,11 +17260,7 @@ describe('useLlmStream', () => {
         cancelAllWakeups,
       });
 
-      const mockStream = (async function* () {
-        yield { type: 'content', value: 'Part 1' };
-        await new Promise(() => {}); // keep the tick open
-      })();
-      mockSendMessageStream.mockReturnValue(mockStream);
+      mockSendMessageStream.mockReturnValue(createHeldStream('Part 1'));
 
       const { result } = renderTestHook();
 
