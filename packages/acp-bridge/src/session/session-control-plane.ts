@@ -11319,6 +11319,10 @@ export function createSessionControlPlane(
       return liveChannelInfos().length;
     },
 
+    getWorkspaceControlPid() {
+      return liveChannelInfo()?.channel.pid;
+    },
+
     getWorkspaceRuntimeLifecycleSnapshot() {
       const channels = liveChannelInfos();
       const runtimeLive = channels.length > 0;
