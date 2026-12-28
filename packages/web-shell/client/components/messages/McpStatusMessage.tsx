@@ -111,7 +111,7 @@ function statusDisplay(
       className: styles.error,
     };
   }
-  if (server.requiresAuth && server.authenticationState !== 'succeeded') {
+  if (server.requiresAuth) {
     return {
       icon: '!',
       text: t('mcp.status.needsAuthentication'),
@@ -529,7 +529,10 @@ export function McpStatusMessage({
       try {
         let nextActionMessage: string | null = null;
         if (action.id === 'reconnect') {
-          const result = await mcp.restartServer(selectedServer.name);
+          const result = await mcp.restartServer(
+            selectedServer.name,
+            selectedServer.transport,
+          );
           if ('restarted' in result && !result.restarted) {
             throw new Error(
               t('mcp.reconnect.skipped', { reason: result.reason }),

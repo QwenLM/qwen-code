@@ -11,12 +11,11 @@ import {
   SUBSCRIPTION_MODELS_UNAVAILABLE,
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
-import { MCPOAuthProvider } from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
-import { credentialsBindToConfiguredUrl } from '@qwen-code/qwen-code-core/mcp/oauth-utils.js';
 import {
-  isMcpOAuthRequired,
-  oauthRecoveryKey,
-} from '@qwen-code/qwen-code-core/tools/mcp-client.js';
+  credentialsBindToConfiguredUrl,
+  matchesMcpEndpoint,
+} from '@qwen-code/qwen-code-core/mcp/oauth-utils.js';
+import { isMcpOAuthRequired } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
 import * as baseUrlLayers from './base-url-layers.js';
 import { handleChapterTitle } from './chapter-title.js';
@@ -372,7 +371,7 @@ import {
   summarizeProjectHooks,
 } from '../config/hook-approvals.js';
 import { assembleMcpServers } from '../config/mcpServers.js';
-import { startMcpAuthentication } from './mcp-authentication.js';
+import { McpAuthentication } from './mcp-authentication.js';
 import {
   aggregateMcpStatuses,
   aggregatePoolRowStatus,
@@ -4236,14 +4235,7 @@ class QwenAgent implements Agent {
     boolean,
     Promise<void>
   >();
-  private readonly pendingMcpAuthentications = new Map<
-    string,
-    ReturnType<typeof startMcpAuthentication>
-  >();
-  private readonly mcpAuthenticationResults = new Map<
-    string,
-    { state: 'succeeded' | 'failed'; error?: string }
-  >();
+  private readonly mcpAuthentication = new McpAuthentication();
   private readonly generationControllers = new Map<
     string,
     { sessionId: string; controller: AbortController }
@@ -4664,42 +4656,48 @@ class QwenAgent implements Agent {
     return promise;
   }
 
-  private getLiveMcpConfigs(serverName: string): Config[] {
+  private getLiveMcpConfigs(serverName: string, endpoint?: string): Config[] {
     return [
       ...new Set([
         this.getWorkspaceMcpConfig(serverName),
         this.config,
         ...this.getActiveSessions().map((session) => session.getConfig()),
       ]),
-    ].filter((config) => Boolean(config.getMcpServers()?.[serverName]));
+    ].filter((config) =>
+      this.matchesLiveMcpEndpoint(config, serverName, endpoint),
+    );
+  }
+
+  private matchesLiveMcpEndpoint(
+    config: Config,
+    serverName: string,
+    endpoint?: string,
+  ): boolean {
+    const server = config.getMcpServers()?.[serverName];
+    if (!server || !endpoint) return Boolean(server);
+    const manager = config.getToolRegistry()?.getMcpClientManager?.();
+    return matchesMcpEndpoint(
+      endpoint,
+      manager?.getEffectiveMcpServers?.()[serverName] ?? server,
+    );
   }
 
   private async reconcileMcpServerAcrossLiveConfigs(
     serverName: string,
     operation: 'discover' | 'disable' | 'disconnect',
-    oauthEndpoint?: string,
+    endpoint?: string,
+    isCurrent: () => boolean = () => true,
   ): Promise<void> {
     const errors: unknown[] = [];
     for (const config of this.getLiveMcpConfigs(serverName)) {
+      if (!isCurrent()) return;
       try {
+        if (!this.matchesLiveMcpEndpoint(config, serverName, endpoint))
+          continue;
         const registry = config.getToolRegistry();
-        if (oauthEndpoint) {
-          const server =
-            registry?.getMcpClientManager?.()?.getEffectiveMcpServers?.()[
-              serverName
-            ] ?? config.getMcpServers()?.[serverName];
-          if (
-            !server ||
-            !credentialsBindToConfiguredUrl(
-              { mcpServerUrl: oauthEndpoint },
-              server,
-            )
-          ) {
-            continue;
-          }
-        }
         if (operation === 'discover') {
           await registry?.discoverToolsForServer(serverName);
+          if (!isCurrent()) return;
           const llmClient = config.getLlmClient?.();
           if (llmClient?.isInitialized?.()) {
             await llmClient.setTools?.();
@@ -4735,10 +4733,17 @@ class QwenAgent implements Agent {
     );
   }
 
-  private async reconnectMissingMcpServer(serverName: string): Promise<void> {
+  private async reconnectMissingMcpServer(
+    serverName: string,
+    endpoint?: string,
+  ): Promise<void> {
     const finish = this.mcpPool?.beginManualReconnect(serverName);
     try {
-      await this.reconcileMcpServerAcrossLiveConfigs(serverName, 'discover');
+      await this.reconcileMcpServerAcrossLiveConfigs(
+        serverName,
+        'discover',
+        endpoint,
+      );
     } finally {
       finish?.();
     }
@@ -9059,6 +9064,8 @@ class QwenAgent implements Agent {
             disabled,
             ...(hasOAuthTokens !== undefined ? { hasOAuthTokens } : {}),
             ...(requiresAuth ? { requiresAuth: true } : {}),
+            ...(scope === 'workspace' &&
+              this.mcpAuthentication.getStatus(name, oauthServer)),
           };
           if (isGatedMcpScope(server.scope)) {
             const approvalState = approvals.getState(
@@ -9074,23 +9081,6 @@ class QwenAgent implements Agent {
                 out.status = 'warning';
                 out.mcpStatus = 'disconnected';
                 delete out.transportState;
-              }
-            }
-          }
-          if (scope === 'workspace') {
-            const authKey = oauthRecoveryKey(name, oauthServer);
-            if (this.pendingMcpAuthentications.has(authKey)) {
-              out.authenticationState = 'pending';
-            } else {
-              const authentication = this.mcpAuthenticationResults.get(authKey);
-              if (
-                authentication &&
-                (!requiresAuth || authentication.state === 'failed')
-              ) {
-                out.authenticationState = authentication.state;
-                if (authentication.error) {
-                  out.authenticationError = authentication.error;
-                }
               }
             }
           }
@@ -12571,21 +12561,21 @@ class QwenAgent implements Agent {
           );
         }
         const config = this.getWorkspaceMcpConfig(serverName);
-        // Optional `entryIndex` selector for pool-mode targeted restarts.
-        let entryIndex: number | undefined;
         const rawEntryIndex = params['entryIndex'];
-        if (rawEntryIndex !== undefined && rawEntryIndex !== '*') {
-          if (
-            typeof rawEntryIndex !== 'number' ||
-            !Number.isInteger(rawEntryIndex) ||
-            rawEntryIndex < 0
-          ) {
-            throw RequestError.invalidParams(
-              undefined,
-              'entryIndex must be a non-negative integer or "*"',
-            );
-          }
-          entryIndex = rawEntryIndex;
+        const entryIndex =
+          typeof rawEntryIndex === 'number' ? rawEntryIndex : undefined;
+        if (
+          rawEntryIndex !== undefined &&
+          rawEntryIndex !== '*' &&
+          rawEntryIndex !== 'configured' &&
+          (entryIndex === undefined ||
+            !Number.isInteger(entryIndex) ||
+            entryIndex < 0)
+        ) {
+          throw RequestError.invalidParams(
+            undefined,
+            'entryIndex must be a non-negative integer, "*", or "configured"',
+          );
         }
         const servers = config.getMcpServers() ?? {};
         if (!Object.prototype.hasOwnProperty.call(servers, serverName)) {
@@ -12609,6 +12599,19 @@ class QwenAgent implements Agent {
         const server =
           manager?.getEffectiveMcpServers?.()[serverName] ??
           servers[serverName]!;
+        const endpoint =
+          rawEntryIndex === 'configured'
+            ? (server.httpUrl ?? server.url)
+            : undefined;
+        if (
+          rawEntryIndex === 'configured' &&
+          !matchesMcpEndpoint(endpoint, server)
+        ) {
+          throw RequestError.invalidParams(
+            undefined,
+            'The configured MCP endpoint is unavailable',
+          );
+        }
         const targetsPoolEntry =
           entryIndex !== undefined &&
           (this.mcpPool?.getSnapshot()?.byName[serverName]?.entryCount ?? 0) >
@@ -12718,29 +12721,35 @@ class QwenAgent implements Agent {
         const poolHasEntries =
           poolSnapshot !== undefined &&
           (poolSnapshot.byName[serverName]?.entryCount ?? 0) > 0;
-        if (this.mcpPool && poolHasEntries) {
-          const restartResults = await this.mcpPool.restartByName(serverName, {
-            ...(entryIndex !== undefined ? { entryIndex } : {}),
-          });
+        const restartResults =
+          this.mcpPool && (poolHasEntries || endpoint)
+            ? await this.mcpPool.restartByName(serverName, {
+                ...(entryIndex !== undefined ? { entryIndex } : {}),
+                ...(endpoint !== undefined ? { endpoint } : {}),
+              })
+            : undefined;
+        if (restartResults && (restartResults.length > 0 || !endpoint)) {
           // A missing session handle cannot be attributed to a specific
-          // entry. Only a successful name-wide restart can restore it.
+          // entry index. Restore the configs covered by a successful restart.
           const restoreMissing =
             entryIndex === undefined &&
             restartResults.length > 0 &&
             restartResults.every((result) => result.restarted);
           const updates = await Promise.allSettled(
-            this.getLiveMcpConfigs(serverName).map(async (liveConfig) => {
-              if (restoreMissing) {
-                await liveConfig
-                  .getToolRegistry()
-                  ?.getMcpClientManager()
-                  .restorePooledConnection(serverName);
-              }
-              const llmClient = liveConfig.getLlmClient?.();
-              if (llmClient?.isInitialized?.()) {
-                await llmClient.setTools?.();
-              }
-            }),
+            this.getLiveMcpConfigs(serverName, endpoint).map(
+              async (liveConfig) => {
+                if (restoreMissing) {
+                  await liveConfig
+                    .getToolRegistry()
+                    ?.getMcpClientManager()
+                    .restorePooledConnection(serverName);
+                }
+                const llmClient = liveConfig.getLlmClient?.();
+                if (llmClient?.isInitialized?.()) {
+                  await llmClient.setTools?.();
+                }
+              },
+            ),
           );
           if (updates.some((update) => update.status === 'rejected')) {
             throw new RequestError(
@@ -12770,17 +12779,24 @@ class QwenAgent implements Agent {
           );
         }
         const start = Date.now();
-        await this.reconnectMissingMcpServer(serverName);
-        const disconnectedRuntime = this.getLiveMcpConfigs(serverName).find(
-          (liveConfig) =>
-            this.getMcpServerStatus(liveConfig, serverName) !==
-            MCPServerStatus.CONNECTED,
-        );
-        if (disconnectedRuntime) {
-          const postStatus = this.getMcpServerStatus(
-            disconnectedRuntime,
-            serverName,
-          );
+        await this.reconnectMissingMcpServer(serverName, endpoint);
+        const configs = this.getLiveMcpConfigs(serverName, endpoint);
+        const postStatus =
+          configs
+            .map((liveConfig) =>
+              endpoint
+                ? (liveConfig
+                    .getToolRegistry()
+                    ?.getMcpClientManager?.()
+                    ?.getServerStatus?.(serverName) ??
+                  MCPServerStatus.DISCONNECTED)
+                : this.getMcpServerStatus(liveConfig, serverName),
+            )
+            .find((status) => status !== MCPServerStatus.CONNECTED) ??
+          (endpoint && configs.length === 0
+            ? MCPServerStatus.DISCONNECTED
+            : undefined);
+        if (postStatus !== undefined) {
           throw new RequestError(
             -32099,
             `MCP server ${JSON.stringify(serverName)} did not reach a ` +
@@ -13001,79 +13017,31 @@ class QwenAgent implements Agent {
             serverName
           ] ?? server;
         const mcpServerUrl = oauthServer.httpUrl ?? oauthServer.url;
-        const authKey = oauthRecoveryKey(serverName, oauthServer);
         if (action === 'clear-auth') {
-          const previousResult = this.mcpAuthenticationResults.get(authKey);
-          const authProvider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
-          const changed =
-            await authProvider.revokeAndClearCredentialsForEndpoint(
-              serverName,
-              oauthServer.oauth,
-              mcpServerUrl,
-            );
-          if (changed) {
-            // Waiting for the issuer to revoke the old grant can overlap a new login.
-            const currentResult = this.mcpAuthenticationResults.get(authKey);
-            if (currentResult === previousResult) {
-              this.mcpAuthenticationResults.delete(authKey);
-            }
-            if (
-              currentResult === previousResult ||
-              currentResult?.state !== 'succeeded'
-            ) {
-              await this.reconcileMcpServerAcrossLiveConfigs(
+          const changed = await this.mcpAuthentication.clear(
+            serverName,
+            oauthServer,
+            () =>
+              this.reconcileMcpServerAcrossLiveConfigs(
                 serverName,
                 'disconnect',
                 mcpServerUrl,
-              );
-            }
-          }
+              ),
+          );
           return { serverName, action, ok: true, changed };
         }
 
-        let pending = this.pendingMcpAuthentications.get(authKey);
-        if (!pending) {
-          this.mcpAuthenticationResults.delete(authKey);
-          const attempt = startMcpAuthentication(serverName, oauthServer);
-          pending = attempt;
-          this.pendingMcpAuthentications.set(authKey, attempt);
-          void (async () => {
-            try {
-              try {
-                await attempt.completed;
-                this.mcpAuthenticationResults.set(authKey, {
-                  state: 'succeeded',
-                });
-              } catch (error) {
-                this.mcpAuthenticationResults.set(authKey, {
-                  state: 'failed',
-                  error: error instanceof Error ? error.message : String(error),
-                });
-                debugLogger.warn(
-                  `MCP OAuth authentication failed for ${serverName}:`,
-                  error,
-                );
-                return;
-              }
-              try {
-                await this.reconcileMcpServerAcrossLiveConfigs(
-                  serverName,
-                  'discover',
-                  mcpServerUrl,
-                );
-              } catch (error) {
-                debugLogger.warn(
-                  `MCP OAuth authenticated for ${serverName}, but tool synchronization failed:`,
-                  error,
-                );
-              }
-            } finally {
-              this.pendingMcpAuthentications.delete(authKey);
-            }
-          })();
-        }
-
-        const { authUrl, messages } = await pending.started;
+        const { authUrl, messages } = await this.mcpAuthentication.start(
+          serverName,
+          oauthServer,
+          (isCurrent) =>
+            this.reconcileMcpServerAcrossLiveConfigs(
+              serverName,
+              'discover',
+              mcpServerUrl,
+              isCurrent,
+            ),
+        );
         return {
           serverName,
           action,

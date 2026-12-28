@@ -443,6 +443,54 @@ describe('ACP child session sharding (single-factory)', () => {
     expect(langRes.sessions).toBe(2);
   });
 
+  it('restarts a configured endpoint only in the child that supplies workspace status', async () => {
+    const method = SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart;
+    const statusMethod = SERVE_STATUS_EXT_METHODS.workspaceMcp;
+    const channels = ['first', 'second'].map((name) =>
+      makeShardChannel(name, {
+        extMethodImpl: (called) =>
+          called === statusMethod
+            ? { servers: [{ name }] }
+            : { serverName: 'docs', restarted: true },
+      }),
+    );
+    const { bridge } = makeShardedBridge(channels, { maxSessionsPerChild: 1 });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+    const status = await bridge.queryWorkspaceStatus(statusMethod, () => ({
+      servers: [] as Array<{ name: string }>,
+    }));
+    const owner = status.servers[0]?.name === 'first' ? 0 : 1;
+    await bridge.invokeWorkspaceCommand(method, {
+      serverName: 'docs',
+      entryIndex: 'configured',
+    });
+    expect(channels[owner]?.agent.extMethodCalls).toContainEqual({
+      method,
+      params: { serverName: 'docs', entryIndex: 'configured', cwd: WS_A },
+    });
+    expect(
+      channels.map(
+        (channel) =>
+          channel.agent.extMethodCalls.filter((call) => call.method === method)
+            .length,
+      ),
+    ).toEqual(owner === 0 ? [1, 0] : [0, 1]);
+    await bridge.invokeWorkspaceCommand(method, {
+      serverName: 'docs',
+      entryIndex: '*',
+    });
+    expect(
+      channels.map(
+        (channel) =>
+          channel.agent.extMethodCalls.filter((call) => call.method === method)
+            .length,
+      ),
+    ).toEqual(owner === 0 ? [2, 1] : [1, 2]);
+    await bridge.shutdown();
+  });
+
   it('automatically reaps an empty overflow shard after channelIdleTimeoutMs while keeping shard 1 alive', async () => {
     vi.useFakeTimers();
     const ch1 = makeShardChannel('i1');

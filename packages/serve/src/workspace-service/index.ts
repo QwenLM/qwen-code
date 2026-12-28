@@ -1732,7 +1732,7 @@ export function createDaemonWorkspaceService(
     async restartMcpServer(
       ctx: WorkspaceRequestContext,
       serverName: string,
-      opts?: { entryIndex?: number },
+      opts?: { entryIndex?: number | 'configured' },
     ) {
       assertActiveGeneration();
       const params: Record<string, unknown> = { serverName };

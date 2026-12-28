@@ -1178,6 +1178,31 @@ describe('McpTransportPool', () => {
   });
 
   describe('restartByName (§13)', () => {
+    it('only restarts entries for the matching endpoint', async () => {
+      mockMcpSuccess();
+      const pool = mkPool();
+      const other = await acquire(
+        pool,
+        'srv',
+        httpCfg('https://other.example/mcp', 'other'),
+        'sB',
+      );
+      const onOtherEvent = vi.fn();
+      other.on('event', onOtherEvent);
+      const endpoint = 'https://current.example/mcp';
+      await expect(pool.restartByName('srv', { endpoint })).resolves.toEqual(
+        [],
+      );
+      await acquire(pool, 'srv', httpCfg(`${endpoint}/`, 'current'), 'sA');
+      await expect(
+        pool.restartByName('srv', { endpoint }),
+      ).resolves.toMatchObject([{ entryIndex: 1, restarted: true }]);
+      expect(onOtherEvent).not.toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'disconnected' }),
+      );
+      await pool.drainAll();
+    });
+
     it('restart returns per-entry results when 1 entry matches', async () => {
       const { pool } = await acquireOne();
       const results = await pool.restartByName('srv');

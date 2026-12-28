@@ -294,7 +294,7 @@ export interface DaemonWorkspaceService {
   restartMcpServer(
     ctx: WorkspaceRequestContext,
     serverName: string,
-    opts?: { entryIndex?: number },
+    opts?: { entryIndex?: number | 'configured' },
   ): Promise<RestartMcpServerResult>;
 
   /** Reload all settings (env + model + permissions + tools + memory). */

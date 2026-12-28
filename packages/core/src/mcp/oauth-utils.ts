@@ -29,10 +29,16 @@ export function credentialsBindToConfiguredUrl(
   credentials: Pick<OAuthCredentials, 'mcpServerUrl'>,
   config: Pick<MCPServerConfig, 'httpUrl' | 'url'>,
 ): boolean {
+  return matchesMcpEndpoint(credentials.mcpServerUrl, config);
+}
+
+export function matchesMcpEndpoint(
+  endpoint: string | undefined,
+  config: Pick<MCPServerConfig, 'httpUrl' | 'url'>,
+): boolean {
   const configured = normalizeMcpEndpointUrl(config.httpUrl ?? config.url);
   return (
-    configured !== undefined &&
-    configured === normalizeMcpEndpointUrl(credentials.mcpServerUrl)
+    configured !== undefined && configured === normalizeMcpEndpointUrl(endpoint)
   );
 }
 

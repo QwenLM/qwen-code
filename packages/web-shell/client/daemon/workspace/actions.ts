@@ -668,14 +668,14 @@ export function createDaemonWorkspaceActions({
       );
     },
 
-    async restartMcpServer(serverName) {
+    async restartMcpServer(serverName, entryIndex) {
       const workspace = requireWorkspaceClient(
         getClient,
         getWorkspaceCwd,
         'Restart MCP server failed',
       );
       return withActionTimeout(
-        workspace.restartRuntimeMcpServer(serverName),
+        workspace.restartRuntimeMcpServer(serverName, entryIndex),
         'Restart MCP server timed out',
         5 * 60_000,
       );

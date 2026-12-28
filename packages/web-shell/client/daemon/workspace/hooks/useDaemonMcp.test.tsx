@@ -107,6 +107,27 @@ describe('useDaemonMcp', () => {
     expect(current?.loadTools).toBe(first?.loadTools);
   });
 
+  it.each(['/workspace', undefined])(
+    'reconnects the selected remote endpoint in %s',
+    async (workspaceCwd) => {
+      let current: ReturnType<typeof useDaemonMcp> | undefined;
+      function TestComponent() {
+        current = useDaemonMcp({ autoLoad: false, workspaceCwd });
+        return null;
+      }
+      await act(async () => root.render(<TestComponent />));
+      await current?.restartServer('docs', 'sse');
+      await current?.restartServer('local', 'stdio');
+      const restart = workspaceCwd
+        ? workspaceClient.restartRuntimeMcpServer
+        : actions.restartMcpServer;
+      expect(restart.mock.calls).toEqual([
+        ['docs', 'configured'],
+        ['local', undefined],
+      ]);
+    },
+  );
+
   it('uses own properties when selecting a config scope', async () => {
     workspaceClient.mcpConfig.mockResolvedValue({
       user: { constructor: { command: 'user-server' } },

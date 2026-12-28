@@ -2789,6 +2789,7 @@ describe('DaemonClient', () => {
       await workspace.runtimeMcpResources('docs');
       await workspace.reloadRuntimeMcp({ forceReconnectWhich: ['docs'] });
       await workspace.restartRuntimeMcpServer('docs');
+      await workspace.restartRuntimeMcpServer('docs', 'configured');
       await workspace.manageRuntimeMcpServer('docs', 'authenticate');
 
       expect(calls.map((call) => [call.method, call.url, call.body])).toEqual([
@@ -2846,6 +2847,11 @@ describe('DaemonClient', () => {
         [
           'POST',
           'http://daemon/workspaces/%2Fwork%2Fsecondary/runtime/mcp/docs/restart',
+          '{}',
+        ],
+        [
+          'POST',
+          'http://daemon/workspaces/%2Fwork%2Fsecondary/runtime/mcp/docs/restart?entryIndex=configured',
           '{}',
         ],
         [

@@ -1161,12 +1161,16 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     const { MCPOAuthProvider, OAUTH_AUTH_URL_EVENT } = await import(
       '@qwen-code/qwen-code-core/mcp/oauth-provider.js'
     );
+    const { probeMcpServerForOAuth } = await import(
+      '@qwen-code/qwen-code-core/tools/mcp-client.js'
+    );
     const first = 'https://first.example/mcp';
     const second = 'https://second.example/mcp';
     let endpoint = first;
     let credential: string | undefined;
     let completeLogin!: () => void;
     let completeRevoke!: () => void;
+    let completeDiscovery!: () => void;
     const authenticate = vi
       .spyOn(MCPOAuthProvider.prototype, 'authenticate')
       .mockImplementation(async (_name, _settings, url, events) => {
@@ -1194,18 +1198,36 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       getMcpBudgetMode: () => 'off',
     });
     const disconnectServer = vi.fn().mockResolvedValue(undefined);
+    const discoverToolsForServer = vi.fn().mockResolvedValue(undefined);
     Object.assign(mockConfig, {
       getMcpServers: getServers,
       isMcpServerDisabled: () => false,
       getToolRegistry: () => ({
         getMcpClientManager: () => mockManager,
         disconnectServer,
-        discoverToolsForServer: vi.fn().mockResolvedValue(undefined),
+        discoverToolsForServer,
       }),
     });
     const { agent, agentPromise } = await getAgent();
     const storage = vi.mocked(MCPOAuthTokenStorage);
     const previousStorage = storage.getMockImplementation();
+    const activeSessions = vi.spyOn(
+      agent as unknown as {
+        getActiveSessions(): Array<{ getConfig(): Config }>;
+      },
+      'getActiveSessions',
+    );
+    let otherEndpoint = second;
+    const discoverOther = vi.fn().mockResolvedValue(undefined);
+    const otherConfig = {
+      ...mockConfig,
+      getMcpServers: () => ({ docs: { httpUrl: otherEndpoint } }),
+      getToolRegistry: () => ({
+        getMcpClientManager: () => mockManager,
+        discoverToolsForServer: discoverOther,
+        disconnectServer: vi.fn().mockResolvedValue(undefined),
+      }),
+    } as unknown as Config;
     storage.mockImplementation(
       () =>
         ({
@@ -1224,6 +1246,22 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
         {},
       );
       return (result['servers'] as Array<Record<string, unknown>>)[0];
+    };
+    const pauseRediscovery = async () => {
+      const precedingCalls = discoverToolsForServer.mock.calls.length;
+      discoverToolsForServer.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            completeDiscovery = resolve;
+          }),
+      );
+      await manage('authenticate');
+      completeLogin();
+      await vi.waitFor(() =>
+        expect(discoverToolsForServer).toHaveBeenCalledTimes(
+          precedingCalls + 1,
+        ),
+      );
     };
     try {
       await expect(manage('authenticate')).resolves.toMatchObject({
@@ -1245,10 +1283,16 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       await expect(manage('authenticate')).resolves.toMatchObject({
         authUrl: `${second}/authorize`,
       });
+      discoverToolsForServer.mockImplementationOnce(async () => {
+        await probeMcpServerForOAuth('docs', getServers().docs, {
+          status: 401,
+        });
+      });
       completeLogin();
       await vi.waitFor(async () => {
         expect(await status()).toMatchObject({
           hasOAuthTokens: true,
+          requiresAuth: true,
           authenticationState: 'succeeded',
         });
       });
@@ -1261,18 +1305,26 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       });
       const oldClear = manage('clear-auth');
       await vi.waitFor(() => expect(completeRevoke).toBeTypeOf('function'));
+      discoverToolsForServer.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            completeDiscovery = resolve;
+          }),
+      );
       await expect(manage('authenticate')).resolves.toHaveProperty('authUrl');
       completeLogin();
+      await vi.waitFor(() => expect(completeDiscovery).toBeTypeOf('function'));
+      expect(await status()).toMatchObject({ authenticationState: 'pending' });
+      completeRevoke();
+      await expect(oldClear).resolves.toMatchObject({ changed: true });
+      expect(disconnectServer).not.toHaveBeenCalled();
+      completeDiscovery();
       await vi.waitFor(async () => {
         expect(await status()).toMatchObject({
           hasOAuthTokens: true,
           authenticationState: 'succeeded',
         });
       });
-      completeRevoke?.();
-      await expect(oldClear).resolves.toMatchObject({ changed: true });
-      expect(disconnectServer).not.toHaveBeenCalled();
-
       await expect(manage('clear-auth')).resolves.toMatchObject({
         changed: true,
       });
@@ -1282,9 +1334,32 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
         requiresAuth: true,
       });
       expect(await status()).not.toHaveProperty('authenticationState');
+
+      activeSessions.mockReturnValue([{ getConfig: () => otherConfig }]);
+      await pauseRediscovery();
+      otherEndpoint = 'https://reconfigured.example/mcp';
+      completeDiscovery();
+      await vi.waitFor(async () => {
+        expect(await status()).toMatchObject({
+          authenticationState: 'succeeded',
+        });
+      });
+      expect(discoverOther).not.toHaveBeenCalled();
+
+      otherEndpoint = second;
+      await pauseRediscovery();
+      await expect(manage('clear-auth')).resolves.toMatchObject({
+        changed: true,
+      });
+      completeDiscovery();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(await status()).toMatchObject({ authenticationState: 'failed' });
+      expect(discoverOther).not.toHaveBeenCalled();
     } finally {
       completeLogin?.();
       completeRevoke?.();
+      completeDiscovery?.();
+      activeSessions.mockRestore();
       authenticate.mockRestore();
       clear.mockRestore();
       if (previousStorage) storage.mockImplementation(previousStorage);
@@ -1296,8 +1371,12 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
   it('shows the configured endpoint as disconnected and restarts a selected live pool entry', async () => {
     const server = { httpUrl: 'https://current.example/mcp' };
     const getServers = () => ({ docs: server });
+    let status = MCPServerStatus.DISCONNECTED;
+    const discoverToolsForServer = vi.fn(async () => {
+      status = MCPServerStatus.CONNECTED;
+    });
     Object.assign(mockManager, {
-      getServerStatus: () => MCPServerStatus.DISCONNECTED,
+      getServerStatus: () => status,
       getDiscoveryState: () => MCPDiscoveryState.COMPLETED,
       getMcpClientAccounting: () => ({ total: 1 }),
       getMcpClientBudget: () => undefined,
@@ -1308,12 +1387,18 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       getMcpServers: getServers,
       isMcpServerDisabled: () => false,
       setDisabledTools: vi.fn(),
+      getToolRegistry: () => ({
+        getMcpClientManager: () => mockManager,
+        discoverToolsForServer,
+      }),
     });
     const { agent, agentPromise } = await getAgent();
     const entry = { entryIndex: 1, refs: 1, status: MCPServerStatus.CONNECTED };
     const restart = vi
       .fn()
       .mockResolvedValue([{ entryIndex: 1, restarted: true }]);
+    const finishReconnect = vi.fn();
+    const beginManualReconnect = vi.fn(() => finishReconnect);
     const endpointStatus = vi
       .fn()
       .mockReturnValue(MCPServerStatus.DISCONNECTED);
@@ -1325,6 +1410,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
         }),
         aggregateStatusByName: endpointStatus,
         restartByName: restart,
+        beginManualReconnect,
         drainAll: vi
           .fn()
           .mockResolvedValue({ drained: 0, forced: 0, errors: [] }),
@@ -1337,6 +1423,20 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
         servers: [{ mcpStatus: 'disconnected', entrySummary: [entry] }],
       });
       expect(endpointStatus).toHaveBeenCalledWith('docs', server);
+      restart.mockResolvedValueOnce([]);
+      await expect(
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
+          serverName: 'docs',
+          entryIndex: 'configured',
+        }),
+      ).resolves.toMatchObject({ restarted: true });
+      expect(restart).toHaveBeenCalledWith('docs', {
+        endpoint: server.httpUrl,
+      });
+      expect(discoverToolsForServer).toHaveBeenCalledOnce();
+      expect(beginManualReconnect).toHaveBeenCalledWith('docs');
+      expect(finishReconnect).toHaveBeenCalledOnce();
+      status = MCPServerStatus.DISCONNECTED;
       Object.assign(server, { oauth: { enabled: true } });
       await expect(workspaceStatus()).resolves.toMatchObject({
         servers: [{ mcpStatus: 'disconnected', requiresAuth: true }],

@@ -9447,10 +9447,15 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     );
   }
 
-  restartRuntimeMcpServer(serverName: string): Promise<DaemonMcpRestartResult> {
+  restartRuntimeMcpServer(
+    serverName: string,
+    entryIndex?: 'configured',
+  ): Promise<DaemonMcpRestartResult> {
+    const query =
+      entryIndex === undefined ? '' : `?entryIndex=${urlEncode(entryIndex)}`;
     return this.client.workspaceJsonRequest<DaemonMcpRestartResult>(
       this.workspaceSelector,
-      `/runtime/mcp/${urlEncode(serverName)}/restart`,
+      `/runtime/mcp/${urlEncode(serverName)}/restart${query}`,
       'POST /workspaces/:workspace/runtime/mcp/:server/restart',
       {
         method: 'POST',

@@ -743,7 +743,10 @@ export interface DaemonWorkspaceActions
   loadMcpResources(
     serverName: string,
   ): Promise<DaemonWorkspaceMcpResourcesStatus>;
-  restartMcpServer(serverName: string): Promise<DaemonMcpRestartResult>;
+  restartMcpServer(
+    serverName: string,
+    entryIndex?: 'configured',
+  ): Promise<DaemonMcpRestartResult>;
   manageMcpServer(
     serverName: string,
     action: DaemonMcpManageAction,

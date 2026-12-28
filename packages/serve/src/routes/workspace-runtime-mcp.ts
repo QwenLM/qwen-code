@@ -115,13 +115,15 @@ function parseReloadOptions(body: Record<string, unknown>, res: Response) {
 function parseEntryIndex(
   req: Request,
   res: Response,
-): number | undefined | null {
+): number | 'configured' | undefined | null {
   const raw = req.query['entryIndex'];
   if (raw === undefined || raw === '*') return undefined;
+  if (raw === 'configured') return raw;
   const value = typeof raw === 'string' ? Number.parseInt(raw, 10) : NaN;
   if (!Number.isInteger(value) || value < 0 || String(value) !== raw) {
     res.status(400).json({
-      error: '`entryIndex` must be a non-negative integer or "*"',
+      error:
+        '`entryIndex` must be a non-negative integer, "*", or "configured"',
       code: 'invalid_entry_index',
     });
     return null;

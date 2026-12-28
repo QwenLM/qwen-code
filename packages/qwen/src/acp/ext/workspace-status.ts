@@ -9,10 +9,10 @@ import type { Config } from '@qwen-code/core';
 import { handleWorkspaceExtensionsStatus } from './workspace-extensions-status.js';
 import { handleWorkspaceHooksStatus } from './workspace-hooks-status.js';
 import {
-  canonicalizeCwd,
-  getSessionAdmissionRoot,
+  resolveWorkspaceConfig,
   type WorkspaceMcpDiscoveryOverride,
 } from './workspace-mcp-control.js';
+export { resolveWorkspaceConfig } from './workspace-mcp-control.js';
 import {
   handleWorkspaceMcpResourcesStatus,
   handleWorkspaceMcpStatus,
@@ -44,68 +44,6 @@ export interface WorkspaceStatusHost {
   ) => WorkspaceMcpDiscoveryOverride | undefined;
   getExcludedMcpServers?: (workspaceCwd: string) => readonly string[];
   defaultCwd?: () => string;
-}
-
-function normalizePath(dir: string): string {
-  return canonicalizeCwd(dir);
-}
-
-/**
- * Picks a live session's Config, preferring one whose admission root or working
- * directory matches the requested workspace cwd. Returns undefined when no
- * session has a ready Config yet.
- */
-export function resolveWorkspaceConfig(
-  params: Record<string, unknown>,
-  host: WorkspaceStatusHost,
-): { workspaceCwd: string; config?: Config } {
-  const requestedCwd =
-    typeof params['cwd'] === 'string' && params['cwd'].trim().length > 0
-      ? params['cwd'].trim()
-      : undefined;
-  const normalizedRequested = requestedCwd
-    ? normalizePath(requestedCwd)
-    : undefined;
-
-  let fallback: Config | undefined;
-  for (const sessionId of host.getActiveSessionIds()) {
-    let config: Config | undefined;
-    try {
-      config = host.getSessionConfig(sessionId);
-    } catch {
-      continue;
-    }
-    if (!config) continue;
-    fallback ??= config;
-    if (normalizedRequested) {
-      const admissionRoot = getSessionAdmissionRoot(config);
-      const candidates = [
-        admissionRoot,
-        config.getTargetDir?.(),
-        config.getWorkingDir?.(),
-      ];
-      if (
-        candidates.some(
-          (dir) =>
-            typeof dir === 'string' &&
-            dir.length > 0 &&
-            normalizePath(dir) === normalizedRequested,
-        )
-      ) {
-        return { workspaceCwd: requestedCwd!, config };
-      }
-    }
-  }
-
-  const fallbackCwd =
-    requestedCwd ??
-    (fallback ? getSessionAdmissionRoot(fallback) : undefined) ??
-    fallback?.getTargetDir?.() ??
-    fallback?.getWorkingDir?.() ??
-    host.defaultCwd?.() ??
-    process.cwd();
-
-  return { workspaceCwd: fallbackCwd, config: fallback };
 }
 
 export function createWorkspaceStatusHandlers(

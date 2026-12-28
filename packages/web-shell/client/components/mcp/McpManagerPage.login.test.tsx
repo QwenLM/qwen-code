@@ -14,7 +14,11 @@ import { McpManagerPage } from './McpManagerPage';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const reload = vi.hoisted(() => vi.fn());
+const { reload, manageServer, restartServer } = vi.hoisted(() => ({
+  reload: vi.fn(),
+  manageServer: vi.fn(),
+  restartServer: vi.fn(),
+}));
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => ({
   ...(await importOriginal<
     typeof import('@qwen-code/web-shell/daemon-react-sdk')
@@ -24,6 +28,8 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => ({
     loading: false,
     error: null,
     reload,
+    manageServer,
+    restartServer,
     runtimeStatus: async () => ({
       runtimeLive: true,
       runtimeEpoch: 'epoch-1',
@@ -39,6 +45,8 @@ let root: Root | undefined;
 afterEach(() => {
   act(() => root?.unmount());
   document.body.replaceChildren();
+  vi.useRealTimers();
+  vi.resetAllMocks();
 });
 
 async function settle(action?: () => void) {
@@ -48,9 +56,8 @@ async function settle(action?: () => void) {
   });
 }
 
-/** What the menu of a disconnected server offers. */
-async function actionsOf(server: Record<string, unknown>) {
-  reload.mockResolvedValue({
+function statusOf(server: Record<string, unknown>) {
+  return {
     v: 1,
     workspaceCwd: '/workspace',
     initialized: true,
@@ -67,7 +74,12 @@ async function actionsOf(server: Record<string, unknown>) {
         ...server,
       },
     ],
-  });
+  };
+}
+
+/** What the menu of a disconnected server offers. */
+async function actionsOf(server: Record<string, unknown>) {
+  reload.mockResolvedValue(statusOf(server));
   const container = document.body.appendChild(document.createElement('div'));
   root = createRoot(container);
   await settle(() =>
@@ -106,3 +118,83 @@ it('offers no login for a disconnected server that never had one', async () => {
   expect(actions).toContain('Reconnect');
   expect(actions.join()).not.toMatch(/authenticat/i);
 });
+
+it('forwards the selected remote transport when reconnecting', async () => {
+  restartServer.mockResolvedValue({ restarted: true });
+  await actionsOf({ hasOAuthTokens: true });
+  await settle(() =>
+    document
+      .querySelector<HTMLElement>(
+        '[data-testid="mcp-server-action-reconnect"]',
+      )!
+      .click(),
+  );
+  expect(restartServer).toHaveBeenCalledWith('calendar', 'http');
+});
+
+it.each([
+  ['succeeded', 'connected', false, /complete/i, undefined],
+  ['succeeded', 'disconnected', true, /authentication is required/i, undefined],
+  ['succeeded', 'disconnected', false, /complete/i, undefined],
+  ['failed', 'disconnected', true, /authorization was declined/i, undefined],
+  [undefined, 'connected', false, /complete/i, undefined],
+  [
+    undefined,
+    'disconnected',
+    true,
+    /failed to check/i,
+    'https://other.example.test/mcp',
+  ],
+] as const)(
+  'ends the login action for %s, MCP status %s and requiresAuth %s',
+  async (
+    authenticationState,
+    mcpStatus,
+    requiresAuth,
+    notice,
+    nextEndpoint,
+  ) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const endpoint = 'https://calendar.example.test/mcp';
+    manageServer.mockImplementation(async () => {
+      reload.mockResolvedValue(
+        statusOf({ authenticationState: 'pending', requiresAuth: true }),
+      );
+      return {
+        ok: true,
+        pending: true,
+        authUrl: 'https://login.example.test/authorize',
+      };
+    });
+    await actionsOf({ requiresAuth: true, config: { httpUrl: endpoint } });
+    await settle(() =>
+      document
+        .querySelector<HTMLElement>(
+          '[data-testid="mcp-server-action-authenticate"]',
+        )!
+        .click(),
+    );
+    const actions = () =>
+      document.querySelector<HTMLButtonElement>(
+        '[data-testid="mcp-server-actions"]',
+      );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    expect(actions()?.disabled).toBe(true);
+    reload.mockResolvedValue(
+      statusOf({
+        authenticationState,
+        authenticationError: 'Authorization was declined',
+        config: { httpUrl: nextEndpoint ?? endpoint },
+        mcpStatus,
+        requiresAuth,
+      }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    expect(actions()?.disabled).toBe(false);
+    expect(document.body.textContent).toMatch(notice);
+  },
+);

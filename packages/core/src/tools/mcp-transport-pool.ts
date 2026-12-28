@@ -435,8 +435,8 @@ export class McpTransportPool {
   }
 
   /**
-   * Restart all pool entries matching `serverName`, or just the one
-   * with `entryIndex` if specified. Runs in parallel via
+   * Restart pool entries matching `serverName` and the optional entry index
+   * or endpoint. Runs in parallel via
    * `Promise.all` with per-entry try/catch (rejections never escape);
    * returns per-entry results so the caller can surface per-entry
    * success/failure (restart route). Note: the previous
@@ -446,7 +446,7 @@ export class McpTransportPool {
    */
   async restartByName(
     serverName: string,
-    opts?: { entryIndex?: number },
+    opts?: { entryIndex?: number; endpoint?: string },
   ): Promise<
     Array<{
       entryIndex: number;
@@ -464,7 +464,8 @@ export class McpTransportPool {
     const matching = [...this.entries.values()].filter(
       (e) =>
         e.serverName === serverName &&
-        (opts?.entryIndex === undefined || e.entryIndex === opts.entryIndex),
+        (opts?.entryIndex === undefined || e.entryIndex === opts.entryIndex) &&
+        (opts?.endpoint === undefined || e.matchesEndpoint(opts.endpoint)),
     );
     if (matching.length === 0) return [];
     const finish = this.beginManualReconnect(serverName);
@@ -658,7 +659,11 @@ export class McpTransportPool {
     let sawConnecting = false;
     for (const entry of [...this.entries.values(), ...this.connecting]) {
       if (entry.serverName !== serverName || !entry.speaksForName) continue;
-      if (oauthServer && !entry.matchesOAuthEndpoint(oauthServer)) continue;
+      if (
+        oauthServer &&
+        !entry.matchesEndpoint(oauthServer.httpUrl ?? oauthServer.url)
+      )
+        continue;
       const s = entry.getLocalStatus();
       if (s === MCPServerStatus.CONNECTED) return MCPServerStatus.CONNECTED;
       if (s === MCPServerStatus.CONNECTING) sawConnecting = true;

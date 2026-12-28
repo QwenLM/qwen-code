@@ -184,7 +184,7 @@ function statusLabel(server: DaemonWorkspaceMcpServerStatus, t: T): string {
   if (server.authenticationState === 'failed') {
     return t('mcp.status.authenticationFailed');
   }
-  if (server.requiresAuth && server.authenticationState !== 'succeeded') {
+  if (server.requiresAuth) {
     return t('mcp.status.needsAuthentication');
   }
   if (server.mcpStatus === 'connected') return t('mcp.status.connected');
@@ -197,7 +197,7 @@ function statusBadgeClass(server: DaemonWorkspaceMcpServerStatus): string {
     !server.approvalState &&
     server.authenticationState !== 'pending' &&
     server.authenticationState !== 'failed' &&
-    (!server.requiresAuth || server.authenticationState === 'succeeded') &&
+    !server.requiresAuth &&
     server.mcpStatus === 'connected'
     ? styles.connectedBadge
     : '';
@@ -885,7 +885,7 @@ export function McpManagerPage({
         let authUrl: string | undefined;
         let pendingAuthentication = false;
         if (action.id === 'reconnect') {
-          const result = await mcp.restartServer(server.name);
+          const result = await mcp.restartServer(server.name, server.transport);
           if (!mountedRef.current) return;
           if ('restarted' in result && !result.restarted) {
             if (result.reason === 'authentication_required') {
@@ -963,6 +963,7 @@ export function McpManagerPage({
         }
         let nextStatus: McpStatus | undefined;
         if (pendingAuthentication) {
+          const endpoint = server.config?.httpUrl ?? server.config?.url;
           for (let attempt = 0; attempt < 400; attempt += 1) {
             if (!(await waitForPoll())) return;
             const candidate = await loadCurrentStatus();
@@ -983,6 +984,14 @@ export function McpManagerPage({
             if (!candidateServer) {
               throw new Error(t('mcp.oauth.serverRemoved'));
             }
+            if (
+              endpoint &&
+              candidateServer.config &&
+              (candidateServer.config.httpUrl ?? candidateServer.config.url) !==
+                endpoint
+            ) {
+              throw new Error(t('mcp.oauth.statusFailed'));
+            }
             if (candidateServer.authenticationState === 'failed') {
               throw new Error(
                 candidateServer.authenticationError ||
@@ -994,6 +1003,9 @@ export function McpManagerPage({
               (candidateServer.authenticationState === undefined &&
                 candidateServer.mcpStatus === 'connected')
             ) {
+              if (candidateServer.requiresAuth) {
+                throw new Error(t('mcp.reconnect.authenticationRequired'));
+              }
               nextStatus = candidate;
               break;
             }

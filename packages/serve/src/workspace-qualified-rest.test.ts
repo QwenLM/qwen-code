@@ -1784,6 +1784,20 @@ describe('workspace-qualified core REST', () => {
         restarted: true,
       });
 
+      const configuredRestart = await request(h.app)
+        .post(
+          `/workspaces/${encodeURIComponent(h.secondaryId)}/runtime/mcp/docs/restart?entryIndex=configured`,
+        )
+        .set('Authorization', 'Bearer secret')
+        .set('Host', host())
+        .send({});
+      expect(configuredRestart.status).toBe(200);
+      expect(
+        h.secondaryWorkspaceService.restartMcpServer,
+      ).toHaveBeenLastCalledWith(expect.anything(), 'docs', {
+        entryIndex: 'configured',
+      });
+
       const dottedRestart = await request(h.app)
         .post(
           `/workspaces/${encodeURIComponent(h.secondaryId)}/runtime/mcp/foo-bar.io/restart`,

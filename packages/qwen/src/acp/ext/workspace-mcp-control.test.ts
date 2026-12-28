@@ -660,6 +660,58 @@ describe('workspace MCP control handlers', () => {
     ).toBe(false);
   });
 
+  it('reconnects the configured endpoint in the same session selected for workspace status', async () => {
+    const { workspaceCwd, userSettingsPath, workspaceSettingsPath } =
+      await makeTempWorkspace();
+    const sessions = new Map(
+      ['docs-a', 'docs-b'].map((sessionId) => [
+        sessionId,
+        fakeSessionConfig({
+          cwd: workspaceCwd,
+          servers: {
+            docs: new MCPServerConfig(
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              `https://${sessionId}.example/sse`,
+            ),
+          },
+        }),
+      ]),
+    );
+    const reconnectMcp = vi.fn(async () => ({ ok: true }));
+    const host: WorkspaceMcpControlHost = {
+      getActiveSessionIds: () => [...sessions.keys()],
+      getSessionConfig: (sessionId) => sessions.get(sessionId),
+      reconnectMcp,
+      toggleMcp: vi.fn(async () => ({ ok: true })),
+      reloadMcp: vi.fn(async () => ({ ok: true })),
+      emitSessionMcpChanged: vi.fn(),
+      discovery: createWorkspaceMcpDiscoveryTracker(),
+      getUserSettingsPath: () => userSettingsPath,
+      getWorkspaceSettingsPath: () => workspaceSettingsPath,
+    };
+    await expect(
+      handleWorkspaceMcpRestart(
+        { serverName: 'docs', cwd: workspaceCwd, entryIndex: 'configured' },
+        host,
+      ),
+    ).resolves.toMatchObject({ restarted: true });
+    expect(reconnectMcp.mock.calls).toEqual([['docs-a', 'docs']]);
+    reconnectMcp.mockClear();
+    await expect(
+      handleWorkspaceMcpRestart(
+        { serverName: 'docs', cwd: workspaceCwd, entryIndex: '*' },
+        host,
+      ),
+    ).resolves.toMatchObject({ restarted: true });
+    expect(reconnectMcp.mock.calls).toEqual([
+      ['docs-a', 'docs'],
+      ['docs-b', 'docs'],
+    ]);
+  });
+
   it('does not leak workspace-scoped reload or restart to sessions in another cwd', async () => {
     const wsA = await makeTempWorkspace();
     const wsB = await makeTempWorkspace();
@@ -697,6 +749,46 @@ describe('workspace MCP control handlers', () => {
       data: { errorKind: 'mcp_server_not_found', serverName: 'alpha' },
     });
     expect(reconnectMcp).not.toHaveBeenCalled();
+  });
+
+  it('keeps the user MCP connection when the configured project endpoint cannot be read', async () => {
+    const { workspaceCwd, userSettingsPath, workspaceSettingsPath } =
+      await makeTempWorkspace();
+    const userServer = {
+      serverId: 'user:docs',
+      configKey: 'docs',
+      source: 'user',
+      writable: true,
+      transport: 'http',
+      config: { httpUrl: 'https://user.example/mcp' },
+      enabled: true,
+      status: MCPServerStatus.CONNECTED,
+      hasCredentials: false,
+    };
+    const reconnectDaemonMcpServer = vi.fn(async () => userServer);
+    const host: WorkspaceMcpControlHost = {
+      getActiveSessionIds: () => [],
+      getSessionConfig: () => undefined,
+      reconnectMcp: vi.fn(),
+      toggleMcp: vi.fn(),
+      reloadMcp: vi.fn(),
+      listDaemonMcpServers: async (options) => {
+        if (options?.cwds) throw new Error('Project MCP settings unavailable');
+        return { servers: [userServer] };
+      },
+      reconnectDaemonMcpServer,
+      emitSessionMcpChanged: vi.fn(),
+      discovery: createWorkspaceMcpDiscoveryTracker(),
+      getUserSettingsPath: () => userSettingsPath,
+      getWorkspaceSettingsPath: () => workspaceSettingsPath,
+    };
+    await expect(
+      handleWorkspaceMcpRestart(
+        { serverName: 'docs', cwd: workspaceCwd, entryIndex: 'configured' },
+        host,
+      ),
+    ).rejects.toThrow('Project MCP settings unavailable');
+    expect(reconnectDaemonMcpServer).not.toHaveBeenCalled();
   });
 
   it('allows retrying initialize after a failed initialization attempt', async () => {

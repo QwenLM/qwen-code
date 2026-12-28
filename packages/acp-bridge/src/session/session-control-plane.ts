@@ -15047,11 +15047,17 @@ export function createSessionControlPlane(
         method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart ||
         method === SERVE_CONTROL_EXT_METHODS.workspaceDirectories ||
         method === SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan;
+      const restartConfiguredEndpoint =
+        method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart &&
+        params?.['entryIndex'] === 'configured';
+      const commandParams = restartConfiguredEndpoint
+        ? { ...params, cwd: boundWorkspace }
+        : (params ?? {});
       const invoke = async (info: ChannelInfo) => {
         const run = async (): Promise<T> => {
           const timeout = invokeOpts?.timeoutMs ?? initTimeoutMs;
           const pending = raceLongLived(
-            info.connection.extMethod(method, params ?? {}),
+            info.connection.extMethod(method, commandParams),
             getChannelClosedReject(info),
           );
           const response = await withTimeout(
@@ -15085,6 +15091,14 @@ export function createSessionControlPlane(
           ? statusCache.withChannelContextMutation(info, run)
           : run();
       };
+      if (restartConfiguredEndpoint) {
+        const owner = liveChannelInfo();
+        return owner
+          ? await harness.withWorkspaceControl(owner.harness, () =>
+              invoke(owner),
+            )
+          : await withEnsuredWorkspaceControl(invoke);
+      }
       // Only a command that reaches siblings may drop their snapshots.
       const fanOutToSiblings = (
         primary: ChannelInfo,

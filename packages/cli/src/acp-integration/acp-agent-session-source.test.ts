@@ -25,10 +25,8 @@ import {
 import { describe, it, expect, vi } from 'vitest';
 import * as path from 'node:path';
 import { runAcpAgent } from './acpAgent.js';
-import {
-  oauthRecoveryKey,
-  probeMcpServerForOAuth,
-} from '@qwen-code/qwen-code-core/tools/mcp-client.js';
+import { probeMcpServerForOAuth } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
+import type { McpAuthentication } from './mcp-authentication.js';
 import {
   MCPServerConfig,
   type SessionService,
@@ -1559,20 +1557,17 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     });
     const agentStatusState = agent as unknown as {
       workspaceMcpDiscoveryError: string | undefined;
-      pendingMcpAuthentications: Map<string, unknown>;
-      mcpAuthenticationResults: Map<
-        string,
-        { state: 'succeeded' | 'failed'; error?: string }
-      >;
+      mcpAuthentication: McpAuthentication;
     };
     agentStatusState.workspaceMcpDiscoveryError = 'workspace discovery failed';
     const authServer = { httpUrl: 'https://workspace.example.com/mcp' };
-    const authKey = oauthRecoveryKey('session-mcp', authServer);
-    agentStatusState.pendingMcpAuthentications.set(authKey, {});
-    agentStatusState.mcpAuthenticationResults.set(authKey, {
-      state: 'failed',
-      error: 'other session authentication failed',
-    });
+    const getAuthStatus = vi
+      .spyOn(agentStatusState.mcpAuthentication, 'getStatus')
+      .mockImplementation((name, server) =>
+        name === 'session-mcp' && server.httpUrl === authServer.httpUrl
+          ? { authenticationState: 'pending' }
+          : {},
+      );
     await probeMcpServerForOAuth('session-mcp', authServer, { status: 401 });
 
     const mcp = await agent.extMethod(
@@ -1599,7 +1594,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       SERVE_STATUS_EXT_METHODS.sessionResources,
       { sessionId: 'session-only' },
     );
-    agentStatusState.pendingMcpAuthentications.delete(authKey);
+    getAuthStatus.mockReturnValue({
+      authenticationState: 'failed',
+      authenticationError: 'other session authentication failed',
+    });
     const sessionResourcesAfterAuthFailure = await agent.extMethod(
       SERVE_STATUS_EXT_METHODS.sessionResources,
       { sessionId: 'session-only' },

@@ -151,6 +151,59 @@ function normalizeCwdKey(cwd: string): string {
   return canonicalizeCwd(cwd);
 }
 
+/** Prefer the ready session that owns the requested workspace's status. */
+export function resolveWorkspaceConfig(
+  params: Record<string, unknown>,
+  host: Pick<
+    WorkspaceMcpControlHost,
+    'getActiveSessionIds' | 'getSessionConfig' | 'defaultCwd'
+  >,
+): { workspaceCwd: string; config?: Config } {
+  const requestedCwd =
+    typeof params['cwd'] === 'string' && params['cwd'].trim().length > 0
+      ? params['cwd'].trim()
+      : undefined;
+  const normalizedRequested = requestedCwd
+    ? canonicalizeCwd(requestedCwd)
+    : undefined;
+  let fallback: Config | undefined;
+  for (const sessionId of host.getActiveSessionIds()) {
+    let config: Config | undefined;
+    try {
+      config = host.getSessionConfig(sessionId);
+    } catch {
+      continue;
+    }
+    if (!config) continue;
+    fallback ??= config;
+    if (normalizedRequested) {
+      const candidates = [
+        getSessionAdmissionRoot(config),
+        config.getTargetDir?.(),
+        config.getWorkingDir?.(),
+      ];
+      if (
+        candidates.some(
+          (dir) =>
+            typeof dir === 'string' &&
+            dir.length > 0 &&
+            canonicalizeCwd(dir) === normalizedRequested,
+        )
+      ) {
+        return { workspaceCwd: requestedCwd!, config };
+      }
+    }
+  }
+  const workspaceCwd =
+    requestedCwd ??
+    (fallback ? getSessionAdmissionRoot(fallback) : undefined) ??
+    fallback?.getTargetDir?.() ??
+    fallback?.getWorkingDir?.() ??
+    host.defaultCwd?.() ??
+    process.cwd();
+  return { workspaceCwd, config: fallback };
+}
+
 export function createWorkspaceMcpDiscoveryTracker(): WorkspaceMcpDiscoveryTracker {
   const entries = new Map<string, WorkspaceDiscoveryEntry>();
 
@@ -495,6 +548,7 @@ function getWorkspaceLiveSessions(
 async function listCombinedDaemonMcpServers(
   workspaceCwd: string,
   host: WorkspaceMcpControlHost,
+  target?: 'configured',
 ): Promise<DaemonMcpServerSummaryLike[]> {
   if (!host.listDaemonMcpServers) return [];
   const byName = new Map<string, DaemonMcpServerSummaryLike>();
@@ -503,7 +557,8 @@ async function listCombinedDaemonMcpServers(
     for (const server of userList.servers) {
       byName.set(server.configKey, server);
     }
-  } catch {
+  } catch (error) {
+    if (target === 'configured') throw error;
     // Ignore daemon user-list failure if project list or sessions can satisfy.
   }
   try {
@@ -513,7 +568,8 @@ async function listCombinedDaemonMcpServers(
     for (const server of projectList.servers) {
       byName.set(server.configKey, server);
     }
-  } catch {
+  } catch (error) {
+    if (target === 'configured') throw error;
     // Project pool may not be loaded for this cwd yet.
   }
   return [...byName.values()];
@@ -831,7 +887,11 @@ export async function handleWorkspaceMcpRestart(
   const serverName = requireServerName(params);
   let entryIndex: number | undefined;
   const rawEntryIndex = params['entryIndex'];
-  if (rawEntryIndex !== undefined && rawEntryIndex !== '*') {
+  if (
+    rawEntryIndex !== undefined &&
+    rawEntryIndex !== '*' &&
+    rawEntryIndex !== 'configured'
+  ) {
     if (
       typeof rawEntryIndex !== 'number' ||
       !Number.isInteger(rawEntryIndex) ||
@@ -839,7 +899,7 @@ export async function handleWorkspaceMcpRestart(
     ) {
       throw RequestError.invalidParams(
         undefined,
-        'entryIndex must be a non-negative integer or "*"',
+        'entryIndex must be a non-negative integer, "*", or "configured"',
       );
     }
     entryIndex = rawEntryIndex;
@@ -851,7 +911,12 @@ export async function handleWorkspaceMcpRestart(
     );
   }
 
-  const workspaceCwd = resolveTargetWorkspaceCwd(params, host);
+  const configured =
+    rawEntryIndex === 'configured'
+      ? resolveWorkspaceConfig(params, host)
+      : undefined;
+  const workspaceCwd =
+    configured?.workspaceCwd ?? resolveTargetWorkspaceCwd(params, host);
   const filterByCwd =
     typeof params['cwd'] === 'string' && params['cwd'].trim().length > 0;
   const sessions = getWorkspaceLiveSessions(workspaceCwd, host, filterByCwd);
@@ -860,9 +925,17 @@ export async function handleWorkspaceMcpRestart(
     excludedReadOptionsFor(workspaceCwd, host, sessions),
   );
 
-  const sessionsWithServer = sessions.filter((session) =>
-    Object.hasOwn(session.mcpManager?.getMcpServers() ?? {}, serverName),
+  const sessionsWithServer = sessions.filter(
+    (session) =>
+      (!configured || session.config === configured.config) &&
+      Object.hasOwn(session.mcpManager?.getMcpServers() ?? {}, serverName),
   );
+  if (configured?.config?.getSessionMcpManager?.()) {
+    const selected =
+      sessionsWithServer[0]?.mcpManager?.getMcpServers()[serverName];
+    if (!selected?.httpUrl && !selected?.url)
+      throw serverNotFoundError(serverName);
+  }
 
   if (sessionsWithServer.length > 0) {
     const eligibleSessions: LiveSessionTarget[] = [];
@@ -943,13 +1016,21 @@ export async function handleWorkspaceMcpRestart(
   if (host.loadProjectMcp) {
     try {
       await host.loadProjectMcp([workspaceCwd]);
-    } catch {
+    } catch (error) {
+      if (configured) throw error;
       // Best-effort project pool warm-up.
     }
   }
-  const daemonServers = await listCombinedDaemonMcpServers(workspaceCwd, host);
+  const daemonServers = await listCombinedDaemonMcpServers(
+    workspaceCwd,
+    host,
+    configured ? 'configured' : undefined,
+  );
   const daemonEntry = daemonServers.find((s) => s.configKey === serverName);
-  if (!daemonEntry) {
+  if (
+    !daemonEntry ||
+    (configured && !daemonEntry.config['httpUrl'] && !daemonEntry.config['url'])
+  ) {
     throw serverNotFoundError(serverName);
   }
   if (!daemonEntry.enabled || excluded?.includes(serverName)) {

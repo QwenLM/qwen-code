@@ -5,6 +5,7 @@
  */
 
 import { useCallback, useMemo } from 'react';
+import type { DaemonWorkspaceMcpServerStatus } from '@qwen-code/sdk/daemon';
 import { useDaemonWorkspaceEventSignals } from '../../session/DaemonSessionProvider.js';
 import { useDaemonWorkspace } from '../DaemonWorkspaceProvider.js';
 import type { DaemonResourceOptions } from '../types.js';
@@ -67,10 +68,18 @@ export function useDaemonMcp(options: DaemonMcpOptions = {}) {
         workspaceClient
           ? workspaceClient.runtimeMcpResources(serverName)
           : actions.loadMcpResources(serverName),
-      restartServer: (serverName: string) =>
-        workspaceClient
-          ? workspaceClient.restartRuntimeMcpServer(serverName)
-          : actions.restartMcpServer(serverName),
+      restartServer: (
+        serverName: string,
+        transport?: DaemonWorkspaceMcpServerStatus['transport'],
+      ) => {
+        const entryIndex =
+          transport === 'http' || transport === 'sse'
+            ? 'configured'
+            : undefined;
+        return workspaceClient
+          ? workspaceClient.restartRuntimeMcpServer(serverName, entryIndex)
+          : actions.restartMcpServer(serverName, entryIndex);
+      },
       manageServer: async (
         serverName: string,
         action: Parameters<typeof actions.manageMcpServer>[1],
