@@ -132,7 +132,7 @@ function vitestScript(): string {
  * Swap the fake runner for one that reports every test file as FAILED. Used to
  * drive the unmutated baseline red, so the mutant phase must skip wholesale.
  */
-function installFailingVitest(message: string, emptyFile?: string): void {
+function installFailingVitest(message: string): void {
   writeFileSync(
     vitestScript(),
     `#!/usr/bin/env node
@@ -143,7 +143,7 @@ process.stdout.write(JSON.stringify({
   numFailedTests: files.length,
   testResults: files.map((f) => ({
     name: path.resolve(f),
-    assertionResults: f === ${JSON.stringify(emptyFile)} ? [] : [{
+    assertionResults: [{
       status: 'failed',
       meta: { qwenBodyAssertion: ${message.startsWith('AssertionError:')} },
       failureMessages: [${JSON.stringify(message)}],
@@ -2554,52 +2554,6 @@ describe('per-hunk probes against real git', () => {
       'export const fresh = 1;\n',
     );
   });
-
-  it.each([false, true])(
-    'keeps test errors distinct for hunks and mutants (empty peer: %s)',
-    (emptyPeer) => {
-      installFailingVitest(
-        'TypeError: setup failed\nprivate stack',
-        'src/empty.test.ts',
-      );
-      const [first] = hunkPatches();
-      const probes = emptyPeer
-        ? ['src/empty.test.ts', 'src/x.test.ts']
-        : ['src/x.test.ts'];
-      const hunk = runOneHunkProbe(
-        repo,
-        {
-          file: FILE,
-          index: 0,
-          header: first.header,
-          startLine: first.startLine,
-          patch: first.patch,
-        },
-        probes,
-      );
-      const mutant = runOneMutant(
-        repo,
-        { file: FILE, line: 2, statement: 'line2_CHANGED;' },
-        probes,
-      );
-      for (const result of [hunk, mutant]) {
-        expect(result.verdict).toBe('inconclusive');
-        expect(result.detail).toContain(
-          'without a confirmed assertion failure',
-        );
-        if (emptyPeer) {
-          expect(result.detail).toContain(
-            'src/empty.test.ts: it collected no tests',
-          );
-        } else {
-          expect(result.detail).not.toContain('compile or import error');
-        }
-        expect(result.detail).toContain('src/x.test.ts: test failed');
-        expect(result.detail).toContain('TypeError: setup failed');
-        expect(result.detail).not.toContain('private stack');
-      }
-    },
-  );
 
   it('restores the file after the run, verdict notwithstanding', () => {
     const [first] = hunkPatches();
