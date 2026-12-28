@@ -5,7 +5,11 @@
  */
 import { afterEach, expect, it, vi } from 'vitest';
 import * as model from './conversation-model.js';
-import { planInboxCase, type InboxCasePlanInput } from './case-plan.js';
+import {
+  planInboxCase,
+  recommendInboxMaintenanceModel as recommend,
+  type InboxCasePlanInput,
+} from './case-plan.js';
 import { matchInboxPolicies } from './policy.js';
 const dispatch = {
   action: 'dispatch_playbook',
@@ -332,4 +336,193 @@ it('never promotes observe, unmatched, revoked or failed calls to ready', async 
   expect(
     await planInboxCase({ ...fixture(), signal: controller.signal }),
   ).not.toHaveProperty('decision');
+});
+
+const ciPreference = {
+  workspaceId: 'w',
+  eventKind: 'pr_attention',
+  routine: 'maintenance',
+  prSignal: 'failingCi',
+  preference: 'flash',
+} as const;
+const primary = {
+  modelServiceId: 'high-by-name',
+  reasoningEffort: 'low',
+  enabled: true,
+} as const;
+const backup = {
+  ...primary,
+  modelServiceId: 'backup',
+  reasoningEffort: 'medium',
+} as const;
+const pool = {
+  id: 'p',
+  name: 'Private channel',
+  purpose: 'maintenance',
+  costTier: 'flash' as const,
+  members: [primary, backup],
+};
+const grant = {
+  taskCategory: 'maintenance',
+  authorizedPoolId: 'p',
+  authorizedModelServiceIds: ['high-by-name', 'backup', 'outside'],
+  allowFallback: false,
+  compatibility: {
+    modelServiceIds: ['high-by-name', 'backup', 'outside'],
+    reasoningEfforts: ['low', 'medium'],
+  },
+} as const;
+const replay = {
+  mode: 'observe',
+  workspaceId: 'w',
+  prSignals: ['failingCi', 'conflict'],
+  confirmed: [ciPreference],
+  pools: [pool],
+  grant,
+} as const;
+
+it('replays only the declared tier, service and effort without channel metadata', () => {
+  const expected = {
+    poolId: 'p',
+    modelServiceId: 'high-by-name',
+    reasoningEffort: 'low',
+  };
+  expect(recommend(replay)).toEqual(expected);
+  expect(recommend(structuredClone(replay))).toEqual(expected);
+  expect(
+    recommend({
+      ...replay,
+      confirmed: [{ ...ciPreference, preference: 'low_cost' }],
+    }),
+  ).toEqual(expected);
+  const high = { ...pool, costTier: 'high' as const };
+  expect(recommend({ ...replay, pools: [high] })).toBeUndefined();
+  expect(
+    recommend({
+      ...replay,
+      pools: [high],
+      confirmed: [{ ...ciPreference, preference: 'high_capability' }],
+    }),
+  ).toEqual(expected);
+});
+
+it('requires independent authorization and explicit availability and effort compatibility', () => {
+  expect(recommend({ ...replay, grant: undefined })).toBeUndefined();
+  for (const change of [
+    { authorizedPoolId: '' },
+    { authorizedPoolId: 'other' },
+    { authorizedModelServiceIds: ['outside'] },
+    { taskCategory: 'development' },
+    { compatibility: undefined },
+    { compatibility: { modelServiceIds: ['high-by-name'] } },
+    { compatibility: { reasoningEfforts: ['low'] as const } },
+    {
+      compatibility: {
+        ...grant.compatibility,
+        reasoningEfforts: ['medium'] as const,
+      },
+    },
+    { compatibility: { ...grant.compatibility, modelServiceIds: ['backup'] } },
+  ])
+    expect(
+      recommend({ ...replay, grant: { ...grant, ...change } }),
+    ).toBeUndefined();
+  expect(
+    recommend({ ...replay, pools: [{ ...pool, purpose: 'development' }] }),
+  ).toBeUndefined();
+  expect(recommend({ ...replay, pools: [pool, pool] })).toBeUndefined();
+});
+
+it('withholds advice outside observe scope, after revocation or on conflicting signals', () => {
+  expect(recommend({ ...replay, mode: 'automatic' })).toBeUndefined();
+  expect(recommend({ ...replay, workspaceId: 'other' })).toBeUndefined();
+  expect(recommend({ ...replay, prSignals: ['unknown'] })).toBeUndefined();
+  expect(
+    recommend({ ...replay, prSignals: ['failingCi', 'unknown'] }),
+  ).toBeUndefined();
+  expect(recommend({ ...replay, confirmed: [] })).toBeUndefined();
+  expect(
+    recommend({
+      ...replay,
+      confirmed: [
+        ciPreference,
+        {
+          ...ciPreference,
+          prSignal: 'conflict',
+          preference: 'high_capability',
+        },
+      ],
+    }),
+  ).toBeUndefined();
+});
+
+it('only falls back explicitly within the granted pool, even with an available peer pool', () => {
+  const outside = {
+    ...pool,
+    id: 'peer',
+    members: [{ ...primary, modelServiceId: 'outside' }],
+  };
+  const modelStates = new Map<string, { failure: 'quota' }>([
+    [primary.modelServiceId, { failure: 'quota' }],
+  ]);
+  const input = {
+    ...replay,
+    pools: [outside, pool],
+    grant: { ...grant, modelStates },
+  };
+  expect(recommend(input)).toBeUndefined();
+  const fallback = { ...input, grant: { ...input.grant, allowFallback: true } };
+  expect(recommend(fallback)).toEqual({
+    poolId: 'p',
+    modelServiceId: 'backup',
+    reasoningEffort: 'medium',
+  });
+  modelStates.set('backup', { failure: 'quota' });
+  expect(recommend(fallback)).toBeUndefined();
+});
+
+it.each([
+  { ...grant.compatibility, modelServiceIds: ['backup'] },
+  { ...grant.compatibility, reasoningEfforts: ['medium'] as const },
+])(
+  'stops on a configuration failure even when the primary is incompatible',
+  (compatibility) => {
+    const input = { ...grant, allowFallback: true, compatibility };
+    expect(recommend({ ...replay, grant: input })?.modelServiceId).toBe(
+      'backup',
+    );
+    expect(
+      recommend({
+        ...replay,
+        grant: {
+          ...input,
+          modelStates: new Map([
+            [primary.modelServiceId, { failure: 'config-invalid' }],
+          ]),
+        },
+      }),
+    ).toBeUndefined();
+  },
+);
+
+it('keeps the existing observe action, route and prompt independent of replay', async () => {
+  const run = vi
+    .spyOn(model, 'completeInboxDecision')
+    .mockResolvedValue(JSON.stringify(reply));
+  const input = fixture();
+  input.settings.mode = 'observe';
+  input.learningEnabled = true;
+  input.prSignals = replay.prSignals;
+  input.readPreferences = () => [ciPreference];
+  expect(recommend(replay)).toBeDefined();
+  expect(await planInboxCase(input)).toMatchObject({
+    state: 'simulated',
+    decision: dispatch,
+  });
+  const [route, prompt] = run.mock.calls[0]!;
+  expect(route.id).toBe('m');
+  expect(prompt).toContain('modelPreference');
+  expect(prompt).not.toMatch(
+    /Private channel|high-by-name|backup|reasoningEffort/,
+  );
 });

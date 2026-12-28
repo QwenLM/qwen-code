@@ -21,6 +21,7 @@ import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.convert.DurationUnit;
 import org.springframework.boot.web.server.Ssl;
 import org.springframework.context.EnvironmentAware;
+import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.Environment;
 
 import java.io.IOException;
@@ -86,6 +87,7 @@ public class ManagedAgentProperties
     private final Events events = new Events();
     private final RuntimeBroker runtimeBroker = new RuntimeBroker();
     private final Auth auth = new Auth();
+    private final Security security = new Security();
     private final InternalServer internalServer = new InternalServer();
     private final Automation automation = new Automation();
     private final Channels channels = new Channels();
@@ -882,6 +884,43 @@ public class ManagedAgentProperties
 
     @Getter
     @Setter
+    public static class Security {
+        private String profile;
+    }
+
+    void validateSecurityProfile(boolean publicLoopback, String mode) {
+        String profile = security.getProfile();
+        String requested = environment == null ? null
+                : environment.getProperty("QWEN_MANAGED_AGENT_SECURITY_PROFILE");
+        if (profile == null) {
+            profile = requested;
+        }
+        if (profile == null) {
+            return;
+        }
+        if (requested != null && !requested.equals(profile)) {
+            throw new IllegalStateException("Conflicting Managed security profiles.");
+        }
+        switch (profile) {
+            case "enterprise", "untrusted-saas" -> throw new IllegalStateException(
+                    "Shared Managed security profiles are not supported.");
+            case "trusted-local" -> {
+                if (!(environment instanceof ConfigurableEnvironment env) || !env.matchesProfiles("managed-local")
+                        || !"v1".equals(env.getSystemEnvironment().get("QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION"))
+                        || environment.containsProperty("management.server.port")
+                        || !publicLoopback || internalServer.getPort() != 0
+                        || !"signed".equals(mode) || auth.isAllowInsecureBind()
+                        || StringUtils.isNotBlank(trustedActorHeader)) {
+                    throw new IllegalStateException("trusted-local requires launcher loopback admission,"
+                            + " managed-local, signed authentication and no additional listeners or overrides.");
+                }
+            }
+            default -> throw new IllegalStateException("Unknown Managed security profile.");
+        }
+    }
+
+    @Getter
+    @Setter
     public static class Auth {
         private String mode = "auto";
         private String signingKey = "";
@@ -1185,6 +1224,7 @@ public class ManagedAgentProperties
         private String stateDirectory = "";
         private boolean durableLocalProcess = true;
         private int localWarmPoolSize;
+        private boolean physicalWorkerPoolEnabled;
         private boolean trustedLocalRebootRecovery = true;
         private boolean operatorRecoveryEnabled;
         private boolean verifiedWorkspaceRecoveryEnabled;

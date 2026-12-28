@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { StandaloneAuth } from './StandaloneAuth';
@@ -57,6 +57,53 @@ async function mount(
     ),
   );
 }
+
+it('changes language during the boot probe and after rejection without restarting it or losing input', async () => {
+  const probe = Promise.withResolvers<Response>();
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() => probe.promise),
+  );
+  function Gate() {
+    const [language, setLanguage] = useState<WebShellLanguage>('en');
+    return (
+      <StandaloneAuth
+        baseUrl="http://daemon.test"
+        initialToken="stored"
+        language={language}
+        onLanguageChange={setLanguage}
+      >
+        {() => null}
+      </StandaloneAuth>
+    );
+  }
+  function switchTo(language: WebShellLanguage) {
+    const select = container.querySelector('select')!;
+    select.value = language;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  await act(async () => root.render(<Gate />));
+  act(() => switchTo('zh-CN'));
+  expect(container.textContent).toContain('正在连接…');
+  act(() => switchTo('ar'));
+  expect(
+    container.querySelector('[data-web-shell-root]')?.getAttribute('dir'),
+  ).toBe('rtl');
+  act(() => switchTo('zh-CN'));
+  await act(async () => probe.resolve(new Response(null, { status: 401 })));
+  expect(container.textContent).toContain('令牌无效或已过期');
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(tokenInput(), 'draft');
+    tokenInput().dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  act(() => switchTo('en'));
+  expect(container.textContent).toContain('Invalid or expired token');
+  expect(tokenInput().value).toBe('draft');
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
 
 it('shows a recoverable pairing failure without probing or caching the invitation', async () => {
   vi.stubGlobal('fetch', vi.fn());

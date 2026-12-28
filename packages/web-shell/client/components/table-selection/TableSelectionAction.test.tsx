@@ -8,6 +8,7 @@ import {
   type TranscriptRenderMode,
 } from '../../transcriptRenderMode';
 import { EnhancedMarkdownTable } from '../messages/EnhancedMarkdownTable';
+import { DelimitedSelectionBar } from './SelectionBar';
 import { TooltipProvider } from '../ui/tooltip';
 import DelimitedTablePreview from '../artifacts/DelimitedTablePreview';
 import { copyTableButton } from '../../test/copy-table-button';
@@ -177,14 +178,87 @@ function snapshot() {
   return JSON.parse(text.slice(text.indexOf('{'))) as unknown;
 }
 
+describe('selection statistics', () => {
+  const bar = () => container.querySelector('[data-table-statistics]');
+
+  it('copies only the summary, not raw cells or a chat draft', async () => {
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText');
+    await render(markdown);
+    const grid = container.querySelector('[aria-description]')!;
+    key(grid, 'Enter');
+    expect(bar()).toBeNull();
+    key(grid, 'ArrowRight', true);
+    key(grid, 'ArrowDown', true);
+    await act(async () => bar()!.querySelector('button')!.click());
+    expect(writeText).toHaveBeenCalledWith(
+      'Selected 4\tNon-empty 4\tNumeric 2\tBlank 0\tSum 11\tAverage 5.5\tMin 3\tMax 8',
+    );
+    expect(editor.addTags).not.toHaveBeenCalled();
+    key(grid, 'Escape');
+    expect(bar()).toBeNull();
+  });
+
+  it('keeps the preview scope in the clipboard and discards over-budget metrics', async () => {
+    const selection = {
+      source: 'CSV' as const,
+      previewTruncated: true,
+      search: 'private',
+      rowCount: 2,
+      columns: [0],
+      value: (row: number) => (row ? '  ' : '0.1'),
+      heading: () => 'Sales',
+      sourceRow: (row: number) => row + 1,
+    };
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText');
+    await render(<DelimitedSelectionBar selection={selection} />);
+    await act(async () => bar()!.querySelector('button')!.click());
+    expect(writeText).toHaveBeenCalledWith(
+      'Preview only · Filtered selection\tSelected 2\tNon-empty 1\tNumeric 1\tBlank 1\tSum 0.1\tAverage 0.1\tMin 0.1\tMax 0.1',
+    );
+    await render(
+      <DelimitedSelectionBar selection={{ ...selection, rowCount: 25001 }} />,
+    );
+    expect(bar()?.textContent).toContain('Selection too large');
+    expect(bar()?.textContent).not.toContain('Sum');
+    expect(bar()?.querySelector('button')).toBeNull();
+  });
+
+  it('limits TSV statistics to the explicit filtered range and reports copy failure', async () => {
+    await render(file);
+    search('ok');
+    expect(bar()).toBeNull();
+    const cell =
+      container.querySelector<HTMLTableCellElement>('td[data-col="1"]')!;
+    act(() => cell.click());
+    key(cell, 'ArrowDown', true);
+    expect(bar()?.textContent).toContain('Filtered selection');
+    expect(bar()?.textContent).toContain('Sum 11');
+    vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(
+      new Error('denied'),
+    );
+    await act(async () => bar()!.querySelector('button')!.click());
+    expect(bar()?.textContent).toContain('Could not copy');
+    search('North');
+    expect(bar()).toBeNull();
+  });
+});
+
 describe('table draft references', () => {
   it('selects a rectangle by keyboard, keeps only the selected columns and focuses the original editor', async () => {
     await render(markdown);
     expect(button()).toBeUndefined();
     const scroller = container.querySelector('[aria-description]')!;
+    const targetCell = scroller.querySelector<HTMLElement>(
+      'td[data-row-index="1"][data-column-index="1"]',
+    )!;
+    targetCell.scrollIntoView = vi.fn();
     key(scroller, 'Enter');
     key(scroller, 'ArrowDown', true);
     key(scroller, 'ArrowRight', true);
+    expect(targetCell.scrollIntoView).toHaveBeenCalledExactlyOnceWith({
+      block: 'nearest',
+      inline: 'nearest',
+    });
     act(() => button()!.click());
     expect(snapshot()).toMatchObject({
       source: 'Markdown',
@@ -263,6 +337,11 @@ describe('table draft references', () => {
       expect.stringContaining('North'),
     ]);
     expect(container.textContent).toContain('2/3 rows');
+    key(scroller, 'ArrowRight');
+    key(scroller, 'ArrowDown', true);
+    const stats = container.querySelector('[data-table-statistics]');
+    expect(stats?.textContent).toContain('Filtered selection');
+    expect(stats?.textContent).toContain('Sum 8');
 
     await render(markdownForLayout, 'interactive', false);
     await render(markdownForLayout);
@@ -624,6 +703,7 @@ describe('table draft references', () => {
   });
 
   it('clears CSV copy confirmation when the composer scope changes', async () => {
+    vi.spyOn(navigator.clipboard, 'writeText');
     const preview = (
       <DelimitedTablePreview
         workspacePath="data/sales.csv"
