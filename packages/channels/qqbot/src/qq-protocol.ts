@@ -95,59 +95,51 @@ function isLowSurrogate(codeUnit: number): boolean {
   return codeUnit >= 0xdc00 && codeUnit <= 0xdfff;
 }
 
+/** End of the next outbound chunk, keeping surrogate pairs intact. */
+export function nextQQTextBoundary(
+  text: string,
+  start: number,
+  limit: number = QQ_MESSAGE_CHUNK_LIMIT,
+): number {
+  const safeLimit = Math.max(1, Math.floor(limit));
+  if (text.length - start <= safeLimit) return text.length;
+
+  let hardEnd = start + safeLimit;
+  if (
+    isHighSurrogate(text.charCodeAt(hardEnd - 1)) &&
+    isLowSurrogate(text.charCodeAt(hardEnd))
+  ) {
+    hardEnd = hardEnd - 1 > start ? hardEnd - 1 : start + 2;
+  }
+
+  if (hardEnd - start >= 2) {
+    const minNatural = start + Math.floor(safeLimit / 2);
+    const paraBreak = text.lastIndexOf('\n\n', hardEnd - 2);
+    if (paraBreak >= minNatural && paraBreak + 2 <= hardEnd) {
+      return paraBreak + 2;
+    }
+    const lineBreak = text.lastIndexOf('\n', hardEnd - 1);
+    if (lineBreak >= minNatural && lineBreak + 1 <= hardEnd) {
+      return lineBreak + 1;
+    }
+  }
+  return hardEnd;
+}
+
 /**
- * Split text into chunks of at most `limit` UTF-16 code units without splitting
- * a UTF-16 surrogate pair. Returns an empty array for empty or whitespace-only
- * text so callers never send or fabricate acceptance for blank replies.
+ * Split an outbound reply without sending empty or whitespace-only chunks.
  */
 export function splitQQText(
   text: string,
   limit: number = QQ_MESSAGE_CHUNK_LIMIT,
 ): string[] {
   if (!text.trim()) return [];
-  const safeLimit = Math.max(1, Math.floor(limit));
-  if (text.length <= safeLimit) return [text];
-
   const chunks: string[] = [];
-  let pos = 0;
-  while (pos < text.length) {
-    const remaining = text.length - pos;
-    if (remaining <= safeLimit) {
-      const tail = text.slice(pos);
-      if (tail.trim().length > 0) chunks.push(tail);
-      break;
-    }
-
-    let hardEnd = pos + safeLimit;
-    if (
-      hardEnd < text.length &&
-      isHighSurrogate(text.charCodeAt(hardEnd - 1)) &&
-      isLowSurrogate(text.charCodeAt(hardEnd))
-    ) {
-      hardEnd =
-        hardEnd - 1 > pos ? hardEnd - 1 : Math.min(text.length, pos + 2);
-    }
-
-    const minNatural = pos + Math.floor(safeLimit / 2);
-    let cut = hardEnd;
-    if (hardEnd - pos >= 2) {
-      const paraBreak = text.lastIndexOf('\n\n', hardEnd - 2);
-      if (paraBreak >= minNatural && paraBreak + 2 <= hardEnd) {
-        cut = paraBreak + 2;
-      } else {
-        const lineBreak = text.lastIndexOf('\n', hardEnd - 1);
-        if (lineBreak >= minNatural && lineBreak + 1 <= hardEnd) {
-          cut = lineBreak + 1;
-        }
-      }
-    }
-    if (cut <= pos) {
-      cut = hardEnd;
-    }
-
-    const chunk = text.slice(pos, cut);
-    if (chunk.trim().length > 0) chunks.push(chunk);
-    pos = cut;
+  for (let start = 0; start < text.length; ) {
+    const end = nextQQTextBoundary(text, start, limit);
+    const chunk = text.slice(start, end);
+    if (chunk.trim()) chunks.push(chunk);
+    start = end;
   }
   return chunks;
 }

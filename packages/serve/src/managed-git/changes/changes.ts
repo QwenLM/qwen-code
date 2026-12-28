@@ -4,9 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  appendFile,
   lstat,
   mkdir,
   mkdtemp,
@@ -22,13 +22,18 @@ import { isUtf8 } from 'node:buffer';
 import { constants, type Stats } from 'node:fs';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { workspaceFilePath } from '../../managed-workspace-files.js';
-import { checkedGitDirectory, copyIndex } from '../../workspace-git-read.js';
+import {
+  checkedGitDirectory,
+  copyIndex,
+  execGit,
+} from '../../workspace-git-read.js';
 
 export type Context = {
   root: string;
   signal: AbortSignal;
   baseCommit: string;
   scopeVersion: string;
+  deadline?: number;
 };
 export type Input =
   | { operation: 'changes' }
@@ -60,6 +65,14 @@ export class PatchTooLarge extends Error {
 
   constructor() {
     super('Session changes exceed 2 MiB');
+  }
+}
+
+export class StaleSnapshot extends Error {
+  readonly status = 409;
+
+  constructor() {
+    super('Session snapshot is stale');
   }
 }
 
@@ -143,14 +156,14 @@ function envQuote(path: string) {
 }
 
 async function inspect(
-  { root, baseCommit, scopeVersion, signal }: Context,
+  { root, baseCommit, scopeVersion, signal, deadline }: Context,
   temp: string,
   input: Input,
 ): Promise<Output> {
   const objectDir = join(temp, 'objects');
   await mkdir(objectDir, { recursive: true });
   let objectsAlt = '';
-  function git(
+  async function git(
     args: string[],
     opts: {
       cwd?: string;
@@ -169,11 +182,9 @@ async function inspect(
       allowOne = false,
       alt = true,
     } = opts;
-    signal.throwIfAborted();
     const isPatchDiff = args.includes('-p');
-    return new Promise((resolve, reject) => {
-      const child = execFile(
-        'git',
+    try {
+      return await execGit(
         [
           `--git-dir=${gitDir}`,
           '--work-tree=.',
@@ -190,16 +201,18 @@ async function inspect(
           '-c',
           `core.hooksPath=${devNull}`,
           '-c',
+          `core.attributesFile=${devNull}`,
+          '-c',
           'core.untrackedCache=false',
           ...args,
         ],
         {
           cwd,
-          windowsHide: true,
           signal,
-          timeout: 10000,
-          maxBuffer: isPatchDiff ? replyLimit : limit,
-          encoding: 'buffer',
+          stdin,
+          allowOne,
+          maxBytes: isPatchDiff ? replyLimit : limit,
+          timeout: Math.min(10000, (deadline ?? Infinity) - Date.now()),
           env: {
             ...(index ? { GIT_INDEX_FILE: index } : {}),
             ...(objectsAlt
@@ -213,6 +226,8 @@ async function inspect(
                 }
               : {}),
             PATH: process.env['PATH'],
+            HOME: devNull,
+            XDG_CONFIG_HOME: devNull,
             SYSTEMROOT: process.env['SYSTEMROOT'],
             LC_ALL: 'C',
             GIT_CONFIG_GLOBAL: devNull,
@@ -225,22 +240,23 @@ async function inspect(
             GIT_CEILING_DIRECTORIES: dirname(cwd),
           },
         },
-        (error, stdout) => {
-          if (
-            isPatchDiff &&
-            error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
-          )
-            reject(new PatchTooLarge());
-          else if (error && !(allowOne && error.code === 1))
-            reject(
-              new Error(`git ${args[0]} failed (code ${String(error?.code)})`),
-            );
-          else resolve(stdout);
-        },
       );
-      // The child can close stdin before exiting; execFile's result is authoritative.
-      child.stdin?.on('error', () => undefined).end(stdin);
-    });
+    } catch (error) {
+      if (
+        isPatchDiff &&
+        error instanceof Error &&
+        error.cause === 'output_limit'
+      )
+        throw new PatchTooLarge();
+      if (
+        error instanceof Error &&
+        typeof error.cause === 'string' &&
+        'code' in error &&
+        error.code === 'workspace_git_unavailable'
+      )
+        error.message = `git ${args[0]} failed (${error.cause})`;
+      throw error;
+    }
   }
 
   const commonRaw = (await git(['rev-parse', '--git-common-dir']))
@@ -282,10 +298,22 @@ async function inspect(
   let captureSeq = 0;
   async function capture() {
     signal.throwIfAborted();
-    const checkedDir = await checkedGitDirectory(root, Date.now() + 10000);
+    const checkedDir = await checkedGitDirectory(
+      root,
+      Math.min(Date.now() + 10000, deadline ?? Number.POSITIVE_INFINITY),
+      signal,
+    ).catch((error: unknown) => {
+      if (
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 'workspace_git_unavailable'
+      )
+        error.message = `git preflight failed (${String(error.cause ?? 'config')})`;
+      throw error;
+    });
     signal.throwIfAborted();
     const sourceIndex = join(temp, `source-index-${captureSeq}`);
-    await copyIndex(checkedDir, sourceIndex);
+    await copyIndex(checkedDir, sourceIndex, signal);
     signal.throwIfAborted();
     const identity = (
       await git(
@@ -302,8 +330,8 @@ async function inspect(
     ).toString();
     const [top, dir, head] = identity.split('\n');
     if (
-      top !== (await realpath(root)) ||
-      dir !== checkedDir ||
+      (await realpath(top)) !== (await realpath(root)) ||
+      resolve(dir) !== resolve(checkedDir) ||
       !head ||
       !oid.test(head) ||
       head.length !== baseCommit.length
@@ -474,30 +502,69 @@ async function inspect(
     }
 
     const attrDirs = new Set<string>(['']);
-    for (const path of paths) {
-      const parts = path.split('/');
+    const addParents = (rel: string) => {
+      const parts = rel.split('/');
       for (let i = 1; i < parts.length; i++)
         attrDirs.add(parts.slice(0, i).join('/'));
-      if (attrDirs.size > 50000) unavailable();
-    }
+    };
+    for (const rel of paths) addParents(rel);
+    for (const entry of tree) addParents(entry.slice(entry.indexOf('\t') + 1));
+    if (attrDirs.size > 50000) unavailable();
+    const replacements = new Set<string>();
+    const deferredAttrs = new Map<string, Buffer>();
     for (const dirRel of attrDirs) {
+      signal.throwIfAborted();
       const rel = dirRel ? `${dirRel}/.gitattributes` : '.gitattributes';
       if (!visible(rel) || materialize.has(rel)) continue;
       safe(rel);
-      const st = await statIfPresent(join(root, rel));
-      if (!st) continue;
-      if (!st.isFile() || st.nlink !== 1) unavailable();
+      const attrPath = join(root, rel);
+      const st = await statIfPresent(attrPath);
+      if (!st) {
+        // Git falls back to the index for unstaged attribute deletions.
+        if (indexModes.has(rel)) {
+          const bytes = await git(['cat-file', 'blob', `:${rel}`], {
+            index: sourceIndex,
+          });
+          remaining -= bytes.length;
+          if (remaining < 0) unavailable();
+          let parent = dirname(rel);
+          while (parent !== '.' && !materialize.has(parent))
+            parent = dirname(parent);
+          if (parent === '.') {
+            materialize.set(rel, { bytes, mode: '100644' });
+          } else {
+            // Hash the replacement file before restoring attributes for deleted paths.
+            replacements.add(parent);
+            deferredAttrs.set(rel, bytes);
+          }
+        }
+        continue;
+      }
       remaining -= st.size;
-      if (remaining < 0) unavailable();
+      if (
+        !st.isFile() ||
+        st.nlink !== 1 ||
+        remaining < 0 ||
+        (await realpath(attrPath)).normalize('NFC') !==
+          attrPath.normalize('NFC')
+      )
+        unavailable();
       materialize.set(rel, {
-        bytes: await readVerified(join(root, rel), st),
+        bytes: await readVerified(attrPath, st),
         mode: st.mode & 0o100 ? '100755' : '100644',
       });
     }
 
     const workDir = join(temp, `net-worktree-${captureSeq++}`);
     await mkdir(workDir, { recursive: true });
+    const attrFields: Array<[string, string]> = [];
+    let autoText = false;
     for (const [rel, item] of materialize) {
+      signal.throwIfAborted();
+      if (rel === '.gitattributes' || rel.endsWith('/.gitattributes')) {
+        attrFields.push([rel, item.bytes.toString('base64')]);
+        autoText ||= item.bytes.includes('=auto');
+      }
       const target = join(workDir, rel);
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, item.bytes, {
@@ -506,15 +573,116 @@ async function inspect(
       });
     }
 
+    const infoDir = join(commonDir, 'info');
+    const infoAttrPath = join(infoDir, 'attributes');
+    const infoAttrStat = await statIfPresent(infoAttrPath);
+    let infoAttrBytes: Buffer | undefined;
+    if (infoAttrStat) {
+      const infoDirStat = await statIfPresent(infoDir);
+      remaining -= infoAttrStat.size;
+      if (
+        !infoDirStat?.isDirectory() ||
+        (await realpath(infoDir)) !== infoDir ||
+        !infoAttrStat.isFile() ||
+        infoAttrStat.nlink !== 1 ||
+        remaining < 0 ||
+        (await realpath(infoAttrPath)).normalize('NFC') !==
+          infoAttrPath.normalize('NFC')
+      )
+        unavailable();
+      infoAttrBytes = await readVerified(infoAttrPath, infoAttrStat);
+      autoText ||= infoAttrBytes.includes('=auto');
+    }
+    const snapshotGitDir = join(temp, `snapshot-gitdir-${captureSeq}`);
+    await mkdir(join(snapshotGitDir, 'objects'), { recursive: true });
+    await mkdir(join(snapshotGitDir, 'refs'), { recursive: true });
+    const privateAttrs = join(snapshotGitDir, 'info', 'attributes');
+    await mkdir(join(snapshotGitDir, 'info'));
+    if (infoAttrBytes) await writeFile(privateAttrs, infoAttrBytes);
+    await writeFile(join(snapshotGitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    let config =
+      head.length === 64
+        ? '[core]\n\trepositoryFormatVersion = 1\n[extensions]\n\tobjectFormat = sha256\n'
+        : '';
+    const drivers = names(
+      await git(
+        [
+          'config',
+          '--no-includes',
+          '--bool',
+          '-z',
+          '--get-regexp',
+          '^diff\\..*\\.binary$',
+        ],
+        { allowOne: true },
+      ),
+    );
+    if (drivers.length > 1000) unavailable();
+    for (const entry of drivers) {
+      const match = /^diff\.([A-Za-z0-9_.+-]+)\.binary\n(true|false)$/.exec(
+        entry,
+      );
+      if (!match) unavailable();
+      config += `[diff "${match[1]}"]\n\tbinary = ${match[2]}\n`;
+    }
+    const autocrlfRaw = (
+      await git(['config', '--no-includes', '--get', 'core.autocrlf'], {
+        allowOne: true,
+      })
+    )
+      .toString('utf8')
+      .trim()
+      .toLowerCase();
+    let autocrlf = 'false';
+    if (autocrlfRaw) {
+      autocrlf =
+        autocrlfRaw === 'input'
+          ? 'input'
+          : ['true', '1', 'yes', 'on'].includes(autocrlfRaw)
+            ? 'true'
+            : ['false', '0', 'no', 'off'].includes(autocrlfRaw)
+              ? 'false'
+              : unavailable();
+      config += `[core]\n\tautocrlf = ${autocrlf}\n`;
+    }
+    if (config) await writeFile(join(snapshotGitDir, 'config'), config);
+
     const netIndex = join(temp, `net-index-${captureSeq}`);
     await git(['read-tree', '--empty'], { index: netIndex });
-    if (regular.length) {
-      const miniGitDir = join(temp, `hash-gitdir-${captureSeq}`);
-      await mkdir(join(miniGitDir, 'objects'), { recursive: true });
-      await mkdir(join(miniGitDir, 'refs'), { recursive: true });
-      await writeFile(join(miniGitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    // hash-object ignores the index. Git keeps existing CRLF under text=auto,
+    // but must still apply other clean rules such as ident and encoding.
+    const keepCrlf = new Set<string>();
+    const implicitAuto = autocrlf === 'true' || autocrlf === 'input';
+    if ((autoText || implicitAuto) && regular.length) {
+      const paths = regular.map(({ path }) => path);
+      for (let start = 0; start < paths.length; start += 200) {
+        signal.throwIfAborted();
+        const batchPaths = paths
+          .slice(start, start + 200)
+          .map((p) => `:(literal)${p}`);
+        for (const entry of names(
+          await git(['ls-files', '--eol', '-z', '--', ...batchPaths], {
+            cwd: workDir,
+            gitDir: snapshotGitDir,
+            index: sourceIndex,
+          }),
+        )) {
+          if (
+            /^i\/(crlf|mixed) +w\/\S* +attr\/text=auto\b/.test(entry) ||
+            (implicitAuto && /^i\/(crlf|mixed) +w\/\S* +attr\/ +\t/.test(entry))
+          )
+            keepCrlf.add(entry.slice(entry.indexOf('\t') + 1));
+        }
+      }
+    }
+    for (const preserve of [false, true]) {
+      const batch = regular.filter(
+        ({ path }) => keepCrlf.has(path) === preserve,
+      );
+      if (!batch.length) continue;
+      if (preserve) await appendFile(privateAttrs, '\n* -text\n');
       const stdinPaths =
-        regular
+        batch
           .map((entry) =>
             entry.path.startsWith('"') || entry.path.includes('\\')
               ? `"${entry.path.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
@@ -524,7 +692,7 @@ async function inspect(
       const blobIds = (
         await git(['hash-object', '-w', '--stdin-paths'], {
           cwd: workDir,
-          gitDir: miniGitDir,
+          gitDir: snapshotGitDir,
           alt: false,
           stdin: stdinPaths,
         })
@@ -533,19 +701,31 @@ async function inspect(
         .trimEnd()
         .split('\n');
       if (
-        blobIds.length !== regular.length ||
+        blobIds.length !== batch.length ||
         blobIds.some((id) => !oid.test(id))
       )
         unavailable();
       await git(['update-index', '--add', '-z', '--index-info'], {
         index: netIndex,
         stdin:
-          regular
+          batch
             .map(
               (entry, i) => `${entry.mode} blob ${blobIds[i]}\t${entry.path}`,
             )
             .join('\0') + '\0',
       });
+      if (preserve) await writeFile(privateAttrs, infoAttrBytes ?? '');
+    }
+    for (const file of replacements) {
+      signal.throwIfAborted();
+      await rm(join(workDir, file));
+    }
+    for (const [rel, bytes] of deferredAttrs) {
+      signal.throwIfAborted();
+      const file = join(workDir, rel);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, bytes, { flag: 'wx' });
+      attrFields.push([rel, bytes.toString('base64')]);
     }
     for (const entry of names(
       await git(['ls-files', '--stage', '-z'], { index: netIndex }),
@@ -557,6 +737,16 @@ async function inspect(
       .toString('utf8')
       .trim();
     if (!oid.test(netTree)) unavailable();
+    attrFields.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const attrDigest = createHash('sha256')
+      .update(
+        JSON.stringify([
+          drivers,
+          infoAttrBytes ? infoAttrBytes.toString('base64') : null,
+          attrFields,
+        ]),
+      )
+      .digest('hex');
     const snapshot = createHash('sha256')
       .update(
         JSON.stringify([
@@ -567,14 +757,25 @@ async function inspect(
           index,
           flags,
           netTree,
+          attrDigest,
         ]),
       )
       .digest('hex');
-    return { snapshot, head, netTree, diskFiles };
+    return {
+      snapshot,
+      head,
+      netTree,
+      diskFiles,
+      workDir,
+      snapshotGitDir,
+    };
   }
 
-  const { head, snapshot, netTree, diskFiles } = await capture();
-  if (input.operation === 'patch' && snapshot !== input.snapshot) unavailable();
+  const { head, snapshot, netTree, diskFiles, workDir, snapshotGitDir } =
+    await capture();
+  signal.throwIfAborted();
+  if (input.operation === 'patch' && snapshot !== input.snapshot)
+    throw new StaleSnapshot();
   const diffArgs = [
     'diff',
     '--no-ext-diff',
@@ -658,8 +859,12 @@ async function inspect(
     return binary;
   }
 
+  const diffOpts = { cwd: workDir, gitDir: snapshotGitDir };
   const records = names(
-    await git([...diffArgs, '-M', '--name-status', '-z', baseTree, netTree]),
+    await git(
+      [...diffArgs, '-M', '--name-status', '-z', baseTree, netTree],
+      diffOpts,
+    ),
   );
   const rows: Array<{ path: string; oldPath?: string; status: string }> = [];
   for (let i = 0; i < records.length; ) {
@@ -686,14 +891,10 @@ async function inspect(
   const binaryIds = await binaryBlobs(candidateOids);
   const attributeBinary = new Set<string>();
   for (const record of names(
-    await git([
-      ...diffArgs,
-      '--numstat',
-      '--no-renames',
-      '-z',
-      baseTree,
-      netTree,
-    ]),
+    await git(
+      [...diffArgs, '--numstat', '--no-renames', '-z', baseTree, netTree],
+      diffOpts,
+    ),
   )) {
     const [added, deleted, ...rest] = record.split('\t');
     if (added === '-' && deleted === '-') attributeBinary.add(rest.join('\t'));
@@ -736,23 +937,28 @@ async function inspect(
       const info = await statIfPresent(join(root, path));
       if (info && diskFiles.has(fileId(info))) unavailable();
     }
-    const patch = await git([
-      ...diffArgs,
-      '--no-renames',
-      '-p',
-      baseTree,
-      netTree,
-    ]);
+    const patch = await git(
+      [...diffArgs, '--no-renames', '-p', baseTree, netTree],
+      diffOpts,
+    );
     if (!patch.length || !isUtf8(patch)) unavailable();
+    const patchText = patch.toString();
     const checkIndex = join(temp, 'apply-check-index');
-    await git(['read-tree', baseTree], { index: checkIndex });
-    await git(['apply', '--check', '--cached', '--whitespace=nowarn', '-'], {
+    await git(['read-tree', baseTree], {
       index: checkIndex,
-      stdin: patch.toString(),
+      gitDir: snapshotGitDir,
     });
-    output = { operation: 'patch', data: { v: 1, patch: patch.toString() } };
+    await git(['apply', '--check', '--cached', '--whitespace=nowarn', '-'], {
+      cwd: workDir,
+      gitDir: snapshotGitDir,
+      index: checkIndex,
+      stdin: patchText,
+    });
+    output = { operation: 'patch', data: { v: 1, patch: patchText } };
   }
-  if ((await capture()).snapshot !== snapshot) unavailable();
+  signal.throwIfAborted();
+  if ((await capture()).snapshot !== snapshot) throw new StaleSnapshot();
+  signal.throwIfAborted();
   return output;
 }
 
@@ -781,17 +987,36 @@ export async function run(ctx: Context, input: Input): Promise<Output> {
     const root = await realpath(ctx.root);
     const temp = await mkdtemp(join(tmpdir(), 'session-diff-'));
     try {
-      output = await inspect({ ...ctx, signal, root }, temp, input);
+      output = await inspect(
+        {
+          ...ctx,
+          signal,
+          root,
+          deadline: Math.min(
+            ctx.deadline ?? Number.POSITIVE_INFINITY,
+            Date.now() + 30000,
+          ),
+        },
+        temp,
+        input,
+      );
     } finally {
       await rm(temp, {
         recursive: true,
         force: true,
         maxRetries: 5,
         retryDelay: 50,
-      }).catch(() => {});
+      }).catch((error: unknown) => {
+        log.warn(
+          'Session changes temporary cleanup failed: %s',
+          error instanceof Error ? error.message : String(error),
+        );
+      });
     }
+    signal.throwIfAborted();
   } catch (error) {
-    if (error instanceof PatchTooLarge) throw error;
+    if (error instanceof PatchTooLarge || error instanceof StaleSnapshot)
+      throw error;
     log.warn(
       'Session changes unavailable: %s',
       error instanceof Error ? error.message : String(error),
