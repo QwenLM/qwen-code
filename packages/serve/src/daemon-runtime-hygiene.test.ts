@@ -545,6 +545,24 @@ describe('daemon-runtime-hygiene', () => {
     expect(fs.existsSync(auditDir)).toBe(false);
   });
 
+  it('does not delete external audit dirs through a symlinked audits root', async () => {
+    const logsDir = path.join(rootDir, 'logs');
+    const runDir = path.join(logsDir, 'runs', 'run-abc');
+    const outside = path.join(rootDir, 'outside-audits');
+    makeDirWithAge(runDir, 2 * DAY_MS);
+    fs.mkdirSync(path.join(outside, 'run-abc'), { recursive: true });
+    fs.writeFileSync(path.join(outside, 'run-abc', 'keep.txt'), 'keep');
+    fs.symlinkSync(outside, path.join(logsDir, 'audits'));
+    const result = await cleanupOldRunLogDirs({
+      logsDir,
+      cutoffDate: new Date(Date.now() - DAY_MS),
+    });
+    expect(result.completed).toBe(true);
+    expect(result.errors).toBe(0);
+    expect(fs.existsSync(runDir)).toBe(false);
+    expect(fs.existsSync(path.join(outside, 'run-abc', 'keep.txt'))).toBe(true);
+  });
+
   it('keeps aged run-log directories whose -p<pid> process is alive', async () => {
     const logsDir = path.join(rootDir, 'logs');
     const runsDir = path.join(logsDir, 'runs');

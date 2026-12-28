@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -339,6 +340,73 @@ describe('front-door access audit', () => {
       .expect(200);
     expect(events).toHaveLength(1);
     expect(JSON.stringify(events)).not.toContain('private-id');
+  });
+
+  it('records session_revoked through the browser-session revocation callback', async () => {
+    let revoke: (() => void) | undefined;
+    const credentials = new CredentialStore('token', {
+      allowBearer: true,
+      trustedBrowserOrigin: 'http://localhost:4170',
+      verifyCookieHeader: (cookie) =>
+        cookie?.includes('qwen_session=ok')
+          ? {
+              id: 'session-1',
+              providerId: 'provider-1',
+              providerType: 'oidc',
+              subject: 'user-1',
+              displayName: 'User',
+              createdAt: 1,
+              lastSeenAt: 1,
+              expiresAt: Number.MAX_SAFE_INTEGER,
+              idleExpiresAt: Number.MAX_SAFE_INTEGER,
+            }
+          : undefined,
+      registerSessionConnection: (_id, onRevoke) => {
+        revoke = onRevoke;
+        return () => {};
+      },
+    });
+    const app = express();
+    const events: AccessAuditRecord[] = [];
+    installAccessAuditMiddleware(app, auditSink(events));
+    app.use(bearerAuth(credentials));
+    app.get('/stream', (_req, res) => {
+      res.type('text/event-stream');
+      res.flushHeaders();
+      res.write('data: open\n\n');
+    });
+    const server = app.listen(0, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') {
+        throw new Error('missing port');
+      }
+      const response = await fetch(`http://127.0.0.1:${address.port}/stream`, {
+        headers: {
+          Cookie: 'qwen_session=ok',
+          Origin: 'http://localhost:4170',
+        },
+      });
+      expect(response.status).toBe(200);
+      await vi.waitFor(() => expect(revoke).toBeDefined());
+      revoke?.();
+      await vi.waitFor(() =>
+        expect(events).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              transport: 'sse',
+              outcome: 'closed',
+              closeReason: 'session_revoked',
+            }),
+          ]),
+        ),
+      );
+      await response.body?.cancel().catch(() => {});
+    } finally {
+      server.closeAllConnections?.();
+      server.close();
+    }
   });
 
   it('records server-initiated close reasons for revocation and forced SSE teardown', async () => {

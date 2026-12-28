@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { once } from 'node:events';
-import { createServer, type Server } from 'node:http';
+import { EventEmitter, once } from 'node:events';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { connect, type AddressInfo } from 'node:net';
 import express from 'express';
 import WebSocket, { WebSocketServer } from 'ws';
@@ -18,6 +18,7 @@ import { WorkspaceRememberTaskLane } from '../workspace-remember.js';
 import { createRequestedSessionIdAdmission } from '../session-id-admission.js';
 import { SessionArchiveCoordinator } from './session-archive.js';
 import type { AccessAuditRecord } from './access-audit.js';
+import { startWsAudit } from './ws-audit.js';
 
 async function listen(server: Server) {
   server.listen(0, '127.0.0.1');
@@ -105,6 +106,32 @@ it('skips WebSocket auditing when file logging is off', async () => {
   client.close();
   await once(client, 'close');
   expect(write).not.toHaveBeenCalled();
+});
+
+it('keeps non-dotted IPv4-mapped peer addresses and strips dotted form', () => {
+  const records: AccessAuditRecord[] = [];
+  const sink = {
+    getPath: () => 'audit.log',
+    write: (record: AccessAuditRecord) => records.push(record),
+  };
+  const makeReq = (remoteAddress: string) =>
+    ({
+      method: 'GET',
+      headers: {},
+      socket: Object.assign(new EventEmitter(), { remoteAddress }),
+    }) as unknown as IncomingMessage;
+  const hex = startWsAudit(sink, makeReq('::ffff:7f00:1'), '/acp')!;
+  hex.opened();
+  hex.close();
+  const dotted = startWsAudit(sink, makeReq('::ffff:10.0.0.2'), '/acp')!;
+  dotted.opened();
+  dotted.close();
+  expect(records).toMatchObject([
+    { sourceIp: '::ffff:7f00:1', outcome: 'opened' },
+    { sourceIp: '::ffff:7f00:1', outcome: 'closed' },
+    { sourceIp: '10.0.0.2', outcome: 'opened' },
+    { sourceIp: '10.0.0.2', outcome: 'closed' },
+  ]);
 });
 
 it('waits for the managed upstream decision before recording an open', async () => {

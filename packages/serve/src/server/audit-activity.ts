@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { ipv4FromIpv4MappedAddress } from '../loopback-binds.js';
 import type { AccessAuditRecord } from './access-audit.js';
 import { detectFromLoopback } from './request-helpers.js';
 
@@ -57,8 +58,8 @@ function ipv6Prefix(ip: string): string | undefined {
 
 function peerKey(sourceIp: string): string {
   const ip = sourceIp.toLowerCase();
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
-  if (mapped) return ipv4Prefix(mapped[1]) ?? ip;
+  const mapped = ipv4FromIpv4MappedAddress(ip);
+  if (mapped) return ipv4Prefix(mapped) ?? ip;
   return ipv4Prefix(ip) ?? ipv6Prefix(ip) ?? ip;
 }
 

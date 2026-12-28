@@ -89,7 +89,12 @@ it('breaks the failure streak on a rejected WebSocket handshake with valid auth'
 it('ignores local and unauthenticated traffic and limits alert history', () => {
   const a = new AuditActivity();
   const success = { ...failure, auth: 'bearer', outcome: 'allowed' } as const;
-  for (const sourceIp of ['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+  for (const sourceIp of [
+    '127.0.0.1',
+    '::1',
+    '::ffff:127.0.0.1',
+    '::ffff:7f00:1',
+  ])
     a.observe({ ...success, sourceIp });
   a.observe({ ...success, auth: 'none' });
   expect(a.alerts).toEqual([]);
@@ -123,6 +128,42 @@ it('aggregates failures by IPv6 /64 and IPv4 /24 prefixes', () => {
   }
   expect(ipv4.alerts).toHaveLength(1);
   expect(ipv4.alerts[0]).toMatchObject({ kind: 'auth_failures' });
+});
+
+it('aggregates mapped IPv4 addresses with their plain /24 prefix', () => {
+  const shared = new AuditActivity();
+  for (const sourceIp of [
+    '::ffff:203.0.113.10',
+    '::ffff:cb00:7101',
+    '203.0.113.20',
+    '::ffff:203.0.113.30',
+    '::ffff:cb00:7105',
+  ]) {
+    shared.observe({ ...failure, sourceIp, requestId: sourceIp });
+  }
+  expect(shared.alerts).toEqual([
+    expect.objectContaining({
+      kind: 'auth_failures',
+      sourceIp: '::ffff:cb00:7105',
+    }),
+  ]);
+
+  const distinct = new AuditActivity();
+  for (const sourceIp of [
+    '::ffff:cb00:7101',
+    '::ffff:cb00:7102',
+    '::ffff:cb00:7103',
+    '::ffff:cb00:7104',
+    '::ffff:cb00:7105',
+    '::ffff:cb00:7201',
+    '::ffff:cb00:7202',
+    '::ffff:cb00:7203',
+    '::ffff:cb00:7204',
+    '::ffff:cb00:7205',
+  ]) {
+    distinct.observe({ ...failure, sourceIp, requestId: sourceIp });
+  }
+  expect(distinct.alerts).toHaveLength(2);
 });
 
 it('tracks a live SSE until disconnect even after history rolls over', async () => {
