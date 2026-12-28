@@ -831,7 +831,7 @@ function assertValidH2DataPath(canonical: string): void {
   }
 }
 
-export async function validateManagedLocalH2RestoreTarget(
+export async function validateManagedLocalH2RestorePath(
   canonical: string,
 ): Promise<void> {
   // Stricter than startup: ambient Git roots have no launcher-written .gitignore here.
@@ -841,6 +841,12 @@ export async function validateManagedLocalH2RestoreTarget(
     );
   }
   assertValidH2DataPath(canonical);
+}
+
+export async function validateManagedLocalH2RestoreTarget(
+  canonical: string,
+): Promise<void> {
+  await validateManagedLocalH2RestorePath(canonical);
   await chmod(canonical, 0o700);
 }
 

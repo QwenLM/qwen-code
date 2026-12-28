@@ -141,6 +141,11 @@ it('round trips only offline Managed H2 and separates restore modes', async () =
   await expect(run('create', '--to', target)).rejects.toThrow('settings.json');
   vi.stubEnv('QWEN_RUNTIME_DIR', '');
   await expect(run(...create)).rejects.toThrow('settings.json');
+  vi.stubEnv('QWEN_RUNTIME_DIR', runtime);
+  await expect(run(...create)).resolves.toMatchObject({
+    fileCount: 4,
+    excluded: ['context', 'memories', 'sessions'],
+  });
   await fs.writeFile(
     path.join(home, 'settings.json'),
     JSON.stringify({

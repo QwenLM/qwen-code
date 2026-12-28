@@ -5,13 +5,16 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, statSync, type BigIntStats } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import yargs from 'yargs';
 import { exportManagedBackupStream } from '@qwen-code/serve/backup/managed.js';
 import { openManagedLocalState } from '@qwen-code/serve/managed-local-state.js';
+import { backupCommand } from './backup.js';
 import { restoreBackup } from './backup-restore.js';
 
 vi.mock('node:child_process', async (original) => {
@@ -83,6 +86,116 @@ it.each(['chunks', 'manifest'])(
     );
     expect(await fs.readdir(root)).toEqual([]);
     expect(spawnSync).not.toHaveBeenCalled();
+  },
+);
+
+async function seedManaged(source: string): Promise<void> {
+  const state = await openManagedLocalState(source, {
+    cliVersion: '1.0.0',
+    runtimeFingerprint: 'fixture',
+  });
+  try {
+    await fs.writeFile(path.join(source, 'database/managed.mv.db'), 'db');
+    await state.markStartupReady();
+  } finally {
+    await state.release();
+  }
+}
+
+it('reports single-pass counts for a successful non-atomic Managed restore', async () => {
+  vi.stubEnv('QWEN_RUNTIME_DIR', path.join(root, 'runtime'));
+  const source = path.join(root, 'source');
+  await seedManaged(source);
+  const keyFile = path.join(root, 'key.bin');
+  await fs.writeFile(keyFile, randomBytes(32), { mode: 0o600 });
+  const repoDir = path.join(root, 'repo');
+  await fs.mkdir(repoDir, { mode: 0o700 });
+  const repoId = 'abcdef0123456789abcdef0123456789';
+  let output = '';
+  vi.spyOn(process.stdout, 'write').mockImplementation(
+    (chunk, _encoding, callback) => {
+      output += String(chunk);
+      callback?.();
+      return true;
+    },
+  );
+  async function runCli(...args: string[]) {
+    output = '';
+    await yargs([
+      'backup',
+      ...args,
+      '--repository-id',
+      repoId,
+      '--key-file',
+      keyFile,
+    ])
+      .command(backupCommand)
+      .exitProcess(false)
+      .fail((message, error) => {
+        throw error ?? new Error(message);
+      })
+      .parseAsync();
+    return JSON.parse(output);
+  }
+
+  await runCli('init', '--to', repoDir);
+  const snapshot = await runCli(
+    'create',
+    '--to',
+    repoDir,
+    '--managed-data-dir',
+    source,
+  );
+  fallback();
+  const restored = await runCli(
+    'restore',
+    snapshot.snapshotId,
+    '--from',
+    repoDir,
+    '--managed-data-dir',
+    target,
+  );
+  expect(restored).toEqual({
+    publication: 'exclusive-non-atomic',
+    snapshotId: snapshot.snapshotId,
+    fileCount: 4,
+    sources: ['managed'],
+  });
+  expect(
+    (await fs.readdir(root)).filter((name) =>
+      name.startsWith('.qwen-restore-'),
+    ),
+  ).toEqual([]);
+  expect(
+    await fs.readFile(path.join(target, 'database/managed.mv.db')),
+  ).toEqual(await fs.readFile(path.join(source, 'database/managed.mv.db')));
+});
+
+it.runIf(process.platform !== 'win32')(
+  'rejects Managed targets with path-list separators, .git segments or semicolons before publishing',
+  async () => {
+    const source = path.join(root, 'source');
+    await seedManaged(source);
+    const cases: Array<[string, string]> = [
+      [path.join(root, 'restore-10:30'), 'cannot contain ":"'],
+      [path.join(root, 'gitseg', '.git'), '.git metadata directory'],
+      [path.join(root, 'bad;name'), 'cannot contain ";"'],
+    ];
+    for (const [dest, message] of cases) {
+      await expect(
+        restoreBackup(dest, {
+          managed: () => exportManagedBackupStream(source),
+        }),
+      ).rejects.toThrow(message);
+      expect(await fs.readdir(root)).toEqual(['source']);
+    }
+    fallback();
+    await expect(
+      restoreBackup(cases[0]![0], {
+        managed: () => exportManagedBackupStream(source),
+      }),
+    ).rejects.toThrow('cannot contain ":"');
+    expect(await fs.readdir(root)).toEqual(['source']);
   },
 );
 

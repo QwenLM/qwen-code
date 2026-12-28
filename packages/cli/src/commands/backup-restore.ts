@@ -22,6 +22,7 @@ import type {
   BackupStreamFile,
 } from '@qwen-code/serve/backup/engine.js';
 import { importManagedBackupStream } from '@qwen-code/serve/backup/managed.js';
+import { validateManagedLocalH2RestorePath } from '@qwen-code/serve/managed-local-state.js';
 import { openNoFollowRegularFileForRead } from '@qwen-code/serve/no-follow-open.js';
 
 export const restoreAdvice =
@@ -140,8 +141,7 @@ export async function restoreBackup(
 ) {
   const target = path.resolve(destination);
   // The importer checks the staging path, not the final H2 JDBC path.
-  if ('managed' in files && target.includes(';'))
-    throw new Error('Managed data directory path cannot contain ";"');
+  if ('managed' in files) await validateManagedLocalH2RestorePath(target);
   const staging = await mkdtemp(
     path.join(path.dirname(target), '.qwen-restore-'),
   );
