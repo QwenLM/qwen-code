@@ -4,7 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -14,7 +23,10 @@ import {
 import { replaceUserInboxAgentSettings } from '@qwen-code/settings/config/serve-inbox-agent-store.js';
 import request from 'supertest';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { type DaemonInboxLearningDeps } from './daemon-agent-learning.js';
+import {
+  resolveInboxObservationsFilePath,
+  type DaemonInboxLearningDeps,
+} from './daemon-agent-learning.js';
 import {
   LEARNING_TEST_NOW,
   makeLearningHarness,
@@ -165,28 +177,104 @@ it('bounds observations and drops revoked, disabled and expired data', () => {
   expect(list('ws-a')).toEqual([]);
 });
 
-it('clears scoped and global observations without creating or counting episodes', async () => {
+it('persists observations across restart and clears scoped and global observations without creating or counting episodes', async () => {
   const settings = makeLearningSettings({
     mode: 'observe',
     workspaceIds: ['ws-a', 'ws-b'],
   });
   const { app, handle } = makeLearning(settings);
   const http = request(await listenForInboxTest(app));
-  const path = '/daemon/inbox/agent/learning/episodes';
+  const episodesPath = '/daemon/inbox/agent/learning/episodes';
+  const observationsPath = '/daemon/inbox/agent/learning/observations';
+  const obsFile = resolveInboxObservationsFilePath(auditFilePath);
   handle.recordObservation(observationFixture);
   handle.recordObservation({ ...observationFixture, workspaceId: 'ws-b' });
   expect(handle.listObservations('ws-a')).toHaveLength(1);
-  expect(makeLearning(settings).handle.listObservations('ws-a')).toEqual([]);
+  expect(existsSync(obsFile)).toBe(true);
+  if (process.platform !== 'win32') {
+    expect(statSync(obsFile).mode & 0o777).toBe(0o600);
+  }
+  const restarted = makeLearning(settings);
+  expect(restarted.handle.listObservations('ws-a')).toHaveLength(1);
+  const restartedHttp = request(await listenForInboxTest(restarted.app));
+  const queried = await restartedHttp
+    .get(`${observationsPath}?workspaceId=ws-a`)
+    .set(AUTH)
+    .expect(200)
+    .expect('Cache-Control', 'no-store');
+  expect(queried.body.items).toHaveLength(1);
+  expect(queried.body.summary.totalCount).toBe(1);
   expect(existsSync(resolveInboxEpisodesFilePath(auditFilePath))).toBe(false);
   await http
-    .delete(`${path}?workspaceId=ws-a`)
+    .delete(`${episodesPath}?workspaceId=ws-a`)
     .set(AUTH)
     .expect(200, { deletedCount: 0 });
   expect(handle.listObservations('ws-a')).toEqual([]);
   expect(handle.listObservations('ws-b')).toHaveLength(1);
-  await http.delete(path).set(AUTH).expect(200, { deletedCount: 0 });
+  await http.delete(episodesPath).set(AUTH).expect(200, { deletedCount: 0 });
   expect(handle.listObservations('ws-b')).toEqual([]);
+  expect(existsSync(obsFile)).toBe(false);
   expect(existsSync(resolveInboxEpisodesFilePath(auditFilePath))).toBe(false);
+});
+
+it('does not swallow persisted observation clear failures during DELETE /episodes', async () => {
+  const settings = makeLearningSettings({
+    mode: 'observe',
+    workspaceIds: ['ws-a'],
+  });
+  const { app, handle } = makeLearning(settings);
+  const http = request(await listenForInboxTest(app));
+  const obsFile = resolveInboxObservationsFilePath(auditFilePath);
+  handle.recordObservation(observationFixture);
+  expect(existsSync(obsFile)).toBe(true);
+
+  const saved = `${obsFile}.saved`;
+  renameSync(obsFile, saved);
+  mkdirSync(obsFile);
+  try {
+    await http
+      .delete('/daemon/inbox/agent/learning/episodes?workspaceId=ws-a')
+      .set(AUTH)
+      .expect(503);
+    expect(handle.listObservations('ws-a')).toHaveLength(1);
+  } finally {
+    rmdirSync(obsFile);
+    renameSync(saved, obsFile);
+  }
+
+  await http
+    .delete('/daemon/inbox/agent/learning/episodes?workspaceId=ws-a')
+    .set(AUTH)
+    .expect(200, { deletedCount: 0 });
+  expect(handle.listObservations('ws-a')).toEqual([]);
+  expect(existsSync(obsFile)).toBe(false);
+});
+
+it('clears persisted observation file on restart when effective mode became off offline and fails closed on corrupt store', async () => {
+  const settings = makeLearningSettings({
+    mode: 'observe',
+    workspaceIds: ['ws-a'],
+  });
+  const obsFile = resolveInboxObservationsFilePath(auditFilePath);
+  const first = makeLearning(settings);
+  first.handle.recordObservation(observationFixture);
+  expect(existsSync(obsFile)).toBe(true);
+
+  const offSettings = makeLearningSettings({
+    mode: 'off',
+    workspaceIds: ['ws-a'],
+  });
+  const restartedOff = makeLearning(offSettings, undefined, () => offSettings);
+  expect(restartedOff.handle.listObservations('ws-a')).toEqual([]);
+  expect(existsSync(obsFile)).toBe(false);
+
+  writeFileSync(obsFile, '{corrupt', { mode: 0o600 });
+  const broken = makeLearning(settings);
+  const http = request(await listenForInboxTest(broken.app));
+  await http
+    .get('/daemon/inbox/agent/learning/observations')
+    .set(AUTH)
+    .expect(503, { error: 'Inbox learning unavailable' });
 });
 
 it('records playbook-less observations without inventing a playbook', () => {
