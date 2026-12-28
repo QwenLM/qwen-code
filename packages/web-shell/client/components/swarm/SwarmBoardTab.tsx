@@ -8,6 +8,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { SearchIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
+import { Textarea } from '../ui/textarea';
 import { getSwarmMemberColor } from './swarm-helpers';
 import type { SwarmBoardMessage, SwarmMemberRecord } from './swarm-types';
 import styles from './SwarmPanel.module.css';
@@ -48,15 +49,18 @@ function previewPost(text: string): { long: boolean; preview: string } {
 
 function renderTextWithSeqRefs(
   text: string,
+  refs: readonly number[],
   validSeqs: ReadonlySet<number>,
   onJumpToSeq: (seq: number) => void,
 ) {
+  if (!refs.length) return text;
+  const targets = new Set(refs);
   const parts = text.split(/(#\d+)/g);
   return parts.map((part, idx) => {
     const match = /^#(\d+)$/.exec(part);
     if (match) {
       const seq = Number(match[1]);
-      if (validSeqs.has(seq)) {
+      if (targets.has(seq) && validSeqs.has(seq)) {
         return (
           <button
             key={`${seq}-${idx}`}
@@ -125,15 +129,15 @@ export function SwarmBoardTab({
       : !!onPostBoardMessage);
 
   const handleComposerSend = async () => {
-    const trimmed = composerDraft.trim();
     if (!canSend) return;
     setComposerSending(true);
     setComposerError(null);
     try {
       if (composerTarget) {
-        await onSendDirectMessage?.(composerTarget, trimmed);
+        await onSendDirectMessage?.(composerTarget, composerDraft.trim());
       } else {
-        await onPostBoardMessage?.(trimmed);
+        // Indentation and blank lines determine which mentions are code.
+        await onPostBoardMessage?.(composerDraft);
       }
       setComposerDraft('');
     } catch (err) {
@@ -403,7 +407,12 @@ export function SwarmBoardTab({
                   </div>
 
                   <p className={styles.postBody}>
-                    {renderTextWithSeqRefs(displayText, validSeqs, jumpToSeq)}
+                    {renderTextWithSeqRefs(
+                      displayText,
+                      post.refs,
+                      validSeqs,
+                      jumpToSeq,
+                    )}
                   </p>
 
                   {long && (
@@ -468,11 +477,22 @@ export function SwarmBoardTab({
                 ))}
               </select>
             )}
-            <input
-              type="text"
+            <Textarea
+              rows={1}
               className={styles.boardComposerInput}
               value={composerDraft}
               onChange={(e) => setComposerDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (
+                  e.key !== 'Enter' ||
+                  e.shiftKey ||
+                  e.nativeEvent.isComposing ||
+                  e.nativeEvent.keyCode === 229
+                )
+                  return;
+                e.preventDefault();
+                e.currentTarget.form?.requestSubmit();
+              }}
               placeholder={
                 composerTarget === ''
                   ? t('swarm.board.composerPlaceholder')

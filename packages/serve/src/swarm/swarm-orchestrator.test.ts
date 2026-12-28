@@ -770,17 +770,42 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
     });
   });
 
-  it('refuses the reserved active-swarm marker as a swarm id', async () => {
+  it('ignores indented code but keeps mentions in list continuations', () => {
+    const post = [
+      'Example:',
+      '',
+      '    @dave #42',
+      '\t@all #99',
+      '',
+      '- Review',
+      '    @alice #1',
+    ].join('\n');
+    expect(parseBoardMentions(post)).toEqual({
+      mentions: ['alice'],
+      all: false,
+      refs: [1],
+    });
+  });
+
+  it('refuses filesystem aliases of the active-swarm marker', async () => {
     const fake = createFakeRuntime(tmpDir, workspaceCwd);
     const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 0 });
-    await expect(
-      swarm.activateSwarm('coord', { swarmId: 'active.json' }),
-    ).rejects.toThrow('Invalid swarm id');
+    for (const swarmId of ['active.json', 'Active.JSON', 'active.json.']) {
+      await expect(swarm.activateSwarm('coord', { swarmId })).rejects.toThrow(
+        'Invalid swarm id',
+      );
+    }
     // Nothing may be created where the marker file belongs: a directory there
     // makes every later read of this session's swarm fail.
     await expect(
       fs.stat(path.join(tmpDir, 'swarms', 'coord', 'active.json')),
     ).rejects.toThrow();
+    await swarm.activateSwarm('coord', { swarmId: 'demo' });
+    await swarm.stopSwarm('coord');
+    await expect(
+      swarm.activateSwarm('coord', { swarmId: 'Active.JSON' }),
+    ).rejects.toThrow('Invalid swarm id');
+    expect(await SwarmStore.getActiveSwarmId(tmpDir, 'coord')).toBe('demo');
   });
 
   it('merges plan threads by id and removes only the named ones', async () => {

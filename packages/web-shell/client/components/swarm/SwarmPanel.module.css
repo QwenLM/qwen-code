@@ -1559,9 +1559,12 @@
 }
 
 .boardComposerInput {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   min-height: 28px;
+  max-height: 8lh;
+  overflow-y: auto;
+  resize: none;
   padding: 4px 9px;
   border: 1px solid var(--swarm-hairline-strong);
   border-radius: 7px;

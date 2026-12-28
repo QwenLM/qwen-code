@@ -8,6 +8,10 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  parseMarkdown,
+  walkMarkdown,
+} from '../support/ui/utils/export/markdown-document-policy.js';
+import {
   SWARM_COORDINATOR_NAME,
   SWARM_MEMBER_NAME_REGEX,
   type SwarmBoardMessage,
@@ -21,15 +25,15 @@ import {
 
 const SWARM_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const SESSION_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
-// Swarm directories are siblings of this marker, so its name cannot be a swarm
-// id: accepting it would mkdir over the marker and break every later read.
+// Swarm directories share this path's parent. Case and trailing dots can
+// alias the marker on case-insensitive filesystems and Windows respectively.
 const ACTIVE_MARKER_NAME = 'active.json';
 
 export function isValidSwarmId(id: string | undefined): id is string {
   return (
     typeof id === 'string' &&
-    id !== ACTIVE_MARKER_NAME &&
-    SWARM_ID_REGEX.test(id)
+    SWARM_ID_REGEX.test(id) &&
+    id.toLowerCase().replace(/\.+$/, '') !== ACTIVE_MARKER_NAME
   );
 }
 
@@ -56,20 +60,33 @@ export function validateSwarmMemberName(name: string): void {
   }
 }
 
-/**
- * Extracts `@member`, `@all`, and `#seq` references from board post text while
- * ignoring fenced code blocks, inline code spans, and email addresses.
- */
+function boardProse(text: string): string {
+  if (!/[@#]/.test(text) || !/[`\t]|~~~| {4}/.test(text)) return text;
+
+  // Distinguish indented code from list continuations. Use source ranges so
+  // decoding a Markdown entity cannot introduce a new @all.
+  const root = parseMarkdown(text);
+  if (!root) return ''; // Avoid unintended wakes if the parser budget is exceeded.
+  const parts: string[] = [];
+  let offset = 0;
+  walkMarkdown(root, (node) => {
+    if (node.type !== 'code' && node.type !== 'inlineCode') return;
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start === undefined || end === undefined) return;
+    parts.push(text.slice(offset, start));
+    offset = end;
+  });
+  parts.push(text.slice(offset));
+  return parts.join(' ');
+}
+
 export function parseBoardMentions(text: string): {
   mentions: string[];
   all: boolean;
   refs: number[];
 } {
-  const stripped = text
-    // Both fence forms; an unclosed opener counts as code to the end, since a
-    // mention we fail to strip wakes a member while an over-strip only quiets.
-    .replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, ' ')
-    .replace(/`[^`\n]*`/g, ' ');
+  const stripped = boardProse(text);
   const mentions = new Set<string>();
   let all = false;
   const mentionRegex = /(^|[^a-zA-Z0-9._-])@([a-z0-9][a-z0-9-_]{0,23})\b/gi;
@@ -298,10 +315,9 @@ export class SwarmStore {
     workspaceCwd?: string,
   ): Promise<SwarmStore | null> {
     const resolvedId =
-      swarmId && isValidSwarmId(swarmId)
-        ? swarmId
-        : await SwarmStore.getActiveSwarmId(sessionRuntimeBaseDir, sessionId);
-    if (!resolvedId) return null;
+      swarmId ??
+      (await SwarmStore.getActiveSwarmId(sessionRuntimeBaseDir, sessionId));
+    if (resolvedId === null) return null;
     const store = new SwarmStore(sessionRuntimeBaseDir, sessionId, resolvedId);
     const meta = await store.readMeta();
     if (!meta) return null;

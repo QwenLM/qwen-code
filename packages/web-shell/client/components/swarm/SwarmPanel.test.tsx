@@ -141,7 +141,7 @@ const makePosts = (): SwarmBoardMessage[] => [
     mentions: ['api'],
     refs: [1],
   }),
-  mkPost(3, 'qa', '@api Verify last-page from #1 #2', {
+  mkPost(3, 'qa', '@api Verify last-page from #1 #2, ignore `#3`', {
     mentions: ['api'],
     refs: [1, 2],
   }),
@@ -363,7 +363,7 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
     });
     const input = screen.getByTestId(
       'swarm-composer-input',
-    ) as HTMLInputElement;
+    ) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: 'For API only' } });
     fireEvent.click(screen.getByTestId('swarm-refresh-button'));
     await screen.findByTestId('swarm-board-new-divider');
@@ -378,7 +378,7 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
     fireEvent.click(screen.getByTestId('swarm-tab-graph'));
     rerenderPanel({ navigation: { tab: 'board' } });
     expect(
-      ((await screen.findByTestId('swarm-composer-input')) as HTMLInputElement)
+      (await screen.findByTestId<HTMLTextAreaElement>('swarm-composer-input'))
         .value,
     ).toBe('For API only');
     expect(
@@ -494,6 +494,7 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
     expect(screen.queryByTestId('swarm-board-post-1')).toBeNull();
     expect(screen.getByTestId('swarm-board-post-3')).toBeTruthy();
     expect(screen.getByTestId('swarm-tab-board-head').textContent).toBe('5');
+    expect(screen.queryByTestId('swarm-board-ref-3')).toBeNull();
 
     fireEvent.click(screen.getByTestId('swarm-board-ref-1'));
     await waitFor(() =>
@@ -778,7 +779,7 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
     );
   });
 
-  it('keeps the composer input focused while a board post is in flight', async () => {
+  it('preserves code indentation and focus when posting with Enter', async () => {
     let release!: () => void;
     const post = vi.fn(
       () =>
@@ -791,13 +792,17 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
       navigation: { tab: 'board' },
       onPostBoardMessage: post,
     });
-    const input = (await screen.findByTestId(
+    const input = await screen.findByTestId<HTMLTextAreaElement>(
       'swarm-composer-input',
-    )) as HTMLInputElement;
-    fireEvent.change(input, { target: { value: 'next step' } });
+    );
+    const example = '    @all #1\n\nNext step';
+    fireEvent.change(input, { target: { value: example } });
     input.focus();
-    fireEvent.submit(screen.getByTestId('swarm-board-composer'));
-    await waitFor(() => expect(post).toHaveBeenCalledWith('next step'));
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(post).toHaveBeenCalledWith(example));
 
     // A focused control that becomes disabled drops focus to <body>, so the
     // caret would be gone for the message the user types next.
