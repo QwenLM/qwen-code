@@ -21,6 +21,7 @@ import org.springframework.beans.factory.config.ConfigurableBeanFactory;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
 import org.springframework.boot.autoconfigure.web.servlet.WebMvcProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 
@@ -77,6 +78,25 @@ class SpringDeploymentEvidenceTest {
     }
 
     @Test
+    void hostInParentContextIsFound() {
+        var parent = new AnnotationConfigApplicationContext();
+        parent.registerBean(DeploymentEvidenceHost.class, () -> host);
+        parent.refresh();
+        try {
+            context(null).withParent(parent).run(ctx -> {
+                var warmer = ctx.getBean(RuntimeWarmer.class);
+                assertThat(((EmbeddedRuntimeBroker) warmer).service())
+                        .isSameAs(ctx.getBean(RuntimeBrokerService.class));
+                denied(warmer);
+                gate.get().replace(1, new DeploymentEvidence.Snapshot(SCOPE, Instant.MAX, Instant.MAX));
+                warmer.warm(SESSION).toCompletableFuture().join();
+            });
+        } finally {
+            parent.close();
+        }
+    }
+
+    @Test
     void primaryDoesNotMaskAmbiguity() {
         context(null).withBean("first", DeploymentEvidenceHost.class, () -> host, bean -> bean.setPrimary(true))
                 .withBean("second", DeploymentEvidenceHost.class, () -> host)
@@ -108,6 +128,23 @@ class SpringDeploymentEvidenceTest {
         context(null).withBean(DeploymentEvidenceHost.class, () -> new DeploymentEvidenceHost(SCOPE, evidence -> {
             throw new IllegalStateException("attachment failed");
         })).run(ctx -> assertThat(ctx.getStartupFailure()).hasRootCauseMessage("attachment failed"));
+    }
+
+    @Test
+    void failedAttachmentClosesConstructedBroker() {
+        var closed = new AtomicReference<EmbeddedRuntimeBroker>();
+        RuntimeBrokerConfiguration.observeClosedBrokers(closed::set);
+        try {
+            context(null).withBean(DeploymentEvidenceHost.class,
+                    () -> new DeploymentEvidenceHost(SCOPE, evidence -> {
+                        throw new IllegalStateException("attachment failed");
+                    })).run(ctx -> assertThat(ctx.getStartupFailure()).hasRootCauseMessage("attachment failed"));
+        } finally {
+            RuntimeBrokerConfiguration.observeClosedBrokers(broker -> {});
+        }
+        assertThat(closed.get()).isNotNull();
+        assertThatThrownBy(() -> closed.get().service().warm(SESSION))
+                .isInstanceOf(IllegalStateException.class).hasMessage("Runtime Broker is closed");
     }
 
     @ParameterizedTest

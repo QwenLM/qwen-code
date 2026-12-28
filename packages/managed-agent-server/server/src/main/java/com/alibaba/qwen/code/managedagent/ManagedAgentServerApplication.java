@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentConfiguration;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentWebConfiguration;
 import com.alibaba.qwen.code.managedagent.config.ManagedDataSourceDefaults;
 import com.alibaba.qwen.code.managedagent.config.ManagedLocalConfiguration;
+import com.alibaba.qwen.code.managedagent.config.ManagedLocalSchemaPreflight;
 import com.alibaba.qwen.code.managedagent.config.ManagedSchemaConfiguration;
 import com.alibaba.qwen.code.managedagent.preflight.ManagedAgentPreflight;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -89,6 +90,9 @@ public class ManagedAgentServerApplication {
     public static void main(String[] args) {
         if (Arrays.asList(args).contains("--check")) {
             System.exit(ManagedAgentPreflight.run(args));
+        }
+        if (ManagedLocalSchemaPreflight.blocked(System.getenv(), System.err)) {
+            System.exit(1);
         }
         createApplication().run(args);
     }

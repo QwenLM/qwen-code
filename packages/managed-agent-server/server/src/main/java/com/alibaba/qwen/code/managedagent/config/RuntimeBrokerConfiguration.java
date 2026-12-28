@@ -43,9 +43,16 @@ import org.springframework.transaction.PlatformTransactionManager;
 import javax.sql.DataSource;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 @Configuration
 public class RuntimeBrokerConfiguration {
+    private static volatile Consumer<EmbeddedRuntimeBroker> closeObserver = broker -> {};
+
+    static void observeClosedBrokers(Consumer<EmbeddedRuntimeBroker> observer) {
+        closeObserver = observer;
+    }
+
     @Bean
     @ConditionalOnProperty(prefix = "qwen.managed-agent.runtime-broker",
             name = "enabled", havingValue = "true")
@@ -147,7 +154,11 @@ public class RuntimeBrokerConfiguration {
             broker.configureMetrics(metrics.getIfAvailable(() -> ManagedMetrics.NOOP));
             return broker;
         } catch (RuntimeException | Error failure) {
-            broker.close();
+            try {
+                broker.close();
+            } finally {
+                closeObserver.accept(broker);
+            }
             throw failure;
         }
     }

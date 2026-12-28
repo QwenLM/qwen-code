@@ -8,7 +8,7 @@
 
 ## Decision
 
-`RuntimeExecutionDispatcher` obtains the optional `DeploymentEvidence` from `RuntimeBindingRegistry` after authorization and channel readiness. Prepare arguments first. Serialize the final clock and coverage check and synchronous `execute`, `executeV3` or `executeV4` call with `replace` on that deployment. The check linearizes admission: an earlier update wins; a later one cannot recall a handoff. Synchronous transport setup may delay updates. Register continuations outside the lock; never wait for completion under it. This orders local handoff, not network delivery or other replicas. No extra normal-path SQL, RPC or thread.
+`RuntimeExecutionDispatcher` obtains the optional `DeploymentEvidence` from `RuntimeBindingRegistry` after authorization. Prepare arguments first. Admission checks read a volatile snapshot without waiting for a handoff; `replace` and `handoff` remain serialized by that deployment's lock. Serialize the final clock and coverage check and synchronous `execute`, `executeV3` or `executeV4` call with `replace`. For the external Shell lane, open the worker channel inside that handoff before the invocation continuation, so a local refusal opens no channel and a later update cannot recall the handoff. The check linearizes admission: an earlier update wins. Synchronous transport setup may delay updates. Register continuations outside the lock; never wait for completion under it. This orders local handoff, not network delivery or other replicas. No extra normal-path SQL, RPC or thread.
 
 ## Settlement and acceptance
 

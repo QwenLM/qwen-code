@@ -54,6 +54,22 @@ export function isLoopbackAddress(hostname: string): boolean {
   );
 }
 
+export function ipv4FromIpv4MappedAddress(address: string): string | undefined {
+  let normalized = address.trim().toLowerCase();
+  if (normalized.startsWith('[') && normalized.endsWith(']')) {
+    normalized = normalized.slice(1, -1);
+  }
+  const match =
+    /^::ffff:(?:([\da-f]{1,4}):([\da-f]{1,4})|(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}))$/.exec(
+      normalized,
+    );
+  if (!match) return undefined;
+  if (match[3]) return match[3];
+  const high = Number.parseInt(match[1]!, 16);
+  const low = Number.parseInt(match[2]!, 16);
+  return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+}
+
 /**
  * Canonicalize a `--hostname` spelling through the WHATWG host parser — the
  * same normalization Node applies at bind time — so inet_aton short forms

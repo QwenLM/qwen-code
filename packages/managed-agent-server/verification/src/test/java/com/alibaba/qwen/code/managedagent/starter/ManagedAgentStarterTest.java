@@ -96,6 +96,19 @@ class ManagedAgentStarterTest {
     }
 
     @Test
+    void sharedProfilesRejectWithoutHost() {
+        for (String profile : new String[] {"enterprise", "untrusted-saas"}) {
+            brokerRunner()
+                    .withPropertyValues("qwen.managed-agent.security.profile=" + profile)
+                    .run(context -> {
+                        assertThat(context).hasFailed();
+                        assertThat(context.getStartupFailure()).hasRootCauseMessage(
+                                "Shared Managed security profiles are not supported.");
+                    });
+        }
+    }
+
+    @Test
     void hostStartsWhenSecurityProfileOmitted() {
         AtomicInteger attachments = new AtomicInteger();
         brokerRunner()

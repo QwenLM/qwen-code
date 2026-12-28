@@ -253,10 +253,13 @@ export function registerHostedLifecycleRoutes({
       )
     )
       return error(res, 400, 'invalid_context_compression');
+    let modelSelection: ReturnType<typeof parseHostedModelSelection>;
     try {
-      const modelSelection = parseHostedModelSelection(
-        body?.['modelSelection'],
-      );
+      modelSelection = parseHostedModelSelection(body?.['modelSelection']);
+    } catch {
+      return error(res, 400, 'invalid_hosted_model_selection');
+    }
+    try {
       const status = await compressionFor(session).admit({
         operationId,
         expectedCompactionRevision: expectedCompactionRevision as number,
