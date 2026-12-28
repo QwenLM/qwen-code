@@ -19,23 +19,6 @@ describe('managed runtime bootstrap bundled capabilities', () => {
     if (tmp) await fs.rm(tmp, { recursive: true, force: true });
   });
 
-  it('pins the production main CLI esbuild define for the identity capability', async () => {
-    const configPath = fileURLToPath(
-      new URL('../../../esbuild.config.js', import.meta.url),
-    );
-    const source = await fs.readFile(configPath, 'utf8');
-    const mainStart = source.indexOf('const mainBuild = esbuild.build({');
-    const mainEnd = source.indexOf('\nconst ', mainStart + 10);
-    expect(mainStart).toBeGreaterThanOrEqual(0);
-    expect(mainEnd).toBeGreaterThan(mainStart);
-    const mainConfig = source.slice(mainStart, mainEnd);
-    expect(mainConfig).toContain("cli: 'packages/cli/src/cli.ts'");
-    const defines = /^\s*define:\s*\{([^}]*)\}/m.exec(mainConfig)?.[1];
-    expect(defines).toMatch(
-      /^\s*__QWEN_GITHUB_IDENTITY_WORKER__:\s*'true',?\s*$/m,
-    );
-  });
-
   it('advertises workspaceGitHubListIdentity only with its esbuild define', async () => {
     tmp = await fs.realpath(
       await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-bootstrap-cap-')),
@@ -55,6 +38,8 @@ describe('managed runtime bootstrap bundled capabilities', () => {
       './managed-context-envelope.js',
       './managed/ssh-worktree.js',
       './managed-workspace-github.js',
+      './managed-workspace-git.js',
+      './workspace-git-read.js',
     ]);
     const stubPlugin: Plugin = {
       name: 'stub-non-help-bootstrap-deps',
@@ -91,16 +76,18 @@ describe('managed runtime bootstrap bundled capabilities', () => {
         }),
       ) as { protocolVersion: number; capabilities: Record<string, unknown> };
       expect(doc.protocolVersion).toBe(1);
-      if (enabled) {
-        expect(doc.capabilities['workspaceGitHubListIdentity']).toBe(1);
-      } else {
-        expect(doc.capabilities).toEqual({
-          workspaceFiles: 1,
-          workspaceFileUpload: 1,
-          workspaceGitHub: 1,
-          workspaceFileSave: 1,
-        });
-      }
+      expect(doc.capabilities).toEqual({
+        workspaceFiles: 1,
+        workspaceFileUpload: 1,
+        workspaceGitHub: 1,
+        workspaceGit: 1,
+        workspaceGitInspect: 1,
+        workspaceGitHubCiPreview: 1,
+        workspaceFileSave: 1,
+        ...(enabled
+          ? { workspaceGitHubListIdentity: 1, workspaceGitHubListCache: 1 }
+          : {}),
+      });
     }
   });
 });

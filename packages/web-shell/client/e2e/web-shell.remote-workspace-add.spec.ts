@@ -1,3 +1,4 @@
+import { openSidebarSettings } from './utils/sidebar';
 import {
   expect,
   test,
@@ -205,10 +206,7 @@ test('Settings adds a verified computer and returns to Connections @smoke', asyn
   );
 
   const sourceUrl = await gotoSourceShell(page);
-  await page
-    .getByRole('button', { name: 'Settings', exact: true })
-    .first()
-    .click();
+  await openSidebarSettings(page);
   await page
     .getByRole('navigation', { name: 'Settings' })
     .getByRole('button', { name: /^Connections/ })

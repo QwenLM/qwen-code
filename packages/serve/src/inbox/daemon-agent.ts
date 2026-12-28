@@ -24,7 +24,10 @@ import {
   startInboxAgentRunner,
   type InboxRunnerOptions,
 } from './agent-runner.js';
-import { createInboxAgentSettingsService } from './agent-settings.js';
+import {
+  createInboxAgentSettingsService,
+  resolveInboxAgentSettings,
+} from './agent-settings.js';
 import {
   createInboxCaseExecution,
   type InboxExecutionDeps,
@@ -141,6 +144,11 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
   const routesFor = (config: InboxModelConfig) =>
     boot ? [...boot.routes] : inboxRoutes(config);
   const models = () => routesFor(deps.config());
+  const readEffectiveSettings = () =>
+    resolveInboxAgentSettings(
+      readUserInboxAgentSettings(),
+      routesFor(deps.config()).map((route) => route.id),
+    ).settings;
   let restrictedRuntime: InboxRestrictedRuntime | undefined;
   const reconcileRestrictedAuthorization = () => {
     const runtime = restrictedRuntime;
@@ -272,7 +280,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       registry,
       stateDir,
       requestedSessionIdAdmission: deps.requestedSessionIdAdmission,
-      readAgentSettings: readUserInboxAgentSettings,
+      readAgentSettings: readEffectiveSettings,
       readUserSettings: deps.userSettings ?? (() => ({})),
       readEnv: () => deps.config().env,
       isClosing: closing,
@@ -313,6 +321,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     gate,
     inbox,
     models,
+    readEffectiveSettings,
     resolveDefaultModelId: () => {
       const config = deps.config();
       const routes = routesFor(config);
@@ -376,6 +385,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       !closing() && adapters.targetCurrent?.(...args) === true,
     readPreferences: learning.readPreferences,
     readActiveExperience: learning.readActiveExperience,
+    onObservation: learning.recordObservation,
     onCaseOutcome: learning.recordOutcome,
   });
   function accept(event: InboxEvent) {

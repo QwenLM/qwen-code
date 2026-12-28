@@ -48,7 +48,7 @@ it.each(['closed stdout', 'inherited stdout'])(
         waitMs: 1_000,
       },
       sandbox,
-      '',
+      { modelBaseUrl: '', videoBaseUrl: '', videoCaFile: '' },
       new AbortController().signal,
     );
     onTestFinished(() => daemon.stop());
@@ -132,7 +132,7 @@ it.each(['reset', 'stop'] as const)(
         waitMs: 1_000,
       },
       sandbox,
-      '',
+      { modelBaseUrl: '', videoBaseUrl: '', videoCaFile: '' },
       new AbortController().signal,
     );
     onTestFinished(() => daemon.stop());

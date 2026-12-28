@@ -20,9 +20,10 @@ import {
   type InboxAgentEventKind,
   type InboxAgentMode,
   type InboxAgentPrSignal,
+  type InboxAgentSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { readUserInboxAgentSettings } from '@qwen-code/settings/config/serve-inbox-agent-store.js';
-import type { z } from 'zod';
+import { z } from 'zod';
 import { registerInboxAgentLearningEpisodeRoutes } from '../routes/inbox-agent-learning-episodes.js';
 import { registerInboxAgentLearningExperienceRoutes } from '../routes/inbox-agent-learning-experience.js';
 import { registerInboxAgentLearningProposalRoutes } from '../routes/inbox-agent-learning-proposals.js';
@@ -35,7 +36,12 @@ import type {
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import type { InboxAgentSettingsService } from './agent-settings.js';
 import type { caseChoice, InboxCase, InboxCaseStore } from './case-store.js';
-import type { InboxModelRoute } from './conversation-model.js';
+import {
+  inboxDecisionUsageSchema,
+  sanitizeInboxDecisionUsage,
+  type InboxDecisionUsageMetadata,
+  type InboxModelRoute,
+} from './conversation-model.js';
 import { createInboxEpisodeBackfill } from './episode-backfill.js';
 import {
   createInboxEpisodeRecorder,
@@ -84,12 +90,34 @@ export interface DaemonInboxLearningDeps {
   inbox: { current(): readonly InboxEvent[] };
   gate: RequestHandler;
   models: () => InboxModelRoute[];
+  readEffectiveSettings?: () => InboxAgentSettings;
   resolveDefaultModelId: () => string | undefined;
   onSettingsUpdated?: () => void;
   now?: () => number;
 }
 
+const observationSchema = z.object({
+  workspaceId: z.string(),
+  caseId: z.uuid(),
+  caseRevision: z.int().nonnegative(),
+  action: inboxAgentActionSchema,
+  playbookId: inboxAgentPlaybookSchema.optional(),
+  prSignals: z.array(inboxAgentPrSignalSchema),
+  usage: inboxDecisionUsageSchema.optional(),
+  recordedAt: z.int().nonnegative(),
+});
+type InboxObservation = z.infer<typeof observationSchema>;
+export type InboxObservationInput = Omit<
+  InboxObservation,
+  'recordedAt' | 'prSignals' | 'usage'
+> & {
+  prSignals: readonly string[];
+  usage?: InboxDecisionUsageMetadata;
+};
+
 export interface DaemonInboxLearningHandle {
+  recordObservation(event: InboxObservationInput): void;
+  listObservations(workspaceId: string): InboxObservation[];
   readPreferences?: ReturnType<
     typeof createInboxKnowledgePreferenceStore
   >['listForWorkspace'];
@@ -148,8 +176,11 @@ function inferEventKind(
   return signals?.length ? 'pr_attention' : 'turn_completed';
 }
 
-function effectiveMode(workspaceId: string, policyIds: readonly string[]) {
-  const cfg = readUserInboxAgentSettings();
+function effectiveMode(
+  cfg: InboxAgentSettings,
+  workspaceId: string,
+  policyIds: readonly string[],
+) {
   const level = cfg.policies
     .filter(
       (p) =>
@@ -162,6 +193,22 @@ function effectiveMode(workspaceId: string, policyIds: readonly string[]) {
       INBOX_AGENT_MODES.indexOf(cfg.mode),
     );
   return INBOX_AGENT_MODES[level];
+}
+
+function capturedProposedMode(
+  cfg: InboxAgentSettings,
+  workspaceId: string,
+  policyIds: readonly string[],
+  proposedMode?: InboxAgentMode,
+): InboxAgentMode {
+  const effective = effectiveMode(cfg, workspaceId, policyIds);
+  const mode = proposedMode ?? effective;
+  return INBOX_AGENT_MODES[
+    Math.min(
+      INBOX_AGENT_MODES.indexOf(mode),
+      INBOX_AGENT_MODES.indexOf(effective),
+    )
+  ];
 }
 
 const isAgentPrivate = (
@@ -274,6 +321,44 @@ export function createDaemonInboxLearning(
     );
   };
 
+  let observations: InboxObservation[] = [];
+  function reconcileObservations(input?: InboxObservationInput) {
+    if (!input && !observations.length) return;
+    try {
+      const settings =
+        deps.readEffectiveSettings?.() ?? readUserInboxAgentSettings();
+      const learning = resolveInboxAgentLearningSettings(settings);
+      if (!learning.enabled || settings.mode === 'off') {
+        observations = [];
+        return;
+      }
+      const recordedAt = now();
+      const cutoff = recordedAt - learning.retentionDays * 86_400_000;
+      const allowed = new Set(
+        settings.workspaceIds.filter((id) => resolveLocal(id)),
+      );
+      observations = observations.filter(
+        (row) => allowed.has(row.workspaceId) && row.recordedAt >= cutoff,
+      );
+      if (input && allowed.has(input.workspaceId)) {
+        const { usage: rawUsage, ...rest } = input;
+        const usage = sanitizeInboxDecisionUsage(rawUsage);
+        const row = observationSchema.safeParse({
+          ...rest,
+          prSignals: parsePrSignals(input.prSignals),
+          ...(usage ? { usage } : {}),
+          recordedAt,
+        }).data;
+        if (row && (row.action === 'dispatch_playbook') === !!row.playbookId)
+          observations.push(row);
+      }
+      if (observations.length > learning.maxEpisodes)
+        observations = observations.slice(-learning.maxEpisodes);
+    } catch {
+      observations = [];
+    }
+  }
+
   const knowledgeStore = createInboxKnowledgePreferenceStore({
     file: `${auditFilePath}.knowledge.json`,
     canAccess: (id) => readLearning().enabled && isAuthorized(id),
@@ -370,7 +455,17 @@ export function createDaemonInboxLearning(
     });
     registerInboxAgentLearningEpisodeRoutes(app, {
       ...gates,
-      store: episodeStore,
+      store: {
+        list: episodeStore.list,
+        clear(workspaceId) {
+          const result = episodeStore.clear(workspaceId);
+          observations =
+            workspaceId === undefined
+              ? []
+              : observations.filter((row) => row.workspaceId !== workspaceId);
+          return result;
+        },
+      },
       backfill,
       isWorkspaceVisible: isAuthorized,
     });
@@ -383,7 +478,8 @@ export function createDaemonInboxLearning(
       now,
       snapshot: () => {
         // Replay needs no model and can still compare the remaining trusted workspaces.
-        const baselineSettings = readUserInboxAgentSettings();
+        const baselineSettings =
+          deps.readEffectiveSettings?.() ?? readUserInboxAgentSettings();
         const authorized = new Map<string, boolean>();
         const workspaceIds: string[] = [];
         for (const id of new Set(baselineSettings.workspaceIds)) {
@@ -425,6 +521,8 @@ export function createDaemonInboxLearning(
       readActiveExperience: () => [],
       recordDecision: noop,
       recordUndo: noop,
+      recordObservation: noop,
+      listObservations: () => [],
       recordOutcome: noop,
       reconcileScope: noop,
     };
@@ -513,9 +611,12 @@ export function createDaemonInboxLearning(
           proposedPlaybook: inboxAgentPlaybookSchema.safeParse(
             beforeCase.decision?.playbookId,
           ).data,
-          proposedMode:
-            journal?.proposedMode ??
-            effectiveMode(beforeCase.workspaceId, beforeCase.policyIds),
+          proposedMode: capturedProposedMode(
+            deps.readEffectiveSettings?.() ?? readUserInboxAgentSettings(),
+            beforeCase.workspaceId,
+            beforeCase.policyIds,
+            journal?.proposedMode,
+          ),
           policyIds: beforeCase.policyIds,
           choice: choiceBody.choice,
           selectedTargetKind: resolveTargetKind(
@@ -593,8 +694,12 @@ export function createDaemonInboxLearning(
           proposedPlaybook: inboxAgentPlaybookSchema.safeParse(
             event.proposedPlaybook,
           ).data,
-          proposedMode:
-            event.proposedMode ?? effectiveMode(c.workspaceId, policyIds),
+          proposedMode: capturedProposedMode(
+            deps.readEffectiveSettings?.() ?? readUserInboxAgentSettings(),
+            c.workspaceId,
+            policyIds,
+            event.proposedMode,
+          ),
           policyIds,
           outcome: event.outcome,
           hasHumanDecision: journal?.feedback.some(
@@ -606,7 +711,15 @@ export function createDaemonInboxLearning(
           summary: event.summary ?? (c.title || 'Inbox Agent outcome'),
         });
       }),
+    recordObservation: reconcileObservations,
+    listObservations(workspaceId) {
+      reconcileObservations();
+      return structuredClone(
+        observations.filter((row) => row.workspaceId === workspaceId),
+      );
+    },
     reconcileScope: () => {
+      reconcileObservations();
       if (!proposalService.hasEntries()) return;
       safe(() => proposalService.reconcile(), void 0);
     },

@@ -1418,6 +1418,36 @@ describe('Session', () => {
       );
     }
 
+    it('marks completion records display-only only for teardown settlement', () => {
+      createReportingSession();
+      const notify =
+        mockBackgroundShellRegistry.setNotificationCallback.mock.calls.at(
+          -1,
+        )?.[0] as (
+          d: string,
+          m: string,
+          meta: { shellId: string; status: string },
+        ) => void;
+      const recording = mockChatRecordingService.recordBackgroundTaskCompleted;
+      const lastTask = () => recording.mock.calls.at(-1)?.[0].backgroundTask;
+      notify('done', 'done', { shellId: 'bg_open', status: 'completed' });
+      expect(lastTask()?.displayOnly).toBeUndefined();
+      const releaseGate = session.beginCloseIfAvailable('gate');
+      notify('done', 'done', { shellId: 'bg_gate', status: 'completed' });
+      expect(lastTask()?.displayOnly).toBeUndefined();
+      session.shutdownPrepared = true;
+      notify('done', 'done', { shellId: 'bg_prepared', status: 'completed' });
+      expect(lastTask()?.displayOnly).toBe(true);
+      session.beginCloseIfAvailable('shutdown');
+      notify('done', 'done', { shellId: 'bg_shutdown', status: 'completed' });
+      expect(lastTask()?.displayOnly).toBe(true);
+      releaseGate?.();
+      session.dispose();
+      expect(mockBackgroundShellRegistry.abortAll).toHaveBeenCalledWith(
+        'session_dispose',
+      );
+    });
+
     it('holds conditional close for a running monitor but not a finished one', () => {
       createReportingSession();
       mockMonitorRegistry.getAll.mockReturnValue([

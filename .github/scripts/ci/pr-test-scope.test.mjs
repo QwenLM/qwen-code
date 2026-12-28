@@ -122,6 +122,53 @@ function createFixtureRepo(t, overrides = {}) {
 }
 
 describe('classifyPrTestScope', () => {
+  it('skips only no-AK for script tests and CI metadata', (t) => {
+    const root = createFixtureRepo(t);
+    const suite = mod('scripts/tests/bench-transcript-index.test.js');
+    const files = [
+      suite,
+      mod('.github/workflows/tui-parity.yml'),
+      mod('.github/pull_request_template.md'),
+      mod('.github/dependabot.yml'),
+      mod('.github/ISSUE_TEMPLATE/feature_request.yml'),
+      mod('docs/guide.md'),
+    ];
+    for (const entries of [[suite], files]) {
+      assert.deepEqual(classifyPrTestScope(entries, root), {
+        run_ci_meta_tests: true,
+        affected_workspaces: [],
+        extra_tests: [],
+        skip_unit_tests: false,
+        skip_no_ak_integration: true,
+        unit_test_only: false,
+      });
+    }
+  });
+
+  it('keeps no-AK for core CI, product changes and moves across the boundary', (t) => {
+    const root = createFixtureRepo(t);
+    const suite = mod('scripts/tests/example.test.js');
+    for (const path of [
+      '.github/actions/setup/action.yml',
+      '.github/ci-base-images.json',
+      '.github/workflows/ci.yml',
+      '.github/workflows/e2e.yml',
+      '.github/scripts/ci/classify-comment-only.mjs',
+      'packages/cli/src/app.ts',
+      'packages/sdk-java/client/pom.xml',
+      'scripts/tests/../build.js',
+    ]) {
+      const rename = { ...suite, status: 'renamed', previous_filename: path };
+      for (const entries of [[suite, mod(path)], [rename]]) {
+        assert.equal(
+          classifyPrTestScope(entries, root).skip_no_ak_integration,
+          false,
+          path,
+        );
+      }
+    }
+  });
+
   it('fails closed on empty, malformed, or truncated file listings', (t) => {
     const root = createFixtureRepo(t);
     const expected = {

@@ -381,5 +381,40 @@ class JsonSupportTest {
                         () -> JsonSupport.requiredObject(Map.of(), "inner",
                                 "ctx")).getMessage());
     }
+
+    @Test
+    void featureListAcceptsStringArrayAndBooleanMapAndRejectsMalformedEntries() {
+        Map<String, Object> fromArray = JsonSupport.parseObject(
+                "{\"features\":[\"session_events\",\"session_scope_override\"]}",
+                "capabilities");
+        assertEquals(List.of("session_events", "session_scope_override"),
+                JsonSupport.featureList(fromArray, "features"));
+
+        Map<String, Object> fromMap = JsonSupport.parseObject(
+                "{\"features\":{\"session_events\":true,\"standbyBind\":true,"
+                        + "\"bootstrapAndPromptV1\":false}}",
+                "capabilities");
+        assertEquals(List.of("session_events", "standbyBind"),
+                JsonSupport.featureList(fromMap, "features"));
+
+        Map<String, Object> malformedMapValue = JsonSupport.parseObject(
+                "{\"features\":{\"standbyBind\":\"yes\"}}", "capabilities");
+        assertThrows(DaemonProtocolException.class,
+                () -> JsonSupport.featureList(malformedMapValue, "features"));
+
+        Map<Object, Object> nonStringKeyMap = new LinkedHashMap<>();
+        nonStringKeyMap.put(123, Boolean.TRUE);
+        assertThrows(DaemonProtocolException.class,
+                () -> JsonSupport.featureList(
+                        Map.of("features", nonStringKeyMap), "features"));
+
+        Map<String, Object> malformedArrayItem = JsonSupport.parseObject(
+                "{\"features\":[\"session_events\",1]}", "capabilities");
+        assertThrows(DaemonProtocolException.class,
+                () -> JsonSupport.featureList(malformedArrayItem, "features"));
+
+        assertThrows(DaemonProtocolException.class,
+                () -> JsonSupport.featureList(Map.of(), "features"));
+    }
 }
 

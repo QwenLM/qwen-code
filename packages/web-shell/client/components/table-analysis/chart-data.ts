@@ -5,7 +5,10 @@
  */
 
 import { excelColumnLabel } from '../artifacts/excel-preview-types';
-import type { TableSelection } from '../table-selection/selection';
+import {
+  isDataResultSelection,
+  type TableSelection,
+} from '../table-selection/selection';
 
 export function chartNumber(raw: string): number | null {
   const text = raw.trim();
@@ -86,12 +89,11 @@ export function chartSample(selection: TableSelection) {
       returnedRows: selection.result?.returnedRows ?? selection.returnedRows,
       filteredRows: selection.filteredRows,
       previewTruncated: selection.previewTruncated,
-      input:
-        selection.source === 'data-result/v1'
-          ? ('result' as const)
-          : selection.filtered
-            ? ('filtered' as const)
-            : ('selection' as const),
+      input: isDataResultSelection(selection.source)
+        ? ('result' as const)
+        : selection.filtered
+          ? ('filtered' as const)
+          : ('selection' as const),
       inputRows: selection.rowCount,
       inputColumns: selection.columns.length,
       sampleRows: rows.length,
