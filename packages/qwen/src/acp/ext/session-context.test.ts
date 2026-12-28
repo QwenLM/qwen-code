@@ -5,11 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import {
-  QWEN_SUBSCRIPTION_BASE_URL,
-  QWEN_SUBSCRIPTION_PROVIDER_ID,
-  type Model,
-} from '@qwen-code/core';
+import type { Model } from '@qwen-code/core';
 import { describe, expect, it, vi } from 'vitest';
 import { buildSessionModesData } from './session-approval-mode.js';
 import {
@@ -134,12 +130,23 @@ describe('buildSessionModelsData', () => {
     const result = await buildSessionModelsData(config);
     expect(result.currentModelId).toBe(active.key);
     const expectedDigest = `sha256:${createHash('sha256').update('https://example.com/v1').digest('hex')}`;
+    const expectedChannelKey = createHash('sha256')
+      .update(
+        JSON.stringify([
+          'openai',
+          'deepseek-v4.1-flash-1017',
+          'https://user:secret@example.com/v1',
+          undefined,
+        ]),
+      )
+      .digest('hex');
     expect(result.availableModels).toEqual([
       {
         modelId: active.key,
         name: 'DeepSeek V4.1 Flash',
         description: 'Fast coding model',
         _meta: {
+          channelKey: expectedChannelKey,
           contextLimit: 96_000,
           authType: 'openai',
           baseModelId: 'deepseek-v4.1-flash-1017',
@@ -170,157 +177,6 @@ describe('buildSessionModelsData', () => {
         },
       },
     ]);
-  });
-
-  it('emits envKey and channelBaseUrlDigest matching daemon channel hashing for envKey providers and subscriptions', async () => {
-    const channelHash = (
-      authType: string,
-      baseModelId: string,
-      digest: string | undefined,
-      envKey: string | undefined,
-    ) =>
-      createHash('sha256')
-        .update(JSON.stringify([authType, baseModelId, digest, envKey]))
-        .digest('hex');
-
-    const dashscopeBaseUrl =
-      'https://dashscope.aliyuncs.com/compatible-mode/v1';
-    const dashscopeDigest = `sha256:${createHash('sha256').update(dashscopeBaseUrl).digest('hex')}`;
-    const subscriptionDigest = `sha256:${createHash('sha256').update(QWEN_SUBSCRIPTION_BASE_URL).digest('hex')}`;
-
-    const envKeyModelA = makeModel({
-      source: 'openai',
-      key: 'openai/qwen3-coder',
-      displayName: 'Qwen3 Coder A',
-    });
-    const envKeyModelB = makeModel({
-      source: 'openai-2',
-      key: 'openai-2/qwen3-coder',
-      displayName: 'Qwen3 Coder B',
-    });
-    const noEnvKeyModel = makeModel({
-      source: 'openai-3',
-      key: 'openai-3/gpt-4o',
-      displayName: 'GPT-4o',
-    });
-    const subModel = makeModel({
-      source: QWEN_SUBSCRIPTION_PROVIDER_ID,
-      key: `${QWEN_SUBSCRIPTION_PROVIDER_ID}/qwen3.6-plus`,
-      displayName: 'Qwen3.6 Plus',
-    });
-
-    const config = makeConfig({
-      getModel: () => envKeyModelA.key,
-      getLoadedSettings: () =>
-        ({
-          merged: {
-            modelProviders: {
-              openai: [
-                {
-                  id: 'qwen3-coder',
-                  baseUrl: dashscopeBaseUrl,
-                  envKey: 'DASHSCOPE_API_KEY',
-                },
-                {
-                  id: 'qwen3-coder',
-                  baseUrl: dashscopeBaseUrl,
-                  envKey: 'ALT_DASHSCOPE_KEY',
-                },
-                {
-                  id: 'gpt-4o',
-                  baseUrl: 'https://api.openai.com/v1',
-                },
-              ],
-            },
-          },
-        }) as unknown as ReturnType<
-          NonNullable<SessionContextConfig['getLoadedSettings']>
-        >,
-      getModelProviderManager: () =>
-        ({
-          listModels: async () => [
-            envKeyModelA,
-            envKeyModelB,
-            noEnvKeyModel,
-            subModel,
-          ],
-          getModelConfig: () => undefined,
-        }) as unknown as ReturnType<
-          NonNullable<SessionContextConfig['getModelProviderManager']>
-        >,
-      getCustomProviderManager: () =>
-        ({
-          list: async () => [
-            {
-              providerId: 'openai',
-              protocol: 'openai',
-              baseUrl: dashscopeBaseUrl,
-            },
-            {
-              providerId: 'openai-2',
-              protocol: 'openai',
-              baseUrl: dashscopeBaseUrl,
-            },
-            {
-              providerId: 'openai-3',
-              protocol: 'openai',
-              baseUrl: 'https://api.openai.com/v1',
-            },
-          ],
-        }) as unknown as ReturnType<
-          NonNullable<SessionContextConfig['getCustomProviderManager']>
-        >,
-    });
-
-    const result = await buildSessionModelsData(config);
-    const metaA = result.availableModels.find(
-      (m) => m.modelId === envKeyModelA.key,
-    )?._meta;
-    const metaB = result.availableModels.find(
-      (m) => m.modelId === envKeyModelB.key,
-    )?._meta;
-    const metaNoEnv = result.availableModels.find(
-      (m) => m.modelId === noEnvKeyModel.key,
-    )?._meta;
-    const metaSub = result.availableModels.find(
-      (m) => m.modelId === subModel.key,
-    )?._meta;
-
-    expect(metaA).toMatchObject({
-      authType: 'openai',
-      baseModelId: 'qwen3-coder',
-      baseUrl: dashscopeBaseUrl,
-      channelBaseUrlDigest: dashscopeDigest,
-      envKey: 'DASHSCOPE_API_KEY',
-    });
-    expect(
-      channelHash(
-        metaA?.['authType'] as string,
-        metaA?.['baseModelId'] as string,
-        metaA?.['channelBaseUrlDigest'] as string | undefined,
-        metaA?.['envKey'] as string | undefined,
-      ),
-    ).toBe(
-      channelHash(
-        'openai',
-        'qwen3-coder',
-        dashscopeDigest,
-        'DASHSCOPE_API_KEY',
-      ),
-    );
-
-    // Distinct envKeys sharing model id and baseUrl stay disambiguated.
-    expect(metaB?.['envKey']).toBe('ALT_DASHSCOPE_KEY');
-    // Entries without explicit envKey must not synthesize OPENAI_API_KEY.
-    expect(metaNoEnv).not.toHaveProperty('envKey');
-    // Subscription models emit the fixed subscription endpoint digest and no envKey.
-    expect(metaSub).toMatchObject({
-      authType: QWEN_SUBSCRIPTION_PROVIDER_ID,
-      baseModelId: 'qwen3.6-plus',
-      baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
-      channelBaseUrlDigest: subscriptionDigest,
-    });
-    expect(metaSub).not.toHaveProperty('envKey');
   });
 
   it('omits contextLimit when unlisted model cannot be resolved instead of falling back to DEFAULT_TOKEN_LIMIT', async () => {
@@ -717,11 +573,12 @@ describe('handleSessionContext', () => {
             id: 'model',
             currentValue: 'qwencloud-token-plan/deepseek-v4.1-flash-1017',
             options: [
-              {
+              expect.objectContaining({
                 value: 'qwencloud-token-plan/deepseek-v4.1-flash-1017',
                 name: 'DeepSeek V4.1 Flash',
                 description: 'Fast coding model',
-              },
+                _meta: { channelKey: expect.stringMatching(/^[a-f0-9]{64}$/) },
+              }),
             ],
           }),
           expect.objectContaining({

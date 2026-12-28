@@ -21,14 +21,11 @@ import {
   type Model,
 } from '@qwen-code/core';
 import { deriveProviders } from '../../legacy-providers.js';
+import { normalizeProtocol } from '../../legacy-settings-keys.js';
 import { normalizeSessionId } from '../session-id.js';
 import { buildSessionModesData } from './session-approval-mode.js';
+import { STATUS_SCHEMA_VERSION } from './workspace-mcp-status.js';
 import {
-  sanitizeUrlCredentials,
-  STATUS_SCHEMA_VERSION,
-} from './workspace-mcp-status.js';
-import {
-  mapProviderAuthType,
   stripProviderPrefix,
   type CustomProviderInfoLike,
 } from './workspace-providers-status.js';
@@ -78,22 +75,216 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function computeChannelEndpointDigest(baseUrl: string): string | undefined {
+const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1';
+
+const KNOWN_AUTH_TYPES = new Set([
+  'openai',
+  'openai-responses',
+  'anthropic',
+  'gemini',
+  'vertex-ai',
+  'qwen-oauth',
+  QWEN_SUBSCRIPTION_PROVIDER_ID,
+]);
+
+// Mirrors AUTH_ENV_MAPPINGS[*].baseUrl without importing legacy @qwen-code/qwen-code-core.
+const AUTH_BASE_URL_ENV_KEYS: Readonly<Record<string, readonly string[]>> = {
+  openai: ['OPENAI_BASE_URL'],
+  'openai-responses': ['OPENAI_BASE_URL'],
+  anthropic: ['ANTHROPIC_BASE_URL'],
+  gemini: [],
+  'vertex-ai': [],
+  'qwen-oauth': [],
+  [QWEN_SUBSCRIPTION_PROVIDER_ID]: [],
+};
+
+function findAuthorityEnd(baseUrl: string, authorityStart: number): number {
+  const slash = baseUrl.indexOf('/', authorityStart);
+  const query = baseUrl.indexOf('?', authorityStart);
+  const hash = baseUrl.indexOf('#', authorityStart);
+  let end = baseUrl.length;
+  if (slash !== -1) end = Math.min(end, slash);
+  if (query !== -1) end = Math.min(end, query);
+  if (hash !== -1) end = Math.min(end, hash);
+  return end;
+}
+
+function findUnescapedUserInfoFallbackAt(
+  baseUrl: string,
+  authorityStart: number,
+  authorityEnd: number,
+): number {
+  const at = baseUrl.lastIndexOf('@');
+  if (at < authorityStart || authorityEnd >= at) return -1;
+  const colon = baseUrl.indexOf(':', authorityStart);
+  if (colon === -1 || colon > authorityEnd) return -1;
+  const portCandidate = baseUrl.slice(colon + 1, authorityEnd);
+  return /^\d+$/.test(portCandidate) ? -1 : at;
+}
+
+// Mirrors sanitizeProviderBaseUrl from @qwen-code/serve/support/utils/acpModelUtils.ts
+// without pulling legacy @qwen-code/qwen-code-core into the ACP child bundle.
+function sanitizeProviderBaseUrl(baseUrl: string): string {
+  const scheme = baseUrl.match(/^[A-Za-z][A-Za-z\d+.-]*:\/\//);
+  if (!scheme) return baseUrl;
+
+  const authorityStart = scheme[0].length;
+  const stripAt = (at: number) =>
+    `${baseUrl.slice(0, authorityStart)}${baseUrl.slice(at + 1)}`;
+  const authorityEnd = findAuthorityEnd(baseUrl, authorityStart);
+  const authorityAt = baseUrl
+    .slice(authorityStart, authorityEnd)
+    .lastIndexOf('@');
+  const authorityAtIndex =
+    authorityAt === -1 ? -1 : authorityStart + authorityAt;
+
+  try {
+    const parsed = new URL(baseUrl);
+    if (parsed.username || parsed.password) {
+      return authorityAtIndex >= authorityStart
+        ? stripAt(authorityAtIndex)
+        : baseUrl;
+    }
+    return baseUrl;
+  } catch {
+    if (authorityAtIndex >= authorityStart) {
+      return stripAt(authorityAtIndex);
+    }
+    const fallbackAt = findUnescapedUserInfoFallbackAt(
+      baseUrl,
+      authorityStart,
+      authorityEnd,
+    );
+    return fallbackAt === -1 ? baseUrl : stripAt(fallbackAt);
+  }
+}
+
+function isPublicBaseUrlPath(pathname: string): boolean {
+  let decoded = pathname;
+  for (let pass = 0; pass < 16; pass += 1) {
+    if (/:\/\//.test(decoded) || decoded.includes('\\')) return false;
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return false;
+    }
+    if (next === decoded) {
+      return !/(?:^|\/)[^/]*:[^/]*@/.test(decoded);
+    }
+    decoded = next;
+  }
+  return false;
+}
+
+// Mirrors publicProviderBaseUrl from @qwen-code/serve/support/utils/acpModelUtils.ts:
+// clears userinfo, query, and hash so secret query params never leak into status payloads.
+function publicProviderBaseUrl(
+  baseUrl: string | undefined,
+): string | undefined {
+  if (!baseUrl) return undefined;
+  const trimmed = baseUrl.trim();
+  if (!/^https?:\/\//i.test(trimmed) || trimmed.includes('\\')) {
+    return undefined;
+  }
+  try {
+    const url = new URL(trimmed);
+    if (!isPublicBaseUrlPath(url.pathname)) return undefined;
+    url.username = '';
+    url.password = '';
+    url.search = '';
+    url.hash = '';
+    return url.href;
+  } catch {
+    return undefined;
+  }
+}
+
+function computeChannelEndpointDigest(
+  baseUrl: string | undefined,
+): string | undefined {
+  if (baseUrl === undefined) return undefined;
   const trimmed = baseUrl.trim();
   if (!trimmed) return undefined;
-  const sanitized = sanitizeUrlCredentials(trimmed);
+  const sanitized = sanitizeProviderBaseUrl(trimmed);
   return `sha256:${createHash('sha256').update(sanitized).digest('hex')}`;
 }
 
-interface LegacyChannelIdentity {
-  envKey?: string;
-  baseUrl?: string;
+function computeModelChannelKey(
+  authType: string,
+  modelId: string,
+  endpoint?: string,
+  envKey?: string,
+): string {
+  return createHash('sha256')
+    .update(JSON.stringify([authType, modelId, endpoint, envKey]))
+    .digest('hex');
 }
 
-function buildLegacyChannelIdentityLookup(
+function modelRegistryDefaultBaseUrl(authType: string): string {
+  if (authType === 'qwen-oauth') return 'DYNAMIC_QWEN_OAUTH_BASE_URL';
+  if (authType === 'openai') return DEFAULT_OPENAI_BASE_URL;
+  return '';
+}
+
+function sameOrCompatibleAuthType(
+  selected: string | undefined,
+  authType: string,
+): boolean {
+  if (!selected) return true;
+  if (selected === authType) return true;
+  return (
+    (selected === 'openai' || selected === 'openai-responses') &&
+    (authType === 'openai' || authType === 'openai-responses')
+  );
+}
+
+function resolveEffectiveChannelBaseUrl(
+  authType: string,
+  registryBaseUrl: string | undefined,
+  catalogBaseUrl: string,
+  settingsRoot: Record<string, unknown> | undefined,
+): string {
+  if (registryBaseUrl !== undefined && registryBaseUrl.trim() !== '') {
+    return registryBaseUrl;
+  }
+  const envKeys = AUTH_BASE_URL_ENV_KEYS[authType] ?? [];
+  for (const key of envKeys) {
+    const value = process.env[key];
+    if (typeof value === 'string' && value.trim() !== '') {
+      return value;
+    }
+  }
+  const security = isRecord(settingsRoot?.['security'])
+    ? settingsRoot['security']
+    : undefined;
+  const auth = isRecord(security?.['auth']) ? security['auth'] : undefined;
+  const authBaseUrl =
+    typeof auth?.['baseUrl'] === 'string' ? auth['baseUrl'].trim() : '';
+  const selectedType =
+    typeof auth?.['selectedType'] === 'string'
+      ? auth['selectedType'].trim()
+      : undefined;
+  if (
+    authBaseUrl !== '' &&
+    authType !== 'qwen-oauth' &&
+    authType !== QWEN_SUBSCRIPTION_PROVIDER_ID &&
+    sameOrCompatibleAuthType(selectedType, authType)
+  ) {
+    return authBaseUrl;
+  }
+  return catalogBaseUrl;
+}
+
+interface LegacyChannelIdentity {
+  protocol: string;
+  envKey?: string;
+  declaredBaseUrl?: string;
+}
+
+function readSettingsRoot(
   config: SessionContextConfig,
-): Map<string, LegacyChannelIdentity> {
-  const result = new Map<string, LegacyChannelIdentity>();
+): Record<string, unknown> | undefined {
   const loaded = config.getLoadedSettings?.();
   const candidates = [
     loaded?.merged,
@@ -101,15 +292,26 @@ function buildLegacyChannelIdentityLookup(
       ?.originalSettings,
     config.getSettings?.(),
   ];
-  const root = candidates.find(
-    (candidate): candidate is Record<string, unknown> =>
-      isRecord(candidate) && isRecord(candidate['modelProviders']),
+  return (
+    candidates.find(
+      (candidate): candidate is Record<string, unknown> =>
+        isRecord(candidate) && isRecord(candidate['modelProviders']),
+    ) ??
+    candidates.find((candidate): candidate is Record<string, unknown> =>
+      isRecord(candidate),
+    )
   );
-  if (!root) return result;
-  const modelProviders = root['modelProviders'];
+}
+
+function buildLegacyChannelIdentityLookup(
+  settingsRoot: Record<string, unknown> | undefined,
+): Map<string, LegacyChannelIdentity> {
+  const result = new Map<string, LegacyChannelIdentity>();
+  if (!settingsRoot) return result;
+  const modelProviders = settingsRoot['modelProviders'];
   if (!isRecord(modelProviders)) return result;
 
-  for (const derived of deriveProviders(root)) {
+  for (const derived of deriveProviders(settingsRoot)) {
     if (!derived.bucketId) continue;
     const bucket = modelProviders[derived.bucketId];
     if (!Array.isArray(bucket)) continue;
@@ -124,18 +326,47 @@ function buildLegacyChannelIdentityLookup(
         typeof entry['envKey'] === 'string' && entry['envKey'].trim().length > 0
           ? entry['envKey'].trim()
           : undefined;
-      const baseUrl =
+      const declaredBaseUrl =
         typeof entry['baseUrl'] === 'string' &&
         entry['baseUrl'].trim().length > 0
           ? entry['baseUrl'].trim()
-          : derived.setting.baseUrl;
+          : undefined;
       result.set(key, {
+        protocol: derived.setting.protocol ?? 'openai',
         ...(envKey ? { envKey } : {}),
-        ...(baseUrl ? { baseUrl } : {}),
+        ...(declaredBaseUrl ? { declaredBaseUrl } : {}),
       });
     }
   }
   return result;
+}
+
+function resolveModelAuthType(
+  source: string | undefined,
+  custom: CustomProviderInfoLike | undefined,
+  legacyChannel: LegacyChannelIdentity | undefined,
+  settingsRoot: Record<string, unknown> | undefined,
+): string | undefined {
+  if (legacyChannel?.protocol) return legacyChannel.protocol;
+  const customProtocol = normalizeProtocol(custom?.protocol);
+  if (customProtocol) return customProtocol;
+  if (!source) return undefined;
+  if (KNOWN_AUTH_TYPES.has(source)) return source;
+  const providerProtocol = isRecord(settingsRoot?.['providerProtocol'])
+    ? normalizeProtocol(settingsRoot['providerProtocol'][source])
+    : undefined;
+  if (providerProtocol) return providerProtocol;
+  const providers = isRecord(settingsRoot?.['providers'])
+    ? settingsRoot['providers']
+    : undefined;
+  const configuredProvider =
+    providers && isRecord(providers[source]) ? providers[source] : undefined;
+  const configuredProtocol = normalizeProtocol(
+    configuredProvider?.['protocol'],
+  );
+  if (configuredProtocol) return configuredProtocol;
+  // Non-account shipped presets (e.g. qwencloud-token-plan) use OpenAI-compatible protocol.
+  return 'openai';
 }
 
 function resolveModelContextLimit(
@@ -227,7 +458,8 @@ export async function buildSessionModelsData(
   const customById = new Map(
     customProviders.map((provider) => [provider.providerId, provider]),
   );
-  const legacyChannels = buildLegacyChannelIdentityLookup(config);
+  const settingsRoot = readSettingsRoot(config);
+  const legacyChannels = buildLegacyChannelIdentityLookup(settingsRoot);
   const enabledModels = models.filter((model) => model.enabled !== false);
   const matched = findMatchingModel(enabledModels, rawCurrentModelId);
   const currentModelId =
@@ -238,9 +470,6 @@ export async function buildSessionModelsData(
     options: { modelId: string; isRuntime: boolean },
   ): SessionModelEntry => {
     const custom = model.source ? customById.get(model.source) : undefined;
-    const authType = model.source
-      ? mapProviderAuthType(model.source, custom)
-      : undefined;
     const baseModelId = stripProviderPrefix(
       model.key || options.modelId,
       model.source,
@@ -248,21 +477,35 @@ export async function buildSessionModelsData(
     const legacyChannel = model.source
       ? legacyChannels.get(`${model.source}\0${baseModelId}`)
       : undefined;
-    const effectiveBaseUrl =
-      custom?.baseUrl ||
-      legacyChannel?.baseUrl ||
-      (model.source === QWEN_SUBSCRIPTION_PROVIDER_ID
-        ? QWEN_SUBSCRIPTION_BASE_URL
-        : undefined);
-    const baseUrl = effectiveBaseUrl
-      ? sanitizeUrlCredentials(effectiveBaseUrl)
+    const authType = resolveModelAuthType(
+      model.source,
+      custom,
+      legacyChannel,
+      settingsRoot,
+    );
+    const isSubscription = authType === QWEN_SUBSCRIPTION_PROVIDER_ID;
+    const envKey = isSubscription ? undefined : legacyChannel?.envKey;
+    const registryBaseUrl = isSubscription
+      ? QWEN_SUBSCRIPTION_BASE_URL
+      : legacyChannel
+        ? legacyChannel.declaredBaseUrl
+        : custom?.baseUrl?.trim() || undefined;
+    const catalogBaseUrl =
+      registryBaseUrl ||
+      (authType ? modelRegistryDefaultBaseUrl(authType) : '');
+    const effectiveBaseUrl = authType
+      ? resolveEffectiveChannelBaseUrl(
+          authType,
+          registryBaseUrl,
+          catalogBaseUrl,
+          settingsRoot,
+        )
+      : (registryBaseUrl ?? '');
+    const baseUrl = publicProviderBaseUrl(effectiveBaseUrl);
+    const channelBaseUrlDigest = computeChannelEndpointDigest(effectiveBaseUrl);
+    const channelKey = authType
+      ? computeModelChannelKey(authType, baseModelId, catalogBaseUrl, envKey)
       : undefined;
-    const channelBaseUrlDigest = baseUrl
-      ? computeChannelEndpointDigest(baseUrl)
-      : model.source === 'qwen-oauth'
-        ? computeChannelEndpointDigest('DYNAMIC_QWEN_OAUTH_BASE_URL')
-        : undefined;
-    const envKey = legacyChannel?.envKey;
     const contextLimit = resolveModelContextLimit(config, model);
     const configuredEffort =
       providerManager?.getModelConfig?.(model)?.reasoning?.effort;
@@ -281,6 +524,7 @@ export async function buildSessionModelsData(
       name: model.displayName || baseModelId,
       ...(description ? { description } : {}),
       _meta: {
+        ...(channelKey ? { channelKey } : {}),
         ...(contextLimit !== undefined ? { contextLimit } : {}),
         ...(authType ? { authType } : {}),
         baseModelId,
@@ -394,11 +638,15 @@ export function buildSessionConfigOptions(
       name: 'Model',
       category: 'model',
       currentValue: models.currentModelId,
-      options: models.availableModels.map((model) => ({
-        value: model.modelId,
-        name: model.name,
-        description: model.description,
-      })),
+      options: models.availableModels.map((model) => {
+        const channelKey = model._meta?.['channelKey'];
+        return {
+          value: model.modelId,
+          name: model.name,
+          description: model.description,
+          ...(typeof channelKey === 'string' ? { _meta: { channelKey } } : {}),
+        };
+      }),
     },
   ];
   const activeEntry = models.availableModels.find(

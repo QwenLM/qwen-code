@@ -128,9 +128,14 @@ describe('QwenAcpServer session context, modes, and model adapter', () => {
           modelId: MODEL_KEY,
           name: 'DeepSeek V4.1 Flash',
           _meta: {
+            channelKey: expect.stringMatching(/^[a-f0-9]{64}$/),
             contextLimit: 128_000,
-            authType: 'qwencloud-token-plan',
+            authType: 'openai',
             baseModelId: 'deepseek-v4.1-flash-1017',
+            baseUrl: 'https://api.openai.com/v1',
+            channelBaseUrlDigest: expect.stringMatching(
+              /^sha256:[a-f0-9]{64}$/,
+            ),
             isRuntime: false,
           },
         },
