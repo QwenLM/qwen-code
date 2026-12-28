@@ -323,6 +323,15 @@ export class QwenAcpServer extends AcpServer {
         }
         return false;
       },
+      getGoalTurnsUsed: (sessionId) => {
+        try {
+          return this.getLiveSessionConfig(sessionId)
+            ?.getGoalManager?.()
+            ?.getGoal?.()?.turnsUsed;
+        } catch {
+          return undefined;
+        }
+      },
       extMethod:
         typeof params.connection.extMethod === 'function'
           ? (method, payload) => params.connection.extMethod(method, payload)

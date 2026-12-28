@@ -38,11 +38,16 @@ export interface TurnLifecycleThreadEvent {
   commandUuid?: string;
   state?: string;
   message?: unknown;
+  notice?: {
+    kind: string;
+    goal?: unknown;
+  };
 }
 
 export interface TurnLifecycleHost {
   isDaemonChild(): boolean;
   isForegroundPrompt(sessionId: string, commandUuid?: string): boolean;
+  getGoalTurnsUsed?(sessionId: string): number | undefined;
   extMethod?: (
     method: string,
     params: Record<string, unknown>,
@@ -74,6 +79,8 @@ interface GoalTurnState {
   readonly commandUuid: string;
   readonly turnId: string;
   readonly admission: Promise<void>;
+  lastTurnsUsed: number;
+  aborted: boolean;
   settled: boolean;
 }
 
@@ -194,6 +201,32 @@ export class TurnLifecycleController {
         if (active) {
           this.settleTurn(key, active, mapResultStopReason(message));
         }
+      }
+      return;
+    }
+
+    if (event.kind === 'notice' && event.notice?.kind === 'goalChanged') {
+      const active = this.activeTurns.get(key);
+      if (!active || active.kind !== 'goal' || active.settled) return;
+      const goal = isRecord(event.notice.goal) ? event.notice.goal : undefined;
+      const turnsUsed = goal?.['turns_used'];
+      const status = goal?.['status'];
+      if (
+        typeof turnsUsed !== 'number' ||
+        !Number.isFinite(turnsUsed) ||
+        turnsUsed <= active.lastTurnsUsed
+      ) {
+        return;
+      }
+      if (status === 'active') {
+        const ended = this.settleTurn(key, active, 'end_turn');
+        this.startGoalTurn(sessionId, key, active.commandUuid, {
+          turnId: randomUUID(),
+          after: ended,
+          initialTurnsUsed: turnsUsed,
+        });
+      } else {
+        active.lastTurnsUsed = turnsUsed;
       }
       return;
     }
@@ -448,33 +481,55 @@ export class TurnLifecycleController {
     sessionId: string,
     key: string,
     commandUuid: string,
+    options: {
+      turnId?: string;
+      after?: Promise<void>;
+      initialTurnsUsed?: number;
+    } = {},
   ): void {
     const existing = this.activeTurns.get(key);
     if (existing && !existing.settled) {
       this.settleTurn(key, existing, 'cancelled', { skipFlush: true });
     }
 
-    const turnId = commandUuid.slice(0, MAX_ID_CHARS);
-    const admission =
-      this.host.isDaemonChild() &&
-      typeof this.host.extNotification === 'function'
-        ? this.host
-            .extNotification(START_TURN_METHOD, {
-              sessionId,
-              source: 'goal',
-              turnId,
-            })
-            .catch(() => {})
-        : Promise.resolve();
-
-    this.activeTurns.set(key, {
+    const turnId = (options.turnId ?? commandUuid).slice(0, MAX_ID_CHARS);
+    const initialTurnsUsed =
+      options.initialTurnsUsed ?? this.host.getGoalTurnsUsed?.(sessionId) ?? 0;
+    const state: GoalTurnState = {
       kind: 'goal',
       sessionId,
       commandUuid,
       turnId,
-      admission,
+      admission: Promise.resolve(),
+      lastTurnsUsed: initialTurnsUsed,
+      aborted: false,
       settled: false,
-    });
+    };
+    const admission = (async () => {
+      if (options.after) {
+        await options.after.catch(() => {});
+      }
+      if (this.disposed) {
+        state.aborted = true;
+        return;
+      }
+      if (
+        !this.host.isDaemonChild() ||
+        typeof this.host.extNotification !== 'function'
+      ) {
+        return;
+      }
+      await this.host
+        .extNotification(START_TURN_METHOD, {
+          sessionId,
+          source: 'goal',
+          turnId,
+        })
+        .catch(() => {});
+    })();
+    (state as { admission: Promise<void> }).admission = admission;
+
+    this.activeTurns.set(key, state);
   }
 
   private settleTurn(
@@ -482,11 +537,11 @@ export class TurnLifecycleController {
     turn: AutomaticTurnState,
     reason: string,
     options: { skipFlush?: boolean } = {},
-  ): void {
-    if (turn.settled) return;
+  ): Promise<void> {
+    if (turn.settled) return Promise.resolve();
     turn.settled = true;
 
-    void (async () => {
+    const settled = (async () => {
       try {
         await turn.admission.catch(() => false);
         if (!options.skipFlush && this.host.flushSessionUpdates) {
@@ -510,6 +565,7 @@ export class TurnLifecycleController {
         return;
       }
 
+      if (turn.aborted) return;
       await this.host.extNotification(CHILD_NOTIFICATIONS.endTurn, {
         sessionId: turn.sessionId,
         reason,
@@ -518,6 +574,8 @@ export class TurnLifecycleController {
         promptId: turn.turnId,
       });
     })().catch(() => {});
+
+    return settled;
   }
 }
 

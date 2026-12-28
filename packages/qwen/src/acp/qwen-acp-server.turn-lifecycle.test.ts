@@ -28,6 +28,9 @@ import { QwenAcpServer } from './qwen-acp-server.js';
 import { wrapConnectionWithUpdateMeta } from './update-meta.js';
 
 const servers: QwenAcpServer[] = [];
+const ALLOW_OPTIONS: RequestPermissionRequest['options'] = [
+  { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
+];
 
 function createDeferred<T>() {
   let resolve!: (value: T) => void;
@@ -297,9 +300,7 @@ describe('QwenAcpServer turn lifecycle (_qwencode/start_turn & _qwencode/end_tur
     const permPromise = connection.requestPermission({
       sessionId: 's1',
       toolCall: { toolCallId: 'tc-1', title: 'Run', kind: 'execute' },
-      options: [
-        { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
-      ],
+      options: ALLOW_OPTIONS,
     });
 
     await flushMicrotasks();
@@ -414,9 +415,7 @@ describe('QwenAcpServer turn lifecycle (_qwencode/start_turn & _qwencode/end_tur
     const permResult = await connection.requestPermission({
       sessionId: 's1',
       toolCall: { toolCallId: 'tc-rej', title: 'Run', kind: 'execute' },
-      options: [
-        { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
-      ],
+      options: ALLOW_OPTIONS,
     });
     await updateDone;
 
@@ -525,14 +524,30 @@ describe('QwenAcpServer turn lifecycle (_qwencode/start_turn & _qwencode/end_tur
     await connection.requestPermission({
       sessionId: 's1',
       toolCall: { toolCallId: 'tc-g', title: 'Edit', kind: 'edit' },
-      options: [
-        { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
-      ],
+      options: ALLOW_OPTIONS,
     });
 
     expect(requestPermission.mock.calls[0]?.[0]?._meta?.['goalTurnId']).toBe(
       'goal-turn-1',
     );
+
+    // Harness goal-loop stop hook increments turns_used on goalChanged -> rotates turn.
+    emitThreadEvent('s1', {
+      kind: 'notice',
+      notice: {
+        kind: 'goalChanged',
+        goal: { id: 'g1', status: 'active', turns_used: 1 },
+      },
+    });
+    await flushMicrotasks();
+
+    const startCalls = extNotification.mock.calls.filter(
+      ([method]) => method === START_TURN_METHOD,
+    );
+    expect(startCalls).toHaveLength(2);
+    const secondTurnId = startCalls[1]?.[1]?.['turnId'] as string;
+    expect(secondTurnId).toBeTruthy();
+    expect(secondTurnId).not.toBe('goal-turn-1');
 
     emitThreadEvent('s1', {
       kind: 'commandLifecycle',
@@ -556,6 +571,16 @@ describe('QwenAcpServer turn lifecycle (_qwencode/start_turn & _qwencode/end_tur
         source: 'goal',
         turnId: 'goal-turn-1',
         promptId: 'goal-turn-1',
+        reason: 'end_turn',
+      },
+    ]);
+    expect(extNotification.mock.calls).toContainEqual([
+      CHILD_NOTIFICATIONS.endTurn,
+      {
+        sessionId: 's1',
+        source: 'goal',
+        turnId: secondTurnId,
+        promptId: secondTurnId,
         reason: 'end_turn',
       },
     ]);
@@ -701,9 +726,7 @@ describe('QwenAcpServer permission-cancelled notifications', () => {
     const rpcPromise = connection.requestPermission({
       sessionId: 's1',
       toolCall: { toolCallId: 'tc-perm-1', title: 'Bash', kind: 'execute' },
-      options: [
-        { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
-      ],
+      options: ALLOW_OPTIONS,
     });
     await flushMicrotasks();
 
@@ -755,9 +778,7 @@ describe('QwenAcpServer permission-cancelled notifications', () => {
     const permPromise = connection.requestPermission({
       sessionId: 's1',
       toolCall: { toolCallId: 'tc-p2', title: 'Bash', kind: 'execute' },
-      options: [
-        { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
-      ],
+      options: ALLOW_OPTIONS,
     });
     await flushMicrotasks();
 
@@ -795,16 +816,12 @@ describe('QwenAcpServer permission-cancelled notifications', () => {
     const reqA = connection.requestPermission({
       sessionId: 's1',
       toolCall: { toolCallId: 'tool-a', title: 'A', kind: 'execute' },
-      options: [
-        { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
-      ],
+      options: ALLOW_OPTIONS,
     });
     const reqB = connection.requestPermission({
       sessionId: 's1',
       toolCall: { toolCallId: 'tool-b', title: 'B', kind: 'execute' },
-      options: [
-        { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
-      ],
+      options: ALLOW_OPTIONS,
     });
     await flushMicrotasks();
 
@@ -858,9 +875,7 @@ describe('QwenAcpServer permission-cancelled notifications', () => {
     await connection.requestPermission({
       sessionId: 's1',
       toolCall: { toolCallId: 'tc-standalone', title: 'Bash', kind: 'execute' },
-      options: [
-        { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
-      ],
+      options: ALLOW_OPTIONS,
     });
 
     expect(
@@ -894,9 +909,7 @@ describe('QwenAcpServer permission-cancelled notifications', () => {
     const permPromise = connection.requestPermission({
       sessionId: 's1',
       toolCall: { toolCallId: 'tc-main', title: 'Bash', kind: 'execute' },
-      options: [
-        { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
-      ],
+      options: ALLOW_OPTIONS,
     });
     await flushMicrotasks();
 
