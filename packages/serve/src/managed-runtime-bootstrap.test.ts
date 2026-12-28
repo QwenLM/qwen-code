@@ -331,7 +331,11 @@ setInterval(() => {}, 1000);
           inspect: { ...probe.inspect, ...extra },
         }),
       ).toMatchObject({ inspect: { error: { code: 'invalid_request' } } });
-    expect(await executeSshBootstrap({ ...probe, gitPlan: {} })).toMatchObject({
+    for (const key of ['gitIndex', 'gitRefs', 'gitPlan', 'gitClone'])
+      await expect(
+        executeSshBootstrap({ ...probe, [key]: {} }),
+      ).rejects.toThrow('only one');
+    expect(await executeSshBootstrap({ ...probe, unknown: {} })).toMatchObject({
       inspect: { error: { code: 'invalid_request' } },
     });
     for (const extra of [

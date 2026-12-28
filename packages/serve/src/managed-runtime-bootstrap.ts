@@ -40,6 +40,8 @@ import {
 
 const MARKER = '.qwen-managed-storage.json';
 const MAX_BYTES = 64 * 1024;
+// workspaceGitRefsPlan rides gitPlan with refsVersion; gitClone is refused on ordinary probes.
+const gitKeys = ['gitIndex', 'gitPlan', 'gitRefs', 'gitClone'] as const;
 const MAX_UPLOAD_REQUEST_BYTES = 12 * 1024 * 1024;
 const READY_WAIT_STEPS_MS = [10, 25, 50];
 const DEFAULT_READY_WAIT_MS = 5_000;
@@ -906,6 +908,8 @@ export async function executeSshBootstrap(
   const operation = text(request['operation']);
   if (request['inspect'] !== undefined && operation !== 'probe')
     refuse('Inspect requires a probe.');
+  const gitKey = gitKeys.find((key) => key in request);
+  if (gitKey && operation !== 'probe') refuse('Git requires a probe.');
   if (operation === 'probe' || operation === 'ensure') {
     if (Number(process.versions.node.split('.')[0]) < 22) {
       throw new SshBootstrapError(
@@ -929,14 +933,19 @@ export async function executeSshBootstrap(
       refuse('Probe accepts files or github, not both.');
     }
     if (
-      request['git'] !== undefined &&
-      (request['files'] !== undefined || request['github'] !== undefined)
+      ['files', 'github', 'git', 'inspect', ...gitKeys].filter(
+        (key) => key in request,
+      ).length > 1
     ) {
-      refuse('Probe accepts only one of files, github or git.');
+      refuse('Probe accepts only one workspace operation.');
+    }
+    if (gitKey) {
+      const { runGitProbe } = await import('./managed-workspace-git.js');
+      const qwenVersion = await getServeHost().getVersion();
+      const reply = await runGitProbe(gitKey, request, root);
+      return boundedGitResult(qwenVersion, gitKey, reply);
     }
     if (request['inspect'] !== undefined) {
-      if (['files', 'github', 'git'].some((key) => request[key] !== undefined))
-        refuse('Probe accepts only one of files, github, git or inspect.');
       const qwenVersion = await getServeHost().getVersion();
       const fail = (code: string) => ({
         qwenVersion,
@@ -979,10 +988,7 @@ export async function executeSshBootstrap(
           { device: text(expected['device']), inode: text(expected['inode']) },
           sessionWorkspaceFileScope(request['sessionFileScope'], cwd),
         );
-        const result = { qwenVersion, inspect };
-        return Buffer.byteLength(successLine(result)) > 2 * 1024 * 1024
-          ? fail('workspace_git_too_large')
-          : result;
+        return boundedGitResult(qwenVersion, 'inspect', inspect);
       } catch (error) {
         if (error instanceof WorkspaceFileError)
           return fail(
@@ -1292,6 +1298,15 @@ function successLine(result: Record<string, unknown>) {
   return `${JSON.stringify({ protocolVersion: 1, ok: true, result })}\n`;
 }
 
+function boundedGitResult(qwenVersion: string, key: string, reply: unknown) {
+  const result = { qwenVersion, [key]: reply };
+  if (Buffer.byteLength(successLine(result)) > 2 * 1024 * 1024) {
+    const error = { code: 'workspace_git_too_large' };
+    result[key] = { protocolVersion: 1, error };
+  }
+  return result;
+}
+
 export async function runManagedRuntimeBootstrap(
   help = false,
   workspaceFileUpload = false,
@@ -1306,6 +1321,10 @@ export async function runManagedRuntimeBootstrap(
           workspaceGitHub: 1,
           workspaceGit: 1,
           workspaceGitInspect: 1,
+          workspaceGitIndex: 1,
+          workspaceGitPlan: 1,
+          workspaceGitRefs: 1,
+          workspaceGitRefsPlan: 1,
           workspaceGitHubCiPreview: 1,
           workspaceFileSave: 1,
           ...(typeof __QWEN_GITHUB_IDENTITY_WORKER__ !== 'undefined' &&
@@ -1332,6 +1351,13 @@ export async function runManagedRuntimeBootstrap(
       Buffer.concat(chunks),
     );
     const request = object(JSON.parse(source) as unknown);
+    if (gitKeys.some((key) => key in request)) {
+      // JSON.parse drops duplicate members, including nested and escaped keys.
+      const members = (json: string) =>
+        json.replace(/"(?:[^"\\]|\\.)*"/g, '').split(':').length;
+      if (members(source) !== members(JSON.stringify(request)))
+        refuse('Duplicate Git request fields.');
+    }
     const files = request['files'];
     const upload =
       files && typeof files === 'object' && !Array.isArray(files)
