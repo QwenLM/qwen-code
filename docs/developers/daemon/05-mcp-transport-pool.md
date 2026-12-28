@@ -252,13 +252,13 @@ sequenceDiagram
 
 ### Reconnect after a lost connection
 
-A lost connection ends its `PoolEntry`: the entry emits `failed` and leaves the pool. Each session's binding then lets go of the lease, keeps its target and calls `pool.reconnectLater(id, cfg, sessionId, connect)`. `McpPoolReconnects` (`mcp-pool-reconnects.ts`) keeps one timer per connection identity:
+A lost connection ends its `PoolEntry`: the entry emits `failed` and leaves the pool. Each session's binding then lets go of the lease, keeps its target and calls `pool.reconnectLater(id, cfg, sessionId, connect, owner)`. `McpPoolReconnects` (`mcp-pool-reconnects.ts`) keeps one timer per connection identity:
 
 - When the timer fires, one waiting session runs its `connect`, which is `restorePooledConnection` and so an ordinary `bind`. If that succeeds, all other sessions follow at the same time; if it fails, the next delay starts and another session leads.
 - A wait is part of the binding. `unbind`, `close`, and a `bind` to another target end it in the same step; a `bind` to the same target keeps it. `releaseSession` and `drainAll` end it as well.
-- A lease on the same connection identity, acquired by any session, makes the waiting sessions follow at once.
+- A lease on the same connection identity, acquired by any session, makes the waiting sessions follow at once, also while an attempt is still running for one of them.
 - Afterwards the session's tool list is refreshed with `LlmClient.setTools()`, as after a restart by hand, because the model may have been told that the tools are gone.
-- A 401 or 403, a missing login (`isAuthError` in `mcp-retry.ts`) and a `BudgetExhaustedError` end the attempts for every waiting session. So do three attempts for stdio. The count starts over when a connection is lost 30 seconds or more after the last attempt ended and no other session still waits for it.
+- A 401 or 403, a missing login (`isAuthError` in `mcp-retry.ts`) and a `BudgetExhaustedError` end the attempts for every waiting session, also when a restart by hand gets them. A single refused request on an established connection does not. So do three attempts for stdio. The count starts over when a connection is lost 30 seconds or more after the last attempt ended and no other session still waits for it.
 - A remote server that a discovery pass cannot reach is waited for in the same way, unless it needs a login. So is a configured server that a failed runtime add had replaced.
 
 In the pool, an established connection whose transport closes counts as lost on every protocol, and a transport that closes during discovery fails the connect. Design document: [`../../design/2026-12-25-mcp-pool-reconnect.md`](../../design/2026-12-25-mcp-pool-reconnect.md).
