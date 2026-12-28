@@ -5,6 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import { loadCliConfig } from './config.js';
 import { parseArguments } from './parse-arguments.js';
@@ -32,8 +33,8 @@ describe('loadCliConfig AUTO external read approval policy', () => {
       { path: '/user', settings: {}, originalSettings: {} },
       {
         path: '/ws',
-        settings: { tools: { approvalMode: 'auto' } },
-        originalSettings: { tools: { approvalMode: 'auto' } },
+        settings: { tools: { approvalMode: ApprovalMode.AUTO } },
+        originalSettings: { tools: { approvalMode: ApprovalMode.AUTO } },
       },
       true,
       new Set(),
@@ -43,8 +44,8 @@ describe('loadCliConfig AUTO external read approval policy', () => {
       { path: '/sys-defaults', settings: {}, originalSettings: {} },
       {
         path: '/user',
-        settings: { tools: { approvalMode: 'auto' } },
-        originalSettings: { tools: { approvalMode: 'auto' } },
+        settings: { tools: { approvalMode: ApprovalMode.AUTO } },
+        originalSettings: { tools: { approvalMode: ApprovalMode.AUTO } },
       },
       { path: '/ws', settings: {}, originalSettings: {} },
       true,

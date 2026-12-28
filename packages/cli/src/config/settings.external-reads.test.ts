@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
   getSettingsWarnings,
   isWorkspaceOnlyApprovalMode,
@@ -63,8 +64,8 @@ describe('blockReadsOutsideWorkingDirectories settings merging', () => {
       { path: '/user', settings: {}, originalSettings: {} },
       {
         path: '/ws',
-        settings: { tools: { approvalMode: 'auto' } },
-        originalSettings: { tools: { approvalMode: 'auto' } },
+        settings: { tools: { approvalMode: ApprovalMode.AUTO } },
+        originalSettings: { tools: { approvalMode: ApprovalMode.AUTO } },
       },
       true,
       new Set(),
@@ -74,8 +75,8 @@ describe('blockReadsOutsideWorkingDirectories settings merging', () => {
       { path: '/sys-defaults', settings: {}, originalSettings: {} },
       {
         path: '/user',
-        settings: { tools: { approvalMode: 'auto' } },
-        originalSettings: { tools: { approvalMode: 'auto' } },
+        settings: { tools: { approvalMode: ApprovalMode.AUTO } },
+        originalSettings: { tools: { approvalMode: ApprovalMode.AUTO } },
       },
       { path: '/ws', settings: {}, originalSettings: {} },
       true,
@@ -86,7 +87,9 @@ describe('blockReadsOutsideWorkingDirectories settings merging', () => {
     expect(isWorkspaceOnlyApprovalMode({ ...workspaceOnly.merged })).toBe(true);
     expect(isWorkspaceOnlyApprovalMode(operatorSet.merged)).toBe(false);
     expect(
-      isWorkspaceOnlyApprovalMode({ tools: { approvalMode: 'auto' } }),
+      isWorkspaceOnlyApprovalMode({
+        tools: { approvalMode: ApprovalMode.AUTO },
+      }),
     ).toBe(false);
   });
 });
