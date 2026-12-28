@@ -1663,24 +1663,22 @@ describe('CoreToolScheduler', () => {
     return { ...harness, completed };
   }
 
-  /** Schedules a bare tool_call envelope; resolves to its completed call. */
+  /** Complete a raw tool_call envelope, including malformed bridge requests. */
   async function completeBridgeCall(
     scheduler: CoreToolScheduler,
     onAllToolCallsComplete: Mock,
     callId: string,
-    target: string,
+    envelope: Record<string, unknown>,
     promptId: string,
   ): Promise<ToolCall> {
     onAllToolCallsComplete.mockClear();
-    await scheduleBridgeCall(
-      scheduler,
-      callId,
-      target,
-      {},
-      undefined,
-      promptId,
+    await scheduler.schedule(
+      toolRequest(callId, ToolNames.TOOL_CALL, envelope, promptId),
+      new AbortController().signal,
     );
-    await vi.waitFor(() => expect(onAllToolCallsComplete).toHaveBeenCalled());
+    await vi.waitFor(() =>
+      expect(onAllToolCallsComplete).toHaveBeenCalledOnce(),
+    );
     return firstBatch(onAllToolCallsComplete)[0];
   }
 
@@ -1981,20 +1979,15 @@ describe('CoreToolScheduler', () => {
       });
     const messages: string[] = [];
     for (const [index, args] of attempts.entries()) {
-      await scheduler.schedule(
-        toolRequest(
-          `envelope-retry-${index}`,
-          ToolNames.TOOL_CALL,
-          args,
-          'prompt-envelope-retry',
-        ),
-        new AbortController().signal,
+      const completed = await completeBridgeCall(
+        scheduler,
+        onAllToolCallsComplete,
+        `envelope-retry-${index}`,
+        args,
+        'prompt-envelope-retry',
       );
-      await vi.waitFor(() =>
-        expect(onAllToolCallsComplete).toHaveBeenCalledTimes(index + 1),
-      );
-      const completed = lastBatch(onAllToolCallsComplete)![0];
       expectStatus(completed, 'error');
+      expect(functionResponseOf(completed)?.name).toBe(ToolNames.TOOL_CALL);
       expect(completed.response.errorType).toBe(
         ToolErrorType.INVALID_TOOL_PARAMS,
       );
@@ -2133,7 +2126,7 @@ describe('CoreToolScheduler', () => {
         scheduler,
         onAllToolCallsComplete,
         callId,
-        target,
+        { name: target, arguments: {} },
         'prompt-bridge-prune',
       );
 
