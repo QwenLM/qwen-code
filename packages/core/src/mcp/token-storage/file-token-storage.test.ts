@@ -147,6 +147,16 @@ describe('FileTokenStorage', () => {
         'Token file corrupted',
       );
     });
+
+    it('reports invalid credential JSON without including its contents', async () => {
+      mockFs.readFile.mockResolvedValue(
+        storage['encrypt']('fixture-invalid-json'),
+      );
+
+      await expect(
+        storage.getCredentials('test-server', { allowMissing: true }),
+      ).rejects.toThrow(/^Token file corrupted$/);
+    });
   });
 
   describe('setCredentials', () => {

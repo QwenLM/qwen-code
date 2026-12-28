@@ -69,6 +69,22 @@ export class MCPOAuthTokenStorage implements TokenStorage {
     await fs.mkdir(configDir, { recursive: true });
   }
 
+  private async readPlaintextCredentials(
+    credentials = new Map<string, OAuthCredentials>(),
+  ): Promise<Map<string, OAuthCredentials>> {
+    try {
+      const data = await fs.readFile(this.getTokenFilePath(), 'utf-8');
+      const tokens = JSON.parse(data) as OAuthCredentials[];
+      for (const token of tokens) {
+        credentials.set(token.serverName, token);
+      }
+    } catch (error) {
+      if (error instanceof SyntaxError) throw new Error('Token file corrupted');
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    return credentials;
+  }
+
   /**
    * Load all stored MCP OAuth tokens.
    *
@@ -78,25 +94,15 @@ export class MCPOAuthTokenStorage implements TokenStorage {
     if (this.useEncryptedFile) {
       return this.hybridTokenStorage.getAllCredentials();
     }
+    // Preserve credentials read before a malformed entry for legacy callers.
     const tokenMap = new Map<string, OAuthCredentials>();
-
     try {
-      const tokenFile = this.getTokenFilePath();
-      const data = await fs.readFile(tokenFile, 'utf-8');
-      const tokens = JSON.parse(data) as OAuthCredentials[];
-
-      for (const credential of tokens) {
-        tokenMap.set(credential.serverName, credential);
-      }
+      await this.readPlaintextCredentials(tokenMap);
     } catch (error) {
-      // File doesn't exist or is invalid, return empty map
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        debugLogger.error(
-          `Failed to load MCP OAuth tokens: ${getErrorMessage(error)}`,
-        );
-      }
+      debugLogger.error(
+        `Failed to load MCP OAuth tokens: ${getErrorMessage(error)}`,
+      );
     }
-
     return tokenMap;
   }
 
@@ -180,6 +186,19 @@ export class MCPOAuthTokenStorage implements TokenStorage {
     return tokens.get(serverName) || null;
   }
 
+  /** An expired token is still a saved login. Only missing credentials return null. */
+  async getSavedCredentials(
+    serverName: string,
+  ): Promise<OAuthCredentials | null> {
+    if (this.useEncryptedFile) {
+      return this.hybridTokenStorage.getCredentials(serverName, {
+        includeExpired: true,
+        allowMissing: true,
+      });
+    }
+    return (await this.readPlaintextCredentials()).get(serverName) ?? null;
+  }
+
   /**
    * Remove a token for a specific MCP server.
    *
@@ -204,10 +223,7 @@ export class MCPOAuthTokenStorage implements TokenStorage {
       const credentials =
         endpoint === undefined
           ? null
-          : await this.hybridTokenStorage.getCredentials(serverName, {
-              includeExpired: true,
-              allowMissing: true,
-            });
+          : await this.getSavedCredentials(serverName);
       if (
         endpoint !== undefined &&
         (credentials?.serverName !== serverName ||
@@ -218,7 +234,10 @@ export class MCPOAuthTokenStorage implements TokenStorage {
       await this.hybridTokenStorage.deleteCredentials(serverName);
       return credentials;
     }
-    const tokens = await this.getAllCredentials();
+    const tokens =
+      endpoint === undefined
+        ? await this.getAllCredentials()
+        : await this.readPlaintextCredentials();
     const credentials = tokens.get(serverName);
     if (
       !credentials ||

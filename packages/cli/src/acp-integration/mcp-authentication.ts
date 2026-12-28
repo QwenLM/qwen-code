@@ -121,15 +121,11 @@ export function checkMcpOAuthChange(
   const storage = new MCPOAuthTokenStorage();
   return async () => {
     if (!isCurrent()) return false;
-    try {
-      const credential = await storage.getCredentials(serverName);
-      const hasGrant =
-        mcpEndpointId({ httpUrl: credential?.mcpServerUrl }) === endpointId;
-      // The notification can arrive after another workspace saved or cleared this grant.
-      return isCurrent() && hasGrant === (operation === 'discover');
-    } catch {
-      return false;
-    }
+    const credential = await storage.getSavedCredentials(serverName);
+    const matchesEndpoint =
+      mcpEndpointId({ httpUrl: credential?.mcpServerUrl }) === endpointId;
+    // The notification can arrive after another workspace saved or cleared this grant.
+    return isCurrent() && matchesEndpoint === (operation === 'discover');
   };
 }
 

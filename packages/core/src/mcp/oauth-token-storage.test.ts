@@ -179,6 +179,16 @@ describe('MCPOAuthTokenStorage', () => {
         expectErrorLogged('Failed to load MCP OAuth tokens');
       });
 
+      it('keeps the tokens already read before a malformed record', async () => {
+        vi.mocked(fs.readFile).mockResolvedValue(
+          JSON.stringify([mockCredentials, null]),
+        );
+        const tokens = await tokenStorage.getAllCredentials();
+
+        expect(tokens.get(mockCredentials.serverName)).toEqual(mockCredentials);
+        expectErrorLogged('Failed to load MCP OAuth tokens');
+      });
+
       it('should handle file read errors other than ENOENT', async () => {
         vi.mocked(fs.readFile).mockRejectedValue(
           new Error('Permission denied'),
@@ -372,6 +382,20 @@ describe('MCPOAuthTokenStorage', () => {
           ),
         ).resolves.toEqual(bound);
         expect(firstWrite()).toEqual([other]);
+      });
+
+      it('reports unreadable storage during endpoint-scoped deletion', async () => {
+        vi.mocked(fs.readFile).mockRejectedValue(
+          new Error('Permission denied'),
+        );
+        await expect(
+          tokenStorage.deleteCredentialsForEndpoint(
+            'test-server',
+            'https://mcp.example/mcp',
+          ),
+        ).rejects.toThrow('Permission denied');
+        expect(atomicWriteFile).not.toHaveBeenCalled();
+        expect(fs.unlink).not.toHaveBeenCalled();
       });
     });
 

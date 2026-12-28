@@ -1236,6 +1236,8 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     });
     const storage = vi.mocked(MCPOAuthTokenStorage);
     const previousStorage = storage.getMockImplementation();
+    const settingsLoader = vi.mocked(loadSettings);
+    const previousSettings = settingsLoader.getMockImplementation();
     const activeSessions = vi.spyOn(
       agent as unknown as {
         getActiveSessions(): Array<{ getConfig(): Config }>;
@@ -1265,6 +1267,9 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
         : null;
     const endpointStorage = vi
       .spyOn(EndpointOAuthTokenStorage.prototype, 'getCredentials')
+      .mockImplementation(readCredentials);
+    const readSavedCredentials = vi
+      .spyOn(EndpointOAuthTokenStorage.prototype, 'getSavedCredentials')
       .mockImplementation(readCredentials);
     storage.mockImplementation(
       () =>
@@ -1305,6 +1310,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       );
     };
     try {
+      settingsLoader.mockReturnValue(mockSettings);
       const firstLogin = await manage('authenticate');
       expect(firstLogin).toMatchObject({
         authUrl: `${first}/authorize`,
@@ -1458,6 +1464,17 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       expect(disconnectOther).toHaveBeenCalledTimes(
         previousPeerDisconnects + 1,
       );
+
+      readSavedCredentials.mockRejectedValue(
+        new Error('Token store unreadable'),
+      );
+      await expect(siblingOAuth('clear-auth')).rejects.toThrow(
+        'Failed to synchronize MCP server',
+      );
+      expect(disconnectServer).toHaveBeenCalledTimes(previousDisconnects + 1);
+      expect(disconnectOther).toHaveBeenCalledTimes(
+        previousPeerDisconnects + 1,
+      );
     } finally {
       completeLogin?.();
       completeRevoke?.();
@@ -1466,7 +1483,10 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       authenticate.mockRestore();
       clear.mockRestore();
       endpointStorage.mockRestore();
+      readSavedCredentials.mockRestore();
       if (previousStorage) storage.mockImplementation(previousStorage);
+      if (previousSettings) settingsLoader.mockImplementation(previousSettings);
+      else settingsLoader.mockReset();
       mockConnectionState.resolve();
       await agentPromise;
     }

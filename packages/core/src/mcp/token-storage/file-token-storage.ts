@@ -128,6 +128,7 @@ export class FileTokenStorage
         throw new Error('Token file does not exist');
       }
       if (
+        error instanceof SyntaxError ||
         err.message?.includes('Invalid encrypted data format') ||
         err.message?.includes(
           'Unsupported state or unable to authenticate data',
