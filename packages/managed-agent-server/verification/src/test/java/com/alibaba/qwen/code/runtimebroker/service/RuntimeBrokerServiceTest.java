@@ -1004,6 +1004,37 @@ class RuntimeBrokerServiceTest {
     }
 
     @Test
+    void gitHolderRefusesNonTerminalToolReplayAndDispatchById() {
+        try (Fixture fixture = new Fixture(WORKSPACE_SCOPE)) {
+            var bound = join(fixture.service.acquire("harness", PROVIDER_SESSION, "bootstrap"));
+            var jdbc = new org.springframework.jdbc.core.JdbcTemplate(fixture.dataSource);
+            String physical = "f".repeat(64);
+            jdbc.update("INSERT INTO ma_storage (tenant_id, storage_id, physical_id,"
+                    + " storage_kind, registration_state, registration_revision, registration_json)"
+                    + " VALUES ('tenant', 'git-holder-storage', ?, 'LOCAL', 'REGISTERED', 1, '{}')", physical);
+            jdbc.update("INSERT INTO ma_storage_owner (physical_id, tenant_id, storage_id, storage_kind, mount_state)"
+                    + " VALUES (?, 'tenant', 'git-holder-storage', 'LOCAL', 'READY')", physical);
+            jdbc.update("UPDATE ma_runtime_binding SET storage_id = 'git-holder-storage' WHERE binding_id = ?",
+                    bound.getBindingId());
+            Map<String, Object> reference = providerReference();
+            ToolExecutionRecord prepared = join(fixture.service.prepareExecution(
+                    "harness", PROVIDER_SESSION, "git-replay-key", reference));
+            assertEquals(ToolExecutionRecord.State.PREPARED, prepared.getState());
+            assertEquals(1, jdbc.update(
+                    "UPDATE ma_storage_owner SET holder_id = ? WHERE storage_id = 'git-holder-storage'",
+                    ("workspace-git:" + "e".repeat(64)).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            assertEquals("workspace_busy", failure(fixture.service.prepareExecution(
+                    "harness", PROVIDER_SESSION, "git-new-key", reference)).getCode());
+            assertEquals("workspace_busy", failure(fixture.service.prepareExecution(
+                    "harness", PROVIDER_SESSION, "git-replay-key", reference)).getCode());
+            assertEquals("workspace_busy", failure(fixture.service.startExecution(
+                    "harness", PROVIDER_SESSION, prepared.getExecutionCallId())).getCode());
+            assertEquals(0, fixture.transport.executeCalls.get());
+            assertEquals(0, fixture.transport.executeV3Calls.get());
+        }
+    }
+
+    @Test
     void detachDrainRejectsAReplacedBindingGenerationBeforeWorkerControl() throws Exception {
         try (Fixture fixture = new Fixture(WORKSPACE_SCOPE, captureVerifier())) {
             var owner = join(fixture.service.acquire("holder", "holder", "bootstrap", null, MOUNT_CLAIM));

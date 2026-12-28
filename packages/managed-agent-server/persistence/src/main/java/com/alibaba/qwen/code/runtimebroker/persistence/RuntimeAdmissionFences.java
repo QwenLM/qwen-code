@@ -139,7 +139,7 @@ public final class RuntimeAdmissionFences {
     static byte[] requireBindingStorage(Connection connection, String bindingId) throws SQLException {
         return requireGitAdmission(connection, "SELECT o.holder_id, o.physical_id FROM ma_runtime_binding b LEFT JOIN ma_workspace w"
                 + " ON w.tenant_id = b.tenant_id AND w.workspace_id = b.workspace_id"
-                + " JOIN ma_storage s ON s.tenant_id = b.tenant_id AND s.storage_id = COALESCE(b.storage_id, w.storage_id)"
+                + " JOIN ma_storage s ON s.tenant_id = b.tenant_id AND s.storage_id = COALESCE(b.storage_id, w.storage_id) AND s.storage_kind = 'LOCAL'"
                 + " JOIN ma_storage_owner o ON o.physical_id = s.physical_id WHERE b.binding_id = ?", bindingId);
     }
 

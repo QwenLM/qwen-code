@@ -854,6 +854,7 @@ public final class JdbcRuntimeBindingRepository
                                     binding.getRequest().getScope(),
                                     expected.getRuntimeSessionId()),
                             expected);
+                    RuntimeAdmissionFences.requireBindingStorage(connection, expected.getBindingId());
                     return JdbcToolExecutionRepository.authorizeDispatch(
                             connection, expected, owner, dispatchGeneration, binding.getVersion());
                 });
