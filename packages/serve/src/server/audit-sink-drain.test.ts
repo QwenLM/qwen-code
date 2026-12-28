@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -205,6 +205,44 @@ it('stops before appending when close abandons a sink still initializing', async
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(state.openCalls).toBe(0);
     expect(state.mkdirCalls).toBe(1);
+    expect(sink.getStatus().droppedRecords).toBe(1);
+  } finally {
+    vi.useRealTimers();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('does not create the fallback run directory when close abandons a sink still initializing', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'audit-sink-fallback-init-'));
+  try {
+    state.stalledMkdir = true;
+    const mkdirReached = new Promise<void>((resolve) => {
+      state.onMkdir = resolve;
+    });
+    const stderr = vi.fn();
+    const sink = createAccessAuditSink(
+      join(directory, 'daemon', 'runs', 'run-abc', 'daemon.log'),
+      { stderr },
+    );
+    sink.write(record);
+    await mkdirReached;
+
+    vi.useFakeTimers();
+    const closing = sink.close();
+    await vi.advanceTimersByTimeAsync(250);
+    await closing;
+    expect(sink.getStatus().droppedRecords).toBe(1);
+    expect(stderr).toHaveBeenCalledOnce();
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining('close timed out; dropped 1 records'),
+    );
+
+    vi.useRealTimers();
+    await state.releaseMkdir?.();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(state.mkdirCalls).toBe(1);
+    expect(state.openCalls).toBe(0);
+    expect(await readdir(join(directory, 'daemon', 'audits'))).toEqual([]);
     expect(sink.getStatus().droppedRecords).toBe(1);
   } finally {
     vi.useRealTimers();

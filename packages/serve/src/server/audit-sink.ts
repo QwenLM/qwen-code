@@ -189,6 +189,7 @@ export function createAccessAuditSink(
         if (!initialized) {
           if (basename(dirname(directory)) === 'audits') {
             await ensureRealDirectory(dirname(directory));
+            if (abandoned) return;
           }
           await ensureRealDirectory(directory);
           initialized = true;
