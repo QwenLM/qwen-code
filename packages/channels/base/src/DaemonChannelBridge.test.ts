@@ -11,6 +11,7 @@ import {
 } from './DaemonChannelBridge.js';
 import {
   CHANNEL_PROMPT_AUTHORIZATION_META_KEY,
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
   CHANNEL_OUTPUT_MODE_META_KEY,
   CHANNEL_TASK_OUTPUT_META_KEY,
@@ -4868,8 +4869,8 @@ describe('DaemonChannelBridge', () => {
         senderId: 'launch-user',
         threadId: 'launch-thread',
         userInitiated: true as const,
-        ...(outputMode ? { automated: true as const } : {}),
       };
+      const attendance = outputMode ? 'reported' : 'human';
       const events = new EventQueue();
       const session = createFakeSession(events);
       session.prompt.mockImplementation(async () => {
@@ -4927,7 +4928,11 @@ describe('DaemonChannelBridge', () => {
       await bridge.start();
       await bridge.newSession('/repo');
       await expect(
-        bridge.prompt('session-1', 'question', { outputMode, workflowOrigin }),
+        bridge.prompt('session-1', 'question', {
+          outputMode,
+          workflowOrigin,
+          attendance,
+        }),
       ).resolves.toBe(outputMode ? 'Task result' : 'Main result');
       expect(
         session.prompt.mock.calls[0]?.[0]?._meta?.[
@@ -4939,6 +4944,9 @@ describe('DaemonChannelBridge', () => {
           CHANNEL_WORKFLOW_ORIGIN_META_KEY
         ],
       ).toEqual(workflowOrigin);
+      expect(
+        session.prompt.mock.calls[0]?.[0]?._meta?.[CHANNEL_ATTENDANCE_META_KEY],
+      ).toBe(attendance);
       expect(backgroundResponse).toHaveBeenCalledOnce();
       expect(backgroundResponse).toHaveBeenCalledWith(
         'session-1',

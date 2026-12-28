@@ -40,10 +40,7 @@ import {
 } from './ChannelProactiveDeliveryError.js';
 import { appendChannelEvent } from './channel-events.js';
 import type { ChannelEventInput } from './channel-events.js';
-import {
-  ChannelMessageAttendance,
-  isAutomatedEnvelope,
-} from './channel-message-attendance.js';
+import { ChannelMessageAttendance } from './channel-message-attendance.js';
 import { GroupGate } from './GroupGate.js';
 import { DmGate } from './DmGate.js';
 import { GroupHistoryStore } from './group-history-store.js';
@@ -2401,7 +2398,6 @@ export abstract class ChannelBase {
     this.notifyPromptBufferDrained(lastEnvelope.chatId, sessionId, buffer);
     const syntheticEnvelope: Envelope = {
       ...lastEnvelope,
-      automated: buffer.every(({ envelope }) => isAutomatedEnvelope(envelope)),
       text: coalesced,
       alreadyPrefixed: true,
       // The replay must become its own turn; `inject` skips it by this marker.
@@ -7935,9 +7931,7 @@ export abstract class ChannelBase {
             };
             if (injectFallback) entry.injectFallback = true;
             buffer.push(entry);
-            if (!envelope.collectReplay) {
-              this.messageAttendance.record(this.bridge, sessionId, envelope);
-            }
+            this.messageAttendance.record(this.bridge, sessionId, envelope);
             // A parked message gates the rest of the turn: a later injection
             // would overtake it, so every follower parks here too.
             this.injectOrderLockedSessions.add(sessionId);
@@ -8059,12 +8053,12 @@ export abstract class ChannelBase {
       // turn it supersedes is still active — see the steer branch above.
       const prev = this.sessionQueues.get(sessionId) ?? Promise.resolve();
       if (
-        !envelope.collectReplay &&
-        (active || (this.queuedTurns.get(sessionId) ?? 0) > (namedTurn ? 1 : 0))
+        active ||
+        (this.queuedTurns.get(sessionId) ?? 0) > (namedTurn ? 1 : 0)
       ) {
         this.messageAttendance.record(this.bridge, sessionId, envelope);
       }
-      const attendanceReport = this.messageAttendance.forEnvelope(envelope);
+      const attendanceState = this.messageAttendance.forEnvelope(envelope);
       // Fresh turns snapshot the generation at enqueue time. A collected re-entry
       // keeps the generation captured when its buffer drained, so /clear cannot
       // resurrect it while preprocessing runs before this queue.
@@ -8080,7 +8074,10 @@ export abstract class ChannelBase {
         // chained turn is no longer wedged behind it. No-op when unarmed (the timer is
         // only set on the steer path).
         clearTimeout(steerWatchdog);
-        const attendanceReported = attendanceReport && (await attendanceReport);
+        const attendance =
+          typeof attendanceState === 'string'
+            ? attendanceState
+            : await attendanceState;
         // A /clear (or reset/new) while we were queued bumps the generation; the
         // captured session is cleared, so don't run the prompt against it.
         if (this.dropQueuedTurnIfStale(sessionId, generation, envelope)) {
@@ -8302,11 +8299,10 @@ export abstract class ChannelBase {
             messageRoute: envelope.messageRoute,
           };
           let response = await promptBridge.prompt(sessionId, promptToSend, {
+            attendance,
             workflowOrigin: {
               ...workflowTarget,
               userInitiated: true,
-              ...(isAutomatedEnvelope(envelope) ? { automated: true } : {}),
-              ...(attendanceReported ? { attendanceReported: true } : {}),
               ...(!this.canDeliverBackgroundWorkflow(workflowTarget)
                 ? { backgroundWorkflowBlocked: true }
                 : {}),

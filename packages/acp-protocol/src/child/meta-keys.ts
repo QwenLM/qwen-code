@@ -136,7 +136,8 @@ export const DAEMON_PROMPT_DISPLAY_TEXT_META_KEY =
 export const DAEMON_INPUT_ANNOTATIONS_META_KEY = 'inputAnnotations';
 // Wire twins of channel-base's keys of the same names; the packages have no
 // dependency path between them, so a cross-package test
-// (`channel-prompt-wire-key.test.ts`) pins all three values.
+// (`channel-prompt-wire-key.test.ts`) pins the values.
+export const CHANNEL_ATTENDANCE_META_KEY = 'qwen.channel.attendance';
 export const CHANNEL_PROMPT_META_KEY = 'qwen.channel.prompt';
 export const CHANNEL_OUTPUT_MODE_META_KEY = 'qwen.channel.outputMode';
 /** The child repeats it on the approvals and updates of the workflow. */

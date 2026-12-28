@@ -361,6 +361,7 @@ import {
 } from '@qwen-code/qwen-code-core/core/permissionFlow.js';
 import { NOT_CURRENTLY_GENERATING_CANCEL_MESSAGE } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_OUTPUT_MODE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
   CHANNEL_TASK_OUTPUT_META_KEY,
@@ -7210,21 +7211,21 @@ export class Session implements SessionContext {
                 : undefined;
             // Channel prompts still omit the submitted_prompt provenance field.
             const isUserSubmissionTurn = isFreshUserTurn && !channelTurn;
-            const origin = getChannelWorkflowOrigin();
             const isNewUserPrompt =
               isFreshUserTurn &&
               (channelTurn
-                ? origin?.userInitiated === true
+                ? getChannelWorkflowOrigin()?.userInitiated === true
                 : promptMetadata?.[DAEMON_USER_PROMPT_META_KEY] !== false &&
                   (!delegatedPromptSource || checkDelegatedPrompt));
             // The daemon reports acceptance before its queue dispatches.
             if (
-              isNewUserPrompt &&
               !getInvocationContext() &&
               !delegatedPromptSource &&
               modelPrompt === undefined &&
-              origin?.automated !== true &&
-              origin?.attendanceReported !== true
+              (channelTurn
+                ? isFreshUserTurn &&
+                  promptMetadata?.[CHANNEL_ATTENDANCE_META_KEY] === 'human'
+                : isNewUserPrompt)
             ) {
               recordMcpEventAttendance(this.config);
             }

@@ -79,11 +79,19 @@ describe('createAcpSessionBridge — mid-turn message queue (send-now and closin
         send('polled task', {
           channelPrompt: true,
           userPrompt: true,
-          channelWorkflowOrigin: { ...channelWorkflowOrigin, automated: true },
+          channelWorkflowOrigin,
         }),
       );
       pending.push(
-        send('channel message', { channelPrompt: true, channelWorkflowOrigin }),
+        send('channel message', {
+          channelPrompt: true,
+          channelWorkflowOrigin,
+          channelAttendance: 'human',
+        }),
+        send('explicit mention via bound relay', {
+          channelPrompt: true,
+          channelAttendance: 'human',
+        }),
       );
       await expect(
         bridge.reportChannelUserMessageAccepted?.(sessionId, 'unknown'),
@@ -94,10 +102,7 @@ describe('createAcpSessionBridge — mid-turn message queue (send-now and closin
       pending.push(
         send('already reported', {
           channelPrompt: true,
-          channelWorkflowOrigin: {
-            ...channelWorkflowOrigin,
-            attendanceReported: true,
-          },
+          channelWorkflowOrigin,
         }),
       );
       pending.push(
@@ -133,7 +138,7 @@ describe('createAcpSessionBridge — mid-turn message queue (send-now and closin
           'steer-1',
         ),
       ).toMatchObject({ duplicate: true });
-      const expected = Array.from({ length: 4 }, () => ({
+      const expected = Array.from({ length: 5 }, () => ({
         method: SERVE_CONTROL_EXT_METHODS.sessionUserMessageAccepted,
         params: { sessionId },
       }));
@@ -142,7 +147,7 @@ describe('createAcpSessionBridge — mid-turn message queue (send-now and closin
 
       hold.resolve();
       await Promise.all(pending);
-      await vi.waitFor(() => expect(handle.agent.promptCalls).toHaveLength(7));
+      await vi.waitFor(() => expect(handle.agent.promptCalls).toHaveLength(8));
       expect(reports()).toEqual(expected);
     } finally {
       hold.resolve();

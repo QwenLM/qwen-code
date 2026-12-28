@@ -2,7 +2,14 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
 } from '@agentclientprotocol/sdk';
+import type { ChannelAttendance } from './channel-message-attendance.js';
 import type { SessionTarget } from './types.js';
+
+export { CHANNEL_ATTENDANCE_META_KEY } from './channel-message-attendance.js';
+export type {
+  ChannelAttendance,
+  ChannelInputSource,
+} from './channel-message-attendance.js';
 
 export const CHANNEL_PROMPT_DISPLAY_TEXT_META_KEY =
   'qwen.daemon.promptDisplayText';
@@ -130,8 +137,6 @@ export interface PermissionResolvedEvent {
 export type ChannelWorkflowOrigin = Readonly<
   SessionTarget & {
     userInitiated?: true;
-    automated?: true;
-    attendanceReported?: true;
     backgroundWorkflowBlocked?: true;
   }
 >;
@@ -150,8 +155,6 @@ export function parseChannelWorkflowOrigin(
     isGroup,
     messageRoute,
     userInitiated,
-    automated,
-    attendanceReported,
     backgroundWorkflowBlocked,
   } = value as Record<string, unknown>;
   if (
@@ -166,8 +169,6 @@ export function parseChannelWorkflowOrigin(
     (messageRoute !== undefined &&
       (typeof messageRoute !== 'string' || !messageRoute)) ||
     (userInitiated !== undefined && userInitiated !== true) ||
-    (automated !== undefined && automated !== true) ||
-    (attendanceReported !== undefined && attendanceReported !== true) ||
     (backgroundWorkflowBlocked !== undefined &&
       backgroundWorkflowBlocked !== true)
   ) {
@@ -181,8 +182,6 @@ export function parseChannelWorkflowOrigin(
     ...(isGroup !== undefined ? { isGroup } : {}),
     ...(messageRoute !== undefined ? { messageRoute } : {}),
     ...(userInitiated === true ? { userInitiated } : {}),
-    ...(automated === true ? { automated } : {}),
-    ...(attendanceReported === true ? { attendanceReported } : {}),
     ...(backgroundWorkflowBlocked === true
       ? { backgroundWorkflowBlocked }
       : {}),
@@ -302,6 +301,7 @@ export interface ChannelPromptImage {
 
 export interface ChannelAgentBridgePromptOptions {
   outputMode?: 'per_task';
+  attendance?: ChannelAttendance;
   workflowOrigin?: ChannelWorkflowOrigin;
   onTaskResult?: (result: { partial: boolean }) => void;
   images?: ChannelPromptImage[];

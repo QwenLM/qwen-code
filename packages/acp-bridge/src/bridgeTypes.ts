@@ -680,6 +680,7 @@ export type BridgeStandaloneRestoreSessionRequest = Omit<
 
 export {
   ACTIVE_WORK_HEARTBEAT_META_KEY,
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_LIVENESS_META_KEY,
   CHANNEL_OUTPUT_MODE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
@@ -1703,6 +1704,8 @@ export interface BridgeClientRequestContext {
    */
   channelPrompt?: boolean;
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
+  /** Fresh human input established by an authenticated channel worker. */
+  channelAttendance?: 'human';
   /** Trusted Channel delivery correlation injected by the daemon prompt
    * route. Never populated from caller-controlled ACP metadata. */
   channelDelivery?: {

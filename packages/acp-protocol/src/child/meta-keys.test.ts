@@ -59,6 +59,7 @@ const KEYS_ON_THE_WIRE = {
   DAEMON_PROMPT_SOURCE_META_KEY: 'qwen.daemon.promptSource',
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY: 'qwen.daemon.promptDisplayText',
   DAEMON_INPUT_ANNOTATIONS_META_KEY: 'inputAnnotations',
+  CHANNEL_ATTENDANCE_META_KEY: 'qwen.channel.attendance',
   CHANNEL_PROMPT_META_KEY: 'qwen.channel.prompt',
   CHANNEL_OUTPUT_MODE_META_KEY: 'qwen.channel.outputMode',
   CHANNEL_WORKFLOW_ORIGIN_META_KEY: 'qwen.channel.workflowOrigin',

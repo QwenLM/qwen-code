@@ -78,7 +78,6 @@ describe('parseBackgroundResponseContext', () => {
     ['a non-boolean isGroup', { ...origin, isGroup: 'yes' }],
     ['an empty thread', { ...origin, threadId: '' }],
     ['userInitiated other than true', { ...origin, userInitiated: false }],
-    ['automated other than true', { ...origin, automated: false }],
     ['a list', [origin]],
   ])('drops a workflow origin with %s', (_label, value) => {
     expect(parseChannelWorkflowOrigin(value)).toBeUndefined();
@@ -100,7 +99,7 @@ describe('parseBackgroundResponseContext', () => {
         backgroundWorkflowBlocked: true,
         extra: 'ignored',
       }),
-    ).toEqual({ ...origin, automated: true, backgroundWorkflowBlocked: true });
+    ).toEqual({ ...origin, backgroundWorkflowBlocked: true });
   });
 
   it('drops a kind it does not know', () => {

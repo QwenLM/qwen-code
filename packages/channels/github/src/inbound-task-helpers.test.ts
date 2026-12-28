@@ -7,6 +7,7 @@ import {
   isInboundTaskRecord,
   isRecoverableInboundTask,
   mergeFanoutSlots,
+  normalizeInboundTaskSource,
   pruneCommentTimes,
   RECOVERY_YIELD_BUDGET,
   selectLegacyBoundTargets,
@@ -218,6 +219,16 @@ describe('inbound-task-helpers', () => {
         }),
       ).toBe(true);
       expect(isInboundTaskRecord({ ...valid, envelope })).toBe(true);
+      const legacyTask = {
+        ...valid,
+        envelope: { ...envelope, automated: true },
+      };
+      if (!isInboundTaskRecord(legacyTask))
+        throw new Error('Legacy task was rejected');
+      expect(normalizeInboundTaskSource(legacyTask).envelope).toEqual({
+        ...envelope,
+        inputSource: 'automated',
+      });
       // Out-of-vocabulary roles fail closed: an admitted 'reviw' role would
       // never match markFanoutSlotCompleted, leaving the slot reconstructable.
       expect(

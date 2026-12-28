@@ -12738,6 +12738,7 @@ describe('ChannelBase', () => {
       await ch.handleInbound(envelope({ text: '/schedule list' }));
 
       expect(bridge.prompt).toHaveBeenCalledWith('s-1', '/schedule list', {
+        attendance: 'human',
         displayText: '/schedule list',
         imageBase64: undefined,
         imageMimeType: undefined,
@@ -19344,6 +19345,7 @@ describe('ChannelBase', () => {
       await ch.handleInbound(envelope({ text: '!echo hello' }));
 
       expect(bridge.prompt).toHaveBeenCalledWith('s-1', '!echo hello', {
+        attendance: 'human',
         displayText: '!echo hello',
         imageBase64: undefined,
         imageMimeType: undefined,
@@ -20115,7 +20117,7 @@ describe('ChannelBase', () => {
           envelope({
             text: 'second',
             senderName: 'Alice',
-            automated: allBots,
+            inputSource: allBots ? 'automated' : 'human',
             isGroup: true,
             isMentioned: true,
             messageId: 'msg-2',
@@ -20164,11 +20166,10 @@ describe('ChannelBase', () => {
 
         // bridge.prompt should have been called twice: original + coalesced
         expect(callCount).toBe(2);
-        const origin = vi.mocked(bridge.prompt).mock.calls[1]?.[2]
-          ?.workflowOrigin;
-        expect(origin?.userInitiated).toBe(true);
-        expect(origin?.automated).toBe(allBots ? true : undefined);
-        expect(origin?.attendanceReported).toBe(allBots ? undefined : true);
+        expect(vi.mocked(bridge.prompt).mock.calls[1]?.[2]).toMatchObject({
+          attendance: allBots ? 'automated' : 'reported',
+          workflowOrigin: { userInitiated: true },
+        });
 
         // The second call should contain both buffered messages coalesced
         const secondCallText = (bridge.prompt as ReturnType<typeof vi.fn>).mock
@@ -25229,6 +25230,7 @@ describe('ChannelBase', () => {
         expect.any(String),
         'while loop runs',
         {
+          attendance: 'human',
           displayText: 'while loop runs',
           workflowOrigin: {
             channelName: 'test-chan',
@@ -25601,9 +25603,12 @@ describe('ChannelBase', () => {
         const sessionId = (bridge.prompt as ReturnType<typeof vi.fn>).mock
           .calls[0]![0] as string;
 
-        await ch.handleInbound(
-          envelope({ text: 'insert this', messageId: 'm-inject-2', automated }),
-        );
+        const inbound = envelope({
+          text: 'insert this',
+          messageId: 'm-inject-2',
+        });
+        inbound.inputSource = automated ? 'automated' : 'human';
+        await ch.handleInbound(inbound);
 
         expect(queueMidTurnMessage).toHaveBeenCalledWith(
           sessionId,
@@ -25617,12 +25622,9 @@ describe('ChannelBase', () => {
           `inject: delivered mid-turn message from user1 into session ${sessionId}`,
         );
         expect(bridge.cancelSession).not.toHaveBeenCalled();
-        // The injection must not start a second turn or buffer a first one.
         expect(resolvers).toHaveLength(1);
         expect(collectBuffers(ch).size).toBe(0);
         expect(ch.promptBuffers).toEqual([]);
-        // ...but the accepted message still gets its own lifecycle signal so
-        // adapters can retain what it references until the running turn ends.
         expect(ch.promptInjections).toEqual([
           { chatId: 'chat1', sessionId, messageId: 'm-inject-2' },
         ]);
@@ -26994,10 +26996,7 @@ describe('ChannelBase', () => {
         await vi.waitFor(() => expect(bridge.prompt).toHaveBeenCalledTimes(2));
         expect(bridge.prompt.mock.calls[1]?.[0]).toBe(sessionId);
         expect(bridge.prompt.mock.calls[1]?.[1]).toContain('not drained');
-        expect(bridge.prompt.mock.calls[1]?.[2]?.workflowOrigin).toMatchObject({
-          userInitiated: true,
-          attendanceReported: true,
-        });
+        expect(bridge.prompt.mock.calls[1]?.[2]?.attendance).toBe('reported');
         // The settled turn's ledger is gone: a later settle must not replay the
         // same text a second time.
         expect(injectLedger(ch).has(sessionId)).toBe(false);

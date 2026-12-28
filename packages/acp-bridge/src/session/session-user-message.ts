@@ -20,13 +20,9 @@ export function isUnreportedHumanPrompt(
   ) {
     return false;
   }
-  if (!context.channelPrompt) return context.userPrompt === true;
-  const origin = context.channelWorkflowOrigin;
-  return (
-    origin?.userInitiated === true &&
-    !origin.automated &&
-    !origin.attendanceReported
-  );
+  return context.channelPrompt
+    ? context.channelAttendance === 'human'
+    : context.userPrompt === true;
 }
 
 export async function reportUserMessageAccepted(

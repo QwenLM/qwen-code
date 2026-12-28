@@ -289,6 +289,7 @@ import {
   type ActiveWorkHeartbeatCapabilityV1,
   type ActiveWorkHoldCategory,
   type ActiveWorkSnapshotV1,
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
   CHANNEL_OUTPUT_MODE_META_KEY,
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
@@ -12446,6 +12447,7 @@ export function createSessionControlPlane(
                   // metadata; the daemon prompt route validates the worker
                   // authorization and re-arms it through the trusted
                   // `channelPrompt` context flag below.
+                  delete meta[CHANNEL_ATTENDANCE_META_KEY];
                   delete meta[CHANNEL_PROMPT_META_KEY];
                   delete meta[CHANNEL_OUTPUT_MODE_META_KEY];
                   delete meta[CHANNEL_WORKFLOW_ORIGIN_META_KEY];

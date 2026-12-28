@@ -38,7 +38,7 @@ A message that a person sends in the terminal, in Web Shell, in an IDE or in a c
 
 Scheduled tasks, background notices, automatic Goal continuations, retries, Mod prompts, messages from other sessions, and automated channel inputs leave the count alone.
 
-The terminal and ACP hosts record a human message when they accept it, including messages queued during a turn. A daemon tells the owning session when it accepts the message. Later delivery of a queued message leaves the count alone. The channel adapters pass along whether the input came from automation so the same session can handle channel work without resuming its subscription notices.
+The terminal and ACP hosts record a human message when they accept it, including messages queued during a turn. A daemon tells the owning session when it accepts the message. Later delivery of a message already recorded for attendance leaves the count alone. Channel adapters classify the source before delivery and carry the attendance state independently of workflow routing. This also lets a human's explicit mention in GitHub resume notices in the bound session.
 
 ## Decisions
 

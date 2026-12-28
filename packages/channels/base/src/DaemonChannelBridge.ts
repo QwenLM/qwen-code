@@ -5,6 +5,7 @@ import type {
 } from '@agentclientprotocol/sdk';
 import {
   BACKGROUND_WORKFLOW_APPROVAL_META_KEY,
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_PROMPT_AUTHORIZATION_META_KEY,
   CHANNEL_PROMPT_DISPLAY_TEXT_META_KEY,
   CHANNEL_PROMPT_META_KEY,
@@ -853,6 +854,9 @@ export class DaemonChannelBridge
             prompt,
             _meta: {
               [CHANNEL_PROMPT_META_KEY]: true,
+              ...(options?.attendance
+                ? { [CHANNEL_ATTENDANCE_META_KEY]: options.attendance }
+                : {}),
               ...(options?.workflowOrigin
                 ? { [CHANNEL_WORKFLOW_ORIGIN_META_KEY]: options.workflowOrigin }
                 : {}),

@@ -7,45 +7,57 @@
 import type { ChannelAgentBridge } from './ChannelAgentBridge.js';
 import type { Envelope } from './types.js';
 
-export function isAutomatedEnvelope(envelope: Envelope): boolean {
-  return envelope.automated ?? Boolean(envelope.senderTag);
+export const CHANNEL_ATTENDANCE_META_KEY = 'qwen.channel.attendance';
+
+export type ChannelInputSource = 'human' | 'human-mention' | 'automated';
+export type ChannelAttendance = 'human' | 'automated' | 'reported';
+
+function initialAttendance(envelope: Envelope): ChannelAttendance {
+  if (envelope.inputSource !== undefined) {
+    return envelope.inputSource === 'automated' ? 'automated' : 'human';
+  }
+  return envelope.senderTag ? 'automated' : 'human';
 }
 
 export class ChannelMessageAttendance {
-  private readonly reports = new WeakMap<Envelope, Promise<boolean>>();
+  private readonly states = new WeakMap<Envelope, Promise<ChannelAttendance>>();
 
   record(
-    bridge: ChannelAgentBridge,
+    bridge: Pick<ChannelAgentBridge, 'reportUserMessageAccepted'>,
     sessionId: string,
     envelope: Envelope,
   ): void {
     if (
       !bridge.reportUserMessageAccepted ||
-      isAutomatedEnvelope(envelope) ||
-      this.reports.has(envelope)
+      this.states.has(envelope) ||
+      initialAttendance(envelope) !== 'human'
     ) {
       return;
     }
-    this.reports.set(
+    this.states.set(
       envelope,
-      bridge.reportUserMessageAccepted(sessionId).catch(() => false),
+      bridge.reportUserMessageAccepted(sessionId).then(
+        (accepted) => (accepted ? 'reported' : 'human'),
+        () => 'human',
+      ),
     );
   }
 
   coalesce(target: Envelope, envelopes: Envelope[]): void {
-    const reports = envelopes
-      .filter((envelope) => !isAutomatedEnvelope(envelope))
-      .map((envelope) => this.reports.get(envelope));
-    // If any human message went unreported, the replay still counts once.
-    if (reports.length > 0 && reports.every((report) => report !== undefined)) {
-      this.reports.set(
-        target,
-        Promise.all(reports).then((results) => results.every(Boolean)),
-      );
-    }
+    this.states.set(
+      target,
+      Promise.all(envelopes.map((envelope) => this.forEnvelope(envelope))).then(
+        (states) => {
+          if (states.includes('human')) return 'human';
+          return states.includes('reported') ? 'reported' : 'automated';
+        },
+      ),
+    );
   }
 
-  forEnvelope(envelope: Envelope): Promise<boolean> | undefined {
-    return this.reports.get(envelope);
+  forEnvelope(
+    envelope: Envelope,
+  ): ChannelAttendance | Promise<ChannelAttendance> {
+    return this.states.get(envelope) ?? initialAttendance(envelope);
   }
 }

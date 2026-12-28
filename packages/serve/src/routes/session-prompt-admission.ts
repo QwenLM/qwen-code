@@ -8,6 +8,7 @@ import * as crypto from 'node:crypto';
 import { inspect } from 'node:util';
 import { extractErrorCode, extractErrorMessage } from '@qwen-code/acp-bridge';
 import {
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
@@ -162,6 +163,7 @@ export interface SessionPromptClassification {
    */
   channelPrompt: boolean;
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
+  channelAttendance?: 'human';
   /** The display projection, accepted only from an authorized channel worker. */
   promptDisplayText?: string;
   /** The submitted prompt source, accepted only from a plain client. */
@@ -208,6 +210,7 @@ export function classifyPromptRequest(
     forwardedMeta?.[DAEMON_PROMPT_DISPLAY_TEXT_META_KEY];
   const channelPrompt = forwardedMeta?.[CHANNEL_PROMPT_META_KEY];
   const workflowOrigin = forwardedMeta?.[CHANNEL_WORKFLOW_ORIGIN_META_KEY];
+  const channelAttendance = forwardedMeta?.[CHANNEL_ATTENDANCE_META_KEY];
   const boundRelay = forwardedMeta?.[CHANNEL_BOUND_RELAY_META_KEY];
   if (forwardedMeta) {
     delete forwardedMeta[CHANNEL_WORKER_PROMPT_AUTHORIZATION_META_KEY];
@@ -216,6 +219,7 @@ export function classifyPromptRequest(
     delete forwardedMeta[DAEMON_SUBMITTED_PROMPT_META_KEY];
     delete forwardedMeta[DAEMON_USER_PROMPT_META_KEY];
     delete forwardedMeta[CHANNEL_PROMPT_META_KEY];
+    delete forwardedMeta[CHANNEL_ATTENDANCE_META_KEY];
     delete forwardedMeta[CHANNEL_WORKFLOW_ORIGIN_META_KEY];
     delete forwardedMeta[CHANNEL_BOUND_RELAY_META_KEY];
     if (Object.keys(forwardedMeta).length > 0) {
@@ -255,6 +259,9 @@ export function classifyPromptRequest(
     classification: {
       channelPrompt: authenticatedChannelPrompt,
       ...(channelWorkflowOrigin ? { channelWorkflowOrigin } : {}),
+      ...(authenticatedChannelPrompt && channelAttendance === 'human'
+        ? { channelAttendance }
+        : {}),
       ...(typeof promptDisplayText === 'string' && channelWorkerAuthorized
         ? { promptDisplayText }
         : {}),
@@ -454,6 +461,9 @@ export function admitSessionPrompt(
         ...(classification.channelPrompt ? { channelPrompt: true } : {}),
         ...(classification.channelWorkflowOrigin
           ? { channelWorkflowOrigin: classification.channelWorkflowOrigin }
+          : {}),
+        ...(classification.channelAttendance
+          ? { channelAttendance: classification.channelAttendance }
           : {}),
         ...(delivery !== undefined
           ? {

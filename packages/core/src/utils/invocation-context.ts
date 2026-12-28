@@ -27,8 +27,6 @@ export interface ChannelWorkflowOrigin {
   readonly isGroup?: boolean;
   readonly messageRoute?: string;
   readonly userInitiated?: true;
-  readonly automated?: true;
-  readonly attendanceReported?: true;
   readonly backgroundWorkflowBlocked?: true;
 }
 

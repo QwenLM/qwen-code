@@ -55,6 +55,7 @@ import type { PromptRequest } from '@agentclientprotocol/sdk';
 import * as nonInteractiveCliCommands from '../../nonInteractiveCliCommands.js';
 
 import {
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
 } from '@qwen-code/channel-base';
@@ -434,7 +435,7 @@ describe('Session', () => {
           metaRetry?: boolean;
           channel?: boolean;
           channelUserInitiated?: boolean;
-          automated?: boolean;
+          attendance?: 'human' | 'automated' | 'reported';
           dispatchedByDaemon?: boolean;
           internal?: boolean;
         }>([
@@ -507,24 +508,23 @@ describe('Session', () => {
             declared: 'human channel message',
           },
           {
-            name: 'channel turn without display projection',
-            prompt: [{ type: 'text', text: 'composed channel wrapper' }],
-            channel: true,
-            channelUserInitiated: true,
-            declared: 'human channel message',
-          },
-          {
             name: 'machine dispatch without a declaration',
             prompt: [{ type: 'text', text: 'Run this scheduled task now' }],
             internal: true,
           },
-          {
-            name: 'automated channel task retains prompt hook eligibility',
-            prompt: [{ type: 'text', text: 'Process this DingTalk todo' }],
-            channel: true,
-            channelUserInitiated: true,
-            automated: true,
-          },
+          ...(['human', 'automated', 'reported'] as const).map(
+            (attendance) => ({
+              name: `${attendance} channel task retains prompt hook eligibility`,
+              prompt: [
+                { type: 'text' as const, text: 'Process this DingTalk todo' },
+              ],
+              channel: true,
+              channelUserInitiated: true,
+              attendance,
+              declared:
+                attendance === 'human' ? 'human channel message' : undefined,
+            }),
+          ),
           {
             name: 'daemon dispatched user input is already counted',
             prompt: [{ type: 'text', text: 'queued in Web Shell' }],
@@ -557,7 +557,7 @@ describe('Session', () => {
             metaRetry,
             channel,
             channelUserInitiated,
-            automated,
+            attendance,
             dispatchedByDaemon,
             internal,
           }) => {
@@ -587,12 +587,12 @@ describe('Session', () => {
                     ? { 'qwen.daemon.submittedPrompt': declared }
                     : {}),
                   ...(channel ? { [CHANNEL_PROMPT_META_KEY]: true } : {}),
+                  [CHANNEL_ATTENDANCE_META_KEY]: attendance,
                   ...(channelUserInitiated
                     ? {
                         [CHANNEL_WORKFLOW_ORIGIN_META_KEY]: {
                           ...channelWorkflowOrigin,
                           userInitiated: true,
-                          ...(automated ? { automated: true } : {}),
                         },
                       }
                     : {}),
@@ -625,10 +625,9 @@ describe('Session', () => {
               expect(messageBus.request).not.toHaveBeenCalled();
               return;
             }
+            const freshInput = !dispatchedByDaemon && modelPrompt === undefined;
             expect(attended).toHaveBeenCalledTimes(
-              automated || dispatchedByDaemon || modelPrompt !== undefined
-                ? 0
-                : 1,
+              freshInput && (!channel || attendance === 'human') ? 1 : 0,
             );
             expect(messageBus.request).toHaveBeenCalledWith(
               expect.objectContaining({

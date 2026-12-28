@@ -4241,9 +4241,9 @@ describe('DwsChannel', () => {
           { eventTime: Date.now() },
         ),
       ];
-      const automation: Array<boolean | undefined> = [];
-      channel.inboundHandler = async ({ automated }) => {
-        automation.push(automated);
+      const sources: Array<Envelope['inputSource']> = [];
+      channel.inboundHandler = async ({ inputSource }) => {
+        sources.push(inputSource);
         throw new Error('agent unavailable');
       };
 
@@ -4253,7 +4253,13 @@ describe('DwsChannel', () => {
       }
 
       expect(channel.inboundAttempts).toBe(5);
-      expect(automation).toEqual([undefined, true, true, true, true]);
+      expect(sources).toEqual([
+        undefined,
+        'automated',
+        'automated',
+        'automated',
+        'automated',
+      ]);
     } finally {
       vi.useRealTimers();
     }
@@ -5147,10 +5153,8 @@ describe('DwsChannel', () => {
       expect.any(String),
       expect.any(String),
       expect.objectContaining({
-        workflowOrigin: expect.objectContaining({
-          userInitiated: true,
-          automated: true,
-        }),
+        workflowOrigin: expect.objectContaining({ userInitiated: true }),
+        attendance: 'automated',
       }),
     );
     expect(client.addTodoComment).toHaveBeenCalledWith('task-new', 'response');
@@ -8249,7 +8253,7 @@ describe('DwsChannel', () => {
       expect.objectContaining({
         chatId: 'cid-1',
         messageId: 'direct-retry',
-        automated: true,
+        inputSource: 'automated',
       }),
     ]);
   });
@@ -8280,7 +8284,7 @@ describe('DwsChannel', () => {
       expect.objectContaining({
         chatId: 'cid-1',
         messageId: 'direct-restart-retry',
-        automated: true,
+        inputSource: 'automated',
       }),
     ]);
   });

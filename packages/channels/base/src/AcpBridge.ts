@@ -19,6 +19,7 @@ import {
   ACP_PRIVATE_PARENT_CAPABILITY_ENV,
   ACP_PRIVATE_PARENT_CAPABILITY_META_KEY,
   BACKGROUND_WORKFLOW_APPROVAL_META_KEY,
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_BTW_METHOD,
   CHANNEL_PROMPT_DISPLAY_TEXT_META_KEY,
   CHANNEL_PROMPT_META_KEY,
@@ -552,6 +553,9 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
         prompt: prompt as Array<{ type: 'text'; text: string }>,
         _meta: {
           [CHANNEL_PROMPT_META_KEY]: true,
+          ...(options?.attendance
+            ? { [CHANNEL_ATTENDANCE_META_KEY]: options.attendance }
+            : {}),
           ...(options?.workflowOrigin
             ? { [CHANNEL_WORKFLOW_ORIGIN_META_KEY]: options.workflowOrigin }
             : {}),

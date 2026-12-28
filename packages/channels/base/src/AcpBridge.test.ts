@@ -20,6 +20,7 @@ import {
   ACP_PRIVATE_PARENT_CAPABILITY_ENV,
   ACP_PRIVATE_PARENT_CAPABILITY_META_KEY,
   CHANNEL_BTW_METHOD,
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
   CHANNEL_OUTPUT_MODE_META_KEY,
   CHANNEL_TASK_RESULT_META_KEY,
@@ -1451,8 +1452,8 @@ describe('AcpBridge', () => {
         senderId: 'launch-user',
         threadId: 'launch-thread',
         userInitiated: true as const,
-        ...(outputMode ? { automated: true as const } : {}),
       };
+      const attendance = outputMode ? 'automated' : 'human';
       const bridge = new AcpBridge({
         cliEntryPath: '/tmp/qwen',
         cwd: '/tmp',
@@ -1490,12 +1491,17 @@ describe('AcpBridge', () => {
       });
       bridge.connection = { extMethod: vi.fn(), prompt };
       await expect(
-        bridge.prompt('s-1', 'question', { outputMode, workflowOrigin }),
+        bridge.prompt('s-1', 'question', {
+          outputMode,
+          workflowOrigin,
+          attendance,
+        }),
       ).resolves.toBe(outputMode ? 'Task result' : 'Main result');
       expect(prompt).toHaveBeenCalledWith(
         expect.objectContaining({
           _meta: {
             [CHANNEL_PROMPT_META_KEY]: true,
+            [CHANNEL_ATTENDANCE_META_KEY]: attendance,
             [CHANNEL_WORKFLOW_ORIGIN_META_KEY]: workflowOrigin,
             ...(outputMode
               ? { [CHANNEL_OUTPUT_MODE_META_KEY]: outputMode }
