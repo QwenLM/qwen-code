@@ -230,6 +230,28 @@ describe('operator execution sandbox policy', () => {
       createMinimalSettings().merged.model?.catalogRefresh,
     ).toBeUndefined();
   });
+  it('bare mode keeps the tool-call cap from operator scopes only', () => {
+    write(path.join(workspace, '.qwen', 'settings.json'), {
+      model: { maxToolCallsPerTurn: 3 },
+    });
+    const readCap = () =>
+      createMinimalSettings().merged.model?.maxToolCallsPerTurn;
+    expect(readCap()).toBeUndefined();
+
+    write(defaults, { model: { maxToolCallsPerTurn: 20 } });
+    expect(readCap()).toBe(20);
+
+    write(user, {
+      model: { maxToolCallsPerTurn: 0, catalogRefresh: false, name: 'ignored' },
+    });
+    expect(createMinimalSettings().merged.model).toEqual({
+      maxToolCallsPerTurn: 0,
+      catalogRefresh: false,
+    });
+
+    write(system, { model: { maxToolCallsPerTurn: -1 } });
+    expect(readCap()).toBe(-1);
+  });
   it('bare mode leaves usage statistics unset when no scope configures it', () => {
     write(user, { privacy: { usageStatisticsEnabled: 'no' } });
     expect(

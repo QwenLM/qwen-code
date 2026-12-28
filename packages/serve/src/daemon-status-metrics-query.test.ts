@@ -490,9 +490,28 @@ describe('GET /daemon/inbox through the real serve app', () => {
         expect.objectContaining({
           kind: 'turn_errored',
           sessionId: 'inbox-session',
+          eventNumber: 1,
         }),
       );
       expect(response.text).not.toContain('secret');
+      const detail = (n: string) =>
+        supertest(app)
+          .get(`/daemon/inbox/events/${n}`)
+          .set('Host', '127.0.0.1:31234');
+      await detail('1').expect(401);
+      const authorized = (n: string) =>
+        detail(n).set('Authorization', `Bearer ${token}`);
+      const result = await authorized('1').expect(200);
+      expect(result.headers['cache-control']).toBe('no-store');
+      expect(result.body).toEqual({
+        event: inbox.current().find((e) => e.eventNumber === 1),
+      });
+      for (const n of ['0', '01', '1e0', '1.2', '9007199254740992'])
+        await authorized(n).expect(400);
+      await authorized('9007199254740991').expect(404, {
+        code: 'inbox_event_not_found',
+        error: 'Event not found',
+      });
     } finally {
       await getServeAppLifecycle(app).close();
       vi.unstubAllEnvs();

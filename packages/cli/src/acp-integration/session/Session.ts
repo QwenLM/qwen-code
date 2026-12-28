@@ -5,6 +5,14 @@
  */
 
 import { attachVideoTasks, hasLiveVideoTasks } from './session-video-tasks.js';
+import { notificationForModel } from './session-notification-delay.js';
+import {
+  type MovedShellMoveState,
+  movedShellReasonForCloseMode,
+  requestMovedShellCancel,
+  type SessionCloseMode,
+  stopMovedShell,
+} from './session-shell-interruptions.js';
 import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
 import type { ChannelSample } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
@@ -365,12 +373,14 @@ import {
   CHANNEL_TASK_OUTPUT_META_KEY,
   CHANNEL_TASK_RESULT_META_KEY,
   CHANNEL_TASK_RESULT_PARTIAL_META_KEY,
+  CHANNEL_TOOL_CALL_CAP_CODE,
   CHANNEL_TURN_NOTICE_META_KEY,
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
   MID_TURN_DRAIN_BATCH,
   parseChannelWorkflowOrigin,
   type ChannelWorkflowOrigin,
 } from '@qwen-code/channel-base';
+import { formatLoopDetectedMessage } from '../../utils/loop-detected-message.js';
 import { QWEN_CODE_SERVE_ENV } from '../../config/acp-channel-fallback.js';
 import { normalizeSessionIdForLookup } from '../../config/session-id.js';
 import type { PeerQueuedDelivery } from '../../peerMessaging/peer-messaging.js';
@@ -496,6 +506,10 @@ import {
   SettingScope,
   type LoadedSettings,
 } from '../../config/settings.js';
+import {
+  createWorkflowKeywordSettingReader,
+  type WorkflowKeywordSettingReader,
+} from './workflow-keyword-setting.js';
 import { insertAfterFunctionResponses } from '../../nonInteractive/nonInteractiveHelpers.js';
 import { isSameConversationPath } from '../../utils/conversation-directory-identity.js';
 import { normalizePartList } from '../../utils/normalize-part-list.js';
@@ -697,7 +711,7 @@ interface MovableShell {
   /** Resolves when the shell's tool call settles. */
   settled: Promise<void>;
   settle(): void;
-  move?: { shellId?: string; stopRequested?: true };
+  move?: MovedShellMoveState;
 }
 /** The failure a Goal turn stopped by loop protection pauses with. */
 const GOAL_LOOP_STOP_FAILURE = 'loop detected';
@@ -1061,10 +1075,14 @@ function repetitiveToolCallsRequestError(
 
 function createLoopDetectedTurnError(
   loopState: Pick<DaemonToolLoopState, 'loopType' | 'loopDetail'>,
+  channelCap: boolean,
 ): RequestError {
   const detail = loopState.loopDetail;
-  return new RequestError(-32603, LOOP_DETECTED_TURN_ERROR_MESSAGE, {
-    code: 'LOOP_DETECTED',
+  const message = channelCap
+    ? formatLoopDetectedMessage({ loopType: loopState.loopType, ...detail })
+    : LOOP_DETECTED_TURN_ERROR_MESSAGE;
+  return new RequestError(-32603, message, {
+    code: channelCap ? CHANNEL_TOOL_CALL_CAP_CODE : 'LOOP_DETECTED',
     errorKind: 'loop_detected',
     ...(loopState.loopType ? { loopType: loopState.loopType } : {}),
     ...(detail?.loopReason ? { loopReason: detail.loopReason } : {}),
@@ -1078,22 +1096,25 @@ function createLoopDetectedTurnError(
 }
 
 // Cancellation takes precedence when it races a loop-detected stop.
-function cancelledOrThrowLoopDetected(
+function settleLoopDetectedPrompt(
   signal: AbortSignal,
-  loopState: DaemonToolLoopState,
-): 'cancelled' {
+  loopState: Pick<DaemonToolLoopState, 'loopType' | 'loopDetail'>,
+  rejectOnLoopDetected: boolean,
+  reportChannelCap: boolean,
+): 'cancelled' | 'end_turn' {
   if (signal.aborted) return 'cancelled';
-  throw createLoopDetectedTurnError(loopState);
+  const channelCap =
+    reportChannelCap && loopState.loopType === LoopType.TURN_TOOL_CALL_CAP;
+  if (rejectOnLoopDetected || channelCap) {
+    throw createLoopDetectedTurnError(loopState, channelCap);
+  }
+  return 'end_turn';
 }
 
 function isLoopDetectedTurnError(error: unknown): boolean {
   if (!(error instanceof RequestError)) return false;
-  const data = error.data;
-  return (
-    typeof data === 'object' &&
-    data !== null &&
-    (data as { code?: unknown }).code === 'LOOP_DETECTED'
-  );
+  const code = (error.data as { code?: unknown } | undefined)?.code;
+  return code === 'LOOP_DETECTED' || code === CHANNEL_TOOL_CALL_CAP_CODE;
 }
 
 function recordDaemonToolCalls(
@@ -1500,6 +1521,7 @@ export interface BackgroundNotificationQueueItem {
 }
 
 interface QueuedBackgroundNotification extends BackgroundNotificationQueueItem {
+  enqueuedAt?: number;
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
   recordedBy?: ChatRecordingService;
   turn?: BackgroundNotificationTurn;
@@ -1833,14 +1855,15 @@ function collectMcpServerMentionRefs(
  */
 export async function registerCreateSubSessionTool(
   config: Config,
-): Promise<void> {
+  options?: { deferSetTools?: boolean },
+): Promise<boolean | void> {
   const tools = [
     ...(config.getSubSessionSpawner() ? [CreateSubSessionTool] : []),
     ...(config.getSubSessionQuerier()
       ? [ListSubSessionsTool, WaitSubSessionsTool]
       : []),
   ];
-  if (!tools.length) return;
+  if (!tools.length) return false;
   const pm = config.getPermissionManager();
   const registry = config.getToolRegistry();
   let changed = false;
@@ -1855,10 +1878,11 @@ export async function registerCreateSubSessionTool(
       );
     else registry.registerTool(new Tool(config));
   }
-  if (!changed) return;
+  if (!changed) return false;
   const llmClient = config.getLlmClient();
-  await llmClient.setTools();
+  if (!options?.deferSetTools) await llmClient.setTools();
   await llmClient.refreshStartupContextReminder?.();
+  return true;
 }
 
 export interface AvailableCommandsSnapshot {
@@ -2248,6 +2272,8 @@ export class Session implements SessionContext {
   // on a session whose registries are already unregistered.
   private disposed = false;
   private closing = false;
+  shutdownPrepared = false;
+  private closeMovedShellReason = movedShellReasonForCloseMode();
   private closeAbortReason = SESSION_DISPOSE_ABORT_REASON;
   private historyMutationActive = false;
   private pendingDeletedApiPromptIds: Set<string> | undefined;
@@ -2402,6 +2428,7 @@ export class Session implements SessionContext {
    */
   private permissionQueue = new SessionPermissionQueue();
   private readonly retryStatusNotifier: RetryStatusNotifier;
+  private readonly workflowKeywordSettingReader: WorkflowKeywordSettingReader;
   readonly hibernation: SessionHibernationController;
 
   constructor(
@@ -2442,6 +2469,11 @@ export class Session implements SessionContext {
     this.sessionId = id;
     this.requestLifecycleSessionId = id;
     this.retryStatusNotifier = createSessionRetryNotifier(id, this.client);
+    this.workflowKeywordSettingReader = createWorkflowKeywordSettingReader(
+      settings,
+      config.storage?.getProjectRoot?.() ?? '',
+      config.isTrustedFolder?.() ?? false,
+    );
     // Config releases the restore projection after this Session is created.
     this.restoredHistoryGaps = config.getSessionRestoreRuntime?.()?.historyGaps;
     this.workflowHistory = [...workflowHistory];
@@ -3511,7 +3543,10 @@ export class Session implements SessionContext {
           onRegistered: (shellId) => {
             move.shellId = shellId;
             if (move.stopRequested) {
-              this.config.getBackgroundShellRegistry().requestCancel(shellId);
+              requestMovedShellCancel(
+                this.config.getBackgroundShellRegistry(),
+                move,
+              );
             }
           },
         } satisfies ShellAbortReason);
@@ -3537,10 +3572,11 @@ export class Session implements SessionContext {
   #stopMovedShell(shell: MovableShell | undefined): void {
     const move = shell?.move;
     if (!move || move.stopRequested) return;
-    move.stopRequested = true;
-    if (move.shellId) {
-      this.config.getBackgroundShellRegistry().requestCancel(move.shellId);
-    }
+    stopMovedShell(
+      move,
+      this.closing ? this.closeMovedShellReason : undefined,
+      this.config.getBackgroundShellRegistry(),
+    );
   }
 
   clearActiveTodoPlanRevision(): void {
@@ -4671,7 +4707,7 @@ export class Session implements SessionContext {
     };
   }
 
-  beginClose(cancelReason?: 'user'): () => void {
+  beginClose(cancelReason?: SessionCloseMode): () => void {
     if (this.closing) {
       throw RequestError.invalidParams(
         undefined,
@@ -4679,6 +4715,7 @@ export class Session implements SessionContext {
       );
     }
     this.closing = true;
+    this.closeMovedShellReason = movedShellReasonForCloseMode(cancelReason);
     this.followupAbort?.abort();
     void this.messageEmitter.flushBestEffort();
     this.closeAbortReason =
@@ -4703,6 +4740,7 @@ export class Session implements SessionContext {
       resolveGate();
       if (this.disposed) return;
       this.closing = false;
+      this.closeMovedShellReason = undefined;
       this.closeAbortReason = SESSION_DISPOSE_ABORT_REASON;
       void this.#drainGoalQueue();
       void this.#drainCronQueue();
@@ -4710,11 +4748,13 @@ export class Session implements SessionContext {
     };
   }
 
-  beginCloseIfAvailable(): (() => void) | null {
+  beginCloseIfAvailable(mode?: SessionCloseMode): (() => void) | null {
     if (this.disposed) {
       throw RequestError.invalidParams(undefined, 'Session has been disposed');
     }
-    return this.closing ? null : this.beginClose();
+    if (!this.closing) return this.beginClose(mode);
+    if (mode === 'shutdown') this.closeMovedShellReason = 'daemon_shutdown';
+    return null;
   }
 
   waitForCloseGateToRelease(): Promise<void> {
@@ -4872,6 +4912,7 @@ export class Session implements SessionContext {
         .clearStatusChangeCallback(this.#statusChangeCallback);
       this.#statusChangeCallback = undefined;
     }
+    this.config.getMonitorRegistry().abortAll?.({ notify: false });
     this.config.getMonitorRegistry().setNotificationCallback(undefined);
     if (this.#monitorStatusChangeCallback) {
       this.config
@@ -4880,6 +4921,7 @@ export class Session implements SessionContext {
       this.#monitorStatusChangeCallback = undefined;
     }
     const shellRegistry = this.config.getBackgroundShellRegistry();
+    shellRegistry.abortAll?.('session_dispose');
     shellRegistry.setNotificationCallback(undefined);
     if (this.#shellStatusChangeCallback) {
       shellRegistry.clearStatusChangeCallback(this.#shellStatusChangeCallback);
@@ -5965,15 +6007,8 @@ export class Session implements SessionContext {
         responseCapture,
         invocationContext,
         modelPrompt,
-        // Channel turns are non-interactive deliveries: like cron,
-        // background-notification, and goal turns they keep the graceful
-        // end-turn handling so the collected response text is still
-        // delivered. Only the authenticated CHANNEL_PROMPT_META_KEY turns
-        // sent by the channel bridges qualify; the delivery meta alone
-        // schedules the delivery but keeps the foreground rejection. Goal
-        // turns bypass the bridge entirely, so a rejection there would
-        // settle the turn as failed and pause the goal without any
-        // turn_error ever being published.
+        // Channel bridges handle tool-cap failures while retaining streamed
+        // text. Other Channel loop stops and automatic Goal turns end cleanly.
         !channelPromptTurn && goalTurn === undefined,
         goalTurn,
         channelPromptTurn,
@@ -7242,6 +7277,8 @@ export class Session implements SessionContext {
               : isFreshUserTurn
                 ? SendMessageType.UserQuery
                 : SendMessageType.Retry;
+            const reportChannelCap =
+              channelTurn && goalTurn?.origin !== 'runtime';
             // Loop protection that ends a Goal turn on the shared loop pauses
             // the Goal, as the client does when its own guard stops a round.
             const pauseGoalForLoopStop = () => {
@@ -7436,16 +7473,11 @@ export class Session implements SessionContext {
                 : undefined;
             if (workflowHumanInput && this.config.isWorkflowsEnabled?.()) {
               try {
-                const liveSettings = readSettingsSnapshot(
-                  this.config.storage.getProjectRoot(),
-                  {
-                    environment: process.env,
-                    workspaceTrusted: this.config.isTrustedFolder(),
-                  },
-                );
                 this.config.setWorkflowKeywordTriggerEnabled(
-                  liveSettings.merged.ui?.disableWorkflowKeywordTrigger !==
-                    true,
+                  this.workflowKeywordSettingReader.readEnabled(
+                    this.config.storage.getProjectRoot(),
+                    this.config.isTrustedFolder(),
+                  ),
                 );
               } catch (error) {
                 this.config.setWorkflowKeywordTriggerEnabled(false);
@@ -7775,12 +7807,12 @@ export class Session implements SessionContext {
                     pendingSend.signal,
                   );
                   return {
-                    stopReason: rejectOnLoopDetected
-                      ? cancelledOrThrowLoopDetected(
-                          pendingSend.signal,
-                          toolLoopState,
-                        )
-                      : getAbortAwareEndTurnStopReason(pendingSend.signal),
+                    stopReason: settleLoopDetectedPrompt(
+                      pendingSend.signal,
+                      toolLoopState,
+                      rejectOnLoopDetected,
+                      reportChannelCap,
+                    ),
                   };
                 }
                 if (nextMessage?.parts && systemReminders.length > 0) {
@@ -7996,13 +8028,12 @@ export class Session implements SessionContext {
                     // this covers a pause or release that failed there, so
                     // `#settleGoalTurn` still pauses with the loop reason.
                     pauseGoalForLoopStop();
-                    if (rejectOnLoopDetected) {
-                      throw createLoopDetectedTurnError({
-                        loopType: loopStop?.loopType,
-                        loopDetail: loopStop,
-                      });
-                    }
-                    return 'end_turn';
+                    return settleLoopDetectedPrompt(
+                      pendingSend.signal,
+                      { loopType: loopStop?.loopType, loopDetail: loopStop },
+                      rejectOnLoopDetected,
+                      reportChannelCap,
+                    );
                   },
                 });
                 if (roundResult.ended) return roundResult.ended;
@@ -8109,12 +8140,12 @@ export class Session implements SessionContext {
                       pendingSend.signal,
                     );
                     return {
-                      stopReason: rejectOnLoopDetected
-                        ? cancelledOrThrowLoopDetected(
-                            pendingSend.signal,
-                            toolLoopState,
-                          )
-                        : getAbortAwareEndTurnStopReason(pendingSend.signal),
+                      stopReason: settleLoopDetectedPrompt(
+                        pendingSend.signal,
+                        toolLoopState,
+                        rejectOnLoopDetected,
+                        reportChannelCap,
+                      ),
                     };
                   }
                 }
@@ -8140,6 +8171,7 @@ export class Session implements SessionContext {
               // A turn that left before handing its round the batch ends the
               // round's loop call.
               void roundLoop?.close();
+              this.config.getLlmClient().clearToolCallCap?.(promptId);
               logConversationFinishedEvent(
                 this.config,
                 new ConversationFinishedEvent(
@@ -8775,6 +8807,7 @@ export class Session implements SessionContext {
       // A turn that left before handing its round the batch ends the round's
       // loop call.
       void roundLoop?.close();
+      this.config.getLlmClient().clearToolCallCap?.(promptId);
       // The client started a cron turn's memory recall.
       if (turn.type === SendMessageType.Cron) {
         this.config.getLlmClient().finishManagedAutoMemoryRecall();
@@ -11150,6 +11183,7 @@ export class Session implements SessionContext {
   }
 
   #enqueueBackgroundNotification(item: QueuedBackgroundNotification): void {
+    if (['shell', 'agent'].includes(item.kind)) item.enqueuedAt ??= Date.now();
     const backgroundQueue = this.notificationQueue.filter(
       (queued) => queued.kind !== 'peer',
     );
@@ -11183,6 +11217,10 @@ export class Session implements SessionContext {
       }
     }
     this.notificationQueue.push(item);
+    const displayOnlyRecord =
+      this.disposed ||
+      this.shutdownPrepared ||
+      (this.closing && this.closeMovedShellReason !== undefined);
     this.config.getChatRecordingService()?.recordBackgroundTaskCompleted?.({
       displayText: item.displayText,
       backgroundTask: {
@@ -11191,6 +11229,7 @@ export class Session implements SessionContext {
         status: item.status,
         kind: item.kind,
         toolUseId: item.toolUseId,
+        ...(displayOnlyRecord ? { displayOnly: true } : {}),
         ...item.structured,
       },
     });
@@ -11619,7 +11658,7 @@ export class Session implements SessionContext {
           },
         );
       }
-      parts.push({ text: item.modelText });
+      parts.push({ text: notificationForModel(item) });
       await this.#emitBackgroundNotificationDisplay(item);
     }
     if (parts.length > 0) this.#activeWorkChanged();
@@ -12028,7 +12067,9 @@ export class Session implements SessionContext {
             }
             this.pendingExternalAgentContext.delete(`send:${item.taskId}`);
           }
-          const notificationParts: Part[] = [{ text: modelText }];
+          const notificationParts: Part[] = [
+            { text: notificationForModel(item, modelText) },
+          ];
           if (droppedSummary) {
             notificationParts.unshift({ text: droppedSummary.modelText });
           }

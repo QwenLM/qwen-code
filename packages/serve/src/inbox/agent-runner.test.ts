@@ -712,9 +712,9 @@ it('replaces a retained snapshot before committing the runner baseline', async (
   expect(baselineVersion).not.toBe(versionA);
   const dir = join(root, 'serve', 'inbox');
   const [name] = readdirSync(dir);
-  const rows = JSON.parse(readFileSync(join(dir, name!), 'utf8')) as Array<{
-    version: string;
-  }>;
+  const { rows } = JSON.parse(readFileSync(join(dir, name!), 'utf8')) as {
+    rows: Array<{ version: string }>;
+  };
   expect(rows.map((row) => row.version)).toContain(baselineVersion);
   await inboxB.stop();
   runner.stop();
