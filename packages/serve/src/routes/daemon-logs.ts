@@ -2851,8 +2851,19 @@ function redactRedactedMarkerTails(line: string): string {
     }
     if (after < line.length && /\s/.test(line[after]!)) {
       let next = after;
-      while (next < line.length && /\s/.test(line[next]!)) {
-        next += 1;
+      while (next < line.length) {
+        while (next < line.length && /\s/.test(line[next]!)) {
+          next += 1;
+        }
+        if (
+          next < line.length &&
+          (line[next] === '"' || line[next] === "'") &&
+          isRedactedMarkerDelimiter(line[next], line, next)
+        ) {
+          next += 1;
+          continue;
+        }
+        break;
       }
       if (
         next < line.length &&

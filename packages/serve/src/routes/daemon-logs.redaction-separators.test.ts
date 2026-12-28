@@ -744,4 +744,40 @@ describe('daemon log redaction separator rounds', () => {
     );
     expect(redacted).toContain('password: [REDACTED]');
   });
+
+  it('redacts round-94 whitespace-quote tails and preserves pinned punctuation boundaries', () => {
+    const redacted = redactDaemonLogText(
+      [
+        `password: [REDACTED] " wsDquoteWhitespaceSecret`,
+        `password: [REDACTED] ' wsSquoteWhitespaceSecret`,
+        `password: [REDACTED] " " wsDoubleQuoteSecret`,
+        `token: [REDACTED]\t" wsTabQuoteSecret`,
+        String.raw`password: [REDACTED]": keepColonTail"`,
+        String.raw`password: [REDACTED]". keepDotTail`,
+        String.raw`password: [REDACTED]"[keepBracketTail`,
+        String.raw`password: [REDACTED] " status=200`,
+        String.raw`password: [REDACTED] "quoted value" status=200`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'wsDquoteWhitespaceSecret',
+      'wsSquoteWhitespaceSecret',
+      'wsDoubleQuoteSecret',
+      'wsTabQuoteSecret',
+    ]) {
+      expect(redacted).not.toContain(secret);
+    }
+    expect(redacted).toContain(
+      String.raw`password: [REDACTED]": keepColonTail"`,
+    );
+    expect(redacted).toContain(String.raw`password: [REDACTED]". keepDotTail`);
+    expect(redacted).toContain(
+      String.raw`password: [REDACTED]"[keepBracketTail`,
+    );
+    expect(redacted).toContain('password: [REDACTED] " status=200');
+    expect(redacted).not.toContain('quoted value');
+    expect(redactDaemonLogText('password: [REDACTED] "')).toBe(
+      'password: [REDACTED] "',
+    );
+  });
 });

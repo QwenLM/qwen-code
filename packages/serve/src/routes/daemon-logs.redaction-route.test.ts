@@ -867,6 +867,9 @@ describe('daemon log route redaction matrix', () => {
       `token: [REDACTED]"routeDquoteTokenMarkerSecret`,
       `password: [REDACTED]""routeTwiceDquotePasswordMarkerSecret`,
       `authorization: [REDACTED]"routeDquoteAuthMarkerSecret`,
+      `password: [REDACTED] " routeWsDquoteWhitespaceSecret`,
+      `password: [REDACTED] ' routeWsSquoteWhitespaceSecret`,
+      `token: [REDACTED] " " routeWsDoubleQuoteSecret`,
     ];
     await fs.writeFile(
       logPath,
@@ -875,7 +878,7 @@ describe('daemon log route redaction matrix', () => {
     const { url } = await startApp({
       daemonLog: makeTestDaemonLogger({ logPath }),
     });
-    const res = await fetch(`${url}/daemon/logs?tailLines=100`);
+    const res = await fetch(`${url}/daemon/logs?tailLines=200`);
     expect(res.status).toBe(200);
     const body = (await res.json()) as DaemonLogsResponse;
     const combined = body.entries.map((e) => e.raw).join('\n');
@@ -1051,6 +1054,9 @@ describe('daemon log route redaction matrix', () => {
       'routeDquoteTokenMarkerSecret',
       'routeTwiceDquotePasswordMarkerSecret',
       'routeDquoteAuthMarkerSecret',
+      'routeWsDquoteWhitespaceSecret',
+      'routeWsSquoteWhitespaceSecret',
+      'routeWsDoubleQuoteSecret',
       'dop_v1_' + '0123456789abcdef'.repeat(4),
     ]) {
       expect(combined).not.toContain(secret);
