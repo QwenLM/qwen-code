@@ -117,6 +117,8 @@ export type OpenTuiCancelSettled = (
 
 export interface OpenTuiComposerHandle {
   getText(): string;
+  /** The composer still owns an input operation even if its text is empty. */
+  isInputBusy?(): boolean;
   setText(text: string): void;
   cancelTurn?(): void;
   submitDraft?(text: string): Promise<void>;

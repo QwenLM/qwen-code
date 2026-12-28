@@ -432,7 +432,9 @@ export function allowOriginCors(
       let allow = exposeAcpHeaders
         ? `${allowedHeaders}, Acp-Connection-Id, Acp-Session-Id`
         : allowedHeaders;
-      if (/^\/workspaces\/[^/]+\/session-imports\/?$/.test(req.path)) {
+      if (
+        /^\/workspaces\/[^/]+\/session-(?:imports|transfers)\/?$/.test(req.path)
+      ) {
         allow += ', Idempotency-Key';
       }
       res.setHeader('Access-Control-Allow-Headers', allow);
