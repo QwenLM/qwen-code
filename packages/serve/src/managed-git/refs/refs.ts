@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -12,9 +18,10 @@ import {
   unlink,
   writeFile,
 } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
 export type Context = { root: string; signal: AbortSignal };
 type Mutation = { expectedHead: string; refsVersion: string; name: string } & (
@@ -45,6 +52,7 @@ export type Output =
   | { operation: Mutation['operation']; data: { v: 1; head: string } };
 
 const exec = promisify(execFile);
+const log = createDebugLogger('MANAGED_GIT_REFS');
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const safeUrl =
   /^https:\/\/github\.com\/(?![^/]*--)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/;
@@ -58,13 +66,43 @@ function requireState(ok: unknown, status = 409): asserts ok {
     );
 }
 
+function exactObject(
+  value: unknown,
+  keys: string[],
+): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return (
+    (proto === Object.prototype || proto === null) &&
+    Reflect.ownKeys(value).length === keys.length &&
+    keys.every((key) => Object.hasOwn(value, key))
+  );
+}
+
+function validBranchName(name: string) {
+  return (
+    /^[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,199}$/.test(name) &&
+    name !== 'HEAD' &&
+    !name.includes('..') &&
+    !name.includes('//') &&
+    !name.endsWith('/') &&
+    !name.endsWith('.') &&
+    !name
+      .split('/')
+      .some((part) => part.startsWith('.') || part.endsWith('.lock'))
+  );
+}
+
 function validate(input: Input) {
   requireState(
-    input && typeof input === 'object' && !Array.isArray(input),
+    input &&
+      typeof input === 'object' &&
+      !Array.isArray(input) &&
+      Object.hasOwn(input, 'operation'),
     400,
   );
   if (input.operation === 'refs') {
-    requireState(Object.keys(input).length === 1, 400);
+    requireState(exactObject(input, ['operation']), 400);
     return;
   }
   const { operation, name, expectedHead, refsVersion } = input;
@@ -72,15 +110,18 @@ function validate(input: Input) {
   const branch = operation === 'createBranch' || operation === 'switchBranch';
   requireState(
     (branch || url || operation === 'removeRemote') &&
-      Object.keys(input).length === (url ? 5 : 4) &&
+      exactObject(
+        input,
+        url
+          ? ['operation', 'name', 'expectedHead', 'refsVersion', 'url']
+          : ['operation', 'name', 'expectedHead', 'refsVersion'],
+      ) &&
       typeof expectedHead === 'string' &&
       oid.test(expectedHead) &&
       typeof refsVersion === 'string' &&
       /^[a-f0-9]{64}$/.test(refsVersion) &&
       typeof name === 'string' &&
-      (branch
-        ? /^[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,199}$/.test(name) && name !== 'HEAD'
-        : remoteName.test(name)) &&
+      (branch ? validBranchName(name) : remoteName.test(name)) &&
       (!url || (typeof input.url === 'string' && safeUrl.test(input.url))),
     400,
   );
@@ -107,14 +148,17 @@ type Plan =
   | { operation: 'actual'; data: { v: 1; actual: Evidence } };
 
 export async function plan(ctx: Context, raw: Record<string, unknown>) {
-  const { phase, input } = raw;
   requireState(
-    Object.keys(raw).length === 2 &&
-      (phase === 'prepare' || phase === 'actual'),
+    exactObject(raw, ['phase', 'input']) &&
+      (raw['phase'] === 'prepare' || raw['phase'] === 'actual'),
     400,
   );
-  const result = await worker(ctx, input as Input, phase);
-  requireState(result.operation === phase);
+  const result = await worker(
+    ctx,
+    raw['input'] as Input,
+    raw['phase'] as 'prepare' | 'actual',
+  );
+  requireState(result.operation === raw['phase']);
   return result;
 }
 
@@ -143,7 +187,7 @@ async function worker(
         '--no-optional-locks',
         '--no-replace-objects',
         '-c',
-        'core.hooksPath=/dev/null',
+        `core.hooksPath=${devNull}`,
         '-c',
         'core.fsmonitor=false',
         '-c',
@@ -154,15 +198,17 @@ async function worker(
       ],
       {
         cwd: root,
+        windowsHide: true,
         signal: deadline,
         maxBuffer: 1024 * 1024,
         env: {
-          PATH: '/usr/bin:/bin',
+          PATH: process.env['PATH'],
+          SYSTEMROOT: process.env['SYSTEMROOT'],
           LC_ALL: 'C',
           GIT_CONFIG_NOSYSTEM: '1',
           GIT_ATTR_NOSYSTEM: '1',
           GIT_CEILING_DIRECTORIES: join(root, '..'),
-          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_CONFIG_GLOBAL: devNull,
           GIT_ALLOW_PROTOCOL: '',
           GIT_TERMINAL_PROMPT: '0',
           GIT_NO_LAZY_FETCH: '1',
@@ -212,32 +258,37 @@ async function worker(
     ]) {
       requireState(!(await exists(join(common, path)))?.isSymbolicLink());
     }
-    for (const path of ['HEAD', 'index'])
+    for (const path of ['HEAD', 'index', 'refs'])
       requireState(!(await exists(join(dir, path)))?.isSymbolicLink());
     const readConfig = () =>
       git('config', '--local', '--no-includes', '-z', '--list');
     const config = await readConfig();
     const settings = new Map<string, string>();
     const remotes: Snapshot['remotes'] = [];
-    for (const entry of config.split('\0').filter(Boolean)) {
+    const entries = config.split('\0').filter(Boolean);
+    for (const entry of entries) {
       const end = entry.indexOf('\n');
       requireState(end > 0);
       const key = entry.slice(0, end);
       const value = entry.slice(end + 1);
+      const isRemoteUrl = key.startsWith('remote.') && key.endsWith('.url');
       requireState(
-        !settings.has(key) &&
+        !(isRemoteUrl && settings.has(key)) &&
           !/^(include(if)?\.|url\.|filter\.|credential\.|submodule\.|core\.(worktree|attributesfile|excludesfile|sparsecheckout|fsmonitor|hookspath)|extensions\.(worktreeconfig|partialclone))/.test(
             key,
           ),
       );
       settings.set(key, value);
       if (!key.startsWith('remote.')) continue;
-      const match = /^remote\.([^.]+)\.(url|fetch)$/.exec(key);
-      requireState(match && remoteName.test(match[1]));
-      const name = match[1];
-      if (match[2] === 'url')
-        remotes.push(safeUrl.test(value) ? { name, url: value } : { name });
-      else requireState(value === `+refs/heads/*:refs/remotes/${name}/*`);
+      const match =
+        /^remote\.([A-Za-z0-9_][A-Za-z0-9_.-]{0,253})\.[a-z0-9-]+$/.exec(key);
+      requireState(match && !match[1].includes('..'));
+      if (key.endsWith('.url'))
+        remotes.push(
+          safeUrl.test(value)
+            ? { name: match[1], url: value }
+            : { name: match[1] },
+        );
     }
     for (const key of settings.keys()) {
       if (key.startsWith('remote.'))
@@ -297,9 +348,13 @@ async function worker(
     const info = await lstat(file);
     requireState(info.isFile() && info.size <= 1024 * 1024);
     const original = await readFile(file);
+    const readAllRefs = () =>
+      git('for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)');
+    const allRefsText = await readAllRefs();
+    const allRefs = allRefsText.split('\n');
     const refsVersion = createHash('sha256')
       .update(hash(original))
-      .update(JSON.stringify([config, refs, head, worktrees]))
+      .update(JSON.stringify([config, refs, allRefsText, head, worktrees]))
       .digest('hex');
     const { operation } = input;
     if (operation === 'refs')
@@ -308,17 +363,6 @@ async function worker(
         data: { v: 1, head, refsVersion, branches, remotes },
       };
     const { name } = input;
-    const current = branches.find((b) => b.current && b.oid === head);
-    requireState(current);
-    const allRefs =
-      phase || operation === 'createBranch'
-        ? (
-            await git(
-              'for-each-ref',
-              '--format=%(refname)%00%(objectname)%00%(symref)',
-            )
-          ).split('\n')
-        : [];
     const digestRefs = (lines: string[]) => {
       requireState(Buffer.byteLength(lines.join('\n')) + 1 <= 1024 * 1024);
       return hash(JSON.stringify(lines.sort()));
@@ -326,7 +370,9 @@ async function worker(
     const before: Evidence | undefined = phase
       ? {
           head,
-          symbolicRef: hash(`refs/heads/${current.name}`),
+          symbolicRef: hash(
+            await git('rev-parse', '--symbolic-full-name', 'HEAD'),
+          ),
           index: hash(await git('ls-files', '-svz')),
           files: hash('[]'),
           refs: digestRefs(allRefs),
@@ -335,6 +381,8 @@ async function worker(
       : undefined;
     if (phase === 'actual' && before)
       return { operation: phase, data: { v: 1, actual: before } };
+    const current = branches.find((b) => b.current && b.oid === head);
+    requireState(current);
     requireState(
       input.expectedHead === head && input.refsVersion === refsVersion,
     );
@@ -354,29 +402,23 @@ async function worker(
       requireState(
         (await readConfig()) === config &&
           (await readRefs()) === refs &&
+          (await readAllRefs()) === allRefsText &&
           (await readWorktrees()) === worktrees &&
           (await git('rev-parse', 'HEAD')) === head &&
           (await readFile(file)).equals(original),
       );
     }
     if (operation === 'createBranch' || operation === 'switchBranch') {
-      requireState(
-        !name.includes('..') &&
-          !name.includes('//') &&
-          !name.endsWith('/') &&
-          !name.endsWith('.') &&
-          !name
-            .split('/')
-            .some((part) => part.startsWith('.') || part.endsWith('.lock')),
-        400,
-      );
-      for (const base of ['refs/heads', 'logs/refs/heads']) {
-        let path = common;
-        for (const part of `${base}/${name}`.split('/')) {
-          path = join(path, part);
-          requireState(!(await exists(path))?.isSymbolicLink());
+      const checkBranchPaths = async () => {
+        for (const base of ['refs/heads', 'logs/refs/heads']) {
+          let path = common;
+          for (const part of `${base}/${name}`.split('/')) {
+            path = join(path, part);
+            requireState(!(await exists(path))?.isSymbolicLink());
+          }
         }
-      }
+      };
+      await checkBranchPaths();
       const target = branches.find((b) => b.name === name);
       if (operation === 'createBranch') {
         // Unborn branches reserve a worktree HEAD but have no ref to enumerate.
@@ -392,20 +434,30 @@ async function worker(
           (settings.get('extensions.refstorage') ?? 'files') === 'files',
         );
         const listed = new Set(allRefs.map((line) => line.split('\0')[0]));
-        const pending = ['refs'];
-        while (pending.length) {
-          const parent = pending.pop()!;
-          for await (const entry of await opendir(join(common, parent))) {
-            deadline.throwIfAborted();
-            const path = `${parent}/${entry.name}`;
-            if (entry.isDirectory()) pending.push(path);
-            else requireState(entry.isFile() && listed.has(path));
+        for (const base of dir === common ? [common] : [common, dir]) {
+          if (!(await exists(join(base, 'refs')))) continue;
+          const pending = ['refs'];
+          while (pending.length) {
+            const parent = pending.pop()!;
+            for await (const entry of await opendir(join(base, parent))) {
+              deadline.throwIfAborted();
+              const path = `${parent}/${entry.name}`;
+              if (entry.isDirectory()) {
+                const mainPrivateDir =
+                  base === common &&
+                  dir !== common &&
+                  parent === 'refs' &&
+                  (entry.name === 'worktree' ||
+                    entry.name === 'bisect' ||
+                    entry.name === 'rewritten');
+                if (!mainPrivateDir) pending.push(path);
+              } else requireState(entry.isFile() && listed.has(path));
+            }
           }
         }
         const ref = `refs/heads/${name}`;
         requireState(
           rows.length < 1000 &&
-            !(await exists(join(common, ref))) &&
             !(await exists(join(common, `${ref}.lock`))) &&
             !branches.some(
               (branch) =>
@@ -414,6 +466,7 @@ async function worker(
             ),
         );
         await recheck();
+        await checkBranchPaths();
         if (before) {
           const intended = {
             ...before,
@@ -442,11 +495,11 @@ async function worker(
             '--porcelain=v1',
             '-z',
             '--untracked-files=all',
-            '--ignored',
             '--ignore-submodules=none',
           )),
         );
         await recheck();
+        await checkBranchPaths();
         await git(
           'switch',
           '--no-guess',
@@ -467,12 +520,15 @@ async function worker(
       if (operation === 'removeRemote') {
         requireState(
           !rows.some(([ref]) => ref.startsWith(`refs/remotes/${name}/`)) &&
-            ![...settings].some(
-              ([key, value]) =>
-                value === name &&
+            !entries.some((entry) => {
+              const end = entry.indexOf('\n');
+              const key = entry.slice(0, end);
+              return (
+                entry.slice(end + 1) === name &&
                 (/^branch\..+\.(remote|pushremote)$/.test(key) ||
-                  key === 'remote.pushdefault'),
-            ),
+                  key === 'remote.pushdefault')
+              );
+            }),
         );
       }
       const lock = `${file}.lock`;
@@ -489,18 +545,24 @@ async function worker(
         const edit = (...args: string[]) =>
           git('config', '--file', candidate, ...args);
         requireState((await edit('--no-includes', '-z', '--list')) === config);
-        const expected = new Map(settings);
+        let expected = entries;
         if (input.operation === 'removeRemote') {
           await edit('--remove-section', `remote.${name}`);
-          expected.delete(`remote.${name}.url`);
-          expected.delete(`remote.${name}.fetch`);
+          expected = entries.filter(
+            (entry) => !entry.startsWith(`remote.${name}.`),
+          );
         } else {
           await edit(`remote.${name}.url`, input.url);
-          expected.set(`remote.${name}.url`, input.url);
+          expected = [
+            ...entries.filter(
+              (entry) => !entry.startsWith(`remote.${name}.url\n`),
+            ),
+            `remote.${name}.url\n${input.url}`,
+          ];
           if (operation === 'addRemote') {
             const fetch = `+refs/heads/*:refs/remotes/${name}/*`;
             await edit(`remote.${name}.fetch`, fetch);
-            expected.set(`remote.${name}.fetch`, fetch);
+            expected.push(`remote.${name}.fetch\n${fetch}`);
           }
         }
         const candidateBytes = await readFile(candidate);
@@ -508,16 +570,12 @@ async function worker(
           candidateBytes.length <= 1024 * 1024 &&
             !candidateBytes.equals(original),
         );
-        for (const entry of (await edit('--no-includes', '-z', '--list')).split(
-          '\0',
-        )) {
-          if (!entry) continue;
-          const end = entry.indexOf('\n');
-          const key = entry.slice(0, end);
-          requireState(end > 0 && expected.get(key) === entry.slice(end + 1));
-          expected.delete(key);
-        }
-        requireState(expected.size === 0);
+        const candidateEntries = (await edit('--no-includes', '-z', '--list'))
+          .split('\0')
+          .filter(Boolean);
+        requireState(
+          candidateEntries.sort().join('\0') === expected.sort().join('\0'),
+        );
         await recheck();
         if (before) {
           const intended = { ...before, config: hash(candidateBytes) };
@@ -546,6 +604,10 @@ async function worker(
     }
     return { operation, data: { v: 1, head } };
   } catch (error) {
+    log.warn(
+      'Git refs worker unavailable: %s',
+      error instanceof Error ? error.message : String(error),
+    );
     if (error instanceof Error && 'status' in error && error.status === 400)
       throw error;
     throw Object.assign(new Error('Refs unavailable'), { status: 409 });

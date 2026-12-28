@@ -1,7 +1,14 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { type ChildProcess, execFileSync } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -11,7 +18,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, expect, it } from 'vitest';
-import { plan, run } from './refs.js';
+import { type Input, plan, run } from './refs.js';
 
 let home: string;
 let root: string;
@@ -32,7 +39,7 @@ function git(...args: string[]) {
       encoding: 'utf8',
       env: {
         HOME: home,
-        PATH: '/usr/bin:/bin',
+        PATH: process.env['PATH'],
         GIT_CONFIG_NOSYSTEM: '1',
         GIT_ALLOW_PROTOCOL: '',
       },
@@ -111,9 +118,10 @@ it('refuses a branch that would resolve an unlisted symbolic tag', async () => {
   expect(git('branch', '--list', 'new')).toBe('');
   expect(git('symbolic-ref', alias)).toBe('refs/heads/new');
   git('symbolic-ref', alias, 'refs/heads/main');
-  await expect(plan(ctx(), { phase: 'prepare', input })).resolves.toMatchObject(
-    { operation: 'prepare' },
-  );
+  const fresh = { ...input, ...(await guard()) };
+  await expect(
+    plan(ctx(), { phase: 'prepare', input: fresh }),
+  ).resolves.toMatchObject({ operation: 'prepare' });
 });
 it('rejects a branch that would overflow the post-write evidence', async () => {
   const head = git('rev-parse', 'HEAD');
@@ -422,4 +430,326 @@ it('rejects unsafe names, revision expressions, URL and extra keys', async () =>
     run(ctx(), { ...base, operation: 'addRemote', url: url + '?query' }),
   ).rejects.toMatchObject({ status: 400 });
   expect(git('branch', '--list', 'topic')).toBe('');
+});
+it('rejects non-plain envelopes and inherited or non-enumerable keys with 400', async () => {
+  const input: Input = {
+    operation: 'createBranch',
+    name: 'proto-test',
+    ...(await guard()),
+  };
+  for (const bad of [null, undefined, 1, 'prepare', []]) {
+    await expect(
+      plan(ctx(), bad as unknown as Record<string, unknown>),
+    ).rejects.toMatchObject({ status: 400 });
+  }
+  const arr = Object.assign([], { phase: 'prepare', input });
+  await expect(
+    plan(ctx(), arr as unknown as Record<string, unknown>),
+  ).rejects.toMatchObject({ status: 400 });
+  for (const operation of ['createBranch', 'addRemote'] as const) {
+    const fields: Record<string, unknown> = {
+      operation,
+      name: operation === 'createBranch' ? 'inherited' : 'origin',
+      ...(await guard()),
+    };
+    if (operation === 'addRemote') fields['url'] = url;
+    const inherited = Object.assign(Object.create(fields), {
+      a: 1,
+      b: 2,
+      c: 3,
+      d: 4,
+    }) as unknown as Input;
+    await expect(run(ctx(), inherited)).rejects.toMatchObject({ status: 400 });
+  }
+  const hidden = { ...input };
+  Object.defineProperty(hidden, 'extra', { value: 1 });
+  await expect(run(ctx(), hidden)).rejects.toMatchObject({ status: 400 });
+  expect(git('branch', '--list', 'proto-test', 'inherited')).toBe('');
+  expect(git('remote')).toBe('');
+});
+it('rejects invalid refname semantics with 400 before guard or phase checks', async () => {
+  const { expectedHead, refsVersion } = await guard();
+  for (const name of [
+    'a..b',
+    'a//b',
+    'foo/',
+    'foo.',
+    'foo/.bar',
+    'foo/bar.lock',
+  ]) {
+    const input: Input = {
+      operation: 'createBranch',
+      name,
+      expectedHead,
+      refsVersion,
+    };
+    await expect(run(ctx(), input)).rejects.toMatchObject({ status: 400 });
+    const stale = { ...input, expectedHead: '0'.repeat(expectedHead.length) };
+    await expect(run(ctx(), stale)).rejects.toMatchObject({ status: 400 });
+    await expect(
+      plan(ctx(), { phase: 'prepare', input: stale }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(plan(ctx(), { phase: 'actual', input })).rejects.toMatchObject(
+      { status: 400 },
+    );
+  }
+});
+it('observes detached HEAD in actual while keeping writes on an attached branch', async () => {
+  const input: Input = {
+    operation: 'createBranch',
+    name: 'from-main',
+    ...(await guard()),
+  };
+  const prepared = await plan(ctx(), { phase: 'prepare', input });
+  if (prepared.operation !== 'prepare') throw new Error();
+  git('checkout', '-q', '--detach', 'HEAD');
+  const observed = await plan(ctx(), { phase: 'actual', input });
+  if (observed.operation !== 'actual') throw new Error();
+  const { before } = prepared.data;
+  const { actual } = observed.data;
+  expect(
+    Object.keys(before).filter(
+      (key) =>
+        before[key as keyof typeof before] !==
+        actual[key as keyof typeof actual],
+    ),
+  ).toEqual(['symbolicRef']);
+  await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
+  await expect(
+    plan(ctx(), {
+      phase: 'prepare',
+      input: { ...input, ...(await guard()) },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  expect(git('branch', '--list', 'from-main')).toBe('');
+});
+it('rejects unlisted dangling symrefs in a linked worktree private refs dir', async () => {
+  git('branch', 'wtbranch');
+  const wt = join(home, 'wt');
+  git('worktree', 'add', '-q', wt, 'wtbranch');
+  git('-C', wt, 'symbolic-ref', 'refs/worktree/dangle', 'refs/heads/newbr');
+  git('-C', wt, 'symbolic-ref', 'refs/bisect/dangle', 'refs/heads/newbr');
+  const wtCtx = () => ({ root: wt, signal: new AbortController().signal });
+  const snap = await run(wtCtx(), { operation: 'refs' });
+  if (snap.operation !== 'refs') throw new Error();
+  const input: Input = {
+    operation: 'createBranch',
+    name: 'newbr',
+    expectedHead: snap.data.head,
+    refsVersion: snap.data.refsVersion,
+  };
+  await expect(
+    plan(wtCtx(), { phase: 'prepare', input }),
+  ).rejects.toMatchObject({ status: 409 });
+  await expect(run(wtCtx(), input)).rejects.toMatchObject({ status: 409 });
+  git('-C', wt, 'symbolic-ref', '--delete', 'refs/worktree/dangle');
+  git('-C', wt, 'symbolic-ref', '--delete', 'refs/bisect/dangle');
+  git('update-ref', 'refs/worktree/main-only', 'HEAD');
+  git('update-ref', 'refs/bisect/main-bisect', 'HEAD');
+  git('-C', wt, 'update-ref', 'refs/bisect/wt-live', 'HEAD');
+  const wtSnap = await run(wtCtx(), { operation: 'refs' });
+  if (wtSnap.operation !== 'refs') throw new Error();
+  const freshInput: Input = {
+    ...input,
+    expectedHead: wtSnap.data.head,
+    refsVersion: wtSnap.data.refsVersion,
+  };
+  const prepared = await plan(wtCtx(), { phase: 'prepare', input: freshInput });
+  if (prepared.operation !== 'prepare') throw new Error();
+  await run(wtCtx(), freshInput);
+  const actual = await plan(wtCtx(), { phase: 'actual', input: freshInput });
+  if (actual.operation !== 'actual') throw new Error();
+  expect(actual.data.actual).toEqual(prepared.data.intended);
+});
+it('preserves extra remote settings and narrowed fetch refspecs', async () => {
+  git('remote', 'add', 'origin', url);
+  git('remote', 'add', 'company.com', url);
+  git('config', 'remote.origin.tagOpt', '--no-tags');
+  git('config', 'remote.origin.prune', 'true');
+  git(
+    'config',
+    'remote.origin.fetch',
+    '+refs/heads/main:refs/remotes/origin/main',
+  );
+  const snap = await inspect();
+  expect(snap.remotes).toEqual([
+    { name: 'origin', url },
+    { name: 'company.com', url },
+  ]);
+  await expect(
+    run(ctx(), {
+      operation: 'setRemote',
+      name: 'company.com',
+      url: url + '3',
+      ...(await guard()),
+    }),
+  ).rejects.toMatchObject({ status: 400 });
+  await run(ctx(), {
+    operation: 'setRemote',
+    name: 'origin',
+    url: url + '2',
+    ...(await guard()),
+  });
+  expect(git('config', 'remote.origin.url')).toBe(url + '2');
+  expect(git('config', 'remote.origin.tagopt')).toBe('--no-tags');
+  expect(git('config', 'remote.origin.prune')).toBe('true');
+  expect(git('config', 'remote.origin.fetch')).toBe(
+    '+refs/heads/main:refs/remotes/origin/main',
+  );
+  await run(ctx(), {
+    operation: 'removeRemote',
+    name: 'origin',
+    ...(await guard()),
+  });
+  expect(git('remote')).toBe('company.com');
+});
+it('switches with benign ignored files and leaves them intact', async () => {
+  git('branch', 'topic');
+  writeFileSync(join(root, '.git/info/exclude'), 'node_modules/\n.env\n');
+  mkdirSync(join(root, 'node_modules'));
+  writeFileSync(join(root, 'node_modules/dep'), 'modules');
+  writeFileSync(join(root, '.env'), 'secret');
+  await run(ctx(), {
+    operation: 'switchBranch',
+    name: 'topic',
+    ...(await guard()),
+  });
+  expect(git('branch', '--show-current')).toBe('topic');
+  expect(readFileSync(join(root, '.env'), 'utf8')).toBe('secret');
+  expect(readFileSync(join(root, 'node_modules/dep'), 'utf8')).toBe('modules');
+});
+it('checks bare root refs/worktree loose files from a linked worktree', async () => {
+  git('branch', 'wtbranch');
+  const wt = join(home, 'wt-root');
+  git('worktree', 'add', '-q', wt, 'wtbranch');
+  const wtCtx = () => ({ root: wt, signal: new AbortController().signal });
+  const makeInput = async (name: string) => {
+    const snap = await run(wtCtx(), { operation: 'refs' });
+    if (snap.operation !== 'refs') throw new Error();
+    const input: Input = {
+      operation: 'createBranch',
+      name,
+      expectedHead: snap.data.head,
+      refsVersion: snap.data.refsVersion,
+    };
+    return input;
+  };
+  git('-C', wt, 'symbolic-ref', 'refs/worktree', 'refs/heads/root-br');
+  const danglingInput = await makeInput('root-br');
+  await expect(
+    plan(wtCtx(), { phase: 'prepare', input: danglingInput }),
+  ).rejects.toMatchObject({ status: 409 });
+  await expect(run(wtCtx(), danglingInput)).rejects.toMatchObject({
+    status: 409,
+  });
+  git('-C', wt, 'symbolic-ref', 'refs/worktree', 'refs/heads/wtbranch');
+  const liveInput = await makeInput('after-live-root');
+  const prepared = await plan(wtCtx(), { phase: 'prepare', input: liveInput });
+  if (prepared.operation !== 'prepare') throw new Error();
+  await run(wtCtx(), liveInput);
+  const actual = await plan(wtCtx(), { phase: 'actual', input: liveInput });
+  if (actual.operation !== 'actual') throw new Error();
+  expect(actual.data.actual).toEqual(prepared.data.intended);
+  expect(git('branch', '--list', 'root-br')).toBe('');
+});
+it('binds refsVersion and prepare prediction to tag drift', async () => {
+  const stale = await guard();
+  const input: Input = {
+    operation: 'addRemote',
+    name: 'origin',
+    url,
+    ...stale,
+  };
+  git('tag', 'external-tag');
+  await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
+  await expect(plan(ctx(), { phase: 'prepare', input })).rejects.toMatchObject({
+    status: 409,
+  });
+  expect(git('tag', '--list', 'external-tag')).toBe('external-tag');
+  expect(git('remote')).toBe('');
+  const createInput: Input = {
+    operation: 'createBranch',
+    name: 'with-tag',
+    ...(await guard()),
+  };
+  const prepared = await plan(ctx(), { phase: 'prepare', input: createInput });
+  if (prepared.operation !== 'prepare') throw new Error();
+  git('tag', 'second-tag');
+  await expect(run(ctx(), createInput)).rejects.toMatchObject({
+    status: 409,
+  });
+  const fresh = {
+    ...createInput,
+    ...(await guard()),
+  };
+  const p2 = await plan(ctx(), { phase: 'prepare', input: fresh });
+  if (p2.operation !== 'prepare') throw new Error();
+  await run(ctx(), fresh);
+  const a2 = await plan(ctx(), { phase: 'actual', input: fresh });
+  if (a2.operation !== 'actual') throw new Error();
+  expect(a2.data.actual).toEqual(p2.data.intended);
+});
+it('supports multi-value fetch refspecs and preserves them on setRemote', async () => {
+  git('remote', 'add', 'origin', url);
+  git('config', 'remote.origin.url', url);
+  git('remote', 'set-branches', '--add', 'origin', 'next');
+  expect(git('config', '--get-all', 'remote.origin.fetch').split('\n')).toEqual(
+    [
+      '+refs/heads/*:refs/remotes/origin/*',
+      '+refs/heads/next:refs/remotes/origin/next',
+    ],
+  );
+  const input: Input = {
+    operation: 'setRemote',
+    name: 'origin',
+    url: url + '2',
+    ...(await guard()),
+  };
+  const prepared = await plan(ctx(), { phase: 'prepare', input });
+  if (prepared.operation !== 'prepare') throw new Error();
+  await run(ctx(), input);
+  const actual = await plan(ctx(), { phase: 'actual', input });
+  if (actual.operation !== 'actual') throw new Error();
+  expect(actual.data.actual).toEqual(prepared.data.intended);
+  expect(
+    git('config', '--get-all', 'remote.origin.fetch').split('\n'),
+  ).toHaveLength(2);
+  git('config', '--unset-all', 'remote.origin.fetch', 'next');
+  git('remote', 'set-branches', 'origin', '*');
+  git(
+    'config',
+    '--add',
+    'remote.origin.fetch',
+    '+refs/heads/next:refs/remotes/origin/next',
+  );
+  await run(ctx(), {
+    operation: 'removeRemote',
+    name: 'origin',
+    ...(await guard()),
+  });
+  expect(git('remote')).toBe('');
+});
+it('creates a branch over an empty leftover refs directory', async () => {
+  mkdirSync(join(root, '.git/refs/heads/leftover'));
+  const input: Input = {
+    operation: 'createBranch',
+    name: 'leftover',
+    ...(await guard()),
+  };
+  await run(ctx(), input);
+  expect(git('rev-parse', 'refs/heads/leftover')).toBe(
+    git('rev-parse', 'HEAD'),
+  );
+  mkdirSync(join(root, '.git/refs/heads/other'));
+  writeFileSync(
+    join(root, '.git/refs/heads/other/unlisted'),
+    git('rev-parse', 'HEAD'),
+  );
+  await expect(
+    run(ctx(), {
+      operation: 'createBranch',
+      name: 'other/unlisted',
+      ...(await guard()),
+    }),
+  ).rejects.toMatchObject({ status: 409 });
 });
