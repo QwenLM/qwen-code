@@ -2552,6 +2552,23 @@ export function deriveApprovalModeConfig(
   return { config: derived, cleanup: releaseAutoOverride };
 }
 
+/** Track delivery per agent, following registry replacements on /memory refresh. */
+export function createAgentRulesGetter(
+  base: Config,
+  matchRoot?: string,
+): Config['getConditionalRulesRegistry'] {
+  let source: ConditionalRulesRegistry | undefined;
+  let local: ConditionalRulesRegistry | undefined;
+  return () => {
+    const current = base.getConditionalRulesRegistry();
+    if (current !== source) {
+      source = current;
+      local = current && new ConditionalRulesRegistry(current, matchRoot);
+    }
+    return local;
+  };
+}
+
 /**
  * Derives the workspace and optional approval-mode state for one agent.
  */
@@ -2570,6 +2587,11 @@ export function deriveAgentConfig(
     getCwd: () => workingDirectory,
     getWorkingDir: () => workingDirectory,
     getProjectRoot: () => workingDirectory,
+    // A teammate started in the same subdirectory keeps the discovered Git root.
+    getConditionalRulesRegistry: createAgentRulesGetter(
+      base,
+      workingDirectory === base.getTargetDir() ? undefined : workingDirectory,
+    ),
     getPlanFilePath: options.getPlanFilePath,
     getPlanExecutionMode: () => base.getPlanExecutionMode?.(),
     // The in-process agent can dequeue another message as soon as a round ends.
@@ -2615,6 +2637,7 @@ export function deriveWorktreeConfig(
     getCwd: () => worktreePath,
     getWorkingDir: () => worktreePath,
     getProjectRoot: () => worktreePath,
+    getConditionalRulesRegistry: createAgentRulesGetter(base, worktreePath),
     ...(!options.inheritAgentToolSettlement && {
       requiresAgentToolSettlement: () => true,
     }),
