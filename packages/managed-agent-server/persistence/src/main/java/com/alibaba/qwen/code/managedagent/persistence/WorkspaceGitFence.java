@@ -57,6 +57,10 @@ public final class WorkspaceGitFence {
                     || !guard.enabled() || !physicalId.equals(LocalStorageOwners.key(jdbc, tenant, storage))) {
                 throw busy();
             }
+            if (jdbc.queryForList("SELECT 1 FROM ma_storage WHERE physical_id = ? LIMIT 2 FOR UPDATE",
+                    Integer.class, identity(physicalId)).size() != 1) {
+                throw busy();
+            }
             if (jdbc.update("UPDATE ma_storage_owner SET holder_id = ?, maintenance_id = ?, maintenance_generation = ?"
                     + " WHERE physical_id = ? AND tenant_id = ? AND storage_id = ? AND storage_kind = 'LOCAL'"
                     + " AND mount_state = 'READY' AND mount_operation_id IS NULL AND member_count = 0"
@@ -104,10 +108,6 @@ public final class WorkspaceGitFence {
     private void requireIdle(ContextBinding binding, String physical) {
         String tenant = binding.getTenantId();
         String storage = binding.getStorageId();
-        if (jdbc.queryForList("SELECT 1 FROM ma_storage WHERE physical_id = ? LIMIT 2 FOR UPDATE",
-                Integer.class, identity(physical)).size() != 1) {
-            throw busy();
-        }
         // Every new admission takes the owner lock. Current committed reads avoid reversing session/binding locks.
         refuse("SELECT 1 FROM ma_workspace WHERE tenant_id = ? AND storage_id = ? AND workspace_id <> ?"
                 + " AND (workspace_kind <> 'CHILD_GIT' OR child_state IS NULL OR child_state <> 'discarded')",

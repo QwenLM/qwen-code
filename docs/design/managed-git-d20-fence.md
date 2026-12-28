@@ -8,7 +8,7 @@ A session idle check cannot exclude later dispatch on a reused binding. Linked c
 
 ## Ownership and transactions
 
-`WorkspaceGitFence` takes the tenant domain and exclusive LOCAL owner in a fresh READ COMMITTED transaction. Require an active created root, one registered alias, a ready empty owner, no competing maintenance, active turns, runtime sessions, mounts, unfinished tools or control work. Verify the root and checkout identities and reconcile real worktree entries against verified READY plans for the selected common directory. Other repositories under the root have separate inventories but share exclusion.
+`WorkspaceGitFence` takes the tenant domain and exclusive LOCAL owner in a fresh READ COMMITTED transaction. Require an active created root, one registered alias, a ready empty owner, no competing maintenance, active turns, runtime sessions, mounts, unfinished tools or control work. Verify the root and checkout identities and reconcile real worktree entries against verified READY plans for the selected common directory. Other repositories under the root have separate inventories but share exclusion. Acquire locks all `ma_storage` alias rows of the physical storage before updating `ma_storage_owner`, matching reverse admission order (`ma_storage` then owner).
 
 `StorageOwnerMembership.gitHolder` binds context digest, physical root, common directory, checkout, operation, generation and random execution in order. Start and settlement callbacks commit with acquire and exact release respectively. Exceptions roll back; generic maintenance cannot release this holder. D21 must independently check authority and revalidate the held target.
 
