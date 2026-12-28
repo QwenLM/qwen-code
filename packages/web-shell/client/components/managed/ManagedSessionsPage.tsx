@@ -134,7 +134,10 @@ import {
 } from './managed-sidebar-bridge';
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
-import { resolveManagedGitSession } from './managed-git-session';
+import {
+  mergeManagedGitCatalog,
+  resolveManagedGitSession,
+} from './managed-git-session';
 import { useManagedGitDialog } from './use-managed-git-dialog';
 import {
   ManagedStandaloneWorkspaceBinding,
@@ -803,16 +806,7 @@ function ManagedSessionsContent({
   const recordGitPage = useCallback(
     (rows: ManagedAgentSessionSummary[]) => {
       if (!provider.workspaceGit?.inspectWorkspaceGit) return;
-      setGitCatalog((previous) => {
-        let next: Map<string, ManagedAgentSessionSummary> | undefined;
-        for (const row of rows) {
-          const prev = (next ?? previous).get(row.sessionId);
-          if (prev && prev.updatedAt > row.updatedAt) continue;
-          next ??= new Map(previous);
-          next.set(row.sessionId, row);
-        }
-        return next ?? previous;
-      });
+      setGitCatalog((previous) => mergeManagedGitCatalog(previous, rows));
     },
     [provider],
   );
@@ -3593,10 +3587,7 @@ function ManagedSessionsContent({
                 renderSessionActions={(session) =>
                   sessionActions(session, true)
                 }
-                onSessionsChange={(rows) => {
-                  setArchivedSummaries(rows);
-                  recordGitPage(rows);
-                }}
+                onSessionsChange={setArchivedSummaries}
                 onStatusChange={onArchivedSessionsStatusChange}
               />
             </ManagedSheetContext.Provider>

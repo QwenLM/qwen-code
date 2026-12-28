@@ -6,6 +6,20 @@
 
 import type { ManagedAgentSessionSummary } from './managed-agent-provider';
 
+export function mergeManagedGitCatalog(
+  previous: Map<string, ManagedAgentSessionSummary>,
+  rows: ManagedAgentSessionSummary[],
+) {
+  let next: Map<string, ManagedAgentSessionSummary> | undefined;
+  for (const row of rows) {
+    const prev = (next ?? previous).get(row.sessionId);
+    if (prev === row || (prev && prev.updatedAt > row.updatedAt)) continue;
+    next ??= new Map(previous);
+    next.set(row.sessionId, row);
+  }
+  return next ?? previous;
+}
+
 export function resolveManagedGitSession(
   target: ManagedAgentSessionSummary | undefined,
   listed: ManagedAgentSessionSummary | undefined,
