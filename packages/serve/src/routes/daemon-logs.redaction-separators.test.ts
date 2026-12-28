@@ -682,4 +682,66 @@ describe('daemon log redaction separator rounds', () => {
     expect(redacted).toContain('cookie: [REDACTED]');
     expect(redacted).toContain('set-cookie: [REDACTED]');
   });
+
+  it('redacts round-93 double-quote marker tails while preserving closing quotes', () => {
+    const redacted = redactDaemonLogText(
+      [
+        `password: [REDACTED]"dquotePasswordSecret`,
+        `password: [REDACTED]""dquoteTwicePasswordSecret`,
+        `password: [REDACTED]"dquoteQuotedPasswordSecret" status=200`,
+        `password: [REDACTED] "dquoteSpaceQuotedSecret`,
+        `passwd: [REDACTED]"dquotePasswdSecret`,
+        `pwd: [REDACTED]"dquotePwdSecret`,
+        `secret: [REDACTED]"dquoteSecretSecret`,
+        `token: [REDACTED]"dquoteTokenSecret`,
+        `apiKey: [REDACTED]"dquoteApiKeySecret`,
+        `api_key: [REDACTED]"dquoteSnakeApiKeySecret`,
+        `x-api-key: [REDACTED]"dquoteXApiKeySecret`,
+        `client_secret: [REDACTED]"dquoteClientSecretSecret`,
+        `access_token: [REDACTED]"dquoteAccessTokenSecret`,
+        `authorization: [REDACTED]"dquoteAuthorizationSecret`,
+        String.raw`{"headers":"Cookie: [REDACTED]"}`,
+        String.raw`{"headers":"Cookie: [REDACTED]"}"status":502}`,
+        String.raw`{"headers":"Cookie: [REDACTED]"]"status":502}`,
+        String.raw`[{"headers":"Cookie: [REDACTED]"},{"host":"a.example"}]`,
+        String.raw`authorization="[REDACTED]"http://example.com status=200`,
+        String.raw`message="failed authorization: [REDACTED]" status=200`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'dquotePasswordSecret',
+      'dquoteTwicePasswordSecret',
+      'dquoteQuotedPasswordSecret',
+      'dquoteSpaceQuotedSecret',
+      'dquotePasswdSecret',
+      'dquotePwdSecret',
+      'dquoteSecretSecret',
+      'dquoteTokenSecret',
+      'dquoteApiKeySecret',
+      'dquoteSnakeApiKeySecret',
+      'dquoteXApiKeySecret',
+      'dquoteClientSecretSecret',
+      'dquoteAccessTokenSecret',
+      'dquoteAuthorizationSecret',
+    ]) {
+      expect(redacted).not.toContain(secret);
+    }
+    expect(redacted).toContain(String.raw`{"headers":"Cookie: [REDACTED]"}`);
+    expect(redacted).toContain(
+      String.raw`{"headers":"Cookie: [REDACTED]"}"status":502}`,
+    );
+    expect(redacted).toContain(
+      String.raw`{"headers":"Cookie: [REDACTED]"]"status":502}`,
+    );
+    expect(redacted).toContain(
+      String.raw`[{"headers":"Cookie: [REDACTED]"},{"host":"a.example"}]`,
+    );
+    expect(redacted).toContain(
+      String.raw`authorization="[REDACTED]"http://example.com status=200`,
+    );
+    expect(redacted).toContain(
+      String.raw`message="failed authorization: [REDACTED]" status=200`,
+    );
+    expect(redacted).toContain('password: [REDACTED]');
+  });
 });

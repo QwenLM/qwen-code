@@ -863,6 +863,10 @@ describe('daemon log route redaction matrix', () => {
       `proxy-authorization: [REDACTED]\trouteTabProxyAuthorizationMarkerSecret`,
       `cookie: [REDACTED]\u000brouteBareCookieMarkerSecret`,
       `set-cookie: [REDACTED]\u2003routeBareSetCookieMarkerSecret`,
+      `password: [REDACTED]"routeDquotePasswordMarkerSecret`,
+      `token: [REDACTED]"routeDquoteTokenMarkerSecret`,
+      `password: [REDACTED]""routeTwiceDquotePasswordMarkerSecret`,
+      `authorization: [REDACTED]"routeDquoteAuthMarkerSecret`,
     ];
     await fs.writeFile(
       logPath,
@@ -1043,6 +1047,10 @@ describe('daemon log route redaction matrix', () => {
       'routeTabProxyAuthorizationMarkerSecret',
       'routeBareCookieMarkerSecret',
       'routeBareSetCookieMarkerSecret',
+      'routeDquotePasswordMarkerSecret',
+      'routeDquoteTokenMarkerSecret',
+      'routeTwiceDquotePasswordMarkerSecret',
+      'routeDquoteAuthMarkerSecret',
       'dop_v1_' + '0123456789abcdef'.repeat(4),
     ]) {
       expect(combined).not.toContain(secret);

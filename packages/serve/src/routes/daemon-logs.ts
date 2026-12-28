@@ -2783,6 +2783,13 @@ function isRedactedMarkerDelimiter(
     const next = line[index + 1];
     return next === undefined || /\s/.test(next);
   }
+  if (ch === '"') {
+    // A double quote closes a marker tail before whitespace, EOL, or a
+    // structural delimiter; an opening quote must not terminate the tail
+    // (e.g. password: [REDACTED]"secret).
+    const next = line[index + 1];
+    return next === undefined || /[\s,;})\].:!?\x5b]/.test(next);
+  }
   return /\s/.test(ch) || ',;})]"'.includes(ch) || ch === ']';
 }
 
