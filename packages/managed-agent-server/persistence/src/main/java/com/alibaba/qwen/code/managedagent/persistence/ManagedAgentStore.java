@@ -576,28 +576,26 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     @Override
     @Transactional
-    public WebShellModelChangeResult changeSessionModel(String tenantId, String actorId,
-            String sessionId, String key, String digest, String modelId, long expectedRevision,
-            boolean supported) {
-        return changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision,
-                supported, null, false);
+    public WebShellModelChangeResult changeSessionModel(String tenantId, String actorId, String sessionId, String key, String digest, String modelId, long expectedRevision, boolean supported) {
+        return changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision, supported, null, false, false);
     }
 
     @Override
     @Transactional
-    public WebShellModelChangeResult changeSessionModel(String tenantId, String actorId,
-            String sessionId, String key, String digest, String modelId, long expectedRevision,
-            boolean supported, String reasoningEffort, boolean reasoningEffortSupported) {
-        return sessionPolicies.changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision, supported, reasoningEffort, reasoningEffortSupported);
+    public WebShellModelChangeResult changeSessionModel(String tenantId, String actorId, String sessionId, String key, String digest, String modelId, long expectedRevision, boolean supported, String reasoningEffort, boolean reasoningEffortSupported) {
+        return changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision, supported, reasoningEffort, reasoningEffortSupported, false);
     }
 
     @Override
     @Transactional
-    public WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId,
-            String sessionId, String key, String digest, String mode, long expectedRevision,
-            boolean supported, boolean agentDefinitionSupported) {
-        return sessionPolicies.changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision,
-                supported, agentDefinitionSupported, null, false, false, null, false, false);
+    public WebShellModelChangeResult changeSessionModel(String tenantId, String actorId, String sessionId, String key, String digest, String modelId, long expectedRevision, boolean supported, String reasoningEffort, boolean reasoningEffortSupported, boolean hostModelCatalogSupported) {
+        return sessionPolicies.changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision, supported, reasoningEffort, reasoningEffortSupported, hostModelCatalogSupported);
+    }
+
+    @Override
+    @Transactional
+    public WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId, String sessionId, String key, String digest, String mode, long expectedRevision, boolean supported, boolean agentDefinitionSupported) {
+        return sessionPolicies.changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision, supported, agentDefinitionSupported, null, false, false, null, false, false);
     }
 
     @Override
@@ -676,7 +674,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     public boolean markTurnRecoveryBlocked(String tenantId,
             String sessionId, String turnId, String owner,
             String errorCode, String errorMessage) {
-        return turnExecution.markTurnRecoveryBlocked(tenantId, sessionId, turnId, owner, errorCode, errorMessage);
+        return turnHandOff.markTurnRecoveryBlocked(tenantId, sessionId, turnId, owner, errorCode, errorMessage);
     }
 
     @Override
@@ -695,7 +693,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     @Transactional
     public boolean parkTurnForRuntimeRecovery(String tenantId, String sessionId, String turnId,
             String owner, String message, long recheckDelayMillis) {
-        return turnExecution.parkTurnForRuntimeRecovery(tenantId, sessionId, turnId, owner, message,
+        return turnHandOff.parkTurnForRuntimeRecovery(tenantId, sessionId, turnId, owner, message,
                 recheckDelayMillis);
     }
 

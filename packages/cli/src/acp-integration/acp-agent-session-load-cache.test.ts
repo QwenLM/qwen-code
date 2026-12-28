@@ -37,7 +37,6 @@ function createRealDiskSettings(
     contextWindow?: number;
     visionModel?: string;
     fastModel?: string;
-    env?: Record<string, string>;
     workspaceDir?: string;
   } = {},
 ): {
@@ -58,7 +57,6 @@ function createRealDiskSettings(
     ...(options.visionModel ? { visionModel: options.visionModel } : {}),
   };
   const modelSettings = {
-    ...(options.env ? { env: options.env } : {}),
     model: {
       preferences: {
         [options.modelKey ?? 'qwen-oauth/qwen3-coder-plus']: {
@@ -362,13 +360,16 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
     }
   });
 
-  it('reloads settings when a referenced workspace variable is pending', async () => {
+  it('reloads settings with environment references before applying a workspace .env', async () => {
+    fs.writeFileSync(
+      path.join(workspaceDir, '.env'),
+      'S4_FAST_MODEL=fast-model\n',
+    );
     const { settings } = createRealDiskSettings(tempRoot, {
       workspaceDir,
       modelKey: 'qwen-oauth/qwen3-coder-plus',
       contextWindow: 64000,
       fastModel: '$S4_FAST_MODEL',
-      env: { S4_FAST_MODEL: 'workspace-fast' },
     });
     const atomicReloadSpy = vi
       .spyOn(settings, 'reloadScopesFromDiskAtomically')
@@ -403,8 +404,8 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
         mcpServers: [],
       });
 
-      // The pending workspace env can change the expansion without changing
-      // any settings file. The mocked reload leaves the placeholder intact.
+      // The workspace .env is still pending, so matching file stamps alone
+      // cannot prove that the placeholder will expand to the same value.
       expect(atomicReloadSpy).toHaveBeenCalledTimes(1);
       expect(s1.setFastModel).toHaveBeenCalledWith('$S4_FAST_MODEL');
     } finally {

@@ -670,7 +670,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Change the model selection and optional reasoning effort of a Workspace Session for later Turns, including when the model ID stays unchanged or while a Turn or approval is active. Omitting reasoningEffort clears any previous reasoning effort override back to the model default. Already admitted Turns keep their immutable model and reasoning effort snapshot. Lifecycle, recovery and unsettled context changes remain guarded. The actor-scoped idempotency key replays an earlier completed change before current admission checks; expectedRevision prevents overwriting a concurrent selection. */
+        /** @description Change the model selection and optional reasoning effort of a Workspace Session for later Turns, including when the model ID stays unchanged or while a Turn or approval is active. Omitting reasoningEffort clears any previous reasoning effort override back to the model default. Already admitted Turns keep their immutable model and reasoning effort snapshot. Lifecycle, recovery and unsettled context changes remain guarded. The actor-scoped idempotency key replays an earlier completed change before current admission checks; expectedRevision prevents overwriting a concurrent selection. Selecting an unlisted or actor-unauthorized model returns 400 unsupported_model, and selecting a model requiring host-model-catalog metadata on a Harness without host-model-catalog/1 returns 409 unsupported_feature. */
         post: operations["changeWebShellSessionModel"];
         delete?: never;
         options?: never;
@@ -687,7 +687,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Read the allowed model catalog (including optional supported reasoningEfforts per model) and current model selection (including optional reasoningEffort) of a readable Session. No credentials or provider routes are returned. */
+        /** @description Read the allowedActorIds-filtered model catalog (including optional contextWindowSize and supported reasoningEfforts per model) and current model selection (including optional reasoningEffort) of a readable Session. No credentials or provider routes are returned. */
         post: operations["queryWebShellSessionModels"];
         delete?: never;
         options?: never;
@@ -704,7 +704,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Read effective approval policy options for an Agent in the authenticated tenant. Requires an actor. Does not create a Session or change an existing policy. */
+        /** @description Read effective approval policy options and the caller's allowedActorIds-filtered model catalog (when modelSelectionSupported is true) for an Agent in the authenticated tenant. Requires an actor. Does not create a Session or change an existing policy. */
         post: operations["queryWebShellSessionOptions"];
         delete?: never;
         options?: never;
@@ -993,7 +993,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Admits idle-only context compression without creating a Turn. A trusted Workspace OPERATOR or OWNER is required. Read authorization precedes actor-scoped idempotency replay; replay precedes mutable role, capability, revision and busy checks. Expected compaction revision begins at zero. Returns 409 session_context_busy for active or queued Turns, approvals, unsettled Hooks, recovery or conflicting context operations; 409 compaction_revision_conflict for a stale revision; 409 idempotency_conflict for key reuse with different content. A 202 is durable admission; query the original operation for completion. Unknown acceptance is reconciled from native evidence without blind redelivery. A compressed outcome invalidates the prior context usage until a new main-model observation; noop and failure preserve history and revision. */
+        /** @description Admits idle-only context compression without creating a Turn. A trusted Workspace OPERATOR or OWNER is required. Read authorization precedes actor-scoped idempotency replay; replay precedes mutable role, capability, revision and busy checks. Expected compaction revision begins at zero. Returns 409 session_context_busy for active or queued Turns, approvals, unsettled Hooks, recovery or conflicting context operations; 409 compaction_revision_conflict for a stale revision; 409 idempotency_conflict for key reuse with different content; 409 model_unavailable when the selected catalog model was removed, no longer supports the selected reasoning effort, or the caller is no longer authorized. A 202 is durable admission; query the original operation for completion. Unknown acceptance is reconciled from native evidence without blind redelivery. A compressed outcome invalidates the prior context usage until a new main-model observation; noop and failure preserve history and revision. */
         post: operations["webShellCompressContext"];
         delete?: never;
         options?: never;
@@ -1010,7 +1010,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Creation without a Workspace requires a trusted actor. The new Session is private to that actor, including creation replays. Existing shared Sessions keep tenant-wide access. Maps workspaceId/cwdRelative to public Workspace selection without using environmentId or absolute cwd. Shares G0's opt-in initial file-tool Turn admission with public Session creation: the server-selected profile for the built-in qwen-code agent, and the profile selected by a stored definition's single allowlisted hosted_profile tools entry for a definition-pinned Session. Newly bound qwen-code Sessions, including empty creation, persist hosted-workspace-shell/1 with mandatory default/auto-edit approval when the Shell deployment opt-in is enabled; otherwise they persist hosted-workspace-files/1 with the configured file approval mode. The switch does not override a stored AgentDefinition's compiled profile or approval mode. Public callers cannot select the built-in profile. Any caller holding the OPERATOR role may submit later Turns and rename the Session under the same opt-in, while the Workspace registry row stays ACTIVE and still backs the binding, the actor recorded by the Workspace create command keeps OPERATOR or above, and the Session is active and undeleted and is either a qwen-code Session on the frozen execution profile or pinned to a stored definition; Workspace close follows its separate close capability and lifecycle admission; the same caller may cancel a running Turn (its delivery re-checks no grant it needs survives the cancellation), and the Session's own liveness keeps OPERATOR access even when its Workspace's background-exit observation closes some other bound Session; cancel is always allowed for its own running Turn even outside the Workspace files opt-in. A definition-pinned Session keeps its pinned revision's tool profile, model and instructions for its whole life, and a replay of the create command reuses the original pin; a WebShell Session inherits its Workspace's default Workspace selection when the request omits one. Shell Sessions additionally require the Shell opt-in and valid persisted approval for fresh Turns; disabling only Shell admission preserves original-key replay and accepted approvals and cancellation while Workspace files remain enabled and persisted approval remains valid. Qualified new public Shell Sessions expose agent by default under the public-child deployment switch and runtime/Harness admission; existing Sessions retain their original tool scope. Invalid approval or files-off can refuse attachment. Public Shell close and active delete require lifecycle v2 and reliable original-Worker stop support; archive and unarchive require completed close proof. Fresh Shell sending also requires foregroundShell=true; workspaceTurns alone is not sufficient Shell Turn admission. Manual rename uses the independent rename capability. */
+        /** @description Creation without a Workspace requires a trusted actor. The new Session is private to that actor, including creation replays. Existing shared Sessions keep tenant-wide access. Maps workspaceId/cwdRelative to public Workspace selection without using environmentId or absolute cwd. Shares G0's opt-in initial file-tool Turn admission with public Session creation: the server-selected profile for the built-in qwen-code agent, and the profile selected by a stored definition's single allowlisted hosted_profile tools entry for a definition-pinned Session. Newly bound qwen-code Sessions, including empty creation, persist hosted-workspace-shell/1 with mandatory default/auto-edit approval when the Shell deployment opt-in is enabled; otherwise they persist hosted-workspace-files/1 with the configured file approval mode. The switch does not override a stored AgentDefinition's compiled profile or approval mode. Public callers cannot select the built-in profile. Any caller holding the OPERATOR role may submit later Turns and rename the Session under the same opt-in, while the Workspace registry row stays ACTIVE and still backs the binding, the actor recorded by the Workspace create command keeps OPERATOR or above, and the Session is active and undeleted and is either a qwen-code Session on the frozen execution profile or pinned to a stored definition; Workspace close follows its separate close capability and lifecycle admission; the same caller may cancel a running Turn (its delivery re-checks no grant it needs survives the cancellation), and the Session's own liveness keeps OPERATOR access even when its Workspace's background-exit observation closes some other bound Session; cancel is always allowed for its own running Turn even outside the Workspace files opt-in. A definition-pinned Session keeps its pinned revision's tool profile, model and instructions for its whole life, and a replay of the create command reuses the original pin; a WebShell Session inherits its Workspace's default Workspace selection when the request omits one. Shell Sessions additionally require the Shell opt-in and valid persisted approval for fresh Turns; disabling only Shell admission preserves original-key replay and accepted approvals and cancellation while Workspace files remain enabled and persisted approval remains valid. Qualified new public Shell Sessions expose agent by default under the public-child deployment switch and runtime/Harness admission; existing Sessions retain their original tool scope. Invalid approval or files-off can refuse attachment. Public Shell close and active delete require lifecycle v2 and reliable original-Worker stop support; archive and unarchive require completed close proof. Fresh Shell sending also requires foregroundShell=true; workspaceTurns alone is not sufficient Shell Turn admission. Manual rename uses the independent rename capability. Selecting a catalog model that is unlisted or unauthorized for the caller returns 400 unsupported_model, and selecting a model requiring host-model-catalog metadata on a Harness without host-model-catalog/1 returns 409 unsupported_feature. */
         post: operations["webShellCreateSession"];
         delete?: never;
         options?: never;
@@ -1509,7 +1509,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Admits the command durably and returns its operation identity, admission stage and delivery state. Replaying the same idempotency key returns the original command operation. Existing Session and actor authorization checks apply. */
+        /** @description Admits the command durably and returns its operation identity, admission stage and delivery state. Replaying the same idempotency key returns the original command operation. Existing Session and actor authorization checks apply. For catalog-backed Sessions, Turn admission re-validates the Session's selected model and reasoning effort against the current tenant model catalog under the Session lock and returns 409 model_unavailable when the selected model was removed, no longer supports the selected reasoning effort, or the submitting actor is no longer authorized. */
         post: operations["webShellSubmitTurn"];
         delete?: never;
         options?: never;
@@ -4530,7 +4530,7 @@ export interface components {
             cursor?: string | null;
             limit?: number | null;
         };
-        /** @description A committed event, replayed with the versions and identity it was accepted with. A stream.reconciled event is the exception: it means that Harness recovery retracted earlier deltas of its Turn, which now have empty text and no itemId or contentPartId, and that later deltas may name other Parts. Reload the transcript and resume after its lastSequence. */
+        /** @description A committed event, replayed with the versions and identity it was accepted with. A stream.reconciled event is the exception: it means that Harness recovery retracted earlier deltas of its Turn, which now have empty text and no itemId or contentPartId, and that later deltas may name other Parts. Reload the transcript and resume after its lastSequence. A turn.recovery_blocked event means that the Turn stopped and waits for recovery. It is not terminal, and data.code is the errorCode of the Turn at that point. It is sent once for a block, not again for each recheck that finds the same block. A later event of the Turn other than stream.reconciled shows that the Turn went on or, if terminal, that it ended. The Session recovery query gives the current state and the allowed actions. */
         WebShellEvent: {
             /** @default 1 */
             schemaVersion?: number;
@@ -4785,6 +4785,8 @@ export interface components {
         WebShellModelOption: {
             modelId: string;
             label: string;
+            /** @description Optional context window capacity in tokens advertised by the host model catalog. */
+            contextWindowSize?: number;
             /** @description Optional reasoning effort tiers supported by this catalog model. Omitted when the model does not advertise reasoning effort selection. */
             reasoningEfforts?: ("low" | "medium" | "high" | "xhigh" | "max")[];
         };
@@ -4806,6 +4808,8 @@ export interface components {
         };
         /** @description At most one requested Hosted approval per Turn. allow and deny are stable option IDs. A requested native-tool Action may carry a bounded input preview when the producer supplies an input reference. Version 1 Actions and unavailable inputs omit it. Public timestamps are milliseconds, as recorded by the Harness. Decision receipts are opaque product IDs. */
         WebShellPermissionAction: {
+            /** @description Only true suggests inline Inbox controls. Otherwise open the Session. This is not authorization; respond checks the caller at submission. */
+            inboxResponseEligible?: boolean;
             actionId: string;
             /** Format: uuid */
             sessionId: string;
@@ -4913,6 +4917,8 @@ export interface components {
             } | components["schemas"]["WebShellPrPreviewCi"];
         };
         WebShellQuestionAction: {
+            /** @description Only true suggests inline Inbox controls. Otherwise open the Session. This is not authorization; respond checks the caller at submission. */
+            inboxResponseEligible?: boolean;
             actionId: string;
             /** Format: uuid */
             sessionId: string;
@@ -5229,6 +5235,8 @@ export interface components {
             modelSelectionSupported?: boolean;
             /** @description Optional capability for reasoningEffort on Workspace creation and model selection. Missing means false. */
             reasoningEffortSupported?: boolean;
+            /** @description Authorized catalog models available when creating a Workspace Session for this Agent. */
+            models?: components["schemas"]["WebShellModelOption"][];
             /** @description Optional deployment capability; missing means false. Requires a compatible Harness and durable Session Store. */
             skillsSupported?: boolean;
         };

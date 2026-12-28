@@ -207,6 +207,7 @@ export interface QueuedPrompt {
   midTurnState?: 'submitting' | 'queued';
   midTurnMessageId?: string;
   midTurnFailedAction?: 'delete' | 'edit';
+  sendNowState?: 'sending' | 'requested';
   isInserting?: boolean;
   isEditing?: boolean;
   isRemoving?: boolean;
@@ -276,10 +277,18 @@ export function QueuedPromptDisplay({
   );
   const first = queued[0];
   const sendAll = queued.length > 1;
+  const sendingNow =
+    canSendMidTurnNow &&
+    queued.some((prompt) => prompt.sendNowState === 'sending');
+  const sendNowPending =
+    canSendMidTurnNow &&
+    !sendingNow &&
+    queued.some((prompt) => prompt.sendNowState === 'requested');
   const queueBusy =
     pendingAction !== null && pendingAction.sessionId === first?.sessionId;
   const actionDisabled =
     queueBusy ||
+    sendingNow ||
     queued.some(
       (prompt) =>
         prompt.isEditing ||
@@ -345,6 +354,9 @@ export function QueuedPromptDisplay({
   const cancelDrag = (event: PointerEvent<HTMLDivElement>) => {
     if (drag?.pointerId === event.pointerId) setDrag(null);
   };
+  const sendButtonLabel = sendingNow
+    ? t('queue.sendingNow')
+    : t(sendAll ? 'queue.sendAll' : 'queue.sendNow');
   const sendButton =
     canMutateMidTurn && canSendMidTurnNow && onSendNow && first ? (
       <button
@@ -352,17 +364,21 @@ export function QueuedPromptDisplay({
         className={styles.queuedPromptAction}
         onClick={() => runAction(first, () => onSendNow(first.id))}
         disabled={actionDisabled}
-        aria-label={t(sendAll ? 'queue.sendAll' : 'queue.sendNow')}
+        aria-label={sendButtonLabel}
         title={
           actionDisabled ? t('queue.submittingDisabled') : t('queue.sendNowTip')
         }
       >
-        <span
-          className={styles.queuedPromptActionIcon}
-          style={cssUrlVar('--queued-icon-url', sendNowIconUrl)}
-          aria-hidden="true"
-        />
-        {t(sendAll ? 'queue.sendAll' : 'queue.sendNow')}
+        {sendingNow ? (
+          <span className={styles.queuedPromptSpinner} aria-hidden="true" />
+        ) : (
+          <span
+            className={styles.queuedPromptActionIcon}
+            style={cssUrlVar('--queued-icon-url', sendNowIconUrl)}
+            aria-hidden="true"
+          />
+        )}
+        {sendButtonLabel}
       </button>
     ) : null;
   const latestPrompt = prompts[prompts.length - 1];
@@ -688,6 +704,16 @@ export function QueuedPromptDisplay({
           </div>
         );
       })}
+      {sendNowPending && (
+        <div
+          className={styles.queuedPromptNotice}
+          data-web-shell-send-now-pending=""
+          role="status"
+        >
+          <span className={styles.queuedPromptSpinner} aria-hidden="true" />
+          <span>{t('queue.sendNowPending')}</span>
+        </div>
+      )}
       {shellCommands.map((queued) => (
         <div
           key={`shell-${queued.id}`}
