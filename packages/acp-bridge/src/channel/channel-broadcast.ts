@@ -273,6 +273,7 @@ export async function fanOutWorkspaceCommandToShards<
             return 'accepted compiled index reload while primary shard did not';
           }
           if (
+            params?.['restorePrevious'] !== true &&
             typeof primaryResult['rev'] === 'string' &&
             value['rev'] !== primaryResult['rev']
           ) {

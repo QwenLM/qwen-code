@@ -245,30 +245,21 @@ export function registerCompiledIndexControlRoutes(
           const nextCompiledIndexPath = nextSnapshot.resolvedIndexPath;
           const previousSnapshot = catalog.getSnapshot();
           const previousRev = previousSnapshot?.rev ?? activeState?.rev;
-          const previousCompiledIndexPath = activeState?.path;
-          const previousResolvedIndexPath = previousSnapshot?.resolvedIndexPath;
-          const rollbackPath =
-            previousResolvedIndexPath ?? previousCompiledIndexPath;
-          // When a mutable regular file is overwritten in place, rollbackPath
-          // equals nextCompiledIndexPath and now holds the failing revision;
-          // ask touched children to restore their in-memory prior snapshot.
-          const canRollbackByPath =
-            rollbackPath !== undefined &&
-            rollbackPath !== nextCompiledIndexPath;
-          const rollbackPayload = canRollbackByPath
-            ? { compiledIndexPath: rollbackPath }
-            : { restorePrevious: true };
           const notified = new Set<WorkspaceRuntime>();
           const touched: WorkspaceRuntime[] = [];
           let firstFailure: unknown;
 
+          // Always restore each child's own in-memory prior snapshot rather
+          // than re-reading the daemon's global previous path: the old index
+          // file may already have been pruned from disk, and a child explicitly
+          // bound to a custom index X must restore X rather than global A.
           const rollbackTouched = async (): Promise<void> => {
             if (touched.length === 0) return;
             const results = await Promise.allSettled(
               touched.map((runtime) =>
                 runtime.bridge.invokeWorkspaceCommand(
                   SERVE_CONTROL_EXT_METHODS.compiledIndexReload,
-                  rollbackPayload,
+                  { restorePrevious: true },
                 ),
               ),
             );
@@ -292,18 +283,17 @@ export function registerCompiledIndexControlRoutes(
                   `qwen serve: POST /qwen/control/compiled-index/reload rollback was not accepted by ${runtime.workspaceCwd}`,
                 );
               } else if (
-                !canRollbackByPath &&
                 (outcome.value as { restored?: unknown }).restored === false
               ) {
                 reportDiagnostic(
                   `qwen serve: POST /qwen/control/compiled-index/reload rollback had no previous compiled index snapshot on ${runtime.workspaceCwd}`,
                 );
               } else if (
-                previousRev !== undefined &&
-                (outcome.value as { rev?: unknown }).rev !== previousRev
+                previousRev !== nextSnapshot.rev &&
+                (outcome.value as { rev?: unknown }).rev === nextSnapshot.rev
               ) {
                 reportDiagnostic(
-                  `qwen serve: POST /qwen/control/compiled-index/reload rollback restored compiled index rev ${String((outcome.value as { rev?: unknown }).rev)} instead of ${previousRev} for ${runtime.workspaceCwd}`,
+                  `qwen serve: POST /qwen/control/compiled-index/reload rollback left compiled index on failing rev ${nextSnapshot.rev} for ${runtime.workspaceCwd}`,
                 );
               }
             }

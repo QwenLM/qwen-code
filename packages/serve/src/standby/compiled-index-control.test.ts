@@ -23,6 +23,10 @@ import type { AcpChannel } from '@qwen-code/acp-bridge/channel';
 import { createInMemoryChannel } from '@qwen-code/acp-bridge/inMemoryChannel';
 import type { StandbyChannelPool } from '@qwen-code/acp-bridge/standbyChannelPool';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
+import {
+  SharedCompiledExtensionCatalog,
+  type CompiledExtensionCatalogSnapshot,
+} from '@qwen-code/qwen-code-core/extension/compiled-extension-catalog.js';
 import { createAcpSessionBridge } from '../acp-session-bridge.js';
 import { AUTHENTICATED_REQUEST } from '../auth.js';
 import { tagListener } from '../local-control/listener-identity.js';
@@ -205,13 +209,21 @@ describe('POST /qwen/control/compiled-index/reload', () => {
         ? (JSON.parse(fs.readFileSync(f, 'utf8')) as { rev?: string }).rev
         : undefined;
     };
-    setInv(
-      liveA!,
-      async (m, p) => (
-        callsA.push({ m, p }),
-        { accepted: true, rev: revFor(p) }
-      ),
-    );
+    let liveACurRev: string | undefined;
+    let liveAPrevRev: string | undefined;
+    setInv(liveA!, async (m, p) => {
+      callsA.push({ m, p });
+      if ((p as { restorePrevious?: boolean })?.restorePrevious === true) {
+        const restored = liveAPrevRev;
+        liveACurRev = restored;
+        liveAPrevRev = undefined;
+        return { accepted: true, restored: true, rev: restored };
+      }
+      const nextRev = revFor(p);
+      liveAPrevRev = liveACurRev;
+      liveACurRev = nextRev;
+      return { accepted: true, rev: nextRev };
+    });
     setInv(liveB!, async (_m, p) => {
       if (failB) throw Object.assign(new Error('bad'), { code: -32602 });
       return { accepted: true, rev: revFor(p) };
@@ -268,8 +280,9 @@ describe('POST /qwen/control/compiled-index/reload', () => {
     ]);
     expect(callsA[2]).toEqual({
       m: method,
-      p: { compiledIndexPath: r1.revFile },
+      p: { restorePrevious: true },
     });
+    expect(liveACurRev).toBe('rev1');
 
     const bindDir = makeDir('bind-ws-');
     const pin = { name: 'ext-a', version: '1.0.0', sha256: SHA_1 };
@@ -576,13 +589,34 @@ describe('POST /qwen/control/compiled-index/reload', () => {
         ? (JSON.parse(fs.readFileSync(f, 'utf8')) as { rev?: string }).rev
         : undefined;
     };
+    let goodCurRev: string | undefined;
+    let goodPrevRev: string | undefined;
+    let mismatchCurRev: string | undefined;
+    let mismatchPrevRev: string | undefined;
     setInv(liveGood!, async (m, p) => {
       goodCalls.push({ m, p });
-      return { accepted: true, rev: readRev(p) };
+      if ((p as { restorePrevious?: boolean })?.restorePrevious === true) {
+        const restored = goodPrevRev;
+        goodCurRev = restored;
+        goodPrevRev = undefined;
+        return { accepted: true, restored: true, rev: restored };
+      }
+      const nextRev = readRev(p);
+      goodPrevRev = goodCurRev;
+      goodCurRev = nextRev;
+      return { accepted: true, rev: nextRev };
     });
     setInv(liveMismatch!, async (m, p) => {
       mismatchCalls.push({ m, p });
+      if ((p as { restorePrevious?: boolean })?.restorePrevious === true) {
+        const restored = mismatchPrevRev;
+        mismatchCurRev = restored;
+        mismatchPrevRev = undefined;
+        return { accepted: true, restored: true, rev: restored };
+      }
       const actualRev = readRev(p);
+      mismatchPrevRev = mismatchCurRev;
+      mismatchCurRev = actualRev;
       return {
         accepted: true,
         rev: forceBadRev && actualRev === 'revB' ? 'revA' : actualRev,
@@ -646,15 +680,16 @@ describe('POST /qwen/control/compiled-index/reload', () => {
       false,
       'COMPILED_INDEX_RELOAD_FAILED',
     ]);
-    // Both children (including the rev-mismatch child) must be rolled back to revA's immutable path.
+    // Both children (including the rev-mismatch child) must roll back via restorePrevious.
     expect(goodCalls.slice(1)).toEqual([
       { m: method, p: { compiledIndexPath: rB.revFile } },
-      { m: method, p: { compiledIndexPath: rA.revFile } },
+      { m: method, p: { restorePrevious: true } },
     ]);
     expect(mismatchCalls.slice(1)).toEqual([
       { m: method, p: { compiledIndexPath: rB.revFile } },
-      { m: method, p: { compiledIndexPath: rA.revFile } },
+      { m: method, p: { restorePrevious: true } },
     ]);
+    expect([goodCurRev, mismatchCurRev]).toEqual(['revA', 'revA']);
     expect(handle.getActiveCompiledIndexState()).toEqual({
       path: rA.revFile,
       generation: 1,
@@ -975,11 +1010,125 @@ describe('POST /qwen/control/compiled-index/reload', () => {
       expect(res3.status).toBe(500);
       expect(
         diagnostics.some(
-          (line) => line.includes('rev2') && line.includes('rev1'),
+          (line) => line.includes('rollback') && line.includes('rev2'),
         ),
       ).toBe(true);
     } finally {
       await bridge.shutdown();
     }
+  });
+
+  it('restores prior in-memory snapshots via restorePrevious when old index file is pruned or a child is bound to a custom index', async () => {
+    const fx = makeIndexFixture();
+    const SHA_3 = '3'.repeat(64);
+    const rA = fx.writeRev('revA', SHA_1, false);
+    const rB = fx.writeRev('revB', SHA_2, false);
+    const rX = fx.writeRev('revX', SHA_3, false);
+
+    const makeCatalogChild = (initialPath?: string) => {
+      const cat = new SharedCompiledExtensionCatalog();
+      if (initialPath) cat.reload(initialPath, fx.catalogOptions);
+      let prev: CompiledExtensionCatalogSnapshot | undefined;
+      let hasPrev = false;
+      const calls: Array<Record<string, unknown>> = [];
+      const rt = makeStandbyRuntime(makeDir('child-'), { primary: false });
+      (rt.bridge as unknown as Record<string, unknown>)[
+        'invokeWorkspaceCommand'
+      ] = vi.fn(async (_m: string, raw: unknown) => {
+        const p = raw as Record<string, unknown>;
+        calls.push(p);
+        if (p['restorePrevious'] === true) {
+          if (!hasPrev) return { accepted: true, restored: false };
+          const restored = prev;
+          cat.restoreSnapshot(restored);
+          prev = undefined;
+          hasPrev = false;
+          return {
+            accepted: true,
+            restored: true,
+            ...(restored ? { rev: restored.rev } : {}),
+          };
+        }
+        const prior = cat.getSnapshot();
+        const next = cat.reload(
+          String(p['compiledIndexPath']),
+          fx.catalogOptions,
+        );
+        prev = prior;
+        hasPrev = true;
+        return { accepted: true, rev: next.rev };
+      });
+      return { rt, cat, calls };
+    };
+
+    const childA = makeCatalogChild();
+    const childFail = makeStandbyRuntime(makeDir('child-fail-'), {
+      primary: false,
+    });
+    let shouldFail = false;
+    (childFail.bridge as unknown as Record<string, unknown>)[
+      'invokeWorkspaceCommand'
+    ] = vi.fn(async () => {
+      if (shouldFail) throw new Error('sibling reload failed');
+      return { accepted: true, rev: 'revA' };
+    });
+    await Promise.all([childA.rt.bridge.preheat(), childFail.bridge.preheat()]);
+
+    const diagnostics: string[] = [];
+    const registry = createWorkspaceRegistry([
+      makeStandbyRuntime(makeDir('p-rb-'), { primary: true }),
+      childA.rt,
+      childFail,
+    ]);
+    const app = express()
+      .use(express.json())
+      .use((req: Request, _res, next) => {
+        (req as Request & { [AUTHENTICATED_REQUEST]?: true })[
+          AUTHENTICATED_REQUEST
+        ] = true;
+        next();
+      });
+    registerCompiledIndexControlRoutes(app, {
+      workspaceRegistry: registry,
+      safeBody: (r) => (r.body ?? {}) as Record<string, unknown>,
+      catalogOptions: fx.catalogOptions,
+      onDiagnosticLine: (line) => diagnostics.push(line),
+    });
+
+    // 1. Cross-path A -> B after pruning A.json from disk: rollback restores A from memory.
+    expect(
+      (await postReload(app, { compiledIndexPath: rA.revFile }, '')).status,
+    ).toBe(200);
+    expect(childA.cat.getSnapshot()?.rev).toBe('revA');
+    fs.rmSync(rA.revFile, { force: true });
+    expect(fs.existsSync(rA.revFile)).toBe(false);
+
+    // 2. Child explicitly bound to custom index X (distinct from daemon global active A).
+    const childX = makeCatalogChild(rX.revFile);
+    await childX.rt.bridge.preheat();
+    registry.add(childX.rt);
+    expect(childX.cat.getSnapshot()?.rev).toBe('revX');
+
+    shouldFail = true;
+    const failedB = await postReload(
+      app,
+      { compiledIndexPath: rB.revFile },
+      '',
+    );
+    expect([failedB.status, failedB.body.code]).toEqual([
+      500,
+      'COMPILED_INDEX_RELOAD_FAILED',
+    ]);
+    expect(childA.calls.slice(-2)).toEqual([
+      { compiledIndexPath: rB.revFile },
+      { restorePrevious: true },
+    ]);
+    expect(childX.calls).toEqual([
+      { compiledIndexPath: rB.revFile },
+      { restorePrevious: true },
+    ]);
+    expect(childA.cat.getSnapshot()?.rev).toBe('revA');
+    expect(childX.cat.getSnapshot()?.rev).toBe('revX');
+    expect(diagnostics.some((line) => line.includes('rollback'))).toBe(false);
   });
 });
