@@ -3730,6 +3730,7 @@ async function runQwenServeImpl(
   const workspaceInputs = rawWorkspaces.map((workspace, index) => ({
     raw: workspace,
     cwd: validateAndCanonicalizeWorkspace(workspace),
+    openaiLoggingDir: undefined as string | undefined,
     displayName: undefined as string | undefined,
     removable: index > 0,
     startup: true,
@@ -3906,6 +3907,7 @@ async function runQwenServeImpl(
         workspaceInputs.push({
           raw: storedWorkspace,
           cwd,
+          openaiLoggingDir: undefined,
           displayName,
           removable: true,
           startup: false,
@@ -5468,6 +5470,8 @@ async function runQwenServeImpl(
       return { effectiveEnv, replace };
     };
     const retainHistory = await historyOwners.loadRetainHistory();
+    workspaceInputs[0]!.openaiLoggingDir =
+      runtimeBootSettings?.merged.model?.openAILoggingDir;
     const primarySessionRuntimeBaseDir = resolveSessionRuntimeBaseDir(
       boundWorkspace,
       runtimeBootSettings?.merged.advanced?.runtimeOutputDir,
@@ -7218,6 +7222,8 @@ async function runQwenServeImpl(
           trustSettingsAvailable: secondarySettings !== undefined,
         });
       }
+      workspaceInput.openaiLoggingDir =
+        secondarySettings?.merged.model?.openAILoggingDir;
       const secondaryEnv = createRuntimeEnvMetadata(
         workspaceInput.cwd,
         secondarySettings,
@@ -9124,21 +9130,19 @@ async function runQwenServeImpl(
       buildRuntimeGlobalLayersSnapshot ?? runtimeBootSettings,
       daemonRuntimeBaseEnv,
     );
-    if (backups) {
-      await backups.initialize({
-        core,
-        globalSettings: buildRuntimeGlobalLayersSnapshot ?? runtimeBootSettings,
-        managedRoot: deps.managedLocalWeb?.dataDirectory,
-        conversationsRoot: liveConversationWorkspace.rootPath,
-        openaiLogRoot: opts.openaiLoggingDir,
-        primarySessionRuntimeBaseDir,
-        runtimeEffectiveEnv,
-        boundWorkspace,
-        workspaceInputs,
-        runtimeReady,
-        warn: (message) => daemonLog.warn(message),
-      });
-    }
+    await backups?.initialize({
+      core,
+      globalSettings: buildRuntimeGlobalLayersSnapshot ?? runtimeBootSettings,
+      managedRoot: deps.managedLocalWeb?.dataDirectory,
+      conversationsRoot: liveConversationWorkspace.rootPath,
+      openaiLoggingDir: opts.openaiLoggingDir,
+      primarySessionRuntimeBaseDir,
+      runtimeEffectiveEnv,
+      boundWorkspace,
+      workspaceInputs,
+      runtimeReady,
+      warn: (message) => daemonLog.warn(message),
+    });
     const app = runtime.createServeApp(opts, () => actualPort, {
       readWatchEvidence: watchResult?.reconciler.evidence,
       ...getHostCapabilities(),

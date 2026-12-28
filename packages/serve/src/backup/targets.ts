@@ -28,12 +28,13 @@ interface BackupRoots {
   sessionRoot?: string;
   memoryRoot?: string;
   conversationsRoot?: string;
-  openaiLogRoot?: string;
+  openaiLogRoots?: readonly string[];
 }
 
 export function protectedBackupRoots(roots: BackupRoots): string[] {
-  const paths = new Set<string>();
-  for (const root of Object.values(roots)) {
+  const { openaiLogRoots, ...directories } = roots;
+  const paths = new Set(openaiLogRoots);
+  for (const root of Object.values(directories)) {
     if (root) paths.add(root);
   }
   paths.add(join(roots.memoryRoot ?? roots.runtimeRoot, 'memories'));

@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { GlobalSettingsLayersSnapshot } from '@qwen-code/settings/config/settings.js';
@@ -157,6 +164,33 @@ it('requires sessionRoot to exist when any target enables session collection', a
   expect(mocks.createScheduler).not.toHaveBeenCalled();
 });
 
+it.each(['qwenHome', 'memory', 'session'] as const)(
+  'rejects a regular file as the active %s root before scheduling',
+  async (root) => {
+    const fixture = await makeInput();
+    await rm(fixture[root], { recursive: true });
+    await writeFile(fixture[root], 'not a directory');
+    mocks.loadTargets.mockResolvedValue([{ includeSessions: true }]);
+    const backups = createServeBackups('/cfg', '127.0.0.1', false, false)!;
+    await expect(backups.initialize(fixture.input)).rejects.toThrow(
+      /directory/,
+    );
+    expect(mocks.createScheduler).not.toHaveBeenCalled();
+  },
+);
+
+it('allows an absent runtime without sessions but rejects a file where imported memory would be read', async () => {
+  const { input, session } = await makeInput();
+  await rm(session, { recursive: true });
+  const backups = createServeBackups('/cfg', '127.0.0.1', false, false)!;
+  await backups.initialize(input);
+  await backups.close();
+
+  await writeFile(session, 'file');
+  const retry = createServeBackups('/cfg', '127.0.0.1', false, false)!;
+  await expect(retry.initialize(input)).rejects.toThrow(/directory/);
+});
+
 it('rejects when global settings are unavailable', async () => {
   const { input } = await makeInput({ globalSettings: undefined });
   const backups = createServeBackups('/cfg', '127.0.0.1', false, false)!;
@@ -173,7 +207,7 @@ it('passes all protected roots including managed, conversations, logs and second
   const { input, memory } = await makeInput({
     managedRoot: managed,
     conversationsRoot: conversations,
-    openaiLogRoot: logs,
+    openaiLoggingDir: logs,
   });
   const backups = createServeBackups('/cfg', '127.0.0.1', false, false)!;
   await backups.initialize(input);
@@ -194,8 +228,52 @@ it('passes all protected roots including managed, conversations, logs and second
   expect(mocks.createScheduler.mock.calls[0]![1]).toMatchObject({
     managedRoot: managed,
     conversationsRoot: conversations,
-    openaiLogRoot: logs,
+    openaiLogRoots: [logs],
   });
+  await backups.close();
+});
+
+it.each([undefined, '../override'])(
+  'protects each workspace log directory with CLI override %s',
+  async (override) => {
+    const workspaceInputs = ['one', 'two'].map((name) => ({
+      cwd: path.join(base, name, 'workspace'),
+      openaiLoggingDir: '../logs',
+    }));
+    const { input } = await makeInput({
+      workspaceInputs,
+      openaiLoggingDir: override,
+    });
+    const backups = createServeBackups('/cfg', '127.0.0.1', false, false)!;
+    await backups.initialize(input);
+    const logs = ['one', 'two'].map((name) =>
+      path.join(base, name, override ? 'override' : 'logs'),
+    );
+    expect(mocks.loadTargets.mock.calls[0]![1]).toEqual(
+      expect.arrayContaining(logs),
+    );
+    expect(mocks.createScheduler.mock.calls[0]![1].openaiLogRoots).toEqual(
+      logs,
+    );
+    await backups.close();
+  },
+);
+
+it('ignores a workspace file named logs but protects a linked default log directory', async () => {
+  const { input } = await makeInput();
+  const [first, second] = input.workspaceInputs;
+  const logs = path.join(base, 'logs');
+  await mkdir(first!.cwd);
+  await writeFile(path.join(first!.cwd, 'logs'), 'file');
+  await mkdir(path.join(second!.cwd, 'logs'), { recursive: true });
+  await mkdir(logs);
+  await symlink(logs, path.join(second!.cwd, 'logs', 'openai'), 'dir');
+  const backups = createServeBackups('/cfg', '127.0.0.1', false, false)!;
+  await backups.initialize(input);
+  const roots = mocks.createScheduler.mock.calls[0]![1].openaiLogRoots;
+  expect(await Promise.all(roots.map((dir: string) => realpath(dir)))).toEqual([
+    logs,
+  ]);
   await backups.close();
 });
 

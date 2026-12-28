@@ -210,11 +210,10 @@ function stripBackupConfigArgs(argv: readonly string[]): string[] {
   const result: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
-    if (arg === '--backup-config') {
-      i++;
+    if (/^--(?:backup-config|backupConfig)(?:=|$)/.test(arg)) {
+      if (!arg.includes('=')) i++;
       continue;
     }
-    if (arg.startsWith('--backup-config=')) continue;
     result.push(arg);
   }
   return result;

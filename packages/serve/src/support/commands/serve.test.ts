@@ -757,6 +757,8 @@ describe('serve rate limit env parsing', () => {
     ['', undefined],
     ['--backup-config=/private/config', '/private/config'],
     ['--backup-config /private/config', '/private/config'],
+    ['--backupConfig=/private/config', '/private/config'],
+    ['--backupConfig /private/config', '/private/config'],
   ])(
     'keeps backup paths out of serve options and restart args: %s',
     async (flag, expectedFile) => {
@@ -767,16 +769,17 @@ describe('serve rate limit env parsing', () => {
           ...savedArgv.slice(0, 2),
           'serve',
           ...flag.split(' ').filter(Boolean),
+          '--no-web',
         ];
         mockRunQwenServe.mockResolvedValueOnce({
           url: 'http://127.0.0.1:4170/',
           webShellMounted: false,
         });
-        await startServeHandlerWithArgs(`--no-web ${flag}`);
+        await startServeHandlerWithArgs(`${flag} --no-web`);
         const [options, deps] = mockRunQwenServe.mock.calls.at(-1)!;
         expect(JSON.stringify(options)).not.toContain('/private/config');
         expect(deps).toEqual({
-          updateRestartArgv: ['serve'],
+          updateRestartArgv: ['serve', '--no-web'],
           ...(expectedFile ? { backupConfigFile: expectedFile } : {}),
         });
       } finally {

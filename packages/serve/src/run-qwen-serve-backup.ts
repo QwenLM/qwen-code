@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import type {
   GlobalSettingsLayersSnapshot,
@@ -18,18 +18,22 @@ interface BackupRuntime {
   globalSettings: GlobalSettingsLayersSnapshot | LoadedSettings | undefined;
   managedRoot?: string;
   conversationsRoot: string;
-  openaiLogRoot?: string;
+  openaiLoggingDir?: string;
   primarySessionRuntimeBaseDir: string;
   runtimeEffectiveEnv: NodeJS.ProcessEnv;
   boundWorkspace: string;
-  workspaceInputs: ReadonlyArray<{ cwd: string }>;
+  workspaceInputs: ReadonlyArray<{ cwd: string; openaiLoggingDir?: string }>;
   runtimeReady: Promise<void>;
   warn(message: string): void;
 }
 
 async function canonical(dir: string, required = false): Promise<string> {
   try {
-    return await realpath(dir);
+    const resolved = await realpath(dir);
+    if (!(await lstat(resolved)).isDirectory()) {
+      throw new Error('Expected a backup source directory for --backup-config');
+    }
+    return resolved;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || required)
       throw error;
@@ -60,6 +64,25 @@ export function createServeBackups(
       if (!globalSettings) {
         throw new Error('Cannot determine data roots for --backup-config');
       }
+      const { resolveOpenAILogDir } = await import(
+        '@qwen-code/qwen-code-core/utils/openaiLogger.js'
+      );
+      const openaiLogRoots = new Set<string>();
+      for (const { cwd, openaiLoggingDir } of input.workspaceInputs) {
+        const custom = input.openaiLoggingDir || openaiLoggingDir;
+        const dir = resolveOpenAILogDir(custom, cwd);
+        if (!custom) {
+          // The default lives inside the excluded workspace unless linked.
+          try {
+            await lstat(dir);
+          } catch (error) {
+            const { code } = error as NodeJS.ErrnoException;
+            if (code === 'ENOENT' || code === 'ENOTDIR') continue;
+            throw error;
+          }
+        }
+        openaiLogRoots.add(dir);
+      }
       const sessionRoot = await canonical(input.primarySessionRuntimeBaseDir);
       const roots = {
         qwenHome: await canonical(core.Storage.getGlobalQwenDir(), true),
@@ -68,9 +91,7 @@ export function createServeBackups(
           ? await canonical(input.managedRoot)
           : undefined,
         conversationsRoot: await canonical(input.conversationsRoot),
-        openaiLogRoot: input.openaiLogRoot
-          ? await canonical(input.openaiLogRoot)
-          : undefined,
+        openaiLogRoots: [...openaiLogRoots],
         sessionRoot,
         memoryRoot: await canonical(
           core.getMemoryBaseDir(
@@ -92,7 +113,7 @@ export function createServeBackups(
         ...protectedBackupRoots(roots),
       ]);
       if (targets.some((target) => target.includeSessions)) {
-        roots.sessionRoot = await realpath(roots.sessionRoot);
+        roots.sessionRoot = await canonical(roots.sessionRoot, true);
       }
       scheduler = createBackupScheduler(
         targets,
