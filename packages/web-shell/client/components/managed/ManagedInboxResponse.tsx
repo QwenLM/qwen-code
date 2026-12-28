@@ -275,9 +275,11 @@ export function ManagedInboxResponse({
             <>
               <p role="alert">
                 {t(
-                  question
-                    ? 'managed.question.failed'
-                    : 'managed.approval.failed',
+                  question && state === 'retry' && !retry
+                    ? 'managed.question.retryUnavailable'
+                    : question
+                      ? 'managed.question.failed'
+                      : 'managed.approval.failed',
                 )}
               </p>
               {retry && (

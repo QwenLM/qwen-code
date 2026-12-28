@@ -414,6 +414,8 @@ ${v.url}`
     '各テキスト回答は 8192 文字以内、すべての回答合計は 32 KiB 以内に収めてください。',
   'managed.question.failed':
     '回答を確認できませんでした。同じ回答を再試行するか、更新して状態を確認してください。',
+  'managed.question.retryUnavailable':
+    '元の回答はこのページでは利用できません。セッションを開いて再試行するか状態を確認してください。',
   'managed.question.forbidden':
     'これらの質問に回答できるのは、セッションの所有者またはワークスペースのオペレーターのみです。',
   'managed.approval.failed':

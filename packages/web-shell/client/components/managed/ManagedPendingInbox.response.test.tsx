@@ -406,6 +406,10 @@ it.each(['forbidden', 'unknown', 'accepted', 'remount'])(
       await open();
       expect(button('Try again')).toBeUndefined();
       expect(button('Submit').disabled).toBe(true);
+      expect(document.body.textContent).toContain(
+        'Open the session to retry or check its status.',
+      );
+      expect(document.body.textContent).not.toContain('Retry the same answers');
       await press('Submit');
       expect(respond).toHaveBeenCalledTimes(1);
       return;
@@ -792,6 +796,103 @@ it('keeps a question retry across list refresh and another completed decision', 
   expect(askKeys[0]).toBe(askKeys[1]);
 });
 
+it('keeps retries scoped to each failed question target', async () => {
+  const { render, listPending, respond } = setup();
+  const makeQuestion = (actionId: string, prompt: string) => ({
+    kind: 'question' as const,
+    sessionId: 'owner',
+    actionId,
+    functionCallId: `call-${actionId}`,
+    inputRevision: 1,
+    policyRevision: 'hosted-user-question/1',
+    toolName: 'ask_user_question',
+    inboxResponseEligible: true,
+    expiresAt: action.expiresAt,
+    questions: [
+      {
+        id: 'q1',
+        prompt,
+        multiple: false,
+        required: true,
+        allowText: true,
+        options: [
+          { id: 'q1o1', label: 'Red', description: 'Warm' },
+          { id: 'q1o2', label: 'Blue', description: 'Cool' },
+        ],
+      },
+    ],
+  });
+  listPending.mockImplementation(async () => [
+    structuredClone(makeQuestion('askA', 'First?')),
+    structuredClone(makeQuestion('askB', 'Second?')),
+  ]);
+  let attempts = 0;
+  respond.mockImplementation(async (a, _, options) => {
+    attempts++;
+    if (attempts <= 2) throw Error('offline');
+    const operationId = `op-${a.actionId}-${attempts}`;
+    options.onAccepted?.({ sessionId: 'owner', operationId });
+    options.onSettlement?.({
+      sessionId: 'owner',
+      operationId,
+      status: 'completed',
+      actionResolution: {
+        actionId: a.actionId,
+        outcome: 'decided',
+        receiptId: 'r',
+        decisionReceiptId: 'd',
+      },
+    });
+  });
+  await render();
+  await click('[data-web-shell-pending-inbox]');
+  await click(
+    '[data-web-shell-managed-pending-item="askA"] [data-web-shell-managed-pending-open]',
+  );
+  await press('Red');
+  await press('Submit');
+  await press('back');
+  await click(
+    '[data-web-shell-managed-pending-item="askB"] [data-web-shell-managed-pending-open]',
+  );
+  await press('Blue');
+  await press('Submit');
+  await press('back');
+  await click(
+    '[data-web-shell-managed-pending-item="askA"] [data-web-shell-managed-pending-open]',
+  );
+  await press('Try again');
+  await act(async () => {});
+  await click(
+    '[data-web-shell-managed-pending-item="askB"] [data-web-shell-managed-pending-open]',
+  );
+  await press('Try again');
+  await act(async () => {});
+  expect(respond).toHaveBeenCalledTimes(4);
+  const askA = respond.mock.calls.filter(([a]) => a.actionId === 'askA');
+  const askB = respond.mock.calls.filter(([a]) => a.actionId === 'askB');
+  expect(askA).toHaveLength(2);
+  expect(askB).toHaveLength(2);
+  expect(askA[0]?.[1]).toEqual({
+    kind: 'question',
+    answers: [{ questionId: 'q1', optionIds: ['q1o1'] }],
+  });
+  expect(askA[1]?.[1]).toEqual({
+    kind: 'question',
+    answers: [{ questionId: 'q1', optionIds: ['q1o1'] }],
+  });
+  expect(askB[0]?.[1]).toEqual({
+    kind: 'question',
+    answers: [{ questionId: 'q1', optionIds: ['q1o2'] }],
+  });
+  expect(askB[1]?.[1]).toEqual({
+    kind: 'question',
+    answers: [{ questionId: 'q1', optionIds: ['q1o2'] }],
+  });
+  expect(askA[0]?.[2].idempotencyKey).toBe(askA[1]?.[2].idempotencyKey);
+  expect(askB[0]?.[2].idempotencyKey).toBe(askB[1]?.[2].idempotencyKey);
+});
+
 it('hides the form while retrying a failed target read', async () => {
   const { open, listPending, respond } = setup();
   await open();
@@ -812,10 +913,17 @@ it('hides the form while retrying a failed target read', async () => {
 it('expires an open detail by timer and clears the timer on unmount', async () => {
   const { open } = setup();
   vi.useFakeTimers({ now: Date.now() });
+  const set = vi.spyOn(globalThis, 'setTimeout');
   const clear = vi.spyOn(globalThis, 'clearTimeout');
   try {
     await open();
     expect(button('Yes, allow once')).toBeTruthy();
+    const index = set.mock.calls.findIndex(
+      ([, delay]) =>
+        typeof delay === 'number' && delay > 590000 && delay <= 610000,
+    );
+    expect(index).toBeGreaterThanOrEqual(0);
+    const timerId = set.mock.results[index]?.value;
     await act(async () => {
       vi.advanceTimersByTime(action.expiresAt - Date.now() + 1);
     });
@@ -824,9 +932,10 @@ it('expires an open detail by timer and clears the timer on unmount', async () =
     );
     expect(button('Yes, allow once')).toBeUndefined();
     await act(async () => root.render(null));
-    expect(clear).toHaveBeenCalled();
+    expect(clear).toHaveBeenCalledWith(timerId);
   } finally {
     clear.mockRestore();
+    set.mockRestore();
   }
 });
 
