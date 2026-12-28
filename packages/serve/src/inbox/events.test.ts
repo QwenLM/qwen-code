@@ -171,6 +171,32 @@ describe('InboxEvents', () => {
     );
   });
 
+  it('drops an invalid legacy PR row so a valid observation can bind again', () => {
+    const boundPr = {
+      ...pr,
+      url: 'https://github.com/o/r/pull/7',
+      number: 7,
+    };
+    const inbox = new InboxEvents();
+    const firstOwner = {};
+    inbox.prs('a', 's', [boundPr], firstOwner);
+    const rows = JSON.parse(inbox.serialize()).rows;
+    rows[0].pr = Number.MAX_SAFE_INTEGER + 1;
+    const restored = new InboxEvents(rows);
+    expect(restored.restored).toBe(true);
+    expect(restored.current(visible, restored.highWater)).toEqual([]);
+    const owner = {};
+    restored.prs('a', 's', [boundPr], owner);
+    const [event] = restored.current(visible, restored.highWater);
+    expect(event).toMatchObject({
+      eventNumber: 1,
+      kind: 'pr_attention',
+      summary: 'Pull request needs attention #7',
+    });
+    expect(restored.prBinding(event!, owner)).toEqual(boundPr);
+    expect(restored.livePrAttention()).toHaveLength(1);
+  });
+
   it('ignores an invalid PR report without clearing the existing observation', () => {
     const inbox = new InboxEvents();
     const owner = {};
@@ -680,6 +706,7 @@ describe('daemon sampling', () => {
     seed.issues([issue]);
     const rows = JSON.parse(seed.serialize()).rows;
     rows[0].pr = Number.MAX_SAFE_INTEGER + 1;
+    rows.push({ ...rows[1] });
     await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
     await writeFile(file, JSON.stringify(rows), { mode: 0o600 });
     let inbox = startInbox(registry, root, port, async () => [issue], vi.fn());
@@ -687,12 +714,12 @@ describe('daemon sampling', () => {
       expect(inbox.restored).toBe(true);
       expect(inbox.durable()).toBe(true);
       const stored = JSON.parse(await readFile(file, 'utf8'));
-      expect(stored.rows).toHaveLength(2);
+      expect(stored.rows).toHaveLength(1);
       expect(
         stored.rows
           .map((row: { eventNumber: number }) => row.eventNumber)
           .sort(),
-      ).toEqual([1, 2]);
+      ).toEqual([1]);
       expect(JSON.stringify(stored)).not.toContain(
         String(Number.MAX_SAFE_INTEGER + 1),
       );
@@ -701,7 +728,7 @@ describe('daemon sampling', () => {
           .current()
           .map((e) => e.eventNumber)
           .sort(),
-      ).toEqual([1, 2]);
+      ).toEqual([1]);
     } finally {
       await inbox.stop();
     }
@@ -714,17 +741,23 @@ describe('daemon sampling', () => {
           .current()
           .map((e) => e.eventNumber)
           .sort(),
-      ).toEqual([1, 2]);
+      ).toEqual([1]);
       inbox.observePrs(registry.primary as unknown as WorkspaceRuntime, 's2', [
         {
           ...pr,
           number: 42,
-          url: 'https://example.org/secret/pull/42',
+          url: 'https://github.com/o/r/pull/42',
         },
       ]);
       const added = inbox.current().find((e) => e.sessionId === 's2');
-      expect(added?.eventNumber).toBe(3);
-      expect(inbox.lookup(3)).toEqual(added);
+      expect(added?.eventNumber).toBe(2);
+      expect(added?.summary).toContain('#42');
+      expect(inbox.lookup(2)).toEqual(added);
+      expect(inbox.prBinding(added!)).toMatchObject({
+        number: 42,
+        url: 'https://github.com/o/r/pull/42',
+      });
+      expect(inbox.livePrAttention()).toHaveLength(1);
     } finally {
       unsubscribe();
       await inbox.stop();

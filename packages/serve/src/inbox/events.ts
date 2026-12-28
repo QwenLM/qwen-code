@@ -72,17 +72,6 @@ const snapshot = z.object({
   history: windowRows,
 });
 
-function parseLegacyRow(value: unknown) {
-  const parsed = record.safeParse(value);
-  if (parsed.success) return parsed.data;
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    return undefined;
-  const rest = { ...(value as Record<string, unknown>) };
-  delete rest['pr'];
-  const sanitized = record.safeParse(rest);
-  return sanitized.success ? sanitized.data : undefined;
-}
-
 function project(row: Row, published: number): InboxEvent {
   const {
     id,
@@ -136,11 +125,14 @@ export class InboxEvents {
     let input = saved;
     if (Array.isArray(saved)) {
       if (saved.length > limit) return;
-      const rows: Row[] = [];
+      const byId = new Map<string, z.infer<typeof record>>();
       for (const value of saved) {
-        const row = parseLegacyRow(value);
-        if (row) rows.push({ ...row, eventNumber: rows.length + 1 });
+        const parsed = record.safeParse(value);
+        if (parsed.success) byId.set(parsed.data.id, parsed.data);
       }
+      const rows: Row[] = [];
+      for (const row of byId.values())
+        rows.push({ ...row, eventNumber: rows.length + 1 });
       input = { highWater: rows.length, rows, history: [] };
     }
     const parsed = snapshot.safeParse(input);
