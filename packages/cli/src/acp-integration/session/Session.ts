@@ -6,6 +6,14 @@
 
 import { attachVideoTasks, hasLiveVideoTasks } from './session-video-tasks.js';
 import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
+import { notificationForModel } from './session-notification-delay.js';
+import {
+  type MovedShellMoveState,
+  movedShellReasonForCloseMode,
+  requestMovedShellCancel,
+  type SessionCloseMode,
+  stopMovedShell,
+} from './session-shell-interruptions.js';
 import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
 import type { ChannelSample } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
@@ -704,7 +712,7 @@ interface MovableShell {
   /** Resolves when the shell's tool call settles. */
   settled: Promise<void>;
   settle(): void;
-  move?: { shellId?: string; stopRequested?: true };
+  move?: MovedShellMoveState;
 }
 /** The failure a Goal turn stopped by loop protection pauses with. */
 const GOAL_LOOP_STOP_FAILURE = 'loop detected';
@@ -1514,6 +1522,7 @@ export interface BackgroundNotificationQueueItem {
 }
 
 interface QueuedBackgroundNotification extends BackgroundNotificationQueueItem {
+  enqueuedAt?: number;
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
   recordedBy?: ChatRecordingService;
   turn?: BackgroundNotificationTurn;
@@ -2264,6 +2273,8 @@ export class Session implements SessionContext {
   // on a session whose registries are already unregistered.
   private disposed = false;
   private closing = false;
+  shutdownPrepared = false;
+  private closeMovedShellReason = movedShellReasonForCloseMode();
   private closeAbortReason = SESSION_DISPOSE_ABORT_REASON;
   private historyMutationActive = false;
   private pendingDeletedApiPromptIds: Set<string> | undefined;
@@ -3533,7 +3544,10 @@ export class Session implements SessionContext {
           onRegistered: (shellId) => {
             move.shellId = shellId;
             if (move.stopRequested) {
-              this.config.getBackgroundShellRegistry().requestCancel(shellId);
+              requestMovedShellCancel(
+                this.config.getBackgroundShellRegistry(),
+                move,
+              );
             }
           },
         } satisfies ShellAbortReason);
@@ -3559,10 +3573,11 @@ export class Session implements SessionContext {
   #stopMovedShell(shell: MovableShell | undefined): void {
     const move = shell?.move;
     if (!move || move.stopRequested) return;
-    move.stopRequested = true;
-    if (move.shellId) {
-      this.config.getBackgroundShellRegistry().requestCancel(move.shellId);
-    }
+    stopMovedShell(
+      move,
+      this.closing ? this.closeMovedShellReason : undefined,
+      this.config.getBackgroundShellRegistry(),
+    );
   }
 
   clearActiveTodoPlanRevision(): void {
@@ -4693,7 +4708,7 @@ export class Session implements SessionContext {
     };
   }
 
-  beginClose(cancelReason?: 'user'): () => void {
+  beginClose(cancelReason?: SessionCloseMode): () => void {
     if (this.closing) {
       throw RequestError.invalidParams(
         undefined,
@@ -4701,6 +4716,7 @@ export class Session implements SessionContext {
       );
     }
     this.closing = true;
+    this.closeMovedShellReason = movedShellReasonForCloseMode(cancelReason);
     this.followupAbort?.abort();
     void this.messageEmitter.flushBestEffort();
     this.closeAbortReason =
@@ -4725,6 +4741,7 @@ export class Session implements SessionContext {
       resolveGate();
       if (this.disposed) return;
       this.closing = false;
+      this.closeMovedShellReason = undefined;
       this.closeAbortReason = SESSION_DISPOSE_ABORT_REASON;
       void this.#drainGoalQueue();
       void this.#drainCronQueue();
@@ -4732,11 +4749,13 @@ export class Session implements SessionContext {
     };
   }
 
-  beginCloseIfAvailable(): (() => void) | null {
+  beginCloseIfAvailable(mode?: SessionCloseMode): (() => void) | null {
     if (this.disposed) {
       throw RequestError.invalidParams(undefined, 'Session has been disposed');
     }
-    return this.closing ? null : this.beginClose();
+    if (!this.closing) return this.beginClose(mode);
+    if (mode === 'shutdown') this.closeMovedShellReason = 'daemon_shutdown';
+    return null;
   }
 
   waitForCloseGateToRelease(): Promise<void> {
@@ -4894,6 +4913,7 @@ export class Session implements SessionContext {
         .clearStatusChangeCallback(this.#statusChangeCallback);
       this.#statusChangeCallback = undefined;
     }
+    this.config.getMonitorRegistry().abortAll?.({ notify: false });
     this.config.getMonitorRegistry().setNotificationCallback(undefined);
     if (this.#monitorStatusChangeCallback) {
       this.config
@@ -4902,6 +4922,7 @@ export class Session implements SessionContext {
       this.#monitorStatusChangeCallback = undefined;
     }
     const shellRegistry = this.config.getBackgroundShellRegistry();
+    shellRegistry.abortAll?.('session_dispose');
     shellRegistry.setNotificationCallback(undefined);
     if (this.#shellStatusChangeCallback) {
       shellRegistry.clearStatusChangeCallback(this.#shellStatusChangeCallback);
@@ -11164,6 +11185,7 @@ export class Session implements SessionContext {
   }
 
   #enqueueBackgroundNotification(item: QueuedBackgroundNotification): void {
+    if (['shell', 'agent'].includes(item.kind)) item.enqueuedAt ??= Date.now();
     const backgroundQueue = this.notificationQueue.filter(
       (queued) => queued.kind !== 'peer',
     );
@@ -11197,6 +11219,10 @@ export class Session implements SessionContext {
       }
     }
     this.notificationQueue.push(item);
+    const displayOnlyRecord =
+      this.disposed ||
+      this.shutdownPrepared ||
+      (this.closing && this.closeMovedShellReason !== undefined);
     this.config.getChatRecordingService()?.recordBackgroundTaskCompleted?.({
       displayText: item.displayText,
       backgroundTask: {
@@ -11205,6 +11231,7 @@ export class Session implements SessionContext {
         status: item.status,
         kind: item.kind,
         toolUseId: item.toolUseId,
+        ...(displayOnlyRecord ? { displayOnly: true } : {}),
         ...item.structured,
       },
     });
@@ -11633,7 +11660,7 @@ export class Session implements SessionContext {
           },
         );
       }
-      parts.push({ text: item.modelText });
+      parts.push({ text: notificationForModel(item) });
       await this.#emitBackgroundNotificationDisplay(item);
     }
     if (parts.length > 0) this.#activeWorkChanged();
@@ -12042,7 +12069,9 @@ export class Session implements SessionContext {
             }
             this.pendingExternalAgentContext.delete(`send:${item.taskId}`);
           }
-          const notificationParts: Part[] = [{ text: modelText }];
+          const notificationParts: Part[] = [
+            { text: notificationForModel(item, modelText) },
+          ];
           if (droppedSummary) {
             notificationParts.unshift({ text: droppedSummary.modelText });
           }
