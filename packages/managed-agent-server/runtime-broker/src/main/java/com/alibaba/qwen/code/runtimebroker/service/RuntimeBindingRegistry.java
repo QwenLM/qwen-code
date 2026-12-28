@@ -313,6 +313,9 @@ final class RuntimeBindingRegistry {
         CompletionStage<T> stage;
         try {
             stage = dispatch.get();
+            if (stage == null) {
+                throw new IllegalStateException("operation returned no CompletionStage");
+            }
         } catch (RuntimeException | Error failure) {
             release.run();
             return CompletableFuture.failedFuture(failure);

@@ -357,6 +357,25 @@ class WorkspaceGitFenceTest {
         }
     }
 
+    @Test
+    void nullControlStageReleasesItsRegistration() throws Exception {
+        var scope = new RuntimeScope("tenant", binding.getWorkspaceId(), "1", root.toString(),
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session");
+        RuntimeProvisioner provisioner = request -> CompletableFuture.completedFuture(
+                new RuntimeLease("worker", URI.create("http://127.0.0.1:9"), "test", "lease", 1));
+        var transport = org.mockito.Mockito.mock(RuntimeTransport.class);
+        org.mockito.Mockito.when(transport.mcpDefinitions(org.mockito.Mockito.any())).thenAnswer(inv -> null);
+        var bindings = new JdbcRuntimeBindingRepository(fixture.source, new AesGcmSecretProtector("test", new byte[32]));
+        try (var broker = new RuntimeBrokerService(id -> CompletableFuture.completedFuture(scope), provisioner,
+                transport, bindings, new JdbcRuntimeSessionRepository(fixture.source),
+                new JdbcToolExecutionRepository(fixture.source), "broker", Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+            assertThatThrownBy(() -> broker.mcpDefinitions(session, null).toCompletableFuture().join())
+                    .hasRootCauseMessage("operation returned no CompletionStage");
+            assertThat(controlCount()).isZero();
+            release(acquire());
+        }
+    }
+
     private int controlCount() {
         return jdbc.queryForObject("SELECT COUNT(*) FROM ma_operation_work WHERE physical_id = ?"
                 + " AND work_kind = 'RUNTIME_BINDING' AND state = 'CONTROL_DISPATCH'", Integer.class, physical);
