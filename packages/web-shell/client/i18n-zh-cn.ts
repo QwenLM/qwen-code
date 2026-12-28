@@ -4357,10 +4357,23 @@ export const ZH: Messages = {
     ? {}
     : ({
         'approval.option.executeHere': (v) => `在当前会话执行 · ${v?.mode}`,
+        'approval.option.executeHereShort': '在当前会话执行',
         'approval.planSubSessionFailed':
           '未能确认子会话是否启动。请查看工具结果后再重试。',
         'approval.option.executeInSubSession': (v) =>
           `在新子会话执行（仅带入计划） · ${v?.mode}`,
+        'approval.option.executeInSubSessionShort': '在新子会话执行',
+        'approval.plan.hereDescription':
+          '保留规划上下文，退出计划模式后继续实施',
+        'approval.plan.subSessionDescription':
+          '仅带入本计划，独立上下文执行，不影响父会话',
+        'approval.plan.chooseDestination': '选择执行会话',
+        'approval.plan.chooseMode': '执行审批模式',
+        'approval.plan.chooseModel': '执行模型与思考强度',
+        'approval.plan.switchedToSubSession':
+          '已自动切至「在新子会话执行」，不改父会话模型。',
+        'approval.plan.resetModel': '恢复',
+        'approval.plan.noReasoning': '不支持调节',
       } satisfies Messages)),
   'mode.label.plan': '计划',
   'mode.label.default': '请求批准',
