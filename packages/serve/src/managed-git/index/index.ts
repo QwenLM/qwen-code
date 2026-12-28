@@ -283,7 +283,7 @@ async function worker(
   for (const entry of config) {
     const key = entry.split('\n', 1)[0]!;
     check(
-      /^(?:core\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|autocrlf|eol|hookspath)|extensions\.objectformat|gc\.auto|commit\.gpgsign|remote\..+\.(?:url|fetch)|branch\..+\.(?:remote|merge)|user\.(?:name|email))$/i.test(
+      /^(?:core\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|autocrlf|eol|hookspath|untrackedcache|quotepath)|extensions\.objectformat|gc\.auto|index\.version|feature\.manyfiles|commit\.gpgsign|color\.ui|remote\..+\.(?:url|fetch)|branch\..+\.(?:remote|merge)|user\.(?:name|email))$/i.test(
         key,
       ),
     );
@@ -454,6 +454,8 @@ async function worker(
           )
         : input.files.map((file) => file.path);
     for (const path of paths) {
+      if (input.operation === 'commit' && !pathSchema.safeParse(path).success)
+        continue;
       check(pathSchema.safeParse(path).success && !selected.has(path));
       selected.add(path);
       if (!rows.has(path))

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -11,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { plan, run, type Input } from './index.js';
@@ -94,7 +95,12 @@ posixIt(
     const p = await preview();
     expect(p.data.files.some((row) => row.path === 'crlf.txt')).toBe(true);
     await call({ ...p.guard, operation: 'stage', files: p.select('crlf.txt') });
-    expect(git('ls-files', 'crlf.txt')).toBe('crlf.txt');
+    const stagedBytes = execFileSync('git', ['show', ':crlf.txt'], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { PATH: process.env['PATH'], HOME: devNull },
+    });
+    expect(stagedBytes).toBe('c\r\nd\r\n');
   },
 );
 
@@ -107,8 +113,8 @@ posixIt(
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const args = process.argv.slice(2);
-const r = spawnSync('/usr/bin/git', args, { cwd: process.cwd(), env: process.env, maxBuffer: 64 * 1024 * 1024 });
-if (r.status !== 0) { process.stderr.write(r.stderr); process.exit(r.status ?? 1); }
+const r = spawnSync('/usr/bin/git', args, { cwd: process.cwd(), env: process.env, maxBuffer: 64 * 1024 * 1024, stdio: ['inherit', 'pipe', 'pipe'] });
+if (r.status !== 0) { if (r.stderr) fs.writeSync(2, r.stderr); process.exit(r.status ?? 1); }
 fs.writeSync(1, r.stdout, 0, r.stdout.length);
 if (args.includes('ls-files') && args.includes('-svz')) {
   fs.writeSync(1, Buffer.concat([Buffer.from('H 100644 ${aOid} 0\\tcaf'), Buffer.from([0xe9]), Buffer.from('.txt\\0')]));
@@ -136,6 +142,7 @@ process.exitCode = 0;
         },
       ],
     });
+    expect(git('show', ':a')).toBe('later');
     await expect(
       run(ctx(), {
         ...p0.guard,
@@ -199,16 +206,22 @@ process.exitCode = 0;
 posixIt(
   'R1-4 tolerates overridden hooksPath, gpgSign and gc.auto while still rejecting filters',
   async () => {
+    const marker = path('.git/reference-hook-fired');
     mkdirSync(path('.husky/_'), { recursive: true });
-    write('.husky/_/pre-commit', '#!/bin/sh\nexit 1\n');
-    chmodSync(path('.husky/_/pre-commit'), 0o755);
+    write(
+      '.husky/_/reference-transaction',
+      `#!/bin/sh\nprintf 'hit %s\\n' "$1" >> ${marker}\nexit 0\n`,
+    );
+    chmodSync(path('.husky/_/reference-transaction'), 0o755);
     git('config', 'core.hooksPath', '.husky/_');
     git('config', 'commit.gpgsign', 'true');
     git('config', 'gc.auto', '0');
+    expect(git('config', 'core.hooksPath')).toBe('.husky/_');
     const p = await preview();
     expect(p.data.head).toBe(git('rev-parse', 'HEAD'));
     await call({ ...commit, ...p.guard });
     expect(git('log', '-1', '--format=%s')).toBe(commit.message);
+    expect(existsSync(marker)).toBe(false);
     git('config', 'filter.lfs.clean', 'true');
     await expect(preview()).rejects.toMatchObject({ status: 409 });
   },
@@ -420,15 +433,25 @@ posixIt(
 );
 
 posixIt(
-  'R1-12 proves size budget and 256 path cap with boundary inputs',
+  'R1-12 proves size budget and 256 path cap at exact accept and reject boundaries',
   async () => {
-    writeFileSync(path('huge'), Buffer.alloc(17 * 1024 * 1024, 65));
+    for (let i = 0; i < 255; i++) write(`u${i}`, 'x');
+    const atCap = await preview();
+    expect(atCap.data.files).toHaveLength(256);
+    write('u255', 'x');
     await expect(preview()).rejects.toMatchObject({ status: 409 });
-    rmSync(path('huge'));
-    for (let i = 0; i < 257; i++) write(`u${i}`, 'x');
+    for (let i = 0; i < 256; i++) rmSync(path(`u${i}`));
+
+    writeFileSync(
+      path('exact'),
+      Buffer.alloc(16 * 1024 * 1024 - readFileSync(path('a')).length, 65),
+    );
+    const budgetCap = await preview();
+    expect(budgetCap.data.files.some((row) => row.path === 'exact')).toBe(true);
+    write('one-more-byte', 'x');
     await expect(preview()).rejects.toMatchObject({ status: 409 });
   },
-  20000,
+  30000,
 );
 
 posixIt('R1-12 rejects unmerged stage entries without MERGE_HEAD', async () => {
@@ -539,7 +562,8 @@ posixIt(
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const args = process.argv.slice(2);
-if (args.includes('write-tree') && process.env.GIT_INDEX_FILE && process.env.GIT_INDEX_FILE.includes('g8-')) {
+if (args.includes('write-tree') && process.env.GIT_INDEX_FILE) {
+  fs.appendFileSync('.git/a1-fired', 'fired\\n');
   fs.copyFileSync('.git/forged-index', process.env.GIT_INDEX_FILE);
 }
 const r = spawnSync('/usr/bin/git', args, { cwd: process.cwd(), env: process.env, stdio: 'inherit' });
@@ -547,6 +571,7 @@ process.exit(r.status ?? 1);
 `);
     const result = await run(ctx(wrapper), { ...input, commitTime } as Input);
     if (prep.operation !== 'prepare') throw new Error();
+    expect(readFileSync(path('.git/a1-fired'), 'utf8')).toBe('fired\n');
     expect(result.data.head).toBe(prep.data.intended.head);
     expect(git('rev-parse', 'HEAD^{tree}')).toBe(stagedTree);
   },
@@ -559,14 +584,18 @@ posixIt(
     const p = await preview();
     const wrapper = nodeWrapper(`
 const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
 const args = process.argv.slice(2);
 if (args.includes('update-ref')) {
-  spawnSync('/usr/bin/git', ['symbolic-ref', 'refs/heads/main', 'refs/heads/topic'], { cwd: process.cwd(), env: process.env });
+  const sw = spawnSync('/usr/bin/git', ['symbolic-ref', 'refs/heads/main', 'refs/heads/topic'], { cwd: process.cwd(), env: process.env });
+  if (sw.status !== 0) process.exit(1);
+  fs.writeFileSync('.git/a2-fired', 'swapped');
 }
 const r = spawnSync('/usr/bin/git', args, { cwd: process.cwd(), env: process.env, stdio: 'inherit' });
 process.exit(r.status ?? 1);
 `);
     const result = await run(ctx(wrapper), { ...commit, ...p.guard });
+    expect(readFileSync(path('.git/a2-fired'), 'utf8')).toBe('swapped');
     expect(git('rev-parse', 'refs/heads/topic')).toBe(p.data.head);
     expect(git('rev-parse', 'refs/heads/main')).toBe(result.data.head);
   },
@@ -582,7 +611,7 @@ const { spawnSync } = require('node:child_process');
 const args = process.argv.slice(2);
 const r = spawnSync('/usr/bin/git', args, { cwd: process.cwd(), env: process.env, stdio: 'inherit' });
 if (r.status !== 0) process.exit(r.status ?? 1);
-if (args.includes('write-tree') && process.env.GIT_INDEX_FILE && process.env.GIT_INDEX_FILE.includes('g8-commit-')) {
+if (args.includes('write-tree') && process.env.GIT_INDEX_FILE) {
   fs.writeFileSync('.git/locked-temp', require('path').dirname(process.env.GIT_INDEX_FILE));
   fs.chmodSync(process.env.GIT_INDEX_FILE, 0o444);
   fs.chmodSync(require('path').dirname(process.env.GIT_INDEX_FILE), 0o555);
@@ -652,14 +681,17 @@ process.exit(r.status ?? 1);
 );
 
 posixIt(
-  'parses bare core.filemode boolean syntax as true like git',
+  'parses bare core.filemode boolean syntax overriding an earlier false value',
   async () => {
-    const configPath = path('.git/config');
-    const orig = readFileSync(configPath, 'utf8');
-    writeFileSync(configPath, `${orig}\n[core]\n\tfilemode\n`);
-    expect(git('config', '--bool', 'core.filemode')).toBe('true');
     git('update-index', '--chmod=+x', 'b');
     git('commit', '-qm', 'chmod b');
+    git('config', 'core.filemode', 'false');
+    const configPath = path('.git/config');
+    writeFileSync(
+      configPath,
+      `${readFileSync(configPath, 'utf8')}\n[core]\n\tfilemode\n`,
+    );
+    expect(git('config', '--bool', 'core.filemode')).toBe('true');
     write('b', 'edited\n');
     chmodSync(path('b'), 0o644);
     const p = await preview();
@@ -678,8 +710,8 @@ posixIt(
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const args = process.argv.slice(2);
-const r = spawnSync('/usr/bin/git', args, { cwd: process.cwd(), env: process.env, maxBuffer: 64 * 1024 * 1024 });
-if (r.status !== 0) { process.stderr.write(r.stderr); process.exit(r.status ?? 1); }
+const r = spawnSync('/usr/bin/git', args, { cwd: process.cwd(), env: process.env, maxBuffer: 64 * 1024 * 1024, stdio: ['inherit', 'pipe', 'pipe'] });
+if (r.status !== 0) { if (r.stderr) fs.writeSync(2, r.stderr); process.exit(r.status ?? 1); }
 fs.writeSync(1, r.stdout, 0, r.stdout.length);
 if (args.includes('ls-files') && args.includes('-svz')) {
   let n = 0;
@@ -740,17 +772,141 @@ posixIt(
 );
 
 posixIt(
-  'refuses a symlinked .git/index during private copy without moving main',
+  'rejects a .git/index swapped to a symlink after entry checks without moving main',
   async () => {
     const p = await preview();
-    const realIndex = readFileSync(path('.git/index'));
-    writeFileSync(path('.git/index-real'), realIndex);
-    rmSync(path('.git/index'));
-    symlinkSync('index-real', path('.git/index'));
+    const headBefore = p.data.head;
+    writeFileSync(path('.git/index-copy'), readFileSync(path('.git/index')));
+    const wrapper = nodeWrapper(`
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+const r = spawnSync('/usr/bin/git', args, { cwd: process.cwd(), env: process.env, maxBuffer: 64 * 1024 * 1024 });
+if (r.status !== 0) { process.stderr.write(r.stderr); process.exit(r.status ?? 1); }
+fs.writeSync(1, r.stdout, 0, r.stdout.length);
+if (args.includes('--full-index') && args.includes('diff')) {
+  fs.rmSync('.git/index');
+  fs.symlinkSync('index-copy', '.git/index');
+  fs.writeFileSync('.git/swap-fired', 'yes');
+}
+process.exitCode = 0;
+`);
+    await expect(
+      run(ctx(wrapper), { ...commit, ...p.guard }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(readFileSync(path('.git/swap-fired'), 'utf8')).toBe('yes');
+    expect(lstatSync(path('.git/index')).isSymbolicLink()).toBe(true);
+    expect(git('rev-parse', 'main')).toBe(headBefore);
+  },
+);
+
+posixIt(
+  'pins 100755 staging and filemode=false new-file mode default',
+  async () => {
+    write('run.sh', '#!/bin/sh\necho ok\n');
+    chmodSync(path('run.sh'), 0o755);
+    let p = await preview();
+    await call({ ...p.guard, operation: 'stage', files: p.select('run.sh') });
+    expect(git('ls-files', '-s', 'run.sh')).toMatch(/^100755 /);
+
+    git('config', 'core.filemode', 'false');
+    write('new-exec.sh', '#!/bin/sh\necho new\n');
+    chmodSync(path('new-exec.sh'), 0o755);
+    p = await preview();
+    await call({
+      ...p.guard,
+      operation: 'stage',
+      files: p.select('new-exec.sh'),
+    });
+    expect(git('ls-files', '-s', 'new-exec.sh')).toMatch(/^100644 /);
+  },
+);
+
+posixIt(
+  'actual rejects 409 on lock file and detached HEAD states',
+  async () => {
+    const p = await preview();
+    const input = {
+      ...p.guard,
+      operation: 'stage' as const,
+      files: p.select('a'),
+    };
+    const prep = await plan(ctx(), { phase: 'prepare', input });
+    expect(prep.operation).toBe('prepare');
+    writeFileSync(path('.git/index.lock'), '');
+    await expect(plan(ctx(), { phase: 'actual', input })).rejects.toMatchObject(
+      {
+        status: 409,
+      },
+    );
+    rmSync(path('.git/index.lock'));
+    git('checkout', '--detach', '-q');
+    await expect(plan(ctx(), { phase: 'actual', input })).rejects.toMatchObject(
+      {
+        status: 409,
+      },
+    );
+  },
+);
+
+posixIt(
+  'accepts stage after unrelated unstaged and untracked changes post-preview',
+  async () => {
+    const p = await preview();
+    const versionA = p.select('a')[0]!.version;
+    write('b', 'unrelated unstaged edit\n');
+    write('fresh-untracked', 'new\n');
+    await call({
+      ...p.guard,
+      operation: 'stage',
+      files: [{ path: 'a', version: versionA }],
+    });
+    expect(git('show', ':a')).toBe('later');
+    expect(git('show', ':b')).toBe('keep');
+  },
+);
+
+posixIt(
+  'allows CLI-overridden and index format config keys without touching prepare index',
+  async () => {
+    git('config', 'core.untrackedCache', 'true');
+    git('config', 'core.quotePath', 'true');
+    git('config', 'color.ui', 'always');
+    git('config', 'index.version', '4');
+    git('config', 'feature.manyFiles', 'true');
+    const beforeIndex = readFileSync(path('.git/index'));
+    const p = await preview();
+    const input = {
+      ...p.guard,
+      operation: 'stage' as const,
+      files: p.select('a'),
+    };
+    await plan(ctx(), { phase: 'prepare', input });
+    expect(readFileSync(path('.git/index'))).toEqual(beforeIndex);
+    await call(input);
+    expect(git('show', ':a')).toBe('later');
+  },
+);
+
+posixIt(
+  'keeps hidden staged paths uncommittable while actual still returns a snapshot',
+  async () => {
+    write('tab\tname.txt', 'hidden staged\n');
+    git('add', '--', 'tab\tname.txt');
+    const p = await preview();
+    expect(p.data.stagedPatch).toBe('');
+    expect(p.data.files.some((row) => row.path.includes('tab'))).toBe(false);
     await expect(call({ ...commit, ...p.guard })).rejects.toMatchObject({
       status: 409,
     });
-    expect(git('rev-parse', 'main')).toBe(p.data.head);
-    expect(dirname(path('.git/index'))).toBe(path('.git'));
+    const { commitTime, ...fields } = commit;
+    const act = await plan(ctx(), {
+      phase: 'actual',
+      input: { ...fields, ...p.guard },
+      commitTime,
+    });
+    expect(act.operation).toBe('actual');
+    if (act.operation !== 'actual') throw new Error();
+    expect(act.data.actual.head).toBe(p.data.head);
   },
 );
