@@ -184,6 +184,19 @@ function runnerConfigPaths(command: string, definition: string): string[] {
       `Cannot determine the pairing used by ${unit}. Stop and remove the modified service before disconnecting.`,
     );
   };
+  // The disconnecting shell can override HOME independently of systemd.
+  // CLI-generated absolute paths never need this lookup.
+  const serviceHome = () => {
+    const home = os.userInfo().homedir;
+    if (
+      home !== os.homedir() ||
+      /^\s*(?:EnvironmentFile\s*=|(?:Pass)?Environment\s*=.*\bHOME\b)/m.test(
+        definition,
+      )
+    )
+      refuseAmbiguousConfig();
+    return home;
+  };
   const paths: string[] = [];
   for (const [index, arg] of args.entries()) {
     const value =
@@ -195,15 +208,15 @@ function runnerConfigPaths(command: string, definition: string): string[] {
       .trim()
       .replace(/%%|\$\$|%h|\$\{HOME\}|%[a-zA-Z]|\$(?=[{a-zA-Z_])/g, (token) => {
         if (token === '%%' || token === '$$') return token[0];
-        if (token === '%h' || token === '${HOME}') return os.homedir();
+        if (token === '%h' || token === '${HOME}') return serviceHome();
         return refuseAmbiguousConfig();
       });
-    if (
-      !path.isAbsolute(config) &&
-      /^\s*WorkingDirectory\s*=/m.test(definition)
-    )
-      refuseAmbiguousConfig();
-    paths.push(config);
+    if (path.isAbsolute(config)) {
+      paths.push(config);
+    } else {
+      if (/^\s*WorkingDirectory\s*=/m.test(definition)) refuseAmbiguousConfig();
+      paths.push(`${serviceHome()}/${config}`);
+    }
   }
   // An edited unit may omit --config. The user manager defaults to the
   // user's home and does not inherit overrides from the disconnecting shell.
@@ -216,12 +229,12 @@ function runnerConfigPaths(command: string, definition: string): string[] {
   ) {
     if (
       args.some((arg) => /^\$[A-Za-z_]\w*$/.test(arg)) ||
-      /^\s*(?:EnvironmentFile\s*=|Environment\s*=.*QWEN_PERSONAL_WORKER_CONFIG=)/m.test(
+      /^\s*(?:Pass)?Environment\s*=.*\bQWEN_PERSONAL_WORKER_CONFIG\b/m.test(
         definition,
       )
     )
       refuseAmbiguousConfig();
-    paths.push(defaultPersonalWorkerConfigPath(undefined, {}));
+    paths.push(defaultPersonalWorkerConfigPath(serviceHome(), {}));
   }
   return paths;
 }
@@ -250,10 +263,7 @@ export async function assertRunnerDisconnected(
         line,
       )?.[1];
     if (!command) continue;
-    for (const value of runnerConfigPaths(command, definition)) {
-      const absolute = path.isAbsolute(value)
-        ? value
-        : `${os.homedir()}/${value}`;
+    for (const absolute of runnerConfigPaths(command, definition)) {
       if (
         absolute === configPath ||
         resolvePhysicalConfigPath(absolute) === configPath

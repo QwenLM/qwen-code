@@ -87,6 +87,7 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
       });
   });
   afterEach(async () => {
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
     await fs.rm(root, { recursive: true, force: true });
   });
@@ -281,6 +282,10 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     '--config ${HOME}/.qwen/personal-worker.json',
     '--config .qwen/personal-worker.json',
   ])('recognizes the user service pairing with %j', async (option) => {
+    vi.spyOn(os, 'userInfo').mockReturnValue({
+      ...os.userInfo(),
+      homedir: root,
+    });
     vi.stubEnv('HOME', root);
     vi.stubEnv('QWEN_PERSONAL_WORKER_CONFIG', '/tmp/shell-only.json');
     const config = path.join(
@@ -295,6 +300,11 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
       'runner disable',
     );
     await assertRunnerDisconnected('/tmp/shell-only.json');
+    // A redirected HOME changes the client, not the user manager.
+    vi.stubEnv('HOME', path.join(root, 'other-shell'));
+    await expect(assertRunnerDisconnected(config)).rejects.toThrow(
+      /cannot determine/i,
+    );
     await fs.writeFile(
       file,
       `[Service]\n${command} --config /tmp/other.json\n`,
@@ -353,11 +363,14 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     ['EnvironmentFile=/tmp/runner.env', '--config=${PAIR}'],
     ['WorkingDirectory=/tmp', '--config second.json'],
     ['Environment=QWEN_PERSONAL_WORKER_CONFIG=/tmp/second.json', ''],
+    ['PassEnvironment=QWEN_PERSONAL_WORKER_CONFIG', ''],
+    ['Environment=HOME=/tmp', '--config ${HOME}/second.json'],
     ['EnvironmentFile=/tmp/runner.env', ''],
     ['', '--config %t/second.json'],
   ])(
     'preserves pairings for runtime-dependent settings %s %s',
     async (setting, option) => {
+      vi.stubEnv('HOME', os.userInfo().homedir);
       await manageRunnerService('enable', args);
       await fs.writeFile(
         file,
