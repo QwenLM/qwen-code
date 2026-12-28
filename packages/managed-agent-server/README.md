@@ -257,6 +257,15 @@ structures retain the legacy text fallback; private fields are excluded.
 See the complete design:
 [English](../../docs/design/2026-10-19-managed-inline-tool-details.md) |
 [简体中文](../../docs/design/2026-10-19-managed-inline-tool-details.zh-CN.md).
+Multiple expanded cards in one Session can be queried together through
+`/api/agent/web-shell/v1/tool-details/batch-get` (up to 20 `itemIds` per batch,
+deduplicated within the limit, total response capped at 1 MiB UTF-8 JSON, served
+from one bounded backward history scan of up to 512 transactions and 16 MiB).
+Each entry is keyed by `itemId` with closed status `available`, `unavailable`
+(covering missing records and IDs from another Session without existence leaks),
+or `limit_exceeded`. See
+[English](../../docs/design/2026-12-28-managed-tool-details-batch.md) |
+[简体中文](../../docs/design/2026-12-28-managed-tool-details-batch.zh-CN.md).
 
 ## Tool publication storage
 
@@ -2184,10 +2193,11 @@ guards. If your Hook service is on an internal network, start the Worker with
 that Worker, whoever published it, so limit what the Worker can reach with your
 network policy. `169.254.169.254`, `100.100.100.200` and the known metadata host
 names stay refused. Other metadata addresses are inside the ranges that the switch
-opens, for example the AWS container credentials at `169.254.170.2`, so block those
-in the network policy. A local-process Worker takes the variable from the server
-process and an external Worker from its own environment; an SSH Worker does not
-support it.
+opens, for example the AWS addresses `169.254.170.2` (container credentials) and
+`fd00:ec2::254` (instance metadata), so block those in the network policy. An address
+outside the refused ranges, such as `192.0.0.192` on Oracle Cloud, needs the policy even
+without the switch. A local-process Worker takes the variable from the server process
+and an external Worker from its own environment; an SSH Worker does not support it.
 
 See the linked [English design](../../docs/design/2026-10-24-managed-extension-packages.md)
 and [Chinese design](../../docs/design/2026-10-24-managed-extension-packages.zh-CN.md).
@@ -2215,15 +2225,19 @@ MCP servers of the platform that embeds Managed Agent. Set
 }
 ```
 
+- `target` must be the platform and architecture that the package itself declares. Startup
+  does not compare the two; with a mismatch every new Session is refused.
 - `archive` is an original extension ZIP or tar.gz. `settings` is optional and names a
   JSON object of string values, such as credentials from a Secret. Relative paths start
   at the directory of the list.
 - The server reads the list, the archives and the settings at startup. An invalid list
-  stops startup. A change needs a restart, and changed archive bytes need a new
-  `revision`. It reaches new Sessions only.
+  or a missing archive directory stops startup. A change needs a restart, and changed
+  archive bytes need a new `revision`. It reaches new Sessions only.
 - The caller needs no right to manage extensions and cannot leave the packages out. The
-  deployment needs extension packages (`qwen.managed-agent.extensions.enabled`), extension
-  execution and a Hosted Harness that advertises `managed-package-preparation/1`.
+  deployment needs extension packages (`qwen.managed-agent.extensions.enabled`), an archive
+  directory (`qwen.managed-agent.extensions.artifact-directory`) or its own
+  `ExtensionArchiveStorage` bean, extension execution and a Hosted Harness that advertises
+  `managed-package-preparation/1`.
   `self-service-enabled` is not needed. Settings are stored encrypted with the Runtime
   credential key.
 - A Session without a Workspace, or whose tool profile cannot run extensions, is refused

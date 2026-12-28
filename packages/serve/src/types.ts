@@ -45,6 +45,7 @@ import type {
  */
 export type ServeMode = 'http-bridge' | 'native';
 export type ServeProfile = 'default' | 'hosted-harness';
+export type StandbyReplenishMode = 'idle' | 'always' | 'never';
 
 export type ServeChannelSelection =
   | { mode: 'all' }
@@ -138,6 +139,9 @@ export interface ServeArgs {
   'rate-limit-mutation'?: number;
   'rate-limit-read'?: number;
   'rate-limit-window-ms'?: number;
+  'standby-only'?: boolean;
+  'standby-pool-size'?: number;
+  'standby-replenish'?: StandbyReplenishMode;
   experimentalLsp?: boolean;
   restoreAskUserQuestion?: boolean;
   channel?: string[];
@@ -608,6 +612,17 @@ export interface ServeOptions {
    * Omitted means plain daemon mode with no channel worker.
    */
   channelSelection?: ServeChannelSelection;
+  /**
+   * Single-slot tenantless standby mode: pre-warm one unbound ACP child
+   * immediately without eager primary preheat, emit object-format feature
+   * flags on `GET /capabilities`, and accept one-way workspace binding via
+   * `POST /qwen/control/standby/bind`.
+   */
+  standbyOnly?: boolean;
+  /** Number of pre-warmed standby ACP children to maintain (positive integer). */
+  standbyPoolSize?: number;
+  /** Standby replenishment policy after a child is claimed. */
+  standbyReplenish?: StandbyReplenishMode;
 }
 
 /**
@@ -656,7 +671,7 @@ export interface CapabilitiesEnvelope {
   /** Single-session DELETE accepts `requireIdle=true` and refuses busy sessions. */
   sessionCloseRequireIdle?: true;
   mode: ServeMode;
-  features: string[];
+  features: string[] | Record<string, boolean>;
   /**
    * Configured model services advertised over HTTP. **Stage 1 always
    * returns `[]`** — the agent uses its single default service and
