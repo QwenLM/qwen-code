@@ -222,6 +222,14 @@ public final class ManagedSchema {
         }
     }
 
+    /** Highest successful Flyway version, or null if no migration has been recorded. */
+    public static String latestAppliedVersion(Connection connection) throws SQLException {
+        return ManagedSchemaCatalog.appliedHistoryVersions(connection).stream()
+                .max(ManagedSchema::compareVersionStrings)
+                .map(ManagedSchema::normalizeVersion)
+                .orElse(null);
+    }
+
     public static int schemaVersion(DataSource source) {
         List<MigrationScript> scripts = migrations();
         return schemaVersion(source, scripts, canonicalTargetTables(scripts));
@@ -232,13 +240,8 @@ public final class ManagedSchema {
         List<MigrationScript> ordered = requireNonEmptyOrdered(scripts);
         validate(source, ordered, expectedTables);
         try (Connection connection = source.getConnection()) {
-            List<String> applied = ManagedSchemaCatalog.appliedHistoryVersions(connection);
-            if (!applied.isEmpty()) {
-                String highest =
-                        applied.stream()
-                                .max(ManagedSchema::compareVersionStrings)
-                                .orElseThrow();
-                String normalized = normalizeVersion(highest);
+            String normalized = latestAppliedVersion(connection);
+            if (normalized != null) {
                 int dot = normalized.indexOf('.');
                 return Integer.parseInt(dot < 0 ? normalized : normalized.substring(0, dot));
             }
