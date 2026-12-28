@@ -61,6 +61,10 @@ if (process.env.CI && process.platform !== 'win32' && !zipAvailable) {
 }
 const itWithZip = zipAvailable ? it : it.skip;
 const itOnUnixWithZip = zipAvailable ? itOnUnix : it.skip;
+const runnerAssets = [
+  'ephemeral-runner/fleet.mjs',
+  'ephemeral-runner/manager.mjs',
+];
 
 // The Serve tests in the parallel CI lane launch the real dist/cli.js.
 // The packager locates dist relative to its own script, so give it a private
@@ -841,11 +845,11 @@ describe('standalone release packaging', () => {
     ]) {
       expect(requiredBlock[1]).toContain(`'generated-ui/${asset}'`);
     }
-    expect(allowedBlock[1]).toContain("'worker-gateway'");
-    expect(npmOnlyBlock[1]).not.toContain("'worker-gateway'");
-    expect(requiredBlock[1]).toContain("'worker-gateway/cli.js'");
-    for (const file of ['fleet.mjs', 'manager.mjs']) {
-      expect(requiredBlock[1]).toContain(`'ephemeral-runner/${file}'`);
+    for (const file of ['worker-gateway/cli.js', ...runnerAssets]) {
+      const dir = file.split('/')[0];
+      expect(allowedBlock[1]).toContain(`'${dir}'`);
+      expect(npmOnlyBlock[1]).not.toContain(`'${dir}'`);
+      expect(requiredBlock[1]).toContain(`'${file}'`);
     }
   });
 
@@ -2631,24 +2635,14 @@ describe('standalone release packaging', () => {
           stdio: 'ignore',
         });
 
-        expect(
-          readScript(path.join(extractDir, 'qwen-code', 'lib', profile)),
-        ).toBe('profile');
-        expect(
-          existsSync(path.join(extractDir, 'qwen-code', 'lib', 'cli-entry.js')),
-        ).toBe(true);
-        expect(
-          readScript(
-            path.join(extractDir, 'qwen-code', 'lib', 'mod-worker.js'),
-          ),
-        ).toBe('export {};\n');
-        for (const file of ['fleet.mjs', 'manager.mjs']) {
-          const asset = path.join(
-            extractDir,
-            'qwen-code/lib/ephemeral-runner',
-            file,
-          );
-          expect(readScript(asset)).toBe(`// ${file}\n`);
+        const lib = path.join(extractDir, 'qwen-code', 'lib');
+        expect(readScript(path.join(lib, profile))).toBe('profile');
+        expect(existsSync(path.join(lib, 'cli-entry.js'))).toBe(true);
+        expect(readScript(path.join(lib, 'mod-worker.js'))).toBe(
+          'export {};\n',
+        );
+        for (const file of runnerAssets) {
+          expect(readScript(path.join(lib, file))).toBe(`// ${file}\n`);
         }
         const shim = readScript(
           path.join(extractDir, 'qwen-code', 'bin', 'qwen'),
@@ -5759,12 +5753,10 @@ function ensureMinimalDist({
   mkdirSync(path.join(distPath, 'chunks'), { recursive: true });
   mkdirSync(path.join(distPath, 'mem0'), { recursive: true });
   mkdirSync(path.join(distPath, 'worker-gateway'), { recursive: true });
-  mkdirSync(path.join(distPath, 'ephemeral-runner'));
-  for (const file of ['fleet.mjs', 'manager.mjs']) {
-    writeFileSync(
-      path.join(distPath, 'ephemeral-runner', file),
-      `// ${file}\n`,
-    );
+  for (const file of runnerAssets) {
+    const asset = path.join(distPath, file);
+    mkdirSync(path.dirname(asset), { recursive: true });
+    writeFileSync(asset, `// ${file}\n`);
   }
   for (const file of [
     'main.js',
