@@ -253,12 +253,17 @@ describe.skipIf(process.platform === 'win32')(
       return Object.assign(child, { finish });
     }
 
-    function holdHostWrite(stream: 'stdout' | 'stderr', payload: Buffer) {
+    function holdHostWrite(
+      stream: 'stdout' | 'stderr',
+      payload: Buffer,
+      trailingPayload?: Buffer,
+    ) {
       let pending: ((error?: Error) => void) | undefined;
       const received: Buffer[] = [];
       const output = new Writable({
         write(chunk: Buffer, _encoding, callback) {
           if (!payload.equals(chunk)) {
+            if (trailingPayload?.equals(chunk)) received.push(chunk);
             callback();
             return;
           }
@@ -284,8 +289,8 @@ describe.skipIf(process.platform === 'win32')(
       ['stdout', 'drains'],
       ['stderr', 'drains'],
       ['stdout', 'closes early'],
-      ['stderr', 'closes early'],
       ['stdout', 'closes with the other reader'],
+      ['stderr', 'closes with the other reader'],
       ['stdout', 'closes after Docker exits'],
       ['stderr', 'closes after Docker exits'],
     ] as const)(
@@ -336,13 +341,16 @@ describe.skipIf(process.platform === 'win32')(
               reader === 'closes with the other reader'
             ) {
               output.finish(brokenPipe);
+              await vi.waitFor(() =>
+                expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL'),
+              );
               if (reader === 'closes with the other reader') {
                 otherOutput.finish(brokenPipe);
               }
-              await vi.waitFor(() => {
-                expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
-                expect(child[otherStream].destroyed).toBe(true);
-              });
+              await vi.waitFor(() =>
+                expect(child[otherStream].destroyed).toBe(true),
+              );
+              expect(child.kill).toHaveBeenCalledTimes(1);
               expect(finished).not.toHaveBeenCalled();
               child.finish(null, 'SIGKILL');
               await expect(run).resolves.toBe(1);
@@ -366,6 +374,70 @@ describe.skipIf(process.platform === 'win32')(
           } finally {
             output.finish();
             otherOutput.finish();
+            if (child.exitCode === null && child.signalCode === null) {
+              child.finish(1);
+            }
+            await run;
+          }
+        });
+      },
+    );
+
+    it.each([
+      ['one-shot', ['-p', 'test']],
+      ['stream-JSON', ['--input-format', 'stream-json']],
+    ] as const)(
+      'drains queued %s stdout after stderr closes',
+      async (_, args) => {
+        const first = Buffer.alloc(128 * 1024, 'a');
+        const tail = Buffer.from('queued stdout\n');
+        const diagnostic = Buffer.from('diagnostic\n');
+        const stdout = holdHostWrite('stdout', first, tail);
+        const stderr = holdHostWrite('stderr', diagnostic);
+        const child = mockContainerLaunch();
+
+        await withFakeStdin(undefined, async () => {
+          const finished = vi.fn();
+          const run = start_sandbox(
+            { command: 'docker', image: 'example.com/qwen-code:latest' },
+            [],
+            undefined,
+            [process.execPath, '/path/to/cli.js', ...args],
+            undefined,
+            { forwardOutput: true },
+          );
+          void run.then(finished, () => {});
+
+          try {
+            await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(2));
+            child.stdout.write(first);
+            await vi.waitFor(() => expect(stdout.pending()).toBe(true));
+            child.stdout.write(tail);
+            expect(child.stdout.readableLength).toBe(tail.length);
+
+            child.stderr.write(diagnostic);
+            await vi.waitFor(() => expect(stderr.pending()).toBe(true));
+            stderr.finish(
+              Object.assign(new Error('reader closed'), { code: 'EPIPE' }),
+            );
+            await vi.waitFor(() =>
+              expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL'),
+            );
+            child.finish(null, 'SIGKILL');
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            const returnedBeforeStdoutDrained = finished.mock.calls.length > 0;
+
+            stdout.finish();
+            await expect(run).resolves.toBe(1);
+            expect(stdout.received.map((chunk) => chunk.length)).toEqual([
+              first.length,
+              tail.length,
+            ]);
+            expect(stdout.received[1]).toEqual(tail);
+            expect(returnedBeforeStdoutDrained).toBe(false);
+          } finally {
+            stdout.finish();
+            stderr.finish();
             if (child.exitCode === null && child.signalCode === null) {
               child.finish(1);
             }

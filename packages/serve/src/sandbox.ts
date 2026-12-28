@@ -308,8 +308,8 @@ function attachSandboxStdinForwarder(child: ChildProcess): () => void {
 async function relaySandboxOutput(
   source: Readable,
   output: Writable,
-  signal: AbortSignal,
   onReaderClosed: () => void,
+  signal?: AbortSignal,
 ) {
   const relay = new Writable({
     write(chunk: Buffer, _encoding, callback) {
@@ -340,7 +340,7 @@ async function relaySandboxOutput(
       onReaderClosed();
       return;
     }
-    if (code !== 'ABORT_ERR' || !signal.aborted) throw error;
+    if (code !== 'ABORT_ERR' || !signal?.aborted) throw error;
   }
 }
 
@@ -1144,27 +1144,27 @@ export async function start_sandbox(
   const detachStdinForwarder = forwardStdin
     ? attachSandboxStdinForwarder(sandboxProcess)
     : undefined;
-  const outputAbort = new AbortController();
-  const stopDockerAttachment = () => {
+  const stderrAbort = new AbortController();
+  let stoppingAttachment = false;
+  const stopDockerAttachment = (reader: 'stdout' | 'stderr') => {
     if (
-      outputAbort.signal.aborted ||
+      stoppingAttachment ||
       sandboxProcess.exitCode !== null ||
       sandboxProcess.signalCode !== null
     ) {
       return;
     }
-    outputAbort.abort();
+    stoppingAttachment = true;
+    // When only stderr closes, stdout may still hold result bytes to deliver.
+    if (reader === 'stdout') stderrAbort.abort();
     // Docker forwards ordinary stop signals to the container. End the local
     // client itself so an idle attach releases its connection immediately.
     sandboxProcess.kill('SIGKILL');
   };
   const stdoutRelayed =
     forwardOutput && sandboxProcess.stdout
-      ? relaySandboxOutput(
-          sandboxProcess.stdout,
-          process.stdout,
-          outputAbort.signal,
-          stopDockerAttachment,
+      ? relaySandboxOutput(sandboxProcess.stdout, process.stdout, () =>
+          stopDockerAttachment('stdout'),
         )
       : undefined;
   const stderrRelayed =
@@ -1172,8 +1172,8 @@ export async function start_sandbox(
       ? relaySandboxOutput(
           sandboxProcess.stderr,
           process.stderr,
-          outputAbort.signal,
-          stopDockerAttachment,
+          () => stopDockerAttachment('stderr'),
+          stderrAbort.signal,
         )
       : undefined;
 
