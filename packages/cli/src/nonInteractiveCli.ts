@@ -2978,7 +2978,6 @@ export async function runNonInteractive(
           // do not decide the exit status.
           if (tracksForegroundTruncation && result.reason !== 'next_round') {
             truncationError =
-              structuredOutputRejectedForTruncation ||
               result.turn?.finishReason === 'MAX_TOKENS'
                 ? truncationMessage
                 : undefined;
@@ -2987,7 +2986,12 @@ export async function runNonInteractive(
           switch (result.reason) {
             case 'surface_ended':
               // Awaited, so the run's finally closes the Mods after it.
-              return await emitStructuredResult(truncationError);
+              return await emitStructuredResult(
+                truncationError ??
+                  (structuredOutputRejectedForTruncation
+                    ? truncationMessage
+                    : undefined),
+              );
             case 'duplicate_provider_call':
               loopDetectedMessage = emitLoopDetectedMessage(
                 config,

@@ -732,7 +732,11 @@ export function convertResponsesEventToGemini(
         };
         if (cleanAuthoritativeArgs && id && name) {
           markFunctionCallStreamingReady(functionCall);
-        } else if (typeof rawArgs === 'string' && rawArgs.trim()) {
+        } else if (
+          !cleanAuthoritativeArgs &&
+          typeof rawArgs === 'string' &&
+          rawArgs.trim()
+        ) {
           // Malformed or cut arguments were repaired into shape; keep the
           // per-call incompleteness fact for the scheduler guards.
           markToolCallArgumentsIncomplete([{ functionCall }]);

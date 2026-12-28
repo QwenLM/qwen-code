@@ -166,6 +166,31 @@ describe('streaming tool dispatch boundary marker on response.output_item.done',
     }
   });
 
+  it('does not mark clean arguments incomplete when call_id is missing', () => {
+    const state = new ResponsesStreamState();
+    const resp = convertResponsesEventToGemini(
+      {
+        event: 'response.output_item.done',
+        data: {
+          output_index: 0,
+          item: {
+            type: 'function_call',
+            id: 'fc_missing_call_id',
+            name: 'write_file',
+            arguments: '{"file_path":"/tmp/a.ts","content":"ok"}',
+          },
+        },
+      },
+      'gpt-5',
+      state,
+    );
+    const fc = resp?.candidates?.[0]?.content?.parts?.[0]?.functionCall;
+    expect(fc?.name).toBe('write_file');
+    expect(fc?.args).toEqual({ file_path: '/tmp/a.ts', content: 'ok' });
+    expect(isFunctionCallStreamingReady(fc)).toBe(false);
+    expect(toolCallArgumentsWereIncomplete(fc!)).toBe(false);
+  });
+
   it('propagates streamingReady through a real Turn for clean output_item.done calls and omits it for malformed calls', async () => {
     const state = new ResponsesStreamState();
     const cleanChunk = convertResponsesEventToGemini(

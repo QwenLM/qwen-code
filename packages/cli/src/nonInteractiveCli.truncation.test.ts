@@ -1392,4 +1392,197 @@ describe('headless output truncation', () => {
     ]);
     expect(results[0]).not.toHaveProperty('structured_result');
   });
+
+  it('emits the max_tokens envelope when a notification run hits the truncated structured_output cap', async () => {
+    useSharedLoopWithModToolHooks();
+    vi.mocked(mockConfig.getJsonSchema).mockReturnValue({
+      type: 'object',
+      properties: { summary: { type: 'string' } },
+      required: ['summary'],
+    });
+    vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.JSON);
+    setupMetricsMock();
+    mockCoreExecuteToolCall.mockResolvedValue({
+      error: new Error(
+        'Your previous response was truncated due to max_tokens limit',
+      ),
+      errorType: ToolErrorType.OUTPUT_TRUNCATED,
+      resultDisplay: 'truncated structured output rejected',
+      responseParts: [{ text: 'truncated structured output rejected' }],
+    });
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const turn = new Turn({} as LlmChat, 'notification-truncation-cap');
+      turn.finishReason = FinishReason.MAX_TOKENS;
+      mockLlmClient.sendMessageStream.mockReturnValueOnce(
+        createStreamFromEvents(
+          [
+            {
+              type: LlmEventType.ToolCallRequest,
+              value: {
+                callId: `tool-notification-truncation-cap-${attempt}`,
+                name: ToolNames.STRUCTURED_OUTPUT,
+                args: { summary: `partial ${attempt}` },
+                isClientInitiated: false,
+                prompt_id: 'notification-truncation-cap',
+                wasOutputTruncated: true,
+                hadIncompleteArguments: true,
+              },
+            },
+            {
+              type: LlmEventType.Finished,
+              value: {
+                reason: FinishReason.MAX_TOKENS,
+                usageMetadata: undefined,
+              },
+            },
+          ],
+          turn,
+        ),
+      );
+    }
+
+    await expect(
+      runNonInteractive(
+        mockConfig,
+        mockSettings,
+        'Emit structured output',
+        'notification-truncation-cap',
+        { sendMessageType: SendMessageType.Notification },
+      ),
+    ).resolves.toBe(1);
+
+    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(3);
+    expect(mockCoreExecuteToolCall).toHaveBeenCalledTimes(3);
+    const frames = processStdoutSpy.mock.calls.flatMap(
+      ([chunk]) => JSON.parse(String(chunk)) as CLIMessage[],
+    );
+    const results = frames.filter((frame) => frame.type === 'result');
+    expect(results).toMatchObject([
+      {
+        is_error: true,
+        subtype: 'error_during_execution',
+        terminal_reason: 'max_tokens',
+        error: { message: 'Response truncated due to token limits.' },
+      },
+    ]);
+    expect(results[0]).not.toHaveProperty('structured_result');
+  });
+
+  it('clears a foreground truncation rejection after a drain recovers structured_output', async () => {
+    useSharedLoopWithModToolHooks();
+    vi.mocked(mockConfig.getJsonSchema).mockReturnValue({
+      type: 'object',
+      properties: { summary: { type: 'string' } },
+      required: ['summary'],
+    });
+    vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.JSON);
+    setupMetricsMock();
+    armMonitorNotification();
+    const rejectedTurn = new Turn(
+      {} as LlmChat,
+      'prompt-foreground-drain-recovery',
+    );
+    rejectedTurn.finishReason = FinishReason.MAX_TOKENS;
+    const plainTurn = new Turn(
+      {} as LlmChat,
+      'prompt-foreground-drain-recovery',
+    );
+    plainTurn.finishReason = FinishReason.STOP;
+    const recoveredTurn = new Turn(
+      {} as LlmChat,
+      'prompt-foreground-drain-recovery',
+    );
+    recoveredTurn.finishReason = FinishReason.STOP;
+    mockCoreExecuteToolCall
+      .mockResolvedValueOnce({
+        error: new Error(
+          'Your previous response was truncated due to max_tokens limit',
+        ),
+        errorType: ToolErrorType.OUTPUT_TRUNCATED,
+        resultDisplay: 'truncated structured output rejected',
+        responseParts: [{ text: 'truncated structured output rejected' }],
+      })
+      .mockResolvedValueOnce({ responseParts: [{ text: 'ok' }] });
+    mockLlmClient.sendMessageStream
+      .mockImplementationOnce((_parts, _signal, _id, options) => {
+        options.onPromptAdmitted();
+        return createStreamFromEvents(
+          [
+            {
+              type: LlmEventType.ToolCallRequest,
+              value: {
+                callId: 'tool-foreground-rejected',
+                name: ToolNames.STRUCTURED_OUTPUT,
+                args: { summary: 'partial payload' },
+                isClientInitiated: false,
+                prompt_id: 'prompt-foreground-drain-recovery',
+                wasOutputTruncated: true,
+                hadIncompleteArguments: true,
+              },
+            },
+            {
+              type: LlmEventType.Finished,
+              value: {
+                reason: FinishReason.MAX_TOKENS,
+                usageMetadata: undefined,
+              },
+            },
+          ],
+          rejectedTurn,
+        );
+      })
+      .mockReturnValueOnce(
+        createStreamFromEvents(
+          [{ type: LlmEventType.Content, value: 'Still too large.' }],
+          plainTurn,
+        ),
+      )
+      .mockReturnValueOnce(
+        createStreamFromEvents(
+          [
+            {
+              type: LlmEventType.ToolCallRequest,
+              value: {
+                callId: 'tool-drain-recovered',
+                name: ToolNames.STRUCTURED_OUTPUT,
+                args: { summary: 'drain-recovered' },
+                isClientInitiated: false,
+                prompt_id: 'prompt-foreground-drain-recovery',
+              },
+            },
+            {
+              type: LlmEventType.Finished,
+              value: {
+                reason: FinishReason.STOP,
+                usageMetadata: undefined,
+              },
+            },
+          ],
+          recoveredTurn,
+        ),
+      );
+
+    await expect(
+      runNonInteractive(
+        mockConfig,
+        mockSettings,
+        'Watch the logs',
+        'prompt-foreground-drain-recovery',
+      ),
+    ).resolves.toBe(0);
+
+    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(3);
+    expect(mockCoreExecuteToolCall).toHaveBeenCalledTimes(2);
+    const frames = processStdoutSpy.mock.calls.flatMap(
+      ([chunk]) => JSON.parse(String(chunk)) as CLIMessage[],
+    );
+    const results = frames.filter((frame) => frame.type === 'result');
+    expect(results).toMatchObject([
+      {
+        is_error: false,
+        terminal_reason: 'completed',
+        structured_result: { summary: 'drain-recovered' },
+      },
+    ]);
+  });
 });
