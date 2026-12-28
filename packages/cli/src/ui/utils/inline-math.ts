@@ -9,6 +9,12 @@ export const INLINE_MATH_MAX_CHARS = 1024;
 export const INLINE_CODE_SPAN_PATTERN_SOURCE = String.raw`(?<!\`)(?<inlineCodeFence>\`+)(?!\`).+?(?<!\`)\k<inlineCodeFence>(?!\`)`;
 
 const INLINE_CODE_SPAN_RE = new RegExp(INLINE_CODE_SPAN_PATTERN_SOURCE, 'g');
+const LINK_LABEL_TOKEN_RE = new RegExp(
+  INLINE_CODE_SPAN_PATTERN_SOURCE +
+    '|' +
+    /\\[!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~]/.source,
+  'g',
+);
 
 export interface InlineMathSpan {
   content: string;
@@ -41,6 +47,12 @@ export function unescapeMarkdownDollars(text: string): string {
     /(\\+)\$/g,
     (_match, slashes: string) =>
       `${'\\'.repeat(Math.floor(slashes.length / 2))}$`,
+  );
+}
+
+export function unescapeMarkdownLinkLabel(text: string): string {
+  return text.replace(LINK_LABEL_TOKEN_RE, (token) =>
+    token.startsWith('\\') ? token.slice(1) : token,
   );
 }
 

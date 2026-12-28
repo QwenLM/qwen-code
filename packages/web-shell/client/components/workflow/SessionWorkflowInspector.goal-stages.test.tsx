@@ -311,6 +311,7 @@ describe('SessionWorkflowInspector Goal Stages', () => {
     expect(resumeBtn).toBeTruthy();
     act(() => resumeBtn?.click());
     expect(onResume).toHaveBeenCalledOnce();
+    expect(onResume).toHaveBeenCalledWith();
 
     act(() => root.unmount());
     container.remove();

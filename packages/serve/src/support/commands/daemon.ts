@@ -4,9 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { aotBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
-import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
+import {
+  getJsInterpreterCommand,
+  isCompiledBun,
+} from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import type { DaemonStatusResponse } from '../../daemon-status.js';
+import { getServeHost } from '../../host.js';
+import { resolveWebShellDir } from '../../web-shell-resolver.js';
 import { serveCommandMetadata } from './serve-command-metadata.js';
 import { createDaemonCleanupCommand } from './daemon-cleanup.js';
 import { daemonLinkCommand } from './daemon-link.js';
@@ -46,6 +50,7 @@ import {
 } from '../../daemon-discovery.js';
 import { isFullyQualifiedPath } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { isLoopbackBind } from '../../loopback-binds.js';
+import { accessAuditPathForDaemonLog } from '../../server/audit-sink.js';
 import {
   ignoreBrokenPipe,
   writeStderrLine,
@@ -134,6 +139,8 @@ interface LogsArgs {
   lines?: number;
   source?: DaemonLogSource;
 }
+
+type LogKind = 'logs' | 'audit';
 
 interface StopArgs {
   port?: number;
@@ -665,6 +672,20 @@ function logPathFor(record: DaemonDiscoveryRecord): string {
     : fallbackLogPath();
 }
 
+function auditLogPathFor({
+  logPath,
+  auditLogPath,
+}: DaemonDiscoveryRecord): string | undefined {
+  if (
+    !logPath ||
+    !isFullyQualifiedPath(logPath) ||
+    path.normalize(logPath) !== logPath
+  )
+    return undefined;
+  const expected = accessAuditPathForDaemonLog(logPath);
+  return expected && auditLogPath === expected ? auditLogPath : undefined;
+}
+
 async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -674,10 +695,10 @@ async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
   return !isProcessAlive(pid);
 }
 
-function resolveCliEntry(): string | undefined {
+export function resolveCliEntry(): string | undefined {
   const configured = process.env['QWEN_CLI_ENTRY'];
   if (configured) return path.resolve(configured);
-  if (aotBundleDir()) return process.execPath;
+  if (isCompiledBun()) return process.execPath;
   const entry = process.argv[1];
   return entry ? path.resolve(entry) : undefined;
 }
@@ -725,9 +746,6 @@ export function buildDaemonStartArgs(options: {
       if (options.conversationsDir !== undefined) {
         childArgs.push('--conversations-dir', options.conversationsDir);
       }
-      for (const workspace of options.workspaces) {
-        childArgs.push('--workspace', workspace);
-      }
     }
   } else {
     if (!options.web) childArgs.push('--no-web');
@@ -735,9 +753,9 @@ export function buildDaemonStartArgs(options: {
     if (options.conversationsDir !== undefined) {
       childArgs.push('--conversations-dir', options.conversationsDir);
     }
-    for (const workspace of options.workspaces) {
-      childArgs.push('--workspace', workspace);
-    }
+  }
+  for (const workspace of options.workspaces) {
+    childArgs.push('--workspace', workspace);
   }
   return isJavaScriptEntry(options.entry)
     ? {
@@ -745,6 +763,13 @@ export function buildDaemonStartArgs(options: {
         args: [...process.execArgv, options.entry, ...childArgs],
       }
     : { command: options.entry, args: childArgs };
+}
+
+function reportedWorkspaces(record: DaemonDiscoveryRecord): readonly string[] {
+  return record.managedLocal?.managedOnly === true &&
+    record.managedOnlyWorkspaces !== undefined
+    ? record.managedOnlyWorkspaces
+    : record.workspaces;
 }
 
 export function formatDaemonStartSummary(
@@ -889,6 +914,19 @@ export function sweepStaleStartLogs(dir: string, now = Date.now()): void {
   }
 }
 
+async function managedOnlyWorkspaces(entries: readonly string[]) {
+  if (!entries.length) return [];
+  const { validateManagedWorkspaces } = await import(
+    '../../managed-local-serve.js'
+  );
+  if (entries.some((entry) => entry !== entry.trim())) {
+    throw new Error(
+      '--workspace must not have leading or trailing whitespace.',
+    );
+  }
+  return validateManagedWorkspaces(entries, true);
+}
+
 export async function canonicalizeStartWorkspaces(
   rawWorkspaces: readonly string[],
 ): Promise<string[]> {
@@ -934,25 +972,27 @@ async function handleStart(argv: StartArgs): Promise<void> {
     return;
   }
 
-  let workspaces: string[] = [];
-  let spawnCwd = process.cwd();
-  if (!(managedConfig.managed && managedConfig.managedOnly)) {
-    const rawWorkspaces = Array.isArray(argv.workspace)
-      ? argv.workspace
-      : argv.workspace
-        ? [argv.workspace]
+  const managedOnly = managedConfig.managed && managedConfig.managedOnly;
+  const rawWorkspaces = Array.isArray(argv.workspace)
+    ? argv.workspace
+    : argv.workspace !== undefined
+      ? [argv.workspace]
+      : managedOnly
+        ? []
         : [process.cwd()];
-    try {
-      workspaces = await canonicalizeStartWorkspaces(rawWorkspaces);
-    } catch (error) {
-      writeStderrLine(
-        `qwen daemon: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      process.exitCode = 1;
-      return;
-    }
-    spawnCwd = workspaces[0]!;
+  let workspaces: string[];
+  try {
+    workspaces = managedOnly
+      ? await managedOnlyWorkspaces(rawWorkspaces)
+      : await canonicalizeStartWorkspaces(rawWorkspaces);
+  } catch (error) {
+    writeStderrLine(
+      `qwen daemon: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    process.exitCode = 1;
+    return;
   }
+  const spawnCwd = managedOnly ? process.cwd() : workspaces[0]!;
 
   const hostname = argv.hostname;
   const port = argv.port ?? 4170;
@@ -1017,7 +1057,7 @@ async function handleStart(argv: StartArgs): Promise<void> {
       return;
     }
   }
-  if (workspaces.length > 0) {
+  if (!managedOnly && workspaces.length > 0) {
     const primary = workspaces[0]!;
     const existing = discoveredEntries.find(
       (candidate) =>
@@ -1035,6 +1075,11 @@ async function handleStart(argv: StartArgs): Promise<void> {
       process.exitCode = 1;
       return;
     }
+  }
+
+  if (argv.web && getServeHost().unpackWebShell) {
+    // On a slow disk this can take longer than the child is given to start.
+    resolveWebShellDir();
   }
 
   const logDir = resolveDaemonDiscoveryDir();
@@ -1172,7 +1217,7 @@ async function handleStart(argv: StartArgs): Promise<void> {
           pid: record.pid,
           port: record.port,
           url: record.url,
-          workspaces: record.workspaces,
+          workspaces: reportedWorkspaces(record),
           primaryWorkspace: record.primaryWorkspace,
           ...(record.managedLocal ? { managedLocal: record.managedLocal } : {}),
           logPath: logPathFor(record),
@@ -1317,7 +1362,7 @@ async function handleStatus(argv: StatusArgs): Promise<void> {
           pid: row.entry.record.pid,
           port: row.entry.record.port,
           url: row.entry.record.url,
-          workspaces: row.entry.record.workspaces,
+          workspaces: reportedWorkspaces(row.entry.record),
           primaryWorkspace: row.entry.record.primaryWorkspace,
           auth: row.entry.record.auth,
           startedAt: row.entry.record.startedAt,
@@ -1353,7 +1398,7 @@ async function handleStatus(argv: StatusArgs): Promise<void> {
   writeStdoutLine('STATUS       PID       PORT   AGE   WORKSPACES / URL');
   for (const row of rows) {
     const { record } = row.entry;
-    const workspaces = record.workspaces
+    const workspaces = reportedWorkspaces(record)
       .map((workspace) => sanitize(workspace))
       .join(', ');
     const managedSuffix = record.managedLocal?.enabled
@@ -1393,7 +1438,7 @@ async function handleStatus(argv: StatusArgs): Promise<void> {
 async function printTail(
   file: string,
   count: number,
-  options: { rejectSymlink?: boolean } = {},
+  options: { rejectSymlink?: boolean; rejectHardlink?: boolean } = {},
 ): Promise<{ ok: boolean; offset: number }> {
   if (options.rejectSymlink) {
     const opened = await openNoFollowRegularFile(file);
@@ -1406,6 +1451,12 @@ async function printTail(
       return { ok: false, offset: 0 };
     }
     try {
+      if (options.rejectHardlink && opened.stat.nlink !== 1) {
+        writeStderrLine(
+          'qwen daemon: refusing to read a hard-linked audit file.',
+        );
+        return { ok: false, offset: 0 };
+      }
       const text = await readTailText(opened.handle, opened.stat.size, count);
       for (const line of tailLines(text, count)) {
         writeStdoutLine(line);
@@ -1440,6 +1491,7 @@ export async function followFile(
   startOffset: number,
   options: {
     rejectSymlink?: boolean;
+    rejectHardlink?: boolean;
     validateTarget?: () => string | undefined;
   } = {},
 ): Promise<void> {
@@ -1447,10 +1499,16 @@ export async function followFile(
   let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
   let inode: number | undefined;
   let stopped = false;
+  let hardlinkWarned = false;
   const failFollow = (message: string): void => {
     writeStderrLine(`qwen daemon: ${message}`);
     process.exitCode = 1;
     stopped = true;
+  };
+  const warnHardlink = (): void => {
+    if (hardlinkWarned) return;
+    hardlinkWarned = true;
+    writeStderrLine('qwen daemon: refusing to read a hard-linked audit file.');
   };
   const openCurrent = async (): Promise<void> => {
     if (options.rejectSymlink) {
@@ -1469,6 +1527,12 @@ export async function followFile(
           }
           return;
         }
+        if (options.rejectHardlink && opened.stat.nlink !== 1) {
+          warnHardlink();
+          await opened.handle.close();
+          return;
+        }
+        hardlinkWarned = false;
         handle = opened.handle;
         inode = opened.stat.ino;
       } catch {
@@ -1490,6 +1554,11 @@ export async function followFile(
   const drain = async (from: number): Promise<number> => {
     if (!handle) return from;
     const stat = await handle.stat();
+    if (options.rejectHardlink && stat.nlink > 1) {
+      warnHardlink();
+      return from;
+    }
+    if (options.rejectHardlink) hardlinkWarned = false;
     if (stat.size <= from) return stat.size;
     const buffer = Buffer.alloc(stat.size - from);
     await handle.read(buffer, 0, buffer.length, from);
@@ -1561,7 +1630,7 @@ export async function followFile(
   }
 }
 
-async function handleLogs(argv: LogsArgs): Promise<void> {
+async function handleFileTail(argv: LogsArgs, kind: LogKind): Promise<void> {
   ignoreBrokenPipe();
   const { entries } = readDaemonDiscoveries();
   const error = selectionError(entries, argv);
@@ -1589,7 +1658,18 @@ async function handleLogs(argv: LogsArgs): Promise<void> {
   let file: string;
   let rejectSymlink = false;
   let validateTarget: (() => string | undefined) | undefined;
-  if (source === 'daemon') {
+  if (kind === 'audit') {
+    const auditFile = auditLogPathFor(entry.record);
+    if (!auditFile) {
+      writeStderrLine(
+        'qwen daemon: no valid audit log path registered for this daemon.',
+      );
+      process.exitCode = 1;
+      return;
+    }
+    file = auditFile;
+    rejectSymlink = true;
+  } else if (source === 'daemon') {
     file = logPathFor(entry.record);
   } else {
     const resolved = resolveManagedLocalLogFile(entry.record, source);
@@ -1605,13 +1685,18 @@ async function handleLogs(argv: LogsArgs): Promise<void> {
       return check.ok ? undefined : check.error;
     };
   }
-  const tail = await printTail(file, count, { rejectSymlink });
+  const options = {
+    rejectSymlink,
+    rejectHardlink: kind === 'audit',
+    validateTarget,
+  };
+  const tail = await printTail(file, count, options);
   if (!tail.ok) {
     process.exitCode = 1;
     return;
   }
   if (argv.follow === true) {
-    await followFile(file, tail.offset, { rejectSymlink, validateTarget });
+    await followFile(file, tail.offset, options);
   }
 }
 
@@ -2017,6 +2102,9 @@ export interface DaemonRestartDeps {
     record: DaemonDiscoveryRecord,
     plan: DaemonRestartPlan,
   ) => Promise<void>;
+  validateManagedWorkspaces?: (
+    workspaces: readonly string[],
+  ) => Promise<string[]>;
 }
 
 const defaultRestartDeps: DaemonRestartDeps = {
@@ -2030,6 +2118,7 @@ const defaultRestartDeps: DaemonRestartDeps = {
     );
   },
   validateWorkspaces: canonicalizeStartWorkspaces,
+  validateManagedWorkspaces: managedOnlyWorkspaces,
   rejectsToken: (record, token) => daemonRejectsToken(record, token),
   validateManagedDatabase: (record, plan) =>
     validateManagedLocalRestartDatabase(record, plan),
@@ -2064,7 +2153,7 @@ export async function runDaemonRestart(
     );
     return 1;
   }
-  if (plan.workspaces && plan.workspaces.length > 0) {
+  if (!record.managedLocal?.managedOnly && plan.workspaces?.length) {
     try {
       await deps.validateWorkspaces(plan.workspaces);
     } catch (error) {
@@ -2094,6 +2183,25 @@ export async function runDaemonRestart(
         deps.validateManagedDatabase ??
         defaultRestartDeps.validateManagedDatabase!
       )(record, plan);
+      // Check replay paths last: token and database probes can take seconds.
+      if (record.managedLocal.managedOnly && plan.workspaces?.length) {
+        const paths = await (
+          deps.validateManagedWorkspaces ??
+          defaultRestartDeps.validateManagedWorkspaces!
+        )(plan.workspaces);
+        if (paths.length !== plan.workspaces.length) {
+          throw new Error(
+            'Managed workspace paths changed since startup: redirected directories collapsed to another recorded workspace.',
+          );
+        }
+        for (const [index, cwd] of plan.workspaces.entries()) {
+          if (cwd !== paths[index]) {
+            throw new Error(
+              `Managed workspace "${cwd}" now resolves to "${paths[index]}"; stop and restart with the current paths.`,
+            );
+          }
+        }
+      }
     } catch (error) {
       writeStderrLine(
         `qwen daemon: cannot restart: ${
@@ -2238,7 +2346,7 @@ const startCommand: CommandModule<unknown, StartArgs> = {
           array: true,
           requiresArg: true,
           describe:
-            'Workspace path; repeat for multiple; defaults to the current directory',
+            'Repeatable workspace path. With --managed --managed-only, register only explicit existing absolute directories. Only the legacy daemon (including dual-track) defaults to cwd and uses the first workspace as primary.',
         })
         .option('conversations-dir', {
           type: 'string',
@@ -2298,7 +2406,7 @@ const startCommand: CommandModule<unknown, StartArgs> = {
           type: 'boolean',
           default: false,
           describe:
-            'Start --managed without Local Daemon workspaces (requires --managed)',
+            'Start Managed Local mode without starting the legacy Node Local Daemon (requires --managed)',
         }),
     ),
   handler: async (argv) => {
@@ -2332,37 +2440,44 @@ const statusCommand: CommandModule<unknown, StatusArgs> = {
   },
 };
 
+const logOptions = (yargs: Argv) =>
+  yargs
+    .option('port', {
+      type: 'number',
+      describe: 'Daemon port; required when more than one is registered',
+    })
+    .option('follow', {
+      alias: 'f',
+      type: 'boolean',
+      default: false,
+      describe: 'Keep printing new lines',
+    })
+    .option('lines', {
+      alias: 'n',
+      type: 'number',
+      default: 50,
+      describe: 'Number of trailing lines to print first',
+    });
+
 const logsCommand: CommandModule<unknown, LogsArgs> = {
   command: 'logs',
   describe: 'Show or follow a local daemon log file',
   builder: (yargs: Argv) =>
-    yargs
-      .option('port', {
-        type: 'number',
-        describe: 'Daemon port; required when more than one is registered',
-      })
-      .option('follow', {
-        alias: 'f',
-        type: 'boolean',
-        default: false,
-        describe: 'Keep printing new lines',
-      })
-      .option('lines', {
-        alias: 'n',
-        type: 'number',
-        default: 50,
-        describe: 'Number of trailing lines to print first',
-      })
-      .option('source', {
-        type: 'string',
-        choices: ['daemon', 'server', 'harness'] as const,
-        default: 'daemon' as const,
-        describe:
-          'Log source: daemon (front-door log), or server/harness for managed-local daemons',
-      }),
-  handler: async (argv) => {
-    await handleLogs(argv);
-  },
+    logOptions(yargs).option('source', {
+      type: 'string',
+      choices: ['daemon', 'server', 'harness'] as const,
+      default: 'daemon' as const,
+      describe:
+        'Log source: daemon (front-door log), or server/harness for managed-local daemons',
+    }),
+  handler: (argv) => handleFileTail(argv, 'logs'),
+};
+
+const auditCommand: CommandModule<unknown, LogsArgs> = {
+  command: 'audit',
+  describe: 'Show or follow a local daemon access-audit file',
+  builder: logOptions,
+  handler: (argv) => handleFileTail(argv, 'audit'),
 };
 
 const stopCommand: CommandModule<unknown, StopArgs> = {
@@ -2458,6 +2573,7 @@ export const daemonCommand: CommandModule = {
       .command(startCommand)
       .command(statusCommand)
       .command(logsCommand)
+      .command(auditCommand)
       .command(stopCommand)
       .command(restartCommand)
       .command(tokenCommand)

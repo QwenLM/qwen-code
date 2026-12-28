@@ -86,6 +86,7 @@ export class SkillActivationRegistry {
     conditionalSkills: readonly SkillConfig[],
     projectRoot: string,
     onInvalidPattern?: InvalidPatternHandler,
+    initiallyActivated?: ReadonlySet<string>,
   ) {
     this.projectRoot = projectRoot;
     this.compiled = conditionalSkills.map((skill) => {
@@ -118,6 +119,13 @@ export class SkillActivationRegistry {
       }
       return { skill, matchers };
     });
+    if (initiallyActivated && initiallyActivated.size > 0) {
+      for (const { skill } of this.compiled) {
+        if (initiallyActivated.has(skill.name)) {
+          this.activated.add(skill.name);
+        }
+      }
+    }
   }
 
   /**

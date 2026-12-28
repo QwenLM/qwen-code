@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { parseDataResult, resultTsv } from './data-result';
+import type { ACPToolCall } from '../../adapters/types';
+import {
+  acpDataResult,
+  parseDataResult,
+  resultTsv,
+  resultValue,
+} from './data-result';
 import { detectTablePaste } from '../../utils/largePaste';
 
 const column = { name: 'total', type: 'decimal' };
@@ -7,7 +13,7 @@ const sample = { columns: [column], rows: [[10]], truncated: false };
 const encode = (change: Record<string, unknown>) =>
   'data-result/v1 ' + JSON.stringify({ ...sample, ...change });
 
-describe('data-result/v1', () => {
+describe('data-result/v1 and v2', () => {
   it('keeps positional duplicate names and accepts the exact row and cell limits', () => {
     const rows = Array.from({ length: 200 }, () => [
       null,
@@ -42,10 +48,16 @@ describe('data-result/v1', () => {
     try {
       for (const text of [
         JSON.stringify(sample),
-        'data-result/v2 {}',
+        'data-result/v3 {}',
         '```json\n' + encode({}) + '\n```',
         'log ' + encode({}),
         large,
+        'data-result/v2 ' +
+          JSON.stringify({
+            ...sample,
+            rows: Array(12).fill(['x'.repeat(2000)]),
+            execution: { status: 'success' },
+          }),
       ]) {
         expect(parseDataResult(text)).toBeUndefined();
       }
@@ -104,11 +116,133 @@ describe('data-result/v1', () => {
     { revision: '' },
     { source: 'x'.repeat(257) },
     { displaySql: 'x'.repeat(4097) },
+    { execution: { status: 'success' } },
     { error: 'failure' },
     { sql: 'hidden' },
     { canCopy: false },
   ])('falls back for invalid case %#', (change) => {
     expect(parseDataResult(encode(change))).toBeUndefined();
+  });
+
+  it('keeps v1 strict and adds optional execution metadata only to v2', () => {
+    const execution = {
+      status: 'success',
+      durationMs: 1250,
+      timestamp: '2026-12-28T10:15:30.250Z',
+      engine: 'DuckDB 1.1.3',
+    };
+    expect(
+      parseDataResult(
+        'data-result/v2 ' + JSON.stringify({ ...sample, execution }),
+      ),
+    ).toEqual({ ...sample, execution });
+    expect(parseDataResult('data-result/v2 ' + JSON.stringify(sample))).toEqual(
+      sample,
+    );
+    expect(parseDataResult(encode({ execution }))).toBeUndefined();
+  });
+
+  it('bounds v2 execution values and rejects malformed or non-canonical payloads', () => {
+    for (const execution of [
+      { status: 'success' },
+      { status: 'error' },
+      { status: 'cancelled' },
+      { durationMs: 0 },
+      { durationMs: Number.MAX_SAFE_INTEGER },
+      { timestamp: '2026-12-28T10:15:30Z' },
+      { timestamp: '2024-02-29T23:59:59.999Z' },
+      { engine: 'e'.repeat(128) },
+    ]) {
+      const text = 'data-result/v2 ' + JSON.stringify({ ...sample, execution });
+      expect(parseDataResult(text)).toEqual({ ...sample, execution });
+    }
+    const payload = (execution: unknown) =>
+      'data-result/v2 ' + JSON.stringify({ ...sample, execution });
+    for (const execution of [
+      null,
+      [],
+      {},
+      { status: 'failed' },
+      { status: 'SUCCESS' },
+      { status: 1 },
+      { durationMs: -1 },
+      { durationMs: 1.5 },
+      { durationMs: Number.MAX_SAFE_INTEGER + 1 },
+      { durationMs: '10' },
+      { timestamp: '2026-12-28' },
+      { timestamp: '2026-12-28T10:15:30+00:00' },
+      { timestamp: '2026-02-30T10:15:30Z' },
+      { timestamp: '2026-12-28T24:00:00Z' },
+      { timestamp: '2026-12-28T10:15:60Z' },
+      { timestamp: '2026-12-28T10:15:30.25Z' },
+      { timestamp: 1798452930 },
+      { engine: ' ' },
+      { engine: 1 },
+      { engine: 'e'.repeat(129) },
+      { status: 'success', extra: true },
+    ])
+      expect(parseDataResult(payload(execution))).toBeUndefined();
+    for (const text of [
+      'data-result/v2 {}',
+      payload({ status: 'success' }).replace(
+        '"status"',
+        '"status":"success","status"',
+      ),
+      payload({ durationMs: 1000 }).replace('1000', '1e3'),
+      payload({ durationMs: 1000 }).replace('1000', '1000.0'),
+      payload({ engine: 'DB' }).replace('DB', 'D\\u0042'),
+      payload({ status: 'success' }).replace('{', '{ '),
+    ])
+      expect(parseDataResult(text)).toBeUndefined();
+  });
+
+  it('keeps v1 resultValue unchanged and orders v2 metadata deterministically', () => {
+    expect(resultValue(sample)).toBe(
+      '{"columns":[{"name":"total","type":"decimal"}],"rows":[[10]],"truncated":false}',
+    );
+    const execution = {
+      engine: 'DuckDB',
+      timestamp: '2026-12-28T10:15:30Z',
+      durationMs: 25,
+      status: 'success',
+    };
+    const left = parseDataResult(
+      'data-result/v2 ' + JSON.stringify({ ...sample, execution }),
+    )!;
+    const right = parseDataResult(
+      'data-result/v2 ' +
+        JSON.stringify({
+          execution: {
+            status: 'success',
+            durationMs: 25,
+            timestamp: '2026-12-28T10:15:30Z',
+            engine: 'DuckDB',
+          },
+          truncated: false,
+          rows: [[10]],
+          columns: [{ type: 'decimal', name: 'total' }],
+        }),
+    )!;
+    expect(resultValue(right)).toBe(resultValue(left));
+    expect(resultValue(left)).toBe(
+      '{"columns":[{"name":"total","type":"decimal"}],"rows":[[10]],"truncated":false,"execution":{"status":"success","durationMs":25,"timestamp":"2026-12-28T10:15:30Z","engine":"DuckDB"}}',
+    );
+  });
+
+  it('projects v2 metadata from a single unambiguous ACP text result', () => {
+    const text =
+      'data-result/v2 ' +
+      JSON.stringify({ ...sample, execution: { status: 'cancelled' } });
+    const tool = (change: Partial<ACPToolCall> = {}): ACPToolCall => ({
+      callId: 'call',
+      toolName: 'query',
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text } }],
+      ...change,
+    });
+    expect(acpDataResult(tool())?.execution).toEqual({ status: 'cancelled' });
+    expect(acpDataResult(tool({ rawOutput: 'different' }))).toBeUndefined();
+    expect(acpDataResult(tool({ wasCancelled: true }))).toBeUndefined();
   });
 
   it('can paste copied rows with quoted text back into the composer', () => {

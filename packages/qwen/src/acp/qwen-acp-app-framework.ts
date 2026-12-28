@@ -15,8 +15,10 @@ import {
 } from './daemon-protocol.js';
 import { DaemonHookRunner } from './daemon-hook-runner.js';
 import { DaemonMidTurnPlugin } from './daemon-mid-turn.js';
+import { DaemonSubSessionsPlugin } from './daemon-sub-sessions.js';
 import { DaemonToolGuardPlugin } from './daemon-tool-guard.js';
 import { QwenAcpServer } from './qwen-acp-server.js';
+import { wrapConnectionWithUpdateMeta } from './update-meta.js';
 
 export class QwenAcpAppFramework extends AcpAppFramework {
   // Read here, before the framework starts MCP servers and hooks that would
@@ -24,6 +26,10 @@ export class QwenAcpAppFramework extends AcpAppFramework {
   private readonly parentCapability = takeEnv(PRIVATE_PARENT_CAPABILITY_ENV);
   private readonly toolGuard = createToolGuard();
   private readonly midTurn = new DaemonMidTurnPlugin();
+  private readonly subSessions =
+    this.parentCapability !== undefined
+      ? new DaemonSubSessionsPlugin()
+      : undefined;
 
   constructor(
     ...[signal, settings, input]: ConstructorParameters<typeof AcpAppFramework>
@@ -45,16 +51,29 @@ export class QwenAcpAppFramework extends AcpAppFramework {
       ...super.createAppPlugins(),
       this.midTurn,
       ...(this.toolGuard ? [this.toolGuard] : []),
+      ...(this.subSessions ? [this.subSessions] : []),
     ];
   }
 
   override createAcpServer(params: AcpServerParams): AcpServer {
-    this.toolGuard?.connect(params.connection);
-    return new QwenAcpServer(params, {
-      parentCapability: this.parentCapability,
-      toolGuardInstalled: this.toolGuard !== undefined,
-      midTurn: this.midTurn,
-    });
+    const { connection, tracker } = wrapConnectionWithUpdateMeta(
+      params.connection,
+      { daemonModeVocabulary: this.parentCapability !== undefined },
+    );
+    this.toolGuard?.connect(connection);
+    return new QwenAcpServer(
+      { ...params, connection },
+      {
+        parentCapability: this.parentCapability,
+        toolGuardInstalled: this.toolGuard !== undefined,
+        midTurn: this.midTurn,
+        subSessions: this.subSessions,
+        updateMeta: tracker,
+        flagSettings: this.input?.settings?.flag?.settings as
+          | Record<string, unknown>
+          | undefined,
+      },
+    );
   }
 }
 

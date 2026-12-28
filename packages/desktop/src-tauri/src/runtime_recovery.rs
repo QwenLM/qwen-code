@@ -114,9 +114,17 @@ impl RecoveryHandle {
             if namespace.to_string_lossy() != record.identity.pid_namespace {
                 return Err("Desktop daemon belongs to another PID namespace.".to_string());
             }
+            let uid = unsafe { libc::geteuid() };
             let process = match open_process(record.pid) {
                 Ok(process) => process,
                 Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {
+                    remove_file(&path)?;
+                    continue;
+                }
+                Err(error)
+                    if error.kind() == io::ErrorKind::PermissionDenied
+                        && process_owner(record.pid).is_ok_and(|owner| owner != uid) =>
+                {
                     remove_file(&path)?;
                     continue;
                 }
@@ -126,8 +134,12 @@ impl RecoveryHandle {
                 remove_file(&path)?;
                 continue;
             }
-            let identity = match process_identity(record.pid) {
-                Ok(identity) => identity,
+            let identity = match process_identity(record.pid, uid) {
+                Ok(Some(identity)) => identity,
+                Ok(None) => {
+                    remove_file(&path)?;
+                    continue;
+                }
                 Err(error)
                     if error.kind() == io::ErrorKind::NotFound
                         && !process_alive(&process).map_err(inspect_error)? =>
@@ -189,7 +201,11 @@ impl RecoveryHandle {
             namespace: namespace.clone(),
             base_url: url.to_string(),
             token: token.to_string(),
-            identity: process_identity(pid).map_err(inspect_error)?,
+            identity: process_identity(pid, unsafe { libc::geteuid() })
+                .map_err(inspect_error)?
+                .ok_or_else(|| {
+                    "Failed to verify Desktop daemon identity: daemon owner differs".to_string()
+                })?,
         };
         validate_record(&record)?;
         if !process_alive(&process).map_err(inspect_error)? {
@@ -403,23 +419,18 @@ fn process_alive(process: &OwnedFd) -> io::Result<bool> {
     Ok(poll.revents & (libc::POLLIN | libc::POLLHUP) == 0)
 }
 
-fn process_identity(pid: u32) -> io::Result<ProcessIdentity> {
-    let process = PathBuf::from(format!("/proc/{pid}"));
-    if fs::metadata(&process)?.uid() != unsafe { libc::geteuid() } {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "daemon owner differs",
-        ));
+fn process_owner(pid: u32) -> io::Result<u32> {
+    Ok(fs::metadata(format!("/proc/{pid}"))?.uid())
+}
+
+// Only a confirmed owner mismatch proves reuse. Inaccessible procfs data is ambiguous.
+fn process_identity(pid: u32, uid: u32) -> io::Result<Option<ProcessIdentity>> {
+    if process_owner(pid)? != uid {
+        return Ok(None);
     }
-    let stat = fs::read_to_string(process.join("stat"))?;
-    let start_ticks = stat
-        .rsplit_once(')')
-        .and_then(|(_, fields)| fields.split_whitespace().nth(19))
-        .and_then(|field| field.parse().ok())
-        .ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "invalid process start identity")
-        })?;
-    Ok(ProcessIdentity {
+    let process = PathBuf::from(format!("/proc/{pid}"));
+    let start_ticks = process_start_ticks(&fs::read(process.join("stat"))?)?;
+    Ok(Some(ProcessIdentity {
         boot_id: fs::read_to_string("/proc/sys/kernel/random/boot_id")?
             .trim()
             .to_string(),
@@ -427,7 +438,17 @@ fn process_identity(pid: u32) -> io::Result<ProcessIdentity> {
         pid_namespace: fs::read_link(process.join("ns/pid"))?
             .to_string_lossy()
             .into_owned(),
-    })
+    }))
+}
+
+fn process_start_ticks(stat: &[u8]) -> io::Result<u64> {
+    // comm can contain arbitrary bytes and ')'. Field 22 follows the final ')'.
+    stat.iter()
+        .rposition(|&byte| byte == b')')
+        .and_then(|end| std::str::from_utf8(&stat[end + 1..]).ok())
+        .and_then(|fields| fields.split_ascii_whitespace().nth(19))
+        .and_then(|field| field.parse().ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid process start identity"))
 }
 
 fn remove_file(path: &Path) -> Result<(), String> {
@@ -709,6 +730,23 @@ mod tests {
         );
         assert!(handle.is_alive().unwrap());
         assert!(!handle.path.exists());
+    }
+
+    #[test]
+    fn distinguishes_foreign_owners_from_unreadable_identity() {
+        let uid = unsafe { libc::geteuid() };
+        assert!(process_identity(std::process::id(), uid.wrapping_add(1))
+            .unwrap()
+            .is_none());
+        assert!(process_identity(std::process::id(), uid).unwrap().is_some());
+        assert!(process_identity(0, uid).is_err());
+    }
+
+    #[test]
+    fn reads_start_ticks_after_a_non_utf8_process_name() {
+        let stat = b"42 (bad)\xff name) S 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 12345 23";
+        assert_eq!(process_start_ticks(stat).unwrap(), 12345);
+        assert!(process_start_ticks(b"42 (truncated) S").is_err());
     }
 
     #[test]

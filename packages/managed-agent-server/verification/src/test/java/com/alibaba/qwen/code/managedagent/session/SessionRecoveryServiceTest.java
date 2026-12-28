@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,7 +33,9 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -69,8 +72,11 @@ class SessionRecoveryServiceTest {
                 null);
         // The obligation projections the sealed-head proof reads. Empty by
         // default: a cleanly suspended Session owes nothing.
-        jdbc.execute("CREATE TABLE ma_turn (tenant_id VARCHAR, session_id VARCHAR, status VARCHAR,"
-                + " is_submission_attempted BOOLEAN, harness_event_epoch VARCHAR)");
+        jdbc.execute("CREATE TABLE ma_turn (id BIGINT AUTO_INCREMENT, tenant_id VARCHAR, session_id VARCHAR,"
+                + " turn_id VARCHAR, prompt_id VARCHAR, status VARCHAR, is_submission_attempted BOOLEAN,"
+                + " harness_event_epoch VARCHAR)");
+        jdbc.execute("CREATE TABLE ma_session_journal_tx (tenant_id VARCHAR, session_id VARCHAR,"
+                + " command_ref VARBINARY, command_id VARCHAR)");
         // The record and ref arms are keyed by (tenant_id, session_id), the
         // prefix every index on those tables leads with.
         jdbc.execute("CREATE TABLE ma_session_record (tenant_id VARCHAR, session_id VARCHAR,"
@@ -83,6 +89,7 @@ class SessionRecoveryServiceTest {
                 + " turn_id VARCHAR, stream_kind VARCHAR, is_terminal INT, source_key VARCHAR)");
         when(sessions.requireReadableSession("tenant", "actor", "session")).thenReturn(session);
         when(store.findLatestTurns("tenant", List.of("session"))).thenReturn(Map.of());
+        when(harness.confirmRecovery(any(), any(), any())).thenCallRealMethod();
         service = new SessionRecoveryService(sessions, store, coordinator, harness, new com.alibaba.qwen.code.managedagent.persistence.JdbcSessionRecoveryRepository(jdbc), mock(JdbcManagedSessionStore.class));
     }
 
@@ -97,6 +104,80 @@ class SessionRecoveryServiceTest {
         assertThat(recovery.nextTurnAllowed()).isTrue();
         assertThat(recovery.turnId()).isNull();
         verifyNoInteractions(harness, coordinator);
+    }
+
+    @Test
+    void aFirstTurnNoHarnessClaimedLeavesTheSessionReady() {
+        failBeforeAnyClaim();
+        var recovery = service.query("tenant", "actor", "session");
+        assertThat(recovery.state()).isEqualTo("ready");
+        assertThat(recovery.turnId()).isEqualTo("turn");
+        assertThat(recovery.nextTurnAllowed()).isTrue();
+        assertThat(service.recheck("tenant", "actor", "session", "turn")).isEqualTo(recovery);
+        verifyNoInteractions(harness, coordinator);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"'FAILED', TRUE, NULL", "'FAILED', FALSE, 'epoch'", "'COMPLETED', TRUE, 'epoch'"})
+    void aFirstClaimTimeoutCannotHideAnEarlierPossibleSubmission(String earlier) {
+        failBeforeAnyClaim();
+        turnRow("earlier", earlier);
+        var recovery = service.query("tenant", "actor", "session");
+        assertThat(recovery.state()).isEqualTo("operator_required");
+        assertThat(recovery.nextTurnAllowed()).isFalse();
+    }
+
+    // A failed worktree ends the first Turn in the same row shape and refuses every later Turn.
+    @Test
+    void aFirstTurnThatFailedWithItsWorktreeDoesNotReadAsReady() {
+        failBeforeAnyClaim();
+        worktree("failed");
+        var recovery = service.query("tenant", "actor", "session");
+        assertThat(recovery.nextTurnAllowed()).isFalse();
+        assertThat(recovery.actions().recheck()).isTrue();
+        assertThatThrownBy(() -> service.recheck("tenant", "actor", "session", "turn"))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("recovery_recheck_unavailable"));
+        // anyString() would miss a call with a null prompt.
+        verify(harness, never()).recheckRecoveryCleanup(any(), any(), any());
+    }
+
+    // The worktree decides only whether another Turn can start, not whose cleanup is still owed.
+    @ParameterizedTest
+    @ValueSource(strings = {"CANCELLED", "FAILED"})
+    void aBlockedWorktreeStillLetsTheSettledPromptsCleanupBeRetried(String status) {
+        endBeforeAdmission(status);
+        worktree("blocked");
+        when(harness.inspectRecovery("tenant", "session", null)).thenReturn(new RecoveryStatus(
+                "cleanup_pending", "runtime_cleanup_pending", "prior-prompt", true, true, false));
+        when(harness.recheckRecoveryCleanup("tenant", "session", "prior-prompt")).thenReturn(true);
+        assertThat(service.query("tenant", "actor", "session").actions().recheck()).isTrue();
+        assertThat(service.recheck("tenant", "actor", "session", "turn").nextTurnAllowed()).isFalse();
+        verify(harness).recheckRecoveryCleanup("tenant", "session", "prior-prompt");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CANCELLED", "FAILED"})
+    void aReadyHarnessCannotHideABlockedWorktree(String status) {
+        endBeforeAdmission(status);
+        worktree("blocked");
+        when(harness.inspectRecovery("tenant", "session", null))
+                .thenReturn(new RecoveryStatus("ready", null, "prior-prompt", true, true, true));
+        var recovery = service.query("tenant", "actor", "session");
+        assertThat(recovery.state()).isEqualTo("operator_required");
+        assertThat(recovery.nextTurnAllowed()).isFalse();
+    }
+
+    @Test
+    void aFirstTurnCancelledWhileItsWorktreeIsPreparingNeedsNoOperator() {
+        endBeforeAdmission("CANCELLED");
+        jdbc.update("DELETE FROM ma_turn");
+        jdbc.update("DELETE FROM ma_session_head");
+        worktree("preparing");
+        when(sessions.requireReadableSession("tenant", "actor", "session")).thenReturn(
+                new SessionRecord("tenant", "session", "qwen-code", "title", "ACTIVE",
+                        null, null, 0, 0, 1, 1, null, 1));
+        assertThat(service.query("tenant", "actor", "session").state()).isEqualTo("ready");
     }
 
     @ParameterizedTest
@@ -858,9 +939,37 @@ class SessionRecoveryServiceTest {
         verify(harness).recheckRecoveryCleanup("tenant", "session", "private-prompt");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"CANCELLED", "FAILED"})
+    void aRecheckStillUsesTheAnswerOfAHarnessTooSlowForTheView(String status) {
+        endBeforeAdmission(status);
+        when(harness.inspectRecovery("tenant", "session", null)).thenThrow(new IllegalStateException("too slow"));
+        doReturn(new RecoveryStatus("cleanup_pending", "runtime_cleanup_pending", "named-prompt", true, true, false))
+                .when(harness).confirmRecovery("tenant", "session", null);
+        when(harness.recheckRecoveryCleanup("tenant", "session", "named-prompt")).thenReturn(true);
+
+        assertThat(service.query("tenant", "actor", "session").reasonCode()).isEqualTo("recovery_evidence_unavailable");
+        assertThat(service.recheck("tenant", "actor", "session", "turn").state()).isEqualTo("cleanup_pending");
+        verify(harness).recheckRecoveryCleanup("tenant", "session", "named-prompt");
+    }
+
     @Test
-    void aCancellationBeforeAdmissionUsesSessionEvidenceAndKeepsItsPublicTurn() {
-        cancelBeforeAdmission();
+    void aRecheckOfABlockedTurnStillUsesTheAnswerOfAHarnessTooSlowForTheView() {
+        turn("RUNNING", TurnExecutionStore.HARNESS_RECOVERY_BLOCKED);
+        when(harness.inspectRecovery("tenant", "session", "private-prompt"))
+                .thenThrow(new IllegalStateException("too slow"));
+        doReturn(new RecoveryStatus("cleanup_pending", "runtime_cleanup_pending", "private-prompt", true, true, false))
+                .when(harness).confirmRecovery("tenant", "session", "private-prompt");
+        when(harness.recheckRecoveryCleanup("tenant", "session", "private-prompt")).thenReturn(true);
+
+        assertThat(service.recheck("tenant", "actor", "session", "turn").turnId()).isEqualTo("turn");
+        verify(harness).recheckRecoveryCleanup("tenant", "session", "private-prompt");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CANCELLED", "FAILED"})
+    void aTurnThatEndedBeforeAdmissionUsesSessionEvidenceAndKeepsItsPublicTurn(String status) {
+        endBeforeAdmission(status);
         when(harness.inspectRecovery("tenant", "session", "private-prompt"))
                 .thenReturn(new RecoveryStatus("operator_required", "original_input_missing",
                         "private-prompt", false, false, false));
@@ -888,9 +997,10 @@ class SessionRecoveryServiceTest {
         verifyNoInteractions(coordinator);
     }
 
-    @Test
-    void cleanupRecheckAfterCancellationBeforeAdmissionUsesTheSettledHarnessPrompt() {
-        cancelBeforeAdmission();
+    @ParameterizedTest
+    @ValueSource(strings = {"CANCELLED", "FAILED"})
+    void cleanupRecheckAfterATurnEndedBeforeAdmissionUsesTheSettledHarnessPrompt(String status) {
+        endBeforeAdmission(status);
         var nativeStatus = new AtomicReference<>(new RecoveryStatus("cleanup_pending", "runtime_cleanup_pending",
                 "prior-prompt", true, true, false));
         when(harness.inspectRecovery("tenant", "session", null)).thenAnswer(call -> nativeStatus.get());
@@ -976,11 +1086,11 @@ class SessionRecoveryServiceTest {
     }
 
     @ParameterizedTest
-    @CsvSource(value = {"CANCELLED,true,NONE", "CANCELLED,false,epoch", "FAILED,false,NONE"},
+    @CsvSource(value = {"CANCELLED,true,NONE", "CANCELLED,false,epoch", "FAILED,true,NONE", "FAILED,false,epoch"},
             nullValues = "NONE")
     void anyAdmissionMarkerKeepsTheEvidenceTargetedOnTheTurnsOwnPrompt(
             String status, boolean submissionAttempted, String epoch) {
-        jdbc.update("INSERT INTO ma_turn VALUES ('tenant', 'session', 'COMPLETED', TRUE, 'epoch')");
+        turnRow("prior", "'COMPLETED', TRUE, 'epoch'");
         var turn = new TurnRecord("tenant", "session", "turn", "private-prompt", List.of(),
                 "digest", status, submissionAttempted, epoch, null, null, null, 0, 0, 0, null,
                 null, null, 1, 2, 2L, 1);
@@ -1134,14 +1244,44 @@ class SessionRecoveryServiceTest {
         return turn;
     }
 
+    private void turnRow(String name, String state) {
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, status, is_submission_attempted,"
+                + " harness_event_epoch) VALUES ('tenant', 'session', ?, ?, " + state + ")", name + "-turn", name + "-prompt");
+    }
+
+    // #22639: the first Turn failed on its claim deadline, so no Harness ever saw the Session.
+    private void failBeforeAnyClaim() {
+        jdbc.update("DELETE FROM ma_session_head");
+        turnRow("private", "'FAILED', FALSE, NULL");
+        when(sessions.requireReadableSession("tenant", "actor", "session")).thenReturn(
+                new SessionRecord("tenant", "session", "qwen-code", "title", "ACTIVE",
+                        null, null, 0, 0, 1, 1, null, 1));
+        String code = "hosted_harness_capacity_unavailable";
+        var failed = new TurnRecord("tenant", "session", "turn", "private-prompt", List.of(),
+                "digest", "FAILED", false, null, null, null, null, 0, 0, 0, null,
+                code, null, 1, 2, 2L, 1);
+        when(store.findLatestTurns("tenant", List.of("session"))).thenReturn(Map.of("session",
+                new TurnSummary("session", "turn", "FAILED", 1, 2L, code)));
+        when(store.findTurn("tenant", "session", "turn")).thenReturn(Optional.of(failed));
+    }
+
+    private void worktree(String state) {
+        when(store.findSessionWorktree("tenant", "session")).thenReturn(new SessionWorktreeStore.Descriptor(
+                "worktree", "session", "workspace", state, "branch", "commit", ".", null, 1, null));
+    }
+
     private void cancelBeforeAdmission() {
-        jdbc.update("INSERT INTO ma_turn VALUES ('tenant', 'session', 'COMPLETED', TRUE, 'epoch')");
-        var cancelled = new TurnRecord("tenant", "session", "turn", "private-prompt", List.of(),
-                "digest", "CANCELLED", false, null, null, null, null, 0, 0, 0, null,
+        endBeforeAdmission("CANCELLED");
+    }
+
+    private void endBeforeAdmission(String status) {
+        turnRow("prior", "'COMPLETED', TRUE, 'epoch'");
+        var ended = new TurnRecord("tenant", "session", "turn", "private-prompt", List.of(),
+                "digest", status, false, null, null, null, null, 0, 0, 0, null,
                 null, null, 1, 2, 2L, 1);
         when(store.findLatestTurns("tenant", List.of("session"))).thenReturn(Map.of("session",
-                new TurnSummary("session", "turn", "CANCELLED", 1, 2L, null)));
-        when(store.findTurn("tenant", "session", "turn")).thenReturn(Optional.of(cancelled));
+                new TurnSummary("session", "turn", status, 1, 2L, null)));
+        when(store.findTurn("tenant", "session", "turn")).thenReturn(Optional.of(ended));
     }
 
     private static TurnRecord record(String turnId, String state, String code) {

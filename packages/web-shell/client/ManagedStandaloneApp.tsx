@@ -17,12 +17,14 @@ import {
   type JavaManagedAgentProviderOptions,
 } from './components/managed/java-managed-agent-provider';
 import { ManagedAgentWebShell } from './components/LazyPages';
+import type { WorkerGatewayRequester } from './components/managed/compute-nodes/worker-gateway-client';
 import { ManagedLocalOpsCard } from './components/managed/ManagedLocalOpsCard';
 import {
   ManagedGatewayContext,
   ManagedLocalOpsContext,
   ManagedLocalUpdateContext,
 } from './components/managed/ManagedStandaloneSidebar';
+import { DaemonAuditPanel } from './components/dialogs/DaemonAuditPanel';
 import { DaemonUpdateStatusRow } from './components/dialogs/DaemonUpdateStatusRow';
 import {
   MANAGED_LOCAL_RESTART_UNREACHABLE_CAP_MS,
@@ -281,15 +283,21 @@ export function ManagedStandaloneApp({
     state.localUpdateAvailable === true && !isDesktopShell();
   const renderLocalOps = useCallback(
     () => (
-      <ManagedLocalOpsCard
-        request={localOpsRequest}
-        standalone
-        updateSlot={
-          localUpdateEnabled ? (
-            <DaemonUpdateStatusRow client={localOpsUpdateClient} />
-          ) : undefined
-        }
-      />
+      <>
+        <ManagedLocalOpsCard
+          request={localOpsRequest}
+          standalone
+          updateSlot={
+            localUpdateEnabled ? (
+              <DaemonUpdateStatusRow client={localOpsUpdateClient} />
+            ) : undefined
+          }
+        />
+        <DaemonAuditPanel
+          baseUrl={window.location.origin}
+          request={localOpsRequest}
+        />
+      </>
     ),
     [localOpsRequest, localOpsUpdateClient, localUpdateEnabled],
   );
@@ -450,6 +458,9 @@ export function ManagedStandaloneApp({
                     options={state.gatewayOptions}
                     enableDeploymentUpgrade={state.enableDeploymentUpgrade}
                     language={language}
+                    personalWorkerRequester={
+                      state.localOpsAvailable ? localOpsRequest : undefined
+                    }
                   />
                 </ImageProxyContext.Provider>
               </ManagedLocalUpdateContext.Provider>
@@ -499,10 +510,12 @@ function ManagedGatewaySurface({
   options,
   enableDeploymentUpgrade,
   language,
+  personalWorkerRequester,
 }: {
   options: JavaManagedAgentProviderOptions;
   enableDeploymentUpgrade?: boolean;
   language: WebShellLanguage;
+  personalWorkerRequester?: WorkerGatewayRequester;
 }) {
   const [sessionId, setSessionId] = useState(selectedGatewaySession);
   useEffect(() => {
@@ -515,6 +528,7 @@ function ManagedGatewaySurface({
       {...options}
       enableDeploymentUpgrade={enableDeploymentUpgrade}
       language={language}
+      personalWorkerRequester={personalWorkerRequester}
       sessionId={sessionId}
       onSessionChange={(next) => {
         setSessionId(next);

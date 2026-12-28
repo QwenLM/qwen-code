@@ -3,7 +3,6 @@ package com.alibaba.qwen.code.managedagent.session;
 import com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExtensions;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
-import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.memory.MemoryRepository;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
@@ -39,6 +38,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellItem;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelChangeResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellPage;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSession;
@@ -359,6 +359,15 @@ public class ManagedAgentService implements UserMessagePolicy {
             String idempotencyKey, String agentId, String agentRevision,
             String title, Map<String, Object> metadata, List<InputBlock> blocks,
             SessionModelConfig modelConfig, String memoryStoreId) {
+        return createSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
+                metadata, blocks, modelConfig, memoryStoreId, null);
+    }
+
+    public CommandAdmission createSession(String tenantId, String actorId,
+            String idempotencyKey, String agentId, String agentRevision,
+            String title, Map<String, Object> metadata, List<InputBlock> blocks,
+            SessionModelConfig modelConfig, String memoryStoreId,
+            Boolean askUserQuestionEnabled) {
         validateIdempotencyKey(idempotencyKey);
         validateMemoryBinding(actorId, memoryStoreId);
         var recorded = store.findCommand(tenantId, CREATE, idempotencyKey).orElse(null);
@@ -380,6 +389,9 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (memoryStoreId != null) {
             semantic.put("memoryStoreId", memoryStoreId);
         }
+        if (askUserQuestionEnabled != null) {
+            semantic.put("askUserQuestionEnabled", askUserQuestionEnabled);
+        }
         String requestDigest = digests.digest(semantic);
         // Replay before the harness gate: re-serving an already-recorded
         // command admits nothing new and must not 503 during a harness
@@ -389,6 +401,10 @@ public class ManagedAgentService implements UserMessagePolicy {
             dispatch(tenantId, replay);
             return response(replay);
         }
+        if (hasPlatformPackages()) {
+            throw platformPackagesUnsupported();
+        }
+        requireAskUserQuestionControl(askUserQuestionEnabled);
         requireMemoryConfiguration(memoryStoreId);
         requireModelConfiguration(modelConfig);
         if (!input.isEmpty()) {
@@ -396,12 +412,16 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
         String payloadDigest = input.isEmpty() ? null
                 : harnessRules.payloadDigest(input);
+        boolean questionsEnabled = !Boolean.FALSE.equals(askUserQuestionEnabled);
         Admission admission;
         for (int attempt = 1; ; attempt++) {
             try {
-                admission = memoryStoreId != null ? store.insertSessionCommand(tenantId, actorId, CREATE,
+                admission = !questionsEnabled ? store.insertSessionCommand(tenantId, actorId, CREATE,
                         idempotencyKey, requestDigest, agentId, agentRevision, effectiveTitle, input, payloadDigest,
-                        modelConfig, memoryStoreId)
+                        modelConfig, memoryStoreId, false)
+                        : memoryStoreId != null ? store.insertSessionCommand(tenantId, actorId, CREATE,
+                                idempotencyKey, requestDigest, agentId, agentRevision, effectiveTitle, input, payloadDigest,
+                                modelConfig, memoryStoreId)
                         : modelConfig == null ? store.insertSessionCommand(tenantId, actorId, CREATE,
                                 idempotencyKey, requestDigest, agentId, agentRevision, effectiveTitle, input, payloadDigest)
                         : store.insertSessionCommand(tenantId, actorId, CREATE,
@@ -467,39 +487,46 @@ public class ManagedAgentService implements UserMessagePolicy {
             String tenantId, String actorId, String agentId) {
         requireModelActor(actorId);
         var options = store.workspaceSessionOptions(tenantId, agentId);
+        List<WebShellModelOption> catalog = "qwen-code".equals(agentId)
+                ? store.modelOptions(tenantId, actorId, harness.supportsHostModelCatalog()) : List.of();
         if (externalFilesConfiguration && !externalExecutionConfiguration) {
             boolean modelSelection = "qwen-code".equals(agentId)
                     && (workspaces.externalFilesAvailable() || workspaces.externalShellAvailable())
-                    && !store.modelOptions().isEmpty() && harness.supportsModelSelection();
+                    && !catalog.isEmpty() && harness.supportsModelSelection();
             return new WebShellSessionOptions(options.approvalMode(), options.availableApprovalModes(),
                     false, false, harness.supportsSessionSkills(), modelSelection,
-                    modelSelection && harness.supportsReasoningEffort());
+                    modelSelection && harness.supportsReasoningEffort(),
+                    modelSelection ? catalog : List.of());
         }
         if ("qwen-code".equals(agentId) && store.workspaceShellEnabled() && harness.supportsApprovalSelection()) {
             List<String> available = WorkspaceToolProfiles.creationApprovalModes(
                     WorkspaceToolProfiles.SHELL, false, options.approvalMode(), true);
-            boolean modelSelection = store.workspaceFilesEnabled() && !store.modelOptions().isEmpty()
+            boolean modelSelection = store.workspaceFilesEnabled() && !catalog.isEmpty()
                     && harness.supportsModelSelection();
             return new WebShellSessionOptions(options.approvalMode(), available,
                     harness.supportsPlanMode(), harness.supportsInputAttachments(), harness.supportsSessionSkills(),
-                    modelSelection, modelSelection && harness.supportsReasoningEffort());
+                    modelSelection, modelSelection && harness.supportsReasoningEffort(),
+                    modelSelection ? catalog : List.of());
         }
         boolean modelSelection = "qwen-code".equals(agentId) && store.workspaceFilesEnabled()
-                && !store.modelOptions().isEmpty() && harness.supportsModelSelection();
+                && !catalog.isEmpty() && harness.supportsModelSelection();
         return new WebShellSessionOptions(options.approvalMode(), options.availableApprovalModes(),
                 harness.supportsPlanMode() && harness.supportsAgentDefinitionApprovalSelection()
                         && options.planModeSupported(),
                 harness.supportsInputAttachments(), harness.supportsSessionSkills(),
-                modelSelection, modelSelection && harness.supportsReasoningEffort());
+                modelSelection, modelSelection && harness.supportsReasoningEffort(),
+                modelSelection ? catalog : List.of());
     }
 
     public WebShellSessionModels queryWebShellSessionModels(String tenantId, String actorId,
             String sessionId) {
         requireModelActor(actorId);
         SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
+        List<WebShellModelOption> catalog = store.modelOptions(
+                tenantId, actorId, harness.supportsHostModelCatalog());
         boolean supported = session.modelConfigDigest() == null && session.workspace() != null && store.workspaceFilesEnabled()
-                && !store.modelOptions().isEmpty() && harness.supportsModelSelection();
-        return new WebShellSessionModels(store.modelOptions(),
+                && !catalog.isEmpty() && harness.supportsModelSelection();
+        return new WebShellSessionModels(catalog,
                 store.findModelSelections(tenantId, List.of(sessionId)).getOrDefault(sessionId,
                         new WebShellModelSelection(null, 0)), supported,
                 supported && harness.supportsReasoningEffort());
@@ -525,7 +552,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         String digest = digests.digest(semantic);
         return store.changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId,
                 expectedRevision, harness.supportsModelSelection(), reasoningEffort,
-                harness.supportsReasoningEffort());
+                harness.supportsReasoningEffort(), harness.supportsHostModelCatalog());
     }
 
     public WebShellSessionApproval queryWebShellSessionApproval(String tenantId, String actorId, String sessionId) {
@@ -650,6 +677,35 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
     }
 
+    private boolean hasPlatformPackages() {
+        return extensionPackages != null && extensionPackages.hasPlatformPackages();
+    }
+
+    private static ManagedAgentException platformPackagesUnsupported() {
+        return new ManagedAgentException(409, "platform_packages_unsupported",
+                "This deployment requires its own packages in every Session, and this Session cannot run them.");
+    }
+
+    private boolean runsExtensions(String profile) {
+        return profile != null && (WorkspaceToolProfiles.isPublicShell(profile) || WorkspaceToolProfiles.MCP.equals(profile))
+                && harness.supportsLifecycle(profile);
+    }
+
+    private ManagedWorkspaceRegistry.WorkspaceSummary creationWorkspace(String tenantId, String actorId, WorkspaceSelection selection) {
+        var workspace = selection == null ? workspaces.readableDefault(tenantId, actorId)
+                : workspaces.findReadable(tenantId, actorId, selection.workspaceId());
+        if (workspace == null) {
+            if (selection == null) {
+                throw new ManagedAgentException(400, "workspace_required", "Select a Workspace.");
+            }
+            throw new ManagedAgentException(404, "workspace_not_found", "Workspace was not found.");
+        }
+        if (!workspace.canCreateSession()) {
+            throw new ManagedAgentException(403, "workspace_forbidden", "Workspace cannot be used.");
+        }
+        return workspace;
+    }
+
     /**
      * The live-availability half of the profile negotiation, deliberately
      * separated from the shape check above: a recorded create must replay
@@ -663,6 +719,13 @@ public class ManagedAgentService implements UserMessagePolicy {
         if ((!externalFilesConfiguration && !externalWorkspaceEnabled) || !harness.supportsLifecycle(profile)) {
             throw new ManagedAgentException(409, "unsupported_feature",
                     "The requested Hosted Workspace tool profile is unavailable.");
+        }
+    }
+
+    private void requireAskUserQuestionControl(Boolean askUserQuestionEnabled) {
+        if (Boolean.FALSE.equals(askUserQuestionEnabled) && !harness.supportsAskUserQuestionControl()) {
+            throw new ManagedAgentException(409, "unsupported_feature",
+                    "Disabling ask_user_question is unavailable on the current Hosted Harness.");
         }
     }
 
@@ -785,6 +848,19 @@ public class ManagedAgentService implements UserMessagePolicy {
             List<ManagedExtensionPackages.Pin> extensionPins,
             SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
             String memoryStoreId, String requestedToolProfile, String sessionId, String reasoningEffort) {
+        return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
+                metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins,
+                worktree, modelConfig, memoryStoreId, requestedToolProfile, sessionId, reasoningEffort, null);
+    }
+
+    public CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
+            String agentId, String agentRevision, String title, Map<String, Object> metadata,
+            List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
+            List<Map<String, Object>> skills, String modelId,
+            List<ManagedExtensionPackages.Pin> extensionPins,
+            SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
+            String memoryStoreId, String requestedToolProfile, String sessionId, String reasoningEffort,
+            Boolean askUserQuestionEnabled) {
         validateIdempotencyKey(idempotencyKey);
         if (sessionId != null && !SESSION_ID.matcher(sessionId).matches()) {
             throw new ManagedAgentException(400, "invalid_session_id",
@@ -853,6 +929,9 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (sessionId != null) {
             semantic.put("sessionId", sessionId);
         }
+        if (askUserQuestionEnabled != null) {
+            semantic.put("askUserQuestionEnabled", askUserQuestionEnabled);
+        }
         String requestDigest = digests.digest(semantic);
         String payloadDigest = input.isEmpty() ? null
                 : harnessRules.payloadDigest(input);
@@ -864,11 +943,14 @@ public class ManagedAgentService implements UserMessagePolicy {
             dispatch(tenantId, recorded.get(), true);
             return response(recorded.get());
         }
+        requireAskUserQuestionControl(askUserQuestionEnabled);
         requireToolProfileAvailability(requestedToolProfile);
         requireMemoryConfiguration(memoryStoreId);
         requireModelConfiguration(modelConfig);
         if (externalFilesConfiguration && !workspaces.externalFilesAvailable() && !externalExecutionConfiguration
-                && !((!"qwen-code".equals(agentId) || WorkspaceToolProfiles.EXTERNAL_SHELL.equals(requestedToolProfile))
+                && !((!"qwen-code".equals(agentId)
+                        || requestedToolProfile == null
+                        || WorkspaceToolProfiles.EXTERNAL_SHELL.equals(requestedToolProfile))
                         && workspaces.externalShellAvailable())) {
             throw new ManagedAgentException(409, "workspace_unavailable", "External Workspace creation is unavailable.");
         }
@@ -893,21 +975,8 @@ public class ManagedAgentService implements UserMessagePolicy {
                 && harness.supportsSessionExtensions()
                 && (input.isEmpty() || harness.isWorkspaceFilesAvailable())
                 && (worktree == null || sessionWorktrees != null)) {
-            var workspace = selection == null ? workspaces.readableDefault(tenantId, actorId)
-                    : workspaces.findReadable(tenantId, actorId, selection.workspaceId());
-            if (workspace == null) {
-                if (selection == null) {
-                    throw new ManagedAgentException(400, "workspace_required", "Select a Workspace.");
-                }
-                throw new ManagedAgentException(404, "workspace_not_found", "Workspace was not found.");
-            }
-            if (!workspace.canCreateSession()) {
-                throw new ManagedAgentException(403, "workspace_forbidden", "Workspace cannot be used.");
-            }
-            String profile = store.creationToolProfile(tenantId, actorId, agentId, agentRevision, workspace.workspaceId());
-            if (profile != null
-                    && (WorkspaceToolProfiles.isPublicShell(profile) || WorkspaceToolProfiles.MCP.equals(profile))
-                    && harness.supportsLifecycle(profile)
+            var workspace = creationWorkspace(tenantId, actorId, selection);
+            if (runsExtensions(store.creationToolProfile(tenantId, actorId, agentId, agentRevision, workspace.workspaceId()))
                     && extensionPackages.defaultImportsSupported(tenantId, actorId, workspace.workspaceId())) {
                 var pins = extensionPackages.defaultSkillPins(tenantId, actorId, workspace.workspaceId(), idempotencyKey);
                 if (!pins.isEmpty()) {
@@ -919,6 +988,26 @@ public class ManagedAgentService implements UserMessagePolicy {
                         selection = new WorkspaceSelection(workspace.workspaceId(), ".");
                     }
                 }
+            }
+        }
+        List<ManagedExtensionPackages.Pin> platformPins = List.of();
+        if (hasPlatformPackages()) {
+            var workspace = creationWorkspace(tenantId, actorId, selection);
+            if (!harness.supportsSessionExtensions() || !runsExtensions(WorkspaceToolProfiles.isExternal(requestedToolProfile)
+                    ? requestedToolProfile
+                    : store.creationToolProfile(tenantId, actorId, agentId, agentRevision, workspace.workspaceId()))) {
+                throw platformPackagesUnsupported();
+            }
+            platformPins = extensionPackages.platformPins(tenantId, workspace.workspaceId(), idempotencyKey);
+            var platformIds = platformPins.stream().map(ManagedExtensionPackages.Pin::extensionId).collect(Collectors.toSet());
+            var callerPins = extensionPins == null ? List.<ManagedExtensionPackages.Pin>of() : extensionPins;
+            if (callerPins.stream().anyMatch(pin -> pin != null && platformIds.contains(pin.extensionId()))) {
+                throw new ManagedAgentException(409, "platform_package_conflict",
+                        "The deployment already supplies this extension package.");
+            }
+            extensionPins = Stream.concat(platformPins.stream(), callerPins.stream()).toList();
+            if (selection == null) {
+                selection = new WorkspaceSelection(workspace.workspaceId(), ".");
             }
         }
         if (extensionPins != null && !harness.supportsSessionExtensions()) {
@@ -948,7 +1037,8 @@ public class ManagedAgentService implements UserMessagePolicy {
             if (selectedWorkspace == null) {
                 throw new ManagedAgentException(404, "workspace_not_found", "Workspace was not found.");
             }
-            extensionSelection = extensionPackages.authorizeSelection(tenantId, actorId, selectedWorkspace.workspaceId(), extensionPins);
+            extensionSelection = extensionPackages.authorizeSelection(tenantId, actorId, selectedWorkspace.workspaceId(),
+                    extensionPins, platformPins);
             if (!harness.supportsSkillAllowedTools()
                     && extensionPackages.requiresSkillAllowedToolsCapability(
                             tenantId, selectedWorkspace.workspaceId(), extensionPins)) {
@@ -987,11 +1077,13 @@ public class ManagedAgentService implements UserMessagePolicy {
                     .requestedPlanMode(planMode)
                     .planModeSupported(harness.supportsPlanMode())
                     .skills(additions)
-                    .publicChildrenSupported(harness.supportsPublicChildAgents())
+                    // Some children start without their parent's packages, so platform Hooks would not run in them.
+                    .publicChildrenSupported(platformPins.isEmpty() && harness.supportsPublicChildAgents())
                     .sessionSkillsSupported(harness.supportsSessionSkills())
                     .modelId(modelId)
                     .reasoningEffort(reasoningEffort)
                     .reasoningEffortSupported(harness.supportsReasoningEffort())
+                    .hostModelCatalogSupported(harness.supportsHostModelCatalog())
                     .extensionPins(extensionPins)
                     .extensionSelection(extensionSelection)
                     .extensionLifecycleProfiles(extensionLifecycleProfiles)
@@ -1000,6 +1092,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     .memoryStoreId(memoryStoreId)
                     .requestedToolProfile(requestedToolProfile)
                     .sessionId(sessionId)
+                    .askUserQuestionEnabled(!Boolean.FALSE.equals(askUserQuestionEnabled))
                     .build();
             admission = store.insertWorkspaceSessionCommand(creationCommand);
         } catch (DuplicateKeyException error) {
@@ -1431,10 +1524,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (result.revision() > 0) {
             try {
                 if (harness.supportsFencedTitles()) {
-                    HarnessClaimWait.awaiting(() -> {
-                        harness.rename(tenantId, sessionId, effectiveTitle, result.revision());
-                        return null;
-                    });
+                    harness.rename(tenantId, sessionId, effectiveTitle, result.revision());
                 } else {
                     LOG.debug("Session title journal notification skipped (unsupported) tenant={} session={}",
                             tenantId, sessionId);
@@ -2037,7 +2127,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         Map<String, WebShellModelContext> modelContexts = store.findModelContexts(tenantId, boundIds);
         Map<String, List<WebShellSessionPr>> sessionPrs = sessionPrStore == null
                 ? Map.of() : sessionPrStore.findSessionPrs(tenantId, ids);
-        boolean modelSelectionSupported = !store.modelOptions().isEmpty() && harness.supportsModelSelection();
+        boolean modelSelectionSupported = !boundIds.isEmpty() && harness.supportsModelSelection()
+                && !store.modelOptions(tenantId, actorId, harness.supportsHostModelCatalog()).isEmpty();
         // Deliberately Harness-bound: the advertisement reports whether the
         // journal copy can stay in sync, not whether the SQL rename can succeed
         // (it succeeds offline too). Do not relax this to always-true.

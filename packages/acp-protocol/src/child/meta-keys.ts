@@ -50,6 +50,12 @@ export const MOD_ROWS_CLIENT_CAPABILITY = 'qwen.modRows';
  * the single-threaded ACP stdio NDJSON pipe.
  */
 export const SAME_HOST_STAGING_CAPABILITY_META_KEY = 'qwenSameHostStaging';
+/**
+ * Advertises that the daemon bridge acknowledges deferred recovered-shell
+ * report markers after a successful session restore.
+ */
+export const RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY =
+  'qwen.recoveredShellReportsAck';
 
 // --- `initialize` response ------------------------------------------------
 
@@ -168,9 +174,15 @@ export const SESSION_MODEL_SWITCH_ROUTE_META_KEY = 'qwenModelSwitchRoute';
 export const PERSIST_REASONING_SELECTION_META_KEY =
   'qwenCode/persistReasoningSelection';
 export const SEED_REASONING_DEFAULT_META_KEY = 'qwenCode/seedReasoningDefault';
+export const PERSIST_MODEL_REASONING_PREFERENCE_META_KEY =
+  'qwenCode/persistModelReasoningPreference';
 /** On the response, and on the `config_option_update` the child sends. */
 export const REASONING_SELECTION_PERSISTED_META_KEY =
   'qwenCode/reasoningSelectionPersisted';
+export const REASONING_SELECTION_PERSISTED_SCOPE_META_KEY =
+  'qwenCode/reasoningSelectionPersistedScope';
+export const REASONING_SELECTION_PERSISTED_KEY_META_KEY =
+  'qwenCode/reasoningSelectionPersistedKey';
 
 // --- `session/update` -----------------------------------------------------
 // See also `META_KEYS`.

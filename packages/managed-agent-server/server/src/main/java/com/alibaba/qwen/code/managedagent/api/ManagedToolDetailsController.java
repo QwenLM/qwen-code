@@ -2,6 +2,8 @@ package com.alibaba.qwen.code.managedagent.api;
 
 import com.alibaba.qwen.code.managedagent.artifact.ManagedToolDetailsService;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellToolDetails;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellToolDetailsBatchRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellToolDetailsBatchResponse;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellToolResultRequest;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import jakarta.validation.Valid;
@@ -23,5 +25,12 @@ public class ManagedToolDetailsController {
             @Valid @RequestBody WebShellToolResultRequest request) {
         return ResponseEntity.ok().header("Cache-Control", "private, no-store")
                 .body(service.get(tenant, request.sessionId(), request.itemId()));
+    }
+
+    @PostMapping("/api/agent/web-shell/v1/tool-details/batch-get")
+    public ResponseEntity<WebShellToolDetailsBatchResponse> batchGet(TenantContext tenant,
+            @Valid @RequestBody WebShellToolDetailsBatchRequest request) {
+        return ResponseEntity.ok().header("Cache-Control", "private, no-store")
+                .body(service.getBatch(tenant, request.sessionId(), request.itemIds()));
     }
 }
