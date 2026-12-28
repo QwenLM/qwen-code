@@ -1608,12 +1608,12 @@ jobs:
         # files, and cutting the shard count to two cuts the burst concurrency
         # that produced the contended tail. Even with two shards, main runs
         # 48267801289 and 48271296421 hit the 45-minute cap before completing
-        # all workspace suites. Allow 55 minutes: on a warm entry the
-        # diagnostic steps below still fit under the outer job ceiling. A cold
-        # install can invert that order, so the margin is not a guarantee — see
-        # the doc. The measurements this cap is priced against, on both events,
-        # are recorded in docs/developers/development/ci-variables.md.
-        timeout-minutes: 55
+        # all workspace suites. Main run 51747409153 finished a shard in 54m58s,
+        # and 51757197448 lost a shard while core was still running. Allow 60
+        # minutes, leaving 15 minutes in the job budget for setup and diagnostics.
+        # A cold install can use that margin before tests start. See
+        # docs/developers/development/ci-variables.md for the measurements.
+        timeout-minutes: 60
         env:
           NO_COLOR: true
           # Every attempt of a contended shard is a fresh roll: the same
@@ -2735,6 +2735,10 @@ jobs:
       - name: 'Run scripts/tests for a Java-only change'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.scripts_unit == 'true' }}"
         run: |-
+          # Core's runtime graph reaches @qwen-code/acp-protocol's compiled
+          # transcript entry; the spawned tsx runner resolves its dist export,
+          # so build that one workspace package before the suites import core.
+          npm run build --workspace=@qwen-code/acp-protocol
           mapfile -t suites < <(git grep -l -E 'managed-agent-server/|sdk-java/' -- 'scripts/tests/*.test.*')
           if [ "${#suites[@]}" -eq 0 ]; then
             echo '::error::Found no scripts/tests suite naming the Java trees.'

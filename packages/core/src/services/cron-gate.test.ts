@@ -494,6 +494,7 @@ describe('createCronGateRunner', () => {
       'git > /dev/null push origin main',
       'npm > /tmp/log install',
       'npm install && git status',
+      'npm test\n# nightly\nnpm run build',
       "echo 'done'>>build.log",
     ])('runs %s after saving the rules displayed by its hint', async (gate) => {
       const { permissionRules = [] } = await suggestCommandRules(

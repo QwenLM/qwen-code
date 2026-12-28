@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ShellExecutionService,
   type ShellRawCaptureSink,
@@ -224,31 +224,27 @@ describe('foreground Shell local result capture', () => {
     expect(finished).toContainEqual(['stderr', true]);
   }, 10_000);
 
-  it('marks an inherited pipe tail incomplete after the drain boundary', async () => {
+  const runCaptured = async (command: string) => {
     const root = await fs.mkdtemp(
       path.join(os.tmpdir(), 'qwen-shell-inherit-'),
     );
     roots.add(root);
     const finished: Array<[string, boolean]> = [];
+    const written: Buffer[] = [];
     const sink: ShellRawCaptureSink = {
-      write: async () => {},
+      write: async (_streamId, chunk) => {
+        written.push(chunk);
+      },
       finish: async (streamId, complete) => {
         finished.push([streamId, complete]);
       },
       setStarted: () => {},
       setProcessResult: () => {},
     };
-    const source = `
-      const { spawn } = require('node:child_process');
-      spawn(process.execPath, ['-e', 'setTimeout(() => {}, 2500)'], {
-        stdio: ['ignore', 'inherit', 'ignore'],
-      }).unref();
-      process.stdout.write('prefix');
-    `;
     const handle = await ShellExecutionService.executeLaunch(
       {
         executable: process.execPath,
-        args: ['-e', source],
+        args: ['-e', command],
         cwd: root,
         env: {},
       },
@@ -258,9 +254,69 @@ describe('foreground Shell local result capture', () => {
       { maxBufferedOutputBytes: 64 * 1024 },
       { rawCapture: sink },
     );
-    await handle.result;
-    expect(finished).toContainEqual(['stdout', false]);
+    const result = await handle.result;
+    return { finished, result, output: Buffer.concat(written).toString() };
+  };
+  // Leaves a child that holds stdout, and prints its pid when it is ready.
+  const leaveChild = (child: string, detached: boolean) => `
+    const { spawn } = require('node:child_process');
+    const child = spawn(process.execPath, ['-e', ${JSON.stringify(child)}], {
+      detached: ${detached},
+      stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+    });
+    child.on('message', () => {
+      process.stdout.write('pid=' + child.pid + ';', () => process.exit(0));
+    });
+  `;
+  const READY = "process.on('disconnect', () => {}); process.send('ready');";
+  const pidOf = (output: string) => Number(/pid=(\d+);/.exec(output)![1]);
+
+  it('marks a pipe tail held outside the process group incomplete', async () => {
+    const { finished, result, output } = await runCaptured(
+      leaveChild(`${READY} setTimeout(() => {}, 60_000);`, true),
+    );
+    try {
+      expect(finished).toContainEqual(['stdout', false]);
+      expect(result.leftoversStopped).toBeUndefined();
+      expect(() => process.kill(pidOf(output), 0)).not.toThrow();
+    } finally {
+      process.kill(pidOf(output), 'SIGKILL');
+    }
   }, 10_000);
+
+  it.skipIf(process.platform === 'win32').each([
+    ['exits on SIGTERM', "process.once('SIGTERM', () => {", ''],
+    ['ignores SIGTERM', "process.on('SIGTERM', () => {", '//'],
+  ])(
+    'stops a leftover child that %s and completes the capture',
+    async (_name, onTerm, keepRunning) => {
+      const { finished, result, output } = await runCaptured(
+        leaveChild(
+          `${onTerm} process.stdout.write('last words');
+            ${keepRunning} process.exitCode = 0; clearInterval(timer);
+          });
+          const timer = setInterval(() => {}, 1000);
+          ${READY}
+          process.channel.unref();`,
+          false,
+        ),
+      );
+      expect(finished).toContainEqual(['stdout', true]);
+      expect(finished).toContainEqual(['stderr', true]);
+      expect(output).toContain('last words');
+      expect(result).toMatchObject({ exitCode: 0, leftoversStopped: true });
+      // Pipe EOF can settle handle.result before the OS reaps the killed
+      // orphan, and process.kill(pid, 0) still succeeds on a zombie.
+      const pid = pidOf(output);
+      await vi.waitFor(
+        () => {
+          expect(() => process.kill(pid, 0)).toThrow();
+        },
+        { timeout: 2_000, interval: 25 },
+      );
+    },
+    10_000,
+  );
 
   it('can seal accepted bytes when a running process is cancelled', async () => {
     const { root, lease, store, resources } = await createStore();
