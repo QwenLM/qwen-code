@@ -428,7 +428,7 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   fleetUsage: (cpu, used, available, disk) =>
     `CPU 使用率：${cpu} · 已用内存：${used} · 可用内存：${available} · 磁盘总量：${disk}`,
   slotCounts: (busy, idle, failed, unknown, draining) =>
-    `占用 ${busy} · 空闲 ${idle} · 异常 ${failed} · 未知 ${unknown} · 排空中（含前述槽位）${draining}`,
+    `占用 ${busy} · 空闲 ${idle} · 异常 ${failed} · 未知 ${unknown} · 排空中（含前述槽位）：${draining}`,
   idleHint: '空闲不代表可调度。— 表示未知。',
   enableRunner: '启用 Runner',
   drainRunner: '排空 Runner',

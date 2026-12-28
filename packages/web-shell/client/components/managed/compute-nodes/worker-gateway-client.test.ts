@@ -477,6 +477,9 @@ describe('worker-gateway-client', () => {
     expect(Object.keys(COMPUTE_NODES_MESSAGES_ZH).sort()).toEqual(
       Object.keys(COMPUTE_NODES_MESSAGES_EN).sort(),
     );
+    expect(COMPUTE_NODES_MESSAGES_ZH.slotCounts(1, 2, 3, 4, 5)).toContain(
+      '排空中（含前述槽位）：5',
+    );
     expect(formatCapacityBytes(16 * 1024 * 1024 * 1024)).toBe('16.0 GiB');
     expect(formatCapacityBytes(512 * 1024 * 1024)).toBe('512 MiB');
     expect(formatCapacityBytes(null)).toBeNull();

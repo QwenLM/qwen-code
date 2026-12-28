@@ -692,6 +692,7 @@ describe('ManagedLocalOpsCard', () => {
 
     try {
       let fetchCalls = 0;
+      let nodeCalls = 0;
       const degradedPayload = makeStatus({
         overallStatus: 'degraded',
         java: {
@@ -728,11 +729,21 @@ describe('ManagedLocalOpsCard', () => {
         },
       });
       const request = vi.fn(async (path: string) => {
-        if (
-          path === '/managed/local/worker' ||
-          path === '/v1/personal-workers/nodes'
-        )
+        if (path === '/managed/local/worker') {
           return new Response(null, { status: 404 });
+        }
+        if (path === '/v1/personal-workers/nodes') {
+          nodeCalls += 1;
+          return new Response(
+            JSON.stringify({
+              nodes: [{ nodeId: 'a', fleet: { enabled: false } }],
+            }),
+            {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            },
+          );
+        }
         fetchCalls += 1;
         return new Response(JSON.stringify(degradedPayload), {
           status: 200,
@@ -748,6 +759,7 @@ describe('ManagedLocalOpsCard', () => {
         );
       });
       expect(fetchCalls).toBe(1);
+      expect(nodeCalls).toBe(1);
 
       // Derived Issues summary surfaces Java DOWN, recovery blocked, claim backlog, and DB pool pressure.
       const issuesRegion = container.querySelector(
@@ -815,6 +827,7 @@ describe('ManagedLocalOpsCard', () => {
         '[data-managed-local-pause-toggle="true"]',
       )!;
       expect(pauseBtn.textContent).toBe('Pause refresh');
+      const nodeCallsBeforePause = nodeCalls;
       await act(async () => {
         pauseBtn.click();
       });
@@ -823,6 +836,7 @@ describe('ManagedLocalOpsCard', () => {
         await vi.advanceTimersByTimeAsync(15_000);
       });
       expect(fetchCalls).toBe(3);
+      expect(nodeCalls).toBe(nodeCallsBeforePause);
 
       // Resuming immediately catches up and restarts the 5s timer.
       await act(async () => {
@@ -833,6 +847,12 @@ describe('ManagedLocalOpsCard', () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
       expect(fetchCalls).toBe(5);
+      expect(nodeCalls).toBe(nodeCallsBeforePause);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(fetchCalls).toBe(6);
+      expect(nodeCalls).toBe(nodeCallsBeforePause + 1);
     } finally {
       if (originalHidden) {
         Object.defineProperty(document, 'hidden', originalHidden);

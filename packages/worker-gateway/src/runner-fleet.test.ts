@@ -42,7 +42,7 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
           }),
         read: async () =>
           (await fetch(url(), { headers: owner })).json() as Promise<{
-            fleet?: { revision: string };
+            fleet?: { revision: string; remainingMs?: number };
           }>,
       };
     };
@@ -111,8 +111,15 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
           .status,
       ).toBe(400);
     }
+    const sampleAt = now;
     expect((await a.report(sample)).status).toBe(200);
-    now += 2500;
+    now = sampleAt + 29_999;
+    expect((await a.read()).fleet?.remainingMs).toBe(1);
+    now = sampleAt - 1_000;
+    expect((await a.read()).fleet?.remainingMs).toBe(30_000);
+    now = sampleAt + 30_000;
+    expect(await a.read()).not.toHaveProperty('fleet');
+    now = sampleAt + 2500;
     expect(await a.read()).toMatchObject({
       fleet: {
         revision: node.fleet?.revision,

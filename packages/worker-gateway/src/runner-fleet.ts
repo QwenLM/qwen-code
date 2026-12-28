@@ -148,9 +148,9 @@ export class RunnerFleet {
     }
   }
 
-  #current(node: AuthenticatedWorkerNode) {
+  #current(node: AuthenticatedWorkerNode, now = this.now()) {
     const current = this.#reports.get(key(node));
-    return current && current.expiresAt > this.now() ? current : undefined;
+    return current && current.expiresAt > now ? current : undefined;
   }
 
   report(node: AuthenticatedWorkerNode, body: Record<string, unknown>) {
@@ -179,14 +179,15 @@ export class RunnerFleet {
   }
 
   describe(node: AuthenticatedWorkerNode) {
-    const current = this.#current(node);
+    const now = this.now();
+    const current = this.#current(node, now);
     const enabled = !!this.store.runnerGrant(node.tenantId, node.nodeId);
     if (!current) return enabled ? { enabled } : undefined;
     return {
       enabled,
       revision: current.revision,
       report: current.report,
-      remainingMs: Math.max(0, current.expiresAt - this.now()),
+      remainingMs: Math.min(30_000, current.expiresAt - now),
     };
   }
 
