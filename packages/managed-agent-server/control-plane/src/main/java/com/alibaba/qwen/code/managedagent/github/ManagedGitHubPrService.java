@@ -377,14 +377,14 @@ public class ManagedGitHubPrService {
         boolean searchInvalid = searchInput != null && (search == null || search.length() > 256 || search.isBlank()
                 || search.stripLeading().startsWith("-") || search.chars().anyMatch(c -> c <= 31 || c == 127));
         if (!listCache || executor == null || !(input.get("workspaceId") instanceof String workspace)
-                || workspace.isBlank() || workspace.length() > 256 || workspace.codePointCount(0, workspace.length()) > 128
+                || workspace.length() > 256 || workspace.isBlank() || workspace.codePointCount(0, workspace.length()) > 128
                 || (!automatic && !"prefer".equals(mode)) || (automatic && manual)
                 || !(input.getOrDefault("refresh", false) instanceof Boolean)
                 || automatic && !input.containsKey("ifEntryId")
                 || input.containsKey("ifEntryId") && (!(automatic || manual)
                 || !(input.get("ifEntryId") instanceof String id) || id.isBlank() || id.length() > 128)
-                || limit < 1 || limit > 100 || cwd == null || cwd.isBlank()
-                || cwd.length() > 2048 || cwd.codePointCount(0, cwd.length()) > 1024 || state == null
+                || limit < 1 || limit > 100 || cwd == null || cwd.length() > 2048 || cwd.isBlank()
+                || cwd.codePointCount(0, cwd.length()) > 1024 || state == null
                 || !state.matches("open|closed|merged|all") || authorInvalid || searchInvalid
                 || !Set.of("workspaceId", "cwdRelative", "state", "author", "search", "limit", "cacheMode",
                         "refresh", "ifEntryId").containsAll(input.keySet())) {

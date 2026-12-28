@@ -445,6 +445,38 @@ it('does not pull focus to refresh when SWR drops a list row while focus is outs
   expect(document.activeElement).not.toBe(button('github-prs-refresh'));
 });
 
+it('does not latch stale restoreFocus when scope resets during an empty initial load', async () => {
+  const first = Promise.withResolvers<unknown>();
+  const second = Promise.withResolvers<unknown>();
+  const third = Promise.withResolvers<unknown>();
+  list
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise)
+    .mockReturnValueOnce(third.promise);
+  await render();
+  const closedChip = button('github-prs-state-closed')!;
+  expect(closedChip).not.toBeNull();
+  await act(async () => {
+    closedChip.focus();
+    closedChip.click();
+  });
+  const openChip = button('github-prs-state-open')!;
+  await act(async () => {
+    openChip.focus();
+    openChip.click();
+  });
+  expect(document.activeElement).toBe(openChip);
+  await act(async () => {
+    openChip.blur();
+  });
+  expect(document.activeElement).toBe(document.body);
+  await act(async () => {
+    third.resolve(fresh);
+  });
+  expect(button('pr-row-2')).not.toBeNull();
+  expect(document.activeElement).not.toBe(button('github-prs-refresh'));
+});
+
 it('restores focus inside a shadow-DOM portal root when SWR drops the open PR', async () => {
   files.mockResolvedValue({ available: false });
   const next = Promise.withResolvers<unknown>();
