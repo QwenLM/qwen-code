@@ -38,6 +38,8 @@ Only the agent that reads a matching file receives the reminder in its tool resu
 
 When a completed background agent continues on its existing runtime, it keeps its delivery state. When the runtime is rebuilt, only the restored branch of the transcript can establish what the agent has already received. The scheduler records a digest of the reminder it appended alongside the tool result. This distinguishes an intact reminder from similar text printed by a tool. On recovery, a rule counts as delivered only if the matching reminder still contains its current source label and complete rendered text. If the reminder was dropped, truncated or changed, or the transcript predates the digest, the next matching read can deliver it again.
 
+Matching reserves a reminder while the scheduler prepares the result. If cancellation discards that result, only the reservations for that call are released. A subsequent matching read should receive the reminder. If the result was retained, the reminder should appear only once in history.
+
 To verify, let a child, the parent and a second child read files matching the same rule. Each should receive it once, regardless of read order. Repeated reads in one context should omit the reminder until the rules are refreshed.
 
 Continue a completed background task twice with `send_message`, reading a different matching file each time. Check both a resident agent and one with hooks that force transcript recovery. Each request after a read should contain one copy of the rule. The parent should still receive its own copy on its first matching read.

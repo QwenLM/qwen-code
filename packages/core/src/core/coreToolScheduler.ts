@@ -6869,6 +6869,8 @@ export class CoreToolScheduler {
     let executionSettled = false;
     let execSpan: Span | undefined;
     let codeModeTiming: CodeModeTiming | undefined;
+    // A discarded tool result never carries its reminders into history.
+    const pendingRules: Array<() => void> = [];
     const cancelIfFinished = (
       message = cancelledAfterCompletionMessage(signal),
     ): boolean => {
@@ -7519,6 +7521,7 @@ export class CoreToolScheduler {
                 availableOutputFiles(preserved?.persistedOutputFiles),
                 preserved?.visionBridgeNotice,
               );
+        if (cancelledResponse === result) pendingRules.length = 0;
         observeProducerOutput(cancelledResponse, cancelledResponse !== result);
         this.setStatusInternal(callId, 'cancelled', cancelledResponse);
         setToolSpanCancelled(span);
@@ -7695,8 +7698,10 @@ export class CoreToolScheduler {
 
           for (const candidatePath of candidatePaths) {
             // The registry deduplicates rule reminders within this context.
-            const rulesCtx =
-              await rulesRegistry?.matchAndConsume(candidatePath);
+            const rulesCtx = await rulesRegistry?.matchAndConsume(
+              candidatePath,
+              (release) => pendingRules.push(release),
+            );
             if (cancelIfFinished()) return;
             if (rulesCtx) {
               hasConditionalRules = true;
@@ -8118,6 +8123,7 @@ export class CoreToolScheduler {
           preDispatchedCommitted = true;
           preDispatched.commitFileReadCache();
         }
+        pendingRules.length = 0;
         this.setStatusInternal(callId, 'success', successResponse);
         // Mirrors setToolSpanFailure/setToolSpanCancelled — every tool span
         // ends with an explicit `success` attribute so backends can filter
@@ -8712,6 +8718,7 @@ export class CoreToolScheduler {
         applyExecutionErrorToolSpanStatus(span, exceptionErrorType);
       }
     } finally {
+      for (const release of pendingRules) release();
       if (preDispatched && !preDispatchedCommitted) {
         preDispatched.discardFileReadCache();
       }

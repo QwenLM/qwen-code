@@ -285,7 +285,10 @@ export class ConditionalRulesRegistry {
    * @param filePath - Absolute path of the file being accessed.
    * @returns Formatted rule content, or undefined if no new rules match.
    */
-  async matchAndConsume(filePath: string): Promise<string | undefined> {
+  async matchAndConsume(
+    filePath: string,
+    onClaim?: (release: () => void) => void,
+  ): Promise<string | undefined> {
     if (this.compiledRules.length === 0) return undefined;
 
     // Resolve symlinks and check both original and realpath-resolved paths
@@ -308,6 +311,10 @@ export class ConditionalRulesRegistry {
       this.injected.add(rule.filePath);
       logger.debug(`Injecting conditional rule: ${rule.filePath}`);
     }
+
+    onClaim?.(() => {
+      for (const { rule } of newMatches) this.injected.delete(rule.filePath);
+    });
 
     return formatRules(
       newMatches.map((m) => m.rule),
