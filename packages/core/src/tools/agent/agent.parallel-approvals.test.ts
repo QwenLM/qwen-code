@@ -9,13 +9,18 @@ import {
   AgentEventType,
   type AgentApprovalRequestEvent,
   type AgentEventEmitter,
+  type AgentToolOutputUpdateEvent,
 } from '../../agents/runtime/agent-events.js';
 import type { AgentHeadless } from '../../agents/runtime/agent-headless.js';
 import { AgentTerminateMode } from '../../agents/runtime/agent-types.js';
 import { SubagentManager } from '../../subagents/subagent-manager.js';
 import { makeFakeConfig } from '../../test-utils/config.js';
 import { ToolRegistry } from '../tool-registry.js';
-import { ToolConfirmationOutcome, type AgentResultDisplay } from '../tools.js';
+import {
+  ToolConfirmationOutcome,
+  type AgentResultDisplay,
+  type ToolCallConfirmationDetails,
+} from '../tools.js';
 import { AgentTool } from './agent.js';
 
 describe('approvals of one parallel batch in a foreground subagent', () => {
@@ -48,6 +53,20 @@ describe('approvals of one parallel batch in a foreground subagent', () => {
     });
   const resolve = (callId: string) =>
     emitter.emit(AgentEventType.TOOL_APPROVAL_RESOLVED, event(callId));
+  /** Output of the call `agent`, which started another agent. */
+  const nestedOutput = (output: Partial<AgentResultDisplay> = {}) =>
+    emitter.emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
+      ...event('agent'),
+      outputChunk: {
+        type: 'task_execution',
+        subagentName: 'nested',
+        ...output,
+      },
+    } as AgentToolOutputUpdateEvent);
+  const nestedPrompt = (title: string) => ({
+    pendingConfirmation: { type: 'exec', title } as ToolCallConfirmationDetails,
+    pendingConfirmationCallId: title,
+  });
   const answer = (outcome = ToolConfirmationOutcome.ProceedOnce) =>
     display.pendingConfirmation!.onConfirm(outcome);
   /** An answer that the scheduler takes only when `settle` is called. */
@@ -194,5 +213,34 @@ describe('approvals of one parallel batch in a foreground subagent', () => {
     );
     expect(display.pendingConfirmation?.title).toBe('b');
     expect(respondB).not.toHaveBeenCalled();
+  });
+
+  it('shows the prompts of an agent that this one started', async () => {
+    emitter.emit(AgentEventType.TOOL_CALL, {
+      ...event('agent'),
+      args: {},
+      description: 'nested',
+    });
+    ask('a');
+    const first = nestedPrompt('n1');
+    nestedOutput(first);
+    expect(display).toMatchObject({
+      pendingConfirmationCallId: 'a',
+      pendingConfirmationAgent: undefined,
+    });
+    await answer();
+    expect(display).toMatchObject({
+      ...first,
+      pendingConfirmationAgent: 'nested',
+    });
+
+    nestedOutput();
+    nestedOutput({ ...nestedPrompt('n2'), pendingConfirmationAgent: 'deeper' });
+    expect(display).toMatchObject({
+      pendingConfirmationCallId: 'n2',
+      pendingConfirmationAgent: 'deeper',
+    });
+    finish('agent');
+    expect(shown).toEqual(['a', undefined, 'n1', undefined, 'n2', undefined]);
   });
 });

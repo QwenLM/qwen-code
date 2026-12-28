@@ -854,6 +854,8 @@ export interface AgentResultDisplay {
   // this contains the confirmation details for inline UI rendering.
   pendingConfirmation?: ToolCallConfirmationDetails;
   pendingConfirmationCallId?: string;
+  /** The nested agent that asks, if it is not this one. */
+  pendingConfirmationAgent?: string;
 
   toolCalls?: Array<{
     callId: string;
