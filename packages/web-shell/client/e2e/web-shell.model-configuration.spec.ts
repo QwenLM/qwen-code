@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { openSidebarSettings } from './utils/sidebar';
 import { expect, test, type Page, type TestInfo } from './utils/test';
 import { submitLocalCommand } from './visuals/harness';
 
@@ -234,21 +235,18 @@ async function openModelSettings(
       replayCompleteEvent({ sessionId: connection.sessionId }),
     );
   }
-  if ((page.viewportSize()?.width ?? 1440) < 768) {
+  if (welcome === 'harness') {
+    await submitLocalCommand(page, '/settings');
+  } else if ((page.viewportSize()?.width ?? 1440) < 768) {
     await page
       .getByRole('button', { name: 'Toggle menu', exact: true })
       .click();
     await page
       .getByRole('button', { name: 'Main navigation', exact: true })
       .click();
-  }
-  if (welcome === 'harness') {
-    await submitLocalCommand(page, '/settings');
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
   } else {
-    await page
-      .getByRole('button', { name: 'Settings', exact: true })
-      .first()
-      .click();
+    await openSidebarSettings(page);
   }
   await page
     .getByRole('navigation', { name: 'Settings' })

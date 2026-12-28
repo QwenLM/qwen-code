@@ -988,13 +988,13 @@ describe('Hosted real-process gates', () => {
   });
 
   it.each([
-    // Step ceilings today (250 + 20 + 50 + 20): Verify, the Broker fault
+    // Step ceilings today (252 + 20 + 50 + 20): Verify, the Broker fault
     // gates, admission and O4. The failover arms moved to their own job.
-    // The MySQL job's ceiling carries 20 minutes of setup allowance, above
+    // The MySQL job's ceiling carries 18 minutes of setup allowance, above
     // the 13-minute floor: a Verify that timed out used to skip admission,
     // and now that path too can fill all four ceilings, so a slow setup
     // must still leave the O4 gates time to run.
-    ['hosted-harness-mysql', 340, 360, 20],
+    ['hosted-harness-mysql', 342, 360, 18],
     // Thirty deterministic E2E arms at 10 each plus the
     // before-first-attempt arm at 5 plus the capped
     // rewritten-command cgroup delegation at 10 plus the PR-watch
@@ -1402,13 +1402,21 @@ describe('Hosted real-process gates', () => {
       // step to 249 minutes; the FG6e public Workspace Turn admission
       // SSE-gap cell in HostedWorkspaceToolTurnIT adds 19 s (2x its
       // measured 9.3 s slower warm Linux sample on JDK 21 + MySQL 8.0.46),
-      // moving the fork to 14357 and the step to 250 minutes.
+      // moving the fork to 14357 and the step to 250 minutes; the FG13c
+      // remaining prompt-Hook and lifecycle-DELETE Harness-kill cells in
+      // HostedHookFaultGatesIT add 75 s (2x their measured 37.5 s warm Linux
+      // samples on JDK 21 + MySQL 8.0.46: 17.1 s plus 20.4 s), moving the
+      // fork to 14432 and the step to 251 minutes; the FG8c Broker-restart
+      // held-Runtime backfill cell in HostedMonitorRunFaultGatesIT adds 60 s
+      // (2x its ~30 s Linux budget covering Spring restart and the 10 s
+      // writer-lease lapse), moving the fork to 14492 and the step to
+      // 252 minutes.
       // The
       // relational check above tolerates anything up to step*60, so the value
       // is pinned literally here — an unnoticed raise has no other red to land
       // on.
       if (profile === 'hosted-harness-mysql') {
-        expect(forkSeconds).toBe(14357);
+        expect(forkSeconds).toBe(14492);
       }
     },
   );
@@ -1880,14 +1888,20 @@ describe('Hosted real-process gates', () => {
   // 24.7s plus 9.2s plus 22.6s), bringing it to 13438s. The FG6e public
   // Workspace Turn admission SSE-gap cell in HostedWorkspaceToolTurnIT adds
   // 19s (2x its measured 9.3s slower warm Linux sample on JDK 21 + MySQL
-  // 8.0.46), bringing it to 13457s.
+  // 8.0.46), bringing it to 13457s. The FG13c remaining prompt-Hook and
+  // lifecycle-DELETE Harness-kill cells in HostedHookFaultGatesIT add 75s
+  // (2x their measured 37.5s warm Linux samples on JDK 21 + MySQL 8.0.46:
+  // 17.1s plus 20.4s), bringing it to 13532s. The FG8c Broker-restart
+  // held-Runtime backfill cell in HostedMonitorRunFaultGatesIT adds 60s
+  // (2x its ~30s Linux budget covering Spring restart and the 10s
+  // writer-lease lapse), bringing it to 13592s.
   // The largest ceiling (900s) plus
-  // that sum fills the 14357 s fork exactly. A larger ceiling lets failsafe
+  // that sum fills the 14492 s fork exactly. A larger ceiling lets failsafe
   // kill the fork mid-run, and the classes left unrun never report, failing
   // the gate undiagnosably (#13780). Keep the existing margin until CI
   // measures the two remaining Hosted cleanup cases and the move of the burst
   // test to the ordinary MySQL job.
-  const hostedForkHealthySeconds = 13457;
+  const hostedForkHealthySeconds = 13592;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')
@@ -1942,7 +1956,7 @@ describe('Hosted real-process gates', () => {
   ];
 
   it('budgets every Hosted*IT class the shared fork runs', () => {
-    expect(hostedForkHealthySeconds).toBe(13457);
+    expect(hostedForkHealthySeconds).toBe(13592);
     // A new class adds its runtime to hostedForkHealthySeconds in the same
     // diff; pinning the list puts that on a red here, not on a fork kill
     // on main (#14148).

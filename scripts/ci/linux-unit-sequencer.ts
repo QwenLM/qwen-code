@@ -22,9 +22,9 @@ function packagesBase(root: string): string {
 class LinuxUnitSequencer extends BaseSequencer {
   override async shard(files: TestSpecification[]) {
     const { root, shard } = this.ctx.config;
-    if (shard?.count !== 2) return super.shard(files);
+    if (!shard || shard.count < 2) return super.shard(files);
 
-    // Both runners must compute the same plan, even with different checkout
+    // Every runner must compute the same plan, even with different checkout
     // paths, file discovery order and local Vitest caches.
     const base = packagesBase(root);
     const ranked = files.map((file) => {
@@ -36,19 +36,22 @@ class LinuxUnitSequencer extends BaseSequencer {
         b.seconds - a.seconds || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
     );
 
-    // JUnit excludes file collection. Keep file counts even by splitting
-    // each pair, giving the more expensive file to the lighter shard.
-    const totals = [0, 0];
-    const selected = [];
-    for (let i = 0; i < ranked.length; i += 2) {
-      const lighter = totals[0] <= totals[1] ? 0 : 1;
-      const heavier = 1 - lighter;
-      const first = ranked[i];
-      const second = ranked[i + 1];
-      totals[lighter] += first.seconds;
-      totals[heavier] += second?.seconds ?? 0;
-      const pick = shard.index === lighter + 1 ? first : second;
-      if (pick) selected.push(pick.file);
+    // JUnit excludes file collection. Keep file counts even across all shards
+    // by splitting each chunk of `count` files, giving heavier files to lighter
+    // shards in deterministic index order.
+    const count = shard.count;
+    const totals = Array<number>(count).fill(0);
+    const indices = Array.from({ length: count }, (_, idx) => idx);
+    const selected: TestSpecification[] = [];
+    for (let i = 0; i < ranked.length; i += count) {
+      const order = [...indices].sort((a, b) => totals[a] - totals[b] || a - b);
+      for (let k = 0; k < count; k += 1) {
+        const entry = ranked[i + k];
+        if (!entry) break;
+        const bucket = order[k];
+        totals[bucket] += entry.seconds;
+        if (shard.index === bucket + 1) selected.push(entry.file);
+      }
     }
     return selected;
   }
