@@ -3,16 +3,21 @@ package com.alibaba.qwen.code.managedagent.session;
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.RecoveryStatus;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitResource;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
+import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -22,6 +27,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -44,8 +50,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -136,6 +144,25 @@ class SessionRecoveryInitialStateTest {
         assertThat(recovery(journals).query(TENANT, "actor", sessionId).nextTurnAllowed()).isTrue();
     }
 
+    // #22639: the claim deadline can pass more than once before a Harness has capacity again.
+    @ParameterizedTest
+    @ValueSource(strings = {"missing-journal", "pristine-journal"})
+    void claimTimeoutsBeforeAnySubmissionStillAllowTheNextTurn(String nativeHistory) throws Exception {
+        if ("pristine-journal".equals(nativeHistory)) {
+            genesis();
+            rename();
+        }
+        for (String key : List.of("first", "second")) {
+            String turnId = failBeforeSubmission(key);
+            assertThat(recovery(journals).query(TENANT, "actor", sessionId).nextTurnAllowed()).isTrue();
+            var failed = store.findTurn(TENANT, sessionId, turnId).orElseThrow();
+            assertThat(failed.status()).isEqualTo("FAILED");
+            assertThat(failed.errorCode()).isEqualTo("hosted_harness_capacity_unavailable");
+        }
+        assertThat(sessions.submitTurn(TENANT, "actor", "next", sessionId,
+                List.of(new InputBlock("input_text", "Next"))).turnId()).isNotNull();
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"missing-journal", "pristine-journal"})
     void aLaterUnsubmittedCancellationCannotHideAnEarlierPossibleSubmission(String nativeHistory) throws Exception {
@@ -149,6 +176,77 @@ class SessionRecoveryInitialStateTest {
         String latest = cancelBeforeSubmission("latest");
         jdbc.update("UPDATE ma_turn SET gmt_create = gmt_create + 10 WHERE turn_id = ?", latest);
         assertThat(recovery(journals).query(TENANT, "actor", sessionId).nextTurnAllowed()).isFalse();
+    }
+
+    // A Harness that crashed after a settled Turn leaves a live head and no attachment. Turns no Harness
+    // received after that change nothing, so the settled Turn still decides.
+    @ParameterizedTest
+    @ValueSource(strings = {"FAILED", "CANCELLED"})
+    void unsubmittedTurnsAfterASettledOneStillAllowTheNextTurn(String status) {
+        settleNatively();
+        assertThat(recovery(journals).query(TENANT, "actor", sessionId).nextTurnAllowed()).isTrue();
+        for (String key : List.of("first", "second")) {
+            String turnId = endBeforeSubmission(status, key);
+            var ready = recovery(journals).query(TENANT, "actor", sessionId);
+            assertThat(ready.state()).isEqualTo("ready");
+            assertThat(ready.turnId()).isEqualTo(turnId);
+            assertThat(ready.nextTurnAllowed()).isTrue();
+            assertThat(recovery(journals).recheck(TENANT, "actor", sessionId, turnId)).isEqualTo(ready);
+        }
+        verify(harness, never()).recheckRecoveryCleanup(anyString(), anyString(), anyString());
+        assertThat(sessions.submitTurn(TENANT, "actor", "next", sessionId,
+                List.of(new InputBlock("input_text", "Next"))).turnId()).isNotNull();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"FAILED,terminal", "CANCELLED,terminal", "FAILED,runtime", "FAILED,attachment", "FAILED,sealed",
+            "FAILED,worktree", "CANCELLED,worktree", "FAILED,admitted", "CANCELLED,admitted", "FAILED,earlier-admitted"})
+    void anUnsubmittedTurnCannotHideWhatTheTurnBeforeItLeft(String status, String cut) {
+        settleNatively();
+        String earlier = endBeforeSubmission(status, "earlier");
+        String latest = endBeforeSubmission(status, "latest");
+        assertThat(recovery(journals).query(TENANT, "actor", sessionId).nextTurnAllowed()).isTrue();
+        switch (cut) {
+            case "terminal" -> jdbc.update("UPDATE ma_public_event SET source_key = NULL WHERE is_terminal = 1");
+            case "runtime" -> jdbc.update("INSERT INTO ma_session_record (tenant_id, workspace_id, session_id, domain,"
+                    + " record_id, revision, record_resource_id, runtime_state, gmt_create)"
+                    + " VALUES (?, ?, ?, 'child_run', 'run', 1, 'resource', 'ready', 0)", TENANT, WORKSPACE, sessionId);
+            case "attachment" -> when(harness.cachedRecoveryAttachment(TENANT, sessionId))
+                    .thenReturn(new HarnessConnector.Attachment("boot"));
+            case "sealed" -> jdbc.update("UPDATE ma_session_head SET state = 'SEALED'");
+            case "worktree" -> {
+                store = spy(store);
+                doReturn(new SessionWorktreeStore.Descriptor("worktree", sessionId, WORKSPACE, "blocked", "branch",
+                        "commit", ".", null, 1, "maintenance_stop_unverified"))
+                        .when(store).findSessionWorktree(TENANT, sessionId);
+            }
+            // A withdrawn mark reads like no submission; only the journal still shows the input.
+            case "admitted" -> admitInJournal(latest);
+            case "earlier-admitted" -> admitInJournal(earlier);
+            default -> throw new AssertionError(cut);
+        }
+        assertThat(recovery(journals).query(TENANT, "actor", sessionId).nextTurnAllowed()).isFalse();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aColdRecheckAfterAnUnsubmittedFailureTargetsTheLastInputAHarnessHolds(boolean admitted) {
+        String settled = settleNatively();
+        jdbc.update("UPDATE ma_public_event SET source_key = NULL WHERE is_terminal = 1");
+        String latest = endBeforeSubmission("FAILED", "latest");
+        if (admitted) {
+            admitInJournal(latest);
+        }
+        String prompt = promptOf(admitted ? latest : settled);
+        when(harness.recheckRecoveryCleanup(TENANT, sessionId, prompt)).thenAnswer(call -> {
+            when(harness.confirmRecovery(TENANT, sessionId, null))
+                    .thenReturn(new RecoveryStatus("ready", null, prompt, true, true, true));
+            return true;
+        });
+        assertThat(recovery(journals).query(TENANT, "actor", sessionId).actions().recheck()).isTrue();
+        var result = recovery(journals).recheck(TENANT, "actor", sessionId, latest);
+        assertThat(result.turnId()).isEqualTo(latest);
+        assertThat(result.nextTurnAllowed()).isTrue();
     }
 
     @Test
@@ -323,6 +421,48 @@ class SessionRecoveryInitialStateTest {
 
     private SessionRecoveryService recovery(JdbcManagedSessionStore nativeStore) {
         return new SessionRecoveryService(sessions, store, coordinator, harness, new com.alibaba.qwen.code.managedagent.persistence.JdbcSessionRecoveryRepository(jdbc), nativeStore);
+    }
+
+    // A Turn a Harness admitted and settled. The connector mock then answers nothing, like after a crash.
+    private String settleNatively() {
+        String turnId = sessions.submitTurn(TENANT, "actor", "settled", sessionId,
+                List.of(new InputBlock("input_text", "Settled"))).turnId();
+        journals.acquireWriter(TENANT, sessionId, TOKEN, new AcquireWriterRequest(WORKSPACE, "writer", 60_000L));
+        assertThat(store.claimTurn(TENANT, sessionId, turnId, "owner", Duration.ofMinutes(1))).isPresent();
+        assertThat(store.bindHarness(TENANT, sessionId, turnId, "owner", "boot")).isTrue();
+        store.markSubmissionAttempted(TENANT, sessionId, turnId, "owner");
+        store.recordAdmission(TENANT, sessionId, turnId, "owner", "epoch", 0);
+        store.recordHarnessEvents(TENANT, sessionId, turnId, "owner", "epoch", List.of(new HarnessEvent(7, "boot:epoch:7",
+                new ProjectedEvent("turn.completed", Map.of("turnId", turnId), true, "COMPLETED", null, null))));
+        assertThat(store.findTurn(TENANT, sessionId, turnId).orElseThrow().status()).isEqualTo("COMPLETED");
+        return turnId;
+    }
+
+    private void admitInJournal(String turnId) {
+        String promptId = promptOf(turnId);
+        jdbc.update("INSERT INTO ma_session_journal_tx (tenant_id, workspace_id, session_id, journal_revision,"
+                        + " command_ref, transaction_id, operation, command_id, content_digest, first_sequence,"
+                        + " last_sequence, event_count, writer_generation, writer_id, writer_token_hash,"
+                        + " activation_epoch, record_encoding, byte_length, record_digest, gmt_create)"
+                        + " VALUES (?, ?, ?, 1, ?, ?, 'submitInput', ?, ?, 1, 1, 1, 1, 'writer', ?, 0, 'identity', 0, ?, 0)",
+                TENANT, WORKSPACE, sessionId, ManagedIdentityRefs.commandRef("submitInput", promptId),
+                promptId, promptId, "0".repeat(64), "0".repeat(64), "0".repeat(64));
+    }
+
+    private String promptOf(String turnId) {
+        return store.findTurn(TENANT, sessionId, turnId).orElseThrow().promptId();
+    }
+
+    private String endBeforeSubmission(String status, String key) {
+        return "FAILED".equals(status) ? failBeforeSubmission(key) : cancelBeforeSubmission(key);
+    }
+
+    private String failBeforeSubmission(String key) {
+        String turnId = sessions.submitTurn(TENANT, "actor", key, sessionId,
+                List.of(new InputBlock("input_text", "Never claimed"))).turnId();
+        assertThat(store.claimTurn(TENANT, sessionId, turnId, "owner", Duration.ofMinutes(1))).isPresent();
+        store.failTurn(TENANT, sessionId, turnId, "owner", "hosted_harness_capacity_unavailable", "Unclaimed.");
+        return turnId;
     }
 
     private String cancelBeforeSubmission(String key) {

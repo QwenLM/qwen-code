@@ -181,4 +181,39 @@ describe('StatsMessage', () => {
     expect(container.textContent).toContain('本次会话暂无 API 调用。');
     expect(container.querySelector('table')).toBeNull();
   });
+
+  it('renders the unavailable notice for all views when status.unavailable is true', () => {
+    const unavailableStatus: DaemonSessionStatsStatus = {
+      ...status,
+      unavailable: true,
+      durationMs: 0,
+      promptCount: 0,
+      models: {},
+      tools: {
+        totalCalls: 0,
+        totalSuccess: 0,
+        totalFail: 0,
+        totalDurationMs: 0,
+        totalDecisions: {
+          accept: 0,
+          reject: 0,
+          modify: 0,
+          auto_accept: 0,
+        },
+        byName: {},
+      },
+    };
+    for (const view of ['overview', 'model', 'tools'] as const) {
+      const container = render(
+        <StatsMessage view={view} status={unavailableStatus} />,
+        'en',
+      );
+      expect(container.textContent).toContain(
+        'Usage is unavailable for this session.',
+      );
+      expect(container.textContent).not.toContain('0.0%');
+      expect(container.textContent).not.toContain('No API calls');
+      expect(container.textContent).not.toContain('No tool calls');
+    }
+  });
 });

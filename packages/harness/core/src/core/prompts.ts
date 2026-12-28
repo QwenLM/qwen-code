@@ -28,16 +28,37 @@ export type CompactSummaryParseResult =
   | { summary: string; mode: Exclude<CompactSummaryParseMode, 'empty'> }
   | { summary: null; mode: 'empty' };
 
+function stripLeadingAnalysisBlock(raw: string): string {
+  const trimmedStart = raw.trimStart();
+  if (!trimmedStart.startsWith('<analysis>')) return raw;
+  const openIndex = raw.length - trimmedStart.length;
+  const closeIndex = raw.indexOf('</analysis>', openIndex + '<analysis>'.length);
+  if (closeIndex !== -1) {
+    return raw.slice(closeIndex + '</analysis>'.length);
+  }
+  // Unclosed leading `<analysis>` followed by a paired `<summary>...</summary>`:
+  // discard the draft prefix so scratchpad prose never leaks into context.
+  const summaryIndex = raw.indexOf('<summary>', openIndex + '<analysis>'.length);
+  if (
+    summaryIndex !== -1 &&
+    raw.includes('</summary>', summaryIndex + '<summary>'.length)
+  ) {
+    return raw.slice(summaryIndex);
+  }
+  return raw;
+}
+
 /**
- * Compact formatter: remove only the first
- * case-sensitive paired analysis block, then format the first paired summary.
- * Validate text before formatting; even an empty formatted result is accepted.
- * Parse modes are telemetry only and never impose a tag requirement.
+ * Compact formatter: strip a leading `<analysis>` block (including an unclosed
+ * leading `<analysis>` prefix followed by a paired `<summary>`), leaving
+ * mid-text `<analysis>` mentions untouched. Formats the first paired summary
+ * and classifies untagged/incomplete responses without rejecting them here
+ * (the fork compactor runs one format-recovery retry on `empty`).
  */
 export function parseCompactSummary(raw: string): CompactSummaryParseResult {
   if (!raw.trim()) return { summary: null, mode: 'empty' };
 
-  const withoutAnalysis = raw.replace(/<analysis>[\s\S]*?<\/analysis>/, '');
+  const withoutAnalysis = stripLeadingAnalysisBlock(raw);
   const summaryBlock = /<summary>([\s\S]*?)<\/summary>/;
   const mode = summaryBlock.test(withoutAnalysis)
     ? 'paired'
@@ -65,9 +86,8 @@ export function formatCompactSummary(raw: string): string | null {
 
 export interface CompactSummaryMessageOptions {
   /**
-   * Auto compact: suppress follow-up questions and resume
-   * directly. Appends the "Continue the conversation from where it left off…"
-   * block that is always included on auto-compact.
+   * Append the instruction to resume the last task without asking the user
+   * anything or acknowledging the summary.
    */
   suppressFollowUpQuestions?: boolean;
   /**
@@ -80,10 +100,6 @@ export interface CompactSummaryMessageOptions {
 /**
  * Wraps a formatted compact summary with a human-readable preamble that
  * tells the model it is resuming a compacted conversation.
- *
- * Used by:
- *   - `buildPostCompactHistory()` in compact-utils.ts (fork-compact path)
- *     → passes `{ suppressFollowUpQuestions: true }`
  */
 export function getCompactSummaryUserMessage(
   summary: string,

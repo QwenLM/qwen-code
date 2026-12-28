@@ -8,7 +8,7 @@ import {
   userTextEvent,
 } from './utils/mockDaemon';
 
-test('long questions keep actions visible while options scroll @smoke', async ({
+test('long questions keep actions visible while options scroll', async ({
   page,
   baseURL,
 }) => {
@@ -68,7 +68,7 @@ test('long questions keep actions visible while options scroll @smoke', async ({
   });
 });
 
-test('floating environment panel and pending question stay reachable @smoke', async ({
+test('floating environment panel and pending question stay reachable', async ({
   page,
   baseURL,
 }) => {

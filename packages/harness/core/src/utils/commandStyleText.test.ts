@@ -34,10 +34,31 @@ describe('commandStyleText', () => {
     expect(isSlashCommandStyleUserPromptText('/* comment */')).toBe(false);
   });
 
+  it('distinguishes directory skills from file locations and ordinary paths', () => {
+    for (const commandCatalogReady of [true, false]) {
+      const options = { commandCatalogReady };
+      expect(
+        isSlashCommandStyleUserPromptText('/apps/web:deploy now', options),
+      ).toBe(true);
+      expect(
+        isSlashCommandStyleUserPromptText('/apps/web/file.ts', options),
+      ).toBe(false);
+    }
+    expect(isPathLikeCommandStyleText('/apps/web:deploy')).toBe(false);
+    expect(
+      isSlashCommandStyleUserPromptText('/apps/研发:deploy', {
+        commandCatalogReady: false,
+      }),
+    ).toBe(true);
+    expect(isSlashCommandStyleUserPromptText('/src/main.ts:12:3')).toBe(false);
+    expect(isPathLikeCommandStyleText('/src/main.ts:12:3')).toBe(true);
+  });
+
   it('treats an existing root entry as a path after discovery settles', () => {
     mockedExistsSync.mockReturnValue(true);
 
     expect(isPathLikeCommandStyleText('/tmp 里面有什么')).toBe(true);
+    expect(mockedExistsSync).toHaveBeenCalledWith('/tmp');
     expect(
       isSlashCommandStyleUserPromptText('/tmp 里面有什么', {
         commandCatalogReady: true,

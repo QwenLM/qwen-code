@@ -16,6 +16,7 @@ import {
   resetSessionScannerCacheForTesting,
   resolveSessionScanner,
   RustTranscriptLineTooLargeError,
+  scanCatalogWithRust,
   verifyTranscriptPrefixWithRust,
 } from './session-scanner.js';
 import {
@@ -218,7 +219,9 @@ describe.skipIf(!binary)(
         const restore = await reader.readRestoreProjection(sid1, {
           replay: { kind: 'recent', limit: 10, hideInheritedHistory: false },
         });
-        const page = await reader.readPage(sid1, {
+        // The restore above marks sid1 as recently cold-selected, so page sid2
+        // to keep the worker's select-transcript-page routing under test.
+        const page = await reader.readPage(sid2, {
           limit: 10,
         });
         setNativeTranscriptSelectModeHookForTest(undefined);
@@ -355,10 +358,11 @@ describe.skipIf(!binary)(
       const afterErrorStats = getWorkerStats(binary!);
       expect(afterErrorStats!.spawnCount).toBe(1);
       expect(afterErrorStats!.pid).toBe(stats!.pid);
-      const fpAfter = await fingerprintCatalogDirWithRust(chatsDir, {
-        threads: 2,
+      // Cross-platform op: dir-fingerprint is Unix-only in the helper.
+      const catalogAfter = await scanCatalogWithRust(chatsDir, {
+        maxFiles: 20,
       });
-      expect(fpAfter?.kind).toBe('fingerprinted');
+      expect(catalogAfter?.entries.length).toBeGreaterThan(0);
 
       // Incremental --collapse-turn-projection --initial-state-stdin parity
       const initialFrame = worker.collapsedFrames[0]!;
@@ -449,11 +453,9 @@ describe.skipIf(!binary)(
       }
 
       releaseWorkerMode = acquireSessionScannerWorkerMode();
-      // Warm up worker and record PID.
-      const warm = await fingerprintCatalogDirWithRust(chatsDir, {
-        threads: 2,
-      });
-      expect(warm?.kind).toBe('fingerprinted');
+      // Warm up worker with a cross-platform op and record PID.
+      const warm = await scanCatalogWithRust(chatsDir, { maxFiles: 40 });
+      expect(warm?.entries.length).toBeGreaterThan(0);
       const pidBefore = getWorkerStats(binary!)?.pid;
       expect(pidBefore).toBeTruthy();
 
@@ -563,10 +565,9 @@ describe.skipIf(!binary)(
       await destroyedClosed;
 
       // Same worker PID remains alive and serves subsequent calls cleanly.
-      const after = await fingerprintCatalogDirWithRust(chatsDir, {
-        threads: 2,
-      });
-      expect(after?.kind).toBe('fingerprinted');
+      // Cross-platform op: dir-fingerprint is Unix-only in the helper.
+      const after = await scanCatalogWithRust(chatsDir, { maxFiles: 20 });
+      expect(after?.entries.length).toBeGreaterThan(0);
       const statsAfter = getWorkerStats(binary!);
       expect(statsAfter?.spawnCount).toBe(1);
       expect(statsAfter?.pid).toBe(pidBefore);
@@ -658,7 +659,12 @@ describe.skipIf(!binary)(
         }),
       ]);
 
-      expect(results[0]?.kind).toBe('fingerprinted');
+      // Windows deterministically reports `unsupported`, surfaced as undefined.
+      if (process.platform === 'win32') {
+        expect(results[0]).toBeUndefined();
+      } else {
+        expect(results[0]?.kind).toBe('fingerprinted');
+      }
       expect(results[1]?.matched).toBe(true);
       expect(results[2]?.bytesRead).toBe(stat.size);
       expect(results[3]?.replay?.records.length).toBeGreaterThan(0);
@@ -805,7 +811,11 @@ describe.skipIf(!binary)(
               fingerprintCatalogDirWithRust(chatsDir, { threads: 4 }),
             ]);
             expect(vp?.matched).toBe(true);
-            expect(fp?.kind).toBe('fingerprinted');
+            if (process.platform === 'win32') {
+              expect(fp).toBeUndefined();
+            } else {
+              expect(fp?.kind).toBe('fingerprinted');
+            }
             sampleTids();
           }
         } finally {

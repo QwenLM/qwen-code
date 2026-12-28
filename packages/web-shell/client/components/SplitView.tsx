@@ -43,6 +43,7 @@ import {
   type ChatPaneStatus,
   type PaneHeaderActionsRenderer,
 } from './ChatPane';
+import type { SenderSessionOpener } from '../messageSenderContext';
 import { SplitViewMaximizedTabs } from './SplitViewMaximizedTabs';
 import { SplitViewSessionPicker } from './SplitViewSessionPicker';
 import { ErrorBoundary } from './ErrorBoundary';
@@ -181,6 +182,7 @@ export interface SplitViewProps {
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
   onOpenGoals?: () => void;
   onRightPanelOpen?: (request: TurnOutputOpenRequest) => void;
+  onOpenSession?: SenderSessionOpener;
   onOpenMonitor?: (
     task: DaemonSessionMonitorTaskStatus,
     sessionId: string,
@@ -244,6 +246,7 @@ export function SplitView({
   mountUnavailableModelTooltip,
   onOpenGoals,
   onRightPanelOpen,
+  onOpenSession,
   onOpenMonitor,
   onPaneArtifactsChange,
   registerContextUsageControls,
@@ -1248,6 +1251,7 @@ export function SplitView({
                       isActive={activeId === sessionId}
                       onApprovalChange={handleApprovalChange}
                       onStatusChange={handlePaneStatusChange}
+                      onOpenSessionInChat={onOpenSessionInChat}
                       onOpenInChat={
                         onOpenSessionInChat
                           ? () =>
@@ -1285,6 +1289,7 @@ export function SplitView({
                       }
                       onOpenGoals={onOpenGoals}
                       onRightPanelOpen={onRightPanelOpen}
+                      onOpenSession={onOpenSession}
                       onOpenMonitor={onOpenMonitor}
                       onPaneArtifactsChange={onPaneArtifactsChange}
                       registerContextUsageControls={

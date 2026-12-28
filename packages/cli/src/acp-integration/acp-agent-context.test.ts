@@ -16,7 +16,6 @@ import { SERVE_STATUS_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import {
   MID_TURN_SEND_NOW_METHOD,
   PROMPT_CANCEL_METHOD,
-  TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 
 // Regression coverage for the MR-review finding that ACP renameSession
@@ -103,7 +102,6 @@ describe('QwenAgent sessionIdContext binding', () => {
       setMode?: ReturnType<typeof vi.fn>;
       setModel?: ReturnType<typeof vi.fn>;
       cancelPendingPrompt?: ReturnType<typeof vi.fn>;
-      releaseTodoStopGuardQueuedPromptWait?: ReturnType<typeof vi.fn>;
       sendMidTurnInputNow?: ReturnType<typeof vi.fn>;
       skipRetryDelay?: ReturnType<typeof vi.fn>;
     } = {},
@@ -124,9 +122,6 @@ describe('QwenAgent sessionIdContext binding', () => {
         (controller: AbortController, reason: string) =>
           controller.abort(reason),
       ),
-      releaseTodoStopGuardQueuedPromptWait:
-        overrides.releaseTodoStopGuardQueuedPromptWait ??
-        vi.fn().mockReturnValue(true),
       sendMidTurnInputNow: overrides.sendMidTurnInputNow ?? vi.fn(),
       skipRetryDelay:
         overrides.skipRetryDelay ?? vi.fn().mockReturnValue(false),
@@ -196,27 +191,6 @@ describe('QwenAgent sessionIdContext binding', () => {
     const runSpy = vi.spyOn(sessionIdContext, 'run');
 
     await agent.extMethod(PROMPT_CANCEL_METHOD, { sessionId });
-
-    expect(runSpy).toHaveBeenCalledWith(sessionId, expect.any(Function));
-
-    runSpy.mockRestore();
-    mockConnectionState.resolve();
-    await agentPromise;
-  });
-
-  it('binds sessionIdContext for TODO_STOP_GUARD_QUEUE_RELEASE_METHOD', async () => {
-    const { agent, agentPromise } = await bootAgent();
-    await agent.initialize({ clientCapabilities: {} });
-    (agent as unknown as { sessions: Map<string, unknown> }).sessions.set(
-      sessionId,
-      makeSession(),
-    );
-    const runSpy = vi.spyOn(sessionIdContext, 'run');
-
-    await agent.extMethod(TODO_STOP_GUARD_QUEUE_RELEASE_METHOD, {
-      sessionId,
-      promptId: 'prompt-1',
-    });
 
     expect(runSpy).toHaveBeenCalledWith(sessionId, expect.any(Function));
 

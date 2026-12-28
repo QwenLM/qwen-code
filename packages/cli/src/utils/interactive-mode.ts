@@ -4,15 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export function isInteractiveInvocation(
-  args: {
-    promptInteractive?: string;
-    query?: string;
-    prompt?: string;
-  },
-  stdinIsTTY = process.stdin.isTTY ?? false,
-): boolean {
-  return Boolean(
-    args.promptInteractive || (!args.query && !args.prompt && stdinIsTTY),
-  );
-}
+// Moved to the serve package (#19476); the old path keeps working for its
+// importers. Mock the module at its new path.
+export * from '@qwen-code/serve/support/utils/interactive-mode.js';

@@ -57,7 +57,7 @@ test('session model details match resolved CLI modalities @smoke', async ({
   });
 });
 
-test('provider wizard supports arrows and Enter with the subscription entry @smoke', async ({
+test('provider wizard supports arrows and Enter with the subscription entry', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();

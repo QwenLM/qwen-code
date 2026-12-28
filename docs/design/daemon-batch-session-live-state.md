@@ -10,9 +10,9 @@ The daemon exposes an authoritative, memory-only `GET /workspaces/:workspace/ses
 
 ## Ownership and lifecycle
 
-`POST /sessions/live-state` accepts only an explicit ordered list of 1–100 registered workspace IDs or absolute paths (advertised via `limits.maxSessionLiveStateBatchWorkspaces`; older daemons cap at 20). It resolves each selector with the same public registered-workspace resolver used by the batch catalog: ID first, then canonical/normalized path. Unknown, internal, and removed workspaces never fall back to primary. There is no `all` selector, so clients choose the workspaces whose state they display.
+`POST /sessions/live-state` accepts only an explicit ordered list of 1–100 registered workspace IDs or absolute paths (advertised via `limits.maxSessionLiveStateBatchWorkspaces`; older daemons cap at 20). Public entries resolve with the same registered-workspace resolver used by the batch catalog: ID first, then canonical/normalized path. Internal live-conversation entries are accepted only by exact workspace ID or exact workspace cwd, because trusted clients poll Live workspaces for background-task state; aliases of internal entries, unknown, and removed workspaces never fall back to primary. There is no `all` selector, so clients choose the workspaces whose state they display.
 
-Each member must have an active, open, unchanged runtime generation and be trusted, including secondary workspaces. A missing or changing generation returns `503 workspace_runtime_unavailable`; an untrusted runtime returns `403 untrusted_workspace`; unknown/internal/removed selectors return `404 workspace_not_found`. Unexpected reads return `500 session_live_state_failed`. A valid batch has HTTP 200 with a separate success or error for every selected member, in request order. Authentication and request admission remain process-wide. No member reads persisted catalogs, starts an ACP child or cold runtime, or writes state.
+Each member must have an active, open, unchanged runtime generation and be trusted, including secondary workspaces. A missing or changing generation returns `503 workspace_runtime_unavailable`; an untrusted runtime returns `403 untrusted_workspace`; unknown, alias, or removed selectors return `404 workspace_not_found`. Unexpected reads return `500 session_live_state_failed`. A valid batch has HTTP 200 with a separate success or error for every selected member, in request order. Authentication and request admission remain process-wide. No member reads persisted catalogs, starts an ACP child or cold runtime, or writes state.
 
 ## Snapshot contract
 
@@ -28,7 +28,7 @@ Advertise `workspace_session_live_state_batch` separately from the single-worksp
 
 ## Validation and acceptance
 
-Test a primary and secondary success in one request, exact selector identity and ordering, volatile state changes without catalog-version changes, mixed success and unknown/untrusted/unavailable errors, generation replacement, internal-workspace exclusion, invalid input, size limit, cache invalidation shared with the single route, read-tier classification, SDK one-request transport and cancellation, capability, and older-daemon 404 behavior. Build, typecheck, focused unit tests, and local-bundle daemon E2E should verify the implementation. A global-CLI baseline should show the new route is absent before the change.
+Test a primary and secondary success in one request, exact selector identity and ordering, volatile state changes without catalog-version changes, mixed success and unknown/untrusted/unavailable errors, generation replacement, internal-workspace exact-selector acceptance and alias exclusion, invalid input, size limit, cache invalidation shared with the single route, read-tier classification, SDK one-request transport and cancellation, capability, and older-daemon 404 behavior. Build, typecheck, focused unit tests, and local-bundle daemon E2E should verify the implementation. A global-CLI baseline should show the new route is absent before the change.
 
 ## Open questions
 

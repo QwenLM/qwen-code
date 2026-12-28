@@ -22,7 +22,7 @@ import {
 // H4e-b3 of #12827: the pure construction side of the member command
 // channel. Every revision body the member, its leader and the control
 // plane's message relay commit is built here; the verb funnel in
-// packages/cli/src/serve/hosted-session-command-session.ts serializes them
+// packages/serve/src/hosted-session-command-session.ts serializes them
 // onto `commitExtensionRecord`. See
 // docs/design/2026-10-11-managed-agent-team-member-commands.md.
 

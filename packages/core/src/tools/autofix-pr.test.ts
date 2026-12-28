@@ -1019,8 +1019,9 @@ describe('running a helper', () => {
   });
 
   it('reads the longest coded line a helper prints from the stderr tail it keeps', () => {
-    // packages/cli/src/commands/autofix-pr/refusal.ts keeps a message to
-    // 8,000 characters as JSON (MAX_REFUSAL_MESSAGE): its line, with the keys.
+    // packages/serve/src/support/commands/autofix-pr/refusal.ts keeps a
+    // message to 8,000 characters as JSON (MAX_REFUSAL_MESSAGE): its line,
+    // with the keys.
     const line = JSON.stringify({
       refused: 'push_failed',
       next: 'needs_human',

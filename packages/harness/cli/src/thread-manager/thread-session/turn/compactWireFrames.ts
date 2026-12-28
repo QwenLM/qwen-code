@@ -36,6 +36,8 @@ import {
  */
 export interface CompactTurnResult {
   newHistory: readonly Message[] | null;
+  /** Newly created records only; retained history has already been delivered. */
+  messagesToEmit: readonly Message[];
   info: ChatCompressionInfo;
 }
 

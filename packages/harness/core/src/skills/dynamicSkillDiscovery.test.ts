@@ -154,12 +154,12 @@ describe('discoverAndRegisterDynamicSkills', () => {
     );
     expect(skillManager.addDynamicSkills).toHaveBeenCalledWith(
       '/app/packages/frontend/.agents/skills',
-      expect.any(Array),
+      [expect.objectContaining({ directoryScope: 'packages/frontend' })],
       { ancestorDepth: 2, source: 'legacy-agents' },
     );
     expect(skillManager.addDynamicSkills).toHaveBeenCalledWith(
       '/app/packages/frontend/.qwen/skills',
-      expect.any(Array),
+      [expect.objectContaining({ directoryScope: 'packages/frontend' })],
       { ancestorDepth: 2, source: 'configured' },
     );
   });

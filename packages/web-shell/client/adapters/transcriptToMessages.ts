@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readReportedArtifacts } from './reported-artifacts.js';
+import {
+  readOmittedArtifacts,
+  readReportedArtifacts,
+} from './reported-artifacts.js';
 import {
   splitInsightSegments,
   type ParsedInsight,
@@ -141,7 +144,7 @@ function collectBackgroundTaskUpdates(
       ) {
         agentUpdates.set(toolUseId, {
           status,
-          awaitingProcessing: completed,
+          awaitingProcessing: completed && task['displayOnly'] !== true,
           endTime:
             (!completed ? agentUpdates.get(toolUseId)?.endTime : undefined) ??
             block.serverTimestamp ??
@@ -272,10 +275,12 @@ function isUnrecognizedDaemonDebug(
 
 // Resubmitting a prompt the daemon stopped for loop protection tends to
 // re-loop, so no retry affordance is offered for these turn errors.
+// A Goal quota failure is reported to the host, but has no user prompt to replay.
 export function isRetryableTurnErrorKind(
   errorKind: string | undefined,
+  code?: string,
 ): boolean {
-  return errorKind !== 'loop_detected';
+  return errorKind !== 'loop_detected' && code !== 'goal_subscription_quota';
 }
 
 function getErrorDisplayText(
@@ -734,12 +739,14 @@ export function transcriptBlocksToDaemonMessages(
       );
       const taskId = getString(task, 'taskId');
       if (taskId) completedTaskIds.add(taskId);
+      const displayOnly = task?.['displayOnly'] === true;
       const awaitingProcessing =
-        (lastConsumedTaskIndex.get(taskId ?? '') ?? -1) <= i;
+        !displayOnly && (lastConsumedTaskIndex.get(taskId ?? '') ?? -1) <= i;
       if (
-        !awaitingProcessing ||
-        (task?.['kind'] === 'agent' &&
-          loadedToolIds.has(getString(task, 'toolUseId') ?? ''))
+        !displayOnly &&
+        (!awaitingProcessing ||
+          (task?.['kind'] === 'agent' &&
+            loadedToolIds.has(getString(task, 'toolUseId') ?? '')))
       )
         continue;
       messages.push({
@@ -1500,7 +1507,7 @@ export function transcriptBlocksToDaemonMessages(
           variant: 'error',
           retryable:
             errorBlock.source === 'turn_error' &&
-            isRetryableTurnErrorKind(errorKind),
+            isRetryableTurnErrorKind(errorKind, errorBlock.code),
           ...(backgroundTurn ? { backgroundTurn } : {}),
           timestamp: blockTime,
           sourceBlockIds: [block.id],
@@ -1564,7 +1571,7 @@ export function transcriptBlocksToDaemonMessages(
 
   synchronizeToolGroupSourceIdentity(messages);
   attachTurnPromptIds(messages, blocks);
-  attachDeletionIdentity(messages, blocks);
+  attachMessageMetadata(messages, blocks);
   if (!retainSourceIdentity) stripSourceIdentity(messages);
   return messages;
 }
@@ -1599,7 +1606,9 @@ function attachTurnPromptIds(
   }
 }
 
-function attachDeletionIdentity(
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
+function attachMessageMetadata(
   messages: DaemonMessage[],
   blocks: readonly DaemonTranscriptBlock[],
 ): void {
@@ -1612,6 +1621,19 @@ function attachDeletionIdentity(
       ...new Set(sources.flatMap((block) => block.sourceRecordIds ?? [])),
     ];
     if (records.length) message.sourceRecordIds = records;
+    if (typeof __QWEN_HTML_EXPORT__ === 'undefined') {
+      for (const [index, source] of sources.entries()) {
+        if (index && source === sources[0]) continue;
+        const omitted = readOmittedArtifacts(
+          source.kind === 'tool'
+            ? getRecord(source.rawOutput)?.['_portableArtifacts']
+            : source.kind === 'assistant' || source.kind === 'user'
+              ? source.meta?.['sessionArtifacts']
+              : undefined,
+        );
+        if (omitted?.length) (message.omittedArtifacts ??= []).push(...omitted);
+      }
+    }
     if (message.role === 'tool_group') {
       // Per-call records let a folded group's links narrow to the exact
       // occurrence; the group-level union alone cannot disambiguate repeats.
@@ -1806,6 +1828,7 @@ function mergeToolCall(
   );
   target.content = source.content ?? target.content;
   target.endTime = source.endTime ?? target.endTime;
+  target.answerTimestamp = source.answerTimestamp ?? target.answerTimestamp;
   target.wasCancelled = source.wasCancelled ?? target.wasCancelled;
   if (options.replaceRawOutput !== false) {
     target.rawOutput = source.rawOutput ?? target.rawOutput;
@@ -1896,6 +1919,13 @@ export function daemonToolBlockToToolCall(
     isBackgroundAgent && (!safeToolProjection || !isComplete);
   const toolName =
     resolveToolCallName(block.toolName, block.rawInput) || 'unknown';
+  const answerTimestamp =
+    block.status === 'completed' && isAskUserQuestionToolName(toolName)
+      ? (block.completedAt ??
+        (block.startedAt !== undefined && block.durationMs !== undefined
+          ? block.startedAt + block.durationMs
+          : block.serverTimestamp))
+      : undefined;
 
   return {
     callId: block.toolCallId,
@@ -1922,6 +1952,7 @@ export function daemonToolBlockToToolCall(
     startTime: block.createdAt,
     endTime:
       isComplete && !forceBackgroundPending ? block.updatedAt : undefined,
+    ...(answerTimestamp !== undefined ? { answerTimestamp } : {}),
     ...(isCancelledStatus(block.status) ? { wasCancelled: true } : {}),
     ...(content ? { content } : {}),
     sourceBlockIds: [block.id],
@@ -2045,6 +2076,8 @@ function isApprovalToken(token: string): boolean {
     token === 'proceed_always_user' ||
     token === 'allow_once' ||
     token === 'allow_always' ||
+    token === 'allow_session_workspace' ||
+    token === 'allow_session_directory' ||
     token === 'success' ||
     token === 'succeeded'
   );

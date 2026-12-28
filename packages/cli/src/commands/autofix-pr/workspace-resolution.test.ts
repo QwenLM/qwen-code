@@ -28,16 +28,22 @@ const mocks = vi.hoisted(() => ({
   wtFlags: { unreadable: false, listFail: false },
 }));
 
-vi.mock('./worktree.js', async (importOriginal) => {
-  const original = await importOriginal<typeof import('./worktree.js')>();
-  return {
-    ...original,
-    checkoutHoldsWork: (p: string) =>
-      mocks.wtFlags.unreadable ? null : original.checkoutHoldsWork(p),
-    worktreeCheckouts: (branch: string, cwd?: string) =>
-      mocks.wtFlags.listFail ? null : original.worktreeCheckouts(branch, cwd),
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/commands/autofix-pr/worktree.js',
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/commands/autofix-pr/worktree.js')
+      >();
+    return {
+      ...original,
+      checkoutHoldsWork: (p: string) =>
+        mocks.wtFlags.unreadable ? null : original.checkoutHoldsWork(p),
+      worktreeCheckouts: (branch: string, cwd?: string) =>
+        mocks.wtFlags.listFail ? null : original.worktreeCheckouts(branch, cwd),
+    };
+  },
+);
 
 vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../review/lib/gh.js')>()),

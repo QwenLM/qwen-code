@@ -60,13 +60,17 @@ export type {
   SessionSettings,
 } from './src/session/session.js';
 export type {
+  EnqueueBridgeMessageResult,
   LocalSessionHandle,
   SessionExecutionState,
   SessionExecutionUpdate,
 } from './src/session/localSession.js';
 export type { SessionModelInfo } from './src/session/sessionModels.js';
 export { parseSessionModels } from './src/session/sessionModels.js';
-export { projectSessionListedModels } from './src/session/buildSessionModelList.js';
+export {
+  listedModelToInfo,
+  projectSessionListedModels,
+} from './src/session/buildSessionModelList.js';
 
 /** Shared configuration loading for product-owned command actions. */
 export { loadCliConfig } from './src/config/config.js';

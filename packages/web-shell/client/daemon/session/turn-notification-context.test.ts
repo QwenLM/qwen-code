@@ -575,6 +575,19 @@ describe('turn notification content', () => {
     ).toBe('Discuss @attachment:/// tokens');
   });
 
+  it('strips reply quote protocol headers from notification prompt summaries', () => {
+    const quoted =
+      '> [Quoted reply](qwen-quote://v1/assistant-1)\n> Old reply excerpt\n\nFollow up question';
+    const content = getTurnNotificationContent(
+      terminal(),
+      [block(quoted, { kind: 'user' })],
+      'Title',
+    );
+    expect(content?.promptText).toBe('Follow up question');
+    expect(content?.promptText).not.toContain('qwen-quote://');
+    expect(content?.promptText).not.toContain('[Quoted reply]');
+  });
+
   it('keeps visible insight prose while omitting internal segments', () => {
     for (const text of [
       'Report ready\n{"insight_ready":{"path":"/tmp/r.md"}}',

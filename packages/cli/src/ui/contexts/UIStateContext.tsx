@@ -78,6 +78,7 @@ export interface UIState {
   isVisionModelMode: boolean;
   isCompactionModelMode: boolean;
   isImageModelMode: boolean;
+  isVideoModelMode?: boolean;
   modelDialogPersistScope: 'workspace' | 'user' | undefined;
   isTrustDialogOpen: boolean;
   activeArenaDialog: ArenaDialogType;
@@ -234,7 +235,8 @@ export interface UIState {
   // Rewind selector
   isRewindSelectorOpen: boolean;
   rewindEscPending: boolean;
-  // Diff dialog
+  // Artifact and diff dialogs
+  isArtifactsDialogOpen: boolean;
   isDiffDialogOpen: boolean;
 }
 
