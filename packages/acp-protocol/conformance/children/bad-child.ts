@@ -11,10 +11,10 @@ import {
   CHANNEL_STARTUP_PROFILE_META_KEY,
   SESSION_RETIREMENT_RECEIPT_META_KEY,
 } from '../../src/child/meta-keys.js';
+import type { MethodName } from '../../src/child/contract.js';
 import * as methods from '../../src/child/methods.js';
 import type {
   ChildUnderTest,
-  MethodName,
   OptionalCapability,
 } from '../child-under-test.js';
 

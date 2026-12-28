@@ -134,6 +134,7 @@ import {
 } from './managed-sidebar-bridge';
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
+import { useManagedGitDialog } from './use-managed-git-dialog';
 import {
   ManagedStandaloneWorkspaceBinding,
   useManagedSessionHeaderWorkspaceDisplay,
@@ -806,6 +807,12 @@ function ManagedSessionsContent({
     session: ManagedAgentSessionSummary;
     action: ManagedLifecycleAction;
   }>();
+  const { openGit, gitDialog } = useManagedGitDialog({
+    provider,
+    workspaceId,
+    sessionId,
+    interactive,
+  });
   const [hooksOwner, setHooksOwner] = useState<{
     provider: ManagedAgentProvider;
     session: ManagedAgentSessionSummary;
@@ -1092,6 +1099,7 @@ function ManagedSessionsContent({
   useEffect(() => setArtifactLibraryWorkspace(undefined), [provider]);
   const githubPrs = useManagedGitHubPrs({
     provider,
+    workspaceId,
     interactive,
     clientId,
     t,
@@ -1320,6 +1328,11 @@ function ManagedSessionsContent({
       }
       onHooks={
         provider.hooks ? () => setHooksOwner({ provider, session }) : undefined
+      }
+      onGit={
+        openGit && session.workspace
+          ? (trigger) => openGit({ sessionId: session.sessionId }, trigger)
+          : undefined
       }
       {...githubPrs.sessionActions(session)}
       onExport={
@@ -3256,7 +3269,9 @@ function ManagedSessionsContent({
                   setArtifactLibraryWorkspace({ workspaceId, label })
               : undefined
           }
+          onOpenGit={openGit}
           onOpenGitHubPrs={githubPrs.openWorkspace}
+          onInvalidatePrPreview={githubPrs.invalidatePreview}
         />
       ) : (
         (gateway ? unfilteredSessions : sessions)
@@ -3560,6 +3575,7 @@ function ManagedSessionsContent({
           }}
         />
       )}
+      {gitDialog}
       {hooksOwner?.provider === provider && provider.hooks && (
         <ManagedSessionHooksDialog
           key={hooksOwner.session.sessionId}

@@ -2171,9 +2171,19 @@ class ManagedAgentApiContractTest {
         exchange(drift, "refreshWebShellSessionPrs", 404,
                 post(WEB_SHELL + "/sessions/prs/refresh").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\"}");
+        exchange(drift, "webShellWorkspaceGitRead", 404,
+                post(WEB_SHELL + "/workspaces/git/read").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"sessionId\":\"" + missingPrSession + "\",\"operation\":\"status\"}");
         exchange(drift, "webShellWorkspaceGitHubPrsList", 404,
                 post(WEB_SHELL + "/workspaces/github/prs/list").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"workspaceId\":\"ws-missing\"}");
+        String preview = "{\"workspaceId\":\"ws-missing\",\"version\":1,\"clientId\":\"client\",\"cwdRelative\":\".\"";
+        exchange(drift, "webShellWorkspaceGitHubPrPreview", 404,
+                post(WEB_SHELL + "/workspaces/github/prs/preview").header(TENANT, tenant).principal(actor(tenant)),
+                preview + "}");
+        exchange(drift, "webShellWorkspaceGitHubPrPreviewChecks", 404,
+                post(WEB_SHELL + "/workspaces/github/prs/preview-checks").header(TENANT, tenant).principal(actor(tenant)),
+                preview + ",\"previewId\":\"missing\",\"number\":1,\"headSha\":\"" + "a".repeat(40) + "\"}");
         exchange(drift, "webShellWorkspaceGitHubPrResolve", 404,
                 post(WEB_SHELL + "/workspaces/github/prs/resolve").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"workspaceId\":\"ws-missing\",\"ref\":\"#1\"}");
@@ -3836,6 +3846,34 @@ class ManagedAgentApiContractTest {
                             StandardCharsets.UTF_8))
                     .at("/error/code").asText())
                     .isEqualTo("session_not_found");
+        }
+    }
+
+    @Test
+    void gitReadsRequireExactlyOneLocatorAndOnlyOperationFields() throws Exception {
+        String pointer = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitRead"));
+        for (var locator : List.of(Map.of("sessionId", "s"), Map.of("workspaceId", "ws", "cwdRelative", "."))) {
+            for (String op : List.of("status", "diff", "diffFile", "log")) {
+                ObjectNode request = objectMapper.valueToTree(locator);
+                request.put("operation", op);
+                if ("diffFile".equals(op)) {
+                    assertThat(CONTRACT.validate(pointer, request)).isNotEmpty();
+                    assertThat(CONTRACT.validate(pointer, request.put("path", "a\nb"))).isNotEmpty();
+                    assertThat(CONTRACT.validate(pointer, request.put("path", "x".repeat(1025)))).isNotEmpty();
+                    request.put("path", "src/a.ts");
+                } else if ("log".equals(op)) {
+                    request.put("skip", 0).put("limit", 50);
+                }
+                assertThat(CONTRACT.validate(pointer, request)).as(request.toString()).isEmpty();
+                assertThat(CONTRACT.validate(pointer, request.put("auth", "extra"))).isNotEmpty();
+            }
+        }
+        for (String invalid : List.of(
+                "{\"sessionId\":\"s\",\"workspaceId\":\"ws\",\"cwdRelative\":\".\",\"operation\":\"status\"}",
+                "{\"sessionId\":\"s\",\"cwdRelative\":\".\",\"operation\":\"diff\"}",
+                "{\"workspaceId\":\"ws\",\"operation\":\"log\"}",
+                "{\"sessionId\":\"s\",\"operation\":\"status\",\"skip\":0}")) {
+            assertThat(CONTRACT.validate(pointer, json(invalid))).as(invalid).isNotEmpty();
         }
     }
 

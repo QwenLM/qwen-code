@@ -52,6 +52,7 @@ import {
   readHostedFileHistory,
 } from '../hosted-file-history.js';
 import type { HostedHarnessInstance } from '../hosted-harness-instance.js';
+import { isHostedPublicPlanProfile } from '../hosted-plan-mode.js';
 import {
   HostedImageInputUnsupportedError,
   HostedModelApiError,
@@ -1116,6 +1117,7 @@ export async function executeHostedTurn(
                     : undefined,
                   profile: session.toolProfile,
                   foregroundOnly: session.foregroundOnly,
+                  askUserQuestionEnabled: session.askUserQuestionEnabled,
                   deliverables: session.stores?.deliverables,
                   deliverableTracking: (() => {
                     session.deliverableTracking?.untrackedWorkspacePaths.clear();
@@ -1624,15 +1626,8 @@ export function registerHostedPromptRoute({
         throw new Error('Approval selection is unavailable for this Session.');
       if (
         approvalSelection?.planMode &&
-        (![
-          'hosted-workspace-files/1',
-          'hosted-workspace-shell/1',
-          'hosted-workspace-shell/3',
-          'hosted-workspace-shell/4',
-        ].includes(session.toolProfile ?? '') ||
-          (session.childDepth ?? 0) !== 0 ||
-          session.mcp ||
-          session.hooks)
+        (!isHostedPublicPlanProfile(session.toolProfile) ||
+          (session.childDepth ?? 0) !== 0)
       )
         throw new Error('Public Plan mode is unavailable for this Session.');
     } catch {

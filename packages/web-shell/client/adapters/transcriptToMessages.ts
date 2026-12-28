@@ -2076,6 +2076,8 @@ function isApprovalToken(token: string): boolean {
     token === 'proceed_always_user' ||
     token === 'allow_once' ||
     token === 'allow_always' ||
+    token === 'allow_session_workspace' ||
+    token === 'allow_session_directory' ||
     token === 'success' ||
     token === 'succeeded'
   );

@@ -416,6 +416,7 @@ import {
   USER_CANCEL_ABORT_REASON,
   INTERRUPTED_PROMPT_ABORT_REASON,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import { notifyDaemon, requestDaemon } from '../child-protocol.js';
 import { isReservedStandaloneSessionSourceType } from '@qwen-code/acp-bridge/sessionSource';
 import { AGENT_HOST_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
 import {
@@ -428,6 +429,7 @@ import {
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import type { SessionContinueResult } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { getCommandSubcommandNames } from '../../services/commandMetadata.js';
 import { cleanupReviewWorktreeLeases } from '../../services/review-worktree-lease.js';
 import { getEffectiveSupportedModes } from '../../services/commandUtils.js';
@@ -793,7 +795,7 @@ type NextMessageAfterToolRun = {
 type PendingToolResultRecord = {
   ordinal: number;
   sequence: number;
-  subtype?: 'code_mode_tool_result';
+  subtype?: 'code_mode_tool_result' | 'tool_loop_end';
   callId: string;
   toolName: string;
   toolArgs: Record<string, unknown>;
@@ -2143,7 +2145,7 @@ export class Session implements SessionContext {
   // drain request goes out, since that request takes everything queued before
   // it; a request left over from an earlier turn never matches a later one.
   private midTurnSendNowFor: AbortSignal | undefined;
-  private midTurnHandoff?: Promise<Record<string, unknown>>;
+  private midTurnHandoff?: Promise<unknown>;
   // Pulls queued input for the model response currently open to interruption.
   private pullForOpenResponse: (() => void) | undefined;
   // Whether the response for the given turn has started a tool call.
@@ -3001,7 +3003,7 @@ export class Session implements SessionContext {
 
   #waitForMidTurnHandoff(): void {
     // Let the old turn finish while the host resolves and runs queued prompts.
-    const handoff = this.client.extMethod(MID_TURN_GOAL_HANDOFF_METHOD, {
+    const handoff = requestDaemon(this.client, MID_TURN_GOAL_HANDOFF_METHOD, {
       sessionId: this.sessionId,
     });
     this.midTurnHandoff = handoff;
@@ -6293,10 +6295,9 @@ export class Session implements SessionContext {
    * tracked like any other prompt; `prompt()` then re-detects/strips
    * authoritatively. Powers `qwen/control/session/continue`.
    */
-  async continueLastTurn(confirmCancellation?: string): Promise<{
-    accepted: boolean;
-    interruption: 'none' | 'interrupted_prompt' | 'interrupted_turn';
-  }> {
+  async continueLastTurn(
+    confirmCancellation?: string,
+  ): Promise<SessionContinueResult> {
     const recovery = await this.getRecoveryStatusForClient();
     if (!recovery.canContinue && recovery.kind !== 'clean') {
       // Name the veto that fired. `canContinue` collapses `closing` plus the
@@ -6476,7 +6477,8 @@ export class Session implements SessionContext {
             () => !ac.signal.aborted && !this.closing,
           );
           if (ac.signal.aborted) return report('aborted');
-          await this.client.extNotification(
+          await notifyDaemon(
+            this.client,
             CHILD_NOTIFICATIONS.promptSuggestion,
             { v: 1, ...payload },
           );
@@ -9297,10 +9299,20 @@ export class Session implements SessionContext {
       { role: 'user', parts: toolRun.parts },
       true,
     );
+    const last = toolRun.parts.findLast((part) => part.functionResponse?.id)
+      ?.functionResponse?.id;
     if (goalTurn) {
-      goalTurn.endingToolCallId = toolRun.parts.findLast(
-        (part) => part.functionResponse?.id,
-      )?.functionResponse?.id;
+      goalTurn.endingToolCallId = last;
+    } else if (
+      last &&
+      toolRun.terminateTurn &&
+      toolRun.parts.some(
+        (part) => part.functionResponse?.name === ToolNames.EXIT_PLAN_MODE,
+      )
+    ) {
+      // Match the persisted tool_loop_end boundary in the live chat.
+      const chat = this.#getCurrentChat();
+      chat.setCompletedToolCallIds([...chat.getCompletedToolCallIds(), last]);
     }
     if (hookStop !== undefined) {
       try {
@@ -9631,10 +9643,10 @@ export class Session implements SessionContext {
     // This request takes everything queued so far; a send-now request handled
     // after it goes out sets the request again.
     this.midTurnSendNowFor = undefined;
-    let drainPromise: ReturnType<AgentSideConnection['extMethod']> | undefined;
+    let drainPromise: Promise<unknown> | undefined;
     this.midTurnDrainsInFlight += 1;
     try {
-      drainPromise = this.client.extMethod(MID_TURN_QUEUE_DRAIN_METHOD, {
+      drainPromise = requestDaemon(this.client, MID_TURN_QUEUE_DRAIN_METHOD, {
         sessionId: this.sessionId,
         ...(promptId ? { promptId } : {}),
         // Send-now takes the user's messages only; queue-only steering stays
@@ -9917,7 +9929,7 @@ export class Session implements SessionContext {
    * context. A late rejection is swallowed (no unhandled rejection).
    */
   async #recoverLateDrain(
-    pending: ReturnType<AgentSideConnection['extMethod']>,
+    pending: Promise<unknown>,
     onLate?: (messages: DrainedMidTurnMessage[]) => void,
   ): Promise<void> {
     // Swallow a late rejection regardless of which branch of the race wins.
@@ -11044,25 +11056,21 @@ export class Session implements SessionContext {
     this.config
       .getChatRecordingService()
       ?.setRecencyRecordedCallback?.((timestamp, sessionId) => {
-        void this.client
-          .extNotification(CHILD_NOTIFICATIONS.recency, {
-            v: 1,
-            sessionId,
-            timestamp,
-          })
-          .catch(() => undefined);
+        void notifyDaemon(this.client, CHILD_NOTIFICATIONS.recency, {
+          v: 1,
+          sessionId,
+          timestamp,
+        }).catch(() => undefined);
       });
 
     this.config
       .getChatRecordingService()
       ?.setLastUserPromptRecordedCallback?.((timestamp, sessionId) => {
-        void this.client
-          .extNotification(CHILD_NOTIFICATIONS.lastUserPrompt, {
-            v: 1,
-            sessionId,
-            timestamp: timestamp ?? null,
-          })
-          .catch(() => undefined);
+        void notifyDaemon(this.client, CHILD_NOTIFICATIONS.lastUserPrompt, {
+          v: 1,
+          sessionId,
+          timestamp: timestamp ?? null,
+        }).catch(() => undefined);
       });
 
     this.config
@@ -11958,7 +11966,7 @@ export class Session implements SessionContext {
             return;
           }
           if (!channelTask) {
-            let admission: Record<string, unknown> | undefined;
+            let admission: { accepted: boolean } | undefined;
             let admissionTimeoutHandle: NodeJS.Timeout | undefined;
             try {
               // The admission RPC is request-shaped: a host that silently drops
@@ -11967,7 +11975,7 @@ export class Session implements SessionContext {
               // prompt, and the settle/close loop. A timeout rethrows into the
               // outer catch, which retains the item via #deferBackgroundAdmission.
               admission = await Promise.race([
-                this.client.extMethod(START_TURN_METHOD, {
+                requestDaemon(this.client, START_TURN_METHOD, {
                   sessionId: this.sessionId,
                   source: 'background_notification',
                   ...turn,
@@ -11991,7 +11999,7 @@ export class Session implements SessionContext {
             } finally {
               clearTimeout(admissionTimeoutHandle);
             }
-            if (admission?.['accepted'] === false) {
+            if (admission?.accepted === false) {
               this.#deferBackgroundAdmission(item);
               return;
             }
@@ -12312,7 +12320,7 @@ export class Session implements SessionContext {
     turnId?: string,
   ): Promise<void> {
     try {
-      await this.client.extNotification(CHILD_NOTIFICATIONS.endTurn, {
+      await notifyDaemon(this.client, CHILD_NOTIFICATIONS.endTurn, {
         sessionId: this.sessionId,
         reason,
         ...(turnId ? { turnId } : {}),
@@ -12333,7 +12341,7 @@ export class Session implements SessionContext {
    */
   async #emitGoalStartTurn(turnId: string): Promise<void> {
     try {
-      await this.client.extNotification(START_TURN_METHOD, {
+      await notifyDaemon(this.client, START_TURN_METHOD, {
         sessionId: this.sessionId,
         source: 'goal',
         turnId,
@@ -12351,7 +12359,7 @@ export class Session implements SessionContext {
     subscriptionQuota?: SubscriptionQuotaDisplay,
   ): Promise<void> {
     try {
-      await this.client.extNotification(CHILD_NOTIFICATIONS.endTurn, {
+      await notifyDaemon(this.client, CHILD_NOTIFICATIONS.endTurn, {
         sessionId: this.sessionId,
         reason: result?.stopReason ?? 'cancelled',
         source: 'goal',
@@ -13717,6 +13725,14 @@ export class Session implements SessionContext {
           ...result,
           ...(batchTerminatesTurn ? { terminateTurn: true } : {}),
         };
+      }
+      if (
+        batchTerminatesTurn &&
+        orderedRecords.some(
+          (record) => record.toolName === ToolNames.EXIT_PLAN_MODE,
+        )
+      ) {
+        orderedRecords[orderedRecords.length - 1].subtype = 'tool_loop_end';
       }
       const finalized = await finalizeAndRecord(orderedRecords);
       return {
@@ -16446,6 +16462,7 @@ export class Session implements SessionContext {
               };
               let outcome: ToolConfirmationOutcome;
               let answers: Record<string, string> | undefined;
+              let planApprovalId: string | undefined;
               try {
                 const elicitation = await maybeAskUserViaElicitation({
                   ctx: this,
@@ -16476,11 +16493,12 @@ export class Session implements SessionContext {
                   outcome = elicitation.outcome;
                   answers = elicitation.output.answers;
                 } else {
-                  ({ outcome, answers } = resolvePermissionOutcome(
-                    output,
-                    offeredPermissionOptions,
-                    confirmationDetails,
-                  ));
+                  ({ outcome, answers, planApprovalId } =
+                    resolvePermissionOutcome(
+                      output,
+                      offeredPermissionOptions,
+                      confirmationDetails,
+                    ));
                 }
               } catch (error) {
                 debugLogger.error(
@@ -16541,6 +16559,7 @@ export class Session implements SessionContext {
 
               let confirmationPayload: ToolConfirmationPayload | undefined = {
                 answers,
+                ...(planApprovalId ? { planApprovalId } : {}),
                 ...(toolName === CREATE_PROJECT_TOOL_NAME
                   ? {
                       hostResult:
@@ -17579,10 +17598,12 @@ export class Session implements SessionContext {
           terminalStatus = status;
           finishToolLifecycle(status);
           const succeeded = status === 'success';
+          // A bare error would replace the plan handoff detail on the card.
           const responseError =
             status === 'error'
               ? new Error(resultErrorMessage)
-              : status === 'cancelled'
+              : status === 'cancelled' &&
+                  !(isExitPlanModeTool && interruptedBeforeCompletion)
                 ? new Error(cancelReason)
                 : undefined;
 
@@ -18709,16 +18730,14 @@ export class Session implements SessionContext {
   }
 
   #sendTerminalSequence(terminalSequence: string): void {
-    void this.client
-      .extNotification(CHILD_NOTIFICATIONS.terminalSequence, {
-        v: 1,
-        sessionId: this.sessionId,
-        terminalSequence,
-      })
-      .catch((error: unknown) =>
-        debugLogger.debug(
-          `ACP terminalSequence notification dropped (session=${this.sessionId}): ${this.#formatError(error)}`,
-        ),
-      );
+    void notifyDaemon(this.client, CHILD_NOTIFICATIONS.terminalSequence, {
+      v: 1,
+      sessionId: this.sessionId,
+      terminalSequence,
+    }).catch((error: unknown) =>
+      debugLogger.debug(
+        `ACP terminalSequence notification dropped (session=${this.sessionId}): ${this.#formatError(error)}`,
+      ),
+    );
   }
 }
