@@ -26,6 +26,7 @@ import { InteractiveSession } from './interactive-session.js';
 
 const OUTER = 'OUTER-TASK';
 const TASK = 'AGENT-TASK';
+const NEXT = 'NEXT-TASK';
 const PROMPT = 'Yes, allow once';
 
 describe.skipIf(pickE2eRenderer() !== 'ink' || IS_CONTAINER_SANDBOX)(
@@ -34,7 +35,7 @@ describe.skipIf(pickE2eRenderer() !== 'ink' || IS_CONTAINER_SANDBOX)(
     let scratch: string;
     let server: FakeOpenAIServer;
     let session: InteractiveSession;
-    let resultReturned: boolean;
+    let nextAgentRan: boolean;
 
     const agent = (args: Record<string, unknown>) =>
       fakeToolCall('agent', { description: 'Write a file', ...args });
@@ -48,7 +49,7 @@ describe.skipIf(pickE2eRenderer() !== 'ink' || IS_CONTAINER_SANDBOX)(
       );
 
     beforeEach(() => {
-      resultReturned = false;
+      nextAgentRan = false;
       scratch = mkdtempSync(join(tmpdir(), 'qwen-agent-approvals-'));
       for (const name of ['workspace', 'home', 'runtime'])
         mkdirSync(join(scratch, name));
@@ -60,7 +61,10 @@ describe.skipIf(pickE2eRenderer() !== 'ink' || IS_CONTAINER_SANDBOX)(
       rmSync(scratch, { recursive: true, force: true });
     });
 
-    /** The agent with TASK runs `touch agent-file`, the one with OUTER starts it. */
+    /**
+     * The agent with TASK runs `touch agent-file`, the one with OUTER starts it.
+     * The result of a fork makes the parent start the one with NEXT.
+     */
     const start = async (launch: ReturnType<typeof fakeToolCall>) => {
       server = await startFakeOpenAIServer(({ body }) => {
         const messages = (body['messages'] ?? []) as Array<{
@@ -75,6 +79,10 @@ describe.skipIf(pickE2eRenderer() !== 'ink' || IS_CONTAINER_SANDBOX)(
         );
         const last = JSON.stringify(messages.at(-1));
         const finished = last.includes('"tool"') && !last.includes(TASK);
+        if (told.includes(NEXT)) {
+          nextAgentRan = true;
+          return { content: 'NEXT-DONE' };
+        }
         if (told.includes(TASK))
           return finished
             ? { content: 'AGENT-DONE' }
@@ -86,10 +94,16 @@ describe.skipIf(pickE2eRenderer() !== 'ink' || IS_CONTAINER_SANDBOX)(
                   }),
                 ],
               };
-        if (told.includes('AGENT-DONE')) {
-          resultReturned = true;
-          return { content: 'PARENT-DONE' };
-        }
+        if (last.includes('AGENT-DONE') && !finished)
+          return {
+            toolCalls: [
+              agent({
+                subagent_type: 'general-purpose',
+                prompt: NEXT,
+                run_in_background: false,
+              }),
+            ],
+          };
         if (finished) return { content: 'PARENT-DONE' };
         return {
           toolCalls: [
@@ -191,7 +205,7 @@ describe.skipIf(pickE2eRenderer() !== 'ink' || IS_CONTAINER_SANDBOX)(
       await see(PROMPT);
       session.pressKey('\r');
       await expectFile();
-      await vi.waitFor(() => expect(resultReturned).toBe(true), {
+      await vi.waitFor(() => expect(nextAgentRan).toBe(true), {
         timeout: 30_000,
       });
     }, 120_000);

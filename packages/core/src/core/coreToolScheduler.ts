@@ -1898,7 +1898,6 @@ export class CoreToolScheduler {
   private isScheduling = false;
   private validationRetryCounts: Map<string, number>;
   private autoModeFallbackCallIds = new Set<string>();
-  private readonly ideDiffAborts = new Map<string, AbortController>();
   // Tool span lifecycle now spans validating → awaiting_approval → executing
   // → terminal, so we hold the span across method boundaries by callId.
   // Decoupling from ToolCall identity is intentional — setStatusInternal
@@ -2390,9 +2389,6 @@ export class CoreToolScheduler {
       ) {
         return currentCall;
       }
-
-      this.ideDiffAborts.get(targetCallId)?.abort();
-      this.ideDiffAborts.delete(targetCallId);
 
       // currentCall is a non-terminal state here and should have startTime and tool.
       const existingStartTime = currentCall.startTime;
@@ -5163,15 +5159,9 @@ export class CoreToolScheduler {
               continue;
             }
 
-            const avoidPrompt = this.config.getShouldAvoidPermissionPrompts?.();
-            const ideOnly =
-              avoidPrompt &&
-              confirmationDetails.type === 'edit' &&
-              !confirmationDetails.skipIdeDiff &&
-              this.config.getIdeMode?.() &&
-              this.config.getShouldAvoidPermissionPrompts?.('ide-diff') ===
-                false;
-            if (avoidPrompt && !ideOnly) {
+            // Background agents can't show interactive prompts.
+            // Auto-deny after hooks have had a chance to decide.
+            if (this.config.getShouldAvoidPermissionPrompts?.()) {
               const errorMessage =
                 planShellDecision.classification === 'unknown'
                   ? planShellDecision.noApprovalMessage
@@ -5342,6 +5332,11 @@ export class CoreToolScheduler {
               'awaiting_approval',
               wrappedConfirmationDetails,
             );
+            void this.openIdeDiffIfEnabled(
+              wrappedConfirmationDetails,
+              reqInfo.callId,
+              signal,
+            );
 
             // Open blocked_on_user span as a child of the tool span — covers
             // the entire awaiting_approval phase, including any
@@ -5354,12 +5349,6 @@ export class CoreToolScheduler {
               prompt_id: reqInfo.prompt_id,
             });
             this.blockedSpans.set(reqInfo.callId, blockedSpan);
-            void this.openIdeDiffIfEnabled(
-              wrappedConfirmationDetails,
-              reqInfo.callId,
-              signal,
-              ideOnly ? reqInfo : undefined,
-            );
 
             // Fire permission_prompt notification hook
             if (hooksEnabled && messageBus) {
@@ -5878,26 +5867,13 @@ export class CoreToolScheduler {
    *
    * Uses confirmationDetails.filePath / newContent (the same data shown in
    * CLI diff) rather than ModifyContext so that the IDE diff is always
-   * consistent with the CLI.
+   * consistent with the CLI and with resolveDiffFromCli.
    */
   private async openIdeDiffIfEnabled(
     confirmationDetails: ToolCallConfirmationDetails,
     callId: string,
     signal: AbortSignal,
-    ideOnlyRequest?: ToolCallRequestInfo,
   ) {
-    const isCurrent = () =>
-      !signal.aborted &&
-      this.isCurrentConfirmation(callId, confirmationDetails);
-    const denyIfUnavailable = async () => {
-      if (ideOnlyRequest && isCurrent()) {
-        this.denyByPermission(
-          ideOnlyRequest,
-          'IDE confirmation is unavailable. The tool call was not run.',
-        );
-        await this.attemptExecutionOfScheduledCalls(signal);
-      }
-    };
     const shellSandbox = this.config.getShellExecutionSandbox?.();
     if (
       confirmationDetails.type !== 'edit' ||
@@ -5907,7 +5883,7 @@ export class CoreToolScheduler {
       (shellSandbox &&
         !isShellSandboxWritablePath(shellSandbox, confirmationDetails.filePath))
     ) {
-      return denyIfUnavailable();
+      return;
     }
 
     let resolution: Awaited<ReturnType<IdeClient['openDiff']>>;
@@ -5915,32 +5891,27 @@ export class CoreToolScheduler {
       const ideClient = await IdeClient.getInstance({
         sandboxed: Boolean(shellSandbox),
       });
-      if (!ideClient.isDiffingEnabled() || !isCurrent()) {
-        return denyIfUnavailable();
+      if (
+        !ideClient.isDiffingEnabled() ||
+        !this.isCurrentConfirmation(callId, confirmationDetails)
+      ) {
+        return;
       }
 
-      const approval = ideClient.supportsDiffRequestIds()
-        ? new AbortController()
-        : undefined;
-      if (approval) this.ideDiffAborts.set(callId, approval);
-      const diffSignal = approval
-        ? AbortSignal.any([signal, approval.signal])
-        : signal;
       resolution = await ideClient.openDiff(
         confirmationDetails.filePath,
         confirmationDetails.newContent,
-        { isCurrent, signal: diffSignal },
       );
     } catch (error) {
-      if (isCurrent()) {
+      if (!signal.aborted) {
         debugLogger.warn(
           `IDE diff open failed for ${callId}: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
-      return denyIfUnavailable();
+      return;
     }
 
-    if (!isCurrent()) return;
+    if (!this.isCurrentConfirmation(callId, confirmationDetails)) return;
 
     if (resolution.status === 'accepted') {
       // When content is unchanged, skip the inline modify path so that

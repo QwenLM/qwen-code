@@ -198,7 +198,6 @@ const emitterCore = () => ({
 const baseRegistry = () => ({
   assertCanStartBackgroundAgent: vi.fn(),
   canStartBackgroundAgent: vi.fn().mockReturnValue(true),
-  hasApprovalChangeCallback: vi.fn().mockReturnValue(false),
   tryReserveBackgroundSlot: vi
     .fn()
     .mockReturnValue({ id: Symbol('background-slot') }),
@@ -358,7 +357,6 @@ describe('AgentTool', () => {
       queueMessage: vi.fn(),
       // agent.ts later calls the returned unsubscribe; vi.fn() would throw.
       bridgeApprovalEvents: vi.fn().mockReturnValue(vi.fn()),
-      assertCanStartBackgroundAgent: vi.fn(),
     };
     const stubMonitorRegistry = {
       setAgentNotificationCallback: vi.fn(),
@@ -4210,17 +4208,14 @@ describe('AgentTool', () => {
     });
 
     it.each([
-      ['non-interactive', false, false, false, false],
-      ['non-interactive', false, false, undefined, false],
-      ['terminal with approvals', true, true, false, false],
-      ['terminal with approvals', true, true, undefined, false],
-      ['terminal without approvals', true, false, undefined, false],
-      ['ACP without background approvals', true, false, undefined, true],
-    ] as const)(
+      ['non-interactive', false, false],
+      ['non-interactive', false, undefined],
+      ['interactive', true, false],
+      ['interactive', true, undefined],
+    ])(
       'runs a fork of a %s session in the background',
-      async (_, interactive, hasApprovalListener, run_in_background, acp) => {
+      async (_, interactive, run_in_background) => {
         vi.mocked(config.isInteractive).mockReturnValue(interactive);
-        vi.mocked(config.getExperimentalZedIntegration).mockReturnValue(acp);
         vi.mocked(config.getAgentsSettings).mockReturnValue({
           defaultBackground: false,
         });
@@ -4236,9 +4231,6 @@ describe('AgentTool', () => {
           ...chatWith({}),
         });
         const stubRegistry = config.getBackgroundTaskRegistry();
-        vi.mocked(stubRegistry.hasApprovalChangeCallback).mockReturnValue(
-          hasApprovalListener,
-        );
 
         const result = await runFork(
           forkParams('fork task', { run_in_background }),
@@ -4256,13 +4248,7 @@ describe('AgentTool', () => {
         );
         const lastCreate = vi.mocked(AgentHeadless.create).mock.calls.at(-1)!;
         expect(lastCreate[1].getShouldAvoidPermissionPrompts()).toBe(
-          !hasApprovalListener,
-        );
-        expect(lastCreate[1].getShouldAvoidPermissionPrompts('ide-diff')).toBe(
           !interactive,
-        );
-        expect(stubRegistry.bridgeApprovalEvents).toHaveBeenCalledTimes(
-          hasApprovalListener ? 1 : 0,
         );
         expect(JSON.stringify(lastCreate[2])).toContain('FORK7348_PARENT_7XQ9');
 
@@ -4281,65 +4267,6 @@ describe('AgentTool', () => {
             subagentName: 'fork',
           }),
         );
-      },
-    );
-
-    it.each([
-      ['terminal without approvals', true, false, false, undefined, false],
-      ['terminal without approvals', true, false, false, false, false],
-      ['terminal without approvals', true, false, false, true, false],
-      ['TTY stream-json', true, false, false, undefined, false, 'stream-json'],
-      ['terminal with approvals', true, false, true, undefined, true],
-      ['ACP', true, true, false, undefined, true],
-      ['SDK stream-json', false, false, false, undefined, true, 'stream-json'],
-      ['one-shot', false, false, false, undefined, true],
-    ] as const)(
-      'handles a full fork pool for %s (interactive=%s, ACP=%s, approvals=%s, background=%s)',
-      async (
-        _,
-        interactive,
-        acp,
-        approvals,
-        background,
-        waits,
-        inputFormat: ReturnType<Config['getInputFormat']> = 'text',
-      ) => {
-        vi.mocked(config.isInteractive).mockReturnValue(interactive);
-        vi.mocked(config.getExperimentalZedIntegration).mockReturnValue(acp);
-        config.getInputFormat = vi.fn().mockReturnValue(inputFormat);
-        withMessaging();
-        const registry = config.getBackgroundTaskRegistry();
-        vi.mocked(registry.tryReserveBackgroundSlot).mockReturnValue(undefined);
-        vi.mocked(registry.hasApprovalChangeCallback).mockReturnValue(
-          approvals,
-        );
-        vi.mocked(registry.assertCanStartBackgroundAgent).mockImplementation(
-          () => {
-            throw new Error('No background agent slots available');
-          },
-        );
-
-        const result = await runFork(
-          forkParams('fork task', { run_in_background: background }),
-        );
-        if (waits) {
-          expect(registry.waitForBackgroundSlot).toHaveBeenCalledOnce();
-          expect(registry.register).toHaveBeenCalledOnce();
-          expect(result.error).toBeUndefined();
-        } else {
-          expect(registry.assertCanStartBackgroundAgent).toHaveBeenCalledWith(
-            'parent-model',
-          );
-          expect(registry.waitForBackgroundSlot).not.toHaveBeenCalled();
-          expect(AgentHeadless.create).not.toHaveBeenCalled();
-          expect(result.error?.message).toContain(
-            'No background agent slots available',
-          );
-          expect(result.returnDisplay).toMatchObject({
-            status: 'failed',
-            executionMode: 'background',
-          });
-        }
       },
     );
 

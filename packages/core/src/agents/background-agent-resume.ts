@@ -55,7 +55,6 @@ import {
 } from './runtime/agent-context.js';
 import {
   createApprovalModeOverride,
-  shouldBubbleBackgroundApproval,
   stampBackgroundPromptPolicy,
 } from '../tools/agent/agent.js';
 import type { ApprovalMode } from '../config/config.js';
@@ -76,6 +75,7 @@ import {
   type ResidentBackgroundAgent,
 } from './background-tasks.js';
 import type { SubagentConfig } from '../subagents/types.js';
+import { BUBBLE_APPROVAL_MODE } from '../subagents/types.js';
 import { resolveAgentExecutionBackend } from '../subagents/execution-backend.js';
 import {
   buildInheritedForkExecutionToolNames,
@@ -1039,16 +1039,16 @@ export class BackgroundAgentResumeService {
           currentForkRuntime!.toolNames,
         );
       }
-      const shouldBubble = shouldBubbleBackgroundApproval(
-        this.config,
-        target.subagentConfig,
-        target.isFork,
+      // Mirror the launch path's permission-bubbling gate (agent.ts): an
+      // agent whose definition uses `approvalMode: bubble` surfaces
+      // confirmations to the parent UI instead of auto-denying, in
+      // interactive sessions. Without this, a resumed agent of the SAME
+      // definition would silently auto-deny calls the fresh launch bubbles.
+      const shouldBubble = Boolean(
+        target.subagentConfig?.approvalMode === BUBBLE_APPROVAL_MODE &&
+          this.config.isInteractive(),
       );
-      stampBackgroundPromptPolicy(
-        activeAgentConfig,
-        shouldBubble,
-        target.isFork,
-      );
+      stampBackgroundPromptPolicy(activeAgentConfig, shouldBubble);
 
       const records = await jsonl.read<ChatRecord>(outputFile);
       const recovery = recoverTranscript(records);

@@ -506,7 +506,6 @@ vi.mock('./tool-invocation-guard.js', async (importOriginal) => {
 const mockIdeClient = {
   openDiff: vi.fn(),
   isDiffingEnabled: vi.fn(),
-  supportsDiffRequestIds: () => false,
   closeDiff: vi.fn(),
 };
 

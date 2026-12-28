@@ -59,6 +59,10 @@ export function runInForkContext<T>(fn: () => Promise<T>): Promise<T> {
   return forkExecutionStorage.run({ marker: true }, fn);
 }
 
+export function runOutsideForkContext<T>(fn: () => T): T {
+  return forkExecutionStorage.exit(fn);
+}
+
 export function isInForkExecution(): boolean {
   return forkExecutionStorage.getStore() !== undefined;
 }

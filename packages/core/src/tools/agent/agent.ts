@@ -697,19 +697,6 @@ export async function createApprovalModeOverride(
   }
 }
 
-export function shouldBubbleBackgroundApproval(
-  config: Config,
-  subagentConfig: SubagentConfig | undefined,
-  isFork: boolean,
-): boolean {
-  return (
-    subagentConfig?.approvalMode === BUBBLE_APPROVAL_MODE &&
-    config.isInteractive() &&
-    // An unanswered fork prompt holds the slots that other Agent calls need.
-    (!isFork || config.getBackgroundTaskRegistry().hasApprovalChangeCallback())
-  );
-}
-
 /**
  * Stamps a background agent's prompt-avoidance policy onto its per-launch /
  * per-resume override config. Background agents have no inline UI, so their
@@ -730,11 +717,8 @@ export function shouldBubbleBackgroundApproval(
 export function stampBackgroundPromptPolicy(
   config: Config,
   shouldBubble: boolean,
-  isFork: boolean,
 ): void {
-  const canUseIdeDiff = isFork && config.isInteractive();
-  config.getShouldAvoidPermissionPrompts = (channel) =>
-    !shouldBubble && !(channel === 'ide-diff' && canUseIdeDiff);
+  config.getShouldAvoidPermissionPrompts = () => !shouldBubble;
 }
 
 // The deferred-tool catalog renders `description.split('\n')[0]`, so this
@@ -3390,16 +3374,6 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           backgroundOwnerId,
         );
         if (!backgroundSlotReservation) {
-          // Without a background approval UI, waiting here can block the
-          // whole turn behind a parked approval.
-          if (
-            isFork &&
-            this.config.isInteractive() &&
-            !this.config.getExperimentalZedIntegration() &&
-            !registry.hasApprovalChangeCallback()
-          ) {
-            registry.assertCanStartBackgroundAgent(subagentModelId);
-          }
           const queueText = this.formatSlotQueueText(registry.getQueuedCount());
           this.updateDisplay(
             {
@@ -3883,11 +3857,13 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           runWithAgentContext(hookOpts.agentId, run, depth),
         );
 
-      const shouldBubble =
+      const shouldBubble = Boolean(
         shouldRunInBackground &&
-        shouldBubbleBackgroundApproval(this.config, subagentConfig, isFork);
+          subagentConfig.approvalMode === BUBBLE_APPROVAL_MODE &&
+          this.config.isInteractive(),
+      );
       if (shouldRunInBackground) {
-        stampBackgroundPromptPolicy(agentConfig, shouldBubble, isFork);
+        stampBackgroundPromptPolicy(agentConfig, shouldBubble);
       }
 
       // Background agents need a dedicated emitter so their transcript never

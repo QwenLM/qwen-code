@@ -119,17 +119,6 @@ export const IdeDiffClosedNotificationSchema = z.object({
   }),
 });
 
-export const IdeDiffResolvedNotificationSchema = z.object({
-  jsonrpc: z.literal('2.0'),
-  method: z.literal('ide/diffResolved'),
-  params: z.object({
-    diffRequestId: z.string(),
-    filePath: z.string(),
-    outcome: z.enum(['accepted', 'rejected']),
-    content: z.string().optional(),
-  }),
-});
-
 /**
  * The request to open a diff view in the IDE.
  */
@@ -142,7 +131,6 @@ export const OpenDiffRequestSchema = z.object({
    * The proposed new content for the file.
    */
   newContent: z.string(),
-  diffRequestId: z.string().min(1).optional(),
 });
 
 /**
@@ -157,5 +145,4 @@ export const CloseDiffRequestSchema = z.object({
    * @deprecated
    */
   suppressNotification: z.boolean().optional(),
-  diffRequestId: z.string().min(1).optional(),
 });
