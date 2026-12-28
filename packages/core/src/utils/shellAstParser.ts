@@ -675,6 +675,58 @@ const SHELL_EXPANSION_TYPES = new Set(
 );
 const CHILD_STATEMENT =
   /^(?:pipeline|list|subshell|compound_statement|negated_command)$/;
+const HOLDS_LINE_FEEDS =
+  /^(?:raw_string|string|ansi_c_string|array|command_substitution|process_substitution)$/;
+const ENDS_AT_LINE_FEED =
+  /^(?:command|declaration_command|unset_command|variable_assignment|file_redirect|herestring_redirect)$/;
+
+/**
+ * Which part of the Bash command the tree might have missed:
+ * - CR, VT and FF separate words for the grammar, but are ordinary characters
+ *   to bash.
+ * - The grammar can skip blanks after a `$`, and reads `"$ $(rm x)"` as `$$`
+ *   and text.
+ * - Bash starts a comment only at the start of a word.
+ * - Bash ends a simple command at a line feed that is neither quoted nor
+ *   escaped. The grammar can read on, for example when the next line starts
+ *   with a backslash (`\rm x`).
+ * - The grammar joins the words around empty backticks, and takes a word that
+ *   touches a heredoc operator into it (`find . -delete<<E`).
+ */
+export function getShellTreeMismatch(
+  root: SyntaxNode,
+  command: string,
+): 'command' | 'word' | undefined {
+  if (/[\r\v\f]/.test(command)) return 'command';
+  if (
+    collectDescendants(root, new Set(['simple_expansion'])).some((node) =>
+      /\s/.test(node.text),
+    ) ||
+    collectDescendants(root, new Set(['comment'])).some(({ startIndex }) =>
+      /(?:[^\s;&|()`]|\\[^\n])$/.test(
+        command.slice(Math.max(0, startIndex - 2), startIndex),
+      ),
+    )
+  ) {
+    return 'command';
+  }
+  for (const { index } of command.matchAll(/(?<!(?<!\\)(?:\\\\)*\\)\n/g)) {
+    let node: SyntaxNode | null = root.descendantForIndex(index, index + 1);
+    while (node && !HOLDS_LINE_FEEDS.test(node.type)) {
+      if (ENDS_AT_LINE_FEED.test(node.type)) return 'command';
+      node = node.parent;
+    }
+  }
+  if (
+    collectDescendants(root, new Set(['``', '<<', '<<-'])).some(
+      ({ type, text }) => type === '``' || text !== type,
+    )
+  ) {
+    return 'word';
+  }
+  return undefined;
+}
+
 /** Collect all descendant nodes of given types. */
 function collectDescendants(
   node: SyntaxNode,
@@ -1305,12 +1357,16 @@ async function classifyInternal(
   cwd?: string,
 ): Promise<Safety> {
   const tree = await parseShellCommand(command);
+  let mayHaveMissedCommand = false;
   try {
     const root = tree.rootNode;
     if (root.namedChildCount === 0 || root.hasError) return 'unknown';
+    mayHaveMissedCommand = getShellTreeMismatch(root, command) !== undefined;
     const safety = mergeSafety(
       ...root.namedChildren.map(evaluateStatementSafety),
     );
+    // Plan still blocks writes already identified in the tree.
+    if (mayHaveMissedCommand) return mergeSafety(safety, 'unknown');
     if (safety === 'read-only' && command.includes('\\\n')) {
       const normalizedSafety = await classifyInternal(
         command.replaceAll('\\\n', ''),
@@ -1322,6 +1378,9 @@ async function classifyInternal(
     return localGitConfigMakesCommandUnsafe(root, cwd)
       ? 'unknown'
       : 'read-only';
+  } catch (error) {
+    if (mayHaveMissedCommand) return 'unknown';
+    throw error;
   } finally {
     tree.delete();
   }

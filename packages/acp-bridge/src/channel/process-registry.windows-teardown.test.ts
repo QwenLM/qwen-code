@@ -157,7 +157,10 @@ describe('Windows process tree teardown', () => {
   it('reports an owned Windows tree whose root already exited without reusing its PID', async () => {
     setPlatform('win32');
     const child = fakeChild(1234);
-    const tracked = new ProcessRegistry().reserve().attach(child, {
+    const registry = new ProcessRegistry();
+    const released = vi.fn();
+    registry.onChildReleased(released);
+    const tracked = registry.reserve().attach(child, {
       ownsProcessTree: true,
       reportUnverifiedWindowsTree: true,
     });
@@ -168,6 +171,7 @@ describe('Windows process tree teardown', () => {
       /exited before Windows process-tree cleanup/,
     );
     await tracked.registryReleased;
+    expect(released).toHaveBeenCalledExactlyOnceWith(tracked);
     expect(mockExecFile).not.toHaveBeenCalled();
     expect(child.kill).not.toHaveBeenCalled();
   });
@@ -187,6 +191,60 @@ describe('Windows process tree teardown', () => {
     await expect(tracked.terminate()).resolves.toBeUndefined();
     expect(mockExecFile).not.toHaveBeenCalled();
   });
+
+  it('prepares the daemon before killing a live Windows tree', async () => {
+    setPlatform('win32');
+    const child = fakeChild(1234);
+    mockExecFile.mockImplementation((...args: unknown[]) => {
+      const callback = args[3] as StringExecCallback;
+      callback(null, '', '');
+      child.emit('exit', 0, null);
+      return new EventEmitter();
+    });
+    const tracked = new ProcessRegistry()
+      .reserve()
+      .attach(child, { ownsProcessTree: true });
+    const prepareShutdown = vi.fn(async () => {
+      expect(mockExecFile).not.toHaveBeenCalled();
+    });
+    tracked.prepareShutdown = prepareShutdown;
+    await tracked.terminate(true);
+    expect(prepareShutdown).toHaveBeenCalledOnce();
+    expect(mockExecFile).toHaveBeenCalledOnce();
+    expect(child.kill).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    'does not reuse a PID that exited during preparation (report=%s)',
+    async (reportUnverifiedWindowsTree) => {
+      setPlatform('win32');
+      const child = fakeChild(1234);
+      const registry = new ProcessRegistry();
+      const tracked = registry.reserve().attach(child, {
+        ownsProcessTree: true,
+        reportUnverifiedWindowsTree,
+      });
+      child.emit('spawn');
+      tracked.prepareShutdown = async () => {
+        child.emit('exit', 0, null);
+      };
+      mockExecFile.mockImplementation((...args: unknown[]) => {
+        const callback = args[3] as StringExecCallback;
+        callback(null, '', '');
+        return new EventEmitter();
+      });
+
+      const result = tracked.terminate(true);
+      if (reportUnverifiedWindowsTree) {
+        await expect(result).rejects.toBeInstanceOf(ProcessTreeUnverifiedError);
+      } else {
+        await expect(result).resolves.toBeUndefined();
+      }
+      expect(registry.activeProcessCount).toBe(0);
+      expect(mockExecFile).not.toHaveBeenCalled();
+      expect(child.kill).not.toHaveBeenCalled();
+    },
+  );
 
   it('uses the absolute taskkill path and never retries a PID after exit', async () => {
     setPlatform('win32');

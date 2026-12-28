@@ -140,6 +140,7 @@ function createHarness(language?: 'en' | 'zh-CN') {
     focus: vi.fn(),
   };
   const stableEditorRef = { current: stableEditor } as never;
+  const localFilesGrantRef = { current: 'a' };
   const stableT = (
     language ? getTranslator(language) : (key: string) => key
   ) as never;
@@ -165,6 +166,7 @@ function createHarness(language?: 'en' | 'zh-CN') {
     latest = useQueuedPrompts({
       connected: opts.connected ?? true,
       getPromptDispatchError: opts.getPromptDispatchError,
+      localFilesGrantRef,
       writeBlocked: opts.writeBlocked ?? false,
       sessionId: opts.sessionId ?? 'session-a',
       workspaceCwd: opts.workspaceCwd ?? '/workspace',
@@ -214,6 +216,7 @@ function createHarness(language?: 'en' | 'zh-CN') {
       return latest;
     },
     editor: stableEditor,
+    localFilesGrantRef,
     store: stableStore,
     reportError: stableReportError,
     workspaceFileActions: stableWorkspaceFileActions,
@@ -8390,28 +8393,38 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
     }
   });
 
-  it('keeps @ directory references on the ordinary pending path', async () => {
+  it.each([
+    { token: '@docs/', stale: false },
+    { token: '@local-files/notes.txt', stale: false },
+    { token: '@local-files/notes.txt', stale: true },
+  ])('queues $token (stale $stale)', async ({ token, stale }) => {
     const harness = createHarness();
-    const directoryText = '@docs/';
+    const metadata =
+      token === '@docs/'
+        ? { fileKind: 'directory' }
+        : {
+            fileKind: 'file',
+            localFile: { source: 'local-device', grantId: 'a' },
+          };
     const annotation = {
       type: 'reference' as const,
       start: 0,
-      end: directoryText.length,
-      text: directoryText,
+      end: token.length,
+      text: token,
       reference: {
-        id: 'file:docs',
+        id: `file:${token}`,
         kind: 'file' as const,
-        value: 'docs',
-        metadata: { fileKind: 'directory' },
+        value: token.slice(1),
+        metadata,
       },
     };
     try {
-      await harness.render({ streamingState: 'responding' });
+      await harness.render({ holdQueuedPromptsLocally: stale });
       await act(async () => {
         harness
           .result()
           .enqueuePrompt(
-            `${directoryText} summarize`,
+            `${token} summarize`,
             undefined,
             undefined,
             undefined,
@@ -8420,11 +8433,22 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
         await Promise.resolve();
       });
 
+      if (stale) {
+        expect(harness.result().queuedPrompts).toHaveLength(1);
+        harness.localFilesGrantRef.current = 'b';
+        await harness.render({ streamingState: 'idle' });
+        expect(sdkMock.actions.submitPrompt).not.toHaveBeenCalled();
+        expect(harness.editor.restoreInputAnnotations).toHaveBeenCalledWith([
+          annotation,
+        ]);
+        expect(harness.result().queuedPrompts).toEqual([]);
+      }
       expect(harness.workspaceFileActions.readFileBytes).not.toHaveBeenCalled();
       expect(sdkMock.actions.uploadAttachment).not.toHaveBeenCalled();
       expect(sdkMock.actions.enqueueMidTurnMessage).not.toHaveBeenCalled();
+      if (stale) return;
       expect(sdkMock.actions.submitPrompt).toHaveBeenCalledWith(
-        `${directoryText} summarize`,
+        `${token} summarize`,
         expect.objectContaining({ inputAnnotations: [annotation] }),
       );
     } finally {

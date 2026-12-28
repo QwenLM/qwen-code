@@ -5,6 +5,14 @@
  */
 
 import { attachVideoTasks, hasLiveVideoTasks } from './session-video-tasks.js';
+import { notificationForModel } from './session-notification-delay.js';
+import {
+  type MovedShellMoveState,
+  movedShellReasonForCloseMode,
+  requestMovedShellCancel,
+  type SessionCloseMode,
+  stopMovedShell,
+} from './session-shell-interruptions.js';
 import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
 import type { ChannelSample } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
@@ -177,8 +185,6 @@ import {
   type CodeModeToolResult,
   type AdmissibleNotification,
   AuthType,
-  getGptReasoningCapabilities,
-  parseModelReasoningCapabilities,
   ApprovalMode,
   CompressionStatus,
   RUNTIME_SNAPSHOT_PREFIX,
@@ -367,12 +373,14 @@ import {
   CHANNEL_TASK_OUTPUT_META_KEY,
   CHANNEL_TASK_RESULT_META_KEY,
   CHANNEL_TASK_RESULT_PARTIAL_META_KEY,
+  CHANNEL_TOOL_CALL_CAP_CODE,
   CHANNEL_TURN_NOTICE_META_KEY,
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
   MID_TURN_DRAIN_BATCH,
   parseChannelWorkflowOrigin,
   type ChannelWorkflowOrigin,
 } from '@qwen-code/channel-base';
+import { formatLoopDetectedMessage } from '../../utils/loop-detected-message.js';
 import { QWEN_CODE_SERVE_ENV } from '../../config/acp-channel-fallback.js';
 import { normalizeSessionIdForLookup } from '../../config/session-id.js';
 import type { PeerQueuedDelivery } from '../../peerMessaging/peer-messaging.js';
@@ -410,6 +418,7 @@ import {
   USER_CANCEL_ABORT_REASON,
   INTERRUPTED_PROMPT_ABORT_REASON,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import { notifyDaemon, requestDaemon } from '../child-protocol.js';
 import { isReservedStandaloneSessionSourceType } from '@qwen-code/acp-bridge/sessionSource';
 import { AGENT_HOST_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
 import {
@@ -422,6 +431,8 @@ import {
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import type { BridgeMcpAppToolCall } from '@qwen-code/acp-protocol/child/families/mcp.js';
+import type { SessionContinueResult } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { getCommandSubcommandNames } from '../../services/commandMetadata.js';
 import { cleanupReviewWorktreeLeases } from '../../services/review-worktree-lease.js';
 import { getEffectiveSupportedModes } from '../../services/commandUtils.js';
@@ -495,6 +506,10 @@ import {
   SettingScope,
   type LoadedSettings,
 } from '../../config/settings.js';
+import {
+  createWorkflowKeywordSettingReader,
+  type WorkflowKeywordSettingReader,
+} from './workflow-keyword-setting.js';
 import { insertAfterFunctionResponses } from '../../nonInteractive/nonInteractiveHelpers.js';
 import { isSameConversationPath } from '../../utils/conversation-directory-identity.js';
 import { normalizePartList } from '../../utils/normalize-part-list.js';
@@ -551,12 +566,12 @@ import {
 import { resolveModelSelectionAuthType } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
 import {
   persistLegacyGlobalReasoningSelection,
-  persistModelReasoningPreference,
   seedLegacyReasoningDefault,
   type PersistedReasoningScope,
   type PersistReasoningPreferenceResult,
 } from './reasoning-preference-persistence.js';
 import { recordDaemonSessionModel } from '../session-model-persistence.js';
+import { SessionEffortPersistence } from './session-effort-persistence.js';
 import { disposeSessionRecap } from '../session-recap-ext.js';
 import {
   recordDaemonSessionApprovalMode,
@@ -568,8 +583,6 @@ import {
   getConfiguredModelReasoning,
   restoreFixedReasoningSelection,
   getDefaultReasoningConfig,
-  isReasoningSelectionSupported,
-  isSystemReasoningPolicyEnabled,
   parseReasoningSelection,
   REASONING_EFFORT_DEFAULT,
   REASONING_EFFORT_NONE,
@@ -698,7 +711,7 @@ interface MovableShell {
   /** Resolves when the shell's tool call settles. */
   settled: Promise<void>;
   settle(): void;
-  move?: { shellId?: string; stopRequested?: true };
+  move?: MovedShellMoveState;
 }
 /** The failure a Goal turn stopped by loop protection pauses with. */
 const GOAL_LOOP_STOP_FAILURE = 'loop detected';
@@ -789,7 +802,7 @@ type NextMessageAfterToolRun = {
 type PendingToolResultRecord = {
   ordinal: number;
   sequence: number;
-  subtype?: 'code_mode_tool_result';
+  subtype?: 'code_mode_tool_result' | 'tool_loop_end';
   callId: string;
   toolName: string;
   toolArgs: Record<string, unknown>;
@@ -1062,10 +1075,14 @@ function repetitiveToolCallsRequestError(
 
 function createLoopDetectedTurnError(
   loopState: Pick<DaemonToolLoopState, 'loopType' | 'loopDetail'>,
+  channelCap: boolean,
 ): RequestError {
   const detail = loopState.loopDetail;
-  return new RequestError(-32603, LOOP_DETECTED_TURN_ERROR_MESSAGE, {
-    code: 'LOOP_DETECTED',
+  const message = channelCap
+    ? formatLoopDetectedMessage({ loopType: loopState.loopType, ...detail })
+    : LOOP_DETECTED_TURN_ERROR_MESSAGE;
+  return new RequestError(-32603, message, {
+    code: channelCap ? CHANNEL_TOOL_CALL_CAP_CODE : 'LOOP_DETECTED',
     errorKind: 'loop_detected',
     ...(loopState.loopType ? { loopType: loopState.loopType } : {}),
     ...(detail?.loopReason ? { loopReason: detail.loopReason } : {}),
@@ -1079,22 +1096,25 @@ function createLoopDetectedTurnError(
 }
 
 // Cancellation takes precedence when it races a loop-detected stop.
-function cancelledOrThrowLoopDetected(
+function settleLoopDetectedPrompt(
   signal: AbortSignal,
-  loopState: DaemonToolLoopState,
-): 'cancelled' {
+  loopState: Pick<DaemonToolLoopState, 'loopType' | 'loopDetail'>,
+  rejectOnLoopDetected: boolean,
+  reportChannelCap: boolean,
+): 'cancelled' | 'end_turn' {
   if (signal.aborted) return 'cancelled';
-  throw createLoopDetectedTurnError(loopState);
+  const channelCap =
+    reportChannelCap && loopState.loopType === LoopType.TURN_TOOL_CALL_CAP;
+  if (rejectOnLoopDetected || channelCap) {
+    throw createLoopDetectedTurnError(loopState, channelCap);
+  }
+  return 'end_turn';
 }
 
 function isLoopDetectedTurnError(error: unknown): boolean {
   if (!(error instanceof RequestError)) return false;
-  const data = error.data;
-  return (
-    typeof data === 'object' &&
-    data !== null &&
-    (data as { code?: unknown }).code === 'LOOP_DETECTED'
-  );
+  const code = (error.data as { code?: unknown } | undefined)?.code;
+  return code === 'LOOP_DETECTED' || code === CHANNEL_TOOL_CALL_CAP_CODE;
 }
 
 function recordDaemonToolCalls(
@@ -1501,6 +1521,7 @@ export interface BackgroundNotificationQueueItem {
 }
 
 interface QueuedBackgroundNotification extends BackgroundNotificationQueueItem {
+  enqueuedAt?: number;
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
   recordedBy?: ChatRecordingService;
   turn?: BackgroundNotificationTurn;
@@ -1834,14 +1855,15 @@ function collectMcpServerMentionRefs(
  */
 export async function registerCreateSubSessionTool(
   config: Config,
-): Promise<void> {
+  options?: { deferSetTools?: boolean },
+): Promise<boolean | void> {
   const tools = [
     ...(config.getSubSessionSpawner() ? [CreateSubSessionTool] : []),
     ...(config.getSubSessionQuerier()
       ? [ListSubSessionsTool, WaitSubSessionsTool]
       : []),
   ];
-  if (!tools.length) return;
+  if (!tools.length) return false;
   const pm = config.getPermissionManager();
   const registry = config.getToolRegistry();
   let changed = false;
@@ -1856,10 +1878,11 @@ export async function registerCreateSubSessionTool(
       );
     else registry.registerTool(new Tool(config));
   }
-  if (!changed) return;
+  if (!changed) return false;
   const llmClient = config.getLlmClient();
-  await llmClient.setTools();
+  if (!options?.deferSetTools) await llmClient.setTools();
   await llmClient.refreshStartupContextReminder?.();
+  return true;
 }
 
 export interface AvailableCommandsSnapshot {
@@ -2138,7 +2161,7 @@ export class Session implements SessionContext {
   // drain request goes out, since that request takes everything queued before
   // it; a request left over from an earlier turn never matches a later one.
   private midTurnSendNowFor: AbortSignal | undefined;
-  private midTurnHandoff?: Promise<Record<string, unknown>>;
+  private midTurnHandoff?: Promise<unknown>;
   // Pulls queued input for the model response currently open to interruption.
   private pullForOpenResponse: (() => void) | undefined;
   // Whether the response for the given turn has started a tool call.
@@ -2249,6 +2272,8 @@ export class Session implements SessionContext {
   // on a session whose registries are already unregistered.
   private disposed = false;
   private closing = false;
+  shutdownPrepared = false;
+  private closeMovedShellReason = movedShellReasonForCloseMode();
   private closeAbortReason = SESSION_DISPOSE_ABORT_REASON;
   private historyMutationActive = false;
   private pendingDeletedApiPromptIds: Set<string> | undefined;
@@ -2388,7 +2413,7 @@ export class Session implements SessionContext {
   private modsInstalled = false;
   /** The end of the session's Mods, which `dispose` starts. */
   modsClosed?: Promise<void>;
-  private sessionReasoningSelection?: ReasoningSelection;
+  private readonly effortPersistence: SessionEffortPersistence;
   private pendingWorkspaceModelPreferences?: NonNullable<
     LoadedSettings['merged']['model']
   >;
@@ -2403,6 +2428,7 @@ export class Session implements SessionContext {
    */
   private permissionQueue = new SessionPermissionQueue();
   private readonly retryStatusNotifier: RetryStatusNotifier;
+  private readonly workflowKeywordSettingReader: WorkflowKeywordSettingReader;
   readonly hibernation: SessionHibernationController;
 
   constructor(
@@ -2443,6 +2469,11 @@ export class Session implements SessionContext {
     this.sessionId = id;
     this.requestLifecycleSessionId = id;
     this.retryStatusNotifier = createSessionRetryNotifier(id, this.client);
+    this.workflowKeywordSettingReader = createWorkflowKeywordSettingReader(
+      settings,
+      config.storage?.getProjectRoot?.() ?? '',
+      config.isTrustedFolder?.() ?? false,
+    );
     // Config releases the restore projection after this Session is created.
     this.restoredHistoryGaps = config.getSessionRestoreRuntime?.()?.historyGaps;
     this.workflowHistory = [...workflowHistory];
@@ -2450,6 +2481,12 @@ export class Session implements SessionContext {
       isReservedStandaloneSessionSourceType(
         this.config.getSessionSourceType?.(),
       );
+    this.effortPersistence = new SessionEffortPersistence(
+      this.config,
+      this.settings,
+      this.requiresManagedConversationBinding,
+      (modelId, options) => this.reconcileReasoningSelection(modelId, options),
+    );
     this.requiresManagedConversationActivation =
       this.requiresManagedConversationBinding &&
       this.config.isProvisionalWorkspace?.() === true;
@@ -2988,7 +3025,7 @@ export class Session implements SessionContext {
 
   #waitForMidTurnHandoff(): void {
     // Let the old turn finish while the host resolves and runs queued prompts.
-    const handoff = this.client.extMethod(MID_TURN_GOAL_HANDOFF_METHOD, {
+    const handoff = requestDaemon(this.client, MID_TURN_GOAL_HANDOFF_METHOD, {
       sessionId: this.sessionId,
     });
     this.midTurnHandoff = handoff;
@@ -3506,7 +3543,10 @@ export class Session implements SessionContext {
           onRegistered: (shellId) => {
             move.shellId = shellId;
             if (move.stopRequested) {
-              this.config.getBackgroundShellRegistry().requestCancel(shellId);
+              requestMovedShellCancel(
+                this.config.getBackgroundShellRegistry(),
+                move,
+              );
             }
           },
         } satisfies ShellAbortReason);
@@ -3532,10 +3572,11 @@ export class Session implements SessionContext {
   #stopMovedShell(shell: MovableShell | undefined): void {
     const move = shell?.move;
     if (!move || move.stopRequested) return;
-    move.stopRequested = true;
-    if (move.shellId) {
-      this.config.getBackgroundShellRegistry().requestCancel(move.shellId);
-    }
+    stopMovedShell(
+      move,
+      this.closing ? this.closeMovedShellReason : undefined,
+      this.config.getBackgroundShellRegistry(),
+    );
   }
 
   clearActiveTodoPlanRevision(): void {
@@ -4137,7 +4178,7 @@ export class Session implements SessionContext {
             this.config.getCurrentModelRegistryBaseUrl(),
           )
         : '';
-      await this.client.extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
+      await notifyDaemon(this.client, CHILD_NOTIFICATIONS.modelUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModelId,
@@ -4154,6 +4195,7 @@ export class Session implements SessionContext {
     ) {
       throw new Error('Unable to reload model-provider settings from disk.');
     }
+    const previousRoute = this.effortPersistence.getModelRouteIdentity();
     this.config.reloadModelProvidersConfig(
       this.settings.merged.modelProviders,
       this.settings.merged.providerProtocol ?? {},
@@ -4163,6 +4205,12 @@ export class Session implements SessionContext {
     this.config.setVisionModel?.(this.settings.merged.visionModel);
     await this.config.setImageModel(this.settings.merged.imageModel);
     await this.config.setVideoModel?.(this.settings.merged.videoModel);
+    if (this.isIdle()) {
+      await this.effortPersistence.syncReasoningAfterReload(
+        previousRoute,
+        this.canBestEffortPersistReasoning(),
+      );
+    }
   }
 
   installPendingManagedConversationBinding(
@@ -4659,7 +4707,7 @@ export class Session implements SessionContext {
     };
   }
 
-  beginClose(cancelReason?: 'user'): () => void {
+  beginClose(cancelReason?: SessionCloseMode): () => void {
     if (this.closing) {
       throw RequestError.invalidParams(
         undefined,
@@ -4667,6 +4715,7 @@ export class Session implements SessionContext {
       );
     }
     this.closing = true;
+    this.closeMovedShellReason = movedShellReasonForCloseMode(cancelReason);
     this.followupAbort?.abort();
     void this.messageEmitter.flushBestEffort();
     this.closeAbortReason =
@@ -4691,6 +4740,7 @@ export class Session implements SessionContext {
       resolveGate();
       if (this.disposed) return;
       this.closing = false;
+      this.closeMovedShellReason = undefined;
       this.closeAbortReason = SESSION_DISPOSE_ABORT_REASON;
       void this.#drainGoalQueue();
       void this.#drainCronQueue();
@@ -4698,11 +4748,13 @@ export class Session implements SessionContext {
     };
   }
 
-  beginCloseIfAvailable(): (() => void) | null {
+  beginCloseIfAvailable(mode?: SessionCloseMode): (() => void) | null {
     if (this.disposed) {
       throw RequestError.invalidParams(undefined, 'Session has been disposed');
     }
-    return this.closing ? null : this.beginClose();
+    if (!this.closing) return this.beginClose(mode);
+    if (mode === 'shutdown') this.closeMovedShellReason = 'daemon_shutdown';
+    return null;
   }
 
   waitForCloseGateToRelease(): Promise<void> {
@@ -4860,6 +4912,7 @@ export class Session implements SessionContext {
         .clearStatusChangeCallback(this.#statusChangeCallback);
       this.#statusChangeCallback = undefined;
     }
+    this.config.getMonitorRegistry().abortAll?.({ notify: false });
     this.config.getMonitorRegistry().setNotificationCallback(undefined);
     if (this.#monitorStatusChangeCallback) {
       this.config
@@ -4868,6 +4921,7 @@ export class Session implements SessionContext {
       this.#monitorStatusChangeCallback = undefined;
     }
     const shellRegistry = this.config.getBackgroundShellRegistry();
+    shellRegistry.abortAll?.('session_dispose');
     shellRegistry.setNotificationCallback(undefined);
     if (this.#shellStatusChangeCallback) {
       shellRegistry.clearStatusChangeCallback(this.#shellStatusChangeCallback);
@@ -5945,9 +5999,7 @@ export class Session implements SessionContext {
         !reasoningMeta?.[DAEMON_RESTORE_ASK_USER_QUESTION_META_KEY] &&
         this.config.applyReasoningOverrides?.()
       ) {
-        this.reconcileReasoningSelection(this.config.getModel(), {
-          persist: false,
-        });
+        await this.effortPersistence.reconcileAfterOverrides();
       }
       const result = await this.#executePrompt(
         params,
@@ -5955,15 +6007,8 @@ export class Session implements SessionContext {
         responseCapture,
         invocationContext,
         modelPrompt,
-        // Channel turns are non-interactive deliveries: like cron,
-        // background-notification, and goal turns they keep the graceful
-        // end-turn handling so the collected response text is still
-        // delivered. Only the authenticated CHANNEL_PROMPT_META_KEY turns
-        // sent by the channel bridges qualify; the delivery meta alone
-        // schedules the delivery but keeps the foreground rejection. Goal
-        // turns bypass the bridge entirely, so a rejection there would
-        // settle the turn as failed and pause the goal without any
-        // turn_error ever being published.
+        // Channel bridges handle tool-cap failures while retaining streamed
+        // text. Other Channel loop stops and automatic Goal turns end cleanly.
         !channelPromptTurn && goalTurn === undefined,
         goalTurn,
         channelPromptTurn,
@@ -6265,10 +6310,9 @@ export class Session implements SessionContext {
    * tracked like any other prompt; `prompt()` then re-detects/strips
    * authoritatively. Powers `qwen/control/session/continue`.
    */
-  async continueLastTurn(confirmCancellation?: string): Promise<{
-    accepted: boolean;
-    interruption: 'none' | 'interrupted_prompt' | 'interrupted_turn';
-  }> {
+  async continueLastTurn(
+    confirmCancellation?: string,
+  ): Promise<SessionContinueResult> {
     const recovery = await this.getRecoveryStatusForClient();
     if (!recovery.canContinue && recovery.kind !== 'clean') {
       // Name the veto that fired. `canContinue` collapses `closing` plus the
@@ -6448,7 +6492,8 @@ export class Session implements SessionContext {
             () => !ac.signal.aborted && !this.closing,
           );
           if (ac.signal.aborted) return report('aborted');
-          await this.client.extNotification(
+          await notifyDaemon(
+            this.client,
             CHILD_NOTIFICATIONS.promptSuggestion,
             { v: 1, ...payload },
           );
@@ -7031,7 +7076,9 @@ export class Session implements SessionContext {
                   startNewSession: () => {
                     this.mods?.invalidateTools();
                     this.rebindGoalRuntimeForNewSession();
+                    this.effortPersistence.clear();
                   },
+                  ...this.effortPersistence.modelChangeHooks(),
                   ...(!channelTurn && this.setCommandReasoningEffort
                     ? { setReasoningEffort: this.setCommandReasoningEffort }
                     : {}),
@@ -7230,6 +7277,8 @@ export class Session implements SessionContext {
               : isFreshUserTurn
                 ? SendMessageType.UserQuery
                 : SendMessageType.Retry;
+            const reportChannelCap =
+              channelTurn && goalTurn?.origin !== 'runtime';
             // Loop protection that ends a Goal turn on the shared loop pauses
             // the Goal, as the client does when its own guard stops a round.
             const pauseGoalForLoopStop = () => {
@@ -7424,16 +7473,11 @@ export class Session implements SessionContext {
                 : undefined;
             if (workflowHumanInput && this.config.isWorkflowsEnabled?.()) {
               try {
-                const liveSettings = readSettingsSnapshot(
-                  this.config.storage.getProjectRoot(),
-                  {
-                    environment: process.env,
-                    workspaceTrusted: this.config.isTrustedFolder(),
-                  },
-                );
                 this.config.setWorkflowKeywordTriggerEnabled(
-                  liveSettings.merged.ui?.disableWorkflowKeywordTrigger !==
-                    true,
+                  this.workflowKeywordSettingReader.readEnabled(
+                    this.config.storage.getProjectRoot(),
+                    this.config.isTrustedFolder(),
+                  ),
                 );
               } catch (error) {
                 this.config.setWorkflowKeywordTriggerEnabled(false);
@@ -7763,12 +7807,12 @@ export class Session implements SessionContext {
                     pendingSend.signal,
                   );
                   return {
-                    stopReason: rejectOnLoopDetected
-                      ? cancelledOrThrowLoopDetected(
-                          pendingSend.signal,
-                          toolLoopState,
-                        )
-                      : getAbortAwareEndTurnStopReason(pendingSend.signal),
+                    stopReason: settleLoopDetectedPrompt(
+                      pendingSend.signal,
+                      toolLoopState,
+                      rejectOnLoopDetected,
+                      reportChannelCap,
+                    ),
                   };
                 }
                 if (nextMessage?.parts && systemReminders.length > 0) {
@@ -7984,13 +8028,12 @@ export class Session implements SessionContext {
                     // this covers a pause or release that failed there, so
                     // `#settleGoalTurn` still pauses with the loop reason.
                     pauseGoalForLoopStop();
-                    if (rejectOnLoopDetected) {
-                      throw createLoopDetectedTurnError({
-                        loopType: loopStop?.loopType,
-                        loopDetail: loopStop,
-                      });
-                    }
-                    return 'end_turn';
+                    return settleLoopDetectedPrompt(
+                      pendingSend.signal,
+                      { loopType: loopStop?.loopType, loopDetail: loopStop },
+                      rejectOnLoopDetected,
+                      reportChannelCap,
+                    );
                   },
                 });
                 if (roundResult.ended) return roundResult.ended;
@@ -8097,12 +8140,12 @@ export class Session implements SessionContext {
                       pendingSend.signal,
                     );
                     return {
-                      stopReason: rejectOnLoopDetected
-                        ? cancelledOrThrowLoopDetected(
-                            pendingSend.signal,
-                            toolLoopState,
-                          )
-                        : getAbortAwareEndTurnStopReason(pendingSend.signal),
+                      stopReason: settleLoopDetectedPrompt(
+                        pendingSend.signal,
+                        toolLoopState,
+                        rejectOnLoopDetected,
+                        reportChannelCap,
+                      ),
                     };
                   }
                 }
@@ -8128,6 +8171,7 @@ export class Session implements SessionContext {
               // A turn that left before handing its round the batch ends the
               // round's loop call.
               void roundLoop?.close();
+              this.config.getLlmClient().clearToolCallCap?.(promptId);
               logConversationFinishedEvent(
                 this.config,
                 new ConversationFinishedEvent(
@@ -8763,6 +8807,7 @@ export class Session implements SessionContext {
       // A turn that left before handing its round the batch ends the round's
       // loop call.
       void roundLoop?.close();
+      this.config.getLlmClient().clearToolCallCap?.(promptId);
       // The client started a cron turn's memory recall.
       if (turn.type === SendMessageType.Cron) {
         this.config.getLlmClient().finishManagedAutoMemoryRecall();
@@ -9267,10 +9312,20 @@ export class Session implements SessionContext {
       { role: 'user', parts: toolRun.parts },
       true,
     );
+    const last = toolRun.parts.findLast((part) => part.functionResponse?.id)
+      ?.functionResponse?.id;
     if (goalTurn) {
-      goalTurn.endingToolCallId = toolRun.parts.findLast(
-        (part) => part.functionResponse?.id,
-      )?.functionResponse?.id;
+      goalTurn.endingToolCallId = last;
+    } else if (
+      last &&
+      toolRun.terminateTurn &&
+      toolRun.parts.some(
+        (part) => part.functionResponse?.name === ToolNames.EXIT_PLAN_MODE,
+      )
+    ) {
+      // Match the persisted tool_loop_end boundary in the live chat.
+      const chat = this.#getCurrentChat();
+      chat.setCompletedToolCallIds([...chat.getCompletedToolCallIds(), last]);
     }
     if (hookStop !== undefined) {
       try {
@@ -9601,10 +9656,10 @@ export class Session implements SessionContext {
     // This request takes everything queued so far; a send-now request handled
     // after it goes out sets the request again.
     this.midTurnSendNowFor = undefined;
-    let drainPromise: ReturnType<AgentSideConnection['extMethod']> | undefined;
+    let drainPromise: Promise<unknown> | undefined;
     this.midTurnDrainsInFlight += 1;
     try {
-      drainPromise = this.client.extMethod(MID_TURN_QUEUE_DRAIN_METHOD, {
+      drainPromise = requestDaemon(this.client, MID_TURN_QUEUE_DRAIN_METHOD, {
         sessionId: this.sessionId,
         ...(promptId ? { promptId } : {}),
         // Send-now takes the user's messages only; queue-only steering stays
@@ -9887,7 +9942,7 @@ export class Session implements SessionContext {
    * context. A late rejection is swallowed (no unhandled rejection).
    */
   async #recoverLateDrain(
-    pending: ReturnType<AgentSideConnection['extMethod']>,
+    pending: Promise<unknown>,
     onLate?: (messages: DrainedMidTurnMessage[]) => void,
   ): Promise<void> {
     // Swallow a late rejection regardless of which branch of the race wins.
@@ -11014,25 +11069,21 @@ export class Session implements SessionContext {
     this.config
       .getChatRecordingService()
       ?.setRecencyRecordedCallback?.((timestamp, sessionId) => {
-        void this.client
-          .extNotification(CHILD_NOTIFICATIONS.recency, {
-            v: 1,
-            sessionId,
-            timestamp,
-          })
-          .catch(() => undefined);
+        void notifyDaemon(this.client, CHILD_NOTIFICATIONS.recency, {
+          v: 1,
+          sessionId,
+          timestamp,
+        }).catch(() => undefined);
       });
 
     this.config
       .getChatRecordingService()
       ?.setLastUserPromptRecordedCallback?.((timestamp, sessionId) => {
-        void this.client
-          .extNotification(CHILD_NOTIFICATIONS.lastUserPrompt, {
-            v: 1,
-            sessionId,
-            timestamp: timestamp ?? null,
-          })
-          .catch(() => undefined);
+        void notifyDaemon(this.client, CHILD_NOTIFICATIONS.lastUserPrompt, {
+          v: 1,
+          sessionId,
+          timestamp: timestamp ?? null,
+        }).catch(() => undefined);
       });
 
     this.config
@@ -11122,7 +11173,7 @@ export class Session implements SessionContext {
     if (typeof this.config.onChatRecordingFailure === 'function') {
       this.unsubscribeChatRecordingFailure = this.config.onChatRecordingFailure(
         (event) =>
-          this.client.extNotification(CHILD_NOTIFICATIONS.recordingDegraded, {
+          notifyDaemon(this.client, CHILD_NOTIFICATIONS.recordingDegraded, {
             v: 1,
             sessionId: event.sessionId,
             reason: 'write_failed',
@@ -11132,6 +11183,7 @@ export class Session implements SessionContext {
   }
 
   #enqueueBackgroundNotification(item: QueuedBackgroundNotification): void {
+    if (['shell', 'agent'].includes(item.kind)) item.enqueuedAt ??= Date.now();
     const backgroundQueue = this.notificationQueue.filter(
       (queued) => queued.kind !== 'peer',
     );
@@ -11165,6 +11217,10 @@ export class Session implements SessionContext {
       }
     }
     this.notificationQueue.push(item);
+    const displayOnlyRecord =
+      this.disposed ||
+      this.shutdownPrepared ||
+      (this.closing && this.closeMovedShellReason !== undefined);
     this.config.getChatRecordingService()?.recordBackgroundTaskCompleted?.({
       displayText: item.displayText,
       backgroundTask: {
@@ -11173,6 +11229,7 @@ export class Session implements SessionContext {
         status: item.status,
         kind: item.kind,
         toolUseId: item.toolUseId,
+        ...(displayOnlyRecord ? { displayOnly: true } : {}),
         ...item.structured,
       },
     });
@@ -11601,7 +11658,7 @@ export class Session implements SessionContext {
           },
         );
       }
-      parts.push({ text: item.modelText });
+      parts.push({ text: notificationForModel(item) });
       await this.#emitBackgroundNotificationDisplay(item);
     }
     if (parts.length > 0) this.#activeWorkChanged();
@@ -11922,7 +11979,7 @@ export class Session implements SessionContext {
             return;
           }
           if (!channelTask) {
-            let admission: Record<string, unknown> | undefined;
+            let admission: { accepted: boolean } | undefined;
             let admissionTimeoutHandle: NodeJS.Timeout | undefined;
             try {
               // The admission RPC is request-shaped: a host that silently drops
@@ -11931,7 +11988,7 @@ export class Session implements SessionContext {
               // prompt, and the settle/close loop. A timeout rethrows into the
               // outer catch, which retains the item via #deferBackgroundAdmission.
               admission = await Promise.race([
-                this.client.extMethod(START_TURN_METHOD, {
+                requestDaemon(this.client, START_TURN_METHOD, {
                   sessionId: this.sessionId,
                   source: 'background_notification',
                   ...turn,
@@ -11955,7 +12012,7 @@ export class Session implements SessionContext {
             } finally {
               clearTimeout(admissionTimeoutHandle);
             }
-            if (admission?.['accepted'] === false) {
+            if (admission?.accepted === false) {
               this.#deferBackgroundAdmission(item);
               return;
             }
@@ -12010,7 +12067,9 @@ export class Session implements SessionContext {
             }
             this.pendingExternalAgentContext.delete(`send:${item.taskId}`);
           }
-          const notificationParts: Part[] = [{ text: modelText }];
+          const notificationParts: Part[] = [
+            { text: notificationForModel(item, modelText) },
+          ];
           if (droppedSummary) {
             notificationParts.unshift({ text: droppedSummary.modelText });
           }
@@ -12274,7 +12333,7 @@ export class Session implements SessionContext {
     turnId?: string,
   ): Promise<void> {
     try {
-      await this.client.extNotification(CHILD_NOTIFICATIONS.endTurn, {
+      await notifyDaemon(this.client, CHILD_NOTIFICATIONS.endTurn, {
         sessionId: this.sessionId,
         reason,
         ...(turnId ? { turnId } : {}),
@@ -12295,7 +12354,7 @@ export class Session implements SessionContext {
    */
   async #emitGoalStartTurn(turnId: string): Promise<void> {
     try {
-      await this.client.extNotification(START_TURN_METHOD, {
+      await notifyDaemon(this.client, START_TURN_METHOD, {
         sessionId: this.sessionId,
         source: 'goal',
         turnId,
@@ -12313,7 +12372,7 @@ export class Session implements SessionContext {
     subscriptionQuota?: SubscriptionQuotaDisplay,
   ): Promise<void> {
     try {
-      await this.client.extNotification(CHILD_NOTIFICATIONS.endTurn, {
+      await notifyDaemon(this.client, CHILD_NOTIFICATIONS.endTurn, {
         sessionId: this.sessionId,
         reason: result?.stopReason ?? 'cancelled',
         source: 'goal',
@@ -12584,24 +12643,22 @@ export class Session implements SessionContext {
 
     // A2 (#4511): notify attached clients of an in-session mode switch.
     // Mirrors the model-update extNotification in `setModel`.
-    void this.client
-      .extNotification(CHILD_NOTIFICATIONS.modeUpdate, {
-        v: 1,
-        sessionId: this.sessionId,
-        currentModeId: approvalMode,
-        ...(approvalMode === ApprovalMode.PLAN
-          ? {
-              planExecutionMode:
-                this.config.getPlanExecutionMode?.() ??
-                this.config.getPrePlanMode?.(),
-            }
-          : {}),
-      })
-      .catch((error) => {
-        // Advisory only; a failed notification must not fail the mode
-        // switch. Matches the model-update extNotification in `setModel`.
-        debugLogger.debug('mode-update extNotification failed', error);
-      });
+    void notifyDaemon(this.client, CHILD_NOTIFICATIONS.modeUpdate, {
+      v: 1,
+      sessionId: this.sessionId,
+      currentModeId: approvalMode,
+      ...(approvalMode === ApprovalMode.PLAN
+        ? {
+            planExecutionMode:
+              this.config.getPlanExecutionMode?.() ??
+              this.config.getPrePlanMode?.(),
+          }
+        : {}),
+    }).catch((error) => {
+      // Advisory only; a failed notification must not fail the mode
+      // switch. Matches the model-update extNotification in `setModel`.
+      debugLogger.debug('mode-update extNotification failed', error);
+    });
   }
 
   skipRetryDelay(): boolean {
@@ -12701,7 +12758,7 @@ export class Session implements SessionContext {
       this.config.setWorkspaceModelPreferences?.(
         copyModelPreferences(this.settings.merged.model?.preferences),
         this.settings.merged.model?.reasoningEffort,
-        this.sessionReasoningSelection !== undefined,
+        this.effortPersistence.selected !== undefined,
       );
     }
     try {
@@ -12781,7 +12838,7 @@ export class Session implements SessionContext {
             after?.baseUrl ??
             '') !== (previousBaseUrl ?? '');
     if (modelRouteChanged && this.config.usesWorkspaceModelPreferences?.()) {
-      this.sessionReasoningSelection = undefined;
+      this.effortPersistence.selected = undefined;
     }
     this.reconcileReasoningSelection(effectiveModelId, {
       persist: persistDefault && this.canBestEffortPersistReasoning(),
@@ -12793,7 +12850,9 @@ export class Session implements SessionContext {
         previousAuthType !== effectiveAuthType ||
         previousBaseUrl !== this.config.getCurrentModelRegistryBaseUrl?.(),
     );
+    const reasoningEffort = this.effortPersistence.recorded;
     void recordDaemonSessionModel(this.config, {
+      ...(reasoningEffort ? { reasoningEffort } : {}),
       modelId: isRuntime
         ? (resolvedRoute?.modelId ?? parsed.modelId)
         : effectiveModelId,
@@ -12825,16 +12884,14 @@ export class Session implements SessionContext {
     // to `model_switched` and SUPPRESSES it when the bridge itself is driving
     // the change (the HTTP path also flows through this method), avoiding a
     // double publish. Fire-and-forget, matching the MCP-budget extNotification.
-    void this.client
-      .extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
-        v: 1,
-        sessionId: this.sessionId,
-        currentModelId: currentAcpModelId,
-      })
-      .catch((error) => {
-        // Advisory only; a failed notification must not fail the model switch.
-        debugLogger.debug('model-update extNotification failed', error);
-      });
+    void notifyDaemon(this.client, CHILD_NOTIFICATIONS.modelUpdate, {
+      v: 1,
+      sessionId: this.sessionId,
+      currentModelId: currentAcpModelId,
+    }).catch((error) => {
+      // Advisory only; a failed notification must not fail the model switch.
+      debugLogger.debug('model-update extNotification failed', error);
+    });
 
     if (persistDefault) {
       const persistScope = getPersistScopeForModelSelection(this.settings);
@@ -12906,6 +12963,7 @@ export class Session implements SessionContext {
   reloadWorkspaceModelPreferences(
     model: LoadedSettings['merged']['model'],
   ): boolean {
+    this.effortPersistence.workspaceModel = model;
     // A passive loop wakeup keeps the session non-idle. Leave preferences
     // pending for prompt() even when no turn is currently running.
     this.pendingWorkspaceModelPreferences = model ?? {};
@@ -12921,7 +12979,7 @@ export class Session implements SessionContext {
     this.config.setWorkspaceModelPreferences?.(
       copyModelPreferences(model.preferences),
       model.reasoningEffort,
-      this.sessionReasoningSelection !== undefined,
+      this.effortPersistence.selected !== undefined,
     );
   }
 
@@ -12931,6 +12989,15 @@ export class Session implements SessionContext {
     this.reconcileReasoningSelection(this.config.getModel(), {
       persist: this.canBestEffortPersistReasoning(),
     });
+  }
+
+  async reloadReasoningForModelChange(previousRoute: string): Promise<void> {
+    this.settings.reloadScopeFromDisk(SettingScope.User);
+    this.settings.reloadScopeFromDisk(SettingScope.Workspace);
+    await this.effortPersistence.syncReasoningAfterReload(
+      previousRoute,
+      this.canBestEffortPersistReasoning(),
+    );
   }
 
   notifyModelUpdated(): void {
@@ -12945,25 +13012,27 @@ export class Session implements SessionContext {
         ? undefined
         : this.config.getCurrentModelRegistryBaseUrl?.(),
     );
-    void this.client
-      .extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
-        v: 1,
-        sessionId: this.sessionId,
-        currentModelId,
-      })
-      .catch((error) => {
-        debugLogger.debug('model-update extNotification failed', error);
-      });
+    void notifyDaemon(this.client, CHILD_NOTIFICATIONS.modelUpdate, {
+      v: 1,
+      sessionId: this.sessionId,
+      currentModelId,
+    }).catch((error) => {
+      debugLogger.debug('model-update extNotification failed', error);
+    });
   }
 
-  setSessionReasoningSelection(
+  restoreSessionReasoningSelection(value: unknown): void {
+    this.effortPersistence.restore(value);
+  }
+
+  async setSessionReasoningSelection(
     selection: ReasoningSelection | undefined,
-  ): void {
-    this.sessionReasoningSelection = selection;
+  ): Promise<void> {
+    await this.effortPersistence.setSelection(selection);
   }
 
   getSessionReasoningSelection(): ReasoningSelection | undefined {
-    return this.sessionReasoningSelection;
+    return this.effortPersistence.selected;
   }
 
   private canBestEffortPersistReasoning(): boolean {
@@ -13000,10 +13069,7 @@ export class Session implements SessionContext {
     if (!this.canBestEffortPersistReasoning()) {
       return { persisted: false };
     }
-    return persistModelReasoningPreference({
-      config: this.config,
-      settings: this.settings,
-      selection,
+    return this.effortPersistence.persistReasoningPreference(selection, {
       bestEffort: true,
       defaultReasoning: this.getDefaultReasoningConfig(),
       toggleOnly: this.isCurrentModelToggleOnlyReasoning(),
@@ -13022,10 +13088,7 @@ export class Session implements SessionContext {
     if (!this.canBestEffortPersistReasoning()) {
       return { persisted: false };
     }
-    return persistModelReasoningPreference({
-      config: this.config,
-      settings: this.settings,
-      selection,
+    return this.effortPersistence.persistReasoningPreference(selection, {
       bestEffort: false,
       defaultReasoning: this.getDefaultReasoningConfig(),
       toggleOnly: this.isCurrentModelToggleOnlyReasoning(),
@@ -13041,11 +13104,11 @@ export class Session implements SessionContext {
     const rawSelection = hasWorkspacePreference
       ? undefined
       : this.settings.merged.model?.reasoningEffort;
-    let hasSessionSelection = this.sessionReasoningSelection !== undefined;
+    let hasSessionSelection = this.effortPersistence.selected !== undefined;
     if (!hasSessionSelection && rawSelection === undefined) return;
 
     let selection = hasSessionSelection
-      ? this.sessionReasoningSelection
+      ? this.effortPersistence.selected
       : parseReasoningSelection(rawSelection);
     const generation = this.config.getContentGeneratorConfig?.();
     const modelReasoning = getConfiguredModelReasoning(this.config, modelId);
@@ -13053,7 +13116,7 @@ export class Session implements SessionContext {
       restoreFixedReasoningSelection(
         this.config,
         this.settings,
-        this.sessionReasoningSelection,
+        this.effortPersistence.selected,
       )
     )
       return;
@@ -13061,34 +13124,36 @@ export class Session implements SessionContext {
     const thinkingMandatory =
       requestModel === (generation?.model ?? modelId) &&
       generation?.thinkingMandatory === true;
-    const gptCapabilities = getGptReasoningCapabilities(requestModel);
-    const configuredReasoning = parseModelReasoningCapabilities(modelReasoning);
-    const gptModel = gptCapabilities !== undefined && !configuredReasoning;
-    const supportsPreference = (value: ReasoningSelection | undefined) =>
-      value !== undefined &&
-      value !== REASONING_EFFORT_DEFAULT &&
-      ((gptModel && value !== REASONING_EFFORT_NONE) ||
-        isReasoningSelectionSupported(
-          requestModel,
-          value,
-          thinkingMandatory,
-          modelReasoning,
-        ));
-    let supported = supportsPreference(selection);
+    const defaultReasoning = this.getDefaultReasoningConfig();
+    const policy = this.effortPersistence.resolvePolicy({
+      generation,
+      modelReasoning,
+      requestModel,
+      thinkingMandatory,
+      defaultReasoning,
+    });
+    const { gptCapabilities, configuredReasoning } = policy;
+    let supported = policy.supports(selection);
 
     const appliesSessionDefault =
-      hasSessionSelection && selection === REASONING_EFFORT_DEFAULT;
+      hasSessionSelection &&
+      selection === REASONING_EFFORT_DEFAULT &&
+      !policy.keepOff;
     if (hasSessionSelection && !supported && !appliesSessionDefault) {
-      this.sessionReasoningSelection = undefined;
-      if (hasWorkspacePreference) return;
+      this.effortPersistence.selected = undefined;
+      if (hasWorkspacePreference) {
+        this.effortPersistence.applyWorkspacePreferences();
+        return;
+      }
       hasSessionSelection = false;
       selection = parseReasoningSelection(rawSelection);
-      supported = supportsPreference(selection);
+      supported = policy.supports(selection);
     }
     if (
       !hasSessionSelection &&
       rawSelection !== undefined &&
       !supported &&
+      !policy.keepOff &&
       !(
         selection === REASONING_EFFORT_NONE &&
         gptCapabilities !== undefined &&
@@ -13126,11 +13191,11 @@ export class Session implements SessionContext {
     const effectiveSelection =
       (supported || appliesSessionDefault) && selection !== undefined
         ? selection
-        : REASONING_EFFORT_DEFAULT;
-    const defaultReasoning = this.getDefaultReasoningConfig();
+        : policy.keepOff
+          ? REASONING_EFFORT_NONE
+          : REASONING_EFFORT_DEFAULT;
     const effectiveDefaultReasoning =
-      defaultReasoning === false &&
-      isSystemReasoningPolicyEnabled(this.config, this.settings)
+      defaultReasoning === false && policy.systemEnabled
         ? {}
         : defaultReasoning;
     applyReasoningSelection(
@@ -13174,7 +13239,7 @@ export class Session implements SessionContext {
     // legacy frame for this change, not two. `setMode` omits the flag, so
     // its dual-emit still fires (it has no `sendUpdate`).
     try {
-      await this.client.extNotification(CHILD_NOTIFICATIONS.modeUpdate, {
+      await notifyDaemon(this.client, CHILD_NOTIFICATIONS.modeUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModeId: newModeId,
@@ -13667,6 +13732,14 @@ export class Session implements SessionContext {
           ...result,
           ...(batchTerminatesTurn ? { terminateTurn: true } : {}),
         };
+      }
+      if (
+        batchTerminatesTurn &&
+        orderedRecords.some(
+          (record) => record.toolName === ToolNames.EXIT_PLAN_MODE,
+        )
+      ) {
+        orderedRecords[orderedRecords.length - 1].subtype = 'tool_loop_end';
       }
       const finalized = await finalizeAndRecord(orderedRecords);
       return {
@@ -14341,12 +14414,7 @@ export class Session implements SessionContext {
 
   async callMcpAppTool(
     callId: string,
-    request: {
-      serverName: string;
-      resourceUri: string;
-      name: string;
-      arguments: Record<string, unknown>;
-    },
+    request: BridgeMcpAppToolCall,
   ): Promise<McpAppToolResult> {
     assertUniqueMcpAppCall(this.mcpAppCalls, callId);
     const controller = new AbortController();
@@ -16393,9 +16461,11 @@ export class Session implements SessionContext {
               let output: RequestPermissionResponse & {
                 answers?: Record<string, string>;
                 expectedPlanExecutionMode?: string;
+                planExecutionMode?: string;
               };
               let outcome: ToolConfirmationOutcome;
               let answers: Record<string, string> | undefined;
+              let planApprovalId: string | undefined;
               try {
                 const elicitation = await maybeAskUserViaElicitation({
                   ctx: this,
@@ -16413,6 +16483,7 @@ export class Session implements SessionContext {
                   )) as RequestPermissionResponse & {
                     answers?: Record<string, string>;
                     expectedPlanExecutionMode?: string;
+                    planExecutionMode?: string;
                   });
                 const permissionRequestCancellation =
                   cancelBeforeExecutionIfAborted(toolName);
@@ -16426,11 +16497,12 @@ export class Session implements SessionContext {
                   outcome = elicitation.outcome;
                   answers = elicitation.output.answers;
                 } else {
-                  ({ outcome, answers } = resolvePermissionOutcome(
-                    output,
-                    offeredPermissionOptions,
-                    confirmationDetails,
-                  ));
+                  ({ outcome, answers, planApprovalId } =
+                    resolvePermissionOutcome(
+                      output,
+                      offeredPermissionOptions,
+                      confirmationDetails,
+                    ));
                 }
               } catch (error) {
                 debugLogger.error(
@@ -16491,6 +16563,7 @@ export class Session implements SessionContext {
 
               let confirmationPayload: ToolConfirmationPayload | undefined = {
                 answers,
+                ...(planApprovalId ? { planApprovalId } : {}),
                 ...(toolName === CREATE_PROJECT_TOOL_NAME
                   ? {
                       hostResult:
@@ -16501,6 +16574,11 @@ export class Session implements SessionContext {
                   ? {
                       expectedPlanExecutionMode:
                         output.expectedPlanExecutionMode,
+                    }
+                  : {}),
+                ...(output.planExecutionMode !== undefined
+                  ? {
+                      requestedPlanExecutionMode: output.planExecutionMode,
                     }
                   : {}),
               };
@@ -17529,10 +17607,12 @@ export class Session implements SessionContext {
           terminalStatus = status;
           finishToolLifecycle(status);
           const succeeded = status === 'success';
+          // A bare error would replace the plan handoff detail on the card.
           const responseError =
             status === 'error'
               ? new Error(resultErrorMessage)
-              : status === 'cancelled'
+              : status === 'cancelled' &&
+                  !(isExitPlanModeTool && interruptedBeforeCompletion)
                 ? new Error(cancelReason)
                 : undefined;
 
@@ -18659,16 +18739,14 @@ export class Session implements SessionContext {
   }
 
   #sendTerminalSequence(terminalSequence: string): void {
-    void this.client
-      .extNotification(CHILD_NOTIFICATIONS.terminalSequence, {
-        v: 1,
-        sessionId: this.sessionId,
-        terminalSequence,
-      })
-      .catch((error: unknown) =>
-        debugLogger.debug(
-          `ACP terminalSequence notification dropped (session=${this.sessionId}): ${this.#formatError(error)}`,
-        ),
-      );
+    void notifyDaemon(this.client, CHILD_NOTIFICATIONS.terminalSequence, {
+      v: 1,
+      sessionId: this.sessionId,
+      terminalSequence,
+    }).catch((error: unknown) =>
+      debugLogger.debug(
+        `ACP terminalSequence notification dropped (session=${this.sessionId}): ${this.#formatError(error)}`,
+      ),
+    );
   }
 }
