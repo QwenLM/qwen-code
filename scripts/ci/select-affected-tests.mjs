@@ -1323,7 +1323,7 @@ function createResolver(
  * Iterative Tarjan's Strongly Connected Components algorithm over a directed
  * graph. Returns all components with size >= minSize.
  */
-function computeLargeSccs(nodes, forwardEdges, minSize) {
+export function computeLargeSccs(nodes, forwardEdges, minSize) {
   let nextIndex = 0;
   const index = new Map();
   const lowlink = new Map();

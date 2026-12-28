@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export const AUTO_SKILL_THRESHOLD = 20;
+
 export const AUTO_MEMORY_TYPES = [
   'user',
   'feedback',

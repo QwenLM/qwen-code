@@ -17,8 +17,8 @@ import {
   deriveConfig,
   deriveWorktreeConfig,
   installSessionWorkflowRevisionWriteThrough,
-  type Config,
-} from '../../config/config.js';
+} from '../../config/config-derive.js';
+import type { Config } from '../../config/config.js';
 import {
   createWorkflowSandbox,
   debugLogger,

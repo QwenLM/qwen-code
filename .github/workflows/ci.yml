@@ -2603,6 +2603,7 @@ jobs:
           rc=0
           npm run check:desktop-isolation || rc=$?
           npm run check:tui-dep-direction || rc=$?
+          npm run check:core-scc || rc=$?
           wait "$serve_pid" || rc=$?
           exit "$rc"
 

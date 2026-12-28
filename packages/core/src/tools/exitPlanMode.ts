@@ -19,7 +19,7 @@ import {
 } from './tools.js';
 import type { FunctionDeclaration } from '@google/genai';
 import type { Config } from '../config/config.js';
-import { ApprovalMode } from '../config/config.js';
+import { ApprovalMode } from '../config/approval-mode.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {

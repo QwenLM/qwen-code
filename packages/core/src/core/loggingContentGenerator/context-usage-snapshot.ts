@@ -16,13 +16,13 @@ import type {
 import * as path from 'node:path';
 import type { Config } from '../../config/config.js';
 import { getCustomSystemPrompt } from '../prompts.js';
-import { computeThresholds } from '../../services/chatCompressionService.js';
+import { computeThresholds } from '../../services/chat-compression-thresholds.js';
 import {
   estimateContentTokens,
   estimateContextTextTokens,
 } from '../../services/tokenEstimation.js';
 import { buildSkillLlmContent } from '../../tools/skill-utils.js';
-import { DiscoveredMCPTool } from '../../tools/mcp-tool.js';
+import { isDiscoveredMCPTool } from '../../tools/mcp-tool-guard.js';
 import {
   AUTO_MEMORY_SNAPSHOT_METADATA,
   EMPTY_AUTO_MEMORY_CATALOG,
@@ -104,7 +104,7 @@ function estimateToolCategories(
       skillTool += tokens;
     } else if (
       declaration.name &&
-      registry.getTool(declaration.name) instanceof DiscoveredMCPTool
+      isDiscoveredMCPTool(registry.getTool(declaration.name))
     ) {
       mcpTools += tokens;
     } else {

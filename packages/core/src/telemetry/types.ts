@@ -13,7 +13,7 @@ import type { GenerateContentResponseUsageMetadata } from '@google/genai';
 import type { Config } from '../config/config.js';
 import type { ApprovalMode } from '../config/config.js';
 import type { CompletedToolCall } from '../core/coreToolScheduler.js';
-import { DiscoveredMCPTool } from '../tools/mcp-tool.js';
+import { isDiscoveredMCPTool } from '../tools/mcp-tool-guard.js';
 import type { FileDiff } from '../tools/tools.js';
 import type { AuthType } from '../core/contentGenerator.js';
 import type { ToolExecutionStatus } from '../core/turn.js';
@@ -112,11 +112,9 @@ export class StartSessionEvent implements BaseTelemetryEvent {
     if (toolRegistry) {
       const mcpTools = toolRegistry
         .getAllTools()
-        .filter((tool) => tool instanceof DiscoveredMCPTool);
+        .filter((tool) => isDiscoveredMCPTool(tool));
       this.mcp_tools_count = mcpTools.length;
-      this.mcp_tools = mcpTools
-        .map((tool) => (tool as DiscoveredMCPTool).name)
-        .join(',');
+      this.mcp_tools = mcpTools.map((tool) => tool.name).join(',');
 
       const skillTool = toolRegistry.getTool(ToolNames.SKILL) as
         | SkillTool
@@ -283,10 +281,7 @@ export class ToolCallEvent implements BaseTelemetryEvent {
       ? provenance?.budget
       : undefined;
     this.budget_source = provenance?.budgetSource;
-    if (
-      typeof call.tool !== 'undefined' &&
-      call.tool instanceof DiscoveredMCPTool
-    ) {
+    if (typeof call.tool !== 'undefined' && isDiscoveredMCPTool(call.tool)) {
       this.tool_type = 'mcp';
       this.mcp_server_name = call.tool.serverName;
     } else {
