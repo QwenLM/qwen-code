@@ -406,6 +406,35 @@ class ManagedAgentAcpP2bIntegrationTest {
                     wedgedRelease.countDown();
                     ReflectionTestUtils.setField(acpController, "asyncShellDeadlineMillis", 95_000L);
                 }
+
+                // Pre-start refusal vs ambiguous post-dispatch failure preserve their distinct 409 codes over ACP.
+                when(userShell.execute(TENANT, ACTOR, SESSION, "pre-start"))
+                        .thenThrow(new ManagedAgentException(409,
+                                WorkspaceUserShellService.CODE_WORKSPACE_UNAVAILABLE,
+                                "The Session worker did not return a shell result."));
+                post(connId, null, """
+                        {"jsonrpc":"2.0","id":8,"method":"_qwen/session/shell",
+                         "params":{"sessionId":"s-p2b","command":"pre-start"}}
+                        """, 202);
+                JsonNode preStartErr = nextEvent(control).frame();
+                assertThat(preStartErr.path("id").asInt()).isEqualTo(8);
+                assertThat(preStartErr.at("/error/data/code").asText())
+                        .isEqualTo(WorkspaceUserShellService.CODE_WORKSPACE_UNAVAILABLE);
+                assertThat(preStartErr.at("/error/data/httpStatus").asInt()).isEqualTo(409);
+
+                when(userShell.execute(TENANT, ACTOR, SESSION, "ambiguous"))
+                        .thenThrow(new ManagedAgentException(409,
+                                WorkspaceUserShellService.CODE_OUTCOME_UNKNOWN,
+                                "Shell execution status is unknown; check the Session before retrying."));
+                post(connId, null, """
+                        {"jsonrpc":"2.0","id":9,"method":"_qwen/session/shell",
+                         "params":{"sessionId":"s-p2b","command":"ambiguous"}}
+                        """, 202);
+                JsonNode ambiguousErr = nextEvent(control).frame();
+                assertThat(ambiguousErr.path("id").asInt()).isEqualTo(9);
+                assertThat(ambiguousErr.at("/error/data/code").asText())
+                        .isEqualTo(WorkspaceUserShellService.CODE_OUTCOME_UNKNOWN);
+                assertThat(ambiguousErr.at("/error/data/httpStatus").asInt()).isEqualTo(409);
             }
         } finally {
             releaseShell.countDown();
