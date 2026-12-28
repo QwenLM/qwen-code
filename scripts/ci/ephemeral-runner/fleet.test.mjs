@@ -28,11 +28,11 @@ function fixture(cleanup = async () => {}, slotUsage, settings = config) {
   const managers = [];
   const run = (responses, wait = async () => {}) =>
     runFleet(settings, worker, shutdown.signal, {
-      makeManager(localConfig) {
+      makeManager(localConfig, dependencies) {
         assert.equal(localConfig, settings);
         const { promise, resolve } = Promise.withResolvers();
         return {
-          slotUsage,
+          slotUsage: () => slotUsage?.(dependencies),
           start(options) {
             if (options?.cleanupOnly) return cleanup();
             managers.push(resolve);
@@ -52,14 +52,119 @@ function fixture(cleanup = async () => {}, slotUsage, settings = config) {
           ? reply()
           : Response.json({ enabled: reply });
       },
-      async wait(ms) {
+      async wait(ms, _, { signal }) {
         assert.ok(ms > 0 && ms <= 10_000);
-        await wait();
+        await wait(ms, signal);
         if (!responses.length) shutdown.abort();
       },
     });
   return { shutdown, requests, events, managers, run };
 }
+
+test('staggered busy samples cover each ten-second UI poll without extending TTL', async (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(Date, 'now', () => now);
+  const f = fixture(undefined, () => ({
+    busy: 2,
+    unknown: 0,
+    busyRunners: [4000, 1000].map((offset, i) => ({
+      slot: i + 1,
+      runnerId: i + 10,
+      validMs: 12_000 - ((now - offset) % 5000),
+    })),
+  }));
+  await f.run(Array(18).fill(true), async (ms) => {
+    now += ms;
+  });
+  const reports = f.requests.slice(1).map(({ body }) => JSON.parse(body));
+  assert.equal(reports[0].sampledAt, 10_000);
+  assert.ok(reports.at(-1).sampledAt >= 90_000);
+  for (const offset of [1000, 7999, 8000, 8500, 9999]) {
+    for (let poll = 10_000 + offset; poll < 90_000; poll += 10_000) {
+      const last = reports.findLast((r) => r.sampledAt <= poll);
+      for (const runner of last.resources.busyRunners) {
+        assert.ok(last.sampledAt + runner.validMs > poll);
+      }
+    }
+  }
+});
+
+test('a job match wakes only the wait, including when the POST is pending', async (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(Date, 'now', () => now);
+  let notify;
+  let job;
+  const f = fixture(undefined, ({ onJobsReady, quota }) => {
+    notify = () => {
+      job = { id: 78 };
+      onJobsReady?.();
+    };
+    quota.nextJobScan ??= now + 30_000;
+    return {
+      busy: 1,
+      unknown: 1,
+      busyRunners: [{ slot: 1, runnerId: 1, validMs: 9000, job }],
+    };
+  });
+  const finishScan = () => {
+    notify();
+    return Response.json({ enabled: true });
+  };
+  await f.run(
+    [true, finishScan, true, true, true, true, true, true],
+    async (ms, signal) => {
+      if (f.requests.length === 7) notify();
+      assert.equal(f.requests.at(-1).signal.aborted, false);
+      if (!signal.aborted) now += ms;
+    },
+  );
+  const reports = f.requests.map(({ body }) => JSON.parse(body));
+  assert.deepEqual(f.events, ['start', 'stop']);
+  assert.deepEqual(
+    reports.map((r) => r.sampledAt),
+    [0, 10000, 10000, 18000, 26000, 34000, 40000, 40000],
+  );
+  assert.equal(reports[1].resources.busyRunners[0].job, undefined);
+  assert.equal(reports[2].resources.busyRunners[0].job.id, 78);
+});
+
+test('a pending probe preserves a fresh sample but cannot restore an exited slot', async (t) => {
+  const f = await managerFixture(t);
+  const exit = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  let probes = 0;
+  const manager = createManager(f.config, {
+    observeSlots: true,
+    async command(program, args, options) {
+      if (args[0] === 'wait') return exit.promise;
+      if (args[0] === 'top') {
+        if (++probes === 1) {
+          first.resolve();
+          return '2 Runner.Worker';
+        }
+        second.resolve();
+        return pending.promise;
+      }
+      return f.command(program, args, options);
+    },
+  });
+  const cycle = manager.cycle(1);
+  await first.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(5000);
+  await second.promise;
+  assert.equal(manager.slotUsage().busy, 1);
+  exit.resolve('0');
+  await cycle;
+  pending.resolve('2 Runner.Worker');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(manager.slotUsage().unknown, 1);
+});
 
 test('keeps the heartbeat and slot identities when job details exceed 8 KiB', async () => {
   const busyRunners = Array.from({ length: 64 }, (_, i) => ({

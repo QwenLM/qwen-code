@@ -413,7 +413,6 @@ export function createManager(config, dependencies = {}) {
 
   async function observeSlot(slot, id, runnerId, signal) {
     const sample = { runnerId, until: performance.now() + 12_000 };
-    observations.set(slot, sample);
     try {
       const names = (
         await run('docker', ['top', id, '-eo', 'pid,comm'], {
@@ -428,6 +427,7 @@ export function createManager(config, dependencies = {}) {
     } catch {
       // Process visibility is advisory and must never delay shutdown or renewal.
     }
+    if (!signal.aborted) observations.set(slot, sample);
   }
 
   const containerHasWorker = async (id) => {
@@ -664,8 +664,10 @@ export function createManager(config, dependencies = {}) {
       !stopping &&
       !lostOwnership &&
       Date.now() < jobsExpireAt
-    )
+    ) {
       for (const [id, match] of matches) if (match) jobs.set(id, match);
+      if (jobs.size) dependencies.onJobsReady?.();
+    }
   }
 
   async function gh(args, input) {
