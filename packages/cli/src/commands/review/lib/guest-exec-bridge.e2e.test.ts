@@ -42,11 +42,8 @@ vi.mock('./sandbox-backends.js', async (importOriginal) => {
 import { isolateOperatorReviewSettings } from './test-utils.js';
 import { runBuildTest } from '../build-test.js';
 import { runTestDelta } from '../test-delta.js';
-import {
-  PROBE_REPORTER,
-  runControlMutant,
-  testEfficacyCommand,
-} from '../test-efficacy.js';
+import { runControlMutant, testEfficacyCommand } from '../test-efficacy.js';
+import { PROBE_REPORTER } from '../test-efficacy-probe-reporter.js';
 import { closeGuestSessionSync } from './guest-exec-bridge.js';
 
 const SESSION_GUEST_AGENT_SCRIPT = `

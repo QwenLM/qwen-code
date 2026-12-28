@@ -19,8 +19,8 @@ import {
   classifyMutantRun,
   classifyProbeRun,
   findVitestBin,
-  PROBE_REPORTER,
 } from './test-efficacy.js';
+import { PROBE_REPORTER } from './test-efficacy-probe-reporter.js';
 
 const cases = [
   {

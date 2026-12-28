@@ -56,7 +56,8 @@ vi.mock('./lib/sandboxed-exec.js', async (importOriginal) => {
   };
 });
 
-import { PROBE_REPORTER, runProbeSuite } from './test-efficacy.js';
+import { runProbeSuite } from './test-efficacy.js';
+import { PROBE_REPORTER } from './test-efficacy-probe-reporter.js';
 import { shellQuotePath } from './lib/shell-quote.js';
 
 describe('test-efficacy runProbeSuite boxed bwrap branch (always-run, R2-6)', () => {
