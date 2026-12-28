@@ -627,3 +627,35 @@ it('preserves this binding when a custom host implements getBatch as a method', 
     'bound:item-2',
   ]);
 });
+
+it('rejects cleanly when a non-batch host throws synchronously or resolves malformed details', async () => {
+  const signal = new AbortController().signal;
+  const throwingLoad = managedToolDetailsLoader(
+    {
+      get: () => {
+        throw new Error('no session');
+      },
+    },
+    's1',
+    'client-1',
+    '[cut]',
+  );
+  await expect(throwingLoad('p1:item-1', signal)).rejects.toThrow('no session');
+
+  const nullSingleLoad = managedToolDetailsLoader(
+    {
+      get: vi.fn().mockResolvedValue(null),
+      getBatch: vi.fn(),
+    },
+    's1',
+    'client-1',
+    '[cut]',
+  );
+  await expect(nullSingleLoad('p1:item-1', signal)).rejects.toThrow(TypeError);
+  const [dupA, dupB] = await Promise.allSettled([
+    nullSingleLoad('p1:item-dup', signal),
+    nullSingleLoad('p1:item-dup', signal),
+  ]);
+  expect(dupA.status).toBe('rejected');
+  expect(dupB.status).toBe('rejected');
+});

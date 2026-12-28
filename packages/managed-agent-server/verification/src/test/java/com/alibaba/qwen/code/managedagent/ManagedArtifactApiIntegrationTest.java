@@ -1004,6 +1004,14 @@ class ManagedArtifactApiIntegrationTest {
                 .andExpect(jsonPath("$.items['" + itemA + "'].details.output").value("completed before limit"))
                 .andExpect(jsonPath("$.items['" + itemB + "'].status").value("limit_exceeded"))
                 .andExpect(jsonPath("$.items['" + itemB + "'].details").doesNotExist());
+
+        // Exactly 512 total transactions (history completely walked) reports unavailable matching /get.
+        fixture.jdbc().update("DELETE FROM ma_session_journal_tx WHERE journal_revision <= ?", first + 1);
+        mvc.perform(asReader(toolDetailsBatch("session-1", itemA, itemB)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items['" + itemA + "'].status").value("available"))
+                .andExpect(jsonPath("$.items['" + itemB + "'].status").value("unavailable"))
+                .andExpect(jsonPath("$.items['" + itemB + "'].details").doesNotExist());
     }
 
     private void insertJournalTx(long templateRevision, long revision, byte[] bytes, String digest) {

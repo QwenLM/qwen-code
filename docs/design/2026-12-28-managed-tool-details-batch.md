@@ -37,7 +37,7 @@ Issuing $N$ single-item requests for one Session therefore repeats the HTTP roun
 
 ### 1. API contract and limits
 
-Contract version `1.177.0` adds `POST /api/agent/web-shell/v1/tool-details/batch-get` (`operationId: batchGetWebShellToolDetails`, `Cache-Control: private, no-store`, `SurfaceRegistry` capability `TOOL_RESULT_GET`, rule class `READER_ACTOR`).
+Contract version `1.180.0` adds `POST /api/agent/web-shell/v1/tool-details/batch-get` (`operationId: batchGetWebShellToolDetails`, `Cache-Control: private, no-store`, `SurfaceRegistry` capability `TOOL_RESULT_GET`, rule class `READER_ACTOR`).
 
 **Request (`WebShellToolDetailsBatchRequest`, `additionalProperties: false`)**:
 

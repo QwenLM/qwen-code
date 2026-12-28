@@ -37,7 +37,7 @@ Managed Web Shell 的工具生命周期事件（`item.tool_call.updated`）只�
 
 ### 1. 接口契约与上限
 
-契约版本 `1.177.0` 新增 `POST /api/agent/web-shell/v1/tool-details/batch-get`（`operationId: batchGetWebShellToolDetails`，响应头 `Cache-Control: private, no-store`，在 `SurfaceRegistry` 中复用能力 `TOOL_RESULT_GET` 与规则类 `READER_ACTOR`）。
+契约版本 `1.180.0` 新增 `POST /api/agent/web-shell/v1/tool-details/batch-get`（`operationId: batchGetWebShellToolDetails`，响应头 `Cache-Control: private, no-store`，在 `SurfaceRegistry` 中复用能力 `TOOL_RESULT_GET` 与规则类 `READER_ACTOR`）。
 
 **请求（`WebShellToolDetailsBatchRequest`，`additionalProperties: false`）**：
 

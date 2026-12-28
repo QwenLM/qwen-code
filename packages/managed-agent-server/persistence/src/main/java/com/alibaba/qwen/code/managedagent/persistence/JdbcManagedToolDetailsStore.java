@@ -136,13 +136,7 @@ public class JdbcManagedToolDetailsStore
         // Walk committed journal transactions newest-first in one pass. When newer
         // targets retire, advance the cursor directly to the newest remaining target.
         for (; pagesScanned < MAX_SCAN_PAGES && !active.isEmpty(); pagesScanned++) {
-            long maxBefore = Long.MIN_VALUE;
-            for (Target target : active) {
-                if (target.beforeRevision > maxBefore) {
-                    maxBefore = target.beforeRevision;
-                }
-            }
-            long nextBefore = Math.min(cursor, maxBefore);
+            long nextBefore = Math.min(cursor, maxBefore(active));
             int rowLimit = Math.min(remaining[0], READ_LIMIT);
             List<Journal> rows = readNextJournal(tenant, workspace, session, nextBefore, rowLimit);
             if (rows.isEmpty()) {
@@ -236,7 +230,8 @@ public class JdbcManagedToolDetailsStore
                     limitExceeded.add(target.itemId);
                 }
             }
-        } else if (pagesScanned == MAX_SCAN_PAGES) {
+        } else if (pagesScanned == MAX_SCAN_PAGES && !active.isEmpty()
+                && hasOlderJournal(tenant, workspace, session, Math.min(cursor, maxBefore(active)))) {
             for (Target target : active) {
                 if (!target.called && !target.answered) {
                     limitExceeded.add(target.itemId);
@@ -393,6 +388,22 @@ public class JdbcManagedToolDetailsStore
             }
         }
         return new WebShellToolDetailsBatchResponse(Collections.unmodifiableMap(items));
+    }
+
+    private static long maxBefore(List<Target> active) {
+        long max = Long.MIN_VALUE;
+        for (Target target : active) {
+            if (target.beforeRevision > max) {
+                max = target.beforeRevision;
+            }
+        }
+        return max;
+    }
+
+    private boolean hasOlderJournal(String tenant, String workspace, String session, long before) {
+        return !jdbc.query("SELECT 1 FROM ma_session_journal_tx WHERE tenant_id = ?"
+                        + " AND workspace_id = ? AND session_id = ? AND journal_revision < ? LIMIT 1",
+                (row, index) -> 1, tenant, workspace, session, before).isEmpty();
     }
 
     private List<Journal> readNextJournal(String tenant, String workspace,

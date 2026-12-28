@@ -116,6 +116,32 @@ export function managedToolDetailsLoader(
     }
   };
 
+  const resolveWaiters = (
+    waiters: readonly PendingWaiter[],
+    detail: components['schemas']['WebShellToolDetails'],
+    detach: boolean,
+  ) => {
+    if (detach) {
+      for (const waiter of waiters) detachWaiter(waiter);
+    }
+    let mapped: LoadedToolDetails;
+    try {
+      mapped = mapToolDetails(detail, truncatedLabel);
+    } catch (error) {
+      for (const waiter of waiters) {
+        if (waiter.settled) continue;
+        waiter.settled = true;
+        waiter.reject(error);
+      }
+      return;
+    }
+    for (const waiter of waiters) {
+      if (waiter.settled) continue;
+      waiter.settled = true;
+      waiter.resolve(mapped);
+    }
+  };
+
   const runSingle = (
     targetSessionId: string,
     itemId: string,
@@ -136,11 +162,7 @@ export function managedToolDetailsLoader(
           signal: waiter.signal,
         }),
       ).then(
-        (detail) => {
-          if (waiter.settled) return;
-          waiter.settled = true;
-          waiter.resolve(mapToolDetails(detail, truncatedLabel));
-        },
+        (detail) => resolveWaiters([waiter], detail, false),
         (error: unknown) => {
           if (waiter.settled) return;
           waiter.settled = true;
@@ -158,15 +180,7 @@ export function managedToolDetailsLoader(
         signal: controller.signal,
       }),
     ).then(
-      (detail) => {
-        const mapped = mapToolDetails(detail, truncatedLabel);
-        for (const waiter of active) {
-          detachWaiter(waiter);
-          if (waiter.settled) continue;
-          waiter.settled = true;
-          waiter.resolve(mapped);
-        }
-      },
+      (detail) => resolveWaiters(active, detail, true),
       (error: unknown) => {
         for (const waiter of active) {
           detachWaiter(waiter);
@@ -213,12 +227,7 @@ export function managedToolDetailsLoader(
             ? items[itemId]
             : undefined;
           if (entry?.status === 'available' && entry.details) {
-            const mapped = mapToolDetails(entry.details, truncatedLabel);
-            for (const waiter of waiters) {
-              if (waiter.settled) continue;
-              waiter.settled = true;
-              waiter.resolve(mapped);
-            }
+            resolveWaiters(waiters, entry.details, false);
           } else if (entry?.status === 'limit_exceeded') {
             runSingle(targetSessionId, itemId, waiters);
           } else {
@@ -300,9 +309,9 @@ export function managedToolDetailsLoader(
       return Promise.reject(abortError(signal));
     }
     if (batchUnsupported || !reader.getBatch) {
-      return reader
-        .get(targetSessionId, itemId, { clientId, signal })
-        .then((detail) => mapToolDetails(detail, truncatedLabel));
+      return safeCall(() =>
+        reader.get(targetSessionId, itemId, { clientId, signal }),
+      ).then((detail) => mapToolDetails(detail, truncatedLabel));
     }
     return new Promise<LoadedToolDetails>((resolve, reject) => {
       const waiter: PendingWaiter = {
