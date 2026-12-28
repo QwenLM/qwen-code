@@ -13,7 +13,7 @@ import { sanitizeControlChars } from '../messages/toolFormatting';
 export function escapeLiteralPath(path: string) {
   return sanitizeControlChars(path.replaceAll('\\', '\\\\'))
     .replace(
-      /(?! )[\p{Zs}\p{Zl}\p{Zp}\ufeff]/gu,
+      /(?! )[\p{Zs}\p{Zl}\p{Zp}\u061c\u200b-\u200f\u2060-\u2064\ufeff]/gu,
       (ch) => `\\u${ch.codePointAt(0)!.toString(16).padStart(4, '0')}`,
     )
     .replaceAll('\t', '\\t')

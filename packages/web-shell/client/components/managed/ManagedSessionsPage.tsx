@@ -1099,6 +1099,7 @@ function ManagedSessionsContent({
   useEffect(() => setArtifactLibraryWorkspace(undefined), [provider]);
   const githubPrs = useManagedGitHubPrs({
     provider,
+    workspaceId,
     interactive,
     clientId,
     t,
@@ -3303,6 +3304,7 @@ function ManagedSessionsContent({
           onOpenGit={git.openGit}
           gitWorkspace={git.gitWorkspace}
           onOpenGitHubPrs={githubPrs.openWorkspace}
+          onInvalidatePrPreview={githubPrs.invalidatePreview}
         />
       ) : (
         (gateway ? unfilteredSessions : sessions)
@@ -3588,6 +3590,7 @@ function ManagedSessionsContent({
                   sessionActions(session, true)
                 }
                 onSessionsChange={setArchivedSummaries}
+                onFetchedSessions={recordGitPage}
                 onStatusChange={onArchivedSessionsStatusChange}
               />
             </ManagedSheetContext.Provider>

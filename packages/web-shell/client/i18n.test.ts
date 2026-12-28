@@ -16,6 +16,10 @@ import {
 } from './i18n';
 import type { WebShellLanguage } from './i18n';
 import { ZH_TW } from './i18n-zh-tw';
+import { ZH } from './i18n-zh-cn';
+import { JA } from './i18n-ja';
+import { RU } from './i18n-ru';
+import { AR } from './i18n-ar';
 import { SIMPLIFIED_ONLY_GLYPHS } from './test/zh-tw-glyphs';
 import { CHANNEL_METHOD_PLATFORMS } from './components/channels/channel-platform';
 import { RU_PART6 } from './i18n-ru-part6';
@@ -1702,33 +1706,27 @@ describe('touch follow-up catalog parity', () => {
   });
 });
 
-it('localizes managed.gitChanges keys for zh-CN, zh-TW and ja instead of falling back to EN', () => {
-  const keys = [
-    'managed.gitChanges.title',
-    'managed.gitChanges.download',
-    'managed.gitChanges.preparing',
-    'managed.gitChanges.summary',
-    'managed.gitChanges.empty',
-    'managed.gitChanges.tooLarge',
-    'managed.gitChanges.binary',
-    'managed.gitChanges.error',
-    'managed.gitChanges.exportError',
-  ] as const;
+it('localizes managed.gitChanges keys in every non-EN full managed catalog', () => {
+  const keys = Object.keys(ZH).filter((k) => k.includes('gitChanges'));
+  const catalogs = { 'zh-CN': ZH, 'zh-TW': ZH_TW, ja: JA, ru: RU, ar: AR };
+  expect(keys).toHaveLength(9);
+  const enT = getTranslator('en');
   for (const key of keys) {
-    const en = getTranslator('en')(key, { base: 'abc1234', count: 7 });
-    for (const language of ['zh-CN', 'zh-TW', 'ja'] as const) {
-      const translated = getTranslator(language)(key, {
-        base: 'abc1234',
-        count: 7,
-      });
-      expect(translated).not.toBe(key);
-      expect(translated).not.toBe(en);
-      if (key === 'managed.gitChanges.summary')
-        expect(translated).toContain('7');
-      if (language === 'zh-TW')
-        expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+    const vars = { base: 'abc1234', count: 7 };
+    const en = enT(key, vars);
+    for (const [lang, catalog] of Object.entries(catalogs)) {
+      expect(Object.hasOwn(catalog, key), `${lang}:${key}`).toBe(true);
+      const text = getTranslator(lang as WebShellLanguage)(key, vars);
+      expect(text).not.toBe(en);
+      expect(text).not.toBe(key);
+      if (key.endsWith('summary')) expect(text).toContain('abc1234');
+      if (key.endsWith('summary')) expect(text).toContain('7');
+      if (lang === 'zh-TW') expect(text).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
     }
   }
+  const sKey = 'managed.gitChanges.summary';
+  expect(enT(sKey, { base: 'b', count: 1 })).toMatch(/· 1 file$/);
+  expect(enT(sKey, { base: 'b', count: 7 })).toMatch(/· 7 files$/);
 });
 
 const SETTINGS_NAV_KEYS = [

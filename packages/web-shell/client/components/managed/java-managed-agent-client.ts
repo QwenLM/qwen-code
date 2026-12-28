@@ -107,14 +107,10 @@ export interface ManagedWorkspaceGitHubCredentialStatus {
   localGhFallbackEnabled: boolean;
 }
 
-export interface ManagedWorkspaceGitHubPrListRaw {
-  protocolVersion?: number;
-  kind: string;
-  pullRequests?: DaemonGitHubPullRequest[];
-  truncated?: boolean;
-  limit?: number;
-  message?: string;
-}
+export type ManagedWorkspaceGitHubPrListRaw =
+  Schemas['WebShellWorkspaceGitHubPrListResponse'] & {
+    pullRequests?: DaemonGitHubPullRequest[];
+  };
 
 export interface ManagedWorkspaceGitHubPrFilesRaw {
   protocolVersion?: number;
@@ -474,6 +470,20 @@ export class JavaManagedAgentClient {
     return { gitInspect: data['gitInspect'] };
   }
 
+  previewPrs(
+    request: Schemas['WebShellPrPreviewRequest'],
+    signal: AbortSignal,
+  ): Promise<Schemas['WebShellPrPreview']> {
+    return this.post('/workspaces/github/prs/preview', request, signal);
+  }
+
+  previewChecks(
+    request: Schemas['WebShellPrPreviewChecksRequest'],
+    signal: AbortSignal,
+  ): Promise<Schemas['WebShellPrPreviewChecks']> {
+    return this.post('/workspaces/github/prs/preview-checks', request, signal);
+  }
+
   async readWorkspaceGit(
     request: Locator & Query,
     signal?: AbortSignal,
@@ -551,14 +561,7 @@ export class JavaManagedAgentClient {
   }
 
   listWorkspaceGitHubPrs(
-    request: {
-      workspaceId: string;
-      cwdRelative?: string;
-      state?: 'open' | 'closed' | 'merged' | 'all';
-      author?: string;
-      search?: string;
-      limit?: number;
-    },
+    request: Schemas['WebShellWorkspaceGitHubPrListRequest'],
     signal?: AbortSignal,
   ): Promise<ManagedWorkspaceGitHubPrListRaw> {
     return this.post('/workspaces/github/prs/list', request, signal);

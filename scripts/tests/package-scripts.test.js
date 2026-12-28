@@ -3764,7 +3764,6 @@ describe('package scripts', () => {
     }
 
     for (const packageDirectory of [
-      'integrations/external-context-mem0',
       'packages/audio-capture',
       'packages/cli',
       'packages/channels/base',
