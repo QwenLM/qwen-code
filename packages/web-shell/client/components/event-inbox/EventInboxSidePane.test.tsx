@@ -171,7 +171,6 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
   afterEach(() => {
     cleanup();
   });
-
   it('applies embedded provider defaults and resolves the side host history page size', () => {
     const { rerender } = render(pane());
     expect(mocks.providerProps).toMatchObject({
@@ -290,7 +289,6 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
     expect(onTerminalArchived).not.toHaveBeenCalled();
     expect(onLiveSessionChange).toHaveBeenLastCalledWith(null);
     stillConnected.unmount();
-
     onTerminalArchived.mockClear();
     mocks.innerConnection = {
       status: 'disconnected',
@@ -324,6 +322,8 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
     const { getByTestId } = render(pane({ itemOverride: ciItem }));
     const detail = getByTestId('event-inbox-ci-guard-detail');
     expect(detail.textContent).toContain('acme/alpha@main');
+    const badge = detail.querySelector('[data-slot="badge"]');
+    expect(badge?.textContent).toBe('alpha');
     const links = [...detail.querySelectorAll('a')];
     expect(links.map((a) => a.getAttribute('href'))).toEqual([prUrl, runUrl]);
     expect(detail.textContent).toContain('Done & Next');

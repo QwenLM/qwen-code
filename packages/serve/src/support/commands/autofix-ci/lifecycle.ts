@@ -15,6 +15,7 @@ import {
   realpathSync,
   rmSync,
 } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { CommandModule } from 'yargs';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
@@ -319,7 +320,7 @@ export async function runPrepare(options: {
   const provider = options.provider ?? new GitHubActionsCiProvider();
   const now = options.now ?? (() => Date.now());
   const root = resolveWorkspaceRoot(options.cwd);
-  assertSafeLocalGitConfig(root, root);
+  assertGitExecutionSafe(root, root);
   const repoInfo = resolveGitHubRepo(root, {
     repo: options.repo,
     host: options.host,
@@ -596,6 +597,7 @@ export async function runPrepare(options: {
       briefPath: paths.briefPath,
       logPath: paths.logPath,
       preparedAt,
+      gitUserConfigFingerprint: userGitConfigFingerprint(),
     };
     state.attempts.push({
       sig12: summary.sig12,
@@ -919,7 +921,7 @@ function hiddenIndexFlagProblem(worktreePath: string): string | null {
 
 const UNSAFE_LOCAL_GIT_CONFIG = [
   /^filter\..*\.(clean|smudge|process)$/,
-  /^core\.(sshcommand|askpass|pager|editor|gitproxy)$/,
+  /^core\.(sshcommand|askpass|pager|editor|gitproxy|attributesfile)$/,
   /^credential(\..*)?\.helper$/,
   /^diff\.external$/,
   /^diff\..*\.(textconv|command)$/,
@@ -972,6 +974,168 @@ function assertSafeLocalGitConfig(root: string, worktreePath: string): void {
     throw new AutofixCiRefusal(
       'worktree_untrusted',
       `Repository git configuration defines command-capable keys (${keys.join(', ')}); refusing to run git operations that would execute them.`,
+    );
+  }
+}
+
+function unsafeRootAttributesProblem(root: string): string | null {
+  const rawPath = safeGitOpt(
+    '-C',
+    root,
+    'rev-parse',
+    '--git-path',
+    'info/attributes',
+  );
+  if (rawPath === null) {
+    return 'Repository git attributes path could not be inspected; refusing to continue.';
+  }
+  const attributesPath = resolve(root, rawPath.trim());
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(attributesPath);
+  } catch (err) {
+    if (
+      err &&
+      typeof err === 'object' &&
+      'code' in err &&
+      err.code === 'ENOENT'
+    ) {
+      return null;
+    }
+    return `Repository git attributes at ${attributesPath} could not be inspected; refusing to continue.`;
+  }
+  if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 1024 * 1024) {
+    return `Repository git attributes at ${attributesPath} is not a safe regular file; refusing to continue.`;
+  }
+  let text: string;
+  try {
+    text = readFileSync(attributesPath, 'utf8');
+  } catch {
+    return `Repository git attributes at ${attributesPath} could not be read; refusing to continue.`;
+  }
+  const macros = new Map<string, string[]>();
+  const entries: string[][] = [];
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const firstToken = line.split(/\s/, 1)[0] ?? '';
+    let rest = line;
+    if (rest.startsWith('"')) {
+      const end = rest.indexOf('"', 1);
+      if (end < 0) {
+        return `Repository git attributes at ${attributesPath} has a malformed quoted pattern; refusing to continue.`;
+      }
+      rest = rest.slice(end + 1);
+    } else {
+      const separator = rest.search(/\s/);
+      rest = separator < 0 ? '' : rest.slice(separator);
+    }
+    const tokens = rest.trim().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) continue;
+    if (firstToken.startsWith('[attr]') && firstToken.length > 6) {
+      macros.set(firstToken.slice(6), tokens);
+    } else {
+      entries.push(tokens);
+    }
+  }
+  const expandUnsafe = (
+    tokens: string[],
+    stack: Set<string>,
+  ): string | null => {
+    for (const token of tokens) {
+      if (token.startsWith('-') || token.startsWith('!')) continue;
+      const macro = macros.get(token);
+      if (macro) {
+        if (stack.has(token)) continue;
+        stack.add(token);
+        const nested = expandUnsafe(macro, stack);
+        stack.delete(token);
+        if (nested) return nested;
+        continue;
+      }
+      if (!/^(?:filter|diff|merge)(?:=|$)/.test(token)) continue;
+      if (
+        token === 'merge=union' ||
+        token === 'merge=binary' ||
+        token === 'merge=text' ||
+        token === 'merge'
+      ) {
+        continue;
+      }
+      return token;
+    }
+    return null;
+  };
+  for (const tokens of entries) {
+    const dangerous = expandUnsafe(tokens, new Set());
+    if (dangerous) {
+      return `Repository git attributes at ${attributesPath} defines a ${dangerous} driver; refusing to run git operations that would execute it.`;
+    }
+  }
+  return null;
+}
+
+function userGitConfigFingerprint(): string {
+  const hash = createHash('sha256');
+  const home = homedir();
+  const candidates = new Set<string>([
+    join(home, '.gitconfig'),
+    join(home, '.config', 'git', 'config'),
+    join(home, '.config', 'git', 'attributes'),
+  ]);
+  const attributesFile = safeGitOpt(
+    'config',
+    '--global',
+    '--path',
+    '--no-includes',
+    '--get',
+    'core.attributesfile',
+  );
+  if (attributesFile && attributesFile.trim()) {
+    candidates.add(resolve(home, attributesFile.trim()));
+  }
+  for (const file of [...candidates].sort()) {
+    hash.update(file);
+    try {
+      const stat = lstatSync(file);
+      if (stat.isFile() && !stat.isSymbolicLink() && stat.size <= 1024 * 1024) {
+        hash.update(readFileSync(file));
+      } else {
+        hash.update('special');
+      }
+    } catch (err) {
+      if (
+        err &&
+        typeof err === 'object' &&
+        'code' in err &&
+        err.code === 'ENOENT'
+      ) {
+        hash.update('missing');
+      } else {
+        hash.update('unreadable');
+      }
+    }
+  }
+  return hash.digest('hex');
+}
+
+function assertGitExecutionSafe(
+  root: string,
+  worktreePath: string,
+  userGitBaseline?: string,
+): void {
+  assertSafeLocalGitConfig(root, worktreePath);
+  const attributesProblem = unsafeRootAttributesProblem(root);
+  if (attributesProblem) {
+    throw new AutofixCiRefusal('worktree_untrusted', attributesProblem);
+  }
+  if (
+    userGitBaseline !== undefined &&
+    userGitConfigFingerprint() !== userGitBaseline
+  ) {
+    throw new AutofixCiRefusal(
+      'worktree_untrusted',
+      'User git configuration or attributes changed during verification; refusing to run git operations that could execute newly planted drivers.',
     );
   }
 }
@@ -1481,7 +1645,8 @@ export async function runPublish(options: {
   const provider = options.provider ?? new GitHubActionsCiProvider();
   const now = options.now ?? (() => Date.now());
   const root = resolveWorkspaceRoot(options.cwd);
-  assertSafeLocalGitConfig(root, root);
+  assertGitExecutionSafe(root, root);
+  const userGitBaseline = userGitConfigFingerprint();
   const repoInfo = resolveGitHubRepo(root, {
     repo: options.repo,
     host: options.host,
@@ -1518,8 +1683,17 @@ export async function runPublish(options: {
         `No prepared autofix-ci worktree for branch "${branch}". Run "autofix-ci prepare" first.`,
       );
     }
+    if (
+      typeof active.gitUserConfigFingerprint === 'string' &&
+      active.gitUserConfigFingerprint !== userGitBaseline
+    ) {
+      throw new AutofixCiRefusal(
+        'worktree_untrusted',
+        'User git configuration or attributes changed after the worktree was prepared; refusing to run git operations that could execute newly planted drivers.',
+      );
+    }
     const safeWorktreePath = assertManagedWorktreePath(root, active.path);
-    assertSafeLocalGitConfig(root, safeWorktreePath);
+    assertGitExecutionSafe(root, safeWorktreePath, userGitBaseline);
     const strategy: 'fix' | 'revert' = options.strategy ?? 'fix';
     if (strategy === 'revert' && config.fixStrategy === 'fix_only') {
       throw new AutofixCiRefusal(
@@ -1846,6 +2020,7 @@ export async function runPublish(options: {
       }
     };
     const assertCandidateClean = (phase: string): void => {
+      assertGitExecutionSafe(root, safeWorktreePath, userGitBaseline);
       const postProblem = untrustedGitfile(safeWorktreePath, root);
       if (postProblem) {
         throw new AutofixCiRefusal('worktree_untrusted', postProblem);
@@ -1898,6 +2073,7 @@ export async function runPublish(options: {
       fingerprint: string,
       expectedGitDir: string,
     ): void => {
+      assertGitExecutionSafe(root, safeWorktreePath, userGitBaseline);
       const worktreeStat = lstatSync(worktreePath, { throwIfNoEntry: false });
       if (
         !worktreeStat ||
@@ -2901,10 +3077,15 @@ export async function runCleanup(options: {
         );
       }
       const unsafeConfig = unsafeLocalGitConfigKeys(root, safePath);
-      if (unsafeConfig === null || unsafeConfig.length > 0) {
+      const unsafeAttributes = unsafeRootAttributesProblem(root);
+      if (
+        unsafeConfig === null ||
+        unsafeConfig.length > 0 ||
+        unsafeAttributes
+      ) {
         throw new AutofixCiRefusal(
           'worktree_dirty',
-          `Active worktree at ${safePath} has repository git configuration that could execute commands (${unsafeConfig?.join(', ') ?? 'unreadable'}); keeping it and its state. Pass --all to discard explicitly.`,
+          `Active worktree at ${safePath} has repository git configuration that could execute commands (${unsafeConfig?.join(', ') || unsafeAttributes || 'unreadable'}); keeping it and its state. Pass --all to discard explicitly.`,
           'report',
         );
       }

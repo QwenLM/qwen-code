@@ -219,6 +219,7 @@ export interface AutofixCiState {
     briefPath: string;
     logPath: string;
     preparedAt: string;
+    gitUserConfigFingerprint?: string;
     verification?: {
       baseSha: string;
       headSha: string;

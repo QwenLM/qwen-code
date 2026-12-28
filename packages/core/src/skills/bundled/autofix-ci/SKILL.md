@@ -30,6 +30,7 @@ Parse `<skill-args>`:
 - `stop [--branch <name>]`: delete any recurring `autofix-ci` cron task for this branch (`cron_list` / `cron_delete`) and run `autofix_ci(command:"cleanup", branch: <name>)` when `--branch <name>` is given (omit `branch` otherwise).
 - `--watch [--every <minutes>] [--branch <name>]`: resolve the guarded branch (`--branch`, else `ciGuard.branch`, else the repository default branch), then schedule a recurring cron task (minimum 5 minutes, default 10 or the configured `ciGuard.pollIntervalMinutes`) gated by `"${QWEN_CODE_CLI:-qwen}" autofix-ci probe --gate --apply-rerun --branch <resolved-branch>` whose prompt invokes `/autofix-ci tick --branch <resolved-branch>`, then run one immediate round. Always pass the resolved branch to both the gate command and the tick prompt. In a daemon session (`QWEN_CODE_SERVE=1`) create the task with `durable: true` and `sessionMode: "current"`; in a terminal session leave `cron_create` defaults.
 - `--once` / `--triage-only` / `tick` / empty: run one round immediately.
+- When cron is disabled in this session, `/autofix-ci` is unavailable in every mode (including `--once`, `--triage-only`, `tick`, `status`, and `stop`); re-enable cron to use it.
 
 ## Round workflow
 

@@ -53,6 +53,11 @@ interface OptionState {
   hasSkipKey: boolean;
 }
 
+interface TruthyResult {
+  value: boolean;
+  lines: Set<number>;
+}
+
 class SkipDetector {
   private scopes: Array<Map<string, Binding>> = [new Map()];
   private lines = new Set<number>();
@@ -162,32 +167,40 @@ class SkipDetector {
 
   private constantString(
     expr: t.Node | null | undefined,
-    seen = new Set<t.Node>(),
+    visiting = new Set<t.Node>(),
+    memo = new Map<t.Node, string | null>(),
   ): string | null {
     const node = this.unwrap(expr);
-    if (!node || seen.has(node)) return null;
-    seen.add(node);
-    if (node.type === 'StringLiteral') return node.value;
-    if (node.type === 'TemplateLiteral') {
-      if (node.expressions.length > 0) return null;
-      const quasi = node.quasis[0]?.value;
-      if (!quasi) return null;
-      return typeof quasi.cooked === 'string'
-        ? quasi.cooked
-        : (quasi.raw ?? null);
-    }
-    if (node.type === 'BinaryExpression' && node.operator === '+') {
-      const left = this.constantString(node.left, seen);
-      const right = this.constantString(node.right, seen);
-      return left !== null && right !== null ? left + right : null;
-    }
-    if (node.type === 'Identifier') {
+    if (!node) return null;
+    if (memo.has(node)) return memo.get(node) ?? null;
+    if (visiting.has(node)) return null;
+    visiting.add(node);
+    let result: string | null = null;
+    if (node.type === 'StringLiteral') {
+      result = node.value;
+    } else if (node.type === 'TemplateLiteral') {
+      if (node.expressions.length === 0) {
+        const quasi = node.quasis[0]?.value;
+        if (quasi) {
+          result =
+            typeof quasi.cooked === 'string'
+              ? quasi.cooked
+              : (quasi.raw ?? null);
+        }
+      }
+    } else if (node.type === 'BinaryExpression' && node.operator === '+') {
+      const left = this.constantString(node.left, visiting, memo);
+      const right = this.constantString(node.right, visiting, memo);
+      result = left !== null && right !== null ? left + right : null;
+    } else if (node.type === 'Identifier') {
       const binding = this.lookup(node.name);
       if (binding?.kind === 'value' && binding.init) {
-        return this.constantString(binding.init, seen);
+        result = this.constantString(binding.init, visiting, memo);
       }
     }
-    return null;
+    visiting.delete(node);
+    memo.set(node, result);
+    return result;
   }
 
   private resolveExpr(
@@ -305,80 +318,143 @@ class SkipDetector {
   private truthiness(
     expr: t.Node | null | undefined,
     lines: Set<number>,
-    seen = new Set<t.Node>(),
+    visiting = new Set<t.Node>(),
+    memo = new Map<t.Node, TruthyResult>(),
   ): boolean {
+    const result = this.evaluateTruthiness(expr, visiting, memo);
+    for (const line of result.lines) lines.add(line);
+    return result.value;
+  }
+
+  private evaluateTruthiness(
+    expr: t.Node | null | undefined,
+    visiting: Set<t.Node>,
+    memo: Map<t.Node, TruthyResult>,
+  ): TruthyResult {
     const node = this.unwrap(expr);
-    if (!node || seen.has(node)) return false;
-    seen.add(node);
+    if (!node) return { value: false, lines: new Set() };
+    const cached = memo.get(node);
+    if (cached) return cached;
+    if (visiting.has(node)) return { value: false, lines: new Set() };
+    visiting.add(node);
+    let result: TruthyResult = { value: false, lines: new Set() };
     switch (node.type) {
       case 'BooleanLiteral':
-        return node.value;
+        result = { value: node.value, lines: new Set() };
+        break;
       case 'NumericLiteral':
-        return node.value !== 0;
+        result = { value: node.value !== 0, lines: new Set() };
+        break;
       case 'StringLiteral':
-        return node.value.length > 0;
+        result = { value: node.value.length > 0, lines: new Set() };
+        break;
       case 'NullLiteral':
-        return false;
+        break;
       case 'ObjectExpression':
       case 'ArrayExpression':
       case 'ArrowFunctionExpression':
       case 'FunctionExpression':
       case 'NewExpression':
-        return true;
+        result = { value: true, lines: new Set() };
+        break;
       case 'Identifier': {
-        if (node.name === 'undefined' || node.name === 'NaN') return false;
-        if (node.name === 'Infinity') return true;
+        if (node.name === 'undefined' || node.name === 'NaN') break;
+        if (node.name === 'Infinity') {
+          result = { value: true, lines: new Set() };
+          break;
+        }
         const binding = this.lookup(node.name);
         if (binding?.kind === 'value' && binding.init) {
-          const result = this.truthiness(binding.init, lines, new Set(seen));
-          if (result) {
+          const inner = this.evaluateTruthiness(binding.init, visiting, memo);
+          const lines = new Set(inner.lines);
+          if (inner.value) {
             for (const line of binding.declLines) lines.add(line);
           }
-          return result;
+          result = { value: inner.value, lines };
+        } else {
+          result = { value: binding === undefined, lines: new Set() };
         }
-        return binding === undefined;
+        break;
       }
       case 'UnaryExpression': {
         const arg = node.argument;
         if (node.operator === '!') {
-          return !this.truthiness(arg, lines, new Set(seen));
-        }
-        if (node.operator === 'void') return false;
-        if (node.operator === '+' || node.operator === '-') {
+          const inner = this.evaluateTruthiness(arg, visiting, memo);
+          result = { value: !inner.value, lines: new Set(inner.lines) };
+        } else if (node.operator === '+' || node.operator === '-') {
           const unwrapped = this.unwrap(arg);
-          if (unwrapped?.type === 'NumericLiteral')
-            return unwrapped.value !== 0;
-          return false;
-        }
-        if (node.operator === '~') {
+          result = {
+            value:
+              unwrapped?.type === 'NumericLiteral' && unwrapped.value !== 0,
+            lines: new Set(),
+          };
+        } else if (node.operator === '~') {
           const unwrapped = this.unwrap(arg);
-          if (unwrapped?.type === 'NumericLiteral')
-            return ~unwrapped.value !== 0;
-          return false;
+          result = {
+            value:
+              unwrapped?.type === 'NumericLiteral' && ~unwrapped.value !== 0,
+            lines: new Set(),
+          };
         }
-        return false;
+        break;
       }
       case 'LogicalExpression': {
-        const left = this.truthiness(node.left, lines, new Set(seen));
-        if (node.operator === '&&')
-          return left && this.truthiness(node.right, lines, new Set(seen));
-        if (node.operator === '||')
-          return left || this.truthiness(node.right, lines, new Set(seen));
-        return left || this.truthiness(node.right, lines, new Set(seen));
+        const left = this.evaluateTruthiness(node.left, visiting, memo);
+        if (node.operator === '&&') {
+          if (!left.value) {
+            result = { value: false, lines: new Set(left.lines) };
+          } else {
+            const right = this.evaluateTruthiness(node.right, visiting, memo);
+            result = {
+              value: right.value,
+              lines: new Set([...left.lines, ...right.lines]),
+            };
+          }
+        } else if (left.value) {
+          result = { value: true, lines: new Set(left.lines) };
+        } else {
+          const right = this.evaluateTruthiness(node.right, visiting, memo);
+          result = {
+            value: right.value,
+            lines: new Set([...left.lines, ...right.lines]),
+          };
+        }
+        break;
       }
-      case 'ConditionalExpression':
-        return (
-          this.truthiness(node.consequent, lines, new Set(seen)) ||
-          this.truthiness(node.alternate, lines, new Set(seen))
+      case 'ConditionalExpression': {
+        const consequent = this.evaluateTruthiness(
+          node.consequent,
+          visiting,
+          memo,
         );
+        if (consequent.value) {
+          result = consequent;
+        } else {
+          const alternate = this.evaluateTruthiness(
+            node.alternate,
+            visiting,
+            memo,
+          );
+          result = {
+            value: alternate.value,
+            lines: new Set([...consequent.lines, ...alternate.lines]),
+          };
+        }
+        break;
+      }
       default: {
         const resolved = this.resolveExpr(node);
-        if (resolved.kind === 'testRoot' || resolved.kind === 'skipFunction') {
-          return true;
-        }
-        return false;
+        result = {
+          value:
+            resolved.kind === 'testRoot' || resolved.kind === 'skipFunction',
+          lines: new Set(),
+        };
+        break;
       }
     }
+    visiting.delete(node);
+    memo.set(node, result);
+    return result;
   }
 
   private combineLines(...sets: Array<Iterable<number>>): Set<number> {
@@ -391,16 +467,108 @@ class SkipDetector {
 
   private resolveOption(
     expr: t.Node | null | undefined,
-    seen = new Set<t.Node>(),
+    visiting = new Set<t.Node>(),
+    memo = new Map<t.Node, OptionState>(),
   ): OptionState {
     const node = this.unwrap(expr);
+    if (!node) return this.emptyOptionState();
+    const cached = memo.get(node);
+    if (cached) return cached;
+    if (visiting.has(node)) return this.emptyOptionState();
+    visiting.add(node);
+    let result: OptionState;
+    try {
+      result = this.resolveOptionNode(node, visiting, memo);
+    } finally {
+      visiting.delete(node);
+    }
+    memo.set(node, result);
+    return result;
+  }
+
+  private emptyOptionState(): OptionState {
+    return { skip: false, lines: new Set(), hasSkipKey: false };
+  }
+
+  private resolveObjectExpressionAlias(
+    expr: t.Node | null | undefined,
+    visiting: Set<t.Node>,
+    declLines: number[] = [],
+  ): { node: t.ObjectExpression; declLines: number[] } | null {
+    const node = this.unwrap(expr);
+    if (!node || visiting.has(node)) return null;
+    if (node.type === 'ObjectExpression') return { node, declLines };
+    if (node.type === 'Identifier') {
+      const binding = this.lookup(node.name);
+      if (binding?.kind === 'value' && binding.init) {
+        visiting.add(node);
+        try {
+          return this.resolveObjectExpressionAlias(binding.init, visiting, [
+            ...declLines,
+            ...binding.declLines,
+          ]);
+        } finally {
+          visiting.delete(node);
+        }
+      }
+    }
+    return null;
+  }
+
+  private descriptorValueTruthiness(
+    expr: t.Node | null | undefined,
+    visiting = new Set<t.Node>(),
+    memo = new Map<t.Node, boolean>(),
+  ): boolean {
+    const node = this.unwrap(expr);
+    if (!node) return false;
+    if (memo.has(node)) return memo.get(node) ?? false;
+    if (visiting.has(node)) return false;
+    visiting.add(node);
+    let result = false;
+    if (node.type === 'ObjectExpression') {
+      for (const prop of node.properties) {
+        if (prop.type === 'SpreadElement') {
+          result = this.descriptorValueTruthiness(
+            prop.argument,
+            visiting,
+            memo,
+          );
+          continue;
+        }
+        if (prop.type !== 'ObjectProperty') continue;
+        const key = this.staticKeyName(prop.key, prop.computed);
+        if (key === 'value') {
+          const lines = new Set<number>();
+          result = this.truthiness(prop.value, lines);
+        } else if (key === 'get' || key === 'set') {
+          result = true;
+        }
+      }
+    } else if (node.type === 'Identifier') {
+      const binding = this.lookup(node.name);
+      if (binding?.kind === 'value' && binding.init) {
+        result = this.descriptorValueTruthiness(binding.init, visiting, memo);
+      }
+    } else {
+      const lines = new Set<number>();
+      result = this.truthiness(node, lines);
+    }
+    visiting.delete(node);
+    memo.set(node, result);
+    return result;
+  }
+
+  private resolveOptionNode(
+    node: t.Node,
+    visiting: Set<t.Node>,
+    memo: Map<t.Node, OptionState>,
+  ): OptionState {
     const empty: OptionState = {
       skip: false,
       lines: new Set(),
       hasSkipKey: false,
     };
-    if (!node || seen.has(node)) return empty;
-    seen.add(node);
     switch (node.type) {
       case 'ObjectExpression': {
         let skip = false;
@@ -408,7 +576,7 @@ class SkipDetector {
         let lines = new Set<number>();
         for (const prop of node.properties) {
           if (prop.type === 'SpreadElement') {
-            const spread = this.resolveOption(prop.argument, seen);
+            const spread = this.resolveOption(prop.argument, visiting, memo);
             if (spread.hasSkipKey) {
               skip = spread.skip;
               hasSkipKey = true;
@@ -437,7 +605,7 @@ class SkipDetector {
       case 'Identifier': {
         const binding = this.lookup(node.name);
         if (binding?.kind === 'value' && binding.init) {
-          const inner = this.resolveOption(binding.init, seen);
+          const inner = this.resolveOption(binding.init, visiting, memo);
           if (inner.skip) {
             return {
               ...inner,
@@ -452,35 +620,35 @@ class SkipDetector {
       case 'OptionalMemberExpression': {
         const key = this.staticKeyName(node.property, node.computed);
         if (!key) return empty;
-        const object = this.unwrap(node.object);
-        if (object?.type === 'ObjectExpression') {
-          for (const prop of object.properties) {
+        const alias = this.resolveObjectExpressionAlias(node.object, visiting);
+        if (alias) {
+          for (const prop of alias.node.properties) {
             if (prop.type !== 'ObjectProperty') continue;
             const propKey = this.staticKeyName(prop.key, prop.computed);
-            if (propKey === key) return this.resolveOption(prop.value, seen);
-          }
-          return empty;
-        }
-        if (object?.type === 'Identifier') {
-          const binding = this.lookup(object.name);
-          if (binding?.kind === 'value' && binding.init) {
-            const base = this.unwrap(binding.init);
-            if (base?.type === 'ObjectExpression') {
-              for (const prop of base.properties) {
-                if (prop.type !== 'ObjectProperty') continue;
-                const propKey = this.staticKeyName(prop.key, prop.computed);
-                if (propKey === key) {
-                  const inner = this.resolveOption(prop.value, seen);
-                  if (inner.skip) {
-                    return {
-                      ...inner,
-                      lines: this.combineLines(inner.lines, binding.declLines),
-                    };
-                  }
-                  return inner;
-                }
-              }
+            if (propKey !== key) continue;
+            if (SKIP_KEYS.has(key)) {
+              const valueLines = new Set<number>();
+              const truthy = this.truthiness(prop.value, valueLines);
+              return {
+                skip: truthy,
+                hasSkipKey: true,
+                lines: truthy
+                  ? new Set([
+                      ...this.nodeLines(prop),
+                      ...valueLines,
+                      ...alias.declLines,
+                    ])
+                  : new Set(),
+              };
             }
+            const inner = this.resolveOption(prop.value, visiting, memo);
+            if (inner.skip) {
+              return {
+                ...inner,
+                lines: this.combineLines(inner.lines, alias.declLines),
+              };
+            }
+            return inner;
           }
         }
         return empty;
@@ -495,7 +663,7 @@ class SkipDetector {
           const key = this.staticKeyName(callee.property, callee.computed);
           if (object?.type === 'Identifier' && key === 'freeze') {
             return node.arguments[0]
-              ? this.resolveOption(node.arguments[0], seen)
+              ? this.resolveOption(node.arguments[0], visiting, memo)
               : empty;
           }
           if (object?.type === 'Identifier' && key === 'assign') {
@@ -506,7 +674,7 @@ class SkipDetector {
             };
             for (const arg of node.arguments) {
               if (arg.type === 'SpreadElement') continue;
-              const item = this.resolveOption(arg, seen);
+              const item = this.resolveOption(arg, visiting, memo);
               if (item.hasSkipKey) {
                 aggregate = {
                   skip: item.skip,
@@ -522,17 +690,66 @@ class SkipDetector {
             }
             return aggregate;
           }
+          if (object?.type === 'Identifier' && key === 'defineProperty') {
+            const target = node.arguments[0];
+            const property = node.arguments[1];
+            const descriptor = node.arguments[2];
+            if (!target || target.type === 'SpreadElement') return empty;
+            const base = this.resolveOption(target, visiting, memo);
+            const propKey = property
+              ? this.staticKeyName(property, true)
+              : null;
+            if (!propKey || !SKIP_KEYS.has(propKey)) return base;
+            const truthy = this.descriptorValueTruthiness(descriptor);
+            return {
+              skip: truthy,
+              hasSkipKey: true,
+              lines: truthy
+                ? new Set([...base.lines, ...this.nodeLines(node)])
+                : new Set(),
+            };
+          }
+          if (object?.type === 'Identifier' && key === 'defineProperties') {
+            const target = node.arguments[0];
+            const descriptors = node.arguments[1];
+            if (!target || target.type === 'SpreadElement') return empty;
+            let state = this.resolveOption(target, visiting, memo);
+            const descriptorAlias = this.resolveObjectExpressionAlias(
+              descriptors,
+              visiting,
+            );
+            if (descriptorAlias) {
+              for (const prop of descriptorAlias.node.properties) {
+                if (prop.type !== 'ObjectProperty') continue;
+                const propKey = this.staticKeyName(prop.key, prop.computed);
+                if (!propKey || !SKIP_KEYS.has(propKey)) continue;
+                const truthy = this.descriptorValueTruthiness(prop.value);
+                state = {
+                  skip: truthy,
+                  hasSkipKey: true,
+                  lines: truthy
+                    ? new Set([
+                        ...state.lines,
+                        ...descriptorAlias.declLines,
+                        ...this.nodeLines(prop),
+                      ])
+                    : new Set(),
+                };
+              }
+            }
+            return state;
+          }
         }
         for (const arg of node.arguments) {
           if (arg.type === 'SpreadElement') continue;
-          const item = this.resolveOption(arg, seen);
+          const item = this.resolveOption(arg, visiting, memo);
           if (item.skip) return item;
         }
         return empty;
       }
       case 'LogicalExpression': {
-        const left = this.resolveOption(node.left, seen);
-        const right = this.resolveOption(node.right, seen);
+        const left = this.resolveOption(node.left, visiting, memo);
+        const right = this.resolveOption(node.right, visiting, memo);
         if (node.operator === '&&') {
           return right.skip
             ? {
@@ -556,8 +773,8 @@ class SkipDetector {
         };
       }
       case 'ConditionalExpression': {
-        const consequent = this.resolveOption(node.consequent, seen);
-        const alternate = this.resolveOption(node.alternate, seen);
+        const consequent = this.resolveOption(node.consequent, visiting, memo);
+        const alternate = this.resolveOption(node.alternate, visiting, memo);
         if (consequent.skip || alternate.skip) {
           return {
             skip: true,
@@ -573,7 +790,7 @@ class SkipDetector {
       }
       case 'SequenceExpression': {
         const last = node.expressions[node.expressions.length - 1];
-        return last ? this.resolveOption(last, seen) : empty;
+        return last ? this.resolveOption(last, visiting, memo) : empty;
       }
       default:
         return empty;

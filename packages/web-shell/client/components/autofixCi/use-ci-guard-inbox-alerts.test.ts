@@ -91,7 +91,6 @@ describe('mapCiGuardStatusToAlert', () => {
     });
   });
 });
-
 describe('useCiGuardInboxAlerts', () => {
   it('refreshes primary and encoded routes with bearer auth, filtering failures and aborting on unmount', async () => {
     vi.useFakeTimers();

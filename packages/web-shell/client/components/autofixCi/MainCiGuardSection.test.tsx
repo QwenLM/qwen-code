@@ -118,7 +118,7 @@ describe('MainCiGuardSection', () => {
     expect(probeAutofixCi).toHaveBeenCalledWith({ applyRerun: false }, 'ws-1');
   });
   it('applies the latest queued save when a probe overlaps in-flight patches', async () => {
-    const config = makeCiGuardConfig({ enabled: true });
+    const config = makeCiGuardConfig({ enabled: false });
     const initial = makeCiGuardStatus({ config, health: 'healthy' });
     const a = Promise.withResolvers<DaemonAutofixCiStatus>();
     const b = Promise.withResolvers<DaemonAutofixCiStatus>();
@@ -146,6 +146,7 @@ describe('MainCiGuardSection', () => {
     fireEvent.click(screen.getByTestId('main-ci-guard-expand'));
     fireEvent.click(screen.getByTestId('main-ci-guard-toggle'));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('main-ci-guard-probe').disabled).toBe(true);
     fireEvent.click(screen.getByTestId('main-ci-guard-probe'));
     fireEvent.change(screen.getByLabelText('Mode'), {
       target: { value: 'draft_pr_and_watch' },
@@ -153,11 +154,11 @@ describe('MainCiGuardSection', () => {
     expect((screen.getByLabelText('Mode') as HTMLSelectElement).value).toBe(
       'draft_pr_and_watch',
     );
-    a.resolve(makeCiGuardStatus({ config: { ...config, enabled: false } }));
+    a.resolve(makeCiGuardStatus({ config: { ...config, enabled: true } }));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
     b.resolve(
       makeCiGuardStatus({
-        config: { ...config, enabled: false, mode: 'draft_pr_and_watch' },
+        config: { ...config, enabled: true, mode: 'draft_pr_and_watch' },
       }),
     );
     p.resolve({

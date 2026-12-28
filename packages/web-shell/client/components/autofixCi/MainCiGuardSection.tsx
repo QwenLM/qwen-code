@@ -482,7 +482,15 @@ export function MainCiGuardSection({
   };
 
   const handleProbe = async () => {
-    if (!actions.probeAutofixCi || probing || !status?.config.enabled) return;
+    const currentConfig = optimisticConfigRef.current ?? status?.config;
+    if (
+      !actions.probeAutofixCi ||
+      probing ||
+      savingRef.current ||
+      !currentConfig?.enabled
+    ) {
+      return;
+    }
     contentVersionRef.current += 1;
     const reloadEpoch = reloadEpochRef.current;
     const contentVersion = contentVersionRef.current;
@@ -595,7 +603,7 @@ export function MainCiGuardSection({
               type="button"
               size="sm"
               variant="outline"
-              disabled={probing || !effectiveConfig.enabled}
+              disabled={probing || saving || !effectiveConfig.enabled}
               data-testid="main-ci-guard-probe"
               className="h-7 px-2 text-xs"
               onClick={() => void handleProbe()}
