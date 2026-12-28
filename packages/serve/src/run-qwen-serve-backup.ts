@@ -5,7 +5,7 @@
  */
 
 import { realpath } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import type {
   GlobalSettingsLayersSnapshot,
   LoadedSettings,
@@ -16,8 +16,9 @@ import { isLoopbackAddress } from './loopback-binds.js';
 interface BackupRuntime {
   core: typeof import('./core-runtime.js');
   globalSettings: GlobalSettingsLayersSnapshot | LoadedSettings | undefined;
-  historyRuntimeBaseDir: string | undefined;
   managedRoot?: string;
+  conversationsRoot: string;
+  openaiLogRoot?: string;
   primarySessionRuntimeBaseDir: string;
   runtimeEffectiveEnv: NodeJS.ProcessEnv;
   boundWorkspace: string;
@@ -26,11 +27,17 @@ interface BackupRuntime {
   warn(message: string): void;
 }
 
-async function canonical(dir: string) {
-  return realpath(dir).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT') throw error;
-    return resolve(dir);
-  });
+async function canonical(dir: string, required = false): Promise<string> {
+  try {
+    return await realpath(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || required)
+      throw error;
+    const parent = dirname(dir);
+    return parent === dir
+      ? resolve(dir)
+      : join(await canonical(parent), basename(dir));
+  }
 }
 
 export function createServeBackups(
@@ -49,21 +56,29 @@ export function createServeBackups(
   return {
     async initialize(input: BackupRuntime) {
       if (scheduler || closing) return;
-      const { core, historyRuntimeBaseDir, globalSettings, warn } = input;
-      if (!historyRuntimeBaseDir || !globalSettings) {
+      const { core, globalSettings, warn } = input;
+      if (!globalSettings) {
         throw new Error('Cannot determine data roots for --backup-config');
       }
+      const sessionRoot = await canonical(input.primarySessionRuntimeBaseDir);
       const roots = {
-        qwenHome: await canonical(core.Storage.getGlobalQwenDir()),
-        runtimeRoot: await canonical(historyRuntimeBaseDir),
-        managedRoot: input.managedRoot,
-        sessionRoot: await canonical(input.primarySessionRuntimeBaseDir),
+        qwenHome: await canonical(core.Storage.getGlobalQwenDir(), true),
+        runtimeRoot: sessionRoot,
+        managedRoot: input.managedRoot
+          ? await canonical(input.managedRoot)
+          : undefined,
+        conversationsRoot: await canonical(input.conversationsRoot),
+        openaiLogRoot: input.openaiLogRoot
+          ? await canonical(input.openaiLogRoot)
+          : undefined,
+        sessionRoot,
         memoryRoot: await canonical(
           core.getMemoryBaseDir(
             input.primarySessionRuntimeBaseDir,
             input.runtimeEffectiveEnv,
             input.boundWorkspace,
           ),
+          true,
         ),
       };
       const { loadOwnerBackupTargets } = await import(
@@ -76,6 +91,9 @@ export function createServeBackups(
         ...input.workspaceInputs.map(({ cwd }) => cwd),
         ...protectedBackupRoots(roots),
       ]);
+      if (targets.some((target) => target.includeSessions)) {
+        roots.sessionRoot = await realpath(roots.sessionRoot);
+      }
       scheduler = createBackupScheduler(
         targets,
         roots,

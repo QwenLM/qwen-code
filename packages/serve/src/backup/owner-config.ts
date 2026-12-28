@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
@@ -40,7 +40,10 @@ const config = z.strictObject({
 });
 
 async function readPrivate(file: string, excluded: readonly string[]) {
-  if (!process.geteuid || (await realpath(file)) !== file) throw new Error();
+  if (!process.geteuid) throw new Error();
+  const parentBefore = await lstat(path.dirname(file));
+  if (!parentBefore.isDirectory() || (await realpath(file)) !== file)
+    throw new Error();
   for (const root of excluded) {
     const resolved = await realpath(root).catch(
       (error: NodeJS.ErrnoException) => {
@@ -55,7 +58,18 @@ async function readPrivate(file: string, excluded: readonly string[]) {
   if (!opened.ok) throw new Error();
   const { handle, stat } = opened;
   try {
+    const [parentAfter, leafAfter, resolved] = await Promise.all([
+      lstat(path.dirname(file)),
+      lstat(file),
+      realpath(file),
+    ]);
     if (
+      parentAfter.dev !== parentBefore.dev ||
+      parentAfter.ino !== parentBefore.ino ||
+      resolved !== file ||
+      !leafAfter.isFile() ||
+      leafAfter.dev !== stat.dev ||
+      leafAfter.ino !== stat.ino ||
       stat.uid !== process.geteuid() ||
       stat.nlink !== 1 ||
       (stat.mode & 0o077) !== 0 ||
@@ -82,17 +96,24 @@ export async function loadOwnerBackupTargets(
   try {
     const data = await readPrivate(absolute.parse(file), excluded);
     const { targets } = config.parse(JSON.parse(data.toString()));
-    // Both private files and directory repositories reject symlinks. Do not
-    // touch another target's mount when loading this target's secrets.
-    const directories = targets.map((target) => target.directory);
+    // Resolve aliases so a symlinked target spelling cannot hide a private file
+    // stored inside that repository.
+    const directories = await Promise.all(
+      targets.map((target) =>
+        realpath(target.directory).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error;
+          return path.resolve(target.directory);
+        }),
+      ),
+    );
     const inRepository = (name: string) =>
       directories.some((root) => isWithinRoot(name, root));
     if (inRepository(file)) throw new Error();
-    return targets.map((target): BackupTarget => {
+    return targets.map((target, index): BackupTarget => {
       const { id, name, intervalMinutes, repositoryId, keyFile } = target;
       return {
         type: target.type,
-        directory: target.directory,
+        directory: directories[index]!,
         id,
         name,
         intervalMinutes,

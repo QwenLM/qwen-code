@@ -209,4 +209,122 @@ describe.skipIf(!process.geteuid)('private owner schedules', () => {
       await expect(bad.loadRecoveryKey()).rejects.toThrow();
     }
   });
+
+  it('pins config repository containment, size cap, key identity and 32-byte length', async () => {
+    const inRepoConfig = join(directory, 'config');
+    await writeFile(
+      inRepoConfig,
+      JSON.stringify({ targets: [target()] }),
+      privateMode,
+    );
+    await expect(loadOwnerBackupTargets(inRepoConfig, [])).rejects.toThrow();
+    await writeFile(
+      file,
+      JSON.stringify({ targets: [target()] }) + ' '.repeat(65537),
+      privateMode,
+    );
+    await expect(loadOwnerBackupTargets(file, [])).rejects.toThrow();
+    await writeFile(
+      file,
+      JSON.stringify({ targets: [{ ...target(), keyFile: file }] }),
+      privateMode,
+    );
+    const [same] = await loadOwnerBackupTargets(file, []);
+    await expect(same.loadRecoveryKey()).rejects.toThrow(/recovery key/);
+    for (const size of [31, 33]) {
+      await writeFile(keyFile, Buffer.alloc(size, 1), privateMode);
+      await writeFile(
+        file,
+        JSON.stringify({ targets: [target()] }),
+        privateMode,
+      );
+      const [badKey] = await loadOwnerBackupTargets(file, []);
+      await expect(badKey.loadRecoveryKey()).rejects.toThrow(
+        /^Cannot read private backup recovery key$/,
+      );
+    }
+  });
+
+  it('rejects empty targets and unknown top-level keys', async () => {
+    for (const body of [
+      { targets: [] },
+      { targets: [target()], extra: true },
+    ]) {
+      await writeFile(file, JSON.stringify(body), privateMode);
+      await expect(loadOwnerBackupTargets(file, [])).rejects.toThrow(
+        /^Invalid or inaccessible private --backup-config file$/,
+      );
+    }
+  });
+
+  it('allows missing excluded roots while excluding private files outside them', async () => {
+    const missing = join(home, 'missing-memories');
+    const [disk] = await loadOwnerBackupTargets(file, [missing]);
+    expect(await disk.loadRecoveryKey()).toHaveLength(32);
+  });
+
+  it('rejects a key inside a repository named through a symlink alias', async () => {
+    const alias = join(base, 'repo-alias');
+    await symlink(directory, alias);
+    const repoKey = join(directory, 'key');
+    await writeFile(repoKey, key, privateMode);
+    await writeFile(
+      file,
+      JSON.stringify({
+        targets: [{ ...target(), directory: alias, keyFile: repoKey }],
+      }),
+      privateMode,
+    );
+    const [loaded] = await loadOwnerBackupTargets(file, []);
+    await expect(loaded.loadRecoveryKey()).rejects.toThrow(
+      /^Cannot read private backup recovery key$/,
+    );
+  });
+
+  it('rejects config and keys in a second workspace and after a memories link retarget', async () => {
+    const ws2 = join(base, 'ws2');
+    await mkdir(ws2);
+    const ws2Config = join(ws2, 'config');
+    await writeFile(
+      ws2Config,
+      JSON.stringify({ targets: [target()] }),
+      privateMode,
+    );
+    await expect(
+      loadOwnerBackupTargets(ws2Config, [home, ws2]),
+    ).rejects.toThrow();
+    const ws2Key = join(ws2, 'key');
+    await writeFile(ws2Key, key, privateMode);
+    await writeFile(
+      file,
+      JSON.stringify({ targets: [{ ...target(), keyFile: ws2Key }] }),
+      privateMode,
+    );
+    const [ws2Target] = await loadOwnerBackupTargets(file, [home, ws2]);
+    await expect(ws2Target.loadRecoveryKey()).rejects.toThrow();
+
+    const link = join(home, 'memories');
+    const oldTarget = join(base, 'old-mem');
+    const newTarget = join(base, 'new-mem');
+    await mkdir(oldTarget);
+    await mkdir(newTarget);
+    await symlink(oldTarget, link);
+    const evilKey = join(newTarget, 'key');
+    await writeFile(evilKey, key, privateMode);
+    await writeFile(
+      file,
+      JSON.stringify({ targets: [{ ...target(), keyFile: evilKey }] }),
+      privateMode,
+    );
+    await rm(link);
+    await symlink(newTarget, link);
+    const excluded = protectedBackupRoots({
+      qwenHome: home,
+      runtimeRoot: home,
+    });
+    const [retargeted] = await loadOwnerBackupTargets(file, excluded);
+    await expect(retargeted.loadRecoveryKey()).rejects.toThrow(
+      /^Cannot read private backup recovery key$/,
+    );
+  });
 });

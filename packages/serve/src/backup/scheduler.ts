@@ -42,11 +42,6 @@ export class BackupScheduler {
     const seen = new Set<string>();
     for (const job of jobs) {
       const { id, name, intervalMinutes } = job;
-      if (seen.has(id)) {
-        this.#states.delete(id);
-        continue;
-      }
-      seen.add(id);
       if (
         typeof id !== 'string' ||
         !/^[a-zA-Z0-9_-]{1,64}$/.test(id) ||
@@ -60,6 +55,11 @@ export class BackupScheduler {
       ) {
         continue;
       }
+      if (seen.has(id)) {
+        this.#states.delete(id);
+        continue;
+      }
+      seen.add(id);
       this.#states.set(id, { job, status: 'idle' });
     }
   }

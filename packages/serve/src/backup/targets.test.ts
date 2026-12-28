@@ -11,7 +11,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DirectoryBackupStorage } from './directory.js';
 import { BackupService } from './engine.js';
 import { streamBackupFiles } from './sources.js';
-import { createBackupScheduler } from './targets.js';
+import { createBackupScheduler, protectedBackupRoots } from './targets.js';
 
 vi.mock(import('./sources.js'), async (original) => ({
   ...(await original()),
@@ -167,4 +167,93 @@ it('isolates a wrong recovery key and rejects overlap with custom roots', async 
     'idle',
   ]);
   expect(streamBackupFiles).toHaveBeenCalledOnce();
+});
+
+it('forwards includeSessions and signal through createStream', async () => {
+  const options = {
+    directory,
+    repositoryId: target.repositoryId,
+    protectedRoots: protectedBackupRoots(roots),
+  };
+  const storage = await DirectoryBackupStorage.create(options);
+  await BackupService.initialize(storage, target.repositoryId, key);
+  const createStream = vi.spyOn(BackupService.prototype, 'createStream');
+  try {
+    const disk = {
+      ...target,
+      type: 'directory' as const,
+      directory,
+      includeSessions: true,
+    };
+    const scheduler = createBackupScheduler([disk], roots);
+    scheduler.start();
+    scheduler.run('local');
+    await vi.waitFor(() => expect(createStream).toHaveBeenCalledOnce());
+    expect(streamBackupFiles).toHaveBeenCalledWith(
+      expect.objectContaining({ includeSessions: true }),
+    );
+    expect(createStream).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        includeSessions: true,
+        protectAgainstLoss: true,
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    await scheduler.close();
+  } finally {
+    createStream.mockRestore();
+  }
+});
+
+it('cancels an in-flight stream through close and warns with Backup cancelled', async () => {
+  const options = {
+    directory,
+    repositoryId: target.repositoryId,
+    protectedRoots: protectedBackupRoots(roots),
+  };
+  const storage = await DirectoryBackupStorage.create(options);
+  await BackupService.initialize(storage, target.repositoryId, key);
+  const warn = vi.fn();
+  const disk = { ...target, type: 'directory' as const, directory };
+  const createStream = vi
+    .spyOn(BackupService.prototype, 'createStream')
+    .mockImplementationOnce(async (_files, options) => {
+      await new Promise<void>((resolve) => {
+        options?.signal?.addEventListener('abort', () => resolve(), {
+          once: true,
+        });
+      });
+      options?.signal?.throwIfAborted();
+      throw new Error('unreachable');
+    });
+  try {
+    const scheduler = createBackupScheduler([disk], roots, warn);
+    scheduler.start();
+    scheduler.run('local');
+    await vi.waitFor(() => expect(createStream).toHaveBeenCalledTimes(1));
+    await scheduler.close();
+    expect(warn).toHaveBeenCalledWith('local', 'Backup cancelled');
+    expect(scheduler.list()[0].status).toBe('failed');
+  } finally {
+    createStream.mockRestore();
+  }
+});
+
+it('protects memories under a distinct memoryRoot from repository overlap', async () => {
+  const memoryRoot = path.join(base, 'memory-base');
+  await mkdir(path.join(memoryRoot, 'memories'), { recursive: true });
+  const protectedList = protectedBackupRoots({
+    qwenHome: roots.qwenHome,
+    runtimeRoot: roots.runtimeRoot,
+    memoryRoot,
+  });
+  expect(protectedList).toContain(path.join(memoryRoot, 'memories'));
+  await expect(
+    DirectoryBackupStorage.open({
+      directory: path.join(memoryRoot, 'memories'),
+      repositoryId: target.repositoryId,
+      protectedRoots: protectedList,
+    }),
+  ).rejects.toThrow(/overlaps/);
 });

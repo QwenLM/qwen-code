@@ -9128,8 +9128,9 @@ async function runQwenServeImpl(
       await backups.initialize({
         core,
         globalSettings: buildRuntimeGlobalLayersSnapshot ?? runtimeBootSettings,
-        historyRuntimeBaseDir,
         managedRoot: deps.managedLocalWeb?.dataDirectory,
+        conversationsRoot: liveConversationWorkspace.rootPath,
+        openaiLogRoot: opts.openaiLoggingDir,
         primarySessionRuntimeBaseDir,
         runtimeEffectiveEnv,
         boundWorkspace,

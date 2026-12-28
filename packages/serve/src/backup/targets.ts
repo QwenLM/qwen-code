@@ -27,6 +27,8 @@ interface BackupRoots {
   managedRoot?: string;
   sessionRoot?: string;
   memoryRoot?: string;
+  conversationsRoot?: string;
+  openaiLogRoot?: string;
 }
 
 export function protectedBackupRoots(roots: BackupRoots): string[] {

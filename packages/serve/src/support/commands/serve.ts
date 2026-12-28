@@ -206,6 +206,20 @@ function primaryWorkspaceArg(
   return Array.isArray(workspace) ? workspace[0] : workspace;
 }
 
+function stripBackupConfigArgs(argv: readonly string[]): string[] {
+  const result: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === '--backup-config') {
+      i++;
+      continue;
+    }
+    if (arg.startsWith('--backup-config=')) continue;
+    result.push(arg);
+  }
+  return result;
+}
+
 export const serveCommand: CommandModule<unknown, ServeArgs> = {
   ...serveCommandMetadata.serve,
   builder: (yargs: Argv) =>
@@ -911,10 +925,10 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
       }) as unknown as Argv<ServeArgs>,
   handler: async (argv) => {
     const backupConfigFile = argv['backup-config'];
-    const launchDeps =
-      backupConfigFile === undefined
-        ? { updateRestartArgv: process.argv.slice(2) }
-        : { backupConfigFile };
+    const launchDeps = {
+      updateRestartArgv: stripBackupConfigArgs(process.argv.slice(2)),
+      ...(backupConfigFile !== undefined ? { backupConfigFile } : {}),
+    };
     if (
       (argv['managed-web-config'] !== undefined || argv.managed) &&
       validateExecutionSandboxSelection(readOperatorSandboxSettings())

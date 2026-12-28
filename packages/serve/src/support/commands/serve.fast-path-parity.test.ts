@@ -288,6 +288,10 @@ describe('serve fast path parity with the yargs command', () => {
       [flag, '--managed', '--managed-only'],
       [flag, '--local-control'],
       [flag, '--experimental-managed-runtime-worker'],
+      [flag, '--managed-web-config=/x'],
+      [flag, '--agent-host-server=http://127.0.0.1:1'],
+      [flag, '--experimental-managed-runtime-url=http://127.0.0.1:1'],
+      [flag, '--join=https://example.invalid/join'],
     ]) {
       expect(() => buildParser().parseSync(args)).toThrow(/backup-config/);
     }

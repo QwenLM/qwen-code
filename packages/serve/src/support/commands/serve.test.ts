@@ -753,11 +753,21 @@ describe('serve rate limit env parsing', () => {
     expect(mockRunQwenServe).not.toHaveBeenCalled();
   });
 
-  it.each(['', '--backup-config=/private/config'])(
+  it.each([
+    ['', undefined],
+    ['--backup-config=/private/config', '/private/config'],
+    ['--backup-config /private/config', '/private/config'],
+  ])(
     'keeps backup paths out of serve options and restart args: %s',
-    async (flag) => {
+    async (flag, expectedFile) => {
       vi.stubEnv('QWEN_BACKUP_CONFIG', '/ignored');
+      const savedArgv = process.argv;
       try {
+        process.argv = [
+          ...savedArgv.slice(0, 2),
+          'serve',
+          ...flag.split(' ').filter(Boolean),
+        ];
         mockRunQwenServe.mockResolvedValueOnce({
           url: 'http://127.0.0.1:4170/',
           webShellMounted: false,
@@ -765,12 +775,12 @@ describe('serve rate limit env parsing', () => {
         await startServeHandlerWithArgs(`--no-web ${flag}`);
         const [options, deps] = mockRunQwenServe.mock.calls.at(-1)!;
         expect(JSON.stringify(options)).not.toContain('/private/config');
-        expect(deps).toEqual(
-          flag
-            ? { backupConfigFile: '/private/config' }
-            : { updateRestartArgv: process.argv.slice(2) },
-        );
+        expect(deps).toEqual({
+          updateRestartArgv: ['serve'],
+          ...(expectedFile ? { backupConfigFile: expectedFile } : {}),
+        });
       } finally {
+        process.argv = savedArgv;
         vi.unstubAllEnvs();
       }
     },

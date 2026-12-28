@@ -167,6 +167,9 @@ it('rejects duplicate ids, paths in public metadata and unsafe timer delays', ()
   for (const patch of [
     { id: '../home' },
     { name: '/private' },
+    { name: ' ' },
+    { id: 'x'.repeat(65) },
+    { name: 'n'.repeat(81) },
     { intervalMinutes: 0 },
     { intervalMinutes: 36000 },
     { intervalMinutes: 1.2 },
@@ -174,4 +177,29 @@ it('rejects duplicate ids, paths in public metadata and unsafe timer delays', ()
     const scheduler = new BackupScheduler([{ ...job, ...patch }, healthy]);
     expect(scheduler.list().map(({ id }) => id)).toEqual(['b']);
   }
+  for (const malformed of [
+    { ...job, id: 1 },
+    { ...job, name: 1 },
+    { ...job, type: 'oss' },
+  ]) {
+    const scheduler = new BackupScheduler([
+      malformed as never,
+      {
+        id: job.id,
+        name: job.name,
+        type: job.type,
+        intervalMinutes: 1,
+        run: job.run,
+      },
+    ]);
+    expect(scheduler.list().map(({ id }) => id)).toEqual([job.id]);
+  }
+});
+
+it('keeps a valid job after an invalid same-id job and handles unknown run ids', async () => {
+  const badFirst = new BackupScheduler([{ ...job, name: '/bad' }, job]);
+  expect(badFirst.list().map(({ id }) => id)).toEqual([job.id]);
+  badFirst.start();
+  expect(badFirst.run('missing')).toBe('unknown');
+  await badFirst.close();
 });
