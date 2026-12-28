@@ -8,10 +8,26 @@ import type {
   LifecycleNotifications,
   LifecycleRequests,
 } from './families/lifecycle.js';
+import type {
+  TurnControlNotifications,
+  TurnControlRequests,
+  TurnControlRequestsToDaemon,
+} from './families/turn-control.js';
+import type * as methods from './methods.js';
 
-// A name is missing here until its family has types; `methods.ts` has them all.
-export type DaemonToChildRequests = LifecycleRequests;
-export type ChildToDaemonNotifications = LifecycleNotifications;
+type Names<T> = T extends string ? T : T[keyof T];
+
+/** Every private method and notification name of the protocol. */
+export type MethodName = Names<(typeof methods)[keyof typeof methods]>;
+
+// A name is missing here until its family has types.
+export interface DaemonToChildRequests
+  extends LifecycleRequests,
+    TurnControlRequests {}
+export type ChildToDaemonRequests = TurnControlRequestsToDaemon;
+export interface ChildToDaemonNotifications
+  extends LifecycleNotifications,
+    TurnControlNotifications {}
 
 export type ParamsOf<Map, M extends keyof Map> = Map[M] extends {
   params: infer P;
