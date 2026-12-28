@@ -82,10 +82,32 @@ describe('blockReadsOutsideWorkingDirectories settings merging', () => {
       true,
       new Set(),
     );
+    const workspaceOverridesUser = new LoadedSettings(
+      { path: '/sys', settings: {}, originalSettings: {} },
+      { path: '/sys-defaults', settings: {}, originalSettings: {} },
+      {
+        path: '/user',
+        settings: { tools: { approvalMode: ApprovalMode.DEFAULT } },
+        originalSettings: { tools: { approvalMode: ApprovalMode.DEFAULT } },
+      },
+      {
+        path: '/ws',
+        settings: { tools: { approvalMode: ApprovalMode.AUTO } },
+        originalSettings: { tools: { approvalMode: ApprovalMode.AUTO } },
+      },
+      true,
+      new Set(),
+    );
 
     expect(isWorkspaceOnlyApprovalMode(workspaceOnly.merged)).toBe(true);
     expect(isWorkspaceOnlyApprovalMode({ ...workspaceOnly.merged })).toBe(true);
     expect(isWorkspaceOnlyApprovalMode(operatorSet.merged)).toBe(false);
+    expect(workspaceOverridesUser.merged.tools?.approvalMode).toBe(
+      ApprovalMode.AUTO,
+    );
+    expect(isWorkspaceOnlyApprovalMode(workspaceOverridesUser.merged)).toBe(
+      true,
+    );
     expect(
       isWorkspaceOnlyApprovalMode({
         tools: { approvalMode: ApprovalMode.AUTO },

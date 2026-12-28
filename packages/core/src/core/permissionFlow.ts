@@ -184,19 +184,9 @@ export interface PermissionFlowResult {
  *   in the tool's getDefaultPermission implementation).
  */
 function resolveLspReadPath(
-  toolParams: Record<string, unknown>,
+  raw: string,
   targetDir: string,
 ): string | undefined {
-  const callHierarchyItem = toolParams['callHierarchyItem'] as
-    | { uri?: unknown }
-    | undefined;
-  const raw =
-    typeof toolParams['filePath'] === 'string' && toolParams['filePath']
-      ? toolParams['filePath']
-      : typeof callHierarchyItem?.uri === 'string' && callHierarchyItem.uri
-        ? callHierarchyItem.uri
-        : undefined;
-  if (!raw) return undefined;
   if (raw.startsWith('file://')) {
     try {
       return fileURLToPath(raw);
@@ -208,6 +198,22 @@ function resolveLspReadPath(
     return raw;
   }
   return raw.includes('://') ? undefined : resolvePath(targetDir, raw);
+}
+
+function resolveLspReadPaths(
+  toolParams: Record<string, unknown>,
+  targetDir: string,
+): string[] {
+  const callHierarchyItem = toolParams['callHierarchyItem'] as
+    | { uri?: unknown }
+    | undefined;
+  const paths: string[] = [];
+  for (const raw of [toolParams['filePath'], callHierarchyItem?.uri]) {
+    if (typeof raw !== 'string' || !raw) continue;
+    const resolved = resolveLspReadPath(raw, targetDir);
+    if (resolved) paths.push(resolved);
+  }
+  return paths;
 }
 
 export async function evaluatePermissionFlow(
@@ -243,18 +249,21 @@ export async function evaluatePermissionFlow(
     invocation.permissionAliases,
     invocation.mcpIdentity,
   );
-  const readPath =
+  const readPaths =
     readTool && !invocation.mcpIdentity
       ? pmCtx.filePath
+        ? [pmCtx.filePath]
+        : []
       : toolName === ToolNames.LSP && !invocation.mcpIdentity
-        ? resolveLspReadPath(matchParams, targetDir)
-        : undefined;
+        ? resolveLspReadPaths(matchParams, targetDir)
+        : [];
   // Check the canonical target even when the host supplies file IO or a tool
   // would allow the lexical path. No rule or approval mode can lift this block.
   if (
     config.blockReadsOutsideWorkingDirectories &&
-    readPath &&
-    getFileReadDefaultPermission(config, readPath) !== 'allow'
+    readPaths.some(
+      (readPath) => getFileReadDefaultPermission(config, readPath) !== 'allow',
+    )
   ) {
     return {
       defaultPermission,
@@ -287,9 +296,8 @@ export async function evaluatePermissionFlow(
   const finalPermission = isUnattendedCommandWrite ? 'ask' : ruled;
   const requiresUserInteraction =
     invocation.requiresUserInteraction?.() === true ||
-    (!!readPath &&
-      config.getApprovalMode?.() !== ApprovalMode.YOLO &&
-      isNetworkReadPath(readPath));
+    (config.getApprovalMode?.() !== ApprovalMode.YOLO &&
+      readPaths.some((readPath) => isNetworkReadPath(readPath)));
   const effectivePermission =
     requiresUserInteraction && finalPermission !== 'deny'
       ? 'ask'

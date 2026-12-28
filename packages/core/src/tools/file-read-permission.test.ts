@@ -200,6 +200,14 @@ describe('blockReadsOutsideWorkingDirectories', () => {
       (
         await check(ToolNames.LSP, {
           filePath: path.join(layout.workspace, 'src.ts'),
+          callHierarchyItem: { uri: pathToFileURL(layout.secretFile).href },
+        })
+      ).finalPermission,
+    ).toBe('deny');
+    expect(
+      (
+        await check(ToolNames.LSP, {
+          filePath: path.join(layout.workspace, 'src.ts'),
         })
       ).finalPermission,
     ).toBe('allow');
@@ -225,6 +233,16 @@ describe('blockReadsOutsideWorkingDirectories', () => {
       fs.symlinkSync(layout.secretFile, link);
       const result = await check(ToolNames.READ_FILE, { file_path: link });
       expect(result.finalPermission).toBe('deny');
+    },
+  );
+
+  it.skipIf(skipOnWindows)(
+    'detects resolved POSIX /net spellings as network paths',
+    () => {
+      expect(isNetworkReadPath('//net/fileserver/share/report.txt')).toBe(true);
+      expect(isNetworkReadPath('/tmp/../net/fileserver/share/report.txt')).toBe(
+        true,
+      );
     },
   );
 });

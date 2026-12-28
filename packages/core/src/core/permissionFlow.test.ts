@@ -354,6 +354,40 @@ describe('evaluatePermissionFlow', () => {
     },
   );
 
+  it.skipIf(process.platform === 'win32')(
+    'prompts for resolved /net spellings and LSP item targets',
+    async () => {
+      const config = mockConfig({
+        getApprovalMode: () => ApprovalMode.AUTO,
+        getPermissionManager: vi.fn().mockReturnValue(mockPm('allow')),
+      });
+      for (const filePath of [
+        '//net/host/share/file',
+        '/tmp/../net/host/share/file',
+      ]) {
+        const result = await evaluatePermissionFlow(
+          config,
+          mockInvocation(),
+          ToolNames.READ_FILE,
+          { file_path: filePath },
+        );
+        expect(result.finalPermission).toBe('ask');
+        expect(result.requiresUserInteraction).toBe(true);
+      }
+      const lsp = await evaluatePermissionFlow(
+        config,
+        mockInvocation(),
+        ToolNames.LSP,
+        {
+          filePath: '/tmp/workspace/src.ts',
+          callHierarchyItem: { uri: 'file:///net/host/share/file' },
+        },
+      );
+      expect(lsp.finalPermission).toBe('ask');
+      expect(lsp.requiresUserInteraction).toBe(true);
+    },
+  );
+
   it('passes caller cancellation to intrinsic permission evaluation', async () => {
     const invocation = mockInvocation();
     const controller = new AbortController();

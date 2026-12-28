@@ -68,6 +68,9 @@ export function isNetworkReadPath(filePath: string): boolean {
   }
   let current = path.resolve(filePath);
   for (let hop = 0; hop < 40; hop++) {
+    if (isNetworkPathSpelling(current)) {
+      return true;
+    }
     const next = followFirstLocalSymlink(current);
     if (next === null) {
       return false;

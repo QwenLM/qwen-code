@@ -743,8 +743,8 @@ const workspaceOnlyApprovalModeTools = new WeakSet<
 >();
 
 /**
- * True when `tools.approvalMode` in a merged Settings object came solely from
- * Workspace scope (not from User, System, or SystemDefaults).
+ * True when `tools.approvalMode` in a merged Settings object was supplied by
+ * Workspace scope and not overridden by System scope.
  */
 export function isWorkspaceOnlyApprovalMode(settings: Settings): boolean {
   return (
@@ -907,11 +907,8 @@ function mergeSettings(
       catalogRefresh: operatorCatalogRefresh,
     } as Settings['model'];
   }
-  const hasOperatorApprovalMode = [systemDefaults, user, system].some(
-    (scope) => scope.tools?.approvalMode !== undefined,
-  );
   if (
-    !hasOperatorApprovalMode &&
+    system.tools?.approvalMode === undefined &&
     safeWorkspace.tools?.approvalMode !== undefined &&
     merged.tools &&
     typeof merged.tools === 'object'
