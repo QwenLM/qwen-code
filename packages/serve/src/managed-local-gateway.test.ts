@@ -12,7 +12,14 @@ import {
   type ServerResponse,
 } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Duplex } from 'node:stream';
@@ -427,6 +434,30 @@ describe('managed-local pure gateway', () => {
     expect(readDaemonDiscoveries(discoveryDir).entries).toEqual([]);
   });
 
+  it('honors QWEN_DAEMON_LOG_FILE=off in managed-only mode', async () => {
+    vi.stubEnv('QWEN_DAEMON_LOG_FILE', 'off');
+    gateway = await startGateway();
+    expect((await authedFetch('/capabilities')).status).toBe(200);
+    const discovery = readDaemonDiscoveries(discoveryDir).entries.find(
+      (entry) => entry.record.port === gateway!.port,
+    )?.record;
+    expect(discovery?.logPath).toBe(path.join(dataDir, 'logs', 'server.log'));
+    expect(discovery?.auditLogPath).toBeUndefined();
+    for (const targetPath of ['/daemon/audit', '/daemon/audit?alerts=1']) {
+      const res = await authedFetch(targetPath);
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({ error: 'audit_disabled' });
+    }
+    await gateway.close();
+    gateway = undefined;
+    await expect(
+      stat(path.join(dataDir, 'logs', 'audit.log')),
+    ).rejects.toThrow();
+    await expect(
+      stat(path.join(dataDir, 'logs', 'server.log')),
+    ).resolves.toBeDefined();
+  });
+
   it('records access history and WebSocket decisions for the managed-only gateway', async () => {
     gateway = await startGateway({
       allowOrigins: ['https://allowed.example'],
@@ -458,6 +489,25 @@ describe('managed-local pure gateway', () => {
       },
     });
     expect(unknownUpgrade.status).toBe(404);
+
+    const noTicketUpgrade = await sendRawUpgrade({
+      protocol: 'http',
+      port: gateway.port,
+      targetPath: '/acp',
+      headers: { Host: `127.0.0.1:${gateway.port}` },
+    });
+    expect(noTicketUpgrade.status).toBe(404);
+
+    const proxiedCreate = await authedFetch(
+      '/api/agent/web-shell/v1/sessions/create',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      },
+    );
+    expect(proxiedCreate.status).toBeGreaterThanOrEqual(200);
+    expect(proxiedCreate.status).toBeLessThan(500);
 
     const badOriginUpgrade = await sendRawUpgrade({
       protocol: 'http',
@@ -506,7 +556,13 @@ describe('managed-local pure gateway', () => {
           }),
           expect.objectContaining({
             transport: 'websocket',
-            route: 'unknown',
+            route: '/managed/acp',
+            status: 404,
+            outcome: 'rejected',
+          }),
+          expect.objectContaining({
+            transport: 'websocket',
+            route: '/acp',
             status: 404,
             outcome: 'rejected',
           }),
@@ -515,6 +571,10 @@ describe('managed-local pure gateway', () => {
             route: '/acp',
             status: 403,
             outcome: 'rejected',
+          }),
+          expect.objectContaining({
+            route: '/api/agent/*',
+            auth: 'bearer',
           }),
         ]),
       );

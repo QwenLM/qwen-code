@@ -58,10 +58,14 @@ export function classifyUpgradeAuditRoute(rawUrl: string | undefined): string {
   if (pathname === '/managed/acp') return '/managed/acp';
   if (/^\/api\/agent\/web-shell\/v1\/sessions\/[^/]+\/terminal$/.test(pathname))
     return '/api/agent/web-shell/v1/sessions/:session/terminal';
-  if (/^\/(?:workspaces?)\/[^/]+\/acp$/.test(pathname))
+  if (/^\/workspaces\/[^/]+\/acp\/?$/.test(pathname))
     return '/workspaces/:workspace/acp';
+  if (/^\/workspaces\/[^/]+\/voice\/stream\/?$/.test(pathname))
+    return '/workspaces/:workspace/voice/stream';
+  if (pathname === '/voice/stream') return '/voice/stream';
+  if (pathname === '/live/web' || pathname === '/live/host') return pathname;
   if (pathname === '/cdp') return '/cdp';
-  return 'upgrade';
+  return 'unknown';
 }
 
 export function pendingUpgradeAudit(
@@ -145,7 +149,17 @@ export function installAccessAuditMiddleware(
       res.off('finish', finish);
       res.off('close', finish);
       const status = res.headersSent ? res.statusCode : undefined;
-      if (method === 'GET' && path === '/health' && status === 200) return;
+      const isHealthProbe =
+        (method === 'GET' || method === 'HEAD') &&
+        (path === '/health' || path === '/health/');
+      if (isHealthProbe && status === 200) return;
+      if (
+        method === 'POST' &&
+        path.endsWith('/heartbeat') &&
+        status !== undefined &&
+        status < 400
+      )
+        return;
       if (
         (method === 'GET' || method === 'HEAD') &&
         (path.startsWith('/assets/') || path === '/favicon.ico') &&
@@ -165,9 +179,11 @@ export function installAccessAuditMiddleware(
                   path,
                 )
               ? path
-              : path.startsWith('/managed/')
-                ? '/managed/*'
-                : 'unmatched';
+              : path.startsWith('/api/agent/') || path.startsWith('/v1/agents/')
+                ? '/api/agent/*'
+                : path.startsWith('/managed/')
+                  ? '/managed/*'
+                  : 'unmatched';
       const serverCloseReason = closeOverrides.get(res);
       const interrupted =
         !res.writableFinished || serverCloseReason !== undefined;

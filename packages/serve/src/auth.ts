@@ -614,9 +614,10 @@ export function bearerAuth(
     }
     // Unauthenticated liveness probes on /health are expected on deployments
     // that gate the daemon with OAuth; keep them out of the probe-spike signal.
+    const originalPath = (req.originalUrl ?? req.url ?? '').split('?', 1)[0];
     const isHealthProbe =
       (req.method === 'GET' || req.method === 'HEAD') &&
-      (req.path === '/health' || req.path === '/health/');
+      (originalPath === '/health' || originalPath === '/health/');
     const recordRejection = () => {
       if (!isHealthProbe) {
         credentials.recordAuthRejection?.(listener);

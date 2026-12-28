@@ -13750,7 +13750,6 @@ describe('runQwenServe runtime startup failures', () => {
       const auditPath = readDaemonDiscoveries().entries.find(
         (entry) => entry.record.port === Number(new URL(handle.url).port),
       )?.record.auditLogPath;
-      expect(auditPath).toBeDefined();
       await vi.waitFor(() =>
         expect(fs.readFileSync(auditPath!, 'utf8')).toContain(
           '"route":"/acp","status":503,"outcome":"error"',
@@ -13888,6 +13887,7 @@ describe('runQwenServe runtime startup failures', () => {
     try {
       // Start both probes before awaiting anything so both are parked while
       // the boot is gated.
+      const startedAt = new Date().toISOString();
       const first = probeAcpUpgradeWireResponse(handle);
       const second = probeAcpUpgradeWireResponse(handle);
       await bootStarted;
@@ -13904,13 +13904,19 @@ describe('runQwenServe runtime startup failures', () => {
       const auditPath = readDaemonDiscoveries().entries.find(
         (entry) => entry.record.port === Number(new URL(handle.url).port),
       )?.record.auditLogPath;
-      expect(auditPath).toBeDefined();
       await vi.waitFor(() => {
-        const content = fs.readFileSync(auditPath!, 'utf8');
-        expect(content).not.toContain('"route":"pre-transport"');
-        expect(
-          content.match(/"route":"\/acp"[^}]*"outcome":"opened"/g),
-        ).toHaveLength(2);
+        const records = fs
+          .readFileSync(auditPath!, 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line))
+          .filter((r) => r.timestamp >= startedAt);
+        const matching = (outcome: string) =>
+          records.filter((r) => r.route === '/acp' && r.outcome === outcome);
+        expect(matching('opened')).toHaveLength(2);
+        const closed = matching('closed');
+        expect(closed).toHaveLength(2);
+        expect(closed.every((r) => r.auth === 'bearer')).toBe(true);
       });
     } finally {
       await handle.close();

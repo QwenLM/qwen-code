@@ -29,7 +29,6 @@ export function isLocalAuditTarget(baseUrl: string) {
 }
 
 export function InboxAuditAlerts() {
-  const { t } = useI18n();
   const { baseUrl, token, client } = useWorkspace();
   const [alerts, setAlerts] = useState<AuditAlert[]>();
   const [failed, setFailed] = useState(false);
@@ -56,47 +55,57 @@ export function InboxAuditAlerts() {
       });
     return () => controller.abort();
   }, [baseUrl, token, client]);
-  if (failed) {
-    return (
-      <div role="status" className="text-xs text-muted-foreground">
-        {t('daemon.audit.alertsFailed')}
-      </div>
-    );
-  }
-  return <DaemonAuditAlerts alerts={alerts} />;
+  return <DaemonAuditAlerts alerts={alerts} failed={failed} />;
 }
 
-export function DaemonAuditAlerts({ alerts }: { alerts?: AuditAlert[] }) {
+export function DaemonAuditAlerts({
+  alerts,
+  failed = false,
+}: {
+  alerts?: AuditAlert[];
+  failed?: boolean;
+}) {
   const { t, language } = useI18n();
-  if (!alerts?.length) return null;
   return (
-    <aside
-      role="status"
-      aria-label={t('daemon.audit.alerts')}
-      className="max-h-36 shrink-0 overflow-auto rounded-md bg-muted p-2 text-xs"
-    >
-      <strong>
-        {t('daemon.audit.alerts')} ({alerts.length})
-      </strong>
-      <ul>
-        {alerts.map((alert, index) => (
-          <li key={index} className="flex flex-wrap gap-x-2 py-0.5">
-            <span>
-              {t(
-                alert.kind === 'new_remote'
-                  ? 'daemon.audit.newRemote'
-                  : 'daemon.audit.failures',
-              )}
-            </span>
-            <bdi dir="ltr" className="break-all font-mono">
-              {alert.sourceIp}
-            </bdi>
-            <time className="text-muted-foreground" dateTime={alert.timestamp}>
-              {new Date(alert.timestamp).toLocaleString(language)}
-            </time>
-          </li>
-        ))}
-      </ul>
-    </aside>
+    <div aria-live="polite" aria-atomic="true">
+      {failed ? (
+        <div role="status" className="text-xs text-muted-foreground">
+          {t('daemon.audit.alertsFailed')}
+        </div>
+      ) : alerts?.length ? (
+        <aside
+          role="status"
+          aria-label={t('daemon.audit.alerts')}
+          tabIndex={0}
+          className="max-h-36 shrink-0 overflow-auto rounded-md bg-muted p-2 text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          <strong>
+            {t('daemon.audit.alerts')} ({alerts.length})
+          </strong>
+          <ul>
+            {alerts.map((alert, index) => (
+              <li key={index} className="flex flex-wrap gap-x-2 py-0.5">
+                <span>
+                  {t(
+                    alert.kind === 'new_remote'
+                      ? 'daemon.audit.newRemote'
+                      : 'daemon.audit.failures',
+                  )}
+                </span>
+                <bdi dir="ltr" className="break-all font-mono">
+                  {alert.sourceIp}
+                </bdi>
+                <time
+                  className="text-muted-foreground"
+                  dateTime={alert.timestamp}
+                >
+                  {new Date(alert.timestamp).toLocaleString(language)}
+                </time>
+              </li>
+            ))}
+          </ul>
+        </aside>
+      ) : null}
+    </div>
   );
 }

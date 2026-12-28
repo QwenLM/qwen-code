@@ -1055,6 +1055,7 @@ export function registerSseEventsRoutes(
         // the FIN lingers anyway.
         try {
           if (!evictionFrameFailed) {
+            markAccessAuditClose(res, closeReason ?? 'writer_idle_timeout');
             if (!res.writableEnded) res.end();
             const forceCloseTimer = setTimeout(() => {
               forceCloseSseResponse(res, closeReason ?? 'writer_idle_timeout');

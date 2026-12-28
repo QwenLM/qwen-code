@@ -7,6 +7,7 @@
 import { request as httpRequest } from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
+import { createWsCloseCodeWatcher } from './server/ws-close-frame.js';
 import type { WsAudit } from './server/ws-audit.js';
 import express from 'express';
 import type { Application, ErrorRequestHandler } from 'express';
@@ -162,10 +163,12 @@ function forwardManagedWebSocketUpgrade(
   });
   let clientGone = false;
   let upgradedSocket: Duplex | undefined;
+  let peerCloseReason: string | undefined;
   const markClientGone = (reason?: string): void => {
     if (clientGone) return;
     clientGone = true;
-    if (reason) audit?.close(reason);
+    const resolvedReason = peerCloseReason ?? reason;
+    if (resolvedReason) audit?.close(resolvedReason);
     else audit?.close();
     upstream.destroy();
     upgradedSocket?.destroy();
@@ -201,7 +204,15 @@ function forwardManagedWebSocketUpgrade(
     }
     if (upstreamHead.length > 0) socket.write(upstreamHead);
     if (head.length > 0) upstreamSocket.write(head);
-    upstreamSocket.on('error', () => socket.destroy());
+    const watchCloseCode = (code: number) => {
+      peerCloseReason = `ws_${code}`;
+    };
+    socket.on('data', createWsCloseCodeWatcher(watchCloseCode));
+    upstreamSocket.on('data', createWsCloseCodeWatcher(watchCloseCode));
+    upstreamSocket.on('error', () => {
+      if (!clientGone) audit?.close(peerCloseReason ?? 'upstream_error');
+      socket.destroy();
+    });
     upstreamSocket.pipe(socket);
     socket.pipe(upstreamSocket);
     // After the 101 Node detaches the socket from the ClientRequest, so the
@@ -211,7 +222,10 @@ function forwardManagedWebSocketUpgrade(
     // neither side leaks.
     socket.once('close', () => upstreamSocket.destroy());
     socket.once('end', () => upstreamSocket.destroy());
-    upstreamSocket.once('close', () => socket.destroy());
+    upstreamSocket.once('close', () => {
+      if (!clientGone) audit?.close(peerCloseReason ?? 'upstream_error');
+      socket.destroy();
+    });
   });
   upstream.on('response', (res) => {
     if (clientGone) {

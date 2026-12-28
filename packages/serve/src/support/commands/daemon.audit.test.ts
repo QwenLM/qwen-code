@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
 import { writeDaemonDiscovery } from '../../daemon-discovery.js';
+import { accessAuditPathForDaemonLog } from '../../server/audit-sink.js';
 import { daemonCommand } from './daemon.js';
 
 function run(...args: string[]) {
@@ -87,16 +88,17 @@ describe('qwen daemon audit', () => {
 
   it('accepts a fallback run audit path under the stable audits directory', async () => {
     const daemonDir = path.join(dir, 'daemon');
-    const logPath = path.join(daemonDir, 'runs', 'run-abc', 'daemon.log');
-    const fallbackAudit = path.join(
+    const logPath = path.join(
       daemonDir,
-      'audits',
-      'run-abc',
-      'audit.log',
+      'runs',
+      'run-22222222222222222222222222222222',
+      'daemon.log',
     );
-    await fs.mkdir(path.dirname(fallbackAudit), { recursive: true });
-    await fs.writeFile(fallbackAudit, '{"fallback":true}\n');
-    register(4170, fallbackAudit, logPath);
+    const fallbackAudit = accessAuditPathForDaemonLog(logPath);
+    expect(fallbackAudit).toBeDefined();
+    await fs.mkdir(path.dirname(fallbackAudit!), { recursive: true });
+    await fs.writeFile(fallbackAudit!, '{"fallback":true}\n');
+    register(4170, fallbackAudit!, logPath);
     await run();
     expect(output).toBe('{"fallback":true}\n');
   });

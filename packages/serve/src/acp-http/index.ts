@@ -33,7 +33,10 @@ import {
 } from '../sse-occupancy.js';
 import type { WorkspaceFileSystemFactory } from '../fs/index.js';
 import { resolveAcpHttpEnabled } from '../acp-http-enabled.js';
-import type { AccessAuditSink } from '../server/access-audit.js';
+import {
+  classifyUpgradeAuditRoute,
+  type AccessAuditSink,
+} from '../server/access-audit.js';
 import { startWsAudit, type WsAudit } from '../server/ws-audit.js';
 import type { DeviceFlowRegistry } from '../auth/device-flow.js';
 import type { AuthenticatedBrowserSession } from '../remote-oauth/types.js';
@@ -1719,17 +1722,7 @@ export function mountAcpHttp(
       const audit = startWsAudit(
         opts.accessAudit,
         req,
-        isPluralAcpShape
-          ? '/workspaces/:workspace/acp'
-          : isPluralVoiceShape
-            ? '/workspaces/:workspace/voice/stream'
-            : managedTerminalUpgrade
-              ? rawPath === '/managed/acp'
-                ? '/managed/acp'
-                : '/api/agent/web-shell/v1/sessions/:session/terminal'
-              : isCdpPath
-                ? CDP_PATH
-                : (extraRoute?.path ?? (rawPath === path ? path : 'unknown')),
+        classifyUpgradeAuditRoute(req.url),
       );
       if (
         rawPath !== path &&

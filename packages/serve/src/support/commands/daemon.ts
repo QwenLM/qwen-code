@@ -50,6 +50,7 @@ import {
 } from '../../daemon-discovery.js';
 import { isFullyQualifiedPath } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { isLoopbackBind } from '../../loopback-binds.js';
+import { accessAuditPathForDaemonLog } from '../../server/audit-sink.js';
 import {
   ignoreBrokenPipe,
   writeStderrLine,
@@ -681,18 +682,8 @@ function auditLogPathFor({
     path.normalize(logPath) !== logPath
   )
     return undefined;
-  const logDirectory = path.dirname(logPath);
-  const expected = path.join(logDirectory, 'audit.log');
-  const runName = path.basename(logDirectory);
-  const parent = path.dirname(logDirectory);
-  const expectedFallback =
-    path.basename(parent) === 'runs' && runName.startsWith('run-')
-      ? path.join(path.dirname(parent), 'audits', runName, 'audit.log')
-      : undefined;
-  return auditLogPath === expected ||
-    (expectedFallback !== undefined && auditLogPath === expectedFallback)
-    ? auditLogPath
-    : undefined;
+  const expected = accessAuditPathForDaemonLog(logPath);
+  return expected && auditLogPath === expected ? auditLogPath : undefined;
 }
 
 async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {

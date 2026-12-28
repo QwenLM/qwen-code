@@ -38,7 +38,7 @@ it('requires five failures per remote address within one minute, resets on succe
   };
   failures(0, 4);
   failures(61, 4);
-  a.observe({ ...failure, sourceIp: '10.0.0.2' });
+  a.observe({ ...failure, sourceIp: '10.0.1.2' });
   expect(a.alerts).toEqual([]);
   const success = { ...failure, auth: 'bearer', outcome: 'allowed' } as const;
   a.observe(success);
@@ -94,9 +94,35 @@ it('ignores local and unauthenticated traffic and limits alert history', () => {
   a.observe({ ...success, auth: 'none' });
   expect(a.alerts).toEqual([]);
   for (let i = 1; i <= 21; i++)
-    a.observe({ ...success, sourceIp: `10.0.0.${i}` });
+    a.observe({ ...success, sourceIp: `10.0.${i}.1` });
   expect(a.alerts).toHaveLength(20);
-  expect(a.alerts[0].sourceIp).toBe('10.0.0.21');
+  expect(a.alerts[0].sourceIp).toBe('10.0.21.1');
+});
+
+it('aggregates failures by IPv6 /64 and IPv4 /24 prefixes', () => {
+  const activity = new AuditActivity();
+  for (let i = 1; i <= 5; i++) {
+    activity.observe({
+      ...failure,
+      sourceIp: `2001:db8:1:2::${i}`,
+      requestId: `v6-${i}`,
+    });
+  }
+  expect(activity.alerts).toHaveLength(1);
+  expect(activity.alerts[0]).toMatchObject({
+    kind: 'auth_failures',
+    sourceIp: '2001:db8:1:2::5',
+  });
+  const ipv4 = new AuditActivity();
+  for (let i = 1; i <= 5; i++) {
+    ipv4.observe({
+      ...failure,
+      sourceIp: `203.0.113.${i}`,
+      requestId: `v4-${i}`,
+    });
+  }
+  expect(ipv4.alerts).toHaveLength(1);
+  expect(ipv4.alerts[0]).toMatchObject({ kind: 'auth_failures' });
 });
 
 it('tracks a live SSE until disconnect even after history rolls over', async () => {

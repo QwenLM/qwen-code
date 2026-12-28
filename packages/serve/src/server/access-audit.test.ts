@@ -149,6 +149,71 @@ describe('front-door access audit', () => {
     }
   });
 
+  it('classifies mounted health probes by original pathname for secondary listeners', async () => {
+    const app = express();
+    const events: AccessAuditRecord[] = [];
+    const sink = auditSink(events);
+    app.use((req, _res, next) => {
+      Object.defineProperty(req.socket, 'remoteAddress', {
+        value: '203.0.113.10',
+        configurable: true,
+      });
+      next();
+    });
+    installAccessAuditMiddleware(app, sink);
+    app.use('/health', bearerAuth('valid'));
+    for (let i = 0; i < 5; i++) {
+      await request(app).get('/health?probe=1').expect(401);
+    }
+    expect(events).toHaveLength(5);
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          sourceIp: '203.0.113.10',
+          status: 401,
+          auth: 'none',
+          outcome: 'rejected',
+        }),
+      ]),
+    );
+    expect(sink.activity.alerts).toEqual([]);
+  });
+
+  it('exempts successful liveness traffic but keeps rejected probes', async () => {
+    const app = express();
+    const events: AccessAuditRecord[] = [];
+    installAccessAuditMiddleware(app, auditSink(events));
+    app.use(bearerAuth('valid'));
+    app.get('/health', (_req, res) => res.json({ status: 'ok' }));
+    app.post('/session/:id/heartbeat', (_req, res) => res.send('ok'));
+    await request(app)
+      .get('/health')
+      .auth('valid', { type: 'bearer' })
+      .expect(200);
+    await request(app)
+      .head('/health')
+      .auth('valid', { type: 'bearer' })
+      .expect(200);
+    await request(app)
+      .get('/health/')
+      .auth('valid', { type: 'bearer' })
+      .expect(200);
+    await request(app)
+      .post('/session/x/heartbeat')
+      .auth('valid', { type: 'bearer' })
+      .expect(200);
+    expect(events).toEqual([]);
+    await request(app).post('/session/x/heartbeat').expect(401);
+    expect(events).toMatchObject([
+      {
+        method: 'POST',
+        status: 401,
+        auth: 'rejected',
+        outcome: 'rejected',
+      },
+    ]);
+  });
+
   it('marks verified browser cookie requests and CSRF rejections without counting auth failures', async () => {
     const app = express();
     const events: AccessAuditRecord[] = [];
@@ -212,6 +277,9 @@ describe('front-door access audit', () => {
       '10.0.0.4',
       '/api/agent/web-shell/v1/sessions/private-id/terminal',
     )(503);
+    pendingUpgradeAudit(sink, '10.0.0.6', '/workspaces/ws1/voice/stream')(503);
+    pendingUpgradeAudit(sink, '10.0.0.7', '/live/web?key=private')(503);
+    pendingUpgradeAudit(sink, '10.0.0.8', '/workspaces/ws1/acp')(503);
     pendingUpgradeAudit(sink, '10.0.0.5', '/junk?key=private')(503);
     expect(events).toMatchObject([
       {
@@ -231,7 +299,13 @@ describe('front-door access audit', () => {
         route: '/api/agent/web-shell/v1/sessions/:session/terminal',
         sourceIp: '10.0.0.4',
       },
-      { route: 'upgrade', sourceIp: '10.0.0.5' },
+      {
+        route: '/workspaces/:workspace/voice/stream',
+        sourceIp: '10.0.0.6',
+      },
+      { route: '/live/web', sourceIp: '10.0.0.7' },
+      { route: '/workspaces/:workspace/acp', sourceIp: '10.0.0.8' },
+      { route: 'unknown', sourceIp: '10.0.0.5' },
     ]);
     expect(JSON.stringify(events)).not.toContain('private');
   });

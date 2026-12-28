@@ -215,6 +215,60 @@ it('records an upstream 5xx WebSocket upgrade as error', async () => {
   expect(records[0]).toMatchObject({ outcome: 'error', status: 503 });
 });
 
+it('records the client WebSocket close code on the managed path', async () => {
+  const upstream = createServer();
+  const wss = new WebSocketServer({ noServer: true });
+  upstream.on('upgrade', (req, socket, head) => {
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      ws.on('error', () => {});
+    });
+  });
+  const java = new URL(`http://${await listen(upstream)}`);
+  const { records, url } = await mount({
+    matches: (path) => path === '/managed/acp',
+    forward: (...args) => forwardManagedAcpUpgrade(java, ...args),
+  });
+  const client = new WebSocket(`${url}/managed/acp`, 'qwen-bearer.secret');
+  await once(client, 'open');
+  client.close(1000, 'bye');
+  await vi.waitFor(() => expect(records).toHaveLength(2));
+  expect(records[1]).toMatchObject({
+    outcome: 'closed',
+    auth: 'managed-ticket',
+    closeReason: 'ws_1000',
+  });
+});
+
+it('records an upstream failure after the managed 101 as upstream_error', async () => {
+  const upstream = createServer();
+  const wss = new WebSocketServer({ noServer: true });
+  let upstreamWs: WebSocket | undefined;
+  upstream.on('upgrade', (req, socket, head) => {
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      upstreamWs = ws;
+    });
+  });
+  const java = new URL(`http://${await listen(upstream)}`);
+  const { records, url } = await mount({
+    matches: (path) => path === '/managed/acp',
+    forward: (...args) => forwardManagedAcpUpgrade(java, ...args),
+  });
+  const client = new WebSocket(`${url}/managed/acp`, 'qwen-bearer.secret');
+  client.on('error', () => {});
+  await once(client, 'open');
+  await vi.waitFor(() => expect(upstreamWs).toBeDefined());
+  (
+    upstreamWs as unknown as { _socket: import('node:net').Socket }
+  )._socket.resetAndDestroy();
+  await new Promise<void>((resolve) => client.once('close', () => resolve()));
+  await vi.waitFor(() => expect(records).toHaveLength(2));
+  expect(records[1]).toMatchObject({
+    outcome: 'closed',
+    auth: 'managed-ticket',
+    closeReason: 'upstream_error',
+  });
+});
+
 async function pendingManagedUpgrade() {
   const upstream = createServer();
   let upstreamSocket: import('node:stream').Duplex | undefined;

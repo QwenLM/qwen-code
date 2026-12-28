@@ -303,6 +303,7 @@ function AuditRecords({
         (!rejected || row.auth === 'rejected'),
     ) ?? [];
   const pages = Math.ceil(rows.length / PAGE_SIZE);
+  const currentPage = Math.min(page, Math.max(0, pages - 1));
   const statusMessage =
     status === 'forbidden'
       ? 'daemon.audit.forbidden'
@@ -380,7 +381,7 @@ function AuditRecords({
         (rows.length ? (
           <ol className="divide-y divide-border text-xs">
             {rows
-              .slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
+              .slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE)
               .map((row, i) => (
                 <li
                   key={i}
@@ -420,20 +421,20 @@ function AuditRecords({
             type="button"
             size="sm"
             variant="outline"
-            disabled={!page}
-            onClick={() => setPage(page - 1)}
+            disabled={!currentPage}
+            onClick={() => setPage(currentPage - 1)}
           >
             {t('daemon.audit.previousPage')}
           </Button>
           <bdi dir="ltr">
-            {page + 1} / {pages}
+            {currentPage + 1} / {pages}
           </bdi>
           <Button
             type="button"
             size="sm"
             variant="outline"
-            disabled={page + 1 >= pages}
-            onClick={() => setPage(page + 1)}
+            disabled={currentPage + 1 >= pages}
+            onClick={() => setPage(currentPage + 1)}
           >
             {t('daemon.audit.nextPage')}
           </Button>

@@ -405,15 +405,10 @@ describe('EventInboxPanel', () => {
   );
 
   it('loads only local alerts outside the inbox and hides unavailable snapshots', async () => {
-    const fetch = vi.fn().mockResolvedValueOnce(
-      Response.json({
-        alerts: [
-          {
-            kind: 'new_remote',
-            sourceIp: '192.0.2.42',
-            timestamp: '2026-12-15T00:00:00Z',
-          },
-        ],
+    let resolveAlerts!: (response: Response) => void;
+    const fetch = vi.fn().mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        resolveAlerts = resolve;
       }),
     );
     vi.stubGlobal('fetch', fetch);
@@ -422,14 +417,36 @@ describe('EventInboxPanel', () => {
         <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
       </I18nProvider>
     );
-    const { rerender } = render(view());
+    const { rerender, container } = render(view());
     expect(fetch).not.toHaveBeenCalled();
     baseUrl = window.location.origin;
     rerender(view());
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    const liveRegion = container.querySelector(
+      '[aria-live="polite"][aria-atomic="true"]',
+    ) as HTMLElement | null;
+    expect(liveRegion).not.toBeNull();
+    expect(liveRegion!.textContent).toBe('');
+    await act(async () => {
+      resolveAlerts(
+        Response.json({
+          alerts: [
+            {
+              kind: 'new_remote',
+              sourceIp: '192.0.2.42',
+              timestamp: '2026-12-15T00:00:00Z',
+            },
+          ],
+        }),
+      );
+    });
     expect(await screen.findByText('192.0.2.42')).toBeTruthy();
-    expect(
-      screen.getByRole('status', { name: 'Local daemon alerts' }).textContent,
-    ).toContain('192.0.2.42');
+    expect(liveRegion!.textContent).toContain('192.0.2.42');
+    const alertRegion = screen.getByRole('status', {
+      name: 'Local daemon alerts',
+    });
+    expect(alertRegion.textContent).toContain('192.0.2.42');
+    expect(alertRegion.tabIndex).toBe(0);
     expect(screen.queryByTestId('event-inbox-card')).toBeNull();
     expect(JSON.stringify(window.localStorage)).not.toContain('192.0.2.42');
     for (const [status, body] of [

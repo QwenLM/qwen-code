@@ -38,6 +38,7 @@ import {
   writeDaemonDiscovery,
 } from './daemon-discovery.js';
 import { consumeExecveProcessStartedAt } from './daemon-identity.js';
+import { isDaemonLogFileOptedOut } from './daemon-logger.js';
 import {
   canonicalHost,
   formatHostForAuthority,
@@ -47,6 +48,7 @@ import { mountManagedLocalDiagnostics } from './managed-local-diagnostics.js';
 import { mountManagedLocalTelemetry } from './managed-local-telemetry.js';
 import { registerDaemonAuditRoute } from './routes/daemon-audit.js';
 import {
+  classifyUpgradeAuditRoute,
   createAccessAuditSink,
   installAccessAuditMiddleware,
 } from './server/access-audit.js';
@@ -296,9 +298,10 @@ export async function startManagedLocalGateway(
       .catch(() => 'unknown'));
 
   const logPath = path.join(dataDirectory, 'logs', 'server.log');
-  const accessAudit = createAccessAuditSink(logPath, {
-    stderr: writeStderrLine,
-  });
+  const accessAudit = createAccessAuditSink(
+    isDaemonLogFileOptedOut() ? '' : logPath,
+    { stderr: writeStderrLine },
+  );
   const app = express();
   app.disable('x-powered-by');
   installAccessAuditMiddleware(app, accessAudit);
@@ -465,11 +468,7 @@ export async function startManagedLocalGateway(
     const audit = startWsAudit(
       accessAudit,
       request,
-      isTerminal
-        ? '/api/agent/web-shell/v1/sessions/:session/terminal'
-        : isAcp
-          ? '/acp'
-          : 'unknown',
+      classifyUpgradeAuditRoute(request.url),
     );
     if (!isTerminal && !isAcp) {
       audit?.reject(404);
@@ -577,7 +576,9 @@ export async function startManagedLocalGateway(
         web: true,
         requireAuth: true,
         logPath,
-        auditLogPath: accessAudit.getPath(),
+        ...(accessAudit.getPath()
+          ? { auditLogPath: accessAudit.getPath() }
+          : {}),
         pidNamespace: currentPidNamespace(),
         managedLocal: buildDaemonDiscoveryManagedLocal({
           dataDirectory,

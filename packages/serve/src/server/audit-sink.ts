@@ -11,6 +11,7 @@ import { AuditActivity } from './audit-activity.js';
 
 const MAX_LOG_BYTES = 10 * 1024 * 1024;
 const MAX_PENDING_BYTES = 4 * 1024 * 1024;
+const DRAIN_BUDGET_MS = 250;
 const APPEND =
   constants.O_WRONLY |
   constants.O_APPEND |
@@ -26,6 +27,23 @@ async function checkFile(path: string) {
     throw new Error('Expected a regular, unlinked audit file');
   }
   return stat;
+}
+
+async function ensureRealDirectory(path: string): Promise<void> {
+  try {
+    const existing = await lstat(path);
+    if (!existing.isDirectory() || existing.isSymbolicLink()) {
+      throw new Error(`${path} is not a real directory`);
+    }
+    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  await mkdir(path, { recursive: true, mode: 0o700 });
+  const created = await lstat(path);
+  if (!created.isDirectory() || created.isSymbolicLink()) {
+    throw new Error(`${path} is not a real directory`);
+  }
 }
 
 async function append(path: string, line: string, bytes: number) {
@@ -53,7 +71,20 @@ async function append(path: string, line: string, bytes: number) {
   }
 
   const backup = `${path}.1`;
-  await checkFile(backup);
+  try {
+    await checkFile(backup);
+  } catch {
+    const foreign = `${backup}.foreign`;
+    try {
+      await rename(backup, foreign);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        // Backup disappeared between check and move; rotation can proceed.
+      } else {
+        await rename(backup, `${foreign}-${Date.now()}`);
+      }
+    }
+  }
   await rename(path, backup);
   const fresh = await open(path, APPEND | create, 0o600);
   try {
@@ -63,7 +94,7 @@ async function append(path: string, line: string, bytes: number) {
   }
 }
 
-function auditPathForDaemonLog(daemonLogPath: string): string {
+export function accessAuditPathForDaemonLog(daemonLogPath: string): string {
   if (!daemonLogPath) return '';
   const logDirectory = dirname(daemonLogPath);
   const runName = basename(logDirectory);
@@ -74,6 +105,17 @@ function auditPathForDaemonLog(daemonLogPath: string): string {
   return join(logDirectory, 'audit.log');
 }
 
+function boundedDrain(promise: Promise<void>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, DRAIN_BUDGET_MS);
+    timer.unref();
+  });
+  return Promise.race([promise.catch(() => {}), deadline]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 export function createAccessAuditSink(
   daemonLogPath: string,
   options: {
@@ -81,7 +123,7 @@ export function createAccessAuditSink(
     stderr?: (message: string) => void;
   } = {},
 ): AccessAuditSink {
-  const auditPath = auditPathForDaemonLog(daemonLogPath);
+  const auditPath = accessAuditPathForDaemonLog(daemonLogPath);
   const directory = auditPath ? dirname(auditPath) : dirname(daemonLogPath);
   const maxPendingBytes = options.maxPendingBytes ?? MAX_PENDING_BYTES;
   let pending = Promise.resolve();
@@ -124,7 +166,10 @@ export function createAccessAuditSink(
     pending = pending.then(async () => {
       try {
         if (!initialized) {
-          await mkdir(directory, { recursive: true, mode: 0o700 });
+          if (basename(dirname(directory)) === 'audits') {
+            await ensureRealDirectory(dirname(directory));
+          }
+          await ensureRealDirectory(directory);
           initialized = true;
         }
         await append(auditPath, line, bytes);
@@ -140,10 +185,10 @@ export function createAccessAuditSink(
   return {
     activity,
     write,
-    flush: () => pending,
+    flush: () => boundedDrain(pending),
     close() {
       accepting = false;
-      return pending;
+      return boundedDrain(pending);
     },
     recent: () => recent.slice().reverse(),
     getPath: () => auditPath,

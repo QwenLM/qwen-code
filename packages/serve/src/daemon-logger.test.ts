@@ -2062,7 +2062,7 @@ describe('initDaemonLogger fallback retention', () => {
     await stable.close();
   });
 
-  it('keeps fallback access audit files outside the retention-managed runs directory', async () => {
+  it('prunes fallback audit directories together with their run directories', async () => {
     const stable = await createLogger({
       boundWorkspace: '/w',
       baseDir: tmp,
@@ -2070,45 +2070,42 @@ describe('initDaemonLogger fallback retention', () => {
       stderr: () => {},
       policy: { stableAcquireBudgetMs: 0 },
     });
-    const first = await createLogger({
-      boundWorkspace: '/w',
-      baseDir: tmp,
-      runId: '22222222222222222222222222222222',
-      stderr: () => {},
-      policy: { stableAcquireBudgetMs: 0 },
-    });
-    const sink = createAccessAuditSink(first.getLogPath());
-    const auditPath = path.join(
-      tmp,
-      'daemon',
-      'audits',
-      'run-22222222222222222222222222222222',
-      'audit.log',
-    );
-    expect(sink.getPath()).toBe(auditPath);
-    sink.write({
-      kind: 'http_request',
-      timestamp: '2026-12-28T00:00:00Z',
-      requestId: 'retained',
-      transport: 'http',
-      method: 'GET',
-      route: '/',
-      status: 200,
-      durationMs: 1,
-      outcome: 'allowed',
-    });
-    await sink.close();
-    await first.close();
-    const second = await createLogger({
-      boundWorkspace: '/w',
-      baseDir: tmp,
-      runId: '33333333333333333333333333333333',
-      stderr: () => {},
-      policy: { stableAcquireBudgetMs: 0 },
-    });
-    await second.close();
-    expect(existsSync(auditPath)).toBe(true);
-    expect(readFileSync(auditPath, 'utf8')).toContain('"route":"/"');
+    const writeAudit = async (runId: string) => {
+      const logger = await createLogger({
+        boundWorkspace: '/w',
+        baseDir: tmp,
+        runId,
+        stderr: () => {},
+        policy: { stableAcquireBudgetMs: 0 },
+      });
+      const sink = createAccessAuditSink(logger.getLogPath());
+      sink.write({
+        kind: 'http_request',
+        timestamp: '2026-12-28T00:00:00Z',
+        requestId: runId,
+        transport: 'http',
+        method: 'GET',
+        route: '/',
+        status: 200,
+        durationMs: 1,
+        outcome: 'allowed',
+      });
+      await sink.close();
+      await logger.close();
+      return sink.getPath();
+    };
+    const firstAudit = await writeAudit('22222222222222222222222222222222');
+    expect(existsSync(firstAudit)).toBe(true);
+    expect(readFileSync(firstAudit, 'utf8')).toContain('"route":"/"');
+    const secondAudit = await writeAudit('33333333333333333333333333333333');
+    expect(existsSync(firstAudit)).toBe(false);
+    expect(existsSync(secondAudit)).toBe(true);
+    const thirdAudit = await writeAudit('44444444444444444444444444444444');
+    expect(existsSync(secondAudit)).toBe(false);
+    expect(existsSync(thirdAudit)).toBe(true);
+    expect(readdirSync(path.join(tmp, 'daemon', 'audits'))).toEqual([
+      'run-44444444444444444444444444444444',
+    ]);
     await stable.close();
   });
 

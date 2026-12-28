@@ -9,6 +9,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   rm,
   stat,
   symlink,
@@ -174,5 +175,40 @@ describe('createAccessAuditSink', () => {
       expect(backup.mode & 0o777).toBe(0o600);
       expect((await stat(audit)).mode & 0o777).toBe(0o600);
     }
+  });
+
+  it('moves an unsafe backup aside and keeps rotating without dropping records', async () => {
+    const limit = 10 * 1024 * 1024;
+    await writeFile(audit, '', { mode: 0o600 });
+    await truncate(audit, limit - bytes);
+    const foreign = join(directory, 'foreign.log');
+    await writeFile(foreign, 'foreign');
+    await link(foreign, `${audit}.1`);
+    const sink = createAccessAuditSink(daemon);
+    sink.write(record);
+    sink.write({ ...record, requestId: 'second' });
+    await sink.close();
+    expect(sink.getStatus().droppedRecords).toBe(0);
+    expect(await readFile(foreign, 'utf8')).toBe('foreign');
+    expect(await readFile(audit, 'utf8')).toContain('"requestId":"second"');
+    expect(await readFile(`${audit}.1`, 'utf8')).toContain(
+      '"requestId":"测试"',
+    );
+    expect(await readFile(`${audit}.1.foreign`, 'utf8')).toBe('foreign');
+  });
+
+  it('refuses a symlinked audits directory', async () => {
+    const daemonDir = join(directory, 'daemon');
+    const runDir = join(daemonDir, 'runs', 'run-abc');
+    const outside = join(directory, 'outside');
+    await mkdir(runDir, { recursive: true });
+    await mkdir(outside, { recursive: true });
+    await symlink(outside, join(daemonDir, 'audits'));
+    const sink = createAccessAuditSink(join(runDir, 'daemon.log'));
+    sink.write(record);
+    await sink.close();
+    expect(sink.getStatus().droppedRecords).toBe(1);
+    expect(sink.getStatus().health).toBe('degraded');
+    expect(await readdir(outside)).toEqual([]);
   });
 });

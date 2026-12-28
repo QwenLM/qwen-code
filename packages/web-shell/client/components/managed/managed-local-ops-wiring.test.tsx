@@ -307,6 +307,55 @@ describe('DaemonStatusDialog managed-local ops wiring', () => {
     );
   });
 
+  it('clamps the page index when a refresh returns fewer matching rows', async () => {
+    await renderDialog(false);
+    const makeRecords = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        timestamp: '2026-12-15T00:00:00Z',
+        sourceIp: '198.51.100.1',
+        method: 'GET',
+        route: `/route-${i}`,
+        status: 200,
+        auth: 'accepted',
+        transport: 'http',
+        outcome: 'allowed',
+        durationMs: 1,
+        remote: true,
+      }));
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        records: makeRecords(15),
+        droppedRecords: 0,
+        active: [],
+      }),
+    );
+    const toggle = auditToggle()!;
+    await click(toggle);
+    const panel = toggle.closest('section')!;
+    const next = () =>
+      Array.from(panel.querySelectorAll('button')).find(
+        (b) => b.textContent === 'Next page',
+      )!;
+    await click(next());
+    expect(panel.textContent).toContain('2 / 2');
+    expect(panel.querySelectorAll('ol li')).toHaveLength(5);
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        records: makeRecords(8),
+        droppedRecords: 0,
+        active: [],
+      }),
+    );
+    const refresh = Array.from(panel.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Refresh',
+    )!;
+    await click(refresh);
+    await vi.waitFor(() =>
+      expect(panel.querySelectorAll('ol li')).toHaveLength(8),
+    );
+    expect(panel.textContent).toContain('/route-7');
+  });
+
   it('summarizes requests without WS closes and includes active-only IPs and alerts', async () => {
     await renderDialog(false);
     const timestamp = '2026-12-15T00:00:00Z';

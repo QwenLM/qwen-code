@@ -44,6 +44,7 @@ import {
   sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
+import { markAccessAuditClose } from '../server/access-audit.js';
 import { requireSessionRuntime } from './session-runtime.js';
 import {
   boundedDiagnosticString,
@@ -638,6 +639,7 @@ export function registerSseMultiplexRoutes(
             const cancelForceClose = () => clearTimeout(forceCloseTimer);
             res.once('close', cancelForceClose);
             res.once('finish', cancelForceClose);
+            markAccessAuditClose(res, closeReason ?? 'writer_idle_timeout');
             res.end();
             if (res.destroyed || res.writableFinished) {
               clearTimeout(forceCloseTimer);
