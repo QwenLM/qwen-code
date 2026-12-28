@@ -14,6 +14,7 @@ import {
   projectJavaAgentItem,
 } from './java-managed-agent-event-projector';
 import { managedRequestId } from './managed-session-storage';
+import { recordExpiredDecisions } from './managed-response-guard';
 import {
   isManagedApprovalMode,
   MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH,
@@ -448,7 +449,7 @@ export function createJavaManagedAgentProvider(
     return { sessionId: result.sessionId };
   }
   let contentSearchUnsupported = false;
-  return {
+  const provider: ManagedAgentProvider = {
     status: {
       getSummary: (query, request) =>
         client.getStatusSummary(query, request.signal),
@@ -1213,7 +1214,9 @@ export function createJavaManagedAgentProvider(
           );
         } while (cursor && !request.signal?.aborted);
         request.signal?.throwIfAborted();
-        return [...actions.values()];
+        const rows = [...actions.values()];
+        recordExpiredDecisions(provider, rows);
+        return rows;
       },
       async listPendingBatch(targets, { signal }) {
         signal?.throwIfAborted();
@@ -1247,7 +1250,12 @@ export function createJavaManagedAgentProvider(
           )
             break;
           const next: typeof pending = [];
-          for (const [i, result] of results.entries()) {
+          // Consume validated batch pages before any single fallback can suspend the loop.
+          const ordered = [...results.entries()].sort(
+            ([, left], [, right]) =>
+              Number('error' in left) - Number('error' in right),
+          );
+          for (const [i, result] of ordered) {
             const state = pending[i]!;
             const { target, cursors, actions } = state;
             const { sessionId } = target;
@@ -1271,7 +1279,9 @@ export function createJavaManagedAgentProvider(
                   actions,
                 );
                 if (nextCursor === undefined) {
-                  complete.set(sessionId, [...actions.values()]);
+                  const rows = [...actions.values()];
+                  recordExpiredDecisions(provider, rows);
+                  complete.set(sessionId, rows);
                   break;
                 }
                 target.cursor = nextCursor;
@@ -1911,6 +1921,7 @@ export function createJavaManagedAgentProvider(
       }
     },
   };
+  return provider;
 }
 
 function toSessionSummary(

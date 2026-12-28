@@ -1186,6 +1186,27 @@ export async function fetchManagedFleetSnapshot(
       session.capabilities.actions === true,
   );
   const actionsApi = provider.actions;
+  function acceptTarget(
+    sessionId: string,
+    includeChildren: boolean | undefined,
+    actions: ManagedAgentPendingAction[] | undefined,
+  ) {
+    throwIfAborted(signal);
+    try {
+      if (!Array.isArray(actions)) {
+        actionsWarned = true;
+        return;
+      }
+      recordExpiredDecisions(
+        provider,
+        actions,
+        includeChildren ? undefined : sessionId,
+      );
+      actionsBySessionId.set(sessionId, actions);
+    } catch {
+      actionsWarned = true;
+    }
+  }
   if (actionsApi && actionSessions.length > 0) {
     const groups: ManagedAgentSessionSummary[][] = [];
     let batch: ManagedAgentSessionSummary[] = [];
@@ -1218,15 +1239,14 @@ export async function fetchManagedFleetSnapshot(
             clientId,
             signal,
           });
-          for (const { sessionId } of targets) {
-            const actions = results.get(sessionId);
-            if (actions) actionsBySessionId.set(sessionId, actions);
-            else actionsWarned = true;
+          for (const { sessionId, includeChildren } of targets) {
+            acceptTarget(sessionId, includeChildren, results.get(sessionId));
           }
         } else {
           const { sessionId, ...scope } = targets[0]!;
-          actionsBySessionId.set(
+          acceptTarget(
             sessionId,
+            scope.includeChildren,
             await actionsApi.listPending(sessionId, {
               clientId,
               ...scope,
@@ -1297,26 +1317,6 @@ export async function fetchManagedFleetSnapshot(
     string,
     ManagedFleetPendingItem[]
   >();
-  // A child may also be listed via its parent. Observe both before choosing the preferred row.
-  for (const [id, actions] of actionsBySessionId) {
-    try {
-      recordExpiredDecisions(provider, actions);
-    } catch {
-      actionsBySessionId.delete(id);
-      if (!partialWarnings.includes('actions')) partialWarnings.push('actions');
-    }
-  }
-  for (const [id, actions] of actionsBySessionId) {
-    try {
-      actionsBySessionId.set(
-        id,
-        filterPendingResponses(provider, actions, responseAtStart),
-      );
-    } catch {
-      actionsBySessionId.delete(id);
-      if (!partialWarnings.includes('actions')) partialWarnings.push('actions');
-    }
-  }
   const preferredActionByKey = new Map<string, ManagedFleetPendingItem>();
   for (const session of activeSessions) {
     let normalized: ManagedFleetPendingItem[];
@@ -1324,7 +1324,11 @@ export async function fetchManagedFleetSnapshot(
       normalized = normalizeManagedPendingActions(
         session,
         workspaceLabelFor(session),
-        actionsBySessionId.get(session.sessionId) ?? [],
+        filterPendingResponses(
+          provider,
+          actionsBySessionId.get(session.sessionId) ?? [],
+          responseAtStart,
+        ),
         nowMs,
       );
     } catch {

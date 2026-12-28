@@ -68,12 +68,26 @@ function target(
 export function recordExpiredDecisions(
   provider: ManagedAgentProvider,
   actions: ManagedAgentPendingAction[],
+  expectedSession?: string,
 ) {
-  const { expired } = reservations(provider);
+  const keys: string[] = [];
   for (const action of actions) {
-    if (action.responseFailureCode === 'action_response_decision_expired')
-      expired.add(terminalKey(provider, action));
+    if (action.responseFailureCode !== 'action_response_decision_expired')
+      continue;
+    if (
+      (expectedSession !== undefined && action.sessionId !== expectedSession) ||
+      !action.sessionId?.trim() ||
+      !action.actionId?.trim() ||
+      !Number.isSafeInteger(action.inputRevision) ||
+      !action.policyRevision?.trim() ||
+      !Number.isFinite(action.expiresAt)
+    )
+      throw new Error('Invalid terminal Action identity');
+    keys.push(terminalKey(provider, action));
   }
+  if (!keys.length) return;
+  const { expired } = reservations(provider);
+  for (const key of keys) expired.add(key);
 }
 
 export function filterPendingResponses(
