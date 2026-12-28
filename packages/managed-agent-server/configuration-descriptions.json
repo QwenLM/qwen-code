@@ -527,8 +527,8 @@
       "zh": "是否允许声明 `trust: true` 的扩展 MCP 服务在经策略授权后免确认执行其工具。默认为 false（fail-closed：MCP 工具调用走正常审批，并以 `policy_disabled` 报告拒绝）。启用后应用含 MCP `trust: true` 的扩展包时要求 Hosted 支持 `mcp-trust/1` 能力。"
     },
     "qwen.managed-agent.extensions.platform-packages-file": {
-      "en": "A JSON file that lists the deployment's own extension packages. Every new Session carries all of them, whoever creates it, and a Session that cannot run extensions is refused. The list, the archives and the settings files are read at startup; an invalid list stops startup. Requires `qwen.managed-agent.extensions.enabled`. Empty adds no packages.",
-      "zh": "列出部署自带扩展包的 JSON 文件。每个新 Session 都会带上全部这些扩展包，与创建者无关；无法运行扩展的 Session 会被拒绝。清单、归档和设置文件在启动时读取，清单无效时服务端无法启动。需要开启 `qwen.managed-agent.extensions.enabled`。为空时不添加任何扩展包。"
+      "en": "A JSON file that lists the deployment's own extension packages. Every new Session carries all of them, whoever creates it, and a Session that cannot run extensions is refused. The list, the archives and the settings files are read at startup; an invalid list stops startup. Requires `qwen.managed-agent.extensions.enabled` and an archive store (`qwen.managed-agent.extensions.artifact-directory`); without them the server does not start. Empty adds no packages.",
+      "zh": "列出部署自带扩展包的 JSON 文件。每个新 Session 都会带上全部这些扩展包，与创建者无关；无法运行扩展的 Session 会被拒绝。清单、归档和设置文件在启动时读取，清单无效时服务端无法启动。需要开启 `qwen.managed-agent.extensions.enabled` 并配置归档存储（`qwen.managed-agent.extensions.artifact-directory`），缺少时服务端无法启动。为空时不添加任何扩展包。"
     },
     "qwen.managed-agent.extensions.runtime-skill-import-enabled": {
       "en": "Whether eligible Sessions can explicitly discover and snapshot project Skills from their original ready execution Runtime. Requires `qwen.managed-agent.extensions.self-service-enabled` and the Hosted `managed-runtime-skill-import/1` capability. A changed or unavailable owner fails without fallback or provisioning. Disabling this does not remove published packages or watch/update source directories.",

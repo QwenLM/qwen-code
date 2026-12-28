@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.service;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.TerminalHoldAdmission;
@@ -28,6 +29,7 @@ import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.c
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.invalid;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.mapStoreFailure;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.requireOpen;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.requireSameSession;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.safeStage;
 
 /**
@@ -228,11 +230,12 @@ final class TerminalHolds {
         String terminal = BrokerValues.requirePathSafe(
                 BrokerValues.requireId(terminalId, "terminalId"), "terminalId");
         String runtime = "terminal-" + DigestUtils.sha256Hex(harness + ":" + terminal);
-        return mapStoreFailure(safeStage(() -> broker.acquire(harness, runtime, TERMINAL_TURN_KIND, null, null)
-                .thenCompose(ignored -> bindingRegistry.requireReadySession(harness, runtime))
+        return mapStoreFailure(safeStage(() -> bindingRegistry.requireReadySession(harness, runtime)
                 .thenAccept(context -> {
                     context.lock();
                     try {
+                        requireSameSession(context.session(), new RuntimeSession(harness, runtime,
+                                TERMINAL_TURN_KIND, context.session().getScope()));
                         bindingRegistry.requireReadySessionRecord(context);
                         ToolExecutionRecord active = activeTerminalHold(context);
                         if (active != null) {
@@ -261,12 +264,13 @@ final class TerminalHolds {
                 BrokerValues.requireId(terminalId, "terminalId"), "terminalId");
         String callId = BrokerValues.requireId(executionCallId, "executionCallId");
         String runtime = "terminal-" + DigestUtils.sha256Hex(harness + ":" + terminal);
-        return mapStoreFailure(safeStage(() -> broker.acquire(harness, runtime, TERMINAL_TURN_KIND, null, null)
-                .thenCompose(ignored -> bindingRegistry.requireReadySession(harness, runtime))
+        return mapStoreFailure(safeStage(() -> bindingRegistry.requireReadySession(harness, runtime)
                 .thenCompose(context -> {
                     ToolExecutionRecord settled;
                     context.lock();
                     try {
+                        requireSameSession(context.session(), new RuntimeSession(harness, runtime,
+                                TERMINAL_TURN_KIND, context.session().getScope()));
                         bindingRegistry.requireReadySessionRecord(context);
                         ToolExecutionRecord active = activeTerminalHold(context);
                         // Only the hold this attach newly admitted may be
@@ -306,7 +310,9 @@ final class TerminalHolds {
                     // no-op: there is no active hold left to discharge.
                     Throwable cause = error.getCause() != null ? error.getCause() : error;
                     if (cause instanceof RuntimeBrokerException brokerError
-                            && "runtime_session_not_acquirable".equals(brokerError.getCode())) {
+                            && ("runtime_session_not_acquirable".equals(brokerError.getCode())
+                                    || "runtime_session_not_found".equals(brokerError.getCode())
+                                    || "runtime_session_not_ready".equals(brokerError.getCode()))) {
                         return null;
                     }
                     if (cause instanceof RuntimeException runtimeError) {
