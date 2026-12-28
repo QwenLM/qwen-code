@@ -473,7 +473,13 @@ import { renderPreparedGoalUpdate } from './session/recovered-goal-update.js';
 import { TurnSkillLeases } from './session/turn-skill-leases.js';
 import { ActiveWorkReporter } from './active-work-reporter.js';
 import { answerChannelPing } from './channel-ping.js';
-import { childResult, notifyDaemon, sessionIdOf } from './child-protocol.js';
+import {
+  childResult,
+  notifyDaemon,
+  requestDaemon,
+  serverNameOf,
+  sessionIdOf,
+} from './child-protocol.js';
 import {
   shouldProbeChildHeap,
   startChildHeapProbe,
@@ -654,6 +660,7 @@ import type {
   SessionSupportedCommandsResult,
   WorkspacePreflightResult,
 } from '@qwen-code/acp-protocol/child/families/context-status.js';
+import type { RuntimeMcpServerAddResult } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type { WorkspaceProvidersResult } from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import type { TurnSkillLeaseResult } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { subscribeModelRouteHealth } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
@@ -2946,7 +2953,8 @@ export async function deliverClientMcpMessage(
       `client MCP server '${serverName}' has no ACP connection yet`,
     );
   }
-  const response = await connection.extMethod(
+  const { payload } = await requestDaemon(
+    connection,
     SERVE_CONTROL_EXT_METHODS.clientMcpMessage,
     {
       server: serverName,
@@ -2954,7 +2962,6 @@ export async function deliverClientMcpMessage(
       ...(sessionId ? { sessionId } : {}),
     },
   );
-  const payload = (response as { payload?: unknown })['payload'];
   if (payload === undefined || payload === null) {
     throw new Error(
       `client_mcp/message returned no payload for server '${serverName}'`,
@@ -3152,14 +3159,14 @@ async function addRuntimeMcpServer(
   manager: McpClientManager,
   request: RuntimeMcpAddRequest,
   options?: { firstParty?: boolean },
-): Promise<Record<string, unknown>> {
+): Promise<RuntimeMcpServerAddResult> {
   try {
-    return (await manager.addRuntimeMcpServer(
+    return await manager.addRuntimeMcpServer(
       request.name,
       request.config,
       request.runtimeClientId,
       options,
-    )) as unknown as Record<string, unknown>;
+    );
   } catch (err) {
     if (err instanceof McpBudgetWouldExceedError) {
       throw new RequestError(-32099, err.message, {
@@ -4905,15 +4912,13 @@ class QwenAgent implements Agent {
           // Policy can change even when reconnecting fails.
           for (const session of sessions) {
             if (session.getConfig() !== config) continue;
-            void this.connection
-              .extNotification(CHILD_NOTIFICATIONS.mcpChanged, {
-                sessionId: session.getId(),
-              })
-              .catch((error: unknown) => {
-                debugLogger.debug(
-                  `MCP reload notification failed for session ${session.getId()}: ${error instanceof Error ? error.message : String(error)}`,
-                );
-              });
+            void notifyDaemon(this.connection, CHILD_NOTIFICATIONS.mcpChanged, {
+              sessionId: session.getId(),
+            }).catch((error: unknown) => {
+              debugLogger.debug(
+                `MCP reload notification failed for session ${session.getId()}: ${error instanceof Error ? error.message : String(error)}`,
+              );
+            });
           }
         }
       }
@@ -6054,20 +6059,18 @@ class QwenAgent implements Agent {
     // concurrent `killSession` can't corrupt the iterator.
     const sessionIds = Array.from(this.sessions.keys());
     for (const sid of sessionIds) {
-      void this.connection
-        .extNotification(CHILD_NOTIFICATIONS.mcpBudgetEvent, {
-          v: 1,
-          sessionId: sid,
-          // Tag workspace-scoped events so SDK reducers can branch.
-          scope: 'workspace' as const,
-          ...event,
-        })
-        .catch((err: unknown) => {
-          debugLogger.debug(
-            `MCP workspace budget event delivery to session ${sid} failed ` +
-              `(kind=${event.kind}): ${err instanceof Error ? err.message : String(err)}`,
-          );
-        });
+      void notifyDaemon(this.connection, CHILD_NOTIFICATIONS.mcpBudgetEvent, {
+        v: 1,
+        sessionId: sid,
+        // Tag workspace-scoped events so SDK reducers can branch.
+        scope: 'workspace',
+        ...event,
+      }).catch((err: unknown) => {
+        debugLogger.debug(
+          `MCP workspace budget event delivery to session ${sid} failed ` +
+            `(kind=${event.kind}): ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
     }
   }
 
@@ -8516,7 +8519,8 @@ class QwenAgent implements Agent {
               });
             } finally {
               // The status changed even if a refresh failed.
-              await this.connection.extNotification(
+              await notifyDaemon(
+                this.connection,
                 CHILD_NOTIFICATIONS.mcpChanged,
                 { sessionId: id },
               );
@@ -11397,35 +11401,29 @@ class QwenAgent implements Agent {
         };
       }
       case SERVE_STATUS_EXT_METHODS.workspaceMcp:
-        return (await this.buildManagedWorkspaceMcpStatus()) as unknown as Record<
-          string,
-          unknown
-        >;
+        return childResult(
+          SERVE_STATUS_EXT_METHODS.workspaceMcp,
+          await this.buildManagedWorkspaceMcpStatus(),
+        );
       case SERVE_STATUS_EXT_METHODS.workspaceMcpTools: {
-        const serverName = params['serverName'];
-        if (typeof serverName !== 'string' || serverName.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing serverName',
-          );
-        }
-        return this.buildWorkspaceMcpToolsStatus(
-          this.getWorkspaceMcpConfig(serverName),
-          serverName,
-        ) as unknown as Record<string, unknown>;
+        const serverName = serverNameOf(params);
+        return childResult(
+          SERVE_STATUS_EXT_METHODS.workspaceMcpTools,
+          this.buildWorkspaceMcpToolsStatus(
+            this.getWorkspaceMcpConfig(serverName),
+            serverName,
+          ),
+        );
       }
       case SERVE_STATUS_EXT_METHODS.workspaceMcpResources: {
-        const serverName = params['serverName'];
-        if (typeof serverName !== 'string' || serverName.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing serverName',
-          );
-        }
-        return this.buildWorkspaceMcpResourcesStatus(
-          this.getWorkspaceMcpConfig(serverName),
-          serverName,
-        ) as unknown as Record<string, unknown>;
+        const serverName = serverNameOf(params);
+        return childResult(
+          SERVE_STATUS_EXT_METHODS.workspaceMcpResources,
+          this.buildWorkspaceMcpResourcesStatus(
+            this.getWorkspaceMcpConfig(serverName),
+            serverName,
+          ),
+        );
       }
       case SERVE_STATUS_EXT_METHODS.workspaceSkills:
         return (await this.buildWorkspaceSkillsStatus(
@@ -12557,13 +12555,7 @@ class QwenAgent implements Agent {
         // Single-server MCP restart with budget pre-check. Soft skips
         // return structured 200 responses; hard errors propagate as
         // JSON-RPC errors. Pool-mode routing when available.
-        const serverName = params['serverName'];
-        if (typeof serverName !== 'string' || serverName.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing serverName',
-          );
-        }
+        const serverName = serverNameOf(params);
         const config = this.getWorkspaceMcpConfig(serverName);
         // Optional `entryIndex` selector for pool-mode targeted restarts.
         let entryIndex: number | undefined;
@@ -12592,12 +12584,12 @@ class QwenAgent implements Agent {
           );
         }
         if (config.isMcpServerDisabled(serverName)) {
-          return {
+          return childResult(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
             serverName,
             restarted: false,
             skipped: true,
-            reason: 'disabled' as const,
-          };
+            reason: 'disabled',
+          });
         }
         const server = servers[serverName]!;
         let requiresAuth = mcpServerRequiresOAuth.get(serverName) === true;
@@ -12616,12 +12608,12 @@ class QwenAgent implements Agent {
           this.getMcpServerStatus(config, serverName) !==
             MCPServerStatus.CONNECTED
         ) {
-          return {
+          return childResult(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
             serverName,
             restarted: false,
             skipped: true,
-            reason: 'authentication_required' as const,
-          };
+            reason: 'authentication_required',
+          });
         }
         const manager = config.getToolRegistry()?.getMcpClientManager();
         if (!manager) {
@@ -12631,12 +12623,12 @@ class QwenAgent implements Agent {
           );
         }
         if (manager.isServerDiscovering(serverName)) {
-          return {
+          return childResult(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
             serverName,
             restarted: false,
             skipped: true,
-            reason: 'in_flight' as const,
-          };
+            reason: 'in_flight',
+          });
         }
         const accounting = manager.getMcpClientAccounting();
         const budget = manager.getMcpClientBudget();
@@ -12649,12 +12641,12 @@ class QwenAgent implements Agent {
           !accounting.reservedSlots.includes(serverName) &&
           accounting.reservedSlots.length >= budget
         ) {
-          return {
+          return childResult(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
             serverName,
             restarted: false,
             skipped: true,
-            reason: 'budget_would_exceed' as const,
-          };
+            reason: 'budget_would_exceed',
+          });
         }
         // Re-read MERGED settings to pick up any `tools.disabled`
         // toggles applied since this ACP child booted. Reads need the
@@ -12729,10 +12721,10 @@ class QwenAgent implements Agent {
           }
           // When `entryIndex` doesn't match any current pool entry,
           // return an empty `entries` array (soft signal).
-          return {
+          return childResult(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
             serverName,
             entries: restartResults,
-          };
+          });
         }
         // Route through `ToolRegistry.discoverToolsForServer` (not the
         // manager directly) so existing tools are purged before
@@ -12771,14 +12763,17 @@ class QwenAgent implements Agent {
             },
           );
         }
-        return {
+        return childResult(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
           serverName,
           restarted: true,
           durationMs: Date.now() - start,
-        };
+        });
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceMcpInitialize:
-        return this.initializeWorkspaceMcpDiscovery();
+        return childResult(
+          SERVE_CONTROL_EXT_METHODS.workspaceMcpInitialize,
+          this.initializeWorkspaceMcpDiscovery(),
+        );
       case SERVE_CONTROL_EXT_METHODS.workspaceMcpReload: {
         const forceReconnectAll = params['forceReconnectAll'];
         const forceReconnectWhich = params['forceReconnectWhich'];
@@ -12810,20 +12805,17 @@ class QwenAgent implements Agent {
             'forceReconnectAll and forceReconnectWhich cannot be used together',
           );
         }
-        return this.reloadWorkspaceMcpDiscovery({
-          forceReconnectAll: forceReconnectAll === true,
-          forceReconnectWhich: forceReconnectWhich as string[] | undefined,
-        });
+        return childResult(
+          SERVE_CONTROL_EXT_METHODS.workspaceMcpReload,
+          this.reloadWorkspaceMcpDiscovery({
+            forceReconnectAll: forceReconnectAll === true,
+            forceReconnectWhich: forceReconnectWhich as string[] | undefined,
+          }),
+        );
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceMcpManage: {
-        const serverName = params['serverName'];
+        const serverName = serverNameOf(params);
         const action = params['action'];
-        if (typeof serverName !== 'string' || serverName.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing serverName',
-          );
-        }
         if (
           action !== 'approve' &&
           action !== 'enable' &&
@@ -12836,6 +12828,13 @@ class QwenAgent implements Agent {
             'Invalid or missing MCP manage action',
           );
         }
+        const done = (changed: boolean) =>
+          childResult(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
+            serverName,
+            action,
+            ok: true,
+            changed,
+          });
         const config = this.getWorkspaceMcpConfig(serverName);
         const servers = config.getMcpServers() ?? {};
         const server = servers[serverName];
@@ -12875,7 +12874,7 @@ class QwenAgent implements Agent {
             serverName,
             'discover',
           );
-          return { serverName, action, ok: true, changed: true };
+          return done(true);
         }
 
         if (action === 'enable') {
@@ -12910,12 +12909,7 @@ class QwenAgent implements Agent {
             serverName,
             'discover',
           );
-          return {
-            serverName,
-            action,
-            ok: true,
-            changed: settingsChanged || runtimeChanged,
-          };
+          return done(settingsChanged || runtimeChanged);
         }
 
         if (action === 'disable') {
@@ -12966,12 +12960,7 @@ class QwenAgent implements Agent {
             }
           }
           await this.reconcileMcpServerAcrossLiveConfigs(serverName, 'disable');
-          return {
-            serverName,
-            action,
-            ok: true,
-            changed: settingsChanged || runtimeChanged,
-          };
+          return done(settingsChanged || runtimeChanged);
         }
 
         if (action === 'clear-auth') {
@@ -12985,7 +12974,7 @@ class QwenAgent implements Agent {
             serverName,
             'disconnect',
           );
-          return { serverName, action, ok: true, changed: true };
+          return done(true);
         }
 
         let pending = this.pendingMcpAuthentications.get(serverName);
@@ -13091,14 +13080,14 @@ class QwenAgent implements Agent {
         }
 
         const { authUrl, messages } = await pending.started;
-        return {
+        return childResult(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
           serverName,
           action,
           ok: true,
           pending: true,
           messages,
           authUrl,
-        };
+        });
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceGenerationStart: {
         const requestId = params['requestId'];
@@ -13219,7 +13208,7 @@ class QwenAgent implements Agent {
         const session = this.sessionOrThrow(sessionId);
         if (method === MCP_APP_METHODS.cancel) {
           session.cancelMcpAppCall(callId);
-          return {};
+          return childResult(method, {});
         }
         const { serverName, resourceUri, name, arguments: args } = params;
         if (
@@ -13235,12 +13224,15 @@ class QwenAgent implements Agent {
             'Invalid MCP App tool call',
           );
         }
-        return session.callMcpAppTool(callId, {
-          serverName,
-          resourceUri,
-          name,
-          arguments: args as Record<string, unknown>,
-        });
+        return childResult(
+          method,
+          await session.callMcpAppTool(callId, {
+            serverName,
+            resourceUri,
+            name,
+            arguments: args as Record<string, unknown>,
+          }),
+        );
       }
       case GENERATED_UI_STATE_GET_METHOD:
       case GENERATED_UI_STATE_SET_METHOD: {
@@ -15763,7 +15755,10 @@ class QwenAgent implements Agent {
             }
           }),
         );
-        return result;
+        return childResult(
+          SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
+          result,
+        );
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove: {
         const request = readRuntimeMcpRequest(params);
@@ -15802,34 +15797,27 @@ class QwenAgent implements Agent {
             }
           }),
         );
-        return result as unknown as Record<string, unknown>;
+        return childResult(
+          SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
+          result,
+        );
       }
       case SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd: {
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
-        const session = this.sessionOrThrow(sessionId);
-        return addRuntimeMcpServer(
-          getRuntimeMcpManager(session.getConfig()),
-          readRuntimeMcpAddRequest(params),
-          this.privateParentState === 'trusted' && params['firstParty'] === true
-            ? { firstParty: true }
-            : undefined,
+        const session = this.sessionOrThrow(sessionIdOf(params));
+        return childResult(
+          SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd,
+          await addRuntimeMcpServer(
+            getRuntimeMcpManager(session.getConfig()),
+            readRuntimeMcpAddRequest(params),
+            this.privateParentState === 'trusted' &&
+              params['firstParty'] === true
+              ? { firstParty: true }
+              : undefined,
+          ),
         );
       }
       case SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove: {
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
-        const session = this.sessionOrThrow(sessionId);
+        const session = this.sessionOrThrow(sessionIdOf(params));
         const request = readRuntimeMcpRequest(params);
         const result = await getRuntimeMcpManager(
           session.getConfig(),
@@ -15840,7 +15828,10 @@ class QwenAgent implements Agent {
             ? { firstParty: true }
             : undefined,
         );
-        return result as unknown as Record<string, unknown>;
+        return childResult(
+          SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
+          result,
+        );
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceExtensionsRefresh: {
         const sessionId = params['sessionId'] as string;
@@ -18404,19 +18395,17 @@ class QwenAgent implements Agent {
         sessionIdContext.run(config.getSessionId(), () => {
           // Fire-and-forget. `.catch` suppresses unhandled rejections
           // and logs at debug level for operator visibility.
-          void this.connection
-            .extNotification(CHILD_NOTIFICATIONS.mcpBudgetEvent, {
-              v: 1,
-              sessionId: acpSessionId,
-              ...event,
-            })
-            .catch((err: unknown) => {
-              debugLogger.debug(
-                `MCP budget extNotification dropped ` +
-                  `(session=${acpSessionId}, kind=${event.kind}): ` +
-                  `${err instanceof Error ? err.message : String(err)}`,
-              );
-            });
+          void notifyDaemon(
+            this.connection,
+            CHILD_NOTIFICATIONS.mcpBudgetEvent,
+            { v: 1, sessionId: acpSessionId, ...event },
+          ).catch((err: unknown) => {
+            debugLogger.debug(
+              `MCP budget extNotification dropped ` +
+                `(session=${acpSessionId}, kind=${event.kind}): ` +
+                `${err instanceof Error ? err.message : String(err)}`,
+            );
+          });
         });
       });
     }

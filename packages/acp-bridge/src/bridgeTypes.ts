@@ -12,7 +12,6 @@ import type {
 import type { ChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import type {
   ApprovalMode,
-  McpAppToolResult,
   ManagedToolV2Client,
   GoalControlRequest,
   GoalSnapshotV2,
@@ -117,6 +116,15 @@ import type {
   SessionTranscriptPage,
 } from '@qwen-code/acp-protocol/child/families/history.js';
 import type {
+  BridgeMcpAppToolCall,
+  BridgeMcpAppToolResult,
+  McpManageAction,
+  RuntimeMcpServerAddResult,
+  RuntimeMcpServerRemoveResult,
+  WorkspaceMcpManageResult,
+  WorkspaceMcpReloadParams,
+} from '@qwen-code/acp-protocol/child/families/mcp.js';
+import type {
   DaemonToChildRequests,
   ParamsOf,
   ResultOf,
@@ -165,6 +173,15 @@ export type {
   MessageGroupsSnapshot,
   RewindSnapshotInfo,
 } from '@qwen-code/acp-protocol/child/families/history.js';
+
+export {
+  CLIENT_MCP_OVER_WS_CONFIG_FLAG,
+  type BridgeMcpAppToolCall,
+  type BridgeMcpAppToolResult,
+  type ClientMcpOverWsRuntimeConfig,
+  type RuntimeMcpServerAddResult,
+  type RuntimeMcpServerRemoveResult,
+} from '@qwen-code/acp-protocol/child/families/mcp.js';
 
 export type BridgePromptContentBlock =
   | ContentBlock
@@ -1766,31 +1783,6 @@ export function getPromptCancelAbortReason(meta: unknown): string {
     : INTERRUPTED_PROMPT_ABORT_REASON;
 }
 
-/**
- * Reverse tool channel marker (issue #5626, Phase 2). The parent serve process
- * stamps this boolean on a client-hosted (extension) MCP server's
- * runtime-MCP-add config. The `qwen --acp` child reads it in its
- * `workspaceMcpRuntimeAdd` handler to (1) KEEP `type: 'sdk'` instead of
- * stripping it and (2) let the session `McpClientManager` bind that server's
- * `sendSdkMcpMessage` to the `qwen/control/client_mcp/message` ext-method.
- * Defined here — the single contract package both the parent provider
- * (`serve/src/acp-http`) and the child handler (`cli/src/acp-integration`)
- * import — so a rename can't silently break the handshake.
- */
-export const CLIENT_MCP_OVER_WS_CONFIG_FLAG = '__clientMcpOverWs';
-
-/**
- * Typed carrier for the reverse tool channel's runtime-MCP-add config: the
- * plain `Record<string, unknown>` shape `addRuntimeMcpServer` accepts, plus the
- * optional {@link CLIENT_MCP_OVER_WS_CONFIG_FLAG} marker declared as a real
- * (boolean) property. Lets the parent provider stamp the flag and the child
- * handler read it through one shared, type-checked shape instead of an untyped
- * string-keyed access on a bare `Record`.
- */
-export type ClientMcpOverWsRuntimeConfig = Record<string, unknown> & {
-  [CLIENT_MCP_OVER_WS_CONFIG_FLAG]?: boolean;
-};
-
 /** One daemon-owned, session-global queued mid-turn message. */
 export interface MidTurnQueueEntry {
   eventDetailMode?: LiveReplayMode;
@@ -2165,31 +2157,6 @@ export interface BridgeBackgroundNotification {
   fromSession?: { sessionId: string; workspaceCwd: string };
   sentMessageContext?: string;
 }
-
-export type RuntimeMcpServerAddResult =
-  | {
-      name: string;
-      transport: string;
-      replaced: boolean;
-      shadowedSettings: boolean;
-      shadowedLiveSettings?: boolean;
-      toolCount: number;
-      originatorClientId: string;
-    }
-  | {
-      name: string;
-      skipped: true;
-      reason: 'budget_warning_only' | 'runtime_name_conflict';
-    };
-
-export type RuntimeMcpServerRemoveResult =
-  | {
-      name: string;
-      removed: true;
-      wasShadowingSettings: boolean;
-      originatorClientId: string;
-    }
-  | { name: string; skipped: true; reason: 'not_present' };
 
 export interface WorkspaceEventPublisher {
   /**
@@ -2914,10 +2881,9 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   initializeWorkspaceMcp(): Promise<{ accepted: boolean }>;
 
   /** Reload persisted MCP settings into workspace and active session configs. */
-  reloadWorkspaceMcp(options?: {
-    forceReconnectAll?: boolean;
-    forceReconnectWhich?: string[];
-  }): Promise<{ accepted: boolean }>;
+  reloadWorkspaceMcp(
+    options?: Omit<WorkspaceMcpReloadParams, 'cwd'>,
+  ): Promise<{ accepted: boolean }>;
 
   /**
    * Read discovered MCP tools for one server from the live ACP registry.
@@ -3033,7 +2999,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     request: BridgeMcpAppToolCall,
     signal: AbortSignal,
     context: { clientId: string },
-  ): Promise<McpAppToolResult>;
+  ): Promise<BridgeMcpAppToolResult>;
 
   readonly supportsTurnExtensionStoreLease?: true;
   /** Reserve or release a managed extension generation before prompt admission. */
@@ -3685,17 +3651,9 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
 
   manageMcpServer(
     serverName: string,
-    action: 'approve' | 'enable' | 'disable' | 'authenticate' | 'clear-auth',
+    action: McpManageAction,
     originatorClientId: string | undefined,
-  ): Promise<{
-    serverName: string;
-    action: 'approve' | 'enable' | 'disable' | 'authenticate' | 'clear-auth';
-    ok: true;
-    changed?: boolean;
-    messages?: string[];
-    authUrl?: string;
-    pending?: boolean;
-  }>;
+  ): Promise<WorkspaceMcpManageResult>;
 
   generateWorkspaceAgent(
     description: string,
@@ -3936,12 +3894,3 @@ export interface ShellCommandResult {
 
 /** @deprecated Use `AcpSessionBridge` instead. */
 export type HttpAcpBridge = AcpSessionBridge;
-
-export interface BridgeMcpAppToolCall {
-  serverName: string;
-  resourceUri: string;
-  name: string;
-  arguments: Record<string, unknown>;
-}
-
-export type BridgeMcpAppToolResult = McpAppToolResult;
