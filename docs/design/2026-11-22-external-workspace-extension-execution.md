@@ -67,6 +67,14 @@ Skill instructions identify the extension context and `$QWEN_EXTENSION_ROOT`.
 Python bytecode writes are disabled so imports do not mutate pinned packages.
 Child Agent degradation is explicit in the effective component contract.
 
+Background Shell commands and Monitors are not offered to the model on this
+profile yet, and a call that asks for one anyway gets a tool error. The Broker
+admits only foreground Shell commands on an external Workspace. It used to
+refuse a background command after the Harness had admitted it, and the Turn
+stayed blocked (#22942). The Harness recognizes the profile by its capability
+digest: with `developer-process-group`, nothing supervises a process that
+outlives its call.
+
 ## Constraints and acceptance
 
 `developer-process-group` now accepts Linux as well as macOS. It supervises

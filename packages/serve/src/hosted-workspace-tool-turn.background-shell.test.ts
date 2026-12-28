@@ -14,6 +14,7 @@ import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import { ManagedSessionStoreHttpError } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import { HostedShellPublisher } from './hosted-shell-publisher.js';
+import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import type { HostedHookSession } from './hosted-hook-session.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import {
@@ -346,6 +347,85 @@ it('refuses SSH foreground-only Monitor before any Runtime or publication admiss
   expect(broker.prepareV3).not.toHaveBeenCalled();
   expect(broker.executeV3).not.toHaveBeenCalled();
 });
+
+const externalLane = (): HostedShellTurnOptions => ({
+  resources: {} as never,
+  assertWritable: async () => undefined,
+});
+const unstarted: ToolResultEnvelope = {
+  executionStatus: 'not_started',
+  responseParts: [],
+  capture: null,
+};
+
+it('offers no background Shell where packages run in plain process groups', async () => {
+  const lane = externalLane();
+  const signal = new AbortController().signal;
+  broker.capabilityDigest = MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+  const rig = backgroundTurnRig(unstarted, { lane });
+  turn = rig.turn;
+  const declarations = await turn.declarations(signal);
+  expect(
+    declarations.find((tool) => tool.name === 'run_shell_command')
+      ?.parametersJsonSchema,
+  ).not.toHaveProperty('properties.is_background');
+
+  const { call, parts } = backgroundCall();
+  const result = await turn.execute([call], parts, 'model', signal);
+  expect(result[0]?.functionResponse?.response?.['error']).toContain(
+    'requires one foreground command',
+  );
+  expect(rig.orchestrator.calls).toEqual([]);
+  expect(broker.prepareV3).not.toHaveBeenCalled();
+  // The next Turn of the Session does not ask again.
+  await backgroundTurnRig(unstarted, { lane }).turn.declarations(signal);
+  expect(broker.resolveCapabilities).toHaveBeenCalledOnce();
+});
+
+it('offers no Monitor where packages run in plain process groups', async () => {
+  const signal = new AbortController().signal;
+  const offered = async () =>
+    (
+      await monitorTurnRig(unstarted, {
+        lane: externalLane(),
+      }).turn.declarations(signal)
+    ).some((tool) => tool.name === 'monitor');
+  expect(await offered()).toBe(true);
+  broker.capabilityDigest = MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+  expect(await offered()).toBe(false);
+});
+
+it.each(['the model', 'a Hook'])(
+  'checks a background Shell that %s asked for again when the first lookup failed',
+  async (asker) => {
+    const signal = new AbortController().signal;
+    broker.capabilityDigest = MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+    broker.resolveCapabilities.mockRejectedValueOnce(new Error('unavailable'));
+    const hooks = hookSession(
+      vi
+        .fn<HostedHookSession['fire']>()
+        .mockImplementation(async (event) =>
+          event === HookEventName.PreToolUse
+            ? replaceWith({ command: 'echo hi', is_background: true })()
+            : undefined,
+        ),
+    );
+    const byHook = asker === 'a Hook';
+    const rig = backgroundTurnRig(unstarted, {
+      lane: externalLane(),
+      ...(byHook ? { hooks } : {}),
+    });
+    turn = rig.turn;
+    await turn.declarations(signal);
+    const { call, parts } = byHook
+      ? { call: foregroundShell, parts: foregroundParts }
+      : backgroundCall();
+    const result = await turn.execute([call], parts, 'model', signal);
+    expect(result[0]?.functionResponse?.response).toHaveProperty('error');
+    expect(rig.orchestrator.calls).toEqual([]);
+    expect(broker.prepareV3).not.toHaveBeenCalled();
+  },
+);
 
 it('admits a background Shell through its child_run orchestrator and lands the detached receipt family', async () => {
   const { call, parts } = backgroundCall();

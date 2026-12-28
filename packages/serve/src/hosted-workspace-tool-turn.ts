@@ -229,6 +229,11 @@ import {
   type HostedWorkspaceBrokerOptions,
 } from './hosted-workspace-broker.js';
 import { HostedShellPublisher } from './hosted-shell-publisher.js';
+import {
+  asksForDetachedWork,
+  learnCapability,
+  supervisesDetachedWork,
+} from './hosted-workspace-tool-turn-detached.js';
 import { HostedWorkerRestart } from './hosted-workspace-tool-turn-restart.js';
 import {
   hostedShellHookInputError,
@@ -460,6 +465,8 @@ export interface HostedShellTurnOptions {
    * stays resident rather than fail a detach at teardown.
    */
   observationBindings?: Set<string>;
+  /** Set by `learnCapability`. */
+  capabilityDigest?: string;
 }
 
 /**
@@ -2476,6 +2483,7 @@ export class HostedWorkspaceToolTurn {
     return (
       this.publication !== undefined &&
       this.childRuns !== undefined &&
+      supervisesDetachedWork(this.backgroundLane) &&
       childRunAdmissionsEnabled()
     );
   }
@@ -2484,6 +2492,7 @@ export class HostedWorkspaceToolTurn {
     return (
       this.monitors !== undefined &&
       this.publication !== undefined &&
+      supervisesDetachedWork(this.backgroundLane) &&
       monitorRunAdmissionsEnabled()
     );
   }
@@ -2627,6 +2636,12 @@ export class HostedWorkspaceToolTurn {
     const loopTool = this.declaresLoopTool();
     const cronTools = this.declaresCronTools();
     const cronCreate = this.declaresCronCreate();
+    // A failed lookup must not fail a Turn that may only answer with text. The
+    // call itself is checked again once the Runtime is warm.
+    await waitForTurn(
+      learnCapability(this.backgroundLane, this.broker),
+      signal,
+    ).catch(() => signal.throwIfAborted());
     this.advertised = [
       ...[
         ...(this.publication || this.shell
@@ -4688,9 +4703,12 @@ export class HostedWorkspaceToolTurn {
       this.mcp ||
       (this.publicChildren &&
         this.extensionAgents.length > 0 &&
-        calls.some((call) => call.name === 'agent'))
-    )
+        calls.some((call) => call.name === 'agent')) ||
+      (this.backgroundLane && calls.some(asksForDetachedWork))
+    ) {
       await waitForTurn(this.warmed, signal);
+      await learnCapability(this.backgroundLane, this.broker);
+    }
     const declarations = this.advertised ?? (await this.declarations(signal));
     this.hookAllowed.clear();
     this.agentDispatched.clear();
@@ -5742,8 +5760,11 @@ export class HostedWorkspaceToolTurn {
           !request.cronList &&
           !request.cronDelete,
       )
-    )
+    ) {
       await waitForTurn(this.warmed, signal);
+      // A Hook may still turn a foreground command into a background one.
+      await learnCapability(this.backgroundLane, this.broker);
+    }
     // H4b: an agent-only batch runs entirely inside its own Sessions and
     // needs no Runtime at all. A shared local Workspace admits multiple
     // execution members; providers with exclusive mounts would block the
