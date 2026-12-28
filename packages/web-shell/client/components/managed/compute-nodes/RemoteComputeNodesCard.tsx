@@ -55,6 +55,7 @@ export interface RemoteComputeNodesCardProps {
   readonly baseUrl?: string;
   readonly gatewayOrigin?: string;
   readonly refreshKey?: number;
+  readonly pollKey?: number;
   readonly alwaysVisible?: boolean;
   readonly fleetOnly?: boolean;
   readonly onWorkspaceCreated?: (workspace: PersonalWorkspaceRecord) => void;
@@ -194,6 +195,7 @@ const RemoteComputeNodesDirectCard = React.forwardRef<
     baseUrl,
     gatewayOrigin,
     refreshKey = 0,
+    pollKey,
     alwaysVisible = false,
     fleetOnly,
     onWorkspaceCreated,
@@ -219,6 +221,7 @@ const RemoteComputeNodesDirectCard = React.forwardRef<
       client={client}
       gatewayOrigin={resolvedOrigin}
       refreshKey={refreshKey}
+      pollKey={pollKey}
       alwaysVisible={alwaysVisible}
       fleetOnly={fleetOnly}
       onWorkspaceCreated={onWorkspaceCreated}
@@ -230,7 +233,14 @@ const RemoteComputeNodesDaemonCard = React.forwardRef<
   HTMLDivElement,
   RemoteComputeNodesCardProps
 >(function RemoteComputeNodesDaemonCard(
-  { gatewayOrigin, refreshKey = 0, alwaysVisible = false, onWorkspaceCreated },
+  {
+    gatewayOrigin,
+    refreshKey = 0,
+    pollKey,
+    alwaysVisible = false,
+    fleetOnly,
+    onWorkspaceCreated,
+  },
   ref,
 ) {
   const workspace = useWorkspace();
@@ -259,7 +269,9 @@ const RemoteComputeNodesDaemonCard = React.forwardRef<
       client={client}
       gatewayOrigin={resolvedOrigin}
       refreshKey={refreshKey}
+      pollKey={pollKey}
       alwaysVisible={alwaysVisible}
+      fleetOnly={fleetOnly}
       onWorkspaceCreated={onWorkspaceCreated}
     />
   );
@@ -269,6 +281,7 @@ interface RemoteComputeNodesCardBodyProps {
   readonly client: WorkerGatewayClient;
   readonly gatewayOrigin?: string;
   readonly refreshKey: number;
+  readonly pollKey?: number;
   readonly alwaysVisible: boolean;
   readonly fleetOnly?: boolean;
   readonly onWorkspaceCreated?: (workspace: PersonalWorkspaceRecord) => void;
@@ -282,6 +295,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     client,
     gatewayOrigin,
     refreshKey,
+    pollKey,
     alwaysVisible,
     fleetOnly,
     onWorkspaceCreated,
@@ -290,7 +304,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
 ) {
   const copy = useComputeNodesMessages();
   const [supported, setSupported] = useState<boolean | null>(
-    alwaysVisible ? true : null,
+    alwaysVisible || fleetOnly ? true : null,
   );
   const [nodes, setNodes] = useState<readonly WorkerGatewayNode[]>([]);
   const [workspaces, setWorkspaces] = useState<
@@ -334,11 +348,11 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    setLoading(true);
-    setError(null);
+    if (!fleetOnly) setLoading(true);
     try {
       const nodeResult = await client.listNodes({ signal: controller.signal });
       if (controller.signal.aborted) return;
+      setError(null);
       if (!nodeResult.supported) {
         setSupported(false);
         setNodes([]);
@@ -394,11 +408,16 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         setSupported(false);
       }
     } finally {
-      if (!controller.signal.aborted) setLoading(false);
+      if (!controller.signal.aborted) {
+        if (fleetOnly) abortRef.current = null;
+        setLoading(false);
+      }
     }
   }, [client, copy, alwaysVisible, fleetOnly]);
 
   const refresh = useCallback(() => {
+    setLoading(true);
+    setError(null);
     setRunnerActions(
       (prev) => new Map([...prev].filter(([, action]) => action.pending)),
     );
@@ -409,6 +428,10 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     refresh();
     return () => abortRef.current?.abort();
   }, [refresh, refreshKey]);
+
+  useEffect(() => {
+    if (fleetOnly && pollKey && !abortRef.current) void loadData();
+  }, [fleetOnly, loadData, pollKey]);
 
   const handleConnected = useCallback(
     (node: WorkerGatewayNode) => {
