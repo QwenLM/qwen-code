@@ -43,6 +43,8 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsApprovalSelection() { return false; }
 
+    public default boolean supportsAskUserQuestionControl() { return false; }
+
     public default boolean supportsLiveApprovalSelection() { return false; }
 
     public default boolean supportsAutoApproval() { return false; }
