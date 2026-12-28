@@ -1040,6 +1040,8 @@ export class ChatCompressionService {
       estimateContentTokens(
         [...candidateTail, ...visiblePendingHistory],
         slimmingConfig.imageTokenEstimate,
+        undefined,
+        contentGeneratorConfig.authType,
       ) <= Math.min(COMPACT_MAX_OUTPUT_TOKENS, contextLimit / 5);
     const retainedTail = preserveTail ? candidateTail : [];
     if (preserveTail) markApiHistoryPrompt(retainedTail[0], retainedPromptId);

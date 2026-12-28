@@ -259,7 +259,9 @@ export function isThoughtSignatureSentOnWire(
     }
     case AuthType.USE_ANTHROPIC:
       return Boolean(
-        part.thought && !isResponsesReasoningSignature(part.thoughtSignature),
+        'text' in part &&
+          part.thought &&
+          !isResponsesReasoningSignature(part.thoughtSignature),
       );
     case AuthType.USE_GEMINI:
     case AuthType.USE_VERTEX_AI:

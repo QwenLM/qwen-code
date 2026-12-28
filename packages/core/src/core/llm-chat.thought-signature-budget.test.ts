@@ -341,6 +341,61 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
     expect(capturedMaxOutputs[2]!).toBeLessThan(15_000);
   });
 
+  it('does not let a placeholder output_tokens=1 drop truncated visible output from the recovery prompt estimate', async () => {
+    const capturedMaxOutputs: Array<number | undefined> = [];
+    let callCount = 0;
+    const generateContentStream = vi.fn(
+      async (req: GenerateContentParameters) => {
+        capturedMaxOutputs.push(req.config?.maxOutputTokens);
+        callCount++;
+        if (callCount === 1) {
+          return streamOf(
+            modelChunk([{ text: 'x'.repeat(40_000) }], 'MAX_TOKENS', {
+              promptTokenCount: 1_000,
+              candidatesTokenCount: 1,
+              totalTokenCount: 1_001,
+            }),
+          );
+        }
+        return streamOf(
+          modelChunk([{ text: 'done' }], 'STOP', {
+            promptTokenCount: 11_500,
+            candidatesTokenCount: 5,
+            totalTokenCount: 11_505,
+          }),
+        );
+      },
+    );
+    const { config } = makeChatConfig({
+      model: 'claude-sonnet-4-6',
+      authType: AuthType.USE_ANTHROPIC,
+      generateContentStream,
+    });
+    const chat = new LlmChat(config, {}, []);
+    chat.setHistory([userText('earlier turn'), modelText('earlier reply')]);
+    chat.setLastPromptTokenCount(1_000);
+
+    const retryEvents: Array<{ isContinuation?: boolean }> = [];
+    for await (const event of await chat.sendMessageStream(
+      'claude-sonnet-4-6',
+      { message: 'continue' },
+      'anthropic-placeholder-output-usage',
+    )) {
+      if (event.type === StreamEventType.RETRY) {
+        retryEvents.push({ isContinuation: event.isContinuation });
+      }
+    }
+
+    expect(retryEvents).toEqual([{ isContinuation: true }]);
+    expect(capturedMaxOutputs).toHaveLength(2);
+    // Call 1: window 65_536 - prompt ~1_000 - margin 10_000 ≈ 54_534.
+    expect(capturedMaxOutputs[0]!).toBeGreaterThan(50_000);
+    // Recovery must account for the 40K-char truncated output (~10K tokens);
+    // trusting placeholder output_tokens=1 alone would keep the ~54K cap.
+    expect(capturedMaxOutputs[1]!).toBeGreaterThan(38_000);
+    expect(capturedMaxOutputs[1]!).toBeLessThan(50_000);
+  });
+
   it('does not subtract unsent Anthropic thoughtSignatures from lastPromptTokenCount in compressFast on OpenAI', () => {
     const { config } = makeChatConfig({
       model: 'gpt-6.3-astra',

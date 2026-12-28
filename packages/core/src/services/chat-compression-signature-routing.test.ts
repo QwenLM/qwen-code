@@ -22,6 +22,7 @@ import {
   slimCompactionInput,
 } from './compactionInputSlimming.js';
 import { estimateContentTokens } from './tokenEstimation.js';
+import { markApiHistoryPrompt } from '../utils/api-history-metadata.js';
 import {
   content,
   drain,
@@ -459,10 +460,14 @@ describe('cold compression signature routing', () => {
       ),
     ).toBeLessThan(200);
 
-    // Anthropic Messages: native thought signatures are sent; functionCall and Responses payloads are dropped.
+    // Anthropic Messages: native thought signatures are sent; functionCall,
+    // textless parts, and Responses payloads are dropped.
     expect(
       isThoughtSignatureSentOnWire(opaqueThoughtPart, AuthType.USE_ANTHROPIC),
     ).toBe(true);
+    expect(
+      isThoughtSignatureSentOnWire(textlessThoughtPart, AuthType.USE_ANTHROPIC),
+    ).toBe(false);
     expect(isThoughtSignatureSentOnWire(fnPart, AuthType.USE_ANTHROPIC)).toBe(
       false,
     );
@@ -472,6 +477,14 @@ describe('cold compression signature routing', () => {
         AuthType.USE_ANTHROPIC,
       ),
     ).toBe(false);
+    expect(
+      estimatePartChars(
+        textlessThoughtPart,
+        DEFAULT_IMAGE_TOKEN_ESTIMATE,
+        undefined,
+        AuthType.USE_ANTHROPIC,
+      ),
+    ).toBe(0);
     expect(
       estimatePartChars(
         fnPart,
@@ -611,6 +624,42 @@ describe('cold compression signature routing', () => {
     // Wire-aware OpenAI history estimate (~4K visible tokens), not the ~65K
     // tokens of unsent Anthropic signatures.
     expect(info.originalTokenCount).toBeLessThan(10_000);
+    expect(sent).toHaveLength(1);
+    expect(signatureChars(sent[0]!.contents)).toBe(0);
+  });
+
+  it('preserves the retained tail across an OpenAI route without billing unsent signatures', async () => {
+    const config = fakeConfig({
+      model: 'gpt-6.3-astra',
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://proxy.example.org/v1',
+    });
+    const sent = mockSideQuery(config);
+    const firstPrompt = userText('Inspect project');
+    const latestPrompt = userText('Now fix the failing test');
+    markApiHistoryPrompt(firstPrompt, 'first-prompt');
+    markApiHistoryPrompt(latestPrompt, 'latest-prompt');
+    const tail = content(
+      'model',
+      {
+        text: '',
+        thought: true,
+        thoughtSignature: 'gAAAAAB' + 's'.repeat(WINDOW * 4),
+      },
+      { text: 'recent visible answer' },
+    );
+    const history: Content[] = [
+      firstPrompt,
+      modelText('Older answer. '.repeat(500)),
+      latestPrompt,
+      tail,
+    ];
+
+    const result = await compress(config, history, 20_000);
+
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(result.info.summaryPrefixLength).toBe(3);
+    expect(result.newHistory?.at(-1)).toEqual(tail);
     expect(sent).toHaveLength(1);
     expect(signatureChars(sent[0]!.contents)).toBe(0);
   });

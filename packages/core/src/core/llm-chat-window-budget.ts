@@ -194,6 +194,23 @@ export function hasReportedPromptUsage(
   );
 }
 
+function estimateLastAssistantVisibleTokens(
+  contents: Content[],
+  imageTokenEstimate: number,
+): number {
+  for (let index = contents.length - 1; index >= 0; index--) {
+    const entry = contents[index]!;
+    if (entry.role !== 'model' || !entry.parts?.length) continue;
+    const parts = entry.parts.map((part) => {
+      if (typeof part.thoughtSignature !== 'string') return part;
+      const { thoughtSignature: _signature, ...rest } = part;
+      return rest;
+    });
+    return estimateContentTokens([{ ...entry, parts }], imageTokenEstimate);
+  }
+  return 0;
+}
+
 export function computeRecoveryPromptEstimate(options: {
   recoveryUserContent: Content;
   lastResponseReportedUsage: boolean;
@@ -234,7 +251,26 @@ export function computeRecoveryPromptEstimate(options: {
     lastPromptTokenCount > 0 &&
     lastOutputTokenCount > 0
   ) {
-    return countBased;
+    // Some streaming backends (e.g. Anthropic message_start) report a
+    // placeholder 1 output token at start and omit the final count on
+    // message_delta. Never let that placeholder drop the truncated turn's
+    // local visible output from the recovery prompt estimate.
+    const visibleOutputTokens = estimateLastAssistantVisibleTokens(
+      getRecoveryContents(),
+      imageTokenEstimate,
+    );
+    if (visibleOutputTokens <= lastOutputTokenCount) {
+      return countBased;
+    }
+    return estimatePromptTokens(
+      [],
+      recoveryUserContent,
+      lastPromptTokenCount,
+      visibleOutputTokens,
+      imageTokenEstimate,
+      true,
+      authType,
+    );
   }
   const walkEstimate =
     estimateContentTokens(
