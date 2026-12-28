@@ -66,9 +66,6 @@ export interface RemoteComputeNodesCardProps {
 
 type NodeDisplayState = 'ONLINE' | 'DRAINING' | 'OFFLINE' | 'REVOKED';
 
-const ALERT_CLASS =
-  'rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive';
-
 function resolveNodeDisplayState(node: WorkerGatewayNode): NodeDisplayState {
   if (node.status === 'REVOKED') return 'REVOKED';
   if (node.draining === true) return 'DRAINING';
@@ -190,6 +187,17 @@ export const RemoteComputeNodesCard = React.forwardRef<
   }
   return <RemoteComputeNodesDaemonCard ref={ref} {...props} />;
 });
+
+function CardAlert({ children }: { children: string }) {
+  return (
+    <p
+      role="alert"
+      className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+    >
+      {children}
+    </p>
+  );
+}
 
 const RemoteComputeNodesDirectCard = React.forwardRef<
   HTMLDivElement,
@@ -585,26 +593,22 @@ const RemoteComputeNodesCardBody = React.forwardRef<
 
   const updateSingleNode = useCallback(
     (updated: WorkerGatewayNode, observedAt = Date.now()) => {
-      if (updated.fleet) {
-        if (updated.fleet.report) {
-          reportExpiriesRef.current.set(
-            updated.nodeId,
-            observedAt + (updated.fleet.remainingMs ?? 30_000),
-          );
-        } else {
-          reportExpiriesRef.current.delete(updated.nodeId);
-        }
+      if (updated.fleet?.report) {
+        reportExpiriesRef.current.set(
+          updated.nodeId,
+          observedAt + (updated.fleet.remainingMs ?? 30_000),
+        );
+      } else {
+        reportExpiriesRef.current.delete(updated.nodeId);
       }
       setNodes((prev) =>
-        prev.map((item) =>
-          item.nodeId === updated.nodeId
-            ? { ...updated, fleet: updated.fleet ?? item.fleet }
-            : item,
+        pruneExpiredReports(
+          prev.map((item) => (item.nodeId === updated.nodeId ? updated : item)),
         ),
       );
       notifyPersonalWorkerCatalogRefresh();
     },
-    [],
+    [pruneExpiredReports],
   );
 
   const handleProbe = async (nodeId: string) => {
@@ -781,11 +785,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                   : copy.enableRunner}
           </Button>
         </div>
-        {runnerError && (
-          <p role="alert" className={ALERT_CLASS}>
-            {runnerError}
-          </p>
-        )}
+        {runnerError && <CardAlert>{runnerError}</CardAlert>}
         {runner && resources && (
           <>
             <p>{[runner.repo, runner.poolId, ...runner.labels].join(' · ')}</p>
@@ -797,6 +797,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   }
 
   const hosts = nodes.filter((node) => node.fleet && node.status !== 'REVOKED');
+  const alert = error ?? loadError;
   const summary = hosts.length > 0 && <FleetResources hosts={hosts} summary />;
   if (fleetOnly) {
     if (!hosts.length && !error && !loadError && !loading) return null;
@@ -816,11 +817,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
             </Button>
           </CardHeader>
           <CardContent className="space-y-3">
-            {(error || loadError) && (
-              <p role="alert" className={ALERT_CLASS}>
-                {error ?? loadError}
-              </p>
-            )}
+            {alert && <CardAlert>{alert}</CardAlert>}
             {summary}
             {hosts.map((node) => (
               <div key={node.nodeId}>
@@ -888,11 +885,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         </CardHeader>
 
         <CardContent className="space-y-3 pt-0">
-          {(error || loadError) && (
-            <p role="alert" className={ALERT_CLASS}>
-              {error ?? loadError}
-            </p>
-          )}
+          {alert && <CardAlert>{alert}</CardAlert>}
 
           {notice && (
             <p

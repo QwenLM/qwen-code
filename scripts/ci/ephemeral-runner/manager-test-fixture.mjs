@@ -27,9 +27,10 @@ export async function managerFixture(t) {
   const containers = new Map();
   const networks = new Map();
   let runner;
-  let counter = 0;
-  let networkId = 0;
-  let containerId = 0;
+  let runnerCounter = 0;
+  let networkCounter = 0;
+  let containerCounter = 0;
+  let orphanCounter = 0;
   let foreignCounter = 0;
   let failRemove = false;
   let failNetworkRemove = false;
@@ -88,7 +89,8 @@ export async function managerFixture(t) {
       const path = args.find((v) => v.startsWith('/'));
       if (path.includes('generate-jitconfig')) {
         const body = JSON.parse(options.input);
-        runner = { id: ++counter, name: body.name };
+        if (runner) extraRunners.push(runner);
+        runner = { id: ++runnerCounter, name: body.name };
         if (jitFailure) throw jitFailure();
         if (loseJit) throw new Error('network failure');
         return JSON.stringify({ runner, encoded_jit_config: 'jit-secret' });
@@ -137,7 +139,7 @@ export async function managerFixture(t) {
     }
     if (args[0] === 'network' && args[1] === 'create') {
       if (failNetworkCreate) throw new Error('network creation failed');
-      const id = `network-${++networkId}`;
+      const id = `network-${++networkCounter}`;
       networks.set(id, { labels: labelsFromArgs(args) });
       return id;
     }
@@ -154,10 +156,10 @@ export async function managerFixture(t) {
     }
     if (args[0] === 'info') return `${dir}\n`;
     if (args[0] === 'create') {
-      containerId++;
+      const number = ++containerCounter;
       const id = options.env?.DOCKER_HOST?.startsWith('ssh://')
-        ? containerId.toString(16).padStart(64, '0')
-        : `container-${containerId}`;
+        ? number.toString(16).padStart(64, '0')
+        : `container-${number}`;
       containers.set(id, { labels: labelsFromArgs(args) });
       return id;
     }
@@ -248,7 +250,7 @@ export async function managerFixture(t) {
       deleteStatus = status;
     },
     addOrphanContainer(labels) {
-      const id = `container-orphan-${containers.size}`;
+      const id = `container-orphan-${orphanCounter++}`;
       containers.set(id, { labels });
       return id;
     },

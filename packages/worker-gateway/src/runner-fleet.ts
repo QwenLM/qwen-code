@@ -158,9 +158,9 @@ export class RunnerFleet {
     const { repo, poolId, labels } = report.runner;
     const policy = JSON.stringify([
       node.actorId,
-      repo,
-      poolId,
-      labels,
+      repo.toLowerCase(),
+      poolId.toLowerCase(),
+      [...labels].sort(),
       report.resources.slots,
     ]);
     const previous = this.#current(node);

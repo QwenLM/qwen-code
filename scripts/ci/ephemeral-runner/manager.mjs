@@ -563,12 +563,12 @@ export function createManager(config, dependencies = {}) {
     return (await api(args, input, !args.includes('DELETE'))).body;
   }
 
-  async function save(slot, state) {
-    const path = slotPath(slot);
+  async function writeState(path, state) {
     const temp = `${path}.${randomUUID()}.tmp`;
     await writeFile(temp, JSON.stringify(state), { mode: 0o600 });
     await (dependencies.rename ?? rename)(temp, path);
   }
+  const save = (slot, state) => writeState(slotPath(slot), state);
 
   async function load(slot) {
     try {
@@ -1638,20 +1638,49 @@ export function createManager(config, dependencies = {}) {
     };
   }
 
-  async function start({ cleanupOnly = false } = {}) {
-    const lock = await acquireLock();
-    lockToken = lock.token;
-    try {
-      // Confirm the published token before scanning or recovering the pool.
-      let held = null;
+  async function recoverFleetPool(runSlots, cleanupOnly) {
+    const path = join(stateDir, 'fleet-pool.json');
+    const saved = await readFile(path, 'utf8').catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    // A recovery probe must not claim an unmarked directory with legacy slots.
+    if (saved === undefined && cleanupOnly) return;
+    if (saved !== undefined) {
+      let previous;
       try {
-        held = (await readFile(lockPath, 'utf8')).trim();
+        previous = JSON.parse(saved);
       } catch {
-        held = null;
+        throw new Error('Invalid fleet pool state');
       }
-      if (held !== lock.token.trim()) {
-        throw new Error('Could not acquire manager lock');
+      if (
+        typeof previous?.repo !== 'string' ||
+        typeof previous.poolId !== 'string' ||
+        !/^fleet-[0-9a-f]{32}$/.test(previous.poolId)
+      )
+        throw new Error('Invalid fleet pool state');
+      const { repo, poolId } = previous;
+      if (
+        poolId === config.poolId &&
+        repo.toLowerCase() === config.repo.toLowerCase()
+      )
+        return;
+      // Only this locked state directory can identify a predecessor. Keep
+      // that identity on disk until all its slots have been retired.
+      const current = config;
+      try {
+        config = { ...current, repo, poolId };
+        validate(config);
+        await runSlots(true);
+      } finally {
+        config = current;
       }
+    }
+    await assertStillOwner();
+    await writeState(path, { repo: config.repo, poolId: config.poolId });
+  }
+
+  async function start(options = {}) {
+    async function runSlots(cleanupOnly) {
       const slots = (
         await run('docker', [
           'ps',
@@ -1765,6 +1794,23 @@ export function createManager(config, dependencies = {}) {
       );
       const failure = results.find((result) => result.status === 'rejected');
       if (failure) throw failure.reason;
+    }
+    const lock = await acquireLock();
+    lockToken = lock.token;
+    try {
+      // Confirm the published token before scanning or recovering the pool.
+      let held = null;
+      try {
+        held = (await readFile(lockPath, 'utf8')).trim();
+      } catch {
+        held = null;
+      }
+      if (held !== lock.token.trim()) {
+        throw new Error('Could not acquire manager lock');
+      }
+      if (dependencies.fleetNodeId)
+        await recoverFleetPool(runSlots, options.cleanupOnly);
+      await runSlots(options.cleanupOnly);
     } finally {
       await lock.release();
       lockToken = null;

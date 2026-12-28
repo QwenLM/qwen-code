@@ -4,15 +4,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import measurements from "@qwen-code/qwen-code/scripts/tests/fixtures/runner-resources.json" with { type: 'json' };
 import { createWorkerGateway } from './gateway-server.js';
 import { actorHeaders, postJson } from './test-helpers.js';
 
 it('binds runner grants to a fresh, owned configuration without claiming workspace presence', async () => {
+  const measurements: {
+    valid: { slotUsage: object };
+    invalidCapacity: object[];
+    invalidMeasurements: object[];
+  } = JSON.parse(
+    await readFile(
+      new URL(
+        '../../../scripts/tests/fixtures/runner-resources.json',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+  );
   const dir = await mkdtemp(join(tmpdir(), 'runner-fleet-'));
   let now = Date.now();
   const open = () =>
@@ -60,7 +72,7 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       runner: {
         repo: 'org/repo',
         poolId: 'host-a',
-        labels: ['qwen-managed'],
+        labels: ['self-hosted', 'Linux', 'qwen-managed'],
         state: 'stopped',
       },
     };
@@ -146,7 +158,10 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       fleet: { enabled: false, report: body },
     });
     const enable = { enabled: true, revision: node.fleet?.revision };
+    now += 10_000;
     vi.advanceTimersByTime(10_000);
+    expect((await a.read()).fleet?.revision).toBe(enable.revision);
+    expect((await a.report(body)).json).toEqual({ enabled: false });
     expect((await a.read()).fleet?.revision).toBe(enable.revision);
     const update = (data: unknown, headers = owner) =>
       postJson(a.url() + '/runner', data, headers);
@@ -160,6 +175,27 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     ).toBe(404);
     expect((await update(enable)).json).toEqual({ enabled: true });
     expect((await a.report(body)).json).toEqual({ enabled: true });
+    expect(
+      (await reportRunner({ labels: [...body.runner.labels].reverse() })).json,
+    ).toEqual({ enabled: true });
+    expect(
+      (await reportRunner({ repo: 'Org/Repo', poolId: 'Host-A' })).json,
+    ).toEqual({ enabled: true });
+    expect((await a.read()).fleet?.revision).toBe(enable.revision);
+    expect((await update(enable)).status).toBe(200);
+    expect((await reportRunner({ labels: ['other'] })).json).toEqual({
+      enabled: false,
+    });
+    expect((await update(enable)).status).toBe(409);
+    await a.report(body);
+    expect(
+      (
+        await update({
+          enabled: true,
+          revision: (await a.read()).fleet?.revision,
+        })
+      ).status,
+    ).toBe(200);
     const secondOwner = actorHeaders('other', 'alice', 'management');
     const second = await enroll(secondOwner);
     expect((await second.report(body)).json).toEqual({ enabled: false });

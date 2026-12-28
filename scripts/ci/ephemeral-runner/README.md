@@ -397,6 +397,7 @@ No `qwen worker start` or worker service is needed. Keep the paired JSON and
 GitHub credentials readable only by the manager account, outside workspace
 roots and container mounts. Supply the actual config path if pairing used
 `--config`. Fleet requires HTTPS or loopback HTTP and refuses redirects.
+Use this foreground command for a supervised trial only.
 
 ```sh
 set -a; . /etc/qwen-ephemeral-runner/credentials.env; set +a
@@ -407,7 +408,8 @@ This foreground command does not survive a logout or reboot. For continuous
 operation, copy the supplied unit to `qwen-runner-fleet.service`, install
 both scripts in its working directory and replace its `ExecStart` with
 `/usr/bin/env node /opt/qwen-ephemeral-runner/fleet.mjs /etc/qwen-ephemeral-runner/config.json /absolute/path/to/personal-worker.json`.
-Use the paired account and its actual paths. Keep `KillMode=mixed` and set
+Use the paired account and its actual paths. Start after Docker and network
+readiness. Keep the credentials file, restart policy and `KillMode=mixed`. Set
 `TimeoutStopSec` above `drainTimeoutSeconds + shutdownGraceSeconds` with
 time for final cleanup. Run `systemctl daemon-reload` and enable only the
 fleet unit with `systemctl enable --now qwen-runner-fleet.service`.
@@ -429,8 +431,9 @@ while draining; re-enabling requires a fresh grant after cleanup. SIGTERM or
 SIGINT drains and exits without changing the saved enablement. If cleanup
 verification fails during shutdown, fleet retries once and exits nonzero if
 resources still cannot be verified clean. Restart after changing either
-configuration or rotating the device token. After a label or slot change or
-token rotation, refresh **Local service status** and enable the host again.
+configuration or rotating the device token. After changing the label set or
+slot count or rotating the token, refresh **Local service status** and enable
+the host again. Label order and repository or pool ID casing do not affect approval.
 Recovery also cleans up slots above a reduced limit before starting new ones.
 Within a gateway tenant, the first enable permanently pairs a node with
 one repository and pool ID. Drain and revocation keep this binding. To replace
@@ -440,8 +443,12 @@ Different tenants can use the same repository and pool ID. The dashboard
 shows the configured ID. In fleet mode the manager uses a stable
 `fleet-<32 hex digits>` pool name derived from the paired node ID, repository
 and pool ID for GitHub registrations, Docker labels and logs. This keeps
-orphan cleanup scoped to the pairing. Finish cleanup with the previous
-manager before changing pairings or switching from standalone to fleet mode.
+orphan cleanup scoped to the pairing. Stop the old manager before re-pairing.
+Fleet records the repository and derived name in `stateDir/fleet-pool.json`.
+On the same host, keep that directory, Docker daemon and access to the old
+repository so a replacement can retire crash leftovers before taking over.
+If upgrading from a version without this file, finish cleanup under the old
+pairing first. Also finish standalone cleanup before switching to fleet.
 
 ## Install and operate
 

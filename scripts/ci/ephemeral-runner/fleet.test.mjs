@@ -30,18 +30,26 @@ function fixture(cleanup = async () => {}) {
   const managers = [];
   const run = (responses, wait = async () => {}) =>
     runFleet(config, worker, shutdown.signal, {
+      statfs: async () => ({ bavail: 3, bsize: 4096, blocks: 10 }),
       makeManager(localConfig, { fleetNodeId }) {
         assert.equal(localConfig, config);
         assert.equal(fleetNodeId, worker.nodeId);
-        const { promise, resolve } = Promise.withResolvers();
+        const { promise, resolve, reject } = Promise.withResolvers();
+        let retired = false;
         return {
           start(options) {
-            if (options?.cleanupOnly) return cleanup();
-            managers.push(resolve);
+            if (retired) events.push('reused retired manager');
+            if (options?.cleanupOnly)
+              return cleanup().catch((error) => {
+                retired = true;
+                throw error;
+              });
+            managers.push({ resolve, reject });
             events.push('start');
             return promise;
           },
           stop() {
+            retired = true;
             events.push('stop');
             if (shutdown.signal.aborted) resolve();
           },
@@ -51,7 +59,7 @@ function fixture(cleanup = async () => {}) {
         requests.push({ url, ...options });
         const reply = responses.shift();
         return typeof reply === 'function'
-          ? reply()
+          ? reply(options)
           : Response.json({ enabled: reply });
       },
       async wait(ms) {
@@ -122,6 +130,130 @@ test('reports failed slots during backoff', async (t) => {
   });
   await manager.start();
   assert.equal(usage.failed, 1);
+});
+
+test('concurrent slots keep distinct resources when both register before Docker creates', async (t) => {
+  const f = await managerFixture(t);
+  f.setFailRemove(true);
+  const registered = Promise.withResolvers();
+  const running = Promise.withResolvers();
+  let networks = 0;
+  let starts = 0;
+  const manager = createManager(
+    { ...f.config, slots: 2 },
+    {
+      ...f,
+      async command(program, args, options) {
+        if (args[0] === 'network' && args[1] === 'create') {
+          if (++networks === 2) registered.resolve();
+          await registered.promise;
+        }
+        if (args[0] === 'start') {
+          if (++starts === 2) {
+            manager.stop();
+            running.resolve();
+          }
+          await running.promise;
+        }
+        return f.command(program, args, options);
+      },
+    },
+  );
+  await manager.start();
+  const ids = [];
+  for (const slot of [1, 2]) {
+    const id = (
+      await f.command('docker', ['ps', '--filter', `label=qwen.slot=${slot}`])
+    ).trim();
+    assert.ok(id);
+    ids.push(id);
+  }
+  assert.notEqual(ids[0], ids[1]);
+  assert.equal(f.networkIds().length, 2);
+  assert.equal(f.runnerList().length, 2);
+  f.setFailRemove(false);
+  await createManager(f.config, f).start({ cleanupOnly: true });
+  assert.deepEqual(f.runnerList(), []);
+  assert.deepEqual(f.networkIds(), []);
+});
+
+async function leaveFleetSlot(t) {
+  const f = await managerFixture(t);
+  f.setFailRemove(true);
+  const previous = createManager(f.config, {
+    ...f,
+    fleetNodeId: 'a',
+    async command(program, args, options) {
+      if (args[0] === 'start') previous.stop();
+      return f.command(program, args, options);
+    },
+  });
+  await previous.start();
+  assert.equal(f.networkIds().length, 1);
+  assert.equal(f.runnerList().length, 1);
+  assert.match(
+    f.runnerList()[0].name,
+    /^ecs-qwen-fleet-[0-9a-f]{32}-01-[0-9a-f]{8}$/,
+  );
+  f.calls.length = 0;
+  return f;
+}
+
+test('a replacement pairing retries cleanup of its predecessor before taking over', async (t) => {
+  const f = await leaveFleetSlot(t);
+  const recover = () =>
+    createManager(
+      { ...f.config, repo: 'new-owner/repo', poolId: 'new-pool' },
+      { ...f, fleetNodeId: 'b' },
+    ).start({ cleanupOnly: true });
+  await assert.rejects(recover(), /docker unavailable/);
+  f.setFailRemove(false);
+  await recover();
+  assert.deepEqual(f.runnerList(), []);
+  assert.deepEqual(f.networkIds(), []);
+  assert.equal(await f.command('docker', ['ps']), '');
+  assert.ok(!(await readdir(f.config.stateDir)).includes('slot-1.json'));
+  assert.ok(
+    f.calls.some(
+      (c) =>
+        c.args.includes('DELETE') &&
+        c.args.includes('/repos/owner/repo/actions/runners/1'),
+    ),
+  );
+  assert.ok(!f.calls.some((c) => c.args.includes('POST')));
+  f.calls.length = 0;
+  await recover();
+  assert.equal(f.calls.filter((c) => c.args[0] === 'ps').length, 1);
+});
+
+test('a new pairing can find predecessor resources even after loss of the slot file', async (t) => {
+  const f = await leaveFleetSlot(t);
+  f.setFailRemove(false);
+  await rm(join(f.config.stateDir, 'slot-1.json'));
+  f.setRunner({ ...f.runnerList()[0], status: 'offline' });
+  await createManager(f.config, { ...f, fleetNodeId: 'b' }).start({
+    cleanupOnly: true,
+  });
+  assert.deepEqual(f.runnerList(), []);
+  assert.deepEqual(f.networkIds(), []);
+  assert.equal(await f.command('docker', ['ps']), '');
+});
+
+test('a malformed predecessor cannot select a standalone pool for cleanup', async (t) => {
+  const f = await managerFixture(t);
+  await writeFile(
+    join(f.config.stateDir, 'fleet-pool.json'),
+    JSON.stringify({
+      repo: f.config.repo,
+      poolId: f.config.poolId,
+    }),
+  );
+  const manager = createManager(f.config, { ...f, fleetNodeId: 'a' });
+  await assert.rejects(
+    manager.start({ cleanupOnly: true }),
+    /Invalid fleet pool state/,
+  );
+  assert.deepEqual(f.calls, []);
 });
 
 test('orphan cleanup leaves another pairing with the same pool name alone', async (t) => {
@@ -218,12 +350,15 @@ test('locked cleanup only touches local leftovers and retries failed shutdown cl
   await assert.rejects(recover(), /deletion was rejected/);
   f.setFailDelete(false);
   await recover();
-  assert.deepEqual(f.runnerList(), []);
+  assert.deepEqual(
+    f.runnerList().map((runner) => runner.id),
+    [99],
+  );
   const interrupted = createManager(f.config, {
     ...f,
     statfs: async () => {
       interrupted.stop();
-      return { bavail: 100, bsize: 4096 };
+      return { bavail: 100, bsize: 4096, blocks: 200 };
     },
   });
   await interrupted.cycle(1);
@@ -236,9 +371,8 @@ test('recovery cleans every old slot after shrinking without replenishing', asyn
   const manager = createManager({ ...f.config, slots: 2 }, f);
   f.setFailRemove(true);
   await assert.rejects(manager.cycle(1), /docker unavailable/);
-  const [first] = f.runnerList();
   await assert.rejects(manager.cycle(2), /docker unavailable/);
-  f.setExtraRunners([first]);
+  assert.equal(f.runnerList().length, 2);
   assert.equal(f.networkIds().length, 2);
   f.setFailRemove(false);
   f.calls.length = 0;
@@ -288,7 +422,7 @@ test('reports only local capacity and selectors; no overlapping restart during d
     false,
     true,
     () => {
-      f.managers[0]();
+      f.managers[0].resolve();
       return Response.json({ enabled: true });
     },
     true,
@@ -309,7 +443,7 @@ test('reports only local capacity and selectors; no overlapping restart during d
     state: 'stopped',
   });
   assert.equal(body.resources.slots, 2);
-  assert.ok(body.resources.diskBytes >= body.resources.freeDiskBytes);
+  assert.equal(body.resources.diskBytes, 10 * 4096);
   assert.equal(body.resources.cpuUsagePercent, undefined);
   if (body.resources.availableMemoryBytes !== undefined)
     assert.equal(
@@ -322,11 +456,8 @@ test('reports only local capacity and selectors; no overlapping restart during d
   assert.equal(samples[0].idle, 2);
   assert.equal(samples[2].unknown, 2);
   assert.equal(samples[4].draining, 2);
-  assert.ok(
-    body.resources.cpuCount > 0 &&
-      body.resources.memoryBytes > 0 &&
-      body.resources.freeDiskBytes >= 0,
-  );
+  assert.ok(body.resources.cpuCount > 0 && body.resources.memoryBytes > 0);
+  assert.equal(body.resources.freeDiskBytes, 3 * 4096);
   assert.doesNotMatch(first.body, /device_secret|local-only/);
   assert.deepEqual(
     f.requests.map(({ body }) => JSON.parse(body).runner.state),
@@ -347,47 +478,99 @@ test('reports only local capacity and selectors; no overlapping restart during d
 for (const [reason, reply] of [
   ['rejection', () => Response.json({ enabled: true }, { status: 403 })],
   ['malformed response', 'true'],
+  [
+    'transport failure',
+    () => {
+      throw new Error('connection closed');
+    },
+  ],
 ]) {
   test(`${reason} drains before retry; shutdown waits for cleanup`, async () => {
     const f = fixture();
     await f.run([true, reply, true], async () => {
-      if (f.requests.length === 3) f.managers[0]();
+      if (f.requests.length === 3) f.managers[0].resolve();
     });
     assert.equal(JSON.parse(f.requests[2].body).runner.state, 'draining');
     assert.deepEqual(f.events, ['start', 'stop']);
   });
 }
 
-test('the report deadline interrupts a hung renewal and drains', async (t) => {
-  const f = fixture();
-  const deadline = new AbortController();
-  t.mock.method(AbortSignal, 'timeout', (ms) => {
-    assert.equal(ms, 5000);
-    return f.requests.length === 1
-      ? deadline.signal
-      : new AbortController().signal;
+test('the five-second deadline aborts the request and drains before retry', async (t) => {
+  const log = t.mock.method(console, 'error', () => {});
+  let timeout;
+  const timer = t.mock.method(AbortSignal, 'timeout', () => {
+    timeout = new AbortController();
+    return timeout.signal;
   });
-  const stalled = Promise.withResolvers();
-  const done = f.run(
+  const f = fixture();
+  await f.run(
     [
       true,
-      () =>
-        new Promise((_, reject) => {
-          const { signal } = f.requests[1];
-          signal.addEventListener('abort', () => reject(signal.reason));
-          stalled.resolve();
-        }),
-      false,
+      ({ signal }) => {
+        timeout.abort(new DOMException('timeout', 'TimeoutError'));
+        signal.throwIfAborted();
+        return Response.json({ enabled: true });
+      },
+      true,
     ],
     async () => {
-      if (f.requests.length === 3) f.managers[0]();
+      if (f.requests.length === 3) f.managers[0].resolve();
     },
   );
-  await stalled.promise;
-  deadline.abort();
-  await done;
-  assert.deepEqual(f.events, ['start', 'stop']);
+  assert.equal(timer.mock.calls[1].arguments[0], 5000);
+  assert.equal(f.requests[1].signal.aborted, true);
+  assert.match(log.mock.calls[0].arguments[0], /report failed \(timeout\)/);
   assert.equal(JSON.parse(f.requests[2].body).runner.state, 'draining');
+  assert.deepEqual(f.events, ['start', 'stop']);
+});
+
+test('a late grant cannot start a stopped manager after the report deadline', async (t) => {
+  const timeout = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', () => timeout.signal);
+  const f = fixture();
+  await f.run([
+    () => {
+      timeout.abort();
+      return Response.json({ enabled: true });
+    },
+  ]);
+  assert.deepEqual(f.events, []);
+});
+
+test('a rejected start is logged and drains until cleanup succeeds', async (t) => {
+  const log = t.mock.method(console, 'error', () => {});
+  let attempts = 0;
+  const f = fixture(async () => {
+    // Both the exit handler and the next loop iteration try to reconcile.
+    if ([2, 3].includes(++attempts)) throw new Error('cleanup pending');
+  });
+  await f.run([true, true, true], async () => {
+    if (f.requests.length === 1) {
+      f.managers[0].reject(new Error('start rejected'));
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  });
+  assert.deepEqual(log.mock.calls[0].arguments, [
+    'fleet: manager failed',
+    'start rejected',
+  ]);
+  assert.equal(JSON.parse(f.requests[1].body).runner.state, 'draining');
+  assert.deepEqual(f.events, ['start', 'start', 'stop']);
+});
+
+test('shutdown interrupts sleep cleanly while unrelated wait errors propagate', async () => {
+  const f = fixture();
+  await f.run([true], async () => {
+    f.shutdown.abort();
+    throw new DOMException('aborted', 'AbortError');
+  });
+  assert.deepEqual(f.events, ['start', 'stop']);
+  await assert.rejects(
+    fixture().run([false], async () => {
+      throw new Error('sleep failed');
+    }),
+    /sleep failed/,
+  );
 });
 
 test('a successful report renews the lease but a stalled one cannot extend it', async (t) => {
@@ -411,7 +594,7 @@ test('a successful report renews the lease but a stalled one cannot extend it', 
   assert.deepEqual(f.events, ['start']);
   t.mock.timers.tick(1);
   assert.deepEqual(f.events, ['start', 'stop']);
-  f.managers[0]();
+  f.managers[0].resolve();
   pending.resolve(Response.json({ enabled: true }));
   await done;
   assert.deepEqual(f.events, ['start', 'stop']);
@@ -449,7 +632,7 @@ test('failed startup and post-stop cleanup block grants until verified clean', a
   });
   await f.run([true, true, false, true, true], async () => {
     if (f.requests.length === 3) {
-      f.managers[0]();
+      f.managers[0].resolve();
       await new Promise((resolve) => setImmediate(resolve));
     }
   });

@@ -38,7 +38,12 @@ export async function runFleet(
   config,
   worker,
   signal,
-  { request = fetch, makeManager = createManager, wait = sleep } = {},
+  {
+    request = fetch,
+    makeManager = createManager,
+    wait = sleep,
+    statfs: diskStats = statfs,
+  } = {},
 ) {
   const url = reportUrl(worker);
   const { repo, poolId, labels, slots, stateDir } = config;
@@ -88,7 +93,7 @@ export async function runFleet(
       let failure;
       try {
         const [{ bavail, bsize, blocks }, memory] = await Promise.all([
-          statfs(stateDir),
+          diskStats(stateDir),
           readFile('/proc/meminfo', 'utf8').catch(() => ''),
         ]);
         const memoryBytes = os.totalmem();
