@@ -3184,6 +3184,25 @@ test('a live foreign PID-lock owner is refused and its token survives', async (t
   );
 });
 
+async function displaceManager(running, stateDir, token) {
+  // The manager can observe the new token before writeFile resolves.
+  await Promise.all([
+    assert.rejects(
+      Promise.race([
+        running,
+        new Promise((_, reject) =>
+          setTimeout(
+            () => reject(new Error('manager kept running after displacement')),
+            2000,
+          ),
+        ),
+      ]),
+      /Manager lock ownership lost/,
+    ),
+    writeFile(join(stateDir, 'manager.lock'), token),
+  ]);
+}
+
 test('PID lockfile release does not delete a lock it no longer owns', async (t) => {
   const f = await fixture(t);
   const previousPath = process.env.PATH;
@@ -3212,20 +3231,7 @@ test('PID lockfile release does not delete a lock it no longer owns', async (t) 
 
   // Simulate an external replacement of the token, not a normal lock claim.
   const foreign = '12345:foreign-token\n';
-  await writeFile(join(f.config.stateDir, 'manager.lock'), foreign);
-
-  await assert.rejects(
-    Promise.race([
-      running,
-      new Promise((_, reject) =>
-        setTimeout(
-          () => reject(new Error('manager kept running after displacement')),
-          2000,
-        ),
-      ),
-    ]),
-    /Manager lock ownership lost/,
-  );
+  await displaceManager(running, f.config.stateDir, foreign);
 
   assert.equal(
     await readFile(join(f.config.stateDir, 'manager.lock'), 'utf8'),
@@ -3265,24 +3271,8 @@ test("a displaced manager stops mid-cycle without cleaning up the new owner's sl
   await waitStarted;
 
   // Fault injection: normal reclaim cannot replace a live manager's token.
-  await writeFile(
-    join(f.config.stateDir, 'manager.lock'),
-    '99999999:foreign\n',
-  );
   const callsBeforeDisplacement = f.calls.length;
-
-  await assert.rejects(
-    Promise.race([
-      running,
-      new Promise((_, reject) =>
-        setTimeout(
-          () => reject(new Error('manager kept running after displacement')),
-          2000,
-        ),
-      ),
-    ]),
-    /Manager lock ownership lost/,
-  );
+  await displaceManager(running, f.config.stateDir, '99999999:foreign\n');
 
   // The displaced manager must stop before touching shared slot state: no
   // container, network or registration removal after its token was displaced.

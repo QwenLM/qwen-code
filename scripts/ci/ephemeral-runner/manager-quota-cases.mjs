@@ -376,35 +376,39 @@ test('delayed previous-window 429 without reset cannot extend new window', async
   assert.ok(quota.left > 4);
 });
 
-test('reserve blocks provisioning while cleanup quota remains', async (t) => {
-  const f = await managerFixture(t);
-  clock(t);
-  const quota = {};
-  let ghCalls = 0;
-  const manager = createManager(
-    { ...f.config, slots: 2 },
-    {
-      quota,
-      async command(program, args, options) {
-        if (program === 'gh') {
-          ghCalls++;
-          if (args.some((arg) => arg.includes('generate-jitconfig')))
-            return response(
-              4,
-              Date.now() / 1000 + 100,
-              await f.command(program, args, options),
-            );
-        }
-        return f.command(program, args, options);
+for (const [slots, left, blocked] of [
+  [1, 3, false],
+  [2, 2, true],
+  [2, 4, true],
+  [2, 5, false],
+])
+  test(`cleanup reserve (slots=${slots}, remaining=${left})`, async (t) => {
+    const f = await managerFixture(t);
+    clock(t);
+    const quota = {};
+    const manager = createManager(
+      { ...f.config, slots },
+      {
+        quota,
+        async command(program, args, options) {
+          const result = await f.command(program, args, options);
+          return args.includes('POST')
+            ? response(left + 2, 1100, result)
+            : result;
+        },
       },
-    },
-  );
-  await manager.cycle(1);
-  assert.equal(quota.left, 2);
-  const before = ghCalls;
-  await assert.rejects(manager.cycle(2), /budget paused/);
-  assert.equal(ghCalls, before);
-});
+    );
+    await manager.cycle(1);
+    assert.equal(quota.left, left);
+    if (blocked) {
+      await assert.rejects(manager.cycle(slots), /budget paused/);
+      assert.equal(f.calls.filter((c) => c.program === 'gh').length, 3);
+    } else {
+      await manager.cycle(slots);
+      assert.equal(quota.left, left - 3);
+    }
+    assert.deepEqual(f.runnerList(), []);
+  });
 
 test('rejects malformed, duplicate and incomplete scans without deleting', async (t) => {
   const f = await managerFixture(t);
