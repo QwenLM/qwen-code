@@ -546,7 +546,7 @@ class WorkspaceGitHubListCacheTest extends WorkspaceFileStoreFixture {
                     Map.of("mode", "token", "token", "test", "host", "github.com")));
             java.time.Duration childBudget = call.getArgument(3);
             assertThat(childBudget).isNotNull();
-            assertThat(childBudget.toMillis()).isBetween(21_000L, 26_000L);
+            assertThat(childBudget.toMillis()).isBetween(5_000L, 26_000L);
             calls.incrementAndGet();
             return Map.of("github", github("PUBLIC"));
         });

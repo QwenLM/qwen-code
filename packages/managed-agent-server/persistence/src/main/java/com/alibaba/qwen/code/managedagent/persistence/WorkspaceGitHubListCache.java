@@ -29,10 +29,10 @@ import static com.alibaba.qwen.code.managedagent.persistence.GitHubListResult.un
 
 final class WorkspaceGitHubListCache implements AutoCloseable {
     static final long REQUEST_BUDGET_MS = 29_750;
-    // Worker listTimeout envelope is before(<=5s) + GraphQL(10s) + after(<=5s) + startup (~21s); 26s child cap leaves reserve below.
+    // 26s child cap inside the shared request budget; child budget is computed as remaining minus CHILD_RESERVE_MS.
     private static final long MAX_CHILD_BUDGET_MS = 26_000;
-    // Below a ~21s child budget, spawning the worker risks a Java timeout kill that evicts warm entries.
-    private static final long MIN_CHILD_BUDGET_MS = 21_000;
+    // Below a 5s child budget Node startup plus a query round-trip cannot complete; refuse without eviction.
+    private static final long MIN_CHILD_BUDGET_MS = 5_000;
     // Reserve after child return: 5.25s post-fetch probe cap + verify/publish slack; must exceed IDENTITY_RESERVE_MS.
     private static final long CHILD_RESERVE_MS = 7_500;
     // Reserve from deadline for a bounded probe wait: 5.25s probe run cap + 1.25s verify/publish margin.
@@ -120,8 +120,10 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
     }
 
     private static boolean invalidatesIdentity(RuntimeException failure) {
-        return !Thread.currentThread().isInterrupted() && !(failure instanceof ManagedAgentException error
-                && "workspace_files_busy".equals(error.getCode()));
+        // Process/transport failures (child timeout or identity probe failure) do not prove identity changed.
+        return !(failure instanceof RuntimeBrokerException)
+                && !Thread.currentThread().isInterrupted()
+                && !(failure instanceof ManagedAgentException error && "workspace_files_busy".equals(error.getCode()));
     }
 
     Map<String, Object> read(Owner owner, ListOptions options, String revision, String generation,
@@ -137,10 +139,10 @@ final class WorkspaceGitHubListCache implements AutoCloseable {
                     invalidate(k -> k.owner().equals(owner) && k.scope().revision().equals(revision)
                             && k.scope().credentialGeneration().equals(generation));
                 }
-                // Only an unavailable initial probe can fall back. A changed identity rejects the request.
-                if (git == null && failure instanceof RuntimeBrokerException) {
-                    return live.get();
-                }
+            }
+            // An unavailable initial probe process falls back live without evicting warm entries.
+            if (git == null && failure instanceof RuntimeBrokerException) {
+                return live.get();
             }
             throw failure;
         }

@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.runtimebroker.host;
 
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
@@ -19,7 +20,7 @@ public final class HostCommandRunner {
             "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH",
             "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy");
 
-    private enum Mode {
+    enum Mode {
         DEFAULT, GIT_IDENTITY, GITHUB_PREVIEW
     }
 
@@ -101,17 +102,36 @@ public final class HostCommandRunner {
         } catch (Exception failure) {
             throw unavailable(failure);
         } finally {
-            if (process != null && process.isAlive()) {
-                if (mode != Mode.DEFAULT) {
-                    process.descendants().forEach(ProcessHandle::destroyForcibly);
-                    try {
-                        // Let Node reap the Git children before forcing the worker to exit.
-                        process.waitFor(250, TimeUnit.MILLISECONDS);
-                    } catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt();
-                    }
+            cleanup(process, mode);
+        }
+    }
+
+    static void cleanup(Process process, Mode mode) {
+        if (process == null) {
+            return;
+        }
+        if (process.isAlive()) {
+            if (mode != Mode.DEFAULT) {
+                process.descendants().forEach(ProcessHandle::destroyForcibly);
+                try {
+                    // Let Node reap the Git children before forcing the worker to exit.
+                    process.waitFor(250, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
                 }
-                process.destroyForcibly();
+            }
+            process.destroyForcibly();
+        }
+        closeQuietly(process.getInputStream());
+        closeQuietly(process.getOutputStream());
+    }
+
+    private static void closeQuietly(Closeable stream) {
+        if (stream != null) {
+            try {
+                stream.close();
+            } catch (IOException ignored) {
+                // Best-effort release of pipes held open by orphaned grandchildren.
             }
         }
     }

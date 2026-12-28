@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExe
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitHubListCache.Owner;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -17,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -119,7 +121,7 @@ class WorkspaceGitHubListCacheFailureRetentionTest {
     void undersizedChildBudgetFailsFastWithBusyWithoutEvictingWarmEntry() {
         String seedId = (String) read(OPEN, () -> GIT, () -> github()).get("entryId");
         int seededCalls = calls.get();
-        long tightDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(26);
+        long tightDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(11);
         assertThatThrownBy(() -> WorkspaceGitHubListCache.listChildTimeout(tightDeadline))
                 .isInstanceOfSatisfying(ManagedAgentException.class,
                         e -> assertThat(e.getCode()).isEqualTo("workspace_files_busy"));
@@ -138,6 +140,69 @@ class WorkspaceGitHubListCacheFailureRetentionTest {
         long normalDeadline = System.nanoTime()
                 + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS);
         assertThat(WorkspaceGitHubListCache.listChildTimeout(normalDeadline).toMillis()).isBetween(21_000L, 23_000L);
+    }
+
+    @Test
+    void slowInitialProbeAboveOldWindowStillLaunchesChildAndSucceeds() {
+        AtomicInteger probes = new AtomicInteger();
+        Supplier<String> slowInitial = () -> {
+            if (probes.getAndIncrement() == 0) {
+                try {
+                    Thread.sleep(1_600);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return GIT;
+        };
+        long deadline = System.nanoTime()
+                + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS);
+        AtomicReference<Long> childBudgetMs = new AtomicReference<>();
+        Map<String, Object> result = cache.read(OWNER, OPEN, "revision", "generation", slowInitial, () -> {},
+                () -> {
+                    childBudgetMs.set(WorkspaceGitHubListCache.listChildTimeout(deadline).toMillis());
+                    return Map.of("qwenVersion", "0.32.0", "github", github());
+                }, WorkspaceGitHubListCacheFailureRetentionTest::liveMap, deadline);
+        assertThat(result).containsEntry("kind", "ok");
+        assertThat(result.get("entryId")).isInstanceOf(String.class);
+        assertThat(childBudgetMs.get()).isBetween(15_000L, 23_000L);
+        assertThat(probes.get()).isGreaterThanOrEqualTo(1);
+    }
+
+    @Test
+    void probeAndFetchProcessFailuresNeverEvictWarmEntry() {
+        String seedId = (String) read(OPEN, () -> GIT, () -> github()).get("entryId");
+        AtomicInteger localCalls = new AtomicInteger();
+        Supplier<String> failingPostFetchProbe = () -> {
+            if (localCalls.getAndIncrement() == 0) {
+                return GIT;
+            }
+            throw new RuntimeBrokerException(409, "workspace_github_unavailable", "probe timeout", false);
+        };
+        assertThatThrownBy(() -> read(MANUAL, failingPostFetchProbe, () -> github(), System.nanoTime()
+                + TimeUnit.MILLISECONDS.toNanos(WorkspaceGitHubListCache.REQUEST_BUDGET_MS)))
+                .isInstanceOf(RuntimeBrokerException.class);
+        int callsAfterFailedRefresh = calls.get();
+        assertThat(read(OPEN, () -> GIT, () -> github()))
+                .containsEntry("entryId", seedId).containsEntry("cacheState", "fresh");
+        assertThat(calls.get()).isEqualTo(callsAfterFailedRefresh);
+
+        assertThatThrownBy(() -> read(MANUAL, () -> GIT, () -> {
+            throw new RuntimeBrokerException(503, "ssh_runtime_unavailable", "list child timeout", true);
+        })).isInstanceOf(RuntimeBrokerException.class);
+        int callsAfterChildFailure = calls.get();
+        assertThat(read(OPEN, () -> GIT, () -> github()))
+                .containsEntry("entryId", seedId).containsEntry("cacheState", "fresh");
+        assertThat(calls.get()).isEqualTo(callsAfterChildFailure);
+
+        Map<String, Object> liveFallback = read(OPEN, () -> {
+            throw new RuntimeBrokerException(503, "workspace_github_unavailable", "probe child timeout", true);
+        }, () -> github());
+        assertThat(liveFallback).containsEntry("cacheState", "live");
+        assertThat(calls.get()).isEqualTo(callsAfterChildFailure);
+        assertThat(read(OPEN, () -> GIT, () -> github()))
+                .containsEntry("entryId", seedId).containsEntry("cacheState", "fresh");
+        assertThat(calls.get()).isEqualTo(callsAfterChildFailure);
     }
 
     @Test
