@@ -8,6 +8,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BridgeOptions } from '../bridgeOptions.js';
 import { makeBridge, makeChannel } from '../internal/testUtils.js';
 import { PromptDeadlineExceededError } from '../bridgeErrors.js';
 import * as discovery from './output-discovery.js';
@@ -36,7 +37,7 @@ describe('session output discovery', () => {
   });
 
   async function setup(
-    options: typeof enabled | undefined,
+    options: BridgeOptions['artifactDiscovery'],
     run: (sessionId: string) => Promise<void>,
     cancelled = false,
   ) {
@@ -86,6 +87,86 @@ describe('session output discovery', () => {
       expect(await a.list()).toEqual([]);
     },
   );
+
+  it('defaults to artifacts partitioned by session', async () => {
+    const spawn = await setup({ enabled: true }, async () => {
+      await write('artifacts/session-a/chart.csv');
+      await write('artifacts/session-b/chart.csv');
+      await write('artifacts/shared.csv');
+      await write(file);
+    });
+    const a = await spawn();
+    await a.prompt('p1');
+    expect(await a.list()).toMatchObject([
+      { workspacePath: 'artifacts/session-a/chart.csv', turnId: 'p1' },
+    ]);
+  });
+
+  it.each([undefined, 'results'])(
+    'uses the exclusive workspace directory directly (%s)',
+    async (directory) => {
+      const output = (directory ?? 'artifacts') + '/chart.csv';
+      await write((directory ?? 'artifacts') + '/old.csv');
+      const spawn = await setup(
+        { enabled: true, scope: 'workspace', directory },
+        async (sessionId) => {
+          await write(output);
+          await bridge!.addSessionArtifact(sessionId, {
+            title: 'Quarterly report',
+            storage: 'workspace',
+            workspacePath: output,
+          });
+          await write((directory ?? 'artifacts') + '/notes.txt');
+        },
+      );
+      const a = await spawn();
+      await a.prompt('p1');
+      const items = await a.list();
+      expect(items).toHaveLength(2);
+      expect(items).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            workspacePath: output,
+            title: 'Quarterly report',
+          }),
+          expect.objectContaining({
+            workspacePath: (directory ?? 'artifacts') + '/notes.txt',
+            turnId: 'p1',
+          }),
+        ]),
+      );
+    },
+  );
+
+  it('refuses workspace discovery when a sibling joins during a turn', async () => {
+    const spawn = await setup(
+      { enabled: true, scope: 'workspace' },
+      async (id) => {
+        if (id === 'session-a') sibling = await spawn();
+        await write('artifacts/' + id + '.csv');
+      },
+    );
+    let sibling: Awaited<ReturnType<typeof spawn>> | undefined;
+    const a = await spawn();
+    await a.prompt('p1');
+    expect(await a.list()).toEqual([]);
+    expect(sibling).toBeDefined();
+    await sibling!.prompt('p2');
+    expect(await sibling!.list()).toEqual([]);
+  });
+
+  it('never falls back to the root for a malformed scope', async () => {
+    const spawn = await setup(
+      { enabled: true, scope: 'typo' as 'session' },
+      async () => {
+        await write('artifacts/a.txt');
+        await write('artifacts/session-a/a.txt');
+      },
+    );
+    const a = await spawn();
+    await a.prompt('p1');
+    expect(await a.list()).toEqual([]);
+  });
 
   it('attributes only changed session outputs and reuses the same identity', async () => {
     await write('reports/session-a/old.csv');
@@ -170,7 +251,7 @@ describe('session output discovery', () => {
       sessionId: 'session-a',
       workspaceCwd: root,
     });
-    const finish = store.trackDiscoveryExclusions();
+    const finish = store.discovery.track();
     await write(file);
     const input = {
       title: 'result.csv',

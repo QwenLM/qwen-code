@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { DiscoveryGuard } from './output-discovery.js';
 import { createHash } from 'node:crypto';
 import { promises as fs, type Stats } from 'node:fs';
 import path from 'node:path';
@@ -668,18 +669,7 @@ export class SessionArtifactStore {
     return { artifactId: id, changes: result.changes };
   }
 
-  // A write tool can explicitly opt out of creating a new artifact. Capture
-  // those decisions only for the lifetime of an opted-in foreground scan.
-  private discoveryExclusions?: Set<string>;
-
-  trackDiscoveryExclusions(): () => void {
-    const excluded = new Set<string>();
-    this.discoveryExclusions = excluded;
-    return () => {
-      if (this.discoveryExclusions === excluded)
-        this.discoveryExclusions = undefined;
-    };
-  }
+  readonly discovery = new DiscoveryGuard();
 
   async upsertMany(
     inputs: SessionArtifactInput[],
@@ -735,20 +725,16 @@ export class SessionArtifactStore {
                 )
                   continue;
               }
-              if (options.discovery) {
-                const prior = this.artifacts.get(normalized.id);
-                if (
-                  normalized.status !== 'available' ||
-                  this.discoveryExclusions?.has(normalized.id) ||
+              if (
+                options.discovery &&
+                (this.discovery.skip(
+                  normalized,
+                  this.artifacts.get(normalized.id),
+                ) ||
                   this.tombstonedIds.has(normalized.id) ||
-                  prior?.turnId === normalized.turnId ||
-                  prior?.turnAttributions?.some(
-                    (link) => link.turnId === normalized.turnId,
-                  ) ||
-                  this.findPublishedWorkspaceTarget(normalized)
-                )
-                  continue;
-              }
+                  this.findPublishedWorkspaceTarget(normalized))
+              )
+                continue;
               normalizedResults.push(normalized);
             } catch (error) {
               if (validationStrict) {
@@ -1241,7 +1227,7 @@ export class SessionArtifactStore {
       this.sessionId,
       buildIdentityKey({ workspacePath }),
     );
-    if (updateOnly) this.discoveryExclusions?.add(id);
+    if (updateOnly) this.discovery.exclude(id);
     if (!updateOnly && !this.tombstonedIds.has(id)) {
       return false;
     }

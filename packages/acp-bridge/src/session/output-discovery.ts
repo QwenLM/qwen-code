@@ -10,7 +10,10 @@ import {
   collectRecordableWorkspaceFiles,
   shouldSkipDirectoryArtifactName,
 } from '@qwen-code/qwen-code-core/utils/workspace-artifact-directory.js';
-import type { SessionArtifactInput } from './sessionArtifacts.js';
+import type {
+  DaemonSessionArtifact,
+  SessionArtifactInput,
+} from './sessionArtifacts.js';
 
 function safeSegment(name: string): boolean {
   return (
@@ -22,11 +25,15 @@ function safeSegment(name: string): boolean {
 
 // A missing directory is a valid empty baseline. Any other incomplete scan
 // must discard the whole comparison, or old files could appear as new.
-async function snapshot(root: string, directory: string, sessionId: string) {
+async function snapshot(
+  root: string,
+  directory: string,
+  sessionId: string | null,
+) {
   const files = new Map<string, string>();
-  const relative = directory + '/' + sessionId;
+  const relative = sessionId === null ? directory : directory + '/' + sessionId;
   const absolute = path.join(root, relative);
-  for (const location of [path.join(root, directory), absolute]) {
+  for (const location of new Set([path.join(root, directory), absolute])) {
     try {
       if (
         !(await fs.lstat(location)).isDirectory() ||
@@ -58,9 +65,13 @@ async function snapshot(root: string, directory: string, sessionId: string) {
 export async function beginOutputDiscovery(
   cwd: string,
   directory: string,
-  sessionId: string,
+  sessionId: string | null,
 ) {
-  if (!safeSegment(directory) || !safeSegment(sessionId)) return;
+  if (
+    !safeSegment(directory) ||
+    (sessionId !== null && !safeSegment(sessionId))
+  )
+    return;
   const root = await fs.realpath(cwd);
   const before = await snapshot(root, directory, sessionId);
   if (!before) return;
@@ -81,4 +92,33 @@ export async function beginOutputDiscovery(
     }
     return inputs;
   };
+}
+
+// Only retain update-only tool decisions while the corresponding prompt runs.
+export class DiscoveryGuard {
+  private excluded?: Set<string>;
+
+  track() {
+    const excluded = new Set<string>();
+    this.excluded = excluded;
+    return () => {
+      if (this.excluded === excluded) this.excluded = undefined;
+    };
+  }
+
+  exclude(id: string) {
+    this.excluded?.add(id);
+  }
+
+  skip(
+    file: Pick<DaemonSessionArtifact, 'id' | 'status' | 'turnId'>,
+    prior?: Pick<DaemonSessionArtifact, 'turnId' | 'turnAttributions'>,
+  ) {
+    return (
+      file.status !== 'available' ||
+      this.excluded?.has(file.id) ||
+      prior?.turnId === file.turnId ||
+      prior?.turnAttributions?.some((link) => link.turnId === file.turnId)
+    );
+  }
 }

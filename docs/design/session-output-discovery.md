@@ -8,9 +8,17 @@ A Python script can produce several reports without a file tool call. Registerin
 
 ## Host contract
 
-An embedded host may set `artifactDiscovery: { enabled: true, directory: 'reports' }` in the bridge options. The directory is one visible workspace-relative folder name. The host directs each producer to write beneath `reports/<sessionId>/`. Only use this with isolated writers and lowercase path-safe session IDs. Keep intermediate files outside that directory. The bridge creates no folders. Omission or disabling the option performs no scans. No CLI defaults, network APIs or upload rules change.
+Embedded hosts opt in through the bridge options. Omission or `enabled: false` skips all discovery scans. The bridge creates no folders. CLI defaults, network APIs and upload rules stay unchanged.
 
-Use lowercase ASCII letters, digits, underscores or hyphens for both segments (1–128 characters). Reserved directory names are excluded. The existing walker allows 100 files and four levels below the output folder. A truncated or unreadable walk skips that comparison. A prompt deadline also covers discovery. No settings file or client payload can enable the option.
+| artifactDiscovery                         | Directory relative to the workspace |
+| ----------------------------------------- | ----------------------------------- |
+| `{ enabled: true }`                       | `artifacts/<sessionId>/`            |
+| `{ enabled: true, directory: 'reports' }` | `reports/<sessionId>/`              |
+| `{ enabled: true, scope: 'workspace' }`   | `artifacts/`                        |
+
+The default scope is `session`. Use `workspace` only when the host provides one exclusive workspace per session. The bridge skips discovery if it sees a sibling sharing that root at its checks. It cannot observe writers in other processes or bridges. The host must isolate writers, direct each producer to its own output directory and keep intermediate files elsewhere. Unknown scopes skip discovery.
+
+Use lowercase ASCII letters, digits, underscores or hyphens for the directory name and any session ID used in a path (1–128 characters). Reserved directory names are excluded. The existing walker allows 100 files and four levels below the output folder. A truncated or unreadable walk skips that comparison. A prompt deadline also covers discovery. No settings file or client payload can enable the option.
 
 ## Lifecycle
 

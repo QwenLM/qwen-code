@@ -459,7 +459,7 @@ import {
   type SessionArtifactChange,
   type SessionArtifactMutationResult,
 } from './sessionArtifacts.js';
-import { beginOutputDiscovery } from './output-discovery.js';
+import { prepareOutputTurn } from './output-discovery-turn.js';
 
 const NOOP_BRIDGE_TELEMETRY: BridgeTelemetry = {
   captureContext: () => undefined,
@@ -12516,27 +12516,17 @@ export function createSessionControlPlane(
                   return copy;
                 })();
                 const discovery = opts.artifactDiscovery;
-                const canDiscover = () =>
-                  !entry.prepareArtifactWorkspace &&
-                  !entry.backgroundTurn &&
-                  entry.artifactWorkspaceCwd === entry.workspaceCwd &&
-                  entry.effectiveCwd === entry.workspaceCwd;
-                const discover = discovery?.enabled === true && canDiscover();
-                // Keep optional filesystem work inside the same admission deadline as the RPC.
-                const withinDeadline = <T>(task: Promise<T>) =>
-                  deadlinePromise
-                    ? Promise.race([task, deadlinePromise])
-                    : task;
-                const outputs = discover
-                  ? await withinDeadline(
-                      beginOutputDiscovery(
-                        entry.workspaceCwd,
-                        discovery.directory,
-                        sessionId,
-                      ).catch(() => undefined),
-                    )
-                  : undefined;
-                if (discover) {
+                const outputs =
+                  discovery?.enabled === true
+                    ? await prepareOutputTurn(
+                        discovery,
+                        entry,
+                        byId,
+                        pendingAbort.signal,
+                        deadlinePromise,
+                      )
+                    : undefined;
+                if (discovery?.enabled === true) {
                   pendingAbort.signal.throwIfAborted();
                   if (byId.get(sessionId) !== entry)
                     throw new SessionNotFoundError(sessionId);
@@ -12842,47 +12832,18 @@ export function createSessionControlPlane(
                     .catch(() => {});
                 }
                 if (!outputs) return racedPromise;
-                const untrack = entry.artifacts.trackDiscoveryExclusions();
-                try {
-                  const response = await racedPromise;
-                  const current = () =>
-                    !abortSignal.aborted &&
-                    !pendingEntry.terminalPublished &&
-                    byId.get(sessionId) === entry &&
-                    canDiscover();
-                  if (response.stopReason === 'end_turn' && current()) {
-                    try {
-                      const files = await withinDeadline(outputs(promptId));
-                      if (files.length && current()) {
-                        const result = await withinDeadline(
-                          entry.artifacts.upsertMany(files, {
-                            discovery: current,
-                          }),
-                        );
-                        if (current())
-                          publishArtifactChanges(
-                            entry,
-                            result.changes,
-                            originatorClientId,
-                            promptId,
-                          );
-                      }
-                    } catch {
-                      if (
-                        abortSignal.reason instanceof
-                        PromptDeadlineExceededError
-                      )
-                        throw abortSignal.reason;
-                      // Optional discovery must never turn a completed prompt into an error.
-                      writeStderrLine(
-                        '[artifacts] skipped session output discovery',
-                      );
-                    }
-                  }
-                  return response;
-                } finally {
-                  untrack();
-                }
+                return outputs(
+                  racedPromise,
+                  promptId,
+                  () => !!pendingEntry.terminalPublished,
+                  (changes) =>
+                    publishArtifactChanges(
+                      entry,
+                      changes,
+                      originatorClientId,
+                      promptId,
+                    ),
+                );
               },
             );
           } finally {
