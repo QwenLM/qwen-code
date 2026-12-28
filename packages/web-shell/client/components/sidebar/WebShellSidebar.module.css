@@ -1321,6 +1321,10 @@ button.livePendingSession:hover {
   outline-offset: 2px;
 }
 
+.showAllSessions[data-web-shell-child-preview] {
+  --more-indent: 30px;
+}
+
 :where(.sessionTreeRow:not(.compactTreeRow))
   + .showAllSessions[data-web-shell-child-preview] {
   --more-indent: 44px;
