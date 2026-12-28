@@ -156,19 +156,24 @@ describe('evaluatePermissionFlow', () => {
       ToolNames.LS,
       ToolNames.GLOB,
       ToolNames.GREP,
-    ])('allows %s with explicit full access', async (name) => {
-      expect(await planRead(name)).toMatchObject({
-        defaultPermission: 'ask',
-        finalPermission: 'allow',
+    ])('allows %s with explicit or inherited full access', async (name) => {
+      const expected = { defaultPermission: 'ask', finalPermission: 'allow' };
+      expect(await planRead(name)).toMatchObject(expected);
+      const inherited = await planRead(name, {
+        getPlanExecutionMode: () => undefined,
+        getPrePlanMode: () => ApprovalMode.YOLO,
       });
+      expect(inherited).toMatchObject(expected);
     });
 
-    it.each([
-      undefined,
-      ApprovalMode.DEFAULT,
-      ApprovalMode.AUTO,
-      ApprovalMode.AUTO_EDIT,
-    ])(
+    it('keeps the read prompt without a selected or previous policy', async () => {
+      const flow = await planRead(ToolNames.READ_FILE, {
+        getPlanExecutionMode: () => undefined,
+      });
+      expect(flow.finalPermission).toBe('ask');
+    });
+
+    it.each([ApprovalMode.DEFAULT, ApprovalMode.AUTO, ApprovalMode.AUTO_EDIT])(
       'keeps the read prompt with execution policy %s even after YOLO',
       async (policy) => {
         const flow = await planRead(ToolNames.READ_FILE, {

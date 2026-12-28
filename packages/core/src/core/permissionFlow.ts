@@ -122,6 +122,14 @@ export function canUsePortableApproval(
   );
 }
 
+function getPlanExecutionPolicy(config: Config): ApprovalMode {
+  return (
+    config.getPlanExecutionMode?.() ??
+    config.getPrePlanMode?.() ??
+    ApprovalMode.DEFAULT
+  );
+}
+
 /** Plan constrains actions while Shell keeps the selected execution policy. */
 export function getToolApprovalMode(
   config: Config,
@@ -132,11 +140,7 @@ export function getToolApprovalMode(
     mode === ApprovalMode.PLAN &&
     (toolName === ToolNames.SHELL || toolName === ToolNames.MONITOR)
   ) {
-    return (
-      config.getPlanExecutionMode?.() ??
-      config.getPrePlanMode?.() ??
-      ApprovalMode.DEFAULT
-    );
+    return getPlanExecutionPolicy(config);
   }
   return mode;
 }
@@ -187,13 +191,13 @@ export async function evaluatePermissionFlow(
   // ── L3: Tool's default permission ───────────────────────────────────
   const defaultPermission = await invocation.getDefaultPermission(signal);
 
-  // Apply explicit Plan full access to the built-in Read group before rules.
+  // Apply Plan's effective full access to the built-in Read group before rules.
   // Using YOLO at confirmation time would also skip an explicit ask rule.
   const allowPlanRead =
     defaultPermission === 'ask' &&
-    config.getPlanExecutionMode?.() === ApprovalMode.YOLO &&
-    config.getApprovalMode() === ApprovalMode.PLAN &&
     toolMatchesRuleToolName(ToolNames.READ_FILE, toolName) &&
+    config.getApprovalMode?.() === ApprovalMode.PLAN &&
+    getPlanExecutionPolicy(config) === ApprovalMode.YOLO &&
     !invocation.mcpIdentity &&
     !config.permissionsAllowOnly?.includes(toolName) &&
     !config.getFileSystemService?.()?.textFileIo;
