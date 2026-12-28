@@ -168,6 +168,11 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public Long registeredLocalPid(String requestId, String handleJson) {
+        return delegate.registeredLocalPid(requestId, handleJson);
+    }
+
+    @Override
     public void trimIdleWorker(RuntimeBindingRecord released) {
         delegate.trimIdleWorker(released);
     }

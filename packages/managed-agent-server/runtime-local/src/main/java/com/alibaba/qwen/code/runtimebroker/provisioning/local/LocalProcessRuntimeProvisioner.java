@@ -597,6 +597,11 @@ public final class LocalProcessRuntimeProvisioner
     }
 
     @Override
+    public Long registeredLocalPid(String requestId, String handleJson) {
+        return store == null ? null : store.registeredPid(requestId, handleJson);
+    }
+
+    @Override
     public void trimIdleWorker(RuntimeBindingRecord released) {
         if (physicalWorkerPool != null && released.getLease() != null) {
             physicalWorkerPool.trimIdleWorker(released.getLease().getEndpoint());

@@ -1,6 +1,5 @@
 package com.alibaba.qwen.code.managedagent.api;
 
-import com.alibaba.qwen.code.managedagent.config.runtime.RuntimeProviderRegistry;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedLocalResources;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
@@ -17,14 +16,20 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 @RestController
 @Profile("managed-local")
 @RequestMapping("/internal/managed-ops/v1/resources")
 public class ManagedLocalResourcesController {
-    private final RuntimeProviderRegistry providers = new RuntimeProviderRegistry();
+    // Leave time to return partial results before the front door's 60-second timeout.
+    private static final long RELEASE_BUDGET_NANOS = TimeUnit.SECONDS.toNanos(50);
     private final ManagedAgentSettings settings;
     private final ManagedLocalResources resources;
     private final String tenantId;
@@ -36,20 +41,17 @@ public class ManagedLocalResourcesController {
         this.resources = resources;
         this.tenantId = tenantId;
         this.broker = broker;
-        if (broker != null) {
-            var exclusive = providers.require("local-process").processLookup(settings);
-            broker.configureExclusiveWorkerCheck((request, handle) -> exclusive.apply(request, handle) != null);
-        }
     }
 
     @GetMapping
     public ResponseEntity<Map<String, Object>> inventory(
             @RequestHeader(value = "Authorization", required = false) String authorization) {
         authenticate(authorization);
-        var items = resources.inventory(tenantId, providers.require("local-process").processLookup(settings));
+        var items = resources.inventory(tenantId,
+                broker == null ? (request, handle) -> null : broker::registeredLocalPid);
         for (var item : items) {
             if (item.containsKey("pid") && "unknown".equals(item.get("state"))
-                    && checkBinding((String) item.get("id"), false)) {
+                    && isIdle((String) item.get("id"))) {
                 item.put("state", "idle");
             }
         }
@@ -61,27 +63,52 @@ public class ManagedLocalResourcesController {
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @RequestBody Map<String, Object> body) {
         authenticate(authorization);
-        if (!(body.get("ids") instanceof List<?> ids) || ids.isEmpty()
-                || ids.stream().anyMatch(id -> !(id instanceof String value) || value.isBlank())) {
-            throw new ManagedAgentException(400, "invalid_resources", "Expected a list of resource IDs.");
+        if (!(body.get("ids") instanceof List<?> ids) || ids.isEmpty() || ids.size() > 1024
+                || ids.stream().anyMatch(id -> !(id instanceof String value) || value.isBlank())
+                || new HashSet<>(ids).size() != ids.size()) {
+            throw new ManagedAgentException(400, "invalid_resources", "Expected 1 to 1024 distinct resource IDs.");
         }
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(Map.of("results", ids.stream().distinct().map(id -> Map.of("id", id,
-                        "released", checkBinding((String) id, true))).toList()));
+        long deadline = System.nanoTime() + RELEASE_BUDGET_NANOS;
+        List<Map<String, Object>> results = new ArrayList<>();
+        for (Object id : ids) {
+            if (deadline - System.nanoTime() <= 0) {
+                break;
+            }
+            try {
+                Target target = Target.parse((String) id);
+                boolean released = broker != null
+                        && broker.releaseIdleBinding(tenantId, target.binding(), target.generation())
+                        .toCompletableFuture().get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+                results.add(Map.of("id", id, "released", released));
+            } catch (TimeoutException timeout) {
+                // The in-flight drain can still finish. Missing outcomes are unknown to the caller.
+                break;
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (RuntimeException | ExecutionException unavailable) {
+                results.add(Map.of("id", id, "released", false));
+            }
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("results", results));
     }
 
-    private boolean checkBinding(String id, boolean release) {
-        int separator = id.lastIndexOf(':');
-        if (broker == null || separator <= 0) {
-            return false;
-        }
+    private boolean isIdle(String id) {
         try {
-            String binding = id.substring(0, separator);
-            long generation = Long.parseLong(id.substring(separator + 1));
-            return release ? broker.releaseIdleBinding(tenantId, binding, generation).toCompletableFuture().join()
-                    : broker.isIdleBinding(tenantId, binding, generation);
+            Target target = Target.parse(id);
+            return broker != null && broker.isIdleBinding(tenantId, target.binding(), target.generation());
         } catch (RuntimeException unavailable) {
             return false;
+        }
+    }
+
+    private record Target(String binding, long generation) {
+        static Target parse(String id) {
+            int separator = id.lastIndexOf(':');
+            if (separator <= 0) {
+                throw new IllegalArgumentException("Missing binding or generation");
+            }
+            return new Target(id.substring(0, separator), Long.parseLong(id.substring(separator + 1)));
         }
     }
 

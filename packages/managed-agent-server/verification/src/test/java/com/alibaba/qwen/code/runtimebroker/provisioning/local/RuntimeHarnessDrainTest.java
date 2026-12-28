@@ -45,12 +45,14 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -119,13 +121,16 @@ public class RuntimeHarnessDrainTest {
         transport.allowAcquire = true;
         try (var service = warmingService()) {
             assertFalse(service.isIdleBinding("tenant", id, generation));
-            service.configureExclusiveWorkerCheck((requestId, handle) ->
-                    requestId.equals(first.getProvisionSeed().getProvisionRequestId()) && handle.equals(first.getResourceHandle().toJson()));
+            provisioner.registered = true;
             service.acquire("harness", "first", "bootstrap").toCompletableFuture().get(5, TimeUnit.SECONDS);
             assertFalse(service.releaseIdleBinding("tenant", id, generation).toCompletableFuture().get());
             assertTrue(service.release("harness", "first").toCompletableFuture().get(5, TimeUnit.SECONDS));
             assertFalse(service.isIdleBinding("other", id, generation));
             assertFalse(service.isIdleBinding("tenant", id, generation + 1));
+            jdbc.update("UPDATE ma_session SET owner_only=1, owner_actor_key='other'");
+            assertFalse(service.releaseIdleBinding("tenant", id, generation).toCompletableFuture().get());
+            String actor = new ClassPathResource("managed-local/actor-id.txt").getContentAsString(StandardCharsets.UTF_8).strip();
+            jdbc.update("UPDATE ma_session SET owner_actor_key=?", actor);
             assertTrue(service.isIdleBinding("tenant", id, generation));
             var release = service.releaseIdleBinding("tenant", id, generation).toCompletableFuture();
             await().atMost(Duration.ofSeconds(5)).until(() -> bindings.findById(id).isDrainRequested());
@@ -154,7 +159,7 @@ public class RuntimeHarnessDrainTest {
         var first = ready();
         var id = first.getBindingId();
         try (var service = service()) {
-            service.configureExclusiveWorkerCheck((requestId, handle) -> true);
+            provisioner.registered = true;
             assertTrue(service.isIdleBinding("tenant", id, first.getGeneration()));
             var claim = bindings.claimOperation(id, "release", Duration.ofSeconds(30));
             var draining = claim.withDrainRequested(true, Instant.now())
@@ -1892,6 +1897,11 @@ public class RuntimeHarnessDrainTest {
 
     private class Provider implements RuntimeProvisioner {
         RuntimeBindingRecord original;
+        boolean registered;
+        public Long registeredLocalPid(String requestId, String handleJson) {
+            return registered && requestId.equals(original.getProvisionSeed().getProvisionRequestId())
+                    && handleJson.equals(original.getResourceHandle().toJson()) ? 123L : null;
+        }
         CompletableFuture<RuntimeDrainReceipt> stop;
         CompletableFuture<RuntimeObservation> observation;
         CompletableFuture<RuntimeResourceHandle> resource;

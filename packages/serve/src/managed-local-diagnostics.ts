@@ -14,7 +14,12 @@ import {
   type FileHandle,
 } from 'node:fs/promises';
 import path from 'node:path';
-import { json, type Application, type RequestHandler } from 'express';
+import {
+  json,
+  type Application,
+  type ErrorRequestHandler,
+  type RequestHandler,
+} from 'express';
 import { redactLogCredentials } from '@qwen-code/acp-bridge/logRedaction';
 import type {
   ManagedLocalLogSource,
@@ -2061,9 +2066,13 @@ export function mountManagedLocalDiagnostics(
     }
   };
   app.get('/managed/local/resources', resources);
+  const releaseBodyError: ErrorRequestHandler = (error, _req, res, _next) => {
+    res.status(error.status ?? 400).json({ error: 'invalid_resources' });
+  };
   app.post(
     '/managed/local/resources/release',
     json({ limit: '128kb' }),
+    releaseBodyError,
     resources,
   );
 

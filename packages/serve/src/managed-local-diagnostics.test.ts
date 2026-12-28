@@ -122,18 +122,23 @@ describe('managed-local diagnostics routes & helpers', () => {
       res.end(JSON.stringify({ results }));
     };
     const url = `${await startFrontDoor(options)}/managed/local/resources/release`;
-    const post = (ids: string[], token: string = SECRETS.publicToken) =>
+    const post = (body: string, token: string = SECRETS.publicToken) =>
       fetch(url, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ ids }),
+        body,
       });
-    expect((await post(['a:1'], 'wrong')).status).toBe(401);
-    expect((await post(['a:1', 'a:1'])).status).toBe(400);
-    expect(await (await post(['a:1'])).json()).toEqual({ results });
+    const valid = JSON.stringify({ ids: ['a:1'] });
+    expect((await post(valid, 'wrong')).status).toBe(401);
+    const duplicate = JSON.stringify({ ids: ['a:1', 'a:1'] });
+    expect((await post(duplicate)).status).toBe(400);
+    const malformed = await post('{"ids":');
+    expect(malformed.status).toBe(400);
+    expect(await malformed.json()).toEqual({ error: 'invalid_resources' });
+    expect(await (await post(valid)).json()).toEqual({ results });
     expect(calls).toEqual(['POST /internal/managed-ops/v1/resources/release']);
   });
 

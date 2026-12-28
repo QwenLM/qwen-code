@@ -15,7 +15,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
-import java.util.function.BiPredicate;
 import java.util.function.Function;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
@@ -54,8 +53,6 @@ final class RuntimeHarnessLifecycle {
         });
     }
 
-    volatile BiPredicate<String, String> exclusiveWorker = (requestId, handle) -> false;
-
     RuntimeBindingRecord idleBinding(String tenantId, String bindingId, long generation) {
         requireOpen(closed);
         var binding = bindingRepository.findById(bindingId);
@@ -67,7 +64,8 @@ final class RuntimeHarnessLifecycle {
                 || !RuntimeProviderKinds.LOCAL_PROCESS.equals(binding.getRequest().getProvisionerKind())
                 || !provisioner.supportsDrainedStop(binding) || !provisioner.isUsable(binding.getLease())
                 || !bindingRepository.isIdleBinding(binding)
-                || !exclusiveWorker.test(binding.getProvisionSeed().getProvisionRequestId(), binding.getResourceHandle().toJson())) {
+                || provisioner.registeredLocalPid(binding.getProvisionSeed().getProvisionRequestId(),
+                        binding.getResourceHandle().toJson()) == null) {
             return null;
         }
         return binding;

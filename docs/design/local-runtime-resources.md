@@ -29,27 +29,34 @@ activity and, for verified local process bindings, PID. Session titles include a
 fallback through the Session isolation key when the Runtime Session row has not
 been created yet.
 
-The response deduplicates shared physical PIDs and never exposes private
-provision handles. The UI paginates and sorts on the client, aggregates memory
-by unique PID, marks shared processes, hides retired entries by default and
+The broker uses the local provisioner's existing registration store for both
+inventory and release. It verifies the exact request and handle each time.
+Unverified bindings have no PID. Owner-only Sessions must match the local
+actor, which a shared fixture checks against the Serve launcher and both SQL
+predicates. The response never exposes private provision handles.
+
+The UI paginates and sorts on the client, aggregates memory by unique PID,
+marks shared processes, hides retired entries by default and
 supports search, workspace grouping, Session links and a degraded read-only view
 for older services. It follows the existing Web Shell responsive and six-locale
 conventions.
 
 ### Release fence and reconstruction
 
-Release is offered only for `idle` entries. The front door accepts a non-empty,
-duplicate-free list of exact binding identities, forwards it with the Harness
-token and returns one boolean per requested identity; the UI reports partial
-results and treats missing outcomes as unknown.
+Release is offered only for `idle` entries. The front door accepts 1 to 1,024
+distinct binding identities and forwards them with the Harness token. Both
+gateways return JSON errors for malformed JSON (400) and bodies larger than
+128 KiB (413). The UI reports completed results and treats missing outcomes as
+unknown.
 
 On the server, release requires a READY, non-draining Session-isolated
 `local-process` binding with a verified local PID and matching lease. Under the
 Session root and binding locks, the database rechecks that the workspace and
 Session are active, no other non-retired binding shares the runtime instance,
-and there are no open Session heads, active Turns, unsettled tool executions or
-terminal holds, pending operations, queued/claimed messages, staged work or
-non-released Runtime Sessions. The binding is atomically marked draining and
+any Session head is open with no pending wake, and there are no active Turns,
+unsettled tool executions or terminal holds, pending operations, queued/claimed
+messages, staged work or non-released Runtime Sessions. The binding is
+atomically marked draining and
 then stopped through the existing durable drain protocol. Session history and
 workspace files are retained; the next Turn provisions a fresh binding.
 
@@ -64,10 +71,11 @@ addresses a PID directly.
 Inventory idleness is advisory; the authoritative recheck happens in the drain
 transaction. Unknown, busy and shared-workspace resources are skipped. The
 memory estimate uses sampled RSS and excludes a process that remains occupied by
-another binding. A large batch is processed sequentially within one request,
-so a slow stop can delay later entries; failed or timed-out requests do not
-imply that the server stop failed. Automatic cleanup and cross-provider release
-remain out of scope.
+another binding. The server processes the batch sequentially with a shared
+50-second wait budget so it can return partial results before the front door's
+60-second timeout. When the budget expires, the server stops submitting new
+drains. An admitted drain may still finish. Synchronous checks can delay the
+response. Automatic cleanup and cross-provider release remain out of scope.
 
 ## Verification and acceptance
 

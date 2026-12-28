@@ -145,6 +145,11 @@ public interface RuntimeProvisioner extends AutoCloseable {
         return binding != null && supportsKind(binding.getRequest().getProvisionerKind()) && supportsDrainedStop();
     }
 
+    /** Return a PID only for an exact, verified local registration. */
+    public default Long registeredLocalPid(String requestId, String handleJson) {
+        return null;
+    }
+
     public default void trimIdleWorker(RuntimeBindingRecord released) { }
 
     public default CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {

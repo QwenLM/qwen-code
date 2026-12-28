@@ -3,15 +3,25 @@ package com.alibaba.qwen.code.managedagent.api;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedLocalResources;
+import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class ManagedLocalResourcesTest {
     @Test
@@ -22,6 +32,8 @@ class ManagedLocalResourcesTest {
         Map<String, Object> body = Map.of("ids", List.of("old:1", "missing"));
         assertThatThrownBy(() -> controller.inventory(null)).isInstanceOf(ManagedAgentException.class);
         assertThatThrownBy(() -> controller.release("Bearer wrong", body)).isInstanceOf(ManagedAgentException.class);
+        assertThatThrownBy(() -> controller.release("Bearer secret", Map.of("ids", List.of("a:1", "a:1"))))
+                .isInstanceOf(ManagedAgentException.class);
         assertThatThrownBy(() -> new ManagedLocalResourcesController(settings, null, null, "").inventory("Bearer secret"))
                 .isInstanceOf(ManagedAgentException.class);
         assertThat(controller.release("Bearer secret", body).getBody()).containsEntry("results", List.of(
@@ -29,7 +41,28 @@ class ManagedLocalResourcesTest {
     }
 
     @Test
-    void returnsAllTenantBindingsWithDistinctSessionsAndNoPrivateHandles() {
+    void returnsCompletedResultsAndStopsSubmittingDrainsAfterTimeout() {
+        var settings = new ManagedAgentProperties();
+        settings.getHarness().setToken("secret");
+        var broker = mock(RuntimeBrokerService.class);
+        var controller = new ManagedLocalResourcesController(settings, null, broker, "tenant");
+        when(broker.releaseIdleBinding("tenant", "first", 1)).thenReturn(CompletableFuture.completedFuture(true));
+        var slow = new CompletableFuture<Boolean>() {
+            @Override
+            public Boolean get(long timeout, TimeUnit unit) throws TimeoutException {
+                assertThat(unit.toSeconds(timeout)).isBetween(1L, 50L);
+                throw new TimeoutException();
+            }
+        };
+        when(broker.releaseIdleBinding("tenant", "slow", 2)).thenReturn(slow.orTimeout(5, TimeUnit.SECONDS));
+        var response = controller.release("Bearer secret", Map.of("ids", List.of("first:1", "slow:2", "later:3")));
+        assertThat(response.getBody()).containsEntry("results", List.of(Map.of("id", "first:1", "released", true)));
+        assertThat(slow.isCancelled()).isFalse();
+        verify(broker, never()).releaseIdleBinding("tenant", "later", 3);
+    }
+
+    @Test
+    void returnsAllTenantBindingsWithDistinctSessionsAndNoPrivateHandles() throws Exception {
         var jdbc = new JdbcTemplate(new DriverManagerDataSource(
                 "jdbc:h2:mem:localresources;MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", ""));
         jdbc.execute("CREATE TABLE ma_runtime_binding (tenant_id VARCHAR, binding_id VARCHAR, runtime_generation INT,"
@@ -57,6 +90,10 @@ class ManagedLocalResourcesTest {
         jdbc.update("UPDATE ma_runtime_binding SET isolation_class='session', isolation_key='a' WHERE binding_id='b10'");
         jdbc.update("INSERT INTO ma_runtime_session VALUES ('t','b0',1,'w','a',2000)");
         jdbc.update("INSERT INTO ma_turn VALUES ('t','b','RUNNING')");
+        String actor = new ClassPathResource("managed-local/actor-id.txt").getContentAsString(StandardCharsets.UTF_8).strip();
+        jdbc.update("UPDATE ma_session SET owner_only=1, owner_actor_key=? WHERE session_id='a'", actor);
+        jdbc.update("INSERT INTO ma_session VALUES ('t','w','hidden','foreign','PUBLIC',NULL,NULL,1,'other')");
+        jdbc.update("INSERT INTO ma_runtime_session VALUES ('t','b0',1,'w','hidden',1000)");
         var items = new ManagedLocalResources(jdbc).inventory("t", (request, handle) -> 123L);
         assertThat(items).hasSize(55);
         assertThat(items.getFirst()).containsEntry("id", "b0:1").containsEntry("state", "busy")

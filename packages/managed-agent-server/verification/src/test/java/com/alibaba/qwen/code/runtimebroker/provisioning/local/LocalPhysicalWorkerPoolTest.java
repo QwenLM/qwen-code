@@ -17,6 +17,7 @@ import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
+import com.alibaba.qwen.code.runtimebroker.routing.RoutingRuntimeProvisioner;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -175,12 +176,16 @@ class LocalPhysicalWorkerPoolTest {
             RuntimeObservation obsB = join(provisioner.reconcile(reqB, seedB, handleB, leaseB));
             assertEquals(RuntimeObservation.Outcome.READY, obsB.getOutcome());
             var worker = regB.process();
-            assertEquals(worker.pid(), store.registeredPid(seedB.getProvisionRequestId(), handleB.toJson()));
+            var routed = new RoutingRuntimeProvisioner(Map.of(provisioner.kind(), provisioner), ignored -> provisioner.kind());
+            var workspace = new WorkspaceRuntimeProvisioner(routed, null, null);
+            assertEquals(worker.pid(), workspace.registeredLocalPid(seedB.getProvisionRequestId(), handleB.toJson()));
+            assertNull(workspace.registeredLocalPid(seedB.getProvisionRequestId(), handleA.toJson()));
+            assertNull(workspace.registeredLocalPid(seedA.getProvisionRequestId(), handleA.toJson()));
             RuntimeBindingRecord drainingB = new RuntimeBindingRecord("binding-b", reqB, seedB, 1,
                     RuntimeBindingRecord.State.DRAINING, leaseB, handleB, 1, true, null, null, 0, 0, null,
                     Instant.now(), Instant.now());
             assertTrue(join(provisioner.stopDrained(drainingB)).matches(drainingB));
-            new WorkspaceRuntimeProvisioner(provisioner, null, null).trimIdleWorker(drainingB);
+            workspace.trimIdleWorker(drainingB);
             worker.onExit().get(5, TimeUnit.SECONDS);
             assertFalse(worker.isAlive());
         }

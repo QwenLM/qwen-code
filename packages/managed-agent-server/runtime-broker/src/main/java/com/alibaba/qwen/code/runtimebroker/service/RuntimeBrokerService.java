@@ -55,7 +55,6 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -374,8 +373,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         return harnessLifecycle.retireStorageBinding(tenantId, storageId, operationId, bindingId, generation);
     }
 
-    public void configureExclusiveWorkerCheck(BiPredicate<String, String> check) {
-        harnessLifecycle.exclusiveWorker = Objects.requireNonNull(check);
+    public Long registeredLocalPid(String requestId, String handleJson) {
+        return provisioner.registeredLocalPid(requestId, handleJson);
     }
 
     public boolean isIdleBinding(String tenantId, String bindingId, long generation) {
@@ -1640,7 +1639,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     context.session().getRuntimeSessionId(),
                     referenceString(safeReference, "promptId"),
                     referenceString(safeReference, "callId"),
-                    referenceString(safeReference, isPublicationV3(safeReference) ? "payloadDigest" : "argsDigest"),
+                    referenceString(safeReference,
+                            isPublicationV3(safeReference)
+                                    ? "payloadDigest" : "argsDigest"),
                     safeReference);
             // The JSON writer and the JDBC codec write an unpaired surrogate
             // as '?', so the Worker would run another tool name or input.

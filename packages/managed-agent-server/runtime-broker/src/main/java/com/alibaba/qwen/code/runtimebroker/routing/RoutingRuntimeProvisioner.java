@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -147,6 +148,12 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
     public boolean supportsDrainedStop(RuntimeBindingRecord binding) {
         return binding != null && supportsKind(binding.getRequest().getProvisionerKind())
                 && provider(binding.getRequest()).supportsDrainedStop(binding);
+    }
+
+    @Override
+    public Long registeredLocalPid(String requestId, String handleJson) {
+        var local = delegates.get(RuntimeProviderKinds.LOCAL_PROCESS);
+        return local == null ? null : local.registeredLocalPid(requestId, handleJson);
     }
 
     @Override

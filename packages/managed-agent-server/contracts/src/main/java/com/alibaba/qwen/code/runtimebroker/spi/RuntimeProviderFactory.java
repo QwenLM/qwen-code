@@ -6,7 +6,6 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 
 import java.util.List;
 import java.util.Set;
-import java.util.function.BiFunction;
 
 /** Classpath plugin. Construction and kind discovery must not allocate Runtime resources. */
 public interface RuntimeProviderFactory {
@@ -32,11 +31,6 @@ public interface RuntimeProviderFactory {
 
     public default List<Check> preflight(ManagedAgentSettings settings) {
         return List.of();
-    }
-
-    /** Resolve a provision request and exact handle to a verified local PID for diagnostics only. */
-    public default BiFunction<String, String, Long> processLookup(ManagedAgentSettings settings) {
-        return (request, handle) -> null;
     }
 
     public default boolean usesLocalWorkspace() {
