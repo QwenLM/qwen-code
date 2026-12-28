@@ -45,10 +45,21 @@ export interface TurnLifecycleThreadEvent {
   };
 }
 
+export interface PendingBackgroundNotificationMetadata {
+  readonly taskId: string;
+  readonly kind: BackgroundTaskKind;
+  readonly label?: string;
+  readonly toolUseId?: string;
+}
+
 export interface TurnLifecycleHost {
   isDaemonChild(): boolean;
   isForegroundPrompt(sessionId: string, commandUuid?: string): boolean;
   getGoalTurnsUsed?(sessionId: string): number | undefined;
+  consumePendingBackgroundNotification?(
+    sessionId: string,
+    modelText: string | undefined,
+  ): PendingBackgroundNotificationMetadata | undefined;
   extMethod?: (
     method: string,
     params: Record<string, unknown>,
@@ -58,7 +69,7 @@ export interface TurnLifecycleHost {
     params: Record<string, unknown>,
   ) => Promise<void>;
   interruptTurn?(sessionId: string): Promise<void>;
-  flushSessionUpdates?(sessionId: string): Promise<void>;
+  flushSessionUpdates?(sessionId: string): Promise<void> | void;
   now?: () => number;
   admissionTimeoutMs?: number;
 }
@@ -175,12 +186,17 @@ export class TurnLifecycleController {
         parsedXml !== undefined;
 
       if (isBackgroundNotification) {
+        const pendingMeta =
+          inbound.commandMode === 'task-notification'
+            ? this.host.consumePendingBackgroundNotification?.(sessionId, text)
+            : undefined;
         this.startBackgroundTurn(
           sessionId,
           key,
           commandUuid,
           inbound.origin,
           parsedXml,
+          pendingMeta,
         );
       } else if (inbound.commandMode === 'prompt' && inbound.isMeta === true) {
         this.startGoalTurn(sessionId, key, commandUuid);
@@ -375,6 +391,7 @@ export class TurnLifecycleController {
     commandUuid: string,
     origin: { kind?: string; taskType?: string } | undefined,
     parsed: ParsedTaskNotification | undefined,
+    pendingMeta?: PendingBackgroundNotificationMetadata,
   ): void {
     const existing = this.activeTurns.get(key);
     if (existing && !existing.settled) {
@@ -382,20 +399,23 @@ export class TurnLifecycleController {
     }
 
     const turnId = commandUuid.slice(0, MAX_ID_CHARS);
-    const taskId = (parsed?.taskId || turnId).slice(0, MAX_ID_CHARS);
+    const taskId = (pendingMeta?.taskId || parsed?.taskId || turnId).slice(
+      0,
+      MAX_ID_CHARS,
+    );
     const afterPromptId = this.lastCompletedRpcPromptId.get(key);
+    const toolUseId = pendingMeta?.toolUseId ?? parsed?.toolUseId;
+    const label = pendingMeta?.label ?? parsed?.summary;
     const turn: BackgroundTurnMetadata = {
       turnId,
       taskId,
-      kind: inferBackgroundTaskKind(origin, parsed),
+      kind: pendingMeta?.kind ?? inferBackgroundTaskKind(origin, parsed),
       startedAt: (this.host.now ?? Date.now)(),
-      ...(parsed?.toolUseId
-        ? { toolUseId: parsed.toolUseId.slice(0, MAX_OPTIONAL_META_CHARS) }
+      ...(toolUseId
+        ? { toolUseId: toolUseId.slice(0, MAX_OPTIONAL_META_CHARS) }
         : {}),
       ...(afterPromptId ? { sourceTurnId: afterPromptId } : {}),
-      ...(parsed?.summary
-        ? { label: parsed.summary.slice(0, MAX_OPTIONAL_META_CHARS) }
-        : {}),
+      ...(label ? { label: label.slice(0, MAX_OPTIONAL_META_CHARS) } : {}),
     };
 
     const state: BackgroundTurnState = {
@@ -423,55 +443,64 @@ export class TurnLifecycleController {
         ...(afterPromptId ? { afterPromptId } : {}),
       };
 
-      const admissionPromise = (async (): Promise<boolean> => {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          const response = await Promise.race([
-            extMethod(START_TURN_METHOD, requestPayload),
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(
-                () => reject(new Error('Background turn admission timed out')),
-                timeoutMs,
-              );
-              timer.unref?.();
-            }),
-          ]);
-          if (this.disposed) {
-            state.rejected = true;
-            state.admitted = false;
-            return false;
-          }
-          if (response?.['accepted'] === false) {
-            state.rejected = true;
-            state.admitted = false;
+      const admissionPromise = new Promise<boolean>((resolve) => {
+        let done = false;
+        const finish = (
+          admitted: boolean,
+          rejected: boolean,
+          interrupt = false,
+        ) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          state.admitted = admitted;
+          state.rejected = rejected;
+          if (interrupt) {
             void this.host.interruptTurn?.(sessionId).catch(() => {});
-            return false;
           }
-          state.admitted = true;
-          return true;
+          resolve(!rejected);
+        };
+        const timer = setTimeout(() => {
+          finish(false, true, !this.disposed);
+        }, timeoutMs);
+        timer.unref?.();
+
+        let requestPromise: Promise<Record<string, unknown>>;
+        try {
+          requestPromise = extMethod(START_TURN_METHOD, requestPayload);
         } catch (error) {
-          if (this.disposed) {
-            state.rejected = true;
-            state.admitted = false;
-            return false;
-          }
-          const code =
-            typeof error === 'object' && error !== null && 'code' in error
-              ? (error as { code?: unknown }).code
-              : undefined;
-          if (code === -32601) {
-            state.admitted = false;
-            state.rejected = false;
-            return true;
-          }
-          state.rejected = true;
-          state.admitted = false;
-          void this.host.interruptTurn?.(sessionId).catch(() => {});
-          return false;
-        } finally {
-          if (timer !== undefined) clearTimeout(timer);
+          requestPromise = Promise.reject(error);
         }
-      })();
+
+        requestPromise.then(
+          (response) => {
+            if (this.disposed) {
+              finish(false, true);
+              return;
+            }
+            if (response?.['accepted'] === false) {
+              finish(false, true, true);
+              return;
+            }
+            finish(true, false);
+          },
+          (error) => {
+            if (this.disposed) {
+              finish(false, true);
+              return;
+            }
+            const code =
+              typeof error === 'object' && error !== null && 'code' in error
+                ? (error as { code?: unknown }).code
+                : undefined;
+            if (code === -32601) {
+              finish(false, false);
+              return;
+            }
+            finish(false, true, true);
+          },
+        );
+      });
       state.admission = admissionPromise;
     }
 
@@ -544,9 +573,16 @@ export class TurnLifecycleController {
 
     const settled = (async () => {
       try {
-        await turn.admission.catch(() => false);
+        try {
+          await turn.admission;
+        } catch {
+          // Admission rejections are tracked on the turn state.
+        }
         if (!options.skipFlush && this.host.flushSessionUpdates) {
-          await this.host.flushSessionUpdates(turn.sessionId).catch(() => {});
+          const pendingFlush = this.host.flushSessionUpdates(turn.sessionId);
+          if (pendingFlush) {
+            await pendingFlush.catch(() => {});
+          }
         }
       } finally {
         if (this.activeTurns.get(key) === turn) {
