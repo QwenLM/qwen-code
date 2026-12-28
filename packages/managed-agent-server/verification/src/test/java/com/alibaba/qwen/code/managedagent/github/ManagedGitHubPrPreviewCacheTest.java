@@ -201,6 +201,26 @@ class ManagedGitHubPrPreviewCacheTest {
     }
 
     @Test
+    void rejectsUnknownExtraKeysOnLegacyNegotiatedAndDetailRequests() {
+        var cold = service.read("t", "a", negotiatedSummary("ws", "tab", "prefer"), false);
+        for (var invalid : List.of(
+                Map.<String, Object>of("version", 1, "clientId", "tab", "workspaceId", "ws",
+                        "cwdRelative", ".", "extra", true),
+                Map.<String, Object>of("version", 1, "clientId", "tab", "workspaceId", "ws",
+                        "cwdRelative", ".", "summaryCacheMode", "prefer", "extra", true),
+                Map.<String, Object>of("version", 1, "clientId", "tab", "workspaceId", "ws",
+                        "cwdRelative", ".", "previewId", String.valueOf(cold.get("previewId")),
+                        "number", 3, "headSha", SHA, "summaryCacheMode", "prefer"))) {
+            boolean detail = invalid.containsKey("previewId");
+            assertThatThrownBy(() -> service.read("t", "a", invalid, detail))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, e -> {
+                        assertThat(e.getStatus()).isEqualTo(400);
+                        assertThat(e.getCode()).isEqualTo("invalid_request");
+                    });
+        }
+    }
+
+    @Test
     void fixedSixtySecondWindowAndObservedAtPreservedAcrossHits() {
         doAnswer(call -> {
             remoteSummaryCalls.incrementAndGet();
