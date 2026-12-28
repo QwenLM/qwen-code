@@ -258,8 +258,14 @@ function createLegacyReadable(
             () => canceled,
           );
         }
-        if (!canceled) controller.close();
+      } catch (error) {
+        if (!canceled) {
+          // The ACP receive loop expects EOF, even on transport failure.
+          callHook(hooks?.onTransportError, error);
+          await cancelReader(reader, error);
+        }
       } finally {
+        if (!canceled) controller.close();
         reader.releaseLock();
       }
     },

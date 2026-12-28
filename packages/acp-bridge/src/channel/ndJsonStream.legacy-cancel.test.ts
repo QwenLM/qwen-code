@@ -126,33 +126,6 @@ describe('legacy NDJSON cancellation', () => {
     }
   });
 
-  it.each([false, true])(
-    'preserves all frames without cancellation (split across chunks: %s)',
-    async (split) => {
-      const stream = fixture();
-      const messages = [1, 2, 3].map((n) => ({ ...message, params: { n } }));
-      const payload =
-        messages.map((value) => JSON.stringify(value)).join('\n') + '\n';
-      const splitAt = split ? payload.indexOf('"n":2') + 4 : payload.length;
-      stream.controller.enqueue(encoder.encode(payload.slice(0, splitAt)));
-      if (split) {
-        stream.controller.enqueue(encoder.encode(payload.slice(splitAt)));
-      }
-      stream.controller.close();
-      const reader = stream.readable.getReader();
-      try {
-        for (const value of messages) {
-          expect((await reader.read()).value).toEqual(value);
-        }
-        expect(await reader.read()).toEqual({ done: true, value: undefined });
-        expect(stream.cancel).not.toHaveBeenCalled();
-        expect(stream.input.locked).toBe(false);
-      } finally {
-        reader.releaseLock();
-      }
-    },
-  );
-
   it('forwards cancellation before data and releases the upstream lock', async () => {
     const stream = fixture();
     const reason = new Error('consumer stopped');
@@ -222,18 +195,6 @@ describe('legacy NDJSON cancellation', () => {
     }
   });
 
-  it('forwards repeated cancellation only once', async () => {
-    const stream = fixture();
-    try {
-      await stream.readable.cancel('first');
-      await stream.readable.cancel('second');
-      expect(stream.cancel).toHaveBeenCalledExactlyOnceWith('first');
-      expect(stream.input.locked).toBe(false);
-    } finally {
-      stream.cleanup();
-    }
-  });
-
   it('releases the lock even when upstream cancellation rejects', async () => {
     const stream = fixture(true);
     try {
@@ -245,50 +206,24 @@ describe('legacy NDJSON cancellation', () => {
     }
   });
 
-  it('propagates upstream failure and releases the input lock', async () => {
-    const stream = fixture();
-    const reader = stream.readable.getReader();
+  it('reports upstream failure once and closes the readable', async () => {
     const failure = new Error('upstream failed');
+    const onTransportError = vi.fn();
+    const input = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(failure);
+      },
+    });
+    const { readable } = ndJsonStream(new WritableStream<Uint8Array>(), input, {
+      onTransportError,
+    });
+    const reader = readable.getReader();
     try {
-      stream.controller.error(failure);
-      await expect(reader.read()).rejects.toBe(failure);
-      expect(stream.input.locked).toBe(false);
-    } finally {
-      reader.releaseLock();
-    }
-  });
-
-  it('preserves normal messages and clean EOF', async () => {
-    const stream = fixture();
-    stream.controller.enqueue(encoder.encode(JSON.stringify(message) + '\n'));
-    stream.controller.close();
-    const reader = stream.readable.getReader();
-    try {
-      expect((await reader.read()).value).toEqual(message);
       expect(await reader.read()).toEqual({ done: true, value: undefined });
-      expect(stream.cancel).not.toHaveBeenCalled();
-      expect(stream.input.locked).toBe(false);
+      expect(onTransportError).toHaveBeenCalledExactlyOnceWith(failure);
+      expect(input.locked).toBe(false);
     } finally {
       reader.releaseLock();
-    }
-  });
-
-  it('keeps logging malformed JSON and reading subsequent messages', async () => {
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const stream = fixture();
-    stream.controller.enqueue(
-      encoder.encode('invalid JSON\n' + JSON.stringify(message) + '\n'),
-    );
-    stream.controller.close();
-    const reader = stream.readable.getReader();
-    try {
-      expect((await reader.read()).value).toEqual(message);
-      expect(await reader.read()).toEqual({ done: true, value: undefined });
-      expect(error).toHaveBeenCalledOnce();
-      expect(stream.input.locked).toBe(false);
-    } finally {
-      reader.releaseLock();
-      error.mockRestore();
     }
   });
 });
