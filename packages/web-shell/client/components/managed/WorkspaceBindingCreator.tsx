@@ -571,11 +571,11 @@ export function WorkspaceBindingCreator({
       : undefined;
   useEffect(() => {
     if (!onGitSelection) return;
+    if (loading) return;
     if (!gitTargetId) {
       onGitSelection();
       return;
     }
-    if (loading) return;
     const publish = () =>
       onGitSelection({ workspaceId: gitTargetId, cwdRelative });
     if (!cwdEdited.current) {

@@ -3,9 +3,13 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
-import { normalizeGitCwd } from './managed-workspace-git';
+import {
+  InvalidWorkspaceGitCapabilitiesError,
+  normalizeGitCwd,
+} from './managed-workspace-git';
 import { makeManagedSessionSummary } from './managed-sessions-page.test-helpers';
 import { useManagedGitDialog } from './use-managed-git-dialog';
 
@@ -42,7 +46,7 @@ it.each([
   const client = host(async () => reply({ ...data, ...patch })).gitDiscovery!;
   await expect(
     client.capabilities(tree, new AbortController().signal),
-  ).rejects.toThrow();
+  ).rejects.toBeInstanceOf(InvalidWorkspaceGitCapabilitiesError);
 });
 
 it.each([workspace, session, tree])(
@@ -239,48 +243,53 @@ it('never reuses a grant across provider instances even with the same storageKey
   }
 });
 
-it('revokes an existing grant when a focus recheck returns 200 with gitRead false or mismatched scope', async () => {
-  const fetch = vi
-    .fn<typeof globalThis.fetch>()
-    .mockResolvedValueOnce(reply(data))
-    .mockResolvedValueOnce(
-      reply({ ...data, gitRead: false, gitInspect: false }),
-    );
-  const provider = host(fetch);
-  const container = document.body.appendChild(document.createElement('div'));
-  const root = createRoot(container);
-  function Probe() {
-    const summary = makeManagedSessionSummary('s', {
-      workspace,
-      worktree: {
-        ...session,
-        id: 't',
-        revision: 2,
-        state: 'ready',
-        branch: 'test',
-        baseCommit: 'abc',
-        operationId: 'op',
-      },
-    });
-    const git = useManagedGitDialog({
-      provider,
-      interactive: true,
-      sessionId: 's',
-      summary,
-    });
-    return <div>{git.access ? 'granted' : 'off'}</div>;
-  }
-  try {
-    await act(async () => root.render(<Probe />));
-    expect(container.textContent).toBe('granted');
-    await act(async () => window.dispatchEvent(new Event('focus')));
-    expect(container.textContent).toBe('off');
-    expect(fetch).toHaveBeenCalledTimes(2);
-  } finally {
-    await act(async () => root.unmount());
-    container.remove();
-  }
-});
+it.each([
+  { gitRead: false, gitInspect: false },
+  { cwdRelative: 'other' },
+  { worktreeRevision: 3 },
+])(
+  'revokes an existing grant when a focus recheck returns 200 with gitRead false or mismatched scope (%j)',
+  async (patch) => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(reply(data))
+      .mockResolvedValueOnce(reply({ ...data, ...patch }));
+    const provider = host(fetch);
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    function Probe() {
+      const summary = makeManagedSessionSummary('s', {
+        workspace,
+        worktree: {
+          ...session,
+          id: 't',
+          revision: 2,
+          state: 'ready',
+          branch: 'test',
+          baseCommit: 'abc',
+          operationId: 'op',
+        },
+      });
+      const git = useManagedGitDialog({
+        provider,
+        interactive: true,
+        sessionId: 's',
+        summary,
+      });
+      return <div>{git.access ? 'granted' : 'off'}</div>;
+    }
+    try {
+      await act(async () => root.render(<Probe />));
+      expect(container.textContent).toBe('granted');
+      await act(async () => window.dispatchEvent(new Event('focus')));
+      expect(container.textContent).toBe('off');
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  },
+);
 
 it('aborts in-flight focus probes on read 403 so a late reply cannot resurrect the grant', async () => {
   const worktree = {
@@ -402,3 +411,232 @@ it('retries an initial transient 503 probe automatically without requiring focus
     container.remove();
   }
 }, 10000);
+
+it('keeps the grant and dialog on a 409 workspace_git_not_repository read failure', async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(reply(data))
+    .mockResolvedValueOnce(
+      Response.json(
+        { error: { code: 'workspace_git_not_repository' } },
+        { status: 409 },
+      ),
+    );
+  const provider = host(fetch);
+  let openFn:
+    | ((
+        target: { sessionId: string },
+        trigger: HTMLButtonElement | null,
+      ) => void)
+    | undefined;
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  function Probe() {
+    const summary = makeManagedSessionSummary('s', {
+      workspace,
+      worktree: {
+        ...session,
+        id: 't',
+        revision: 2,
+        state: 'ready',
+        branch: 'test',
+        baseCommit: 'abc',
+        operationId: 'op',
+      },
+    });
+    const git = useManagedGitDialog({
+      provider,
+      interactive: true,
+      sessionId: 's',
+      summary,
+    });
+    openFn = git.openGit;
+    return (
+      <I18nProvider language="en">
+        <div data-state={git.access ? 'granted' : 'off'}>{git.gitDialog}</div>
+      </I18nProvider>
+    );
+  }
+  const opener = document.body.appendChild(document.createElement('button'));
+  try {
+    await act(async () => root.render(<Probe />));
+    await act(async () => openFn?.({ sessionId: 's' }, opener));
+    await act(async () => new Promise((done) => setTimeout(done, 40)));
+    expect(container.firstElementChild?.getAttribute('data-state')).toBe(
+      'granted',
+    );
+    expect(document.querySelector('[role=dialog]')?.textContent).toContain(
+      'not a git repository',
+    );
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    opener.remove();
+  }
+});
+
+it('retries an initial HTTP 408 probe automatically', async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(
+      Response.json({ error: { code: 'timeout' } }, { status: 408 }),
+    )
+    .mockResolvedValueOnce(reply(data));
+  const provider = host(fetch);
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  function Probe() {
+    const summary = makeManagedSessionSummary('s', {
+      workspace,
+      worktree: {
+        ...session,
+        id: 't',
+        revision: 2,
+        state: 'ready',
+        branch: 'test',
+        baseCommit: 'abc',
+        operationId: 'op',
+      },
+    });
+    const git = useManagedGitDialog({
+      provider,
+      interactive: true,
+      sessionId: 's',
+      summary,
+    });
+    return <div>{git.access ? 'granted' : 'off'}</div>;
+  }
+  try {
+    await act(async () => root.render(<Probe />));
+    expect(container.textContent).toBe('off');
+    await act(async () => new Promise((done) => setTimeout(done, 2400)));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toBe('granted');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+}, 10000);
+
+it('keeps the dialog open when a read fails with HTTP 408', async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(reply(data))
+    .mockResolvedValueOnce(
+      Response.json({ error: { code: 'timeout' } }, { status: 408 }),
+    );
+  const provider = host(fetch);
+  let openFn:
+    | ((
+        target: { sessionId: string },
+        trigger: HTMLButtonElement | null,
+      ) => void)
+    | undefined;
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  function Probe() {
+    const summary = makeManagedSessionSummary('s', {
+      workspace,
+      worktree: {
+        ...session,
+        id: 't',
+        revision: 2,
+        state: 'ready',
+        branch: 'test',
+        baseCommit: 'abc',
+        operationId: 'op',
+      },
+    });
+    const git = useManagedGitDialog({
+      provider,
+      interactive: true,
+      sessionId: 's',
+      summary,
+    });
+    openFn = git.openGit;
+    return (
+      <I18nProvider language="en">
+        <div data-state={git.access ? 'granted' : 'off'}>{git.gitDialog}</div>
+      </I18nProvider>
+    );
+  }
+  const opener = document.body.appendChild(document.createElement('button'));
+  try {
+    await act(async () => root.render(<Probe />));
+    await act(async () => openFn?.({ sessionId: 's' }, opener));
+    await act(async () => new Promise((done) => setTimeout(done, 40)));
+    expect(container.firstElementChild?.getAttribute('data-state')).toBe(
+      'granted',
+    );
+    expect(document.querySelector('[role=dialog]')).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    opener.remove();
+  }
+});
+
+it.each([
+  { worktreeId: 't', worktreeRevision: 0 },
+  { worktreeId: 't' },
+  { worktreeRevision: 2 },
+])(
+  'rejects invalid worktree locator pairing locally without sending HTTP (%j)',
+  async (patch) => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const client = host(fetch).gitDiscovery!;
+    await expect(
+      client.capabilities(
+        { workspaceId: 'ws', cwdRelative: 'src', sessionId: 's', ...patch },
+        new AbortController().signal,
+      ),
+    ).rejects.toBeInstanceOf(InvalidWorkspaceGitCapabilitiesError);
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ['preparing worktree', { worktree: { state: 'preparing' } }],
+  ['foreign session worktree', { worktree: { sessionId: 'other-session' } }],
+  ['foreign workspace worktree', { worktree: { workspaceId: 'other-ws' } }],
+  ['revision zero worktree', { worktree: { revision: 0 } }],
+  ['mismatched cwd worktree', { worktree: { cwdRelative: 'other' } }],
+  ['empty worktree id', { worktree: { id: '' } }],
+  ['non-ready workspace', { workspace: { state: 'recovery_blocked' } }],
+])('does not probe for %s summaries', async (_name, overrides) => {
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  const provider = host(fetch);
+  const baseWorktree = {
+    ...session,
+    id: 't',
+    revision: 2,
+    state: 'ready' as const,
+    branch: 'test',
+    baseCommit: 'abc',
+    operationId: 'op',
+  };
+  const summary = makeManagedSessionSummary('s', {
+    workspace: { ...workspace, ...(overrides.workspace ?? {}) },
+    worktree: { ...baseWorktree, ...(overrides.worktree ?? {}) },
+  });
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  function Probe() {
+    const git = useManagedGitDialog({
+      provider,
+      interactive: true,
+      sessionId: 's',
+      summary,
+    });
+    return <div>{git.access ? 'granted' : 'off'}</div>;
+  }
+  try {
+    await act(async () => root.render(<Probe />));
+    await act(async () => new Promise((done) => setTimeout(done, 30)));
+    expect(container.textContent).toBe('off');
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});

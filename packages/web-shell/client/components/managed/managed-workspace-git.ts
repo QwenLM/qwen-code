@@ -36,10 +36,15 @@ export interface GitScope {
 export class InvalidWorkspaceGitCapabilitiesError extends Error {}
 
 export function normalizeGitCwd(value: string): string {
+  const hasControl = [...value].some((ch) => {
+    const code = ch.codePointAt(0)!;
+    return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+  });
   if (
     value.length < 1 ||
     [...value].length > 1024 ||
-    /[\u0000-\u001f\u007f-\u009f\\]/.test(value) ||
+    hasControl ||
+    value.includes('\\') ||
     value.startsWith('/') ||
     /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(
       value,

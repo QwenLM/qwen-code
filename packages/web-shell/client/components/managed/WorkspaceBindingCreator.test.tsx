@@ -272,6 +272,62 @@ describe('WorkspaceBindingCreator', () => {
     root = createRoot(container);
   });
 
+  it('does not retract a beyond-first-page Git target during a list reload', async () => {
+    const wsOff = {
+      ...workspace,
+      workspaceId: 'ws-off',
+      displayName: 'Off Page Project',
+      defaultCwdRelative: 'off-dir',
+    };
+    directCreation();
+    let getCount = 0;
+    vi.mocked(provider.workspaceBinding!.list).mockResolvedValue({
+      data: [workspace],
+      defaultWorkspace: undefined,
+      supported: true,
+    });
+    vi.mocked(provider.workspaceBinding!.get).mockImplementation(async (id) => {
+      getCount++;
+      if (getCount > 1) {
+        await new Promise((done) => setTimeout(done, 250));
+      }
+      return id === wsOff.workspaceId ? wsOff : workspace;
+    });
+    const calls: Array<
+      { workspaceId: string; cwdRelative: string } | undefined
+    > = [];
+    const onGitSelection = (
+      next: { workspaceId: string; cwdRelative: string } | undefined,
+    ) => {
+      calls.push(next);
+    };
+    await render(true, false, wsOff.workspaceId, { onGitSelection });
+    expect(calls.at(-1)).toEqual({
+      workspaceId: wsOff.workspaceId,
+      cwdRelative: 'off-dir',
+    });
+    calls.length = 0;
+    const listMock = vi.mocked(provider.workspaceBinding!.list);
+    const listsBefore = listMock.mock.calls.length;
+
+    await act(async () => {
+      await workspaceAction('Refresh');
+    });
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 20));
+    });
+    expect(listMock.mock.calls.length).toBeGreaterThan(listsBefore);
+    expect(calls).not.toContain(undefined);
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 350));
+    });
+    expect(calls).not.toContain(undefined);
+    expect(calls.at(-1)).toEqual({
+      workspaceId: wsOff.workspaceId,
+      cwdRelative: 'off-dir',
+    });
+  });
+
   const remoteWorkspace = {
     ...workspace,
     workspaceId: 'ws-remote',

@@ -26,6 +26,7 @@ function isAccessLoss(error: unknown): boolean {
     error instanceof JavaManagedAgentHttpError &&
     error.status >= 400 &&
     error.status < 500 &&
+    error.status !== 408 &&
     error.status !== 429
   );
 }
@@ -43,7 +44,9 @@ function sessionScope(
     worktree.sessionId !== sessionId ||
     worktree.workspaceId !== workspaceId ||
     worktree.cwdRelative !== cwdRelative ||
-    !worktree.id
+    !worktree.id ||
+    !Number.isSafeInteger(worktree.revision) ||
+    worktree.revision < 1
   )
     return;
   return {

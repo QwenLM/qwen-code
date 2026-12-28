@@ -154,16 +154,20 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
   }>();
   const [statusRetry, setStatusRetry] = useState(0);
   const [statusLoading, setStatusLoading] = useState(false);
-  useEffect(() => {
-    if (panel === 'changes' && (!inspectTree || !client?.inspectWorkspaceGit))
-      setPanel('diff');
-  }, [panel, inspectTree, client]);
+  const statusFocusPending = useRef(false);
+  const focusResultOnCommit = useRef(false);
+  const retryButtonRef = useRef<HTMLButtonElement>(null);
+  const statusResultRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const controller = new AbortController();
     setStatusLoading(true);
     read({ operation: 'status' }, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) return;
+        focusResultOnCommit.current =
+          statusFocusPending.current &&
+          document.activeElement === retryButtonRef.current;
+        statusFocusPending.current = false;
         setStatusLoading(false);
         if (result.operation !== 'status') {
           setSnapshot({ read });
@@ -173,6 +177,8 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
       })
       .catch((error: unknown) => {
         if (!controller.signal.aborted) {
+          statusFocusPending.current = false;
+          focusResultOnCommit.current = false;
           setStatusLoading(false);
           setSnapshot({
             read,
@@ -184,6 +190,12 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
       });
     return () => controller.abort();
   }, [read, statusRetry]);
+  useEffect(() => {
+    if (focusResultOnCommit.current) {
+      focusResultOnCommit.current = false;
+      statusResultRef.current?.focus();
+    }
+  }, [snapshot]);
   if (snapshot?.read !== read)
     return <p role="status">{t('gitDiff.loading')}</p>;
   const { status } = snapshot;
@@ -194,21 +206,28 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
       <div className="space-y-2">
         <p role="alert">{t('gitDiff.unavailable')}</p>
         <Button
+          ref={retryButtonRef}
           variant="outline"
-          aria-disabled={statusLoading}
+          className="aria-disabled:opacity-50"
+          aria-disabled={statusLoading || undefined}
           onClick={() => {
             if (statusLoading) return;
+            statusFocusPending.current = true;
             setStatusRetry((n) => n + 1);
           }}
         >
-          {t('common.retry')}
+          {t(statusLoading ? 'gitDiff.loading' : 'common.retry')}
         </Button>
       </div>
     );
   }
   const branch = sanitizeControlChars(status.branch);
   return (
-    <div className="min-h-0 space-y-3 overflow-y-auto [overflow-wrap:anywhere] tabular-nums">
+    <div
+      ref={statusResultRef}
+      tabIndex={-1}
+      className="min-h-0 space-y-3 overflow-y-auto [overflow-wrap:anywhere] tabular-nums"
+    >
       <div className="font-medium">
         {status.detached
           ? `${t('git.detached')}: ${branch}`
