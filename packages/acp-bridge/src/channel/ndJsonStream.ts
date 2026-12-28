@@ -261,7 +261,12 @@ function createLegacyReadable(
       } catch (error) {
         if (!canceled) {
           // The ACP receive loop expects EOF, even on transport failure.
-          callHook(hooks?.onTransportError, error);
+          if (hooks?.onTransportError) {
+            callHook(hooks.onTransportError, error);
+          } else {
+            // eslint-disable-next-line no-console -- match ACP SDK parse-error logging
+            console.error('Failed to read NDJSON input:', error);
+          }
           await cancelReader(reader, error);
         }
       } finally {

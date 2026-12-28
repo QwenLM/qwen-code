@@ -206,6 +206,25 @@ describe('legacy NDJSON cancellation', () => {
     }
   });
 
+  it('logs a read failure once when no error hook is installed', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const stream = fixture();
+    const reader = stream.readable.getReader();
+    const failure = new Error('input failed');
+    try {
+      stream.controller.error(failure);
+      expect((await reader.read()).done).toBe(true);
+      expect(log).toHaveBeenCalledExactlyOnceWith(
+        'Failed to read NDJSON input:',
+        failure,
+      );
+      expect(stream.input.locked).toBe(false);
+    } finally {
+      reader.releaseLock();
+      log.mockRestore();
+    }
+  });
+
   it('reports upstream failure once and closes the readable', async () => {
     const failure = new Error('upstream failed');
     const onTransportError = vi.fn();
