@@ -48,6 +48,13 @@ const startup = new Set([
   ...getQwenIgnoreFileNames(),
 ]);
 const commit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+const GIT_PATHS_TIMEOUT_MS = 120_000;
+// The lock spans startup verification, checkout-index and update-index,
+// each with its own gitPaths timeout; wait past that worst-case hold so a
+// concurrent caller shares the finished checkout instead of failing with
+// ELOCKED.
+const LAZY_LOCK_RETRY_WINDOW_MS = 5 * GIT_PATHS_TIMEOUT_MS;
+const LAZY_LOCK_RETRIES = Math.ceil(LAZY_LOCK_RETRY_WINDOW_MS / 1_000) + 5;
 
 function startupFile(name: string) {
   return (
@@ -325,7 +332,7 @@ async function gitPaths(cwd: string, args: string[], files: string[]) {
     {
       cwd,
       env: { ...gitEnv(), ...filterEnv },
-      timeout: 120000,
+      timeout: GIT_PATHS_TIMEOUT_MS,
     },
   );
   let stdinError: unknown;
@@ -404,7 +411,11 @@ async function acquireLazyWorktreeLock(
     realpath: true,
     stale: 30_000,
     update: 5_000,
-    retries: { retries: 120, minTimeout: 50, maxTimeout: 1000 },
+    retries: {
+      retries: LAZY_LOCK_RETRIES,
+      minTimeout: 50,
+      maxTimeout: 1000,
+    },
     onCompromised: (error) => {
       if (released) return;
       compromised = error;

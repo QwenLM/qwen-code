@@ -10,6 +10,8 @@ import {
 } from './mcp-checkout.js';
 import { AuthProviderType } from './mcp-server-config.js';
 describe('MCP checkout classification', () => {
+  const typed = (type: string, endpoint: { httpUrl?: string; url?: string }) =>
+    mcpConfigNeedsCheckout({ type, ...endpoint } as never);
   it('treats stdio and unknown transports as needing checkout', () => {
     expect(mcpConfigNeedsCheckout({ command: 'node' })).toBe(true);
     expect(mcpConfigNeedsCheckout({ command: 'node', args: ['x'] })).toBe(true);
@@ -47,6 +49,9 @@ describe('MCP checkout classification', () => {
       }),
     ).toBe(false);
     expect(mcpConfigNeedsCheckout({ type: 'sdk' })).toBe(false);
+    expect(typed('http', { httpUrl: 'https://x.test' })).toBe(false);
+    expect(typed('sse', { url: 'https://x.test' })).toBe(false);
+    expect(typed('streamable-http', { httpUrl: 'https://x.test' })).toBe(false);
     expect(
       mcpConfigNeedsCheckout({
         httpUrl: 'https://example.invalid/mcp',
@@ -69,6 +74,9 @@ describe('MCP checkout classification', () => {
     ).toBe(true);
     expect(mcpConfigNeedsCheckout({ url: 'not-a-url' })).toBe(true);
     expect(mcpConfigNeedsCheckout({ tcp: 'localhost:9000' })).toBe(true);
+    expect(typed('sse', { httpUrl: 'https://x.test' })).toBe(true);
+    expect(typed('http', { url: 'https://x.test' })).toBe(true);
+    expect(typed('stdio', { httpUrl: 'https://x.test' })).toBe(true);
   });
   it('evaluates every configured server', () => {
     expect(mcpServersNeedCheckout(undefined)).toBe(false);

@@ -9,6 +9,7 @@ import type { MCPServerConfig } from './mcp-server-config.js';
 const REMOTE_FIELDS = new Set([
   'url',
   'httpUrl',
+  'type',
   'headers',
   'timeout',
   'discoveryTimeoutMs',
@@ -30,13 +31,29 @@ const REMOTE_FIELDS = new Set([
   'agentPluginV1',
 ]);
 
+const REMOTE_TYPES: Record<'http' | 'sse', ReadonlySet<string>> = {
+  http: new Set(['http', 'streamable-http']),
+  sse: new Set(['sse']),
+};
+
 export function mcpConfigNeedsCheckout(
   server: MCPServerConfig | undefined,
 ): boolean {
   if (!server) return true;
-  if (server.type === 'sdk') return false;
+  const type = (server as { type?: unknown }).type;
+  if (type === 'sdk') return false;
   const endpoint = server.httpUrl ?? server.url;
+  const endpointKind: 'http' | 'sse' | undefined =
+    server.httpUrl !== undefined
+      ? 'http'
+      : server.url !== undefined
+        ? 'sse'
+        : undefined;
   if (
+    (type !== undefined &&
+      (endpointKind === undefined ||
+        typeof type !== 'string' ||
+        !REMOTE_TYPES[endpointKind].has(type))) ||
     Object.entries(server).some(
       ([key, value]) =>
         value !== undefined && !key.startsWith('__') && !REMOTE_FIELDS.has(key),
