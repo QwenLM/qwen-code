@@ -172,7 +172,11 @@ export function RightPanelShell({
     const tab = tabRefs.current[activeIndex];
     if (!tab) return;
     tab.focus({ preventScroll: true });
-    tab.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    // Reveal the close button alongside the focused tab.
+    tab.parentElement?.scrollIntoView?.({
+      block: 'nearest',
+      inline: 'nearest',
+    });
   }, [activeIndex, focusActiveTabRequest]);
   const panelId = tabpanelAccessibility ? `${idPrefix}-panel` : undefined;
   const activeTabDomId =

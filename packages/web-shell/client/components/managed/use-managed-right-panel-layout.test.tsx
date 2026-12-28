@@ -40,6 +40,7 @@ import {
   MANAGED_RIGHT_PANEL_WIDTH_STORAGE_KEY,
   defaultManagedRightPanelKind,
   readPersistedManagedPanelSession,
+  writePersistedManagedPanelSession,
 } from './use-managed-right-panel-layout';
 import {
   flushManagedPanel as flush,
@@ -239,7 +240,7 @@ describe('V2 managed right panel layout, transcript-only reachability, and embed
     expect(persisted?.tabs.map((tab) => tab.kind)).toEqual(['trajectory']);
   });
 
-  it('detaches embedded terminal without sending release on unmount, and sends release only on explicit release', async () => {
+  function stubTerminal(): ManagedAgentTerminalProvider {
     vi.stubGlobal('WebSocket', FakeWebSocket);
     vi.stubGlobal(
       'ResizeObserver',
@@ -253,7 +254,7 @@ describe('V2 managed right panel layout, transcript-only reachability, and embed
       return 1;
     });
     vi.stubGlobal('cancelAnimationFrame', vi.fn());
-    const terminal: ManagedAgentTerminalProvider = {
+    return {
       ticket: vi.fn().mockResolvedValue({
         ticket: 't-1',
         expiresInSeconds: 30,
@@ -263,6 +264,63 @@ describe('V2 managed right panel layout, transcript-only reachability, and embed
           `ws://127.0.0.1:9999/sessions/${sid}/terminal?terminalId=${tid}`,
       ),
     };
+  }
+
+  it('releases a restored terminal closed before its tab is selected', async () => {
+    const terminal = stubTerminal();
+    const provider = {
+      storageKey: 'v2-host',
+      terminal,
+      toolResults: {
+        listArtifacts: vi.fn().mockResolvedValue({ data: [], hasMore: false }),
+      },
+    } as unknown as ManagedAgentProvider;
+    writePersistedManagedPanelSession('v2-host:s-term', {
+      open: true,
+      activeTabId: 'tool_results:all',
+      tabs: [
+        { id: 'tool_results:all', kind: 'tool_results' },
+        { id: 'terminal', kind: 'terminal' },
+      ],
+    });
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedRightPanel
+            provider={provider}
+            reader={provider.toolResults}
+            running={false}
+            sessionId="s-term"
+            terminalId="term-keep-alive"
+            clientId="c1"
+            persistSessionState
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => vi.dynamicImportSettled());
+    expect(container.querySelector('[aria-selected="true"]')?.textContent).toBe(
+      'Outputs',
+    );
+    const releasedIds = () =>
+      FakeWebSocket.instances.flatMap((socket) =>
+        socket.sent
+          .filter((frame) => String(frame).includes('"release"'))
+          .map(() => new URL(socket.url).searchParams.get('terminalId')),
+      );
+    expect(releasedIds()).toEqual([]);
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Close Terminal"]')!
+        .click();
+      await flush();
+    });
+    expect(releasedIds()).toEqual(['term-keep-alive']);
+  });
+
+  it('detaches embedded terminal without sending release on unmount, and sends release only on explicit release', async () => {
+    const terminal = stubTerminal();
     let registeredRelease: (() => void) | null = null;
 
     await act(async () => {

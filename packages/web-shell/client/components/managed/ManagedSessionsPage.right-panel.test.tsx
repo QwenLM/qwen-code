@@ -1029,7 +1029,7 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     }
   });
 
-  it('opens Session results from an adapted transcript and routes to the Outputs detail tab', async () => {
+  it('focuses the catalog detail and returns to the original opener on close', async () => {
     const base = makeProvider();
     const provider: ManagedAgentProvider = {
       ...base,
@@ -1067,6 +1067,7 @@ describe('ManagedSessionsPage right-panel wiring', () => {
 
     const outputsButton = buttonByText('Outputs');
     expect(outputsButton).toBeTruthy();
+    outputsButton!.focus();
     await act(async () => {
       outputsButton!.click();
       await flush();
@@ -1086,6 +1087,7 @@ describe('ManagedSessionsPage right-panel wiring', () => {
       '[data-managed-result-catalog-item="item-1"]',
     );
     expect(entry).toBeTruthy();
+    entry!.focus();
     await act(async () => {
       entry!.click();
       await flush();
@@ -1100,5 +1102,14 @@ describe('ManagedSessionsPage right-panel wiring', () => {
       'item-1',
       expect.objectContaining({ clientId: expect.any(String) }),
     );
+
+    const close = document.body.querySelector<HTMLButtonElement>(
+      'aside[aria-label="Right panel"] button[aria-label="Toggle right panel"]',
+    );
+    await act(async () => {
+      close!.click();
+      await flush();
+    });
+    expect(document.activeElement).toBe(outputsButton);
   });
 });

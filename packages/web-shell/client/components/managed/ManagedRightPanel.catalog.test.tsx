@@ -12,6 +12,7 @@ import { I18nProvider } from '../../i18n';
 import type { Message } from '../../adapters/types';
 import { ManagedRightPanel } from './ManagedRightPanel';
 import { ManagedToolResultCatalog } from './ManagedToolResultCatalog';
+import { writePersistedManagedPanelSession } from './use-managed-right-panel-layout';
 import {
   flushManagedPanel as flush,
   openRightPanelAddMenu,
@@ -99,6 +100,7 @@ describe('ManagedRightPanel session result catalog', () => {
     onOpenResult,
     transcriptState,
     persistSessionState = false,
+    initialKind = 'tool_result_catalog',
   }: {
     sessionId?: string;
     messages: readonly Message[];
@@ -106,6 +108,7 @@ describe('ManagedRightPanel session result catalog', () => {
     onOpenResult?: (itemId: string) => void;
     transcriptState?: 'loading' | 'ready' | 'error';
     persistSessionState?: boolean;
+    initialKind?: string | null;
   }) {
     const panelReader =
       currentReader === null ? undefined : (currentReader ?? reader);
@@ -121,7 +124,7 @@ describe('ManagedRightPanel session result catalog', () => {
             clientId="client"
             messages={messages}
             transcriptState={transcriptState}
-            initialKind="tool_result_catalog"
+            initialKind={initialKind ?? undefined}
             onOpenResult={onOpenResult}
             persistSessionState={persistSessionState}
             onClose={onClose}
@@ -148,6 +151,12 @@ describe('ManagedRightPanel session result catalog', () => {
     expect(reader.downloadArtifact).not.toHaveBeenCalled();
   }
 
+  function badgeLabels() {
+    return [...activeTabContent().querySelectorAll('[data-slot="badge"]')].map(
+      (badge) => badge.textContent?.trim(),
+    );
+  }
+
   it('renders metadata only and opens the itemId viewer on click', async () => {
     const catalogResult = {
       ...result,
@@ -171,7 +180,7 @@ describe('ManagedRightPanel session result catalog', () => {
     expect(activeTabContent().textContent).toContain('Capture complete');
     expect(activeTabContent().textContent).toContain('Output saved');
     expect(activeTabContent().textContent).toContain('size_limit');
-    expect(activeTabContent().textContent).toContain('stdout artifact');
+    expect(badgeLabels()).toContain('stdout artifact');
     expect(activeTabContent().textContent).not.toContain('approved excerpt');
     expectNoContentReads();
 
@@ -264,7 +273,7 @@ describe('ManagedRightPanel session result catalog', () => {
       messages: [toolGroupMessage([unavailableResult])],
     });
     expect(activeTabContent().textContent).toContain('item-1');
-    expect(activeTabContent().textContent).toContain('stdout artifact');
+    expect(badgeLabels()).toContain('stdout artifact');
     expectNoContentReads();
     await act(async () => {
       activeTabContent()
@@ -355,6 +364,7 @@ describe('ManagedRightPanel session result catalog', () => {
       ].find((tab) => tab.getAttribute('aria-selected') === 'true')!;
       expect(activeTab.textContent).toContain('Outputs · item-1');
       expect(document.activeElement).toBe(activeTab);
+      expect(scrollIntoView.mock.contexts.at(-1)).toBe(activeTab.parentElement);
       expect(scrollIntoView).toHaveBeenCalledWith({
         block: 'nearest',
         inline: 'nearest',
@@ -379,12 +389,74 @@ describe('ManagedRightPanel session result catalog', () => {
       await flush();
     });
     expect(onOpenResult).toHaveBeenCalledWith('item-1');
-    expect(activeTabContent().textContent).toContain('item-1');
+    expect(document.body.querySelectorAll('[role="tab"]')).toHaveLength(1);
+    expectNoContentReads();
   });
 
-  it('defers restored inactive detail tabs until selected without list-phase reads', async () => {
+  it('keeps focus outside the panel when restoring an empty tab strip', async () => {
+    writePersistedManagedPanelSession('v2-host:session-1', {
+      open: true,
+      activeTabId: null,
+      tabs: [],
+    });
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    try {
+      opener.focus();
+      await renderPanel({
+        messages: [],
+        persistSessionState: true,
+        initialKind: null,
+      });
+      expect(document.querySelector('[role="tab"]')?.textContent).toBe(
+        'Outputs',
+      );
+      expect(document.activeElement).toBe(opener);
+    } finally {
+      opener.remove();
+    }
+  });
+
+  it('opens an explicitly requested catalog without reading the last active detail', async () => {
+    writePersistedManagedPanelSession('v2-host:session-1', {
+      open: false,
+      activeTabId: 'tool_results:item-1',
+      tabs: [
+        { id: 'tool_results:item-1', kind: 'tool_results', itemId: 'item-1' },
+      ],
+    });
+    await renderPanel({
+      messages: [toolGroupMessage([result])],
+      persistSessionState: true,
+      initialKind: 'tool_result_catalog',
+    });
+    expect(activeTabContent().textContent).toContain('Run command');
+    expectNoContentReads();
+  });
+
+  it('defers restored Outputs tabs until selected and keeps opened details mounted', async () => {
     const messages = [toolGroupMessage([result])];
     await renderPanel({ messages, persistSessionState: true });
+    await openRightPanelAddMenu(document.body);
+    const outputs = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].find((item) => item.textContent?.trim() === 'Outputs')!;
+    await act(async () => {
+      outputs.click();
+      await flush();
+    });
+    expect(reader.listArtifacts).toHaveBeenCalledTimes(1);
+    const select = async (title: string) => {
+      const tab = [
+        ...document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ].find((node) => node.textContent?.trim() === title)!;
+      await act(async () => {
+        tab.click();
+        await flush();
+      });
+      expect(tab.getAttribute('aria-selected')).toBe('true');
+    };
+    await select('Session results');
     await act(async () => {
       activeTabContent()
         .querySelector<HTMLButtonElement>(
@@ -394,46 +466,45 @@ describe('ManagedRightPanel session result catalog', () => {
       await flush();
     });
     expect(reader.getResult).toHaveBeenCalledTimes(1);
-    const catalogTab = [
-      ...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-    ].find((tab) => tab.textContent?.trim() === 'Session results')!;
-    await act(async () => {
-      catalogTab.click();
-      await flush();
-    });
+    await select('Session results');
     await act(async () => root.unmount());
     root = createRoot(container);
+    vi.mocked(reader.listArtifacts).mockClear();
     vi.mocked(reader.getResult).mockClear();
     vi.mocked(reader.getArtifact).mockClear();
     vi.mocked(reader.readRange).mockClear();
 
-    await renderPanel({ messages, persistSessionState: true });
+    await renderPanel({
+      messages,
+      persistSessionState: true,
+      initialKind: null,
+    });
     expect(activeTabContent().textContent).toContain('Run command');
     expect(
       [
         ...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
       ].map((tab) => tab.textContent?.trim()),
-    ).toEqual(['Session results', 'Outputs · item-1']);
-    expect(reader.getResult).not.toHaveBeenCalled();
-    expect(reader.getArtifact).not.toHaveBeenCalled();
-    expect(reader.readRange).not.toHaveBeenCalled();
+    ).toEqual(['Session results', 'Outputs', 'Outputs · item-1']);
+    expectNoContentReads();
     expect(
       document.body.querySelector('[data-managed-tool-result]'),
     ).toBeNull();
 
-    const detailTab = [
-      ...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-    ].find((tab) => tab.textContent?.includes('Outputs · item-1'))!;
-    await act(async () => {
-      detailTab.click();
-      await flush();
-    });
+    await select('Outputs · item-1');
+    const detail = activeTabContent().querySelector(
+      '[data-managed-tool-result="result-1"]',
+    );
+    expect(detail).toBeTruthy();
+    await select('Session results');
+    expect(detail!.isConnected).toBe(true);
+    await select('Outputs · item-1');
+    expect(activeTabContent().contains(detail)).toBe(true);
     expect(reader.getResult).toHaveBeenCalledTimes(1);
     expect(reader.getArtifact).toHaveBeenCalledTimes(1);
     expect(reader.readRange).toHaveBeenCalledTimes(1);
-    expect(
-      activeTabContent().querySelector('[data-managed-tool-result="result-1"]'),
-    ).toBeTruthy();
+    expect(reader.listArtifacts).not.toHaveBeenCalled();
+    await select('Outputs');
+    expect(reader.listArtifacts).toHaveBeenCalledTimes(1);
   });
 
   it('suppresses the empty catalog copy while the transcript is loading', async () => {
@@ -447,13 +518,8 @@ describe('ManagedRightPanel session result catalog', () => {
 
   it('distinguishes missing stdout markers and untitled tools', async () => {
     await renderPanel({ messages: [toolGroupMessage([blockedResult])] });
-    const texts = [
-      ...activeTabContent().querySelectorAll<HTMLElement>('span, div'),
-    ]
-      .map((node) => node.textContent?.trim())
-      .filter((text): text is string => Boolean(text));
-    expect(texts).toContain('No stdout artifact');
-    expect(texts).not.toContain('stdout artifact');
+    expect(badgeLabels()).toContain('No stdout artifact');
+    expect(badgeLabels()).not.toContain('stdout artifact');
     expect(activeTabContent().textContent).toContain('storage_failed');
 
     const untitled = {

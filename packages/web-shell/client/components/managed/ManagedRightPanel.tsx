@@ -139,7 +139,7 @@ export interface ManagedRightPanelProps {
   openRequestId?: number;
   /** Contribution kind to open on mount; defaults to tool_results. */
   initialKind?: string;
-  /** Host opener used by the catalog so output-trigger focus tracking stays unified. */
+  /** Select a result inside the panel without replacing its external focus target. */
   onOpenResult?: (itemId: string) => void;
   onClose: () => void;
   restoreFocus?: () => void;
@@ -227,31 +227,14 @@ export function ManagedRightPanel({
   const [activeTabId, setActiveTabId] = useState<string | null>(
     () => persistedInitial?.activeTabId ?? null,
   );
-  const [deferredTabIds, setDeferredTabIds] = useState<Set<string>>(() => {
-    if (!persistedInitial) return new Set();
-    const activeId =
-      persistedInitial.activeTabId &&
-      persistedInitial.tabs.some(
-        (tab) => tab.id === persistedInitial.activeTabId,
-      )
-        ? persistedInitial.activeTabId
-        : persistedInitial.tabs[0]?.id;
-    return new Set(
-      persistedInitial.tabs
-        .filter((tab) => tab.id !== activeId)
-        .map((tab) => tab.id),
-    );
-  });
+  // An explicit open supersedes the restored selection. Do not activate the
+  // old viewer for one render while the open effect selects the requested tab.
+  const hasExplicitTarget = Boolean(initialKind || initialItemId);
+  const [initialTargetPending, setInitialTargetPending] = useState(
+    hasExplicitTarget && Boolean(persistedInitial?.tabs.length),
+  );
   const [activeTabFocusRequest, setActiveTabFocusRequest] = useState(0);
-  const mountTab = useCallback((id: string) => {
-    setDeferredTabIds((current) => {
-      if (!current.has(id)) return current;
-      const next = new Set(current);
-      next.delete(id);
-      return next;
-    });
-  }, []);
-  // Every open tab body stays mounted (keep-alive), so bound how many a single
+  // Opened tab bodies stay mounted (keep-alive), so bound how many a single
   // session can accumulate: past the cap, evict the least-recently-used
   // inactive tab. Daemon bounds cross-session tab state at LRU 20; this is the
   // in-session analogue for mounted artifact lists and paged bytes. The map's
@@ -368,6 +351,7 @@ export function ManagedRightPanel({
                     blocked={!panelHost.active}
                   >
                     <ManagedToolResultsTab
+                      active={panelHost.active}
                       reader={panelHost.reader}
                       sessionId={panelHost.sessionId}
                       clientId={panelHost.clientId}
@@ -588,11 +572,10 @@ export function ManagedRightPanel({
       tabsRef.current = next;
       setTabs(next);
       touchTab(id);
-      mountTab(id);
       setActiveTabId(id);
       if (focusTab) setActiveTabFocusRequest((value) => value + 1);
     },
-    [contributions, mountTab, resolveTerminalId, touchTab],
+    [contributions, resolveTerminalId, touchTab],
   );
 
   const openToolResult = useCallback(
@@ -603,10 +586,9 @@ export function ManagedRightPanel({
   const selectTab = useCallback(
     (id: string) => {
       touchTab(id);
-      mountTab(id);
       setActiveTabId(id);
     },
-    [mountTab, touchTab],
+    [touchTab],
   );
 
   // Open on mount, when the requested scope changes, or when the host issues a
@@ -634,11 +616,17 @@ export function ManagedRightPanel({
       kind: initialKind,
       requestId: openRequestId,
     };
-    if (!initialKind && !initialItemId && hasRestoredVisible) {
-      return;
-    }
-    openTab(initialKind ?? 'tool_results', initialItemId, true);
-  }, [contributions, openTab, initialItemId, initialKind, openRequestId]);
+    if (!hasExplicitTarget && hasRestoredVisible) return;
+    openTab(initialKind ?? 'tool_results', initialItemId, hasExplicitTarget);
+    setInitialTargetPending(false);
+  }, [
+    contributions,
+    hasExplicitTarget,
+    openTab,
+    initialItemId,
+    initialKind,
+    openRequestId,
+  ]);
 
   const closeTab = useCallback(
     (tabId: string) => {
@@ -723,10 +711,6 @@ export function ManagedRightPanel({
     visibleTabs.find((tab) => tab.id === activeTabId) ?? visibleTabs[0];
 
   useEffect(() => {
-    if (activeTab?.id) mountTab(activeTab.id);
-  }, [activeTab?.id, mountTab]);
-
-  useEffect(() => {
     if (!persistSessionState || closingRef.current) return;
     writePersistedManagedPanelSession(sessionKey, {
       open: true,
@@ -785,16 +769,13 @@ export function ManagedRightPanel({
         );
         if (!contribution) return null;
         const isActive = tab.id === activeTab?.id;
-        const deferred = deferredTabIds.has(tab.id);
         return (
           <div key={tab.id} className="h-full" hidden={!isActive}>
-            {isActive || !deferred
-              ? contribution.render(tab, {
-                  ...host,
-                  openToolResult: onOpenResult ?? openToolResult,
-                  active: interactive && isActive,
-                })
-              : null}
+            {contribution.render(tab, {
+              ...host,
+              openToolResult: onOpenResult ?? openToolResult,
+              active: interactive && isActive && !initialTargetPending,
+            })}
           </div>
         );
       })}
