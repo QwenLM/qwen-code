@@ -527,6 +527,8 @@ describe('ManagedHookRuntime', () => {
     { host: '10.0.0.1', value: 'true', sent: true },
     { host: '100.64.0.1', value: 'true', sent: true },
     { host: '169.254.0.1', value: 'true', sent: true },
+    { host: '169.254.170.2', value: 'true', sent: true },
+    { host: '[fd00:ec2::254]', value: 'true', sent: true },
     { host: '10.0.0.1', value: '1', sent: false },
     { host: '169.254.169.254', value: 'true', sent: false },
     { host: '100.100.100.200', value: 'true', sent: false },

@@ -1597,7 +1597,7 @@ describe('runNonInteractiveStreamJson', () => {
       expect.objectContaining({ merged: expect.any(Object) }),
       '',
       expect.stringContaining('test-session'),
-      expect.objectContaining({ continueInterrupted: true }),
+      expect.objectContaining({ continueInterrupted: true, sessionTurn: true }),
     );
   });
 
@@ -2007,6 +2007,7 @@ describe('runNonInteractiveStreamJson', () => {
         notificationDisplayText: 'Monitor "logs" event #1: ready',
         captureMonitorNotifications: false,
         captureMonitorRegistrations: false,
+        sessionTurn: true,
       }),
     );
   });
@@ -2331,6 +2332,7 @@ describe('runNonInteractiveStreamJson', () => {
       expect.objectContaining({
         abortController: expect.any(AbortController),
         adapter: mockOutputAdapter,
+        sessionTurn: true,
       }),
     );
   });
