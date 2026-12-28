@@ -1715,14 +1715,16 @@ it('localizes managed.gitChanges keys for zh-CN, zh-TW and ja instead of falling
     'managed.gitChanges.exportError',
   ] as const;
   for (const key of keys) {
-    const en = getTranslator('en')(key, { base: 'abc1234', count: 2 });
+    const en = getTranslator('en')(key, { base: 'abc1234', count: 7 });
     for (const language of ['zh-CN', 'zh-TW', 'ja'] as const) {
       const translated = getTranslator(language)(key, {
         base: 'abc1234',
-        count: 2,
+        count: 7,
       });
       expect(translated).not.toBe(key);
       expect(translated).not.toBe(en);
+      if (key === 'managed.gitChanges.summary')
+        expect(translated).toContain('7');
       if (language === 'zh-TW')
         expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
     }
