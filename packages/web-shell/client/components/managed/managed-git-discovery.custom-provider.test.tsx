@@ -832,3 +832,190 @@ it('matches openGit workspace targets by normalized relative directory', async (
   );
   expect(document.querySelector('[role=dialog]')).not.toBeNull();
 });
+
+it('clears published selection when storageKey changes even with the same discovery instance', async () => {
+  const sharedDiscovery = {
+    capabilities: vi.fn().mockResolvedValue({ gitInspect: false }),
+    readWorkspaceGit: vi.fn(),
+  };
+  const base = customProvider(sharedDiscovery);
+  const p1: ManagedAgentProvider = { ...base, storageKey: 'tenant-a' };
+  const p2: ManagedAgentProvider = { ...base, storageKey: 'tenant-b' };
+  let select:
+    | ((w: { workspaceId: string; cwdRelative: string }) => void)
+    | undefined;
+  function Probe({ p }: { p: ManagedAgentProvider }) {
+    const git = useManagedGitDialog({ provider: p, interactive: true });
+    select = git.onGitSelection;
+    return <div>{git.access ? 'granted' : 'off'}</div>;
+  }
+  const m = mount(
+    <I18nProvider language="en">
+      <Probe p={p1} />
+    </I18nProvider>,
+  );
+  await m.initial();
+  await act(async () => select?.({ workspaceId: 'ws', cwdRelative: 'src' }));
+  expect(m.container.textContent).toBe('granted');
+  await m.render(
+    <I18nProvider language="en">
+      <Probe p={p2} />
+    </I18nProvider>,
+  );
+  expect(m.container.textContent).toBe('off');
+});
+
+it('does not resurrect an earlier discovery grant on A to B to A before the return probe settles', async () => {
+  const a2 = Promise.withResolvers<{ gitInspect: boolean }>();
+  const discoveryA = {
+    capabilities: vi
+      .fn()
+      .mockResolvedValueOnce({ gitInspect: true })
+      .mockReturnValueOnce(a2.promise),
+    readWorkspaceGit: vi.fn(),
+  };
+  const discoveryB = {
+    capabilities: vi.fn().mockReturnValue(new Promise(() => {})),
+    readWorkspaceGit: vi.fn(),
+  };
+  const baseA = customProvider(discoveryA);
+  const baseB = customProvider(discoveryB);
+  const pA: ManagedAgentProvider = { ...baseA, storageKey: 'shared' };
+  const pB: ManagedAgentProvider = { ...baseB, storageKey: 'shared' };
+  let select:
+    | ((w: { workspaceId: string; cwdRelative: string }) => void)
+    | undefined;
+  function Probe({ p }: { p: ManagedAgentProvider }) {
+    const git = useManagedGitDialog({ provider: p, interactive: true });
+    select = git.onGitSelection;
+    return (
+      <div>
+        {git.access ? `granted:${git.access.gitInspect}` : 'off'}|
+        {git.openGit ? 'openable' : 'closed'}
+      </div>
+    );
+  }
+  const m = mount(
+    <I18nProvider language="en">
+      <Probe p={pA} />
+    </I18nProvider>,
+  );
+  await m.initial();
+  await act(async () => select?.({ workspaceId: 'ws', cwdRelative: '.' }));
+  expect(m.container.textContent).toBe('granted:true|openable');
+  await m.render(
+    <I18nProvider language="en">
+      <Probe p={pB} />
+    </I18nProvider>,
+  );
+  await act(async () => {
+    await new Promise((done) => setTimeout(done, 10));
+  });
+  expect(m.container.textContent).toBe('off|closed');
+  await m.render(
+    <I18nProvider language="en">
+      <Probe p={pA} />
+    </I18nProvider>,
+  );
+  await act(async () => select?.({ workspaceId: 'ws', cwdRelative: '.' }));
+  await act(async () => {
+    await new Promise((done) => setTimeout(done, 30));
+  });
+  expect(discoveryA.capabilities).toHaveBeenCalledTimes(2);
+  expect(m.container.textContent).toBe('off|closed');
+  await act(async () => a2.resolve({ gitInspect: false }));
+});
+
+it('clears cached grant on interactive round-trip before the return probe settles', async () => {
+  const back = Promise.withResolvers<{ gitInspect: boolean }>();
+  const disc = {
+    capabilities: vi
+      .fn()
+      .mockResolvedValueOnce({ gitInspect: true })
+      .mockReturnValueOnce(back.promise),
+    readWorkspaceGit: vi.fn(),
+  };
+  const provider = customProvider(disc);
+  let select:
+    | ((w: { workspaceId: string; cwdRelative: string }) => void)
+    | undefined;
+  function Probe({ active }: { active: boolean }) {
+    const git = useManagedGitDialog({ provider, interactive: active });
+    select = git.onGitSelection;
+    return <div>{git.access ? 'granted' : 'off'}</div>;
+  }
+  const m = mount(
+    <I18nProvider language="en">
+      <Probe active />
+    </I18nProvider>,
+  );
+  await m.initial();
+  await act(async () => select?.({ workspaceId: 'ws', cwdRelative: '.' }));
+  expect(m.container.textContent).toBe('granted');
+  await m.render(
+    <I18nProvider language="en">
+      <Probe active={false} />
+    </I18nProvider>,
+  );
+  await m.render(
+    <I18nProvider language="en">
+      <Probe active />
+    </I18nProvider>,
+  );
+  await act(async () => select?.({ workspaceId: 'ws', cwdRelative: '.' }));
+  await act(async () => {
+    await new Promise((done) => setTimeout(done, 20));
+  });
+  expect(m.container.textContent).toBe('off');
+  await act(async () => back.resolve({ gitInspect: true }));
+});
+
+it('normalizes and fail-closes Workspace and Session relative directories', async () => {
+  const capabilities = vi.fn().mockResolvedValue({ gitInspect: false });
+  const provider = customProvider({ capabilities, readWorkspaceGit: vi.fn() });
+  let select:
+    | ((w: { workspaceId: string; cwdRelative: string }) => void)
+    | undefined;
+  function Probe({ s }: { s?: typeof summary }) {
+    const git = useManagedGitDialog({
+      provider,
+      interactive: true,
+      sessionId: s ? 's' : undefined,
+      summary: s,
+    });
+    select = git.onGitSelection;
+    return <div>{git.access ? 'granted' : 'off'}</div>;
+  }
+  const view = (s?: typeof summary) => (
+    <I18nProvider language="en">
+      <Probe s={s} />
+    </I18nProvider>
+  );
+  const m = mount(view());
+  await m.initial();
+  await act(async () =>
+    select?.({ workspaceId: 'ws', cwdRelative: './src//.' }),
+  );
+  expect(capabilities.mock.calls.at(-1)?.[0].cwdRelative).toBe('src');
+  capabilities.mockClear();
+  for (const bad of [
+    '../x',
+    '/abs',
+    'a\\b',
+    'a\u0001b',
+    './C:x',
+    'a'.repeat(1025),
+  ]) {
+    await act(async () => select?.({ workspaceId: 'ws', cwdRelative: bad }));
+    expect(m.container.textContent).toBe('off');
+  }
+  await m.render(
+    view(
+      makeManagedSessionSummary('s', {
+        workspace: { workspaceId: 'ws', cwdRelative: '../bad' },
+      }),
+    ),
+  );
+  expect(m.container.textContent).toBe('off');
+  expect(capabilities).not.toHaveBeenCalled();
+});

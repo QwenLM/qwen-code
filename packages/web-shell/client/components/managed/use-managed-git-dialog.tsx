@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
 import { sameRelativeCwd } from './managed-git-session';
 import { isNonRetryableClientError } from './managed-request-error';
 import { ManagedGitCredentialsDialog } from './ManagedGitCredentialsDialog';
@@ -96,20 +103,33 @@ export function useManagedGitDialog({
   summary?: ManagedAgentSessionSummary;
 }) {
   const [selection, setSelection] = useState<Workspace>();
+  const [grant, setGrant] = useState<{
+    key: string;
+    discovery: NonNullable<ManagedAgentProvider['gitDiscovery']>;
+    gitInspect: boolean;
+  }>();
   const discovery = provider.gitDiscovery;
   const selectionInactive = sessionId !== undefined || !interactive;
   const [wasSelectionInactive, setWasSelectionInactive] =
     useState(selectionInactive);
   if (selectionInactive !== wasSelectionInactive) {
     setWasSelectionInactive(selectionInactive);
-    if (selectionInactive) setSelection(undefined);
+    if (selectionInactive) {
+      setSelection(undefined);
+      setGrant(undefined);
+    }
   }
-  const discoverySource = discovery ?? provider.storageKey;
-  const [prevDiscoverySource, setPrevDiscoverySource] =
-    useState(discoverySource);
-  if (prevDiscoverySource !== discoverySource) {
-    setPrevDiscoverySource(discoverySource);
+  const [prevSource, setPrevSource] = useState({
+    discovery,
+    storageKey: provider.storageKey,
+  });
+  if (
+    prevSource.discovery !== discovery ||
+    prevSource.storageKey !== provider.storageKey
+  ) {
+    setPrevSource({ discovery, storageKey: provider.storageKey });
     setSelection(undefined);
+    setGrant(undefined);
   }
   const selected: GitScope | undefined =
     sessionId !== undefined
@@ -147,11 +167,6 @@ export function useManagedGitDialog({
           worktreeRevision,
         })
       : undefined;
-  const [grant, setGrant] = useState<{
-    key: string;
-    discovery: NonNullable<ManagedAgentProvider['gitDiscovery']>;
-    gitInspect: boolean;
-  }>();
   const probeRef = useRef<AbortController | undefined>(undefined);
   const grantRef = useRef(grant);
   grantRef.current = grant;
@@ -406,13 +421,21 @@ export function useManagedGitDialog({
         />
       )
     ) : null;
+  const publishSelection = useCallback((target?: Workspace) => {
+    setSelection((current) =>
+      current?.workspaceId === target?.workspaceId &&
+      current?.cwdRelative === target?.cwdRelative
+        ? current
+        : target,
+    );
+  }, []);
   return {
     openGit,
     gitDialog: dialog,
     access,
     onGitSelection:
       discovery && interactive && sessionId === undefined
-        ? setSelection
+        ? publishSelection
         : undefined,
     gitWorkspace: access && !sessionId ? access.scope : undefined,
     sessionAction(session: ManagedAgentSessionSummary) {

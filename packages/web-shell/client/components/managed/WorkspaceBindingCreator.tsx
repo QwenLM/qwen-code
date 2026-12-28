@@ -659,6 +659,8 @@ export function WorkspaceBindingCreator({
       ? pending.workspaceId
       : undefined;
   const pendingGitCwd = pending?.cwdRelative ?? '.';
+  const discoverySource = provider.gitDiscovery;
+  const storageNamespace = provider.storageKey;
   useEffect(() => {
     const publishTo = gitSelectionCallback.current;
     if (!publishTo) return;
@@ -702,7 +704,8 @@ export function WorkspaceBindingCreator({
     pendingGitTargetId,
     pendingGitCwd,
     pendingRestoreReady,
-    provider,
+    discoverySource,
+    storageNamespace,
   ]);
   useEffect(() => () => gitSelectionCallback.current?.(), []);
   const [busy, setBusy] = useState(true);
