@@ -780,22 +780,11 @@ export function ToolApproval({
   // it in the body, in the `title` tooltip and as the `aria-describedby`
   // target. Neutralise the text only: `showsContent` above stays on the raw
   // value so the IDREF is still gated by whether the element renders.
-  // Markdown decodes numeric references after source sanitization. Escape
-  // only references to controls, preserving all other Markdown syntax.
-  const contentDisplay = sanitizeControlChars(
-    isExitPlanApproval
-      ? contentText.replace(
-          /&#(?:[xX]([\da-fA-F]{1,6})|(\d{1,7}));/g,
-          (source, hex, decimal) => {
-            const code = hex ? parseInt(hex, 16) : Number(decimal);
-            if (code > 0xffff) return source;
-            const char = String.fromCharCode(code);
-            const safe = sanitizeControlChars(char);
-            return safe === char ? source : safe;
-          },
-        )
-      : contentText,
-  );
+  // The inert Markdown render strips controls after parsing (character
+  // references decode to them, including named references and literal
+  // code points alike), so the source stays literal here: the plain-text
+  // surfaces (title, sr-only) show what a raw `<pre>` would have shown.
+  const contentDisplay = sanitizeControlChars(contentText);
   const questionText = isGoal
     ? t('approval.goal.hint')
     : isProjectHooks
@@ -970,7 +959,11 @@ export function ToolApproval({
           // described-by target's text alternative includes its
           // descendants' labels — the plan would be announced with "Copy"
           // and "View 1 references" spliced into the steps.
-          <div>
+          <>
+            {/* The plan container must stay the sheet's direct flex child:
+                an anonymous wrapper here would match
+                .floatingWorkflow > :not(.planContent) { flex-shrink: 0 }
+                and the plan could no longer shrink behind the footer. */}
             <span id={commandId} className="sr-only">
               {contentDisplay}
             </span>
@@ -981,7 +974,7 @@ export function ToolApproval({
             >
               <Markdown content={contentDisplay} inert tableMode="basic" />
             </div>
-          </div>
+          </>
         ) : (
           <pre className={styles.content} id={commandId} title={contentDisplay}>
             {contentDisplay}

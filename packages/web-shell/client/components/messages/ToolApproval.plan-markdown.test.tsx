@@ -223,6 +223,74 @@ describe('Plan approval markdown', () => {
     expect(text).toContain('A \\u202e B \\u2066 C \\u202e & D');
   });
 
+  it('keeps code spans and fences verbatim while neutralizing named references in prose', () => {
+    // The parser decodes character references in prose only: a named
+    // reference like `&RLO;` becomes a live bidi override there, while
+    // code spans and fences keep the entity text literally — the panel
+    // must not rewrite that literal text, or it would show content
+    // different from the plan being approved.
+    const plan = [
+      '## Plan',
+      '',
+      'Verify staging &RLO;then deploy &LRI;production',
+      '',
+      'The decoder test asserts `&#27;` stays literal.',
+      '',
+      '```html',
+      '&#x202e;',
+      '```',
+    ].join('\n');
+    render({
+      ...planRequest,
+      content: [{ type: 'text', text: plan }],
+    });
+    const planPanel = container!.querySelector('[class*="planContent"]')!;
+    const rendered = planPanel.textContent!;
+    const hasBidiControl = (text: string) =>
+      [...text].some((ch) => {
+        const unit = ch.codePointAt(0)!;
+        return (
+          (unit >= 0x202a && unit <= 0x202e) ||
+          (unit >= 0x2066 && unit <= 0x2069)
+        );
+      });
+    expect(hasBidiControl(rendered)).toBe(false);
+    expect(hasBidiControl(planPanel.getAttribute('title')!)).toBe(false);
+    expect(rendered).toContain('&#27;');
+    expect(rendered).toContain('&#x202e;');
+  });
+
+  it("keeps the plan container the floating sheet's direct flex child", () => {
+    // .floatingWorkflow > :not(.planContent):not(.workflow) { flex-shrink: 0 }
+    // exempts direct children only: an extra wrapper around the plan would
+    // make the plan region unshrinkable and clip the decision footer on a
+    // short viewport.
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() =>
+      root!.render(
+        <I18nProvider language="en">
+          <ToolApproval
+            variant="floating"
+            request={{
+              ...planRequest,
+              content: [
+                { type: 'text', text: '## Plan\n\n1. Add the endpoint' },
+              ],
+            }}
+            onConfirm={onConfirm}
+          />
+        </I18nProvider>,
+      ),
+    );
+    const panel = container!.querySelector('[role="alertdialog"]')!;
+    expect(panel.getAttribute('class')).toMatch(/floatingWorkflow/);
+    expect(
+      panel.querySelector(':scope > [class*="planContent"]'),
+    ).not.toBeNull();
+  });
+
   it('keeps approval tables inline even when the host enables advanced dialogs', () => {
     render();
     act(() =>

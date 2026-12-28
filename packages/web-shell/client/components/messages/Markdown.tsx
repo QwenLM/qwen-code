@@ -27,6 +27,7 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly';
+import type { Root, RootContent } from 'hast';
 import {
   getCachedHtml,
   getCodeHighlighter,
@@ -44,6 +45,7 @@ import { ErrorBoundary } from '../ErrorBoundary';
 import { EnhancedMarkdownTable } from './EnhancedMarkdownTable';
 import { FootnoteSection, FootnoteSup } from './FootnoteCard';
 import { rehypeFootnoteCards } from './rehype-footnote-cards';
+import { sanitizeControlChars } from './toolFormatting';
 import { remarkCjkAutolinkBoundary } from './remark-cjk-autolink-boundary';
 import { isSessionHref, useSessionLinkOpener } from './session-link';
 import {
@@ -836,6 +838,28 @@ const MarkdownDocumentContext = createContext<string | undefined>(undefined);
 // live inside the approval dialog.
 export const MarkdownInertContext = createContext(false);
 
+// Inert (render-only) surfaces must not show decoded control characters:
+// the markdown parser decodes character references (`&#8238;` → U+202E,
+// including named references like `&RLO;`) after any source-level
+// sanitization, so rewrite the decoded text nodes to the same visible
+// escapes `sanitizeControlChars` produces everywhere else. Code spans and
+// fences are skipped: the parser does not decode references inside them,
+// and the approver must see the plan source verbatim.
+function neutralizeInertControlText(node: RootContent): void {
+  if (node.type !== 'element' && node.type !== 'text') return;
+  if (node.type === 'element') {
+    if (node.tagName === 'code' || node.tagName === 'pre') return;
+    for (const child of node.children) neutralizeInertControlText(child);
+    return;
+  }
+  const safe = sanitizeControlChars(node.value);
+  if (safe !== node.value) node.value = safe;
+}
+
+function rehypeNeutralizeInertControls(tree: Root): void {
+  for (const child of tree.children) neutralizeInertControlText(child);
+}
+
 interface PositionedCodeNode {
   readonly position?: {
     readonly start: { readonly offset?: number };
@@ -1431,7 +1455,7 @@ export const Markdown = memo(function Markdown({
   }, [sourceMarkdown?.remarkPlugins]);
 
   const rehypePlugins = useMemo(() => {
-    return [
+    const plugins: NonNullable<Options['rehypePlugins']> = [
       rehypeKatex,
       ...(sourceMarkdown?.rehypePlugins ?? []),
       [
@@ -1444,12 +1468,15 @@ export const Markdown = memo(function Markdown({
           transformUrl: markdownUrlTransform,
         },
       ],
-    ] satisfies NonNullable<Options['rehypePlugins']>;
+    ];
+    if (inert) plugins.push(rehypeNeutralizeInertControls);
+    return plugins;
   }, [
     sourceMarkdown?.rehypePlugins,
     footnotePrefix,
     documentMode,
     sourceComponents?.sup,
+    inert,
   ]);
   const urlTransform = useMemo(
     () => (url: string) => markdownUrlTransform(url, documentMode),
