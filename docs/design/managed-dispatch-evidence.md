@@ -4,7 +4,7 @@
 
 ## Gap and scope
 
-[Allocation evidence](managed-deployment-evidence.md) can expire while a cached session waits for a slot or channel. Keep the [provider evidence](2026-12-27-managed-provider-evidence.md) scope fixed by the host, the atomic `authorizeDispatch` transaction and drain rules. No protocol, schema, sharing level or S4.4 change.
+[Allocation evidence](managed-deployment-evidence.md) can expire while a cached session waits for a slot or channel. Keep the [provider evidence](2026-12-27-managed-provider-evidence.md) scope fixed by the host, the atomic `authorizeDispatch` transaction and drain rules. No protocol, schema or sharing level change.
 
 ## Decision
 

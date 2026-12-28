@@ -4,7 +4,7 @@
 
 ## 缺口与范围
 
-缓存会话等待槽位或通道时，[分配证据](managed-deployment-evidence.zh-CN.md)可能过期。保留宿主固定的[提供方证据](2026-12-27-managed-provider-evidence.zh-CN.md)范围、原子 `authorizeDispatch` 事务与排空规则。不改协议、数据库结构、共享等级或 S4.4。
+缓存会话等待槽位或通道时，[分配证据](managed-deployment-evidence.zh-CN.md)可能过期。保留宿主固定的[提供方证据](2026-12-27-managed-provider-evidence.zh-CN.md)范围、原子 `authorizeDispatch` 事务与排空规则。不改协议、数据库结构或共享等级。
 
 ## 决策
 

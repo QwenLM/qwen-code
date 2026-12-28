@@ -700,6 +700,7 @@ class DeploymentEvidenceTest {
                             null, claim)
                     : broker.acquire("harness", "session", "bootstrap", null, claim));
             store.requireClaim(savedSession, claim);
+            verify(transport, times(1)).acquire(any(), any());
             verify(transport, never()).reclaimRecoveryMount(any(), any());
             verify(transport, never()).reclaimMount(any(), any());
             evidence.replace(3, VALID);
