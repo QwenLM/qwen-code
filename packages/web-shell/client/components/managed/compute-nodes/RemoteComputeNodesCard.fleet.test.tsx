@@ -9,6 +9,7 @@ import { act, cleanup, render, screen, within } from '@testing-library/react';
 import { createRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../../i18n';
+import { createDeferred } from '../../../test/deferred';
 import { RemoteComputeNodesCard } from './RemoteComputeNodesCard';
 import {
   jsonResponse,
@@ -39,7 +40,7 @@ function button(name: string) {
 
 describe('RemoteComputeNodesCard runner hosts', () => {
   it('shows the first load and hides the card when there are no hosts', async () => {
-    const pending = Promise.withResolvers<Response>();
+    const pending = createDeferred<Response>();
     const ref = createRef<HTMLDivElement>();
     render(
       <I18nProvider language="en">
@@ -60,7 +61,7 @@ describe('RemoteComputeNodesCard runner hosts', () => {
   });
 
   it('blocks node actions while a runner change is pending', async () => {
-    const pending = Promise.withResolvers<Response>();
+    const pending = createDeferred<Response>();
     await renderCard(async (path) => {
       if (path.endsWith('/runner')) return pending.promise;
       if (path.endsWith('/nodes'))
@@ -77,7 +78,7 @@ describe('RemoteComputeNodesCard runner hosts', () => {
   });
 
   it('keeps a slow background poll alive and leaves manual refresh usable', async () => {
-    const pending = Promise.withResolvers<Response>();
+    const pending = createDeferred<Response>();
     const signals: (AbortSignal | null | undefined)[] = [];
     const request: WorkerGatewayRequester = async (_path, init) => {
       signals.push(init?.signal);
@@ -288,7 +289,7 @@ describe('RemoteComputeNodesCard runner hosts', () => {
       await act(() => vi.advanceTimersByTimeAsync(5000));
       expect(screen.getByText(/Current reports: 0\/2/)).toBeTruthy();
       expect(button('Enable runner')?.disabled).toBe(true);
-      const late = Promise.withResolvers<Response>();
+      const late = createDeferred<Response>();
       request.mockImplementationOnce(() => late.promise);
       await act(() => vi.advanceTimersByTimeAsync(4000));
       await act(() => vi.advanceTimersByTimeAsync(26000));
@@ -304,7 +305,7 @@ describe('RemoteComputeNodesCard runner hosts', () => {
   });
 
   it('keeps pending actions and failures independent across runner hosts', async () => {
-    const pending = Promise.withResolvers<Response>();
+    const pending = createDeferred<Response>();
     let drained = false;
     const request: WorkerGatewayRequester = async (path) => {
       if (path.endsWith('/a/runner')) return pending.promise;
@@ -456,7 +457,7 @@ describe('RemoteComputeNodesCard runner hosts', () => {
   });
 
   it('applies slow execution policy to nodes and workspaces after a poll', async () => {
-    const policy = Promise.withResolvers<Response>();
+    const policy = createDeferred<Response>();
     let lists = 0;
     await renderTimed(async (path) => {
       if (path.endsWith('/status')) return policy.promise;
@@ -745,8 +746,8 @@ describe('RemoteComputeNodesCard runner hosts', () => {
       displayName: 'Original Host',
       allowedRoots: [],
     });
-    const refresh = Promise.withResolvers<Response>();
-    const probe = Promise.withResolvers<Response>();
+    const refresh = createDeferred<Response>();
+    const probe = createDeferred<Response>();
     let listCalls = 0;
     const request = vi.fn(async (path: string, init?: RequestInit) => {
       if (
@@ -806,8 +807,8 @@ describe('RemoteComputeNodesCard runner hosts', () => {
       displayName: 'Removed Host',
       allowedRoots: [],
     });
-    const refresh = Promise.withResolvers<Response>();
-    const remove = Promise.withResolvers<Response>();
+    const refresh = createDeferred<Response>();
+    const remove = createDeferred<Response>();
     let listCalls = 0;
     const request = vi.fn(async (path: string, init?: RequestInit) => {
       if (
@@ -858,9 +859,9 @@ describe('RemoteComputeNodesCard runner hosts', () => {
   });
 
   it('applies a runner refresh when two runner actions overlap', async () => {
-    const enableA = Promise.withResolvers<Response>();
-    const enableB = Promise.withResolvers<Response>();
-    const freshList = Promise.withResolvers<Response>();
+    const enableA = createDeferred<Response>();
+    const enableB = createDeferred<Response>();
+    const freshList = createDeferred<Response>();
     let superseded: AbortSignal | null | undefined;
     let listCalls = 0;
     const host = (nodeId: string, cpuUsagePercent = 50) => {

@@ -449,6 +449,7 @@ describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
             loadAdmission: {
               enabled: true,
               overloaded: false,
+              reason: null,
               loadRatio: 0.4,
               eventLoopLagP99Ms: 8,
               sampledAtMs: 3_000,
