@@ -354,6 +354,33 @@ describe('page-local managed responses', () => {
     );
     expect(respond).toHaveBeenCalledTimes(2);
   });
+  it('allows a new action revision after a list confirms a lost submission expired', async () => {
+    const { provider, respond } = fixture();
+    respond.mockRejectedValueOnce(new Error('lost'));
+    await expect(
+      sendManagedResponse(provider, action, 'allow', command),
+    ).rejects.toThrow('lost');
+    expect(
+      filterPendingResponses(
+        provider,
+        [
+          {
+            ...action,
+            responseFailureCode: 'action_response_decision_expired',
+          },
+        ],
+        currentResponseSequence(),
+      ),
+    ).toEqual([]);
+    const revised = { ...action, inputRevision: 2, policyRevision: 'p2' };
+    expect(await sendManagedResponse(provider, revised, 'allow', command)).toBe(
+      true,
+    );
+    expect(await sendManagedResponse(provider, action, 'allow', command)).toBe(
+      false,
+    );
+    expect(respond).toHaveBeenCalledTimes(2);
+  });
   it('notifies each mounted controller once after repeated timeouts', async () => {
     const { provider, respond, confirmResponse } = fixture();
     const op = { sessionId: 's', operationId: 'op' };

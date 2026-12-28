@@ -12,6 +12,7 @@ import { isNonRetryableClientError } from './managed-request-error';
 interface Attempt {
   clientId: string;
   identity?: string | symbol;
+  version: string;
   fingerprint: string;
   expiresAt: number;
   sequence: number;
@@ -49,6 +50,28 @@ function terminalKey(
     action.inputRevision,
     action.policyRevision,
   ]);
+}
+
+function actionVersion(action: ManagedAgentPendingAction) {
+  return JSON.stringify([
+    action.kind ?? 'permission',
+    action.inputRevision,
+    action.policyRevision,
+    action.functionCallId,
+    action.expiresAt,
+  ]);
+}
+
+function discardAttempt(
+  attempts: Map<string, Attempt>,
+  key: string,
+  attempt: Attempt,
+) {
+  if (attempts.get(key) !== attempt) return false;
+  for (const release of attempt.observers.values()) release();
+  attempt.observers.clear();
+  attempts.delete(key);
+  return true;
 }
 
 function reservations(provider: ManagedAgentProvider) {
@@ -119,6 +142,7 @@ export function recordExpiredDecisions(
   expectedSession?: string,
 ) {
   const keys: string[] = [];
+  const targets: Array<{ key: string; version: string }> = [];
   for (const action of actions) {
     if (action.responseFailureCode !== 'action_response_decision_expired')
       continue;
@@ -132,12 +156,27 @@ export function recordExpiredDecisions(
     )
       throw new Error('Invalid terminal Action identity');
     keys.push(terminalKey(provider, action));
+    targets.push({
+      key: target(provider, action),
+      version: actionVersion(action),
+    });
   }
   if (!keys.length) return;
-  const { expired, listeners } = reservations(provider);
-  const before = expired.size;
-  for (const key of keys) expired.add(key);
-  if (expired.size !== before) {
+  const { expired, listeners, attempts } = reservations(provider);
+  let changed = false;
+  for (const key of keys) {
+    if (!expired.has(key)) {
+      expired.add(key);
+      changed = true;
+    }
+  }
+  for (const entry of targets) {
+    const attempt = attempts.get(entry.key);
+    if (attempt?.version === entry.version) {
+      changed = discardAttempt(attempts, entry.key, attempt) || changed;
+    }
+  }
+  if (changed) {
     for (const listener of listeners) listener();
   }
 }
@@ -249,6 +288,7 @@ export async function sendManagedResponse(
     : {
         clientId: command.clientId,
         identity: reader.responseScope?.identity,
+        version: actionVersion(action),
         fingerprint,
         sequence: responseSequence,
         expiresAt: action.expiresAt,
@@ -316,11 +356,7 @@ export async function sendManagedResponse(
         : undefined;
     if (code === 'action_response_decision_expired') {
       expired.add(version);
-      if (scope.get(key) === attempt) {
-        for (const release of attempt.observers.values()) release();
-        attempt.observers.clear();
-        scope.delete(key);
-      }
+      discardAttempt(scope, key, attempt);
     } else if (
       code === 'action_already_resolved' ||
       code === 'action_expired' ||
