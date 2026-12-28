@@ -17,6 +17,32 @@ import {
 } from './permissionUtils.js';
 
 describe('permissionUtils', () => {
+  it.each(['allow_session_workspace', 'allow_session_directory'])(
+    'requires %s to be offered and confirms the tool only once',
+    (optionId) => {
+      const response = { outcome: { outcome: 'selected' as const, optionId } };
+      const details = {
+        type: 'info' as const,
+        title: 'Read',
+        prompt: 'Read?',
+        onConfirm: vi.fn(),
+      };
+      expect(() => resolvePermissionOutcome(response, [], details)).toThrow(
+        'unoffered option',
+      );
+      expect(
+        resolvePermissionOutcome(
+          response,
+          [{ optionId, kind: 'allow_always', name: 'Session' }],
+          details,
+        ),
+      ).toEqual({
+        outcome: ToolConfirmationOutcome.ProceedOnce,
+        grantSessionAccess: true,
+      });
+    },
+  );
+
   describe('toPermissionOptions', () => {
     it('uses permissionRules for exec always-allow labels when available', () => {
       const options = toPermissionOptions({

@@ -2481,6 +2481,9 @@ export default {
   'Background agent needs approval': 'Background agent needs approval',
   'Approve or deny the request above': 'Approve or deny the request above',
   'from nested agent': 'from nested agent',
+  'Requested by {{agent}}': 'Requested by {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" needs your approval. Send or clear your input to answer.',
   Running: 'Running',
   Pausing: 'Pausing',
   Paused: 'Paused',

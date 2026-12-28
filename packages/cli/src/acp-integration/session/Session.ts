@@ -421,6 +421,7 @@ import {
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import type { BridgeMcpAppToolCall } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type { SessionContinueResult } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { getCommandSubcommandNames } from '../../services/commandMetadata.js';
 import { cleanupReviewWorktreeLeases } from '../../services/review-worktree-lease.js';
@@ -4141,7 +4142,7 @@ export class Session implements SessionContext {
             this.config.getCurrentModelRegistryBaseUrl(),
           )
         : '';
-      await this.client.extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
+      await notifyDaemon(this.client, CHILD_NOTIFICATIONS.modelUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModelId,
@@ -11139,7 +11140,7 @@ export class Session implements SessionContext {
     if (typeof this.config.onChatRecordingFailure === 'function') {
       this.unsubscribeChatRecordingFailure = this.config.onChatRecordingFailure(
         (event) =>
-          this.client.extNotification(CHILD_NOTIFICATIONS.recordingDegraded, {
+          notifyDaemon(this.client, CHILD_NOTIFICATIONS.recordingDegraded, {
             v: 1,
             sessionId: event.sessionId,
             reason: 'write_failed',
@@ -12601,24 +12602,22 @@ export class Session implements SessionContext {
 
     // A2 (#4511): notify attached clients of an in-session mode switch.
     // Mirrors the model-update extNotification in `setModel`.
-    void this.client
-      .extNotification(CHILD_NOTIFICATIONS.modeUpdate, {
-        v: 1,
-        sessionId: this.sessionId,
-        currentModeId: approvalMode,
-        ...(approvalMode === ApprovalMode.PLAN
-          ? {
-              planExecutionMode:
-                this.config.getPlanExecutionMode?.() ??
-                this.config.getPrePlanMode?.(),
-            }
-          : {}),
-      })
-      .catch((error) => {
-        // Advisory only; a failed notification must not fail the mode
-        // switch. Matches the model-update extNotification in `setModel`.
-        debugLogger.debug('mode-update extNotification failed', error);
-      });
+    void notifyDaemon(this.client, CHILD_NOTIFICATIONS.modeUpdate, {
+      v: 1,
+      sessionId: this.sessionId,
+      currentModeId: approvalMode,
+      ...(approvalMode === ApprovalMode.PLAN
+        ? {
+            planExecutionMode:
+              this.config.getPlanExecutionMode?.() ??
+              this.config.getPrePlanMode?.(),
+          }
+        : {}),
+    }).catch((error) => {
+      // Advisory only; a failed notification must not fail the mode
+      // switch. Matches the model-update extNotification in `setModel`.
+      debugLogger.debug('mode-update extNotification failed', error);
+    });
   }
 
   skipRetryDelay(): boolean {
@@ -12844,16 +12843,14 @@ export class Session implements SessionContext {
     // to `model_switched` and SUPPRESSES it when the bridge itself is driving
     // the change (the HTTP path also flows through this method), avoiding a
     // double publish. Fire-and-forget, matching the MCP-budget extNotification.
-    void this.client
-      .extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
-        v: 1,
-        sessionId: this.sessionId,
-        currentModelId: currentAcpModelId,
-      })
-      .catch((error) => {
-        // Advisory only; a failed notification must not fail the model switch.
-        debugLogger.debug('model-update extNotification failed', error);
-      });
+    void notifyDaemon(this.client, CHILD_NOTIFICATIONS.modelUpdate, {
+      v: 1,
+      sessionId: this.sessionId,
+      currentModelId: currentAcpModelId,
+    }).catch((error) => {
+      // Advisory only; a failed notification must not fail the model switch.
+      debugLogger.debug('model-update extNotification failed', error);
+    });
 
     if (persistDefault) {
       const persistScope = getPersistScopeForModelSelection(this.settings);
@@ -12974,15 +12971,13 @@ export class Session implements SessionContext {
         ? undefined
         : this.config.getCurrentModelRegistryBaseUrl?.(),
     );
-    void this.client
-      .extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
-        v: 1,
-        sessionId: this.sessionId,
-        currentModelId,
-      })
-      .catch((error) => {
-        debugLogger.debug('model-update extNotification failed', error);
-      });
+    void notifyDaemon(this.client, CHILD_NOTIFICATIONS.modelUpdate, {
+      v: 1,
+      sessionId: this.sessionId,
+      currentModelId,
+    }).catch((error) => {
+      debugLogger.debug('model-update extNotification failed', error);
+    });
   }
 
   restoreSessionReasoningSelection(value: unknown): void {
@@ -13203,7 +13198,7 @@ export class Session implements SessionContext {
     // legacy frame for this change, not two. `setMode` omits the flag, so
     // its dual-emit still fires (it has no `sendUpdate`).
     try {
-      await this.client.extNotification(CHILD_NOTIFICATIONS.modeUpdate, {
+      await notifyDaemon(this.client, CHILD_NOTIFICATIONS.modeUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModeId: newModeId,
@@ -14378,12 +14373,7 @@ export class Session implements SessionContext {
 
   async callMcpAppTool(
     callId: string,
-    request: {
-      serverName: string;
-      resourceUri: string;
-      name: string;
-      arguments: Record<string, unknown>;
-    },
+    request: BridgeMcpAppToolCall,
   ): Promise<McpAppToolResult> {
     assertUniqueMcpAppCall(this.mcpAppCalls, callId);
     const controller = new AbortController();
@@ -16430,6 +16420,7 @@ export class Session implements SessionContext {
               let output: RequestPermissionResponse & {
                 answers?: Record<string, string>;
                 expectedPlanExecutionMode?: string;
+                planExecutionMode?: string;
               };
               let outcome: ToolConfirmationOutcome;
               let answers: Record<string, string> | undefined;
@@ -16451,6 +16442,7 @@ export class Session implements SessionContext {
                   )) as RequestPermissionResponse & {
                     answers?: Record<string, string>;
                     expectedPlanExecutionMode?: string;
+                    planExecutionMode?: string;
                   });
                 const permissionRequestCancellation =
                   cancelBeforeExecutionIfAborted(toolName);
@@ -16541,6 +16533,11 @@ export class Session implements SessionContext {
                   ? {
                       expectedPlanExecutionMode:
                         output.expectedPlanExecutionMode,
+                    }
+                  : {}),
+                ...(output.planExecutionMode !== undefined
+                  ? {
+                      requestedPlanExecutionMode: output.planExecutionMode,
                     }
                   : {}),
               };
