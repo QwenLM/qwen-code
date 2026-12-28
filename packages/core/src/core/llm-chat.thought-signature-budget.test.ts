@@ -396,6 +396,69 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
     expect(capturedMaxOutputs[1]!).toBeLessThan(50_000);
   });
 
+  it('uses the switched retry route authType for the recovery walk after a mid-send 429', async () => {
+    const capturedMaxOutputs: Array<number | undefined> = [];
+    let callCount = 0;
+    const { config, setRoute } = makeChatConfig({
+      model: 'claude-sonnet-4-6',
+      authType: AuthType.USE_ANTHROPIC,
+      baseUrl: 'https://anthropic.example.org',
+      generateContentStream: vi.fn(async (req: GenerateContentParameters) => {
+        capturedMaxOutputs.push(req.config?.maxOutputTokens);
+        callCount++;
+        if (callCount === 1) {
+          setRoute({
+            model: 'gpt-6.3-astra',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: 'https://openai.example.org/v1',
+          });
+          throw Object.assign(new Error('rate limit'), { status: 429 });
+        }
+        if (callCount === 2) {
+          return streamOf(
+            modelChunk([{ text: 'a'.repeat(40_000) }], 'MAX_TOKENS', {
+              promptTokenCount: 5_000,
+              candidatesTokenCount: 10_000,
+              totalTokenCount: 15_000,
+            }),
+          );
+        }
+        if (callCount === 3) {
+          return streamOf(
+            modelChunk([{ text: 'b'.repeat(80_000) }], 'MAX_TOKENS'),
+          );
+        }
+        return streamOf(
+          modelChunk([{ text: 'done' }], 'STOP', {
+            promptTokenCount: 36_000,
+            candidatesTokenCount: 10,
+            totalTokenCount: 36_010,
+          }),
+        );
+      }),
+    });
+    const chat = new LlmChat(config, {}, []);
+    chat.setHistory(makeSignedAnthropicHistory(10, 40_000));
+    chat.setLastPromptTokenCount(5_000);
+
+    for await (const _event of await chat.sendMessageStream(
+      'claude-sonnet-4-6',
+      { message: 'go', config: { maxOutputTokens: 64_000 } },
+      'mid-send-route-switch',
+    )) {
+      // drain events
+    }
+
+    expect(capturedMaxOutputs).toHaveLength(4);
+    // Recovery 2 walks history after the OpenAI route switch: the 400K chars
+    // of unsent Anthropic signatures are ignored, leaving the visible ~30K +
+    // 20K pad and a positive clamp. Keeping the initial Anthropic authType
+    // would count those signatures and crush the cap to 1.
+    const secondRecoveryCap = capturedMaxOutputs.at(-1);
+    expect(secondRecoveryCap).toBeGreaterThan(1_000);
+    expect(secondRecoveryCap).toBeLessThan(15_000);
+  });
+
   it('does not subtract unsent Anthropic thoughtSignatures from lastPromptTokenCount in compressFast on OpenAI', () => {
     const { config } = makeChatConfig({
       model: 'gpt-6.3-astra',
