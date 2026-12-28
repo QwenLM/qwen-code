@@ -117,7 +117,10 @@ describe('deferred config watchers & setTools dedup', () => {
     const refreshSpy = vi.spyOn(manager, 'refreshCache');
     await manager.armWatchersIfCached();
     expect(refreshSpy).toHaveBeenCalledTimes(1);
-    expect(refreshSpy).toHaveBeenCalledWith({ reuseDiscovery: true });
+    expect(refreshSpy).toHaveBeenCalledWith({
+      reuseDiscovery: true,
+      preserveActivations: true,
+    });
     expect(acquireWatcher).toHaveBeenCalled();
 
     const callCount = acquireWatcher.mock.calls.length;
