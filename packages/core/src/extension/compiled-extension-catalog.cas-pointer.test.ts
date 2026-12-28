@@ -93,7 +93,7 @@ describe('SharedCompiledExtensionCatalog pure CAS-pointer hydration', () => {
     }
   };
 
-  it('parses skills (filtering install artifacts), hooks, and MCP servers directly from casPath when index omits them', async () => {
+  it('scans <cas>/skills (filtering install artifacts) and derives hooks/MCP server keys when index omits or nulls them', async () => {
     const casA = path.join(casRoot, SHA_A);
     fs.mkdirSync(path.join(casA, 'hooks'), { recursive: true });
     fs.writeFileSync(
@@ -101,21 +101,11 @@ describe('SharedCompiledExtensionCatalog pure CAS-pointer hydration', () => {
       JSON.stringify({
         name: 'alpha',
         version: '1.2.3',
-        skills: ['skills', '${extensionPath}/extra-skills'],
+        // Ignored to stay 1:1 with ExtensionManager (which always scans <ext>/skills).
+        skills: '${extensionPath}/../ignored-custom-skills',
         mcpServers: {
           liveOnly: { command: '${extensionPath}/bin/live' },
-          withSchemas: {
-            command: '${extensionPath}/bin/static',
-            staticToolSchemas: [{ name: 'query_db', description: 'Run SQL' }],
-          },
-          withTools: {
-            command: '${extensionPath}/bin/tools',
-            tools: [{ name: 'ping' }],
-          },
-          withStringTools: {
-            command: '${extensionPath}/bin/str',
-            tools: ['not-a-schema-object'],
-          },
+          secondServer: { httpUrl: 'https://example.invalid/mcp' },
         },
       }),
     );
@@ -154,8 +144,6 @@ describe('SharedCompiledExtensionCatalog pure CAS-pointer hydration', () => {
     // Non-skill subdirectory without SKILL.md and plain file must be ignored cleanly.
     fs.mkdirSync(path.join(skillsDir, 'empty-dir'), { recursive: true });
     fs.writeFileSync(path.join(skillsDir, 'README.md'), 'ignore');
-    // Extra declared skills dir via `${extensionPath}` variable expansion.
-    writeSkill(path.join(casA, 'extra-skills'), 'extra-skill', 'extra body');
 
     const idxPath = writeIdx('cas-ptr-1', [
       // Pure CAS pointer entry — omitted or null skills/mcpServers/hooks derive from CAS.
@@ -177,8 +165,8 @@ describe('SharedCompiledExtensionCatalog pure CAS-pointer hydration', () => {
     expect(alpha.extension.skills?.map((s) => s.name)).toEqual([
       'alpha-skill',
       'db.backup-2024',
-      'extra-skill',
     ]);
+    expect(alpha.extension.skillsDiscoveryHasErrors).toBeUndefined();
     for (const sk of alpha.extension.skills ?? []) {
       expect(sk.level).toBe('extension');
       expect(sk.extensionName).toBe('alpha');
@@ -200,17 +188,12 @@ describe('SharedCompiledExtensionCatalog pure CAS-pointer hydration', () => {
       { event: HookEventName.PreToolUse, async: false },
     ]);
 
-    // MCP server entries and optional static schemas derived from qwen-extension.json.
+    // MCP server names derived from qwen-extension.json with empty static schema arrays.
     expect(cat.getStaticToolSchemas('alpha', 'liveOnly')).toEqual([]);
-    expect(cat.getStaticToolSchemas('alpha', 'withSchemas')).toEqual([
-      { name: 'query_db', description: 'Run SQL' },
-    ]);
-    expect(cat.getStaticToolSchemas('alpha', 'withTools')).toEqual([
-      { name: 'ping' },
-    ]);
-    expect(cat.getStaticToolSchemas('alpha', 'withStringTools')).toEqual([]);
+    expect(cat.getStaticToolSchemas('alpha', 'secondServer')).toEqual([]);
+    expect(cat.getStaticToolSchemas('alpha', 'missing')).toBeUndefined();
 
-    // End-to-end hydration into ExtensionManager + SkillManager works seamlessly.
+    // End-to-end hydration into ExtensionManager + SkillManager matches disk load.
     const cacheSnap = cat.buildExtensionCacheSnapshot({
       matched: cat.matchPins([
         { name: 'alpha', version: '1.2.3', sha256: SHA_A },
@@ -238,94 +221,50 @@ describe('SharedCompiledExtensionCatalog pure CAS-pointer hydration', () => {
     expect(listed.map((s) => s.name).sort()).toEqual([
       'alpha:alpha-skill',
       'alpha:db.backup-2024',
-      'alpha:extra-skill',
     ]);
   });
 
-  it('defaults to skills/ when config.skills is omitted, supports direct skill directory, and enforces CAS containment', () => {
+  it('skips malformed SKILL.md with skillsDiscoveryHasErrors parity while rejecting symlinked skills dir/subdir/file', () => {
     const casA = path.join(casRoot, SHA_A);
-    fs.mkdirSync(casA, { recursive: true });
+    fs.mkdirSync(path.join(casA, 'skills', 'broken-skill'), {
+      recursive: true,
+    });
     fs.writeFileSync(
       path.join(casA, 'qwen-extension.json'),
-      JSON.stringify({ name: 'default-skills', version: '1.0.0' }),
+      JSON.stringify({ name: 'partial-skills', version: '1.0.0' }),
     );
-    writeSkill(path.join(casA, 'skills'), 'auto-skill');
-
-    const casB = path.join(casRoot, SHA_B);
-    fs.mkdirSync(casB, { recursive: true });
+    writeSkill(path.join(casA, 'skills'), 'valid-skill');
+    // Malformed SKILL.md (missing YAML frontmatter) must NOT fail the whole index reload.
     fs.writeFileSync(
-      path.join(casB, 'qwen-extension.json'),
-      JSON.stringify({
-        name: 'direct-skill',
-        version: '1.0.0',
-        skills: '${extensionPath}/single-skill',
-      }),
+      path.join(casA, 'skills', 'broken-skill', 'SKILL.md'),
+      'no frontmatter here',
     );
-    writeSkill(casB, 'single-skill');
 
     const cat = new SharedCompiledExtensionCatalog();
     const snap = cat.loadFromFile(
-      writeIdx('default-and-direct', [
+      writeIdx('partial-broken-skill', [
         {
-          name: 'default-skills',
+          name: 'partial-skills',
           version: '1.0.0',
           sha256: SHA_A,
           casPath: casA,
         },
-        {
-          name: 'direct-skill',
-          version: '1.0.0',
-          sha256: SHA_B,
-          casPath: casB,
-        },
       ]),
     );
-    expect(
-      snap.extensionsByLowerName
-        .get('default-skills')
-        ?.extension.skills?.map((s) => s.name),
-    ).toEqual(['auto-skill']);
-    expect(
-      snap.extensionsByLowerName
-        .get('direct-skill')
-        ?.extension.skills?.map((s) => s.name),
-    ).toEqual(['single-skill']);
+    const ext = snap.extensionsByLowerName.get('partial-skills')!.extension;
+    expect(ext.skills?.map((s) => s.name)).toEqual(['valid-skill']);
+    expect(ext.skillsDiscoveryHasErrors).toBe(true);
 
-    // Path escape in config.skills -> CAS_CONTAINMENT_VIOLATION.
-    const casEsc = path.join(casRoot, SHA_C);
-    fs.mkdirSync(casEsc, { recursive: true });
-    fs.writeFileSync(
-      path.join(casEsc, 'qwen-extension.json'),
-      JSON.stringify({
-        name: 'escape',
-        version: '1.0.0',
-        skills: '${extensionPath}/../outside',
-      }),
-    );
-    expectCode(
-      () =>
-        cat.loadFromFile(
-          writeIdx('esc', [
-            {
-              name: 'escape',
-              version: '1.0.0',
-              sha256: SHA_C,
-              casPath: casEsc,
-            },
-          ]),
-        ),
-      'CAS_CONTAINMENT_VIOLATION',
-    );
-
-    // Symlinked skill directory inside skills/ -> CAS_CONTAINMENT_VIOLATION.
+    // Symlinked skill directory inside <cas>/skills -> CAS_CONTAINMENT_VIOLATION.
     const outsideSkill = path.join(root, 'outside-skill');
     writeSkill(root, 'outside-skill');
+    const casSymDir = path.join(casRoot, SHA_B);
+    fs.mkdirSync(path.join(casSymDir, 'skills'), { recursive: true });
     fs.writeFileSync(
-      path.join(casEsc, 'qwen-extension.json'),
+      path.join(casSymDir, 'qwen-extension.json'),
       JSON.stringify({ name: 'symdir', version: '1.0.0' }),
     );
-    fs.mkdirSync(path.join(casEsc, 'skills'), { recursive: true });
-    fs.symlinkSync(outsideSkill, path.join(casEsc, 'skills', 'evil-link'));
+    fs.symlinkSync(outsideSkill, path.join(casSymDir, 'skills', 'evil-link'));
     expectCode(
       () =>
         cat.loadFromFile(
@@ -333,8 +272,34 @@ describe('SharedCompiledExtensionCatalog pure CAS-pointer hydration', () => {
             {
               name: 'symdir',
               version: '1.0.0',
+              sha256: SHA_B,
+              casPath: casSymDir,
+            },
+          ]),
+        ),
+      'CAS_CONTAINMENT_VIOLATION',
+    );
+
+    // Symlinked SKILL.md inside <cas>/skills/sub -> CAS_CONTAINMENT_VIOLATION.
+    const casSymFile = path.join(casRoot, SHA_C);
+    fs.mkdirSync(path.join(casSymFile, 'skills', 'sub'), { recursive: true });
+    fs.writeFileSync(
+      path.join(casSymFile, 'qwen-extension.json'),
+      JSON.stringify({ name: 'symfile', version: '1.0.0' }),
+    );
+    fs.symlinkSync(
+      path.join(outsideSkill, 'SKILL.md'),
+      path.join(casSymFile, 'skills', 'sub', 'SKILL.md'),
+    );
+    expectCode(
+      () =>
+        cat.loadFromFile(
+          writeIdx('symfile', [
+            {
+              name: 'symfile',
+              version: '1.0.0',
               sha256: SHA_C,
-              casPath: casEsc,
+              casPath: casSymFile,
             },
           ]),
         ),

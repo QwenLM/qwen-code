@@ -340,81 +340,49 @@ function resolveCasEntry(
 function loadCasSkills(
   cas: string,
   extName: string,
-  declared: unknown,
-): SkillConfig[] {
-  const rawEntries: string[] =
-    declared === undefined || declared === null
-      ? ['skills']
-      : typeof declared === 'string'
-        ? declared.trim().length > 0
-          ? [declared]
-          : []
-        : Array.isArray(declared)
-          ? declared.filter(
-              (x): x is string => typeof x === 'string' && x.trim().length > 0,
-            )
-          : [];
-  const seen = new Set<string>();
+): { skills: SkillConfig[]; skillsDiscoveryHasErrors: boolean } {
   const skills: SkillConfig[] = [];
-  const addSkillFile = (filePath: string): void => {
+  let skillsDiscoveryHasErrors = false;
+  const resolved = resolveCasEntry(cas, 'skills', 'skills');
+  if (!resolved || !resolved.stat.isDirectory()) {
+    return { skills, skillsDiscoveryHasErrors };
+  }
+  const entries = tryOr(E.casRd, 'skills', () =>
+    fs.readdirSync(resolved.path),
+  ).sort();
+  for (const entry of entries) {
+    if (INSTALL_ARTIFACT_RE.test(entry)) continue;
+    const childPath = path.join(resolved.path, entry);
+    const childStat = tryOr(E.casRd, 'skills', () => fs.lstatSync(childPath));
+    if (childStat.isSymbolicLink()) fail(E.casEsc, 'skills');
+    if (!childStat.isDirectory()) continue;
+    const filePath = path.join(childPath, 'SKILL.md');
     let st: fs.Stats;
     try {
       st = fs.lstatSync(filePath);
     } catch (e) {
-      if (isMiss(e)) return;
+      if (isMiss(e)) continue;
       fail(E.casRd, 'skills', e);
     }
     if (st.isSymbolicLink()) fail(E.casEsc, 'skills');
-    if (!st.isFile()) return;
+    if (!st.isFile()) continue;
     const realFile = tryOr(E.casRd, 'skills', () => rp(filePath));
     if (!within(realFile, cas)) fail(E.casEsc, 'skills');
-    if (seen.has(realFile)) return;
-    seen.add(realFile);
     if (skills.length >= 256) fail(E.schema, 'skills');
     const { text } = readFd(realFile, MIB, true);
-    const sk = tryOr(E.schema, realFile, () =>
-      parseSkillContent(text, realFile),
-    );
-    Object.assign(sk, { level: 'extension' as const, extensionName: extName });
-    attachLazySkillBody(sk, realFile);
-    skills.push(sk);
-  };
-  for (const raw of rawEntries) {
-    const resolved = resolveCasEntry(cas, raw, 'skills');
-    if (!resolved) continue;
-    if (resolved.stat.isFile()) {
-      if (path.basename(resolved.path) === 'SKILL.md') {
-        addSkillFile(resolved.path);
-      }
-      continue;
-    }
-    if (!resolved.stat.isDirectory()) continue;
-    const directManifest = path.join(resolved.path, 'SKILL.md');
-    let hasDirectManifest = false;
     try {
-      const dst = fs.lstatSync(directManifest);
-      if (dst.isSymbolicLink()) fail(E.casEsc, 'skills');
-      if (dst.isFile()) {
-        addSkillFile(directManifest);
-        hasDirectManifest = true;
-      }
-    } catch (e) {
-      if (!isMiss(e)) fail(E.casRd, 'skills', e);
-    }
-    if (hasDirectManifest) continue;
-    const entries = tryOr(E.casRd, 'skills', () =>
-      fs.readdirSync(resolved.path),
-    ).sort();
-    for (const entry of entries) {
-      if (INSTALL_ARTIFACT_RE.test(entry)) continue;
-      const childPath = path.join(resolved.path, entry);
-      const childStat = tryOr(E.casRd, 'skills', () => fs.lstatSync(childPath));
-      if (childStat.isSymbolicLink()) fail(E.casEsc, 'skills');
-      if (!childStat.isDirectory()) continue;
-      addSkillFile(path.join(childPath, 'SKILL.md'));
+      const sk = parseSkillContent(text, realFile);
+      Object.assign(sk, {
+        level: 'extension' as const,
+        extensionName: extName,
+      });
+      attachLazySkillBody(sk, realFile);
+      skills.push(sk);
+    } catch {
+      skillsDiscoveryHasErrors = true;
     }
   }
-  return skills;
+  return { skills, skillsDiscoveryHasErrors };
 }
 function deriveHookSummaries(
   hooks: HooksMap | undefined,
@@ -441,16 +409,11 @@ function deriveMcpSchemas(
 ): Map<string, readonly Rec[]> {
   const schemas = new Map<string, readonly Rec[]>();
   if (!mcpServers) return schemas;
-  const entries = Object.entries(mcpServers);
+  const entries = Object.keys(mcpServers);
   if (entries.length > 64) fail(E.schema, 'mcp');
-  for (const [mn, rawCfg] of entries) {
+  for (const mn of entries) {
     if (!isStr(mn) || isProto(mn) || schemas.has(mn)) fail(E.schema, 'mcp');
-    const cfg = isRec(rawCfg) ? rawCfg : fail(E.schema, 'mcp');
-    const rawSchemas = cfg['staticToolSchemas'];
-    if (rawSchemas != null && !isRecArr(rawSchemas)) fail(E.schema, 'schemas');
-    const derived =
-      rawSchemas ?? (isRecArr(cfg['tools']) ? cfg['tools'] : undefined);
-    schemas.set(mn, derived ? derived.map((x) => structuredClone(x)) : []);
+    schemas.set(mn, []);
   }
   return schemas;
 }
@@ -522,7 +485,7 @@ function validMft(p: Rec): void {
   const opt = (x: unknown) => x === undefined || typeof x === 'string';
   const loc = (x: unknown) => opt(x) || isRec(x);
   const { displayName: dn, description: ds, version: v, hooks: h } = p;
-  const { mcpServers: m, settings: s, contextFileName: cf, skills: sk } = p;
+  const { mcpServers: m, settings: s, contextFileName: cf } = p;
   if (!loc(dn) || !loc(ds) || !opt(v) || !loc(h)) fail(E.schema, 'mft');
   if (
     m !== undefined &&
@@ -531,7 +494,6 @@ function validMft(p: Rec): void {
     fail(E.schema, 'mcp');
   if (s !== undefined && !isRecArr(s)) fail(E.schema, 'settings');
   if (!opt(cf) && !isStrArr(cf)) fail(E.schema, 'ctx');
-  if (!opt(sk) && !isStrArr(sk)) fail(E.schema, 'skills');
 }
 function watchStore(file: string, key?: string): string | undefined {
   try {
@@ -599,24 +561,24 @@ function hydrateExt(raw: unknown, casRoots: readonly string[], locale: string) {
       hooks = normHooks(expandVars(hObj, cas), cas);
     }
   }
-  const skills =
-    raw['skills'] != null
-      ? reqArr(raw['skills'], 256).map((s) => {
-          if (!isRec(s) || !isStr(s['name']) || !isStr(s['relPath']))
-            fail(E.schema, 's');
-          if (typeof s['description'] !== 'string') fail(E.schema, 's');
-          const { text, filePath: fp } = readCas(cas, s['relPath'], MIB, true)!;
-          const sk = tryOr(E.schema, s['name'], () =>
-            parseSkillContent(text, fp),
-          );
-          Object.assign(sk, {
-            level: 'extension' as const,
-            extensionName: name,
-          });
-          attachLazySkillBody(sk, fp);
-          return sk;
-        })
-      : loadCasSkills(cas, name, config.skills);
+  let skills: SkillConfig[];
+  let skillsDiscoveryHasErrors = false;
+  if (raw['skills'] != null) {
+    skills = reqArr(raw['skills'], 256).map((s) => {
+      if (!isRec(s) || !isStr(s['name']) || !isStr(s['relPath']))
+        fail(E.schema, 's');
+      if (typeof s['description'] !== 'string') fail(E.schema, 's');
+      const { text, filePath: fp } = readCas(cas, s['relPath'], MIB, true)!;
+      const sk = tryOr(E.schema, s['name'], () => parseSkillContent(text, fp));
+      Object.assign(sk, { level: 'extension' as const, extensionName: name });
+      attachLazySkillBody(sk, fp);
+      return sk;
+    });
+  } else {
+    const loaded = loadCasSkills(cas, name);
+    skills = loaded.skills;
+    skillsDiscoveryHasErrors = loaded.skillsDiscoveryHasErrors;
+  }
   let schemas: Map<string, readonly Rec[]>;
   if (raw['mcpServers'] != null) {
     schemas = new Map<string, readonly Rec[]>();
@@ -677,6 +639,7 @@ function hydrateExt(raw: unknown, casRoots: readonly string[], locale: string) {
       hooks,
       channels: config.channels,
       skills,
+      ...(skillsDiscoveryHasErrors ? { skillsDiscoveryHasErrors: true } : {}),
       contextFiles,
       commands: [],
       agents,
