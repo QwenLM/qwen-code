@@ -494,6 +494,17 @@ describe('EventInboxPanel', () => {
         screen.getByText('Could not check local daemon alerts.'),
       ).toBeTruthy(),
     );
+    fetch.mockResolvedValueOnce(
+      Response.json({ error: 'audit_disabled' }, { status: 503 }),
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('event-inbox-refresh'));
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByText('Could not check local daemon alerts.'),
+      ).toBeNull(),
+    );
     fetch.mockRejectedValueOnce(new TypeError('network down'));
     await act(async () => {
       fireEvent.click(screen.getByTestId('event-inbox-refresh'));
@@ -504,7 +515,7 @@ describe('EventInboxPanel', () => {
       ).toBeTruthy(),
     );
     expect(fetch.mock.calls.map(([url]) => String(url))).toEqual(
-      Array(6).fill(`${baseUrl}/daemon/audit?alerts=1`),
+      Array(7).fill(`${baseUrl}/daemon/audit?alerts=1`),
     );
   });
 
