@@ -8,6 +8,7 @@ import { promises as fsp } from 'node:fs';
 import * as path from 'node:path';
 import { isWithinRoot } from '@qwen-code/qwen-code-core/utils/fileUtils.js';
 import { listGitWorktrees } from '@qwen-code/qwen-code-core/utils/git-worktrees.js';
+import { WORKTREE_SESSION_FILE } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { FsError, type FsErrorKind } from './errors.js';
 
 // `canonicalizeWorkspace` and `MAX_WORKSPACE_PATH_LENGTH` lifted to
@@ -94,13 +95,33 @@ const WORKTREE_FALLBACK_INTENTS: ReadonlySet<Intent> = new Set([
 
 export interface ResolveWithinWorkspaceOptions {
   /**
-   * When `true` (default), an ENOENT miss for a relative path on a read-only
-   * lookup intent (`'read'`, `'stat'`, `'list'`) probes linked git worktrees
-   * contained within the primary workspace before failing (or returning a
-   * missing `'stat'` path). Scoped file-system instances pass `false` so
-   * they stay strictly pinned to their session worktree root.
+   * When `true` (opt-in; default `false`), an ENOENT or ENOTDIR miss for a
+   * relative path on a read-only lookup intent (`'read'`, `'stat'`, `'list'`)
+   * probes live linked git worktrees strictly contained within the primary
+   * workspace in deterministic lexicographical path order before failing (or
+   * returning a missing `'stat'` path). Only read-only unscoped routes opt in;
+   * mutating flows, `glob`, and scoped file-system instances stay pinned to
+   * their bound workspace root.
    */
   readonly worktreeFallback?: boolean;
+}
+
+interface InternalResolveOptions extends ResolveWithinWorkspaceOptions {
+  /**
+   * Skip `CANONICAL_BOUND_CACHE` when the caller has already canonicalized
+   * `boundWorkspaces` (e.g. transient linked-worktree probes), preserving the
+   * cache's bounded-by-configured-workspaces invariant.
+   */
+  readonly boundAlreadyCanonical?: boolean;
+}
+
+export interface ResolveWithinWorkspaceResult {
+  readonly resolved: ResolvedPath;
+  /**
+   * Canonical root of the contained linked git worktree when resolution
+   * succeeded via worktree fallback; `undefined` for primary-workspace hits.
+   */
+  readonly worktreeRoot?: string;
 }
 
 /**
@@ -344,32 +365,30 @@ async function findExistingAncestor(
   );
 }
 
+const ESCAPED_WORKTREE_SESSION_FILE = WORKTREE_SESSION_FILE.replace(
+  /[.*+?^${}()|[\]\\]/g,
+  '\\$&',
+);
+
 /**
- * Resolve a daemon-input path to an absolute, symlink-canonicalized
- * `ResolvedPath` that is provably inside one workspace root. Throws
- * `FsError` on any boundary violation.
- *
- * Algorithm (#4175 PR 18 plan, claude-code-style chain check):
- *
- * 1. Reject suspicious literal patterns before any I/O.
- * 2. Resolve against the primary workspace to absolutize relative inputs.
- * 3. Cheap pre-filter: textual containment check rejects obvious
- *    escapes from every registered root without paying for `realpath`.
- * 4. `fs.promises.realpath` on the absolute path. Node's realpath
- *    follows the entire symlink chain natively (SYMLOOP_MAX-bounded);
- *    if any hop escapes the workspace, the final canonical lands
- *    outside and step 5 catches it.
- * 5. ENOENT (write/stat intents): walk up to first existing ancestor,
- *    realpath the ancestor, re-attach the unresolved tail. The tail
- *    can't introduce new symlinks (it doesn't exist), so the joined
- *    result is the actual write target the OS will use.
- * 6. Final containment check against every registered workspace root.
- *    If realpath leaves all roots after the literal request was admitted,
- *    classify as `symlink_escape`; otherwise as `path_outside_workspace`.
- *
- * The brand on the return type is the contract that PR 19/20 routes
- * may not construct one without going through this function.
+ * Matches git/worktree session metadata segments (`.git`, `.qwen-session`,
+ * and staged `.qwen-session.<id>.tmp` markers) case-insensitively.
  */
+const WORKTREE_METADATA_SEGMENT_PATTERN = new RegExp(
+  `^(\\.git|${ESCAPED_WORKTREE_SESSION_FILE}(\\.[^/\\\\]*\\.tmp)?)$`,
+  'i',
+);
+
+/**
+ * Returns `true` if any path component in `relPath` is a git or worktree
+ * session metadata entry (`.git`, `.qwen-session`, or `.qwen-session.*.tmp`).
+ */
+export function hasWorktreeMetadataSegment(relPath: string): boolean {
+  return relPath
+    .split(/[\\/]/)
+    .some((part) => WORKTREE_METADATA_SEGMENT_PATTERN.test(part));
+}
+
 /**
  * Cheap filesystem pre-check to avoid spawning `git worktree list` for
  * non-git directories or repositories that have no linked worktrees.
@@ -407,7 +426,8 @@ async function mayHaveLinkedGitWorktrees(primary: string): Promise<boolean> {
 
 /**
  * Return canonical paths of live linked git worktrees strictly contained
- * inside `primary`. Worktrees outside `primary`, bare/prunable entries,
+ * inside `primary`, sorted deterministically by canonical path (lexicographical
+ * UTF-16 code-unit order). Worktrees outside `primary`, bare/prunable entries,
  * and symlinks escaping `primary` are never admitted.
  */
 async function listContainedLinkedWorktrees(
@@ -437,13 +457,39 @@ async function listContainedLinkedWorktrees(
     seen.add(canonical);
     contained.push(canonical);
   }
+  contained.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   return contained;
 }
 
-function hasWorktreeMetadataSegment(relPath: string): boolean {
-  return relPath
-    .split(path.sep)
-    .some((part) => /^(\.git|\.qwen-session)$/i.test(part));
+/**
+ * Walk `relFromPrimary` under `primary` to ensure no symlink component
+ * (ancestor or leaf) and no existing leaf entry in the primary checkout is
+ * masked by a linked-worktree fallback. An existing non-directory ancestor
+ * (ENOTDIR case) returns `false` so fallback can still probe worktrees where
+ * that path is a directory.
+ */
+async function hasExistingOrSymlinkComponentInPrimary(
+  primary: string,
+  relFromPrimary: string,
+): Promise<boolean> {
+  const parts = relFromPrimary.split(path.sep).filter(Boolean);
+  let cursor = primary;
+  for (let i = 0; i < parts.length; i++) {
+    cursor = path.join(cursor, parts[i]!);
+    try {
+      const st = await fsp.lstat(cursor);
+      if (st.isSymbolicLink()) return true;
+      if (i === parts.length - 1) return true;
+      if (!st.isDirectory()) return false;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        return false;
+      }
+      return true;
+    }
+  }
+  return false;
 }
 
 async function resolveInContainedWorktrees(
@@ -451,23 +497,26 @@ async function resolveInContainedWorktrees(
   absolute: string,
   primary: string,
   intent: Intent,
-): Promise<ResolvedPath | undefined> {
-  if (path.isAbsolute(input) || !WORKTREE_FALLBACK_INTENTS.has(intent)) {
+): Promise<ResolveWithinWorkspaceResult | undefined> {
+  if (
+    path.isAbsolute(input) ||
+    !WORKTREE_FALLBACK_INTENTS.has(intent) ||
+    !isWithinRoot(absolute, primary)
+  ) {
     return undefined;
   }
   const relFromPrimary = path.relative(primary, absolute);
-  if (relFromPrimary === '' || hasWorktreeMetadataSegment(relFromPrimary)) {
+  if (
+    relFromPrimary === '' ||
+    relFromPrimary === '.' ||
+    relFromPrimary.startsWith('..') ||
+    path.isAbsolute(relFromPrimary) ||
+    hasWorktreeMetadataSegment(relFromPrimary)
+  ) {
     return undefined;
   }
-  // Never fall back when an entry (e.g. a dangling symlink) actually exists
-  // at `absolute` in the primary checkout, or when a non-ENOENT error occurred.
-  try {
-    await fsp.lstat(absolute);
+  if (await hasExistingOrSymlinkComponentInPrimary(primary, relFromPrimary)) {
     return undefined;
-  } catch (lstatErr) {
-    if ((lstatErr as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-      return undefined;
-    }
   }
 
   const worktrees = await listContainedLinkedWorktrees(primary);
@@ -479,40 +528,111 @@ async function resolveInContainedWorktrees(
   }
 
   const probeIntent: Intent = intent === 'list' ? 'list' : 'read';
+  let firstProbeError: unknown;
   for (const worktree of worktrees) {
     try {
-      const candidate = await resolveWithinWorkspace(
-        input,
+      const { resolved: candidate } = await resolveWithinWorkspaceInternal(
+        relFromPrimary,
         [worktree],
         probeIntent,
-        { worktreeFallback: false },
+        { worktreeFallback: false, boundAlreadyCanonical: true },
       );
-      if (isWithinRoot(candidate, primary)) {
-        return candidate;
+      if (
+        isWithinRoot(candidate, primary) &&
+        !hasWorktreeMetadataSegment(path.relative(worktree, candidate))
+      ) {
+        return { resolved: candidate, worktreeRoot: worktree };
       }
     } catch (err) {
       if (err instanceof FsError && err.kind === 'path_not_found') {
         continue;
       }
-      if (err instanceof FsError) {
-        throw err;
-      }
       const code = (err as NodeJS.ErrnoException)?.code;
       if (code === 'ENOENT' || code === 'ENOTDIR') {
         continue;
       }
-      throw err;
+      if (firstProbeError === undefined) {
+        firstProbeError = err;
+      }
     }
+  }
+  if (firstProbeError !== undefined) {
+    throw firstProbeError;
   }
   return undefined;
 }
 
+/**
+ * Resolve a daemon-input path to an absolute, symlink-canonicalized
+ * `ResolvedPath` that is provably inside one workspace root. Throws
+ * `FsError` on any boundary violation.
+ *
+ * Algorithm (#4175 PR 18 plan, claude-code-style chain check):
+ *
+ * 1. Reject suspicious literal patterns before any I/O.
+ * 2. Resolve against the primary workspace to absolutize relative inputs.
+ * 3. Cheap pre-filter: textual containment check rejects obvious
+ *    escapes from every registered root without paying for `realpath`.
+ * 4. `fs.promises.realpath` on the absolute path. Node's realpath
+ *    follows the entire symlink chain natively (SYMLOOP_MAX-bounded);
+ *    if any hop escapes the workspace, the final canonical lands
+ *    outside and step 6 catches it.
+ * 5. ENOENT / ENOTDIR handling:
+ *    - When `options.worktreeFallback === true` and `intent` is a
+ *      read-only lookup (`'read'`, `'stat'`, `'list'`), probe live
+ *      linked git worktrees strictly contained within the primary
+ *      workspace (in deterministic lexicographical path order) before
+ *      falling through to ancestor walk or error.
+ *    - ENOENT (write/stat intents): walk up to first existing ancestor,
+ *      realpath the ancestor, re-attach the unresolved tail. The tail
+ *      can't introduce new symlinks (it doesn't exist), so the joined
+ *      result is the actual write target the OS will use.
+ * 6. Final containment check against every registered workspace root.
+ *    If realpath leaves all roots after the literal request was admitted,
+ *    classify as `symlink_escape`; otherwise as `path_outside_workspace`.
+ *
+ * The brand on the return type is the contract that PR 19/20 routes
+ * may not construct one without going through this function.
+ */
 export async function resolveWithinWorkspace(
   input: string,
   boundWorkspaces: string | readonly string[],
   intent: Intent,
   options?: ResolveWithinWorkspaceOptions,
 ): Promise<ResolvedPath> {
+  const { resolved } = await resolveWithinWorkspaceInternal(
+    input,
+    boundWorkspaces,
+    intent,
+    options,
+  );
+  return resolved;
+}
+
+/**
+ * Package-internal variant of {@link resolveWithinWorkspace} that also returns
+ * the matched linked worktree root when worktree fallback resolved the path.
+ */
+export async function resolveWithinWorkspaceWithWorktree(
+  input: string,
+  boundWorkspaces: string | readonly string[],
+  intent: Intent,
+  options?: ResolveWithinWorkspaceOptions,
+): Promise<ResolveWithinWorkspaceResult> {
+  return resolveWithinWorkspaceInternal(
+    input,
+    boundWorkspaces,
+    intent,
+    options,
+  );
+}
+
+async function resolveWithinWorkspaceInternal(
+  input: string,
+  boundWorkspaces: string | readonly string[],
+  intent: Intent,
+  options?: InternalResolveOptions,
+): Promise<ResolveWithinWorkspaceResult> {
   if (typeof input !== 'string' || input.length === 0) {
     throw new FsError('parse_error', 'path must be a non-empty string');
   }
@@ -526,7 +646,17 @@ export async function resolveWithinWorkspace(
     );
   }
 
-  const boundCanonicals = canonicalizeBoundWorkspacesCached(boundWorkspaces);
+  const boundCanonicals = options?.boundAlreadyCanonical
+    ? typeof boundWorkspaces === 'string'
+      ? [boundWorkspaces]
+      : [...boundWorkspaces]
+    : canonicalizeBoundWorkspacesCached(boundWorkspaces);
+  if (boundCanonicals.length === 0) {
+    throw new FsError(
+      'parse_error',
+      'boundWorkspaces must include at least one workspace root',
+    );
+  }
   const primary = boundCanonicals[0];
   if (primary === undefined) {
     throw new FsError(
@@ -742,7 +872,7 @@ export async function resolveWithinWorkspace(
       if (symlinkResolvedCanonical !== null) {
         canonical = symlinkResolvedCanonical;
       } else {
-        if (intent === 'stat' && options?.worktreeFallback !== false) {
+        if (intent === 'stat' && options?.worktreeFallback === true) {
           const worktreeMatch = await resolveInContainedWorktrees(
             input,
             absolute,
@@ -759,7 +889,7 @@ export async function resolveWithinWorkspace(
       }
     } else if (code === 'ENOENT') {
       if (
-        options?.worktreeFallback !== false &&
+        options?.worktreeFallback === true &&
         WORKTREE_FALLBACK_INTENTS.has(intent)
       ) {
         const worktreeMatch = await resolveInContainedWorktrees(
@@ -775,6 +905,22 @@ export async function resolveWithinWorkspace(
       throw new FsError('path_not_found', `path does not exist: ${input}`, {
         cause: err,
       });
+    } else if (code === 'ENOTDIR') {
+      if (
+        options?.worktreeFallback === true &&
+        WORKTREE_FALLBACK_INTENTS.has(intent)
+      ) {
+        const worktreeMatch = await resolveInContainedWorktrees(
+          input,
+          absolute,
+          primary,
+          intent,
+        );
+        if (worktreeMatch !== undefined) {
+          return worktreeMatch;
+        }
+      }
+      throw err;
     } else if (code === 'ELOOP') {
       throw new FsError(
         'symlink_escape',
@@ -806,5 +952,5 @@ export async function resolveWithinWorkspace(
     );
   }
 
-  return canonical as ResolvedPath;
+  return { resolved: canonical as ResolvedPath };
 }

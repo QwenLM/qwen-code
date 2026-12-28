@@ -63,9 +63,12 @@ import {
 import {
   canonicalizeWorkspaces,
   hasSuspiciousPathPattern,
+  hasWorktreeMetadataSegment,
   resolveWithinWorkspace,
+  resolveWithinWorkspaceWithWorktree,
   type Intent,
   type ResolvedPath,
+  type ResolveWithinWorkspaceOptions,
 } from './paths.js';
 import {
   BINARY_PROBE_BYTES,
@@ -429,7 +432,11 @@ export interface WorkspaceFileSystem {
     input: string,
     expected: FileIdentity,
   ): Promise<ResolvedPath>;
-  resolve(input: string, intent: Intent): Promise<ResolvedPath>;
+  resolve(
+    input: string,
+    intent: Intent,
+    options?: ResolveWithinWorkspaceOptions,
+  ): Promise<ResolvedPath>;
   stat(p: ResolvedPath): Promise<FsStat>;
   readText(
     p: ResolvedPath,
@@ -580,22 +587,24 @@ export function createWorkspaceFileSystemFactory(
   }
   assertNoNestedWorkspaces(boundWorkspaces);
   const primaryWorkspace = boundWorkspaces[0]!;
+  const loadIgnoreForRoot = (projectRoot: string): Ignore =>
+    deps.ignore ??
+    loadIgnoreRules({
+      projectRoot,
+      useGitignore: true,
+      useQwenignore: true,
+      ...(deps.customIgnoreFiles !== undefined
+        ? { customIgnoreFiles: deps.customIgnoreFiles }
+        : {}),
+      ignoreDirs: [],
+    });
+
   let cachedWorkspaces: readonly WorkspaceRoot[] | undefined;
   const getWorkspaces = (): readonly WorkspaceRoot[] => {
     if (cachedWorkspaces) return cachedWorkspaces;
     const loaded: readonly WorkspaceRoot[] = boundWorkspaces.map(
       (workspace) => {
-        const ignore =
-          deps.ignore ??
-          loadIgnoreRules({
-            projectRoot: workspace,
-            useGitignore: true,
-            useQwenignore: true,
-            ...(deps.customIgnoreFiles !== undefined
-              ? { customIgnoreFiles: deps.customIgnoreFiles }
-              : {}),
-            ignoreDirs: [],
-          });
+        const ignore = loadIgnoreForRoot(workspace);
         // Every `forRequest()` shares these per-root instances, so they are
         // read-only after construction by contract. `Object.freeze` cannot
         // enforce that: it is shallow, while `Ignore.add()` pushes into the
@@ -624,6 +633,7 @@ export function createWorkspaceFileSystemFactory(
       primaryWorkspace: root?.path ?? primaryWorkspace,
       workspaces: root ? [root] : getWorkspaces(),
       scoped: Boolean(root),
+      loadIgnoreForRoot,
       trusted: deps.trusted,
       audit,
       ctx,
@@ -642,17 +652,7 @@ export function createWorkspaceFileSystemFactory(
     forFileScope(cwd) {
       const root = {
         path: cwd,
-        ignore:
-          deps.ignore ??
-          loadIgnoreRules({
-            projectRoot: cwd,
-            useGitignore: true,
-            useQwenignore: true,
-            ...(deps.customIgnoreFiles !== undefined
-              ? { customIgnoreFiles: deps.customIgnoreFiles }
-              : {}),
-            ignoreDirs: [],
-          }),
+        ignore: loadIgnoreForRoot(cwd),
       };
       return {
         assertCanWrite: this.assertCanWrite,
@@ -845,6 +845,7 @@ interface WorkspaceRoot {
 interface ImplDeps {
   primaryWorkspace: string;
   scoped: boolean;
+  loadIgnoreForRoot: (projectRoot: string) => Ignore;
   workspaces: readonly WorkspaceRoot[];
   trusted: boolean;
   audit: AuditPublisher;
@@ -875,6 +876,8 @@ function assertNoNestedWorkspaces(workspaces: readonly string[]): void {
 }
 
 class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
+  private readonly fallbackWorktreeRoots = new Map<string, WorkspaceRoot>();
+
   constructor(private readonly deps: ImplDeps) {}
 
   private workspaceForPath(p: string): WorkspaceRoot | undefined {
@@ -890,38 +893,79 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
     return match;
   }
 
+  private fallbackWorktreeForPath(p: string): WorkspaceRoot | undefined {
+    let match: WorkspaceRoot | undefined;
+    for (const worktree of this.fallbackWorktreeRoots.values()) {
+      if (
+        isWithinRoot(p, worktree.path) &&
+        (match === undefined || worktree.path.length > match.path.length)
+      ) {
+        match = worktree;
+      }
+    }
+    return match;
+  }
+
   private ignoreVerdict(
     p: ResolvedPath,
     kind: 'file' | 'directory' = 'file',
   ): IgnoreVerdict {
+    // For paths resolved via linked-worktree fallback, evaluate ignore rules
+    // relative to the matched worktree root so a primary `.gitignore` rule
+    // hiding `.qwen/*` does not suppress entries inside the worktree.
+    const fallbackWorktree = this.fallbackWorktreeForPath(p as string);
+    if (fallbackWorktree) {
+      return shouldIgnore(
+        p,
+        fallbackWorktree.path,
+        fallbackWorktree.ignore,
+        kind,
+      );
+    }
     const workspace = this.workspaceForPath(p as string);
     if (!workspace) return { ignored: false };
     return shouldIgnore(p, workspace.path, workspace.ignore, kind);
   }
 
-  async resolve(input: string, intent: Intent): Promise<ResolvedPath> {
+  async resolve(
+    input: string,
+    intent: Intent,
+    options?: ResolveWithinWorkspaceOptions,
+  ): Promise<ResolvedPath> {
     try {
       this.deps.generationGuard?.assertOpen();
-      const resolved = await resolveWithinWorkspace(
-        input,
-        this.deps.workspaces.map((workspace) => workspace.path),
-        intent,
-        { worktreeFallback: !this.deps.scoped },
-      );
+      const { resolved, worktreeRoot } =
+        await resolveWithinWorkspaceWithWorktree(
+          input,
+          this.deps.workspaces.map((workspace) => workspace.path),
+          intent,
+          {
+            worktreeFallback:
+              !this.deps.scoped && options?.worktreeFallback === true,
+          },
+        );
       if (
         this.deps.scoped &&
         (path.isAbsolute(input) ||
           input.split(/[\\/]/).includes('..') ||
           resolved !== path.resolve(this.deps.primaryWorkspace, input) ||
-          path
-            .relative(this.deps.primaryWorkspace, resolved)
-            .split(path.sep)
-            .some((part) => /^(\.git|\.qwen-session)$/i.test(part)))
+          hasWorktreeMetadataSegment(
+            path.relative(this.deps.primaryWorkspace, resolved),
+          ))
       ) {
         throw new FsError(
           'path_outside_workspace',
           'Expected a relative path without symlinks or checkout metadata',
         );
+      }
+      if (
+        worktreeRoot !== undefined &&
+        !this.fallbackWorktreeRoots.has(worktreeRoot)
+      ) {
+        this.fallbackWorktreeRoots.set(worktreeRoot, {
+          path: worktreeRoot,
+          ignore: this.deps.loadIgnoreForRoot(worktreeRoot),
+        });
       }
       this.deps.generationGuard?.assertOpen();
       return resolved;
@@ -1151,10 +1195,9 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         const childAbs = path.join(p as string, d.name);
         if (
           this.deps.scoped &&
-          path
-            .relative(this.deps.primaryWorkspace, childAbs)
-            .split(path.sep)
-            .some((part) => /^(\.git|\.qwen-session)$/i.test(part))
+          hasWorktreeMetadataSegment(
+            path.relative(this.deps.primaryWorkspace, childAbs),
+          )
         )
           continue;
         const kind = kindFromStatLike(d);

@@ -15,6 +15,8 @@ import { createServeApp } from '../server.js';
 import {
   canonicalizeWorkspace,
   createWorkspaceFileSystemFactory,
+  isFsError,
+  type WorkspaceFileSystemFactory,
 } from '../fs/index.js';
 import type { ServeOptions } from '../types.js';
 
@@ -32,6 +34,7 @@ describe('linked git worktree relative path resolution (GET /stat, /file, /file/
   let scratch: string;
   let workspace: string;
   let worktree: string;
+  let fsFactory: WorkspaceFileSystemFactory;
   let app: ReturnType<typeof createServeApp>;
 
   function git(cwd: string, ...args: string[]): void {
@@ -62,14 +65,17 @@ describe('linked git worktree relative path resolution (GET /stat, /file, /file/
     const wsDir = path.join(scratch, 'ws');
     await fsp.mkdir(wsDir);
     workspace = canonicalizeWorkspace(wsDir);
-    const fsFactory = createWorkspaceFileSystemFactory({
+    fsFactory = createWorkspaceFileSystemFactory({
       boundWorkspaces: [workspace],
       trusted: true,
       emit: () => {},
     });
     app = createServeApp({ ...baseOpts, workspace }, undefined, { fsFactory });
     git(workspace, 'init', '-q');
-    git(workspace, 'commit', '--allow-empty', '-qm', 'init');
+    // Primary `.gitignore` hides `.qwen/*`, matching real repo configs.
+    await fsp.writeFile(path.join(workspace, '.gitignore'), '.qwen/*\n');
+    git(workspace, 'add', '.gitignore');
+    git(workspace, 'commit', '-qm', 'init');
     worktree = path.join(workspace, '.qwen', 'worktrees', 'feat-a');
     git(workspace, 'worktree', 'add', '-q', '--detach', worktree);
   });
@@ -78,10 +84,12 @@ describe('linked git worktree relative path resolution (GET /stat, /file, /file/
     await fsp.rm(scratch, { recursive: true, force: true });
   });
 
-  it('serves a relative path present only in a linked worktree via /stat, /file, /file/bytes, and /list', async () => {
+  it('serves a relative path present only in a linked worktree via /stat, /file, /file/bytes, and /list even when .gitignore ignores .qwen/*', async () => {
     const wtDir = path.join(worktree, 'docs', 'plans');
     await fsp.mkdir(wtDir, { recursive: true });
     await fsp.writeFile(path.join(wtDir, 'foo.md'), 'worktree plan\n');
+    await fsp.writeFile(path.join(worktree, '.gitignore'), 'ignored-wt.log\n');
+    await fsp.writeFile(path.join(wtDir, 'ignored-wt.log'), 'secret\n');
 
     const statRes = await request(app)
       .get('/stat?path=docs/plans/foo.md')
@@ -102,6 +110,7 @@ describe('linked git worktree relative path resolution (GET /stat, /file, /file/
       kind: 'file',
       path: '.qwen/worktrees/feat-a/docs/plans/foo.md',
       content: 'worktree plan\n',
+      matchedIgnore: null,
     });
 
     const bytesRes = await request(app)
@@ -119,9 +128,12 @@ describe('linked git worktree relative path resolution (GET /stat, /file, /file/
       .set('Host', loopbackHost());
     expect(listRes.status).toBe(200);
     expect(listRes.body.path).toBe('.qwen/worktrees/feat-a/docs/plans');
-    expect(
-      (listRes.body.entries as Array<{ name: string }>).map((e) => e.name),
-    ).toContain('foo.md');
+    const names = (listRes.body.entries as Array<{ name: string }>).map(
+      (e) => e.name,
+    );
+    expect(names).toContain('foo.md');
+    // Worktree's own .gitignore still applies to entries inside the worktree
+    expect(names).not.toContain('ignored-wt.log');
   });
 
   it('resolves to the main checkout when the same relative path exists in both main and a linked worktree', async () => {
@@ -169,5 +181,80 @@ describe('linked git worktree relative path resolution (GET /stat, /file, /file/
       .set('Host', loopbackHost());
     expect(symlinkRes.status).toBe(400);
     expect(symlinkRes.body.errorKind).toBe('symlink_escape');
+  });
+
+  it('does not fall back into linked worktrees for POST /file/write create, createDirectory, GET /glob, or default fs.resolve reads', async () => {
+    const wtDir = path.join(worktree, 'docs', 'plans');
+    await fsp.mkdir(wtDir, { recursive: true });
+    await fsp.writeFile(path.join(wtDir, 'existing.md'), 'wt');
+    // Remove primary .gitignore and leave a branch-only one in the worktree
+    await fsp.rm(path.join(workspace, '.gitignore'));
+    await fsp.writeFile(
+      path.join(worktree, '.gitignore'),
+      'branch-specific-ignore/\n',
+    );
+
+    // POST /file/write create must fail path_not_found instead of writing into worktree
+    const createRes = await request(app)
+      .post('/file/write')
+      .set('Host', loopbackHost())
+      .send({
+        mode: 'create',
+        path: 'docs/plans/new.md',
+        content: 'should not land in worktree',
+      });
+    expect(createRes.status).toBe(404);
+    expect(createRes.body.errorKind).toBe('path_not_found');
+    await expect(fsp.lstat(path.join(wtDir, 'new.md'))).rejects.toThrow();
+
+    // WorkspaceFileSystem.createDirectory must fail path_not_found instead of mkdir in worktree
+    const fs = fsFactory.forRequest({ route: 'test' });
+    const dirErr = await fs.createDirectory!('docs/plans/sub').catch(
+      (e: unknown) => e,
+    );
+    expect(isFsError(dirErr)).toBe(true);
+    expect((dirErr as { kind: string }).kind).toBe('path_not_found');
+    await expect(fsp.lstat(path.join(wtDir, 'sub'))).rejects.toThrow();
+
+    // GET /glob?cwd=docs/plans must fail path_not_found
+    const globRes = await request(app)
+      .get('/glob?pattern=*.md&cwd=docs/plans')
+      .set('Host', loopbackHost());
+    expect(globRes.status).toBe(404);
+    expect(globRes.body.errorKind).toBe('path_not_found');
+
+    // Programmatic fs.resolve('.gitignore', 'read') (used by setup-github) must NOT fall back
+    const gitignoreErr = await fs
+      .resolve('.gitignore', 'read')
+      .catch((e: unknown) => e);
+    expect(isFsError(gitignoreErr)).toBe(true);
+    expect((gitignoreErr as { kind: string }).kind).toBe('path_not_found');
+  });
+
+  it('suppresses worktree fallback on a scoped WorkspaceFileSystem even when worktreeFallback is requested', async () => {
+    const wtDir = path.join(worktree, 'docs', 'plans');
+    await fsp.mkdir(wtDir, { recursive: true });
+    const wtFile = path.join(wtDir, 'scoped-check.md');
+    await fsp.writeFile(wtFile, 'worktree only');
+
+    // Unscoped fs with explicit worktreeFallback: true resolves the worktree file
+    const unscopedFs = fsFactory.forRequest({ route: 'GET /file' });
+    expect(
+      await unscopedFs.resolve('docs/plans/scoped-check.md', 'read', {
+        worktreeFallback: true,
+      }),
+    ).toBe(wtFile);
+
+    // Scoped fs pinned to workspace root suppresses fallback even when opted in
+    const scopedFs = fsFactory.forFileScope!(workspace).forRequest({
+      route: 'GET /workspaces/selected/files/file',
+    });
+    const err = await scopedFs
+      .resolve('docs/plans/scoped-check.md', 'read', {
+        worktreeFallback: true,
+      })
+      .catch((e: unknown) => e);
+    expect(isFsError(err)).toBe(true);
+    expect((err as { kind: string }).kind).toBe('path_not_found');
   });
 });

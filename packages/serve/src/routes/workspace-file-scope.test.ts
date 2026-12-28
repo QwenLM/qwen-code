@@ -164,6 +164,10 @@ describe('scoped Files REST', () => {
     fs.writeFileSync(path.join(query.cwd, 'secret.log'), '');
     fs.writeFileSync(path.join(query.cwd, 'should-show.log'), '');
     fs.writeFileSync(path.join(query.cwd, 'only-here'), '');
+    fs.writeFileSync(
+      path.join(query.cwd, '.qwen-session.deadbeef.tmp'),
+      'staged',
+    );
     const listed = (await read('list', '.').expect(200)).body.entries as Array<{
       name: string;
     }>;
@@ -173,6 +177,8 @@ describe('scoped Files REST', () => {
     expect(names).not.toContain('secret.log');
     expect(names).not.toContain('.git');
     expect(names).not.toContain('.qwen-session');
+    expect(names).not.toContain('.qwen-session.deadbeef.tmp');
+    await read('file', '.qwen-session.deadbeef.tmp').expect(400);
     expect((await read('stat').expect(200)).body.sizeBytes).toBe(
       Buffer.byteLength(original),
     );

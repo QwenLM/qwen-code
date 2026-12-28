@@ -280,7 +280,9 @@ async function handleGetFile(
     route: ROUTE,
   });
   try {
-    const resolved = await fs.resolve(queryPath, 'read');
+    const resolved = await fs.resolve(queryPath, 'read', {
+      worktreeFallback: true,
+    });
     const out = await fs.readText(resolved, {
       maxBytes,
       line,
@@ -351,7 +353,9 @@ async function handleGetFileBytes(
     route: ROUTE,
   });
   try {
-    const resolved = await fs.resolve(queryPath, 'read');
+    const resolved = await fs.resolve(queryPath, 'read', {
+      worktreeFallback: true,
+    });
     const out = await fs.readBytesWindow(resolved, {
       offset: offset ?? 0,
       maxBytes: maxBytes ?? DEFAULT_FILE_BYTES_MAX_BYTES,
@@ -389,7 +393,9 @@ async function handleGetStat(
     route: ROUTE,
   });
   try {
-    const resolved = await fs.resolve(queryPath, 'stat');
+    const resolved = await fs.resolve(queryPath, 'stat', {
+      worktreeFallback: true,
+    });
     const st = await fs.stat(resolved);
     applyReadHeaders(res);
     res.status(200).json({
@@ -422,7 +428,9 @@ async function handleGetList(
     route: ROUTE,
   });
   try {
-    const resolved = await fs.resolve(queryPath, 'list');
+    const resolved = await fs.resolve(queryPath, 'list', {
+      worktreeFallback: true,
+    });
     const entries = await fs.list(resolved, {
       includeIgnored,
       maxEntries: MAX_LIST_ENTRIES + 1,
