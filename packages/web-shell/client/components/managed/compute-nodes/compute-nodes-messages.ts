@@ -262,6 +262,7 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
     budget: 'Budget exceeded',
     quota: 'Quota error',
     cleanup: 'Cleanup failed',
+    sampling: 'Storage sampling failed · Replenishment stopped',
     unknown: 'Storage risk unknown',
   },
   dockerFree: (bytes, inodes) =>
@@ -494,6 +495,7 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
     budget: '超出预算',
     quota: '配额异常',
     cleanup: '清理失败',
+    sampling: '存储采样失败，已停止补位',
     unknown: '存储风险未知',
   },
   dockerFree: (bytes, inodes) =>

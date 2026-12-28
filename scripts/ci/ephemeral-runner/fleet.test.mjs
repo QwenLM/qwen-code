@@ -34,6 +34,13 @@ function fixture(cleanup = async () => {}, slotUsage, settings = config) {
         const { promise, resolve } = Promise.withResolvers();
         return {
           slotUsage,
+          storageReport: () => ({
+            mode: 'observe',
+            risk: 'none',
+            quota: 'unknown',
+            driver: 'overlay2',
+            freeBytes: 1234,
+          }),
           start(options) {
             if (options?.cleanupOnly) return cleanup();
             managers.push(resolve);
@@ -81,6 +88,29 @@ test('keeps the heartbeat and slot identities when job details exceed 8 KiB', as
   assert.equal(resources.busyRunners.length, 64);
   assert.deepEqual(resources.busyRunners[0], busyRunners[0]);
   assert.equal(resources.busyRunners.at(-1).job, undefined);
+  assert.equal(resources.storage.freeBytes, 1234);
+  const labels = Array.from({ length: 100 }, (_, i) =>
+    String(i).padStart(63, 'x'),
+  );
+  const full = fixture(
+    undefined,
+    () => ({ busy: 64, unknown: 0, busyRunners }),
+    {
+      ...config,
+      slots: 64,
+      labels,
+      repo: `${'x'.repeat(100)}/${'y'.repeat(100)}`,
+      poolId: 'p'.repeat(40),
+    },
+  );
+  await full.run([true, true]);
+  for (const request of full.requests) {
+    assert.ok(Buffer.byteLength(request.body) <= 8192);
+    const report = JSON.parse(request.body);
+    assert.deepEqual(report.runner.labels, labels);
+    assert.equal(report.resources.storage.freeBytes, 1234);
+    assert.equal(report.resources.busyRunners, undefined);
+  }
 });
 
 test('counts only observed runner processes and forgets exited containers', async (t) => {

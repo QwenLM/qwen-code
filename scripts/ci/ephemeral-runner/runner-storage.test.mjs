@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createManager } from './manager.mjs';
+import { mkdir, rename, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { command, createManager } from './manager.mjs';
 import { runFleet } from './fleet.mjs';
 import { managerFixture } from './manager-test-fixture.mjs';
 
@@ -158,6 +160,145 @@ for (const excess of [{ bytes: 1048577 }, { inodes: 101 }])
       'budget',
     );
   });
+
+test('a slow root read times out without granting capacity', async (t) => {
+  const f = await fixture(t, null);
+  const manager = createManager(f.config, {
+    ...f.deps,
+    statfs: () => new Promise(() => {}),
+  });
+  assert.equal((await manager.storageReport()).risk, 'reserve');
+});
+
+test('a transient inode failure retries once without latching', async (t) => {
+  const f = await fixture(t, 'soft');
+  let attempts = 0;
+  const ready = Promise.withResolvers();
+  f.probe.exit = Promise.withResolvers();
+  const manager = createManager(f.config, {
+    ...f.deps,
+    async command(program, args, options) {
+      if (program === 'du') {
+        if (++attempts === 1)
+          throw Object.assign(new Error('exit 1'), { exitCode: 1 });
+        ready.resolve();
+      }
+      return f.deps.command(program, args, options);
+    },
+  });
+  const cycle = manager.cycle(1);
+  await ready.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  const report = await manager.storageReport();
+  f.probe.exit.resolve('0');
+  await cycle;
+  assert.equal(report.peakInodes, 42);
+  assert.equal(attempts, 2);
+  assert.equal(f.deps.storage.blocked, undefined);
+});
+
+test(
+  'file churn and a stalled inode scan do not block reports; real scan failure drains and cleans up',
+  { skip: process.platform !== 'linux', timeout: 10000 },
+  async (t) => {
+    const f = await fixture(t, 'soft');
+    const upper = join(f.config.stateDir, 'upper');
+    await mkdir(upper);
+    const ready = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const shutdown = new AbortController();
+    const reports = [];
+    const failures = [];
+    f.probe.exit = Promise.withResolvers();
+    const churn = async () => {
+      await Promise.all(
+        Array.from({ length: 16 }, async (_, i) => {
+          const file = join(upper, String(i));
+          for (let j = 0; j < 64; j++) {
+            await writeFile(file, 'x');
+            await rename(file, file + '.moved');
+            await unlink(file + '.moved');
+          }
+        }),
+      );
+    };
+    await runFleet(
+      f.config,
+      {
+        version: 1,
+        nodeId: 'a',
+        serverUrl: 'https://fixture.invalid',
+        deviceToken: 'fake',
+      },
+      shutdown.signal,
+      {
+        makeManager(config, deps) {
+          return createManager(config, {
+            ...f.deps,
+            ...deps,
+            sleep: () => new Promise((resolve) => setTimeout(resolve, 5)),
+            async command(program, args, options) {
+              if (args.includes('--size'))
+                return `200\n${JSON.stringify(upper)}`;
+              if (program !== 'du')
+                return f.deps.command(program, args, options);
+              ready.resolve();
+              await release.promise;
+              try {
+                return await command(program, args, options);
+              } catch (error) {
+                failures.push(error.exitCode);
+                throw error;
+              }
+            },
+          });
+        },
+        async request(url, { body }) {
+          reports.push(JSON.parse(body));
+          return Response.json({ enabled: true });
+        },
+        async wait() {
+          if (reports.length === 1) await ready.promise;
+          if (reports.length === 3) {
+            await Promise.all([
+              churn(),
+              (async () => {
+                for (let i = 0; i < 8; i++) {
+                  try {
+                    await command('du', ['--inodes', '-sx', '--', upper]);
+                  } catch (error) {
+                    assert.equal(error.exitCode, 1);
+                  }
+                }
+              })(),
+            ]);
+            await rename(upper, upper + '.gone');
+            release.resolve();
+          }
+          if (
+            reports.filter(
+              (r) =>
+                r.runner.state === 'stopped' &&
+                r.resources.storage.risk === 'sampling',
+            ).length === 2
+          )
+            shutdown.abort();
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        },
+      },
+    );
+    assert.deepEqual(
+      reports.slice(1, 3).map((r) => r.runner.state),
+      ['running', 'running'],
+    );
+    assert.equal(reports[1].resources.storage.peakInodes, undefined);
+    assert.deepEqual(failures, [1, 1]);
+    assert.equal(f.calls.filter((c) => c.args.includes('POST')).length, 1);
+    assert.ok(f.calls.some((c) => c.args[0] === 'rm'));
+    assert.deepEqual(f.runnerList(), []);
+    assert.deepEqual(f.networkIds(), []);
+  },
+);
 
 test('fleet drains on Docker inode pressure, refuses grants until recovery and reports cleanup failure', async (t) => {
   const f = await fixture(t, null);

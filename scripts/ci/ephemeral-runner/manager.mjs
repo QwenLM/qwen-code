@@ -434,7 +434,12 @@ export function createManager(config, dependencies = {}) {
         status?.find((pair) => pair[0] === 'Backing Filesystem')?.[1],
       );
       if (isAbsolute(root)) {
-        const disk = await diskStats(root);
+        const controller = new AbortController();
+        const disk = await Promise.race([
+          diskStats(root),
+          sleep(1000, undefined, { signal: controller.signal }),
+        ]).finally(() => controller.abort());
+        if (!disk) throw new Error('Docker root check timed out');
         freeBytes = metric(disk.bavail * disk.bsize);
         if (disk.files > 0) freeInodes = metric(disk.ffree);
       }
@@ -509,18 +514,32 @@ export function createManager(config, dependencies = {}) {
       sample.bytes = metric(size);
       if (sample.bytes >= config.storage?.bytes) trip('budget');
       if (typeof upper !== 'string' || !isAbsolute(upper)) return;
-      const output = await run('du', ['--inodes', '-sx', '--', upper], {
-        timeout: 3000,
-        signal,
-        env: { PATH: process.env.PATH },
-      });
-      if (signal.aborted) return;
-      sample.inodes = metric(Number(output.match(/^(\d+)\s/)?.[1]));
+      for (
+        let attempt = 0;
+        attempt < (config.storage?.inodes ? 2 : 1);
+        attempt++
+      ) {
+        const output = await run('du', ['--inodes', '-sx', '--', upper], {
+          timeout: 3000,
+          signal,
+          env: { PATH: process.env.PATH },
+        }).catch(() => '');
+        if (signal.aborted) return;
+        sample.inodes = metric(Number(output.match(/^(\d+)\s/)?.[1]));
+        if (sample.inodes !== undefined) break;
+      }
       if (sample.inodes >= config.storage?.inodes) trip('budget');
     } catch {
       // Never substitute shared filesystem counters for a missing layer sample.
     } finally {
-      if (!signal.aborted) layers.set(slot, sample);
+      if (!signal.aborted) {
+        layers.set(slot, sample);
+        if (
+          (config.storage?.mode === 'soft' && sample.bytes === undefined) ||
+          (config.storage?.inodes && sample.inodes === undefined)
+        )
+          trip('sampling');
+      }
     }
   }
   function slotUsage() {

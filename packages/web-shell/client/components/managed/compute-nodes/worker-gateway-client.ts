@@ -35,7 +35,14 @@ export interface WorkerGatewayNodeCapacity {
 export interface FleetStorage {
   mode: 'observe' | 'soft' | 'hard';
   quota: 'unknown' | 'unsupported' | 'configured';
-  risk: 'none' | 'reserve' | 'budget' | 'quota' | 'cleanup' | 'unknown';
+  risk:
+    | 'none'
+    | 'reserve'
+    | 'budget'
+    | 'quota'
+    | 'cleanup'
+    | 'sampling'
+    | 'unknown';
   driver?: string;
   filesystem?: string;
   freeBytes?: number;
@@ -486,9 +493,15 @@ function validStorage(storage: FleetStorage): boolean {
     ['observe', 'soft', 'hard'].includes(mode) &&
     ['unknown', 'unsupported', 'configured'].includes(quota) &&
     (quota !== 'configured' || mode === 'hard') &&
-    ['none', 'reserve', 'budget', 'quota', 'cleanup', 'unknown'].includes(
-      risk,
-    ) &&
+    [
+      'none',
+      'reserve',
+      'budget',
+      'quota',
+      'cleanup',
+      'sampling',
+      'unknown',
+    ].includes(risk) &&
     [driver, filesystem].every(
       (s) =>
         s === undefined || (typeof s === 'string' && /^[\w.-]{1,32}$/.test(s)),

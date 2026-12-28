@@ -343,6 +343,12 @@ describe('RemoteComputeNodesCard runner hosts', () => {
   it('localizes storage mode, evidence and risk for observed and soft budgets', async () => {
     const nodes = [
       storageHost('a', { mode: 'observe', quota: 'unknown', risk: 'unknown' }),
+      storageHost('c', {
+        mode: 'soft',
+        bytes: 1024,
+        quota: 'unknown',
+        risk: 'sampling',
+      }),
       storageHost('b', {
         mode: 'soft',
         bytes: 300,
@@ -362,6 +368,7 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     await screen.findByText('仅观测 · 配额未知');
     expect(screen.getByText('软预算 300 B · 不支持配额')).toBeTruthy();
     expect(screen.getByText(/超出预算/)).toBeTruthy();
+    expect(screen.getByText(/存储采样失败，已停止补位/)).toBeTruthy();
     expect(screen.getByText('可写层峰值：— · 31 个 inode')).toBeTruthy();
   });
 

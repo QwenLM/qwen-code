@@ -21,7 +21,14 @@ interface WorkerResources {
   storage?: {
     mode: 'observe' | 'soft' | 'hard';
     quota: 'unknown' | 'unsupported' | 'configured';
-    risk: 'none' | 'reserve' | 'budget' | 'quota' | 'cleanup' | 'unknown';
+    risk:
+      | 'none'
+      | 'reserve'
+      | 'budget'
+      | 'quota'
+      | 'cleanup'
+      | 'sampling'
+      | 'unknown';
     driver?: string;
     filesystem?: string;
     freeBytes?: number;
@@ -160,9 +167,15 @@ function parseReport(body: Record<string, unknown>, now: number) {
       !['observe', 'soft', 'hard'].includes(mode) ||
       !['unknown', 'unsupported', 'configured'].includes(quota) ||
       (quota === 'configured' && mode !== 'hard') ||
-      !['none', 'reserve', 'budget', 'quota', 'cleanup', 'unknown'].includes(
-        risk,
-      ) ||
+      ![
+        'none',
+        'reserve',
+        'budget',
+        'quota',
+        'cleanup',
+        'sampling',
+        'unknown',
+      ].includes(risk) ||
       [driver, filesystem].some(
         (name) =>
           name !== undefined &&

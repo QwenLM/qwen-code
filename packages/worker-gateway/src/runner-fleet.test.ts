@@ -283,7 +283,12 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     ]) {
       expect((await reportStorage(invalid)).status).toBe(400);
     }
-    for (const storage of [observe, soft, hard]) {
+    for (const storage of [
+      observe,
+      soft,
+      hard,
+      { ...soft, risk: 'sampling' },
+    ]) {
       expect(
         (await reportStorage({ ...storage, upperDir: '/data' })).json,
       ).toEqual({ enabled: true });

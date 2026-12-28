@@ -13,6 +13,10 @@ R9 reports the state filesystem, not Docker capacity. Docker 26 overlay2/ext4 re
 - Observe peaks across live containers via SizeRw and bounded `du --inodes` on local UpperDir. Missing or expired samples are unknown, not host usage. On budget breach stop replenishing and use bounded drain; latch until operator restart to avoid churn. Host reserve recovers on fresh readings. Alert on cleanup failure, never prune unrelated objects.
 - `fleet.mjs` sends optional `resources.storage`; Gateway `runner-fleet.ts` validates and projects only known fields. Web Shell `FleetResources` separates Docker host free space from layer peaks and shows mode, evidence and risk per node.
 
+## Sampling and failure
+
+Keep layer scans off the heartbeat. Retry a failed inode scan once for an inode budget; do not trust partial output or infer a cause from exit 1. Missing required soft measurements (soft bytes or configured inodes) latch `sampling` and drain. Missing advisory metrics alone do not block. Bound the host check separately. Preserve #22954 Job and API observations within 8192 UTF-8 bytes; discard optional job details first, then busy identities if needed.
+
 ## Acceptance and open questions
 
 Use command/statfs fixtures for rejection, mismatch, matching configuration, unknowns, pressure, drain and cleanup. Check old reports, stable grants, and narrow/light/dark browser layouts. Real quota exhaustion, probe cost at scale and parallel jobs remain unverified; no claim of physical isolation.

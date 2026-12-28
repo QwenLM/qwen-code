@@ -426,8 +426,10 @@ Both new options require `fleet.mjs`; standalone and SSH managers reject them.
 
 Layer peaks are maxima across live runners, not host totals. SizeRw and GNU
 `du --inodes` on UpperDir are sampled about every 10 seconds. Inaccessible
-layers or slow scans can leave measurements unknown and budgets undetected.
-Reaching a budget drains the pool, not just one slot. After a budget trip or
+layers or slow scans can leave measurements unknown. With an inode budget,
+a failed scan gets one retry. Unavailable required measurements (soft bytes or
+configured inodes) stop replenishment and drain, just like reaching a budget.
+Advisory metrics alone never trip this latch. After a sampling or budget trip or
 hard quota create/readback failure, inspect the host and cleanup alerts before
 restarting fleet to clear the latch. A saved grant alone cannot clear it.
 
