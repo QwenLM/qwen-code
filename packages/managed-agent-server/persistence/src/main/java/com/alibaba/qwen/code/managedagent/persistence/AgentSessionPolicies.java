@@ -148,8 +148,7 @@ final class AgentSessionPolicies {
         AgentPin pin = resolveAgentPin(tenantId, agentId, null, true);
         return new WebShellSessionOptions(
                 pin.approvalMode(), availableApprovalModes(pin, false),
-                !pin.hooks() && !pin.mcp() && (WorkspaceToolProfiles.FILES.equals(pin.toolProfile())
-                        || WorkspaceToolProfiles.isPublicShell(pin.toolProfile())), false);
+                SessionPlanMode.isPlanModeEligibleProfile(pin.toolProfile()), false);
     }
 
     static List<String> availableApprovalModes(AgentPin pin, boolean approvalSelectionSupported) {
@@ -158,13 +157,12 @@ final class AgentSessionPolicies {
     }
 
     boolean supportsPlanMode(SessionRecord session) {
-        return SessionPlanMode.supportsPlanMode(sessionQueries, definitions, jdbc, session);
+        return SessionPlanMode.supportsPlanMode(sessionQueries, session);
     }
 
     Set<String> planModeSupportedSessions(String tenantId, List<SessionRecord> sessions,
             Map<String, SessionLineage> childLineages) {
-        return SessionPlanMode.planModeSupportedSessions(definitions, jdbc,
-                tenantId, sessions, childLineages);
+        return SessionPlanMode.planModeSupportedSessions(tenantId, sessions, childLineages);
     }
 
     // Called only for a new admission; a retry has already replayed and
@@ -214,8 +212,7 @@ final class AgentSessionPolicies {
     }
 
     SessionRecord requireMcpManagement(String tenantId, String actorId, String sessionId, String operationId) {
-        var locked = storeRows.requireSessionPolicyForUpdate(tenantId, sessionId);
-        SessionRecord session = locked.session();
+        SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
         ManagedWorkspaceRegistry.requireSessionVisibility(session, actorId, workspaces);
         if (session.workspace() == null || "DELETED".equals(session.status())) {
             throw new ManagedAgentException(404, "session_not_found", "The Session was not found.");
@@ -242,26 +239,24 @@ final class AgentSessionPolicies {
                 tenantId, sessionId, operationId).isEmpty();
         if (operationId != null && !replay) {
             ManagedConfigStore.requireOpen(jdbc, tenantId, sessionId);
-            requireMcpManagementIdle(session, locked.planEnabled());
+            requireMcpManagementIdle(session);
         }
         return session;
     }
 
     void requireMcpSettingsCommit(String tenantId, String workspaceId, String sessionId) {
-        var locked = storeRows.requireSessionPolicyForUpdate(tenantId, sessionId);
-        SessionRecord session = locked.session();
+        SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
         if (session.workspace() == null || !workspaceId.equals(session.workspace().getWorkspaceId())
                 || !WorkspaceToolProfiles.isPublicShell(session.toolProfile()) && !WorkspaceToolProfiles.MCP.equals(session.toolProfile())
                 || sessionQueries.findChildLineage(tenantId, sessionId) != null) {
             throw new ManagedAgentException(409, "unsupported_feature", "MCP management is unavailable.");
         }
         requireSessionStatus(session.status(), "ACTIVE");
-        requireMcpManagementIdle(session, locked.planEnabled());
+        requireMcpManagementIdle(session);
     }
 
     SessionRecord requireExtensionManagement(String tenantId, String actorId, String sessionId, String operationId, boolean mutation) {
-        var locked = storeRows.requireSessionPolicyForUpdate(tenantId, sessionId);
-        SessionRecord session = locked.session();
+        SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
         ManagedWorkspaceRegistry.requireSessionVisibility(session, actorId, workspaces);
         if (session.workspace() == null || "DELETED".equals(session.status())) {
             throw new ManagedAgentException(404, "session_not_found", "The Session was not found.");
@@ -289,7 +284,7 @@ final class AgentSessionPolicies {
             WorkspaceMigrationAdmission.requireOpenForAdmission(jdbc, tenantId, session.workspace().getStorageId());
             if (!same) {
                 ManagedConfigStore.requireOpen(jdbc, tenantId, sessionId);
-                requireMcpManagementIdle(session, locked.planEnabled());
+                requireMcpManagementIdle(session);
             }
         }
         return session;
@@ -303,8 +298,7 @@ final class AgentSessionPolicies {
     }
 
     void requireConfigurationCommit(String tenantId, String workspaceId, String sessionId, JsonNode body) {
-        var locked = storeRows.requireSessionPolicyForUpdate(tenantId, sessionId);
-        SessionRecord session = locked.session();
+        SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
         if (session.workspace() == null || !workspaceId.equals(session.workspace().getWorkspaceId())) {
             throw new ManagedAgentException(409, "unsupported_feature", "Extension management is unavailable.");
         }
@@ -317,42 +311,39 @@ final class AgentSessionPolicies {
         Map<String, Object> initial = creationSkills.initialSelection(tenantId, sessionId);
         if (initial != null) {
             if (initial.get("operationId").equals(body.path("command").path("operationId").asText())) {
-                if (!beforeInitialTurnSubmission(tenantId, sessionId) || !isBootstrapRevision(body)
+                if (!beforeInitialTurnSubmission(tenantId, sessionId) || !ManagedConfigStore.isBootstrapRevision(body)
                         || !objectMapper.valueToTree(initial).equals(body.path("command"))) {
                     throw new ManagedAgentException(409, "extension_initialization_conflict", "Initial extension selection conflicts with its creation receipt.");
                 }
                 return;
             }
-            JsonNode configuration = ManagedMcpSettings.find(jdbc, tenantId, sessionId);
-            if (configuration == null || !Set.of("active", "failed").contains(configuration.path("phase").asText())) {
+            JsonNode current = ManagedMcpSettings.find(jdbc, tenantId, sessionId);
+            if (current == null || !current.path("operationId").equals(body.path("operationId")) && !Set.of("active", "failed").contains(current.path("phase").asText())) {
                 throw new ManagedAgentException(409, "extension_initialization_required", "Initial extension configuration must settle first.");
             }
         }
         // Every phase observes the same locked Session row as Turn admission.
         // A precommit stage may lose its idle window; it cannot commit over a new Turn.
-        requireMcpManagementIdle(session, locked.planEnabled());
+        requireMcpManagementIdle(session);
     }
 
     void requireChildExtensionBootstrap(SessionRecord child, StoreModels.SessionLineage lineage, JsonNode body) {
         JsonNode command = ExternalPackageChildAdmission.childExtensionBootstrapCommand(jdbc, configRecords, objectMapper, child, lineage);
-        if (!beforeInitialTurnSubmission(child.tenantId(), child.sessionId()) || !isBootstrapRevision(body)
+        if (!beforeInitialTurnSubmission(child.tenantId(), child.sessionId()) || !ManagedConfigStore.isBootstrapRevision(body)
                 || !command.equals(body.path("command"))) {
             throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "Child extension bootstrap conflicts with its launch snapshot");
         }
     }
 
     private boolean beforeInitialTurnSubmission(String tenantId, String sessionId) {
-        return jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id=? AND session_id=?", Integer.class,
-                tenantId, sessionId) <= 1
+        return jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id=? AND session_id=? AND (status NOT IN ('CANCELLED', 'FAILED')"
+                        + " OR harness_event_epoch IS NOT NULL)", Integer.class, tenantId, sessionId) <= 1
                 && jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE tenant_id=? AND session_id=? AND is_submission_attempted=TRUE LIMIT 1"
                         + JdbcLockClauses.share(jdbc), tenantId, sessionId).isEmpty();
     }
 
-    static boolean isBootstrapRevision(JsonNode body) {
-        return "apply".equals(body.path("mode").asText()) && body.path("previousConfigRevision").asLong(-1) == 0
-                && body.path("configRevision").asLong(-1) == 1
-                || "recoverPrevious".equals(body.path("mode").asText()) && body.path("previousConfigRevision").asLong(-1) == 1
-                && body.path("configRevision").asLong(-1) == 2;
+    void requireConfigurationOpenForTurn(String tenantId, String sessionId) {
+        ManagedConfigStore.requireOpenForTurn(jdbc, objectMapper, creationSkills, tenantId, sessionId);
     }
 
     Optional<List<String>> externalPackageChildMcpServers(SessionRecord session, RuntimeBindingRecord binding,
@@ -360,10 +351,7 @@ final class AgentSessionPolicies {
         return ExternalPackageChildAdmission.mcpServers(sessionQueries, jdbc, objectMapper, session, binding, packages);
     }
 
-    void requireMcpManagementIdle(SessionRecord session, boolean planEnabled) {
-        if (planEnabled) {
-            throw new ManagedAgentException(409, "unsupported_feature", "Disable Plan mode before managing MCP servers.");
-        }
+    void requireMcpManagementIdle(SessionRecord session) {
         String tenantId = session.tenantId();
         String sessionId = session.sessionId();
         String shareLock = JdbcLockClauses.share(jdbc);
@@ -443,8 +431,7 @@ final class AgentSessionPolicies {
     // matching the recovery scan's own population.
     boolean hasOpenExecutionOperation(String tenantId,
             String sessionId) {
-        if (ManagedConfigStore.blocked(jdbc, tenantId, sessionId)
-                || UserShellAdmission.hasUserShellHold(jdbc, tenantId, sessionId, "")) {
+        if (UserShellAdmission.hasUserShellHold(jdbc, tenantId, sessionId, "")) {
             return true;
         }
         Integer operations = jdbc.queryForObject("SELECT COUNT(*) FROM"
@@ -709,8 +696,9 @@ final class AgentSessionPolicies {
         if (!live && !sealedHeadAdmitted && (hasActiveTurn(tenantId, sessionId) || hasDecidableAction(session))) {
             throw new ManagedAgentException(409, "turn_active", "The Session has an active Turn or approval");
         }
-        if ((live ? hasOpenExecutionOperation(tenantId, sessionId) : hasOpenOperation(tenantId, sessionId))
-                || !live && hasRetainedRuntimeSession(tenantId, sessionId)
+        if ((live ? ManagedConfigStore.blocked(jdbc, tenantId, sessionId) || hasOpenExecutionOperation(tenantId, sessionId)
+                        : hasOpenOperation(tenantId, sessionId))
+                || !live && SessionPlanMode.hasBlockingRuntimeSession(jdbc, tenantId, sessionId, !sealedHeadAdmitted)
                 || !jdbc.queryForList("SELECT 1 FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
                         + " AND (status IN ('RECOVERY_BLOCKED', 'CANCELLING') OR status IN ('ACCEPTED', 'RUNNING')"
                         + " AND error_code IN (?, ?, ?)) LIMIT 1", tenantId, sessionId,

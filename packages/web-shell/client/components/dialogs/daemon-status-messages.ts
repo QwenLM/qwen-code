@@ -153,6 +153,9 @@ export const DAEMON_STATUS_MESSAGES_EN: Record<string, MessageEntry> = {
   'daemon.runtime.quarantineEngine': 'Engine',
   'daemon.runtime.quarantineInternal': 'Internal runtime',
   'daemon.runtime.admissionInFlight': 'Admissions in flight',
+  'daemon.runtime.backgroundTaskSessions': 'Background task sessions',
+  'daemon.runtime.backgroundOnlyCount': (v) =>
+    `${v?.['count'] ?? 0} background-only`,
   'daemon.memory.committedChildren': 'Committed ACP children',
   'daemon.limits.maxSessionsPerChild': 'Max sessions per child',
   'daemon.transport.preAttach': 'Pre-attach buffer (used / peak)',
@@ -336,6 +339,9 @@ export const DAEMON_STATUS_MESSAGES_JA: Record<string, MessageEntry> = {
   'daemon.runtime.quarantineEngine': 'エンジン',
   'daemon.runtime.quarantineInternal': '内部ランタイム',
   'daemon.runtime.admissionInFlight': '受け入れ処理中',
+  'daemon.runtime.backgroundTaskSessions': 'バックグラウンドタスクセッション',
+  'daemon.runtime.backgroundOnlyCount': (v) =>
+    `バックグラウンドのみ ${v?.['count'] ?? 0} 件`,
   'daemon.memory.committedChildren': 'コミット済みの ACP 子要素',
   'daemon.limits.maxSessionsPerChild': '子あたりの最大セッション数',
   'daemon.transport.preAttach': 'アタッチ前バッファ (使用量 / ピーク)',
@@ -521,6 +527,9 @@ export const DAEMON_STATUS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'daemon.runtime.quarantineEngine': '执行引擎',
   'daemon.runtime.quarantineInternal': '内部运行时',
   'daemon.runtime.admissionInFlight': '在途准入',
+  'daemon.runtime.backgroundTaskSessions': '后台任务会话',
+  'daemon.runtime.backgroundOnlyCount': (v) =>
+    `${v?.['count'] ?? 0} 个仅后台保活`,
   'daemon.memory.committedChildren': '已承诺 ACP 子进程',
   'daemon.limits.maxSessionsPerChild': '单子进程最大会话数',
   'daemon.transport.preAttach': '预附着缓冲（已用 / 峰值）',
@@ -699,6 +708,9 @@ export const DAEMON_STATUS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'daemon.runtime.quarantineEngine': '執行引擎',
   'daemon.runtime.quarantineInternal': '內部執行環境',
   'daemon.runtime.admissionInFlight': '在途准入',
+  'daemon.runtime.backgroundTaskSessions': '背景工作階段',
+  'daemon.runtime.backgroundOnlyCount': (v) =>
+    `${v?.['count'] ?? 0} 個僅背景保活`,
   'daemon.memory.committedChildren': '已承諾 ACP 子程序',
   'daemon.limits.maxSessionsPerChild': '單一子程序最大會話數',
   'daemon.transport.preAttach': '預附著緩衝（已用 / 峰值）',
@@ -886,6 +898,9 @@ export const DAEMON_STATUS_MESSAGES_RU: Record<string, MessageEntry> = {
   'daemon.runtime.quarantineEngine': 'Движок',
   'daemon.runtime.quarantineInternal': 'Внутренняя среда',
   'daemon.runtime.admissionInFlight': 'Допуски в процессе',
+  'daemon.runtime.backgroundTaskSessions': 'Сессии с фоновыми задачами',
+  'daemon.runtime.backgroundOnlyCount': (v) =>
+    `${v?.['count'] ?? 0} только в фоне`,
   'daemon.memory.committedChildren': 'Зарезервированные дочерние ACP',
   'daemon.limits.maxSessionsPerChild': 'Макс. сессий на дочерний процесс',
   'daemon.transport.preAttach': 'Буфер предподключения (использовано / пик)',
@@ -1096,6 +1111,9 @@ export const DAEMON_STATUS_MESSAGES_AR: Record<string, MessageEntry> = {
   'daemon.runtime.quarantineEngine': 'محرك التنفيذ',
   'daemon.runtime.quarantineInternal': 'بيئة التشغيل الداخلية',
   'daemon.runtime.admissionInFlight': 'طلبات القبول الجارية',
+  'daemon.runtime.backgroundTaskSessions': 'جلسات المهام الخلفية',
+  'daemon.runtime.backgroundOnlyCount': (v) =>
+    `${v?.['count'] ?? 0} في الخلفية فقط`,
   'daemon.memory.committedChildren': 'عمليات ACP الفرعية الملتزم بها',
   'daemon.limits.maxSessionsPerChild': 'الحد الأقصى للجلسات لكل عملية فرعية',
   'daemon.transport.preAttach': 'مخزن ما قبل الاتصال (المستخدم / الذروة)',

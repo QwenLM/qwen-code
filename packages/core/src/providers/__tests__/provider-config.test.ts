@@ -794,7 +794,7 @@ describe('shouldShowStep', () => {
 });
 
 describe('providerMatchesCredentials', () => {
-  it.each(['IMAGE', 'VIDEO', 'VOICE'])(
+  it.each(['IMAGE', 'VIDEO', 'VOICE', 'AUXILIARY'])(
     'recognizes custom %s credentials only at their own endpoint',
     (purpose) => {
       const baseUrl = 'https://media.example/v1';
@@ -811,6 +811,20 @@ describe('providerMatchesCredentials', () => {
       ).toBe(false);
     },
   );
+
+  it('recognizes untruncated custom keys only for the original endpoint', () => {
+    const url = 'https://example.test/v1/' + 'a'.repeat(68);
+    const key = generateCustomEnvKey(AuthType.USE_OPENAI, url);
+    const legacy =
+      'QWEN_CUSTOM_API_KEY_OPENAI_HTTPS_EXAMPLE_TEST_V1_' +
+      'A'.repeat(68) +
+      key.slice(-13);
+    expect(key.length).toBeLessThan(legacy.length);
+    expect(providerMatchesCredentials(customProvider, url, legacy)).toBe(true);
+    expect(providerMatchesCredentials(customProvider, url + 'b', legacy)).toBe(
+      false,
+    );
+  });
 
   it.each([
     [

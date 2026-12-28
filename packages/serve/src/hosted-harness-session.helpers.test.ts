@@ -77,7 +77,6 @@ describe('wakeDispatchOwnsInput', () => {
     turnId: 'loop:wakeup',
     source: 'loop',
     sequence: 1,
-    contentRef: undefined,
     notBefore: NOW + 1,
     ...overrides,
   });

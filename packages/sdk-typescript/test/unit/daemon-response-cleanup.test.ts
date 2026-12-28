@@ -15,7 +15,12 @@ function setup(status: number) {
     baseUrl: 'http://daemon.local',
     fetch: async (url) =>
       String(url).endsWith('/capabilities')
-        ? Response.json({ features: ['turn_skill_file_snapshot'] })
+        ? Response.json({
+            features: [
+              'turn_extension_store_lease',
+              'turn_extension_lease_only',
+            ],
+          })
         : new Response(new ReadableStream({ cancel }), {
             status,
             headers: { 'content-type': 'application/json' },
@@ -44,8 +49,12 @@ describe('discarded daemon responses', () => {
     async (method) => {
       const { client, cancel } = setup(200);
       await expect(
-        client[method]('s', { pinSkills: true, prompt: [] }),
-      ).rejects.toThrow('Expected a skill snapshot admission receipt');
+        client[method]('s', {
+          pinExtensions: true,
+          expectedExtensionGeneration: 7,
+          prompt: [],
+        }),
+      ).rejects.toThrow('Expected an extension generation admission receipt');
       expect(cancel).toHaveBeenCalledTimes(1);
     },
   );

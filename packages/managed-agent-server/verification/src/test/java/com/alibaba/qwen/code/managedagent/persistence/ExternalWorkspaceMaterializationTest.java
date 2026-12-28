@@ -1095,6 +1095,17 @@ class ExternalWorkspaceMaterializationTest {
                     api.create(new TenantContext("tenant", "owner"), "shell", request));
             assertThat(response.getStatusCode().value()).isEqualTo(202);
             assertThat(sessions.requireSession("tenant", response.getBody().id()).toolProfile()).isEqualTo(WorkspaceToolProfiles.SHELL);
+            assertThat(context.getBean(ManagedAgentService.class)
+                    .getWebShellSessionMetadata("tenant", "owner", response.getBody().id())
+                    .workspace().filesSupported()).isFalse();
+            String storageId = jdbc.queryForObject(
+                    "SELECT storage_id FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'ephemeral-workspace'",
+                    String.class);
+            jdbc.update("UPDATE ma_storage SET storage_kind = 'CSI' WHERE tenant_id = 'tenant' AND storage_id = ?",
+                    storageId);
+            assertThat(context.getBean(ManagedAgentService.class)
+                    .getWebShellSessionMetadata("tenant", "owner", response.getBody().id())
+                    .workspace().filesSupported()).isFalse();
             verify(packages).defaultSkillPins("tenant", "owner", "ephemeral-workspace", "shell");
         }
     }
@@ -1204,6 +1215,48 @@ class ExternalWorkspaceMaterializationTest {
                     .containsEntry("healthy", new com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.ReadableGrant(
                             "healthy", 1, "healthy", true));
         }
+    }
+
+    @Test
+    void malformedRegistrationStaysListedWhileBindRefusesAndNullRegistrationStaysHidden() {
+        try (var context = new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
+            configureExternalFiles(context);
+            jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                            + " VALUES ('tenant', 'workspace', ?, 'OWNER')",
+                    "granted".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            jdbc.update("UPDATE ma_storage SET registration_json = 'not-json' WHERE storage_id = 'workspace'");
+
+            assertThat(ExternalPrivateWorkspaceGuard.admitsStorage(jdbc, "tenant", "granted", "workspace")).isTrue();
+            assertThat(registry.listReadable("tenant", "granted", null, 10))
+                    .filteredOn(row -> "workspace".equals(row.workspaceId()))
+                    .singleElement().satisfies(row -> assertThat(row.canCreateSession()).isFalse());
+            assertThatThrownBy(() -> new TransactionTemplate(manager).executeWithoutResult(status ->
+                    registry.resolveForCreation("tenant", "granted", new WorkspaceSelection("workspace", "."))))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(409);
+                        assertThat(error.getCode()).isEqualTo("workspace_unavailable");
+                    });
+
+            jdbc.update("UPDATE ma_storage SET registration_state = 'FENCE_ONLY', registration_json = NULL"
+                    + " WHERE storage_id = 'workspace'");
+            assertThat(ExternalPrivateWorkspaceGuard.admitsStorage(jdbc, "tenant", "granted", "workspace")).isFalse();
+            assertThat(registry.listReadable("tenant", "granted", null, 10))
+                    .noneMatch(row -> "workspace".equals(row.workspaceId()));
+        }
+    }
+
+    @Test
+    void recoveryEligibilityPropagatesRetryable503ForCorruptRegistration() {
+        store.materialize("tenant", "workspace", "Name", "alice", "recovery-key", null);
+        jdbc.update("UPDATE ma_storage SET registration_json = 'not-json' WHERE storage_id = 'workspace'");
+        var recovery = new JdbcExternalOwnerRecoveryRepository(jdbc, registrations, manager);
+
+        assertThatThrownBy(() -> recovery.isOwnerSelfRecoveryEligible("tenant", "alice", "workspace"))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(503);
+                    assertThat(error.getCode()).isEqualTo("runtime_external_unavailable");
+                    assertThat(error.isRetryable()).isTrue();
+                });
     }
 
     @Test

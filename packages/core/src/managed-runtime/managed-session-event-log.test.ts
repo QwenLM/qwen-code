@@ -134,6 +134,22 @@ describe('ManagedSessionEventLog', () => {
     expect(inflate).toHaveBeenCalledTimes(1);
   });
 
+  it('finds an event whose ID hash an older block also holds', () => {
+    // These two IDs have the same 32-bit hash.
+    const [older, newer] = ['event-c329599', 'event-c532382'];
+    const log = new ManagedSessionEventLog(
+      createManagedSessionEventInterner(sessionKey),
+    );
+    for (const [index, event] of events.entries()) {
+      const eventId = { 0: older, 100: newer }[index] ?? event.eventId;
+      log.push({ ...event, eventId });
+    }
+    log.seal(Infinity);
+    expect(log.byId(newer)?.sequence).toBe(events[100]!.sequence);
+    expect(inflate).toHaveBeenCalledTimes(2);
+    expect(log.byId(older)?.sequence).toBe(events[0]!.sequence);
+  });
+
   it('compresses nothing from the given sequence on', () => {
     const log = filled();
     // The second block ends at sequence 191.
@@ -355,19 +371,28 @@ describe('compressed authority history', () => {
     expect(inflate).toHaveBeenCalled();
   });
 
-  it('keeps an unsettled Turn and everything after it uncompressed', async () => {
+  it('keeps everything from the oldest unsettled Turn on uncompressed', async () => {
     const { authority, start, settle, run } = await session();
-    await start('open-turn');
-    await run(1, 60);
+    await start('older-turn');
+    await run(1, 30);
+    await start('newer-turn');
+    await run(31, 60);
     const through = authority.committedSequence;
-    const delta = authority.committedEvent('delta:open-turn');
-    expect(delta).toBeDefined();
+    expect(authority.committedEvent('delta:older-turn')).toBeDefined();
     authority.eventsInSequenceRange(1, through);
     expect(inflate).not.toHaveBeenCalled();
-    await settle('open-turn');
-    expect(authority.committedEvent('delta:open-turn')).toBeUndefined();
+
+    await settle('older-turn');
+    expect(authority.committedEvent('delta:older-turn')).toBeUndefined();
+    const newer = authority.committedEvent('delta:newer-turn');
+    expect(newer).toBeDefined();
+    authority.eventsInSequenceRange(newer!.sequence, through);
+    expect(inflate).not.toHaveBeenCalled();
     authority.eventsInSequenceRange(1, through);
     expect(inflate).toHaveBeenCalled();
+
+    await settle('newer-turn');
+    expect(authority.committedEvent('delta:newer-turn')).toBeUndefined();
   });
 
   it('compresses nothing when the journal cannot read events back', async () => {

@@ -133,6 +133,20 @@ it('fetches usage with a single token refresh and keeps exhausted balances', asy
   );
 });
 
+it.each([401, 503])(
+  'reports usage HTTP %i without repeated retries',
+  async (status) => {
+    const session = new QwenSubscriptionSession();
+    await session.signIn(() => {});
+    modelFetch.mockResolvedValue(modelResponse([], status));
+    await expect(session.getUsage()).rejects.toMatchObject({
+      code: 'usage_unavailable',
+      status,
+    });
+    expect(modelFetch).toHaveBeenCalledTimes(status === 401 ? 2 : 1);
+  },
+);
+
 it('discards usage when the account changes during the request', async () => {
   const session = new QwenSubscriptionSession();
   await session.signIn(() => {});

@@ -269,8 +269,8 @@ describe('translateLegacyArgv', () => {
     expect(translated('-p', 'mcp', '-y')).toEqual(['-p', 'mcp', '--yolo']);
   });
 
-  it.each(['plugin', 'skill', 'agent', 'hook'])(
-    'leaves the %s alias subcommand arguments alone',
+  it.each(['plugin', 'skill', 'agent', 'hook', 'daemon'])(
+    'leaves the %s subcommand arguments alone',
     (alias) => {
       const argv = [alias, 'install', 'foo', '-s', 'project'];
       expect(translated(...argv)).toEqual(argv);
@@ -331,5 +331,21 @@ describe('translateLegacyArgv', () => {
     expect(headless('--input-format', 'stream-json')).toBe(true);
     expect(headless('-m', 'x')).toBe(false);
     expect(headless('--system-prompt', '-p')).toBe(false);
+  });
+
+  it('reports whether the argv asks for ACP mode', () => {
+    const acp = (...argv: string[]) => {
+      const result = translateLegacyArgv(argv);
+      if ('error' in result) throw new Error(result.error);
+      return result.acp;
+    };
+    expect(acp('--acp')).toBe(true);
+    expect(acp('--ACP')).toBe(false);
+    expect(acp('--yolo', '--acp')).toBe(true);
+    expect(acp('--acp', '--sdk')).toBe(false);
+    expect(acp('-p', 'hi')).toBe(false);
+    expect(acp('--system-prompt', '--acp')).toBe(false);
+    expect(acp('--', '--acp')).toBe(false);
+    expect(acp('mcp', 'add', '--acp')).toBe(false);
   });
 });

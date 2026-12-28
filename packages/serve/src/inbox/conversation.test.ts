@@ -21,6 +21,7 @@ import { resetServeHost, setServeHost } from '../host.js';
 import { createInboxConversation } from './conversation.js';
 import {
   complete,
+  completeInboxDecision,
   completeSupervisor,
   type CompletionError,
   inboxRoutes,
@@ -575,6 +576,47 @@ it('uses Anthropic native x-api-key vs proxy Bearer/x-app/claude-cli headers and
   }
 });
 
+it.each([
+  ['https://api.anthropic.com', { 'x-api-key': 'secret' }, 'Authorization'],
+  ['https://api.anthropic.com.', { 'x-api-key': 'secret' }, 'Authorization'],
+  ['https://anthropic.com', { 'x-api-key': 'secret' }, 'Authorization'],
+  [
+    'https://proxy.example/anthropic',
+    { Authorization: 'Bearer secret', 'x-app': 'cli' },
+    'x-api-key',
+  ],
+])(
+  'authenticates every completion the same way at %s',
+  async (baseUrl, expected, absent) => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) =>
+      Response.json({
+        role: 'assistant',
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: 'ok' }],
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const [route] = inboxRoutes({
+      modelProviders: {
+        anthropic: [{ id: 'm', name: 'M', envKey: 'KEY', baseUrl }],
+      },
+      env: { KEY: 'secret' },
+    });
+    const messages = [{ role: 'user', content: 'hello' }];
+    const { signal } = new AbortController();
+    await complete(route, messages, signal);
+    await completeInboxDecision(route, 'hello', signal);
+    await completeSupervisor(route, messages, signal);
+    const headers = fetchMock.mock.calls.map(([, init]) => init.headers);
+    expect(headers).toHaveLength(3);
+    for (const sent of headers) {
+      expect(sent).toMatchObject(expected);
+      expect(sent).not.toHaveProperty(absent);
+      expect(sent).toEqual(headers[2]);
+    }
+  },
+);
+
 it('supports Anthropic routes over loopback in inbox conversation without breaking OpenAI routes', async () => {
   await using t = await setup();
   const seenHeaders: Array<Record<string, string | string[] | undefined>> = [];
@@ -619,11 +661,10 @@ it('supports Anthropic routes over loopback in inbox conversation without breaki
         modelServiceId: 'claude-local(anthropic)',
       }),
     ).resolves.toBe('anthropic reply');
-    expect(seenHeaders[0]['authorization']).toBeUndefined();
+    expect(seenHeaders[0]['authorization']).toBe('Bearer fixture-value');
     expect(seenHeaders[0]['anthropic-version']).toBe('2023-06-01');
-    expect(seenHeaders[0]['x-app']).toBeUndefined();
-    expect(seenHeaders[0]['x-api-key']).toBe('fixture-value');
-    expect(String(seenHeaders[0]['user-agent'])).not.toContain('claude-cli');
+    expect(seenHeaders[0]['x-app']).toBe('cli');
+    expect(seenHeaders[0]['x-api-key']).toBeUndefined();
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));

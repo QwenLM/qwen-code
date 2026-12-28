@@ -34,6 +34,14 @@ import {
   inspectManagedLocalStorageState,
   type ManagedLocalStorageState,
 } from '../../managed-local-storage-doctor.js';
+import { readManagedLocalStateFile } from '../../managed-local-state.js';
+import {
+  assertWorkerGatewaySpawnPortsAvailable,
+  MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS,
+  resolveManagedLocalWorkerGatewayConfig,
+  validateManagedLocalWorkerGatewayUrl,
+  type ManagedLocalWorkerGatewayStatus,
+} from '../../managed-local-worker-gateway.js';
 import {
   MANAGED_LOCAL_DB_PASSWORD_ENV,
   MANAGED_LOCAL_DB_PASSWORD_FILE_ENV,
@@ -47,9 +55,11 @@ import {
 
 export const MANAGED_START_TIMEOUT_MS = 120_000;
 export const MANAGED_START_READY_TIMEOUT_MS = 120_000;
-// Covers front-door close + 2 sequential children (Hosted Harness + Java/H2)
-// each with a 35s stopChild grace period, plus 5s margin.
-export const MANAGED_STOP_TIMEOUT_MS = 75_000;
+// Covers front-door close, managed channel shutdown, pending worker-gateway
+// startup, the optional worker-gateway stop (up to 5s), and 2 sequential
+// children (Hosted Harness + Java/H2) each with a 35s stopChild grace period,
+// plus margin.
+export const MANAGED_STOP_TIMEOUT_MS = 90_000;
 export const DAEMON_DETAIL_AUTH_REQUIRED =
   'auth required; set QWEN_SERVER_TOKEN';
 export const DAEMON_DETAIL_INVALID_TOKEN =
@@ -434,11 +444,26 @@ export async function prepareManagedStartChildEnv(
     delete env['QWEN_SERVER_TOKEN'];
   }
   applyManagedDatabaseChildEnv(env, managedConfig);
+  Object.assign(
+    env,
+    buildManagedLocalWorkerGatewayChildEnv(
+      env,
+      childCwd,
+      managedConfig.effectiveDataDir,
+    ),
+  );
   await resolveManagedLocalDatabaseConfig(managedConfig, {
     ...deps,
     env,
     cwd: childCwd,
   });
+}
+
+/** `qwen serve --managed` refuses Bun, too, but only after it has started. */
+function managedRuntimeError(): string | undefined {
+  return 'bun' in process.versions
+    ? '--managed requires Node.js; it is not supported on Bun or in the single-file executable.'
+    : undefined;
 }
 
 export function validateManagedStartOptions(
@@ -473,6 +498,8 @@ export function validateManagedStartOptions(
     }
     return { managed: false };
   }
+  const runtimeError = managedRuntimeError();
+  if (runtimeError) return { error: runtimeError };
   if ('error' in dbCheck) {
     return dbCheck;
   }
@@ -489,12 +516,6 @@ export function validateManagedStartOptions(
 
   const managedOnly = argv['managed-only'] === true;
   if (managedOnly) {
-    const hasWorkspace = Array.isArray(argv.workspace)
-      ? argv.workspace.length > 0
-      : argv.workspace !== undefined;
-    if (hasWorkspace) {
-      return { error: '--managed-only cannot be combined with --workspace.' };
-    }
     if (argv['conversations-dir'] !== undefined) {
       return {
         error: '--managed-only cannot be combined with --conversations-dir.',
@@ -797,6 +818,8 @@ export function buildManagedLocalRestartPlan(
   baseEnv: NodeJS.ProcessEnv,
   cwd: string = process.cwd(),
 ): ManagedRestartPlanResult {
+  const runtimeError = managedRuntimeError();
+  if (runtimeError) return { error: runtimeError };
   if (options.web === false) {
     return {
       error:
@@ -847,7 +870,9 @@ export function buildManagedLocalRestartPlan(
 
   const managedOnly = managedLocal.managedOnly === true;
   let workspaces: string[] | undefined;
-  if (!managedOnly) {
+  if (managedOnly) {
+    workspaces = record.managedOnlyWorkspaces;
+  } else {
     workspaces = record.startupWorkspaces?.length
       ? record.startupWorkspaces
       : record.workspaces.length <= 1
@@ -873,6 +898,11 @@ export function buildManagedLocalRestartPlan(
   }
 
   const notices: string[] = [];
+  if (managedOnly && record.managedOnlyWorkspaces === undefined) {
+    notices.push(
+      'restarting a managed-only daemon started by an older qwen that did not record its explicit Managed workspaces; no --workspace directories will be replayed. Start a replacement with `qwen daemon start --managed --managed-only --workspace <path>` if needed.',
+    );
+  }
   if (options.token) {
     notices.push(
       '--token is visible in this shell process list; prefer QWEN_SERVER_TOKEN.',
@@ -896,6 +926,36 @@ export function buildManagedLocalRestartPlan(
     delete env['QWEN_SERVER_TOKEN'];
   }
   applyManagedDatabaseChildEnv(env, dbCli, cwd);
+  // The replacement `qwen daemon start` runs in this CLI cwd and spawns
+  // `qwen serve --managed` inside the first workspace unless --managed-only.
+  const workerGatewayCwd = managedOnly ? cwd : (workspaces?.[0] ?? cwd);
+  const workerGatewayDataDirectory =
+    managedLocal.dataDirectory ?? resolveDefaultManagedDataDir(env);
+  try {
+    Object.assign(
+      env,
+      buildManagedLocalWorkerGatewayChildEnv(
+        env,
+        workerGatewayCwd,
+        workerGatewayDataDirectory,
+      ),
+    );
+    const workerGatewayConfig = resolveManagedLocalWorkerGatewayConfig(
+      { dataDirectory: workerGatewayDataDirectory },
+      env,
+      workerGatewayCwd,
+    );
+    if (workerGatewayConfig.mode === 'spawn') {
+      assertWorkerGatewaySpawnPortsAvailable(
+        workerGatewayConfig,
+        new Map([[record.port, 'daemon port']]),
+      );
+    }
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
 
   const stopArgs = [...prefix, 'daemon', 'stop', '--port', String(record.port)];
   if (options.force) stopArgs.push('--force');
@@ -924,13 +984,11 @@ export function buildManagedLocalRestartPlan(
   });
   if (managedOnly) {
     startArgs.push('--managed-only');
-  } else {
-    if (record.conversationsDir !== undefined) {
-      startArgs.push('--conversations-dir', record.conversationsDir);
-    }
-    for (const workspace of workspaces!) {
-      startArgs.push('--workspace', workspace);
-    }
+  } else if (record.conversationsDir !== undefined) {
+    startArgs.push('--conversations-dir', record.conversationsDir);
+  }
+  for (const workspace of workspaces ?? []) {
+    startArgs.push('--workspace', workspace);
   }
 
   const managedDatabaseCli: ManagedLocalDatabaseCliInput = {
@@ -1017,6 +1075,32 @@ export async function validateManagedLocalRestartDatabase(
     }
     storageState = await inspectManagedLocalStorageState(dataDirectory);
   }
+  const childCwd =
+    managedLocal.managedOnly === true
+      ? process.cwd()
+      : (plan.workspaces?.[0] ?? process.cwd());
+  if (storageState && plan.env) {
+    const persistedState = await readManagedLocalStateFile(
+      storageState.canonicalDataDirectory,
+    );
+    if (persistedState) {
+      const workerGatewayConfig = resolveManagedLocalWorkerGatewayConfig(
+        { dataDirectory: storageState.canonicalDataDirectory },
+        plan.env,
+        childCwd,
+      );
+      if (workerGatewayConfig.mode === 'spawn') {
+        const reservedPorts = new Map<number, string>([
+          [record.port, 'daemon port'],
+          [persistedState.javaPort, 'Java control plane port'],
+        ]);
+        assertWorkerGatewaySpawnPortsAvailable(
+          workerGatewayConfig,
+          reservedPorts,
+        );
+      }
+    }
+  }
   const diskExpected = storageState?.binding;
   if (liveExpected && diskExpected) {
     if (liveExpected.engine !== diskExpected.engine) {
@@ -1048,10 +1132,6 @@ export async function validateManagedLocalRestartDatabase(
     return;
   }
 
-  const childCwd =
-    managedLocal.managedOnly === true
-      ? process.cwd()
-      : (plan.workspaces?.[0] ?? process.cwd());
   const resolved = await resolveManagedLocalDatabaseConfig(cli, {
     ...deps,
     env,
@@ -1303,6 +1383,24 @@ function isManagedLocalOpsStatus(
     }
   }
 
+  const workerGateway = value['workerGateway'];
+  if (workerGateway !== undefined) {
+    if (
+      !isRecord(workerGateway) ||
+      typeof workerGateway['enabled'] !== 'boolean' ||
+      (workerGateway['mode'] !== 'disabled' &&
+        workerGateway['mode'] !== 'external' &&
+        workerGateway['mode'] !== 'spawn') ||
+      typeof workerGateway['healthy'] !== 'boolean' ||
+      (workerGateway['externalShellEnabled'] !== undefined &&
+        typeof workerGateway['externalShellEnabled'] !== 'boolean') ||
+      (workerGateway['publicUrl'] !== undefined &&
+        typeof workerGateway['publicUrl'] !== 'string')
+    ) {
+      return false;
+    }
+  }
+
   return true;
 }
 
@@ -1468,5 +1566,110 @@ export function formatManagedLocalOpsDetail(
     parts.push(`takeover=${remainingSec}s`);
   }
 
+  const workerGateway = extractOptionalWorkerGatewayStatus(ops);
+  if (workerGateway?.enabled) {
+    const healthLabel = workerGateway.healthy ? 'healthy' : 'unhealthy';
+    const modePrefix =
+      workerGateway.mode && workerGateway.mode !== 'disabled'
+        ? `${workerGateway.mode}:`
+        : '';
+    const target = workerGateway.publicUrl
+      ? sanitize(workerGateway.publicUrl).trim()
+      : '';
+    parts.push(
+      target
+        ? `workerGateway=${modePrefix}${healthLabel}(${target})`
+        : `workerGateway=${modePrefix}${healthLabel}`,
+    );
+    if (workerGateway.externalShellEnabled === true) {
+      parts.push('externalShell=on');
+    }
+  }
+
   return `qwen daemon: port ${record.port}: ${parts.join(' ')}`;
+}
+
+/**
+ * Builds minimal opt-in environment overrides to pass optional worker-gateway
+ * settings to a managed-local `qwen serve --managed` child process. Returns an
+ * empty object by default when env does not opt in.
+ */
+export function buildManagedLocalWorkerGatewayChildEnv(
+  env: NodeJS.ProcessEnv = {},
+  cwd: string = process.cwd(),
+  dataDirectory?: string,
+): Record<string, string> {
+  const rawEnvEnabled =
+    env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]?.trim();
+  const rawExternalShell =
+    env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell]?.trim();
+  if (
+    rawEnvEnabled &&
+    ['0', 'false', 'no', 'off'].includes(rawEnvEnabled.toLowerCase())
+  ) {
+    if (rawExternalShell) {
+      resolveManagedLocalWorkerGatewayConfig(
+        dataDirectory !== undefined ? { dataDirectory } : {},
+        {
+          [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]: rawEnvEnabled,
+          [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell]:
+            rawExternalShell,
+        },
+        cwd,
+      );
+    }
+    return { [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]: rawEnvEnabled };
+  }
+  const result: Record<string, string> = {};
+  for (const key of Object.values(MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS)) {
+    const val = env[key]?.trim();
+    if (!val) continue;
+    if (
+      key === MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.url ||
+      key === MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerUrl
+    ) {
+      result[key] = validateManagedLocalWorkerGatewayUrl(val, key);
+    } else {
+      result[key] = val;
+    }
+  }
+  // Validate the complete config (boolean flags, host/port range, collisions,
+  // entry file against the actual child cwd, token constraints and gateway
+  // management/origin rules) before a caller ever stops a running daemon or
+  // spawns a replacement child process.
+  resolveManagedLocalWorkerGatewayConfig(
+    dataDirectory !== undefined ? { dataDirectory } : {},
+    result,
+    cwd,
+  );
+  return result;
+}
+
+function extractOptionalWorkerGatewayStatus(
+  ops: ManagedLocalOpsStatusResponse,
+): Partial<ManagedLocalWorkerGatewayStatus> | undefined {
+  const candidate = (ops as unknown as Record<string, unknown>)[
+    'workerGateway'
+  ];
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    return undefined;
+  }
+  const record = candidate as Record<string, unknown>;
+  if (record['enabled'] !== true) {
+    return undefined;
+  }
+  const mode = record['mode'];
+  return {
+    enabled: true,
+    ...(mode === 'external' || mode === 'spawn' || mode === 'disabled'
+      ? { mode }
+      : {}),
+    healthy: record['healthy'] === true,
+    ...(typeof record['externalShellEnabled'] === 'boolean'
+      ? { externalShellEnabled: record['externalShellEnabled'] }
+      : {}),
+    ...(typeof record['publicUrl'] === 'string'
+      ? { publicUrl: record['publicUrl'] }
+      : {}),
+  };
 }

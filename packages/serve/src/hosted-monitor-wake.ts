@@ -404,7 +404,7 @@ export async function settlePendingMonitorInputs(params: {
   // exactly the wedge this close-path settle exists to prevent.
   const authority = params.authority;
   const queued = pendingSessionInputs(
-    authority.eventsInSequenceRange(1, authority.committedSequence),
+    authority.eventOutline(authority.committedSequence),
   ).filter((input) => sources.includes(input.source));
   // A close over no such input pays no transcript projection at all: every
   // close path induced by an attached Session would otherwise page the

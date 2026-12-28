@@ -269,6 +269,8 @@ final class AgentSessionQueries {
         arguments.add(tenantId);
         arguments.add(actorId);
         arguments.add(actorId);
+        String privateClause = ExternalPrivateWorkspaceGuard.notHiddenClause(
+                jdbc, tenantId, actorId, arguments, "ma_session.workspace_storage_id");
         String archiveClause = switch (archiveState) {
             case "archived" -> " AND ma_session.status = 'ARCHIVED'";
             case "unarchived" -> " AND ma_session.status <> 'ARCHIVED'";
@@ -296,6 +298,7 @@ final class AgentSessionQueries {
                 jdbc.query(
                         AgentStoreRows.SESSION_LIST_SELECT_FROM
                                 + AgentStoreRows.AUTHORIZED_SESSION_WHERE
+                                + privateClause
                                 + archiveClause + titleClause + cursorClause
                                 + " ORDER BY ma_session.gmt_create DESC, ma_session.session_id DESC"
                                 + " LIMIT ?",

@@ -400,3 +400,138 @@ test('bookmarks toggle from turn previews and messages, mark chapters, and jump 
     ),
   ).toContainText('Question for turn 7');
 });
+
+test('wraps CJK text and long paths cleanly in single-turn previews without splitting English words', async ({
+  page,
+  baseURL,
+}) => {
+  const cjkPathLabel =
+    '读取"/mnt/workspace/.dataworks/proactive/recommendations/index.md"并更新';
+  const cjkDetail =
+    '引用页面已复核；5 条推荐均未过期，也没有新的实质工作可以新增。接下来执行完整重建、原子替换、校验与回读。';
+  const englishLabel =
+    'Fix reconnect snapshot loss when switching workspaces in the sidebar';
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const sessionId = 'turn-preview-wrapping-e2e';
+  const count = 12;
+  const cjkOrdinal = 5;
+  const englishOrdinal = 6;
+  const events = Array.from({ length: count }, (_, idx) => {
+    const label =
+      idx === cjkOrdinal
+        ? cjkPathLabel
+        : idx === englishOrdinal
+          ? englishLabel
+          : `Question for turn ${idx}`;
+    const detail = idx === cjkOrdinal ? cjkDetail : `Answer for turn ${idx}`;
+    return [recordEvent(idx, false, label), recordEvent(idx, true, detail)];
+  }).flat();
+
+  const scenario = createWebShellDaemonScenario({ sessionId, events });
+  scenario.capabilities.features.push(
+    'session_turn_navigation',
+    'session_transcript_pagination',
+  );
+  const daemon = await installMockDaemon(page, scenario, { baseURL });
+
+  await page.route(`${baseURL}/**`, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/turn-index')) {
+      await route.fulfill({
+        json: {
+          v: 1,
+          sessionId,
+          snapshot: 'mock-wrapping-snapshot',
+          totalTurns: count,
+          start: 0,
+          turns: Array.from({ length: count }, (_, ordinal) => ({
+            ordinal,
+            turnId: `turn-${ordinal}`,
+            kind: 'prompt',
+            timestamp: '2026-12-24T08:00:00.000Z',
+            label:
+              ordinal === cjkOrdinal
+                ? cjkPathLabel
+                : ordinal === englishOrdinal
+                  ? englishLabel
+                  : `Question for turn ${ordinal}`,
+            detail:
+              ordinal === cjkOrdinal ? cjkDetail : `Answer for turn ${ordinal}`,
+          })),
+          bookmarks: [],
+        },
+      });
+      return;
+    }
+    await route.fallback();
+  });
+
+  await page.goto(`/session/${sessionId}`);
+  await daemon.sse.waitForConnection(sessionId, { timeout: 30_000 });
+  await daemon.sendEvent(
+    replayCompleteEvent({ sessionId, replayedCount: events.length }),
+  );
+
+  const rail = page.locator('[data-global-turn-navigation]');
+  await expect(rail).toBeVisible();
+
+  const measureRenderedLines = (element: HTMLElement) => {
+    const range = document.createRange();
+    const lines: string[] = [];
+    let currentY: number | null = null;
+    let currentText = '';
+    const walk = (node: Node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const text = node.textContent ?? '';
+        for (let i = 0; i < text.length; i++) {
+          range.setStart(node, i);
+          range.setEnd(node, i + 1);
+          const rect = range.getBoundingClientRect();
+          const y = Math.round(rect.top);
+          if (currentY === null) currentY = y;
+          if (Math.abs(y - currentY) > 3) {
+            lines.push(currentText);
+            currentText = text[i]!;
+            currentY = y;
+          } else {
+            currentText += text[i]!;
+          }
+        }
+      } else {
+        for (const child of node.childNodes) walk(child);
+      }
+    };
+    walk(element);
+    if (currentText) lines.push(currentText);
+    return {
+      lines,
+      textContent: element.textContent,
+      scrollWidth: element.scrollWidth,
+      clientWidth: element.clientWidth,
+    };
+  };
+
+  await rail.locator(`[data-turn-ordinal="${cjkOrdinal}"]`).hover();
+  const cjkPreview = page.getByRole('dialog', { name: cjkPathLabel });
+  await expect(cjkPreview).toBeVisible();
+  const cjkTitleSpan = cjkPreview.locator(
+    'button:not([aria-label="Bookmark"]) > span',
+  );
+  const cjkResult = await cjkTitleSpan.evaluate(measureRenderedLines);
+  expect(cjkResult.textContent).toBe(cjkPathLabel);
+  expect(cjkResult.scrollWidth).toBeLessThanOrEqual(cjkResult.clientWidth + 1);
+  expect(cjkResult.lines.length).toBeGreaterThanOrEqual(2);
+  expect(cjkResult.lines[0]).toMatch(/^读取"\/mnt\/workspace\//);
+
+  await rail.locator(`[data-turn-ordinal="${englishOrdinal}"]`).hover();
+  const englishPreview = page.getByRole('dialog', { name: englishLabel });
+  await expect(englishPreview).toBeVisible();
+  const englishTitleSpan = englishPreview.locator(
+    'button:not([aria-label="Bookmark"]) > span',
+  );
+  const englishResult = await englishTitleSpan.evaluate(measureRenderedLines);
+  expect(englishResult.textContent).toBe(englishLabel);
+  expect(englishResult.lines.length).toBe(2);
+  expect(englishResult.lines[0]).toMatch(/\s$/);
+});

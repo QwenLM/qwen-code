@@ -30,6 +30,7 @@ import { ArenaSelectDialog } from './arena/ArenaSelectDialog.js';
 import { ArenaStopDialog } from './arena/ArenaStopDialog.js';
 import { ArenaStatusDialog } from './arena/ArenaStatusDialog.js';
 import { ApprovalModeDialog } from './ApprovalModeDialog.js';
+import { getEffortDisplay } from '../commands/effort-utils.js';
 import { EffortDialog } from './EffortDialog.js';
 import { OutputStyleDialog } from './OutputStyleDialog.js';
 import { theme } from '../semantic-colors.js';
@@ -67,7 +68,6 @@ import { isStatusLineDialogActive } from '../status-line-dialog-active.js';
 import {
   getConfiguredModelReasoning,
   getThinkingStrengthForConfig,
-  getReasoningEffortForDisplay,
 } from '../../acp-integration/model-configuration.js';
 
 interface DialogManagerProps {
@@ -393,7 +393,7 @@ export const DialogManager = ({
     return (
       <Box flexDirection="column">
         <EffortDialog
-          currentEffort={getReasoningEffortForDisplay(config)}
+          {...getEffortDisplay(config)}
           reasoning={getConfiguredModelReasoning(config)}
           thinkingStrength={getThinkingStrengthForConfig(config)}
           onSelect={uiActions.handleEffortSelect}

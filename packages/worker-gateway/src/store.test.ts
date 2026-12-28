@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computeExternalStorageRef, sha256Hex } from './crypto-utils.js';
 import { SqliteGatewayStore } from './store.js';
 
@@ -248,6 +248,30 @@ describe('SqliteGatewayStore', () => {
       expect(reopenedLease?.storageRef).toBe(storageRef);
     } finally {
       store2.close();
+    }
+  });
+
+  it('does not create filesystem parents for SQLite file: URIs', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-gateway-store-'));
+    tempDirs.push(dir);
+    const mkdirSpy = vi.spyOn(fs, 'mkdirSync');
+    try {
+      const store = new SqliteGatewayStore(
+        `file:${path.join(dir, 'virtual-parent', 'db.sqlite')}?mo%64e=%6Demory#ignored`,
+      );
+      try {
+        expect(store.countActivePendingPairings(0)).toBe(0);
+      } finally {
+        store.close();
+      }
+      expect(mkdirSpy).not.toHaveBeenCalled();
+
+      const nested = path.join(dir, 'created-parent', 'gateway.db');
+      const diskStore = new SqliteGatewayStore(nested);
+      diskStore.close();
+      expect(fs.existsSync(path.dirname(nested))).toBe(true);
+    } finally {
+      mkdirSpy.mockRestore();
     }
   });
 });

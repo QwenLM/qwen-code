@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState, type ComponentProps } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from 'react';
 import { BookmarkIcon } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { Button } from './ui/button';
@@ -12,6 +18,65 @@ import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 import styles from './MessageList.module.css';
 import bookmarkStyles from './TurnBookmarks.module.css';
+
+const CJK_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const PATH_BREAK_RE = /:\/\/|[/\\]+/g;
+const LONG_TOKEN_BREAK_RE =
+  /:\/\/|[/\\]+|[_?&=]|:(?=\S)|(?<=[A-Za-z0-9_])\.(?=[A-Za-z_])/g;
+const NON_CJK_RUN_RE =
+  /([^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+)/gu;
+const LONG_TOKEN_MIN_LENGTH = 20;
+
+function formatBreakablePreviewText(text: string): ReactNode {
+  const nodes: ReactNode[] = [];
+  let key = 0;
+  let lastIndex = 0;
+
+  const pushBreakable = (segment: string, pattern: RegExp) => {
+    let segmentLast = 0;
+    for (const match of segment.matchAll(pattern)) {
+      const end = match.index + match[0].length;
+      if (end >= segment.length) break;
+      nodes.push(segment.slice(segmentLast, end));
+      nodes.push(<wbr key={key++} />);
+      segmentLast = end;
+    }
+    if (segmentLast < segment.length) {
+      nodes.push(segment.slice(segmentLast));
+    }
+  };
+
+  for (const match of text.matchAll(NON_CJK_RUN_RE)) {
+    const start = match.index;
+    const run = match[0];
+    if (start > lastIndex) {
+      nodes.push(text.slice(lastIndex, start));
+    }
+    // Straight quotes (UAX #14 class QU) glue onto a preceding CJK character,
+    // causing Chromium to split a CJK word before the quote when a long
+    // quoted token cannot fit on the same line.
+    if (
+      start > 0 &&
+      CJK_CHAR_RE.test(text[start - 1]!) &&
+      (run[0] === '"' || run[0] === "'") &&
+      run.length > 1 &&
+      /[A-Za-z0-9/\\.~_$-]/.test(run[1]!)
+    ) {
+      nodes.push(<wbr key={key++} />);
+    }
+    pushBreakable(
+      run,
+      run.length >= LONG_TOKEN_MIN_LENGTH ? LONG_TOKEN_BREAK_RE : PATH_BREAK_RE,
+    );
+    lastIndex = start + run.length;
+  }
+
+  if (lastIndex === 0) return text;
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex));
+  }
+  return key === 0 ? text : nodes;
+}
 
 export function TurnMarker({
   ordinal,
@@ -42,9 +107,10 @@ export function TurnMarker({
 
   const side = isRtl ? 'left' : 'right';
   const sideOffset = 36 - triggerWidth;
+  const labelContent = formatBreakablePreviewText(label);
   const detailContent = detail && (
-    <span className="line-clamp-3 text-[13px] leading-relaxed text-muted-foreground">
-      {detail}
+    <span className="line-clamp-3 min-w-0 text-[13px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+      {formatBreakablePreviewText(detail)}
     </span>
   );
   const triggerProps = {
@@ -73,7 +139,9 @@ export function TurnMarker({
           collisionPadding={12}
           className={`${styles.sessionTimelinePreview} !animate-none max-w-none ring-0 [&_[data-slot=tooltip-arrow]]:hidden!`}
         >
-          <span className="line-clamp-2 text-sm font-semibold">{label}</span>
+          <span className="line-clamp-2 min-w-0 text-sm font-semibold [overflow-wrap:anywhere]">
+            {labelContent}
+          </span>
           {detailContent}
         </TooltipContent>
       </Tooltip>
@@ -143,10 +211,12 @@ export function TurnMarker({
         <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
-            className="line-clamp-2 min-w-0 flex-1 rounded-sm text-start text-sm font-semibold focus-visible:outline-2 focus-visible:outline-ring"
+            className="min-w-0 flex-1 rounded-sm text-start text-sm font-semibold focus-visible:outline-2 focus-visible:outline-ring"
             onClick={select}
           >
-            {label}
+            <span className="line-clamp-2 [overflow-wrap:anywhere]">
+              {labelContent}
+            </span>
           </button>
           <Button
             ref={bookmarkButton}

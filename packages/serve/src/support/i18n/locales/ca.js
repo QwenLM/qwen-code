@@ -7,6 +7,30 @@
 // Traduccions en català per al CLI de Qwen Code per Jordi Mas i Hernàndez <jmas@softcatala.org>
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    'En mode automàtic, llegir fora de l’espai de treball requereix aprovació manual.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    'En mode automàtic, escriure fora de l’espai de treball requereix aprovació manual.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    'En mode automàtic, executar ordres fora de l’espai de treball requereix aprovació manual.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    'En mode automàtic, reescriure un commit requereix aprovació manual.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    'El mode automàtic ja ha blocat aquesta mateixa acció. Reviseu-la manualment.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    'El mode automàtic ha arribat al límit de denegacions consecutives per a aquesta acció{{detail}}. Reviseu-la manualment.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    'El mode automàtic ha arribat al límit de denegacions de la sessió{{detail}}. Reviseu l’acció manualment.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    'El mode automàtic no ha pogut classificar diverses accions consecutives. Reviseu aquesta acció manualment.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    'El mode automàtic no ha pogut classificar aquesta acció{{detail}}. Reviseu-la manualment. Per continuar sense el classificador, es recomana canviar al mode predeterminat.',
+  'Media upload failed. No video generation request was sent.':
+    'No s’ha pogut pujar el fitxer multimèdia. No s’ha enviat cap sol·licitud de generació de vídeo.',
+  'Video submission timed out.':
+    'S’ha esgotat el temps d’espera de l’enviament del vídeo.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'Resposta JSON no vàlida. Comprova l’URL base i el protocol de vídeo.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     'S’ha exhaurit la quota o el saldo del servei de vídeo. Comproveu els crèdits i la facturació.',
   'Reopen this session to resume tracking.':
@@ -1846,6 +1870,9 @@ export default {
   'Background agent needs approval': "L'agent en segon pla necessita aprovació",
   'Approve or deny the request above': 'Aprova o denega la sol·licitud de dalt',
   'from nested agent': "de l'agent imbricat",
+  'Requested by {{agent}}': 'Sol·licitat per {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" necessita la teva aprovació. Envia o esborra el text per respondre.',
   Running: 'En execució',
   Pausing: 'Pausant',
   Paused: 'En pausa',
@@ -2391,6 +2418,8 @@ export default {
     'No es poden marcar com a preferits els MCP servers proporcionats per una extensió.',
   'User level': "Nivell d'usuari",
   'Project level': 'Nivell de projecte',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'El text del porta-retalls supera el límit de {{limit}} MiB. Proveu d’enganxar menys text.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     "L'enganxament d'imatges del porta-retalls no està disponible perquè no s'ha pogut carregar el mòdul natiu del porta-retalls. Reinstal·leu Qwen Code o useu el mètode d'instal·lació per npm.",
   ' · {{marketplace}} (Tab to clear)': ' · {{marketplace}} (Tab per netejar)',
@@ -2595,6 +2624,7 @@ export default {
   'toolDisplayName.ReadMcpResource': 'Llegeix recurs MCP',
   'toolDisplayName.McpEvents': 'Consulta esdeveniments MCP',
   'toolDisplayName.SubscribeMcpEvent': 'Subscriu-te a un esdeveniment MCP',
+  'toolDisplayName.GetContextRemaining': 'Consulta el context restant',
 
   // ============================================================================
   // Ordres noves i noves cadenes

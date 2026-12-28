@@ -118,11 +118,17 @@ describe('ManagedExtensionRuntime', () => {
     await original.prepare('root', input);
     await original.activate('root', input.operationId);
     const restarted = new ManagedExtensionRuntime(deps);
+    expect(
+      await restarted.operationStatus('root', input.operationId),
+    ).toMatchObject({ state: 'prepared', revision: 1 });
     await expect(restarted.activate('root', input.operationId)).rejects.toThrow(
       'reprepare',
     );
     await restarted.prepare('root', input);
     await restarted.activate('root', input.operationId);
+    expect(
+      await restarted.operationStatus('root', input.operationId),
+    ).toMatchObject({ state: 'active', revision: 1 });
     expect(deps.drain).toHaveBeenCalledTimes(1);
     expect(deps.install).toHaveBeenCalledTimes(2);
   });
@@ -678,6 +684,45 @@ describe('content-only component degradation', () => {
       'identity conflicts',
     );
   });
+
+  it.each([true, false])(
+    'reports workflows as degraded and re-prepares the same view (stage: %s)',
+    async (staged) => {
+      const deps: ManagedExtensionRuntimeDependencies = {
+        ...dependencies(),
+        ...(staged
+          ? {
+              stage: vi.fn(async () => ({ mcpServers: [], hookCatalog: null })),
+            }
+          : {}),
+      };
+      vi.mocked(deps.compile).mockResolvedValue({
+        ...contributionsWith({ hooks: { PostToolUse: hookGroups } }),
+        workflows: true,
+      });
+      const runtime = new ManagedExtensionRuntime(deps);
+      const archive = await packageArchive('workflows');
+      await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+      const input = {
+        ...command(),
+        extensions: [
+          {
+            extensionId: 'workflows',
+            packageRevision: 1,
+            packageDigest: archive.digest,
+          },
+        ],
+      };
+      const prepared = await runtime.prepare('a', input);
+      expect(prepared.packages[0]).toMatchObject({
+        degradedComponents: staged ? ['workflows'] : ['hooks', 'workflows'],
+        contributions: { skills: [skill] },
+      });
+      await runtime.activate('a', input.operationId);
+      const restarted = new ManagedExtensionRuntime(deps);
+      expect(await restarted.prepare('a', input)).toEqual(prepared);
+    },
+  );
 
   it('degrades process components before profile admission on the mcp profile', async () => {
     const deps = dependencies();

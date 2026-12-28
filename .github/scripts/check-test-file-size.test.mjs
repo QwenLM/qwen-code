@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import {
   BYPASS_LABEL,
+  EXEMPT_PACKAGE_PREFIXES,
   HARD_LIMIT_LINES,
   HARD_MAX_NET_GROWTH,
   SOFT_LIMIT_LINES,
@@ -40,6 +41,8 @@ test('isTrackedTestFile matches test and spec files across packages and scripts'
     'packages/channels/base/src/ChannelBase.test.ts',
     'packages/web-shell/client/App.test.tsx',
     'packages/sdk-typescript/test/unit/DaemonClient.spec.ts',
+    'packages/qwen-extra/src/index.test.ts',
+    'packages/harness-extra/src/index.test.ts',
     'integration-tests/cli/smoke.test.ts',
     'scripts/tests/ts-file-size-ratchet.test.js',
     '.github/scripts/check-test-file-size.test.mjs',
@@ -55,10 +58,18 @@ test('isTrackedTestFile matches test and spec files across packages and scripts'
     'packages/cli/node_modules/pkg/foo.test.js',
     'packages/cli/src/foo.generated.ts',
     'packages/cli/src/foo.test.d.ts',
+    'packages/harness/cli/src/acp/acpServer.hooks.test.ts',
+    'packages\\harness\\cli\\src\\acp\\acpServer.spec.ts',
+    'packages/qwen/e2e/serve.e2e.test.ts',
+    'packages\\qwen\\src\\acp\\daemon.test.ts',
     'README.md',
   ]) {
     assert.equal(isTrackedTestFile(path), false, path);
   }
+  assert.deepEqual(EXEMPT_PACKAGE_PREFIXES, [
+    'packages/harness/',
+    'packages/qwen/',
+  ]);
 });
 
 test('countLogicalLines handles empty, trailing-newline, and non-terminated content', () => {
@@ -164,6 +175,21 @@ test('evaluateTestFileSizes enforces green, yellow, and red zones accurately', (
       status: 'M',
       headLines: HARD_LIMIT_LINES + 15,
       added: HARD_MAX_NET_GROWTH + 5,
+      deleted: 0,
+    },
+    // Ignored: exempt packages/harness and packages/qwen test files
+    {
+      path: 'packages/harness/cli/src/acp/acpServer.test.ts',
+      status: 'A',
+      headLines: 5000,
+      added: 5000,
+      deleted: 0,
+    },
+    {
+      path: 'packages/qwen/e2e/serve.e2e.test.ts',
+      status: 'A',
+      headLines: 3000,
+      added: 3000,
       deleted: 0,
     },
     // Ignored: deleted test file and non-test production file

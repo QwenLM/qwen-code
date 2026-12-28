@@ -46,7 +46,9 @@ import type {
   AgentHooks,
 } from '../agents/runtime/agent-events.js';
 import type { Config, MCPServerConfig } from '../config/config.js';
+import { ConditionalRulesRegistry } from '../config/rulesDiscovery.js';
 import { APPROVAL_MODES, deriveConfig } from '../config/config.js';
+import { exposeAgentMcpServers } from '../config/config-agent-mcp.js';
 import type { HookDefinition, HookEventName } from '../hooks/types.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
 import type { ReasoningEffort } from '../core/reasoning-effort.js';
@@ -938,6 +940,8 @@ export class SubagentManager {
       taskName?: string;
       /** Stable id used to keep one invocation grouped across resume. */
       subagentId?: string;
+      /** Intact reminders from this agent's restored tool results. */
+      ruleReminders?: string[];
     },
   ): Promise<{ subagent: SubagentExecutor; dispose: () => Promise<void> }> {
     const hookSessionId = runtimeContext.getSessionId();
@@ -1191,6 +1195,11 @@ export class SubagentManager {
       disposeSubagentRegistry = cleanup;
 
       try {
+        if (options?.ruleReminders?.length) {
+          subagentContext
+            .getConditionalRulesRegistry()
+            ?.restoreReminders(options.ruleReminders);
+        }
         const subagentId =
           options?.subagentId ??
           `${config.name}-${randomUUID().replace(/-/g, '').slice(0, 8)}`;
@@ -1307,8 +1316,20 @@ export class SubagentManager {
      */
     cleanup?: () => Promise<void>;
   }> {
+    // A reminder is delivered only to the reading agent. Keep its dedup state
+    // local, but follow registry replacements on /memory refresh.
+    let sourceRules: ConditionalRulesRegistry | undefined;
+    let localRules: ConditionalRulesRegistry | undefined;
     const subagentContext = deriveConfig(runtimeContext, {
       getPlanExecutionMode: () => runtimeContext.getPlanExecutionMode?.(),
+      getConditionalRulesRegistry: () => {
+        const current = runtimeContext.getConditionalRulesRegistry();
+        if (current !== sourceRules) {
+          sourceRules = current;
+          localRules = current && new ConditionalRulesRegistry(current);
+        }
+        return localRules;
+      },
     });
 
     // Session Workflow plan-revision state is session-global on the base
@@ -1350,6 +1371,11 @@ export class SubagentManager {
         `Skipping per-agent MCP servers for subagent "${config.name}": safe mode disables agent-declared MCP servers`,
       );
     }
+    exposeAgentMcpServers(
+      subagentContext,
+      runtimeContext,
+      (config.mcpServers ?? {}) as Record<string, MCPServerConfig>,
+    );
     if (hasAgentMcpServers) {
       const sessionServers = runtimeContext.getMcpServers() ?? {};
       // Cast: per-frontmatter specs share the same record-of-records shape as

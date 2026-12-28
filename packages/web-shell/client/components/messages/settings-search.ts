@@ -7,7 +7,10 @@
 import { isUserOnlySetting } from './settings-scope-policy';
 import type { DaemonSettingDescriptor } from '@qwen-code/web-shell/daemon-react-sdk';
 import { WEB_SHELL_LANGUAGES, languageLabel } from '../../i18n';
-import { OUTPUT_LANGUAGE_SETTING_KEY } from '../../settings';
+import {
+  DICTATION_SETTINGS,
+  OUTPUT_LANGUAGE_SETTING_KEY,
+} from '../../settings';
 import {
   LANGUAGE_SETTING_KEY,
   THEME_SETTING_KEY,
@@ -17,6 +20,7 @@ import {
 export type SettingsScope = 'workspace' | 'user';
 export type LocalSettingKey =
   | 'chatWidth'
+  | 'chatNoiseMode'
   | 'fontSize'
   | 'appearance'
   | 'careMode'
@@ -91,6 +95,12 @@ export function isSettingVisibleInScope(
   scope: SettingsScope,
   workspaceSettingsWritable: boolean,
 ): boolean {
+  if (DICTATION_SETTINGS.has(setting.key)) {
+    return (
+      (scope === 'user' || workspaceSettingsWritable) &&
+      isSettingWritableInScope(setting, scope)
+    );
+  }
   if (
     setting.key === 'serve.newSessionModel' ||
     setting.key === 'serve.subSessionModel' ||
@@ -195,6 +205,7 @@ export function matchesLocalSettingQuery(
   localKey: LocalSettingKey,
   normalizedQuery: string,
   t: TranslateFn,
+  localAppearance = true,
 ): boolean {
   if (!normalizedQuery) return true;
   if (localKey === 'appearance') {
@@ -205,16 +216,23 @@ export function matchesLocalSettingQuery(
       'theme',
       'accent',
       'font',
+      ...(localAppearance ? ['mobileBrandName', 'mobileBrandNameHint'] : []),
       'background',
       'foreground',
       'advanced',
       'reset',
-    ].some(
-      (key) =>
-        t('appearance.' + key)
-          .toLowerCase()
-          .includes(normalizedQuery) || key.includes(normalizedQuery),
-    );
+    ].some((key) => {
+      const label = t('appearance.' + key).toLowerCase();
+      const normalizedKey = key.toLowerCase();
+      const spacedKey = key
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .toLowerCase();
+      return (
+        label.includes(normalizedQuery) ||
+        normalizedKey.includes(normalizedQuery) ||
+        spacedKey.includes(normalizedQuery)
+      );
+    });
   }
   if (localKey === 'careMode') {
     const terms = [
@@ -248,6 +266,24 @@ export function matchesLocalSettingQuery(
       t('settings.description.ui.chatWidth'),
       t('settings.option.ui.chatWidth.1000'),
       t('settings.option.ui.chatWidth.wide'),
+    ];
+    return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
+  }
+  if (localKey === 'chatNoiseMode') {
+    const terms = [
+      'ui.chatNoiseMode',
+      'tool calls',
+      'hide successful',
+      'hide all',
+      'zen',
+      '降噪',
+      '禅模式',
+      t('settings.label.ui.chatNoiseMode'),
+      t('settings.description.ui.chatNoiseMode'),
+      t('settings.option.ui.chatNoiseMode.showAll'),
+      t('settings.option.ui.chatNoiseMode.hideSuccessful'),
+      t('settings.option.ui.chatNoiseMode.hideAll'),
+      t('settings.option.ui.chatNoiseMode.zen'),
     ];
     return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
   }
@@ -467,6 +503,23 @@ export function matchesSectionCardQuery(
     t('settings.localControl.title'),
     t('settings.localControl.description'),
     t('settings.scope.daemon'),
+  ];
+  return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
+}
+
+export function matchesCodexDiagnosticsQuery(
+  normalizedQuery: string,
+  t: TranslateFn,
+): boolean {
+  if (!normalizedQuery) return false;
+  const terms = [
+    'codex',
+    'codex cli',
+    'codexdiagnostics',
+    'test connection',
+    t('codexDiagnostics.title'),
+    t('codexDiagnostics.description'),
+    t('codexDiagnostics.test'),
   ];
   return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
 }

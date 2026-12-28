@@ -480,6 +480,11 @@ export async function runHostedHarnessTextTurn(input: {
   >;
   hooks?: HostedHookSession;
   modelScope?: ManagedHookModelScope;
+  /**
+   * Runs between saved tool results and the next model request, where nothing
+   * is in flight. It never returns once another Harness owns the Turn.
+   */
+  stepBoundary?: () => Promise<void>;
   toolTurn?: Pick<
     HostedWorkspaceToolTurn,
     'execute' | 'consumeResults' | 'declarations'
@@ -493,6 +498,7 @@ export async function runHostedHarnessTextTurn(input: {
         | 'hookStopReason'
         | 'setModelRound'
         | 'setToolOutputBudget'
+        | 'toolResultReference'
         | 'setTelemetryConfig'
         | 'capturesChildModelRoute'
         | 'setChildModelRoute'
@@ -567,6 +573,9 @@ export async function runHostedHarnessTextTurn(input: {
       lspDisabled: true,
       // Workspace tools come from the Turn; local ones were built only to be dropped.
       localToolsDisabled: true,
+      toolOutputReferenceResolver: (entry) =>
+        input.toolTurn?.toolResultReference?.(entry) ??
+        Promise.resolve(undefined),
       // Text is published in windows, so it need not be read chunk by chunk.
       streamReadBatching: true,
       // No suggestion, speculation or memory extraction reads the saved copy.
@@ -1409,6 +1418,10 @@ async function runPreparedHostedHarnessTextTurn(
       }
       if (maxRounds > 0 && round >= maxRounds)
         throw new HostedModelRoundLimitError();
+      if (pendingToolResults && !guidanceRequest) {
+        await input.stepBoundary?.();
+        input.signal.throwIfAborted();
+      }
       // The end-of-round claim just ran; the next one follows this request.
       if (!guidanceRequest) await drainUserMessages(true);
       seededResumeTokens = false;

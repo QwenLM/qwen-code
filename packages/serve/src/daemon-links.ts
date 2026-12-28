@@ -13,6 +13,7 @@ import {
   DAEMON_LINK_LABEL,
   withDaemonLinkFileLock,
 } from './daemon-link-grants.js';
+import { resolveDaemonDiscoveryDir } from './daemon-discovery.js';
 import { isLoopbackBind } from './loopback-binds.js';
 
 /**
@@ -31,6 +32,14 @@ export interface DaemonLink {
 interface LinksFile {
   schemaVersion: 1;
   links: DaemonLink[];
+}
+
+export function sessionTransferLinksPath(): string {
+  return path.join(
+    resolveDaemonDiscoveryDir(),
+    'session-transfers',
+    'links.json',
+  );
 }
 
 export function daemonLinksPath(): string {
@@ -67,7 +76,7 @@ export function daemonLinkUrl(
     link.allowHttp !== true
   ) {
     throw new Error(
-      'The link URL must use HTTPS outside loopback. For a trusted network only, add the link with --allow-http.',
+      'The link URL must use HTTPS outside loopback. Only sub-session links on trusted networks can use --allow-http.',
     );
   }
   return url;

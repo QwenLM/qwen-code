@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -9,6 +10,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -66,8 +68,12 @@ final class WorkspaceOperations {
         if (storage != null) {
             var aliases = jdbc.queryForList("SELECT storage_kind FROM ma_storage WHERE tenant_id = ? AND storage_id = ?", String.class,
                     tenant, storage);
-            if (aliases.size() == 1 && "LOCAL".equals(aliases.getFirst())) {
-                physical = LocalStorageOwners.key(jdbc, tenant, storage);
+            if (aliases.size() == 1 && List.of("LOCAL", "SSH_LOCAL").contains(aliases.getFirst())) {
+                physical = "LOCAL".equals(aliases.getFirst())
+                        ? LocalStorageOwners.key(jdbc, tenant, storage)
+                        : WorkspaceStorageKeys.storageKey(jdbc, tenant, storage,
+                                TransactionSynchronizationManager.isActualTransactionActive()
+                                        ? JdbcLockClauses.LockMode.UPDATE : JdbcLockClauses.LockMode.NONE);
                 if (kind == Kind.CHILD_WORKSPACE || kind == Kind.SESSION_WORKTREE) {
                     WorkspaceMigrationAdmission.requireOpen(jdbc, tenant, storage);
                 }

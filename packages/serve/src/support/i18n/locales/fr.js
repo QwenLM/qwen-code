@@ -7,6 +7,29 @@
 // Traductions françaises pour Qwen Code CLI
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    'En mode automatique, toute lecture hors de l’espace de travail nécessite une approbation manuelle.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    'En mode automatique, toute écriture hors de l’espace de travail nécessite une approbation manuelle.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    'En mode automatique, les commandes exécutées hors de l’espace de travail nécessitent une approbation manuelle.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    'En mode automatique, la réécriture d’un commit nécessite une approbation manuelle.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    'Le mode automatique a déjà bloqué cette même action. Vérifiez-la manuellement.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    'Le mode automatique a atteint la limite de refus consécutifs pour cette action{{detail}}. Vérifiez-la manuellement.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    'Le mode automatique a atteint la limite de refus pour cette session{{detail}}. Vérifiez l’action manuellement.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    'Le mode automatique n’a pas pu classer plusieurs actions consécutives. Vérifiez cette action manuellement.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    'Le mode automatique n’a pas pu classer cette action{{detail}}. Vérifiez-la manuellement. Pour continuer sans le classificateur, nous vous recommandons de passer au mode par défaut.',
+  'Media upload failed. No video generation request was sent.':
+    'Échec du téléversement du média. Aucune demande de génération vidéo n’a été envoyée.',
+  'Video submission timed out.': 'Le délai d’envoi de la vidéo a expiré.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'Réponse JSON non valide. Vérifiez l’URL de base et le protocole vidéo.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     'Quota ou solde du service vidéo épuisé. Vérifiez vos crédits et votre facturation.',
   'Reopen this session to resume tracking.':
@@ -352,6 +375,8 @@ export default {
     'Impossible de revenir à un tour qui a été compressé. Essayez un tour plus récent.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     "Impossible de ramener la conversation à ce tour : il ne correspond plus à l'historique du modèle (par exemple après une nouvelle tentative). Essayez un tour plus récent.",
+  '{{count}} file changed': '{{count}} fichier modifié',
+  '{{count}} files changed': '{{count}} fichiers modifiés',
   'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
     'Restauration de {{files}} impossible en toute sécurité. Les fichiers ont changé ou leur historique est incomplet.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
@@ -1824,6 +1849,9 @@ export default {
   'Background agent needs approval':
     "L'agent en arrière-plan nécessite une approbation",
   'from nested agent': "de l'agent imbriqué",
+  'Requested by {{agent}}': 'Demandé par {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" a besoin de votre approbation. Envoyez ou effacez votre saisie pour répondre.',
   'Approve or deny the request above':
     'Approuvez ou refusez la demande ci-dessus',
   Running: 'En cours',
@@ -2256,6 +2284,8 @@ export default {
     "La porte du planificateur n'a pas vu l'horodatage de ce dream ; le prochain cycle de dream peut se relancer plus tôt que d'habitude.",
   '% used': '% utilisé',
   '% context used': '% de contexte utilisé',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'Le texte du presse-papiers dépasse la limite de {{limit}} MiB. Essayez de coller moins de texte.',
   'Context exceeds limit! Use /compress or /clear to reduce.':
     'Le contexte dépasse la limite ! Utilisez /compress ou /clear pour le réduire.',
   // === History collapse/expand commands ===

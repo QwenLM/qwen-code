@@ -251,10 +251,24 @@ public final class WorkspaceAttachmentAuthorizer {
         if (grant.verdict() != 2) {
             throw WorkspaceExecutionStore.unavailable();
         }
+        if (joinExternalActor) {
+            List<String> owners = jdbc.queryForList(
+                    "SELECT COALESCE(owner_actor_key, creator_actor_key) FROM ma_session"
+                            + " WHERE tenant_id = ? AND session_id = ?",
+                    String.class, session.tenantId(), session.sessionId());
+            if (owners.size() != 1
+                    || !ExternalPrivateWorkspaceGuard.admitsStorage(
+                            jdbc, session.tenantId(), owners.getFirst(), binding.getStorageId())) {
+                throw WorkspaceExecutionStore.unavailable();
+            }
+        }
     }
 
     void authorizeExternalWorkspace(String tenantId, String workspaceId,
             long workspaceGeneration, String actorId) {
+        if (!ExternalPrivateWorkspaceGuard.admitsStorage(jdbc, tenantId, actorId, workspaceId)) {
+            throw unavailable();
+        }
         List<Boolean> grants = jdbc.query("SELECT r.tenant_id, r.workspace_id, r.workspace_generation,"
                 + " r.storage_id, r.config_ref, r.policy_ref, r.state, r.workspace_kind,"
                 + " s.storage_kind, s.registration_state, a.role"

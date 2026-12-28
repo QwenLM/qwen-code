@@ -489,6 +489,9 @@ export function useSyncWelcomePolicyModel(input: {
     isWelcomeDraft && policyModelId ? policyModelId : connection.currentModel;
   const prevConnectionModelRef = useRef(effectiveConnectionModel);
   const prevWelcomePolicyModelRef = useRef(policyModelId);
+  const draft = subscriptionDraftModelRef.current;
+  const staleDraft =
+    draft && draft.sourceVersion !== composerSourceVersionRef.current;
   useLayoutEffect(() => {
     const policyCleared =
       prevWelcomePolicyModelRef.current !== undefined &&
@@ -516,8 +519,10 @@ export function useSyncWelcomePolicyModel(input: {
     if (!connection.sessionId && explicitWelcomeSelection.current) {
       return;
     }
+    if (staleDraft) subscriptionDraftModelRef.current = undefined;
     setCurrentModel((prev) => (wasLateHydration && prev ? prev : (next ?? '')));
   }, [
+    staleDraft,
     effectiveConnectionModel,
     policyModelId,
     agentDefaultModelId,

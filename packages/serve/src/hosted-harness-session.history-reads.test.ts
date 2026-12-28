@@ -13,6 +13,13 @@ import {
   useHostedTextSession,
 } from './hosted-harness-session.test-helper.js';
 import { capturedWakeSession } from './hosted-harness-session-wake.test-helper.js';
+import {
+  attemptedPendingWakeInput,
+  firstPendingWakeInput,
+  pickWakeInputs,
+  readHostedClassifierUserText,
+} from './hosted-harness-session/wake-recovery.js';
+import type { HostedSession } from './hosted-harness-session/session-state.js';
 import { createHash, randomUUID } from 'node:crypto';
 import supertest from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
@@ -22,7 +29,7 @@ describe('Hosted Harness session history reads', () => {
 
   // A whole-log read decodes all compressed history, so its cost per Turn
   // would grow with the Session. Use `eventOutline` or `findLastEvent`.
-  it('runs a Turn without reading the whole event log', async () => {
+  it('runs a Turn and looks for wakes without reading the whole event log', async () => {
     const server = await app();
     const created = await headers(supertest(server).post('/session'))
       .send({
@@ -54,9 +61,16 @@ describe('Hosted Harness session history reads', () => {
       return promptId;
     };
     await runTurn();
-    const { authority } = capturedWakeSession().managed;
+    const session = capturedWakeSession() as HostedSession;
+    const { authority } = session.managed;
     const range = vi.spyOn(authority, 'eventsInSequenceRange');
     const second = await runTurn();
+    expect(pickWakeInputs(session, Date.now())).toEqual({});
+    expect(firstPendingWakeInput(session)).toBeUndefined();
+    expect(await attemptedPendingWakeInput(session)).toBeUndefined();
+    expect([...(await readHostedClassifierUserText(session)).values()]).toEqual(
+      ['hello', 'hello'],
+    );
     const wholeLogReads = range.mock.calls.filter(([from]) => from <= 1);
     range.mockRestore();
     expect(authority.hasCommittedEvent(`turn:${second}`)).toBe(true);

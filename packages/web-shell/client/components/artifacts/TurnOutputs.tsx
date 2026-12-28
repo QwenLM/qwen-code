@@ -164,6 +164,16 @@ export type TurnOutputOpenRequest = (
       sessionId: string;
       workspaceCwd?: string;
     }
+  | {
+      id: string;
+      kind: 'team';
+      title: string;
+      turnId: string;
+      teamName: string;
+      teamCreatedAt?: number;
+      toolCallId?: string;
+      workspaceCwd?: string;
+    }
 ) & {
   /** Session whose transcript produced this output. */
   sourceSessionId?: string;

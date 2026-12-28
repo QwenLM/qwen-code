@@ -72,6 +72,20 @@ describe('resolveWorkerRole', () => {
     runWorker.mockClear();
     await resolveWorkerRole([
       'managed-runtime-worker',
+      '--container-boot',
+      '/boot.json',
+      '--port',
+      '4096',
+      '--publication-port',
+      '4097',
+    ])!.run();
+    expect(runWorker).toHaveBeenCalledWith('/boot.json', 4096, {
+      publicationPort: 4097,
+    });
+
+    runWorker.mockClear();
+    await resolveWorkerRole([
+      'managed-runtime-worker',
       '--standby',
       '--passthrough-env',
       'CARGO_HOME',

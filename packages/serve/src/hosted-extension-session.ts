@@ -44,6 +44,7 @@ import {
   type HostedMcpCommand,
 } from './hosted-mcp-settings.js';
 import { HostedMcpConflictError } from './hosted-mcp-session.js';
+import { writeStderrLineSafe } from './support/utils/stdioHelpers.js';
 
 export interface HostedExtensionPackage {
   readonly extensionId: string;
@@ -85,6 +86,10 @@ export class HostedExtensionRecoveryRequired extends Error {
 /** All durable facts use the Session's existing config_install chain. */
 export class HostedExtensionSession {
   private history: ManagedConfigInstallRecord[] = [];
+  private worker?: {
+    readonly operationId: string;
+    readonly broker: HostedWorkspaceBroker;
+  };
 
   constructor(
     private readonly session: ManagedSession,
@@ -441,6 +446,48 @@ export class HostedExtensionSession {
           error: { code: 'extension_recovery_required' },
         });
       throw cause;
+    }
+  }
+
+  /**
+   * An External worker can restart in place under the same binding. It then
+   * has this Session's packages on disk but not in memory, where Skill
+   * scripts, MCP and Hooks resolve them. A failure is only logged: the Turn
+   * may not need the worker, and a step that does reports its own error.
+   */
+  async restoreRuntime(onRestarted: () => void): Promise<void> {
+    const record = this.history.findLast((entry) => entry.phase === 'active');
+    if (!record) return;
+    const operationId = record.phaseOperationId;
+    try {
+      if (this.worker?.operationId !== operationId)
+        this.worker = {
+          operationId,
+          broker: await this.runtime(operationId, record.rootSnapshotRef),
+        };
+      const { broker } = this.worker;
+      if (broker.provisionerKind !== 'external-workspace') return;
+      const status = await broker.extensionControl({
+        kind: 'extension-status',
+        operationId,
+      });
+      if (
+        status['state'] === 'active' &&
+        status['revision'] === record.configRevision
+      )
+        return;
+      onRestarted();
+      await this.prepareRuntime(record, broker);
+      await broker.extensionControl({
+        kind: 'extension-activate',
+        operationId,
+        expectedRevision: record.previousConfigRevision,
+        revision: record.configRevision,
+      });
+    } catch (cause) {
+      writeStderrLineSafe(
+        `qwen serve: Hosted extension packages were not restored on the worker: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
     }
   }
 

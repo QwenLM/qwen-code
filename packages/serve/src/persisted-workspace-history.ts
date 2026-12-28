@@ -44,6 +44,7 @@ import {
 export interface HistoryScope {
   skippedRegistrations: ReadonlyMap<string, string>;
   runtimeBaseDir: string;
+  discoveryDir?: string;
 }
 
 export interface PersistedWorkspaceHistory {
@@ -51,6 +52,7 @@ export interface PersistedWorkspaceHistory {
   workspaceId: string;
   workspaceCwd: string;
   sessionRuntimeBaseDir: string;
+  discoveryDir?: string;
   chats: string;
   assertAvailable(): void;
   assertCurrent(sessionId?: string): Promise<HistorySessionFile | undefined>;
@@ -266,6 +268,7 @@ export function createHistoryResolver(
       workspaceId,
       workspaceCwd: cwd,
       sessionRuntimeBaseDir: root,
+      ...(scope.discoveryDir ? { discoveryDir: scope.discoveryDir } : {}),
       chats,
       assertAvailable,
       assertCurrent,

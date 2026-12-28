@@ -73,6 +73,10 @@ import {
 import { compactToolResultDisplayForRecording } from '../utils/toolResultDisplayCompaction.js';
 import { slimToolResultDisplay } from '../utils/tool-result-display-envelope.js';
 import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
+import {
+  REASONING_EFFORT_TIERS,
+  type ReasoningEffort,
+} from '../core/reasoning-effort.js';
 import type { AttributionSnapshot } from './commitAttribution.js';
 import { modPromptTitleKey, tryGenerateSessionTitle } from './sessionTitle.js';
 import {
@@ -145,6 +149,7 @@ import {
   withSessionArchiveWriteLockSync,
   type SessionArchiveReadIdentity,
 } from './session-archive-write-fence.js';
+import { holdHistoryOwner } from './history-ownership.js';
 import {
   SessionTranscriptChangedError,
   SessionWriterLostError,
@@ -892,6 +897,7 @@ export interface SessionModelRecordPayload {
   authType: string;
   baseUrl?: string;
   isRuntime?: boolean;
+  reasoningEffort?: ReasoningEffort | 'none';
 }
 
 export interface SessionWorkflowModeRecordPayload {
@@ -1003,6 +1009,13 @@ export function normalizeSessionModelPayload(
   if (payload.isRuntime) {
     normalized.isRuntime = true;
   }
+  const effort = payload.reasoningEffort;
+  if (
+    effort === 'none' ||
+    (effort && REASONING_EFFORT_TIERS.includes(effort))
+  ) {
+    normalized.reasoningEffort = effort;
+  }
   return normalized;
 }
 
@@ -1014,6 +1027,7 @@ export function sessionModelPayloadsEqual(
     a.modelId === b.modelId &&
     a.authType === b.authType &&
     (a.baseUrl ?? '') === (b.baseUrl ?? '') &&
+    a.reasoningEffort === b.reasoningEffort &&
     Boolean(a.isRuntime) === Boolean(b.isRuntime)
   );
 }
@@ -1370,6 +1384,8 @@ export class ChatRecordingService {
   private prefixBloomNeedsResize = false;
   private rejectedSidecarSignature: string | undefined;
   private legacyArchiveGeneration?: LegacyArchiveGeneration;
+  private releaseHistoryOwner?: () => void;
+  private readonly resumedLegacy: boolean;
   private pendingPromptTitleProjections = 0;
   /** Session identity pinned by `pinSessionIdentity` at rotation time. */
   private pinnedSessionId: string | undefined;
@@ -1507,6 +1523,7 @@ export class ChatRecordingService {
     this.config = config;
     this.writerLeaseRequired = writerLeaseRequired;
     const resumed = config.getResumedSessionData();
+    this.resumedLegacy = !writerLeaseRequired && !!(restoreState || resumed);
     if (!restoreState && !resumed) {
       this.prefixUuidBloom = createPromptUuidBloom(1024);
       this.prefixUuidBloomPath = undefined;
@@ -1518,7 +1535,7 @@ export class ChatRecordingService {
     } else {
       this.state = 'active';
       this.acceptingWrites = true;
-      if (restoreState || resumed) {
+      if (this.resumedLegacy) {
         this.captureLegacyArchiveGeneration(
           restoreState ? undefined : resumed?.archiveReadIdentity,
         );
@@ -1663,15 +1680,40 @@ export class ChatRecordingService {
     }
   }
 
-  private captureLegacyArchiveGeneration(
-    readIdentity?: SessionArchiveReadIdentity,
-  ) {
-    const filePath = path.join(
+  private legacyTranscriptPath(): string {
+    return path.join(
       this.config.storage.getProjectDir(),
       'chats',
       `${this.getSessionId()}.jsonl`,
     );
+  }
+
+  private claimLegacyHistory(filePath: string): void {
+    const { storage } = this.config;
+    const root = storage.getRuntimeBaseDir();
+    const transcript = holdHistoryOwner(root, filePath);
+    // Resuming can look idle until the next append. Keep offline archive
+    // blocked, and block all transfers if the transcript claim failed.
+    const workspace = this.resumedLegacy
+      ? holdHistoryOwner(
+          root,
+          storage.getProjectRoot?.() ?? this.config.getProjectRoot(),
+          transcript ? 'offline' : 'recorder',
+        )
+      : undefined;
+    this.releaseHistoryOwner?.();
+    this.releaseHistoryOwner = () => {
+      workspace?.();
+      transcript?.();
+    };
+  }
+
+  private captureLegacyArchiveGeneration(
+    readIdentity?: SessionArchiveReadIdentity,
+  ) {
+    const filePath = this.legacyTranscriptPath();
     if (this.legacyArchiveGeneration?.filePath !== filePath) {
+      this.claimLegacyHistory(filePath);
       this.legacyArchiveGeneration = {
         filePath,
         value: readIdentity
@@ -3699,6 +3741,8 @@ export class ChatRecordingService {
       }
       this.binding = undefined;
       this.state = 'closed';
+      this.releaseHistoryOwner?.();
+      this.releaseHistoryOwner = undefined;
     } catch (error) {
       if (
         error instanceof SessionWriterLostError ||
@@ -3706,6 +3750,8 @@ export class ChatRecordingService {
       ) {
         this.binding = undefined;
         this.state = 'closed';
+        this.releaseHistoryOwner?.();
+        this.releaseHistoryOwner = undefined;
       } else {
         this.state = 'integrity_failed';
       }
@@ -3870,6 +3916,9 @@ export class ChatRecordingService {
     }
     this.chatsDirEnsured = false;
     this.cwdSidecarKey = undefined;
+    if (this.resumedLegacy && this.releaseHistoryOwner) {
+      this.claimLegacyHistory(this.legacyTranscriptPath());
+    }
     this.cachedConversationFile = undefined;
     this.clearPrefixUuidBloom();
     this.resetExternalRecordIndex();

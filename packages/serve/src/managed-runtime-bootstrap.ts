@@ -19,6 +19,7 @@ import {
 } from './managed-workspace-files.js';
 import {
   inspectWorkspaceUpload,
+  isWorkspaceUploadOperation,
   workspaceUploadRequest,
   workspaceUploadResult,
   writeWorkspaceUpload,
@@ -31,6 +32,11 @@ import {
   type ManagedContextBoot,
   type ManagedContextReady,
 } from './managed-context-envelope.js';
+import {
+  executeSshWorktreeOperation,
+  isSshWorktreeOperation,
+  SshWorktreeError,
+} from './managed/ssh-worktree.js';
 
 const MARKER = '.qwen-managed-storage.json';
 const MAX_BYTES = 64 * 1024;
@@ -803,6 +809,7 @@ async function workspaceUpload(
   await privateDirectory(directory);
   const claimPath = path.join(directory, 'claim.json');
   const receiptPath = path.join(directory, 'receipt.json');
+  const stagedPath = path.join(directory, 'staged.json');
   let claim = await optionalJson(claimPath);
   let started = false;
   if (claim === undefined) {
@@ -862,6 +869,7 @@ async function workspaceUpload(
       expected,
       verifyStorage,
       sessionScope,
+      (identity) => writeSshPrivateJson(stagedPath, identity),
     );
   } else {
     let live = true;
@@ -878,6 +886,9 @@ async function workspaceUpload(
       expected,
       verifyStorage,
       sessionScope,
+      metadata.expectedSha256 === undefined
+        ? undefined
+        : await optionalJson(stagedPath),
     );
   }
   await writeSshPrivateJson(receiptPath, result);
@@ -912,11 +923,18 @@ export async function executeSshBootstrap(
       refuse('Directory is outside the configured roots.');
     if (within(root, stateDirectory) || within(stateDirectory, root))
       refuse('Runtime state and Workspace roots must not overlap.');
+    if (request['files'] !== undefined && request['github'] !== undefined) {
+      refuse('Probe accepts files or github, not both.');
+    }
+    if (
+      request['git'] !== undefined &&
+      (request['files'] !== undefined || request['github'] !== undefined)
+    ) {
+      refuse('Probe accepts only one of files, github or git.');
+    }
     if (request['files'] !== undefined) {
       const fileOperation = object(request['files'])['operation'];
-      const uploading = ['upload', 'upload-status'].includes(
-        String(fileOperation),
-      );
+      const uploading = isWorkspaceUploadOperation(fileOperation);
       const identity =
         request['identity'] === undefined
           ? undefined
@@ -928,8 +946,6 @@ export async function executeSshBootstrap(
       if (identity && !uploading) await verifySshStorage(identity, marker);
       const expected = identity ?? object(request['localRootIdentity']);
       try {
-        if (request['sessionFileScope'] !== undefined && identity)
-          refuse('Session file scopes require local storage.');
         const sessionScope = sessionWorkspaceFileScope(
           request['sessionFileScope'],
           request['cwdRelative'],
@@ -956,6 +972,75 @@ export async function executeSshBootstrap(
             );
         if (identity && !uploading) await verifySshStorage(identity, marker);
         return { qwenVersion: await getServeHost().getVersion(), files };
+      } catch (error) {
+        if (error instanceof WorkspaceFileError)
+          throw new SshBootstrapError(error.code, error.message);
+        throw error;
+      }
+    }
+    if (request['github'] !== undefined || request['git'] !== undefined) {
+      const identity =
+        request['identity'] === undefined
+          ? undefined
+          : identityDocument(request['identity']);
+      const marker = identity
+        ? markerDocument(request['marker'], identity)
+        : undefined;
+      if (identity && identity.root !== root) refuse('Storage root conflicts.');
+      if (identity) await verifySshStorage(identity, marker);
+      const expected = identity ?? object(request['localRootIdentity']);
+      try {
+        const sessionScope = sessionWorkspaceFileScope(
+          request['sessionFileScope'],
+          request['cwdRelative'],
+        );
+        const fileIdentity = {
+          device: text(expected.device),
+          inode: text(expected.inode),
+        };
+        if (request['git'] !== undefined) {
+          const { runManagedWorkspaceGit } = await import(
+            './managed-workspace-git.js'
+          );
+          const { readWorkspaceGit } = await import('./workspace-git-read.js');
+          const git = await runManagedWorkspaceGit(
+            root,
+            text(request['cwdRelative']),
+            request['git'],
+            fileIdentity,
+            sessionScope,
+            readWorkspaceGit,
+          );
+          if (identity) await verifySshStorage(identity, marker);
+          return { qwenVersion: await getServeHost().getVersion(), git };
+        }
+        if (identity) {
+          const operation = object(request['github'])['operation'];
+          if (operation === 'listVerified') {
+            return {
+              qwenVersion: await getServeHost().getVersion(),
+              github: { protocolVersion: 1, kind: 'listUnavailable' },
+            };
+          }
+          if (operation === 'preview' || operation === 'previewChecks') {
+            return {
+              qwenVersion: await getServeHost().getVersion(),
+              github: { protocolVersion: 1, kind: 'previewUnavailable' },
+            };
+          }
+        }
+        const { runManagedWorkspaceGitHub } = await import(
+          './managed-workspace-github.js'
+        );
+        const github = await runManagedWorkspaceGitHub(
+          root,
+          text(request['cwdRelative']),
+          request['github'],
+          fileIdentity,
+          sessionScope,
+        );
+        if (identity) await verifySshStorage(identity, marker);
+        return { qwenVersion: await getServeHost().getVersion(), github };
       } catch (error) {
         if (error instanceof WorkspaceFileError)
           throw new SshBootstrapError(error.code, error.message);
@@ -995,6 +1080,33 @@ export async function executeSshBootstrap(
     await writeSshPrivateJson(path.join(identity.root, MARKER), marker);
     await verifySshStorage(identity, marker);
     return { identity, marker };
+  }
+  if (isSshWorktreeOperation(operation)) {
+    const root = absolute(request['root']);
+    const roots = request['allowedRoots'];
+    if (
+      !Array.isArray(roots) ||
+      roots.length === 0 ||
+      !roots.some((candidate) => within(absolute(candidate), root))
+    )
+      refuse('Directory is outside the configured roots.');
+    if (within(root, stateDirectory) || within(stateDirectory, root))
+      refuse('Runtime state and Workspace roots must not overlap.');
+    const identity = identityDocument(request['identity']);
+    const marker = markerDocument(request['marker'], identity);
+    if (identity.root !== root) refuse('Storage root conflicts.');
+    await verifySshStorage(identity, marker);
+    let result: Record<string, unknown>;
+    try {
+      result = await executeSshWorktreeOperation(operation, root, request);
+    } catch (error) {
+      if (error instanceof SshWorktreeError) {
+        throw new SshBootstrapError(error.code, error.message, error.retryable);
+      }
+      throw error;
+    }
+    await verifySshStorage(identity, marker);
+    return { ...result, qwenVersion: await getServeHost().getVersion() };
   }
   await privateDirectory(stateDirectory);
   if (operation === 'ensure') return ensure(request, nodeId, stateDirectory);
@@ -1107,13 +1219,29 @@ export async function executeSshBootstrap(
   );
 }
 
+declare const __QWEN_GITHUB_IDENTITY_WORKER__: boolean;
+
 export async function runManagedRuntimeBootstrap(
   help = false,
   workspaceFileUpload = false,
 ): Promise<void> {
   if (help) {
     process.stdout.write(
-      `${JSON.stringify({ protocolVersion: 1, capabilities: { workspaceFiles: 1, workspaceFileUpload: 1 } })}\n`,
+      `${JSON.stringify({
+        protocolVersion: 1,
+        capabilities: {
+          workspaceFiles: 1,
+          workspaceFileUpload: 1,
+          workspaceGitHub: 1,
+          workspaceGit: 1,
+          workspaceGitHubCiPreview: 1,
+          workspaceFileSave: 1,
+          ...(typeof __QWEN_GITHUB_IDENTITY_WORKER__ !== 'undefined' &&
+          __QWEN_GITHUB_IDENTITY_WORKER__
+            ? { workspaceGitHubListIdentity: 1, workspaceGitHubListCache: 1 }
+            : {}),
+        },
+      })}\n`,
     );
     return;
   }
@@ -1135,8 +1263,8 @@ export async function runManagedRuntimeBootstrap(
     const files = request['files'];
     const upload =
       files && typeof files === 'object' && !Array.isArray(files)
-        ? ['upload', 'upload-status'].includes(
-            String((files as Record<string, unknown>)['operation']),
+        ? isWorkspaceUploadOperation(
+            (files as Record<string, unknown>)['operation'],
           )
         : false;
     if (

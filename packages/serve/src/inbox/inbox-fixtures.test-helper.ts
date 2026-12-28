@@ -4,11 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, realpath, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BridgeSessionSummary } from '@qwen-code/acp-bridge/bridgeTypes';
-import { vi } from 'vitest';
+import type { Express } from 'express';
+import { onTestFinished, vi } from 'vitest';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import {
@@ -17,6 +19,16 @@ import {
 } from '../workspace-runtime-storage.js';
 import type { InboxPrEvidence, InboxSessionEvidence } from './cluster.js';
 import type { TriageEvent } from './triage.js';
+
+export async function listenForInboxTest(app: Express) {
+  // Bind the same loopback address that Supertest and DaemonClient use.
+  const server = app.listen(0, '127.0.0.1');
+  onTestFinished(() => {
+    server.close();
+  });
+  await once(server, 'listening');
+  return server;
+}
 
 export const gh = (n: number) => `https://github.com/org/repo/pull/${n}`;
 export const sig = () => new AbortController().signal;
@@ -122,7 +134,7 @@ export async function mkColdChats(
   prefix: string,
   o: Parameters<typeof mkRt>[0] = {},
 ) {
-  const base = await mkdtemp(join(tmpdir(), prefix));
+  const base = await realpath(await mkdtemp(join(tmpdir(), prefix)));
   const ws = join(base, 'repo');
   await mkdir(ws, { recursive: true });
   const rt = mkRt({

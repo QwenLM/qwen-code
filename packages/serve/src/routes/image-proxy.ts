@@ -28,10 +28,13 @@ const ALLOWED_IMAGE_TYPES = new Set([
   'image/avif',
 ]);
 const MAX_REDIRECTS = 3;
+const DEFAULT_DISPOSE_TIMEOUT_MS = 5_000;
 
 export interface ImageProxyDeps {
   maxBytes?: number;
   timeoutMs?: number;
+  /** Max wait for active responses to finish before cached agents are force-destroyed. */
+  disposeTimeoutMs?: number;
   env?: Readonly<NodeJS.ProcessEnv>;
 }
 
@@ -155,6 +158,7 @@ export function registerImageProxyRoutes(
 ): () => Promise<void> {
   const maxBytes = deps.maxBytes ?? 10 * 1024 * 1024;
   const timeoutMs = deps.timeoutMs ?? 10_000;
+  const disposeTimeoutMs = deps.disposeTimeoutMs ?? DEFAULT_DISPOSE_TIMEOUT_MS;
   const env = deps.env ?? process.env;
   const proxyAgents = new Map<string, CachedProxyAgent>();
   let closed = false;
@@ -395,7 +399,17 @@ export function registerImageProxyRoutes(
         entries.map(async (entry) => {
           if (entry.active > 0) {
             await new Promise<void>((resolve) => {
-              entry.onIdleAfterClose = resolve;
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              const settle = () => {
+                if (timer !== undefined) {
+                  clearTimeout(timer);
+                  timer = undefined;
+                }
+                entry.onIdleAfterClose = undefined;
+                resolve();
+              };
+              entry.onIdleAfterClose = settle;
+              timer = setTimeout(settle, disposeTimeoutMs);
             });
           }
           await entry.agent.destroy();

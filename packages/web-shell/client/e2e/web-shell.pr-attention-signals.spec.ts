@@ -152,7 +152,7 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
   await badge.hover();
   await expect(badgeTooltip).toBeVisible();
   await expect(badgeTooltip).toContainText('Merge conflict');
-  await expect(badgeTooltip).toContainText('CI failing (2)');
+  await expect(badgeTooltip).toContainText('Checks failing (2)');
   await expect(badgeTooltip).toContainText('CI / unit, CI / lint');
   await expect(badgeTooltip).toContainText('Changes requested');
   await expect(badgeTooltip).toContainText(
@@ -176,7 +176,7 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
   );
   await expect(detailsList).toBeVisible();
   await expect(detailsList).toContainText('Merge conflict');
-  await expect(detailsList).toContainText('CI failing (2)');
+  await expect(detailsList).toContainText('Checks failing (2)');
   await expect(detailsList).toContainText('CI / unit, CI / lint');
   await expect(detailsList).toContainText('Changes requested');
   await expect(detailsList).toContainText(
@@ -231,7 +231,7 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
   await expect(badge.locator('[data-pr-signal="remote"]')).toHaveCount(0);
 });
 
-test('shows static pending CI indicator, keeps it across click, and clears on passing @smoke', async ({
+test('shows static pending CI indicator, keeps it across click, and clears on passing', async ({
   page,
 }, testInfo) => {
   const nowIso = new Date().toISOString();
@@ -421,7 +421,7 @@ test('shows static pending CI indicator, keeps it across click, and clears on pa
   await expect(badge.locator('[data-pr-signal="ci_pending"]')).toHaveCount(0);
 });
 
-test('keeps PR number, lifecycle icon, and attention signals visible on a narrow viewport @smoke', async ({
+test('keeps PR number, lifecycle icon, and attention signals visible on a narrow viewport', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -503,7 +503,7 @@ test('keeps PR number, lifecycle icon, and attention signals visible on a narrow
   ).toBeVisible();
 });
 
-test('keeps focus-open legend exclusive with details popover and scrolls long CI names within viewport @smoke', async ({
+test('keeps focus-open legend exclusive with details popover and scrolls long CI names within viewport', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 720 });
@@ -706,7 +706,7 @@ test('keeps focus-open legend exclusive with details popover and scrolls long CI
   await expect(detailsDialog.locator('[data-pr-meta]')).toBeVisible();
 });
 
-test('surfaces unresolved review threads, ready-to-merge convergence, and draft PR state end-to-end @smoke', async ({
+test('surfaces unresolved review threads, ready-to-merge convergence, and draft PR state end-to-end', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -989,7 +989,7 @@ test('promotes active PRs ahead of merged tail PRs in badge, tooltip summary, an
   await expect(otherSection).toBeVisible();
   await expect(
     otherSection.locator('[data-web-shell-pr-badge-other-pr="101"]'),
-  ).toContainText('CI failing (1)');
+  ).toContainText('Checks failing (1)');
   await expect(
     otherSection.locator('[data-web-shell-pr-badge-other-pr="104"]'),
   ).toContainText('Closed');

@@ -29,6 +29,7 @@ import {
   createConversationSearchSnippet,
   type ConversationSearchMatch,
 } from '../../utils/conversation-search-snippet.js';
+import { stripReplyQuotesForPreview } from '../../utils/reply-quote.js';
 import {
   HistoricalTranscriptPageTooLargeError,
   HistoricalTranscriptWindowFullError,
@@ -1243,7 +1244,10 @@ export function createDaemonTurnNavigationStore(
           ? ids.includes(targetRecordId)
             ? { snippet: '', matchStart: 0, matchEnd: 0 }
             : undefined
-          : createConversationSearchSnippet(text, query);
+          : createConversationSearchSnippet(
+              block.kind === 'user' ? stripReplyQuotesForPreview(text) : text,
+              query,
+            );
         if (match && messageTurn && recordId !== lastMatchedRecordId) {
           lastMatchedRecordId = recordId;
           result.matchCount += 1;
@@ -1734,13 +1738,21 @@ export function createDaemonTurnNavigationStore(
           .ranges.find((range) => range.id === rangeId);
         if (!origin) return;
         const beforeAnchor = 'beforeRecordId' in origin || request.beforeAnchor;
-        response = await activeClient.getTranscriptPage({
-          ...(beforeAnchor
-            ? { beforeRecordId: request.anchorRecordId }
-            : { atRecordId: request.anchorRecordId }),
-          snapshot: request.snapshot,
-          limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
-        });
+        const cursor =
+          !beforeAnchor && 'anchorTurnId' in origin
+            ? origin.gapCursor
+            : undefined;
+        response = await activeClient.getTranscriptPage(
+          cursor
+            ? { cursor, limit: WEB_SHELL_NAVIGATION_PAGE_SIZE }
+            : {
+                ...(beforeAnchor
+                  ? { beforeRecordId: request.anchorRecordId }
+                  : { atRecordId: request.anchorRecordId }),
+                snapshot: request.snapshot,
+                limit: WEB_SHELL_NAVIGATION_PAGE_SIZE,
+              },
+        );
         let fromAnchor = true;
         let newerCandidate: DaemonSessionTranscriptPage | undefined;
         let candidateFromAnchor = false;
@@ -1751,6 +1763,7 @@ export function createDaemonTurnNavigationStore(
           if (
             fromAnchor &&
             !beforeAnchor &&
+            !cursor &&
             'anchorTurnId' in origin &&
             response.targetRecordId !== request.anchorRecordId
           ) {

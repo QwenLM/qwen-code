@@ -396,7 +396,7 @@ for (const theme of ['light', 'dark']) {
 }
 
 for (const key of ['Enter', 'Space']) {
-  test(`@smoke context card keeps a settled btw answer when activated with ${key}`, async ({
+  test(`context card keeps a settled btw answer when activated with ${key}`, async ({
     page,
   }, testInfo) => {
     const answer = 'Keep this side answer while managing context.';
@@ -479,7 +479,7 @@ for (const key of ['Enter', 'Space']) {
   });
 }
 
-test('@smoke a compression outcome replaces the daemon sentence and refreshes the ring', async ({
+test('a compression outcome replaces the daemon sentence and refreshes the ring', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({

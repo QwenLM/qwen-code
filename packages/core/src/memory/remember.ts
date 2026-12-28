@@ -8,6 +8,7 @@ import path from 'node:path';
 import { deriveConfig, type Config } from '../config/config.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { stripAnsiAndControl } from '../utils/textUtils.js';
 import {
   runForkedAgent,
   type ForkedAgentResult,
@@ -41,6 +42,49 @@ import {
 import { renderWriterKeywordVocabularySnapshot } from './writer-keyword-vocabulary.js';
 
 const debugLogger = createDebugLogger('AUTO_MEMORY_REMEMBER');
+const MAX_DIAGNOSTIC_FINAL_TEXT_CHARS = 200;
+const MAX_DIAGNOSTIC_TOOL_ERROR_CHARS = 120;
+const MAX_DIAGNOSTIC_FAILED_TOOLS_IN_ERROR = 3;
+const FORMAT_AND_VARIATION_CHARS_RE = /[\p{Cf}]|\p{Variation_Selector}/gu;
+
+function sanitizeRememberDiagnosticText(
+  text: string | undefined,
+  maxChars: number,
+): string | undefined {
+  if (!text) return undefined;
+  const cleaned = stripAnsiAndControl(text.replace(/\s+/g, ' '))
+    .replace(FORMAT_AND_VARIATION_CHARS_RE, '')
+    .trim();
+  if (!cleaned) return undefined;
+  if (cleaned.length <= maxChars) return cleaned;
+  const before = cleaned.charCodeAt(maxChars - 1);
+  const end = before >= 0xd800 && before <= 0xdbff ? maxChars - 1 : maxChars;
+  return `${cleaned.slice(0, end)}…`;
+}
+
+function formatRememberNoUpdateDiagnostics(
+  result: ForkedAgentResult,
+  filesWritten: readonly string[],
+  failedToolCalls: ReadonlyArray<{ name: string; error?: string }> | undefined,
+  finalTextPreview: string | undefined,
+): string | undefined {
+  const parts: string[] = [];
+  if (result.model) parts.push(`model=${result.model}`);
+  if (typeof result.turns === 'number') parts.push(`turns=${result.turns}`);
+  if (result.finishReason) parts.push(`finishReason=${result.finishReason}`);
+  if (filesWritten.length > 0) parts.push('indexOnlyWrite=true');
+  if (failedToolCalls?.length) {
+    const failedSummary = failedToolCalls
+      .slice(0, MAX_DIAGNOSTIC_FAILED_TOOLS_IN_ERROR)
+      .map((call) => (call.error ? `${call.name}: ${call.error}` : call.name))
+      .join('; ');
+    if (failedSummary) parts.push(`failedTools=[${failedSummary}]`);
+  }
+  if (finalTextPreview) {
+    parts.push(`finalText=${JSON.stringify(finalTextPreview)}`);
+  }
+  return parts.length > 0 ? parts.join(', ') : undefined;
+}
 
 export type WorkspaceRememberContextMode = 'workspace' | 'clean';
 export type WorkspaceRememberScope = 'user' | 'project';
@@ -278,6 +322,7 @@ export async function runManagedRememberByAgent(params: {
       includeProjectMemory: params.scope !== 'user',
       includeUserMemory: params.scope !== 'project',
       restrictReadsToMemoryPaths: true,
+      protectMemoryIndexes: true,
       // `pinned/` records are user-curated and declared read-only by the
       // extraction and dream planners, which both pass this. Remember is an
       // explicit write request whose rules steer the agent to update a
@@ -418,9 +463,30 @@ export async function runManagedRememberByAgent(params: {
     );
   }
   if (entryFilesWritten.length === 0) {
+    const finalTextPreview = sanitizeRememberDiagnosticText(
+      result.finalText,
+      MAX_DIAGNOSTIC_FINAL_TEXT_CHARS,
+    );
+    const failedToolCalls = result.failedToolCalls?.map((call) => ({
+      name: call.name,
+      ...(call.error
+        ? {
+            error: sanitizeRememberDiagnosticText(
+              call.error,
+              MAX_DIAGNOSTIC_TOOL_ERROR_CHARS,
+            ),
+          }
+        : {}),
+    }));
     debugLogger.warn('Remember agent completed without writing memory.', {
+      ...(result.model ? { model: result.model } : {}),
+      ...(typeof result.turns === 'number' ? { turns: result.turns } : {}),
+      ...(result.finishReason ? { finishReason: result.finishReason } : {}),
       filesTouched: result.filesTouched,
+      ...(filesWritten.length > 0 ? { filesWritten } : {}),
+      ...(failedToolCalls?.length ? { failedToolCalls } : {}),
       finalTextLength: result.finalText?.length ?? 0,
+      ...(finalTextPreview ? { finalTextPreview } : {}),
     });
     // Best-effort, exactly as on the failed/cancelled paths above: the
     // coded error is what every caller branches on, and a rebuild rejection
@@ -429,9 +495,22 @@ export async function runManagedRememberByAgent(params: {
     await rebuildWrittenScopes().catch((err: unknown) => {
       debugLogger.error('Memory index rebuild failed:', err);
     });
-    throw Object.assign(new Error('Remember agent did not update any memory'), {
-      code: 'remember_no_update',
-    });
+    const diagnosticSummary = formatRememberNoUpdateDiagnostics(
+      result,
+      filesWritten,
+      failedToolCalls,
+      finalTextPreview,
+    );
+    throw Object.assign(
+      new Error(
+        diagnosticSummary
+          ? `Remember agent did not update any memory (${diagnosticSummary})`
+          : 'Remember agent did not update any memory',
+      ),
+      {
+        code: 'remember_no_update',
+      },
+    );
   }
   const touchedScopes = classifyTouchedScopes(
     entryFilesWritten,

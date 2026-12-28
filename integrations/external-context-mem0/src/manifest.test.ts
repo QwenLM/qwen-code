@@ -31,7 +31,7 @@ describe('Mem0 Extension package', () => {
     expect(packageJson.files).toContain('dist/auto-recall.js');
     expect(packageJson.files).toContain('dist/write-main.js');
     expect(packageJson.dependencies).toBeUndefined();
-    expect(packageJson.private).not.toBe(true);
+    expect(packageJson.private).toBe(true);
     expect(packageJson.name).toBe('@qwen-code/external-context-mem0');
     expect(packageJson.version).toBe(manifest.version);
     expect(packageJson.repository).toEqual({

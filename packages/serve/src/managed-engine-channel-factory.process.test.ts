@@ -45,6 +45,7 @@ describe.skipIf(process.platform === 'win32')('Managed engine host', () => {
   let runtimeDir: string;
   let server: Server;
   let modelRequests: Array<{
+    stream?: boolean;
     tools?: Array<{ function?: { name?: string } }>;
     messages?: unknown;
   }>;
@@ -71,7 +72,11 @@ describe.skipIf(process.platform === 'win32')('Managed engine host', () => {
         res.end('{}');
         return;
       }
-      modelRequests.push(JSON.parse(Buffer.concat(chunks).toString()));
+      const body = JSON.parse(
+        Buffer.concat(chunks).toString(),
+      ) as (typeof modelRequests)[number];
+      // 后台结构化请求也会携带工具声明，这里只记录流式会话请求。
+      if (body.stream === true) modelRequests.push(body);
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       for (const [delta, finishReason] of [
         [{ role: 'assistant', content: 'MANAGED_REPLY' }, null],
@@ -221,7 +226,7 @@ describe.skipIf(process.platform === 'win32')('Managed engine host', () => {
     expect(modelRequests.length).toBeGreaterThan(0);
     // The prompt's one conversation request declares only the tools the
     // Runtime worker runs, not image generation, which the host would run
-    // itself; side queries, such as memory extraction, declare none.
+    // itself.
     const declaring = modelRequests.filter((body) => body.tools);
     expect(declaring).toHaveLength(1);
     expect(

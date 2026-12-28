@@ -42,7 +42,10 @@ import {
   isHostedWakeContinuationId,
   readHostedWakeContinuation,
 } from '../hosted-wake-continuation.js';
-import { pendingSessionInputs } from '../hosted-wake-intake.js';
+import {
+  pendingInputContentRef,
+  pendingSessionInputs,
+} from '../hosted-wake-intake.js';
 import {
   type HostedWorkspaceBrokerOptions,
   HostedWorkspaceBrokerRejection,
@@ -249,7 +252,7 @@ export function installHostedWakeScheduler({
       try {
         const authority = session.managed.authority;
         const channelInput = pendingSessionInputs(
-          authority.eventsInSequenceRange(1, authority.committedSequence),
+          authority.eventOutline(authority.committedSequence),
         ).find(
           (input) =>
             input.turnId === turnId && input.source === CHANNEL_INPUT_SOURCE,
@@ -317,7 +320,7 @@ export function installHostedWakeScheduler({
           return { turnId: first.turnId, text, source: first.source };
         }
         const ref = assertManagedSessionDurableRef(
-          first.contentRef,
+          pendingInputContentRef(session.managed.authority, first),
           'notification wake input',
         );
         if (ref.kind !== 'managed-input')
