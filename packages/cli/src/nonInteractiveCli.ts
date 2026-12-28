@@ -126,7 +126,10 @@ import {
   maxTurnsExceededMessage,
   handleBudgetExceededError,
 } from './utils/errors.js';
-import { limitStdoutFlush } from './utils/flush-stdout.js';
+import {
+  limitStdoutFlush,
+  setStdoutWallTimeLimit,
+} from './utils/flush-stdout.js';
 import { RunBudgetEnforcer } from './utils/runBudget.js';
 import {
   settleChatRecording,
@@ -1003,9 +1006,10 @@ export async function runNonInteractive(
     // SIGINT so the existing cancellation plumbing carries the abort;
     // `routeAbort` below interprets the reason so the user sees
     // "budget exceeded" instead of a generic "cancelled" envelope.
+    const maxWallTimeSeconds = config.getMaxWallTimeSeconds();
     const budgetEnforcer = new RunBudgetEnforcer(
       {
-        maxWallTimeSeconds: config.getMaxWallTimeSeconds(),
+        maxWallTimeSeconds,
         maxToolCalls: config.getMaxToolCalls(),
       },
       abortController,
@@ -1023,6 +1027,7 @@ export async function runNonInteractive(
     abortController.signal.addEventListener('abort', stampBudgetAbort, {
       once: true,
     });
+    if (!options.sessionTurn) setStdoutWallTimeLimit(maxWallTimeSeconds);
     budgetEnforcer.start();
 
     /**

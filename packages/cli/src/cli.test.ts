@@ -33,7 +33,7 @@ import {
 import { AlreadyReportedError } from './utils/errors.js';
 import { cliServeHost } from './serve-host.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
-import { flushStdout } from './utils/flush-stdout.js';
+import { exitAfterStdout } from './utils/flush-stdout.js';
 import { UPDATE_COMPLETE_EXIT_CODE } from './utils/processUtils.js';
 import { TOP_LEVEL_HELP_OPTIONS } from './config/top-level-options.js';
 import { serveCommandMetadata } from '@qwen-code/serve/support/commands/serve-command-metadata.js';
@@ -101,7 +101,9 @@ vi.mock('./llm.js', () => ({
   main: mocks.main,
 }));
 
-vi.mock('./utils/flush-stdout.js', () => ({ flushStdout: vi.fn() }));
+vi.mock('./utils/flush-stdout.js', () => ({
+  exitAfterStdout: vi.fn((code: number) => process.exit(code)),
+}));
 
 vi.mock('./utils/bundled-chunk-resolver.js', () => ({
   installBundledChunkResolver: mocks.installBundledChunkResolver,
@@ -2497,16 +2499,18 @@ describe('bootstrap error handling', () => {
     },
   );
 
-  it('prints FatalError messages and exits with their code', async () => {
+  it('prints FatalError messages before waiting for stdout', async () => {
     process.env['NO_COLOR'] = '1';
+    vi.mocked(exitAfterStdout).mockImplementationOnce((code) => {
+      const output = stderr.join('');
+      expect(output).toContain('fatal boom');
+      expect(output).not.toContain('\x1b[31m');
+      return process.exit(code);
+    });
 
     await expect(
       handleCriticalError(new FatalError('fatal boom', 42)),
     ).rejects.toThrow('process.exit:42');
-
-    const output = stderr.join('');
-    expect(output).toContain('fatal boom');
-    expect(output).not.toContain('\x1b[31m');
   });
 
   it('prints FatalError messages in red when color is enabled', async () => {
@@ -2525,17 +2529,20 @@ describe('bootstrap error handling', () => {
     ).rejects.toThrow('process.exit:7');
 
     expect(stderr.join('')).toBe('');
-    expect(flushStdout).toHaveBeenCalled();
+    expect(exitAfterStdout).toHaveBeenCalledWith(7);
   });
 
-  it('prints unexpected errors with the generic critical header', async () => {
+  it('prints unexpected errors before waiting for stdout', async () => {
+    vi.mocked(exitAfterStdout).mockImplementationOnce((code) => {
+      const output = stderr.join('');
+      expect(output).toContain('An unexpected critical error occurred:');
+      expect(output).toContain('generic boom');
+      return process.exit(code);
+    });
+
     await expect(
       handleCriticalError(new Error('generic boom')),
     ).rejects.toThrow('process.exit:1');
-
-    const output = stderr.join('');
-    expect(output).toContain('An unexpected critical error occurred:');
-    expect(output).toContain('generic boom');
   });
 
   it('recognizes expected PTY race errors', () => {

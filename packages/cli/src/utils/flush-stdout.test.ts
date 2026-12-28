@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 const SIZE = 1_000_000;
 
-describe('flushStdout', () => {
+describe('exitAfterStdout', () => {
   const children: ChildProcess[] = [];
 
   afterEach(() => {
@@ -19,45 +19,76 @@ describe('flushStdout', () => {
   });
 
   // Writes more than a pipe holds, then flushes and exits with 7.
-  const start = async ({ before = '', during = '' } = {}) => {
+  const start = async ({
+    before = '',
+    during = '',
+    writeFromLauncher = false,
+  } = {}) => {
     const module = new URL('./flush-stdout.ts', import.meta.url).href;
-    const child = spawn(
-      process.execPath,
-      [
-        '--import',
-        'tsx',
-        '--input-type=module',
-        '-e',
-        `const { flushStdout, limitStdoutFlush } =
+    const args = [
+      '--import',
+      'tsx',
+      '--input-type=module',
+      '-e',
+      `const { exitAfterStdout, limitStdoutFlush } =
            await import(${JSON.stringify(module)});
          process.stdout.write('x'.repeat(${SIZE}));
          ${before}
-         const flushed = flushStdout();
+         const exiting = exitAfterStdout(7);
          process.stderr.write('waiting');
          ${during}
-         await flushed;
-         process.exit(7);`,
-      ],
+         await exiting;`,
+    ];
+    const launcher = `const { spawn } = await import('node:child_process');
+      const { once } = await import('node:events');
+      const worker = spawn(process.execPath, ${JSON.stringify(args)},
+        { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+      const [code] = await once(worker, 'exit');
+      if (code !== 7) process.exit(code ?? 1);
+      process.stdout.on('error', () => process.exit(1));
+      process.stdout.write('y', () => process.exit(7));`;
+    const child = spawn(
+      process.execPath,
+      writeFromLauncher ? ['--input-type=module', '-e', launcher] : args,
       { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] },
     );
     children.push(child);
     const exited = once(child, 'exit');
-    await once(child.stderr!, 'data');
+    if (process.platform !== 'win32') await once(child.stderr!, 'data');
     return { child, exited };
   };
 
-  it('waits for a slow reader', async () => {
-    const { child, exited } = await start();
-    await delay(1_000);
-    let received = 0;
-    child.stdout!.on('data', (chunk: Buffer) => (received += chunk.length));
-    await once(child.stdout!, 'end');
-    expect(await exited).toEqual([7, null]);
-    expect(received).toBe(SIZE);
-  }, 20_000);
+  it.each(['node', 'bun'])(
+    'waits for a slow reader using %s stdout',
+    async (runtime) => {
+      const { child, exited } = await start({
+        // Exercise Bun's zero-length report when the test runner uses Node.
+        before:
+          runtime === 'bun'
+            ? `Object.defineProperty(process.versions, 'bun', { value: '1.4.4' });
+           Object.defineProperty(process.stdout, 'writableLength', { value: 0 });`
+            : '',
+      });
+      await delay(1_000);
+      let received = 0;
+      child.stdout!.on('data', (chunk: Buffer) => (received += chunk.length));
+      await once(child.stdout!, 'end');
+      expect(await exited).toEqual([7, null]);
+      expect(received).toBe(SIZE);
+    },
+    20_000,
+  );
 
-  // Windows writes to a pipe synchronously, so nothing is left to wait for.
-  describe.skipIf(process.platform === 'win32')('without a reader', () => {
+  describe.skipIf(process.platform === 'win32')('with a POSIX pipe', () => {
+    it('leaves inherited stdout writable for the launcher', async () => {
+      const { child, exited } = await start({ writeFromLauncher: true });
+      const chunks: Buffer[] = [];
+      child.stdout!.on('data', (chunk: Buffer) => chunks.push(chunk));
+      await once(child.stdout!, 'end');
+      expect(await exited).toEqual([7, null]);
+      expect(Buffer.concat(chunks).toString()).toBe(`${'x'.repeat(SIZE)}y`);
+    }, 20_000);
+
     it.each([
       ['SIGINT', 130],
       ['SIGTERM', 143],
@@ -78,6 +109,12 @@ describe('flushStdout', () => {
       await delay(200);
       expect(child.exitCode).toBeNull();
       child.disconnect();
+      expect(await exited).toEqual([7, null]);
+    }, 20_000);
+
+    it('exits when the reader closes while stdout is pending', async () => {
+      const { child, exited } = await start();
+      child.stdout!.destroy();
       expect(await exited).toEqual([7, null]);
     }, 20_000);
 

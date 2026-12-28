@@ -20,10 +20,10 @@ import {
   handleMaxTurnsExceededError,
 } from './errors.js';
 import { _resetCleanupFunctionsForTest, registerCleanup } from './cleanup.js';
-import { flushStdout, limitStdoutFlush } from './flush-stdout.js';
+import { exitAfterStdout, limitStdoutFlush } from './flush-stdout.js';
 
 vi.mock('./flush-stdout.js', () => ({
-  flushStdout: vi.fn(),
+  exitAfterStdout: vi.fn((code: number) => process.exit(code)),
   limitStdoutFlush: vi.fn(),
 }));
 
@@ -995,13 +995,13 @@ describe('errors', () => {
     ])(
       'waits for the reader of stdout after a run that %s',
       async (_, exit, limits) => {
-        vi.mocked(flushStdout).mockClear();
+        vi.mocked(exitAfterStdout).mockClear();
         vi.mocked(limitStdoutFlush).mockClear();
         (
           mockConfig.getOutputFormat as ReturnType<typeof vi.fn>
         ).mockReturnValue(OutputFormat.JSON);
         await expect(exit()).rejects.toThrow('process.exit called');
-        expect(flushStdout).toHaveBeenCalledOnce();
+        expect(exitAfterStdout).toHaveBeenCalledOnce();
         expect(limitStdoutFlush).toHaveBeenCalledTimes(limits);
       },
     );

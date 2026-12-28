@@ -47,7 +47,7 @@ import { clearCiEnv } from './test-utils/ci-env.js';
 import type { CliArgs } from './config/config.js';
 import { type LoadedSettings } from './config/settings.js';
 import { appEvents, AppEvent } from './utils/events.js';
-import { flushStdout } from './utils/flush-stdout.js';
+import { exitAfterStdout } from './utils/flush-stdout.js';
 import { MODEL_CATALOG_REFRESH_ENV } from '@qwen-code/qwen-code-core/models/model-catalog-refresh.js';
 import { EXTERNAL_TOOL_GUARD_REQUIRED_VALUE } from '@qwen-code/acp-bridge/externalToolGuard';
 
@@ -2265,7 +2265,7 @@ describe('llm.tsx main function', () => {
     mockWriteStderrLine.mockClear();
     const runExitCleanupMock = vi.mocked(cleanupModule.runExitCleanup);
     runExitCleanupMock.mockResolvedValue(undefined);
-    vi.mocked(flushStdout).mockClear();
+    vi.mocked(exitAfterStdout).mockClear();
     const cleanupRegistrationStart = vi.mocked(cleanupModule.registerCleanup)
       .mock.calls.length;
     vi.spyOn(initializerModule, 'initializeApp').mockResolvedValue({
@@ -2411,7 +2411,7 @@ describe('llm.tsx main function', () => {
       2,
     );
     // The run that failed exits elsewhere.
-    expect(flushStdout).toHaveBeenCalledOnce();
+    expect(exitAfterStdout).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -3067,7 +3067,7 @@ describe('llm.tsx main function', () => {
       .mock.calls.length;
     const runExitCleanupMock = vi.mocked(cleanupModule.runExitCleanup);
     runExitCleanupMock.mockResolvedValue(undefined);
-    vi.mocked(flushStdout).mockClear();
+    vi.mocked(exitAfterStdout).mockClear();
     vi.spyOn(initializerModule, 'initializeApp').mockResolvedValue({
       authError: null,
       themeError: null,
@@ -3282,7 +3282,7 @@ describe('llm.tsx main function', () => {
       2,
     );
     // The run that failed exits elsewhere.
-    expect(flushStdout).toHaveBeenCalledOnce();
+    expect(exitAfterStdout).toHaveBeenCalledOnce();
   });
 });
 
@@ -4840,7 +4840,9 @@ describe('startInteractiveUI', () => {
     pushKittyProtocolFlags: vi.fn(),
   }));
 
-  vi.mock('./utils/flush-stdout.js', () => ({ flushStdout: vi.fn() }));
+  vi.mock('./utils/flush-stdout.js', () => ({
+    exitAfterStdout: vi.fn((code: number) => process.exit(code)),
+  }));
 
   vi.mock('./utils/cleanup.js', () => ({
     cleanupCheckpoints: vi.fn(() => Promise.resolve()),

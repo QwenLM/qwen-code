@@ -20,7 +20,7 @@ import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.j
 import { getErrorMessage } from '@qwen-code/serve/support/utils/get-error-message.js';
 import type { BudgetExceeded } from './runBudget.js';
 import { runExitCleanup } from './cleanup.js';
-import { flushStdout, limitStdoutFlush } from './flush-stdout.js';
+import { exitAfterStdout, limitStdoutFlush } from './flush-stdout.js';
 import { writeStderrLine } from './stdioHelpers.js';
 
 export { getErrorMessage };
@@ -104,11 +104,7 @@ async function exitAfterCleanup(
   exiting = true;
   onExitCommitted?.();
   await runExitCleanup();
-  await flushStdout();
-  // `return` so process.exit's `never` narrows the function's terminating
-  // statement — without it TS reports "function returning 'never' cannot
-  // have a reachable end point" because await doesn't propagate `never`.
-  return process.exit(code);
+  return exitAfterStdout(code);
 }
 
 /** Test-only — reset the exit-once latch between cases. */

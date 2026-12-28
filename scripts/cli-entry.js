@@ -9,10 +9,9 @@
 /**
  * Production bin entry wrapper.
  *
- * For most commands, global.gc() must be available for the memory-pressure
- * monitor's critical-tier cleanup. On POSIX under Node the entry exposes gc at
- * runtime and imports cli.js in this process; on Windows and under Bun it
- * launches the bundled CLI as a child with --expose-gc.
+ * On POSIX the wrapper imports cli.js in this process. Node exposes global.gc()
+ * for memory-pressure cleanup, and Bun provides Bun.gc(). On Windows the
+ * wrapper launches the bundled CLI as a child with --expose-gc.
  *
  * For bootstrap fast paths: imports cli.js directly in-process, skipping the
  * spawnSync overhead. These paths do not need global.gc().
@@ -481,23 +480,20 @@ if (isInProcessFastPath()) {
       ? { NODE_COMPILE_CACHE: compileCache.directory }
       : {};
 
-  // Bun cannot expose gc at runtime (no v8.setFlagsFromString), so it keeps
-  // the child with --expose-gc in argv, as Windows does.
-  if (process.platform !== 'win32' && !process.versions.bun) {
+  if (process.platform !== 'win32') {
     // The worker itself already enabled the cache above; shell children must
     // not inherit it. Spawned children clean it in cli.ts after enabling.
     if (cliCommandArgs()[0] === 'managed-runtime-worker') {
       delete process.env['NODE_COMPILE_CACHE'];
     }
-    // Running the CLI in this process instead of a child saves a Node boot and
-    // the idle launcher's memory for the whole session. The memory-pressure
-    // monitor's global.gc() comes from the runtime flag instead of argv.
-    const [{ setFlagsFromString }, { runInNewContext }] = await Promise.all([
-      import('node:v8'),
-      import('node:vm'),
-    ]);
-    setFlagsFromString('--expose-gc');
-    globalThis.gc ??= runInNewContext('gc');
+    if (!process.versions.bun) {
+      const [{ setFlagsFromString }, { runInNewContext }] = await Promise.all([
+        import('node:v8'),
+        import('node:vm'),
+      ]);
+      setFlagsFromString('--expose-gc');
+      globalThis.gc ??= runInNewContext('gc');
+    }
     process.on('exit', (code) => {
       if (code === UPDATE_COMPLETE_EXIT_CODE) relaunchAfterUpdate();
     });
