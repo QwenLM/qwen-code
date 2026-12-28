@@ -553,6 +553,20 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
           )}
       </div>
 
+      {(probeError || activeProbe) && (
+        <div
+          role={probeError ? 'alert' : 'status'}
+          data-testid="remote-directory-probe-result"
+          className={
+            probeError
+              ? 'rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive'
+              : 'rounded border border-border bg-muted/40 px-2.5 py-1.5 text-xs text-foreground'
+          }
+        >
+          {probeError || copy.workspaceProbeAllowed(activeProbe?.canonicalPath)}
+        </div>
+      )}
+
       {nodeReady && !browseUnsupported && node.allowedRoots.length > 0 && (
         <div
           className="min-w-0 space-y-2 rounded-md border border-border p-2.5"
@@ -657,20 +671,6 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
               {copy.remoteDirectoryBrowseTruncated}
             </p>
           )}
-        </div>
-      )}
-
-      {(probeError || activeProbe) && (
-        <div
-          role={probeError ? 'alert' : 'status'}
-          data-testid="remote-directory-probe-result"
-          className={
-            probeError
-              ? 'rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive'
-              : 'rounded border border-border bg-muted/40 px-2.5 py-1.5 text-xs text-foreground'
-          }
-        >
-          {probeError || copy.workspaceProbeAllowed(activeProbe?.canonicalPath)}
         </div>
       )}
 

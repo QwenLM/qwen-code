@@ -200,4 +200,43 @@ describe('PersonalWorkerDirectoryBrowser remount breadcrumbs', () => {
     });
     expect(container.textContent).not.toContain('Allowed roots');
   });
+
+  it('renders the probe result before the directory tree so failures stay visible', async () => {
+    const listDirectory = vi.fn(async (_id: string, p: string) => ({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: p,
+      directories: [{ name: 'child', canonicalPath: `${p}/child` }],
+      truncated: false,
+    }));
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerDirectoryBrowser
+            node={makeNode()}
+            client={{ listDirectory, probeDirectory: vi.fn() }}
+            path="/Users/alice/Work"
+            onPathChange={() => {}}
+            isolationClass="session"
+            onIsolationClassChange={() => {}}
+            probeError="This path is outside the worker’s allowed roots."
+            onProbeErrorChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+
+    const result = container.querySelector(
+      '[data-testid="remote-directory-probe-result"]',
+    )!;
+    const tree = container.querySelector(
+      '[data-testid="remote-directory-tree"]',
+    )!;
+    expect(result).not.toBeNull();
+    expect(
+      result.compareDocumentPosition(tree) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
 });

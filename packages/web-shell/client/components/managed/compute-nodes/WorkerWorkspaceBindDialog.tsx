@@ -332,7 +332,12 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     ? directoryProbeReason(activeProbe)
     : undefined;
   const probeAllowed = activeProbe !== null && probeBlockedReason === undefined;
-  const probeBlocked = probeBlockedReason !== undefined;
+  const probeBlocked = probeBusy || probeBlockedReason !== undefined;
+
+  const summaryPath =
+    probeAllowed && activeProbe?.canonicalPath
+      ? activeProbe.canonicalPath.trim()
+      : cleanTargetPath;
 
   const probeReason = probeBlockedReason ?? 'local_policy_denied';
 
@@ -602,15 +607,15 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
             </fieldset>
           </div>
 
-          {cleanTargetPath && !probeBlocked && (
+          {summaryPath && !probeBlocked && (
             <div className="shrink-0 pb-3">
               <p
-                className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                className="max-h-16 overflow-y-auto text-xs text-muted-foreground [overflow-wrap:anywhere]"
                 data-testid="workspace-create-summary"
               >
                 {copy.workspaceCreateSummary(
                   node?.displayName ?? node?.nodeId ?? '',
-                  cleanTargetPath,
+                  summaryPath,
                   isolationClass === 'session'
                     ? copy.workspaceIsolationSession
                     : copy.workspaceIsolationWorkspace,
