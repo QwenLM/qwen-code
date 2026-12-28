@@ -10,7 +10,7 @@
 
 只接受 `sessionId`（匹配 `^[A-Za-z0-9._:-]{1,128}$`）和 `operation`（`changes`，或必须附带 64 位小写十六进制 `snapshot` 的 `patch`）。`WorkspaceFileStore` 从创建计划取 `baseCommit`，对绑定的会话证明、根目录和身份计算 SHA-256 摘要，得到 64 位小写十六进制 `scopeVersion`。探测后在新事务中复核权限、工作树修订和身份，丢弃迟到结果。执行 Worker 时不持有事务。
 
-`WorkspaceFileProcess` 要求 `workspaceGitInspect:1`。完整 UTF-8 响应含信封和末尾 LF 不超过 2 MiB。拒绝畸形应答、过期快照和不完整补丁。目标路径不得重复，`oldPath` 独立校验以保证重命名链可用。仅返回 `operation` 和 `data`，禁止缓存。同步注册路由、捕获清单和能力；复用相同的 OpenAPI 响应以保持文档小于 1 MiB，并重新生成 Web Shell 类型。
+`WorkspaceFileProcess` 要求 `workspaceGitInspect:1`。完整 UTF-8 响应含信封和末尾 LF 不超过 2 MiB。控制器用配置的 `ObjectMapper` 将 HTTP 响应体只序列化一次，按实际序列化字节执行 2 MiB 限制并原样发送这些字节；超出时返回 `409 workspace_git_too_large`。拒绝畸形应答、过期快照和不完整补丁。目标路径不得重复，`oldPath` 独立校验以保证重命名链可用。仅返回 `operation` 和 `data`，禁止缓存。同步注册路由、捕获清单和能力；复用相同的 OpenAPI 响应以保持文档小于 1 MiB，并重新生成 Web Shell 类型。
 
 ## 验收
 
