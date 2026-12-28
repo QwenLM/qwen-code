@@ -221,6 +221,7 @@ import { initDaemonLogger, type DaemonLogger } from './daemon-logger.js';
 import {
   createAccessAuditSink,
   installAccessAuditMiddleware,
+  pendingUpgradeAudit,
   type AccessAuditSink,
 } from './server/access-audit.js';
 import { resolveDaemonLogBaseDirForRun } from './daemon-log-base-dir.js';
@@ -11803,7 +11804,7 @@ async function runQwenServeImpl(
         );
         try {
           const discoveryLogPath = daemonLog.getLogPath();
-          const discoveryAuditLogPath = accessAudit.getPath();
+          const auditLogPath = accessAudit.getPath();
           const managedLocalDiscovery = deps.managedLocalWeb
             ? buildDaemonDiscoveryManagedLocal({
                 dataDirectory: deps.managedLocalWeb.dataDirectory,
@@ -11837,9 +11838,7 @@ async function runQwenServeImpl(
             web: opts.serveWebShell !== false,
             requireAuth: opts.requireAuth === true,
             ...(discoveryLogPath ? { logPath: discoveryLogPath } : {}),
-            ...(discoveryAuditLogPath
-              ? { auditLogPath: discoveryAuditLogPath }
-              : {}),
+            ...(auditLogPath ? { auditLogPath } : {}),
             pidNamespace: currentPidNamespace(),
             ...(managedLocalDiscovery
               ? { managedLocal: managedLocalDiscovery }
@@ -12233,25 +12232,9 @@ async function runQwenServeImpl(
       head: Buffer,
     ): void => {
       if (acpWsTransportAttached) return;
-      const started = performance.now();
-      const sourceIp = req.socket?.remoteAddress?.replace(
-        /^::ffff:(?=\d+\.)/i,
-        '',
-      );
-      pendingAudits.set(socket, (status) =>
-        accessAudit.write({
-          kind: 'websocket',
-          transport: 'websocket',
-          requestId: crypto.randomUUID(),
-          timestamp: new Date().toISOString(),
-          sourceIp,
-          auth: 'none',
-          method: 'GET',
-          route: 'pre-transport',
-          status,
-          outcome: status ? 'error' : 'closed',
-          durationMs: Math.round(performance.now() - started),
-        }),
+      pendingAudits.set(
+        socket,
+        pendingUpgradeAudit(accessAudit, req.socket?.remoteAddress),
       );
       socket.once('close', () => finishPendingAudit(socket));
       if (preTransportUpgradeGateClosed) {

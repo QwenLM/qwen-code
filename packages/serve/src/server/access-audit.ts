@@ -51,6 +51,24 @@ export interface AccessAuditSink {
   };
 }
 
+export function pendingUpgradeAudit(sink: AccessAuditSink, address?: string) {
+  const started = performance.now();
+  return (status?: number) =>
+    sink.write({
+      kind: 'websocket',
+      transport: 'websocket',
+      requestId: randomUUID(),
+      timestamp: new Date().toISOString(),
+      sourceIp: address?.replace(/^::ffff:(?=\d+\.)/i, ''),
+      auth: 'none',
+      method: 'GET',
+      route: 'pre-transport',
+      status,
+      outcome: status ? 'error' : 'closed',
+      durationMs: Math.round(performance.now() - started),
+    });
+}
+
 const authentication = new WeakMap<Response, AccessAuditAuth>();
 
 export function markAccessAuditAuth(
