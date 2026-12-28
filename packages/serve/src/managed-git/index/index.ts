@@ -812,7 +812,13 @@ async function worker(
           ? entry.oid
           : (
               await executeGit(
-                ['hash-object', '-w', '--no-filters', '--stdin'],
+                // Even a private object store can freshen a live alternate's mtime with -w.
+                [
+                  'hash-object',
+                  ...(planning ? [] : ['-w']),
+                  '--no-filters',
+                  '--stdin',
+                ],
                 entry.bytes,
               )
             ).trimEnd();
