@@ -1346,18 +1346,16 @@ async function classifyInternal(
   cwd?: string,
 ): Promise<Safety> {
   const tree = await parseShellCommand(command);
+  let mayHaveMissedCommand = false;
   try {
     const root = tree.rootNode;
-    if (
-      root.namedChildCount === 0 ||
-      root.hasError ||
-      misreadsCommand(root, command)
-    ) {
-      return 'unknown';
-    }
+    if (root.namedChildCount === 0 || root.hasError) return 'unknown';
+    mayHaveMissedCommand = misreadsCommand(root, command);
     const safety = mergeSafety(
       ...root.namedChildren.map(evaluateStatementSafety),
     );
+    // Plan still blocks writes already identified in the tree.
+    if (mayHaveMissedCommand) return mergeSafety(safety, 'unknown');
     if (safety === 'read-only' && command.includes('\\\n')) {
       const normalizedSafety = await classifyInternal(
         command.replaceAll('\\\n', ''),
@@ -1369,6 +1367,9 @@ async function classifyInternal(
     return localGitConfigMakesCommandUnsafe(root, cwd)
       ? 'unknown'
       : 'read-only';
+  } catch (error) {
+    if (mayHaveMissedCommand) return 'unknown';
+    throw error;
   } finally {
     tree.delete();
   }
