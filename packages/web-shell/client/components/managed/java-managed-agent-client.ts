@@ -393,9 +393,18 @@ export class JavaManagedAgentClient {
       request,
       signal,
     );
+    const MAX_DATE_MS = 8_640_000_000_000_000;
     const negotiated = request.summaryCacheMode !== undefined;
     if (!result || typeof result !== 'object') {
       throw new Error('Invalid PR preview response');
+    }
+    if (
+      typeof result.observedAt !== 'number' ||
+      !Number.isSafeInteger(result.observedAt) ||
+      result.observedAt < 0 ||
+      result.observedAt > MAX_DATE_MS
+    ) {
+      throw new Error('Invalid PR preview observedAt');
     }
     if (negotiated) {
       if (typeof result.fromCache !== 'boolean') {
@@ -405,7 +414,8 @@ export class JavaManagedAgentClient {
         if (
           typeof result.cachedAt !== 'number' ||
           !Number.isSafeInteger(result.cachedAt) ||
-          result.cachedAt <= 0
+          result.cachedAt <= 0 ||
+          result.cachedAt > MAX_DATE_MS
         ) {
           throw new Error('Invalid PR preview cachedAt');
         }

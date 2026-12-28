@@ -17,9 +17,13 @@ import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceCreationStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionPrStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore.Source;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore.WorkspaceToken;
+import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -148,25 +152,43 @@ class ManagedGitHubPrPreviewCacheTest {
         @SuppressWarnings("unchecked")
         ObjectProvider<WorkspaceGitHubExecutor> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(executor);
+        when(executor.supportsListCache()).thenReturn(true);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ManagedSessionStore> sessionStoreProvider = mock(ObjectProvider.class);
+        var sessions = mock(ManagedAgentService.class);
+        var workspaces = mock(ManagedWorkspaceRegistry.class);
+        var prStore = mock(ManagedSessionPrStore.class);
+        var properties = new ManagedAgentProperties();
+        var mapper = new ObjectMapper();
 
         for (boolean listCache : new boolean[] {false, true}) {
             for (boolean previewCache : new boolean[] {false, true}) {
                 for (boolean approved : new boolean[] {false, true}) {
                     var candidate = config.managedGitHubPrPreview(credentials, provider, true, previewCache, approved);
+                    var prService = config.managedGitHubPrService(sessions, workspaces, prStore, credentials,
+                            provider, sessionStoreProvider, properties, listCache, mapper);
                     boolean expected = previewCache && approved;
                     assertThat(candidate.available()).isTrue();
                     assertThat(candidate.previewCacheAvailable())
                             .as("listCache=%s previewCache=%s approved=%s", listCache, previewCache, approved)
                             .isEqualTo(expected);
+                    assertThat(prService.listCacheAvailable())
+                            .as("listCache=%s previewCache=%s approved=%s", listCache, previewCache, approved)
+                            .isEqualTo(listCache);
                     if (!expected) {
                         var legacy = candidate.read("t", "a", legacySummary("ws", "tab"), false);
                         assertThat(legacy).doesNotContainKeys("fromCache", "cachedAt");
                         assertThat(candidate.cacheSize()).isZero();
+                        assertThat(candidate.epochBucketCount()).isZero();
                         assertThatThrownBy(() -> candidate.read("t", "a", negotiatedSummary("ws", "tab", "prefer"), false))
                                 .isInstanceOfSatisfying(ManagedAgentException.class, e -> {
                                     assertThat(e.getStatus()).isEqualTo(400);
                                     assertThat(e.getCode()).isEqualTo("invalid_request");
                                 });
+                    } else {
+                        var cold = candidate.read("t", "a", negotiatedSummary("ws", "tab", "prefer"), false);
+                        assertThat(cold).containsEntry("fromCache", false);
+                        assertThat(candidate.cacheSize()).isOne();
                     }
                 }
             }

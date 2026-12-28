@@ -13,7 +13,6 @@ final class ManagedGitHubPrPreviewCache {
     static final int DEFAULT_MAX_ENTRIES = 128;
     static final int DEFAULT_MAX_TOTAL_BYTES = 16 * 1024 * 1024;
     static final int DEFAULT_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
-    private static final int EPOCH_CLEANUP_THRESHOLD = 1024;
 
     record NormalizedQuery(int protocolVersion, String host, String state, int limit, String orderBy) {
         static final NormalizedQuery DEFAULT = new NormalizedQuery(1, "github.com", "open", 30, "created_at_desc");
@@ -26,6 +25,8 @@ final class ManagedGitHubPrPreviewCache {
     record EpochTicket(WorkspaceBucket workspaceBucket, BucketKey actorBucket,
             long workspaceEpoch, long actorEpoch) { }
 
+    record ObservedRepo(String repositoryId, String repositoryName) { }
+
     record LocalScopeKey(
             String tenant,
             String actor,
@@ -37,6 +38,11 @@ final class ManagedGitHubPrPreviewCache {
             NormalizedQuery query) {
         boolean sameLocation(String otherTenant, String otherActor, String otherWorkspaceId, String otherCwdRelative) {
             return tenant.equals(otherTenant) && actor.equals(otherActor)
+                    && workspaceId.equals(otherWorkspaceId) && cwdRelative.equals(otherCwdRelative);
+        }
+
+        boolean sameWorkspaceLocation(String otherTenant, String otherWorkspaceId, String otherCwdRelative) {
+            return tenant.equals(otherTenant)
                     && workspaceId.equals(otherWorkspaceId) && cwdRelative.equals(otherCwdRelative);
         }
 
@@ -155,9 +161,12 @@ final class ManagedGitHubPrPreviewCache {
     }
 
     synchronized void releaseTicket(EpochTicket ticket) {
-        decrement(activeWorkspaceTickets, ticket.workspaceBucket());
-        decrement(activeActorTickets, ticket.actorBucket());
-        pruneIdleEpochs();
+        if (decrement(activeWorkspaceTickets, ticket.workspaceBucket())) {
+            workspaceEpochs.remove(ticket.workspaceBucket());
+        }
+        if (decrement(activeActorTickets, ticket.actorBucket())) {
+            actorEpochs.remove(ticket.actorBucket());
+        }
     }
 
     synchronized boolean isEpochUnchanged(EpochTicket ticket) {
@@ -176,6 +185,20 @@ final class ManagedGitHubPrPreviewCache {
         return false;
     }
 
+    synchronized ObservedRepo findObservedRepo(String tenant, String actor, String workspaceId, String cwdRelative) {
+        ObservedRepo fallback = null;
+        for (SummaryEntry entry : entries.values()) {
+            LocalScopeKey scope = entry.key().localScope();
+            if (scope.sameLocation(tenant, actor, workspaceId, cwdRelative)) {
+                return new ObservedRepo(entry.repositoryId(), entry.repositoryName());
+            }
+            if (fallback == null && scope.sameWorkspaceLocation(tenant, workspaceId, cwdRelative)) {
+                fallback = new ObservedRepo(entry.repositoryId(), entry.repositoryName());
+            }
+        }
+        return fallback;
+    }
+
     synchronized SummaryEntry lookupFresh(LocalScopeKey localScope, long generation, long nowNanos) {
         pruneExpired(nowNanos);
         evictMismatchedScopes(localScope, generation);
@@ -192,6 +215,25 @@ final class ManagedGitHubPrPreviewCache {
         return entry;
     }
 
+    synchronized boolean hasNewerConflictingEntry(LocalScopeKey localScope, String repositoryId,
+            String repositoryName, long generation, long nowNanos) {
+        pruneExpired(nowNanos);
+        for (SummaryEntry existing : entries.values()) {
+            LocalScopeKey existingScope = existing.key().localScope();
+            if (!existingScope.sameWorkspaceLocation(
+                    localScope.tenant(), localScope.workspaceId(), localScope.cwdRelative())) {
+                continue;
+            }
+            if (existing.generation() <= generation) {
+                continue;
+            }
+            if (scopeOrRepoDiffers(existingScope, existing, localScope, repositoryId, repositoryName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     synchronized boolean put(SummaryEntry entry, EpochTicket ticket, long nowNanos) {
         pruneExpired(nowNanos);
         if (!isEpochUnchanged(ticket) || entry.expiresNanos() - nowNanos <= 0) {
@@ -201,16 +243,31 @@ final class ManagedGitHubPrPreviewCache {
         List<SummaryKey> superseded = null;
         boolean identityChanged = false;
         for (SummaryEntry existing : entries.values()) {
-            if (!existing.key().localScope().sameLocation(localScope.tenant(), localScope.actor(),
-                    localScope.workspaceId(), localScope.cwdRelative())) {
+            LocalScopeKey existingScope = existing.key().localScope();
+            if (!existingScope.tenant().equals(localScope.tenant())
+                    || !existingScope.workspaceId().equals(localScope.workspaceId())) {
+                continue;
+            }
+            boolean sameActorLoc = existingScope.sameLocation(localScope.tenant(), localScope.actor(),
+                    localScope.workspaceId(), localScope.cwdRelative());
+            boolean sameWorkspaceCwd = existingScope.cwdRelative().equals(localScope.cwdRelative());
+            boolean replacedSameRepoName = existing.repositoryName().equalsIgnoreCase(entry.repositoryName())
+                    && !existing.repositoryId().equals(entry.repositoryId());
+            if (!sameActorLoc && !sameWorkspaceCwd && !replacedSameRepoName) {
+                continue;
+            }
+            if (sameActorLoc && existing.generation() >= entry.generation()) {
+                return false;
+            }
+            boolean differs = scopeOrRepoDiffers(
+                    existingScope, existing, localScope, entry.repositoryId(), entry.repositoryName());
+            if (!sameActorLoc && !differs && !replacedSameRepoName) {
                 continue;
             }
             if (existing.generation() >= entry.generation()) {
                 return false;
             }
-            if (!existing.key().localScope().equals(localScope)
-                    || !existing.repositoryId().equals(entry.repositoryId())
-                    || !existing.repositoryName().equals(entry.repositoryName())) {
+            if (differs || replacedSameRepoName) {
                 identityChanged = true;
             }
             if (superseded == null) {
@@ -224,7 +281,7 @@ final class ManagedGitHubPrPreviewCache {
             }
         }
         if (identityChanged) {
-            bumpActorEpoch(localScope.tenant(), localScope.actor(), localScope.workspaceId());
+            bumpWorkspaceEpoch(localScope.tenant(), localScope.workspaceId());
         }
         if (maxEntries <= 0 || entry.bytes() > maxEntryBytes || entry.bytes() > maxTotalBytes) {
             return false;
@@ -240,6 +297,14 @@ final class ManagedGitHubPrPreviewCache {
             evictKey(eldest);
         }
         return true;
+    }
+
+    synchronized void evictKey(SummaryKey key) {
+        SummaryEntry removed = entries.remove(key);
+        if (removed != null) {
+            totalBytes -= removed.bytes();
+            byLocalScope.remove(key.localScope(), key);
+        }
     }
 
     synchronized void pruneExpired(long nowNanos) {
@@ -279,30 +344,19 @@ final class ManagedGitHubPrPreviewCache {
         }
     }
 
-    synchronized void revokeScope(String tenant, String actor, String workspaceId, String cwdRelative) {
-        bumpActorEpoch(tenant, actor, workspaceId);
-        List<SummaryKey> doomed = new ArrayList<>();
-        for (SummaryKey key : entries.keySet()) {
-            if (key.localScope().sameLocation(tenant, actor, workspaceId, cwdRelative)) {
-                doomed.add(key);
-            }
-        }
-        for (SummaryKey key : doomed) {
-            evictKey(key);
-        }
-    }
-
-    synchronized void revokeObservedRepository(String tenant, String actor, String workspaceId, String cwdRelative,
-            String repositoryId, String repositoryName) {
-        bumpActorEpoch(tenant, actor, workspaceId);
+    synchronized void revokeObservedRepository(String tenant, String workspaceId, String cwdRelative,
+            String repositoryId, String repositoryName, long maxGenerationExclusive) {
+        bumpWorkspaceEpoch(tenant, workspaceId);
         List<SummaryKey> doomed = new ArrayList<>();
         for (SummaryEntry entry : entries.values()) {
             LocalScopeKey scope = entry.key().localScope();
-            if (!scope.tenant().equals(tenant) || !scope.actor().equals(actor)
-                    || !scope.workspaceId().equals(workspaceId)) {
+            if (!scope.tenant().equals(tenant) || !scope.workspaceId().equals(workspaceId)) {
                 continue;
             }
-            boolean sameCwd = scope.cwdRelative().equals(cwdRelative);
+            if (maxGenerationExclusive > 0 && entry.generation() >= maxGenerationExclusive) {
+                continue;
+            }
+            boolean sameCwd = cwdRelative != null && scope.cwdRelative().equals(cwdRelative);
             boolean sameRepoId = repositoryId != null && repositoryId.equals(entry.repositoryId());
             boolean sameRepoName = repositoryName != null && repositoryName.equalsIgnoreCase(entry.repositoryName());
             if (sameCwd || sameRepoId || sameRepoName) {
@@ -322,10 +376,17 @@ final class ManagedGitHubPrPreviewCache {
         return totalBytes;
     }
 
-    synchronized long epoch(String tenant, String actor, String workspaceId) {
-        return Math.max(
-                workspaceEpochs.getOrDefault(new WorkspaceBucket(tenant, workspaceId), 0L),
-                actorEpochs.getOrDefault(new BucketKey(tenant, actor, workspaceId), 0L));
+    synchronized int epochBucketCount() {
+        return workspaceEpochs.size() + actorEpochs.size();
+    }
+
+    private static boolean scopeOrRepoDiffers(LocalScopeKey existingScope, SummaryEntry existing,
+            LocalScopeKey candidateScope, String repositoryId, String repositoryName) {
+        return !existingScope.revision().equals(candidateScope.revision())
+                || !existingScope.credentialGeneration().equals(candidateScope.credentialGeneration())
+                || !existingScope.gitIdentity().equals(candidateScope.gitIdentity())
+                || !existing.repositoryId().equals(repositoryId)
+                || !existing.repositoryName().equals(repositoryName);
     }
 
     private void evictMismatchedScopes(LocalScopeKey current, long generation) {
@@ -347,44 +408,27 @@ final class ManagedGitHubPrPreviewCache {
         }
     }
 
-    private void evictKey(SummaryKey key) {
-        SummaryEntry removed = entries.remove(key);
-        if (removed != null) {
-            totalBytes -= removed.bytes();
-            byLocalScope.remove(key.localScope(), key);
-        }
-    }
-
     private void bumpWorkspaceEpoch(String tenant, String workspaceId) {
-        workspaceEpochs.put(new WorkspaceBucket(tenant, workspaceId), ++nextEpoch);
-        pruneIdleEpochs();
+        var bucket = new WorkspaceBucket(tenant, workspaceId);
+        if (activeWorkspaceTickets.containsKey(bucket)) {
+            workspaceEpochs.put(bucket, ++nextEpoch);
+        }
     }
 
     private void bumpActorEpoch(String tenant, String actor, String workspaceId) {
-        actorEpochs.put(new BucketKey(tenant, actor, workspaceId), ++nextEpoch);
-        pruneIdleEpochs();
-    }
-
-    private void pruneIdleEpochs() {
-        if (workspaceEpochs.size() > EPOCH_CLEANUP_THRESHOLD) {
-            workspaceEpochs.keySet().removeIf(bucket -> !activeWorkspaceTickets.containsKey(bucket)
-                    && entries.values().stream().noneMatch(e -> e.key().localScope().tenant().equals(bucket.tenant())
-                    && e.key().localScope().workspaceId().equals(bucket.workspaceId())));
-        }
-        if (actorEpochs.size() > EPOCH_CLEANUP_THRESHOLD) {
-            actorEpochs.keySet().removeIf(bucket -> !activeActorTickets.containsKey(bucket)
-                    && entries.values().stream().noneMatch(e -> e.key().localScope().tenant().equals(bucket.tenant())
-                    && e.key().localScope().actor().equals(bucket.actor())
-                    && e.key().localScope().workspaceId().equals(bucket.workspaceId())));
+        var bucket = new BucketKey(tenant, actor, workspaceId);
+        if (activeActorTickets.containsKey(bucket)) {
+            actorEpochs.put(bucket, ++nextEpoch);
         }
     }
 
-    private static <K> void decrement(Map<K, Integer> counts, K key) {
+    private static <K> boolean decrement(Map<K, Integer> counts, K key) {
         Integer current = counts.get(key);
         if (current == null || current <= 1) {
             counts.remove(key);
-        } else {
-            counts.put(key, current - 1);
+            return true;
         }
+        counts.put(key, current - 1);
+        return false;
     }
 }

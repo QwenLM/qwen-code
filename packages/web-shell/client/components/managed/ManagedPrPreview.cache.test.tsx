@@ -118,6 +118,9 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
     const badge = document.querySelector('[data-preview-cache="hit"]');
     expect(badge?.textContent).toBe('Cached summary');
     expect(badge?.getAttribute('title')).toContain('Cached at');
+    expect(badge?.getAttribute('aria-label')).toContain(
+      'Cached summary, Cached at',
+    );
     const observed = document.querySelector('[data-preview-observed="cached"]');
     expect(observed?.textContent).toContain(
       'Summary observed 40s ago (from cache)',
@@ -247,6 +250,33 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
         observedAt: 1_710_000_000_000,
         fromCache: false,
         cachedAt: 1_710_000_001_000,
+        hasMore: false,
+        rows: [row],
+      },
+    },
+    {
+      label: 'out-of-range observedAt above max ECMAScript Date',
+      body: {
+        kind: 'preview',
+        version: 1,
+        previewId: 'p5',
+        remainingMs: 50_000,
+        observedAt: 8_640_000_000_000_001,
+        fromCache: false,
+        hasMore: false,
+        rows: [row],
+      },
+    },
+    {
+      label: 'out-of-range cachedAt above max ECMAScript Date',
+      body: {
+        kind: 'preview',
+        version: 1,
+        previewId: 'p6',
+        remainingMs: 50_000,
+        observedAt: 1_710_000_000_000,
+        fromCache: true,
+        cachedAt: 8_640_000_000_000_001,
         hasMore: false,
         rows: [row],
       },
@@ -401,6 +431,25 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
       workspaceId: 'ws-2',
       summaryCacheMode: 'prefer',
     });
+
+    rerender(
+      <I18nProvider>
+        <ManagedPrPreview
+          api={api}
+          workspaceId="ws-1"
+          cwdRelative="."
+          clientId="client-1"
+          summaryCacheEnabled={true}
+          onClose={vi.fn()}
+          onOpenFull={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(4));
+    expect(list.mock.calls[3][0]).toMatchObject({
+      workspaceId: 'ws-1',
+      summaryCacheMode: 'prefer',
+    });
   });
 
   it('enforces negotiated response decoding in JavaManagedAgentClient and capability gating in provider', async () => {
@@ -414,6 +463,37 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
             previewId: 'p1',
             remainingMs: 40_000,
             observedAt: 1_710_000_000_000,
+            hasMore: false,
+            rows: [row],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            kind: 'preview',
+            version: 1,
+            previewId: 'p-bad-date',
+            remainingMs: 40_000,
+            observedAt: 8_640_000_000_000_001,
+            fromCache: false,
+            hasMore: false,
+            rows: [row],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            kind: 'preview',
+            version: 1,
+            previewId: 'p-bad-cached-at',
+            remainingMs: 40_000,
+            observedAt: 1_710_000_000_000,
+            fromCache: true,
+            cachedAt: 8_640_000_000_000_001,
             hasMore: false,
             rows: [row],
           }),
@@ -476,6 +556,30 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
         new AbortController().signal,
       ),
     ).rejects.toThrow('Invalid PR preview cache metadata');
+    await expect(
+      client.previewPrs(
+        {
+          version: 1,
+          workspaceId: 'ws-1',
+          cwdRelative: '.',
+          clientId: 'c1',
+          summaryCacheMode: 'prefer',
+        },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow('Invalid PR preview observedAt');
+    await expect(
+      client.previewPrs(
+        {
+          version: 1,
+          workspaceId: 'ws-1',
+          cwdRelative: '.',
+          clientId: 'c1',
+          summaryCacheMode: 'prefer',
+        },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow('Invalid PR preview cachedAt');
 
     const provider = createJavaManagedAgentProvider({
       baseUrl: 'http://127.0.0.1:4170',

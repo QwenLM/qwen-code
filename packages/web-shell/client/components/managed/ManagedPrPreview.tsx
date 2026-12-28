@@ -32,6 +32,8 @@ const labels = {
   none: 'managed.prPreviewNone',
 } as const;
 
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
 function validRows(data: Preview, negotiated: boolean) {
   if (
     data.kind !== 'preview' ||
@@ -40,6 +42,7 @@ function validRows(data: Preview, negotiated: boolean) {
     !data.previewId ||
     !Number.isSafeInteger(data.observedAt) ||
     data.observedAt < 0 ||
+    data.observedAt > MAX_DATE_MS ||
     typeof data.hasMore !== 'boolean' ||
     !Array.isArray(data.rows) ||
     data.rows.length > 30 ||
@@ -52,7 +55,8 @@ function validRows(data: Preview, negotiated: boolean) {
       if (
         typeof data.cachedAt !== 'number' ||
         !Number.isSafeInteger(data.cachedAt) ||
-        data.cachedAt <= 0
+        data.cachedAt <= 0 ||
+        data.cachedAt > MAX_DATE_MS
       )
         return false;
     } else if ('cachedAt' in data && data.cachedAt !== undefined) {
@@ -113,6 +117,13 @@ export function ManagedPrPreview(props: Props) {
     revision: number;
     manualRefresh: boolean;
   }>({ scopeKey, revision: 0, manualRefresh: false });
+  if (loadState.scopeKey !== scopeKey) {
+    setLoadState({
+      scopeKey,
+      revision: loadState.revision,
+      manualRefresh: false,
+    });
+  }
   const refresh = useRef<HTMLButtonElement>(null);
   const { t } = useI18n();
   const isManualRefresh =
@@ -192,7 +203,8 @@ function PreviewBody({
   const [times, setTimes] = useState<Record<number, number>>({});
   const load = useRef<(row: PreviewRow) => void>(() => {});
   const restoreFocus = useRef<string | null>(null);
-  const initialCacheModeRef = useRef(summaryCacheMode);
+  const cacheModeRef = useRef(summaryCacheMode);
+  cacheModeRef.current = summaryCacheMode;
   const clearOnCapabilityLoss = useRef<(() => void) | null>(null);
   const hadCacheCapability = useRef(summaryCacheEnabled === true);
   useEffect(() => {
@@ -227,7 +239,7 @@ function PreviewBody({
       cwdRelative,
       clientId,
     };
-    const cacheMode = initialCacheModeRef.current;
+    const cacheMode = cacheModeRef.current;
     const listRequest = cacheMode
       ? { ...baseRequest, summaryCacheMode: cacheMode }
       : baseRequest;
@@ -425,6 +437,10 @@ function PreviewBody({
           Math.floor(((receivedWall ?? Date.now()) - data.observedAt) / 1000),
         )
       : undefined;
+  const cachedAtLabel =
+    data.fromCache === true && data.cachedAt !== undefined
+      ? `${t('managed.prPreviewCachedAt')} ${new Date(data.cachedAt).toLocaleTimeString()}`
+      : undefined;
   return (
     <div ref={body} className="min-h-0 overflow-y-auto px-4 pb-4 text-sm">
       <div className="flex flex-wrap items-center gap-2 py-2">
@@ -447,9 +463,10 @@ function PreviewBody({
             <span
               data-preview-cache="hit"
               className="inline-flex items-center rounded border border-border bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
-              title={
-                data.cachedAt !== undefined
-                  ? `${t('managed.prPreviewCachedAt')} ${new Date(data.cachedAt).toLocaleTimeString()}`
+              title={cachedAtLabel}
+              aria-label={
+                cachedAtLabel
+                  ? `${t('managed.prPreviewCachedBadge')}, ${cachedAtLabel}`
                   : undefined
               }
             >
