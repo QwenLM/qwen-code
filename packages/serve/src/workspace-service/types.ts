@@ -92,11 +92,7 @@ export interface WorkspaceRequestContext {
  * without taking a direct reference to the bridge (avoiding circular
  * dependency).
  */
-export type QueryWorkspaceStatusFn = <T>(
-  method: string,
-  idle: () => T,
-  params?: Record<string, unknown>,
-) => Promise<T>;
+export type QueryWorkspaceStatusFn = AcpSessionBridge['queryWorkspaceStatus'];
 
 /**
  * Callback shape for invoking workspace-level mutation commands

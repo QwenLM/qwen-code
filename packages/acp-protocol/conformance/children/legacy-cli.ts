@@ -31,6 +31,11 @@ const legacyCli: ChildUnderTest = {
         modelProviders: {
           openai: [
             {
+              id: 'other-fake-model',
+              baseUrl: modelBaseUrl,
+              envKey: 'OPENAI_API_KEY',
+            },
+            {
               id: 'fake-video-model',
               videoOnly: true,
               videoProtocol: 'openai-videos',
