@@ -8,7 +8,9 @@
 
 ## 解析与身份
 
-在新 `READ_COMMITTED` 事务中执行（`requireFreshTransaction` 拒绝嵌套调用）。先用 `WorkspaceFileStore.resolveScope` 不加行锁解析作用域，再按 D20 围栏获取的同向顺序加锁：先锁根所有者 `ma_workspace`（共享锁），普通路径再经 `verifiedRoot` 锁 `ma_storage` 与 `ma_storage_owner`，持锁路径随后锁 `ma_storage_owner`，最后对 `ma_session_worktree` 做 `FOR UPDATE` 当前读核对 `READY`、存储、物理标识及哈希中的修订。该顺序避免相对 `fence.acquire` 出现 `ma_storage`/`ma_workspace` 反向锁序，并使复核与并发工作树阻断或清理串行化。要求会话本人所有、写入者受独占管理、唯一托管 LOCAL 存储具备完成创建回执且注册挂载匹配，拒绝导入、外部存储与复用。禁止父目录查找、嵌套仓库、符号链接和元数据硬链接。每次遍历最多 100000 项、深度小于 128。
+在新 `READ_COMMITTED` 事务中执行（`requireFreshTransaction` 拒绝嵌套调用）。按会话定位时，先对 `ma_session` 加共享锁并核对所有者，再读取绑定。已完成的会话删除会使目标失效。如果复核先获得锁，并发删除就必须等待。解析作用域时不提前锁定存储，随后按 D20 的顺序先锁 ROOT OWNER 所在的工作区，再锁存储。普通校验通过 `verifiedRoot` 锁定 `ma_storage` 和 `ma_storage_owner`。持锁复核在验证持有者时锁定 `ma_storage_owner`。对于会话工作树，最后对 `ma_session_worktree` 做 `FOR UPDATE` 当前读，核对 `READY`、存储、物理标识及哈希中的修订，使复核与阻断或清理操作串行化。
+
+要求写入者受独占管理，唯一托管 LOCAL 存储具备完成创建回执且注册挂载匹配，拒绝导入、外部存储与复用。与 D20 一致，统计共用存储的工作区时，仅忽略已标为 `discarded` 的 `CHILD_GIT` 行。禁止父目录查找、嵌套仓库、符号链接和元数据硬链接。每次遍历最多 100000 项、深度小于 128。
 
 目标绑定操作者对应的作用域修订、上下文摘要、操作族、物理存储、公共目录、检出以及托管工作树标识和修订。三项物理引用均使用账本要求的 `LocalStorageOwners.physicalKey`。READY 会话工作树必须精确匹配计划且不能切换分支；目标绑定操作**族**而非单个操作，调用方须在同一族内 resolve 并以该族的操作复核，会话工作树在所有路径都拒绝 `switchBranch`。索引与引用目标不可混用。HEAD 不属于授权身份。
 
@@ -18,4 +20,4 @@
 
 ## 验收
 
-运行 `WorkspaceGitAccessTest`、`WorkspaceGitAccessHeldTest` 及各自的 MySQL 8.4 版本。覆盖过期注册、挂载、会话、工作区代次、目录替换、撤权、持锁时 `exclusiveWriters` 返回 false、以及复核期间确定性的并发工作树阻断/修订变更。包含 MySQL 双连接锁顺序检查，证明 `recheck` 等待 `ma_workspace` 时不持有 `ma_storage`。验证精确持有者通过、元组不符或释放后拒绝、重新获取后旧代次不能复核。
+运行 `WorkspaceGitAccessTest`、`WorkspaceGitAccessHeldTest` 及各自的 MySQL 8.4 版本。覆盖过期注册、挂载、会话、工作区代次、目录替换、撤权、持锁时 `exclusiveWriters` 返回 false、以及复核期间确定性的并发工作树阻断/修订变更。包含 MySQL 双连接锁顺序检查，证明 `recheck` 等待 `ma_workspace` 时不持有 `ma_storage`。验证精确持有者通过、元组不符或释放后拒绝、重新获取后旧代次不能复核。验证复核期间第二个连接无法锁定会话执行删除，删除完成后旧目标失效。验证未清理的子工作区阻止父仓库准入，丢弃后父仓库恢复可用。

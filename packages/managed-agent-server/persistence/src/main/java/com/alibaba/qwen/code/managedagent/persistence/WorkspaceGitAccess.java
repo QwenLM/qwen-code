@@ -73,10 +73,11 @@ public final class WorkspaceGitAccess {
         WorkspaceStorageKindGuard.requireFreshTransaction();
         try {
             return transaction.execute(status -> {
-                Scope scope = files.resolveScope(tenant, actor, locator, false, false);
-                if (locator.sessionId() != null && !registry.isSessionOwner(tenant, actor, locator.sessionId())) {
+                // Pin the session before reading its binding, ahead of the workspace and storage locks.
+                if (locator.sessionId() != null && !registry.isSessionOwner(tenant, actor, locator.sessionId(), true)) {
                     throw new ManagedAgentException(404, "session_not_found", "Session not found.");
                 }
+                Scope scope = files.resolveScope(tenant, actor, locator, false, false);
                 ContextBinding binding = scope.binding();
                 if (!"LOCAL".equals(scope.kind()) || scope.mountRevision() == null || scope.mountRevision() <= 0
                         || !binding.getStorageId().matches("created-[0-9a-f]{64}") || registry.isExternal(binding)) {
@@ -163,7 +164,8 @@ public final class WorkspaceGitAccess {
                 || !details.registrationId().equals(WorkspaceRecoveryProtocol.uuid(registration, "operationId"))
                 || jdbc.queryForList("SELECT 1 FROM ma_storage_owner WHERE physical_id = ? AND tenant_id = ? AND storage_id = ?"
                         + " AND mount_completed_operation_id = ? AND (SELECT COUNT(*) FROM ma_storage WHERE physical_id = ?) = 1"
-                        + " AND (SELECT COUNT(*) FROM ma_workspace WHERE tenant_id = ? AND storage_id = ?) = 1",
+                        + " AND (SELECT COUNT(*) FROM ma_workspace WHERE tenant_id = ? AND storage_id = ?"
+                        + " AND (workspace_kind <> 'CHILD_GIT' OR child_state IS NULL OR child_state <> 'discarded')) = 1",
                         Integer.class, physical, tenant, storage, details.registrationId(), physical, tenant, storage).size() != 1) {
             throw WorkspaceGitProtocol.invalidScope();
         }

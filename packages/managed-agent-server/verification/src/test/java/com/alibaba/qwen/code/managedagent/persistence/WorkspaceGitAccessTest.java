@@ -15,6 +15,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.file.Files;
@@ -23,6 +24,7 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -114,6 +116,17 @@ class WorkspaceGitAccessTest extends WorkspaceFileStoreFixture {
     }
 
     @Test
+    void discardedChildNoLongerOccupiesParentStorage() {
+        var parent = resolve(main, "preview");
+        var children = new JdbcChildWorkspaceStore(jdbc, manager);
+        var child = children.admit("tenant", "parent", "run", parent.binding(), 1);
+        denied(main, "preview");
+        var claimed = children.claim(child, "worker", 2, 120000);
+        assertThat(children.transition(claimed, "worker", JdbcChildWorkspaceStore.DISCARDED, Map.of(), 3)).isTrue();
+        assertThat(resolve(main, "preview").target()).isEqualTo(parent.target());
+    }
+
+    @Test
     void registrationAndMountChangesInvalidateIssuedTargets() {
         String before = resolve(main, "preview").target();
         jdbc.update("UPDATE ma_storage SET registration_revision = registration_revision + 1");
@@ -178,6 +191,25 @@ class WorkspaceGitAccessTest extends WorkspaceFileStoreFixture {
         jdbc.update("UPDATE ma_session SET owner_actor_key = 'actor'");
         jdbc.update("UPDATE ma_workspace SET workspace_generation = workspace_generation + 1");
         denied(session, "refs");
+    }
+
+    @Test
+    void sessionDeletionWaitsForRecheckAndInvalidatesTheTarget() {
+        Locator session = session("src");
+        String target = resolve(session, "preview").target();
+        assertThat(jdbc.update("UPDATE ma_session SET status = 'DELETING' WHERE session_id = 'session'")).isOne();
+        var other = new TransactionTemplate(manager);
+        other.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        var checking = new WorkspaceGitAccess(files, registry, guard, jdbc, manager, (binding, physical) -> {
+            other.executeWithoutResult(status -> assertThat(jdbc.queryForList(
+                    "SELECT 1 FROM ma_session WHERE tenant_id = 'tenant' AND session_id = 'session' FOR UPDATE SKIP LOCKED",
+                    Integer.class)).isEmpty());
+            return true;
+        });
+        checking.recheck("tenant", "actor", session, "stage", target);
+        assertThat(jdbc.update("UPDATE ma_session SET status = 'DELETED' WHERE session_id = 'session'")).isOne();
+        assertThatThrownBy(() -> access.recheck("tenant", "actor", session, "stage", target))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("session_not_found"));
     }
 
     @Test
