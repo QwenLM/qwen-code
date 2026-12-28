@@ -50,6 +50,7 @@ export interface ProcessAttachmentOptions {
 export interface TrackedChildProcess {
   readonly exited: Promise<AcpChannelExitInfo | undefined>;
   readonly registryReleased: Promise<void>;
+  readonly isTerminating: boolean;
   terminate(): Promise<void>;
   killSync(): void;
 }
@@ -185,6 +186,7 @@ class TrackedChild implements TrackedChildProcess {
   private releasePollTimer: NodeJS.Timeout | undefined;
   private releaseStateCheckInFlight = false;
   private spawnConfirmed = false;
+  private teardownRequested = false;
   private terminatePromise: Promise<void> | undefined;
   private terminating = false;
   private terminationSettled = false;
@@ -217,6 +219,7 @@ class TrackedChild implements TrackedChildProcess {
   }
 
   terminate(): Promise<void> {
+    this.teardownRequested = true;
     if (this.terminatePromise) return this.terminatePromise;
     this.terminating = true;
     if (this.releasePollTimer) {
@@ -235,6 +238,10 @@ class TrackedChild implements TrackedChildProcess {
     return this.terminatePromise;
   }
 
+  get isTerminating(): boolean {
+    return this.terminating || this.teardownRequested;
+  }
+
   get needsProcessTreeSnapshot(): boolean {
     return (
       this.ownsProcessTree &&
@@ -245,6 +252,7 @@ class TrackedChild implements TrackedChildProcess {
   }
 
   killSync(processTable?: ProcessTable | null): void {
+    this.teardownRequested = true;
     if (!this.ownsProcessTree) {
       this.killDirectChildSync();
       return;
