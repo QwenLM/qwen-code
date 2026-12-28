@@ -8,6 +8,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import lockfile from 'proper-lockfile';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SharedTokenManager } from './sharedTokenManager.js';
@@ -48,6 +49,25 @@ describe('SharedTokenManager lock ownership (real filesystem)', () => {
     refresh_token: `${id}-refresh`,
     token_type: 'Bearer',
     expiry_date: Date.now() + 3_600_000,
+  });
+
+  it('preserves the previous login when saving new credentials times out on the write lock', async () => {
+    const file = path.join(home, 'oauth_creds.json');
+    const previous = account('A');
+    const next = account('B');
+    await cacheQwenCredentials(previous);
+    const release = await lockfile.lock(file, { realpath: false });
+    try {
+      await expect(cacheQwenCredentials(next)).rejects.toThrow(
+        'Failed to cache credentials',
+      );
+      expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual(previous);
+    } finally {
+      await release();
+    }
+
+    await cacheQwenCredentials(next);
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual(next);
   });
 
   it.each([200, 400, 401])(
