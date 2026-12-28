@@ -2,7 +2,7 @@
 
 [English](2026-12-26-qwen-serve-ttft-prewarm.md) | [简体中文](2026-12-26-qwen-serve-ttft-prewarm.zh-CN.md)
 
-**状态**：提案中（PR-1 实施中；总控 Issue [#22491](https://github.com/QwenLM/qwen-code/issues/22491)）  
+**状态**：提案中（PR-1 与 PR-2 实施中；总控 Issue [#22491](https://github.com/QwenLM/qwen-code/issues/22491)）  
 **日期**：2026-12-26
 
 ## 问题背景
@@ -66,7 +66,7 @@
 ### PR-2：L1 预编译扩展索引与 `POST /qwen/control/compiled-index/reload`
 
 - 新增只读内存目录 `SharedCompiledExtensionCatalog`（`packages/core/src/extension/compiled-extension-catalog.ts`），解析 schema v1 `compiled-index.current.json`（安全跟随相对软链、强制 `realpath` 根目录边界校验、兼容 `staticToolSchemas: null`，并按需从 `casPath` 水合完整 MCP/Hook 定义）。
-- 新增主监听 Bearer 鉴权的 `POST /qwen/control/compiled-index/reload`（路由归属：**process-global**）：先校验再原子交换内存指针，保存最新索引路径供停泊 Standby 绑定帧下发，并通过 `SERVE_CONTROL_EXT_METHODS` 通知已活 ACP 子进程热切（不重启 ACP），成功返回 `200 { accepted: true }`。
+- 新增主监听 Bearer 鉴权的 `POST /qwen/control/compiled-index/reload`（路由归属：**process-global**）：先校验再原子交换内存指针，保存最新索引路径供停泊 Standby 绑定帧下发，并通过 `SERVE_CONTROL_EXT_METHODS` 通知已活 ACP 子进程热切（不重启 ACP，失败时回滚已通知子进程），成功返回 `200 { accepted: true, rev }`。
 - 当扩展 pin 匹配时，从 L1 目录直接水合 `ExtensionManager`、`SkillManager`、Hook 与静态 MCP 元数据并写入 `workspaceSessionCache`；在 `--standby-only` 下置 `features.compiledExtensionIndexV1 = true`。
 
 ### PR-3：精简 `POST /session` 与非 Worktree `workingDir`/`initialCwd`
