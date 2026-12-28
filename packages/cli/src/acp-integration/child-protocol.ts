@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { AgentSideConnection } from '@agentclientprotocol/sdk';
+import {
+  RequestError,
+  type AgentSideConnection,
+} from '@agentclientprotocol/sdk';
 import type {
   ChildToDaemonNotifications,
   ChildToDaemonRequests,
@@ -12,6 +15,15 @@ import type {
   ParamsOf,
   ResultOf,
 } from '@qwen-code/acp-protocol/child/contract.js';
+
+/** The session that a private request is about. */
+export function sessionIdOf(params: Record<string, unknown>): string {
+  const sessionId = params['sessionId'];
+  if (typeof sessionId !== 'string' || sessionId.length === 0) {
+    throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
+  }
+  return sessionId;
+}
 
 /** Checks what a private request answers against the protocol. */
 export function childResult<M extends keyof DaemonToChildRequests>(

@@ -165,7 +165,7 @@ A property access used as a computed key in an interface must have a literal typ
   ): Promise<ResultOf<DaemonToChildRequests, M>>;
   ```
 
-  `requestSessionStatus`, `requestWorkspaceStatus` and `invokeWorkspaceCommand` change from `method: string` plus a caller-supplied `<T>` to `M extends ...`, and the method map gives the result type. Call sites in serve that pass `<T>` drop it. Until the family of a method has types, `invokeWorkspaceCommand` returns `unknown` for it and the call site narrows the result. After that, changing a field in the contract breaks the compilation of the bridge or serve code that reads it.
+  `requestSessionStatus`, `requestWorkspaceStatus` and `invokeWorkspaceCommand` change from `method: string` plus a caller-supplied `<T>` to `M extends ...`, and the method map gives the result type. Call sites in serve that pass `<T>` drop it. Until the family of a method has types, `invokeWorkspaceCommand` returns `unknown` for it and the call site narrows the result, and `queryWorkspaceStatus` returns the type of the answer that the call site gives for when no child runs. After that, changing a field in the contract breaks the compilation of the bridge or serve code that reads it.
 
 - **The old child.** Only two changes. Where a private method returns, `as unknown as Record<string, unknown>` becomes a small typed function, `childResult(method, value)`, which requires `value` to be `ResultOf<...>`, returns `Record<string, unknown>`, and holds the only cast. (`satisfies` alone does not work: an interface type has no index signature and cannot be assigned to `Record<string, unknown>`, which is why the casts exist today.) [verified on the minimal sample] Notifications and requests to the daemon go through small typed wrappers, `notifyDaemon(connection, method, params)` and `requestDaemon(connection, method, params)`. The handwritten param validation (293 `RequestError.invalidParams` in `acpAgent.ts`) and the dispatcher's signature stay. `acpAgent.ts` is over 5,000 lines and must not grow; these edits add no lines, and the wrappers live in a new module.
 - **The new child.** It writes a handler table of type `Partial<ChildRequestHandlers>`, with typed params and results. A missing key means the method is not supported.
@@ -219,7 +219,7 @@ export interface ChildUnderTest {
   launch(sandbox: {
     home: string;
     cwd: string;
-    /** Every model request must go here. */
+    /** Every model request must go here. Set up two models, for a switch. */
     modelBaseUrl: string;
     /** An OpenAI Videos service; `env` makes Node.js trust its certificate. */
     videoBaseUrl: string;
@@ -307,7 +307,7 @@ The scenarios cover the handshake and its echo, session creation under the id th
 
 **CI.** A root script, `test:acp-conformance`, runs the cases against the old child in the second shard of the `Integration Tests (no-AK)` job of `ci.yml`, which already has the build output, uses a fake model and needs no keys. The team that owns the new child adds its run to `harness-ci.yml`. The meta-test with the two bad children needs no build output and runs with the package's own unit tests.
 
-**Size and time.** With step 4 the fixtures were about 1,100 lines, twice the estimate; turn control brings them to about 1,500, the meta-test and the bad child included. The 14 cases of the lifecycle file are about 430 lines and the 18 of the turn control file about 580. [measured] One case for each of the 146 entries across the three maps at 15–40 lines adds about 3,000–4,500 lines, arriving in batches with the families. [assumption] The 32 cases take about 4 seconds against the old child on a 10-core Mac, and one run against a bad child 2 to 5. [measured] The target for a full run stays under 5 minutes.
+**Size and time.** With step 4 the fixtures were about 1,100 lines, twice the estimate; turn control brings them to about 1,500, the meta-test and the bad child included. The 14 cases of the lifecycle file are about 430 lines, the 18 of the turn control file about 580, and the 18 of batch 6, in two files, about 600. [measured] One case for each of the 146 entries across the three maps at 15–40 lines adds about 3,000–4,500 lines, arriving in batches with the families. [assumption] The 50 cases take about 5 seconds against the old child on a 10-core Mac, and one run against a bad child 2 to 5. [measured] The target for a full run stays under 5 minutes.
 
 ### Room for the client layer
 
