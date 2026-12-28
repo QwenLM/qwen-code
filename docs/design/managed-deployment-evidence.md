@@ -8,7 +8,7 @@
 
 ## Decision and limits
 
-The host verifies issuer and updates, restores the version floor across restarts and coordinates replicas. `DeploymentEvidence` starts closed. Publish a positive increasing version with an immutable snapshot, or null for withdrawal. Missing or invalid updates close admission without lowering the floor. Both host-adjusted validity and revocation trust deadlines are exclusive. `RuntimeBindingRegistry` and `RuntimeBindingProvisioning` check local evidence on allocation and reuse, not on independent cleanup. No new I/O or cached decision.
+The host verifies issuer and updates, restores the version floor across restarts and coordinates replicas. `DeploymentEvidence` starts closed. Publish a strictly higher positive version with an immutable snapshot. Any update whose version is not strictly higher — null, equal, lower or invalid — withdraws the current snapshot without lowering the version floor; re-delivering the installed version closes admission until a higher version arrives. Both host-adjusted validity and revocation trust deadlines are exclusive. `RuntimeBindingRegistry` and `RuntimeBindingProvisioning` check local evidence on allocation and reuse. Cleanup of an existing resource by observation, stop or release (including retiring parked MCP connections) stays exempt; any recovery step that could create or start a resource remains checked. Evidence denial before first startup preserves `PROVISIONING` with its seed and handle for retry when the provider supports startup recovery. Maintenance recovery/observation and cleanup do not authorize new traffic; transport handoff checks remain S4.3c. No new I/O or cached decision.
 
 ## Acceptance and follow-up
 

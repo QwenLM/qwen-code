@@ -19,9 +19,15 @@ the entire **Available platforms** section.
 
 The Channels page starts with workspace catalog entries that the daemon marks
 as manageable and Web Shell supports. It filters these entries by exact type
-ID before grouping the surviving methods into platform cards. This preserves
-catalog order, ignores unknown IDs, and produces one choice per eligible method
-even if its ID is repeated. A platform with one surviving method opens its form
+ID before grouping the surviving methods into platform cards. Platforms are
+shown in fixed **Messaging and email**, **Code repositories** and **Webhooks**
+sections, hiding empty sections; catalog order is preserved within each
+section. `isRepositoryOnlyChannelType(type)` selects Code repositories,
+`generic-webhook` selects Webhooks, and all other supported types go to
+Messaging and email. The shared taxonomy is described in
+[Finding a channel platform](../channel-platform-picker.md).
+Unknown IDs are ignored, and one choice is produced per eligible
+method even if its ID is repeated. A platform with one surviving method opens its form
 directly. A platform with multiple surviving methods opens the method picker.
 
 Configured connections use the existing instance list and the full eligible

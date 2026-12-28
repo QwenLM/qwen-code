@@ -229,18 +229,18 @@ final class RuntimeBindingProvisioning {
             return provisioner.provision(claimed.getRequest());
         })
                 .handle((lease, error) -> {
-                    RuntimeBindingRecord currentClaim =
-                            renewal.stopAndGet();
+                    RuntimeBindingRecord currentClaim = renewal.stopAndGet();
                     if (error != null || lease == null) {
-                        if (currentClaim != null) {
-                            failBinding(currentClaim);
-                        }
                         Throwable cause = error == null
-                                ? new IllegalStateException(
-                                        "provisioner returned no lease")
+                                ? new IllegalStateException("provisioner returned no lease")
                                 : unwrap(error);
-                        throw unavailable("runtime_provision_failed",
-                                "Runtime provisioning failed", cause);
+                        RuntimeBrokerException failure =
+                                provisionFailureHandler.legacyFailure(currentClaim, cause);
+                        if (RuntimeProvisionFailureHandler.isAdmissionDenial(cause)) {
+                            bindingRegistry.releaseOperationQuietly(claimed.getBindingId(),
+                                    claimed.getOperationGeneration());
+                        }
+                        throw failure;
                     }
                     if (currentClaim == null) {
                         releaseQuietly(claimed.getRequest(), lease);
@@ -285,10 +285,10 @@ final class RuntimeBindingProvisioning {
         }
         RuntimeBindingRecord admitted;
         try {
-            bindingRegistry.checkAllocation(forDrain);
+            bindingRegistry.checkDeployment();
             startup.reserveResource(claimed);
             // Reservation can outlive the evidence even before the claim is renewed.
-            bindingRegistry.checkAllocation(forDrain);
+            bindingRegistry.checkDeployment();
         } catch (RuntimeException failure) {
             // Pre-create admission has not committed a resource identity yet,
             // so any retryable failure leaves the binding PROVISIONING with its
@@ -297,8 +297,8 @@ final class RuntimeBindingProvisioning {
             // external provisioner's retryable reserveResource outcomes are
             // exactly capacity and shutdown.
             boolean busy = failure instanceof RuntimeBrokerException brokerFailure && brokerFailure.isRetryable()
-                    && (claimed.getResourceHandle() == null
-                            || RuntimeProvisionFailureHandler.externalRetryable(request, brokerFailure));
+                    && (claimed.getResourceHandle() == null || RuntimeProvisionFailureHandler
+                            .retainsRetryOnProvisionFailure(request, claimed, brokerFailure));
             if (!forDrain && !busy) {
                 blockRecoveryQuietly(claimed, failure);
             }
@@ -366,7 +366,7 @@ final class RuntimeBindingProvisioning {
         }
         Executor inParent = provisionTracing.tracer().inCurrentContext();
         mapFailure(safeStage(() -> {
-            bindingRegistry.checkAllocation(forDrain);
+            bindingRegistry.checkDeployment();
             return startup.ensureResource(request, seed, claimed.getResourceHandle());
         }), "runtime_provision_failed", "Runtime provisioning failed")
                 .whenComplete((handle, error) -> localCapacityRefused.set(
@@ -456,7 +456,7 @@ final class RuntimeBindingProvisioning {
         RuntimeProvisionSeed seed = record.getProvisionSeed();
         Executor inParent = provisionTracing.tracer().inCurrentContext();
         return safeStage(() -> {
-            bindingRegistry.checkAllocation(forDrain);
+            bindingRegistry.checkDeployment();
             return startup.provisionAttested(request, seed);
         })
                 // Attestation errors after this stage are not pre-start admission evidence.
@@ -982,11 +982,6 @@ final class RuntimeBindingProvisioning {
         static ReconcileStep ready(RuntimeObservation observation) {
             return new ReconcileStep(Kind.READY, observation, null);
         }
-    }
-
-    private void failBinding(RuntimeBindingRecord claimed) {
-        bindingRepository.compareAndSet(claimed, claimed.withState(
-                RuntimeBindingRecord.State.FAILED, null, clock.instant()));
     }
 
     private void releaseQuietly(RuntimeProvisionRequest request,
