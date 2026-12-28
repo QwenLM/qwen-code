@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { StandbyExtensionPin } from '@qwen-code/acp-bridge/standbyChannelPool';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { DebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type { LoadedSettings } from '../../config/settings.js';
@@ -14,6 +15,8 @@ export interface AcpStandbyBootstrapOptions {
   settingsWatcher?: SettingsWatcher;
   standbyOnlyLightweightBootstrap?: boolean;
   onPostInitialize?: () => SettingsWatcher | undefined;
+  compiledIndexPath?: string;
+  extensionPins?: readonly StandbyExtensionPin[];
 }
 
 export interface AcpHooksSettingsWatcherLifecycle {
