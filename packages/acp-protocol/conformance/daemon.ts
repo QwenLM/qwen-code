@@ -18,6 +18,7 @@ import {
   type NewSessionResponse,
   type PromptResponse,
   type SessionNotification,
+  type SessionUpdate,
 } from '@agentclientprotocol/sdk';
 import {
   MID_TURN_GOAL_HANDOFF_METHOD,
@@ -160,6 +161,10 @@ export async function startDaemon(
             ? { outcome: 'selected', optionId: once.optionId }
             : { outcome: 'cancelled' },
         };
+      },
+      writeTextFile: async ({ path, content }) => {
+        await writeFile(path, content);
+        return {};
       },
       extMethod: async (method, params) => {
         record('request', method, params);
@@ -331,6 +336,17 @@ export async function startDaemon(
     newSession: async (requestedId?: string): Promise<string> =>
       (await openSession(requestedId)).sessionId,
 
+    /** The child sends the history as updates. */
+    async loadSession(sessionId: string): Promise<void> {
+      await settled(
+        connection.loadSession({
+          sessionId,
+          cwd: sandbox.project,
+          mcpServers: [],
+        }),
+      );
+    },
+
     async setMode(sessionId: string, modeId: string): Promise<void> {
       await settled(connection.setSessionMode({ sessionId, modeId }));
     },
@@ -374,6 +390,12 @@ export async function startDaemon(
 
     cancel: (sessionId: string): Promise<void> =>
       connection.cancel({ sessionId }),
+
+    /** The standard updates of this session during this case. */
+    updates: (sessionId: string): SessionUpdate[] =>
+      updates
+        .filter((update) => update.sessionId === sessionId)
+        .map(({ update }) => update),
 
     /** The agent's text in this session during this case. */
     answerText: (sessionId: string): string =>
