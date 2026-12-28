@@ -12,16 +12,22 @@ import { Readable, Transform } from 'node:stream';
 import { spawn, execFile } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
 import type { Stats } from 'node:fs';
-import type { Response as UndiciResponse } from 'undici';
+import type { Dispatcher, Response as UndiciResponse } from 'undici';
 import * as tar from 'tar';
 import type { ReadEntry } from 'tar';
 import semver from 'semver';
 import type { JsRuntime } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { resolveProxyUrlForTarget } from '@qwen-code/qwen-code-core/utils/proxyUtils.js';
 import {
   hasStandaloneArchiveLayout,
   standaloneRuntimePaths,
 } from '../utils/installationInfo.js';
+import {
+  AOT_PREVIEW_TARGETS,
+  formatAotPreviewTag,
+  parseAotPreviewTag,
+} from '@qwen-code/serve/support/utils/aot-preview-release.js';
 import { loadUndici } from '../utils/load-undici.js';
 import { verifySignature } from '../utils/standalone-update-verify.js';
 import { updateEventEmitter } from '../utils/updateEventEmitter.js';
@@ -43,7 +49,7 @@ const VALID_TARGETS = new Set([
   'win-x64',
 ]);
 
-const SEMVER_RE = /^v?\d+\.\d+\.\d+(-[\w.]+)?$/;
+const SEMVER_RE = /^v?\d+\.\d+\.\d+(-[\w.-]+)?$/;
 
 // True for a concrete version this updater can route: no dist-tags, no build
 // metadata, no leading zeros. normalizeVersion throws on anything else, so
@@ -54,11 +60,45 @@ function isConcreteVersion(version: string): boolean {
 
 type TarFilterEntry = Stats | ReadEntry | { type?: string; linkpath?: unknown };
 
+export interface StandaloneUpdateOptions {
+  releaseTag?: string;
+}
+
 export function normalizeVersion(version: string): string {
   if (!isConcreteVersion(version)) {
     throw new Error(`Invalid version format: ${version}`);
   }
   return version.startsWith('v') ? version : `v${version}`;
+}
+
+function resolveStandaloneReleaseTag(
+  newVersion: string,
+  aot: boolean,
+  releaseTag?: string,
+): string {
+  const normalized = normalizeVersion(newVersion);
+  const bareVersion = normalized.slice(1);
+  if (!aot) {
+    if (releaseTag !== undefined) {
+      throw new Error(
+        'Release tag override is only supported for Bun AOT preview updates',
+      );
+    }
+    return normalized;
+  }
+  if (releaseTag !== undefined) {
+    const parsed = parseAotPreviewTag(releaseTag);
+    if (!parsed) {
+      throw new Error(`Invalid Bun AOT preview release tag: ${releaseTag}`);
+    }
+    if (!semver.eq(parsed.version, bareVersion)) {
+      throw new Error(
+        `Release tag ${releaseTag} does not match target version ${bareVersion}`,
+      );
+    }
+    return parsed.tag;
+  }
+  return formatAotPreviewTag(bareVersion);
 }
 
 function validateTarget(target: string): void {
@@ -76,7 +116,7 @@ function isAotArchive(
   if (
     flavor !== 'bun-aot-preview' ||
     runtime !== 'bun' ||
-    (target !== 'linux-x64' && target !== 'darwin-arm64')
+    !AOT_PREVIEW_TARGETS.has(target)
   ) {
     throw new Error('Unsupported standalone archive flavor');
   }
@@ -126,6 +166,52 @@ function resolveUpdateBaseUrl(): string | undefined {
   return url.href.replace(/\/+$/, '');
 }
 
+let cachedProxyDispatcher:
+  | { key: string; ctor: unknown; dispatcher: Dispatcher }
+  | undefined;
+
+function getProxyDispatcher(
+  undici: Awaited<ReturnType<typeof loadUndici>>,
+  requestUrl: string,
+): Dispatcher | undefined {
+  if (typeof undici.EnvHttpProxyAgent !== 'function') {
+    return undefined;
+  }
+  // Resolve against the request target so a NO_PROXY-excluded host stays
+  // direct and a proxy this request will never consult is not validated.
+  const proxyUrl = resolveProxyUrlForTarget(new URL(requestUrl), process.env);
+  if (!proxyUrl) {
+    return undefined;
+  }
+  const noProxy = process.env['no_proxy'] ?? process.env['NO_PROXY'];
+  const key = JSON.stringify([proxyUrl, noProxy ?? '']);
+  if (
+    cachedProxyDispatcher?.key === key &&
+    cachedProxyDispatcher.ctor === undici.EnvHttpProxyAgent
+  ) {
+    return cachedProxyDispatcher.dispatcher;
+  }
+  const previous = cachedProxyDispatcher?.dispatcher;
+  // Set both keys: EnvHttpProxyAgent re-reads the raw environment for any key
+  // left unset, resurrecting a SOCKS or unparseable value just rejected here.
+  const dispatcher = new undici.EnvHttpProxyAgent({
+    httpProxy: proxyUrl,
+    httpsProxy: proxyUrl,
+    ...(noProxy !== undefined ? { noProxy } : {}),
+    headersTimeout: 0,
+    bodyTimeout: 0,
+  });
+  cachedProxyDispatcher = {
+    key,
+    ctor: undici.EnvHttpProxyAgent,
+    dispatcher,
+  };
+  if (previous && typeof previous.close === 'function') {
+    void previous.close().catch(() => {});
+  }
+  return dispatcher;
+}
+
 async function tryFetch(
   url: string,
   timeoutMs = FETCH_TIMEOUT_MS,
@@ -136,9 +222,11 @@ async function tryFetch(
   try {
     // Lazy-load undici so it stays out of the eager startup closure
     // (issue #7264).
-    const { fetch } = await loadUndici();
-    const res = await fetch(url, {
+    const undici = await loadUndici();
+    const dispatcher = getProxyDispatcher(undici, url);
+    const res = await undici.fetch(url, {
       signal: AbortSignal.timeout(timeoutMs),
+      ...(dispatcher ? { dispatcher } : {}),
     });
     if (res.ok) return { response: res };
     await res.body?.cancel().catch(() => {});
@@ -1384,16 +1472,18 @@ function downloadedStandaloneManifest(standaloneDir: string) {
 export async function prepareStandaloneUpdate(
   standaloneDir: string,
   newVersion: string,
+  options?: StandaloneUpdateOptions,
 ): Promise<{
   activate(): Promise<'done' | 'deferred'>;
   cleanup(): void;
 }> {
-  const versionPath = normalizeVersion(newVersion);
-  const baseUrl = resolveUpdateBaseUrl();
+  normalizeVersion(newVersion);
   const { target, runtime, version, aot } =
     standaloneUpdateTarget(standaloneDir);
+  const baseUrl = resolveUpdateBaseUrl();
   const identity = standaloneDirectoryIdentity(standaloneDir);
   const filename = archiveFilename(target, runtime, aot);
+  const tag = resolveStandaloneReleaseTag(newVersion, aot, options?.releaseTag);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-code-update-'));
   const cleanup = () => {
     process.off('exit', cleanup);
@@ -1406,12 +1496,12 @@ export async function prepareStandaloneUpdate(
   process.on('exit', cleanup);
   try {
     const archiveHash = await downloadToFile(
-      versionPath,
+      tag,
       filename,
       path.join(directory, filename),
       baseUrl,
     );
-    await verifyChecksum(archiveHash, filename, versionPath, baseUrl);
+    await verifyChecksum(archiveHash, filename, tag, baseUrl);
     return {
       async activate() {
         try {
@@ -1422,6 +1512,7 @@ export async function prepareStandaloneUpdate(
             aot,
             version,
             identity,
+            releaseTag: options?.releaseTag,
           });
         } finally {
           cleanup();
@@ -1438,8 +1529,9 @@ export async function prepareStandaloneUpdate(
 export async function performStandaloneUpdate(
   standaloneDir: string,
   newVersion: string,
+  options?: StandaloneUpdateOptions,
 ): Promise<'done' | 'deferred'> {
-  return applyStandaloneUpdate(standaloneDir, newVersion);
+  return applyStandaloneUpdate(standaloneDir, newVersion, undefined, options);
 }
 
 async function applyStandaloneUpdate(
@@ -1452,13 +1544,24 @@ async function applyStandaloneUpdate(
     aot: boolean;
     version?: string;
     identity: ReturnType<typeof standaloneDirectoryIdentity>;
+    releaseTag?: string;
   },
+  options?: StandaloneUpdateOptions,
 ): Promise<'done' | 'deferred'> {
-  const versionPath = normalizeVersion(newVersion);
-  const baseUrl = preparedArchive ? undefined : resolveUpdateBaseUrl();
+  normalizeVersion(newVersion);
   const { target, runtime, aot, isFirstTimeMigration } =
     standaloneUpdateTarget(standaloneDir);
+  const baseUrl = preparedArchive ? undefined : resolveUpdateBaseUrl();
   const filename = archiveFilename(target, runtime, aot);
+  const tag = resolveStandaloneReleaseTag(
+    newVersion,
+    aot,
+    preparedArchive?.releaseTag ?? options?.releaseTag,
+  );
+  // AOT revisions identify release tags, not the manifest or binary version.
+  const packageVersion = aot
+    ? newVersion.replace(/-r[1-9]\d*$/, '')
+    : newVersion;
   const parentDir = path.dirname(standaloneDir);
 
   // Ensure the parent directory exists so the lock file can be created.
@@ -1505,7 +1608,9 @@ async function applyStandaloneUpdate(
       if (
         installed.version &&
         semver.valid(installed.version) &&
-        semver.gte(installed.version, newVersion)
+        (packageVersion === newVersion
+          ? semver.gte(installed.version, packageVersion)
+          : semver.gt(installed.version, packageVersion))
       ) {
         return 'done';
       }
@@ -1524,19 +1629,19 @@ async function applyStandaloneUpdate(
     }
     const archivePath = path.join(tempDir, filename);
     if (!preparedArchive) {
-      debugLogger.info(`Downloading ${filename} (${versionPath})...`);
+      debugLogger.info(`Downloading ${filename} (${tag})...`);
       updateEventEmitter.emit('update-info', {
         message: t('Downloading update...'),
       });
       const archiveHash = await downloadToFile(
-        versionPath,
+        tag,
         filename,
         archivePath,
         baseUrl,
       );
 
       debugLogger.info('Verifying checksum...');
-      await verifyChecksum(archiveHash, filename, versionPath, baseUrl);
+      await verifyChecksum(archiveHash, filename, tag, baseUrl);
     }
 
     debugLogger.info('Extracting archive...');
@@ -1554,7 +1659,7 @@ async function applyStandaloneUpdate(
       extracted.target !== target ||
       extracted.runtime !== runtime ||
       extracted.aot !== aot ||
-      !semver.eq(extracted.version, newVersion)
+      !semver.eq(extracted.version, packageVersion)
     ) {
       throw new Error(
         'Downloaded archive does not match the expected target, runtime and version',
@@ -1566,7 +1671,7 @@ async function applyStandaloneUpdate(
       );
     }
     debugLogger.info('Running smoke test...');
-    await smokeTest(newInstallDir, target, runtime, newVersion, aot);
+    await smokeTest(newInstallDir, target, runtime, packageVersion, aot);
 
     debugLogger.info('Replacing installation...');
     updateResult = atomicReplace(standaloneDir, newInstallDir, lockPath);
@@ -1590,7 +1695,7 @@ async function applyStandaloneUpdate(
           }
           const rollbackInfo = {
             preservedVersion: oldVersion,
-            updatedTo: versionPath,
+            updatedTo: normalizeVersion(packageVersion),
             timestamp: new Date().toISOString(),
             reason: 'auto-update',
           };

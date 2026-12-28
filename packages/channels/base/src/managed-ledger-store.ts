@@ -309,3 +309,18 @@ export class ManagedLedgerStore<TState> {
     return { skipped };
   }
 }
+
+/**
+ * Acquire an exclusive directory lock (`proper-lockfile` with `retries: 0`)
+ * for a managed channel's entry-scoped state directory, creating the directory
+ * with mode 0o700 if absent. Shared across providers so new channels do not
+ * duplicate the lock dependency or boilerplate.
+ */
+export async function acquireManagedChannelLock(
+  directory: string,
+  onCompromised: () => void,
+): Promise<() => Promise<void>> {
+  const { default: lockfile } = await import('proper-lockfile');
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  return lockfile.lock(directory, { retries: 0, onCompromised });
+}

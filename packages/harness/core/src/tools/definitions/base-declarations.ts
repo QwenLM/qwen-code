@@ -175,6 +175,7 @@ export const IMAGE_GEN_TOOL_NAME = 'ImageGen';
 export const IMAGE_GEN_PARAM_NAME = 'name';
 export const IMAGE_GEN_PARAM_PROMPT = 'prompt';
 export const IMAGE_GEN_PARAM_SIZE = 'size';
+export const IMAGE_UNDERSTAND_TOOL_NAME = 'ImageUnderstand';
 
 // -- VideoGen --
 export const VIDEO_GEN_TOOL_NAME = 'VideoGen';

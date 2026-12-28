@@ -45,18 +45,31 @@ export function bearerSubprotocol(token: string): string {
   return `${WS_BEARER_SUBPROTOCOL_PREFIX}${b64}`;
 }
 
-export function describeMicError(err: unknown): string {
+export function classifyMicError(err: unknown) {
   const name = (err as { name?: string } | undefined)?.name;
   switch (name) {
     case 'NotAllowedError':
     case 'SecurityError':
-      return 'Microphone blocked. Click the camera/lock icon in the address bar to allow the mic for this site, and enable your browser under System Settings → Privacy → Microphone, then retry.';
+      return 'blocked';
     case 'NotFoundError':
     case 'DevicesNotFoundError':
     case 'OverconstrainedError':
-      return 'No microphone found. Connect one and retry.';
+      return 'missing';
     case 'NotReadableError':
     case 'TrackStartError':
+      return 'busy';
+    default:
+      return undefined;
+  }
+}
+
+export function describeMicError(err: unknown): string {
+  switch (classifyMicError(err)) {
+    case 'blocked':
+      return 'Microphone blocked. Click the camera/lock icon in the address bar to allow the mic for this site, and enable your browser under System Settings → Privacy → Microphone, then retry.';
+    case 'missing':
+      return 'No microphone found. Connect one and retry.';
+    case 'busy':
       return 'Microphone is in use by another app. Close it and retry.';
     default:
       return err instanceof Error ? err.message : String(err);

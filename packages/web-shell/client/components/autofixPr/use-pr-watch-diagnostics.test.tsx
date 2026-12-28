@@ -143,4 +143,65 @@ describe('usePrWatchDiagnostics', () => {
     expect(getPrWatchDiagnostics).not.toHaveBeenCalled();
     expect(hook.current.snapshot).toBeNull();
   });
+
+  it('keeps the newest response when an older request resolves last', async () => {
+    let resolveFirst!: (value: DaemonPrWatchDiagnosticsSnapshot | null) => void;
+    let resolveSecond!: (
+      value: DaemonPrWatchDiagnosticsSnapshot | null,
+    ) => void;
+    const first = new Promise<DaemonPrWatchDiagnosticsSnapshot | null>(
+      (resolve) => {
+        resolveFirst = resolve;
+      },
+    );
+    const second = new Promise<DaemonPrWatchDiagnosticsSnapshot | null>(
+      (resolve) => {
+        resolveSecond = resolve;
+      },
+    );
+    const getPrWatchDiagnostics = vi
+      .fn<() => Promise<DaemonPrWatchDiagnosticsSnapshot | null>>()
+      .mockReturnValueOnce(first)
+      .mockReturnValueOnce(second);
+    mocks.actions = { getPrWatchDiagnostics };
+    const hook = mountHook(true, 1);
+    await flush();
+    expect(getPrWatchDiagnostics).toHaveBeenCalledTimes(1);
+
+    hook.rerender({ enabled: true, signal: 2 });
+    await flush();
+    expect(getPrWatchDiagnostics).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveSecond(snapshot({ unreadableCount: 2 }));
+      await Promise.resolve();
+    });
+    expect(hook.current.snapshot?.unreadableCount).toBe(2);
+    await act(async () => {
+      resolveFirst(snapshot({ unreadableCount: 1 }));
+      await Promise.resolve();
+    });
+    expect(hook.current.snapshot?.unreadableCount).toBe(2);
+  });
+
+  it('ignores an in-flight response after the hook is disabled', async () => {
+    let resolveFetch!: (value: DaemonPrWatchDiagnosticsSnapshot | null) => void;
+    const pending = new Promise<DaemonPrWatchDiagnosticsSnapshot | null>(
+      (resolve) => {
+        resolveFetch = resolve;
+      },
+    );
+    mocks.actions = {
+      getPrWatchDiagnostics: vi.fn(() => pending),
+    };
+    const hook = mountHook(true);
+    await flush();
+    hook.rerender({ enabled: false });
+    await flush();
+    await act(async () => {
+      resolveFetch(snapshot({ unreadableCount: 9 }));
+      await Promise.resolve();
+    });
+    expect(hook.current.snapshot).toBeNull();
+  });
 });

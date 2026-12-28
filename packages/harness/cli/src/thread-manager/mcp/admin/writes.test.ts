@@ -391,7 +391,7 @@ describe('deleteUserMcpServer', () => {
     });
 
     expect(t.servers()).toEqual({ b: stdio('b') });
-    expect(result).toEqual({ configVersion: t.version(), deleted: 'a' });
+    expect(result).toEqual({ configVersion: t.version(), deleted: 'a', config: stdio('a') });
   });
 
   it('can remove an entry that does not load, by config key', async () => {

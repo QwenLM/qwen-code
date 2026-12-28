@@ -221,7 +221,7 @@ it('shows blocked origins and allows one by merging it into the configured origi
   );
 });
 
-it('does not duplicate a blocked origin already present in the origins draft', async () => {
+it('ignores unsaved origin draft edits when allowing a blocked origin and reconciles the allowed origin into the draft', async () => {
   const status = {
     ...on,
     origins: ['https://existing.example'],
@@ -238,13 +238,39 @@ it('does not duplicate a blocked origin already present in the origins draft', a
       window.HTMLTextAreaElement.prototype,
       'value',
     )!.set!;
-    setter.call(textarea(), 'https://existing.example\nhttps://page.example');
+    setter.call(textarea(), 'https://draft.example');
     textarea().dispatchEvent(new Event('input', { bubbles: true }));
   });
   request.mockResolvedValueOnce(
     Response.json({
       ...status,
       origins: ['https://existing.example', 'https://page.example'],
+      rejectedOrigins: [],
+    }),
+  );
+  const allow = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Allow',
+  )!;
+  await act(async () => allow.click());
+  expect(JSON.parse(request.mock.calls[1][1].body)).toEqual({
+    origins: ['https://existing.example', 'https://page.example'],
+  });
+  expect(textarea().value).toBe('https://draft.example\nhttps://page.example');
+});
+
+it('does not duplicate a blocked origin already present in the applied origins', async () => {
+  const status = {
+    ...on,
+    origins: ['https://existing.example', 'https://page.example'],
+    rejectedOrigins: [
+      { origin: 'https://page.example', count: 2, lastSeenAt: 2000 },
+    ],
+  };
+  request.mockResolvedValueOnce(Response.json(status));
+  await mount();
+  request.mockResolvedValueOnce(
+    Response.json({
+      ...status,
       rejectedOrigins: [],
     }),
   );
@@ -353,4 +379,239 @@ it('hides blocked origins when inactive, unmanaged, or empty', async () => {
   request.mockResolvedValueOnce(Response.json({ ...on, rejectedOrigins: [] }));
   await mount();
   expect(container.textContent).not.toContain('Blocked page origins');
+});
+
+it('surfaces blocked origins outside Advanced settings, supports Dismiss, and ignores unsaved drafts on Allow', async () => {
+  request
+    .mockResolvedValueOnce(
+      Response.json({
+        ...on,
+        origins: ['https://existing.example'],
+        rejectedOrigins: [
+          { origin: 'https://page.example', count: 2, lastSeenAt: 2000 },
+        ],
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        ...on,
+        origins: ['https://existing.example', 'https://page.example'],
+        rejectedOrigins: [],
+      }),
+    );
+  await mount();
+  const details = container.querySelector('details')!;
+  expect(details.open).toBe(false);
+  expect(details.textContent).not.toContain('https://page.example');
+  expect(container.textContent).toContain('Blocked page origins');
+  expect(container.textContent).toContain('https://page.example');
+
+  // Dirty the collapsed textarea with an invalid draft; Allow must still send committed server origins + clicked origin.
+  const textarea = container.querySelector(
+    '#remote-access-origins',
+  ) as HTMLTextAreaElement;
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )!.set!;
+    setter.call(textarea, 'not-a-valid-origin');
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const allow = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Allow',
+  )!;
+  await act(async () => allow.click());
+  expect(JSON.parse(request.mock.calls[1][1].body)).toEqual({
+    origins: ['https://existing.example', 'https://page.example'],
+  });
+  // Allow reconciles the newly approved origin into the dirty draft so a later Apply won't drop it.
+  expect(textarea.value).toBe('not-a-valid-origin\nhttps://page.example');
+
+  // Dirty valid draft X → Allow Y → Apply submits BOTH X and Y (never silently drops Y).
+  act(() => root.unmount());
+  container.replaceChildren();
+  root = createRoot(container);
+  request.mockReset();
+  request
+    .mockResolvedValueOnce(
+      Response.json({
+        ...on,
+        origins: ['https://existing.example'],
+        rejectedOrigins: [
+          { origin: 'https://y.example', count: 1, lastSeenAt: 2500 },
+        ],
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        ...on,
+        origins: ['https://existing.example', 'https://y.example'],
+        rejectedOrigins: [],
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        ...on,
+        origins: [
+          'https://existing.example',
+          'https://x.example',
+          'https://y.example',
+        ],
+        rejectedOrigins: [],
+      }),
+    );
+  await mount();
+  const dirtyTextarea = container.querySelector(
+    '#remote-access-origins',
+  ) as HTMLTextAreaElement;
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )!.set!;
+    setter.call(dirtyTextarea, 'https://existing.example\nhttps://x.example');
+    dirtyTextarea.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const allowY = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Allow',
+  )!;
+  await act(async () => allowY.click());
+  expect(JSON.parse(request.mock.calls[1][1].body)).toEqual({
+    origins: ['https://existing.example', 'https://y.example'],
+  });
+  expect(dirtyTextarea.value).toBe(
+    'https://existing.example\nhttps://x.example\nhttps://y.example',
+  );
+  const applyAfterAllow = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Apply origins',
+  )!;
+  await act(async () => applyAfterAllow.click());
+  expect(JSON.parse(request.mock.calls[2][1].body)).toEqual({
+    origins: [
+      'https://existing.example',
+      'https://x.example',
+      'https://y.example',
+    ],
+  });
+
+  // Dismiss posts dismiss-rejected-origin cleanly.
+  act(() => root.unmount());
+  container.replaceChildren();
+  root = createRoot(container);
+  request.mockReset();
+  request
+    .mockResolvedValueOnce(
+      Response.json({
+        ...on,
+        origins: ['https://existing.example'],
+        rejectedOrigins: [
+          { origin: 'https://noise.example', count: 1, lastSeenAt: 3000 },
+        ],
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        ...on,
+        origins: ['https://existing.example'],
+        rejectedOrigins: [],
+      }),
+    );
+  await mount();
+  const dismiss = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Dismiss',
+  )!;
+  await act(async () => dismiss.click());
+  expect(request.mock.calls[1][0]).toBe(
+    '/remote-access/dismiss-rejected-origin',
+  );
+  expect(JSON.parse(request.mock.calls[1][1].body)).toEqual({
+    origin: 'https://noise.example',
+  });
+});
+
+it('shows one-click origin approval and persistent origin controls for externally configured primary daemons', async () => {
+  const externalStatus = {
+    active: false,
+    canManage: false,
+    canManageOrigins: true,
+    externallyConfigured: true,
+    origins: ['https://saved.example'],
+    staticOrigins: ['https://flag.example'],
+    rejectedOrigins: [
+      { origin: 'https://215.192.77.27:4170', count: 3, lastSeenAt: 4000 },
+    ],
+  };
+  request
+    .mockResolvedValueOnce(Response.json(externalStatus))
+    .mockResolvedValueOnce(
+      Response.json({
+        ...externalStatus,
+        origins: ['https://saved.example', 'https://215.192.77.27:4170'],
+        rejectedOrigins: [],
+      }),
+    );
+  await mount();
+
+  // Switch stays hidden on externally configured primary.
+  expect(container.querySelector('#remote-access-toggle')).toBeNull();
+  expect(container.querySelector('#remote-access-port')).toBeNull();
+  expect(container.textContent).toContain('externally configured');
+  expect(container.textContent).toContain('https://215.192.77.27:4170');
+  expect(container.textContent).toContain(
+    'without restarting or disconnecting active sessions',
+  );
+  expect(container.textContent).toContain('https://flag.example');
+
+  const allow = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Allow',
+  )!;
+  await act(async () => allow.click());
+  expect(request.mock.calls[1][0]).toBe('/remote-access/origins');
+  expect(JSON.parse(request.mock.calls[1][1].body)).toEqual({
+    origins: ['https://saved.example', 'https://215.192.77.27:4170'],
+  });
+
+  // Explicit Apply normalizes the textarea to the server-canonicalized list.
+  request.mockResolvedValueOnce(
+    Response.json({
+      ...externalStatus,
+      origins: ['https://saved.example', 'https://canonical.example'],
+      rejectedOrigins: [],
+    }),
+  );
+  const textarea = container.querySelector(
+    '#remote-access-origins',
+  ) as HTMLTextAreaElement;
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )!.set!;
+    setter.call(
+      textarea,
+      'https://saved.example\nHTTPS://CANONICAL.EXAMPLE:443/\n',
+    );
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const apply = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Apply origins',
+  )!;
+  await act(async () => apply.click());
+  expect(textarea.value).toBe(
+    'https://saved.example\nhttps://canonical.example',
+  );
+});
+
+it('shows fallback --allow-origin hint when externally configured daemon cannot manage origins', async () => {
+  request.mockResolvedValueOnce(
+    Response.json({
+      active: false,
+      canManage: false,
+      externallyConfigured: true,
+    }),
+  );
+  await mount();
+  expect(container.querySelector('details')).toBeNull();
+  expect(container.textContent).toContain('--allow-origin');
 });

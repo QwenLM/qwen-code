@@ -13,6 +13,7 @@ type StartupPreloadArgs = Pick<
   CliArgs,
   | 'acp'
   | 'deleteSession'
+  | 'forwardSubagentText'
   | 'headlessFastHooks'
   | 'includePartialMessages'
   | 'inputFormat'
@@ -40,6 +41,7 @@ function hasHeadlessOnlyFlag(argv: StartupPreloadArgs): boolean {
   return (
     (!!argv.outputFormat && argv.outputFormat !== 'text') ||
     !!argv.includePartialMessages ||
+    !!argv.forwardSubagentText ||
     !!argv.replayUserMessages ||
     !!argv.rawOutput ||
     !!argv.acceptRawOutputRisk ||

@@ -40,6 +40,8 @@ export type DaemonInboxAuditStatus =
   | 'failed'
   | 'undone';
 
+export type DaemonInboxExecutionSource = 'manual' | 'autopilot';
+
 export interface DaemonInboxAuditEntry {
   executionId: string;
   actionId: string;
@@ -54,6 +56,23 @@ export interface DaemonInboxAuditEntry {
   executedAt: number;
   undoneAt?: number;
   canUndo: boolean;
+  source?: DaemonInboxExecutionSource;
+}
+
+export interface DaemonInboxAutopilotStatus {
+  enabled: boolean;
+  running: boolean;
+  intervalMs: number;
+  settleMs: number;
+  maxActionsPerTick: number;
+  lastTickAt?: number;
+  nextTickAt?: number;
+  autoArchivedCount: number;
+  lastError?: string;
+}
+
+export interface DaemonInboxAutopilotResult {
+  autopilot: DaemonInboxAutopilotStatus;
 }
 
 export interface DaemonInboxExecuteResult {
@@ -69,9 +88,11 @@ export interface DaemonInboxAgentState {
   messages: Array<{ role: 'user' | 'assistant'; text: string }>;
   defaultModelId?: string;
   audit?: DaemonInboxAuditEntry[];
+  autopilot?: DaemonInboxAutopilotStatus;
 }
 
 export interface DaemonInboxEvent {
+  eventNumber?: number;
   id: string;
   version: string;
   kind: string;
@@ -168,6 +189,31 @@ function isPlanStats(value: unknown): value is DaemonInboxPlanStats {
   );
 }
 
+const AUDIT_SOURCES = new Set<string>(['manual', 'autopilot']);
+
+function isFiniteNonNeg(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function isAutopilotStatus(
+  value: unknown,
+): value is DaemonInboxAutopilotStatus {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value['enabled'] === 'boolean' &&
+    typeof value['running'] === 'boolean' &&
+    isFiniteNonNeg(value['intervalMs']) &&
+    isFiniteNonNeg(value['settleMs']) &&
+    isFiniteNonNeg(value['maxActionsPerTick']) &&
+    (value['lastTickAt'] === undefined ||
+      isFiniteNonNeg(value['lastTickAt'])) &&
+    (value['nextTickAt'] === undefined ||
+      isFiniteNonNeg(value['nextTickAt'])) &&
+    isFiniteNonNeg(value['autoArchivedCount']) &&
+    isOptionalString(value['lastError'])
+  );
+}
+
 function isAuditEntry(value: unknown): value is DaemonInboxAuditEntry {
   if (!isRecord(value)) return false;
   return (
@@ -188,7 +234,10 @@ function isAuditEntry(value: unknown): value is DaemonInboxAuditEntry {
     (value['undoneAt'] === undefined ||
       (typeof value['undoneAt'] === 'number' &&
         Number.isFinite(value['undoneAt']))) &&
-    typeof value['canUndo'] === 'boolean'
+    typeof value['canUndo'] === 'boolean' &&
+    (value['source'] === undefined ||
+      (typeof value['source'] === 'string' &&
+        AUDIT_SOURCES.has(value['source'])))
   );
 }
 
@@ -222,10 +271,49 @@ export function validateInboxState(value: unknown): DaemonInboxAgentState {
     (state.audit !== undefined &&
       (!Array.isArray(state.audit) ||
         !state.audit.every(isAuditEntry) ||
-        !hasUniqueAuditIds(state.audit)))
+        !hasUniqueAuditIds(state.audit))) ||
+    (state.autopilot !== undefined && !isAutopilotStatus(state.autopilot))
   )
     throw new Error('Invalid inbox agent state');
   return state;
+}
+
+function isEventNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function isInboxEvent(e: unknown): e is DaemonInboxEvent {
+  return (
+    isRecord(e) &&
+    typeof e['id'] === 'string' &&
+    typeof e['summary'] === 'string' &&
+    typeof e['kind'] === 'string' &&
+    typeof e['version'] === 'string' &&
+    typeof e['occurredAt'] === 'number' &&
+    Number.isFinite(e['occurredAt']) &&
+    isOptionalString(e['workspaceId']) &&
+    isOptionalString(e['sessionId']) &&
+    (e['eventNumber'] === undefined || isEventNumber(e['eventNumber']))
+  );
+}
+
+export function getInboxEventRequest(
+  eventNumber: number,
+  signal?: AbortSignal,
+) {
+  if (!isEventNumber(eventNumber))
+    throw new RangeError('Invalid inbox event number');
+  function validate(value: unknown) {
+    const event = isRecord(value) ? value['event'] : undefined;
+    if (!isInboxEvent(event) || event.eventNumber !== eventNumber)
+      throw new Error('Invalid inbox event');
+    return { event: { ...event, eventNumber } };
+  }
+  return [
+    `/daemon/inbox/events/${eventNumber}`,
+    'GET /daemon/inbox/events/:eventNumber',
+    { mode: 'rest' as const, signal, validate },
+  ] as const;
 }
 
 export function validateInboxAnalysis(value: unknown): DaemonInboxAnalysis {
@@ -246,19 +334,7 @@ export function validateInboxAnalysis(value: unknown): DaemonInboxAnalysis {
         g['eventIds'].every((id) => typeof id === 'string'),
     ) ||
     !Array.isArray(result.events) ||
-    !result.events.every(
-      (e) =>
-        isRecord(e) &&
-        typeof e['id'] === 'string' &&
-        typeof e['summary'] === 'string' &&
-        typeof e['kind'] === 'string' &&
-        typeof e['version'] === 'string' &&
-        typeof e['occurredAt'] === 'number' &&
-        Number.isFinite(e['occurredAt']) &&
-        (e['workspaceId'] === undefined ||
-          typeof e['workspaceId'] === 'string') &&
-        (e['sessionId'] === undefined || typeof e['sessionId'] === 'string'),
-    ) ||
+    !result.events.every(isInboxEvent) ||
     new Set(result.events.map((e) => e.id)).size !== result.events.length ||
     (result.actions !== undefined &&
       (!Array.isArray(result.actions) ||
@@ -292,6 +368,15 @@ export function validateInboxUndoResult(value: unknown): DaemonInboxUndoResult {
   return value as unknown as DaemonInboxUndoResult;
 }
 
+export function validateInboxAutopilotResult(
+  value: unknown,
+): DaemonInboxAutopilotResult {
+  if (!isRecord(value) || !isAutopilotStatus(value['autopilot'])) {
+    throw new Error('Invalid inbox autopilot result');
+  }
+  return value as unknown as DaemonInboxAutopilotResult;
+}
+
 export function getInboxAgentRequest(signal?: AbortSignal) {
   return [
     '/daemon/inbox/agent',
@@ -319,7 +404,7 @@ export function analyzeInboxRequest(
 }
 
 export function executeInboxActionsRequest(
-  body: { actionIds: string[]; confirmed: true },
+  body: { actionIds: string[]; confirmed: true; modelServiceId?: string },
   signal?: AbortSignal,
 ) {
   return [
@@ -350,6 +435,24 @@ export function undoInboxActionRequest(
       signal,
       timeoutMs: 30_000,
       validate: validateInboxUndoResult,
+    },
+  ] as const;
+}
+
+export function setInboxAutopilotRequest(
+  body: { enabled: boolean },
+  signal?: AbortSignal,
+) {
+  return [
+    '/daemon/inbox/agent/autopilot',
+    'PATCH /daemon/inbox/agent/autopilot',
+    {
+      method: 'PATCH',
+      body,
+      mode: 'rest' as const,
+      signal,
+      timeoutMs: 30_000,
+      validate: validateInboxAutopilotResult,
     },
   ] as const;
 }

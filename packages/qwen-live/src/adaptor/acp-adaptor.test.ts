@@ -488,6 +488,27 @@ describe('AcpAdaptor sessions and receipts', () => {
     ]);
   });
 
+  it('declines questions instead of choosing the first answer on allow', async () => {
+    const connection = new FakeConnection();
+    const adaptor = makeAdaptor(connection);
+    adaptors.push(adaptor);
+    const handle = await adaptor.createSession({ cwd: '/ws' });
+
+    await expect(
+      connection.client.requestPermission({
+        sessionId: handle.id,
+        toolCall: {
+          toolCallId: 'ask',
+          _meta: { qwenInteractionKind: 'user_question' },
+        },
+        options: [
+          { optionId: 'a', name: 'Red', kind: 'allow_once' },
+          { optionId: 'b', name: 'Blue', kind: 'allow_once' },
+        ],
+      }),
+    ).resolves.toEqual({ outcome: { outcome: 'cancelled' } });
+  });
+
   it('attributes permission requests to the active turn', async () => {
     const connection = new FakeConnection();
     const adaptor = makeAdaptor(connection);

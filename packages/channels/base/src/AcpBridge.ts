@@ -45,6 +45,10 @@ import {
   type ToolCallEvent,
 } from './ChannelAgentBridge.js';
 import {
+  ChannelToolCallCapError,
+  channelToolCallCapMessage,
+} from './channel-tool-call-cap.js';
+import {
   CHANNEL_LOOP_MCP_SERVER_NAME,
   CHANNEL_LOOP_MCP_TOOLS,
   CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX,
@@ -64,8 +68,6 @@ import {
 export type { AvailableCommand, ToolCallEvent } from './ChannelAgentBridge.js';
 
 const MID_TURN_QUEUE_DRAIN_METHOD = 'craft/drainMidTurnQueue';
-const TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD =
-  'craft/claimTodoStopGuardContinuation';
 /**
  * Opt-in trace of the session→owner resolution the channel tool surface
  * depends on. An unresolvable session silently narrows `tools/list` to no
@@ -200,11 +202,18 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     // display projection) survives the child's untrusted-caller strip.
     const privateParentCapability = randomBytes(32).toString('base64url');
 
-    const args = [
-      ...process.execArgv.filter((a) => !/^--inspect(-brk)?($|=)/.test(a)),
-      cliEntryPath,
-      '--acp',
-    ];
+    const bun = (globalThis as { Bun?: { isStandaloneExecutable?: boolean } })
+      .Bun;
+    const args =
+      bun?.isStandaloneExecutable && process.versions['bun']
+        ? ['--acp']
+        : [
+            ...process.execArgv.filter(
+              (a) => !/^--inspect(-brk)?($|=)/.test(a),
+            ),
+            cliEntryPath,
+            '--acp',
+          ];
     if (this.options.model) {
       args.push('--model', this.options.model);
     }
@@ -290,7 +299,9 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
       await withTimeout(
         this.connection.initialize({
           protocolVersion: PROTOCOL_VERSION,
-          clientCapabilities: {},
+          clientCapabilities: {
+            _meta: { 'qwen.structuredQuestions': true },
+          },
           _meta: {
             [ACP_PRIVATE_PARENT_CAPABILITY_META_KEY]: privateParentCapability,
           },
@@ -590,6 +601,16 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
       return turnNotice && body
         ? `${turnNotice}\n\n${body}`
         : turnNotice || body;
+    } catch (error) {
+      const message = channelToolCallCapMessage(error);
+      if (message !== undefined) {
+        throw new ChannelToolCallCapError(
+          message,
+          chunks.join('') || slashCommandOutput,
+          turnNotice,
+        );
+      }
+      throw error;
     } finally {
       this.off('textChunk', onChunk);
       this.off('slashCommandOutput', onSlashCommandOutput);
@@ -1185,15 +1206,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
           this.midTurnMessageQueues.delete(sessionId);
         }
       }
-      return { messages: batch, hasQueuedPrompt: false };
-    }
-    if (method === TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD) {
-      const sessionId =
-        typeof params['sessionId'] === 'string' ? params['sessionId'] : '';
-      return {
-        claimed: this.knownSessionIds.has(sessionId),
-        hasQueuedPrompt: false,
-      };
+      return { messages: batch };
     }
     throw RequestError.methodNotFound(method);
   }

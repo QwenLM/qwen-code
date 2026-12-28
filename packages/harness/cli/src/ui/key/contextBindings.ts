@@ -187,6 +187,13 @@ export const defaultContextBindings: ContextBindingBlock[] = [
     },
   },
 
+  {
+    context: 'Transcript',
+    bindings: {
+      'ctrl+e': 'transcript:toggleShowAll',
+    },
+  },
+
   // ----- Layer 3: Overlay modes -----
   {
     context: 'Autocomplete',

@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+
 /** The child result relay's discovery SQL, split from the store's execution logic. */
 final class ChildResultRelayQueries {
     private ChildResultRelayQueries() { }
@@ -61,8 +63,8 @@ final class ChildResultRelayQueries {
                     + " AND (l.state IS NULL OR l.state NOT IN ('done', 'orphaned', 'unknown')))"
                     + " OR (r.delivery_state IN ('accepted', 'consumed', 'cancelled')"
                     + " AND l.state NOT IN ('done', 'orphaned', 'unknown')))"
-                    + " AND (l.available_at IS NULL OR l.available_at <= ?)"
-                    + " AND (l.claim_until IS NULL OR l.claim_until <= ? OR l.claim_owner = ?)"
+                    + " AND (l.available_at IS NULL OR l.available_at <= " + ManagedSchemaTime.SQL_NOW + ")"
+                    + " AND (l.claim_until IS NULL OR l.claim_until <= " + ManagedSchemaTime.SQL_NOW + " OR l.claim_owner = ?)"
                     + " ORDER BY r.gmt_create, r.session_id, r.record_id LIMIT ?) due_work"
                     + " UNION ALL SELECT tenant_id, session_id, record_id, revision, delivery_state, record_resource_id, priority, gmt_create"
                     + " FROM (SELECT o.tenant_id, o.session_id, o.operation_id AS record_id,"
@@ -71,8 +73,8 @@ final class ChildResultRelayQueries {
                     + " LEFT JOIN ma_session_record r ON r.tenant_id = o.tenant_id AND r.session_id = o.session_id"
                     + " AND r.domain = 'child_run' AND r.record_id = o.operation_id"
                     + " WHERE o.operation_kind = 'CHILD_SESSION_CLOSE' AND o.state = 'close_debt'"
-                    + " AND o.available_at <= ?"
-                    + " AND (o.claim_until IS NULL OR o.claim_until <= ? OR o.claim_owner = ?)"
+                    + " AND o.available_at <= " + ManagedSchemaTime.SQL_NOW
+                    + " AND (o.claim_until IS NULL OR o.claim_until <= " + ManagedSchemaTime.SQL_NOW + " OR o.claim_owner = ?)"
                     + " ORDER BY o.gmt_create, o.session_id, o.operation_id LIMIT ?) close_work"
                     + " ) pending ORDER BY pending.priority, pending.gmt_create, pending.session_id, pending.record_id LIMIT ?";
     }

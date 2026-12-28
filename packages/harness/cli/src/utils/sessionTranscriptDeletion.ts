@@ -6,8 +6,11 @@
  */
 
 import {
+  deleteFileCheckpointSession,
+  resolveFileCheckpointRoot,
   resolveSessionWorktreeState,
   releasePersistedWorktreeSessionOwnership,
+  runLogger,
   SessionStateStore,
   type TranscriptWorktreeSession,
 } from '@qwen-code/core';
@@ -63,5 +66,11 @@ export async function deleteSessionTranscript(
 
   await options.beforeDelete?.();
   await options.transcriptStore.deleteTranscript(options.sessionPath);
+  await deleteFileCheckpointSession(
+    resolveFileCheckpointRoot(),
+    options.sessionId,
+  ).catch((error) =>
+    runLogger.warn('Failed to remove deleted session checkpoints.', error),
+  );
   await sessionStateStore?.delete();
 }

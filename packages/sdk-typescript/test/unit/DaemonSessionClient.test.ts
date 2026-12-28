@@ -498,8 +498,13 @@ describe('DaemonSessionClient', () => {
   });
 
   it('binds Goal reads and controls to the session and client identity', async () => {
-    const { fetch, calls } = recordingFetch(() =>
-      jsonResponse(200, { snapshot: GOAL_SNAPSHOT }),
+    const { fetch, calls } = recordingFetch((req) =>
+      jsonResponse(
+        200,
+        req.url.includes('/goal-stages')
+          ? { stages: [] }
+          : { snapshot: GOAL_SNAPSHOT },
+      ),
     );
     const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
     const session = new DaemonSessionClient({
@@ -521,16 +526,28 @@ describe('DaemonSessionClient', () => {
     await expect(session.controlGoal(request)).resolves.toEqual({
       snapshot: GOAL_SNAPSHOT,
     });
+    await expect(session.goalStages()).resolves.toEqual({ stages: [] });
+    await expect(
+      session.acknowledgeGoalStage({ stageId: '1', pendingAction: 'Confirm' }),
+    ).resolves.toEqual({ stages: [] });
 
     expect(calls.map(({ url, method }) => ({ url, method }))).toEqual([
       { url: 'http://daemon/session/s-1/goal', method: 'GET' },
       { url: 'http://daemon/session/s-1/goal', method: 'POST' },
+      { url: 'http://daemon/session/s-1/goal-stages', method: 'GET' },
+      { url: 'http://daemon/session/s-1/goal-stages/ack', method: 'POST' },
     ]);
     expect(calls.map((call) => call.headers['x-qwen-client-id'])).toEqual([
       'client-1',
       'client-1',
+      'client-1',
+      'client-1',
     ]);
     expect(JSON.parse(calls[1]!.body!)).toEqual(request);
+    expect(JSON.parse(calls[3]!.body!)).toEqual({
+      stageId: '1',
+      pendingAction: 'Confirm',
+    });
   });
 
   it('creates or attaches a daemon session and exposes session metadata', async () => {
@@ -2041,8 +2058,13 @@ describe('DaemonSessionClient', () => {
     expect(session.replayDegraded).toBe(true);
   });
 
-  it('surfaces restoredArtifacts from workspace load/resume and standalone load/resume', async () => {
+  it('surfaces restoredArtifacts from load/resume and restoredFollowupSuggestion from workspace and standalone load', async () => {
     const artifacts = [{ id: 'a1', title: 'T' }];
+    const followupSuggestion = {
+      suggestion: 'Run the tests',
+      suggestions: ['Run the tests', 'Open a PR'],
+      promptId: 'p-1',
+    };
     const payload = (standalone: boolean) => ({
       sessionId: 's-1',
       workspaceCwd: '/work/a',
@@ -2052,6 +2074,7 @@ describe('DaemonSessionClient', () => {
       compactedReplay: [],
       liveJournal: [],
       artifacts,
+      followupSuggestion,
       ...(standalone
         ? {
             sourceType: 'standalone',
@@ -2074,6 +2097,7 @@ describe('DaemonSessionClient', () => {
       workspaceCwd: '/work/a',
     });
     expect(ws.restoredArtifacts).toEqual(artifacts);
+    expect(ws.restoredFollowupSuggestion).toEqual(followupSuggestion);
     const wr = await DaemonSessionClient.resume(makeClient(false), 's-1', {
       workspaceCwd: '/work/a',
     });
@@ -2083,6 +2107,7 @@ describe('DaemonSessionClient', () => {
       's-1',
     );
     expect(ls.restoredArtifacts).toEqual(artifacts);
+    expect(ls.restoredFollowupSuggestion).toEqual(followupSuggestion);
     const rs = await DaemonSessionClient.resumeStandalone(
       makeClient(true),
       's-1',

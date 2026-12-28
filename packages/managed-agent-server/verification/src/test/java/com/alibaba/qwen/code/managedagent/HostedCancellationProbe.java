@@ -119,7 +119,8 @@ final class HostedCancellationProbe implements AutoCloseable {
         String id = session.get("sessionId").toString();
         String fault = session.get("fault").toString();
         boolean prepared = fault.equals("prepared");
-        boolean blocked = List.of("status-unavailable", "cancel-reply").contains(fault);
+        boolean blocked = fault.equals("status-refused");
+        int cancelled = blocked || fault.equals("cancel-reply") ? 2 : 1;
         var execution = execution(id);
         if (phase.equals("state")) {
             return Map.of("state", execution.get("execution_state"));
@@ -139,7 +140,7 @@ final class HostedCancellationProbe implements AutoCloseable {
             assertThat(execution.get("result_json")).isNull();
             assertThat(count(executions, id)).isEqualTo(1);
             assertThat(count(completions, id)).as("Cancellation ACK is not physical settlement").isZero();
-            assertThat(count(cancellations, id)).isEqualTo(blocked ? 2 : 1);
+            assertThat(count(cancellations, id)).isEqualTo(cancelled);
             assertJournal(session, false, false, "await_runtime", false);
         } else {
             assertThat(phase).isIn("release", "finished");
@@ -147,7 +148,7 @@ final class HostedCancellationProbe implements AutoCloseable {
             assertThat(execution.get("execution_status")).isEqualTo("cancelled");
             assertThat(count(executions, id)).isEqualTo(prepared ? 0 : 1);
             assertThat(count(completions, id)).isEqualTo(prepared ? 0 : 1);
-            assertThat(count(cancellations, id)).isEqualTo(prepared ? 0 : blocked ? 2 : 1);
+            assertThat(count(cancellations, id)).isEqualTo(prepared ? 0 : cancelled);
             assertThat(Files.readString(Path.of(session.get("directory").toString()).resolve("proof.txt")))
                     .isEqualTo(prepared ? "x" : "xx");
             assertJournal(session, !blocked, !blocked,

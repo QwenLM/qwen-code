@@ -59,9 +59,9 @@ import {
   wrapSystemReminder,
 } from '../../packages/core/src/core/environmentContext.js';
 import { getPermissionContextSnapshot } from '../../packages/core/src/core/permission-context.js';
-import { QWEN_SERVER_TOKEN_ENV } from '../../packages/cli/src/serve/channel-worker-env.js';
-import { HOSTED_HARNESS_CAPABILITY_DIGEST_ENV } from '../../packages/cli/src/serve/hosted-harness-contract.js';
-import { validateHostedHarnessProfile } from '../../packages/cli/src/serve/hosted-harness-profile.js';
+import { QWEN_SERVER_TOKEN_ENV } from '../../packages/serve/src/channel-worker-env.js';
+import { HOSTED_HARNESS_CAPABILITY_DIGEST_ENV } from '../../packages/serve/src/hosted-harness-contract.js';
+import { validateHostedHarnessProfile } from '../../packages/serve/src/hosted-harness-profile.js';
 
 const read = (file) =>
   readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
@@ -1573,7 +1573,7 @@ describe('managed-agent-server e2e runner', () => {
     expect(source).toContain("'Takeover load reply lost'");
     expect(source).toContain('E2E dropping first load reply');
     const sessionOpenSource = read(
-      'packages/cli/src/serve/hosted-harness-session/session-open.ts',
+      'packages/serve/src/hosted-harness-session/session-open.ts',
     );
     expect(sessionOpenSource).toContain(
       "process.env['QWEN_E2E_DROP_LOAD_REPLY']",
@@ -1671,7 +1671,7 @@ describe('managed-agent-server e2e runner', () => {
       /if \(\s*approvalFault === 'after-result' \|\|\s*approvalFault === 'finished-before-commit'\s*\)/,
     );
     const turnSource = read(
-      'packages/cli/src/serve/hosted-harness-session/turn.ts',
+      'packages/serve/src/hosted-harness-session/turn.ts',
     );
     expect(turnSource).toContain(
       "process.env['QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT']",
@@ -1686,7 +1686,7 @@ describe('managed-agent-server e2e runner', () => {
     // not re-asked, the pending sibling kept its original Action/deadline and
     // earned its own Allow, and both siblings recovered in order, once each.
     const toolTurnSource = read(
-      'packages/cli/src/serve/hosted-workspace-tool-turn.ts',
+      'packages/serve/src/hosted-workspace-tool-turn.ts',
     );
     expect(source).toContain("'sibling-approval'");
     expect(source).toContain('call_managed_continuation_sibling');
@@ -4901,10 +4901,10 @@ describe('managed-agent-server e2e runner', () => {
   // spawnSync blocks the event loop, so waitUntil's race cannot bound a
   // synchronous probe: the mysqladmin readiness probe carries its own
   // timeout, and the lease polls (writer and dispatch lease expiry, the
-  // model-round arm's second writer lease, and the approval fault arms'
-  // post-crash writer lease) derive each call's timeout from the remaining
-  // waitUntil budget rather than a site-local constant that can overshoot
-  // the declared budget several-fold.
+  // second writer lease of the model-round and before-first-attempt arms, and
+  // the approval fault arms' post-crash writer lease) derive each call's
+  // timeout from the remaining waitUntil budget rather than a site-local
+  // constant that can overshoot the declared budget several-fold.
   it('bounds every synchronous MySQL probe by the poll budget', () => {
     const source = read('scripts/run-managed-agent-server-e2e.ts');
     expect(source).toMatch(/spawnSync\(\s*mysqladmin,[\s\S]*?timeout: 10_000/);
@@ -4914,7 +4914,7 @@ describe('managed-agent-server e2e runner', () => {
     expect(
       source.match(/\(remainingMs\) =>\s*runMysql\([\s\S]*?remainingMs,/g),
       'every lease poll must derive the probe timeout from the waitUntil budget',
-    ).toHaveLength(4);
+    ).toHaveLength(5);
     // The frozen arm's snapshot fans one budget out over several
     // synchronous probes; each takes its share, not the whole budget.
     const fenced = source.slice(

@@ -1706,7 +1706,9 @@ describe('SessionOverviewPanel', () => {
     act(() => click(confirm));
     await flushAsync();
     expect(workspaceClient.workspaceByCwd).toHaveBeenCalledWith('/wsB');
-    const qualified = workspaceClient.workspaceByCwd.mock.results.at(-1)!.value;
+    const qualified = workspaceClient.workspaceByCwd.mock.results.find(
+      (result) => result.value.archiveSessionsData.mock.calls.length > 0,
+    )!.value;
     expect(qualified.archiveSessionsData).toHaveBeenCalledWith(['same']);
     expect(workspaceActions.archiveSession).not.toHaveBeenCalled();
     expect(onCurrentSessionRemoved).not.toHaveBeenCalled();
@@ -2310,7 +2312,7 @@ describe('SessionOverviewPanel', () => {
       '[data-slot="table"]',
     ) as HTMLTableElement;
     expect(renderedTable.dataset.layout).toBe('scroll');
-    expect(renderedTable.style.minWidth).toBe('720px');
+    expect(renderedTable.style.minWidth).toBe('760px');
     expect(renderedTable.style.tableLayout).toBe('fixed');
     expect(renderedTable.querySelectorAll('col')).toHaveLength(headers.length);
     expect(
@@ -2319,8 +2321,8 @@ describe('SessionOverviewPanel', () => {
     ).toBe('260px');
     expect(headers.at(-1)?.textContent).toContain('Actions');
     expect(headers.at(-1)?.className).toContain('text-center');
-    expect((headers.at(-1) as HTMLElement).style.width).toBe('180px');
-    expect((cells.at(-1) as HTMLElement).style.width).toBe('180px');
+    expect((headers.at(-1) as HTMLElement).style.width).toBe('220px');
+    expect((cells.at(-1) as HTMLElement).style.width).toBe('220px');
     expect(cells.at(-1)?.firstElementChild?.className).toContain(
       'justify-center',
     );
@@ -2415,7 +2417,7 @@ describe('SessionOverviewPanel', () => {
         parseFloat((headers[1] as HTMLElement).style.width),
       ).toBeGreaterThan(260);
       expect((headers[1] as HTMLElement).style.minWidth).toBe('260px');
-      expect((headers.at(-1) as HTMLElement).style.width).toBe('180px');
+      expect((headers.at(-1) as HTMLElement).style.width).toBe('220px');
       const columnWidth = Array.from(table.querySelectorAll('col')).reduce(
         (total, column) => total + parseFloat(column.style.width),
         0,
@@ -2466,8 +2468,8 @@ describe('SessionOverviewPanel', () => {
       });
       Object.defineProperties(horizontalScroller, {
         scrollLeft: { configurable: true, writable: true, value: 0 },
-        clientWidth: { configurable: true, value: 500 },
-        scrollWidth: { configurable: true, value: 900 },
+        clientWidth: { configurable: true, value: 1200 },
+        scrollWidth: { configurable: true, value: 1800 },
       });
       Object.defineProperties(viewport, {
         clientHeight: { configurable: true, value: 400 },
@@ -2582,8 +2584,8 @@ describe('SessionOverviewPanel', () => {
     ) as HTMLElement;
     Object.defineProperties(scrollContainer, {
       scrollLeft: { configurable: true, value: 100 },
-      clientWidth: { configurable: true, value: 500 },
-      scrollWidth: { configurable: true, value: 900 },
+      clientWidth: { configurable: true, value: 1200 },
+      scrollWidth: { configurable: true, value: 1800 },
     });
     act(() => scrollContainer.dispatchEvent(new Event('scroll')));
     const cells = Array.from(rows()[0]!.querySelectorAll('td'));
@@ -2832,9 +2834,11 @@ describe('SessionOverviewPanel', () => {
     act(() => click(confirm));
     await flushAsync();
     expect(workspaceClient.workspaceByCwd).toHaveBeenCalledWith('/wsB');
-    // The mutation used the client returned by workspaceByCwd; grab that same
-    // instance from the mock results (each call builds a fresh object).
-    const qualified = workspaceClient.workspaceByCwd.mock.results.at(-1)!.value;
+    // The mutation and the following catalog reload each build a fresh client
+    // from workspaceByCwd; pick the one that actually received the mutation.
+    const qualified = workspaceClient.workspaceByCwd.mock.results.find(
+      (result) => result.value.archiveSessionsData.mock.calls.length > 0,
+    )!.value;
     expect(qualified.archiveSessionsData).toHaveBeenCalledWith(['b1']);
     expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
       '/wsB',
@@ -3789,7 +3793,9 @@ describe('SessionOverviewPanel', () => {
       ),
     );
     await flushAsync();
-    const qualified = workspaceClient.workspaceByCwd.mock.results.at(-1)!.value;
+    const qualified = workspaceClient.workspaceByCwd.mock.results.find(
+      (result) => result.value.updateSessionMetadata.mock.calls.length > 0,
+    )!.value;
     expect(qualified.updateSessionMetadata).toHaveBeenCalledWith('b1', {
       displayName: 'Renamed Beta',
     });
@@ -3908,7 +3914,9 @@ describe('SessionOverviewPanel', () => {
     // Pin the cwd the qualified client was opened for, not just "the last
     // object": routing through the primary workspace must be caught.
     expect(workspaceClient.workspaceByCwd).toHaveBeenCalledWith('/wsB');
-    const qualified = workspaceClient.workspaceByCwd.mock.results.at(-1)!.value;
+    const qualified = workspaceClient.workspaceByCwd.mock.results.find(
+      (result) => result.value.updateSessionMetadata.mock.calls.length > 0,
+    )!.value;
     expect(qualified.updateSessionMetadata).toHaveBeenCalledWith('b1', {
       pr: { number: 42, url },
     });

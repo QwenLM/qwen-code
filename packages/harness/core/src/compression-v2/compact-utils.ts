@@ -51,11 +51,14 @@ function shouldOmitAnalysis(model?: Pick<Model, 'key' | 'displayName'>): boolean
 export const PRESERVED_MESSAGES_REMINDER =
   'The messages after this summary are the most recent messages from before compaction, kept verbatim. The summary was written without seeing them, so something it says has not happened yet may already have happened in them.';
 
+export const PRESERVED_MESSAGES_SEEN_REMINDER =
+  'The messages after this summary are the most recent messages from before compaction, kept verbatim for exact details.';
+
 /**
  * Extracts and formats the compact summary from the model's raw text output.
  *
  * Delegates to `formatCompactSummary()` in core/prompts.ts which:
- *   1. Strips only the first paired, case-sensitive <analysis>...</analysis> block.
+ *   1. Strips a leading <analysis> block, closed or cut off before a paired summary.
  *   2. Formats the first paired summary or preserves untagged/incomplete markup.
  *   3. Collapses excessive blank lines.
  *
@@ -175,8 +178,12 @@ export function buildPostCompactHistory(
     transcriptPath?: string;
     /** When true, tags the summary message isVisibleInTranscriptOnly. */
     isAutoCompact?: boolean;
+    /** A new prompt will follow, so do not instruct the model to resume the old task. */
+    newUserPromptFollows?: boolean;
     /** Append the temporal reminder when segmented compaction keeps original messages. */
     hasPreservedMessages?: boolean;
+    /** True when the preserved latest round was also included in the summary request. */
+    preservedMessagesIncludedInSummary?: boolean;
   } = {},
 ): Message[] {
   const newHistory: Message[] = [
@@ -186,12 +193,19 @@ export function buildPostCompactHistory(
         {
           type: 'text' as const,
           text: getCompactSummaryUserMessage(snapshot, {
-            suppressFollowUpQuestions: true,
+            suppressFollowUpQuestions: !options.newUserPromptFollows,
             transcriptPath: options.transcriptPath,
           }),
         },
         ...(options.hasPreservedMessages
-          ? [{ type: 'text' as const, text: PRESERVED_MESSAGES_REMINDER }]
+          ? [
+              {
+                type: 'text' as const,
+                text: options.preservedMessagesIncludedInSummary
+                  ? PRESERVED_MESSAGES_SEEN_REMINDER
+                  : PRESERVED_MESSAGES_REMINDER,
+              },
+            ]
           : []),
       ],
       {

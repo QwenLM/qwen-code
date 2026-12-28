@@ -138,6 +138,52 @@ describe('getJsInterpreterCommand', () => {
     runtime: isBunRuntime() ? 'bun' : 'node',
   });
 
+  it('uses the packaged interpreter for AOT workers and never recurses into the CLI', () => {
+    const root = writeStandaloneLayout({
+      manifest: { runtime: 'bun', flavor: 'bun-aot-preview' },
+      withBun: true,
+    });
+    const entry = path.join(root, 'lib', 'qwen-aot');
+    vi.stubGlobal('process', {
+      ...process,
+      versions: { bun: '1.5.0' },
+      execPath: entry,
+    });
+    vi.stubGlobal('Bun', { isStandaloneExecutable: true });
+    try {
+      const url = 'file:///$bunfs/root/chunks/worker.js';
+      expect(getJsInterpreterCommand(url)).toEqual({
+        command: interpreterPath(root, 'bun'),
+        runtime: 'bun',
+      });
+      resetJsInterpreterCacheForTests();
+      rmSync(interpreterPath(root, 'bun'));
+      expect(() => getJsInterpreterCommand(url)).toThrow('bundled bun/bin/bun');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('refuses in a single-file executable, whatever lies beside it', () => {
+    const root = writeStandaloneLayout({
+      manifest: { runtime: 'bun' },
+      withBun: true,
+    });
+    vi.stubGlobal('process', {
+      ...process,
+      versions: { bun: '1.5.0' },
+      execPath: path.join(root, 'lib', 'qwen'),
+    });
+    vi.stubGlobal('Bun', { isStandaloneExecutable: true });
+    try {
+      expect(() => resolvedFor(root, 'lib/worker.js')).toThrow(
+        'not supported in the single-file executable',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('falls back to process.execPath when no standalone manifest exists', () => {
     const moduleDir = mkdtempSync(path.join(tempRoot, 'plain-'));
     const modulePath = path.join(moduleDir, 'worker.js');

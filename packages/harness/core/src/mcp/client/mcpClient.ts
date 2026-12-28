@@ -33,7 +33,8 @@ import type { McpAuthorizationRequiredError } from '../authorization.js';
 import {
   findAuthRequiredError,
   findAuthorizationActionError,
-  findMissingIssuerError,
+  findReauthenticationError,
+  McpOAuthMissingIssuerError,
 } from '../authError.js';
 import type { McpConnector } from '../connector/types.js';
 import { connectToMcpServer } from '../connector/connectMcpServer.js';
@@ -200,6 +201,7 @@ export class McpClient implements McpToolCaller {
   private readonly clientVersion: string;
   private readonly debugMode: boolean;
   private readonly hostContext: McpClientContext;
+  private readonly poolShutdownSignal?: AbortSignal;
   private readonly listener: McpClientListener;
   private callMetadataProvider: McpClientCallMetadataProvider | undefined;
   private readonly requestMetaProvider:
@@ -263,6 +265,7 @@ export class McpClient implements McpToolCaller {
     this.clientVersion = init.clientVersion;
     this.debugMode = init.debugMode;
     this.hostContext = init.hostContext;
+    this.poolShutdownSignal = init.poolShutdownSignal;
     this.listener = init.listener;
     this.callMetadataProvider = init.callMetadataProvider;
     this.requestMetaProvider = init.requestMetaProvider;
@@ -392,6 +395,7 @@ export class McpClient implements McpToolCaller {
     connector: McpConnector,
     request: McpClientConnectRequest = {},
   ): Promise<void> {
+    this.poolShutdownSignal?.throwIfAborted();
     if (this.connectPromise) return this.connectPromise;
     if (this.status !== MCPServerStatus.DISCONNECTED) {
       throw new Error(
@@ -424,6 +428,10 @@ export class McpClient implements McpToolCaller {
     this.connector = connector;
     this.setStatus(MCPServerStatus.CONNECTING);
     this.connectAbortController = new AbortController();
+    const signals = [this.connectAbortController.signal];
+    if (this.poolShutdownSignal) signals.push(this.poolShutdownSignal);
+    if (request.signal) signals.push(request.signal);
+    const signal = AbortSignal.any(signals);
     runLogger.log(
       `[mcp-client] connect started server=${this.serverName} transport=${transport} allowAuthentication=${request.allowAuthentication !== false}`,
     );
@@ -438,7 +446,7 @@ export class McpClient implements McpToolCaller {
         cliConfig: this.hostContext,
         connector,
         timeoutMs: resolveMcpRequestTimeoutMs(),
-        signal: request.signal ?? this.connectAbortController.signal,
+        signal,
         allowAuthentication: request.allowAuthentication,
         elicitationHandler: this.elicitationHandler,
         onTransport: (transport) => {
@@ -447,10 +455,11 @@ export class McpClient implements McpToolCaller {
           }
         },
       });
-      if (generation !== this.connectGeneration || this.intentionalDisconnect) {
+      if (signal.aborted || generation !== this.connectGeneration || this.intentionalDisconnect) {
         // A disconnect (or a newer attempt) owns the state now; never let this
         // attempt resurrect a connection it no longer owns.
         await client.close().catch(() => {});
+        signal.throwIfAborted();
         throw new Error(
           `MCP server '${this.serverName}' connection attempt was superseded`,
         );
@@ -898,7 +907,9 @@ export class McpClient implements McpToolCaller {
       );
       return result;
     } catch (error) {
-      this.captureLegacyCredentialFailure(client, error);
+      if (findReauthenticationError(error)) {
+        this.markAuthRequired(client, error);
+      }
       runLogger.log(
         `[mcp-client] tool call failed server=${this.serverName} tool=${params.name} durationMs=${Date.now() - startedAt}`,
       );
@@ -1061,12 +1072,8 @@ export class McpClient implements McpToolCaller {
     }
   }
 
-  private captureLegacyCredentialFailure(client: Client, error: unknown): void {
-    if (
-      this.client !== client ||
-      this.status !== MCPServerStatus.CONNECTED ||
-      !findMissingIssuerError(error)
-    ) {
+  private markAuthRequired(client: Client, error: unknown): void {
+    if (this.client !== client || this.status !== MCPServerStatus.CONNECTED) {
       return;
     }
     this.lastConnectError = error;
@@ -1095,7 +1102,11 @@ export class McpClient implements McpToolCaller {
     const previousError = client.onerror;
     client.onerror = (error: Error) => {
       previousError?.(error);
-      this.captureLegacyCredentialFailure(client, error);
+      // An optional SSE GET can fail to refresh while tool POSTs still work.
+      // Only legacy credentials missing an issuer require action here.
+      if (findReauthenticationError(error) instanceof McpOAuthMissingIssuerError) {
+        this.markAuthRequired(client, error);
+      }
       runLogger.debug(
         `[mcp-client] transport error on '${this.serverName}': ${getMcpErrorMessage(error)}`,
       );

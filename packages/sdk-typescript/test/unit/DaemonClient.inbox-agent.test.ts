@@ -57,6 +57,49 @@ const stats = (totalEvents: number) => ({
   suppressedActiveCount: 0,
 });
 
+it('reads only a matching numbered event and accepts legacy analysis', async () => {
+  const event = {
+    id: 'e',
+    version: 'v',
+    kind: 'daemon_issue',
+    summary: 'test',
+    occurredAt: 1,
+  };
+  const reply = { event: { ...event, eventNumber: 123 } };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json(reply))
+    .mockResolvedValueOnce(Response.json(reply))
+    .mockResolvedValueOnce(Response.json({ event }));
+  const client = new DaemonClient({
+    baseUrl: 'http://daemon/prefix',
+    token: 'test',
+    fetch,
+  });
+  try {
+    for (const n of [0, -1, 1.5, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(client.getInboxEvent(n)).rejects.toThrow();
+      expect(() =>
+        val.validateInboxAnalysis(
+          an({ events: [{ ...event, eventNumber: n }] }),
+        ),
+      ).toThrow();
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    expect(val.validateInboxAnalysis(an({ events: [event] })).events).toEqual([
+      event,
+    ]);
+    expect(await client.getInboxEvent(123)).toEqual(reply);
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(url).toBe('http://daemon/prefix/daemon/inbox/events/123');
+    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer test');
+    await expect(client.getInboxEvent(124)).rejects.toThrow();
+    await expect(client.getInboxEvent(123)).rejects.toThrow();
+  } finally {
+    client.dispose();
+  }
+});
+
 it('uses authenticated daemon REST for discovery and explicit analysis', async () => {
   const state = { models: [{ id: 'm', label: 'Model' }], messages: [] };
   const reply = { answer: 'Review', groups: [], events: [], reset: true };
@@ -302,4 +345,94 @@ it('rejects malformed history, ambiguous events, invalid copilot payloads, and n
     ],
   ];
   for (const [fn, msg] of vals) expect(fn).toThrow(msg);
+});
+
+it('serializes optional modelServiceId on executeInboxActions', async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ results: [mkAudit()] }));
+  const client = new DaemonClient({
+    baseUrl: 'http://daemon',
+    token: 'test',
+    fetch,
+  });
+  await client.executeInboxActions({
+    actionIds: ['act-1'],
+    confirmed: true,
+    modelServiceId: 'deepseek-flash(ch-a)',
+  });
+  expect(fetch.mock.calls[0]?.[0]).toBe(
+    'http://daemon/daemon/inbox/agent/execute',
+  );
+  expect(fetch.mock.calls[0]?.[1]).toMatchObject({
+    method: 'POST',
+    body: JSON.stringify({
+      actionIds: ['act-1'],
+      confirmed: true,
+      modelServiceId: 'deepseek-flash(ch-a)',
+    }),
+  });
+  client.dispose();
+});
+
+it('validates autopilot state, audit entry source, and setInboxAutopilot PATCH contract', async () => {
+  const autopilot: Sdk.DaemonInboxAutopilotStatus = {
+    enabled: false,
+    running: false,
+    intervalMs: 60_000,
+    settleMs: 120_000,
+    maxActionsPerTick: 10,
+    autoArchivedCount: 3,
+    lastTickAt: 1_700_000_000_000,
+  };
+  const updated = { ...autopilot, enabled: true };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(
+      Response.json({
+        models: [{ id: 'm', label: 'M' }],
+        messages: [],
+        audit: [mkAudit({ source: 'autopilot' })],
+        autopilot,
+      }),
+    )
+    .mockResolvedValueOnce(Response.json({ autopilot: updated }));
+  const client = new DaemonClient({
+    baseUrl: 'http://daemon',
+    token: 'test',
+    fetch,
+  });
+  const state = await client.getInboxAgent();
+  expect(state.autopilot).toEqual(autopilot);
+  expect(state.audit?.[0]?.source).toBe('autopilot');
+
+  const ctrl = new AbortController();
+  const res = await client.setInboxAutopilot({ enabled: true }, ctrl.signal);
+  expect(res).toEqual({ autopilot: updated });
+  expect(fetch.mock.calls[1]?.[0]).toBe(
+    'http://daemon/daemon/inbox/agent/autopilot',
+  );
+  expect(fetch.mock.calls[1]?.[1]).toMatchObject({
+    method: 'PATCH',
+    body: JSON.stringify({ enabled: true }),
+  });
+
+  expect(() =>
+    val.validateInboxState({
+      models: [{ id: 'm', label: 'M' }],
+      messages: [],
+      audit: [mkAudit({ source: 'robot' as never })],
+    }),
+  ).toThrow('Invalid inbox agent state');
+  expect(() =>
+    val.validateInboxState({
+      models: [{ id: 'm', label: 'M' }],
+      messages: [],
+      autopilot: { ...autopilot, enabled: 'yes' },
+    }),
+  ).toThrow('Invalid inbox agent state');
+  expect(() =>
+    val.validateInboxAutopilotResult({ autopilot: { enabled: true } }),
+  ).toThrow('Invalid inbox autopilot result');
+  client.dispose();
 });

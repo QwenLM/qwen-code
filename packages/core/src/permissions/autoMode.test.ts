@@ -34,6 +34,7 @@ import {
   setMemoryFilename,
 } from '../utils/memory-constants.js';
 import { ToolNames } from '../tools/tool-names.js';
+import { getShellConfiguration } from '../utils/shell-utils.js';
 import type { Config } from '../config/config.js';
 import type { PermissionCheckContext } from './types.js';
 
@@ -550,7 +551,7 @@ describe('shouldRequireAutoModeReviewForAllow', () => {
 describe('evaluateAutoMode', () => {
   it('auto-allows routine in-workspace non-shell tools without calling the classifier', async () => {
     const nonShellCases: PermissionCheckContext[] = [
-      onFile(ToolNames.READ_FILE, '/anywhere/x.ts'),
+      onFile(ToolNames.READ_FILE, `${PROJECT}/src/x.ts`),
       onFile(ToolNames.EDIT, `${PROJECT}/src/x.ts`),
       onFile(ToolNames.WRITE_FILE, `${PROJECT}/scratch.txt`),
       onFile(ToolNames.NOTEBOOK_EDIT, `${PROJECT}/analysis.ipynb`),
@@ -563,7 +564,20 @@ describe('evaluateAutoMode', () => {
     expect(classifyAction).not.toHaveBeenCalled();
   });
 
-  it('falls back to manual approval for out-of-workspace writes and external shell directories', async () => {
+  it('falls back to manual approval for out-of-workspace reads, writes, and external shell directories', async () => {
+    for (const ctx of [
+      onFile(ToolNames.READ_FILE, '/home/ci/.ssh/id_ed25519'),
+      onFile(ToolNames.ZOOM_IMAGE, '/home/ci/Pictures/secret.png'),
+      onFile(ToolNames.GREP, '/home/ci/.aws'),
+      onFile(ToolNames.GLOB, '/home/ci/.ssh'),
+      onFile(ToolNames.LS, '/home/ci/.ssh'),
+    ]) {
+      expect(await evaluate(ctx)).toEqual({
+        via: 'fallback',
+        reason: 'external_read',
+      });
+    }
+
     for (const ctx of [
       onFile(ToolNames.WRITE_FILE, '/home/ci/.ssh/authorized_keys'),
       onFile(ToolNames.EDIT, '/etc/cron.d/persist'),
@@ -586,6 +600,46 @@ describe('evaluateAutoMode', () => {
       reason: 'external_directory',
     });
     expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it('keeps every external boundary when session access resolves false', async () => {
+    const access = { hasSessionAccess: vi.fn(async () => false) };
+    const shell = { toolName: ToolNames.SHELL, cwd: '/other' };
+    for (const [ctx, reason] of [
+      [onFile(ToolNames.READ_FILE, '/other/a'), 'external_read'],
+      [onFile(ToolNames.WRITE_FILE, '/other/a'), 'external_write'],
+      [shell, 'external_directory'],
+      [{ ...shell, command: 'npm test' }, 'external_directory'],
+    ] as const) {
+      expect(await evaluate(ctx, access)).toEqual({ via: 'fallback', reason });
+    }
+    expect(access.hasSessionAccess).toHaveBeenCalledTimes(4);
+    expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it('only lifts the external boundary for a session grant', async () => {
+    const access = { hasSessionAccess: vi.fn(async () => true) };
+    const read = onFile(ToolNames.READ_FILE, '/other/notes.md');
+    expect(
+      await evaluate(read, { ...access, pmForcedAsk: true }),
+    ).toMatchObject({ reason: 'ask_rule' });
+    expect(access.hasSessionAccess).not.toHaveBeenCalled();
+    for (const ctx of [read, onFile(ToolNames.WRITE_FILE, '/other/notes.md')]) {
+      expect((await evaluate(ctx, access)).via).toBe('fast-path:non-shell');
+    }
+    expect(
+      (await evaluate(onFile(ToolNames.WRITE_FILE, '/other/QWEN.md'), access))
+        .via,
+    ).toBe('classifier');
+    expect(
+      (
+        await evaluate(
+          { toolName: ToolNames.SHELL, command: 'npm test', cwd: '/other' },
+          access,
+        )
+      ).via,
+    ).toBe('classifier');
+    expect(access.hasSessionAccess).toHaveBeenLastCalledWith('/other');
   });
 
   it('continues routing send_message, cron_create, and MCP tools through the classifier', async () => {
@@ -690,6 +744,72 @@ describe('evaluateAutoMode', () => {
     expect(decision.via).toBe('classifier');
     expect(classifyAction).toHaveBeenCalledOnce();
   });
+
+  it
+    .runIf(getShellConfiguration().shell === 'bash')
+    .each([ToolNames.SHELL, ToolNames.MONITOR])(
+    'keeps literal heredoc text out of AUTO safety decisions for %s',
+    async (toolName) => {
+      for (const operator of ['<<', '<<-']) {
+        for (const example of ['git reset --hard', 'git commit --amend']) {
+          const command = `cat -n${operator}'DOC'\nExample: ${example}\nDOC`;
+          const ctx = { toolName, command };
+          expect(
+            await evaluate(ctx, { toolParams: { command } }),
+          ).toMatchObject({ via: 'classifier' });
+          expect(classifyAction).toHaveBeenLastCalledWith(
+            expect.objectContaining({ toolParams: { command } }),
+          );
+          expect(await evaluate(ctx, { pmForcedAsk: true })).toEqual({
+            via: 'fallback',
+            reason: 'ask_rule',
+          });
+        }
+      }
+    },
+  );
+
+  it.each([ToolNames.SHELL, ToolNames.MONITOR])(
+    'asks when AUTO cannot tell whether matched text can execute for %s',
+    async (toolName) => {
+      for (const command of [
+        "cat -n<<'DOC' | head -2\nExample: git reset --hard\nDOC",
+        "sort -r<<'DOC'\nExample: git commit --amend\nDOC",
+        "cat -s<<'DOC' > notes.txt\nExample: git reset --hard\nDOC\nfixture-reader notes.txt",
+      ]) {
+        const decision = await evaluate({ toolName, command });
+        expect(decision).toMatchObject({
+          via: 'fallback',
+          reason: 'safety_check',
+          requiresHumanDecision: true,
+          message: expect.stringContaining('which parts of this shell command'),
+        });
+      }
+      expect(classifyAction).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([ToolNames.SHELL, ToolNames.MONITOR])(
+    'keeps deterministic checks for executable commands after a heredoc for %s',
+    async (toolName) => {
+      const document = "cat -n<<'DOC'\nExample\nDOC";
+      expect(
+        await evaluate({ toolName, command: `${document}\ngit reset --hard` }),
+      ).toMatchObject({ via: 'blocked:destructive-command' });
+      expect(
+        await evaluate({
+          toolName,
+          command: `${document}\ngit commit --amend`,
+        }),
+      ).toMatchObject({
+        via: 'fallback',
+        reason: 'safety_check',
+        requiresHumanDecision: true,
+        message: 'Rewriting a commit requires manual approval in AUTO mode.',
+      });
+      expect(classifyAction).not.toHaveBeenCalled();
+    },
+  );
 
   it('preserves deterministic destructive-command hard block and amend floor on executable heads', async () => {
     const resetDecision = await evaluate({
@@ -854,6 +974,7 @@ describe('applyAutoModeDecision', () => {
     expect(capped.result).toMatchObject({
       kind: 'fallback',
       reason: 'consecutive_block',
+      detail: 'git reset --hard',
       requiresHumanDecision: true,
     });
   });
@@ -866,6 +987,7 @@ describe('applyAutoModeDecision', () => {
     expect(result.kind).toBe('fallback');
     if (result.kind === 'fallback') {
       expect(result.reason).toBe('classifier_unavailable');
+      expect(result.detail).toBe('timeout');
       expect(result.message).toContain('timeout');
     }
   });
@@ -929,7 +1051,7 @@ describe('applyAutoModeDecision', () => {
       },
       'Unavailable',
     );
-    expect(decorated.autoModeFallback).toEqual({
+    expect(decorated.autoModeFallback).toStrictEqual({
       reason: 'classifier_unavailable',
       message: 'Unavailable',
     });
@@ -946,11 +1068,13 @@ describe('applyAutoModeDecision', () => {
       },
       'consecutive_block',
       'Fallback',
+      'protected write',
     );
+    expect(askUserDecorated.autoModeFallback?.detail).toBe('protected write');
     expect('hideAlwaysAllow' in askUserDecorated).toBe(false);
   });
 
-  it('supplies default fallback messages for external_write and external_directory', () => {
+  it('supplies default fallback messages for external_write, external_read, and external_directory', () => {
     expect(
       apply({ via: 'fallback', reason: 'external_write' }, counters(0, 0, 0, 0))
         .result,
@@ -959,6 +1083,15 @@ describe('applyAutoModeDecision', () => {
       reason: 'external_write',
       message:
         'Writes outside the workspace require manual approval in AUTO mode.',
+    });
+    expect(
+      apply({ via: 'fallback', reason: 'external_read' }, counters(0, 0, 0, 0))
+        .result,
+    ).toEqual({
+      kind: 'fallback',
+      reason: 'external_read',
+      message:
+        'Reads outside the workspace require manual approval in AUTO mode.',
     });
     expect(
       apply(

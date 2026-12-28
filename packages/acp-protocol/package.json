@@ -1,0 +1,27 @@
+{
+  "name": "@qwen-code/acp-protocol",
+  "private": true,
+  "version": "0.32.0",
+  "description": "The private contract between the qwen serve daemon and its ACP child",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/QwenLM/qwen-code.git",
+    "directory": "packages/acp-protocol"
+  },
+  "type": "module",
+  "exports": {
+    "./conformance/*": "./conformance/*",
+    "./*": "./dist/*"
+  },
+  "scripts": {
+    "build": "node ../../scripts/build_package.js",
+    "test": "vitest run",
+    "test:ci": "vitest run",
+    "typecheck": "tsc --noEmit && tsc -p conformance"
+  },
+  "devDependencies": {
+    "@agentclientprotocol/sdk": "^0.22.1",
+    "typescript": "^5.0.0",
+    "vitest": "^3.1.1"
+  }
+}

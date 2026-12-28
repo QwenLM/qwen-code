@@ -138,7 +138,7 @@ for (const theme of [
       '2 local agents',
     );
     await expect(chips.locator('[data-kind="shell"]')).toHaveText(
-      /npm test\s*· \d+s/,
+      /^BG 1 shell: npm test\s*· \d+s$/,
     );
     // Only the single-task shell chip carries a "?" at the chip row itself.
     const chipExplain = chips.locator('[data-testid="composer-task-explain"]');
