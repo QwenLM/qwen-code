@@ -123,6 +123,7 @@ public class RuntimeBrokerConfiguration {
             ObjectProvider<ActionParkingMetrics> actionParkingMetrics,
             ObjectProvider<ManagedMetrics> metrics,
             ListableBeanFactory beans) {
+        properties.rejectSharedSecurityProfile();
         // A primary candidate must not hide a second host, nor a null factory result look like opt-out.
         String[] hosts = BeanFactoryUtils.beanNamesForTypeIncludingAncestors(beans, DeploymentEvidenceHost.class);
         if (hosts.length > 1 || hosts.length == 1 && !beans.isSingleton(hosts[0])) {

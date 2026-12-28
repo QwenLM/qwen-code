@@ -888,22 +888,36 @@ public class ManagedAgentProperties
         private String profile;
     }
 
-    void validateSecurityProfile(boolean publicLoopback, String mode) {
+    private String resolveSecurityProfile() {
         String profile = security.getProfile();
         String requested = environment == null ? null
                 : environment.getProperty("QWEN_MANAGED_AGENT_SECURITY_PROFILE");
         if (profile == null) {
             profile = requested;
         }
+        if (profile != null && requested != null && !requested.equals(profile)) {
+            throw new IllegalStateException("Conflicting Managed security profiles.");
+        }
+        return profile;
+    }
+
+    private static void rejectSharedSecurityProfile(String profile) {
+        if ("enterprise".equals(profile) || "untrusted-saas".equals(profile)) {
+            throw new IllegalStateException("Shared Managed security profiles are not supported.");
+        }
+    }
+
+    void rejectSharedSecurityProfile() {
+        rejectSharedSecurityProfile(resolveSecurityProfile());
+    }
+
+    void validateSecurityProfile(boolean publicLoopback, String mode) {
+        String profile = resolveSecurityProfile();
         if (profile == null) {
             return;
         }
-        if (requested != null && !requested.equals(profile)) {
-            throw new IllegalStateException("Conflicting Managed security profiles.");
-        }
+        rejectSharedSecurityProfile(profile);
         switch (profile) {
-            case "enterprise", "untrusted-saas" -> throw new IllegalStateException(
-                    "Shared Managed security profiles are not supported.");
             case "trusted-local" -> {
                 if (!(environment instanceof ConfigurableEnvironment env) || !env.matchesProfiles("managed-local")
                         || !"v1".equals(env.getSystemEnvironment().get("QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION"))
