@@ -2513,6 +2513,9 @@ export default {
   'Background agent needs approval': '背景 agent 等待審批',
   'Approve or deny the request above': '請核准或拒絕上方的請求',
   'from nested agent': '來自嵌套 agent',
+  'Requested by {{agent}}': '由 {{agent}} 發起',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '「{{agent}}」需要你審批。送出或清空輸入框後即可處理。',
   Running: '執行中',
   Pausing: '暫停中',
   Paused: '已暫停',
