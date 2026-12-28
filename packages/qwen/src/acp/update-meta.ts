@@ -38,6 +38,21 @@ export type ReadSessionConfig = (
   sessionId: string,
 ) => Pick<Config, 'getPermissionMode' | 'isPlanMode'> | undefined;
 
+export interface OutboundConnectionHooks {
+  getOutboundGate?(sessionId: string): Promise<void> | undefined;
+  beforeOutbound?(sessionId: string): Promise<void>;
+  shouldSuppressUpdate?(
+    sessionId: string,
+    updateKind?: SessionNotification['update']['sessionUpdate'],
+  ): boolean;
+  decorateUpdate?(notification: SessionNotification): SessionNotification;
+  observeUpdate?(notification: SessionNotification): void;
+  preparePermission?(params: RequestPermissionRequest): {
+    params: RequestPermissionRequest;
+    finish: () => void;
+  };
+}
+
 interface ParsedUsage {
   inputTokens?: number;
   outputTokens?: number;
@@ -134,6 +149,7 @@ export class UpdateMetaTracker {
   private readonly onRetryAttempt: (payload: { sessionId?: string }) => void;
   private readMessages?: ReadSessionMessages;
   private readConfig?: ReadSessionConfig;
+  private outboundHooks?: OutboundConnectionHooks;
   private daemonModeVocabulary: boolean;
   private disposed = false;
 
@@ -164,6 +180,44 @@ export class UpdateMetaTracker {
 
   setDaemonModeVocabulary(enabled: boolean): void {
     this.daemonModeVocabulary = enabled;
+  }
+
+  setOutboundHooks(hooks: OutboundConnectionHooks | undefined): void {
+    this.outboundHooks = hooks;
+  }
+
+  async beforeOutbound(sessionId: string): Promise<void> {
+    await this.outboundHooks?.beforeOutbound?.(sessionId);
+  }
+
+  shouldSuppressOutboundUpdate(
+    sessionId: string,
+    updateKind?: SessionNotification['update']['sessionUpdate'],
+  ): boolean {
+    return (
+      this.outboundHooks?.shouldSuppressUpdate?.(sessionId, updateKind) === true
+    );
+  }
+
+  prepareOutboundUpdate(
+    notification: SessionNotification,
+  ): SessionNotification {
+    const normalized = this.normalizeOutboundUpdate(notification);
+    const decorated =
+      this.outboundHooks?.decorateUpdate?.(normalized) ?? normalized;
+    this.outboundHooks?.observeUpdate?.(decorated);
+    return decorated;
+  }
+
+  prepareOutboundPermission(params: RequestPermissionRequest): {
+    params: RequestPermissionRequest;
+    finish: () => void;
+  } {
+    const normalized = this.normalizeOutboundRequestPermission(params);
+    if (this.outboundHooks?.preparePermission) {
+      return this.outboundHooks.preparePermission(normalized);
+    }
+    return { params: normalized, finish: () => {} };
   }
 
   observeOutboundUpdate(notification: SessionNotification): void {
@@ -593,16 +647,31 @@ export class UpdateMetaTracker {
       ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
     };
 
-    void this.sendUpdate({
-      sessionId,
-      update: {
-        sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: '' },
-        _meta: meta,
-      },
-    }).catch(() => {
-      // Advisory: the connection is closed.
-    });
+    const emit = () => {
+      if (
+        this.disposed ||
+        this.shouldSuppressOutboundUpdate(sessionId, 'agent_message_chunk')
+      ) {
+        return;
+      }
+      const notification = this.prepareOutboundUpdate({
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: '' },
+          _meta: meta,
+        },
+      });
+      void this.sendUpdate(notification).catch(() => {
+        // Advisory: the connection is closed.
+      });
+    };
+    const gate = this.outboundHooks?.getOutboundGate?.(sessionId);
+    if (gate) {
+      void gate.then(emit, emit);
+      return;
+    }
+    emit();
   }
 
   private seedExistingAssistantIds(
@@ -733,8 +802,17 @@ export function wrapConnectionWithUpdateMeta(
     get(target, prop, _receiver) {
       if (prop === 'sessionUpdate') {
         return async (notification: SessionNotification): Promise<void> => {
+          await tracker.beforeOutbound(notification.sessionId);
+          if (
+            tracker.shouldSuppressOutboundUpdate(
+              notification.sessionId,
+              notification.update.sessionUpdate,
+            )
+          ) {
+            return;
+          }
           await target.sessionUpdate(
-            tracker.normalizeOutboundUpdate(notification),
+            tracker.prepareOutboundUpdate(notification),
           );
         };
       }
@@ -744,10 +822,19 @@ export function wrapConnectionWithUpdateMeta(
       ) {
         return async (
           params: RequestPermissionRequest,
-        ): Promise<RequestPermissionResponse> =>
-          target.requestPermission(
-            tracker.normalizeOutboundRequestPermission(params),
-          );
+        ): Promise<RequestPermissionResponse> => {
+          await tracker.beforeOutbound(params.sessionId);
+          if (tracker.shouldSuppressOutboundUpdate(params.sessionId)) {
+            return { outcome: { outcome: 'cancelled' } };
+          }
+          const { params: prepared, finish } =
+            tracker.prepareOutboundPermission(params);
+          try {
+            return await target.requestPermission(prepared);
+          } finally {
+            finish();
+          }
+        };
       }
       const value = Reflect.get(target, prop, target);
       return typeof value === 'function' ? value.bind(target) : value;
