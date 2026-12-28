@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.179.0",
+    "version": "1.180.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -31265,6 +31265,11 @@
               {
                 "type": "object",
                 "required": ["operation"],
+                "properties": { "operation": { "const": "capabilities" } }
+              },
+              {
+                "type": "object",
+                "required": ["operation"],
                 "properties": {
                   "operation": {
                     "const": "status"
@@ -31323,6 +31328,46 @@
       },
       "WebShellWorkspaceGitReadResponse": {
         "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "data"],
+            "properties": {
+              "operation": { "const": "capabilities" },
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "v",
+                  "gitRead",
+                  "gitInspect",
+                  "workspaceId",
+                  "cwdRelative"
+                ],
+                "properties": {
+                  "v": { "const": 1 },
+                  "gitRead": { "const": true },
+                  "gitInspect": {
+                    "type": "boolean",
+                    "description": "Only for a verified READY LOCAL Session worktree with independent inspect v1 support."
+                  },
+                  "workspaceId": { "type": "string" },
+                  "cwdRelative": { "type": "string" },
+                  "sessionId": { "type": "string" },
+                  "worktreeId": { "type": "string" },
+                  "worktreeRevision": { "type": "integer", "minimum": 1 }
+                },
+                "if": { "properties": { "gitInspect": { "const": true } } },
+                "then": {
+                  "required": ["sessionId", "worktreeId", "worktreeRevision"]
+                },
+                "dependentRequired": {
+                  "worktreeId": ["sessionId", "worktreeRevision"],
+                  "worktreeRevision": ["sessionId", "worktreeId"]
+                }
+              }
+            }
+          },
           {
             "type": "object",
             "additionalProperties": false,

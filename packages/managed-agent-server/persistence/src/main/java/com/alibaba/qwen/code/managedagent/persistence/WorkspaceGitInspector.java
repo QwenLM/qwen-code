@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalWorkspaceFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -41,6 +42,56 @@ public class WorkspaceGitInspector {
                     ? WorkspaceGitProtocol.unsupported() : WorkspaceGitInspect.unavailable();
         } catch (ManagedAgentException failure) {
             throw WorkspaceFileStore.gitScopeFailure(failure);
+        } finally {
+            store.reads.release();
+        }
+    }
+
+    Map<String, Object> discoverCapabilities(String tenant, String actor, WorkspaceFileStore.Locator locator) {
+        var before = store.gitScope(tenant, actor, locator);
+        if (!store.reads.tryAcquire()) {
+            throw new ManagedAgentException(503, "workspace_files_busy", "Workspace file access is busy; try again.");
+        }
+        try {
+            Map<String, Object> result;
+            boolean inspect = false;
+            if ("SSH_LOCAL".equals(before.kind())) {
+                store.verifySshGitWorktree(tenant, actor, locator, before);
+                result = store.ssh.git(before.binding(), before.sessionFileScope(), Map.of("protocolVersion", 1, "operation", "capabilities"));
+            } else if ("LOCAL".equals(before.kind())) {
+                var root = store.guard.fileRoot(before.binding());
+                var broker = store.properties.getRuntimeBroker();
+                var support = store.localFiles.gitSupport(broker.getNodeExecutable(), broker.getWorkerEntry());
+                if (support == null) {
+                    throw WorkspaceGitProtocol.unsupported();
+                }
+                inspect = support == LocalWorkspaceFiles.GitSupport.READ_AND_INSPECT && before.sessionFileScope() != null;
+                result = Map.of("workspaceGit", 1);
+                if (!root.equals(store.fileRootAfter(before.binding()))) {
+                    throw WorkspaceFileStore.changed();
+                }
+            } else {
+                throw WorkspaceGitProtocol.unsupported();
+            }
+            var target = inspect ? inspectTarget(tenant, actor, locator) : null;
+            var after = target == null ? store.gitScope(tenant, actor, locator) : target.scope();
+            if (!before.equals(after)) {
+                throw WorkspaceFileStore.changed();
+            }
+            if ("SSH_LOCAL".equals(after.kind())) {
+                store.verifySshGitWorktree(tenant, actor, locator, after);
+            }
+            return WorkspaceGitProtocol.capabilities(locator, after, result, target != null && WorkspaceGitInspect.oid(target.baseCommit()));
+        } catch (ManagedAgentException failure) {
+            throw WorkspaceFileStore.gitScopeFailure(failure);
+        } catch (RuntimeBrokerException failure) {
+            if (failure.getStatusCode() == 400 && "invalid_request".equals(failure.getCode())) {
+                throw WorkspaceGitProtocol.invalid();
+            }
+            throw "workspace_files_unsupported".equals(failure.getCode())
+                    ? WorkspaceGitProtocol.unsupported() : WorkspaceGitProtocol.unavailable();
+        } catch (IllegalArgumentException failure) {
+            throw WorkspaceGitProtocol.invalid();
         } finally {
             store.reads.release();
         }
