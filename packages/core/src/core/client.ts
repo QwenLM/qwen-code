@@ -2486,7 +2486,9 @@ export class LlmClient {
           markApiHistoryDirectoryContext(context),
           markApiHistoryDirectoryContext(directoryContext),
         );
-        chat.setHistory(history, chat.getCompletedToolCallIds());
+        chat.setHistory(history, chat.getCompletedToolCallIds(), {
+          preserveCountedPrompt: true,
+        });
       } else {
         chat.addHistory(markApiHistoryDirectoryContext(context));
         chat.addHistory(markApiHistoryDirectoryContext(directoryContext));
@@ -2600,6 +2602,7 @@ export class LlmClient {
     this.getChat().setHistory(
       startupContext ? [startupContext, ...remaining] : remaining,
       this.getChat().getCompletedToolCallIds(),
+      { preserveCountedPrompt: true },
     );
   }
 
