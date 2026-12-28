@@ -27,6 +27,7 @@ export function isPortableWorkspace(
 interface PendingImport {
   operationId: string;
   regenerate: boolean;
+  includeArtifacts?: boolean;
 }
 
 export type PortableAction =
@@ -44,9 +45,13 @@ export interface PortableProps {
 }
 
 // A tab can change daemons. Keep file contents, filenames and connection tokens out of storage.
-function storageKey(baseUrl: string, workspaceId: string) {
+export function storageKey(
+  baseUrl: string,
+  workspaceId: string,
+  kind: 'imports' | 'transfers' = 'imports',
+) {
   const url = new URL(baseUrl, window.location.href);
-  return `qwen:session-imports:${url.origin}${url.pathname}:${workspaceId}`;
+  return `qwen:session-${kind}:${url.origin}${url.pathname}:${workspaceId}`;
 }
 
 // Some hosts disable sessionStorage. Keep unconfirmed operations until this page closes.
@@ -66,7 +71,9 @@ export function pendingImports(
         (item: PendingImport) =>
           typeof item?.operationId === 'string' &&
           item.operationId &&
-          typeof item.regenerate === 'boolean',
+          typeof item.regenerate === 'boolean' &&
+          (item.includeArtifacts === undefined ||
+            typeof item.includeArtifacts === 'boolean'),
       );
   } catch {
     // The host may restrict browser storage.
@@ -89,6 +96,7 @@ export function updateImports(
     remaining.push({
       operationId: change.operationId,
       regenerate: change.regenerate,
+      includeArtifacts: change.includeArtifacts,
     });
   try {
     if (remaining.length)

@@ -347,6 +347,9 @@ describeUnix('ShellSnapshot', () => {
       const content = await readFile(result!, 'utf-8');
       expect(content).toContain('# Check for rg availability');
       expect(content).toContain('command -v rg');
+      expect(content).toContain('function __qoder_search_rg {');
+      expect(content).toContain('function grep {');
+      expect(content).toContain('function find {');
     });
 
     it('snapshot contains rg alias or function inside conditional', async () => {

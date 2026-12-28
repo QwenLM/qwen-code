@@ -264,7 +264,11 @@ export interface SettingsFile {
 }
 
 const REMOVED_MODEL_SETTINGS = ['loopProtection', 'skipLoopDetection'];
-const REMOVED_EXPERIMENTAL_SETTINGS = ['unifiedAgentLoop', 'eventBusAgentLoop'];
+const REMOVED_EXPERIMENTAL_SETTINGS = {
+  unifiedAgentLoop: 'the agent loop can no longer be switched',
+  eventBusAgentLoop: 'the agent loop can no longer be switched',
+  todoStopGuard: 'the Todo Stop Guard no longer exists',
+};
 
 function getSettingsFileKeyWarnings(
   settings: Record<string, unknown>,
@@ -318,10 +322,10 @@ function getSettingsFileKeyWarnings(
   }
 
   const experimental = settings['experimental'];
-  for (const key of REMOVED_EXPERIMENTAL_SETTINGS) {
+  for (const [key, reason] of Object.entries(REMOVED_EXPERIMENTAL_SETTINGS)) {
     if (isPlainObject(experimental) && experimental[key] !== undefined) {
       warnings.push(
-        `Warning: Setting 'experimental.${key}' was removed (the agent loop can no longer be switched) and will be ignored in ${settingsFilePath}.`,
+        `Warning: Setting 'experimental.${key}' was removed (${reason}) and will be ignored in ${settingsFilePath}.`,
       );
     }
   }
@@ -984,7 +988,7 @@ export class LoadedSettings {
       value: unknown;
     }>,
     onScopeCommitted?: (scope: SettingScope) => void,
-    assertCanCommit?: () => void,
+    assertCanCommit?: (scope?: SettingScope) => void,
   ): void {
     const dirtyScopes = new Set<SettingScope>();
     const prunedWrites = new Set<string>();
@@ -1033,16 +1037,26 @@ export class LoadedSettings {
     for (let i = 0; i < scopeList.length; i++) {
       const scope = scopeList[i]!;
       try {
-        assertCanCommit?.();
-        const replacePath = writes.some(
-          (write) => write.scope === scope && write.key === 'model.preferences',
-        )
-          ? ['model', 'preferences']
-          : undefined;
+        assertCanCommit?.(scope);
+        // These keys are whole maps/arrays whose entries can change or be
+        // removed by a model rename (model preferences, per-model concurrency
+        // caps, per-model pricing, prompt-hook definitions); replace the
+        // subtree instead of deep-merging so stale entries do not linger.
+        const wholeRecordKeys = new Set([
+          'model.preferences',
+          'agents.maxParallelAgentsByModel',
+          'modelPricing',
+          'hooks',
+        ]);
+        const replacePaths = writes
+          .filter(
+            (write) => write.scope === scope && wholeRecordKeys.has(write.key),
+          )
+          .map((write) => write.key.split('.'));
         saveSettings(
           this.forScope(scope),
           updatesByScope.get(scope) ?? {},
-          replacePath,
+          replacePaths.length > 0 ? replacePaths : undefined,
           {
             throwOnWriteFailure: true,
           },
@@ -2079,7 +2093,7 @@ export function saveSettings(
     string,
     unknown
   >,
-  replacePath: readonly string[] = [],
+  replacePath: readonly string[] | ReadonlyArray<readonly string[]> = [],
   opts: { throwOnWriteFailure?: boolean } = {},
 ): void {
   try {

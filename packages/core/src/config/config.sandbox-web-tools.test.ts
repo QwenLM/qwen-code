@@ -50,6 +50,7 @@ vi.mock('../tools/tool-registry', () => {
   ToolRegistryMock.prototype.registerFactory = vi.fn();
   ToolRegistryMock.prototype.unregisterTool = vi.fn();
   ToolRegistryMock.prototype.registerPermissionDeferredFactory = vi.fn();
+  ToolRegistryMock.prototype.isPermissionDeferred = vi.fn(() => false);
   ToolRegistryMock.prototype.ensureTool = vi.fn();
   ToolRegistryMock.prototype.warmAll = vi.fn();
   ToolRegistryMock.prototype.discoverAllTools = vi.fn();

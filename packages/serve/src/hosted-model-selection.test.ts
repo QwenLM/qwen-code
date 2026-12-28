@@ -4,10 +4,56 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import express from 'express';
+import supertest from 'supertest';
 import { describe, expect, it } from 'vitest';
-import { parseHostedModelSelection } from './hosted-model-selection.js';
+import type { Config, ContentGeneratorConfig } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { setGeneratorReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import {
+  applyHostedReasoningEffort,
+  HostedReasoningEffortUnsupportedError,
+  parseHostedModelSelection,
+} from './hosted-model-selection.js';
+import { registerHostedLifecycleRoutes } from './hosted-harness-session/lifecycle-routes.js';
 
 describe('Hosted Turn model selection', () => {
+  it('replaces a flat tier but rejects an incompatible nested override before applying it', () => {
+    const generation: ContentGeneratorConfig = {
+      model: 'qwen3-27b',
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://proxy.example/v1',
+      extra_body: { reasoning_effort: 'low', other: true },
+    };
+    const config = {
+      getContentGeneratorConfig: () => generation,
+      getResolvedModelConfig: () => ({
+        capabilities: {
+          reasoning: {
+            thinking: true,
+            efforts: ['low', 'high'],
+            defaultEffort: 'high',
+            disableField: 'enable_thinking',
+          },
+        },
+      }),
+      setReasoningEffort: (tier: 'high') =>
+        setGeneratorReasoningEffort(generation, tier),
+      getReasoningEffort: () =>
+        generation.reasoning && generation.reasoning.effort,
+    } as unknown as Config;
+    applyHostedReasoningEffort(config, 'high');
+    expect(generation.extra_body).toEqual({ other: true });
+    expect(generation.reasoning).toEqual({ effort: 'high' });
+    generation.reasoning = undefined;
+    generation.extra_body = { reasoning: { effort: 'low' } };
+    expect(() => applyHostedReasoningEffort(config, 'high')).toThrow(
+      HostedReasoningEffortUnsupportedError,
+    );
+    expect(generation.reasoning).toBeUndefined();
+    expect(generation.extra_body).toEqual({ reasoning: { effort: 'low' } });
+  });
+
   it('keeps old callers optional and returns only the validated selection', () => {
     expect(parseHostedModelSelection(undefined)).toBeUndefined();
     expect(
@@ -52,9 +98,130 @@ describe('Hosted Turn model selection', () => {
     { modelId: 'model', revision: 1, reasoningEffort: 'HIGH' },
     { modelId: 'model', revision: 1, reasoningEffort: 'med' },
     { modelId: 'model', revision: 1, reasoningEffort: 1 },
+    { modelId: 'model', revision: 1, contextWindowSize: 0 },
+    { modelId: 'model', revision: 1, contextWindowSize: -1 },
+    { modelId: 'model', revision: 1, contextWindowSize: 1.5 },
+    { modelId: 'model', revision: 1, contextWindowSize: '32768' },
+    { modelId: 'model', revision: 1, reasoningEfforts: [] },
+    { modelId: 'model', revision: 1, reasoningEfforts: ['low', 'low'] },
+    { modelId: 'model', revision: 1, reasoningEfforts: ['none'] },
+    {
+      modelId: 'model',
+      revision: 1,
+      reasoningEffort: 'xhigh',
+      reasoningEfforts: ['low', 'high'],
+    },
+    {
+      modelId: 'model',
+      revision: 1,
+      reasoningEffort: 'high',
+      hostCatalog: true,
+    },
+    { modelId: 'model', revision: 1, hostCatalog: 'true' },
   ])('rejects malformed selections (%j)', (value) => {
     expect(() => parseHostedModelSelection(value)).toThrow(
       'Invalid Hosted model selection',
     );
+  });
+
+  it('parses host catalog metadata and validates declared reasoningEfforts for unlisted models', () => {
+    const parsed = parseHostedModelSelection({
+      modelId: 'qwen3-unlisted-dynamic',
+      revision: 3,
+      reasoningEffort: 'high',
+      contextWindowSize: 32_768,
+      reasoningEfforts: ['low', 'high'],
+      hostCatalog: true,
+    });
+    expect(parsed).toEqual({
+      modelId: 'qwen3-unlisted-dynamic',
+      revision: 3,
+      reasoningEffort: 'high',
+      contextWindowSize: 32_768,
+      reasoningEfforts: ['low', 'high'],
+      hostCatalog: true,
+    });
+    expect(
+      parseHostedModelSelection({
+        modelId: 'static-with-window',
+        revision: 1,
+        contextWindowSize: 128_000,
+        hostCatalog: false,
+      }),
+    ).toEqual({
+      modelId: 'static-with-window',
+      revision: 1,
+      contextWindowSize: 128_000,
+    });
+
+    const generation: ContentGeneratorConfig = {
+      model: 'qwen3-unlisted-dynamic',
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://proxy.example/v1',
+    };
+    const config = {
+      getContentGeneratorConfig: () => generation,
+      getResolvedModelConfig: () => undefined,
+      setReasoningEffort: (tier: 'high') =>
+        setGeneratorReasoningEffort(generation, tier),
+      getReasoningEffort: () =>
+        generation.reasoning && generation.reasoning.effort,
+    } as unknown as Config;
+
+    applyHostedReasoningEffort(config, 'high', parsed);
+    expect(generation.reasoning).toEqual({ effort: 'high' });
+
+    expect(() => applyHostedReasoningEffort(config, 'xhigh', parsed)).toThrow(
+      HostedReasoningEffortUnsupportedError,
+    );
+    const nonQwenGeneration: ContentGeneratorConfig = {
+      model: 'unlisted-dynamic-model',
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://proxy.example/v1',
+    };
+    const nonQwenConfig = {
+      getContentGeneratorConfig: () => nonQwenGeneration,
+      getResolvedModelConfig: () => undefined,
+      setReasoningEffort: (tier: 'low') =>
+        setGeneratorReasoningEffort(nonQwenGeneration, tier),
+      getReasoningEffort: () =>
+        nonQwenGeneration.reasoning && nonQwenGeneration.reasoning.effort,
+    } as unknown as Config;
+    expect(() =>
+      applyHostedReasoningEffort(nonQwenConfig, 'low', { hostCatalog: true }),
+    ).toThrow(HostedReasoningEffortUnsupportedError);
+  });
+
+  it('returns 400 invalid_hosted_model_selection for malformed modelSelection on context compression route', async () => {
+    const app = express();
+    app.use(express.json());
+    const sessions = new Map([
+      [
+        'sess-1',
+        {
+          clientId: 'client-1',
+          toolProfile: 'hosted-workspace-shell/1',
+          childDepth: 0,
+        } as never,
+      ],
+    ]);
+    registerHostedLifecycleRoutes({
+      app,
+      sessions,
+      contract: {} as never,
+      brokerOptions: undefined,
+      releaseOrphanedConfigOwners: async () => false,
+      releaseLeaseNow: async () => false,
+    });
+    const res = await supertest(app)
+      .post('/session/sess-1/context/compress')
+      .set('X-Qwen-Client-Id', 'client-1')
+      .send({
+        operationId: 'op-bad-ms',
+        expectedCompactionRevision: 0,
+        modelSelection: { modelId: 'm', revision: 1, contextWindowSize: 0 },
+      });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('invalid_hosted_model_selection');
   });
 });

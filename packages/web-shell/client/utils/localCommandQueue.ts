@@ -1,4 +1,5 @@
 import type { PromptImage } from '../adapters/promptTypes';
+import { startsWithShellBang } from '../components/composer/shell-mode-input';
 
 /**
  * Single choke point for echoing a local slash command into the transcript.
@@ -65,6 +66,8 @@ export function isCommandPrompt(
   const trimmed = text.trimStart();
   return (
     trimmed.startsWith('/') ||
-    (shellCommandEnabled && trimmed.startsWith('!') && !/[\r\n]/.test(trimmed))
+    (shellCommandEnabled &&
+      startsWithShellBang(trimmed) &&
+      !/[\r\n]/.test(trimmed))
   );
 }

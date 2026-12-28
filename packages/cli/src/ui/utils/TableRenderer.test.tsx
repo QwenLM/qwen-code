@@ -1030,3 +1030,19 @@ describe('<TableRenderer />', () => {
     });
   });
 });
+
+describe('TableRenderer non-dollar link label escapes', () => {
+  it('unescapes brackets, underscores, and ampersands inside link labels', () => {
+    const { lastFrame } = renderWithProviders(
+      <TableRenderer
+        headers={['Link']}
+        rows={[[String.raw`[Fix \[bug\] \_x\_ \&amp;](https://example.com)`]]}
+        contentWidth={80}
+      />,
+    );
+    const output = stripAnsi(lastFrame() ?? '').replace(/\s+/g, ' ');
+    expect(output).toContain('Fix [bug] _x_ &amp;');
+    expect(output).not.toContain('\\[');
+    expect(output).not.toContain('\\_');
+  });
+});

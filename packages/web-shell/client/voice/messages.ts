@@ -35,6 +35,8 @@ export const VOICE_MESSAGES_EN: Record<string, VoiceMessage> = {
     'Microphone needs a secure context — open the Web Shell via localhost/127.0.0.1 or https.',
   'voice.error.sampleRate': (v) =>
     `Browser audio rate ${v?.actual} Hz is not the required ${v?.required} Hz.`,
+  'voice.error.captureInterrupted':
+    'Recording interrupted. Check your microphone and retry.',
   'voice.error.startTimeout': 'Voice capture timed out while starting.',
   'voice.error.bufferLimit':
     'Voice capture buffer limit reached while starting.',
@@ -91,6 +93,8 @@ export const VOICE_MESSAGES_JA: Record<string, VoiceMessage> = {
     'マイクにはセキュアコンテキストが必要です。localhost/127.0.0.1 または https で Web Shell を開いてください。',
   'voice.error.sampleRate': (v) =>
     `ブラウザ音声レート ${v?.actual} Hz は必須の値ではありません: ${v?.required} Hz。`,
+  'voice.error.captureInterrupted':
+    '録音が中断されました。マイクを確認してから再試行してください。',
   'voice.error.startTimeout': '起動中に音声キャプチャがタイムアウトしました。',
   'voice.error.bufferLimit':
     '起動中に音声キャプチャのバッファ上限に達しました。',
@@ -142,6 +146,7 @@ export const VOICE_MESSAGES_ZH: Record<string, VoiceMessage> = {
     '麦克风需要安全上下文，请通过 localhost、127.0.0.1 或 HTTPS 打开 Web Shell。',
   'voice.error.sampleRate': (v) =>
     `浏览器音频采样率为 ${v?.actual} Hz，不符合要求的 ${v?.required} Hz。`,
+  'voice.error.captureInterrupted': '录音已中断，请检查麦克风后重试。',
   'voice.error.startTimeout': '语音采集启动超时，请重试。',
   'voice.error.bufferLimit': '启动期间的语音缓冲区已达上限，请重试。',
   'voice.error.noResponse': '服务器无响应，请检查语音模型是否正在运行。',
@@ -192,6 +197,8 @@ export const VOICE_MESSAGES_RU: Record<string, VoiceMessage> = {
     'Микрофону нужен защищённый контекст — откройте Web Shell через localhost/127.0.0.1 или https.',
   'voice.error.sampleRate': (v) =>
     `Частота аудио браузера ${v?.actual} Гц, требуется ${v?.required} Гц.`,
+  'voice.error.captureInterrupted':
+    'Запись прервана. Проверьте микрофон и повторите попытку.',
   'voice.error.startTimeout':
     'Захват голоса превысил время ожидания при запуске.',
   'voice.error.bufferLimit':
@@ -247,6 +254,8 @@ export const VOICE_MESSAGES_AR: Record<string, VoiceMessage> = {
     'يتطلب الميكروفون سياقاً آمناً — افتح Web Shell عبر localhost/127.0.0.1 أو https.',
   'voice.error.sampleRate': (v) =>
     `معدل صوت المتصفح ${v?.actual} Hz لا يطابق المطلوب ${v?.required} Hz.`,
+  'voice.error.captureInterrupted':
+    'انقطع التسجيل. تحقّق من الميكروفون ثم أعد المحاولة.',
   'voice.error.startTimeout': 'انتهت مهلة التقاط الصوت أثناء البدء.',
   'voice.error.bufferLimit': 'بلغ مخزن التقاط الصوت حده أثناء البدء.',
   'voice.error.noResponse':

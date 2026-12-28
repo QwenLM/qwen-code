@@ -72,6 +72,7 @@ import {
 } from './transcript-history.js';
 import {
   AdapterSessionMismatch,
+  loadDetachedSession,
   requireWorkspaceSession,
 } from './session-adapter.js';
 import {
@@ -749,6 +750,7 @@ function boundedString(value: unknown, maxLength: number): string | undefined {
 function projectSubagentToolUpdate(
   event: Extract<DaemonUiEvent, { type: 'tool.update' }>,
 ): DaemonUiEvent {
+  if (event.nameOnly) return event;
   const rawInput = isRecord(event.rawInput) ? event.rawInput : undefined;
   const rawOutput = isRecord(event.rawOutput) ? event.rawOutput : undefined;
   const name = event.toolName?.toLowerCase();
@@ -810,6 +812,11 @@ function projectSubagentToolUpdate(
         ...(taskDescription ? { taskDescription } : {}),
         ...(status ? { status } : {}),
         ...(isTaskExecutionMode(executionMode) ? { executionMode } : {}),
+        ...(rawOutput['executor'] === 'acp' ||
+        rawOutput['executor'] === 'codex' ||
+        rawOutput['executor'] === 'in-process'
+          ? { executor: rawOutput['executor'] }
+          : {}),
         ...(typeof rawOutput['subagentSessionReady'] === 'boolean'
           ? { subagentSessionReady: rawOutput['subagentSessionReady'] }
           : {}),
@@ -865,6 +872,9 @@ function projectMainTranscriptEvents(events: DaemonUiEvent[]): DaemonUiEvent[] {
   const projected: DaemonUiEvent[] = [];
   for (const event of events) {
     if ('parentToolCallId' in event && event.parentToolCallId) {
+      continue;
+    }
+    if (event.type === 'tool.update' && event.nameOnly && event.subagentId) {
       continue;
     }
     projected.push(
@@ -1005,6 +1015,8 @@ const INITIAL_WORKSPACE_EVENT_SIGNALS: DaemonWorkspaceEventSignals = {
   agentsVersion: 0,
   toolsVersion: 0,
   settingsVersion: 0,
+  voiceSettingsVersion: 0,
+  modelPreferencesVersion: 0,
   skillsVersion: 0,
   mcpVersion: 0,
   extensionsVersion: 0,
@@ -1033,10 +1045,16 @@ function applyConnectionUpdate(
 function clearNonWorkspaceSessionState(
   current: DaemonConnectionState,
 ): DaemonConnectionState {
-  return current.sessionContext !== undefined &&
+  if (
+    current.sessionContext !== undefined &&
     current.sessionContext.kind !== 'workspace'
-    ? getConnectionAfterSessionClear(current, current.sessionId)
-    : current;
+  ) {
+    return {
+      ...getConnectionAfterSessionClear(current, current.sessionId),
+      newSessionPolicy: undefined,
+    };
+  }
+  return current;
 }
 
 function useStableProductSessionContext(
@@ -2552,6 +2570,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                         currentMode: providerModelStatus.currentMode,
                         contextWindow: providerModelStatus.contextWindow,
                         providers: undefined,
+                        newSessionPolicy: undefined,
                         capabilities: caps,
                         error: undefined,
                         errorStatus: undefined,
@@ -2610,6 +2629,15 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   ? providerResult.value
                   : undefined;
               const providerModelStatus = mapProviderStatus(providers);
+              const welcomeCurrentModel =
+                providerModelStatus.policyModel ??
+                providerModelStatus.currentModel;
+              const welcomeContextWindow =
+                providerModelStatus.policyModel !== undefined
+                  ? (providerModelStatus.models.find(
+                      (model) => model.id === providerModelStatus.policyModel,
+                    )?.contextWindow ?? providerModelStatus.contextWindow)
+                  : providerModelStatus.contextWindow;
               const {
                 commands: deferredSkillCommands,
                 skills: deferredSkills,
@@ -2637,9 +2665,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       ? (gitResult.value?.branch ?? undefined)
                       : undefined,
                 models: providerModelStatus.models,
-                currentModel: providerModelStatus.currentModel,
+                currentModel: welcomeCurrentModel,
+                newSessionPolicy: providerModelStatus.newSessionPolicy,
                 currentMode: providerModelStatus.currentMode,
-                contextWindow: providerModelStatus.contextWindow,
+                contextWindow: welcomeContextWindow,
                 providers,
                 capabilities: caps,
                 commands: preserveClearedSessionCommands
@@ -4085,7 +4114,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 sessionRecoveryGenerationRef.current.get(activeSession) ===
                   recoveryGeneration;
               const nextContext =
-                configSnapshotCurrent && context
+                configSnapshotCurrent && context && !context.unavailable
                   ? context
                   : (current.context ??
                     (context?.recovery
@@ -4096,16 +4125,26 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                           state: {},
                         }
                       : undefined));
+              const nextProviders = activeWorkspaceScoped
+                ? catalogCurrent
+                  ? (providers ?? current.providers)
+                  : current.providers
+                : undefined;
               return {
                 ...current,
                 // Empty snapshots are authoritative too, unless a newer
-                // command list has already arrived on the stream.
+                // command list has already arrived on the stream or the engine
+                // marked the status method unavailable (`-32601`).
                 commands:
-                  commandsCurrent && supportedCommands !== undefined
+                  commandsCurrent &&
+                  supportedCommands !== undefined &&
+                  !supportedCommands.unavailable
                     ? commands
                     : current.commands,
                 skills:
-                  commandsCurrent && supportedCommands !== undefined
+                  commandsCurrent &&
+                  supportedCommands !== undefined &&
+                  !supportedCommands.unavailable
                     ? skills
                     : current.skills,
                 models:
@@ -4126,15 +4165,19 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     ? getPlanExecutionMode(context)
                     : current.planExecutionMode,
                 ...(configSnapshotCurrent && context !== undefined
-                  ? isFreshEmptySession
-                    ? mapWorkflowMode(context.state.configOptions ?? [])
-                    : {
-                        ...mapWorkflowMode(context.state.configOptions ?? []),
-                        workflowModeStatus: 'syncing' as const,
-                      }
+                  ? context.unavailable
+                    ? current.workflowModeStatus === 'syncing'
+                      ? { workflowModeStatus: 'unknown' as const }
+                      : {}
+                    : isFreshEmptySession
+                      ? mapWorkflowMode(context.state.configOptions ?? [])
+                      : {
+                          ...mapWorkflowMode(context.state.configOptions ?? []),
+                          workflowModeStatus: 'syncing' as const,
+                        }
                   : {}),
                 reasoning:
-                  modelCurrent && context !== undefined
+                  modelCurrent && context !== undefined && !context.unavailable
                     ? mapSessionContextReasoning(context)
                     : current.reasoning,
                 contextSummaryCount:
@@ -4148,11 +4191,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   modelCurrent && current.contextWindow === atLoad.contextWindow
                     ? (sessionContextWindow ?? current.contextWindow)
                     : current.contextWindow,
-                providers: activeWorkspaceScoped
-                  ? catalogCurrent
-                    ? (providers ?? current.providers)
-                    : current.providers
-                  : undefined,
+                providers: nextProviders,
+                newSessionPolicy: nextProviders?.newSessionPolicy,
                 supportedCommands:
                   current.supportedCommands === atLoad.supportedCommands
                     ? (supportedCommands ?? current.supportedCommands)
@@ -4394,17 +4434,35 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 }
                 const { configOptions } = configUpdate;
                 const next = applyConfigOptions(current, configOptions);
-                return configUpdate.reasoningPersisted &&
-                  Array.isArray(configOptions)
-                  ? {
-                      ...next,
-                      providers: withPersistedReasoningPreview(
-                        current.providers,
-                        current.currentModel,
-                        configOptions,
-                      ),
-                    }
-                  : next;
+                if (
+                  !configUpdate.reasoningPersisted ||
+                  !Array.isArray(configOptions)
+                ) {
+                  return next;
+                }
+                const persistedModelId = current.currentModel;
+                const nextModels =
+                  next.reasoning &&
+                  persistedModelId &&
+                  current.models?.some((model) => model.id === persistedModelId)
+                    ? current.models.map((model) =>
+                        model.id === persistedModelId
+                          ? {
+                              ...model,
+                              reasoningPreview: next.reasoning,
+                            }
+                          : model,
+                      )
+                    : current.models;
+                return {
+                  ...next,
+                  ...(nextModels ? { models: nextModels } : {}),
+                  providers: withPersistedReasoningPreview(
+                    current.providers,
+                    current.currentModel,
+                    configOptions,
+                  ),
+                };
               });
               if (
                 mapWorkflowMode(configUpdate.configOptions)
@@ -4694,10 +4752,17 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     const next =
                       policyConfigCurrent?.() && isConfigOwner()
                         ? updated?.sessionId === activeSession.sessionId
-                          ? applyConfigOptions(
-                              current,
-                              updated.state.configOptions ?? [],
-                            )
+                          ? updated.unavailable
+                            ? current.workflowModeStatus === 'syncing'
+                              ? {
+                                  ...current,
+                                  workflowModeStatus: 'unknown' as const,
+                                }
+                              : current
+                            : applyConfigOptions(
+                                current,
+                                updated.state.configOptions ?? [],
+                              )
                           : configReadSettled
                             ? {
                                 ...current,
@@ -4706,6 +4771,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                             : current
                         : current;
                     return updated?.sessionId === activeSession.sessionId &&
+                      !updated.unavailable &&
                       generation ===
                         sessionRecoveryGenerationRef.current.get(activeSession)
                       ? {
@@ -6139,6 +6205,33 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             return turnNotifications.remember(owner, { kind: 'standalone' });
           });
         },
+        loadDetachedSession: (sessionId, context) => {
+          const caps =
+            sessionCapabilitiesRef.current ??
+            connectionRef.current.capabilities;
+          const isWorkspace = context.kind === 'workspace';
+          return loadDetachedSession({
+            client: resolveSessionClient(),
+            sessionId,
+            clientId: getStableClientId(legacyClientIdDependency),
+            workspaceCwd: isWorkspace
+              ? context.cwd
+              : resolveLiveSessionWorkspaceCwd(caps),
+            adapter: isWorkspace ? sessionAdapterRef.current : undefined,
+            adapterOwnedSessions: adapterOwnedSessionsRef.current,
+            request: {
+              timeoutMs: resolveSessionRestoreTimeouts(caps).requestTimeoutMs,
+              workspaceGeneration: workspaceGenerationRef.current,
+              sourceType: sessionSourceTypeRef.current,
+              historyPageSize: caps?.features.includes(
+                SESSION_TRANSCRIPT_PAGINATION_FEATURE,
+              )
+                ? historyPageSizeRef.current
+                : undefined,
+            },
+            summaryReplay: subagentTranscriptModeRef.current === 'summary',
+          });
+        },
         restoreDetachedWorktreeSession: (sessionId, workspaceCwd) => {
           const client =
             workspaceClientRef.current ??
@@ -6292,6 +6385,34 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   );
   repairReloadRef.current = actions.reloadSession;
   refreshModelsRef.current = actions.refreshModels;
+  const modelPreferencesVersion =
+    workspaceEventSignals.modelPreferencesVersion ?? 0;
+  const lastModelPreferencesVersionRef = useRef(modelPreferencesVersion);
+  useEffect(() => {
+    if (modelPreferencesVersion === lastModelPreferencesVersionRef.current) {
+      return;
+    }
+    lastModelPreferencesVersionRef.current = modelPreferencesVersion;
+    const current = connectionRef.current;
+    if (
+      current.status !== 'connected' ||
+      current.sessionContext?.kind !== 'workspace' ||
+      !current.sessionId
+    ) {
+      return;
+    }
+    const refreshModels = refreshModelsRef.current;
+    if (!refreshModels) return;
+    void refreshModels(undefined, {
+      reloadProviders: false,
+      observeConfig: false,
+    }).catch((error: unknown) => {
+      console.warn(
+        'Unable to refresh models after a model preference change',
+        error,
+      );
+    });
+  }, [modelPreferencesVersion]);
   useEffect(() => {
     const session = sessionRef.current;
     if (!session || session.sessionId !== connection.sessionId) {
@@ -6312,7 +6433,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     connection.status,
     historyPageSize,
     subagentTranscriptMode,
-    transcriptHistoryState,
+    transcriptHistoryState.hasMore,
   ]);
   useEffect(() => {
     if (promptStatus !== 'idle') return;
@@ -6581,6 +6702,23 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       } finally {
         sessionOpenScheduler.endCoreTranscript(activeSession);
         tryLiveJournalRepairRef.current?.();
+      }
+      // Overlap the next raw request with rendering the page just accepted.
+      // The effect above handles initial load, reconnect and capacity recovery.
+      if (
+        sessionRef.current === activeSession &&
+        transcriptHistoryRef.current === history &&
+        paginationGenerationRef.current === fetchPaginationGeneration &&
+        connectionRef.current.status === 'connected' &&
+        connectionRef.current.sessionId === activeSession.sessionId
+      ) {
+        prefetchHistoryPage(
+          activeSession,
+          history,
+          fetchPaginationGeneration,
+          historyPageSizeRef.current,
+          subagentTranscriptModeRef.current,
+        );
       }
     },
     [addNotice, dismissNotice, maxBlocks, sessionOpenScheduler, store],
@@ -7531,6 +7669,7 @@ function hasActiveGenerationSignal(
       event.type === 'assistant.text.delta' ||
       event.type === 'thought.text.delta' ||
       (event.type === 'tool.update' &&
+        !event.nameOnly &&
         !event.toolCallId.startsWith('mcp-app-')),
   );
 }
@@ -7648,6 +7787,22 @@ function getNumber(
   return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
 }
 
+function affectsDictation(key: string): boolean {
+  // A full reload diffs the child's last read, not the active microphone's grant.
+  return (
+    !key ||
+    key === 'settings_reloaded' ||
+    key === 'general' ||
+    key === 'general.voice' ||
+    key.startsWith('general.voice.') ||
+    key === 'voiceModel'
+  );
+}
+
+function affectsModelPreferences(key: string | undefined): boolean {
+  return key === 'model.preferences' || key === 'model.reasoningEffort';
+}
+
 function bumpSessionEventSignals(
   events: readonly DaemonUiEvent[],
   setSignals: Dispatch<SetStateAction<DaemonWorkspaceEventSignals>>,
@@ -7658,6 +7813,8 @@ function bumpSessionEventSignals(
   let agents = 0;
   let tools = 0;
   let settings = 0;
+  let voiceSettings = 0;
+  let modelPreferences = 0;
   const skillMutations: Array<
     NonNullable<DaemonWorkspaceEventSignals['lastSkillMutation']>
   > = [];
@@ -7708,6 +7865,8 @@ function bumpSessionEventSignals(
           }
         } else {
           settings += 1;
+          if (affectsDictation(event.key)) voiceSettings += 1;
+          if (affectsModelPreferences(event.key)) modelPreferences += 1;
         }
         break;
       case 'workspace.mcp.budget_warning':
@@ -7796,6 +7955,9 @@ function bumpSessionEventSignals(
       agentsVersion: current.agentsVersion + agents,
       toolsVersion: current.toolsVersion + tools,
       settingsVersion: current.settingsVersion + settings,
+      voiceSettingsVersion: (current.voiceSettingsVersion ?? 0) + voiceSettings,
+      modelPreferencesVersion:
+        (current.modelPreferencesVersion ?? 0) + modelPreferences,
       skillsVersion: current.skillsVersion + newSkillMutations.length,
       mcpVersion: current.mcpVersion + mcp,
       extensionsVersion: current.extensionsVersion + extensions,

@@ -42,12 +42,13 @@ export type ParametersV1 = Readonly<{
     Record<string, Readonly<{ value: string; checked: boolean }>>
   >;
 }>;
+export type Capture = Readonly<{
+  ok: true;
+  snapshot: ParametersV1;
+  rejectedEvents: number;
+}>;
 export type CaptureResult =
-  | Readonly<{
-      ok: true;
-      snapshot: ParametersV1;
-      rejectedEvents: number;
-    }>
+  | Capture
   | Readonly<{
       ok: false;
       reason: 'not-ready' | 'busy' | 'stopped' | 'error';
@@ -120,7 +121,11 @@ export class ViewController {
       load: async () => null,
       save: () => {},
     },
-    private readonly onEffect: (effect: UiEffect) => void = () => {},
+    /** The capture holds the click's own values; a queued round may follow. */
+    private readonly onEffect: (
+      effect: UiEffect,
+      capture: Capture,
+    ) => void = () => {},
   ) {}
 
   async receive(result: unknown): Promise<void> {
@@ -196,10 +201,11 @@ export class ViewController {
           if (
             response.effect &&
             request.type === 'event' &&
-            request.event.type === 'click'
+            request.event.type === 'click' &&
+            (response.effect.kind !== 'send' || request.event.sendAllowed)
           ) {
             this.effectDropped = !current;
-            if (current) this.onEffect(response.effect);
+            if (current) this.onEffect(response.effect, this.capture());
           }
           if (request.type === 'init') {
             this.initialized = true;
@@ -319,6 +325,10 @@ export class ViewController {
     this.publish();
     if (this.inflight || this.queue.length)
       return Object.freeze({ ok: false, reason: 'busy' });
+    return this.capture();
+  }
+
+  private capture(): Capture {
     const inputs = copyInputs(this.inputs!);
     for (const input of Object.values(inputs)) Object.freeze(input);
     return Object.freeze({

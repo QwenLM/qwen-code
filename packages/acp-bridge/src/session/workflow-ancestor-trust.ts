@@ -6,8 +6,7 @@
 
 import * as path from 'node:path';
 
-export const WORKFLOW_ANCESTOR_TRUST_METHOD =
-  'qwen/control/workflow/ancestor-trust';
+export { WORKFLOW_ANCESTOR_TRUST_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 export const WORKFLOW_ANCESTOR_TRUST_MAX_ANCESTORS = 256;
 export const WORKFLOW_ANCESTOR_TRUST_MAX_PATH_CHARS = 32_768;
 export const WORKFLOW_ANCESTOR_TRUST_MAX_PATH_BYTES = 1024 * 1024;

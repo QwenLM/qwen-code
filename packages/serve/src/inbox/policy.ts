@@ -41,6 +41,7 @@ export interface InboxPlanningSettings extends InboxPolicySettings {
 
 export interface InboxFact {
   event: InboxEvent;
+  prSignals?: readonly string[];
   evidence?: InboxSessionEvidence;
 }
 
@@ -59,6 +60,7 @@ export function currentPr({ event, evidence }: InboxFact) {
 export function matchInboxPolicies(
   settings: InboxPolicySettings,
   facts: readonly InboxFact[],
+  prSignals?: readonly string[],
 ) {
   const workspaceId = facts[0]?.event.workspaceId;
   if (
@@ -71,9 +73,15 @@ export function matchInboxPolicies(
   const matches = new Set<InboxPolicySettings['policies'][number]>();
   for (const fact of facts) {
     const kind = fact.event.kind;
-    const signal =
-      kind === 'pr_attention' ? currentPr(fact)?.signal : undefined;
-    let matched = false;
+    const signals =
+      kind === 'pr_attention'
+        ? [
+            currentPr(fact)?.signal,
+            ...(fact.prSignals ?? []),
+            ...(prSignals ?? []),
+          ]
+        : [undefined];
+    const uncovered = new Set(signals);
     for (const policy of settings.policies) {
       if (
         !policy.enabled ||
@@ -81,20 +89,22 @@ export function matchInboxPolicies(
         !policy.eventKinds.includes(kind)
       )
         continue;
-      if (
-        kind === 'pr_attention' &&
-        policy.prSignals &&
-        (!signal || !policy.prSignals.includes(signal))
-      )
-        continue;
+      const covered = signals.filter(
+        (signal) =>
+          kind !== 'pr_attention' ||
+          !policy.prSignals ||
+          (signal && policy.prSignals.includes(signal)),
+      );
+      if (!covered.length) continue;
+      for (const signal of covered) uncovered.delete(signal);
       matches.add(policy);
-      matched = true;
       level = Math.min(level, modes.indexOf(policy.mode));
     }
-    if (!matched || (kind === 'pr_attention' && !signal))
+    if (uncovered.size || (kind === 'pr_attention' && !signals[0]))
       level = Math.min(level, modes.indexOf('assist'));
   }
   const policies = [...matches];
+  const matched = policies.length > 0;
   const instructions = new Set(
     [settings.instructions, ...policies.map((p) => p.instructions)]
       .map((s) => s.trim())
@@ -102,9 +112,10 @@ export function matchInboxPolicies(
   );
   return {
     policyIds: policies.map((p) => p.id),
-    mode: modes[level] ?? 'off',
-    instructions: [...instructions],
+    mode: matched ? (modes[level] ?? 'off') : 'off',
+    instructions: matched ? [...instructions] : [],
     allows: (action: string, playbookId?: string) =>
+      matched &&
       policies.every(
         (p) =>
           p.allowedActions.includes(action) &&

@@ -142,6 +142,7 @@ const MockedLlmClientClass = vi.hoisted(() =>
     this.getChat = vi.fn().mockReturnValue({ addHistory: this.addHistory });
     this.consumePendingMemoryTaskPromises = vi.fn().mockReturnValue([]);
     this.recordCompletedToolCall = vi.fn();
+    this.clearToolCallCap = vi.fn();
     // Default to the fast-path accessor returning an empty Set so the
     // dedup dispatcher in `handleCompletedTools` takes the
     // `getHistoryFunctionResponseIds` branch by default (matching
@@ -10673,6 +10674,7 @@ describe('useLlmStream', () => {
       expect(mockEndInteractionSpan).toHaveBeenCalledWith('cancelled', {
         promptId: 'prompt-id-3',
       });
+      expect(client.clearToolCallCap).toHaveBeenCalledWith('prompt-id-3');
       // Ensure we do NOT call back to the API after the initial tool request.
       expect(mockSendMessageStream).toHaveBeenCalledOnce();
       expect(result.current.streamingState).toBe(StreamingState.Idle);
@@ -19138,8 +19140,9 @@ describe('useLlmStream', () => {
           Object.assign(goalQueueRef.current, {
             getWaitingShellId: () => (when === 'late' ? 'bg_main' : undefined),
           });
+          let status = 'running';
           Object.assign(mockBackgroundShellRegistry, {
-            get: () => ({ status: 'completed' }),
+            get: () => ({ status }),
           });
           const { result, rerender, client } =
             renderQueuedNotifications(goalQueueRef);
@@ -19171,6 +19174,9 @@ describe('useLlmStream', () => {
               });
             }
           });
+          expect(result.current.shouldHoldShellWait('bg_main')).toBe(true);
+          status = 'completed';
+          expect(result.current.shouldHoldShellWait('bg_main')).toBe(false);
           await act(async () => {
             shellCallback('awaited', '<awaited />', {
               shellId: 'bg_main',
@@ -27064,6 +27070,9 @@ describe('useLlmStream', () => {
           expect(result.current.streamingState).toBe(StreamingState.Idle);
         });
         expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
+        expect(client.clearToolCallCap).toHaveBeenCalledWith(
+          mockSendMessageStream.mock.calls[0]![2],
+        );
         expect(
           mockAddItem.mock.calls.filter(
             ([item]) => (item as { type?: string }).type === 'tool_group',
@@ -27154,7 +27163,13 @@ describe('useLlmStream', () => {
       const submitted = vi.fn();
 
       await act(async () => {
-        void result.current.submitQuery('Read the file.').then(submitted);
+        void result.current
+          .submitQuery(
+            'Read the file.',
+            SendMessageType.UserQuery,
+            'prompt-shared',
+          )
+          .then(submitted);
       });
       await waitFor(() => expect(pending).toHaveLength(1));
       rerenderWithToolCalls([
@@ -27169,6 +27184,9 @@ describe('useLlmStream', () => {
         expect(result.current.cancelOngoingRequest()).toBe(true);
       });
       await waitFor(() => expect(submitted).toHaveBeenCalledOnce());
+      expect(client.clearToolCallCap).toHaveBeenCalledExactlyOnceWith(
+        'prompt-shared',
+      );
 
       await act(async () => {
         rerenderWithToolCalls([]);

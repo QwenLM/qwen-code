@@ -5,17 +5,33 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import type { TurnSkillSnapshotLease } from '@qwen-code/qwen-code-core';
 import { TurnSkillLeases } from './turn-skill-leases.js';
 
-function lease(digest: string) {
+function lease(_version: string) {
   return {
-    snapshot: { version: 1 as const, id: digest, digest, skills: [] },
     dispose: vi.fn(async () => {}),
   };
 }
 
-describe('prepared turn skill reservations', () => {
+describe('prepared turn extension reservations', () => {
+  it('holds a generation without a Skill snapshot until the turn drains', async () => {
+    const leases = new TurnSkillLeases();
+    const release = vi.fn(async () => {});
+    const reserve = async () => ({ dispose: release });
+    expect(await leases.prepare('s', 'a', reserve)).toBeUndefined();
+    expect(leases.claim('s', 'a').dispose).toBe(release);
+    let drained = false;
+    leases.settle('s', 'a', () => drained);
+    await leases.collect('s');
+    expect(release).not.toHaveBeenCalled();
+    drained = true;
+    await leases.collect('s');
+    expect(release).toHaveBeenCalledTimes(1);
+    await leases.prepare('s', 'b', reserve);
+    await leases.releaseQueued('s', 'b');
+    expect(release).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the queued and running versions separate across two sessions', async () => {
     const leases = new TurnSkillLeases();
     const old = lease('v1');
@@ -61,8 +77,8 @@ describe('prepared turn skill reservations', () => {
 
   it('disposes a late preparation reply after close or rejection', async () => {
     const leases = new TurnSkillLeases();
-    let resolveCapture!: (snapshot: TurnSkillSnapshotLease) => void;
-    const capture = new Promise<TurnSkillSnapshotLease>((resolve) => {
+    let resolveCapture!: (snapshot: ReturnType<typeof lease>) => void;
+    const capture = new Promise<ReturnType<typeof lease>>((resolve) => {
       resolveCapture = resolve;
     });
     const old = lease('old');

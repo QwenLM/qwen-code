@@ -230,6 +230,36 @@ jobs:
       - name: 'Set up Maven (self-hosted)'
         if: "${{ runner.environment == 'self-hosted' }}"
         run: |-
+          # Prefer a pool-provisioned Maven tree (installed via
+          # .github/scripts/ecs-runner/install-qwen-maven.sh) when its pinned
+          # SHA-512 marker matches MAVEN_SHA512 and it is not writable by a
+          # non-root runner user (these checks mirror the installer's
+          # --check). Degrade to the host cache + mirror download
+          # on unprovisioned hosts, partial trees, or version bumps.
+          preinstalled="${MAVEN_PREINSTALL_DIR:-/opt/maven/${MAVEN_VERSION}}"
+          core_jar="${preinstalled}/lib/maven-core-${MAVEN_VERSION}.jar"
+          # bin/mvn's classworlds launcher classpath. The pinned marker fixes
+          # this jar's name, so it needs no version variable of its own.
+          boot_jar="${preinstalled}/boot/plexus-classworlds-2.9.0.jar"
+          if [ -n "${MAVEN_VERSION:-}" ] && [ -n "${MAVEN_SHA512:-}" ] &&
+            [ ! -L "${preinstalled}" ] && [ -d "${preinstalled}" ] &&
+            [ ! -L "${preinstalled}/bin" ] && [ -d "${preinstalled}/bin" ] &&
+            [ ! -L "${preinstalled}/bin/mvn" ] && [ -f "${preinstalled}/bin/mvn" ] && [ -x "${preinstalled}/bin/mvn" ] &&
+            [ ! -L "${preinstalled}/lib" ] && [ -d "${preinstalled}/lib" ] &&
+            [ ! -L "${core_jar}" ] && [ -f "${core_jar}" ] &&
+            [ ! -L "${preinstalled}/boot" ] && [ -d "${preinstalled}/boot" ] &&
+            [ ! -L "${boot_jar}" ] && [ -f "${boot_jar}" ] &&
+            [ ! -L "${preinstalled}/.sha512" ] && [ -f "${preinstalled}/.sha512" ] &&
+            [ "$(tr -d '[:space:]' < "${preinstalled}/.sha512")" = "${MAVEN_SHA512}" ] &&
+            { [ "$(id -u)" -eq 0 ] ||
+              { [ ! -w "${preinstalled}" ] && [ ! -w "${preinstalled}/bin" ] &&
+                [ ! -w "${preinstalled}/bin/mvn" ] && [ ! -w "${preinstalled}/lib" ] &&
+                [ ! -w "${core_jar}" ] && [ ! -w "${preinstalled}/boot" ] &&
+                [ ! -w "${boot_jar}" ] && [ ! -w "${preinstalled}/.sha512" ]; }; }; then
+            echo "Using preinstalled Maven ${MAVEN_VERSION} at ${preinstalled}"
+            echo "${preinstalled}/bin" >> "${GITHUB_PATH}"
+            exit 0
+          fi
           archive="${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
           # Maven Central rate-limits the pool's shared egress for minutes at a
           # time: 429 killed a lane before any test (run 40191430799), and a 2 s
@@ -240,14 +270,19 @@ jobs:
           cached="${HOME}/.cache/qwen-code-ci/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
           if ! { [ -f "${cached}" ] && cp -- "${cached}" "${archive}" &&
             echo "${MAVEN_SHA512}  ${archive}" | sha512sum --check --status; }; then
-            for base in \
-              'https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven' \
-              'https://maven.aliyun.com/repository/public/org/apache/maven/apache-maven'; do
-              if curl -fsSL --retry 2 --retry-delay 5 --retry-connrefused --retry-max-time 30 --max-time 300 \
-                "${base}/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz" -o "${archive}"; then
-                break
-              fi
-            done
+            if ! { curl -fsL --connect-timeout 3 --max-time 60 \
+              "http://mirrors.cloud.aliyuncs.com/maven/repository/public/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz" -o "${archive}" 2>/dev/null &&
+              echo "${MAVEN_SHA512}  ${archive}" | sha512sum --check --status; }; then
+              for base in \
+                'https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven' \
+                'https://maven.aliyun.com/repository/public/org/apache/maven/apache-maven'; do
+                if curl -fsSL --retry 2 --retry-delay 5 --retry-connrefused --retry-max-time 30 --max-time 300 \
+                  "${base}/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz" -o "${archive}" &&
+                  echo "${MAVEN_SHA512}  ${archive}" | sha512sum --check --status; then
+                  break
+                fi
+              done
+            fi
             if ! echo "${MAVEN_SHA512}  ${archive}" | sha512sum --check --status; then
               echo "::error::no checksum-verified Maven ${MAVEN_VERSION} from Maven Central or its mirror"
               exit 1

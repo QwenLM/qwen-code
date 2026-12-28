@@ -5,14 +5,17 @@
  */
 
 import { DownloadIcon } from 'lucide-react';
+import type { DaemonSessionBundleSummary } from '@qwen-code/sdk/daemon';
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { extractErrorDetail } from '../../utils/errorDetail';
 import { downloadBlobFile } from '../artifacts/artifactUtils';
 import { Button } from '../ui/button';
+import { Checkbox } from '../ui/checkbox';
 import { Spinner } from '../ui/spinner';
 import { DialogShell } from './DialogShell';
 import { ImportSessionsDialog } from './ImportSessionsDialog';
+import { SessionFileSummary } from './SessionFileSummary';
 import type { PortableAction, PortableProps } from './portable-session';
 
 export function PortableSessionDialog({
@@ -57,10 +60,15 @@ export function PortableSessionDialog({
 function ExportSessionDialog({
   action,
   client,
+  features,
   onClose,
 }: PortableProps & { action: Extract<PortableAction, { kind: 'export' }> }) {
   const { t } = useI18n();
-  const [downloaded, setDownloaded] = useState(false);
+  const canInclude = features?.includes(
+    'workspace_session_bundle_export_files_v1',
+  );
+  const [includeArtifacts, setIncludeArtifacts] = useState(false);
+  const [downloaded, setDownloaded] = useState<DaemonSessionBundleSummary>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const request = useRef<AbortController | undefined>(undefined);
@@ -75,13 +83,13 @@ function ExportSessionDialog({
         .workspaceById(action.workspace.id)
         .exportSessionBundle(action.sessionId, {
           workspaceGeneration: action.workspace.workspaceGeneration,
-          includeArtifacts: false,
+          includeArtifacts,
           signal: controller.signal,
         });
       const blob = await new Response(bundle.body).blob();
       if (controller.signal.aborted) return;
       downloadBlobFile(blob, bundle.filename);
-      setDownloaded(true);
+      setDownloaded(bundle.summary);
     } catch (err) {
       if (!controller.signal.aborted) setError(extractErrorDetail(err));
     } finally {
@@ -91,13 +99,46 @@ function ExportSessionDialog({
   return (
     <DialogShell
       title={t('portable.export')}
-      subtitle={t('portable.exportHint')}
+      subtitle={
+        downloaded
+          ? undefined
+          : t(canInclude ? 'portable.exportFilesHint' : 'portable.exportHint')
+      }
       size="sm"
       onClose={onClose}
       aria-busy={busy}
     >
       <div className="flex flex-col gap-4 text-sm">
-        {downloaded && <p role="status">{t('portable.downloaded')}</p>}
+        {canInclude && !downloaded && (
+          <label className="flex items-center gap-2">
+            <Checkbox
+              checked={includeArtifacts}
+              disabled={busy}
+              onCheckedChange={(value) => setIncludeArtifacts(value === true)}
+            />
+            {t('portable.exportFiles')}
+          </label>
+        )}
+        {downloaded && (
+          <div
+            role="status"
+            className="max-h-[38dvh] space-y-2 overflow-y-auto"
+          >
+            <p>{t('portable.downloaded')}</p>
+            {includeArtifacts && (
+              <SessionFileSummary
+                artifacts={downloaded.artifacts}
+                artifactMode={downloaded.artifactMode}
+                mode="export"
+              />
+            )}
+          </div>
+        )}
+        {includeArtifacts && !canInclude && !downloaded && (
+          <p role="alert" className="text-destructive">
+            {t('portable.unavailable')}
+          </p>
+        )}
         {error && (
           <p role="alert" className="text-destructive [overflow-wrap:anywhere]">
             {error}
@@ -111,7 +152,7 @@ function ExportSessionDialog({
             <Button
               type="button"
               onClick={() => void download()}
-              disabled={busy}
+              disabled={busy || (includeArtifacts && !canInclude)}
             >
               {busy ? <Spinner /> : <DownloadIcon />}
               {t(busy ? 'common.downloading' : 'portable.download')}

@@ -8,6 +8,29 @@
 // The key serves as both the translation key and the default English text
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    'Reads outside the workspace require manual approval in AUTO mode.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    'Writes outside the workspace require manual approval in AUTO mode.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    'Commands outside the workspace require manual approval in AUTO mode.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    'Rewriting a commit requires manual approval in AUTO mode.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    'Auto mode previously blocked this exact action. Review it manually.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    'Auto mode reached its session denial limit{{detail}}. Review it manually.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    'Auto mode could not classify consecutive actions. Review this action manually.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.",
+  'Media upload failed. No video generation request was sent.':
+    'Media upload failed. No video generation request was sent.',
+  'Video submission timed out.': 'Video submission timed out.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'Invalid JSON response. Check the Base URL and video protocol.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     'Video service quota or balance exhausted. Check your credits and billing.',
   'Reopen this session to resume tracking.':
@@ -191,6 +214,8 @@ export default {
 
   'User level': 'User level',
   'Project level': 'Project level',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':
@@ -394,6 +419,7 @@ export default {
   'toolDisplayName.ListSubSessions': 'toolDisplayName.ListSubSessions',
   'toolDisplayName.WaitSubSessions': 'toolDisplayName.WaitSubSessions',
   'toolDisplayName.ListAgents': 'toolDisplayName.ListAgents',
+  'toolDisplayName.GetContextRemaining': 'toolDisplayName.GetContextRemaining',
   'toolDisplayName.TaskCreate': 'toolDisplayName.TaskCreate',
   'toolDisplayName.TaskUpdate': 'toolDisplayName.TaskUpdate',
   'toolDisplayName.TaskList': 'toolDisplayName.TaskList',
@@ -2455,6 +2481,9 @@ export default {
   'Background agent needs approval': 'Background agent needs approval',
   'Approve or deny the request above': 'Approve or deny the request above',
   'from nested agent': 'from nested agent',
+  'Requested by {{agent}}': 'Requested by {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" needs your approval. Send or clear your input to answer.',
   Running: 'Running',
   Pausing: 'Pausing',
   Paused: 'Paused',

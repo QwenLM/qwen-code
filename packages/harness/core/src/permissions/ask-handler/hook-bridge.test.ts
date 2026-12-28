@@ -93,6 +93,23 @@ function settleSpy() {
 }
 
 describe('withPermissionRequestHook', () => {
+  it('delegates a non-skippable PreToolUse approval prompt', async () => {
+    const b = bridge({ behavior: 'allow' });
+    const wrapped = withPermissionRequestHook(presenterSpy(), b);
+    const { settle, calls } = settleSpy();
+    wrapped.present(
+      prompt({
+        skippable: false,
+        reason: {
+          message: 'Confirm',
+          attribution: { type: 'hook', hookName: 'PreToolUse' },
+        },
+      }),
+      settle,
+    );
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toEqual({ kind: 'approved' });
+  });
   it('approves when the hook allows, carrying the amended input', async () => {
     const b = bridge({
       behavior: 'allow',
@@ -267,6 +284,42 @@ describe('withPermissionRequestHookHandler hook abort', () => {
     return (b.getVerdict as ReturnType<typeof vi.fn>).mock.calls[0][0]
       .signal as AbortSignal;
   }
+
+  it.each([true, false])(
+    'allows explicit PermissionRequest approval of PreToolUse ask with channel=%s',
+    async (withChannel) => {
+      const b = bridge({ behavior: 'allow' });
+      const inner = vi.fn(() => new Promise<never>(() => {}));
+      const wrapped = withPermissionRequestHookHandler(
+        withChannel ? inner : undefined,
+        b,
+      );
+      const ctx = {
+        toolUseId: 'hook-approval',
+        toolName: 'Write',
+        input: {},
+        toolCheckResult: {
+          kind: 'ask',
+          reason: {
+            message: 'Confirm',
+            attribution: { type: 'hook', hookName: 'PreToolUse' },
+          },
+        },
+        onToolCheckResult: () => () => {},
+      };
+      expect(await wrapped(ctx as never)).toEqual({ kind: 'approved' });
+      expect(b.getVerdict).toHaveBeenCalledOnce();
+      expect(inner).toHaveBeenCalledTimes(withChannel ? 1 : 0);
+    },
+  );
+
+  it('fails closed without a channel or PermissionRequest answer', async () => {
+    const wrapped = withPermissionRequestHookHandler(
+      undefined,
+      bridge(undefined),
+    );
+    expect(await wrapped(askCtx())).toEqual({ kind: 'rejected' });
+  });
 
   it('aborts the racing hook when the channel settles first', async () => {
     const b = bridge(undefined);

@@ -4,8 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createServer, request as httpRequest } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -22,47 +20,10 @@ import {
   negotiateStaticEncoding,
   preferredStaticEncodings,
 } from './web-shell-static.js';
+import { rawHttpRequest } from './web-shell-static-test-helpers.js';
 
-vi.mock('./support/utils/stdioHelpers.js', () => ({
-  writeStderrLine: vi.fn(),
-}));
-
-async function rawHttpRequest(
-  targetApp: express.Express,
-  method: 'GET' | 'HEAD',
-  rawPath: string,
-  headers: Record<string, string> = {},
-): Promise<{
-  status: number;
-  headers: Record<string, string | string[] | undefined>;
-  body: Buffer;
-}> {
-  const server = createServer(targetApp);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as AddressInfo;
-  try {
-    return await new Promise((resolve, reject) => {
-      const req = httpRequest(
-        { host: '127.0.0.1', port, method, path: rawPath, headers },
-        (res) => {
-          const chunks: Buffer[] = [];
-          res.on('data', (chunk: Buffer) => chunks.push(chunk));
-          res.on('end', () =>
-            resolve({
-              status: res.statusCode ?? 0,
-              headers: res.headers,
-              body: Buffer.concat(chunks),
-            }),
-          );
-        },
-      );
-      req.on('error', reject);
-      req.end();
-    });
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
-}
+const stderr = vi.hoisted(() => ({ writeStderrLine: vi.fn() }));
+vi.mock('./support/utils/stdioHelpers.js', () => stderr);
 
 describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Range parity', () => {
   let directory: string;
@@ -98,6 +59,7 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
   });
 
   afterEach(async () => {
+    stderr.writeStderrLine.mockReset();
     await rm(directory, { recursive: true, force: true });
   });
 
@@ -252,24 +214,23 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
         body: expectedBody,
       });
 
-      // RFC 9110 §13.1.5: managed HTML only has a weak ETag (no strong
-      // validator), so even a matching weak If-Range falls back to 200 full body.
-      if (label === 'managed') {
-        const ifRangeWeak = await rawHttpRequest(targetApp, 'GET', '/', {
-          'Accept-Encoding': 'identity',
-          Range: 'bytes=1-5',
-          'If-Range': etag,
-        });
-        expect({
-          label,
-          status: ifRangeWeak.status,
-          body: ifRangeWeak.body.toString('utf8'),
-        }).toEqual({
-          label,
-          status: 200,
-          body: expectedBody,
-        });
-      }
+      // RFC 9110 §13.1.5: both static and managed HTML expose a weak ETag (no
+      // strong validator), so even a matching weak If-Range must ignore Range
+      // and return 200 full body.
+      const ifRangeWeak = await rawHttpRequest(targetApp, 'GET', '/', {
+        'Accept-Encoding': 'identity',
+        Range: 'bytes=1-5',
+        'If-Range': etag,
+      });
+      expect({
+        label,
+        status: ifRangeWeak.status,
+        body: ifRangeWeak.body.toString('utf8'),
+      }).toEqual({
+        label,
+        status: 200,
+        body: expectedBody,
+      });
 
       // RFC 9110 §13.2.2: If-None-Match takes precedence over Range -> 304.
       const ifNoneMatch = await rawHttpRequest(targetApp, 'GET', '/', {
@@ -289,46 +250,202 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
     }
   });
 
-  it('restores full-body compression negotiation on managed HTML when If-Range ignores Range, even with identity;q=0', async () => {
+  it('restores full-body compression negotiation on static and managed HTML when If-Range ignores Range, even with identity;q=0', async () => {
     const expectedManaged = htmlText.replace(
       /<\/head>/iu,
       '<meta name="qwen-managed-app" content="true"></head>',
     );
 
-    const brRes = await rawHttpRequest(managedApp, 'GET', '/', {
-      'Accept-Encoding': 'br, identity;q=0',
-      Range: 'bytes=1-5',
-      'If-Range': '"old-version"',
-    });
-    expect(brRes.status).toBe(200);
-    expect(brRes.headers['content-encoding']).toBe('br');
-    expect(brRes.headers['content-length']).toBe(String(brRes.body.byteLength));
-    expect(brotliDecompressSync(brRes.body).toString('utf8')).toBe(
-      expectedManaged,
+    for (const [label, targetApp, expectedBody] of [
+      ['static', app, htmlText],
+      ['managed', managedApp, expectedManaged],
+    ] as const) {
+      const brRes = await rawHttpRequest(targetApp, 'GET', '/', {
+        'Accept-Encoding': 'br, identity;q=0',
+        Range: 'bytes=1-5',
+        'If-Range': '"old-version"',
+      });
+      expect({
+        label,
+        status: brRes.status,
+        ce: brRes.headers['content-encoding'],
+      }).toEqual({
+        label,
+        status: 200,
+        ce: 'br',
+      });
+      expect(brotliDecompressSync(brRes.body).toString('utf8')).toBe(
+        expectedBody,
+      );
+
+      const gzRes = await rawHttpRequest(targetApp, 'GET', '/', {
+        'Accept-Encoding': 'gzip, identity;q=0',
+        Range: 'bytes=1-5',
+        'If-Range': '"old-version"',
+      });
+      expect({
+        label,
+        status: gzRes.status,
+        ce: gzRes.headers['content-encoding'],
+      }).toEqual({
+        label,
+        status: 200,
+        ce: 'gzip',
+      });
+      expect(gunzipSync(gzRes.body).toString('utf8')).toBe(expectedBody);
+
+      // Without If-Range, applying Range requires identity and must still 406.
+      const rangeBr406 = await rawHttpRequest(targetApp, 'GET', '/', {
+        'Accept-Encoding': 'br, identity;q=0',
+        Range: 'bytes=1-5',
+      });
+      expect({ label, status: rangeBr406.status }).toEqual({
+        label,
+        status: 406,
+      });
+
+      const rangeGz406 = await rawHttpRequest(targetApp, 'GET', '/', {
+        'Accept-Encoding': 'gzip, identity;q=0',
+        Range: 'bytes=1-5',
+      });
+      expect({ label, status: rangeGz406.status }).toEqual({
+        label,
+        status: 406,
+      });
+    }
+  });
+
+  it('ignores a matching weak ETag If-Range and keeps compressed negotiation with identity;q=0', async () => {
+    const expectedManaged = htmlText.replace(
+      /<\/head>/iu,
+      '<meta name="qwen-managed-app" content="true"></head>',
+    );
+    const expectedAsset = 'export const answer = 42;\n'.repeat(20);
+    await writeFile(
+      path.join(directory, 'assets', 'index-abc12345.js.br'),
+      brotliCompressSync(Buffer.from(expectedAsset)),
     );
 
-    const gzRes = await rawHttpRequest(managedApp, 'GET', '/', {
-      'Accept-Encoding': 'gzip, identity;q=0',
-      Range: 'bytes=1-5',
-      'If-Range': '"old-version"',
-    });
-    expect(gzRes.status).toBe(200);
-    expect(gzRes.headers['content-encoding']).toBe('gzip');
-    expect(gzRes.headers['content-length']).toBe(String(gzRes.body.byteLength));
-    expect(gunzipSync(gzRes.body).toString('utf8')).toBe(expectedManaged);
+    for (const [label, targetApp, targetPath, expected] of [
+      ['static', app, '/', htmlText],
+      ['managed', managedApp, '/', expectedManaged],
+      ['asset', app, '/assets/index-abc12345.js', expectedAsset],
+    ] as const) {
+      const identity = await rawHttpRequest(targetApp, 'GET', targetPath, {
+        'Accept-Encoding': 'identity',
+      });
+      const etag = String(identity.headers['etag']);
+      expect({ label, etag: etag.startsWith('W/') }).toEqual({
+        label,
+        etag: true,
+      });
 
-    // Without If-Range, applying Range requires identity and must still 406.
-    const rangeBr406 = await rawHttpRequest(managedApp, 'GET', '/', {
-      'Accept-Encoding': 'br, identity;q=0',
-      Range: 'bytes=1-5',
-    });
-    expect(rangeBr406.status).toBe(406);
+      const res = await rawHttpRequest(targetApp, 'GET', targetPath, {
+        'Accept-Encoding': 'br, identity;q=0',
+        Range: 'bytes=1-5',
+        'If-Range': etag,
+      });
+      expect({
+        label,
+        status: res.status,
+        ce: res.headers['content-encoding'],
+        contentRange: res.headers['content-range'],
+      }).toEqual({
+        label,
+        status: 200,
+        ce: 'br',
+        contentRange: undefined,
+      });
+      expect(brotliDecompressSync(res.body).toString('utf8')).toBe(expected);
+    }
+  });
 
-    const rangeGz406 = await rawHttpRequest(managedApp, 'GET', '/', {
-      'Accept-Encoding': 'gzip, identity;q=0',
-      Range: 'bytes=1-5',
+  it('fails closed on empty and malformed If-Range values instead of letting send slice a range', async () => {
+    const full = await rawHttpRequest(app, 'GET', '/assets/index-abc12345.js', {
+      'Accept-Encoding': 'identity',
     });
-    expect(rangeGz406.status).toBe(406);
+    const expectedAsset = 'export const answer = 42;\n'.repeat(20);
+    const etag = String(full.headers['etag']);
+
+    for (const malformed of ['', `xW/${etag}`, 'not-a-validator']) {
+      const res = await rawHttpRequest(
+        app,
+        'GET',
+        '/assets/index-abc12345.js',
+        {
+          'Accept-Encoding': 'identity',
+          Range: 'bytes=0-5',
+          'If-Range': malformed,
+        },
+      );
+      expect({
+        malformed,
+        status: res.status,
+        contentRange: res.headers['content-range'],
+        body: res.body.toString('utf8'),
+      }).toEqual({
+        malformed,
+        status: 200,
+        contentRange: undefined,
+        body: expectedAsset,
+      });
+    }
+  });
+
+  it('fails closed on HTTP-date If-Range matching Last-Modified', async () => {
+    const expectedAsset = 'export const answer = 42;\n'.repeat(20);
+    const assetInitial = await rawHttpRequest(
+      app,
+      'GET',
+      '/assets/index-abc12345.js',
+      { 'Accept-Encoding': 'identity' },
+    );
+    expect(assetInitial.headers['last-modified']).toMatch(/GMT$/u);
+    const assetLastModified = String(assetInitial.headers['last-modified']);
+
+    const assetRes = await rawHttpRequest(
+      app,
+      'GET',
+      '/assets/index-abc12345.js',
+      {
+        'Accept-Encoding': 'identity',
+        Range: 'bytes=0-5',
+        'If-Range': assetLastModified,
+      },
+    );
+    expect({
+      label: 'asset',
+      status: assetRes.status,
+      contentRange: assetRes.headers['content-range'],
+      body: assetRes.body.toString('utf8'),
+    }).toEqual({
+      label: 'asset',
+      status: 200,
+      contentRange: undefined,
+      body: expectedAsset,
+    });
+
+    const indexInitial = await rawHttpRequest(app, 'GET', '/', {
+      'Accept-Encoding': 'identity',
+    });
+    expect(indexInitial.headers['last-modified']).toMatch(/GMT$/u);
+    const indexLastModified = String(indexInitial.headers['last-modified']);
+    const indexRes = await rawHttpRequest(app, 'GET', '/', {
+      'Accept-Encoding': 'identity',
+      Range: 'bytes=0-5',
+      'If-Range': indexLastModified,
+    });
+    expect({
+      label: 'index',
+      status: indexRes.status,
+      contentRange: indexRes.headers['content-range'],
+      body: indexRes.body.toString('utf8'),
+    }).toEqual({
+      label: 'index',
+      status: 200,
+      contentRange: undefined,
+      body: htmlText,
+    });
   });
 
   it('preserves 4xx protocol errors from send on /assets (416 Range, 412 If-Match)', async () => {
@@ -344,6 +461,7 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
     );
     expect(unsatisfiable.status).toBe(416);
     expect(unsatisfiable.headers['content-range']).toBe(`bytes */${assetSize}`);
+    expect(unsatisfiable.body.byteLength).toBe(0);
 
     const precondition = await rawHttpRequest(
       app,
@@ -352,5 +470,7 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
       { 'If-Match': '"stale"' },
     );
     expect(precondition.status).toBe(412);
+    expect(precondition.body.byteLength).toBe(0);
+    expect(stderr.writeStderrLine).not.toHaveBeenCalled();
   });
 });

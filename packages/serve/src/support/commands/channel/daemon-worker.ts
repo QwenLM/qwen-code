@@ -149,7 +149,7 @@ async function disconnectWorkerChannels(
 }
 
 interface DaemonCapabilitiesLike {
-  features: string[];
+  features: string[] | Record<string, boolean>;
   workspaceCwd?: string;
   /**
    * Registered runtimes advertised by a multi-workspace daemon.
@@ -1063,6 +1063,14 @@ export async function runChannelDaemonWorker(
     }
   }
 
+  const capabilityFeatures = Array.isArray(capabilities.features)
+    ? capabilities.features
+    : capabilities.features && typeof capabilities.features === 'object'
+      ? Object.entries(capabilities.features)
+          .filter(([, enabled]) => enabled === true)
+          .map(([feature]) => feature)
+      : [];
+
   const bridge = new DaemonChannelBridge({
     cwd: daemonWorkspace,
     sessionFactory: createDaemonSessionFactory({
@@ -1070,16 +1078,16 @@ export async function runChannelDaemonWorker(
       DaemonSessionClient: sdk.DaemonSessionClient,
       clientId: `qwen-channel-worker:${process.pid}`,
     }),
-    sessionAttachments: capabilities.features.includes(
+    sessionAttachments: capabilityFeatures.includes(
       SESSION_ATTACHMENTS_FEATURE,
     ),
-    sessionPermissionVote: capabilities.features.includes(
+    sessionPermissionVote: capabilityFeatures.includes(
       SESSION_PERMISSION_VOTE_FEATURE,
     ),
-    sessionWorktreePersistence: capabilities.features.includes(
+    sessionWorktreePersistence: capabilityFeatures.includes(
       SESSION_WORKTREE_PERSISTENCE_FEATURE,
     ),
-    sessionWorktreeReset: capabilities.features.includes(
+    sessionWorktreeReset: capabilityFeatures.includes(
       SESSION_WORKTREE_RESET_FEATURE,
     ),
     ...(opts.promptAuthorization
@@ -1119,8 +1127,8 @@ export async function runChannelDaemonWorker(
   try {
     await abortableStartup(bridge.start(), startupSignal);
     const bridgeFacade = createDaemonChannelBridgeFacade(bridge, {
-      exposeBtw: capabilities.features.includes(SESSION_BTW_FEATURE),
-      exposeShellCommand: capabilities.features.includes(
+      exposeBtw: capabilityFeatures.includes(SESSION_BTW_FEATURE),
+      exposeShellCommand: capabilityFeatures.includes(
         SESSION_SHELL_COMMAND_FEATURE,
       ),
     });
@@ -1439,10 +1447,31 @@ export async function runChannelDaemonWorker(
             `Channel "${request.channelName}" is not running.`,
           );
         }
-        await channel.deliverProactive(
-          { channelName: request.channelName, ...request.target },
-          request.text,
-        );
+        const target = { channelName: request.channelName, ...request.target };
+        const replyStarts = request.replyStarts ?? [];
+        let start = 0;
+        let next = 0;
+        for (;;) {
+          try {
+            await channel.deliverProactive(target, request.text.slice(start));
+            return;
+          } catch (error) {
+            if (
+              next >= replyStarts.length ||
+              !isChannelProactiveDeliveryError(error) ||
+              !('sizeLimitExceeded' in error) ||
+              error.sizeLimitExceeded !== true
+            ) {
+              throw error;
+            }
+            // A remote 413 has no known budget. Use the last reply for a single
+            // fallback POST. Local size checks can try each suffix before sending.
+            if ('remoteRejection' in error && error.remoteRejection === true) {
+              next = replyStarts.length - 1;
+            }
+            start = replyStarts[next++]!;
+          }
+        }
       },
       validateWebhookTask(task: ChannelWebhookTask): void {
         const channel = channels.get(task.channelName);

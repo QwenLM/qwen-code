@@ -154,8 +154,9 @@ import {
 import {
   HOSTED_PUBLIC_PLAN_TOOL,
   HOSTED_PUBLIC_PLAN_READS,
-  HOSTED_PUBLIC_PLAN_REFUSAL,
+  hostedPublicPlanRefusal,
   hostedPublicPlanActive,
+  isHostedPublicPlanProfile,
 } from './hosted-plan-mode.js';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import { DEFAULT_TOOL_OUTPUT_BATCH_BUDGET } from '@qwen-code/qwen-code-core/config/config.js';
@@ -214,11 +215,13 @@ import {
   hostedNativeOwnerRefusal,
   registerHostedActionPark,
 } from './hosted-action-parking.js';
+import * as toolResultRef from './hosted-tool-result-reference.js';
 import {
   InvalidWorkspaceRelativePathError,
   normalizeWorkspaceRelativePath,
 } from './managed-workspace-binding.js';
 import {
+  BROKER_CLAIM_WAIT_MS,
   HostedWorkspaceBroker,
   hostedRuntimeSessionId,
   HostedWorkspaceBrokerRejection,
@@ -226,11 +229,15 @@ import {
   type HostedWorkspaceBrokerOptions,
 } from './hosted-workspace-broker.js';
 import { HostedShellPublisher } from './hosted-shell-publisher.js';
+import { HostedWorkerRestart } from './hosted-workspace-tool-turn-restart.js';
 import {
   hostedShellHookInputError,
   hostedShellInputError,
 } from './hosted-shell-input.js';
-import type { HostedMcpSession } from './hosted-mcp-session.js';
+import {
+  HOSTED_MCP_PROFILE,
+  type HostedMcpSession,
+} from './hosted-mcp-session.js';
 import type { HostedClientFilesSession } from './hosted-client-files-session.js';
 import { clientFilesResultParts } from './hosted-client-files-result.js';
 import type {
@@ -1751,6 +1758,7 @@ interface HostedPreparedRequest {
   cronList?: boolean;
   cronDelete?: boolean;
   memory?: boolean;
+  toolResult?: boolean;
   spanMeta?: HostedToolSpanMeta;
 }
 
@@ -1770,7 +1778,8 @@ function skipsRuntimeBroker(request: HostedPreparedRequest): boolean {
       request.cronDelete ||
       request.memory ||
       request.workflow ||
-      request.clientFiles,
+      request.clientFiles ||
+      request.toolResult,
   );
 }
 
@@ -1913,6 +1922,7 @@ export class HostedWorkspaceToolTurn {
   private readonly hooks?: HostedHookSession;
   private readonly profile?: string;
   private readonly foregroundOnly: boolean;
+  private readonly askUserQuestionEnabled: boolean;
   private readonly childRuns?: HostedChildRunSession;
   private readonly monitors?: HostedMonitorSession;
   private readonly loops?: HostedLoopSession;
@@ -1962,8 +1972,11 @@ export class HostedWorkspaceToolTurn {
   private readonly skillGrants?: HostedSkillGrantRuntime;
   private readonly extensionConfig?: HostedExtensionToolConfig;
   private readonly deliverablePublisher?: HostedDeliverablePublisher;
+  private readonly deliverablesClient?: ManagedDeliverableStoreClient;
   private readonly recordArtifactEnabled: boolean;
+  private readonly workerRestart: HostedWorkerRestart;
   private toolOutputBudget = DEFAULT_TOOL_OUTPUT_BATCH_BUDGET;
+  private readonly toolResults: toolResultRef.HostedToolResultSession;
   /** b3b: whether this Session's run carries a member preamble (once read). */
   private memberPreamble?: boolean;
   /** b3b: the member board vocabulary declared, refreshed per declarations. */
@@ -2016,6 +2029,7 @@ export class HostedWorkspaceToolTurn {
       hooks?: HostedHookSession;
       profile?: string;
       foregroundOnly?: boolean;
+      askUserQuestionEnabled?: boolean;
       childDepth?: number;
       processChildMember?: boolean;
       childRuns?: HostedChildRunSession;
@@ -2072,6 +2086,8 @@ export class HostedWorkspaceToolTurn {
       memberPlanMode?: boolean;
       publicPlanMode?: boolean;
       recoveryBroker?: HostedWorkspaceBroker;
+      /** Loads the Session's packages again on a restarted External worker. */
+      restorePackages?: () => Promise<void>;
       deliverables?: ManagedDeliverableStoreClient;
       deliverableTracking?: HostedDeliverableTrackingState;
       recordArtifactEnabled?: boolean;
@@ -2119,6 +2135,13 @@ export class HostedWorkspaceToolTurn {
           ? 'External Shell profile requires a publication and no other lanes.'
           : 'External files profile does not support optional lanes.',
       );
+    this.toolResults = new toolResultRef.HostedToolResultSession({
+      loadProjectedRecords: () => this.session.sink.project(),
+      toResponse: convertToFunctionResponse,
+      toError: convertToFunctionErrorResponse,
+      fitsInline: this.messageFitsInline,
+      commit: (parts, model) => this.commit('tool_result', parts, model),
+    });
     this.configuredOptions = options;
     this.memory = extras?.memory;
     this.memoryOnly = extras?.memoryOnly === true;
@@ -2126,6 +2149,7 @@ export class HostedWorkspaceToolTurn {
       throw new Error('A memory-only Turn requires a saved memory binding.');
     this.extensionConfig = extras?.extensionConfig;
     this.foregroundOnly = extras?.foregroundOnly === true;
+    this.askUserQuestionEnabled = extras?.askUserQuestionEnabled !== false;
     this.mcp = this.foregroundOnly ? undefined : extras?.mcp;
     this.clientFiles = this.foregroundOnly ? undefined : extras?.clientFiles;
     this.hooks = this.foregroundOnly ? undefined : extras?.hooks;
@@ -2162,10 +2186,21 @@ export class HostedWorkspaceToolTurn {
     this.teams = this.foregroundOnly ? undefined : extras?.teams;
     this.commands = this.foregroundOnly ? undefined : extras?.commands;
     this.skills = extras?.skills;
+    this.workerRestart = new HostedWorkerRestart({
+      session,
+      promptId,
+      broker: () => this.broker,
+      acquired: () => this.acquired,
+      mcp: this.mcp,
+      hooks: this.hooks,
+      restorePackages: extras?.restorePackages,
+      registerPublisher: () => this.registerPublisher(),
+    });
     this.skillGrants = this.foregroundOnly ? undefined : extras?.skillGrants;
     this.recordArtifactEnabled = isHostedRecordArtifactEnabled(
       extras?.recordArtifactEnabled,
     );
+    this.deliverablesClient = extras?.deliverables;
     this.deliverablePublisher = extras?.deliverables
       ? new HostedDeliverablePublisher(
           extras.deliverables,
@@ -2192,16 +2227,9 @@ export class HostedWorkspaceToolTurn {
     this.planning = this.publicPlanMode;
     if (
       this.publicPlanMode &&
-      (this.hooks ||
-        this.mcp ||
-        this.memberPlanMode ||
+      (this.memberPlanMode ||
         this.childDepth !== 0 ||
-        ![
-          'hosted-workspace-files/1',
-          'hosted-workspace-shell/1',
-          'hosted-workspace-shell/3',
-          'hosted-workspace-shell/4',
-        ].includes(this.profile ?? ''))
+        !isHostedPublicPlanProfile(this.profile))
     )
       throw new Error('Public Plan mode is unavailable for this Session.');
     this.publication =
@@ -2344,9 +2372,14 @@ export class HostedWorkspaceToolTurn {
 
   private questionsAdmitted(): boolean {
     return (
+      this.askUserQuestionEnabled &&
       this.approval !== undefined &&
-      !this.hooks &&
-      !this.mcp &&
+      // A question waits on its saved batch, so the owner must be one that the
+      // batch can name.
+      hostedNativeOwnerRefusal({
+        mcp: this.mcp?.broker.runtimeSessionId,
+        hooks: this.hooks?.broker.runtimeSessionId,
+      }) === undefined &&
       !this.foregroundOnly &&
       !this.residentWorkspace &&
       (this.childDepth === 0 ||
@@ -2362,11 +2395,16 @@ export class HostedWorkspaceToolTurn {
         HOSTED_WORKSPACE_SHELL_PROFILE,
         HOSTED_WORKSPACE_SHELL_PROFILE_V3,
         HOSTED_WORKSPACE_SHELL_PROFILE_V4,
+        HOSTED_MCP_PROFILE,
       ].includes(this.profile ?? HOSTED_WORKSPACE_FILE_PROFILE)
     );
   }
 
+  /** Whether a question may hand the Workspace mount back while it waits. */
   private async questionWaitAdmitted(): Promise<boolean> {
+    // The Hook or MCP owner holds the mount, not the Turn. An extension's
+    // Hooks and MCP servers are not in the Session definition.
+    if (this.hooks || this.mcp) return false;
     this.questionDefinition ??= this.session.resources
       .read(this.session.authority.sessionHeader.definitionRef)
       .then((bytes) =>
@@ -2573,7 +2611,11 @@ export class HostedWorkspaceToolTurn {
       this.advertised.push(...this.clientFilesDeclarations());
       return this.advertised;
     }
-    if (this.mcp) await waitForTurn(this.mcp.refresh(signal), signal);
+    if (this.mcp) {
+      // A package server connects again only once its package is loaded.
+      await this.workerRestart.restore();
+      await waitForTurn(this.mcp.refresh(signal), signal);
+    }
     const search = isHostedWorkspaceSearchProfile(this.profile);
     // b3c: a member's widened send_message rides the same gate as its
     // board commands — resolved once, both declarations follow it.
@@ -2824,7 +2866,9 @@ export class HostedWorkspaceToolTurn {
   }
 
   planModeInstructions(): string {
-    return this.planning ? HOSTED_PUBLIC_PLAN_REFUSAL : '';
+    return this.planning
+      ? hostedPublicPlanRefusal(this.askUserQuestionEnabled)
+      : '';
   }
 
   /** Which side of its lineage this Session's send_message addresses. */
@@ -3203,6 +3247,18 @@ export class HostedWorkspaceToolTurn {
     this.uncertain = false;
   }
 
+  private async registerPublisher(): Promise<void> {
+    if (!this.publisher) return;
+    const writer = this.shell
+      ? await this.shell.writerOwner?.()
+      : await this.publication!.owner.owner();
+    this.bindingGeneration = await this.broker.registerPublisher(
+      await this.publisher.start(),
+      writer?.writerGeneration,
+    );
+    this.workerOwnsObservation = this.broker.observationOwned;
+  }
+
   private async acquire(
     recovering = false,
     signal?: AbortSignal,
@@ -3284,17 +3340,8 @@ export class HostedWorkspaceToolTurn {
       }
       this.acquired = true;
       if (this.fileBackupsEnabled) {
-        const saved = await readHostedFileHistory(this.session);
-        if (saved?.pendingUndo)
-          throw new Error('Hosted file history requires recovery.');
-        if (saved?.pendingTurn)
-          throw new Error('Hosted file history requires recovery.');
         try {
-          await this.broker.fileHistory({
-            kind: 'raw-file-history',
-            action: 'bind',
-            state: saved?.state ?? null,
-          });
+          await this.workerRestart.bindFileHistory();
         } catch (cause) {
           // A saved continuation still needs this original runtime ID.
           if (recovering || !isHostedFileHistoryRefusal(cause)) throw cause;
@@ -3346,8 +3393,16 @@ export class HostedWorkspaceToolTurn {
           (part) => part.functionCall?.id === calls[0]?.callId,
         ),
     );
-    const intents = this.session.authority
-      .eventsInSequenceRange(1, this.session.authority.committedSequence)
+    const { authority } = this.session;
+    const committedBatch = authority
+      .eventOutline(authority.committedSequence)
+      .filter((entry) => entry.kind === 'message.committed')
+      .find((entry) => entry.payload['messageId'] === assistant?.uuid);
+    const intents = authority
+      .eventsInSequenceRange(
+        committedBatch?.sequence ?? Infinity,
+        authority.committedSequence,
+      )
       .filter(
         (entry) =>
           entry.kind === 'tool.intent' &&
@@ -3580,10 +3635,12 @@ export class HostedWorkspaceToolTurn {
         // success, so an executed-but-failed call fires PostToolUseFailure.
         (this.clientFilesDeclaredNames.has(call.name) &&
           response?.['executionStatus'] !== undefined) ||
+        toolResultRef.isDispatchedToolResultRead(call, response) ||
         // A team tool commits only to the journal and answers a refusal as
         // its error, so its committed answer is its own dispatch evidence.
         (((call.name === 'skill' && this.skills !== undefined) ||
           (call.name === 'todo_write' && this.declaresTodoTool()) ||
+          call.name === 'ask_user_question' ||
           (call.name === 'loop_wakeup' && this.declaresLoopTool()) ||
           (call.name === 'cron_create' && this.declaresCronCreate()) ||
           (call.name === 'cron_list' && this.declaresCronTools()) ||
@@ -3591,14 +3648,15 @@ export class HostedWorkspaceToolTurn {
           (this.memory !== undefined && isHostedMemoryTool(call.name)) ||
           HOSTED_TEAM_TOOL_NAMES.includes(call.name) ||
           (call.name === 'exit_plan_mode' &&
-            this.commands?.command(
-              sessionCommandId({
-                senderSessionId:
-                  this.session.authority.sessionHeader.sessionKey.sessionId,
-                promptKey: hostedPromptKey(this.promptId),
-                callId: call.callId,
-              }),
-            )?.kind === 'plan_submit') ||
+            (this.publicPlanMode ||
+              this.commands?.command(
+                sessionCommandId({
+                  senderSessionId:
+                    this.session.authority.sessionHeader.sessionKey.sessionId,
+                  promptKey: hostedPromptKey(this.promptId),
+                  callId: call.callId,
+                }),
+              )?.kind === 'plan_submit')) ||
           (call.name === 'team_plan_approval' &&
             teamPlanAdmissionsEnabled())) &&
           physicalToolStatus(response) === 'success');
@@ -3620,7 +3678,7 @@ export class HostedWorkspaceToolTurn {
           earlierToolInput: earlier.args,
           toolUseId: call.callId,
           promptId: this.promptId,
-          permissionMode: this.approval?.settings.mode ?? 'yolo',
+          permissionMode: this.hookPermissionMode(),
           failed,
           errorText: String(
             response?.['error'] ??
@@ -3690,7 +3748,7 @@ export class HostedWorkspaceToolTurn {
           tool_response: response,
         };
       }),
-      permission_mode: this.approval?.settings.mode ?? 'yolo',
+      permission_mode: this.hookPermissionMode(),
       prompt_id: this.promptId,
     });
     const batchOccurrence = `${this.promptId}:${calls.map((call) => call.callId).join(':')}`;
@@ -3734,12 +3792,16 @@ export class HostedWorkspaceToolTurn {
     return [...responses, ...contextParts];
   }
 
+  private hookPermissionMode(): string {
+    return this.planning ? 'plan' : (this.approval?.settings.mode ?? 'yolo');
+  }
+
   private preToolUseFields(call: ToolCallRequestInfo): Record<string, unknown> {
     return {
       tool_name: call.name,
       tool_input: call.args,
       tool_use_id: call.callId,
-      permission_mode: this.approval?.settings.mode ?? 'yolo',
+      permission_mode: this.hookPermissionMode(),
       prompt_id: this.promptId,
     };
   }
@@ -3785,7 +3847,12 @@ export class HostedWorkspaceToolTurn {
       );
     return {
       ...decided,
-      args: permissionRequestDecision(permission.output).input ?? decided.args,
+      args:
+        permissionRequestDecision(
+          permission.output,
+          call.name === 'ask_user_question' ||
+            (this.publicPlanMode && call.name === 'exit_plan_mode'),
+        ).input ?? decided.args,
     };
   }
 
@@ -3875,7 +3942,12 @@ export class HostedWorkspaceToolTurn {
         HookEventName.PermissionRequest,
         occurrence,
       );
-      if (permissionRequestDecision(permission?.output).allowed)
+      if (
+        permissionRequestDecision(
+          permission?.output,
+          request.question || request.planExit,
+        ).allowed
+      )
         this.hookAllowed.add(request.call.callId);
     }
   }
@@ -3891,7 +3963,7 @@ export class HostedWorkspaceToolTurn {
       if (this.approval) await this.readApprovalSettings();
       return {
         ...fields,
-        permission_mode: this.approval?.settings.mode ?? 'yolo',
+        permission_mode: this.hookPermissionMode(),
       };
     }
     const matched =
@@ -4043,7 +4115,7 @@ export class HostedWorkspaceToolTurn {
             return [fact];
           })
         : undefined;
-    return this.commitRecord(
+    const id = await this.commitRecord(
       type,
       parts,
       model,
@@ -4058,6 +4130,8 @@ export class HostedWorkspaceToolTurn {
       facts,
       batchWithNext ?? (type === 'tool_result' && this.holdToolResult),
     );
+    if (type === 'tool_result') this.toolResults.record(parts);
+    return id;
   }
 
   private async refuseBatch(
@@ -4115,6 +4189,18 @@ export class HostedWorkspaceToolTurn {
 
   setToolOutputBudget(budget: number): void {
     this.toolOutputBudget = budget;
+  }
+
+  toolResultReference(
+    input: Parameters<toolResultRef.HostedToolResultSession['resolve']>[0],
+  ): Promise<string | undefined> {
+    const canRead =
+      !this.confined &&
+      !this.memoryOnly &&
+      Boolean(this.advertised?.some((t) => t.name === 'read_file')) &&
+      (this.allowedToolNames === undefined ||
+        this.allowedToolNames.includes('read_file'));
+    return this.toolResults.resolve(input, canRead);
   }
 
   setTelemetryConfig(config: Config): void {
@@ -4235,6 +4321,7 @@ export class HostedWorkspaceToolTurn {
             plan.runtime.workspaceGeneration
         )
           throw new Error('Original Workspace generation changed.');
+        await this.workerRestart.loadPackages();
       }
       const declarations =
         plan.runtime === null
@@ -4324,6 +4411,10 @@ export class HostedWorkspaceToolTurn {
           question: item.call.name === 'ask_user_question',
           memory:
             this.memory !== undefined && isHostedMemoryTool(item.call.name),
+          toolResult: toolResultRef.isRestoredToolResultRead(
+            item.call.name,
+            input.input,
+          ),
         });
       }
       this.logicalRound = plan.round;
@@ -4385,7 +4476,7 @@ export class HostedWorkspaceToolTurn {
         mcp: this.mcp?.broker.runtimeSessionId,
         hooks: this.hooks?.broker.runtimeSessionId,
       });
-      if (owner) return owner;
+      if (owner && !singlePlanExit) return owner;
     }
     // A memory plan names no Runtime session, so it cannot name the Hook
     // owner its calls ran on.
@@ -4639,7 +4730,10 @@ export class HostedWorkspaceToolTurn {
               )
             )) ||
           (!declarations.some((tool) => tool.name === call.name) &&
-            !(skill && call.isClientInitiated)) ||
+            !(skill && call.isClientInitiated) &&
+            !(
+              call.name === 'ask_user_question' && !this.askUserQuestionEnabled
+            )) ||
           ids.has(call.callId) ||
           // Refuse a call whose arguments arrived unterminated even when the
           // output token limit was not what cut them: this profile commits to a
@@ -4664,6 +4758,7 @@ export class HostedWorkspaceToolTurn {
         let workflowAdmitted = false;
         let agentBackground = true;
         let messageAdmitted = false;
+        let toolResult = false;
         // b3b: on a member Session the board vocabulary is its command
         // channel's, never the lead funnel's — the two never meet on one
         // profile, but a name collision must route to the command arm.
@@ -4695,20 +4790,28 @@ export class HostedWorkspaceToolTurn {
           !HOSTED_PUBLIC_PLAN_READS.has(call.name) &&
           !(this.memory && HOSTED_MEMORY_READS.has(call.name))
         ) {
-          validationError = denied(HOSTED_PUBLIC_PLAN_REFUSAL);
+          validationError = denied(
+            hostedPublicPlanRefusal(this.askUserQuestionEnabled),
+          );
           input = { ...call.args };
         } else if (call.name === 'ask_user_question') {
           input = { ...call.args };
-          try {
-            hostedQuestions(input);
-            if (source.length !== 1 || !this.questionsAdmitted()) {
-              validationError =
-                'ask_user_question must be the only call in a supported Session batch.';
-              if (source.length === 1) validationAdmission = 'denied';
+          if (!this.askUserQuestionEnabled) {
+            validationError = denied(
+              'ask_user_question is disabled for this Session. Continue without asking structured user questions.',
+            );
+          } else {
+            try {
+              hostedQuestions(input);
+              if (source.length !== 1 || !this.questionsAdmitted()) {
+                validationError =
+                  'ask_user_question must be the only call in a supported Session batch.';
+                if (source.length === 1) validationAdmission = 'denied';
+              }
+            } catch (cause) {
+              if (!(cause instanceof HostedQuestionInputError)) throw cause;
+              validationError = cause.message;
             }
-          } catch (cause) {
-            if (!(cause instanceof HostedQuestionInputError)) throw cause;
-            validationError = cause.message;
           }
         } else if (planExit) {
           input = { ...call.args };
@@ -5427,25 +5530,8 @@ export class HostedWorkspaceToolTurn {
           validationError = hostedTeamArgumentError(call.name, call.args);
           input = { ...call.args };
         } else {
-          const file = call.args['file_path'];
-          input = { ...call.args };
-          const filePathError =
-            'Hosted file tools require file_path relative to the saved Session working directory. Absolute paths and ".." traversal are not allowed. Correct file_path and retry.';
-          if (typeof file !== 'string') {
-            validationError = filePathError;
-          } else {
-            try {
-              input['file_path'] =
-                file.trim().startsWith('extension://') &&
-                call.args['extension_source'] !== undefined
-                  ? file.trim()
-                  : normalizeWorkspaceRelativePath(file.trim());
-            } catch (cause) {
-              if (!(cause instanceof InvalidWorkspaceRelativePathError))
-                throw cause;
-              validationError = filePathError;
-            }
-          }
+          ({ input, validationError, toolResult } =
+            toolResultRef.validateHostedFileToolInput(call));
         }
         try {
           input = extensionToolInput(
@@ -5540,6 +5626,7 @@ export class HostedWorkspaceToolTurn {
           cronList: mcpInput === undefined && call.name === 'cron_list',
           cronDelete: mcpInput === undefined && call.name === 'cron_delete',
           memory: this.memory !== undefined && isHostedMemoryTool(call.name),
+          toolResult,
         };
       });
     };
@@ -5649,6 +5736,7 @@ export class HostedWorkspaceToolTurn {
           !request.todo &&
           !request.memory &&
           !request.clientFiles &&
+          !request.toolResult &&
           !request.loop &&
           !request.cronCreate &&
           !request.cronList &&
@@ -5669,24 +5757,13 @@ export class HostedWorkspaceToolTurn {
       !this.acquired &&
       requests.some(
         (request) =>
-          request.agent !== true &&
-          request.workflow !== true &&
-          request.message !== true &&
-          !request.team &&
-          request.command !== true &&
-          !request.skill &&
-          !request.todo &&
-          !request.memory &&
-          request.clientFiles !== true &&
-          !request.loop &&
-          !request.cronCreate &&
-          !request.cronList &&
-          !request.cronDelete,
+          !skipsRuntimeBroker(request) || request.planExit || request.question,
       )
     ) {
       // Acquisition may have taken effect even when its reply is lost.
       await this.acquire(false, signal);
     }
+    await this.workerRestart.restore();
     if (signal.aborted) {
       this.uncertain = false;
       signal.throwIfAborted();
@@ -5744,12 +5821,7 @@ export class HostedWorkspaceToolTurn {
             this.monitors,
             () => this.shell!.monitorWakeKick?.(),
           );
-          const writer = await this.shell.writerOwner?.();
-          this.bindingGeneration = await this.broker.registerPublisher(
-            await this.publisher.start(),
-            writer?.writerGeneration,
-          );
-          this.workerOwnsObservation = this.broker.observationOwned;
+          await this.registerPublisher();
         } else if (
           this.publication &&
           this.backgroundLane &&
@@ -5770,12 +5842,7 @@ export class HostedWorkspaceToolTurn {
               this.monitors,
               () => this.backgroundLane!.monitorWakeKick?.(),
             );
-          const writer = await this.publication.owner.owner();
-          this.bindingGeneration = await this.broker.registerPublisher(
-            await this.publisher.start(),
-            writer.writerGeneration,
-          );
-          this.workerOwnsObservation = this.broker.observationOwned;
+          await this.registerPublisher();
         }
       };
       // A Hook can move a call to a background lane, so a Hook turn picks
@@ -5846,6 +5913,15 @@ export class HostedWorkspaceToolTurn {
             skillOrigin,
             requests,
           );
+        if (
+          !this.acquired &&
+          toolResultRef.needsBrokerAcquireAfterHooks(
+            requests,
+            decided,
+            skipsRuntimeBroker,
+          )
+        )
+          await this.acquire(false, signal);
         await startPublisher(
           requests.filter((_, index) => decided[index] === undefined),
         );
@@ -5861,6 +5937,8 @@ export class HostedWorkspaceToolTurn {
               restored?.nextApprovalOrdinal ?? 0,
               asks,
             );
+      if (refusals.some((reason) => reason === undefined))
+        await this.workerRestart.restore();
       this.nativeBatch.requests = requests;
       this.nativeBatch.refusals = refusals;
       if (restored?.saved.plan.stage !== 'final')
@@ -5890,7 +5968,8 @@ export class HostedWorkspaceToolTurn {
       requests.some(
         (request) =>
           ['read_file', 'write_file', 'edit'].includes(request.call.name) &&
-          !request.mcp,
+          !request.mcp &&
+          !request.toolResult,
       )
     ) {
       await (this.diagnosticWorkspaceRead ??= Promise.resolve(
@@ -5912,12 +5991,9 @@ export class HostedWorkspaceToolTurn {
     );
     if (paths.length) {
       try {
-        const state = await this.broker.fileHistory({
-          kind: 'raw-file-history',
-          action: 'prepare',
-          promptId: this.promptId,
-          paths: [...new Set(paths)],
-        });
+        const state = await this.workerRestart.prepareFileHistory([
+          ...new Set(paths),
+        ]);
         const prepared = {
           schemaVersion: 1 as const,
           state,
@@ -5998,6 +6074,7 @@ export class HostedWorkspaceToolTurn {
                 publishResource: (kind, bytes) =>
                   this.session.resources.publish(kind, bytes),
                 broker: this.broker,
+                signal,
               })
             : undefined;
         for (const { ordinal, request } of prepBatch.calls) {
@@ -6072,6 +6149,7 @@ export class HostedWorkspaceToolTurn {
                       // execution's turn id, exactly what the publisher's
                       // register reference names on the checkpoint axis.
                       this.promptId,
+                      signal,
                     )
                   : null;
               executionCallId =
@@ -6081,6 +6159,7 @@ export class HostedWorkspaceToolTurn {
                   request.digest,
                   this.confined ? undefined : request.inputDigest,
                   this.promptId,
+                  signal,
                 ));
             } catch (cause) {
               if (
@@ -6503,7 +6582,8 @@ export class HostedWorkspaceToolTurn {
         ? enforceFunctionResponseBudget(skillResponses, this.toolOutputBudget)
         : undefined;
       const memoryRecords =
-        restored && requests.some((request) => request.memory)
+        restored &&
+        requests.some((request) => request.memory || request.toolResult)
           ? await this.session.sink.project()
           : undefined;
       const journaledMemory =
@@ -6609,7 +6689,7 @@ export class HostedWorkspaceToolTurn {
             !reserved.has(index) &&
             !request.command &&
             !((request.agent || request.workflow) && !request.agentBackground);
-          if (request.memory) {
+          if (request.memory || request.toolResult) {
             const committed = journaledMemory.find(
               (part) =>
                 part.functionResponse?.id === request.call.callId &&
@@ -7099,7 +7179,9 @@ export class HostedWorkspaceToolTurn {
         !HOSTED_MEMORY_READS.has(request.call.name) &&
         (await hostedPublicPlanActive(this.session, this.promptId))
       )
-        throw new HostedToolRecoveryRequiredError(HOSTED_PUBLIC_PLAN_REFUSAL);
+        throw new HostedToolRecoveryRequiredError(
+          hostedPublicPlanRefusal(this.askUserQuestionEnabled),
+        );
       state.acceptedMemoryInputId ??= this.memoryInputId(
         messageId,
         (state.memoryRecords ??= await this.session.sink.project()),
@@ -7423,6 +7505,17 @@ export class HostedWorkspaceToolTurn {
       responses.push(...(await this.acceptClientFiles(request, model, signal)));
       return;
     }
+    if (request.toolResult) {
+      responses.push(
+        ...(await this.toolResults.executeRead(
+          request,
+          this.toolOutputBudget,
+          model,
+          signal,
+        )),
+      );
+      return;
+    }
     const executionCallId = reserved.get(index)!;
     if ((request.isShell || request.monitoring) && this.publication) {
       const saved = shellBindings.get(executionCallId);
@@ -7438,6 +7531,7 @@ export class HostedWorkspaceToolTurn {
           saved.publicationToken,
           signal,
         );
+        this.workerRestart.noteRefusal(result);
       } catch (failure) {
         // Only the first call's publication-open refusal is in scope.
         // Native tools may commit effects without a Broker record.
@@ -7515,7 +7609,10 @@ export class HostedWorkspaceToolTurn {
           ? 630_000
           : undefined,
       this.mcp !== undefined,
+      false,
+      BROKER_CLAIM_WAIT_MS,
     );
+    this.workerRestart.noteRefusal(result);
     const shellResult =
       request.isShell && !this.confined
         ? parseToolResultEnvelope(result)
@@ -7525,27 +7622,34 @@ export class HostedWorkspaceToolTurn {
       : undefined;
     if (receipt?.deliveryStatus === 'blocked') {
       await this.recordToolMeasurements(executionCallId, receipt.outcomeRef);
-      await this.broker.acknowledge(executionCallId, receipt);
+      await this.broker.acknowledge(executionCallId, receipt, signal);
       throw new Error('Complete Shell output was not admitted.');
     }
-    const { converted, outcome, artifacts } = formatHostedBrokerToolResult({
-      call: request.call,
-      executionCallId,
-      result,
-      shellResult,
-      hasReceipt: receipt !== undefined,
-      residentWorkspace: this.residentWorkspace,
-      model,
-      toFunctionResponse: convertToFunctionResponse,
-      fitsInline: this.messageFitsInline,
-    });
+    const { converted, outcome, artifacts, createdPrs } =
+      formatHostedBrokerToolResult({
+        call: request.call,
+        executionCallId,
+        result,
+        shellResult,
+        hasReceipt: receipt !== undefined,
+        residentWorkspace: this.residentWorkspace,
+        model,
+        toFunctionResponse: convertToFunctionResponse,
+        fitsInline: this.messageFitsInline,
+      });
+    if (createdPrs && createdPrs.length > 0) {
+      await this.deliverablesClient
+        ?.recordSessionPrs?.({ prs: createdPrs })
+        .catch(() => undefined);
+    }
     const outcomeRef =
       receipt?.outcomeRef ??
       (await this.session.resources.publish('managed-tool-outcome', outcome));
     await this.recordToolMeasurements(executionCallId, outcomeRef);
     await this.commit('tool_result', converted, model);
     await this.harness.resolveAwaitRuntime(executionCallId, outcomeRef);
-    if (receipt) await this.broker.acknowledge(executionCallId, receipt);
+    if (receipt)
+      await this.broker.acknowledge(executionCallId, receipt, signal);
     responses.push(...converted);
     return artifacts;
   }
@@ -9585,6 +9689,7 @@ export class HostedWorkspaceToolTurn {
         `Background Shell settled with an unexpected result shape (${result.executionStatus}).`,
       );
     }
+    this.hooks?.recordBackgroundShell(this.broker.runtimeSessionId);
     const authority = this.session.authority;
     let receipt = authority.committedReceipt(executionCallId);
     if (receipt === undefined) {
@@ -9905,6 +10010,11 @@ export class HostedWorkspaceToolTurn {
     const envelope = parseToolResultEnvelope(source['result']);
     if (!isDeepStrictEqual(envelope, parseToolResultEnvelope(brokerResult)))
       throw new Error('Broker result differs from the finished publication.');
+    if (envelope.createdPrs && envelope.createdPrs.length > 0) {
+      await this.deliverablesClient
+        ?.recordSessionPrs?.({ prs: envelope.createdPrs })
+        .catch(() => undefined);
+    }
     const manifestRef = envelope.capture?.manifest ?? null;
     const decision =
       envelope.capture?.captureStatus === 'complete' ? 'committed' : 'blocked';
@@ -10080,6 +10190,8 @@ export class HostedWorkspaceToolTurn {
    * Runs PreToolUse once on each call's model input and admits the input it
    * leaves; then, for each call the approval mode asks about, runs
    * PermissionRequest once on that input, and only its allow may replace it.
+   * A question always asks the user, so its PermissionRequest runs in every
+   * mode unless a rule denies the call, and it may refuse but not replace.
    * A Hook may also have taken the Workspace mount, so every call is admitted
    * again after the last Hook, changed or not. Records each refusal and each
    * PreToolUse ask still owed to the owner, and returns the final requests.
@@ -10139,13 +10251,21 @@ export class HostedWorkspaceToolTurn {
         unicode[index] !== undefined ||
         refusals[index] !== undefined ||
         !this.approval ||
-        request.skill ||
-        (await this.permissionDecision(request)) !== 'default' ||
-        !hostedApprovalAsks(
-          await this.readApprovalSettings(),
-          request.call.name,
-          this.globProfile,
-        )
+        request.skill
+      )
+        continue;
+      const policy = await this.permissionDecision(request);
+      const humanOnlyPrompt =
+        request.question || (request.planExit && this.planning);
+      if (
+        humanOnlyPrompt
+          ? policy === 'deny'
+          : policy !== 'default' ||
+            !hostedApprovalAsks(
+              await this.readApprovalSettings(),
+              request.call.name,
+              this.globProfile,
+            )
       )
         continue;
       permissionRan = true;
@@ -10158,7 +10278,7 @@ export class HostedWorkspaceToolTurn {
         undefined,
         HOSTED_TOOL_INPUT_ORDER,
       );
-      const decision = permissionRequestDecision(output);
+      const decision = permissionRequestDecision(output, humanOnlyPrompt);
       const unicodeError =
         hostedShellInputError(request.call.name, decision.input) ??
         hostedShellHookInputError(request.call.name, output);
@@ -10300,6 +10420,7 @@ export class HostedWorkspaceToolTurn {
         request.inputBytes,
       );
       inputRefs.set(index, inputRef);
+      this.workerRestart.due = true;
       refusals[index] = await this.ask(
         approval,
         request.call,
@@ -10379,7 +10500,7 @@ export class HostedWorkspaceToolTurn {
             toolInput: input,
             toolUseId: id,
             promptId: this.promptId,
-            permissionMode: this.approval?.settings.mode ?? 'yolo',
+            permissionMode: this.hookPermissionMode(),
             failed,
             errorText: String(
               result['error'] ?? 'Command preprocessing failed',
@@ -10810,8 +10931,14 @@ export class HostedWorkspaceToolTurn {
     }
     // Every durable wait registers; one that can never park carries the
     // reason, so a suspension attempt counts why the Session stays resident.
+    const ownerRefusal = hostedNativeOwnerRefusal({
+      mcp: this.mcp?.broker.runtimeSessionId,
+      hooks: this.hooks?.broker.runtimeSessionId,
+    });
     const refusal =
-      typeof captured === 'string' ? captured : this.nativeBatch?.uncaptured;
+      typeof captured === 'string'
+        ? captured
+        : (this.nativeBatch?.uncaptured ?? ownerRefusal);
     const parkRegistration = {
       promptId: this.promptId,
       options,

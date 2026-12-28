@@ -141,6 +141,15 @@ final class RuntimeBindingRecovery {
                         binding.getBindingId(), binding.getGeneration());
     }
 
+    /** A lookup needs the original Worker, so it records a termination and still fails. */
+    private CompletionStage<RuntimeBindingRecord> cleanupLost(RuntimeBindingRecord lost, boolean lookupOnly) {
+        CompletionStage<RuntimeBindingRecord> cleaned = lostRecovery.cleanupLost(lost);
+        return !lookupOnly ? cleaned : cleaned.thenCompose(recovered -> {
+            bindingRegistry.forgetBinding(recovered);
+            return failed(RuntimeTermination.lost());
+        });
+    }
+
     CompletionStage<RuntimeBindingRecord> recoverBinding(String bindingId, long expectedGeneration, boolean lookupOnly,
             Long expectedVersion) {
         return recoverBinding(bindingId, expectedGeneration, lookupOnly, expectedVersion, null);
@@ -189,6 +198,9 @@ final class RuntimeBindingRecovery {
             if (claimed == null || claimed.getGeneration() != expectedGeneration) {
                 return failed(unavailable("runtime_reconcile_in_progress", "Another Broker owns Runtime recovery"));
             }
+            if (lookupOnly) {
+                bindingRegistry.trackObservationClaim(claimed);
+            }
             // claimOperation 的原子版本递增必须紧接快照；恢复期间若有变更，
             // 不能把这个绑定重新放回 READY。
             if (firstLeaseTarget != null && firstLeaseAlreadyPublished(claimed, firstLeaseTarget)) {
@@ -208,10 +220,10 @@ final class RuntimeBindingRecovery {
                 return CompletableFuture.completedFuture(lostRecovery.restoreFence(claimed));
             }
             if (claimed.getState() == RuntimeBindingRecord.State.LOST) {
-                if (lookupOnly) {
+                if (lookupOnly && !claimed.isWorkerTerminated()) {
                     return failed(conflict("workspace_close_identity_unverified", "Original Hook Runtime is lost"));
                 }
-                return lostRecovery.cleanupLost(claimed);
+                return cleanupLost(claimed, lookupOnly);
             }
             if (!provisioning.canReconcile(claimed) && claimed.getState() != RuntimeBindingRecord.State.DRAINING) {
                 return failed(conflict("runtime_broker_recovery_blocked", "Saved Runtime cannot be observed"));
@@ -245,7 +257,8 @@ final class RuntimeBindingRecovery {
                         if (observed == null) {
                             return CompletableFuture.completedFuture(lostRecovery.restoreFence(claimed));
                         }
-                        if (lookupOnly && observed.getOutcome() != RuntimeObservation.Outcome.READY) {
+                        if (lookupOnly && observed.getOutcome() != RuntimeObservation.Outcome.READY
+                                && !RuntimeTermination.isTerminated(observed)) {
                             lostRecovery.restoreFence(claimed);
                             return failed(conflict("workspace_close_identity_unverified", "Original Hook Runtime is unverified"));
                         }
@@ -256,7 +269,7 @@ final class RuntimeBindingRecovery {
                                             observed.getStopEvidence(), clock.instant()));
                             return lost == null
                                     ? failed(unavailable("runtime_provision_fenced", "Runtime recovery claim expired"))
-                                    : lostRecovery.cleanupLost(lost);
+                                    : cleanupLost(lost, lookupOnly);
                         }
                         if (observed.getOutcome() == RuntimeObservation.Outcome.READY
                                 && current.getState() != RuntimeBindingRecord.State.DRAINING) {

@@ -104,7 +104,7 @@ describe('qwen daemon command', () => {
     expect(typeof daemonCommand.handler).toBe('function');
   });
 
-  it('registers start, status, logs, stop, restart, token, cleanup, link and workspace subcommands', () => {
+  it('registers start, status, logs, audit, stop, restart, token, cleanup, link and workspace subcommands', () => {
     const mockYargs = {
       command: vi.fn().mockReturnThis(),
       demandCommand: vi.fn().mockReturnThis(),
@@ -121,6 +121,7 @@ describe('qwen daemon command', () => {
         'start',
         'status',
         'logs',
+        'audit',
         'stop',
         'restart',
         'token',
@@ -572,6 +573,20 @@ describe('qwen daemon command', () => {
           'stop',
           'start',
         ]);
+      });
+
+      it('recognizes an in-place update that only advanced serviceStartedAt', async () => {
+        const previous = recorded();
+        const updated = {
+          ...previous,
+          serviceStartedAt: new Date(
+            Date.parse(previous.startedAt) + 60_000,
+          ).toISOString(),
+        };
+        const h = harness({}, [
+          [{ path: '/tmp/daemon-4170.json', record: updated }],
+        ]);
+        await expect(restart(h, previous)).resolves.toBe(0);
       });
 
       it('preserves a persisted token for the restarted pid', async () => {

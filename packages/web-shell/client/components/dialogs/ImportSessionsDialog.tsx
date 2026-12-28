@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   DaemonHttpError,
+  type DaemonSessionBundleSummary,
   type DaemonSessionImportResult,
 } from '@qwen-code/sdk/daemon';
 import { FileUpIcon, XIcon } from 'lucide-react';
@@ -17,6 +18,7 @@ import { workspaceLabel } from '../../utils/workspace';
 import { Button } from '../ui/button';
 import { Spinner } from '../ui/spinner';
 import { DialogShell } from './DialogShell';
+import { SessionFileSummary } from './SessionFileSummary';
 import { Checkbox } from '../ui/checkbox';
 import {
   Select,
@@ -35,11 +37,17 @@ import {
 interface ImportRow {
   operationId: string;
   file?: File;
-  title?: string;
+  summary?: DaemonSessionBundleSummary;
   regenerate?: boolean;
+  includeArtifacts?: boolean;
+  canChooseFiles?: boolean;
   invalid?: string;
   result?: DaemonSessionImportResult;
   error?: string;
+}
+
+function hasFiles(row: ImportRow) {
+  return row.summary?.artifacts.some((a) => a.status === 'included') ?? false;
 }
 
 function canUpload(row: ImportRow) {
@@ -55,8 +63,7 @@ async function inspect(
   if (/\.jsonl$/i.test(file.name)) return { operationId, file };
   try {
     const { previewSessionBundle } = await import('@qwen-code/sdk/daemon');
-    const { title } = await previewSessionBundle(file);
-    return { operationId, file, title };
+    return { operationId, file, summary: await previewSessionBundle(file) };
   } catch (error) {
     return { operationId, file, invalid: extractErrorDetail(error) };
   }
@@ -65,6 +72,7 @@ async function inspect(
 export function ImportSessionsDialog({
   action,
   client,
+  features,
   baseUrl,
   workspaces,
   onClose,
@@ -74,6 +82,8 @@ export function ImportSessionsDialog({
   const { t } = useI18n();
   const [target, setTarget] = useState(action.workspace);
   const [regenerate, setRegenerate] = useState(false);
+  const [includeArtifacts, setIncludeArtifacts] = useState(false);
+  const canInclude = features?.includes('workspace_session_import_files_v1');
   const [rows, setRows] = useState<ImportRow[]>(
     () => action.pending ?? pendingImports(baseUrl, action.workspace.id),
   );
@@ -91,6 +101,9 @@ export function ImportSessionsDialog({
       ws.workspaceGeneration === target.workspaceGeneration,
   );
   const eligible = rows.filter(canUpload);
+  const wantsFiles = (row: ImportRow) =>
+    hasFiles(row) && (row.includeArtifacts ?? includeArtifacts);
+  const filesUnavailable = !canInclude && eligible.some(wantsFiles);
   const unresolved = rows.filter(
     (row) =>
       !row.invalid &&
@@ -126,7 +139,10 @@ export function ImportSessionsDialog({
             error.status === 404 &&
             (error.body as { code?: unknown } | null)?.code ===
               'operation_not_found'
-              ? { result: { operationId, status: 'failed' as const } }
+              ? {
+                  result: { operationId, status: 'failed' as const },
+                  canChooseFiles: true,
+                }
               : {}),
           };
         }
@@ -159,6 +175,8 @@ export function ImportSessionsDialog({
     setBusy(true);
     // A rejected bundle has a receipt bound to the original bytes.
     const replace = row.result?.error?.code === 'invalid_session_bundle';
+    const canChooseFiles =
+      replace || (row.canChooseFiles ?? Boolean(row.invalid));
     const selected = await inspect(
       file,
       replace ? randomUUID() : row.operationId,
@@ -167,7 +185,14 @@ export function ImportSessionsDialog({
       updateImports(baseUrl, target.id, { finished: [row.operationId] });
     setRows((previous) =>
       previous.map((item) =>
-        item === row ? { ...selected, regenerate: item.regenerate } : item,
+        item === row
+          ? {
+              ...selected,
+              regenerate: item.regenerate,
+              includeArtifacts: canChooseFiles ? false : item.includeArtifacts,
+              canChooseFiles,
+            }
+          : item,
       ),
     );
     setBusy(false);
@@ -179,18 +204,23 @@ export function ImportSessionsDialog({
     setBusy(true);
     setSubmitted(true);
     const api = client.workspaceById(target.id);
-    for (const { file, operationId, regenerate: savedPolicy } of batch) {
+    for (const row of batch) {
+      const { file, operationId } = row;
       if (!file) continue;
-      const newId = savedPolicy ?? regenerate;
-      updateImports(baseUrl, target.id, { operationId, regenerate: newId });
+      const options = {
+        operationId,
+        regenerate: row.regenerate ?? regenerate,
+        includeArtifacts: wantsFiles(row),
+      };
+      updateImports(baseUrl, target.id, options);
       let result: DaemonSessionImportResult | undefined;
       let error: string | undefined;
       try {
         [result] = await api.importSessions([{ file, operationId }], {
           signal: controller.signal,
           workspaceGeneration: target.workspaceGeneration,
-          idPolicy: newId ? 'regenerate' : 'preserve',
-          includeArtifacts: false,
+          idPolicy: options.regenerate ? 'regenerate' : 'preserve',
+          includeArtifacts: options.includeArtifacts,
         });
       } catch (err) {
         // The SDK returns a pending receipt for an unconfirmed upload.
@@ -200,7 +230,9 @@ export function ImportSessionsDialog({
       if (controller.signal.aborted) return;
       setRows((previous) =>
         previous.map((row) =>
-          row.operationId === operationId ? { ...row, result, error } : row,
+          row.operationId === operationId
+            ? { ...row, ...options, canChooseFiles: false, result, error }
+            : row,
         ),
       );
       if (result?.status === 'succeeded') onRefresh(target.cwd);
@@ -241,6 +273,7 @@ export function ImportSessionsDialog({
               setTarget(workspace);
               const saved = pendingImports(baseUrl, workspace.id);
               if (saved.length) {
+                setIncludeArtifacts(false);
                 setRows(saved);
                 setSubmitted(true);
                 setLookupIds(saved.map((row) => row.operationId));
@@ -266,7 +299,7 @@ export function ImportSessionsDialog({
             </SelectContent>
           </Select>
         </div>
-        {!current && (
+        {(!current || filesUnavailable) && (
           <p role="alert" className="text-destructive">
             {t('portable.unavailable')}
           </p>
@@ -299,14 +332,28 @@ export function ImportSessionsDialog({
               <FileUpIcon />
               <span>{t('portable.choose')}</span>
             </Button>
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox
-                checked={regenerate}
-                onCheckedChange={(value) => setRegenerate(value === true)}
-                disabled={busy}
-              />
-              {t('portable.regenerate')}
-            </label>
+            <div className="flex flex-wrap gap-x-5 gap-y-3">
+              <label className="flex items-center gap-2">
+                <Checkbox
+                  checked={regenerate}
+                  onCheckedChange={(value) => setRegenerate(value === true)}
+                  disabled={busy}
+                />
+                {t('portable.regenerate')}
+              </label>
+              {canInclude && (
+                <label className="flex items-center gap-2 has-disabled:text-muted-foreground">
+                  <Checkbox
+                    checked={includeArtifacts}
+                    onCheckedChange={(value) =>
+                      setIncludeArtifacts(value === true)
+                    }
+                    disabled={busy || !eligible.some(hasFiles)}
+                  />
+                  {t('portable.importFiles')}
+                </label>
+              )}
+            </div>
           </>
         )}
         <ul
@@ -340,7 +387,7 @@ export function ImportSessionsDialog({
                     <p className="text-xs text-muted-foreground">
                       {result || (submitted && (busy || !row.file))
                         ? t(`portable.${result?.status ?? 'pending'}`)
-                        : row.title}
+                        : row.summary?.title}
                     </p>
                   )}
                   {row.regenerate && result?.status === 'failed' && (
@@ -348,6 +395,58 @@ export function ImportSessionsDialog({
                       {t('portable.regenerate')}
                     </p>
                   )}
+                  {!result && row.summary && (
+                    <SessionFileSummary
+                      artifacts={row.summary.artifacts}
+                      artifactMode={row.summary.artifactMode}
+                      mode="preview"
+                    />
+                  )}
+                  {!result &&
+                    canInclude &&
+                    row.canChooseFiles &&
+                    hasFiles(row) && (
+                      <label className="flex items-center gap-2">
+                        <Checkbox
+                          checked={row.includeArtifacts === true}
+                          disabled={busy || checking}
+                          onCheckedChange={(value) =>
+                            setRows((previous) =>
+                              previous.map((item) =>
+                                item.operationId === row.operationId
+                                  ? {
+                                      ...item,
+                                      includeArtifacts: value === true,
+                                    }
+                                  : item,
+                              ),
+                            )
+                          }
+                        />
+                        {t('portable.importFiles')}
+                      </label>
+                    )}
+                  {!result &&
+                    row.file &&
+                    !row.invalid &&
+                    (!row.summary || hasFiles(row)) && (
+                      <p className="text-xs text-muted-foreground">
+                        {wantsFiles(row)
+                          ? t(
+                              (row.regenerate ?? regenerate)
+                                ? 'portable.copyPath'
+                                : 'portable.originalPaths',
+                            )
+                          : t('portable.historyOnly')}
+                      </p>
+                    )}
+                  {result?.status === 'succeeded' &&
+                    !!result.artifacts?.length && (
+                      <SessionFileSummary
+                        artifacts={result.artifacts}
+                        mode="import"
+                      />
+                    )}
                 </div>
                 {!submitted && (
                   <Button
@@ -356,11 +455,11 @@ export function ImportSessionsDialog({
                     size="icon-sm"
                     aria-label={`${t('portable.remove')} ${row.file?.name}`}
                     disabled={busy}
-                    onClick={() =>
-                      setRows((currentRows) =>
-                        currentRows.filter((item) => item !== row),
-                      )
-                    }
+                    onClick={() => {
+                      const next = rows.filter((item) => item !== row);
+                      setRows(next);
+                      if (!next.some(hasFiles)) setIncludeArtifacts(false);
+                    }}
                   >
                     <XIcon />
                   </Button>
@@ -384,7 +483,9 @@ export function ImportSessionsDialog({
                     type="button"
                     variant="outline"
                     size="sm"
-                    disabled={checking || !current}
+                    disabled={
+                      checking || !current || (!canInclude && wantsFiles(row))
+                    }
                     aria-label={`${t('portable.retry')} ${row.file?.name}`}
                     onClick={() => void submit([row])}
                   >
@@ -437,7 +538,13 @@ export function ImportSessionsDialog({
           {!submitted && (
             <Button
               type="button"
-              disabled={!current || busy || checking || !eligible.length}
+              disabled={
+                !current ||
+                busy ||
+                checking ||
+                !eligible.length ||
+                filesUnavailable
+              }
               onClick={() => void submit(eligible)}
             >
               {t('portable.import')}

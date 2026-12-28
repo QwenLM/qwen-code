@@ -8,14 +8,28 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import type { Readable } from 'node:stream';
 import { lstat, readFile } from 'node:fs/promises';
+import { basename, dirname } from 'node:path';
+import {
+  readSessionTitleSidecar,
+  sessionTitleSidecarPath,
+} from '@qwen-code/qwen-code-core/services/session-title-sidecar.js';
 import { z } from 'zod';
 import yazl from 'yazl';
 import { preparePortableSession } from '@qwen-code/qwen-code-core/services/portable-session.js';
 import { SessionMoveError } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  hasSessionWriterFence,
+  SessionWriterConflictError,
+} from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { stageArtifacts } from './export-files.js';
 import { sessionLiveOnBridge } from '../server/session-archive.js';
+import {
+  bookmarkFeature,
+  bookmarksMatchVersion,
+  readPortableBookmarks,
+} from './portable-bookmarks.js';
 
 const MiB = 1024 * 1024;
 export const bundleLimits = {
@@ -67,6 +81,19 @@ export interface SessionPortabilityPolicy {
   }): Promise<string>;
 }
 
+// Session history can outlive its workspace directory.
+export function directoryIdentity({ workspaceCwd }: WorkspaceRuntime) {
+  try {
+    if (fs.realpathSync.native(workspaceCwd) !== workspaceCwd) return undefined;
+    const info = fs.statSync(workspaceCwd, { bigint: true });
+    if (info.isDirectory() && info.ino && info.birthtimeNs > 0n)
+      return [info.dev, info.ino, info.birthtimeNs].join(':');
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 export interface PortableContext {
   runtime: WorkspaceRuntime;
   assertCurrent: () => void;
@@ -77,6 +104,42 @@ export async function exportHistory(
   ctx: PortableContext,
   sessionId: string,
   stage?: string,
+) {
+  return (await prepareSessionBundle(ctx, sessionId, stage)).stream;
+}
+
+export function readMoveTitle(
+  transcript: string,
+  code: 'source_changed' | 'target_changed' = 'source_changed',
+) {
+  const file = sessionTitleSidecarPath(
+    dirname(transcript),
+    basename(transcript, '.jsonl'),
+  );
+  const info = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!info) return;
+  const title = info.isFile() && readSessionTitleSidecar(file);
+  check(title, code, 'Could not verify the session title.', 409);
+  if (title.source === 'prompt') return;
+  const payload = { customTitle: title.displayName, titleSource: title.source };
+  return { payload, version: sha(JSON.stringify(payload)) };
+}
+
+export function moveTitleMatches(transcript: string, version?: string) {
+  try {
+    return readMoveTitle(transcript)?.version === version;
+  } catch {
+    return false;
+  }
+}
+
+export async function prepareSessionBundle(
+  ctx: PortableContext,
+  sessionId: string,
+  stage?: string,
+  transferTime?: Date,
+  move = false,
+  assertMoveReady?: () => Promise<void>,
 ) {
   const { runtime, assertCurrent, policy } = ctx;
   const service = createWorkspaceRuntimeSessionService(runtime);
@@ -102,7 +165,9 @@ export async function exportHistory(
   const assertIdle = () => {
     const summary = bridge.getSessionSummary(sessionId);
     check(
-      summary.activeWorkState !== 'active' &&
+      (transferTime
+        ? summary.activeWorkState === 'idle'
+        : summary.activeWorkState !== 'active') &&
         !summary.hasActivePrompt &&
         !summary.pendingPromptCount &&
         !summary.hasRunningBackgroundTasks &&
@@ -112,6 +177,12 @@ export async function exportHistory(
       409,
     );
   };
+  // Taking a writer lease here would permanently stop a legacy recorder
+  // that appends while we are reading the session.
+  const assertNoWriter = async () => {
+    if (await hasSessionWriterFence(runtime.sessionRuntimeBaseDir, sessionId))
+      throw new SessionWriterConflictError();
+  };
   const live = sessionLiveOnBridge(bridge, sessionId);
   if (live) {
     assertIdle();
@@ -120,19 +191,30 @@ export async function exportHistory(
       assertCurrent();
       assertIdle();
     }
+  } else if (transferTime) {
+    await assertNoWriter();
   }
   const path = service.getSessionTranscriptPath(sessionId);
-  const before = await lstat(path);
+  const bookmarks = move ? readPortableBookmarks(path) : undefined;
+  const title = move ? readMoveTitle(path) : undefined;
+  const before = await lstat(path, { bigint: true });
   check(
-    before.isFile() && before.size <= bundleLimits.maxSessionHistoryBytes,
+    before.isFile() &&
+      before.size <= BigInt(bundleLimits.maxSessionHistoryBytes),
     'session_history_too_large',
     'Session history is too large.',
     413,
   );
+  await assertMoveReady?.();
   const text = new TextDecoder('utf-8', { fatal: true }).decode(
     await readFile(path),
   );
-  const source = preparePortableSession(text, sessionId);
+  const source = preparePortableSession(
+    text,
+    sessionId,
+    undefined,
+    title?.payload,
+  );
   let history = source;
   if (policy) {
     try {
@@ -170,17 +252,30 @@ export async function exportHistory(
     stage,
     bundleLimits.maxSessionBundleBytes - bytes.length,
   );
+  if (transferTime && stage) {
+    check(
+      artifactMode === 'complete' &&
+        history.artifacts.length === source.artifacts.length,
+      'incomplete_transfer',
+      'Every session file must be available for transfer.',
+      409,
+    );
+  }
   const manifest = Buffer.from(
     JSON.stringify({
       format: 'qwen-session',
       version: 1,
       sourceSessionId: sessionId,
       title: history.title,
-      exportedAt: new Date().toISOString(),
+      exportedAt: (transferTime ?? new Date()).toISOString(),
       transcript: { sizeBytes: bytes.length, digest: sha(bytes) },
       artifactMode,
       artifacts,
       ...(history.artifactsIncomplete && { artifactsIncomplete: true }),
+      ...(bookmarks?.version && {
+        requiredFeatures: [bookmarkFeature],
+        bookmarks: bookmarks.bookmarks,
+      }),
     }),
   );
   check(
@@ -199,23 +294,55 @@ export async function exportHistory(
     'Session bundle limit exceeded.',
     413,
   );
-  if (stage && sessionLiveOnBridge(bridge, sessionId)) assertIdle();
-  const after = await lstat(path);
-  check(
-    before.dev === after.dev &&
-      before.ino === after.ino &&
-      before.size === after.size &&
-      before.ctimeMs === after.ctimeMs &&
-      before.mtimeMs === after.mtimeMs,
-    'session_changed',
-    'Session changed while exporting.',
-    409,
-  );
-  assertCurrent();
+  const assertUnchanged = async () => {
+    if (stage || transferTime) {
+      const current = sessionLiveOnBridge(bridge, sessionId);
+      check(
+        !transferTime || current === live,
+        'session_changed',
+        'Session changed while exporting.',
+        409,
+      );
+      if (current) assertIdle();
+      else if (transferTime) await assertNoWriter();
+    }
+    const after = await lstat(path, { bigint: true });
+    check(
+      before.dev === after.dev &&
+        before.ino === after.ino &&
+        before.birthtimeNs === after.birthtimeNs &&
+        before.size === after.size &&
+        before.ctimeNs === after.ctimeNs &&
+        before.mtimeNs === after.mtimeNs,
+      'session_changed',
+      'Session changed while exporting.',
+      409,
+    );
+    check(
+      !move ||
+        (bookmarksMatchVersion(path, bookmarks?.version) &&
+          moveTitleMatches(path, title?.version)),
+      'source_changed',
+      'Session title or bookmarks changed while exporting.',
+      409,
+    );
+    assertCurrent();
+  };
+  await assertUnchanged();
   // The SDK can preview the first stored entry without downloading the transcript.
   const zip = new yazl.ZipFile();
-  zip.addBuffer(manifest, 'manifest.json', { compress: false, mode: 0o100600 });
-  zip.addBuffer(bytes, 'session.jsonl', { compress: false, mode: 0o100600 });
+  // A retry rebuilds the same package instead of keeping a second copy on disk.
+  const entry = {
+    compress: false,
+    mode: 0o100600,
+    // DOS timestamps use local time. A clock-zone change must not change a retry's ZIP.
+    ...(transferTime && {
+      mtime: new Date(2000, 0, 1, 12),
+      forceDosTimestamp: true,
+    }),
+  };
+  zip.addBuffer(manifest, 'manifest.json', entry);
+  zip.addBuffer(bytes, 'session.jsonl', entry);
   const output = zip.outputStream as Readable;
   // yazl pipes one entry at a time. Closing the ZIP alone leaves the
   // current reader paused with the staged file still open.
@@ -225,7 +352,7 @@ export async function exportHistory(
   for (const file of files) {
     zip.addReadStreamLazy(
       file.entry,
-      { compress: false, mode: 0o100600, size: file.sizeBytes },
+      { ...entry, size: file.sizeBytes },
       (start) => {
         if (output.destroyed) return;
         reader = fs.createReadStream(file.path);
@@ -235,5 +362,14 @@ export async function exportHistory(
     );
   }
   zip.end();
-  return output;
+  return {
+    stream: output,
+    artifacts,
+    origins: files.map((file) => file.origin),
+    assertUnchanged,
+    transcriptStat: before,
+    sourceVersion: transferTime ? sha(text) : undefined,
+    bookmarkVersion: bookmarks?.version,
+    titleVersion: title?.version,
+  };
 }

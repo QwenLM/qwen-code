@@ -35,6 +35,7 @@ import {
 } from '@qwen-code/settings/config/trustedFolders.js';
 import { createServeApp } from '../server.js';
 import type { ServeOptions } from '../types.js';
+import { MAX_VOICE_LANGUAGE_LENGTH } from '../validation-limits.js';
 import { registerWorkspaceVoiceRoutes } from './workspace-voice.js';
 import {
   WorkspaceVoiceStatusCache,
@@ -793,6 +794,54 @@ describe('workspace voice routes', () => {
     expect(res.status).toBe(400);
     expect(res.body.code).toBe('invalid_voice_model');
     expect(h.persistSetting).not.toHaveBeenCalled();
+  });
+
+  it('POST rejects voice language control characters', async () => {
+    await writeVoiceModelSettings(h);
+
+    const res = await request(h.app)
+      .post('/workspace/voice')
+      .set('Host', hostHeader)
+      .set('Authorization', 'Bearer secret')
+      .send({ language: 'en\nde' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('invalid_voice_language');
+    expect(h.persistSetting).not.toHaveBeenCalled();
+  });
+
+  it('POST rejects a padded voice language over the raw length limit', async () => {
+    await writeVoiceModelSettings(h);
+    const language = ` ${'a'.repeat(MAX_VOICE_LANGUAGE_LENGTH)} `;
+
+    const res = await request(h.app)
+      .post('/workspace/voice')
+      .set('Host', hostHeader)
+      .set('Authorization', 'Bearer secret')
+      .send({ language });
+
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('invalid_voice_language');
+    expect(h.persistSetting).not.toHaveBeenCalled();
+  });
+
+  it('POST trims surrounding whitespace from a voice language', async () => {
+    await writeVoiceModelSettings(h);
+
+    const res = await request(h.app)
+      .post('/workspace/voice')
+      .set('Host', hostHeader)
+      .set('Authorization', 'Bearer secret')
+      .send({ language: '  english  ' });
+
+    expect(res.status).toBe(200);
+    expect(h.persistSetting).toHaveBeenCalledWith(
+      h.workspace,
+      SettingScope.User,
+      'general.voice.language',
+      'english',
+      expect.any(Function),
+    );
   });
 
   it('POST broadcasts settings_changed for persisted voice settings', async () => {

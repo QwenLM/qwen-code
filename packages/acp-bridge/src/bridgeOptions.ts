@@ -27,6 +27,7 @@ import type { ChannelFactory } from './channel/channel.js';
 import type { PermissionPolicy } from './permission/permission.js';
 import type { PermissionAuditPublisher } from './permission/permissionMediator.js';
 import type {
+  ScheduledDeliveryStage,
   ServePreflightCell,
   ServeSessionWorkflowTaskStatus,
   ServeWorkspaceEnvStatus,
@@ -838,6 +839,10 @@ export interface BridgeOptions {
   >;
   /** Resolve the destination shown in the caller's one-time approval. */
   onResolveSubSessionWorkspace?: ResolveSubSessionWorkspaceHandler;
+  resolveSessionAccess?: (
+    source: string,
+    directory: string,
+  ) => { root: string; generation?: string } | undefined;
   /** Handles a trusted `cron_create` request to bind a durable task to the
    * caller's currently executing daemon session. */
   onCreateCurrentSessionScheduledTask?: CurrentSessionScheduledTaskCreateHandler;
@@ -894,6 +899,12 @@ export const MAX_SUB_SESSION_NAME_CHARS = 200;
  * the `create_sub_session` tool requests a sub-session.
  */
 export interface CreateSubSessionInfo {
+  /** Host-owned authorization for a new, local plan implementation. */
+  approvedPlan?: {
+    mode: ApprovalMode;
+    cwd: string;
+    assertCurrent(): void;
+  };
   isolation?: 'worktree';
   /** Stack the new worktree on another session's committed HEAD in the same
    * workspace. Requires `isolation: 'worktree'`; excludes `baseRef`. */
@@ -912,6 +923,15 @@ export interface CreateSubSessionInfo {
   completion: 'sent' | 'first-turn';
   /** Optional model service id for the sub-session (falls back to default). */
   model?: string;
+  /** Optional reasoning effort for a new sub-session. */
+  reasoningEffort?:
+    | 'none'
+    | 'default'
+    | 'low'
+    | 'medium'
+    | 'high'
+    | 'xhigh'
+    | 'max';
   /** Optional named group for a scheduled-task run session. */
   groupId?: string;
   /** Optional display name for the sub-session in the session list. */
@@ -1072,6 +1092,32 @@ export interface ChannelDeliveryTarget {
   id: string;
 }
 
+export function isChannelDeliveryReplyStarts(
+  value: unknown,
+  textLength: number,
+): value is number[] {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length >= textLength
+  ) {
+    return false;
+  }
+  let previous = 0;
+  for (const start of value) {
+    if (
+      typeof start !== 'number' ||
+      !Number.isInteger(start) ||
+      start <= previous ||
+      start >= textLength
+    ) {
+      return false;
+    }
+    previous = start;
+  }
+  return true;
+}
+
 export type ChannelDeliveryInfo = {
   sessionId: string;
   deliveryId: string;
@@ -1079,6 +1125,8 @@ export type ChannelDeliveryInfo = {
   promptId?: string;
   taskId?: string;
   firedAt?: number;
+  stage?: ScheduledDeliveryStage;
+  replyStarts?: number[];
 } & (
   | { source: 'prompt' | 'scheduled'; target: ChannelDeliveryTarget }
   | {

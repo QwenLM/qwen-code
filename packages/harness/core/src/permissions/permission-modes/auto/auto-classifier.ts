@@ -42,13 +42,18 @@ import {
   stripDangerousAllowRules,
   type DangerousRuleStash,
 } from './dangerous-rules.js';
-import { runLogger } from '../../../utils/runLogger.js';
+import {
+  ClassifierAbortedError,
+  type ClassifierObservation,
+  type HybridSelectionReason,
+} from './classifier-observation.js';
+import type { JevAutoModeClassifierResult } from './jev-classifier.js';
+import { SHELL_TOOL_NAME } from '../../../tools/tool-names.js';
 
 import {
   readAutoJudgmentSettings,
   type AutoJudgmentSettings,
 } from './jev-settings.js';
-import type { TypeSafeJudgmentSettings } from '../../../judgment/settings.js';
 import type { Judge } from '../../../judgment/types.js';
 import { TypeSafeJudge } from '../../../judgment/typesafe.js';
 import { customProviderRequest } from '../../../provider/custom/request.js';
@@ -61,6 +66,26 @@ import {
 import type { Config } from '../../../config/config.js';
 import type { PermissionRules } from '../../manager/decision/index.js';
 import type { Message } from '../../../protocol/transcript/message.js';
+
+function jevFallbackOutcome(
+  verdict: JevAutoModeClassifierResult,
+): NonNullable<AutoModeClassifierTelemetry['fallbackReason']> {
+  if (verdict.outcome === 'block') return 'jev_block';
+  if (verdict.outcome === 'parse_error') return 'invalid';
+  if (
+    verdict.outcome === 'timeout' ||
+    verdict.outcome === 'input_too_long' ||
+    verdict.outcome === 'budget_overflow' ||
+    verdict.outcome === 'unsupported_context' ||
+    verdict.outcome === 'config_unavailable'
+  )
+    return verdict.outcome;
+  if (verdict.errorKind === 'auth') return 'auth_error';
+  if (verdict.errorKind === 'http') return 'http_error';
+  if (verdict.errorKind === 'network') return 'network_error';
+  if (verdict.errorKind === 'judge_init') return 'init_error';
+  return 'jev-unavailable';
+}
 
 /** 主会话的 auto 视图 key；子 agent 用 agentId。 */
 export const SESSION_AUTO_KEY = '';
@@ -103,18 +128,27 @@ export class AutoClassifier {
     return true;
   }
 
+  protected readHybridGate(): {
+    enabled: boolean;
+    reason: HybridSelectionReason;
+    model?: string;
+  } {
+    return {
+      enabled: this.getJevSettings().classifier === 'jev',
+      reason: 'user_config',
+    };
+  }
+
   createSessionJudges(config: Config): AutoSessionJudges {
     return {
       llm: new LlmAutoJudge(createClassifierInvoke(config)),
       jev: new JevAutoJudge({
         createJudge: async () => {
           const settings = this.getJevSettings().judgment;
-          return settings
-            ? new TypeSafeJudge(
-                settings as TypeSafeJudgmentSettings,
-                customProviderRequest,
-              )
-            : undefined;
+          if (settings?.backend === 'typesafe') {
+            return new TypeSafeJudge(settings, customProviderRequest);
+          }
+          return undefined;
         },
         getSessionId: () => config.getSessionId(),
         getWorkspace: () => config.getTargetDir(),
@@ -193,8 +227,8 @@ export class AutoClassifier {
     signal: AbortSignal,
     conversation = new ClassifierConversation(),
   ): Promise<AutoModeClassifierResult & AutoModeClassifierTelemetry> {
-    // One snapshot per approval, taken before the first await: every route
-    // below reads the same transcript, action and rules.
+    const started = performance.now();
+    signal.throwIfAborted();
     const snapshot = createClassifierSnapshot(
       this.runtime(session),
       messages,
@@ -204,45 +238,171 @@ export class AutoClassifier {
     );
     const { llm, jev } = session.judges ?? {};
     const settings = this.getJevSettings();
-    const judgeEnabled =
-      settings.classifier === 'jev' ? this.isJevEnabled() : false;
-    // Re-read host enablement so a cached Judge cannot outlive a runtime disable.
-    if (judgeEnabled && settings.judgment !== undefined && jev) {
-      const started = Date.now();
-      const verdict = await jev.judge(snapshot, signal);
-      if (!verdict.unavailable || signal.aborted || !llm) {
-        return { ...verdict, route: 'jev' };
-      }
-      const fallbackReason = verdict.transcriptTooLong
-        ? ('jev-input-too-long' as const)
-        : ('jev-unavailable' as const);
-      runLogger.log('Auto classifier: Jev unavailable; falling back to LLM', {
-        model: verdict.model,
-        fallbackReason,
-      });
-      const fallback = await llm.judge(snapshot, signal, false, conversation);
-      return {
-        ...fallback,
-        route: 'jev_fallback_llm',
-        fallbackReason,
-        durationMs: Date.now() - started,
-      };
-    }
-
-    if (!llm) {
-      return {
-        shouldBlock: true,
-        unavailable: true,
-        reason: 'Classifier invoke function not configured',
-        model: 'none',
-        route: 'llm',
-      };
-    }
-
-    return {
-      ...(await llm.judge(snapshot, signal, false, conversation)),
-      route: 'llm',
+    const gate =
+      settings.classifier === 'llm'
+        ? { enabled: false, reason: 'explicit_llm' as const }
+        : this.readHybridGate();
+    const observation: ClassifierObservation = {
+      v: 1,
+      arm: 'llm',
+      selection_reason: gate.reason,
+      outcome: 'unavailable',
+      duration_ms: 0,
+      stages: [],
     };
+    let route: AutoModeClassifierTelemetry['route'] | undefined;
+    let fallbackReason:
+      | AutoModeClassifierTelemetry['fallbackReason']
+      | undefined;
+    const ensureActive = (
+      aborted = false,
+      cause: unknown = signal.aborted ? signal.reason : undefined,
+    ) => {
+      if (signal.aborted || aborted) {
+        observation.outcome = 'aborted';
+        observation.duration_ms = Math.max(0, performance.now() - started);
+        throw new ClassifierAbortedError(observation, {
+          route,
+          fallbackReason,
+          cause,
+        });
+      }
+    };
+    const finish = (
+      result: AutoModeClassifierResult &
+        Omit<AutoModeClassifierTelemetry, 'outcome'>,
+    ) => {
+      ensureActive(result.aborted);
+      observation.outcome = result.aborted
+        ? 'aborted'
+        : result.transcriptTooLong
+          ? 'input_too_long'
+          : result.parsingError
+            ? 'invalid'
+            : result.unavailable
+              ? 'unavailable'
+              : result.shouldBlock
+                ? 'block'
+                : 'allow';
+      observation.duration_ms = Math.max(0, performance.now() - started);
+      return {
+        ...result,
+        durationMs: observation.duration_ms,
+        outcome: observation.outcome,
+        observation,
+      };
+    };
+    const invokeLlm = async (startStage: 'fast' | 'thinking') => {
+      ensureActive();
+      const result = llm
+        ? await llm.judge(snapshot, signal, false, conversation, startStage)
+        : {
+            shouldBlock: true,
+            unavailable: true,
+            reason: 'Classifier invoke function not configured',
+            model: 'none',
+          };
+      observation.stages.push(...(result.modelStages ?? []));
+      ensureActive(result.aborted);
+      return result;
+    };
+
+    try {
+      if (toolName === SHELL_TOOL_NAME) {
+        if (!gate.enabled) {
+          route = 'llm';
+          return finish({ ...(await invokeLlm('fast')), route });
+        }
+        observation.arm = 'jev_hybrid';
+        route = 'jev_hybrid';
+        ensureActive();
+        const verdict: JevAutoModeClassifierResult =
+          settings.judgment && jev
+            ? await jev.judgeHybrid(
+                snapshot,
+                signal,
+                gate.model ?? settings.hybridModel ?? settings.judgment.model,
+                settings.jevBudget,
+              )
+            : {
+                shouldBlock: true,
+                unavailable: true,
+                outcome: 'config_unavailable',
+                reason: 'Jev configuration unavailable',
+                model: 'jev',
+              };
+        observation.context = verdict.context;
+        observation.stages.push(
+          ...(verdict.modelStages ??
+            (verdict.aborted || signal.aborted
+              ? []
+              : [
+                  {
+                    stage: 'jev' as const,
+                    outcome: 'config_unavailable' as const,
+                    request_count: 0,
+                    request_ids: [],
+                    duration_ms: 0,
+                    usage_by_model: [],
+                    usage_state: 'not_called' as const,
+                  },
+                ])),
+        );
+        ensureActive(verdict.aborted);
+        if (verdict.outcome === 'allow' && !verdict.unavailable) {
+          return finish({ ...verdict, route: 'jev_hybrid' });
+        }
+        fallbackReason = jevFallbackOutcome(verdict);
+        route = 'jev_hybrid_llm';
+        const thinking = await invokeLlm('thinking');
+        const result =
+          verdict.outcome === 'block' &&
+          !verdict.unavailable &&
+          thinking.unavailable &&
+          !thinking.transcriptTooLong
+            ? {
+                ...verdict,
+                reason: 'Thinking unavailable — retaining Jev block',
+              }
+            : thinking;
+        return finish({ ...result, route: 'jev_hybrid_llm', fallbackReason });
+      }
+
+      if (
+        settings.classifier === 'jev' &&
+        this.isJevEnabled() &&
+        settings.judgment &&
+        jev
+      ) {
+        observation.arm = 'jev_legacy';
+        route = 'jev';
+        ensureActive();
+        const verdict = await jev.judge(snapshot, signal);
+        observation.stages.push(...(verdict.modelStages ?? []));
+        ensureActive(verdict.aborted);
+        if (!verdict.unavailable || verdict.aborted || !llm) {
+          return finish({ ...verdict, route: 'jev' });
+        }
+        route = 'jev_fallback_llm';
+        fallbackReason = verdict.transcriptTooLong
+          ? 'jev-input-too-long'
+          : 'jev-unavailable';
+        return finish({
+          ...(await invokeLlm('fast')),
+          route,
+          fallbackReason,
+        });
+      }
+      route = 'llm';
+      return finish({ ...(await invokeLlm('fast')), route });
+    } catch (error) {
+      if (error instanceof ClassifierAbortedError) throw error;
+      ensureActive(
+        error instanceof Error && error.name === 'AbortError',
+        error,
+      );
+      throw error;
+    }
   }
 
   private runtime(session: AutoClassifierSession): ClassifierRuntime {

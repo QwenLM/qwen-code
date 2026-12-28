@@ -150,3 +150,18 @@ it('surfaces a binding that changed after the warm instead of acquiring a replac
   ]);
   expect(hooks.mountHeld).toBe(false);
 });
+
+it('acquires again only after its worker restarted', async () => {
+  const { hooks, requests } = await hooksBehind(200);
+  await hooks.acquire();
+  await hooks.acquire();
+  expect(requests).toHaveLength(2);
+
+  hooks.workerRestarted();
+  await hooks.acquire();
+
+  expect(requests.slice(2).map((request) => request.path)).toEqual([
+    warmPath,
+    acquirePath,
+  ]);
+});

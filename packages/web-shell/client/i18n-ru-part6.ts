@@ -17,6 +17,7 @@ export const RU_PART6: Record<
   'tasks.failed': 'Ошибка',
   'tasks.cancelled': 'Остановлено',
   'tasks.paused': 'На паузе',
+  'tasks.starting': 'Запуск',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': 'Монитор',
   'tasks.kind.mcpEvents': 'События MCP',
@@ -256,6 +257,13 @@ export const RU_PART6: Record<
     'Отправьте сообщение, чтобы начать сессию. Здесь можно следить за её статусом.',
   'changeOverview.emptyUncommitted':
     'Измените файл в рабочей области и обновите список, чтобы увидеть изменения вне коммитов.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'changes.scopeTurn': 'Ход',
+        'changes.unifiedDescription':
+          'Просмотр изменений хода, незафиксированных правок и PR.',
+      }),
   'sessionsOverview.loadFailed': 'Не удалось загрузить сессии',
   'sessionsOverview.loading': 'Загрузка сессий…',
   'sessionsOverview.noData': 'Нет подходящих сессий',
@@ -435,6 +443,15 @@ export const RU_PART6: Record<
     `Настроить ${v?.platform ?? 'канал'}`,
   'channels.status.stopped': 'Остановлен',
   'channels.status.starting': 'Запуск',
+  'channels.health.all': 'Все',
+  'channels.health.filter': 'Фильтр по состоянию',
+  'channels.health.inbound': 'Последнее получение',
+  'channels.health.outbound': 'Последняя отправка',
+  'channels.health.poll': 'Последний опрос',
+  'channels.health.none':
+    'Нет подходящих записей получения, отправки или опроса',
+  'channels.health.noneTruncated':
+    'В последнем окне журнала нет подходящих записей получения, отправки или опроса',
   'channels.status.connected': 'Подключён',
   'channels.status.partial': 'Частично подключён',
   'channels.status.error': 'Ошибка',
@@ -464,6 +481,9 @@ export const RU_PART6: Record<
   'channels.action.start': 'Запустить',
   'channels.action.stop': 'Остановить',
   'channels.action.restart': 'Перезапустить',
+  'channels.action.restartNamed': (v) => `Перезапустить ${v?.name ?? 'канал'}`,
+  'channels.action.startWithServeNamed': (v) =>
+    `Подключать при запуске Qwen Code: ${v?.name ?? 'канал'}`,
   'channels.action.retry': 'Повторить',
   'channels.action.edit': 'Изменить',
   'channels.action.editNamed': (v) => `Изменить ${v?.name ?? 'канал'}`,
@@ -471,8 +491,6 @@ export const RU_PART6: Record<
     `Другие действия для ${v?.name ?? 'канала'}`,
   'channels.action.delete': 'Удалить',
   'channels.action.deleteNamed': (v) => `Удалить ${v?.name ?? 'канал'}`,
-  'channels.action.startWithServeNamed': (v) =>
-    `Запускать ${v?.name ?? ''} вместе с serve`,
   'channels.delete.title': (v) => `Удалить ${v?.name ?? 'канал'}?`,
   'channels.delete.description':
     'Канал будет остановлен и удалён из этой рабочей области. Это действие нельзя отменить.',

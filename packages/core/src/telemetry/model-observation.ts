@@ -67,6 +67,13 @@ function count(value: number): number {
     : 0;
 }
 
+export function getCurrentModelObservationSource(
+  sessionId: string,
+): ModelObservationSource | undefined {
+  const scope = scopes.getStore();
+  return scope && scope.sessionId === sessionId ? scope.source : undefined;
+}
+
 /** One invocation owns this closure, including an iterator never consumed. */
 export function startModelInvocationObservation(input: {
   sessionId: string;

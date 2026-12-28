@@ -7,6 +7,21 @@ function record(value: unknown) {
     : undefined;
 }
 
+export function omittedArtifactReason(reason: string) {
+  switch (reason) {
+    case 'changed':
+    case 'skipped':
+    case 'missing':
+    case 'denied':
+    case 'too_large':
+    case 'unsupported':
+    case 'reference':
+      return reason;
+    default:
+      return 'excluded';
+  }
+}
+
 export function readOmittedArtifacts(
   value: unknown,
 ): DaemonMessageMeta['omittedArtifacts'] {
@@ -24,7 +39,7 @@ export function readOmittedArtifacts(
           {
             artifactId,
             title,
-            reason: reason === 'changed' ? 'changed' : 'excluded',
+            reason: omittedArtifactReason(reason),
           },
         ]
       : [];

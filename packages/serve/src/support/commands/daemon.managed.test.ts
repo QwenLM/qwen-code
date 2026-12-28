@@ -168,7 +168,91 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
     return dir;
   }
 
+  it('refuses Bun before it writes or stops anything', async () => {
+    const root = await makeTempDir('qwen-managed-bun-');
+    vi.stubEnv('QWEN_HOME', root);
+    vi.stubEnv('QWEN_RUNTIME_DIR', root);
+    Object.defineProperty(process.versions, 'bun', {
+      value: '1.5.0',
+      configurable: true,
+    });
+    try {
+      const started = await runDaemonCli(['start', '--managed']);
+      expect(started.exitCode).toBe(1);
+      expect(started.stderr).toContain('--managed requires Node.js');
+      expect(fs.readdirSync(root)).toEqual([]);
+
+      const plan = buildDaemonRestartPlan(makeManagedRecord(), {}, 'qwen', []);
+      expect(plan.error).toContain('--managed requires Node.js');
+    } finally {
+      delete process.versions['bun'];
+    }
+  });
+
   describe('daemon start --managed CLI integration', () => {
+    it('keeps caller cwd and forwards only explicit Managed directories', async () => {
+      const root = fs.realpathSync(await makeTempDir('qwen-only-'));
+      vi.stubEnv('QWEN_HOME', root);
+      vi.stubEnv('QWEN_RUNTIME_DIR', root);
+      const a = path.join(root, 'a');
+      const b = path.join(root, 'b');
+      fs.mkdirSync(a);
+      fs.mkdirSync(b);
+      const start = ['start', '--managed', '--managed-only'];
+      mockedProcessLiveness.alivePids.add(process.pid);
+      writeDaemonDiscovery(
+        makeManagedRecord({
+          pid: process.pid,
+          managedLocal: undefined,
+          workspaces: [a],
+          startupWorkspaces: [a],
+          primaryWorkspace: a,
+        }),
+      );
+      const invalidPaths = [`${a} `];
+      if (process.platform !== 'win32') {
+        fs.mkdirSync(`${a} `);
+        invalidPaths.push(`${a} /`);
+        fs.mkdirSync(path.join(a, 'sub'));
+        fs.mkdirSync(path.join(a, 'b'));
+        fs.symlinkSync(path.join(a, 'sub'), path.join(root, 'link'));
+        const ambiguous = await runDaemonCli([
+          ...start,
+          '--workspace',
+          `${root}/link/../b`,
+        ]);
+        expect(ambiguous.stderr).toContain('ambiguous directory');
+        fs.mkdirSync(path.join(root, 'alias'));
+        fs.symlinkSync(path.join(root, 'alias'), path.join(a, 'alias'));
+        const linked = await runDaemonCli([
+          ...start,
+          '--workspace',
+          `${root}/link/../alias/`,
+        ]);
+        expect(linked.stderr).toContain('symbolic link');
+      }
+      for (const input of invalidPaths) {
+        const invalid = await runDaemonCli([...start, '--workspace', input]);
+        expect(invalid.stderr).toContain('whitespace');
+      }
+      expect(spawn).not.toHaveBeenCalled();
+      for (const dirs of [[], [a, b, a]]) {
+        vi.mocked(spawn).mockReturnValueOnce(
+          Object.assign(makeFakeChild(54321), { exitCode: 2 }),
+        );
+        await runDaemonCli([
+          ...start,
+          ...dirs.flatMap((dir) => ['--workspace', dir]),
+        ]);
+        const [, args, options] = vi.mocked(spawn).mock.calls.at(-1)!;
+        expect(options).toMatchObject({ cwd: process.cwd() });
+        expect(args.slice(args.indexOf('--managed-only') + 1)).toEqual(
+          dirs.length ? ['--workspace', a, '--workspace', b] : [],
+        );
+      }
+      expect(spawn).toHaveBeenCalledTimes(2);
+    });
+
     it('enforces auth gates before spawning and strips empty inherited QWEN_SERVER_TOKEN on loopback', async () => {
       const root = await makeTempDir('qwen-managed-auth-');
       vi.stubEnv('QWEN_HOME', root);
@@ -461,12 +545,12 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       expect(emittedFlags).not.toContain('--no-web');
     });
 
-    it('emits --managed-only without --workspace or --conversations-dir', () => {
+    it('forwards explicit --managed-only directories without --conversations-dir', () => {
       const { args } = buildDaemonStartArgs({
         entry: '/usr/local/bin/qwen',
         port: 4176,
         hostname: '127.0.0.1',
-        workspaces: ['/ignored'],
+        workspaces: ['/a', '/b'],
         conversationsDir: '/ignored-conv',
         web: true,
         requireAuth: false,
@@ -488,8 +572,11 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         '--managed-approval-mode',
         'default',
         '--managed-only',
+        '--workspace',
+        '/a',
+        '--workspace',
+        '/b',
       ]);
-      expect(args).not.toContain('--workspace');
       expect(args).not.toContain('--conversations-dir');
     });
 
@@ -516,6 +603,83 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       expect(env['QWEN_CODE_AGENT_ID']).toBeUndefined();
       expect(env['QWEN_CODE_SESSION_ID']).toBeUndefined();
       expect(env['QWEN_CODE_PRIVATE_MARKER']).toBeUndefined();
+    });
+
+    it('restores a verified npm CLI launcher into the daemon child environment', async () => {
+      const fixture = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-start-managed-npm-'),
+      );
+      try {
+        const bootstrap = path.join(fixture, 'cli-entry.js');
+        await fsp.writeFile(bootstrap, '');
+        const resolvedBootstrap = await fsp.realpath(bootstrap);
+        const pin = JSON.stringify({ bootstrap: resolvedBootstrap });
+        const env = buildDaemonStartEnv(
+          {
+            QWEN_CODE_CLI: bootstrap,
+            QWEN_CODE_MANAGED_NPM_PIN: pin,
+            QWEN_CODE_SESSION_ID: 'sess-1',
+          },
+          undefined,
+        );
+        expect(env['QWEN_CODE_CLI']).toBe(resolvedBootstrap);
+        expect(env['QWEN_CODE_MANAGED_NPM_PIN']).toBe(pin);
+        expect(env['QWEN_CODE_SESSION_ID']).toBeUndefined();
+      } finally {
+        await fsp.rm(fixture, { recursive: true, force: true });
+      }
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'restores the realpath npm launcher when QWEN_CODE_CLI is a symlink',
+      async () => {
+        const fixture = await fsp.mkdtemp(
+          path.join(os.tmpdir(), 'qwen-start-managed-npm-symlink-'),
+        );
+        try {
+          const realDir = path.join(fixture, 'real');
+          await fsp.mkdir(realDir);
+          const realBootstrap = path.join(realDir, 'cli-entry.js');
+          const symlinkBootstrap = path.join(fixture, 'cli-entry.js');
+          await fsp.writeFile(realBootstrap, '');
+          await fsp.symlink(realBootstrap, symlinkBootstrap);
+          const resolvedBootstrap = await fsp.realpath(realBootstrap);
+          const env = buildDaemonStartEnv(
+            {
+              QWEN_CODE_CLI: symlinkBootstrap,
+              QWEN_CODE_MANAGED_NPM_PIN: JSON.stringify({
+                bootstrap: resolvedBootstrap,
+              }),
+            },
+            undefined,
+          );
+          expect(env['QWEN_CODE_CLI']).toBe(resolvedBootstrap);
+        } finally {
+          await fsp.rm(fixture, { recursive: true, force: true });
+        }
+      },
+    );
+
+    it('does not restore a QWEN_CODE_CLI that is not the pinned npm cli-entry launcher', async () => {
+      const fixture = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-start-managed-npm-invalid-'),
+      );
+      try {
+        const bootstrap = path.join(fixture, 'cli-entry.js');
+        const other = path.join(fixture, 'other-cli.js');
+        await fsp.writeFile(bootstrap, '');
+        await fsp.writeFile(other, '');
+        const env = buildDaemonStartEnv(
+          {
+            QWEN_CODE_CLI: other,
+            QWEN_CODE_MANAGED_NPM_PIN: JSON.stringify({ bootstrap }),
+          },
+          undefined,
+        );
+        expect(env['QWEN_CODE_CLI']).toBeUndefined();
+      } finally {
+        await fsp.rm(fixture, { recursive: true, force: true });
+      }
     });
   });
 
@@ -587,6 +751,8 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         makeManagedRecord({
           pid: process.pid,
           port: 4171,
+          workspaces: ['/tmp/only-data/workspaces'],
+          managedOnlyWorkspaces: ['/repo/a', '/repo/b'],
           managedLocal: {
             enabled: true,
             dataDirectory: '/tmp/only-data',
@@ -599,6 +765,11 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       const table = await runDaemonCli(['status']);
       expect(table.stdout).toContain(':4170  [managed-local]');
       expect(table.stdout).toContain(':4171  [managed-local:only]');
+      const managedOnlyRow = table.stdout
+        .split('\n')
+        .find((line) => line.includes(':4171'));
+      expect(managedOnlyRow).toContain('/repo/a, /repo/b');
+      expect(managedOnlyRow).not.toContain('/tmp/only-data/workspaces');
 
       const jsonRes = await runDaemonCli(['status', '--json']);
       const rows = jsonRes.stdout
@@ -611,6 +782,39 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         approvalMode: 'auto-edit',
         managedOnly: true,
       });
+      expect(rows.find((r) => r['port'] === 4171)?.['workspaces']).toEqual([
+        '/repo/a',
+        '/repo/b',
+      ]);
+    });
+
+    it('uses serviceStartedAt for JSON ageMs and the table age column', async () => {
+      const root = await makeTempDir('qwen-managed-status-age-');
+      vi.stubEnv('QWEN_RUNTIME_DIR', root);
+      mockedProcessLiveness.alivePids.add(process.pid);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(null, { status: 401 })),
+      );
+      writeDaemonDiscovery(
+        makeManagedRecord({
+          pid: process.pid,
+          port: 4172,
+          startedAt: new Date(Date.now() - 30 * 60_000).toISOString(),
+          serviceStartedAt: new Date(Date.now() - 1000).toISOString(),
+        }),
+      );
+
+      const table = await runDaemonCli(['status']);
+      const tableRow = table.stdout
+        .split('\n')
+        .find((line) => line.includes(':4172'));
+      expect(tableRow).toMatch(/\d+s\s/);
+      expect(tableRow).not.toContain('30m');
+
+      const jsonRes = await runDaemonCli(['status', '--json']);
+      const row = JSON.parse(jsonRes.stdout.trim()) as Record<string, unknown>;
+      expect(row['ageMs']).toBeLessThan(60_000);
     });
   });
 
@@ -625,8 +829,8 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
     it('replays --managed-only without workspaces and skips validateWorkspaces', async () => {
       const record = makeManagedRecord({
         port: 4181,
-        workspaces: ['/legacy/ignored'],
-        startupWorkspaces: undefined,
+        workspaces: ['/srv/only-data/workspaces'],
+        startupWorkspaces: ['/srv/only-data/workspaces'],
         conversationsDir: '/ignored/conv',
         managedLocal: {
           enabled: true,
@@ -638,6 +842,12 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       const restartPlan = plan(record);
       expect(restartPlan.error).toBeUndefined();
       expect(restartPlan.workspaces).toBeUndefined();
+      expect(restartPlan.notices?.join('\n')).toContain(
+        'did not record its explicit Managed workspaces',
+      );
+      expect(
+        plan({ ...record, managedOnlyWorkspaces: [] }).notices?.join('\n'),
+      ).not.toContain('did not record its explicit Managed workspaces');
       expect(restartPlan.startArgs).toEqual([
         cli,
         'daemon',
@@ -946,11 +1156,11 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       },
     );
 
-    it('uses a 75s graceful shutdown window for managedLocal daemons and 10s for plain daemons', () => {
+    it('uses a 90s graceful shutdown window for managedLocal daemons and 10s for plain daemons', () => {
       expect(stopTimeoutForRecord(makeManagedRecord())).toBe(
         MANAGED_STOP_TIMEOUT_MS,
       );
-      expect(MANAGED_STOP_TIMEOUT_MS).toBe(75_000);
+      expect(MANAGED_STOP_TIMEOUT_MS).toBe(90_000);
       expect(
         stopTimeoutForRecord(makeManagedRecord({ managedLocal: undefined })),
       ).toBe(10_000);

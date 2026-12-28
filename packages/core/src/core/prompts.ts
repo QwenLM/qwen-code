@@ -441,7 +441,7 @@ function getToolGuidanceSection(
     : '';
   const goalStagesToolGuidance =
     surface?.goalStagesEnabled === true && surface?.mainSession !== false
-      ? `- **Goal Stages:** For multi-stage or long-running Goal work, decompose work into 3-8 coarse stages upfront with '${ToolNames.TASK_CREATE}' (passing 'blockedBy' for dependent stages), record completed stage outcomes via '${ToolNames.TASK_UPDATE}' with 'metadata: { summary, artifactIds }' (using exact artifact IDs), and keep a stage 'in_progress' with 'metadata.pendingAction' when waiting for user approval before calling '${ToolNames.UPDATE_GOAL}' with 'status: "blocked"'.\n`
+      ? `- **Goal Stages:** For multi-stage or long-running Goal work, decompose work into 3-8 coarse stages upfront with '${ToolNames.TASK_CREATE}' (passing 'blockedBy' for dependent stages), record completed stage outcomes via '${ToolNames.TASK_UPDATE}' with 'metadata: { summary, artifactIds }' (using durable workspace file paths or published artifact URLs/IDs), and keep a stage 'in_progress' with 'metadata.pendingAction' when waiting for user approval before calling '${ToolNames.UPDATE_GOAL}' with 'status: "blocked"'.\n`
       : '';
   const directControls = todoWriteEnabled
     ? `'${ToolNames.TODO_WRITE}', '${ToolNames.AGENT}' and the other direct controls`

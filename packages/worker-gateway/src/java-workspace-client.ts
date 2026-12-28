@@ -5,6 +5,7 @@
  */
 
 import { GatewayError } from './errors.js';
+import { clampWorkerErrorStatus } from './http-utils.js';
 import type {
   JavaWorkspaceApiConfig,
   WorkspaceIsolationClass,
@@ -34,12 +35,23 @@ export interface MaterializeExternalWorkspaceInput {
   readonly requestId: string;
 }
 
+export interface UpdateExternalStorageCapabilitiesInput {
+  readonly tenantId: string;
+  readonly providerId: string;
+  readonly tenantWorkspaceId: string;
+  readonly foregroundShellSupported: boolean;
+  readonly requestId: string;
+}
+
 export interface JavaWorkspaceRegistrationClient {
   registerExternalStorage(
     input: RegisterExternalStorageInput,
   ): Promise<Record<string, unknown>>;
   materializeExternalWorkspace(
     input: MaterializeExternalWorkspaceInput,
+  ): Promise<Record<string, unknown>>;
+  updateExternalStorageCapabilities?(
+    input: UpdateExternalStorageCapabilitiesInput,
   ): Promise<Record<string, unknown>>;
 }
 
@@ -131,6 +143,23 @@ export class HttpJavaWorkspaceClient
     );
   }
 
+  async updateExternalStorageCapabilities(
+    input: UpdateExternalStorageCapabilitiesInput,
+  ): Promise<Record<string, unknown>> {
+    const body = {
+      providerId: input.providerId,
+      tenantWorkspaceId: input.tenantWorkspaceId,
+      foregroundShellSupported: input.foregroundShellSupported,
+      requestId: input.requestId,
+    };
+    return this.#postJson(
+      '/internal/managed-workspaces/v1/storage:update-capabilities',
+      input.tenantId,
+      body,
+      'java_storage_capability_update_failed',
+    );
+  }
+
   async #postJson(
     routePath: string,
     tenantId: string,
@@ -214,9 +243,7 @@ export class HttpJavaWorkspaceClient
           ? upstreamError['code']
           : errorCode;
       throw new GatewayError(
-        response.status >= 400 && response.status <= 599
-          ? response.status
-          : 502,
+        clampWorkerErrorStatus(response.status, 502),
         upstreamCode,
         upstreamMessage,
       );

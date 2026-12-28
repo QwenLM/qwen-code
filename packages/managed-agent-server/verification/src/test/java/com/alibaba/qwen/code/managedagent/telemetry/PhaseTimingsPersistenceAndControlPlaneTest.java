@@ -4,8 +4,6 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Admission;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Attachment;
-import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.SourceEvent;
-import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.SourceStream;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolExecutionPhaseDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolPhaseTimings;
@@ -21,7 +19,6 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
-import com.alibaba.qwen.code.managedagent.session.HarnessEventProjector;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -40,7 +37,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -276,9 +272,9 @@ class PhaseTimingsPersistenceAndControlPlaneTest {
         doAnswer(invocation -> {
             submittedHolder[0] = true;
             epochHolder[0] = "epoch-1";
-            return null;
-        }).when(store).recordAdmission(eq("tenant"), eq("session"), eq("turn-1"), anyString(),
-                eq("epoch-1"), eq(0L));
+            return true;
+        }).when(store).recordAdmissionHandOff(eq("tenant"), eq("session"), eq("turn-1"), anyString(),
+                eq("epoch-1"), eq(0L), eq("harness:boot-1"), any(Duration.class));
         doAnswer(invocation -> {
             TurnPhaseTimingCollector.recordClaimWaitMs(17L);
             TurnPhaseTimingCollector.recordHarnessExchange(5L, 19L);
@@ -287,38 +283,9 @@ class PhaseTimingsPersistenceAndControlPlaneTest {
         doAnswer(invocation -> {
             TurnPhaseTimingCollector.recordHarnessExchange(3L, 11L);
             return new Admission(0L, "epoch-1");
-        }).when(harness).submit(eq("tenant"), eq("session"), eq("prompt-1"), any(), anyString());
-        SourceStream terminalStream = new SourceStream() {
-            private boolean emitted;
-
-            @Override
-            public String eventEpoch() {
-                return "epoch-1";
-            }
-
-            @Override
-            public SourceEvent next() {
-                if (emitted) {
-                    return null;
-                }
-                emitted = true;
-                return new SourceEvent(1L, "turn_complete", Map.of("stopReason", "end_turn"),
-                        "prompt-1", Map.of());
-            }
-
-            @Override
-            public void close() {
-            }
-        };
-        when(harness.stream("tenant", "session", 0L, "epoch-1")).thenReturn(terminalStream);
+        }).when(harness).submit(eq("tenant"), eq("session"), eq("prompt-1"), any(), anyString(), eq("turn-1"), any());
 
         // Even if phase-timing persistence throws, Turn dispatch completes without failure.
-        CountDownLatch recordedTerminal = new CountDownLatch(1);
-        doAnswer(invocation -> {
-            recordedTerminal.countDown();
-            return true;
-        }).when(store).recordHarnessEvents(eq("tenant"), eq("session"), eq("turn-1"),
-                anyString(), eq("epoch-1"), any());
         doThrow(new IllegalStateException("diagnostic write failed"))
                 .when(store).mergeTurnPhaseTimings(eq("tenant"), eq("session"), eq("turn-1"), any());
 
@@ -331,15 +298,12 @@ class PhaseTimingsPersistenceAndControlPlaneTest {
             pool.execute(task);
             return null;
         }).when(capturingExecutor).execute(any(Runnable.class));
-        doAnswer(invocation -> pool.submit((Runnable) invocation.getArgument(0)))
-                .when(capturingExecutor).submit(any(Runnable.class));
 
         HarnessCoordinator coordinator = new HarnessCoordinator(
-                store, harness, new HarnessEventProjector(), warmer,
+                store, harness, warmer,
                 capturingExecutor, Clock.systemUTC(), new ManagedAgentProperties());
         try {
             coordinator.dispatch("tenant", "session", "turn-1");
-            assertThat(recordedTerminal.await(10, TimeUnit.SECONDS)).isTrue();
             assertThat(driveFuture.get()).isNotNull();
             driveFuture.get().get(10, TimeUnit.SECONDS);
         } finally {

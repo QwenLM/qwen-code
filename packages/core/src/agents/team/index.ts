@@ -12,6 +12,7 @@ export * from './types.js';
 export * from './team-events.js';
 export * from './TeamManager.js';
 export * from './teamHelpers.js';
+export * from './team-snapshot.js';
 export * from './identity.js';
 export * from './mailbox.js';
 export * from './tasks.js';

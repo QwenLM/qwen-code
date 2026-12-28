@@ -15,6 +15,7 @@
  */
 
 import type {
+  AcpSessionBridge,
   ServeWorkspaceMcpStatus,
   ServeWorkspaceSkillsStatus,
   ServeWorkspaceSkillsRefreshResult,
@@ -25,6 +26,7 @@ import type {
   ServeWorkspacePreflightStatus,
   DaemonStatusProvider,
 } from '@qwen-code/acp-bridge';
+import type { RestartMcpServerResult } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type { SkillToggleBlock } from '../support/config/skill-settings.js';
 import type { WorkspaceTrustStatus } from '@qwen-code/settings/config/trustedFolders.js';
 import type {
@@ -49,6 +51,7 @@ import type {
   WorkspaceSkillScope,
 } from '../workspace-skill-management.js';
 
+export type { RestartMcpServerResult } from '@qwen-code/acp-protocol/child/families/mcp.js';
 export type {
   WorkspaceSkillInstallOptions,
   WorkspaceSkillInstallRequest,
@@ -91,22 +94,15 @@ export interface WorkspaceRequestContext {
  * without taking a direct reference to the bridge (avoiding circular
  * dependency).
  */
-export type QueryWorkspaceStatusFn = <T>(
-  method: string,
-  idle: () => T,
-  params?: Record<string, unknown>,
-) => Promise<T>;
+export type QueryWorkspaceStatusFn = AcpSessionBridge['queryWorkspaceStatus'];
 
 /**
  * Callback shape for invoking workspace-level mutation commands
  * through the ACP child. Analogous to `QueryWorkspaceStatusFn` but
  * for state-changing operations (e.g. restart MCP server, toggle tool).
  */
-export type InvokeWorkspaceCommandFn = <T>(
-  method: string,
-  params?: Record<string, unknown>,
-  opts?: { timeoutMs?: number },
-) => Promise<T>;
+export type InvokeWorkspaceCommandFn =
+  AcpSessionBridge['invokeWorkspaceCommand'];
 
 export type RefreshExtensionsForAllSessionsFn = (
   sessionIds?: readonly string[],
@@ -304,7 +300,10 @@ export interface DaemonWorkspaceService {
   ): Promise<RestartMcpServerResult>;
 
   /** Reload all settings (env + model + permissions + tools + memory). */
-  reload(ctx: WorkspaceRequestContext): Promise<ReloadResponse>;
+  reload(
+    ctx: WorkspaceRequestContext,
+    options?: { beforeChildReload?: () => Promise<void> },
+  ): Promise<ReloadResponse>;
 
   /** Reload only the runtime model-provider registry and spawn environment. */
   reloadModelProviders(
@@ -549,29 +548,6 @@ export function mapWorkspaceSkillToggleError(
   }
   return undefined;
 }
-
-/** Discriminated union for MCP server restart outcomes. */
-export type RestartMcpServerResult =
-  | { serverName: string; restarted: true; durationMs: number }
-  | {
-      serverName: string;
-      restarted: false;
-      skipped: true;
-      reason:
-        | 'in_flight'
-        | 'disabled'
-        | 'budget_would_exceed'
-        | 'authentication_required';
-    }
-  | {
-      serverName: string;
-      entries: Array<{
-        entryIndex: number;
-        restarted: boolean;
-        durationMs?: number;
-        reason?: string;
-      }>;
-    };
 
 // ---------------------------------------------------------------------------
 // DaemonWorkspaceServiceDeps

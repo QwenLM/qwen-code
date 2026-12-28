@@ -29,6 +29,7 @@ import type { SessionMetrics } from '../telemetry/uiTelemetry.js';
 import type { UiEvent } from '../telemetry/uiTelemetry.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { createHistoryScanProgressTracker } from './usage-dashboard-progress.js';
 import {
   isUnverifiableIdentityError,
   openNoFollow,
@@ -78,6 +79,18 @@ import {
   appendUsageRecordsLockedSync,
   pruneZombieSummaryCacheEntries,
 } from './usage-record-incremental-cache.js';
+import {
+  hasAuthoritativeLegacyCoverageInUsageHistoryAsync,
+  isTranscriptAlreadyCovered,
+  isTranscriptCoveredInUsageHistoryAsync,
+  isTranscriptCoveredInUsageHistorySync,
+} from './usage-coverage-index.js';
+import {
+  hasValidRequestIds,
+  preferEqualTimestampRecord,
+  rebuildCoversRun,
+} from './usage-history-dedup.js';
+import { readTranscriptHeaderIdentityForSalvage } from './usage-salvage-prefetch.js';
 
 const debugLogger = createDebugLogger('USAGE_HISTORY');
 
@@ -1053,44 +1066,49 @@ async function summarizeTranscriptFile(
   };
 }
 
-/**
- * A run can replace a transcript only when its window covers the entire
- * transcript. Ordinary cumulative records retain their legacy authority.
- */
-function isTranscriptAlreadyCovered(
-  existing: UsageSummaryRecord,
-  rebuilt: UsageSummaryRecord,
-): boolean {
-  if (
-    existing.sessionId !== rebuilt.sessionId ||
-    existing.project !== rebuilt.project
-  )
-    return false;
-  if (existing.runScoped !== true && existing.transcriptRebuild !== true)
-    return true;
-  return (
-    existing.startTime <= rebuilt.startTime &&
-    existing.timestamp >= rebuilt.timestamp
-  );
-}
-
 export async function prepareUsageBeforeTranscriptDeletion(
   transcriptPath: string,
 ): Promise<PreparedUsageBeforeTranscriptDeletion | null> {
   try {
+    const usagePath = getUsageHistoryPath();
+    const header = await readTranscriptHeaderIdentityForSalvage(
+      transcriptPath,
+      retainTranscriptRows,
+    );
+    if (header.kind === 'skip') return null;
+    let prefetchStamp: string | undefined;
+    let streamingFallback = false;
+    if (header.kind === 'header') {
+      try {
+        const legacyCheck =
+          await hasAuthoritativeLegacyCoverageInUsageHistoryAsync(
+            usagePath,
+            header.sessionId,
+            header.project,
+          );
+        if (legacyCheck.covered) {
+          return null;
+        }
+        prefetchStamp = legacyCheck.verifiedStamp;
+        streamingFallback = legacyCheck.indeterminate === true;
+      } catch (e) {
+        debugLogger.debug(
+          `prepareUsageBeforeTranscriptDeletion: legacy prefetch check failed: ${e}`,
+        );
+      }
+    }
+
     const summarized = await summarizeTranscriptFile(transcriptPath);
     const rebuilt = summarized?.record;
     if (!rebuilt) return null;
-
-    const usagePath = getUsageHistoryPath();
     try {
-      if (fs.existsSync(usagePath)) {
-        const existing = await jsonl.read<UsageSummaryRecord>(usagePath);
-        if (
-          existing.some((record) => isTranscriptAlreadyCovered(record, rebuilt))
-        ) {
-          return null;
-        }
+      if (
+        await isTranscriptCoveredInUsageHistoryAsync(usagePath, rebuilt, {
+          verifiedStamp: prefetchStamp,
+          streamingFallback,
+        })
+      ) {
+        return null;
       }
     } catch (e) {
       // Unreadable history: write anyway — the read side dedupes by
@@ -1111,25 +1129,10 @@ export function commitUsageBeforeTranscriptDeletion(
   prepared: PreparedUsageBeforeTranscriptDeletion,
 ): boolean {
   try {
-    if (fs.existsSync(prepared.usagePath)) {
-      const alreadyPersisted = fs
-        .readFileSync(prepared.usagePath, 'utf8')
-        .split(/\r?\n/)
-        .some((line) => {
-          const trimmed = line.trim();
-          return (
-            trimmed.length > 0 &&
-            jsonl
-              .parseLineTolerant<UsageSummaryRecord>(
-                trimmed,
-                prepared.usagePath,
-              )
-              .some((record) =>
-                isTranscriptAlreadyCovered(record, prepared.record),
-              )
-          );
-        });
-      if (alreadyPersisted) return false;
+    if (
+      isTranscriptCoveredInUsageHistorySync(prepared.usagePath, prepared.record)
+    ) {
+      return false;
     }
     appendUsageRecordsLockedSync(prepared.usagePath, [prepared.record]);
     return true;
@@ -1226,7 +1229,17 @@ function replayRunStartTime(record: UsageSummaryRecord): number | undefined {
 // The API id is removed before replay reduction; retain its ownership privately.
 const futureOwnedReplayRecords = new WeakSet<UsageSummaryRecord>();
 
+export interface UsageHistoryScanProgress {
+  phase: 'discovering' | 'scanning';
+  scannedFiles: number;
+  totalFiles?: number;
+  cachedFiles?: number;
+  skippedFiles?: number;
+}
+
 interface RebuildFromSessionJsonlOptions {
+  /** Optional scan progress callback invoked across discovery and file scans. */
+  onProgress?: (progress: UsageHistoryScanProgress) => void;
   /** Owning root for projects/chats; defaults to the global Qwen directory. */
   qwenHomeDir?: string;
   /** Durable records already loaded by the caller, shared read-only. */
@@ -1814,7 +1827,11 @@ async function rebuildFromSessionJsonl(
     omitUnneededExecutionIds = false,
     requiredExecutionIdSessions,
     persistCacheInBackground = false,
+    onProgress,
   } = options;
+  const progressTracker = onProgress
+    ? createHistoryScanProgressTracker(onProgress)
+    : undefined;
   const excludedRequestIdsKeyBySession = new Map<string, string>();
   const getExcludedRequestIdsKey = (
     projectKey: string | undefined,
@@ -2306,9 +2323,14 @@ async function rebuildFromSessionJsonl(
         cachedFingerprints.size > 0 ? cachedFingerprints : undefined,
       incrementalBases:
         incrementalBases.size > 0 ? incrementalBases : undefined,
+      onProgress: progressTracker
+        ? (p) => progressTracker.onNativeDiscovery(p)
+        : undefined,
     });
     sidecars.clear();
-    if (nativeDiscovery !== null) {
+    if (nativeDiscovery === null) {
+      progressTracker?.resetAfterNativeFallback();
+    } else {
       usedNativeDiscovery = true;
       precomputedRustOutcomes = new Map();
       for (const dirErr of nativeDiscovery.dirErrors) {
@@ -2558,10 +2580,16 @@ async function rebuildFromSessionJsonl(
   );
   sidecars.clear();
   await sidecars.prefetch(candidates.map((c) => c.filePath));
+  const nativeSidecarRescanPaths = new Set<string>();
+  const nativeSidecarCountedPaths = new Set<string>();
   if (precomputedRustOutcomes) {
-    for (const filePath of [...precomputedRustOutcomes.keys()]) {
+    for (const [filePath, outcome] of [...precomputedRustOutcomes]) {
       if (sidecars.has(filePath)) {
         precomputedRustOutcomes.delete(filePath);
+        nativeSidecarRescanPaths.add(filePath);
+        if (outcome.status !== 'fallback') {
+          nativeSidecarCountedPaths.add(filePath);
+        }
       }
     }
   }
@@ -2717,6 +2745,8 @@ async function rebuildFromSessionJsonl(
 
   let rustOutcomes: Map<string, RustUsageFileOutcome> | null =
     precomputedRustOutcomes;
+  let batchBaseScanned = 0;
+  let rustBatchResolved = 0;
   // Discovery learns about duplicate paths after building the manifest. A
   // previously forced ID set may now need omission (or vice versa).
   {
@@ -2727,13 +2757,22 @@ async function rebuildFromSessionJsonl(
       keepExecutionIds?: boolean;
       incrementalBase?: RustUsageIncrementalBase;
     }> = [];
+    let nonPrecomputedCount = 0;
+    let batchCacheHits = 0;
+    let nativeSidecarRescanCount = 0;
     for (const {
       filePath,
       stats,
       usedSupplementalExemption,
     } of replayCandidates) {
       if (precomputedRustOutcomes?.has(filePath)) continue;
-      if (sidecars.has(filePath)) continue;
+      nonPrecomputedCount += 1;
+      if (sidecars.has(filePath)) {
+        if (nativeSidecarRescanPaths.has(filePath)) {
+          nativeSidecarRescanCount += 1;
+        }
+        continue;
+      }
       const sessionId = path.basename(filePath, '.jsonl');
       if (hardBoundedSessionIds.has(sessionId)) continue;
       const expectedSupplementalKey = usedSupplementalExemption
@@ -2781,7 +2820,10 @@ async function rebuildFromSessionJsonl(
         keepExecutionIdSessions.has(sessionId) ||
         (cachedSessionId !== undefined &&
           keepExecutionIdSessions.has(cachedSessionId));
-      if (beforeMs !== undefined) continue;
+      // Cache hits are classified before the beforeMs skip: isReplayCacheHit
+      // already validates beforeMs bounds, and the JS replay reuses the cached
+      // summary for those files, so they belong in `cached` rather than being
+      // counted as newly scanned.
       if (
         isReplayCacheHit(
           filePath,
@@ -2796,8 +2838,10 @@ async function rebuildFromSessionJsonl(
           requireExecutionIds,
         )
       ) {
+        batchCacheHits += 1;
         continue;
       }
+      if (beforeMs !== undefined) continue;
       let candidateAfterMs: number | undefined;
       if (afterMs !== undefined) {
         if (!Number.isSafeInteger(afterMs)) continue;
@@ -2844,13 +2888,39 @@ async function rebuildFromSessionJsonl(
       });
       rustSentAfterMsByPath.set(filePath, candidateAfterMs);
     }
+    if (progressTracker) {
+      batchBaseScanned = progressTracker.beginScanBatch({
+        usedNativeDiscovery,
+        cacheHits: batchCacheHits,
+        needScan: Math.max(
+          0,
+          nonPrecomputedCount - batchCacheHits - nativeSidecarRescanCount,
+        ),
+        skipped: Math.max(0, candidates.length - replayCandidates.length),
+      });
+    }
     if (rustBatchCandidates.length) {
       const batch = await summarizeUsageTranscriptsWithRust(
         rustBatchCandidates,
-        { omitExecutionIds, completingDiscovery: usedNativeDiscovery },
+        {
+          omitExecutionIds,
+          completingDiscovery: usedNativeDiscovery,
+          onProgress: progressTracker
+            ? ({ scannedFiles }) =>
+                progressTracker.onRustBatchProgress(
+                  batchBaseScanned,
+                  scannedFiles,
+                )
+            : undefined,
+        },
       );
       sidecars.clear();
       await sidecars.prefetch(replayCandidates.map((c) => c.filePath));
+      if (batch) {
+        for (const outcome of batch.values()) {
+          if (outcome.status !== 'fallback') rustBatchResolved += 1;
+        }
+      }
       if (rustOutcomes && batch) {
         for (const [key, outcome] of batch) rustOutcomes.set(key, outcome);
       } else {
@@ -3116,6 +3186,12 @@ async function rebuildFromSessionJsonl(
             } finally {
               postSidecar = await probeSidecarPathAsync(filePath);
               sidecars.set(filePath, postSidecar);
+              if (!nativeSidecarCountedPaths.has(filePath)) {
+                progressTracker?.onJsFileScanned(
+                  batchBaseScanned,
+                  rustBatchResolved,
+                );
+              }
             }
             rejectedSupplemental = scopeArgs.rejectedSupplemental === true;
             const sidecarCacheState = resolveStableSidecarCacheState(
@@ -3512,70 +3588,44 @@ function withCoveredRunSkills(
   };
 }
 
-// Model execution identity does not prove best-effort tool/file telemetry survived.
-function toolsAndFilesCoverRun(
-  rebuilt: UsageSummaryRecord,
-  run: UsageSummaryRecord,
-): boolean {
-  if (
-    !rebuilt.tools?.byName ||
-    !run.tools?.byName ||
-    !rebuilt.files ||
-    !run.files
-  ) {
-    return false;
-  }
-  return (
-    rebuilt.tools.totalCalls >= run.tools.totalCalls &&
-    rebuilt.tools.totalSuccess >= run.tools.totalSuccess &&
-    rebuilt.tools.totalFail >= run.tools.totalFail &&
-    Object.entries(run.tools.byName).every(([name, counters]) => {
-      const full = rebuilt.tools.byName[name];
-      return (
-        full &&
-        full.count >= counters.count &&
-        full.success >= counters.success &&
-        full.fail >= counters.fail
-      );
-    }) &&
-    rebuilt.files.linesAdded >= run.files.linesAdded &&
-    rebuilt.files.linesRemoved >= run.files.linesRemoved
-  );
-}
-
-function rebuildCoversRun(
-  rebuilt: UsageSummaryRecord,
-  run: UsageSummaryRecord,
-  allowLaterStart = false,
-): boolean {
-  // Exit/persist is a separate clock from the last transcript event.
-  if (!allowLaterStart && rebuilt.startTime > run.startTime) return false;
-  if (run.requestExecutionIds && rebuilt.requestExecutionIds) {
-    const rebuiltIds = new Set(rebuilt.requestExecutionIds);
-    if (!run.requestExecutionIds.every((id) => rebuiltIds.has(id))) {
-      return false;
+function matchSnapshotToRuns(
+  snapshot: UsageSummaryRecord,
+  runs: UsageSummaryRecord[],
+) {
+  const compatibleRuns: UsageSummaryRecord[] = [];
+  const coveredRuns: UsageSummaryRecord[] = [];
+  for (const run of runs) {
+    if (run.requestExecutionIds && snapshot.requestExecutionIds) {
+      if (rebuildCoversRun(snapshot, run)) {
+        coveredRuns.push(run);
+      } else if (requestIdsOverlap(snapshot, run) === false) {
+        compatibleRuns.push(run);
+      } else if (
+        requestIdsPartiallyOverlap(snapshot, run) &&
+        snapshot.requestExecutionIds.length > run.requestExecutionIds.length &&
+        rebuildCoversRun(snapshot, run, true)
+      ) {
+        coveredRuns.push(run);
+      } else {
+        return undefined;
+      }
+    } else if (
+      run.timestamp === snapshot.timestamp &&
+      run.startTime === snapshot.startTime
+    ) {
+      return undefined;
+    } else if (
+      run.timestamp <= snapshot.startTime ||
+      snapshot.timestamp <= run.startTime
+    ) {
+      compatibleRuns.push(run);
+    } else if (rebuildCoversRun(snapshot, run)) {
+      coveredRuns.push(run);
+    } else {
+      return undefined;
     }
   }
-  if (!!run.requestExecutionIds !== !!rebuilt.requestExecutionIds) return false;
-  const fields = [
-    'requests',
-    'errors',
-    'inputTokens',
-    'outputTokens',
-    'cachedTokens',
-    'thoughtsTokens',
-    'totalTokens',
-  ] as const;
-  if (!run.models || !rebuilt.models) return false;
-  return (
-    Object.entries(run.models).every(([model, counters]) => {
-      const full = rebuilt.models[model];
-      return (
-        full &&
-        fields.every((field) => (full[field] ?? 0) >= (counters[field] ?? 0))
-      );
-    }) && toolsAndFilesCoverRun(rebuilt, run)
-  );
+  return { snapshot, compatibleRuns, coveredRuns };
 }
 
 export function dedupBySessionId(
@@ -3600,24 +3650,26 @@ export function dedupBySessionId(
       const last = group[group.length - 1]!;
       const newestRebuild = rebuilt.length
         ? rebuilt.reduce((latest, record) =>
-            record.timestamp > latest.timestamp ? record : latest,
+            record.timestamp > latest.timestamp ||
+            (record.timestamp === latest.timestamp &&
+              preferEqualTimestampRecord(record, latest))
+              ? record
+              : latest,
           )
         : undefined;
       // Replay can emit a whole snapshot beside its own bounded tail.
-      const validRequestIds = (ids: readonly string[] | undefined) =>
-        Array.isArray(ids) &&
-        ids.length > 0 &&
-        ids.every((id) => typeof id === 'string' && id.length > 0) &&
-        new Set(ids).size === ids.length;
       const coversSupplement =
         newestRebuild !== undefined &&
         last.transcriptSupplement === true &&
-        validRequestIds(last.requestExecutionIds) &&
-        validRequestIds(newestRebuild.requestExecutionIds) &&
+        hasValidRequestIds(last.requestExecutionIds) &&
+        hasValidRequestIds(newestRebuild.requestExecutionIds) &&
         rebuildCoversRun(newestRebuild, last, true);
       if (
         newestRebuild &&
-        (newestRebuild.timestamp > last.timestamp || coversSupplement)
+        (newestRebuild.timestamp > last.timestamp ||
+          coversSupplement ||
+          (newestRebuild.timestamp === last.timestamp &&
+            preferEqualTimestampRecord(newestRebuild, last)))
       ) {
         out.push(newestRebuild);
       } else {
@@ -3659,54 +3711,34 @@ export function dedupBySessionId(
           identifiedConsumptionKey(record) !== undefined,
       ),
     ];
-    const latestRebuild = coveringSnapshots.length
+    const preferred = coveringSnapshots.length
       ? coveringSnapshots.reduce((latest, record) =>
-          record.timestamp > latest.timestamp ? record : latest,
+          record.timestamp > latest.timestamp ||
+          (record.timestamp === latest.timestamp &&
+            preferEqualTimestampRecord(record, latest))
+            ? record
+            : latest,
         )
       : undefined;
-    if (latestRebuild) {
-      const compatibleRuns: UsageSummaryRecord[] = [];
-      const coveredRuns: UsageSummaryRecord[] = [];
-      let canKeepRebuild = true;
-      for (const run of kept) {
-        if (run.requestExecutionIds && latestRebuild.requestExecutionIds) {
-          if (rebuildCoversRun(latestRebuild, run)) {
-            coveredRuns.push(run);
-          } else if (requestIdsOverlap(latestRebuild, run) === false) {
-            compatibleRuns.push(run);
-          } else if (
-            requestIdsPartiallyOverlap(latestRebuild, run) &&
-            (latestRebuild.requestExecutionIds?.length ?? 0) >
-              (run.requestExecutionIds?.length ?? 0) &&
-            rebuildCoversRun(latestRebuild, run, true)
+    if (preferred) {
+      let match = matchSnapshotToRuns(preferred, kept);
+      // A fuller replay can overlap a run without its tools. A tied
+      // snapshot may still account for the independent requests.
+      if (!match && preferred.transcriptRebuild) {
+        for (const candidate of rebuilt) {
+          if (
+            candidate === preferred ||
+            candidate.timestamp !== preferred.timestamp ||
+            (match && !preferEqualTimestampRecord(candidate, match.snapshot))
           ) {
-            coveredRuns.push(run);
-          } else {
-            canKeepRebuild = false;
-            break;
+            continue;
           }
-          continue;
-        }
-        if (
-          run.timestamp === latestRebuild.timestamp &&
-          run.startTime === latestRebuild.startTime
-        ) {
-          canKeepRebuild = false;
-          break;
-        }
-        if (
-          run.timestamp <= latestRebuild.startTime ||
-          latestRebuild.timestamp <= run.startTime
-        ) {
-          compatibleRuns.push(run);
-        } else if (!rebuildCoversRun(latestRebuild, run)) {
-          canKeepRebuild = false;
-          break;
-        } else {
-          coveredRuns.push(run);
+          const retried = matchSnapshotToRuns(candidate, kept);
+          if (retried) match = retried;
         }
       }
-      if (canKeepRebuild) {
+      if (match) {
+        const { snapshot: latestRebuild, coveredRuns } = match;
         if (coveredRuns.length === 0) {
           out.push(latestRebuild);
         } else {
@@ -3740,18 +3772,16 @@ export function dedupBySessionId(
           }
           out.push({ ...latestRebuild, skills });
         }
+        out.push(...match.compatibleRuns);
+      } else {
+        if (
+          preferred.runScoped !== true &&
+          preferred.transcriptRebuild !== true
+        ) {
+          out.push(preferred);
+        }
+        out.push(...kept);
       }
-      out.push(
-        ...(canKeepRebuild
-          ? compatibleRuns
-          : [
-              ...(latestRebuild.runScoped !== true &&
-              latestRebuild.transcriptRebuild !== true
-                ? [latestRebuild]
-                : []),
-              ...kept,
-            ]),
-      );
     } else {
       out.push(...kept);
     }
@@ -4531,6 +4561,8 @@ export async function loadUsageHistoryWithLive(options?: {
    * disk serialization on the response critical path.
    */
   persistCacheInBackground?: boolean;
+  /** Optional progress callback invoked across discovery and file scans. */
+  onProgress?: (progress: UsageHistoryScanProgress) => void;
 }): Promise<UsageSummaryRecord[]> {
   const now = options?.readAt ?? Date.now();
   const rawPersisted = options?.persistedRecords
@@ -4613,6 +4645,7 @@ export async function loadUsageHistoryWithLive(options?: {
     omitUnneededExecutionIds: options?.omitUnneededExecutionIds,
     requiredExecutionIdSessions: options?.requiredExecutionIdSessions,
     persistCacheInBackground: options?.persistCacheInBackground,
+    onProgress: options?.onProgress,
   });
 
   // Provenance and window checks preserve disjoint runs per project/session.

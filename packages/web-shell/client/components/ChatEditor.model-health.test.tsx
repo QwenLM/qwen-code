@@ -146,6 +146,7 @@ describe('ChatEditor model route health UI', () => {
     language?: WebShellLanguage;
     currentModel: string;
     modelHealthById?: ReadonlyMap<string, WebShellModelRouteHealth>;
+    modelPolicyHint?: string;
     onRefreshModelHealth?: () => void;
   }) {
     container = document.createElement('div');
@@ -168,6 +169,7 @@ describe('ChatEditor model route health UI', () => {
               availableModels={availableModels}
               onSelectModel={vi.fn()}
               modelHealthById={options.modelHealthById}
+              modelPolicyHint={options.modelPolicyHint}
               onRefreshModelHealth={options.onRefreshModelHealth}
             />
           </WebShellPortalRootContext.Provider>
@@ -452,6 +454,24 @@ describe('ChatEditor model route health UI', () => {
     expect(
       host.querySelector('[data-web-shell-model-trigger-health]'),
     ).toBeNull();
+  });
+
+  it('appends modelPolicyHint to the model trigger tooltip without changing aria-label', () => {
+    const host = renderEditor({
+      language: 'en',
+      currentModel: 'ds-provider-fast',
+      modelPolicyHint: 'Workspace default · Effort: Lowest',
+    });
+    const trigger = host.querySelector(
+      'button[aria-label^="Select Model:"]',
+    ) as HTMLButtonElement | null;
+    expect(trigger).not.toBeNull();
+    expect(trigger?.getAttribute('aria-label')).toBe(
+      'Select Model: [PAI] DeepSeek-V4.1-Flash-1214',
+    );
+    expect(trigger?.getAttribute('title')).toContain(
+      'Workspace default · Effort: Lowest',
+    );
   });
   it('keeps route-health meta and alias editing on channel rows across desktop and mobile', () => {
     const health: WebShellModelRouteHealth = {

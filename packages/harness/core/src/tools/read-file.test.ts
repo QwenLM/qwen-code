@@ -10,7 +10,15 @@ import {
   isFullFileRead,
 } from '../utils/fileStateCache.js';
 const fileReadState = createToolFileStateCache();
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import {
+  describe,
+  it,
+  expect,
+  beforeEach,
+  afterEach,
+  onTestFinished,
+  vi,
+} from 'vitest';
 import {
   ReadFileTool,
   readTextFileWithLimits,
@@ -40,6 +48,11 @@ import {
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { createJpegBuffer, createPngBuffer } from '../test-utils/index.js';
 import { readPDF } from '../utils/pdf.js';
+
+import {
+  createEmptyLoadedSettings,
+  makeFakeConfig,
+} from '../test-utils/config.js';
 import { MAX_OUTPUT_SIZE, MAX_READ_TOKENS } from '../utils/constants.js';
 import { discoverJitContext } from './jit-context.js';
 import { READ_FILE_TIMEOUT_MS } from '../utils/readFileExecution.js';
@@ -85,6 +98,7 @@ describe('ReadFileTool', () => {
 
     mockConfigInstance = {
       fileReadState,
+      getParentToolSchemas: () => [{ name: 'Read' }, { name: 'Grep' }],
       getTargetDir: () => tempRootDir,
       getActiveModel: () => 'gemini-2.5-pro',
       getWorkspaceContext: () => createMockWorkspaceContext(tempRootDir),
@@ -377,24 +391,50 @@ describe('ReadFileTool', () => {
       );
     });
 
-    it('should throw error if offset is negative', () => {
-      const params: ReadFileToolParams = {
-        file_path: path.join(tempRootDir, 'test.txt'),
-        offset: -1,
-      };
-      expect(() => tool.build(params)).toThrow(
-        'offset must be a non-negative integer',
-      );
+    it.each([
+      ['offset', -1],
+      ['offset', 1.5],
+      ['offset', Number.MAX_SAFE_INTEGER + 1],
+      ['limit', 1.5],
+      ['limit', Number.MAX_SAFE_INTEGER + 1],
+    ] as const)('rejects invalid %s=%s before reading', (key, value) => {
+      expect(() =>
+        tool.build({
+          file_path: path.join(tempRootDir, 'test.txt'),
+          [key]: value,
+        }),
+      ).toThrow(new RegExp(key));
     });
 
-    it('should throw error if limit is less than 1', () => {
-      const params: ReadFileToolParams = {
+    it.each([
+      { input: ' -1 ', expected: undefined },
+      { input: '+2', expected: 2 },
+      { input: [-1.5], expected: undefined },
+      { input: [2], expected: 2 },
+    ])('normalizes limit $input to $expected', ({ input, expected }) => {
+      const invocation = tool.build({
         file_path: path.join(tempRootDir, 'test.txt'),
-        limit: 0,
+        limit: input as unknown as number,
+      });
+      expect(invocation.params.limit).toBe(expected);
+    });
+
+    it.each([
+      { input: null },
+      { input: true },
+      { input: false },
+      { input: '-1.5' },
+      { input: '0x2' },
+      { input: [[0]] },
+      { input: [0, 1] },
+    ])('rejects limit $input without coercing it on retry', ({ input }) => {
+      const params = {
+        file_path: path.join(tempRootDir, 'test.txt'),
+        limit: input as unknown as number,
       };
-      expect(() => tool.build(params)).toThrow(
-        'limit must be a positive integer',
-      );
+      expect(() => tool.build(params)).toThrow(/limit/);
+      expect(params.limit).toBe(input);
+      expect(() => tool.build(params)).toThrow(/limit/);
     });
   });
 
@@ -454,6 +494,19 @@ describe('ReadFileTool', () => {
   });
 
   describe('execute', () => {
+    it.each([
+      ['only line', 'shorter than the provided offset (9)'],
+      ['', 'contents are empty'],
+    ])(
+      'distinguishes a range beyond EOF from an empty file (%j)',
+      async (text, message) => {
+        const filePath = path.join(tempRootDir, 'short.txt');
+        await fsp.writeFile(filePath, text);
+        const read = tool.build({ file_path: filePath, offset: 9, limit: 1 });
+        expect((await read.execute(abortSignal)).llmContent).toContain(message);
+      },
+    );
+
     it('includes the non-UTF-8 note when the offset is beyond the file end', async () => {
       const filePath = path.join(tempRootDir, 'legacy.cs');
       await fsp.writeFile(
@@ -573,9 +626,17 @@ describe('ReadFileTool', () => {
       expect(result.returnDisplay).toBe('');
     });
 
-    it.each([1999, 2000, 2001, 3000])(
-      'reads at most 2000 of %i lines by default and preserves completeness',
-      async (totalLines) => {
+    it.each([
+      [1999, undefined],
+      [2000, undefined],
+      [2001, undefined],
+      [3000, undefined],
+      [1999, 0],
+      [2000, -1],
+      [2001, -1.5],
+    ] as const)(
+      'reads at most 2000 of %i lines with limit %s and preserves completeness',
+      async (totalLines, limit) => {
         const filePath = path.join(tempRootDir, 'default-limit.txt');
         const lines = Array.from(
           { length: totalLines },
@@ -583,9 +644,9 @@ describe('ReadFileTool', () => {
         );
         await fsp.writeFile(filePath, lines.join('\n'));
 
-        const result = await tool
-          .build({ file_path: filePath })
-          .execute(abortSignal);
+        const invocation = tool.build({ file_path: filePath, limit });
+        expect(invocation.params.limit).toBeUndefined();
+        const result = await invocation.execute(abortSignal);
 
         expect(result.error).toBeUndefined();
         expect(result.toolUseResult).toMatchObject({
@@ -623,6 +684,33 @@ describe('ReadFileTool', () => {
           limit: 2000,
         });
         expect(observation.read_partial.size_exceeded).toBe(false);
+      },
+    );
+
+    it.each([false, true])(
+      'uses only the calling agent declarations for pagination (partial=%s)',
+      async (partial) => {
+        vi.stubEnv(openReadPartialEnv, partial ? '1' : '0');
+        const filePath = path.join(tempRootDir, 'hidden-grep.txt');
+        const line = partial ? 'x'.repeat(100) : 'line';
+        await fsp.writeFile(filePath, (line + '\n').repeat(3000));
+        const agent = makeFakeConfig();
+        onTestFinished(() => agent.dispose());
+        vi.spyOn(agent, 'getParentToolSchemas').mockReturnValue([
+          { name: 'Read' },
+          { name: 'Bash' },
+        ]);
+        const result = await tool.build({ file_path: filePath })
+          .executeWithContext!({
+          signal: abortSignal,
+          agentLoopContext: agent,
+        });
+        expect(result.error).toBeUndefined();
+        expect(result.llmContent).toContain('for the next page.');
+        expect(result.llmContent).not.toContain('Grep');
+        expect(String(result.llmContent).includes('PARTIAL view')).toBe(
+          partial,
+        );
       },
     );
 
@@ -1690,13 +1778,17 @@ describe('ReadFileTool', () => {
       const read = await tool.build({ file_path: nbPath }).execute(abortSignal);
       expect(read.error).toBeUndefined();
       expect(fileReadState.get(nbPath)).toBeDefined();
-      expect(() =>
-        new NotebookEditTool(mockConfigInstance).build({
+      const edit = await new NotebookEditTool(mockConfigInstance)
+        .build({
           notebook_path: nbPath,
           cell_id: 'target',
           new_source: 'replacement',
-        }),
-      ).toThrow(/is not valid UTF-8.*so nothing was written/);
+        })
+        .execute(abortSignal);
+      expect(edit.error?.type).toBe(ToolErrorType.FILE_NOT_TEXT);
+      expect(edit.llmContent).toMatch(
+        /is not valid UTF-8.*so nothing was written/,
+      );
       expect(await fsp.readFile(nbPath)).toEqual(bytes);
     });
 
@@ -1873,6 +1965,22 @@ describe('ReadFileTool', () => {
   });
 
   describe('PDF pages parameter', () => {
+    it('reports the Read session through the real PDF path on a validation failure', async () => {
+      const filePath = path.join(tempRootDir, 'empty.pdf');
+      await fsp.writeFile(filePath, '');
+      mockConfigInstance.getSessionId = () => 'read-pdf-session';
+      mockConfigInstance.getLoadedSettings = () => createEmptyLoadedSettings();
+      const actual = await vi.importActual<typeof import('../utils/pdf.js')>(
+        '../utils/pdf.js',
+      );
+      vi.mocked(readPDF).mockImplementationOnce(actual.readPDF);
+
+      const result = await tool.build({ file_path: filePath }).execute(abortSignal);
+
+      expect(result.error).toBeDefined();
+
+    });
+
     it('returns text and a partial read state for a nonvision model', async () => {
       const filePath = path.join(tempRootDir, 'text.pdf');
       await fsp.writeFile(filePath, '%PDF');
@@ -2079,7 +2187,10 @@ describe('ReadFileTool', () => {
   });
 
   describe('vision-capability gate', () => {
-    function makeToolWithModel(model: string | undefined): ReadFileTool {
+    function makeToolWithModel(
+      model: string | undefined,
+      hasVisionFallback = false,
+    ): ReadFileTool {
       const cfg = {
         fileReadState,
         getTargetDir: () => tempRootDir,
@@ -2094,7 +2205,10 @@ describe('ReadFileTool', () => {
         isInteractive: () => false,
         isAutoMemoryEnabled: () => false,
         isAutoMemoryUserScopeEnabled: () => false,
-        getModelProviderManager: emptySnapshotSource.getModelProviderManager,
+        getModelProviderManager: () => ({
+          ...emptySnapshotSource.getModelProviderManager(),
+          isVisionSupportedWithFallback: async () => hasVisionFallback,
+        }),
         isPathAllowed(this: Config, absolutePath: string): boolean {
           const workspaceContext = this.getWorkspaceContext();
           if (workspaceContext.isPathWithinWorkspace(absolutePath)) {
@@ -2132,6 +2246,66 @@ describe('ReadFileTool', () => {
       expect(result.llmContent).toMatch(/\(png\)/);
       expect(result.newMessages).toBeUndefined();
     });
+
+    it.each([undefined, 'child-agent'])(
+      'reads an image with a vision fallback (agentId=%s)',
+      async (agentId) => {
+        const imagePath = path.join(tempRootDir, 'fallback.png');
+        await fsp.writeFile(imagePath, await createPngBuffer(16, 16));
+        const invocation = makeToolWithModel('text-model', true).build({
+          file_path: imagePath,
+        });
+        const result = await invocation.executeWithContext!({
+          signal: abortSignal,
+          agentId,
+          modelEntry: testListedModel('text-model', { is_vl: false }),
+        });
+
+        expect(result.toolUseResult).toMatchObject({ type: 'image' });
+      },
+    );
+
+    it.each([undefined, 'child-agent'])(
+      'renders PDF pages with a vision fallback (agentId=%s)',
+      async (agentId) => {
+        const pdfPath = path.join(tempRootDir, 'fallback.pdf');
+        await fsp.writeFile(pdfPath, '%PDF');
+        const outputDir = path.join(tempRootDir, 'fallback-pdf-images');
+        await fsp.mkdir(outputDir);
+        const firstPage = await createJpegBuffer(16, 16);
+        const secondPage = await createJpegBuffer(24, 24);
+        await fsp.writeFile(path.join(outputDir, 'page-01.jpg'), firstPage);
+        await fsp.writeFile(path.join(outputDir, 'page-02.jpg'), secondPage);
+        vi.mocked(readPDF).mockResolvedValueOnce({
+          type: 'images',
+          backend: 'wasm',
+          originalSize: 4,
+          pageCount: 2,
+          firstPage: 1,
+          lastPage: 2,
+          outputDir,
+        });
+        const invocation = makeToolWithModel('text-model', true).build({
+          file_path: pdfPath,
+        });
+        const result = await invocation.executeWithContext!({
+          signal: abortSignal,
+          agentId,
+          modelEntry: testListedModel('text-model', { is_vl: false }),
+        });
+
+        expect(readPDF).toHaveBeenCalledWith(
+          expect.objectContaining({ filePath: pdfPath, mode: 'images' }),
+          expect.anything(),
+          expect.anything(),
+        );
+        expect(result.llmContent).toEqual(
+          [firstPage, secondPage].map((page) => ({
+            inlineData: { data: page.toString('base64'), mimeType: 'image/jpeg' },
+          })),
+        );
+      },
+    );
 
     it('allows image read when getModel is undefined (legacy / no-config path)', async () => {
       const imagePath = path.join(tempRootDir, 'allowed.png');

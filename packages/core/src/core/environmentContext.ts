@@ -489,7 +489,7 @@ export function projectBundledGeneratedUiSkill(
   if (
     !manager ||
     skill?.level !== 'bundled' ||
-    skillModelInvocationBlock(config, manager, skill, true) ||
+    skillModelInvocationBlock(config, manager, skill) ||
     !config.getToolRegistry()?.getTool(ToolNames.SKILL)
   ) {
     return history;

@@ -7,6 +7,30 @@
 // Portuguese translations for Qwen Code CLI (pt-BR)
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    'No modo automático, ler fora do espaço de trabalho requer aprovação manual.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    'No modo automático, gravar fora do espaço de trabalho requer aprovação manual.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    'No modo automático, executar comandos fora do espaço de trabalho requer aprovação manual.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    'No modo automático, reescrever um commit requer aprovação manual.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    'O modo automático já bloqueou esta mesma ação. Revise-a manualmente.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    'O modo automático atingiu o limite de recusas consecutivas para esta ação{{detail}}. Revise-a manualmente.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    'O modo automático atingiu o limite de recusas da sessão{{detail}}. Revise a ação manualmente.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    'O modo automático não conseguiu classificar várias ações consecutivas. Revise esta ação manualmente.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    'O modo automático não conseguiu classificar esta ação{{detail}}. Revise-a manualmente. Para continuar sem o classificador, recomendamos mudar para o modo padrão.',
+  'Media upload failed. No video generation request was sent.':
+    'Falha no envio da mídia. Nenhuma solicitação de geração de vídeo foi enviada.',
+  'Video submission timed out.':
+    'O tempo limite para o envio do vídeo foi excedido.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'Resposta JSON inválida. Verifique a URL base e o protocolo de vídeo.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     'Cota ou saldo do serviço de vídeo esgotado. Verifique seus créditos e o faturamento.',
   'Reopen this session to resume tracking.':
@@ -345,6 +369,8 @@ export default {
     'Não é possível retroceder para um turno que foi compactado. Tente um turno mais recente.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     'Não é possível retroceder a conversa para este turno: ele não corresponde mais ao histórico do modelo (por exemplo, após uma nova tentativa). Tente um turno mais recente.',
+  '{{count}} file changed': '{{count}} arquivo alterado',
+  '{{count}} files changed': '{{count}} arquivos alterados',
   'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
     'Não é possível restaurar {{files}} com segurança. Os arquivos foram alterados ou o histórico está incompleto.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
@@ -1784,6 +1810,9 @@ export default {
   'Background agent needs approval':
     'Agente em segundo plano precisa de aprovação',
   'from nested agent': 'do agent aninhado',
+  'Requested by {{agent}}': 'Solicitado por {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" precisa da sua aprovação. Envie ou limpe sua entrada para responder.',
   'Approve or deny the request above': 'Aprove ou negue a solicitação acima',
   Running: 'Em execução',
   Pausing: 'Pausando',
@@ -1911,6 +1940,8 @@ export default {
   'Context Usage': 'Uso do Contexto',
   '% used': '% usado',
   '% context used': '% contexto usado',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'O texto da área de transferência excede o limite de {{limit}} MiB. Tente colar menos texto.',
   'Context exceeds limit! Use /compress or /clear to reduce.':
     'Contexto excede o limite! Use /compress ou /clear para reduzir.',
   'No API response yet. Send a message to see actual usage.':

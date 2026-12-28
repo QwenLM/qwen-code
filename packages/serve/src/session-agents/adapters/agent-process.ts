@@ -140,9 +140,54 @@ export function waitForExit(child: AgentProcess): Promise<void> {
   });
 }
 
+const PROCESS_GROUP_POLL_MS = 25;
+
+function processExists(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+function isProcessGroupAlive(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+function isOwnedProcessGroupAlive(child: AgentProcess, pgid: number): boolean {
+  // Once the leader is reaped, a live process holding its pid means the pid
+  // was recycled; do not attribute the new process group to this child.
+  if (hasExited(child) && processExists(pgid)) return false;
+  return isProcessGroupAlive(pgid);
+}
+
+async function waitForProcessGroupExit(
+  child: AgentProcess,
+  pgid: number,
+  timeoutMs: number,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (isOwnedProcessGroupAlive(child, pgid)) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return false;
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.min(PROCESS_GROUP_POLL_MS, remaining)),
+    );
+  }
+  return true;
+}
+
 /**
  * Close stdin, SIGTERM the group, wait `graceMs`, then SIGKILL the group
- * (Multica's claude cancel sequence).
+ * (Multica's claude cancel sequence). A launcher may exit while its worker
+ * descendants stay in the spawned process group, so POSIX cleanup waits for
+ * the group, not only the direct child.
  */
 export async function terminateAgentProcess(
   child: AgentProcess,
@@ -152,6 +197,16 @@ export async function terminateAgentProcess(
     child.stdin?.end();
   } catch {
     // Already closed.
+  }
+  if (process.platform !== 'win32' && child.pid) {
+    const pgid = child.pid;
+    if (!isOwnedProcessGroupAlive(child, pgid)) return;
+    killAgentProcessTree(child, 'SIGTERM');
+    if (await waitForProcessGroupExit(child, pgid, graceMs)) return;
+    if (!isOwnedProcessGroupAlive(child, pgid)) return;
+    killAgentProcessTree(child, 'SIGKILL');
+    await waitForProcessGroupExit(child, pgid, Math.max(graceMs, 1000));
+    return;
   }
   if (hasExited(child)) return;
   killAgentProcessTree(child, 'SIGTERM');

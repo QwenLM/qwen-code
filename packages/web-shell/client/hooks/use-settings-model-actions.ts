@@ -157,8 +157,14 @@ export function useSettingsModelActions({
               .workspaceByCwd(targetCwd)
               .updateModelConfiguration(key, patch)
           : await client.updateModelConfiguration(key, patch);
+        // modelId / baseUrl / wireApi / envKey edits can atomically migrate
+        // persisted settings (selection, aux selectors, fallbacks, session
+        // policies), so the settings descriptors must be reloaded too.
         await reloadModelManagementCatalogs(
-          patch.baseUrl !== undefined || patch.wireApi !== undefined,
+          patch.modelId !== undefined ||
+            patch.baseUrl !== undefined ||
+            patch.wireApi !== undefined ||
+            patch.envKey !== undefined,
         );
         return result;
       } finally {

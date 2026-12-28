@@ -12,17 +12,19 @@ import { Readable, Transform } from 'node:stream';
 import { spawn, execFile } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
 import type { Stats } from 'node:fs';
-import type { Response as UndiciResponse } from 'undici';
+import type { Dispatcher, Response as UndiciResponse } from 'undici';
 import * as tar from 'tar';
 import type { ReadEntry } from 'tar';
 import semver from 'semver';
 import type { JsRuntime } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { resolveProxyUrlForTarget } from '@qwen-code/qwen-code-core/utils/proxyUtils.js';
 import {
   hasStandaloneArchiveLayout,
   standaloneRuntimePaths,
 } from '../utils/installationInfo.js';
 import {
+  AOT_PREVIEW_TARGETS,
   formatAotPreviewTag,
   parseAotPreviewTag,
 } from '@qwen-code/serve/support/utils/aot-preview-release.js';
@@ -114,9 +116,7 @@ function isAotArchive(
   if (
     flavor !== 'bun-aot-preview' ||
     runtime !== 'bun' ||
-    (target !== 'linux-x64' &&
-      target !== 'linux-arm64' &&
-      target !== 'darwin-arm64')
+    !AOT_PREVIEW_TARGETS.has(target)
   ) {
     throw new Error('Unsupported standalone archive flavor');
   }
@@ -141,9 +141,9 @@ function escapePS(s: string): string {
   return s.replace(/'/g, "''");
 }
 
-function resolveUpdateBaseUrl(aot: boolean): string | undefined {
+function resolveUpdateBaseUrl(): string | undefined {
   const value = process.env['QWEN_UPDATE_BASE_URL']?.trim();
-  if (!value) return aot ? GITHUB_BASE : undefined;
+  if (!value) return undefined;
 
   const invalidUrl = () =>
     new Error(
@@ -166,6 +166,52 @@ function resolveUpdateBaseUrl(aot: boolean): string | undefined {
   return url.href.replace(/\/+$/, '');
 }
 
+let cachedProxyDispatcher:
+  | { key: string; ctor: unknown; dispatcher: Dispatcher }
+  | undefined;
+
+function getProxyDispatcher(
+  undici: Awaited<ReturnType<typeof loadUndici>>,
+  requestUrl: string,
+): Dispatcher | undefined {
+  if (typeof undici.EnvHttpProxyAgent !== 'function') {
+    return undefined;
+  }
+  // Resolve against the request target so a NO_PROXY-excluded host stays
+  // direct and a proxy this request will never consult is not validated.
+  const proxyUrl = resolveProxyUrlForTarget(new URL(requestUrl), process.env);
+  if (!proxyUrl) {
+    return undefined;
+  }
+  const noProxy = process.env['no_proxy'] ?? process.env['NO_PROXY'];
+  const key = JSON.stringify([proxyUrl, noProxy ?? '']);
+  if (
+    cachedProxyDispatcher?.key === key &&
+    cachedProxyDispatcher.ctor === undici.EnvHttpProxyAgent
+  ) {
+    return cachedProxyDispatcher.dispatcher;
+  }
+  const previous = cachedProxyDispatcher?.dispatcher;
+  // Set both keys: EnvHttpProxyAgent re-reads the raw environment for any key
+  // left unset, resurrecting a SOCKS or unparseable value just rejected here.
+  const dispatcher = new undici.EnvHttpProxyAgent({
+    httpProxy: proxyUrl,
+    httpsProxy: proxyUrl,
+    ...(noProxy !== undefined ? { noProxy } : {}),
+    headersTimeout: 0,
+    bodyTimeout: 0,
+  });
+  cachedProxyDispatcher = {
+    key,
+    ctor: undici.EnvHttpProxyAgent,
+    dispatcher,
+  };
+  if (previous && typeof previous.close === 'function') {
+    void previous.close().catch(() => {});
+  }
+  return dispatcher;
+}
+
 async function tryFetch(
   url: string,
   timeoutMs = FETCH_TIMEOUT_MS,
@@ -176,9 +222,11 @@ async function tryFetch(
   try {
     // Lazy-load undici so it stays out of the eager startup closure
     // (issue #7264).
-    const { fetch } = await loadUndici();
-    const res = await fetch(url, {
+    const undici = await loadUndici();
+    const dispatcher = getProxyDispatcher(undici, url);
+    const res = await undici.fetch(url, {
       signal: AbortSignal.timeout(timeoutMs),
+      ...(dispatcher ? { dispatcher } : {}),
     });
     if (res.ok) return { response: res };
     await res.body?.cancel().catch(() => {});
@@ -195,7 +243,6 @@ async function downloadWithFallback(
   filename: string,
   timeoutMs = FETCH_TIMEOUT_MS,
   baseUrl?: string,
-  options?: { skipOss?: boolean },
 ): Promise<UndiciResponse> {
   if (baseUrl) {
     const result = await tryFetch(
@@ -204,16 +251,7 @@ async function downloadWithFallback(
     );
     if (result.response) return result.response;
     throw new Error(
-      `Failed to download ${filename} from ${baseUrl === GITHUB_BASE ? 'GitHub' : 'QWEN_UPDATE_BASE_URL'}: ${result.error.message}`,
-    );
-  }
-
-  if (options?.skipOss) {
-    const ghUrl = `${GITHUB_BASE}/${versionPath}/${filename}`;
-    const ghResult = await tryFetch(ghUrl, timeoutMs);
-    if (ghResult.response) return ghResult.response;
-    throw new Error(
-      `Failed to download ${filename}: GitHub (${ghResult.error?.message ?? 'unknown'})`,
+      `Failed to download ${filename} from QWEN_UPDATE_BASE_URL: ${result.error.message}`,
     );
   }
 
@@ -235,14 +273,12 @@ async function verifyChecksum(
   filename: string,
   versionPath: string,
   baseUrl?: string,
-  options?: { skipOss?: boolean },
 ): Promise<void> {
   const response = await downloadWithFallback(
     versionPath,
     'SHA256SUMS',
     FETCH_TIMEOUT_MS,
     baseUrl,
-    options,
   );
   const text = await response.text();
 
@@ -258,7 +294,6 @@ async function verifyChecksum(
       'SHA256SUMS.sig',
       FETCH_TIMEOUT_MS,
       baseUrl,
-      options,
     );
   } catch (err) {
     debugLogger.debug('SHA256SUMS.sig not available:', err);
@@ -304,14 +339,12 @@ async function downloadToFile(
   filename: string,
   destPath: string,
   baseUrl?: string,
-  options?: { skipOss?: boolean },
 ): Promise<string> {
   const response = await downloadWithFallback(
     versionPath,
     filename,
     ARCHIVE_TIMEOUT_MS,
     baseUrl,
-    options,
   );
   const body = response.body;
   if (!body) throw new Error('Empty response body');
@@ -1447,11 +1480,10 @@ export async function prepareStandaloneUpdate(
   normalizeVersion(newVersion);
   const { target, runtime, version, aot } =
     standaloneUpdateTarget(standaloneDir);
-  const baseUrl = resolveUpdateBaseUrl(aot);
+  const baseUrl = resolveUpdateBaseUrl();
   const identity = standaloneDirectoryIdentity(standaloneDir);
   const filename = archiveFilename(target, runtime, aot);
   const tag = resolveStandaloneReleaseTag(newVersion, aot, options?.releaseTag);
-  const downloadOptions = aot ? { skipOss: true } : undefined;
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-code-update-'));
   const cleanup = () => {
     process.off('exit', cleanup);
@@ -1468,9 +1500,8 @@ export async function prepareStandaloneUpdate(
       filename,
       path.join(directory, filename),
       baseUrl,
-      downloadOptions,
     );
-    await verifyChecksum(archiveHash, filename, tag, baseUrl, downloadOptions);
+    await verifyChecksum(archiveHash, filename, tag, baseUrl);
     return {
       async activate() {
         try {
@@ -1520,14 +1551,13 @@ async function applyStandaloneUpdate(
   normalizeVersion(newVersion);
   const { target, runtime, aot, isFirstTimeMigration } =
     standaloneUpdateTarget(standaloneDir);
-  const baseUrl = preparedArchive ? undefined : resolveUpdateBaseUrl(aot);
+  const baseUrl = preparedArchive ? undefined : resolveUpdateBaseUrl();
   const filename = archiveFilename(target, runtime, aot);
   const tag = resolveStandaloneReleaseTag(
     newVersion,
     aot,
     preparedArchive?.releaseTag ?? options?.releaseTag,
   );
-  const downloadOptions = aot ? { skipOss: true } : undefined;
   // AOT revisions identify release tags, not the manifest or binary version.
   const packageVersion = aot
     ? newVersion.replace(/-r[1-9]\d*$/, '')
@@ -1608,17 +1638,10 @@ async function applyStandaloneUpdate(
         filename,
         archivePath,
         baseUrl,
-        downloadOptions,
       );
 
       debugLogger.info('Verifying checksum...');
-      await verifyChecksum(
-        archiveHash,
-        filename,
-        tag,
-        baseUrl,
-        downloadOptions,
-      );
+      await verifyChecksum(archiveHash, filename, tag, baseUrl);
     }
 
     debugLogger.info('Extracting archive...');

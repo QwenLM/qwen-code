@@ -1,5 +1,6 @@
 /** Stable presentation aliases; schema paths are private implementation details. */
 export const OUTPUT_LANGUAGE_SETTING_KEY = 'general.outputLanguage';
+export const PR_WATCH_ACTIONS_SETTING_KEY = 'serve.sessionPrWatch.actions';
 
 const SETTING_KEYS = {
   'setting:auto-update': 'general.enableAutoUpdate',
@@ -44,6 +45,8 @@ const SETTING_KEYS = {
   'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
   'setting:new-session-model': 'serve.newSessionModel',
   'setting:sub-session-model': 'serve.subSessionModel',
+  'setting:new-session-effort': 'serve.newSessionEffort',
+  'setting:sub-session-effort': 'serve.subSessionEffort',
   'setting:fast-model': 'fastModel',
   'setting:compaction-model': 'compactionModel',
   'setting:advisor-model': 'advisorModel',
@@ -72,6 +75,7 @@ const SETTING_KEYS = {
   'setting:workflow-name-only': 'tools.workflowNameOnly',
   'setting:permission-strategy': 'policy.permissionStrategy',
   'setting:max-sessions': 'serve.maxSessions',
+  'setting:pr-watch-actions': 'serve.sessionPrWatch.actions',
   'setting:model-proposed-goals': 'goals.modelProposed',
   'setting:arena-artifacts': 'agents.arena.preserveArtifacts',
   'setting:worktree-root': 'worktree.root',
@@ -92,20 +96,31 @@ const SETTING_KEYS = {
   'setting:model-availability-tracking':
     'experimental.modelAvailabilityTracking',
   'setting:voice-model': 'voiceModel',
+  'setting:dictation-enabled': 'general.voice.enabled',
+  'setting:dictation-mode': 'general.voice.mode',
+  'setting:dictation-language': 'general.voice.language',
   'setting:image-model': 'imageModel',
   'setting:video-model': 'videoModel',
 } as const;
 
 export const SESSION_RECAP_SETTING_KEY = SETTING_KEYS['setting:session-recap'];
 
+export const DICTATION_SETTINGS: ReadonlySet<string> = new Set([
+  SETTING_KEYS['setting:dictation-enabled'],
+  SETTING_KEYS['setting:dictation-mode'],
+  SETTING_KEYS['setting:dictation-language'],
+]);
+
 const BUILTIN_IDS = [
   'builtin:chat-width',
+  'builtin:chat-noise-mode',
   'builtin:font-size',
   'builtin:appearance',
   'builtin:care-mode',
   'builtin:arrow-key-history',
   'builtin:browser-notifications',
   'builtin:read-aloud',
+  'builtin:markdown-selection-actions',
   'builtin:live-setup',
   'builtin:local-control',
   'builtin:connections',

@@ -959,3 +959,43 @@ it('drops handled comment keys on settlement so mid-round self-replies skip spar
   await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(2));
   await idle();
 });
+
+it('preserves PR reviewer attribution and thread truncation when seeding autofix intent state', async () => {
+  const { input } = await fixture(false);
+  const now = new Date().toISOString();
+  await writePrWatchState(defaultPrWatchDir(), pr, {
+    pr,
+    state: 'open',
+    headSha: 'a'.repeat(40),
+    checks: 'passing',
+    reviewDecision: 'changes_requested',
+    approvedBy: ['alice'],
+    approvedByTotal: 6,
+    changesRequestedBy: ['qwen-code-review-bot'],
+    changesRequestedByTotal: 6,
+    unresolvedReviewThreads: 13,
+    unresolvedReviewThreadsTruncated: true,
+    unresolvedReviewThreadAuthors: [
+      { author: 'qwen-code-review-bot', count: 11 },
+      { author: 'alice', count: 2 },
+    ],
+    unresolvedReviewThreadAuthorsTotal: 6,
+    observedAt: now,
+    detailObservedAt: now,
+    commentsObservedAt: now,
+  });
+  await registerAutofixWatch(input);
+  const intent = await readPrWatchState(`${defaultPrWatchDir()}-autofix`, pr);
+  expect(intent.kind).toBe('state');
+  if (intent.kind !== 'state') throw new Error('expected intent state');
+  expect(intent.state.approvedBy).toEqual(['alice']);
+  expect(intent.state.approvedByTotal).toBe(6);
+  expect(intent.state.changesRequestedBy).toEqual(['qwen-code-review-bot']);
+  expect(intent.state.changesRequestedByTotal).toBe(6);
+  expect(intent.state.unresolvedReviewThreadsTruncated).toBe(true);
+  expect(intent.state.unresolvedReviewThreadAuthors).toEqual([
+    { author: 'qwen-code-review-bot', count: 11 },
+    { author: 'alice', count: 2 },
+  ]);
+  expect(intent.state.unresolvedReviewThreadAuthorsTotal).toBe(6);
+});

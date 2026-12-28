@@ -16,6 +16,7 @@ import { Config } from '../config/config.js';
 import {
   captureReasoningSnapshot,
   getEffectiveReasoning,
+  getGenericEffortOverride,
   resolveReasoningCapabilities,
   validateReasoningCapabilities,
   resolveReasoningForModel,
@@ -75,6 +76,40 @@ function snapshotConfig(
 }
 
 describe('reasoning declarations', () => {
+  it.each([
+    { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
+    { baseUrl: 'https://openrouter.ai/api/v1' },
+    { model: 'deepseek-v4-pro' },
+    { model: 'gpt-5.5' },
+    { model: 'kimi-k3' },
+    { authType: AuthType.QWEN_SUBSCRIPTION },
+    { authType: AuthType.USE_ANTHROPIC },
+  ])('leaves nested disable handling to the adapter for %j', (override) => {
+    const generation = {
+      ...route,
+      ...override,
+      extra_body: { reasoning: { enabled: false } },
+    };
+    const resolved = resolveReasoningCapabilities(generation, {
+      thinking: true,
+      efforts: ['low', 'high'],
+      defaultEffort: 'high',
+      disableField: 'enable_thinking',
+    });
+    expect(resolved).toBeDefined();
+    expect(getGenericEffortOverride(generation, resolved)).toBeUndefined();
+  });
+
+  it('does not interpret a nested disable on undeclared or profile routes', () => {
+    const generation = {
+      ...route,
+      extra_body: { reasoning: { enabled: false } },
+    };
+    const profile = validateReasoningCapabilities(route, declaration);
+    expect(getGenericEffortOverride(generation, undefined)).toBeUndefined();
+    expect(getGenericEffortOverride(generation, profile)).toBeUndefined();
+  });
+
   it('clamps a saved subscription effort to the advertised levels and preserves thinking off', () => {
     const generation: ContentGeneratorConfig = {
       model: 'server-model',
@@ -925,17 +960,108 @@ describe('prompt reasoning snapshots', () => {
     const invalid = model('invalid');
     invalid.capabilities = { reasoning: { ...declaration, efforts: ['low'] } };
     const config = Object.create(Config.prototype) as Config;
-    Object.assign(config, { getAllConfiguredModels: () => [invalid, model()] });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    Object.assign(config, {
+      getAllConfiguredModels: () => [invalid, model()],
+    });
     const generation = {
       ...route,
       reasoningSnapshot: config.getReasoningSnapshot(),
     };
+    config.getReasoningSnapshot();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('Model "invalid" capabilities.reasoning'),
+    );
+    warn.mockRestore();
     expect(
       resolveReasoningForModel(config, generation, 'invalid'),
     ).toBeUndefined();
     expect(resolveReasoningForModel(config, generation)).toMatchObject({
       defaultEffort: 'medium',
     });
+  });
+
+  it('rejects invalid legacy tiers on reload and keeps the previous snapshot', () => {
+    const { config, generation } = snapshotConfig([model()]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const error = config.stageReasoningOverrides({
+      openai: [
+        {
+          id: 'alias',
+          baseUrl: route.baseUrl,
+          capabilities: {
+            reasoning: {
+              thinking: true,
+              disableField: 'enable_thinking',
+              efforts: [],
+              defaultEffort: 'high',
+            },
+          },
+        },
+      ],
+    });
+    expect(error).toContain('Model "alias"');
+    expect(error).toContain('capabilities.reasoning');
+    expect(warn).toHaveBeenCalledWith(error);
+    warn.mockRestore();
+    expect(config.applyReasoningOverrides()).toBe(false);
+    expect(resolveReasoningForModel(config, generation)).toMatchObject({
+      defaultEffort: 'medium',
+    });
+  });
+
+  it('keeps invalid rows isolated across prompts and reloads', () => {
+    const bad = model('other');
+    bad.capabilities = {
+      reasoning: {
+        thinking: true,
+        disableField: 'enable_thinking',
+        efforts: [],
+      },
+    };
+    const { config, generation } = snapshotConfig([model(), bad]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      Object.assign(config, { reasoningSnapshot: undefined });
+      generation.reasoningSnapshot = config.getReasoningSnapshot();
+      expect(config.applyReasoningOverrides()).toBe(false);
+      expect(config.applyReasoningOverrides()).toBe(false);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(
+        config.stageReasoningOverrides({
+          openai: [model('alias', 'low'), bad],
+        }),
+      ).toContain('other');
+      expect(config.applyReasoningOverrides()).toBe(true);
+      expect(resolveReasoningForModel(config, generation)).toMatchObject({
+        defaultEffort: 'low',
+      });
+      expect(
+        resolveReasoningForModel(config, generation, 'other'),
+      ).toBeUndefined();
+      expect(config.applyReasoningOverrides()).toBe(false);
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('discards an explicit route marker when the effective endpoint changes', () => {
+    const baseUrl = 'https://two.example/v1';
+    const { generation } = snapshotConfig([
+      model(),
+      { ...model('alias', 'high'), baseUrl, registryBaseUrl: baseUrl },
+    ]);
+    expect(
+      resolveReasoningForModel(undefined, { ...generation, baseUrl }),
+    ).toMatchObject({ defaultEffort: 'high' });
+    expect(
+      resolveReasoningForModel(undefined, {
+        ...generation,
+        baseUrl: 'https://unknown.example/v1',
+      }),
+    ).toBeUndefined();
   });
 
   it('uses the captured capability for existing DashScope override controls', () => {

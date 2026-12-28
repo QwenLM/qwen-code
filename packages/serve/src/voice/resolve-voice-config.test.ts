@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   loadSettings: vi.fn(),
+  readSettingsSnapshot: vi.fn(),
   getAuthTypeFromEnv: vi.fn(),
   resolveCliGenerationConfig: vi.fn(),
   resolveVoiceTranscriptionConfig: vi.fn(),
@@ -18,6 +19,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mocks.loadSettings,
+  readSettingsSnapshot: mocks.readSettingsSnapshot,
 }));
 
 vi.mock('../support/utils/modelConfigUtils.js', () => ({
@@ -44,7 +46,7 @@ describe('loadDaemonVoiceContext', () => {
   });
 
   it('uses the resolved API auth type instead of the raw OpenAI selection', async () => {
-    mocks.loadSettings.mockReturnValue({
+    mocks.readSettingsSnapshot.mockReturnValue({
       merged: { voiceModel: 'qwen3-asr-flash', modelProviders: {} },
     });
     mocks.getAuthTypeFromEnv.mockReturnValue(AuthType.USE_OPENAI);
@@ -71,7 +73,7 @@ describe('loadDaemonVoiceContext', () => {
       OPENAI_API_KEY: 'runtime-openai-key',
     };
     process.env['DASHSCOPE_API_KEY'] = 'process-key';
-    mocks.loadSettings.mockReturnValue({
+    mocks.readSettingsSnapshot.mockReturnValue({
       merged: {
         voiceModel: 'qwen3-asr-flash',
         modelProviders: {},
@@ -110,19 +112,19 @@ describe('loadDaemonVoiceContext', () => {
         voiceModel: 'qwen3-asr-flash',
       }),
     );
-    expect(mocks.loadSettings).toHaveBeenCalledWith('/work/voice', {
-      skipLoadEnvironment: true,
-      skipWorkspaceSettings: false,
+    expect(mocks.readSettingsSnapshot).toHaveBeenCalledWith('/work/voice', {
+      environment: injectedEnv,
       workspaceTrusted: true,
-      preserveInvalidWorkspaceSettings: true,
+      tolerateUnsupportedVersion: true,
     });
+    expect(mocks.loadSettings).not.toHaveBeenCalled();
   });
 
   it('resolves providerProtocol-mapped custom provider groups for voice', async () => {
     // Managed deployments can place a gateway under a custom provider-group
     // id; the daemon's ModelsConfig must thread providerProtocol through so
     // the voice resolver sees the same configured models the CLI would.
-    mocks.loadSettings.mockReturnValue({
+    mocks.readSettingsSnapshot.mockReturnValue({
       merged: {
         voiceModel: 'qwen3-asr-flash',
         modelProviders: {
@@ -157,7 +159,7 @@ describe('loadDaemonVoiceContext', () => {
   });
 
   it('skips workspace settings when the runtime is untrusted', async () => {
-    mocks.loadSettings.mockReturnValue({
+    mocks.readSettingsSnapshot.mockReturnValue({
       merged: {
         voiceModel: 'qwen3-asr-flash',
         modelProviders: {},
@@ -178,11 +180,11 @@ describe('loadDaemonVoiceContext', () => {
       workspaceTrusted: false,
     });
 
-    expect(mocks.loadSettings).toHaveBeenCalledWith('/work/voice', {
-      skipLoadEnvironment: true,
-      skipWorkspaceSettings: true,
+    expect(mocks.readSettingsSnapshot).toHaveBeenCalledWith('/work/voice', {
+      environment: {},
       workspaceTrusted: false,
-      preserveInvalidWorkspaceSettings: true,
+      tolerateUnsupportedVersion: true,
     });
+    expect(mocks.loadSettings).not.toHaveBeenCalled();
   });
 });

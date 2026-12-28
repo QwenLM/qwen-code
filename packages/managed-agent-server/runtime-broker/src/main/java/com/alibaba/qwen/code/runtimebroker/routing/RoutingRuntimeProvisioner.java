@@ -161,13 +161,18 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public CompletionStage<Boolean> isTerminated(RuntimeBindingRecord binding) {
+        return provider(binding.getRequest()).isTerminated(binding);
+    }
+
+    @Override
     public CompletionStage<Void> recoverResources(RuntimeBindingRecord binding) {
         return provider(binding.getRequest()).recoverResources(binding);
     }
 
     @Override
     public CompletionStage<Void> confirm(RuntimeProvisionRequest request, RuntimeLease lease) {
-        return provider(request).confirm(request, lease);
+        return provider(request).confirm(request, lease).thenRun(() -> remember(request, lease));
     }
 
     @Override

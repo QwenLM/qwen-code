@@ -221,6 +221,13 @@ describe.skipIf(process.platform === 'win32')(
       expect(first.runtimeVersion).toBe('0.30.9');
       expect(first.protocolVersion).toBe(1);
       expect(first.serverSha256).toBe(digest);
+      expect(first.requiresIsolatedDatabase).toBeUndefined();
+      const explicit = await resolveManagedLocalRuntime(
+        cliEntry,
+        path.dirname(first.serverJar),
+        { bundledManifest: { ...pinnedManifest, serverSha256: null } },
+      );
+      expect(explicit.requiresIsolatedDatabase).toBe(true);
       expect(first.serverJar).toBe(
         path.join(
           directory,
@@ -307,6 +314,7 @@ describe.skipIf(process.platform === 'win32')(
       });
       expect(resolved.runtimeVersion).toBe('0.30.9');
       expect(resolved.protocolVersion).toBe(1);
+      expect(resolved.source).toBe('fallback');
       expect(resolved.serverJar).toBe(path.join(expectedDir, 'server.jar'));
       expect(resolved.serverSha256).toBe(sha256(jarNew));
       expect(resolved.fallbackFrom).toMatchObject({
@@ -354,6 +362,7 @@ describe.skipIf(process.platform === 'win32')(
         },
       });
       expect(resolved.runtimeVersion).toBe('0.30.8');
+      expect(resolved.source).toBe('fallback');
       expect(resolved.serverJar).toBe(path.join(goodDir, 'server.jar'));
       expect(resolved.fallbackFrom?.reason).toBe('network');
     });

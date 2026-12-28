@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { hash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { Content, Part } from '@google/genai';
@@ -41,6 +42,7 @@ import {
 import { runWithInvocationContext } from '../utils/invocation-context.js';
 import type { PermissionMode, StopHookOutput } from '../hooks/types.js';
 import { approvalModeToPermissionMode } from '../hooks/permission-mode.js';
+import { resolveInteractionMode } from '../core/prompts.js';
 import { applySubagentStartHook } from './subagent-start-hook.js';
 import {
   appendStopHookBlockingCapWarning,
@@ -177,6 +179,7 @@ function subagentWillHaveSkillTool(
 
 interface TranscriptRecovery {
   history: Content[];
+  ruleReminders: string[];
   initialPrompt?: string;
   lastStableUuid: string | null;
   forkBootstrap?: {
@@ -342,6 +345,27 @@ function coalesceAdjacentUserHistory(messages: Content[]): Content[] {
   return result;
 }
 
+function retainedRuleReminders(record: ChatRecord): string[] {
+  const digest = record.toolCallResult?.ruleReminderDigest;
+  if (record.type !== 'tool_result' || !digest) return [];
+
+  // A tool may print reminder tags itself, or a later budget pass may have
+  // dropped the appended reminder. Only trust the exact envelope we sent.
+  for (const part of record.message?.parts ?? []) {
+    const output = part.functionResponse?.response?.['output'];
+    if (typeof output !== 'string') continue;
+    const open = '<system-reminder>';
+    const close = '</system-reminder>';
+    for (const block of output.split(open).slice(1)) {
+      const end = block.indexOf(close);
+      if (end < 0) continue;
+      const envelope = open + block.slice(0, end + close.length);
+      if (hash('sha256', envelope) === digest) return [envelope];
+    }
+  }
+  return [];
+}
+
 function recoverTranscript(records: ChatRecord[]): TranscriptRecovery {
   const chain = reconstructHistory(records);
   const filtered = chain.filter((record) => !isWhitespaceOnlyAssistant(record));
@@ -389,6 +413,7 @@ function recoverTranscript(records: ChatRecord[]): TranscriptRecovery {
       : null;
 
   return {
+    ruleReminders: nonSystemStableRecords.flatMap(retainedRuleReminders),
     history: coalesceAdjacentUserHistory(
       nonSystemStableRecords
         .map((record) => record.message)
@@ -979,14 +1004,18 @@ export class BackgroundAgentResumeService {
         this.config.getApprovalMode() as ApprovalModeValue,
         'default',
       );
-      const resolvedApprovalMode = reconcileResumedApprovalMode(
-        normalizeApprovalMode(
-          meta.resolvedApprovalMode ?? meta.persistedCliFlags?.approvalMode,
-          parentApprovalMode,
-        ),
-        parentApprovalMode,
-        this.config.isTrustedFolder(),
-      );
+      const resolvedApprovalMode =
+        resolveInteractionMode(this.config) === 'headless'
+          ? parentApprovalMode
+          : reconcileResumedApprovalMode(
+              normalizeApprovalMode(
+                meta.resolvedApprovalMode ??
+                  meta.persistedCliFlags?.approvalMode,
+                parentApprovalMode,
+              ),
+              parentApprovalMode,
+              this.config.isTrustedFolder(),
+            );
       // Always wrap, even when the resolved approval mode matches the
       // parent's. The wrapper rebuilds the tool registry on the
       // override Config so bound `EditTool` / `WriteFileTool` /
@@ -1107,6 +1136,9 @@ export class BackgroundAgentResumeService {
           .getSubagentManager()
           .createAgentHeadless(resumeSubagentConfig, activeAgentConfig, {
             eventEmitter: bgEventEmitter,
+            ...(recovery.ruleReminders.length && {
+              ruleReminders: recovery.ruleReminders,
+            }),
             taskName: meta.description,
             subagentId: meta.agentId,
             promptConfigOverrides: {
@@ -1759,6 +1791,10 @@ export class BackgroundAgentResumeService {
       ...latest,
       isBackgrounded: true,
       status: 'paused',
+      // A completed agent starts a new instruction. Let register() take
+      // the caller's chain, keeping the old one only for interrupted work.
+      todoWorkChainId:
+        latest.status === 'completed' ? undefined : latest.todoWorkChainId,
       abortController: new AbortController(),
       endTime: undefined,
       result: undefined,

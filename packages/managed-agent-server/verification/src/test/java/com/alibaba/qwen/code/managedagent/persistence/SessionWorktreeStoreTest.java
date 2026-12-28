@@ -77,7 +77,7 @@ class SessionWorktreeStoreTest {
                 .withBean(WorkspaceStorageGuard.class, () -> org.mockito.Mockito.mock(WorkspaceStorageGuard.class))
                 .withBean(JdbcSshWorkspaceStore.class, () -> org.mockito.Mockito.mock(JdbcSshWorkspaceStore.class))
                 .withBean(ManagedAgentProperties.class, ManagedAgentProperties::new)
-                .withBean(WorktreeFiles.class, LocalWorktreeFiles::new)
+                .withBean(WorktreeFiles.class, () -> new LocalWorktreeFiles())
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context.getBean(JdbcSessionWorktreeStore.class).describe("tenant", "missing")).isNull();
@@ -285,7 +285,7 @@ class SessionWorktreeStoreTest {
         assertThat(store.list("tenant", "actor", workspace)).isEmpty();
     }
 
-    private static void git(Path directory, String... arguments) throws Exception {
+    static void git(Path directory, String... arguments) throws Exception {
         var command = new java.util.ArrayList<>(List.of("git", "-C", directory.toString(), "-c", "user.name=Test",
                 "-c", "user.email=test@example.invalid", "-c", "core.hooksPath=/dev/null"));
         command.addAll(List.of(arguments));

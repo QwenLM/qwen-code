@@ -7,6 +7,7 @@
 import {
   Fragment,
   useCallback,
+  useLayoutEffect,
   useMemo,
   useRef,
   useSyncExternalStore,
@@ -20,7 +21,10 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { getShadowAwareActiveElement } from '../../utils/dom';
+import { findScrollContainer } from './use-sidebar-order-freeze';
 import { RunningRingIcon } from './SessionStatusIcon';
+import styles from './WebShellSidebar.module.css';
 import {
   getSessionCatalogStore,
   isSessionCatalogDeleted,
@@ -29,6 +33,7 @@ import {
 } from '../../session-catalog/session-catalog-store';
 import {
   countSessionTreeRoots,
+  findSessionTreeRootIndex,
   sliceSessionTreeRows,
   type SessionTreeChildStatus,
   type SessionTreeRenderOptions,
@@ -135,10 +140,8 @@ export interface SessionTreeToggleButtonProps {
 }
 
 /**
- * Inline parent-row toggle pill showing the derived-session count, an optional
- * collapsed child-status indicator, and the expand/collapse chevron. Keeping
- * the control after the title preserves left-edge alignment across all
- * top-level sessions.
+ * The chevron and count share one keyboard stop even when the chevron
+ * occupies the leading gutter in compact rows.
  */
 export function SessionTreeToggleButton({
   tree,
@@ -148,10 +151,12 @@ export function SessionTreeToggleButton({
   const { t } = useI18n();
   if (!tree || tree.childCount <= 0) return null;
   const collapsedStatus = !tree.expanded ? tree.childStatus : null;
+  const statusCount =
+    collapsedStatus && tree.childCount > 1 ? tree.childStatusCount : undefined;
   const statusText = sessionTreeChildStatusLabel(collapsedStatus, t);
   const countLabel = t('sidebar.subSessions', { count: tree.childCount });
   const accessibleLabel = statusText
-    ? `${countLabel} · ${statusText}`
+    ? `${countLabel} · ${statusText}${statusCount ? `: ${statusCount}` : ''}`
     : countLabel;
   return (
     <button
@@ -181,17 +186,131 @@ export function SessionTreeToggleButton({
           {collapsedStatus === 'running' ? <RunningRingIcon /> : null}
         </span>
       ) : null}
-      <span aria-hidden="true">{tree.childCount}</span>
-      {tree.expanded ? (
-        <ChevronDownIcon size={11} strokeWidth={2} aria-hidden="true" />
-      ) : (
-        <ChevronRightIcon
-          size={11}
-          strokeWidth={2}
-          className="rtl:-scale-x-100"
-          aria-hidden="true"
-        />
-      )}
+      <span aria-hidden="true">
+        {statusCount ? `${statusCount}/` : ''}
+        {tree.childCount}
+      </span>
+      <span className={styles.sessionTreeChevron} aria-hidden="true">
+        {tree.expanded ? (
+          <ChevronDownIcon size={11} />
+        ) : (
+          <ChevronRightIcon size={11} className="rtl:-scale-x-100" />
+        )}
+      </span>
+    </button>
+  );
+}
+
+function measureDisclosureInScroller(
+  element: HTMLElement,
+  scroller: HTMLElement,
+  stickyHeight: number,
+): { visible: boolean; contentTop: number } | null {
+  const elementRect = element.getBoundingClientRect();
+  const scrollerRect = scroller.getBoundingClientRect();
+  if (elementRect.height <= 0 || scrollerRect.height <= 0) return null;
+  return {
+    visible:
+      elementRect.top >= scrollerRect.top + stickyHeight &&
+      elementRect.top < scrollerRect.bottom,
+    contentTop: elementRect.top - scrollerRect.top + scroller.scrollTop,
+  };
+}
+
+function SessionChildDisclosure({
+  disclosure,
+  onToggle,
+  onUnmount,
+  onFocus,
+  onBlur,
+}: {
+  disclosure: NonNullable<SessionTreeRow['disclosure']>;
+  onToggle: (parentId: string) => void;
+  onUnmount: (parentId: string) => void;
+  onFocus: (parentId: string, element: HTMLElement) => void;
+  onBlur: () => void;
+}) {
+  const { t } = useI18n();
+  const { hidden, parentId, status, count } = disclosure;
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const toggleRequestedRef = useRef(false);
+  const scrollStateRef = useRef<{
+    top: number;
+    visible: boolean | null;
+    contentTop: number | null;
+  } | null>(null);
+  useLayoutEffect(() => () => onUnmount(parentId), [onUnmount, parentId]);
+  useLayoutEffect(() => {
+    const button = buttonRef.current;
+    const toggled = toggleRequestedRef.current;
+    toggleRequestedRef.current = false;
+    if (!button) return;
+    if (getShadowAwareActiveElement(button) !== button) {
+      scrollStateRef.current = null;
+      return;
+    }
+    const scroller = findScrollContainer(button);
+    // The primary list is a sibling of its workspace section. Other lists
+    // live inside their section, including Live and remote workspaces.
+    const stickyHeight =
+      button
+        .closest('[data-sidebar-workspace], [data-web-shell-workspace-section]')
+        ?.querySelector('[data-web-shell-workspace-header-sticky]')
+        ?.getBoundingClientRect().height ?? 0;
+    const measured = scroller
+      ? measureDisclosureInScroller(button, scroller, stickyHeight)
+      : null;
+    const top = scroller?.scrollTop ?? 0;
+    const visible = measured ? measured.visible : null;
+    const contentTop = measured ? measured.contentTop : null;
+    const previous = scrollStateRef.current;
+    const scrollDelta = previous ? top - previous.top : 0;
+    const contentDelta =
+      previous?.contentTop != null && contentTop != null
+        ? contentTop - previous.contentTop
+        : null;
+    const layoutPush =
+      previous?.visible === true &&
+      visible === false &&
+      (previous.top === top ||
+        (contentDelta !== null &&
+          contentDelta !== 0 &&
+          Math.sign(contentDelta) === Math.sign(scrollDelta) &&
+          Math.abs(contentDelta) > Math.abs(scrollDelta)));
+    scrollStateRef.current = { top, visible, contentTop };
+    if (!toggled && !layoutPush) return;
+    // Leave room for the 2px focus outline and its 2px offset.
+    button.style.scrollMarginBlockStart = stickyHeight
+      ? `${stickyHeight + 4}px`
+      : '';
+    button.scrollIntoView?.({ block: 'nearest' });
+    if (scroller) {
+      const after = measureDisclosureInScroller(button, scroller, stickyHeight);
+      scrollStateRef.current = {
+        top: scroller.scrollTop,
+        visible: after ? after.visible : null,
+        contentTop: after ? after.contentTop : null,
+      };
+    }
+  });
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      className={styles.showAllSessions}
+      data-web-shell-child-preview=""
+      aria-expanded={!hidden}
+      onFocus={(event) => onFocus(parentId, event.currentTarget)}
+      onBlur={onBlur}
+      onClick={() => {
+        toggleRequestedRef.current = true;
+        onToggle(parentId);
+      }}
+    >
+      {hidden
+        ? t('sidebar.showMoreSessions', { count: hidden })
+        : t('sidebar.collapse')}
+      {status && ` · ${sessionTreeChildStatusLabel(status, t)}: ${count}`}
     </button>
   );
 }
@@ -567,7 +686,6 @@ export function buildSessionStackDetails(options: {
   stack: SessionStackInfo | undefined;
   session: DaemonSessionSummary;
   workspaceCwd: string | undefined;
-  knownSessions: readonly DaemonSessionSummary[];
   untitledLabel: string;
   readOnly: boolean;
   canOpenWorkspace: (workspaceCwd: string) => boolean;
@@ -579,22 +697,16 @@ export function buildSessionStackDetails(options: {
 }): SessionStackDetails | undefined {
   const { stack, session } = options;
   if (!stack || stack.stackSize < 2) return undefined;
-  const byId = new Map(
-    options.knownSessions.map((candidate) => [candidate.sessionId, candidate]),
-  );
-  const entries = stack.stackChain.map((sessionId) => {
-    const member = byId.get(sessionId);
+  const entries = stack.stackMembers.map((member) => {
+    const { sessionId } = member;
     const current = sessionId === session.sessionId;
-    const label = member
-      ? sessionStackEntryLabel(member, options.untitledLabel)
-      : sessionId.slice(0, 8);
-    const targetCwd = member?.workspaceCwd || options.workspaceCwd;
+    const label = sessionStackEntryLabel(member, options.untitledLabel);
+    const targetCwd = member.workspaceCwd || options.workspaceCwd;
     const openable =
       !options.readOnly &&
       !current &&
-      Boolean(member) &&
-      Boolean(targetCwd) &&
-      options.canOpenWorkspace(targetCwd!);
+      targetCwd &&
+      options.canOpenWorkspace(targetCwd);
     return {
       sessionId,
       label,
@@ -602,11 +714,7 @@ export function buildSessionStackDetails(options: {
       ...(openable
         ? {
             onOpen: () =>
-              options.onOpenSession(
-                sessionId,
-                targetCwd,
-                member?.artifactCount,
-              ),
+              options.onOpenSession(sessionId, targetCwd, member.artifactCount),
           }
         : {}),
     };
@@ -615,7 +723,6 @@ export function buildSessionStackDetails(options: {
 }
 
 export function useSessionStackDetails(options: {
-  knownSessions: readonly DaemonSessionSummary[];
   untitledLabel: string;
   resolveWorkspaceScope: (session: DaemonSessionSummary) => {
     kind: ParentWorkspaceScopeKind;
@@ -628,7 +735,6 @@ export function useSessionStackDetails(options: {
   ) => void;
 }) {
   const {
-    knownSessions,
     untitledLabel,
     resolveWorkspaceScope,
     lockedWorkspaceCwd,
@@ -645,7 +751,6 @@ export function useSessionStackDetails(options: {
         stack,
         session,
         workspaceCwd: cwd,
-        knownSessions,
         untitledLabel,
         readOnly,
         canOpenWorkspace: (targetCwd) =>
@@ -658,13 +763,7 @@ export function useSessionStackDetails(options: {
           }),
         onOpenSession,
       }),
-    [
-      knownSessions,
-      lockedWorkspaceCwd,
-      onOpenSession,
-      resolveWorkspaceScope,
-      untitledLabel,
-    ],
+    [lockedWorkspaceCwd, onOpenSession, resolveWorkspaceScope, untitledLabel],
   );
 }
 
@@ -675,7 +774,10 @@ export function useSessionStackDetails(options: {
  */
 export function useSidebarSessionTree(options: {
   storageId: string;
+  editingSessionId?: string;
+  isTouchActions?: boolean;
   sessions: readonly DaemonSessionSummary[];
+  stackPageSessions?: readonly DaemonSessionSummary[];
   connection: { sessionId?: string; workspaceCwd?: string };
   primaryWorkspaceCwd: string | undefined;
   isSessionUnread: (session: DaemonSessionSummary) => boolean;
@@ -694,7 +796,10 @@ export function useSidebarSessionTree(options: {
   );
   const tree = useSessionTree(storageId, sessions, false, {
     activeSessionId: primaryActiveSessionId,
+    editingSessionId: options.editingSessionId,
+    isTouchActions: options.isTouchActions,
     isSessionUnread,
+    stackPageSessions: options.stackPageSessions,
   });
   const activeSessionIdFor = useCallback(
     (cwd: string | undefined) =>
@@ -851,12 +956,55 @@ export function buildSessionTreeSection<Extra = undefined>(
     limit?: number,
     getExtra?: (row: SessionTreeRow) => Extra,
   ) =>
-    (limit === undefined ? rows : sliceSessionTreeRows(rows, limit)).map(
-      (row) => (
-        <Fragment key={row.session.sessionId}>
-          {renderRow(row, sessionTree.renderOptions(row), getExtra?.(row))}
-        </Fragment>
-      ),
+    renderSessionTreeRows(
+      sessionTree,
+      limit === undefined ? rows : sliceSessionTreeRows(rows, limit),
+      (row, tree) => renderRow(row, tree, getExtra?.(row)),
     );
-  return { rows, rootCount, renderNodes };
+  const focusedRootIndex = [
+    sessionTree.focusedChildSessionId,
+    sessionTree.focusedDisclosureParentId,
+    sessionTree.menuAnchorSessionId,
+  ].reduce(
+    (maxIndex, sessionId) =>
+      sessionId
+        ? Math.max(
+            maxIndex,
+            findSessionTreeRootIndex(
+              rows,
+              (session) => session.sessionId === sessionId,
+            ),
+          )
+        : maxIndex,
+    -1,
+  );
+  return { rows, rootCount, focusedRootIndex, renderNodes };
+}
+
+export function renderSessionTreeRows(
+  sessionTree: SessionTreeControllers,
+  rows: readonly SessionTreeRow[],
+  renderRow: (row: SessionTreeRow, tree: SessionTreeRenderOptions) => ReactNode,
+) {
+  const nodes: ReactNode[] = [];
+  for (const row of rows) {
+    nodes.push(
+      <Fragment key={row.session.sessionId}>
+        {renderRow(row, sessionTree.renderOptions(row))}
+      </Fragment>,
+    );
+    // Keep focus on the same button when the last visible sibling changes.
+    if (row.disclosure)
+      nodes.push(
+        <SessionChildDisclosure
+          key={`more:${row.disclosure.parentId}`}
+          disclosure={row.disclosure}
+          onToggle={sessionTree.toggleAll}
+          onUnmount={sessionTree.clearShowAll}
+          onFocus={sessionTree.focusDisclosure}
+          onBlur={sessionTree.blurDisclosure}
+        />,
+      );
+  }
+  return nodes;
 }

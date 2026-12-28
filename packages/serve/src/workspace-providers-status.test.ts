@@ -218,6 +218,37 @@ describe('createWorkspaceProvidersStatusProvider', () => {
     },
   );
 
+  it('does not restore a model default after an unsupported selection was dropped', async () => {
+    await writeUserSettings({
+      $version: 4,
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'alias', reasoningEffort: 'max' },
+      modelProviders: {
+        openai: [
+          {
+            id: 'alias',
+            baseUrl: 'https://example.test/v1',
+            capabilities: {
+              reasoning: {
+                thinking: true,
+                disableField: 'enable_thinking',
+                efforts: ['low', 'high'],
+                defaultEffort: 'high',
+              },
+            },
+          },
+        ],
+      },
+    });
+    const row = listWorkspacePreferenceModels(
+      workspace,
+      loadSettings(workspace, { skipLoadEnvironment: true }),
+      { OPENAI_API_KEY: 'test' },
+    ).find((row) => row.isCurrent);
+    expect(row?.resolveReasoning(undefined, 'max')).toEqual({ enabled: true });
+    expect(row?.resolveReasoning(undefined, undefined)?.effort).toBe('high');
+  });
+
   it('filters preference rows to the enforced authentication type', async () => {
     await writeUserSettings({
       $version: 4,

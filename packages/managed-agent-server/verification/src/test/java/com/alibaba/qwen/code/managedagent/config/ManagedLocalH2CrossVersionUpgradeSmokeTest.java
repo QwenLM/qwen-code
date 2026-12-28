@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -106,22 +107,79 @@ class ManagedLocalH2CrossVersionUpgradeSmokeTest {
         JdbcTemplate jdbc = new JdbcTemplate(source);
         assertHistoricalRowsIntact(jdbc, allMigrations.getFirst().normalizedVersion());
 
-        // Booting an older distribution shipping only V1..V(N-1) against a VN catalog must fail closed.
+        int lastIncompatibleIndex = lastIncompatibleMigrationIndex(allMigrations);
+        if (lastIncompatibleIndex < allMigrations.size() - 1) {
+            // Trailing V<n>__compat_* migrations allow an older distribution before the tail to
+            // start without migrating or altering schema history.
+            List<ManagedSchema.MigrationScript> compatibleOlderPrefix =
+                    allMigrations.subList(0, lastIncompatibleIndex + 1);
+            var historyBeforeCompatibleDowngrade = schemaHistory(jdbc);
+            Path compatibleDir =
+                    writePrefixMigrations(
+                            tempDir.resolve("compatible-older-prefix"), compatibleOlderPrefix);
+            Flyway compatibleFlyway =
+                    Flyway.configure()
+                            .dataSource(source)
+                            .locations("filesystem:" + compatibleDir.toAbsolutePath())
+                            .load();
+            new ManagedSchemaConfiguration()
+                    .freshManagedSchema(source, compatibleOlderPrefix)
+                    .migrate(compatibleFlyway);
+            assertThat(schemaHistory(jdbc)).isEqualTo(historyBeforeCompatibleDowngrade);
+            assertHistoricalRowsIntact(jdbc, allMigrations.getFirst().normalizedVersion());
+        }
+
+        // Booting an older distribution behind an unmarked migration must fail closed.
+        assertThat(lastIncompatibleIndex).isPositive();
         List<ManagedSchema.MigrationScript> olderPrefix =
-                allMigrations.subList(0, allMigrations.size() - 1);
+                allMigrations.subList(0, lastIncompatibleIndex);
         Path olderDir = writePrefixMigrations(tempDir.resolve("older-prefix"), olderPrefix);
         Flyway olderFlyway =
                 Flyway.configure()
                         .dataSource(source)
                         .locations("filesystem:" + olderDir.toAbsolutePath())
                         .load();
+        String refusedVersion = allMigrations.get(lastIncompatibleIndex).normalizedVersion();
         assertThatThrownBy(
                         () ->
                                 new ManagedSchemaConfiguration()
                                         .freshManagedSchema(source, olderPrefix)
                                         .migrate(olderFlyway))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("newer than or unsupported");
+                .hasMessageContaining(
+                        "Database schema version "
+                                + refusedVersion
+                                + " is newer than or unsupported");
+    }
+
+    private static int lastIncompatibleMigrationIndex(
+            List<ManagedSchema.MigrationScript> migrations) {
+        for (int index = migrations.size() - 1; index >= 0; index--) {
+            if (!isCompatibleMigration(migrations.get(index))) {
+                return index;
+            }
+        }
+        throw new IllegalStateException("Expected at least one non-compatible baseline migration");
+    }
+
+    private static boolean isCompatibleMigration(ManagedSchema.MigrationScript script) {
+        String fileName = script.fileName();
+        int separator = fileName.indexOf("__");
+        if (separator < 0) {
+            return false;
+        }
+        int dot = fileName.lastIndexOf('.');
+        String rawDescription =
+                dot > separator + 2
+                        ? fileName.substring(separator + 2, dot)
+                        : fileName.substring(separator + 2);
+        return rawDescription.replace('_', ' ').trim().startsWith("compat ");
+    }
+
+    private static List<Map<String, Object>> schemaHistory(JdbcTemplate jdbc) {
+        return jdbc.queryForList(
+                "SELECT installed_rank, version, type, success FROM flyway_schema_history"
+                        + " ORDER BY installed_rank");
     }
 
     private static Path prepareLocalDataDir(Path dataDir) throws Exception {

@@ -1676,6 +1676,28 @@ describe('OpenTuiEffortDialog', () => {
     return { setValue, setReasoningEffort, notify };
   }
 
+  it('ignores Enter and lets Escape close an empty effort list', () => {
+    const setValue = vi.fn();
+    const onClose = vi.fn();
+    const config = {
+      getModel: () => 'qwen3.6-plus',
+      getAuthType: () => 'openai',
+    } as unknown as Config;
+    render(
+      <OpenTuiEffortDialog
+        config={config}
+        settings={{ setValue } as unknown as LoadedSettings}
+        onClose={onClose}
+        notify={vi.fn()}
+      />,
+    );
+    press('return');
+    expect(setValue).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    press('escape');
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it('lists only the tiers the resolved model exposes, with ink labels', () => {
     renderEffortDialog(undefined);
 
@@ -1773,6 +1795,52 @@ describe('OpenTuiEffortDialog', () => {
     expect(queryRow('high — ')).not.toBeNull();
     press('return');
     expect(harness.setReasoningEffort).toHaveBeenCalledWith('high');
+  });
+
+  it('reports thinking remains off when policy disables reasoning', () => {
+    const route = 'openai/deepseek-v4-pro#policy';
+    const notify = vi.fn();
+    const setValue = vi.fn();
+    const setReasoningEffort = vi.fn();
+    const config = {
+      getModel: () => 'deepseek-v4-pro',
+      getAuthType: () => 'openai',
+      getModelPreferenceKey: () => route,
+      getReasoningEffort: () => undefined,
+      setReasoningEffort,
+      getResolvedModelConfig: () => ({
+        capabilities: { reasoning: { ...capability } },
+      }),
+    } as unknown as Config;
+    const settings = {
+      isTrusted: true,
+      user: { settings: {} },
+      workspace: { settings: {} },
+      merged: {},
+      system: {
+        settings: {
+          model: {
+            preferences: { [route]: { reasoning: { enabled: false } } },
+          },
+        },
+      },
+      setValue,
+    } as unknown as LoadedSettings;
+    render(
+      <OpenTuiEffortDialog
+        config={config}
+        settings={settings}
+        onClose={vi.fn()}
+        notify={notify}
+      />,
+    );
+
+    press('return');
+
+    expect(setReasoningEffort).toHaveBeenCalledWith('high');
+    expect(setValue).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify.mock.calls[0]?.[0]).toContain('Thinking is still off');
   });
 });
 

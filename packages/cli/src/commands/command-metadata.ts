@@ -11,6 +11,11 @@ export const commandMetadata = {
     command: 'mcp',
     describe: 'Manage MCP servers',
   },
+  backup: {
+    command: 'backup',
+    describe:
+      'Back up and restore Qwen data or offline Managed H2 using a directory or OSS',
+  },
   memory: {
     command: 'memory',
     describe: 'Preview and import external memories',
@@ -56,5 +61,9 @@ export const commandMetadata = {
     command: 'sandbox [cmd...]',
     describe:
       'Inspect tool confinement, verify it, or run one confined command',
+  },
+  worker: {
+    command: 'worker <command>',
+    describe: 'Connect this machine as a Personal NAT Worker',
   },
 } as const;

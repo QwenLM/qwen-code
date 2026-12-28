@@ -93,7 +93,7 @@ public class JdbcExtensionPackageRepository implements ExtensionPackageRepositor
                     boolean published = "PUBLISHED".equals(binding.state());
                     if ((published || !binding.listed()) && source.equals(binding.source())
                             && manifest.equals(binding.manifest()) && digest.equals(binding.digest())
-                            && binding.metadata() != null && skill.equals(decode(binding.metadata(), StandaloneSkill.class))) {
+                            && Objects.equals(skill, binding.metadata() == null ? null : decode(binding.metadata(), StandaloneSkill.class))) {
                         String state = published ? "settled" : "pending";
                         insertOperation(tenant, actor, workspace, operationId, id, "publish", binding.revision(), digest, requestDigest, state);
                         return new Operation(operationId, id, "publish", state, binding.revision(), digest);

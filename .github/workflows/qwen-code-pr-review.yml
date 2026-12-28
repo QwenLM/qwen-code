@@ -11,6 +11,10 @@ on:
         required: false
       REVIEW_OPENAI_BASE_URL:
         required: false
+      QWEN_OPENAI_POOL_JSON:
+        required: false
+      HZ15_OPENAI_PROXY_TOKEN:
+        required: false
   issue_comment:
     types: ['created']
   pull_request_review_comment:
@@ -1471,7 +1475,10 @@ jobs:
           UNTRUSTED_PR: '${{ needs.review-trust.outputs.untrusted }}'
           SECURITY_GITHUB_TOKEN: "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.CI_BOT_PAT || '' }}"
           OPENAI_API_KEY: "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.REVIEW_OPENAI_API_KEY || '' }}"
-          FORK_OPENAI_API_KEY: "${{ needs.review-trust.outputs.untrusted == 'true' && secrets.REVIEW_OPENAI_API_KEY || '' }}"
+          FORK_OPENAI_API_KEY: "${{ (needs.review-trust.outputs.untrusted == 'true' && (secrets.HZ15_OPENAI_PROXY_TOKEN == '' || vars.QWEN_FORK_OPENAI_PROXY_URL == '')) && secrets.REVIEW_OPENAI_API_KEY || '' }}"
+          FORK_HOST_PROXY_TOKEN: "${{ needs.review-trust.outputs.untrusted == 'true' && secrets.HZ15_OPENAI_PROXY_TOKEN || '' }}"
+          FORK_HOST_PROXY_URL: "${{ needs.review-trust.outputs.untrusted == 'true' && vars.QWEN_FORK_OPENAI_PROXY_URL || '' }}"
+          WORKFLOW_SHA: '${{ github.workflow_sha }}'
           GITHUB_TOKEN: "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.CI_BOT_PAT || '' }}"
           JOB_GH_TOKEN: '${{ github.token }}'
           # Public login of the account CI_BOT_PAT posts as, resolved by the
@@ -1499,6 +1506,9 @@ jobs:
           # override below refuses that shape and keeps the default cohort.
           REVIEW_BASE_URL_CANARY: '${{ vars.QWEN_PR_REVIEW_BASE_URL_CANARY }}'
           REVIEW_API_KEY_CANARY: "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.REVIEW_OPENAI_API_KEY_CANARY || '' }}"
+          REVIEW_OPENAI_POOL_ENABLED: '${{ vars.QWEN_PR_REVIEW_OPENAI_POOL_ENABLED }}'
+          REVIEW_OPENAI_POOL_JSON: "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.QWEN_OPENAI_POOL_JSON || '' }}"
+          REVIEW_OPENAI_POOL_WEIGHTS: '${{ vars.QWEN_PR_REVIEW_OPENAI_POOL_WEIGHTS || vars.QWEN_OPENAI_POOL_WEIGHTS }}'
           # Runner class gates the canary endpoint override below: the canary
           # gateway is reachable only from the self-hosted pool, so a
           # GitHub-hosted runner keeps the default cohort. Passed as env (not
@@ -1683,10 +1693,33 @@ jobs:
           # (R30-1).
           trap '[ -z "${OPENAI_PROXY_PID:-}" ] || { kill "$OPENAI_PROXY_PID" 2>/dev/null || true; wait "$OPENAI_PROXY_PID" 2>/dev/null || true; }; [ -z "${WATCHER_PID:-}" ] || { kill "${WATCHER_PID}" 2>/dev/null || true; wait "${WATCHER_PID}" 2>/dev/null || true; }; "${QWEN_CI_REAL_RM:-rm}" -rf "$LOG_PATH" 2>/dev/null || true; [ -z "$PROXY_BIN" ] || "${QWEN_CI_REAL_RM:-rm}" -rf "$PROXY_BIN" 2>/dev/null || true; [ -z "${PROXY_STATE:-}" ] || /bin/rm -rf -- "$PROXY_STATE" || true; [ -z "${SALVAGE_DIR:-}" ] || "${QWEN_CI_REAL_RM:-rm}" -rf "${SALVAGE_DIR}" 2>/dev/null || true; [ -z "${SUPERSEDE_KILL_DIR:-}" ] || "${QWEN_CI_REAL_RM:-rm}" -rf "${SUPERSEDE_KILL_DIR}" 2>/dev/null || true' EXIT
 
-          if [ -z "${OPENAI_API_KEY:-}" ] && [ -z "${FORK_OPENAI_API_KEY:-}" ]; then
+          use_fork_host_proxy='false'
+          fork_host_proxy_host=''
+          if [ "$UNTRUSTED_PR" = 'true' ] && [ "${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ] &&
+             [ -n "${FORK_HOST_PROXY_TOKEN:-}" ] && [ -n "${FORK_HOST_PROXY_URL:-}" ]; then
+            fork_host_proxy_host="$(
+              FORK_HOST_PROXY_URL="$FORK_HOST_PROXY_URL" node -e '
+                const net = require("node:net");
+                const u = new URL(process.env.FORK_HOST_PROXY_URL);
+                if (u.protocol !== "http:" && u.protocol !== "https:") process.exit(1);
+                const h = u.hostname;
+                if (h === "127.0.0.1") { console.log(h); process.exit(0); }
+                if (!net.isIPv4(h)) process.exit(1);
+                const o = h.split(".").map(Number);
+                if (o[0] === 10 || (o[0] === 172 && o[1] >= 16 && o[1] <= 31) || (o[0] === 192 && o[1] === 168)) {
+                  console.log(h);
+                  process.exit(0);
+                }
+                process.exit(1);
+              ' 2>/dev/null
+            )" || fail "QWEN_FORK_OPENAI_PROXY_URL must be an HTTP(S) loopback or RFC 1918 IPv4 URL."
+            use_fork_host_proxy='true'
+          fi
+
+          if [ -z "${OPENAI_API_KEY:-}" ] && [ -z "${FORK_OPENAI_API_KEY:-}" ] && [ "$use_fork_host_proxy" != 'true' ]; then
             fail "REVIEW_OPENAI_API_KEY secret is required for Qwen PR review."
           fi
-          if [ -z "${OPENAI_BASE_URL:-}" ]; then
+          if [ -z "${OPENAI_BASE_URL:-}" ] && [ "$use_fork_host_proxy" != 'true' ]; then
             fail "REVIEW_OPENAI_BASE_URL secret is required for Qwen PR review."
           fi
           if ! command -v qwen >/dev/null 2>&1; then
@@ -1705,9 +1738,14 @@ jobs:
           # fail with Bad credentials (R1-12).
           if [ "$UNTRUSTED_PR" = 'true' ]; then
             GH_TOKEN="$JOB_GH_TOKEN"
-            OPENAI_API_KEY="$FORK_OPENAI_API_KEY"
+            if [ "$use_fork_host_proxy" = 'true' ]; then
+              OPENAI_API_KEY="$FORK_HOST_PROXY_TOKEN"
+              OPENAI_BASE_URL="$FORK_HOST_PROXY_URL"
+            else
+              OPENAI_API_KEY="$FORK_OPENAI_API_KEY"
+            fi
           fi
-          unset FORK_OPENAI_API_KEY
+          unset FORK_OPENAI_API_KEY FORK_HOST_PROXY_TOKEN FORK_HOST_PROXY_URL
           export GH_TOKEN
           readonly SECURITY_GITHUB_TOKEN GH_TOKEN
 
@@ -2403,36 +2441,101 @@ jobs:
           fi
           export OPENAI_MODEL OPENAI_BASE_URL OPENAI_API_KEY
           REVIEW_ENDPOINT_HOST="$(openai_base_host)"
-          if [ "$FORK_LIFECYCLE_REVIEW" = 'true' ]; then
+          use_openai_pool='false'
+          if [ "${REVIEW_OPENAI_POOL_ENABLED:-}" = 'true' ] &&
+             [ -n "${REVIEW_OPENAI_POOL_JSON:-}" ] &&
+             { [ "$OPENAI_BASE_URL" != "${REVIEW_BASE_URL_CANARY:-}" ] ||
+               [ "$OPENAI_MODEL" = "${REVIEW_MODEL_DEFAULT:-}" ]; }; then
+            use_openai_pool='true'
+          fi
+          if [ "$FORK_LIFECYCLE_REVIEW" = 'true' ] || [ "$use_openai_pool" = 'true' ]; then
             PROXY_STATE="$(mktemp -d /tmp/qwen-review-proxy.XXXXXX)"
+            chmod 700 "$PROXY_STATE"
             proxy_key="$PROXY_STATE/key"
-            printf '%s' "$OPENAI_API_KEY" > "$proxy_key"
+            (umask 077 && printf '%s' "$OPENAI_API_KEY" > "$proxy_key")
             unset OPENAI_API_KEY
+            proxy_pool=""
+            if [ "$use_openai_pool" = 'true' ]; then
+              proxy_pool="$PROXY_STATE/pool.json"
+              (umask 077 && printf '%s' "$REVIEW_OPENAI_POOL_JSON" > "$proxy_pool")
+              unset REVIEW_OPENAI_POOL_JSON
+            fi
             PROXY_TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+            proxy_nonce="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             proxy_port_file="$PROXY_STATE/port"
+            proxy_info_file="$PROXY_STATE/info"
+            proxy_model_file="$PROXY_STATE/model"
+            proxy_script="$PROXY_STATE/review-openai-proxy.cjs"
+            if [ -n "${WORKFLOW_SHA:-}" ]; then
+              case "$WORKFLOW_SHA" in
+                *[!0-9a-fA-F]*) fail "Invalid github.workflow_sha (${WORKFLOW_SHA}); refusing to start model proxy." ;;
+              esac
+              if [ "${#WORKFLOW_SHA}" -ne 40 ]; then
+                fail "Invalid github.workflow_sha (${WORKFLOW_SHA}); refusing to start model proxy."
+              fi
+              proxy_git_args=(-c "safe.directory=$GITHUB_WORKSPACE" -c core.hooksPath=/dev/null -c core.fsmonitor= -C "$GITHUB_WORKSPACE")
+              if ! "${QWEN_CI_REAL_GIT:-git}" "${proxy_git_args[@]}" cat-file -e "${WORKFLOW_SHA}:.github/scripts/ci/review-openai-proxy.cjs" 2>/dev/null; then
+                for _ in 1 2; do
+                  git "${proxy_git_args[@]}" fetch --no-tags --quiet --depth=1 origin "$WORKFLOW_SHA" >/dev/null 2>&1 && break
+                  sleep 2
+                done
+              fi
+              (umask 077 && "${QWEN_CI_REAL_GIT:-git}" "${proxy_git_args[@]}" cat-file blob "${WORKFLOW_SHA}:.github/scripts/ci/review-openai-proxy.cjs" > "$proxy_script") ||
+                fail "Could not pin review-openai-proxy.cjs from github.workflow_sha (${WORKFLOW_SHA})."
+            else
+              (umask 077 && cp -- .github/scripts/ci/review-openai-proxy.cjs "$proxy_script") ||
+                fail "Could not stage review-openai-proxy.cjs."
+            fi
+            [ -s "$proxy_script" ] || fail "Staged review-openai-proxy.cjs is empty."
             # Forward the runner's pre-configure_qwen_network NO_PROXY (plus
             # loopback) to both NO_PROXY and no_proxy so host bypass rules
             # (e.g. direct domestic endpoints) hold without inheriting the
             # openai_host entry configure_qwen_network appended for qwen.
             proxy_no_proxy="${RUNNER_NO_PROXY:+${RUNNER_NO_PROXY},}127.0.0.1,localhost"
+            if [ -n "${fork_host_proxy_host:-}" ]; then
+              proxy_no_proxy="${proxy_no_proxy},${fork_host_proxy_host}"
+            fi
+            proxy_forward_seed='0'
+            if [ "$use_fork_host_proxy" = 'true' ]; then
+              proxy_forward_seed='1'
+            fi
             PROXY_TOKEN="$PROXY_TOKEN" UPSTREAM_API_KEY_FILE="$proxy_key" \
-              UPSTREAM_BASE_URL="$OPENAI_BASE_URL" OPENAI_PROXY_PORT=0 \
+              UPSTREAM_BASE_URL="$OPENAI_BASE_URL" \
+              UPSTREAM_POOL_FILE="$proxy_pool" \
+              UPSTREAM_POOL_WEIGHTS="${REVIEW_OPENAI_POOL_WEIGHTS:-}" \
+              UPSTREAM_POOL_SEED="${PR_NUMBER:-}" \
+              UPSTREAM_POOL_OFFSET="0" \
+              UPSTREAM_POOL_RUNNER_ENV="${RUNNER_ENVIRONMENT:-}" \
+              OPENAI_PROXY_FORWARD_SEED="$proxy_forward_seed" \
+              QWEN_PROXY_NONCE="$proxy_nonce" \
+              OPENAI_PROXY_PORT=0 \
               OPENAI_PROXY_PORT_FILE="$proxy_port_file" \
+              OPENAI_PROXY_INFO_FILE="$proxy_info_file" \
+              OPENAI_PROXY_MODEL_FILE="$proxy_model_file" \
               HTTPS_PROXY="${QWEN_CI_HTTPS_PROXY:-${QWEN_CI_https_proxy:-}}" \
               HTTP_PROXY="${QWEN_CI_HTTP_PROXY:-${QWEN_CI_http_proxy:-}}" \
               NO_PROXY="$proxy_no_proxy" no_proxy="$proxy_no_proxy" \
               NODE_USE_ENV_PROXY=1 \
-              node .github/scripts/ci/review-openai-proxy.cjs &
+              node "$proxy_script" &
             OPENAI_PROXY_PID="$!"
             for _ in {1..20}; do [ -s "$proxy_port_file" ] && break; sleep 0.5; done
             OPENAI_PROXY_PORT="$(cat "$proxy_port_file" 2>/dev/null || true)"
             [ "${OPENAI_PROXY_PORT:-}" ] || fail 'The model proxy did not publish a loopback port.'
             OPENAI_PROXY_HEALTH="$(curl --max-time 5 --noproxy '*' -fsS "http://127.0.0.1:${OPENAI_PROXY_PORT}/__health")" &&
-              [ "$OPENAI_PROXY_HEALTH" = 'ok' ] || fail 'The model proxy health check failed.'
-            /bin/rm -f -- "$proxy_key"
+              [ "$OPENAI_PROXY_HEALTH" = "$proxy_nonce" ] || fail 'The model proxy health check failed.'
+            /bin/rm -f -- "$proxy_key" ${proxy_pool:+"$proxy_pool"}
+            if [ "$use_fork_host_proxy" = 'true' ]; then
+              REVIEW_ENDPOINT_HOST="host-pool@${fork_host_proxy_host}"
+            elif [ -s "$proxy_info_file" ]; then
+              REVIEW_ENDPOINT_HOST="$(cat "$proxy_info_file")"
+            fi
+            if [ -s "$proxy_model_file" ]; then
+              OPENAI_MODEL="$(tr -d '\r\n' < "$proxy_model_file")"
+              export OPENAI_MODEL
+            fi
             OPENAI_BASE_URL="http://127.0.0.1:${OPENAI_PROXY_PORT}"
             OPENAI_API_KEY="${PROXY_TOKEN}"
-            unset REVIEW_API_KEY_CANARY REVIEW_BASE_URL_CANARY
+            unset REVIEW_API_KEY_CANARY REVIEW_BASE_URL_CANARY REVIEW_OPENAI_POOL_ENABLED REVIEW_OPENAI_POOL_JSON REVIEW_OPENAI_POOL_WEIGHTS FORK_HOST_PROXY_TOKEN FORK_HOST_PROXY_URL
             export OPENAI_API_KEY OPENAI_BASE_URL
           fi
           # The run's own record of which cohort served this review: the model
@@ -2588,6 +2691,8 @@ jobs:
               -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL
               -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_CACHE_URL -u ACTIONS_RUNTIME_URL
               -u REVIEW_API_KEY_CANARY -u REVIEW_BASE_URL_CANARY
+              -u REVIEW_OPENAI_POOL_ENABLED -u REVIEW_OPENAI_POOL_JSON -u REVIEW_OPENAI_POOL_WEIGHTS
+              -u FORK_HOST_PROXY_TOKEN -u FORK_HOST_PROXY_URL
               -u SECURITY_GITHUB_TOKEN -u GITHUB_TOKEN
             )
             if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then

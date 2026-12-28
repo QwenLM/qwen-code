@@ -191,6 +191,9 @@ describe('serve execution-sandbox guards', () => {
       ['cdpTunnelOverWs', { cdpTunnelOverWs: true }, {}],
       ['enableSessionShell', { enableSessionShell: true }, {}],
       ['channels', { channelSelection: { mode: 'all' as const } }, {}],
+      ['standbyOnly', { standbyOnly: true }, {}],
+      ['standbyPoolSize', { standbyPoolSize: 1 }, {}],
+      ['standbyReplenish', { standbyReplenish: 'idle' as const }, {}],
       ['managedLocalWeb', {}, { managedLocalWeb: true }],
       ['SSH workspace', {}, { sshWorkspace: true }],
       ['localControl', {}, { localControl: true }],
@@ -348,6 +351,17 @@ describe('serve execution-sandbox guards', () => {
       expect(
         getServeSandboxSessionRequestError({
           _meta: { 'qwen.initialWorkingDir': '/tmp' },
+        }),
+      ).toContain('working directories');
+      expect(
+        getServeSandboxSessionRequestError({ workingDir: '/tmp/sub' }),
+      ).toContain('working directories');
+      expect(
+        getServeSandboxSessionRequestError({ initialCwd: '/tmp/sub' }),
+      ).toContain('working directories');
+      expect(
+        getServeSandboxSessionRequestError({
+          _meta: { 'qwen.session.initialCwd': { path: '/tmp/sub' } },
         }),
       ).toContain('working directories');
     });
@@ -621,7 +635,7 @@ describe('serve execution-sandbox guards', () => {
           nativeDirectoryPickerAvailable: true,
         },
         true,
-        true,
+        { executionSandboxEnabled: true },
       );
       for (const forbidden of [
         'session_shell_command',

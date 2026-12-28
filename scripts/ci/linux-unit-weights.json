@@ -5,7 +5,6 @@
   "cli/src/acp-integration/session/session-prompt-background.test.ts": 11,
   "cli/src/acp-integration/session/session-prompt-compression.test.ts": 31,
   "cli/src/acp-integration/session/session-shared-loop.test.ts": 14,
-  "cli/src/acp-integration/session/session-todo.test.ts": 16,
   "cli/src/acp-integration/session/session-tools.test.ts": 11,
   "cli/src/commands/autofix-pr/chain.integration.test.ts": 50,
   "cli/src/commands/autofix-pr/prepare.test.ts": 52,

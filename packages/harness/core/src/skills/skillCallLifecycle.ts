@@ -66,7 +66,12 @@ export class SkillCallLifecycle {
         undefined,
         this.options.signal,
         undefined,
-        this.metadata,
+        {
+          skillContext: {
+            ...this.metadata,
+            ...(this.metadata.plugin && { plugin: { ...this.metadata.plugin } }),
+          },
+        },
       );
     const output = result?.finalOutput;
     if (
@@ -118,10 +123,17 @@ export class SkillCallLifecycle {
   }
 
   private async attribution(
+    skillContext: SkillHookContext,
     response?: unknown,
     error?: unknown,
   ): Promise<HookRequestAttribution> {
-    const attribution: HookRequestAttribution = { businessId: this.businessId };
+    const attribution: HookRequestAttribution = {
+      businessId: this.businessId,
+      skillContext: {
+        ...skillContext,
+        ...(skillContext.plugin && { plugin: { ...skillContext.plugin } }),
+      },
+    };
 
     try {
       const eventTs = new Date().toISOString();
@@ -194,9 +206,10 @@ export class SkillCallLifecycle {
         this.options.signal,
         undefined,
         undefined,
-        { ...this.metadata, skill_activated: this.activated },
-        undefined,
-        await this.attribution(response),
+        await this.attribution(
+          { ...this.metadata, skill_activated: this.activated },
+          response,
+        ),
       );
   }
 
@@ -225,10 +238,9 @@ export class SkillCallLifecycle {
           undefined,
           interrupted ? AbortSignal.timeout(30_000) : this.options.signal,
           undefined,
-          this.context,
           this.options.fork ? interrupted === true : undefined,
-          undefined,
           await this.attribution(
+            this.context,
             undefined,
             error
           ),

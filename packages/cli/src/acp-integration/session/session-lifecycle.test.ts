@@ -1418,8 +1418,55 @@ describe('Session', () => {
       );
     }
 
+    it('marks completion records display-only only for teardown settlement', () => {
+      createReportingSession();
+      const notify =
+        mockBackgroundShellRegistry.setNotificationCallback.mock.calls.at(
+          -1,
+        )?.[0] as (
+          d: string,
+          m: string,
+          meta: { shellId: string; status: string },
+        ) => void;
+      const recording = mockChatRecordingService.recordBackgroundTaskCompleted;
+      const lastTask = () => recording.mock.calls.at(-1)?.[0].backgroundTask;
+      notify('done', 'done', { shellId: 'bg_open', status: 'completed' });
+      expect(lastTask()?.displayOnly).toBeUndefined();
+      const releaseGate = session.beginCloseIfAvailable('gate');
+      notify('done', 'done', { shellId: 'bg_gate', status: 'completed' });
+      expect(lastTask()?.displayOnly).toBeUndefined();
+      session.shutdownPrepared = true;
+      notify('done', 'done', { shellId: 'bg_prepared', status: 'completed' });
+      expect(lastTask()?.displayOnly).toBe(true);
+      session.beginCloseIfAvailable('shutdown');
+      notify('done', 'done', { shellId: 'bg_shutdown', status: 'completed' });
+      expect(lastTask()?.displayOnly).toBe(true);
+      releaseGate?.();
+      session.dispose();
+      expect(mockBackgroundShellRegistry.abortAll).toHaveBeenCalledWith(
+        'session_dispose',
+      );
+    });
+
+    it('holds conditional close for a running monitor but not a finished one', () => {
+      createReportingSession();
+      mockMonitorRegistry.getAll.mockReturnValue([
+        { id: 'mon-running', status: 'running' },
+      ]);
+      expect(
+        session.collectActiveWorkHolds({ includeScheduledTasks: true }),
+      ).toContainEqual({ category: 'monitor', id: 'mon-running' });
+      mockMonitorRegistry.getAll.mockReturnValue([
+        { id: 'mon-running', status: 'completed' },
+      ]);
+      expect(session.collectActiveWorkHolds()).not.toContainEqual({
+        category: 'monitor',
+        id: 'mon-running',
+      });
+    });
+
     function holdIds(
-      category: 'agent' | 'notification' | 'shell' | 'workflow',
+      category: 'agent' | 'monitor' | 'notification' | 'shell' | 'workflow',
     ): string[] {
       return session
         .collectActiveWorkHolds()
@@ -1612,9 +1659,11 @@ describe('Session', () => {
       mockBackgroundShellRegistry.hasRunningEntries.mockReturnValue(true);
       expect(session.hasRunningBackgroundTasks()).toBe(true);
       mockBackgroundShellRegistry.hasRunningEntries.mockReturnValue(false);
-      mockWorkflowRunRegistry.hasRunningEntries.mockReturnValue(true);
+      mockWorkflowRunRegistry.hasRunningBackgroundEntries.mockReturnValue(true);
       expect(session.hasRunningBackgroundTasks()).toBe(true);
-      mockWorkflowRunRegistry.hasRunningEntries.mockReturnValue(false);
+      mockWorkflowRunRegistry.hasRunningBackgroundEntries.mockReturnValue(
+        false,
+      );
       mockMonitorRegistry.getAll.mockReturnValue([{ status: 'running' }]);
       expect(session.hasRunningBackgroundTasks()).toBe(true);
       mockMonitorRegistry.getAll.mockReturnValue([{ status: 'completed' }]);
@@ -2007,8 +2056,8 @@ describe('Session', () => {
         expect(holdIds('shell')).toEqual(['background-shells']),
       );
 
-      // The prompt then fails with a plain provider error (not loop detection
-      // or a stop guard), which previously stranded the queued notification.
+      // The prompt then fails with a plain provider error (not loop detection),
+      // which previously stranded the queued notification.
       rejectPrompt(new Error('provider failed'));
       await expect(promptPromise).rejects.toThrow('provider failed');
 

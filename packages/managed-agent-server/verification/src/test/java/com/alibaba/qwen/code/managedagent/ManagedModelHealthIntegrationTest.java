@@ -227,6 +227,86 @@ class ManagedModelHealthIntegrationTest {
                 .containsExactlyInAnyOrder("model-main-attempt", "model-hook-attempt");
     }
 
+    @Test
+    void tenantWideModelHealthExcludesPrivateExternalWorkspacesOwnedByAnotherActor() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String privateWs = "ws-priv-ext-" + UUID.randomUUID();
+        String sharedWs = "ws-shared-" + UUID.randomUUID();
+        long now = System.currentTimeMillis();
+        insertWorkspace(tenant, privateWs);
+        insertWorkspace(tenant, sharedWs);
+        insertExternalStorage(tenant, "storage-" + privateWs, privateWs, "alice");
+        grantWorkspace(tenant, privateWs, "alice", "OWNER");
+        // Out-of-band OWNER grant for bob must not unlock alice's private external statistics.
+        grantWorkspace(tenant, privateWs, "bob", "OWNER");
+        grantWorkspace(tenant, sharedWs, "bob", "READER");
+
+        String alicePrivateSession = "sess-alice-private-" + UUID.randomUUID();
+        insertSession(tenant, alicePrivateSession, privateWs, 0, "alice", "ACTIVE", null);
+        insertStatsProjection(tenant, privateWs, alicePrivateSession, now - 20_000L,
+                "alice-private-model", "success", now - 20_000L, 1_000L, 300L, 700L, 120L, null, null);
+
+        String bobSharedSession = "sess-bob-shared-" + UUID.randomUUID();
+        insertSession(tenant, bobSharedSession, sharedWs, 0, "bob", "ACTIVE", null);
+        insertStatsProjection(tenant, sharedWs, bobSharedSession, now - 10_000L,
+                "shared-model", "success", now - 10_000L, 1_000L, 500L, 500L, 100L, null, null);
+
+        MvcResult bobPublic = mvc.perform(get("/v1/agents/model-health")
+                        .header(TENANT_HEADER, tenant)
+                        .principal(actor(tenant, "bob")))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode bobRoutes = JSON.readTree(bobPublic.getResponse().getContentAsString()).path("routes");
+        assertThat(bobRoutes).hasSize(1);
+        assertThat(bobRoutes.get(0).path("modelId").asText()).isEqualTo("shared-model");
+
+        MvcResult bobWeb = mvc.perform(post("/api/agent/web-shell/v1/model-health/query")
+                        .header(TENANT_HEADER, tenant)
+                        .principal(actor(tenant, "bob"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode bobWebRoutes = JSON.readTree(bobWeb.getResponse().getContentAsString()).path("routes");
+        assertThat(bobWebRoutes).hasSize(1);
+        assertThat(bobWebRoutes.get(0).path("modelId").asText()).isEqualTo("shared-model");
+
+        // Workspace-scoped access to another actor's private external workspace still folds to 404.
+        mvc.perform(get("/v1/agents/model-health")
+                        .header(TENANT_HEADER, tenant)
+                        .principal(actor(tenant, "bob"))
+                        .param("workspace_id", privateWs))
+                .andExpect(status().isNotFound());
+
+        // The owner still sees her private external workspace statistics tenant-wide.
+        MvcResult alicePublic = mvc.perform(get("/v1/agents/model-health")
+                        .header(TENANT_HEADER, tenant)
+                        .principal(actor(tenant, "alice")))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode aliceRoutes = JSON.readTree(alicePublic.getResponse().getContentAsString()).path("routes");
+        assertThat(aliceRoutes).hasSize(1);
+        assertThat(aliceRoutes.get(0).path("modelId").asText()).isEqualTo("alice-private-model");
+    }
+
+    private void insertExternalStorage(String tenantId, String storageId, String tenantWorkspaceId,
+            String privateOwnerActorId) {
+        long now = System.currentTimeMillis();
+        String registration = "{\"identity\":{\"providerId\":\"worker-gateway\",\"physicalKey\":\"pk-"
+                + storageId + "\",\"registrationRevision\":1},\"alias\":{\"tenantWorkspaceId\":\""
+                + tenantWorkspaceId + "\",\"aliasPath\":\"/personal/" + tenantWorkspaceId
+                + "\",\"mountRoot\":\"/personal/" + tenantWorkspaceId
+                + "\",\"isolationClass\":\"session\",\"privateOwnerActorId\":\""
+                + privateOwnerActorId + "\",\"ownerSelfRecovery\":true}}";
+        jdbc.update("""
+                INSERT INTO ma_storage (
+                    tenant_id, storage_id, physical_id, registration_state, storage_kind,
+                    registration_revision, registration_json, mount_revision, gmt_create, gmt_modified
+                ) VALUES (?, ?, ?, 'REGISTERED', 'EXTERNAL', 1, ?, 1, ?, ?)
+                """,
+                tenantId, storageId, storageId.getBytes(StandardCharsets.UTF_8), registration, now, now);
+    }
+
     private void insertAttemptStatsProjection(
             String tenantId,
             String workspaceId,

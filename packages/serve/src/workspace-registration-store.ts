@@ -5,6 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { realpathSync, statSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -55,6 +56,7 @@ export interface WorkspaceRegistrationSnapshot {
   schemaVersion: 1;
   primaryWorkspace: string;
   workspaces: string[];
+  historyBindings?: Record<string, string>;
   displayNames?: Record<string, string>;
   workspaceOrder?: string[];
   snapshotConsumerHistory?: SnapshotConsumerHistory;
@@ -158,6 +160,23 @@ export function workspaceRegistrationId(workspace: string): string {
   return createHash('sha256').update(workspace).digest('hex').slice(0, 16);
 }
 
+export function historyBinding(
+  cwd: string,
+  runtimeBaseDir: string,
+): string | undefined {
+  try {
+    const root = realpathSync.native(runtimeBaseDir);
+    const stat = statSync(root, { bigint: true });
+    if (!stat.isDirectory() || !stat.ino) return undefined;
+    return createHash('sha256')
+      .update(JSON.stringify([cwd, root, String(stat.dev), String(stat.ino)]))
+      .digest('hex');
+  } catch {
+    // An unprovable root does not prevent normal execution registration.
+    return undefined;
+  }
+}
+
 export function getWorkspaceRegistrationStorePath(
   primaryWorkspace: string,
   qwenHome = getGlobalQwenDirLite(),
@@ -168,6 +187,36 @@ export function getWorkspaceRegistrationStorePath(
     'workspaces',
     `${workspaceRegistrationScopeHash(primaryWorkspace)}.json`,
   );
+}
+
+function bindRegisteredHistory(
+  snapshot: WorkspaceRegistrationSnapshot,
+  cwd: string,
+  runtimeBaseDir: string,
+): boolean {
+  const id = workspaceRegistrationId(cwd);
+  if (
+    snapshot.historyBindings?.[id] !== undefined ||
+    !snapshot.workspaces.includes(cwd) ||
+    snapshot.workspaces.some(
+      (other) =>
+        other !== cwd &&
+        (workspaceRegistrationId(other) === id ||
+          sanitizeCwd(other) === sanitizeCwd(cwd)),
+    )
+  )
+    return false;
+  try {
+    if (realpathSync.native(cwd) !== cwd || !statSync(cwd).isDirectory())
+      return false;
+  } catch {
+    return false;
+  }
+  const binding = historyBinding(cwd, runtimeBaseDir);
+  if (!binding) return false;
+  snapshot.historyBindings ??= {};
+  snapshot.historyBindings[id] = binding;
+  return true;
 }
 
 function emptySnapshot(
@@ -373,6 +422,16 @@ function parseSnapshot(
     seen.add(normalizedWorkspace);
     return workspace;
   });
+  const bindings = record['historyBindings'];
+  const historyBindings: Record<string, string> = {};
+  if (bindings && typeof bindings === 'object' && !Array.isArray(bindings)) {
+    for (const id of workspaces.map(workspaceRegistrationId)) {
+      const value = (bindings as Record<string, unknown>)[id];
+      if (typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)) {
+        historyBindings[id] = value;
+      }
+    }
+  }
   const rawDisplayNames = record['displayNames'];
   let displayNames: Record<string, string> | undefined;
   if (rawDisplayNames !== undefined) {
@@ -403,6 +462,7 @@ function parseSnapshot(
     schemaVersion: SCHEMA_VERSION,
     primaryWorkspace,
     workspaces,
+    ...(Object.keys(historyBindings).length ? { historyBindings } : {}),
     ...(displayNames ? { displayNames } : {}),
     ...(record['workspaceOrder'] !== undefined
       ? { workspaceOrder: normalizeWorkspaceOrder(record['workspaceOrder']) }
@@ -638,6 +698,7 @@ export class WorkspaceRegistrationStore {
     displayName?: string,
     maxRegisteredWorkspaces = MAX_REGISTERED_WORKSPACES,
     assertReady?: () => void,
+    sessionRuntimeBaseDir?: string,
   ): Promise<boolean> {
     const maxSecondaries =
       resolveMaxRegisteredWorkspaces(maxRegisteredWorkspaces, {}) - 1;
@@ -654,14 +715,21 @@ export class WorkspaceRegistrationStore {
         'Primary workspace cannot be stored as a secondary registration',
       );
     }
-    return this.update((snapshot) => {
+    let added = false;
+    await this.update((snapshot) => {
       const normalizedWorkspace = normalizedScopePath(workspace);
       if (
         snapshot.workspaces.some(
           (stored) => normalizedScopePath(stored) === normalizedWorkspace,
         )
       ) {
-        return false;
+        if (!sessionRuntimeBaseDir) return false;
+        assertReady?.();
+        return bindRegisteredHistory(
+          snapshot,
+          workspace,
+          sessionRuntimeBaseDir,
+        );
       }
       if (snapshot.workspaces.length >= maxSecondaries) {
         throw new WorkspaceRegistrationStoreLimitError(
@@ -670,6 +738,9 @@ export class WorkspaceRegistrationStore {
       }
       assertReady?.();
       snapshot.workspaces.push(workspace);
+      added = true;
+      if (sessionRuntimeBaseDir)
+        bindRegisteredHistory(snapshot, workspace, sessionRuntimeBaseDir);
       if (normalizedDisplayName !== undefined) {
         snapshot.displayNames ??= {};
         snapshot.displayNames[workspaceRegistrationId(workspace)] =
@@ -677,6 +748,17 @@ export class WorkspaceRegistrationStore {
       }
       return true;
     });
+    return added;
+  }
+
+  async backfillHistoryBinding(
+    cwd: string,
+    root: string,
+    stillActive: () => boolean,
+  ): Promise<void> {
+    await this.update(
+      (snapshot) => stillActive() && bindRegisteredHistory(snapshot, cwd, root),
+    );
   }
 
   async removeById(id: string): Promise<boolean> {
@@ -808,6 +890,7 @@ export class WorkspaceRegistrationStore {
       if (removed === 0) return false;
       snapshot.workspaces.splice(0, snapshot.workspaces.length, ...retained);
       for (const registrationId of removedIds) {
+        delete snapshot.historyBindings?.[registrationId];
         setSnapshotDisplayName(snapshot, registrationId, undefined);
       }
       return true;

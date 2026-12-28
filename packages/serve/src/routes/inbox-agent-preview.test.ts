@@ -85,6 +85,9 @@ it('requires both gates and previews only authorized current local facts', async
   expect(await response.json()).toEqual({
     matches: [{ eventId: 'e', policyIds: ['p'], mode: 'observe' }],
   });
+  event.kind = 'pr_attention';
+  expect((await post()).status).toBe(503);
+  event.kind = 'turn_completed';
   event.version = '2';
   expect((await post()).status).toBe(409);
   event.workspaceId = 'other';

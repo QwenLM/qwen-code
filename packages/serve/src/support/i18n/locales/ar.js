@@ -24,6 +24,29 @@ function arPlural(count, zero, one, two, few, many, other) {
 }
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    'تتطلب القراءة خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    'تتطلب الكتابة خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    'يتطلب تنفيذ الأوامر خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    'تتطلب إعادة كتابة التزام Git موافقة يدوية في الوضع التلقائي.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    'سبق أن حظر الوضع التلقائي هذا الإجراء نفسه. راجعه يدويًا.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    'بلغ الوضع التلقائي الحد الأقصى لمرات الرفض المتتالية لهذا الإجراء{{detail}}. راجعه يدويًا.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    'بلغ الوضع التلقائي الحد الأقصى لمرات الرفض في هذه الجلسة{{detail}}. راجع الإجراء يدويًا.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    'تعذّر على الوضع التلقائي تصنيف عدة إجراءات متتالية. راجع هذا الإجراء يدويًا.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    'تعذّر على الوضع التلقائي تصنيف هذا الإجراء{{detail}}. راجعه يدويًا. نوصي بالتبديل إلى الوضع الافتراضي للمتابعة دون المصنّف.',
+  'Media upload failed. No video generation request was sent.':
+    'تعذّر رفع الوسائط. لم يُرسل أي طلب لإنشاء فيديو.',
+  'Video submission timed out.': 'انتهت مهلة إرسال طلب الفيديو.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'استجابة JSON غير صالحة. تحقّق من عنوان URL الأساسي وبروتوكول الفيديو.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     'نفدت حصة خدمة الفيديو أو الرصيد. تحقّق من رصيدك والفوترة.',
   'Reopen this session to resume tracking.': 'أعد فتح الجلسة لاستئناف التتبّع.',
@@ -228,6 +251,8 @@ export default {
 
   'User level': 'مستوى المستخدم',
   'Project level': 'مستوى المشروع',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'يتجاوز نص الحافظة الحد المسموح به وهو {{limit}} MiB. حاول لصق نص أقصر.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     'لصق الصور من الحافظة غير متاح لتعذّر تحميل وحدة الحافظة الأصلية. أعد تثبيت Qwen Code أو استخدم طريقة التثبيت عبر npm.',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':
@@ -422,6 +447,7 @@ export default {
   'toolDisplayName.ListSubSessions': 'سرد الجلسات الفرعية',
   'toolDisplayName.WaitSubSessions': 'انتظار الجلسات الفرعية',
   'toolDisplayName.ListAgents': 'سرد الوكلاء',
+  'toolDisplayName.GetContextRemaining': 'استعلام السياق المتبقي',
   'toolDisplayName.TaskCreate': 'إنشاء مهمة',
   'toolDisplayName.TaskUpdate': 'تحديث مهمة',
   'toolDisplayName.TaskList': 'قائمة الأعمال',
@@ -2407,6 +2433,9 @@ export default {
   'Background agent needs approval': 'وكيل الخلفية يحتاج إلى موافقة',
   'Approve or deny the request above': 'وافق على الطلب أعلاه أو ارفضه',
   'from nested agent': 'من وكيل متداخل',
+  'Requested by {{agent}}': 'بطلب من {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    'يحتاج "{{agent}}" إلى موافقتك. أرسل النص المُدخل أو امسحه للرد.',
   Running: 'قيد التشغيل',
   Pausing: 'جارٍ الإيقاف المؤقت',
   Paused: 'متوقف مؤقتاً',

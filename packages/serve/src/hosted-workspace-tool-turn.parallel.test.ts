@@ -26,7 +26,10 @@ import type {
   ManagedDeliverableRecord,
   ManagedDeliverableStoreClient,
 } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
-import { HostedWorkspaceBrokerRejection } from './hosted-workspace-broker.js';
+import {
+  BROKER_CLAIM_WAIT_MS,
+  HostedWorkspaceBrokerRejection,
+} from './hosted-workspace-broker.js';
 import { HostedShellPublisher } from './hosted-shell-publisher.js';
 import {
   HostedToolRecoveryRequiredError,
@@ -499,6 +502,11 @@ describe('HostedWorkspaceToolTurn parallel read-only prep and execution', () => 
     expect(
       responses.map((p) => p.functionResponse?.response?.['output']),
     ).toEqual(calls.map((_, i) => `body-exec-${i}`));
+    // Both steps outlast the claim of a lost Broker, unless the Turn aborts.
+    for (const args of broker.prepare.mock.calls)
+      expect(args[4]).toBeInstanceOf(AbortSignal);
+    for (const args of broker.execute.mock.calls)
+      expect(args[6]).toBe(BROKER_CLAIM_WAIT_MS);
     await turn.consumeResults();
     await turn.finish();
   });

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { DaemonSessionArtifactInput } from '@qwen-code/sdk/daemon';
-import { readReportedArtifacts } from './reported-artifacts';
+import {
+  readOmittedArtifacts,
+  readReportedArtifacts,
+} from './reported-artifacts';
 
 const exportedArtifact: DaemonSessionArtifactInput = {
   kind: 'file',
@@ -14,6 +17,33 @@ const exportedArtifact: DaemonSessionArtifactInput = {
 function slashCommandMeta(sessionArtifacts: unknown) {
   return { source: 'slash_command', sessionArtifacts };
 }
+
+it('retains skipped and unavailable file reasons without exposing source paths', () => {
+  const rows = [
+    'skipped',
+    'missing',
+    'denied',
+    'unsupported',
+    'too_large',
+    'reference',
+    'unknown',
+  ].map((reason) => ({
+    title: 'Report',
+    workspacePath: 'report.md',
+    metadata: { artifactId: 'one', portableStatus: reason },
+  }));
+  expect(readOmittedArtifacts(rows)).toEqual(
+    [
+      'skipped',
+      'missing',
+      'denied',
+      'unsupported',
+      'too_large',
+      'reference',
+      'excluded',
+    ].map((reason) => ({ title: 'Report', artifactId: 'one', reason })),
+  );
+});
 
 describe('readReportedArtifacts', () => {
   // Each rejecting fixture carries exactly one defect and is otherwise a

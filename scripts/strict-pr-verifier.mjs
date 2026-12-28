@@ -67,6 +67,7 @@ const MOVED_AUTOFIX_RE =
 
 // Topological order for rebuilding affected workspace packages before probes.
 const PACKAGE_BUILD_ORDER = [
+  'packages/acp-protocol',
   'packages/settings',
   'packages/sdk-protocol',
   'packages/core',

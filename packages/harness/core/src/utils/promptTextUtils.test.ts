@@ -7,6 +7,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  extractHookPromptText,
   extractTextFromBlocks,
   extractUserVisiblePromptText,
 } from './promptTextUtils.js';
@@ -64,6 +65,44 @@ describe('promptTextUtils', () => {
         '用户问题\n<system-reminder>legacy text stays</system-reminder>';
 
       expect(extractUserVisiblePromptText(prompt)).toBe(prompt);
+    });
+  });
+
+  describe('extractHookPromptText', () => {
+    it('keeps system-reminder text blocks in block prompts', () => {
+      expect(
+        extractHookPromptText([
+          { type: 'text', text: '用户问题' },
+          {
+            type: 'text',
+            text: '<system-reminder>internal</system-reminder>',
+          },
+          { type: 'text', text: '补充说明' },
+        ]),
+      ).toBe('用户问题\n<system-reminder>internal</system-reminder>\n补充说明');
+    });
+
+    it('keeps system-reminder-only block prompts and skips non-text blocks', () => {
+      expect(
+        extractHookPromptText([
+          {
+            type: 'text',
+            text: '<system-reminder>internal</system-reminder>',
+          },
+          {
+            type: 'image',
+            source: {
+              type: 'url',
+              url: 'https://example.test/image.png',
+            },
+          },
+        ]),
+      ).toBe('<system-reminder>internal</system-reminder>');
+    });
+
+    it('passes string prompts through unchanged', () => {
+      const prompt = '<system-reminder>internal</system-reminder>\n用户问题';
+      expect(extractHookPromptText(prompt)).toBe(prompt);
     });
   });
 });

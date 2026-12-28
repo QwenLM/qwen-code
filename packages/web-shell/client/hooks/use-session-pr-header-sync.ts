@@ -121,6 +121,26 @@ function mergePrActivity(
       ...base,
       commentsObservedAt: other.commentsObservedAt,
     };
+    if (other.approvedBy !== undefined) {
+      nextActivity.approvedBy = [...other.approvedBy];
+    } else {
+      delete nextActivity.approvedBy;
+    }
+    if (other.approvedByTotal !== undefined) {
+      nextActivity.approvedByTotal = other.approvedByTotal;
+    } else {
+      delete nextActivity.approvedByTotal;
+    }
+    if (other.changesRequestedBy !== undefined) {
+      nextActivity.changesRequestedBy = [...other.changesRequestedBy];
+    } else {
+      delete nextActivity.changesRequestedBy;
+    }
+    if (other.changesRequestedByTotal !== undefined) {
+      nextActivity.changesRequestedByTotal = other.changesRequestedByTotal;
+    } else {
+      delete nextActivity.changesRequestedByTotal;
+    }
     if (other.latestComment !== undefined) {
       nextActivity.latestComment = other.latestComment;
     } else {
@@ -145,6 +165,18 @@ function mergePrActivity(
         other.unresolvedReviewThreadsTruncated;
     } else {
       delete nextActivity.unresolvedReviewThreadsTruncated;
+    }
+    if (other.unresolvedReviewThreadAuthors !== undefined) {
+      nextActivity.unresolvedReviewThreadAuthors =
+        other.unresolvedReviewThreadAuthors.map((entry) => ({ ...entry }));
+    } else {
+      delete nextActivity.unresolvedReviewThreadAuthors;
+    }
+    if (other.unresolvedReviewThreadAuthorsTotal !== undefined) {
+      nextActivity.unresolvedReviewThreadAuthorsTotal =
+        other.unresolvedReviewThreadAuthorsTotal;
+    } else {
+      delete nextActivity.unresolvedReviewThreadAuthorsTotal;
     }
     return {
       usedPrevBase,

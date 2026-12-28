@@ -89,18 +89,18 @@ class QwenHostedHarnessExternalApprovalTest {
         ReflectionTestUtils.setField(connector, "client", client);
 
         // Revision 0 omits approvalSelection even before approval-selection features are advertised.
-        connector.submit("tenant-a", SESSION_ID, PROMPT_0, CONTENT, DIGEST);
+        connector.submit("tenant-a", SESSION_ID, PROMPT_0, CONTENT, DIGEST, "turn-0", () -> true);
 
         // Positive revision requires both approval-selection/1 and agent-definition-approval-selection/1.
         when(sessions.findApprovalSelections("tenant-a", List.of(SESSION_ID)))
                 .thenReturn(Map.of(SESSION_ID, new WebShellApprovalSelection("auto-edit", 1)));
         when(capabilities.getFeatures()).thenReturn(List.of(profile, "approval-selection/1"));
-        assertThatThrownBy(() -> connector.submit("tenant-a", SESSION_ID, PROMPT_1, CONTENT, DIGEST))
+        assertThatThrownBy(() -> connector.submit("tenant-a", SESSION_ID, PROMPT_1, CONTENT, DIGEST, "turn-1", () -> true))
                 .hasMessageContaining("approval selection is unavailable");
 
         when(capabilities.getFeatures()).thenReturn(List.of(
                 profile, "approval-selection/1", "agent-definition-approval-selection/1"));
-        connector.submit("tenant-a", SESSION_ID, PROMPT_1, CONTENT, DIGEST);
+        connector.submit("tenant-a", SESSION_ID, PROMPT_1, CONTENT, DIGEST, "turn-1", () -> true);
 
         var sent = ArgumentCaptor.forClass(SubmitHarnessTurn.class);
         verify(client, times(2)).submitTurn(sent.capture());

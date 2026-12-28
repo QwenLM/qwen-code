@@ -11,6 +11,7 @@ type MessageEntry =
 export const PR_PANEL_MESSAGES_EN: Record<string, MessageEntry> = {
   'prPanel.tabs.ariaLabel': 'Pull request sections',
   'prPanel.tabs.summary': 'Summary',
+  'prPanel.tabs.guide': 'Guide',
   'prPanel.tabs.changes': 'Changes',
   'prPanel.actions.copyLink': 'Copy PR link',
   'prPanel.actions.linkCopied': 'PR link copied',
@@ -80,6 +81,38 @@ export const PR_PANEL_MESSAGES_EN: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': 'Commenting…',
   'prPanel.discussion.composer.hint': 'Cmd/Ctrl+Enter to submit',
   'prPanel.discussion.composer.failed': 'Failed to post comment.',
+  'prPanel.discussion.thread.resolve': 'Resolve',
+  'prPanel.discussion.thread.resolving': 'Resolving…',
+  'prPanel.discussion.thread.unresolve': 'Unresolve',
+  'prPanel.discussion.thread.unresolving': 'Unresolving…',
+  'prPanel.discussion.thread.resolutionFailed':
+    'Failed to update review thread status.',
+  'prPanel.discussion.thread.reply': 'Reply',
+  'prPanel.discussion.thread.replyPlaceholder': 'Write a reply…',
+  'prPanel.discussion.thread.replyAria': (v) =>
+    `Reply to review thread on ${v?.['path'] ?? ''}`,
+  'prPanel.discussion.thread.replySubmit': 'Reply',
+  'prPanel.discussion.thread.replySubmitting': 'Replying…',
+  'prPanel.discussion.thread.replyCancel': 'Cancel',
+  'prPanel.discussion.thread.replyFailed': 'Failed to post reply.',
+  'prPanel.discussion.reaction.toggleAria': (v) =>
+    `Toggle ${v?.['emoji'] ?? ''} reaction (${v?.['count'] ?? 0})`,
+  'prPanel.discussion.reaction.addAria': 'Add reaction',
+  'prPanel.discussion.reaction.pickerAria': 'Choose a reaction',
+  'prPanel.discussion.reaction.failed': 'Failed to update reaction.',
+  'prPanel.files.viewedCount': (v) =>
+    `${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0} viewed`,
+  'prPanel.files.viewedCountPartial': (v) => `${v?.['viewed'] ?? 0} viewed`,
+  'prPanel.files.markViewedAria': (v) => `Mark ${v?.['path'] ?? ''} as viewed`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `Mark ${v?.['path'] ?? ''} as unviewed`,
+  'prPanel.files.viewedTooltip': 'Viewed on GitHub',
+  'prPanel.files.markViewedTooltip': 'Mark as viewed',
+  'prPanel.files.dismissedBadge': 'Changed',
+  'prPanel.files.dismissedTooltip': 'Changed since you last viewed this file',
+  'prPanel.files.viewedSyncFailed': 'Could not update viewed state on GitHub.',
+  'prPanel.files.viewedForbidden':
+    'Permission denied: unable to update viewed state on GitHub.',
   'prPanel.changes.expandDiffAria': (v) =>
     `Expand diff for ${v?.['path'] ?? ''}`,
   'prPanel.changes.collapseDiffAria': (v) =>
@@ -102,10 +135,58 @@ export const PR_PANEL_MESSAGES_EN: Record<string, MessageEntry> = {
   'prPanel.changes.viewOnGitHub': 'View on GitHub',
   'prPanel.changes.diffRegionAria': (v) =>
     `Unified diff for ${v?.['path'] ?? ''}`,
+  'prPanel.guide.unsupported':
+    'Review guide requires a newer daemon with workspace generation enabled.',
+  'prPanel.guide.loading': 'Checking cached review guide…',
+  'prPanel.guide.generating': 'Generating review guide…',
+  'prPanel.guide.emptyTitle': 'AI Review Guide',
+  'prPanel.guide.emptyDesc':
+    'Organizes changed files into an ordered tour with key review points and folded mechanical edits.',
+  'prPanel.guide.generate': 'Generate guide',
+  'prPanel.guide.regenerate': 'Regenerate',
+  'prPanel.guide.retry': 'Retry',
+  'prPanel.guide.error': 'Failed to load review guide.',
+  'prPanel.guide.staleNotice': (v) =>
+    `Guide is from commit ${v?.['cachedSha'] ?? ''}; latest is ${v?.['headSha'] ?? ''}.`,
+  'prPanel.guide.metaStats': (v) =>
+    `${v?.['stops'] ?? 0} stops · ${v?.['files'] ?? 0} files`,
+  'prPanel.guide.stopProgress': (v) =>
+    `Stop ${v?.['current'] ?? 1} of ${v?.['total'] ?? 1}`,
+  'prPanel.guide.prevStop': 'Previous stop',
+  'prPanel.guide.nextStop': 'Next stop',
+  'prPanel.guide.nextStopNamed': (v) => `Next: ${v?.['title'] ?? ''}`,
+  'prPanel.guide.toggleStopsList': 'Toggle stop list',
+  'prPanel.guide.lookClosely': 'Look closely',
+  'prPanel.guide.lookCloselyKind.risk': 'Risk',
+  'prPanel.guide.lookCloselyKind.tradeoff': 'Tradeoff',
+  'prPanel.guide.lookCloselyKind.contract': 'Contract',
+  'prPanel.guide.lookCloselyKind.product': 'Product call',
+  'prPanel.guide.lookCloselyKind.accessibility': 'Accessibility',
+  'prPanel.guide.changesHeading': 'Key changes',
+  'prPanel.guide.filesHeading': 'Files in this stop',
+  'prPanel.guide.openFileDiffAria': (v) =>
+    `Inspect ${v?.['path'] ?? ''} in Changes`,
+  'prPanel.guide.questionsHeading': 'Questions to consider',
+  'prPanel.guide.askStop': 'Ask about this stop',
+  'prPanel.guide.mechanicalHeading': (v) =>
+    `Mechanical changes (${v?.['count'] ?? 0})`,
+  'prPanel.guide.mechanicalOnly':
+    'All changed files in this pull request are mechanical edits.',
+  'prPanel.guide.mechanicalReason.lockfile': 'Lockfile',
+  'prPanel.guide.mechanicalReason.snapshot': 'Snapshot',
+  'prPanel.guide.mechanicalReason.generated': 'Generated',
+  'prPanel.guide.mechanicalReason.rename_only': 'Pure rename',
+  'prPanel.guide.mechanicalReason.mechanical': 'Mechanical',
+  'prPanel.guide.filesTruncated':
+    'Large PR: guide covers the first batch of changed files; see Changes for the full list.',
+  'prPanel.guide.fallbackStopTitle': 'Other changed files',
+  'prPanel.guide.fallbackStopSummary':
+    'Changed files not grouped into earlier stops.',
 };
 export const PR_PANEL_MESSAGES_JA: Record<string, MessageEntry> = {
   'prPanel.tabs.ariaLabel': 'プルリクエストのセクション',
   'prPanel.tabs.summary': '概要',
+  'prPanel.tabs.guide': 'ガイド',
   'prPanel.tabs.changes': '変更',
   'prPanel.actions.copyLink': 'PR リンクをコピー',
   'prPanel.actions.linkCopied': 'PR リンクをコピーしました',
@@ -177,6 +258,25 @@ export const PR_PANEL_MESSAGES_JA: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': 'コメント中…',
   'prPanel.discussion.composer.hint': 'Cmd/Ctrl+Enter で送信',
   'prPanel.discussion.composer.failed': 'コメントを投稿できませんでした。',
+  'prPanel.discussion.thread.resolve': '解決済みにする',
+  'prPanel.discussion.thread.resolving': '更新中…',
+  'prPanel.discussion.thread.unresolve': '未解決に戻す',
+  'prPanel.discussion.thread.unresolving': '更新中…',
+  'prPanel.discussion.thread.resolutionFailed':
+    'レビュースレッドの状態を更新できませんでした。',
+  'prPanel.discussion.thread.reply': '返信',
+  'prPanel.discussion.thread.replyPlaceholder': '返信を入力…',
+  'prPanel.discussion.thread.replyAria': (v) =>
+    `${v?.['path'] ?? ''} のレビュースレッドに返信`,
+  'prPanel.discussion.thread.replySubmit': '返信',
+  'prPanel.discussion.thread.replySubmitting': '送信中…',
+  'prPanel.discussion.thread.replyCancel': 'キャンセル',
+  'prPanel.discussion.thread.replyFailed': '返信を投稿できませんでした。',
+  'prPanel.discussion.reaction.toggleAria': (v) =>
+    `${v?.['emoji'] ?? ''} リアクションを切り替え (${v?.['count'] ?? 0})`,
+  'prPanel.discussion.reaction.addAria': 'リアクションを追加',
+  'prPanel.discussion.reaction.pickerAria': 'リアクションを選択',
+  'prPanel.discussion.reaction.failed': 'リアクションを更新できませんでした。',
   'prPanel.changes.expandDiffAria': (v) => `${v?.['path'] ?? ''} の差分を展開`,
   'prPanel.changes.collapseDiffAria': (v) =>
     `${v?.['path'] ?? ''} の差分を折りたたむ`,
@@ -200,11 +300,73 @@ export const PR_PANEL_MESSAGES_JA: Record<string, MessageEntry> = {
   'prPanel.changes.viewOnGitHub': 'GitHub で表示',
   'prPanel.changes.diffRegionAria': (v) =>
     `${v?.['path'] ?? ''} のユニファイド差分`,
+  'prPanel.files.viewedCount': (v) =>
+    `${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0} 閲覧済み`,
+  'prPanel.files.viewedCountPartial': (v) => `${v?.['viewed'] ?? 0} 閲覧済み`,
+  'prPanel.files.markViewedAria': (v) =>
+    `${v?.['path'] ?? ''} を閲覧済みにする`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `${v?.['path'] ?? ''} の閲覧済みを解除`,
+  'prPanel.files.viewedTooltip': 'GitHub で閲覧済み',
+  'prPanel.files.markViewedTooltip': '閲覧済みにする',
+  'prPanel.files.dismissedBadge': '変更あり',
+  'prPanel.files.dismissedTooltip': '前回の閲覧後に変更されたファイルです',
+  'prPanel.files.viewedSyncFailed': 'GitHub で閲覧状態を更新できませんでした。',
+  'prPanel.files.viewedForbidden':
+    '権限がありません: GitHub で閲覧状態を更新できません。',
+  'prPanel.guide.unsupported':
+    'レビューガイドにはワークスペース生成機能を備えた新しいデーモンが必要です。',
+  'prPanel.guide.loading': 'レビューガイドのキャッシュを確認中…',
+  'prPanel.guide.generating': 'レビューガイドを生成中…',
+  'prPanel.guide.emptyTitle': 'AI レビューガイド',
+  'prPanel.guide.emptyDesc':
+    '変更ファイルを読みやすい順に整理し、注意点と機械的な変更をまとめて表示します。',
+  'prPanel.guide.generate': 'ガイドを生成',
+  'prPanel.guide.regenerate': '再生成',
+  'prPanel.guide.retry': '再試行',
+  'prPanel.guide.error': 'レビューガイドの読み込みに失敗しました。',
+  'prPanel.guide.staleNotice': (v) =>
+    `このガイドはコミット ${v?.['cachedSha'] ?? ''} に基づいています（最新: ${v?.['headSha'] ?? ''}）。`,
+  'prPanel.guide.metaStats': (v) =>
+    `${v?.['stops'] ?? 0} ステップ · ${v?.['files'] ?? 0} ファイル`,
+  'prPanel.guide.stopProgress': (v) =>
+    `ステップ ${v?.['current'] ?? 1} / ${v?.['total'] ?? 1}`,
+  'prPanel.guide.prevStop': '前のステップ',
+  'prPanel.guide.nextStop': '次のステップ',
+  'prPanel.guide.nextStopNamed': (v) => `次へ: ${v?.['title'] ?? ''}`,
+  'prPanel.guide.toggleStopsList': 'ステップ一覧を開閉',
+  'prPanel.guide.lookClosely': '要確認',
+  'prPanel.guide.lookCloselyKind.risk': 'リスク',
+  'prPanel.guide.lookCloselyKind.tradeoff': 'トレードオフ',
+  'prPanel.guide.lookCloselyKind.contract': 'コントラクト',
+  'prPanel.guide.lookCloselyKind.product': 'プロダクト判断',
+  'prPanel.guide.lookCloselyKind.accessibility': 'アクセシビリティ',
+  'prPanel.guide.changesHeading': '主な変更点',
+  'prPanel.guide.filesHeading': 'このステップのファイル',
+  'prPanel.guide.openFileDiffAria': (v) =>
+    `変更タブで ${v?.['path'] ?? ''} を表示`,
+  'prPanel.guide.questionsHeading': '確認すべき質問',
+  'prPanel.guide.askStop': 'このステップについて質問',
+  'prPanel.guide.mechanicalHeading': (v) =>
+    `機械的な変更 (${v?.['count'] ?? 0})`,
+  'prPanel.guide.mechanicalOnly':
+    'このプルリクエストの変更はすべて機械的な編集です。',
+  'prPanel.guide.mechanicalReason.lockfile': 'ロックファイル',
+  'prPanel.guide.mechanicalReason.snapshot': 'スナップショット',
+  'prPanel.guide.mechanicalReason.generated': '自動生成',
+  'prPanel.guide.mechanicalReason.rename_only': '名前変更のみ',
+  'prPanel.guide.mechanicalReason.mechanical': '機械的変更',
+  'prPanel.guide.filesTruncated':
+    '大規模な PR です: ガイドは先頭の変更ファイルのみ対象です。全一覧は変更タブで確認してください。',
+  'prPanel.guide.fallbackStopTitle': 'その他の変更ファイル',
+  'prPanel.guide.fallbackStopSummary':
+    '前述のステップに含まれなかった変更ファイル。',
 };
 
 export const PR_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
   'prPanel.tabs.ariaLabel': '拉取请求视图',
   'prPanel.tabs.summary': '摘要',
+  'prPanel.tabs.guide': '导览',
   'prPanel.tabs.changes': '变更',
   'prPanel.actions.copyLink': '复制 PR 链接',
   'prPanel.actions.linkCopied': '已复制 PR 链接',
@@ -272,6 +434,37 @@ export const PR_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': '发表中…',
   'prPanel.discussion.composer.hint': '按 Cmd/Ctrl+Enter 提交',
   'prPanel.discussion.composer.failed': '发表评论失败。',
+  'prPanel.discussion.thread.resolve': '标记已解决',
+  'prPanel.discussion.thread.resolving': '处理中…',
+  'prPanel.discussion.thread.unresolve': '重新打开',
+  'prPanel.discussion.thread.unresolving': '处理中…',
+  'prPanel.discussion.thread.resolutionFailed': '更新评审讨论状态失败。',
+  'prPanel.discussion.thread.reply': '回复',
+  'prPanel.discussion.thread.replyPlaceholder': '写下回复…',
+  'prPanel.discussion.thread.replyAria': (v) =>
+    `回复 ${v?.['path'] ?? ''} 上的评审讨论`,
+  'prPanel.discussion.thread.replySubmit': '回复',
+  'prPanel.discussion.thread.replySubmitting': '发送中…',
+  'prPanel.discussion.thread.replyCancel': '取消',
+  'prPanel.discussion.thread.replyFailed': '发送回复失败。',
+  'prPanel.discussion.reaction.toggleAria': (v) =>
+    `切换 ${v?.['emoji'] ?? ''} 回应（${v?.['count'] ?? 0}）`,
+  'prPanel.discussion.reaction.addAria': '添加表情回应',
+  'prPanel.discussion.reaction.pickerAria': '选择表情回应',
+  'prPanel.discussion.reaction.failed': '更新表情回应失败。',
+  'prPanel.files.viewedCount': (v) =>
+    `已阅 ${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0}`,
+  'prPanel.files.viewedCountPartial': (v) => `已阅 ${v?.['viewed'] ?? 0}`,
+  'prPanel.files.markViewedAria': (v) => `将 ${v?.['path'] ?? ''} 标记为已阅`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `取消 ${v?.['path'] ?? ''} 的已阅标记`,
+  'prPanel.files.viewedTooltip': '已在 GitHub 标为已阅',
+  'prPanel.files.markViewedTooltip': '标为已阅',
+  'prPanel.files.dismissedBadge': '已变更',
+  'prPanel.files.dismissedTooltip': '上次已阅后文件有更新，建议重看',
+  'prPanel.files.viewedSyncFailed': '无法将文件已阅状态同步到 GitHub。',
+  'prPanel.files.viewedForbidden':
+    '无权限更新 GitHub 上的文件已阅状态（当前凭证可能为只读）。',
   'prPanel.changes.expandDiffAria': (v) => `展开 ${v?.['path'] ?? ''} 的差异`,
   'prPanel.changes.collapseDiffAria': (v) => `收起 ${v?.['path'] ?? ''} 的差异`,
   'prPanel.changes.loadingDiff': '正在加载差异…',
@@ -288,11 +481,55 @@ export const PR_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
   'prPanel.changes.diffTruncated': '差异已截断——请在 GitHub 查看完整变更。',
   'prPanel.changes.viewOnGitHub': '在 GitHub 查看',
   'prPanel.changes.diffRegionAria': (v) => `${v?.['path'] ?? ''} 的统一差异`,
+  'prPanel.guide.unsupported': '评审导览需要支持工作区生成能力的较新守护进程。',
+  'prPanel.guide.loading': '正在检查评审导览缓存…',
+  'prPanel.guide.generating': '正在生成评审导览…',
+  'prPanel.guide.emptyTitle': 'AI 评审导览',
+  'prPanel.guide.emptyDesc':
+    '按阅读顺序梳理改动站点、标注关键风险点，并自动折叠机械改动。',
+  'prPanel.guide.generate': '生成导览',
+  'prPanel.guide.regenerate': '重新生成',
+  'prPanel.guide.retry': '重试',
+  'prPanel.guide.error': '加载评审导览失败。',
+  'prPanel.guide.staleNotice': (v) =>
+    `当前导览基于提交 ${v?.['cachedSha'] ?? ''}，最新提交为 ${v?.['headSha'] ?? ''}。`,
+  'prPanel.guide.metaStats': (v) =>
+    `${v?.['stops'] ?? 0} 站 · ${v?.['files'] ?? 0} 个文件`,
+  'prPanel.guide.stopProgress': (v) =>
+    `第 ${v?.['current'] ?? 1} / ${v?.['total'] ?? 1} 站`,
+  'prPanel.guide.prevStop': '上一站',
+  'prPanel.guide.nextStop': '下一站',
+  'prPanel.guide.nextStopNamed': (v) => `下一站：${v?.['title'] ?? ''}`,
+  'prPanel.guide.toggleStopsList': '展开或收起站点目录',
+  'prPanel.guide.lookClosely': '重点关注',
+  'prPanel.guide.lookCloselyKind.risk': '风险',
+  'prPanel.guide.lookCloselyKind.tradeoff': '权衡',
+  'prPanel.guide.lookCloselyKind.contract': '契约',
+  'prPanel.guide.lookCloselyKind.product': '产品决策',
+  'prPanel.guide.lookCloselyKind.accessibility': '无障碍',
+  'prPanel.guide.changesHeading': '改动要点',
+  'prPanel.guide.filesHeading': '本站涉及文件',
+  'prPanel.guide.openFileDiffAria': (v) =>
+    `在变更列表中查看 ${v?.['path'] ?? ''}`,
+  'prPanel.guide.questionsHeading': '建议思考的问题',
+  'prPanel.guide.askStop': '围绕此站追问',
+  'prPanel.guide.mechanicalHeading': (v) => `机械改动（${v?.['count'] ?? 0}）`,
+  'prPanel.guide.mechanicalOnly': '此 PR 的所有变更均为机械改动。',
+  'prPanel.guide.mechanicalReason.lockfile': '锁文件',
+  'prPanel.guide.mechanicalReason.snapshot': '快照',
+  'prPanel.guide.mechanicalReason.generated': '生成文件',
+  'prPanel.guide.mechanicalReason.rename_only': '纯重命名',
+  'prPanel.guide.mechanicalReason.mechanical': '机械改动',
+  'prPanel.guide.filesTruncated':
+    'PR 文件较多：导览仅覆盖首批变更文件，完整列表请在变更页查看。',
+  'prPanel.guide.fallbackStopTitle': '其他变更文件',
+  'prPanel.guide.fallbackStopSummary': '未归入前述站点的变更文件。',
 };
 
 export const PR_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'prPanel.tabs.ariaLabel': '拉取請求檢視',
   'prPanel.tabs.summary': '摘要',
+  'prPanel.tabs.guide': '導覽',
   'prPanel.tabs.changes': '變更',
   'prPanel.actions.copyLink': '複製 PR 連結',
   'prPanel.actions.linkCopied': '已複製 PR 連結',
@@ -360,6 +597,37 @@ export const PR_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': '發表中…',
   'prPanel.discussion.composer.hint': '按 Cmd/Ctrl+Enter 提交',
   'prPanel.discussion.composer.failed': '發表評論失敗。',
+  'prPanel.discussion.thread.resolve': '標記已解決',
+  'prPanel.discussion.thread.resolving': '處理中…',
+  'prPanel.discussion.thread.unresolve': '重新開啟',
+  'prPanel.discussion.thread.unresolving': '處理中…',
+  'prPanel.discussion.thread.resolutionFailed': '更新評審討論狀態失敗。',
+  'prPanel.discussion.thread.reply': '回覆',
+  'prPanel.discussion.thread.replyPlaceholder': '撰寫回覆…',
+  'prPanel.discussion.thread.replyAria': (v) =>
+    `回覆 ${v?.['path'] ?? ''} 上的評審討論`,
+  'prPanel.discussion.thread.replySubmit': '回覆',
+  'prPanel.discussion.thread.replySubmitting': '傳送中…',
+  'prPanel.discussion.thread.replyCancel': '取消',
+  'prPanel.discussion.thread.replyFailed': '傳送回覆失敗。',
+  'prPanel.discussion.reaction.toggleAria': (v) =>
+    `切換 ${v?.['emoji'] ?? ''} 回應（${v?.['count'] ?? 0}）`,
+  'prPanel.discussion.reaction.addAria': '新增表情回應',
+  'prPanel.discussion.reaction.pickerAria': '選擇表情回應',
+  'prPanel.discussion.reaction.failed': '更新表情回應失敗。',
+  'prPanel.files.viewedCount': (v) =>
+    `已閱 ${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0}`,
+  'prPanel.files.viewedCountPartial': (v) => `已閱 ${v?.['viewed'] ?? 0}`,
+  'prPanel.files.markViewedAria': (v) => `將 ${v?.['path'] ?? ''} 標記為已閱`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `取消 ${v?.['path'] ?? ''} 的已閱標記`,
+  'prPanel.files.viewedTooltip': '已在 GitHub 標為已閱',
+  'prPanel.files.markViewedTooltip': '標為已閱',
+  'prPanel.files.dismissedBadge': '已變更',
+  'prPanel.files.dismissedTooltip': '上次已閱後檔案有更新，建議重看',
+  'prPanel.files.viewedSyncFailed': '無法將檔案已閱狀態同步至 GitHub。',
+  'prPanel.files.viewedForbidden':
+    '無權限更新 GitHub 上的檔案已閱狀態（目前憑證可能為唯讀）。',
   'prPanel.changes.expandDiffAria': (v) => `展開 ${v?.['path'] ?? ''} 的差異`,
   'prPanel.changes.collapseDiffAria': (v) => `收起 ${v?.['path'] ?? ''} 的差異`,
   'prPanel.changes.loadingDiff': '正在載入差異…',
@@ -376,11 +644,56 @@ export const PR_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'prPanel.changes.diffTruncated': '差異已截斷——請在 GitHub 檢視完整變更。',
   'prPanel.changes.viewOnGitHub': '在 GitHub 檢視',
   'prPanel.changes.diffRegionAria': (v) => `${v?.['path'] ?? ''} 的統一差異`,
+  'prPanel.guide.unsupported': '評審導覽需要支援工作區產生能力的較新守護程式。',
+  'prPanel.guide.loading': '正在檢查評審導覽快取…',
+  'prPanel.guide.generating': '正在產生評審導覽…',
+  'prPanel.guide.emptyTitle': 'AI 評審導覽',
+  'prPanel.guide.emptyDesc':
+    '依閱讀順序整理變更站點、標註關鍵風險點，並自動摺疊機械式變更。',
+  'prPanel.guide.generate': '產生導覽',
+  'prPanel.guide.regenerate': '重新產生',
+  'prPanel.guide.retry': '重試',
+  'prPanel.guide.error': '載入評審導覽失敗。',
+  'prPanel.guide.staleNotice': (v) =>
+    `目前導覽基於提交 ${v?.['cachedSha'] ?? ''}，最新提交為 ${v?.['headSha'] ?? ''}。`,
+  'prPanel.guide.metaStats': (v) =>
+    `${v?.['stops'] ?? 0} 站 · ${v?.['files'] ?? 0} 個檔案`,
+  'prPanel.guide.stopProgress': (v) =>
+    `第 ${v?.['current'] ?? 1} / ${v?.['total'] ?? 1} 站`,
+  'prPanel.guide.prevStop': '上一站',
+  'prPanel.guide.nextStop': '下一站',
+  'prPanel.guide.nextStopNamed': (v) => `下一站：${v?.['title'] ?? ''}`,
+  'prPanel.guide.toggleStopsList': '展開或收合站點目錄',
+  'prPanel.guide.lookClosely': '重點檢視',
+  'prPanel.guide.lookCloselyKind.risk': '風險',
+  'prPanel.guide.lookCloselyKind.tradeoff': '權衡',
+  'prPanel.guide.lookCloselyKind.contract': '契約',
+  'prPanel.guide.lookCloselyKind.product': '產品決策',
+  'prPanel.guide.lookCloselyKind.accessibility': '無障礙',
+  'prPanel.guide.changesHeading': '變更要點',
+  'prPanel.guide.filesHeading': '本站涉及檔案',
+  'prPanel.guide.openFileDiffAria': (v) =>
+    `在變更清單中檢視 ${v?.['path'] ?? ''}`,
+  'prPanel.guide.questionsHeading': '建議思考的問題',
+  'prPanel.guide.askStop': '關於此站提問',
+  'prPanel.guide.mechanicalHeading': (v) =>
+    `機械式變更（${v?.['count'] ?? 0}）`,
+  'prPanel.guide.mechanicalOnly': '此 PR 的所有變更均為機械式變更。',
+  'prPanel.guide.mechanicalReason.lockfile': '鎖定檔',
+  'prPanel.guide.mechanicalReason.snapshot': '快照',
+  'prPanel.guide.mechanicalReason.generated': '自動產生',
+  'prPanel.guide.mechanicalReason.rename_only': '純重新命名',
+  'prPanel.guide.mechanicalReason.mechanical': '機械式',
+  'prPanel.guide.filesTruncated':
+    'PR 檔案較多：導覽僅涵蓋首批變更檔案，完整清單請在變更分頁檢視。',
+  'prPanel.guide.fallbackStopTitle': '其他變更檔案',
+  'prPanel.guide.fallbackStopSummary': '未歸入前述站點的變更檔案。',
 };
 
 export const PR_PANEL_MESSAGES_RU: Record<string, MessageEntry> = {
   'prPanel.tabs.ariaLabel': 'Разделы пул-реквеста',
   'prPanel.tabs.summary': 'Сводка',
+  'prPanel.tabs.guide': 'Гид',
   'prPanel.tabs.changes': 'Изменения',
   'prPanel.actions.copyLink': 'Копировать ссылку на PR',
   'prPanel.actions.linkCopied': 'Ссылка на PR скопирована',
@@ -452,6 +765,41 @@ export const PR_PANEL_MESSAGES_RU: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': 'Отправка…',
   'prPanel.discussion.composer.hint': 'Cmd/Ctrl+Enter для отправки',
   'prPanel.discussion.composer.failed': 'Не удалось отправить комментарий.',
+  'prPanel.discussion.thread.resolve': 'Решить',
+  'prPanel.discussion.thread.resolving': 'Обновление…',
+  'prPanel.discussion.thread.unresolve': 'Открыть снова',
+  'prPanel.discussion.thread.unresolving': 'Обновление…',
+  'prPanel.discussion.thread.resolutionFailed':
+    'Не удалось обновить статус обсуждения.',
+  'prPanel.discussion.thread.reply': 'Ответить',
+  'prPanel.discussion.thread.replyPlaceholder': 'Напишите ответ…',
+  'prPanel.discussion.thread.replyAria': (v) =>
+    `Ответить в ветке ревью для ${v?.['path'] ?? ''}`,
+  'prPanel.discussion.thread.replySubmit': 'Ответить',
+  'prPanel.discussion.thread.replySubmitting': 'Отправка…',
+  'prPanel.discussion.thread.replyCancel': 'Отмена',
+  'prPanel.discussion.thread.replyFailed': 'Не удалось отправить ответ.',
+  'prPanel.discussion.reaction.toggleAria': (v) =>
+    `Переключить реакцию ${v?.['emoji'] ?? ''} (${v?.['count'] ?? 0})`,
+  'prPanel.discussion.reaction.addAria': 'Добавить реакцию',
+  'prPanel.discussion.reaction.pickerAria': 'Выберите реакцию',
+  'prPanel.discussion.reaction.failed': 'Не удалось обновить реакцию.',
+  'prPanel.files.viewedCount': (v) =>
+    `Просмотрено ${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0}`,
+  'prPanel.files.viewedCountPartial': (v) =>
+    `Просмотрено ${v?.['viewed'] ?? 0}`,
+  'prPanel.files.markViewedAria': (v) =>
+    `Отметить ${v?.['path'] ?? ''} как просмотренный`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `Снять отметку просмотра с ${v?.['path'] ?? ''}`,
+  'prPanel.files.viewedTooltip': 'Просмотрено на GitHub',
+  'prPanel.files.markViewedTooltip': 'Отметить просмотренным',
+  'prPanel.files.dismissedBadge': 'Изменён',
+  'prPanel.files.dismissedTooltip': 'Файл изменился с последнего просмотра',
+  'prPanel.files.viewedSyncFailed':
+    'Не удалось синхронизировать статус просмотра с GitHub.',
+  'prPanel.files.viewedForbidden':
+    'Недостаточно прав для обновления статуса просмотра на GitHub.',
   'prPanel.changes.expandDiffAria': (v) =>
     `Развернуть diff для ${v?.['path'] ?? ''}`,
   'prPanel.changes.collapseDiffAria': (v) =>
@@ -475,11 +823,59 @@ export const PR_PANEL_MESSAGES_RU: Record<string, MessageEntry> = {
   'prPanel.changes.viewOnGitHub': 'Открыть на GitHub',
   'prPanel.changes.diffRegionAria': (v) =>
     `Единый diff для ${v?.['path'] ?? ''}`,
+  'prPanel.guide.unsupported':
+    'Для гида ревью требуется более новый демон с поддержкой генерации в рабочей области.',
+  'prPanel.guide.loading': 'Проверка кэша гида ревью…',
+  'prPanel.guide.generating': 'Создание гида ревью…',
+  'prPanel.guide.emptyTitle': 'ИИ-гид по ревью',
+  'prPanel.guide.emptyDesc':
+    'Упорядочивает изменённые файлы по шагам ревью, выделяет риски и сворачивает механические правки.',
+  'prPanel.guide.generate': 'Создать гид',
+  'prPanel.guide.regenerate': 'Обновить',
+  'prPanel.guide.retry': 'Повторить',
+  'prPanel.guide.error': 'Не удалось загрузить гид ревью.',
+  'prPanel.guide.staleNotice': (v) =>
+    `Гид создан для коммита ${v?.['cachedSha'] ?? ''}; последний коммит — ${v?.['headSha'] ?? ''}.`,
+  'prPanel.guide.metaStats': (v) =>
+    `Шагов: ${v?.['stops'] ?? 0} · файлов: ${v?.['files'] ?? 0}`,
+  'prPanel.guide.stopProgress': (v) =>
+    `Шаг ${v?.['current'] ?? 1} из ${v?.['total'] ?? 1}`,
+  'prPanel.guide.prevStop': 'Предыдущий шаг',
+  'prPanel.guide.nextStop': 'Следующий шаг',
+  'prPanel.guide.nextStopNamed': (v) => `Далее: ${v?.['title'] ?? ''}`,
+  'prPanel.guide.toggleStopsList': 'Показать или скрыть список шагов',
+  'prPanel.guide.lookClosely': 'Обратите внимание',
+  'prPanel.guide.lookCloselyKind.risk': 'Риск',
+  'prPanel.guide.lookCloselyKind.tradeoff': 'Компромисс',
+  'prPanel.guide.lookCloselyKind.contract': 'Контракт',
+  'prPanel.guide.lookCloselyKind.product': 'Продукт',
+  'prPanel.guide.lookCloselyKind.accessibility': 'Доступность',
+  'prPanel.guide.changesHeading': 'Ключевые изменения',
+  'prPanel.guide.filesHeading': 'Файлы на этом шаге',
+  'prPanel.guide.openFileDiffAria': (v) =>
+    `Открыть ${v?.['path'] ?? ''} в Изменениях`,
+  'prPanel.guide.questionsHeading': 'Вопросы для проверки',
+  'prPanel.guide.askStop': 'Спросить об этом шаге',
+  'prPanel.guide.mechanicalHeading': (v) =>
+    `Механические правки (${v?.['count'] ?? 0})`,
+  'prPanel.guide.mechanicalOnly':
+    'Все изменения в этом PR являются механическими.',
+  'prPanel.guide.mechanicalReason.lockfile': 'Файл блокировки',
+  'prPanel.guide.mechanicalReason.snapshot': 'Снимок',
+  'prPanel.guide.mechanicalReason.generated': 'Сгенерированный',
+  'prPanel.guide.mechanicalReason.rename_only': 'Переименование',
+  'prPanel.guide.mechanicalReason.mechanical': 'Механическое',
+  'prPanel.guide.filesTruncated':
+    'Крупный PR: гид охватывает первую часть файлов; полный список доступен в «Изменениях».',
+  'prPanel.guide.fallbackStopTitle': 'Прочие изменённые файлы',
+  'prPanel.guide.fallbackStopSummary':
+    'Изменённые файлы, не вошедшие в предыдущие шаги.',
 };
 
 export const PR_PANEL_MESSAGES_AR: Record<string, MessageEntry> = {
   'prPanel.tabs.ariaLabel': 'أقسام طلب السحب',
   'prPanel.tabs.summary': 'الملخص',
+  'prPanel.tabs.guide': 'الدليل',
   'prPanel.tabs.changes': 'التغييرات',
   'prPanel.actions.copyLink': 'نسخ رابط طلب السحب',
   'prPanel.actions.linkCopied': 'تم نسخ رابط طلب السحب',
@@ -549,6 +945,38 @@ export const PR_PANEL_MESSAGES_AR: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': 'جارٍ النشر…',
   'prPanel.discussion.composer.hint': 'اضغط Cmd/Ctrl+Enter للإرسال',
   'prPanel.discussion.composer.failed': 'فشل نشر التعليق.',
+  'prPanel.discussion.thread.resolve': 'تم الحل',
+  'prPanel.discussion.thread.resolving': 'جارٍ التحديث…',
+  'prPanel.discussion.thread.unresolve': 'إعادة الفتح',
+  'prPanel.discussion.thread.unresolving': 'جارٍ التحديث…',
+  'prPanel.discussion.thread.resolutionFailed':
+    'فشل تحديث حالة سلسلة المراجعة.',
+  'prPanel.discussion.thread.reply': 'رد',
+  'prPanel.discussion.thread.replyPlaceholder': 'اكتب رداً…',
+  'prPanel.discussion.thread.replyAria': (v) =>
+    `الرد على سلسلة المراجعة في ${v?.['path'] ?? ''}`,
+  'prPanel.discussion.thread.replySubmit': 'رد',
+  'prPanel.discussion.thread.replySubmitting': 'جارٍ الإرسال…',
+  'prPanel.discussion.thread.replyCancel': 'إلغاء',
+  'prPanel.discussion.thread.replyFailed': 'فشل إرسال الرد.',
+  'prPanel.discussion.reaction.toggleAria': (v) =>
+    `تبديل التفاعل ${v?.['emoji'] ?? ''} (${v?.['count'] ?? 0})`,
+  'prPanel.discussion.reaction.addAria': 'إضافة تفاعل',
+  'prPanel.discussion.reaction.pickerAria': 'اختر تفاعلاً',
+  'prPanel.discussion.reaction.failed': 'فشل تحديث التفاعل.',
+  'prPanel.files.viewedCount': (v) =>
+    `تمت معاينة ${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0}`,
+  'prPanel.files.viewedCountPartial': (v) => `تمت معاينة ${v?.['viewed'] ?? 0}`,
+  'prPanel.files.markViewedAria': (v) => `تحديد ${v?.['path'] ?? ''} كمُعايَن`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `إلغاء تحديد ${v?.['path'] ?? ''} كمُعايَن`,
+  'prPanel.files.viewedTooltip': 'تمت المعاينة على GitHub',
+  'prPanel.files.markViewedTooltip': 'تحديد كمُعايَن',
+  'prPanel.files.dismissedBadge': 'تغيّر',
+  'prPanel.files.dismissedTooltip': 'تغيّر هذا الملف منذ آخر معاينة لك',
+  'prPanel.files.viewedSyncFailed': 'تعذّر تحديث حالة المعاينة على GitHub.',
+  'prPanel.files.viewedForbidden':
+    'تم رفض الإذن: تعذّر تحديث حالة المعاينة على GitHub.',
   'prPanel.changes.expandDiffAria': (v) =>
     `توسيع الفروقات للملف ${v?.['path'] ?? ''}`,
   'prPanel.changes.collapseDiffAria': (v) =>
@@ -571,4 +999,51 @@ export const PR_PANEL_MESSAGES_AR: Record<string, MessageEntry> = {
   'prPanel.changes.viewOnGitHub': 'عرض على GitHub',
   'prPanel.changes.diffRegionAria': (v) =>
     `فروقات موحّدة للملف ${v?.['path'] ?? ''}`,
+  'prPanel.guide.unsupported':
+    'يتطلب دليل المراجعة إصداراً أحدث من الخدمة الخلفية مع تفعيل التوليد في مساحة العمل.',
+  'prPanel.guide.loading': 'جارٍ التحقق من ذاكرة دليل المراجعة…',
+  'prPanel.guide.generating': 'جارٍ إنشاء دليل المراجعة…',
+  'prPanel.guide.emptyTitle': 'دليل المراجعة بالذكاء الاصطناعي',
+  'prPanel.guide.emptyDesc':
+    'يرتّب الملفات المعدّلة في محطات مراجعة متسلسلة، ويبرز نقاط القرار، ويطوي التعديلات الآلية.',
+  'prPanel.guide.generate': 'إنشاء الدليل',
+  'prPanel.guide.regenerate': 'إعادة الإنشاء',
+  'prPanel.guide.retry': 'إعادة المحاولة',
+  'prPanel.guide.error': 'فشل تحميل دليل المراجعة.',
+  'prPanel.guide.staleNotice': (v) =>
+    `الدليل مبني على الالتزام ${v?.['cachedSha'] ?? ''}؛ الأحدث هو ${v?.['headSha'] ?? ''}.`,
+  'prPanel.guide.metaStats': (v) =>
+    `${v?.['stops'] ?? 0} محطات · ${v?.['files'] ?? 0} ملفات`,
+  'prPanel.guide.stopProgress': (v) =>
+    `المحطة ${v?.['current'] ?? 1} من ${v?.['total'] ?? 1}`,
+  'prPanel.guide.prevStop': 'المحطة السابقة',
+  'prPanel.guide.nextStop': 'المحطة التالية',
+  'prPanel.guide.nextStopNamed': (v) => `التالي: ${v?.['title'] ?? ''}`,
+  'prPanel.guide.toggleStopsList': 'إظهار أو إخفاء قائمة المحطات',
+  'prPanel.guide.lookClosely': 'راجع بعناية',
+  'prPanel.guide.lookCloselyKind.risk': 'مخاطرة',
+  'prPanel.guide.lookCloselyKind.tradeoff': 'مفاضلة',
+  'prPanel.guide.lookCloselyKind.contract': 'عقد واجهة',
+  'prPanel.guide.lookCloselyKind.product': 'قرار منتج',
+  'prPanel.guide.lookCloselyKind.accessibility': 'إتاحة الوصول',
+  'prPanel.guide.changesHeading': 'أبرز التغييرات',
+  'prPanel.guide.filesHeading': 'الملفات في هذه المحطة',
+  'prPanel.guide.openFileDiffAria': (v) =>
+    `افحص ${v?.['path'] ?? ''} في التغييرات`,
+  'prPanel.guide.questionsHeading': 'أسئلة للمراجعة',
+  'prPanel.guide.askStop': 'اسأل عن هذه المحطة',
+  'prPanel.guide.mechanicalHeading': (v) =>
+    `تعديلات آلية (${v?.['count'] ?? 0})`,
+  'prPanel.guide.mechanicalOnly':
+    'جميع الملفات المعدّلة في طلب السحب هذا هي تعديلات آلية.',
+  'prPanel.guide.mechanicalReason.lockfile': 'ملف قفل',
+  'prPanel.guide.mechanicalReason.snapshot': 'لقطة اختبار',
+  'prPanel.guide.mechanicalReason.generated': 'مولّد آلياً',
+  'prPanel.guide.mechanicalReason.rename_only': 'إعادة تسمية فقط',
+  'prPanel.guide.mechanicalReason.mechanical': 'آلي',
+  'prPanel.guide.filesTruncated':
+    'طلب سحب كبير: يغطي الدليل الدفعة الأولى من الملفات؛ راجع التغييرات للقائمة الكاملة.',
+  'prPanel.guide.fallbackStopTitle': 'ملفات معدّلة أخرى',
+  'prPanel.guide.fallbackStopSummary':
+    'ملفات معدّلة لم تُدرج ضمن المحطات السابقة.',
 };

@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.contracts.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -518,11 +519,14 @@ class ManagedHostedRecoveryRecordsTest {
     }
 
     @Test
-    void acceptsRequestContentsSavedAsHistoryIndexes() {
+    void acceptsRequestSavedAsMessageIdsAndHistoryIndexes() {
         ObjectNode body = modelRequest();
         ObjectNode prepared = (ObjectNode) body.get("prepared");
-        prepared.putArray("history").addObject().put("role", "user").putArray("parts");
-        ((ObjectNode) prepared.get("request")).putArray("contents").add(0);
+        ArrayNode history = prepared.putArray("history");
+        history.addArray().add("first-message").add("second-message");
+        history.addObject().put("role", "user").putArray("parts");
+        ((ObjectNode) prepared.get("request")).putArray("contents").add(0).add(1);
+        prepared.put("contextPrefixLength", 2);
         assertThatCode(() -> validateModel(body)).doesNotThrowAnyException();
     }
 

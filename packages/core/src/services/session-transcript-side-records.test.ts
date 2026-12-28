@@ -334,6 +334,55 @@ describe('session transcript side records (readSessionSources & readGeneratedUiS
     expect(selectedReads).toHaveLength(1);
   });
 
+  it.each(['default', 'TypeScript'])(
+    'restores a mixed snapshot with the %s transcript reader',
+    async (mode) => {
+      if (mode === 'TypeScript')
+        vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_SELECT', '1');
+      const prior = makeSourceSnapshot(
+        SESSION_ID,
+        1,
+        'https://example.com/old',
+      );
+      const mixed = makeSourceSnapshot(
+        SESSION_ID,
+        2,
+        'https://example.com/new',
+      );
+      const timestamp = '2026-12-09T10:00:01.000Z';
+      const identity = ['remote', 'build', 'tests', 'child'];
+      const id = crypto
+        .createHash('sha256')
+        .update(JSON.stringify([SESSION_ID, identity, null]))
+        .digest('hex');
+      mixed.version = 2;
+      mixed.sources.unshift({
+        id,
+        kind: 'session',
+        title: 'Review',
+        locator: {
+          type: 'session',
+          scope: 'remote',
+          daemonLink: 'build',
+          workspaceId: 'tests',
+          workspaceGeneration: 'current',
+          sessionId: 'child',
+        },
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+      await writeLines([
+        userRec('u1', null),
+        assistantRec('a1', 'u1'),
+        sysRec('src-1', 'a1', 'session_sources_snapshot', prior),
+        sysRec('src-2', 'a1', 'session_sources_snapshot', mixed),
+      ]);
+      expect(await service.readSessionSources(SESSION_ID)).toEqual({
+        sourcesSnapshot: mixed,
+      });
+    },
+  );
+
   it('keeps the last physical segment when two session_sources_snapshot records share a UUID', async () => {
     const snap1 = makeSourceSnapshot(SESSION_ID, 1, 'https://example.com/old');
     const snap2 = makeSourceSnapshot(SESSION_ID, 2, 'https://example.com/new');

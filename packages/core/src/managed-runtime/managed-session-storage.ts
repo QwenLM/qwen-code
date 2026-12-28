@@ -200,6 +200,8 @@ export interface ManagedSessionJournalHandle
   ): Promise<void>;
   /** Sends commits held for a later one; resolves at once when there are none. */
   sendHeldCommits?(): Promise<void>;
+  /** The last sequence the store confirmed; held commits are past it. */
+  durableSequence?(): number | undefined;
   /**
    * Reads committed events after `afterSequence` (up to `limit`) directly from
    * the durable store. Present when the store can serve evicted events (such as

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createAcpSessionBridge } from '@qwen-code/acp-bridge';
 import express from 'express';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
@@ -263,5 +264,76 @@ describe('createHealthRoutes /health', () => {
         'channel_exit_unverified',
       ],
     });
+  });
+
+  it('reports private thread activity and coverage on the deep probe without double-counting admission', async () => {
+    let admissionActive = 0;
+    let admissionReleases = 0;
+    const bridge = createAcpSessionBridge({
+      boundWorkspace: '/work/primary',
+      sessionScope: 'thread',
+      freshSessionAdmission: () => {
+        admissionActive += 1;
+        return {
+          release: () => {
+            admissionActive -= 1;
+            admissionReleases += 1;
+          },
+        };
+      },
+    });
+    const sessionId = '55555555-5555-4555-8555-555555555555';
+    let busy = false;
+    const slot = bridge.reservePrivateSession!(
+      sessionId,
+      '/work/primary',
+      'spawn',
+      async () => {},
+    );
+    const runtime = { ...makeRuntime(), bridge } as WorkspaceRuntime;
+    const app = makeApp(createSingleWorkspaceRegistry(runtime));
+    try {
+      expect(admissionActive).toBe(1);
+      expect(bridge.sessionCount).toBe(0);
+      slot.publish(
+        '66666666-6666-4666-8666-666666666666',
+        '2026-12-22T00:00:00.000Z',
+        () => busy,
+      );
+      expect(admissionActive).toBe(0);
+      expect(admissionReleases).toBe(1);
+      expect(bridge.sessionCount).toBe(1);
+      const idle = await request(app).get('/health?deep=1');
+      expect(idle.body).toMatchObject({
+        sessions: 1,
+        activePrompts: 0,
+        activeWork: false,
+        activeWorkReporting: 'full',
+      });
+      busy = true;
+      slot.markActivityChanged();
+      const active = await request(app).get('/health?deep=1');
+      expect(active.body).toMatchObject({
+        sessions: 1,
+        activePrompts: 1,
+        activeWork: true,
+        activeWorkReporting: 'full',
+      });
+      expect(active.body.lastActivityAt).not.toBeNull();
+      busy = false;
+      slot.markActivityChanged();
+      slot.release();
+      expect(admissionReleases).toBe(1);
+      const released = await request(app).get('/health?deep=1');
+      expect(released.body).toMatchObject({
+        sessions: 0,
+        activePrompts: 0,
+        activeWork: false,
+        activeWorkReporting: 'full',
+      });
+    } finally {
+      slot.release();
+      await bridge.shutdown();
+    }
   });
 });
