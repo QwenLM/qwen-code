@@ -135,8 +135,8 @@ import {
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import {
-  mergeManagedGitCatalog,
   resolveManagedGitSession,
+  useManagedGitCatalog,
 } from './managed-git-session';
 import { useManagedGitDialog } from './use-managed-git-dialog';
 import {
@@ -800,16 +800,8 @@ function ManagedSessionsContent({
     ManagedAgentSessionSummary[]
   >([]);
   // Sidebar reconciliation can replace a newer worktree revision with cached detail.
-  const [gitCatalog, setGitCatalog] = useState(
-    new Map<string, ManagedAgentSessionSummary>(),
-  );
-  const recordGitPage = useCallback(
-    (rows: ManagedAgentSessionSummary[]) => {
-      if (!provider.workspaceGit?.inspectWorkspaceGit) return;
-      setGitCatalog((previous) => mergeManagedGitCatalog(previous, rows));
-    },
-    [provider],
-  );
+  const { gitCatalog, recordGitPage, clearGitCatalog } =
+    useManagedGitCatalog(provider);
   const [archivedSummaries, setArchivedSummaries] = useState<
     ManagedAgentSessionSummary[]
   >([]);
@@ -2038,7 +2030,7 @@ function ManagedSessionsContent({
         (prevListScope.current.provider !== provider ||
           prevListScope.current.clientId !== clientId)
       )
-        setGitCatalog(new Map());
+        clearGitCatalog();
       prevListScope.current = scope;
       setListLoading(false);
       return;
@@ -2060,7 +2052,7 @@ function ManagedSessionsContent({
       setSessions([]);
       if (catalogChanged) {
         setUnfilteredSessions([]);
-        setGitCatalog(new Map());
+        clearGitCatalog();
       }
       setSettledListQuery('');
       setSearchState(EMPTY_MANAGED_SEARCH_STATE);
@@ -2127,6 +2119,7 @@ function ManagedSessionsContent({
     gateway,
     provider,
     recordGitPage,
+    clearGitCatalog,
     clientId,
     listRevision,
     archiveState,

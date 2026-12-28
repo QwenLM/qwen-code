@@ -4,7 +4,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { ManagedAgentSessionSummary } from './managed-agent-provider';
+import { useCallback, useState } from 'react';
+import type {
+  ManagedAgentProvider,
+  ManagedAgentSessionSummary,
+} from './managed-agent-provider';
+
+export function useManagedGitCatalog(provider: ManagedAgentProvider) {
+  const [gitCatalog, setGitCatalog] = useState(
+    new Map<string, ManagedAgentSessionSummary>(),
+  );
+  const clearGitCatalog = useCallback(() => setGitCatalog(new Map()), []);
+  const recordGitPage = useCallback(
+    (rows: ManagedAgentSessionSummary[]) => {
+      if (!provider.workspaceGit?.inspectWorkspaceGit) return;
+      setGitCatalog((previous) => mergeManagedGitCatalog(previous, rows));
+    },
+    [provider],
+  );
+  return { gitCatalog, clearGitCatalog, recordGitPage };
+}
 
 export function mergeManagedGitCatalog(
   previous: Map<string, ManagedAgentSessionSummary>,
