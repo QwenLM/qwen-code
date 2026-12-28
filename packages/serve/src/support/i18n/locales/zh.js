@@ -2747,6 +2747,9 @@ export default {
   'Background agent needs approval': '后台 agent 等待审批',
   'Approve or deny the request above': '请批准或拒绝上方的请求',
   'from nested agent': '来自嵌套 agent',
+  'Requested by {{agent}}': '由 {{agent}} 发起',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '「{{agent}}」需要你审批。发送或清空输入框后即可处理。',
   Running: '运行中',
   Pausing: '暂停中',
   Paused: '已暂停',
