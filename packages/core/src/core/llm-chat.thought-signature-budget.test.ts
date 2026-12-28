@@ -459,6 +459,130 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
     expect(secondRecoveryCap).toBeLessThan(15_000);
   });
 
+  it('prices a replayed Anthropic thought signature in the placeholder-output recovery estimate', async () => {
+    const capturedMaxOutputs: Array<number | undefined> = [];
+    let callCount = 0;
+    const signature = 'gAAAAAB' + 's'.repeat(200_000);
+    const generateContentStream = vi.fn(
+      async (req: GenerateContentParameters) => {
+        capturedMaxOutputs.push(req.config?.maxOutputTokens);
+        callCount++;
+        if (callCount === 1) {
+          return streamOf(
+            modelChunk(
+              [
+                { text: 'visible truncated output '.repeat(160) },
+                {
+                  text: 'thinking',
+                  thought: true,
+                  thoughtSignature: signature,
+                },
+              ],
+              'MAX_TOKENS',
+              {
+                promptTokenCount: 1_000,
+                candidatesTokenCount: 1,
+                totalTokenCount: 1_001,
+              },
+            ),
+          );
+        }
+        return streamOf(
+          modelChunk([{ text: 'done' }], 'STOP', {
+            promptTokenCount: 52_000,
+            candidatesTokenCount: 5,
+            totalTokenCount: 52_005,
+          }),
+        );
+      },
+    );
+    const { config } = makeChatConfig({
+      model: 'claude-sonnet-4-6',
+      authType: AuthType.USE_ANTHROPIC,
+      generateContentStream,
+    });
+    const chat = new LlmChat(config, {}, []);
+    chat.setHistory([userText('earlier turn'), modelText('earlier reply')]);
+    chat.setLastPromptTokenCount(1_000);
+
+    for await (const _event of await chat.sendMessageStream(
+      'claude-sonnet-4-6',
+      { message: 'continue' },
+      'anthropic-replayed-signature-placeholder-output',
+    )) {
+      // drain events
+    }
+
+    expect(capturedMaxOutputs).toHaveLength(2);
+    // The Anthropic converter replays the text-bearing thought signature
+    // (~50K tokens), so only the 4K minimum remains for the recovery cap.
+    // Stripping it unconditionally would leave a ~53K cap and an over-window
+    // continuation.
+    expect(capturedMaxOutputs[1]!).toBeGreaterThanOrEqual(4_000);
+    expect(capturedMaxOutputs[1]!).toBeLessThanOrEqual(10_000);
+  });
+
+  it('uses the switched retry route authType when reactive 413 compression anchors on the real history', async () => {
+    const compressedInfos: Array<{ originalTokenCount: number }> = [];
+    let callCount = 0;
+    const { config, setRoute } = makeChatConfig({
+      model: 'claude-sonnet-4-6',
+      authType: AuthType.USE_ANTHROPIC,
+      baseUrl: 'https://anthropic.example.org',
+      generateContentStream: vi.fn(async () => {
+        callCount++;
+        if (callCount === 1) {
+          setRoute({
+            model: 'gpt-6.3-astra',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: 'https://openai.example.org/v1',
+          });
+          throw Object.assign(new Error('rate limit'), { status: 429 });
+        }
+        if (callCount === 2) {
+          throw Object.assign(
+            new Error(
+              '413 POST https://gateway.internal/v1/chat/completions: Request Entity Too Large\n' +
+                '<html><head><title>413 Request Entity Too Large</title></head>' +
+                '<body><center><h1>413 Request Entity Too Large</h1></center></body></html>',
+            ),
+            { status: 413 },
+          );
+        }
+        return streamOf(
+          modelChunk([{ text: 'recovered' }], 'STOP', {
+            promptTokenCount: 1_000,
+            candidatesTokenCount: 5,
+            totalTokenCount: 1_005,
+          }),
+        );
+      }),
+    });
+    const chat = new LlmChat(config, {}, []);
+    chat.setHistory([
+      ...makeSignedAnthropicHistory(10, 40_000),
+      userText('please continue with details'),
+      modelText('visible context '.repeat(400)),
+    ]);
+    chat.setLastPromptTokenCount(5_000);
+
+    for await (const event of await chat.sendMessageStream(
+      'claude-sonnet-4-6',
+      { message: 'next', config: { maxOutputTokens: 64_000 } },
+      'mid-send-route-switch-reactive-413',
+    )) {
+      if (event.type === StreamEventType.COMPRESSED) {
+        compressedInfos.push(event.info);
+      }
+    }
+
+    expect(compressedInfos).toHaveLength(1);
+    // OpenAI retry route: the 400K chars of unsent Anthropic signatures are
+    // not billed, so the reactive anchor is the small visible history.
+    expect(compressedInfos[0]!.originalTokenCount).toBeGreaterThan(0);
+    expect(compressedInfos[0]!.originalTokenCount).toBeLessThan(10_000);
+  });
+
   it('does not subtract unsent Anthropic thoughtSignatures from lastPromptTokenCount in compressFast on OpenAI', () => {
     const { config } = makeChatConfig({
       model: 'gpt-6.3-astra',

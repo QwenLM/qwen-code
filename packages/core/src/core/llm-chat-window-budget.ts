@@ -13,6 +13,7 @@ import {
   estimateContentTokens,
   estimatePromptTokens,
 } from '../services/tokenEstimation.js';
+import { isThoughtSignatureSentOnWire } from '../services/compactionInputSlimming.js';
 import type { AuthType } from '../utils/auth-type.js';
 import type { ContextLengthExceededInfo } from '../utils/contextLengthError.js';
 import {
@@ -197,12 +198,18 @@ export function hasReportedPromptUsage(
 function estimateLastAssistantVisibleTokens(
   contents: Content[],
   imageTokenEstimate: number,
+  authType?: AuthType,
 ): number {
   for (let index = contents.length - 1; index >= 0; index--) {
     const entry = contents[index]!;
     if (entry.role !== 'model' || !entry.parts?.length) continue;
     const parts = entry.parts.map((part) => {
-      if (typeof part.thoughtSignature !== 'string') return part;
+      if (
+        typeof part.thoughtSignature !== 'string' ||
+        isThoughtSignatureSentOnWire(part, authType)
+      ) {
+        return part;
+      }
       const { thoughtSignature: _signature, ...rest } = part;
       return rest;
     });
@@ -258,6 +265,7 @@ export function computeRecoveryPromptEstimate(options: {
     const visibleOutputTokens = estimateLastAssistantVisibleTokens(
       getRecoveryContents(),
       imageTokenEstimate,
+      authType,
     );
     if (visibleOutputTokens <= lastOutputTokenCount) {
       return countBased;
