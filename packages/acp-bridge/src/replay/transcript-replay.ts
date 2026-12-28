@@ -29,6 +29,8 @@ import {
   type TranscriptRecordInput,
   type TranscriptReplayGapInput,
 } from '@qwen-code/qwen-code-core/transcriptRecords';
+// Pure enum module so the browser replay bundle stays Node-free.
+import { CompressionStatus } from '@qwen-code/qwen-code-core/core/compression-status.js';
 // Telemetry event names, matched against the `ui_telemetry` records this
 // module projects. Its own Node-free subpath: `constants.ts` imports nothing,
 // and core's `utils/` layer may not re-export a value from outside itself.
@@ -2176,7 +2178,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         : undefined;
       if (
         !info ||
-        info['compressionStatus'] !== 'compressed' ||
+        info['compressionStatus'] !== CompressionStatus.COMPRESSED ||
         info['triggerReason'] === 'manual'
       ) {
         return;

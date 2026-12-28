@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { CompressionStatus } from '@qwen-code/qwen-code-core/core/compression-status.js';
 import { createTranscriptReplayMachine } from './transcript-replay.js';
 
 const BASE = {
@@ -31,7 +32,7 @@ describe('TranscriptReplayMachine — timeline dividers', () => {
         timestamp: '2026-12-28T00:00:02Z',
         systemPayload: {
           info: {
-            compressionStatus: 'compressed',
+            compressionStatus: CompressionStatus.COMPRESSED,
             triggerReason: 'token_limit',
             originalTokenCount: 128_000,
             newTokenCount: 32_000,
@@ -49,7 +50,7 @@ describe('TranscriptReplayMachine — timeline dividers', () => {
         timestamp: '2026-12-28T00:00:03Z',
         systemPayload: {
           info: {
-            compressionStatus: 'compressed',
+            compressionStatus: CompressionStatus.COMPRESSED,
             triggerReason: 'manual',
             originalTokenCount: 64_000,
             newTokenCount: 16_000,
