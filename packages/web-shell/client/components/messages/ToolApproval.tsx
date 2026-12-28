@@ -24,6 +24,7 @@ import {
 import {
   getEmptyMcpToolTitleDescription,
   isMachineToolDescription,
+  isPlanTitlePlaceholder,
   localizeToolDisplayName,
   sanitizeControlChars,
 } from './toolFormatting';
@@ -108,14 +109,28 @@ export function parseTitle(title?: string): {
   return { toolName: title, description: '' };
 }
 
-function extractContentText(request: PermissionRequest): string {
+function extractContentText(
+  request: PermissionRequest,
+  t: ReturnType<typeof useI18n>['t'],
+) {
   const parts: string[] = [];
+  let hasLocalizedGuidance = false;
   for (const block of request.content) {
     if (block.type === 'text' && block.text) {
+      if (block.autoModeFallback) {
+        const { reason, detail } = block.autoModeFallback;
+        const key = `approval.autoMode.${reason}`;
+        const translated = t(key, { detail: detail ? ` (${detail})` : '' });
+        if (translated !== key) {
+          hasLocalizedGuidance = true;
+          parts.push(translated);
+          continue;
+        }
+      }
       parts.push(block.text);
     }
   }
-  return parts.join('\n');
+  return { contentText: parts.join('\n'), hasLocalizedGuidance };
 }
 
 function isExecKind(request: PermissionRequest): boolean {
@@ -144,6 +159,9 @@ function getDescriptionText(request: PermissionRequest): string | undefined {
   const description = request.rawInput?.description;
   if (typeof description === 'string' && description.trim()) {
     return description.trim();
+  }
+  if (isPlanTitlePlaceholder(request.toolName, request.title)) {
+    return undefined;
   }
   const emptyMcpDescription = getEmptyMcpToolTitleDescription(
     request.toolName,
@@ -236,6 +254,10 @@ function getOptionI18nKey(
   if (option.kind === 'allow_once') return 'approval.option.allowOnce';
   if (option.kind === 'reject_once') return 'approval.option.rejectOnce';
   if (option.kind === 'allow_always') {
+    if (option.id === 'allow_session_workspace')
+      return 'approval.option.sessionWorkspace';
+    if (option.id === 'allow_session_directory')
+      return 'approval.option.sessionDirectory';
     if (option.id === 'proceed_always_project')
       return 'approval.option.allowAlwaysProject';
     if (option.id === 'proceed_always_user')
@@ -307,13 +329,19 @@ export function ToolApproval({
           ? request.options.filter(
               (option) =>
                 option.id === 'restore_previous' ||
+                option.id === 'execute_in_sub_session' ||
                 option.id === 'allow' ||
                 option.kind === 'reject_once' ||
                 option.kind === 'reject_always',
             )
-          : request.options,
+          : request.options.filter(
+              (option) => option.id !== 'execute_in_sub_session',
+            ),
       ),
     [request.options, hasPlanExecutionMode],
+  );
+  const offersSubSession = displayOptions.some(
+    (option) => option.id === 'execute_in_sub_session',
   );
   const { directOptions, menuOptions, primaryOption } = useMemo(() => {
     const allowOptions = displayOptions.filter(
@@ -325,10 +353,11 @@ export function ToolApproval({
       (option) => option.kind === 'allow_once',
     );
     const primary =
-      oneShotOptions.find(
-        (option) =>
-          option.id !== 'restore_previous' &&
-          option.id !== 'proceed_once_and_switch_to_default',
+      oneShotOptions.find((option) =>
+        offersSubSession
+          ? option.id !== 'execute_in_sub_session'
+          : option.id !== 'restore_previous' &&
+            option.id !== 'proceed_once_and_switch_to_default',
       ) ?? oneShotOptions[0];
     if (
       rejectOptions.length > 1 ||
@@ -349,7 +378,7 @@ export function ToolApproval({
         : allowOptions,
       primaryOption: primary,
     };
-  }, [displayOptions]);
+  }, [displayOptions, offersSubSession]);
   const hasApprovalMenu = menuOptions.length > 0;
   const showsPlanWorkflow = planTodos.length > 0 && isExitPlanApproval;
   const focusableOptionIndexes = useMemo(
@@ -379,6 +408,16 @@ export function ToolApproval({
       if (isGoal && keyCount.get(getOptionI18nKey(option) ?? '') === 1) {
         if (option.kind === 'allow_once') return t('approval.goal.confirm');
         if (option.kind === 'reject_once') return t('approval.goal.reject');
+      }
+      if (offersSubSession && option.kind === 'allow_once') {
+        return t(
+          option.id === 'execute_in_sub_session'
+            ? 'approval.option.executeInSubSession'
+            : 'approval.option.executeHere',
+          {
+            mode: t(`mode.label.${planExecutionMode}`),
+          },
+        );
       }
       if (
         hasPlanExecutionMode &&
@@ -414,6 +453,7 @@ export function ToolApproval({
     isGoal,
     showsPlanWorkflow,
     hasPlanExecutionMode,
+    offersSubSession,
     planExecutionMode,
     t,
   ]);
@@ -492,7 +532,7 @@ export function ToolApproval({
         descriptionText,
         workspaceCwd,
       ));
-  const contentText = extractContentText(request);
+  const { contentText, hasLocalizedGuidance } = extractContentText(request, t);
   const goalObjective =
     typeof request.rawInput?.objective === 'string'
       ? request.rawInput.objective
@@ -954,7 +994,7 @@ export function ToolApproval({
           {execWarningsText && (
             <pre
               className={styles.content}
-              dir="ltr"
+              dir={hasLocalizedGuidance ? 'auto' : 'ltr'}
               id={contentId}
               title={execWarningsDisplay}
             >
@@ -1099,6 +1139,17 @@ export function ToolApproval({
                     >
                       <span data-web-shell-option-label>
                         {labelForOption(option)}
+                        {(option.id === 'allow_session_workspace' ||
+                          option.id === 'allow_session_directory') && (
+                          <span
+                            className="block text-muted-foreground"
+                            dir="ltr"
+                          >
+                            {sanitizeControlChars(
+                              option.label.split('\n')[1] ?? '',
+                            )}
+                          </span>
+                        )}
                       </span>
                     </DropdownMenuItem>
                   ))}

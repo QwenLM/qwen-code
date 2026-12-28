@@ -219,7 +219,13 @@ export function useVoiceModelPicker(params: {
       setVoiceModels(
         status.availableVoiceModels.map((model) => ({
           id: model.id,
-          label: model.name,
+          label: model.transport
+            ? `${model.name || extractBareModelId(model.id)} · ${t(
+                model.transport === 'qwen-asr-chat'
+                  ? 'settings.dictation.batch'
+                  : 'settings.dictation.realtime',
+              )}`
+            : model.name,
           channelKey: model.channelKey,
           baseUrl: model.baseUrl,
           contextWindow: model.contextWindow,
@@ -228,7 +234,7 @@ export function useVoiceModelPicker(params: {
         })),
       );
     },
-    [pushToast, setVoiceModels],
+    [pushToast, setVoiceModels, t],
   );
 
   const reloadVoicePicker = async () => {

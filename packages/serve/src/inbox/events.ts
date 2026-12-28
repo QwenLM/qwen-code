@@ -53,6 +53,8 @@ const record = z
       .regex(/^[a-z_]{1,64}$/)
       .optional(),
     pr: z.int().positive().optional(),
+    repository: z.string().optional(),
+    headSha: z.string().optional(),
   })
   .refine((r) =>
     r.kind === 'daemon_issue'
@@ -62,14 +64,25 @@ const record = z
 type Row = z.infer<typeof record>;
 const limit = 1000;
 const snapshot = z.array(record).max(limit);
+const resolvedSnapshot = z.array(z.tuple([digest, z.uuid()])).max(limit);
 
 function hash(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
+function prRepositoryFromUrl(url: string): string | undefined {
+  const match =
+    /^https:\/\/([^/]+)\/([^/]+)\/([^/]+)\/pull\/[1-9]\d*\/?$/i.exec(url);
+  return match
+    ? `${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}/${match[3]!.toLowerCase()}`
+    : undefined;
+}
+
 export class InboxEvents {
   private readonly rows = new Map<string, Row>();
   private readonly running = new Map<string, string>();
+  private readonly closed = new Set<string>();
+  private readonly resolvedPr = new Map<string, string>();
   readonly restored: boolean;
   revision = 0;
 
@@ -96,6 +109,82 @@ export class InboxEvents {
       id,
       version,
     }));
+  }
+
+  closedIds(): string[] {
+    return [...this.closed];
+  }
+
+  hasRow(id: string): boolean {
+    return this.rows.has(id);
+  }
+
+  resolvedPrAttention(): ReadonlyMap<string, string> {
+    return new Map(this.resolvedPr);
+  }
+
+  forgetResolvedPrAttention(ids: readonly string[]): void {
+    for (const id of ids) this.resolvedPr.delete(id);
+  }
+
+  livePrAttention(): Array<{
+    workspaceId: string;
+    correlationKey: string;
+    id: string;
+    version: string;
+    headSha?: string;
+  }> {
+    const out: Array<{
+      workspaceId: string;
+      correlationKey: string;
+      id: string;
+      version: string;
+      headSha?: string;
+    }> = [];
+    for (const r of this.rows.values()) {
+      if (r.kind !== 'pr_attention' || !r.workspaceId || !r.pr) continue;
+      const bound = this.observed.get(r)?.pr;
+      const repo =
+        r.repository ?? (bound ? prRepositoryFromUrl(bound.url) : undefined);
+      if (!repo) continue;
+      const head = bound?.activity?.headSha ?? r.headSha;
+      out.push({
+        workspaceId: r.workspaceId,
+        correlationKey: JSON.stringify([r.workspaceId, 'pr', repo, r.pr]),
+        id: r.id,
+        version: r.version,
+        ...(head ? { headSha: head } : {}),
+      });
+    }
+    return out;
+  }
+
+  restoreResolvedPrAttention(saved: unknown): void {
+    const parsed = resolvedSnapshot.safeParse(saved);
+    if (!parsed.success) return;
+    for (const [id, version] of parsed.data) {
+      if (!this.rows.has(id) && this.resolvedPr.size < limit) {
+        this.resolvedPr.set(id, version);
+      }
+    }
+  }
+
+  serializeResolvedPrAttention(): string {
+    return JSON.stringify([...this.resolvedPr.entries()]);
+  }
+
+  private markResolvedPrAttention(id: string, version: string): void {
+    this.resolvedPr.delete(id);
+    if (this.resolvedPr.size >= limit) {
+      const oldest = this.resolvedPr.keys().next().value;
+      if (oldest !== undefined) this.resolvedPr.delete(oldest);
+    }
+    this.resolvedPr.set(id, version);
+    this.revision++;
+  }
+
+  private clearResolvedPrAttention(id: string): void {
+    if (this.resolvedPr.delete(id)) this.revision++;
   }
 
   current(visible: ReadonlySet<string>): InboxEvent[] {
@@ -266,23 +355,68 @@ export class InboxEvents {
     }
   }
 
+  private readonly observed = new WeakMap<
+    Row,
+    { owner: object; pr: SessionPrInfo }
+  >();
+
+  prBinding(event: InboxEvent, owner: object) {
+    const row = this.rows.get(event.id);
+    if (
+      !row ||
+      row.version !== event.version ||
+      row.kind !== event.kind ||
+      row.workspaceId !== event.workspaceId ||
+      row.sessionId !== event.sessionId
+    )
+      return;
+    const match = this.observed.get(row);
+    return match?.owner === owner ? structuredClone(match.pr) : undefined;
+  }
+
   prs(
     workspaceId: string,
     sessionId: string,
     prs: readonly SessionPrInfo[],
+    owner?: object,
   ): void {
     if (
       !identifier.safeParse(sessionId).success ||
       !identifier.safeParse(workspaceId).success
     )
       return;
-    for (const { url, number, state, activity: a, source } of prs) {
+    for (const pr of prs) {
+      const { url, number, state, activity: a, source } = pr;
       const id = hash([workspaceId, sessionId, 'pr', url]);
-      const fields = { workspaceId, sessionId, pr: number };
-      if (source === 'review' || state === 'closed') this.remove(id);
-      else if (state === 'merged')
+      const previous = this.rows.get(id);
+      if (previous) this.observed.delete(previous);
+      const repo = prRepositoryFromUrl(url);
+      const fields = {
+        workspaceId,
+        sessionId,
+        pr: number,
+        ...(repo ? { repository: repo } : {}),
+        ...(pr.activity?.headSha ? { headSha: pr.activity.headSha } : {}),
+      };
+      if (source === 'review' || state === 'closed') {
+        const had = this.rows.has(id);
+        if (previous?.kind === 'pr_attention') {
+          this.markResolvedPrAttention(id, previous.version);
+        }
+        this.remove(id);
+        if (!this.closed.has(id)) {
+          if (this.closed.size >= limit)
+            this.closed.delete(this.closed.values().next().value!);
+          this.closed.add(id);
+          if (!had) this.revision++;
+        }
+        continue;
+      }
+      if (this.closed.delete(id)) this.revision++;
+      if (state === 'merged') {
+        this.clearResolvedPrAttention(id);
         this.put(id, 'pr_merged_cleanup', number, fields);
-      else if (state === 'open' && a) {
+      } else if (state === 'open' && a) {
         const threads = a.unresolvedReviewThreads ?? 0;
         const fresh =
           a.commentsObservedAt &&
@@ -294,6 +428,7 @@ export class InboxEvents {
           threads > 0 ||
           a.mergeStateStatus === 'behind'
         ) {
+          this.clearResolvedPrAttention(id);
           this.put(
             id,
             'pr_attention',
@@ -316,10 +451,25 @@ export class InboxEvents {
           a.reviewDecision !== 'review_required' &&
           (a.mergeStateStatus === 'clean' || a.mergeStateStatus === 'has_hooks')
         ) {
+          this.clearResolvedPrAttention(id);
           this.put(id, 'pr_ready_to_merge', a.headSha, fields);
-        } else if (fresh || this.rows.get(id)?.kind === 'pr_ready_to_merge')
-          this.remove(id);
-      }
+        } else {
+          if (fresh || this.rows.get(id)?.kind === 'pr_ready_to_merge') {
+            if (previous?.kind === 'pr_attention') {
+              this.markResolvedPrAttention(id, previous.version);
+            }
+            this.remove(id);
+          }
+          continue;
+        }
+      } else continue;
+      const row = this.rows.get(id);
+      if (
+        owner &&
+        row?.pr === number &&
+        prs.filter((p) => p.url === url).length === 1
+      )
+        this.observed.set(row, { owner, pr: structuredClone(pr) });
     }
   }
 }

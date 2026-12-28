@@ -89,6 +89,39 @@ describe('VerifiedResourceCache', () => {
       expect(cache.peek(`res-${limit}`)).toBeDefined();
     },
   );
+
+  it('keeps most of a history that is longer than the cache', () => {
+    const cache = new VerifiedResourceCache();
+    const history = Array.from({ length: 300 }, (_, index) =>
+      messageRef(`message-${index}`, `body ${index}`),
+    );
+    // A Turn reads its history in order, one batch at a time.
+    const readBack = () => {
+      let count = 0;
+      for (let start = 0; start < history.length; start += 32) {
+        const missing = history
+          .slice(start, start + 32)
+          .filter(({ ref }) => !cache.get(ref.resourceId));
+        for (const { ref, bytes } of missing) cache.setReadBack(ref, bytes);
+        count += missing.length;
+      }
+      return count;
+    };
+    // Resources of other kinds make room for the messages.
+    for (let index = 0; index < 256; index++) {
+      const { ref, bytes } = messageRef(`input-${index}`, 'input');
+      cache.set({ ...ref, kind: 'managed-tool-input' }, bytes);
+    }
+    expect(readBack()).toBe(300);
+    expect(readBack()).toBe(44);
+    expect(readBack()).toBe(44);
+
+    // A newly committed message still replaces the oldest entry.
+    const { ref, bytes } = messageRef('message-new', 'new');
+    cache.set(ref, bytes);
+    expect(cache.peek('message-new')).toBeDefined();
+    expect(cache.peek('message-0')).toBeUndefined();
+  });
 });
 
 describe('HttpManagedSessionResourceStore.readMessageBodies cache', () => {
@@ -168,8 +201,15 @@ describe('HttpManagedSessionResourceStore.readMessageBodies cache', () => {
         return;
       }
       singleReadCount += 1;
-      res.writeHead(404, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ code: 'not_found' }));
+      const item = byId.get(url.pathname.split('/resources/')[1] ?? '')!;
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Cache-Control': 'no-store',
+        'X-Qwen-Resource-Kind': item.ref.kind,
+        'X-Qwen-Resource-Schema-Version': '1',
+        'X-Qwen-Resource-Digest': item.ref.digest,
+      });
+      res.end(item.bytes);
     });
     await new Promise<void>((resolve) =>
       server!.listen(0, '127.0.0.1', resolve),
@@ -227,6 +267,30 @@ describe('HttpManagedSessionResourceStore.readMessageBodies cache', () => {
         ['res-msg-3', 'res-msg-4'],
       ]);
       expect(singleReadCount).toBe(0);
+
+      // A history longer than the 256 cached entries: later Turns read only
+      // what did not fit.
+      const history = [m1, m2, m3, m4];
+      for (let index = 4; index < 300; index++)
+        history.push(messageRef(`res-long-${index}`, `long ${index}`));
+      for (const message of history) byId.set(message.ref.resourceId, message);
+      const readBack = async (length: number) => {
+        batchRequests.length = 0;
+        singleReadCount = 0;
+        for (let start = 0; start < length; start += 32)
+          await stores.resourceStore.readMessageBodies!(
+            history
+              .slice(start, Math.min(start + 32, length))
+              .map(({ ref }) => ref),
+          );
+        return [batchRequests.flat().length, singleReadCount];
+      };
+      expect(await readBack(257)).toEqual([252, 1]);
+      // One message too many: it is read on its own.
+      expect(await readBack(257)).toEqual([0, 1]);
+      expect(await readBack(257)).toEqual([0, 1]);
+      expect(await readBack(300)).toEqual([44, 0]);
+      expect(await readBack(300)).toEqual([44, 0]);
     } finally {
       await stores.stopLocal();
     }

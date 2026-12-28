@@ -74,6 +74,32 @@ it('hides usage without an active subscription and drops results on sign-out', a
   unmount();
 });
 
+it('refreshes expired usage when reopening the tab', async () => {
+  session.getIdentity.mockReturnValue('expired');
+  session.getUserInfo.mockResolvedValue({ email: 'expired@example.test' });
+  session.getUsage
+    .mockResolvedValueOnce({ remainingPercent: 80 })
+    .mockResolvedValueOnce({ remainingPercent: 60 });
+  const { result, rerender, unmount } = renderHook(
+    (selected) => useSubscriptionUsage(AuthType.QWEN_SUBSCRIPTION, selected),
+    { initialProps: false },
+  );
+  await waitFor(() =>
+    expect(result.current).toContainEqual(['Remaining credits', '80%']),
+  );
+  const later = Date.now() + 60_001;
+  const now = vi.spyOn(Date, 'now').mockReturnValue(later);
+  try {
+    rerender(true);
+    await waitFor(() =>
+      expect(result.current).toContainEqual(['Remaining credits', '60%']),
+    );
+  } finally {
+    now.mockRestore();
+    unmount();
+  }
+});
+
 it('retries a failed quota request when entering Usage', async () => {
   session.getIdentity.mockReturnValue('retry');
   session.getUsage

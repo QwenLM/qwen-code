@@ -98,6 +98,9 @@ it('requires both installed sandbox backends to verify and execute', () => {
 it('passes accepted AOT packager options and extracts standaloneArchiveName', () => {
   const run = packageStep.run;
   const expectedArchive = standaloneArchiveName('linux-x64', 'bun', true);
+  expect(run).toContain(
+    'node scripts/create-standalone-package.js --runtime bun --bun-aot --aot-pgo --target linux-x64',
+  );
   expect(run).toContain(`tar xzf ${expectedArchive} `);
 
   const packager = fileURLToPath(
@@ -110,6 +113,7 @@ it('passes accepted AOT packager options and extracts standaloneArchiveName', ()
       '--runtime',
       'bun',
       '--bun-aot',
+      '--aot-pgo',
       '--target',
       'linux-x64',
       '--node-archive',
@@ -139,7 +143,7 @@ it('builds and qualifies a native linux-arm64 candidate on ubuntu-24.04-arm', ()
   const expectedArchive = standaloneArchiveName('linux-arm64', 'bun', true);
   expect(pkgStep.run).toContain('@oven/bun-linux-aarch64@1.5.0');
   expect(pkgStep.run).toContain(
-    'node scripts/create-standalone-package.js --runtime bun --bun-aot --target linux-arm64',
+    'node scripts/create-standalone-package.js --runtime bun --bun-aot --aot-pgo --target linux-arm64',
   );
   expect(pkgStep.run).toContain('sha256sum -c SHA256SUMS');
   expect(pkgStep.run).toContain(`tar xzf ${expectedArchive} `);
@@ -164,6 +168,7 @@ it('builds and qualifies a native linux-arm64 candidate on ubuntu-24.04-arm', ()
       '--runtime',
       'bun',
       '--bun-aot',
+      '--aot-pgo',
       '--target',
       'linux-arm64',
       '--node-archive',

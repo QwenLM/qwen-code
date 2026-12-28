@@ -9,6 +9,7 @@
     "com.alibaba.qwen.code.managedagent.HostedSideQueryProcessIT",
     "com.alibaba.qwen.code.managedagent.HostedWorkspaceToolTurnIT",
     "com.alibaba.qwen.code.managedagent.persistence.HostedWorkspaceConcurrencyIT",
+    "com.alibaba.qwen.code.managedagent.persistence.HostedWorkspaceFileEditingIT",
     "com.alibaba.qwen.code.managedagent.persistence.HostedWorkspaceStorageGuardMySqlIT",
     "com.alibaba.qwen.code.managedagent.workspace.runtime.HostedWorkspaceRecoveryWorkerIT"
   ],
@@ -27,6 +28,7 @@
     "com.alibaba.qwen.code.managedagent.HostedChannelFaultGatesIT",
     "com.alibaba.qwen.code.managedagent.HostedChannelProcessCrashIT",
     "com.alibaba.qwen.code.managedagent.HostedExtensionsIT",
+    "com.alibaba.qwen.code.managedagent.HostedExternalWorkerRestartIT",
     "com.alibaba.qwen.code.managedagent.HostedHookCancelFaultGatesIT",
     "com.alibaba.qwen.code.managedagent.HostedHookFaultGatesIT",
     "com.alibaba.qwen.code.managedagent.HostedHookMessageDisplayReloadIT",

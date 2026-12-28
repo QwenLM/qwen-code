@@ -81,23 +81,50 @@ export function flattenIncomingHeaders(
 }
 
 const HEADER_NAME_TOKEN_PATTERN = /^[!#$%&'*+\-.^_`|~0-9a-z]+$/;
+const MAX_OUTGOING_HEADERS = 64;
+const MAX_OUTGOING_HEADER_VALUE_BYTES = 8 * 1024;
+const BLOCKED_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isValidHeaderValue(value: string): boolean {
+  if (Buffer.byteLength(value, 'utf8') > MAX_OUTGOING_HEADER_VALUE_BYTES) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (
+      code === 0x09 ||
+      (code >= 0x20 && code <= 0x7e) ||
+      (code >= 0x80 && code <= 0xff)
+    ) {
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
 
 export function filterOutgoingHeaders(
   headers: Readonly<Record<string, string>>,
 ): Record<string, string> {
   const out: Record<string, string> = {};
+  let count = 0;
   for (const [key, value] of Object.entries(headers)) {
+    if (count >= MAX_OUTGOING_HEADERS) {
+      break;
+    }
     const lower = key.toLowerCase();
     if (
       STRIPPED_OUTGOING_HEADERS.has(lower) ||
+      BLOCKED_OBJECT_KEYS.has(lower) ||
       !HEADER_NAME_TOKEN_PATTERN.test(lower)
     ) {
       continue;
     }
-    if (value.includes('\r') || value.includes('\n') || value.includes('\0')) {
+    if (!isValidHeaderValue(value)) {
       continue;
     }
     out[lower] = value;
+    count++;
   }
   return out;
 }
@@ -143,13 +170,18 @@ export async function readBoundedBody(
     let total = 0;
     let settled = false;
 
-    const fail = (err: Error) => {
-      if (settled) return;
-      settled = true;
+    const cleanup = () => {
       req.removeListener('data', onData);
       req.removeListener('end', onEnd);
       req.removeListener('error', onError);
       req.removeListener('aborted', onAborted);
+      req.removeListener('close', onClose);
+    };
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       reject(err);
     };
 
@@ -172,6 +204,7 @@ export async function readBoundedBody(
     const onEnd = () => {
       if (settled) return;
       settled = true;
+      cleanup();
       resolve(Buffer.concat(chunks, total));
     };
 
@@ -184,11 +217,17 @@ export async function readBoundedBody(
           'Request body stream aborted.',
         ),
       );
+    const onClose = () => {
+      if (!req.complete) {
+        onAborted();
+      }
+    };
 
     req.on('data', onData);
     req.on('end', onEnd);
     req.on('error', onError);
     req.on('aborted', onAborted);
+    req.on('close', onClose);
   });
 }
 
@@ -233,6 +272,44 @@ export async function readJsonObjectBody(
   return parsed as Record<string, unknown>;
 }
 
+export function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase();
+  if (
+    normalized === 'localhost' ||
+    normalized === '::1' ||
+    normalized === '[::1]'
+  ) {
+    return true;
+  }
+  return /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/.test(
+    normalized,
+  );
+}
+
+export function parseReplyStatus(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) ? value : 502;
+}
+
+export function isValidConnectionId(value: string): boolean {
+  if (value.length === 0 || value.length > 64) {
+    return false;
+  }
+  return !/[\p{C}\u2028\u2029]/u.test(value);
+}
+
+export function isValidWorkerSuccessStatus(status: number): boolean {
+  return Number.isInteger(status) && status >= 200 && status < 300;
+}
+
+export function clampWorkerErrorStatus(
+  status: number,
+  fallback: number,
+): number {
+  return Number.isInteger(status) && status >= 400 && status <= 599
+    ? status
+    : fallback;
+}
+
 export function writeJson(
   res: http.ServerResponse,
   status: number,
@@ -242,8 +319,10 @@ export function writeJson(
   if (res.writableEnded) {
     return;
   }
+  const safeStatus =
+    Number.isInteger(status) && status >= 100 && status <= 599 ? status : 502;
   const encoded = Buffer.from(JSON.stringify(body), 'utf8');
-  res.writeHead(status, {
+  res.writeHead(safeStatus, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
     'content-length': String(encoded.byteLength),

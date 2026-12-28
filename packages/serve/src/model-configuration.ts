@@ -77,13 +77,21 @@ export function resolveModelWireApi(
     : 'chat-completions';
 }
 
-export function modelEntries(loaded: LoadedSettings) {
+export function modelEntries(loaded: LoadedSettings, onlyScope?: SettingScope) {
   const seenProviders = new Set<string>();
-  return [
-    SettingScope.System,
-    ...getWritableScopes(loaded),
-    SettingScope.SystemDefaults,
-  ].flatMap((scope) => {
+  const scopes =
+    onlyScope === undefined
+      ? [
+          SettingScope.System,
+          ...getWritableScopes(loaded),
+          SettingScope.SystemDefaults,
+        ]
+      : [onlyScope];
+  // Resolve provider protocols from the effective merged map even when
+  // listing a single scope's providers, so scope-local reference checks agree
+  // with how the edited entry and its siblings actually route.
+  const protocols = loaded.merged.providerProtocol;
+  return scopes.flatMap((scope) => {
     const providers = loaded.forScope(scope).settings.modelProviders ?? {};
     return Object.entries(providers).flatMap(([provider, models]) => {
       if (seenProviders.has(provider)) return [];
@@ -98,11 +106,7 @@ export function modelEntries(loaded: LoadedSettings) {
           (model.baseUrl !== undefined && typeof model.baseUrl !== 'string')
         )
           return [];
-        const authType = tryResolveModelProtocol(
-          provider,
-          model,
-          loaded.merged.providerProtocol,
-        );
+        const authType = tryResolveModelProtocol(provider, model, protocols);
         if (!authType || authType === 'qwen-oauth') return [];
         return [
           {

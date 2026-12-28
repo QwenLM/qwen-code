@@ -4,10 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  REASONING_EFFORT_TIERS,
+  type ReasoningEffort,
+} from '@qwen-code/qwen-code-core/utils/reasoning-effort-tiers.js';
+import { isInboxHttpModelId } from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import type {
   DaemonInboxAgentSettings as Settings,
   DaemonInboxAgentSettingsView,
+  DaemonInboxAgentState,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
@@ -18,6 +24,7 @@ import { Textarea } from '../ui/textarea';
 type Ref = { id: string; version: string; workspaceId?: string };
 type Props = {
   view: DaemonInboxAgentSettingsView;
+  models?: DaemonInboxAgentState['models'];
   busy: boolean;
   refs: Ref[];
   onSave: (settings: Settings) => void;
@@ -26,6 +33,7 @@ type Props = {
     eventRefs: Array<{ id: string; version: string }>,
   ) => void;
   onEdit: () => void;
+  draftPolicy?: { key: number; revision: number; policy: Policy };
 };
 type Policy = Settings['policies'][number];
 const actions: Policy['allowedActions'] = [
@@ -54,15 +62,76 @@ function relativePath(path: string) {
 }
 
 export function InboxSchedulerSettings(props: Props) {
-  return <Editor key={props.view.revision} {...props} />;
+  const draftPolicy =
+    props.draftPolicy && props.draftPolicy.revision === props.view.revision
+      ? props.draftPolicy
+      : undefined;
+  return (
+    <Editor
+      key={`${props.view.revision}:${draftPolicy?.key ?? 0}`}
+      {...props}
+      draftPolicy={draftPolicy}
+    />
+  );
 }
 
-function Editor({ view, busy, refs, onEdit, onSave, onPreview }: Props) {
+function Editor({
+  view,
+  models,
+  busy,
+  refs,
+  onEdit,
+  onSave,
+  onPreview,
+  draftPolicy,
+}: Props) {
   const { t } = useI18n();
   const label = (key: string) => t(`eventInbox.schedulerSettings.${key}`);
   const schedulerLabel = (key: string) => t(`eventInbox.scheduler.${key}`);
-  const [draft, setDraft] = useState(view.settings);
-  const { workspaceIds, session, limits, knowledge, policies } = draft;
+  const [draft, setDraft] = useState<Settings>(() => {
+    const settings = { ...view.settings, ...view.unavailableModels };
+    if (
+      draftPolicy &&
+      !settings.policies.some((entry) => entry.id === draftPolicy.policy.id)
+    ) {
+      settings.policies = [...settings.policies, draftPolicy.policy];
+    }
+    return settings;
+  });
+  const nextRowKey = useRef(0);
+  const rowKeysRef = useRef<{ pools: string[]; members: string[][] } | null>(
+    null,
+  );
+  if (!rowKeysRef.current) {
+    const makeKey = () => `row-${++nextRowKey.current}`;
+    const initialPools = draft.modelPools ?? [];
+    rowKeysRef.current = {
+      pools: initialPools.map(() => makeKey()),
+      members: initialPools.map((pool) => pool.members.map(() => makeKey())),
+    };
+  }
+  const keys = rowKeysRef.current;
+  const newRowKey = () => `row-${++nextRowKey.current}`;
+  const pendingFocus = useRef<string[] | null>(null);
+  const focusTargets = useRef(new Map<string, HTMLElement>());
+  const registerFocus = (key: string) => (element: HTMLElement | null) => {
+    if (element) focusTargets.current.set(key, element);
+    else focusTargets.current.delete(key);
+  };
+  useEffect(() => {
+    const pending = pendingFocus.current;
+    if (!pending) return;
+    pendingFocus.current = null;
+    for (const key of pending) {
+      const target = focusTargets.current.get(key);
+      if (!target) continue;
+      if (target instanceof HTMLButtonElement && target.disabled) continue;
+      target.focus();
+      break;
+    }
+  }, [draft.modelPools]);
+  const { workspaceIds, session, limits, knowledge, policies, learning } =
+    draft;
   const previewRefs = refs.filter(
     ({ workspaceId }) =>
       workspaceId &&
@@ -88,7 +157,7 @@ function Editor({ view, busy, refs, onEdit, onSave, onPreview }: Props) {
         {label(key)}
         <select
           aria-label={label(key)}
-          className="h-8 w-full min-w-0 rounded-md border bg-background px-1"
+          className="h-8 w-full min-w-0 overflow-clip rounded-md border bg-background px-1"
           value={value}
           onChange={(e) => set(e.target.value as T)}
         >
@@ -155,34 +224,99 @@ function Editor({ view, busy, refs, onEdit, onSave, onPreview }: Props) {
     value: string,
     set: (s: string) => void,
     multiline = false,
+    inputRef?: (element: HTMLInputElement | null) => void,
   ) {
-    const Control = multiline ? Textarea : Input;
     return (
       <label className="grid min-w-0 gap-1">
         {label(key)}
-        <Control
-          className={multiline ? 'min-h-12' : 'h-8'}
-          value={value}
-          onChange={(e) => set(e.target.value)}
-        />
+        {multiline ? (
+          <Textarea
+            className="min-h-12"
+            value={value}
+            onChange={(e) => set(e.target.value)}
+          />
+        ) : (
+          <Input
+            ref={inputRef}
+            className="h-8"
+            value={value}
+            onChange={(e) => set(e.target.value)}
+          />
+        )}
       </label>
     );
   }
+  const httpLabels = new Map(
+    models
+      ?.filter(({ id }) => isInboxHttpModelId(id))
+      .map(({ id, label }) => [id, label]),
+  );
+  const sessionModels = view.modelServiceIds.filter(
+    (id) => !isInboxHttpModelId(id),
+  );
   function model(key: 'modelServiceId' | 'executionModelServiceId') {
+    const ids = key === 'modelServiceId' ? view.modelServiceIds : sessionModels;
     return select(
       key,
       draft[key] ?? '',
-      ['', ...view.modelServiceIds],
+      ['', ...ids],
       (id) => edit({ [key]: id || undefined }),
-      (id) => id || label(key === 'modelServiceId' ? 'choose' : 'inherit'),
+      (id) =>
+        httpLabels.get(id) ||
+        id ||
+        label(key === 'modelServiceId' ? 'choose' : 'inherit'),
     );
   }
   const available = (id: string) => workspaceIds.includes(id);
+  const pools = draft.modelPools ?? [];
+  const effortChoices: readonly ('' | ReasoningEffort)[] = [
+    '',
+    ...REASONING_EFFORT_TIERS,
+  ];
+  const validPoolsShape =
+    new Set(pools.map((pool) => pool.id)).size === pools.length &&
+    pools.every(
+      ({ id, name, purpose, costTier, members }) =>
+        [id, name, purpose].every((s) => s.trim() && !/\p{Cc}/u.test(s)) &&
+        (costTier === 'flash' || costTier === 'high') &&
+        members.some((m) => m.enabled === true) &&
+        members.every(
+          (m) =>
+            typeof m.enabled === 'boolean' &&
+            typeof m.modelServiceId === 'string' &&
+            m.modelServiceId.trim().length > 0 &&
+            !/\p{Cc}/u.test(m.modelServiceId) &&
+            (m.reasoningEffort === undefined ||
+              REASONING_EFFORT_TIERS.includes(
+                m.reasoningEffort as ReasoningEffort,
+              )),
+        ) &&
+        new Set(
+          members.map((m) =>
+            JSON.stringify([m.modelServiceId, m.reasoningEffort]),
+          ),
+        ).size === members.length,
+    );
+  const validPools =
+    validPoolsShape &&
+    (draft.mode === 'off' ||
+      pools.every(({ members }) =>
+        members.every((m) => sessionModels.includes(m.modelServiceId)),
+      ));
+  function validModel(key: 'modelServiceId' | 'executionModelServiceId') {
+    const id = draft[key];
+    const ids = key === 'modelServiceId' ? view.modelServiceIds : sessionModels;
+    return (
+      !id ||
+      ids.includes(id) ||
+      (draft.mode === 'off' && id === view.unavailableModels?.[key])
+    );
+  }
   const valid =
+    validPools &&
     (draft.mode === 'off' || !!draft.modelServiceId) &&
-    [draft.modelServiceId, draft.executionModelServiceId].every(
-      (id) => !id || view.modelServiceIds.includes(id),
-    ) &&
+    validModel('modelServiceId') &&
+    validModel('executionModelServiceId') &&
     workspaceIds.every((id) => view.workspaceIds.includes(id)) &&
     Number.isSafeInteger(session.archiveDelayMinutes) &&
     session.archiveDelayMinutes >= 0 &&
@@ -193,6 +327,18 @@ function Editor({ view, busy, refs, onEdit, onSave, onPreview }: Props) {
         ? k.text.trim().length > 0
         : k.path.trim().length > 0 && relativePath(k.path);
     }) &&
+    (!learning ||
+      (Number.isSafeInteger(learning.maxEpisodes) &&
+        learning.maxEpisodes >= 1 &&
+        learning.maxEpisodes <= 10000 &&
+        Number.isSafeInteger(learning.retentionDays) &&
+        learning.retentionDays >= 1 &&
+        learning.retentionDays <= 365 &&
+        Number.isSafeInteger(learning.minPatternSupport) &&
+        learning.minPatternSupport >= 3 &&
+        Number.isFinite(learning.minAgreementRate) &&
+        learning.minAgreementRate >= 0.5 &&
+        learning.minAgreementRate <= 1)) &&
     new Set(policies.map((p) => p.id)).size === policies.length &&
     policies.every((p) => {
       const kinds = p.eventKinds.map((id) => id.trim()).filter(Boolean);
@@ -212,8 +358,10 @@ function Editor({ view, busy, refs, onEdit, onSave, onPreview }: Props) {
     if (!valid || busy) return;
     const ids = (values: string[]) =>
       values.map((id) => id.trim()).filter(Boolean);
+    const settings = { ...draft };
+    if (!pools.length) delete settings.modelPools;
     return {
-      ...draft,
+      ...settings,
       policies: policies.map((p) => {
         const signals = ids(p.prSignals ?? []);
         return {
@@ -241,6 +389,251 @@ function Editor({ view, busy, refs, onEdit, onSave, onPreview }: Props) {
         {model('modelServiceId')}
         {model('executionModelServiceId')}
       </div>
+      <details className="min-w-0">
+        <summary className="cursor-pointer">{label('missingModel')}</summary>
+        <p className="mt-1 text-muted-foreground">{label('modelTransport')}</p>
+      </details>
+      <details open={!!view.settings.modelPools}>
+        <summary className="cursor-pointer" ref={registerFocus('poolsSummary')}>
+          {label('pools')} ({pools.length})
+        </summary>
+        <div className="mt-2 grid min-w-0 gap-2">
+          <p className="text-muted-foreground">{label('poolHint')}</p>
+          {pools.map((pool, i) => {
+            const { members } = pool;
+            const memberKeys = keys.members[i] ?? [];
+            const poolKey = keys.pools[i] ?? String(i);
+            const change = (patch: Partial<typeof pool>) =>
+              edit({ modelPools: replace(pools, i, { ...pool, ...patch }) });
+            return (
+              <fieldset className={panel} key={poolKey}>
+                <legend>
+                  {label('pool')} {i + 1}
+                </legend>
+                <div className={grid}>
+                  {text(
+                    'poolId',
+                    pool.id,
+                    (id) => change({ id }),
+                    false,
+                    registerFocus(`pool:${poolKey}`),
+                  )}
+                  {text('poolName', pool.name, (name) => change({ name }))}
+                  {select(
+                    'purpose',
+                    pool.purpose,
+                    Array.from(
+                      new Set(['maintenance', 'development', pool.purpose]),
+                    ),
+                    (purpose) => change({ purpose }),
+                    (v) =>
+                      v === 'maintenance' || v === 'development' ? label(v) : v,
+                  )}
+                  {select(
+                    'costTier',
+                    pool.costTier,
+                    ['flash', 'high'] as const,
+                    (costTier) => change({ costTier }),
+                    (v) => v,
+                  )}
+                </div>
+                {members.map((member, j) => {
+                  const memberKey = memberKeys[j] ?? String(j);
+                  const update = (value: typeof member) =>
+                    change({ members: replace(members, j, value) });
+                  function move(to: number) {
+                    const next = [...members];
+                    next.splice(j, 1);
+                    next.splice(to, 0, member);
+                    const nextKeys = [...memberKeys];
+                    const [movedKey] = nextKeys.splice(j, 1);
+                    if (movedKey) nextKeys.splice(to, 0, movedKey);
+                    keys.members[i] = nextKeys;
+                    const direction =
+                      to === 0
+                        ? 'down'
+                        : to === members.length - 1
+                          ? 'up'
+                          : j < to
+                            ? 'down'
+                            : 'up';
+                    pendingFocus.current = [`${memberKey}:${direction}`];
+                    change({ members: next });
+                  }
+                  return (
+                    <fieldset key={memberKey} className={panel}>
+                      <legend>
+                        {label('member')} {j + 1}
+                      </legend>
+                      <div className={grid}>
+                        {select(
+                          'memberModel',
+                          member.modelServiceId,
+                          ['', ...sessionModels],
+                          (modelServiceId) =>
+                            update({ ...member, modelServiceId }),
+                          (v) => v || label('choose'),
+                        )}
+                        {select(
+                          'effort',
+                          member.reasoningEffort ?? '',
+                          effortChoices,
+                          (reasoningEffort) =>
+                            update(
+                              reasoningEffort
+                                ? { ...member, reasoningEffort }
+                                : {
+                                    modelServiceId: member.modelServiceId,
+                                    enabled: member.enabled,
+                                  },
+                            ),
+                          (v) => v || label('defaultEffort'),
+                        )}
+                      </div>
+                      <div className={row}>
+                        {check(label('enabled'), member.enabled, (enabled) =>
+                          update({ ...member, enabled }),
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          ref={registerFocus(`${memberKey}:up`)}
+                          disabled={j === 0}
+                          onClick={() => move(j - 1)}
+                        >
+                          {label('up')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          ref={registerFocus(`${memberKey}:down`)}
+                          disabled={j === members.length - 1}
+                          onClick={() => move(j + 1)}
+                        >
+                          {label('down')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            const nextMembers = members.filter(
+                              (_, k) => k !== j,
+                            );
+                            const nextKeys = [...memberKeys];
+                            nextKeys.splice(j, 1);
+                            keys.members[i] = nextKeys;
+                            const fallback = [
+                              `addMember:${poolKey}`,
+                              `pool:${poolKey}`,
+                            ];
+                            if (nextMembers.length) {
+                              const neighborIndex = Math.min(
+                                j,
+                                nextMembers.length - 1,
+                              );
+                              const neighborKey = nextKeys[neighborIndex];
+                              const direction =
+                                neighborIndex > 0
+                                  ? 'up'
+                                  : nextMembers.length > 1
+                                    ? 'down'
+                                    : undefined;
+                              pendingFocus.current = [
+                                ...(neighborKey && direction
+                                  ? [`${neighborKey}:${direction}`]
+                                  : []),
+                                ...fallback,
+                                ...(neighborKey
+                                  ? [`${neighborKey}:up`, `${neighborKey}:down`]
+                                  : []),
+                              ];
+                            } else {
+                              pendingFocus.current = fallback;
+                            }
+                            change({ members: nextMembers });
+                          }}
+                        >
+                          {label('remove')}
+                        </Button>
+                      </div>
+                    </fieldset>
+                  );
+                })}
+                <div className={row}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    ref={registerFocus(`addMember:${poolKey}`)}
+                    disabled={!sessionModels.length}
+                    onClick={() => {
+                      keys.members[i] = [...memberKeys, newRowKey()];
+                      change({
+                        members: [
+                          ...members,
+                          { modelServiceId: '', enabled: true },
+                        ],
+                      });
+                    }}
+                  >
+                    {label('addMember')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      keys.pools.splice(i, 1);
+                      keys.members.splice(i, 1);
+                      const nextPools = pools.filter((_, k) => k !== i);
+                      pendingFocus.current = nextPools.length
+                        ? [
+                            `pool:${
+                              keys.pools[Math.min(i, nextPools.length - 1)]
+                            }`,
+                            'addPool',
+                          ]
+                        : ['addPool', 'poolsSummary'];
+                      edit({ modelPools: nextPools });
+                    }}
+                  >
+                    {label('removePool')}
+                  </Button>
+                </div>
+              </fieldset>
+            );
+          })}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            ref={registerFocus('addPool')}
+            disabled={!sessionModels.length}
+            onClick={() => {
+              keys.pools.push(newRowKey());
+              keys.members.push([newRowKey()]);
+              edit({
+                modelPools: [
+                  ...pools,
+                  {
+                    id: '',
+                    name: '',
+                    purpose: 'maintenance',
+                    costTier: 'flash',
+                    members: [{ modelServiceId: '', enabled: true }],
+                  },
+                ],
+              });
+            }}
+          >
+            {label('addPool')}
+          </Button>
+          {!sessionModels.length && <p>{label('noModels')}</p>}
+        </div>
+      </details>
       {multi('workspaceIds', view.workspaceIds, workspaceIds, (workspaceIds) =>
         edit({ workspaceIds }),
       )}
@@ -291,6 +684,108 @@ function Editor({ view, busy, refs, onEdit, onSave, onPreview }: Props) {
           </div>
         </div>
       </details>
+      {learning && (
+        <details>
+          <summary className="cursor-pointer">{label('learning')}</summary>
+          <div className="mt-2 grid gap-2">
+            <div className={row}>
+              {check(label('learningEnabled'), learning.enabled, (enabled) =>
+                edit({ learning: { ...learning, enabled } }),
+              )}
+            </div>
+            <div className={grid}>
+              <label>
+                {label('maxEpisodes')}
+                <Input
+                  className="h-8"
+                  type="number"
+                  min={1}
+                  max={10000}
+                  value={
+                    Number.isNaN(learning.maxEpisodes)
+                      ? ''
+                      : learning.maxEpisodes
+                  }
+                  onChange={(e) =>
+                    edit({
+                      learning: {
+                        ...learning,
+                        maxEpisodes: e.target.valueAsNumber,
+                      },
+                    })
+                  }
+                />
+              </label>
+              <label>
+                {label('retentionDays')}
+                <Input
+                  className="h-8"
+                  type="number"
+                  min={1}
+                  max={365}
+                  value={
+                    Number.isNaN(learning.retentionDays)
+                      ? ''
+                      : learning.retentionDays
+                  }
+                  onChange={(e) =>
+                    edit({
+                      learning: {
+                        ...learning,
+                        retentionDays: e.target.valueAsNumber,
+                      },
+                    })
+                  }
+                />
+              </label>
+              <label>
+                {label('minPatternSupport')}
+                <Input
+                  className="h-8"
+                  type="number"
+                  min={3}
+                  value={
+                    Number.isNaN(learning.minPatternSupport)
+                      ? ''
+                      : learning.minPatternSupport
+                  }
+                  onChange={(e) =>
+                    edit({
+                      learning: {
+                        ...learning,
+                        minPatternSupport: e.target.valueAsNumber,
+                      },
+                    })
+                  }
+                />
+              </label>
+              <label>
+                {label('minAgreementRate')}
+                <Input
+                  className="h-8"
+                  type="number"
+                  min={0.5}
+                  max={1}
+                  step={0.05}
+                  value={
+                    Number.isNaN(learning.minAgreementRate)
+                      ? ''
+                      : learning.minAgreementRate
+                  }
+                  onChange={(e) =>
+                    edit({
+                      learning: {
+                        ...learning,
+                        minAgreementRate: e.target.valueAsNumber,
+                      },
+                    })
+                  }
+                />
+              </label>
+            </div>
+          </div>
+        </details>
+      )}
       {knowledge.map((entry, i) => {
         const change = (v: typeof entry) =>
           edit({ knowledge: replace(knowledge, i, v) });
@@ -451,7 +946,7 @@ function Editor({ view, busy, refs, onEdit, onSave, onPreview }: Props) {
       </div>
       {!valid && (
         <p role="alert" className="text-destructive">
-          {label('invalid')}
+          {label(validPools ? 'invalid' : 'invalidPool')}
         </p>
       )}
       {scopeExpanded && (

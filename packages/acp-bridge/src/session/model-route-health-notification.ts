@@ -7,8 +7,7 @@
 import { sanitizeModelFailureReason } from '@qwen-code/qwen-code-core/telemetry/constants.js';
 import type { ModelRouteHealthEvent } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
 
-export const MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD =
-  'qwen/notify/daemon/model-route-health' as const;
+export { MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 
 export function parseModelRouteHealthNotification(
   raw: unknown,

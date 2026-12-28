@@ -1058,6 +1058,42 @@ describe('HostedChannelSession outbound', () => {
     });
   });
 
+  it('deduplicates a resend by its stable request key across lost answers', async () => {
+    const harness = await createHarness();
+    await withSession(harness, async (channels, authority) => {
+      const inputId = (await channels.submitInput(inbound())).inputId;
+      settleTurn(harness, inputId, 'Done.');
+      await settleInJournal(harness, authority, inputId);
+      const planned = (await channels.planReply(inputId))!;
+      await channels.claim(planned.deliveryId);
+      await channels.settle(planned.deliveryId, 'unknown');
+
+      const first = await channels.resend(planned.deliveryId, 'retry-key-1');
+      const revised = authority.extensionRecord(
+        'channel_delivery',
+        first.deliveryId,
+      )?.revision;
+      expect(first.deliveryId).not.toBe(`${planned.deliveryId}:r1`);
+      expect(first.deliveryId.startsWith(`${planned.deliveryId}:r`)).toBe(true);
+      expect(
+        (await channels.resend(planned.deliveryId, 'retry-key-1')).deliveryId,
+      ).toBe(first.deliveryId);
+      expect(
+        authority.extensionRecord('channel_delivery', first.deliveryId)
+          ?.revision,
+      ).toBe(revised);
+
+      const other = await channels.resend(planned.deliveryId, 'retry-key-2');
+      expect(other.deliveryId).not.toBe(first.deliveryId);
+      expect(channels.pendingDeliveries()).toHaveLength(2);
+
+      await channels.receipt(planned.deliveryId, 0, RECEIPT);
+      expect(
+        (await channels.resend(planned.deliveryId, 'retry-key-1')).deliveryId,
+      ).toBe(first.deliveryId);
+    });
+  });
+
   it('rejects, cancels a planned delivery, and only records a cancel request while sending', async () => {
     const harness = await createHarness();
     await withSession(harness, async (channels, authority) => {

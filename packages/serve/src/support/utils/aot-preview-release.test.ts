@@ -76,6 +76,9 @@ describe('aot-preview-release', () => {
       expect(aotPreviewArchiveName('linux-x64')).toBe(
         'qwen-code-linux-x64-bun-aot-preview.tar.gz',
       );
+      expect(aotPreviewArchiveName('linux-arm64')).toBe(
+        'qwen-code-linux-arm64-bun-aot-preview.tar.gz',
+      );
       expect(aotPreviewArchiveName('darwin-arm64')).toBe(
         'qwen-code-darwin-arm64-bun-aot-preview.tar.gz',
       );
@@ -124,6 +127,7 @@ describe('aot-preview-release', () => {
           prerelease: true,
           assets: [
             { name: 'qwen-code-darwin-arm64-bun-aot-preview.tar.gz' },
+            { name: 'qwen-code-linux-arm64-bun-aot-preview.tar.gz' },
             { name: 'SHA256SUMS' },
           ],
         },
@@ -164,6 +168,11 @@ describe('aot-preview-release', () => {
         tag: 'bun-aot-preview-v0.30.9-r2',
         version: '0.30.9',
         revision: 2,
+      });
+      expect(selectLatestAotPreviewRelease(releases, 'linux-arm64')).toEqual({
+        tag: 'bun-aot-preview-v0.30.11',
+        version: '0.30.11',
+        revision: 0,
       });
       expect(selectLatestAotPreviewRelease(releases, 'darwin-arm64')).toEqual({
         tag: 'bun-aot-preview-v0.30.11',

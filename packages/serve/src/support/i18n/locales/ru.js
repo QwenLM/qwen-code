@@ -18,6 +18,30 @@ function counted(one, few, many) {
 }
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    'В автоматическом режиме чтение за пределами рабочей области требует ручного подтверждения.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    'В автоматическом режиме запись за пределами рабочей области требует ручного подтверждения.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    'В автоматическом режиме выполнение команд за пределами рабочей области требует ручного подтверждения.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    'В автоматическом режиме изменение коммита требует ручного подтверждения.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    'Автоматический режим уже блокировал это действие. Проверьте его вручную.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    'В автоматическом режиме достигнут лимит отказов подряд для этого действия{{detail}}. Проверьте его вручную.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    'В автоматическом режиме достигнут лимит отказов за сеанс{{detail}}. Проверьте действие вручную.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    'В автоматическом режиме не удалось классифицировать несколько действий подряд. Проверьте это действие вручную.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    'В автоматическом режиме не удалось классифицировать действие{{detail}}. Проверьте его вручную. Чтобы продолжить без классификатора, рекомендуем перейти в режим по умолчанию.',
+  'Media upload failed. No video generation request was sent.':
+    'Не удалось загрузить медиафайл. Запрос на генерацию видео не отправлен.',
+  'Video submission timed out.':
+    'Истекло время ожидания отправки запроса на генерацию видео.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'Недопустимый ответ JSON. Проверьте базовый URL и протокол видео.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     'Исчерпана квота или баланс видеосервиса. Проверьте остаток и счета.',
   'Reopen this session to resume tracking.':
@@ -1744,6 +1768,9 @@ export default {
   'Background agent needs approval': 'Фоновый агент требует подтверждения',
   'Approve or deny the request above': 'Подтвердите или отклоните запрос выше',
   'from nested agent': 'от вложенного агента',
+  'Requested by {{agent}}': 'Запрос от {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" ожидает вашего одобрения. Отправьте или очистите ввод, чтобы ответить.',
   Running: 'Выполняется',
   Pausing: 'Приостанавливается',
   Paused: 'Приостановлено',
@@ -2521,6 +2548,8 @@ export default {
     'MCP-серверы, предоставленные расширением, нельзя добавить в избранное.',
   'User level': 'Уровень пользователя',
   'Project level': 'Уровень проекта',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'Текст в буфере обмена превышает лимит в {{limit}} МиБ. Попробуйте вставить меньше текста.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     'Вставка изображения из буфера обмена недоступна: не удалось загрузить нативный модуль буфера. Переустановите Qwen Code или используйте установку через npm.',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':
@@ -2673,6 +2702,7 @@ export default {
   'toolDisplayName.ReadFile': 'Чтение файла',
   'toolDisplayName.ZoomImage': 'Масштаб изображения',
   'toolDisplayName.Grep': 'Grep',
+  'toolDisplayName.GetContextRemaining': 'Проверка оставшегося контекста',
   'toolDisplayName.Glob': 'Glob',
   'toolDisplayName.Shell': 'Запуск команды',
   'toolDisplayName.Shell Command': 'Команда Shell',

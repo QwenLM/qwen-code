@@ -3905,6 +3905,8 @@ jobs:
           # HOME's .npmrc script-shell wraps every verdict-determining
           # `npm run` in an attacker shell (R8-3).
           echo "trusted_home=${HOME}" >> "${GITHUB_OUTPUT}"
+          echo "trusted_http_proxy=${HTTP_PROXY:-${http_proxy:-}}" >> "${GITHUB_OUTPUT}"
+          echo "trusted_https_proxy=${HTTPS_PROXY:-${https_proxy:-}}" >> "${GITHUB_OUTPUT}"
           # The agent step runs AFTER prepare checks out the PR branch, so
           # invoking the runner from the working tree would execute
           # branch-controlled code on the host with the model key in env
@@ -5497,12 +5499,17 @@ jobs:
           LD_AUDIT: ''
           LD_LIBRARY_PATH: ''
           RUNNER_TEMP: '${{ runner.temp }}'
+          WORKDIR: '/tmp/autofix-review-${{ matrix.target.pr }}'
+          HOME: '${{ steps.stage.outputs.trusted_home }}'
+          GITHUB_WORKSPACE: '${{ github.workspace }}'
           TRUSTED_PATH: '${{ steps.stage.outputs.trusted_path }}'
+          TRUSTED_HTTP_PROXY: '${{ steps.stage.outputs.trusted_http_proxy }}'
+          TRUSTED_HTTPS_PROXY: '${{ steps.stage.outputs.trusted_https_proxy }}'
           QWEN_SANDBOX_IMAGE: '${{ steps.sandbox_image.outputs.image }}'
           DOCKER_HOST: ''
           DOCKER_CONTEXT: 'default'
-          PR: '${{ env.PR }}'
-          ISSUE: '${{ env.ISSUE }}'
+          PR: '${{ matrix.target.pr }}'
+          ISSUE: '${{ matrix.target.issue }}'
           UPSTREAM_OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
           UPSTREAM_OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'
           OPENAI_PROXY_MODE: 'docker-bridge'
@@ -5557,6 +5564,46 @@ jobs:
               }
             }
         run: |-
+          # Post-gate step holding UPSTREAM_OPENAI_API_KEY: launch the entire
+          # body inside an env -i clean child so $GITHUB_ENV BASH_FUNC_*
+          # imports from Verification gate cannot hijack any command word.
+          LD_PRELOAD= LD_AUDIT= LD_LIBRARY_PATH= \
+            /usr/bin/env -i \
+            PATH="${RUNNER_TEMP}/qwen-bin:${TRUSTED_PATH}" \
+            HOME="${HOME}" \
+            RUNNER_TEMP="${RUNNER_TEMP}" \
+            WORKDIR="${WORKDIR}" \
+            GITHUB_WORKSPACE="${GITHUB_WORKSPACE}" \
+            GITHUB_OUTPUT="${GITHUB_OUTPUT}" \
+            CI='true' \
+            PR="${PR}" \
+            ISSUE="${ISSUE}" \
+            CONFLICT="${CONFLICT}" \
+            BASE="${BASE}" \
+            QWEN_HOME="${QWEN_HOME}" \
+            QWEN_SANDBOX_IMAGE="${QWEN_SANDBOX_IMAGE}" \
+            QWEN_TIMEOUT_MS="${QWEN_TIMEOUT_MS}" \
+            DOCKER_HOST="${DOCKER_HOST}" \
+            DOCKER_CONTEXT="${DOCKER_CONTEXT}" \
+            SETTINGS_JSON="${SETTINGS_JSON}" \
+            UPSTREAM_OPENAI_API_KEY="${UPSTREAM_OPENAI_API_KEY}" \
+            UPSTREAM_OPENAI_BASE_URL="${UPSTREAM_OPENAI_BASE_URL}" \
+            OPENAI_PROXY_MODE="${OPENAI_PROXY_MODE}" \
+            OPENAI_PROXY_SCRIPT="${OPENAI_PROXY_SCRIPT}" \
+            OPENAI_PROXY_SCRIPT_SHA256="${OPENAI_PROXY_SCRIPT_SHA256}" \
+            OPENAI_PROXY_WRAPPER_SHA256="${OPENAI_PROXY_WRAPPER_SHA256}" \
+            OPENAI_MODEL="${OPENAI_MODEL}" \
+            NO_PROXY="${NO_PROXY}" \
+            TRUSTED_HTTP_PROXY="${TRUSTED_HTTP_PROXY:-}" \
+            TRUSTED_HTTPS_PROXY="${TRUSTED_HTTPS_PROXY:-}" \
+            /bin/bash --norc -e -o pipefail -s <<'REPAIR_CLEAN_CHILD'
+          if [[ -n "${TRUSTED_HTTP_PROXY:-}" ]]; then
+            export HTTP_PROXY="${TRUSTED_HTTP_PROXY}" http_proxy="${TRUSTED_HTTP_PROXY}"
+          fi
+          if [[ -n "${TRUSTED_HTTPS_PROXY:-}" ]]; then
+            export HTTPS_PROXY="${TRUSTED_HTTPS_PROXY}" https_proxy="${TRUSTED_HTTPS_PROXY}"
+          fi
+          unset TRUSTED_HTTP_PROXY TRUSTED_HTTPS_PROXY
           echo "attempted=true" >> "${GITHUB_OUTPUT}"
           if [[ -z "${UPSTREAM_OPENAI_API_KEY:-}" ]]; then
             echo '::error::AUTOFIX_OPENAI_API_KEY secret is required for Qwen Autofix.'
@@ -5654,8 +5701,7 @@ jobs:
           mkdir -p .qwen "${QWEN_HOME}"
           printf '%s\n' "${SETTINGS_JSON}" > .qwen/settings.json
           git config core.hooksPath .husky
-          PATH="${RUNNER_TEMP}/qwen-bin:${TRUSTED_PATH}" \
-            /bin/bash --norc "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" \
+          /bin/bash --norc "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" \
             node "${RUNNER_TEMP}/autofix-skill/scripts/run-agent.mjs" \
             --mode address-review \
             --pr "${PR}" \
@@ -5663,6 +5709,7 @@ jobs:
             --workdir "${WORKDIR}" \
             --conflict "${CONFLICT}" \
             --base "${BASE}"
+          REPAIR_CLEAN_CHILD
 
       - name: 'Repair verification gate'
         id: 'verify_repair'

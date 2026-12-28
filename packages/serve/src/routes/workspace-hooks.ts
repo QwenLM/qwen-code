@@ -135,10 +135,10 @@ async function reloadLiveHooks(
   workspace: string,
 ): Promise<ReloadOutcome> {
   try {
-    const result = await bridge.invokeWorkspaceCommand<{ reloaded: boolean }>(
+    const result = (await bridge.invokeWorkspaceCommand(
       SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
       { cwd: workspace },
-    );
+    )) as { reloaded: boolean };
     return result?.reloaded === true ? 'reloaded' : 'failed';
   } catch (err) {
     return err instanceof SessionNotFoundError ? 'cold' : 'failed';
@@ -363,13 +363,17 @@ async function runtimeHookClaims(
   ): Promise<void> => {
     if (typeof bridge.queryWorkspaceStatus !== 'function') return;
     try {
-      const status = await bridge.queryWorkspaceStatus<{
-        hooks?: ReadonlyArray<{
-          source?: string;
-          hookKey?: string;
-          config?: unknown;
-        }>;
-      }>(SERVE_STATUS_EXT_METHODS.workspaceHooks, () => ({ hooks: [] }), {});
+      const status = await bridge.queryWorkspaceStatus(
+        SERVE_STATUS_EXT_METHODS.workspaceHooks,
+        (): {
+          hooks?: ReadonlyArray<{
+            source?: string;
+            hookKey?: string;
+            config?: unknown;
+          }>;
+        } => ({ hooks: [] }),
+        {},
+      );
       for (const hook of status?.hooks ?? []) {
         if (typeof hook.source !== 'string' || !sources.has(hook.source)) {
           continue;

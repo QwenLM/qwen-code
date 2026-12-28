@@ -68,8 +68,12 @@ public final class ManagedModelHealthQueries implements ManagedModelHealthStore 
                 + " AND wa.workspace_id = s.workspace_id"
                 + " AND wa.actor_id = ?"
                 + " AND wa.role IN ('READER', 'OPERATOR', 'OWNER')))"
-                + " AND (s.owner_only = 0 OR COALESCE(s.owner_actor_key, s.creator_actor_key) = ?)"
-                + " AND u.state = 'REFERENCED'"
+                + " AND (s.owner_only = 0 OR COALESCE(s.owner_actor_key, s.creator_actor_key) = ?)");
+        arguments.add(actorId);
+        arguments.add(actorId);
+        sql.append(ExternalPrivateWorkspaceGuard.notHiddenClause(
+                jdbc, tenantId, actorId, arguments, "s.workspace_storage_id"));
+        sql.append(" AND u.state = 'REFERENCED'"
                 + " AND u.storage_kind = 'MYSQL_INLINE'"
                 + " AND u.object_key IS NULL"
                 + " AND u.object_version_id IS NULL"
@@ -78,8 +82,6 @@ public final class ManagedModelHealthQueries implements ManagedModelHealthStore 
                 + " AND u.deletion_operation_ref IS NULL"
                 + " ORDER BY COALESCE(r.settled_at, r.gmt_create) DESC, s.session_id DESC"
                 + " LIMIT ?");
-        arguments.add(actorId);
-        arguments.add(actorId);
         arguments.add(limit);
 
         List<SessionStatisticsProjection> projections = new ArrayList<>();

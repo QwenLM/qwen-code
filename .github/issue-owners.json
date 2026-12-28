@@ -56,7 +56,7 @@
     },
     {
       "name": "acp-bridge",
-      "paths": ["packages/acp-bridge/"],
+      "paths": ["packages/acp-bridge/", "packages/acp-protocol/"],
       "owners": ["qqqys"],
       "backups": ["wenshao", "yiliang114"]
     },

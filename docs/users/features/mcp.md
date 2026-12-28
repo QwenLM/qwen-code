@@ -359,6 +359,20 @@ it ends. If the server explicitly refuses, Qwen Code logs a warning and keeps
 the server connected. After three consecutive transport failures while
 reopening the stream, Qwen Code marks the server disconnected.
 
+### When the connection to a server is lost
+
+In `qwen serve` and other ACP sessions, Qwen Code reconnects by itself, and the
+server's tools come back once it is connected:
+
+- **Remote servers** (HTTP, SSE): after 1 second, then at growing
+  intervals of up to 30 seconds, until the server answers. A remote server that
+  is down when a session starts is tried in the same way.
+- **Stdio servers**: up to three times, 5 seconds apart. A server that fails to
+  start at the beginning of a session is not tried again.
+
+Qwen Code stops when the server refuses access (HTTP 401 or 403) or needs you to
+sign in. Sign in or select Reconnect to connect again.
+
 ### When a server changes its tools
 
 A server can add or remove tools while it runs, for example after you sign in
@@ -519,6 +533,38 @@ Example:
   }
 }
 ```
+
+## Hosted provider examples
+
+### Kling AI
+
+Kling AI hosts Streamable HTTP Remote MCP servers using standard OAuth 2.1 (PKCE + dynamic client registration), with no local runtime or static API key required:
+
+- **Global (`kling.ai`)**: `https://kling.ai/mcp/plugin`
+- **China Mainland (`klingai.com`)**: `https://klingai.com/mcp/plugin`
+
+Add the server via CLI (use `https://klingai.com/mcp/plugin` for China Mainland accounts):
+
+```bash
+qwen mcp add --transport http kling-ai https://kling.ai/mcp/plugin
+```
+
+Or add the matching entry to `.qwen/settings.json` / `~/.qwen/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "kling-ai": {
+      "httpUrl": "https://kling.ai/mcp/plugin"
+    }
+  }
+}
+```
+
+Then start `qwen`, run `/mcp`, and authorize access with your Kling AI account for that region.
+
+- **Data & actions sent to Kling AI**: Prompts, reference media URLs or uploaded assets (`file_upload`), generation parameters, and OAuth account/credit/task queries are sent to Kling AI (`kling.ai` or `klingai.com`) to create or edit images and videos, manage reusable Elements, check credits, and poll asynchronous generation tasks (generations consume credits in the signed-in Kling account).
+- **Documentation & policies**: [Global MCP Guide](https://kling.ai/app/mcp/guide) ([China Mainland Guide](https://klingai.com/app/mcp/guide)), [Privacy Policy](https://kling.ai/docs/privacy-policy) ([China Mainland](https://klingai.com/docs/privacy-policy)), and [User Service Agreement (Terms)](https://kling.ai/docs/user-policy) ([China Mainland](https://klingai.com/docs/user-policy)).
 
 ## Troubleshooting
 

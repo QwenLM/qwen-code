@@ -79,7 +79,7 @@ import {
   ExtensionRefreshState,
 } from '../../config/extension-refresh-state.js';
 import {
-  hasSlashCommandPathSeparator,
+  isSlashLedPlainText,
   isBtwCommand,
   isPrivateBuiltinSlashCommand,
   SLASH_COMMANDS_SKIP_RECORDING,
@@ -914,7 +914,7 @@ export const useSlashCommandProcessor = (
       if (!trimmed.startsWith('/') && !trimmed.startsWith('?')) {
         return false;
       }
-      if (trimmed.startsWith('/') && hasSlashCommandPathSeparator(trimmed)) {
+      if (trimmed.startsWith('/') && isSlashLedPlainText(trimmed)) {
         return false;
       }
 

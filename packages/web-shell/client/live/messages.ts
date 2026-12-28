@@ -69,6 +69,20 @@ export const LIVE_MESSAGES_EN: Record<string, LiveMessage> = {
   'live.browser.closed.refused':
     'Live Voice is turned off, or this workspace is not trusted.',
   'live.browser.closed.microphone': 'The microphone could not be opened.',
+  'live.browser.mic.blocked':
+    'Microphone blocked. Allow microphone access for this site in your browser and for the browser in your device settings, then retry.',
+  'live.browser.mic.missing':
+    'No compatible microphone found. Connect or select a microphone and retry.',
+  'live.browser.mic.busy':
+    'The microphone may be busy. Close other apps or tabs using it and retry.',
+  'live.browser.mic.insecure':
+    'Microphone access requires a secure page. Open Web Shell over HTTPS or, on the same device, via localhost or 127.0.0.1.',
+  'live.browser.mic.unsupported':
+    'This browser does not support microphone capture. Update it or try another browser.',
+  'live.browser.mic.sampleRate': (v) =>
+    `The browser audio sample rate is ${v?.actual} Hz. Live Voice requires ${v?.required} Hz. Try another browser or audio device.`,
+  'live.browser.mic.audioInit':
+    'Audio could not start. Check your audio devices and retry.',
   'live.browser.closed.lost': 'The Live Voice connection was lost.',
   'settings.liveShortcut.capture': 'Press shortcut',
   'settings.liveShortcut.clear': 'Clear',
@@ -139,6 +153,8 @@ export const LIVE_MESSAGES_EN: Record<string, LiveMessage> = {
   'settings.liveSetup.undoRemoveKey': 'Undo removal',
   'settings.liveSetup.cancel': 'Cancel',
   'settings.liveSetup.confirm': 'Enable and install',
+  'live.providerConfig':
+    'Check the model and API key in Live settings before starting a call.',
   'live.refresh': 'Refresh status',
   'live.startOrResume': 'Start or resume',
   'live.newConversation': 'New conversation',
@@ -226,6 +242,20 @@ export const LIVE_MESSAGES_JA: Record<string, LiveMessage> = {
   'live.browser.closed.refused':
     'ライブ音声がオフになっているか、このワークスペースが信頼されていません。',
   'live.browser.closed.microphone': 'マイクを開けませんでした。',
+  'live.browser.mic.blocked':
+    'マイクへのアクセスがブロックされています。ブラウザのサイト設定でこのサイトに、端末の設定でブラウザにマイクの使用を許可してから再試行してください。',
+  'live.browser.mic.missing':
+    '使用できるマイクが見つかりません。マイクを接続または選択してから再試行してください。',
+  'live.browser.mic.busy':
+    'マイクが使用中の可能性があります。マイクを使っている他のアプリやタブを閉じてから再試行してください。',
+  'live.browser.mic.insecure':
+    'マイクの使用には安全な接続が必要です。HTTPS で Web Shell を開いてください。同じ端末では localhost または 127.0.0.1 も使えます。',
+  'live.browser.mic.unsupported':
+    'このブラウザはマイク入力に対応していません。ブラウザを更新するか、別のブラウザをお試しください。',
+  'live.browser.mic.sampleRate': (v) =>
+    `ブラウザのサンプルレートは ${v?.actual} Hz です。ライブ音声には ${v?.required} Hz が必要です。別のブラウザや音声デバイスをお試しください。`,
+  'live.browser.mic.audioInit':
+    '音声の初期化に失敗しました。音声デバイスを確認してから再試行してください。',
   'live.browser.closed.lost': 'Live Voice の接続が切断されました。',
   'settings.liveShortcut.capture': 'ショートカットを押してください',
   'settings.liveShortcut.clear': 'クリア',
@@ -298,6 +328,8 @@ export const LIVE_MESSAGES_JA: Record<string, LiveMessage> = {
   'settings.liveSetup.undoRemoveKey': '削除を元に戻す',
   'settings.liveSetup.cancel': 'キャンセル',
   'settings.liveSetup.confirm': '有効化してインストール',
+  'live.providerConfig':
+    '通話を開始する前に、Live の設定でモデルと API キーを確認してください。',
   'live.refresh': 'ステータスを更新',
   'live.startOrResume': '開始または再開',
   'live.newConversation': '新しい会話',
@@ -378,6 +410,18 @@ export const LIVE_MESSAGES_ZH: Record<string, LiveMessage> = {
     '另一个 Web Shell 标签页已接管实时语音。',
   'live.browser.closed.refused': '实时语音未开启，或此工作区不受信任。',
   'live.browser.closed.microphone': '无法打开麦克风。',
+  'live.browser.mic.blocked':
+    '麦克风权限被阻止。请在浏览器的网站权限中允许使用麦克风，并在系统设置中允许浏览器使用麦克风，然后重试。',
+  'live.browser.mic.missing': '未找到可用的麦克风。请连接或选择麦克风后重试。',
+  'live.browser.mic.busy':
+    '麦克风可能被占用。请关闭正在使用麦克风的其他应用或标签页后重试。',
+  'live.browser.mic.insecure':
+    '麦克风需要安全连接。请通过 HTTPS 打开 Web Shell；在本机也可使用 localhost 或 127.0.0.1。',
+  'live.browser.mic.unsupported':
+    '当前浏览器不支持麦克风采集。请更新或更换浏览器后重试。',
+  'live.browser.mic.sampleRate': (v) =>
+    `浏览器音频采样率为 ${v?.actual} Hz，实时语音需要 ${v?.required} Hz。请尝试更换浏览器或音频设备。`,
+  'live.browser.mic.audioInit': '音频初始化失败。请检查音频设备后重试。',
   'live.browser.closed.lost': '实时语音连接已断开。',
   'settings.liveShortcut.capture': '请按下快捷键',
   'settings.liveShortcut.clear': '清除',
@@ -446,6 +490,7 @@ export const LIVE_MESSAGES_ZH: Record<string, LiveMessage> = {
   'settings.liveSetup.undoRemoveKey': '撤销移除',
   'settings.liveSetup.cancel': '取消',
   'settings.liveSetup.confirm': '启用并安装',
+  'live.providerConfig': '请先在 Live 设置中检查模型和 API 密钥，再开始通话。',
   'live.refresh': '刷新状态',
   'live.startOrResume': '开始或继续',
   'live.newConversation': '新建对话',
@@ -534,6 +579,20 @@ export const LIVE_MESSAGES_RU: Record<string, LiveMessage> = {
   'live.browser.closed.refused':
     'Live Voice выключен, или этой рабочей области нет доверия.',
   'live.browser.closed.microphone': 'Не удалось открыть микрофон.',
+  'live.browser.mic.blocked':
+    'Доступ к микрофону заблокирован. Разрешите сайту использовать микрофон в браузере, а браузеру — в настройках устройства. Затем повторите попытку.',
+  'live.browser.mic.missing':
+    'Подходящий микрофон не найден. Подключите или выберите микрофон и повторите попытку.',
+  'live.browser.mic.busy':
+    'Возможно, микрофон занят. Закройте другие приложения или вкладки, которые его используют, и повторите попытку.',
+  'live.browser.mic.insecure':
+    'Для доступа к микрофону откройте Web Shell по HTTPS. На том же устройстве можно использовать localhost или 127.0.0.1.',
+  'live.browser.mic.unsupported':
+    'Браузер не поддерживает запись с микрофона. Обновите его или попробуйте другой браузер.',
+  'live.browser.mic.sampleRate': (v) =>
+    `Частота дискретизации в браузере — ${v?.actual} Гц, а для Live Voice требуется ${v?.required} Гц. Попробуйте другой браузер или аудиоустройство.`,
+  'live.browser.mic.audioInit':
+    'Не удалось запустить звук. Проверьте аудиоустройства и повторите попытку.',
   'live.browser.closed.lost': 'Соединение Live Voice потеряно.',
   'settings.liveShortcut.capture': 'Нажмите комбинацию',
   'settings.liveShortcut.clear': 'Очистить',
@@ -607,6 +666,8 @@ export const LIVE_MESSAGES_RU: Record<string, LiveMessage> = {
   'settings.liveSetup.undoRemoveKey': 'Отменить удаление',
   'settings.liveSetup.cancel': 'Отмена',
   'settings.liveSetup.confirm': 'Включить и установить',
+  'live.providerConfig':
+    'Перед звонком проверьте модель и ключ API в настройках Live.',
   'live.refresh': 'Обновить статус',
   'live.startOrResume': 'Начать или продолжить',
   'live.newConversation': 'Новый разговор',
@@ -692,6 +753,20 @@ export const LIVE_MESSAGES_AR: Record<string, LiveMessage> = {
   'live.browser.closed.refused':
     'الصوت المباشر متوقف، أو مساحة العمل هذه غير موثوقة.',
   'live.browser.closed.microphone': 'تعذر فتح الميكروفون.',
+  'live.browser.mic.blocked':
+    'تم حظر الوصول إلى الميكروفون. اسمح لهذا الموقع باستخدام الميكروفون في المتصفح، واسمح للمتصفح باستخدامه في إعدادات الجهاز، ثم أعد المحاولة.',
+  'live.browser.mic.missing':
+    'لم يتم العثور على ميكروفون متوافق. وصّل ميكروفونًا أو اختر واحدًا ثم أعد المحاولة.',
+  'live.browser.mic.busy':
+    'قد يكون الميكروفون مشغولًا. أغلق التطبيقات أو علامات التبويب الأخرى التي تستخدمه ثم أعد المحاولة.',
+  'live.browser.mic.insecure':
+    'يتطلب الميكروفون اتصالًا آمنًا. افتح Web Shell عبر HTTPS، أو استخدم localhost أو 127.0.0.1 على الجهاز نفسه.',
+  'live.browser.mic.unsupported':
+    'لا يدعم هذا المتصفح التسجيل من الميكروفون. حدّث المتصفح أو جرّب متصفحًا آخر.',
+  'live.browser.mic.sampleRate': (v) =>
+    `معدل أخذ العينات في المتصفح هو ${v?.actual} هرتز، ويتطلب الصوت المباشر ${v?.required} هرتز. جرّب متصفحًا أو جهاز صوت آخر.`,
+  'live.browser.mic.audioInit':
+    'تعذر تشغيل الصوت. تحقق من أجهزة الصوت ثم أعد المحاولة.',
   'live.browser.closed.lost': 'فُقد اتصال الصوت المباشر.',
   'settings.liveShortcut.capture': 'اضغط الاختصار',
   'settings.liveShortcut.clear': 'مسح',
@@ -764,6 +839,8 @@ export const LIVE_MESSAGES_AR: Record<string, LiveMessage> = {
   'settings.liveSetup.undoRemoveKey': 'تراجع عن الإزالة',
   'settings.liveSetup.cancel': 'إلغاء',
   'settings.liveSetup.confirm': 'تفعيل وتثبيت',
+  'live.providerConfig':
+    'تحقق من النموذج ومفتاح API في إعدادات Live قبل بدء المكالمة.',
   'live.refresh': 'تحديث الحالة',
   'live.startOrResume': 'بدء أو استئناف',
   'live.newConversation': 'محادثة جديدة',

@@ -40,6 +40,8 @@ describe('ServeAppLifecycle', () => {
     const startupReady = new Promise<void>((resolve) => {
       markReady = resolve;
     });
+    const onAdmitted = vi.fn();
+    const admitted = lifecycle.whenAdmitted().then(onAdmitted);
     const server = createServer(app);
     servers.add(server);
     lifecycle.bindServer(server, { startupReady });
@@ -49,8 +51,11 @@ describe('ServeAppLifecycle', () => {
     server.listen(0, '127.0.0.1');
     await new Promise<void>((resolve) => server.once('listening', resolve));
     expect(boot).not.toHaveBeenCalled();
+    expect(onAdmitted).not.toHaveBeenCalled();
     markReady?.();
     await lifecycle.awaitBootAdmission();
+    await admitted;
+    expect(onAdmitted).toHaveBeenCalledOnce();
     await vi.waitFor(() => expect(boot).toHaveBeenCalledOnce());
   });
 
@@ -77,7 +82,10 @@ describe('ServeAppLifecycle', () => {
     expect(() => otherLifecycle.bindServer(second)).toThrow(/one server/);
 
     const closedLifecycle = installServeAppLifecycle(express());
-    await closedLifecycle.close();
+    await Promise.all([
+      expect(closedLifecycle.whenAdmitted()).rejects.toThrow(),
+      closedLifecycle.close(),
+    ]);
     expect(() => closedLifecycle.bindServer(createServer())).toThrow(
       /before its first listen/,
     );

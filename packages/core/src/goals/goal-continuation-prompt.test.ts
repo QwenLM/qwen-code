@@ -355,9 +355,8 @@ ${PROMPT_WORK}`,
     expect(rendered).not.toContain('<goal_stages_data>');
     expect(rendered).toContain('task_create');
     expect(rendered).toContain('blockedBy');
-    expect(rendered).toContain(
-      'exact artifact IDs returned by the artifact tool',
-    );
+    expect(rendered).toContain('durable workspace file paths');
+    expect(rendered).toContain('published artifact URL/ID');
     expect(rendered).toContain('keep that stage in_progress');
     expect(rendered).toContain('summary');
     expect(rendered).toContain('artifactIds');
@@ -407,8 +406,46 @@ ${PROMPT_WORK}`,
       'pass blockedBy when creating any new dependent stages',
     );
     expect(rendered).toContain('keep it in_progress');
+    expect(rendered).toContain('durable workspace file paths');
+    expect(rendered).toContain('published artifact URL/ID');
+  });
+
+  it('directs verification and completion when all persisted stages are already completed', () => {
+    const rendered = render({
+      goalStages: {
+        enabled: true,
+        stages: [
+          {
+            id: '1',
+            subject: 'Draft overview',
+            description: 'Stage 1',
+            status: 'completed',
+            blocks: ['2'],
+            blockedBy: [],
+            summary: 'Published overview',
+            artifactIds: ['overview.md'],
+          },
+          {
+            id: '2',
+            subject: 'Draft plan',
+            description: 'Stage 2',
+            status: 'completed',
+            blocks: [],
+            blockedBy: ['1'],
+            summary: 'Published plan after confirmation',
+            artifactIds: ['plan.md'],
+          },
+        ],
+      },
+    });
+
+    expect(rendered).toContain('<goal_stages_data>');
     expect(rendered).toContain(
-      'exact artifact IDs returned by the artifact tool',
+      'All persisted Goal stages above are marked completed.',
+    );
+    expect(rendered).toContain('update_goal(status="complete")');
+    expect(rendered).not.toContain(
+      'Continue from the current incomplete stage',
     );
   });
 });

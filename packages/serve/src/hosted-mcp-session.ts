@@ -749,6 +749,19 @@ export class HostedMcpSession {
         this.lookup(configuration.configurationId),
         signal,
       );
+      // A restarted worker forgets the connections it settled. The saved
+      // catalog stands in until refresh() finds the connection gone and
+      // replaces it.
+      if (
+        operation.state === 'outcome_unknown' &&
+        configuration.run.state === 'settled' &&
+        configuration.catalogRef
+      )
+        operation = {
+          operationId: configuration.configurationId,
+          state: 'settled',
+          catalog: await this.savedCatalog(configuration.catalogRef),
+        };
     }
     const concluded = ['settled', 'failed', 'cancelled'].includes(
       configuration.run.state,
@@ -800,11 +813,7 @@ export class HostedMcpSession {
     )
       throw new HostedMcpRecoveryRequiredError();
     if (configuration.catalogRef) {
-      const saved = JSON.parse(
-        (await this.session.resources.read(configuration.catalogRef)).toString(
-          'utf8',
-        ),
-      ) as unknown;
+      const saved = await this.savedCatalog(configuration.catalogRef);
       if (digest(saved) !== digest(catalog))
         throw new HostedMcpRecoveryRequiredError();
     } else {
@@ -848,6 +857,14 @@ export class HostedMcpSession {
       )
         await this.commitConfiguration({ ...entry, releaseState: 'released' });
     }
+  }
+
+  private async savedCatalog(
+    ref: NonNullable<McpConfiguration['catalogRef']>,
+  ): Promise<ManagedMcpCatalog> {
+    return JSON.parse(
+      (await this.session.resources.read(ref)).toString('utf8'),
+    ) as ManagedMcpCatalog;
   }
 
   getCatalogs(): readonly ManagedMcpCatalog[] {
@@ -1446,7 +1463,13 @@ export class HostedMcpSession {
           grant: this.grant('mcp_configuration', configuration.configurationId),
         });
       }
-      if (response.state !== 'settled' || response.error)
+      // The owner is acquired, so a binding conflict means that the worker
+      // has no such connection and nothing is left to release.
+      if (
+        response.state !== 'settled' ||
+        (response.error &&
+          response.error.code !== 'managed_mcp_binding_conflict')
+      )
         throw new HostedMcpRecoveryRequiredError();
       await this.commitConfiguration({
         ...configuration,

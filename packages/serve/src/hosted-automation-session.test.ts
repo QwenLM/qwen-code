@@ -33,7 +33,10 @@ import {
   decodeAutomationInputEnvelope,
   encodeAutomationGateOutput,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-automation-operations.js';
-import { pendingSessionInputs } from './hosted-wake-intake.js';
+import {
+  pendingInputContentRef,
+  pendingSessionInputs,
+} from './hosted-wake-intake.js';
 import { settlePendingMonitorInputs } from './hosted-monitor-wake.js';
 import {
   AutomationNotFoundError,
@@ -956,7 +959,7 @@ describe('hosted automation runs', () => {
       const envelope = decodeAutomationInputEnvelope(
         await harness.store.read(
           assertManagedSessionDurableRef(
-            pending!.contentRef,
+            pendingInputContentRef(authority, pending!),
             'automation input contentRef',
           ),
         ),
@@ -1551,7 +1554,7 @@ describe('hosted automation gates', () => {
         const envelope = decodeAutomationInputEnvelope(
           await harness.store.read(
             assertManagedSessionDurableRef(
-              pending!.contentRef,
+              pendingInputContentRef(authority, pending!),
               'automation input contentRef',
             ),
           ),
@@ -1619,7 +1622,7 @@ describe('hosted automation gates', () => {
         const envelope = decodeAutomationInputEnvelope(
           await harness.store.read(
             assertManagedSessionDurableRef(
-              pending!.contentRef,
+              pendingInputContentRef(authority, pending!),
               'automation input contentRef',
             ),
           ),

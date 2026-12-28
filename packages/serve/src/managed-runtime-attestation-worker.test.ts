@@ -711,6 +711,7 @@ describe('Managed Runtime attestation worker', () => {
         JSON.stringify({
           name: 'agents-fixture',
           version: '1.0.0',
+          workflows: 'workflows',
           mcpServers: {
             selected: { httpUrl: 'https://selected.example.test/mcp' },
             unselected: { httpUrl: 'https://unselected.example.test/mcp' },
@@ -853,7 +854,10 @@ describe('Managed Runtime attestation worker', () => {
         };
       };
       // A legacy prepare from the same deployment still gets Skills only.
-      expect(body.result.packages[0]!.degradedComponents).toEqual(['agents']);
+      expect(body.result.packages[0]!.degradedComponents).toEqual([
+        'agents',
+        'workflows',
+      ]);
       expect(body.result.packages[0]!.contributions.agents).toEqual([]);
       const authorized = prepareRequest(randomUUID(), contextBoot.workspaceId);
       authorized.sessionKey.sessionId = randomUUID();
@@ -874,7 +878,7 @@ describe('Managed Runtime attestation worker', () => {
       const active = (await admitted.json()).result;
       expect(active.externalPackageChildren).toBe(true);
       expect(active.packages[0].contributions.agents).toHaveLength(1);
-      expect(active.packages[0].degradedComponents).toBeUndefined();
+      expect(active.packages[0].degradedComponents).toEqual(['workflows']);
       const downgraded = await post(
         '/internal/managed-runtime/v3/extensions',
         authorized,
@@ -899,6 +903,7 @@ describe('Managed Runtime attestation worker', () => {
       const childResult = (await childResponse.json()).result;
       expect(childResult.externalPackageChildMcpServers).toEqual(['selected']);
       expect(childResult.packages[0].contributions.agents).toEqual([]);
+      expect(childResult.packages[0].degradedComponents).toBeUndefined();
       expect(
         Object.keys(childResult.packages[0].contributions.mcpServers),
       ).toEqual(['selected']);
@@ -951,7 +956,9 @@ describe('Managed Runtime attestation worker', () => {
           }>;
         };
       };
-      expect(localBody.result.packages[0]!.degradedComponents).toBeUndefined();
+      expect(localBody.result.packages[0]!.degradedComponents).toEqual([
+        'workflows',
+      ]);
       expect(localBody.result.packages[0]!.contributions.agents).toHaveLength(
         1,
       );

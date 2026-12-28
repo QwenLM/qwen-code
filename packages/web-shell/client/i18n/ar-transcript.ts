@@ -759,6 +759,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'stats.toolTime': 'زمن الأدوات',
   'stats.total': 'الإجمالي',
   'stats.totalReviewed': 'إجمالي الاقتراحات المراجعة:',
+  'stats.unavailable': 'بيانات الاستخدام غير متوفرة لهذه الجلسة.',
   'contextUsage.remaining': 'المتبقي',
   'contextUsage.advanced': 'متقدم · الاستخدام حسب الفئة',
   'contextUsage.snapshot': 'لقطة',
@@ -921,6 +922,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'tasks.alreadyStopped': 'المهمة متوقفة بالفعل',
   'tasks.moreAbove': (v) => `^ ${v?.count ?? 0} أخرى بالأعلى`,
   'tasks.moreBelow': (v) => `v ${v?.count ?? 0} أخرى بالأسفل`,
+  'tasks.starting': 'جارٍ البدء',
   'tasks.running': 'قيد التشغيل',
   'tasks.pausing': 'جارٍ الإيقاف المؤقت',
   'tasks.completed': 'مكتمل',
@@ -1135,5 +1137,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'thinking.cancelTranslation': 'إلغاء',
   'thinking.closeTranslation': 'إغلاق',
   'thinking.inputTokens': (v) => `رموز الإدخال: ${v?.count ?? '--'}`,
+  'localFiles.device': 'على الجهاز',
+  'localFiles.workspace': 'مساحة العمل',
   'thinking.outputTokens': (v) => `رموز الإخراج: ${v?.count ?? '--'}`,
 };

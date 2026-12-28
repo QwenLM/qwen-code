@@ -1418,8 +1418,25 @@ describe('Session', () => {
       );
     }
 
+    it('holds conditional close for a running monitor but not a finished one', () => {
+      createReportingSession();
+      mockMonitorRegistry.getAll.mockReturnValue([
+        { id: 'mon-running', status: 'running' },
+      ]);
+      expect(
+        session.collectActiveWorkHolds({ includeScheduledTasks: true }),
+      ).toContainEqual({ category: 'monitor', id: 'mon-running' });
+      mockMonitorRegistry.getAll.mockReturnValue([
+        { id: 'mon-running', status: 'completed' },
+      ]);
+      expect(session.collectActiveWorkHolds()).not.toContainEqual({
+        category: 'monitor',
+        id: 'mon-running',
+      });
+    });
+
     function holdIds(
-      category: 'agent' | 'notification' | 'shell' | 'workflow',
+      category: 'agent' | 'monitor' | 'notification' | 'shell' | 'workflow',
     ): string[] {
       return session
         .collectActiveWorkHolds()
@@ -1612,9 +1629,11 @@ describe('Session', () => {
       mockBackgroundShellRegistry.hasRunningEntries.mockReturnValue(true);
       expect(session.hasRunningBackgroundTasks()).toBe(true);
       mockBackgroundShellRegistry.hasRunningEntries.mockReturnValue(false);
-      mockWorkflowRunRegistry.hasRunningEntries.mockReturnValue(true);
+      mockWorkflowRunRegistry.hasRunningBackgroundEntries.mockReturnValue(true);
       expect(session.hasRunningBackgroundTasks()).toBe(true);
-      mockWorkflowRunRegistry.hasRunningEntries.mockReturnValue(false);
+      mockWorkflowRunRegistry.hasRunningBackgroundEntries.mockReturnValue(
+        false,
+      );
       mockMonitorRegistry.getAll.mockReturnValue([{ status: 'running' }]);
       expect(session.hasRunningBackgroundTasks()).toBe(true);
       mockMonitorRegistry.getAll.mockReturnValue([{ status: 'completed' }]);

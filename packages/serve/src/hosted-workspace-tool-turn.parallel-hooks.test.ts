@@ -379,6 +379,7 @@ describe('HostedWorkspaceToolTurn parallel hooks, MCP parity and lease renewal',
     const calls = makeReadCalls(4);
     installSequentialPrepare();
     const reads = gatedReads();
+    const range = vi.spyOn(session.authority, 'eventsInSequenceRange');
 
     const running = runBatch(calls);
     await waitFor(() => expect(reads.gates.size).toBe(4));
@@ -387,6 +388,8 @@ describe('HostedWorkspaceToolTurn parallel hooks, MCP parity and lease renewal',
     for (const id of ['exec-3', 'exec-1', 'exec-2', 'exec-0'])
       reads.gates.get(id)!.resolve();
     const responses = await running;
+    // A whole-log read would decode all compressed history on every batch.
+    expect(range.mock.calls.filter(([from]) => from <= 1)).toEqual([]);
 
     expect(responseIds(responses)).toEqual(['c-0', 'c-1', 'c-2', 'c-3']);
     const firstExec = timeline.findIndex((e) => e.startsWith('exec-start:'));

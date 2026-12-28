@@ -6,13 +6,21 @@
 
 import { newHandleId, sha256Hex } from './crypto-utils.js';
 import { GatewayError, isGatewayError } from './errors.js';
-import { requireStrictOrigin } from './http-utils.js';
+import {
+  clampWorkerErrorStatus,
+  isValidWorkerSuccessStatus,
+  requireStrictOrigin,
+} from './http-utils.js';
 import { translateBootForWorker } from './path-mapping.js';
 import type { RelayCoordinator } from './relay-coordinator.js';
 import type { GatewayStore } from './store.js';
 import type { WorkerStreamRegistry } from './stream-registry.js';
 import type { PersonalWorkspaceRecord, RuntimeLeaseRecord } from './types.js';
 import type { WorkerService } from './worker-service.js';
+
+const EXTERNAL_SHELL_CAPABILITY_DIGEST = `sha256:${sha256Hex(
+  'managed-workspace-execution/1;external-shell/1',
+)}`;
 
 export type ProviderRuntimeState = 'RUNNING' | 'STARTING' | 'GONE' | 'UNKNOWN';
 export type StorageContinuity = 'confirms' | 'denies' | 'unknown';
@@ -287,6 +295,21 @@ export class ExternalProviderService {
       );
     }
 
+    const requestedCapabilityDigest =
+      asNonEmptyString(bootObj?.['capabilityDigest']) ??
+      asNonEmptyString(scope?.['capabilityDigest']) ??
+      asNonEmptyString(bootContext?.['capabilityDigest']);
+    if (
+      requestedCapabilityDigest === EXTERNAL_SHELL_CAPABILITY_DIGEST &&
+      !node.capabilities.includes('fg-shell/1')
+    ) {
+      throw new GatewayError(
+        409,
+        'personal_worker_shell_disabled',
+        'Owning personal worker does not allow foreground Shell (--no-shell).',
+      );
+    }
+
     const translated = translateBootForWorker(
       body['boot'],
       workspace.virtualMountRoot,
@@ -362,9 +385,9 @@ export class ExternalProviderService {
       }),
       timeoutMs: this.#controlTimeoutMs,
     });
-    if (reply.status < 200 || reply.status >= 300) {
+    if (!isValidWorkerSuccessStatus(reply.status)) {
       throw new GatewayError(
-        reply.status >= 400 ? reply.status : 503,
+        clampWorkerErrorStatus(reply.status, 503),
         reply.errorCode ?? 'personal_worker_provision_failed',
         'Personal worker failed to start local runtime worker.',
       );
@@ -591,7 +614,7 @@ export class ExternalProviderService {
       };
     }
 
-    if (reply.status < 200 || reply.status >= 300) {
+    if (!isValidWorkerSuccessStatus(reply.status)) {
       return {
         protocolVersion: 1,
         handle: publicHandle,

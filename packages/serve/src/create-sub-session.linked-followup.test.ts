@@ -196,6 +196,85 @@ describe('linked follow-up ownership', () => {
     ]);
   });
 
+  it.each(['refused', 'dispatched'] as const)(
+    'keeps a linked first-turn follow-up queued and reports only actual writes (%s)',
+    async (outcome) => {
+      const sessionId = randomUUID();
+      vi.spyOn(
+        SessionService.prototype,
+        'getSessionLocation',
+      ).mockResolvedValue('active');
+      vi.spyOn(
+        SessionService.prototype,
+        'readCreationMetadataIfReadable',
+      ).mockResolvedValue(child);
+      let release!: () => void;
+      const queue = new Promise<void>((resolve) => (release = resolve));
+      const beforeQueuedDispatch = vi.fn(() => queue);
+      const fake = makeFakeBridge({
+        resumable: [sessionId],
+        defaultMode: 'default',
+        beforeQueuedDispatch,
+        blockAfterEvents: true,
+      });
+      vi.spyOn(fake.bridge, 'getSessionSummary').mockReturnValue({
+        ...fake.bridge.getSessionSummary(sessionId),
+        workspaceCwd,
+        ...child,
+      });
+      const launcher = createSubSessionLauncher({
+        getBridge: () => fake.bridge,
+        getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+        boundWorkspace: workspaceCwd,
+      });
+      const started = vi.fn();
+      const dispatched = vi.fn(() => fake.prompts.length);
+      const result = launcher.launchForRemoteCaller(
+        {
+          sessionId,
+          callerSessionId: parent,
+          prompt: 'continue',
+          completion: 'first-turn',
+        },
+        {
+          approvalMode: ApprovalMode.DEFAULT,
+          link: { capKey: 'daemon-link:grant-a' },
+          assertCurrent() {},
+          async deliverCompletion() {},
+          report: {
+            signal: new AbortController().signal,
+            reserve: () => () => {},
+            reserveFirstTurn: () => () => {},
+            started,
+            dispatched,
+            waiting: vi.fn(),
+            settled: vi.fn(),
+          },
+        },
+      );
+      try {
+        await vi.waitFor(() =>
+          expect(beforeQueuedDispatch).toHaveBeenCalledOnce(),
+        );
+        await vi.waitFor(() => expect(started).toHaveBeenCalledOnce());
+        expect(dispatched).not.toHaveBeenCalled();
+        if (outcome === 'refused') fake.changeApprovalMode(sessionId, 'yolo');
+        release();
+        if (outcome === 'refused') {
+          await expect(result).rejects.toThrow('approval mode changed');
+          expect(fake.prompts).toEqual([]);
+          expect(dispatched).not.toHaveBeenCalled();
+        } else {
+          await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce());
+          expect(dispatched).toHaveReturnedWith(1);
+        }
+      } finally {
+        release();
+        await launcher.stop();
+      }
+    },
+  );
+
   it.each([
     ['archived', 'archived', child, child],
     ['ambiguous', 'conflict', child, child],

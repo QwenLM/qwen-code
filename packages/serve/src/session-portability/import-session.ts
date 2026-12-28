@@ -5,6 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import {
   link,
@@ -17,6 +18,7 @@ import {
 } from 'node:fs/promises';
 import { z } from 'zod';
 import lockfile from 'proper-lockfile';
+import type { LockOptions } from 'proper-lockfile';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   SessionWriterError,
@@ -24,6 +26,10 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import { atomicWriteFile } from '@qwen-code/qwen-code-core/atomicFileWrite';
 import { preparePortableSession } from '@qwen-code/qwen-code-core/services/portable-session.js';
+import {
+  sessionBookmarksSidecarPathForTranscript,
+  type PersistedSessionBookmark,
+} from '@qwen-code/qwen-code-core/services/session-bookmarks-sidecar.js';
 import { FsError } from '../fs/index.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import {
@@ -44,6 +50,7 @@ import {
 import {
   check,
   PortabilityError,
+  readMoveTitle,
   sha,
   type PortableContext,
 } from './bundle.js';
@@ -53,6 +60,13 @@ import {
   type ImportEntry,
 } from './import-files.js';
 import { operationKey, readBundle, fileDigest } from './input.js';
+import {
+  bookmarkContent,
+  bookmarksMatchVersion,
+  bookmarkVersion,
+  rollbackPublishedBookmarks,
+  type BookmarkIdentity,
+} from './portable-bookmarks.js';
 
 export interface ImportDeps {
   archiveCoordinator: SessionArchiveCoordinator;
@@ -134,14 +148,21 @@ export function operationsDir(runtime: WorkspaceRuntime) {
   );
 }
 
-export function operationPath(runtime: WorkspaceRuntime, operationId: string) {
+export function operationPath(
+  runtime: WorkspaceRuntime,
+  operationId: string,
+  receiverId?: string,
+) {
   return path.join(
     operationsDir(runtime),
-    sha('import\0' + operationKey.parse(operationId)) + '.json',
+    sha(
+      (receiverId ? 'receive\0' + receiverId + '\0' : 'import\0') +
+        operationKey.parse(operationId),
+    ) + '.json',
   );
 }
 
-async function readOperation<T>(file: string): Promise<T | undefined> {
+export async function readOperation<T>(file: string): Promise<T | undefined> {
   try {
     return JSON.parse(await readFile(file, 'utf8')) as T;
   } catch (e) {
@@ -150,17 +171,20 @@ async function readOperation<T>(file: string): Promise<T | undefined> {
   }
 }
 
-async function recordOperation(file: string, state: unknown) {
+export async function recordOperation(file: string, state: unknown) {
   await atomicWriteFile(file, JSON.stringify(state), {
     mode: 0o600,
     flush: true,
   });
 }
 
-async function withOperation<T>(
+export async function withOperation<T>(
   file: string,
   run: () => Promise<T>,
   busy?: () => Promise<T>,
+  retries: LockOptions['retries'] = busy
+    ? { retries: 4, minTimeout: 20, maxTimeout: 120 }
+    : 0,
 ) {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   let release;
@@ -168,7 +192,7 @@ async function withOperation<T>(
     release = await lockfile.lock(file, {
       realpath: false,
       stale: 60_000,
-      retries: busy ? { retries: 4, minTimeout: 20, maxTimeout: 120 } : 0,
+      retries,
     });
   } catch (error) {
     if (busy && (error as NodeJS.ErrnoException).code === 'ELOCKED')
@@ -182,11 +206,18 @@ async function withOperation<T>(
   }
 }
 
-interface ImportRecord {
+export interface ImportRecord {
+  directory?: string;
+  transfer?: { receiverId: string; digest: string; includeArtifacts: boolean };
   input: string;
   historyDigest?: string;
   created?: ImportEntry[];
-  candidate?: { dev: number; ino: number; suffix: string };
+  candidate?: {
+    dev: number;
+    ino: number;
+    suffix: string;
+    bookmark?: BookmarkIdentity;
+  };
   state: {
     status: 'pending' | 'succeeded' | 'failed';
     operationId: string;
@@ -217,6 +248,35 @@ function failImport(record: ImportRecord, error: unknown) {
   record.state.error = { code, message, retryable: status >= 500 };
 }
 
+// Imports publish legacy JSONL. A later Harness session with the same ID can
+// change the preferred read path, but not where this operation staged files.
+function importTranscriptPath(service: SessionService, sessionId: string) {
+  return path.join(
+    service.getChatsDirForArchiveState('active'),
+    sessionId + '.jsonl',
+  );
+}
+
+async function rollbackImportCopies(
+  ctx: PortableContext,
+  record: ImportRecord,
+) {
+  const { candidate } = record;
+  if (!candidate?.bookmark && !record.created?.length) return;
+  const sessionId = importSessionId(record);
+  if (candidate?.bookmark) {
+    ctx.assertCurrent();
+    const service = createWorkspaceRuntimeSessionService(ctx.runtime);
+    rollbackPublishedBookmarks(
+      importTranscriptPath(service, sessionId),
+      candidate.bookmark,
+      candidate,
+    );
+  }
+  if (record.created?.length)
+    await checkImportFiles(ctx, sessionId, record.created, 'rollback');
+}
+
 async function reconcile(
   ctx: PortableContext,
   journal: string,
@@ -232,15 +292,24 @@ async function reconcile(
     409,
   );
   const service = createWorkspaceRuntimeSessionService(ctx.runtime);
-  if (
+  const location =
     record.historyDigest &&
-    (await service.getSessionLocation(importSessionId(record)))
-  ) {
+    (await service.getSessionLocation(importSessionId(record)));
+  if (location) {
     try {
       await verifyImport(ctx, record);
       record.state.status = 'succeeded';
     } catch (error) {
       ctx.assertCurrent();
+      // Another session can claim this ID between the two publication links.
+      const candidate = record.candidate;
+      if (location === 'active' && candidate?.bookmark) {
+        rollbackPublishedBookmarks(
+          importTranscriptPath(service, importSessionId(record)),
+          candidate.bookmark,
+          candidate,
+        );
+      }
       failImport(record, error);
     }
     if (record.state.status === 'succeeded')
@@ -254,60 +323,79 @@ async function reconcile(
       message:
         'Import interrupted before publication. Retry with the same file.',
     };
-    if (record.created?.length) {
-      try {
-        await checkImportFiles(
-          ctx,
-          importSessionId(record),
-          record.created,
-          'rollback',
-        );
-      } catch (error) {
-        ctx.assertCurrent();
-        failImport(record, error);
-      }
+    try {
+      await rollbackImportCopies(ctx, record);
+    } catch (error) {
+      ctx.assertCurrent();
+      failImport(record, error);
     }
   }
-  if (record.candidate) {
-    const file = service.getSessionTranscriptPath(importSessionId(record));
-    const temp = file + '.import-' + record.candidate.suffix;
-    const stat = await lstat(temp).catch(() => undefined);
-    if (
-      stat &&
-      stat.dev === record.candidate.dev &&
-      stat.ino === record.candidate.ino
-    ) {
-      ctx.assertCurrent();
-      // Cleanup must not keep a verified outcome pending on a read-only directory.
-      await unlink(temp).catch(() => undefined);
-    }
+  const candidate = record.candidate;
+  if (candidate) {
+    const file = importTranscriptPath(service, importSessionId(record));
+    const suffix = '.import-' + candidate.suffix;
+    const removeStagedCopy = async (
+      temp: string,
+      identity: { dev: number; ino: number },
+    ) => {
+      const stat = await lstat(temp).catch(() => undefined);
+      if (stat && stat.dev === identity.dev && stat.ino === identity.ino) {
+        ctx.assertCurrent();
+        // Cleanup must not keep a verified outcome pending on a read-only directory.
+        await unlink(temp).catch(() => undefined);
+      }
+    };
+    await removeStagedCopy(file + suffix, candidate);
+    if (candidate.bookmark)
+      await removeStagedCopy(
+        sessionBookmarksSidecarPathForTranscript(file) + suffix,
+        candidate.bookmark,
+      );
   }
   await recordOperation(journal, record);
   return record;
 }
 
 /** Reconcile a lost acknowledgement only after the original writer left. */
-export async function readImport(ctx: PortableContext, journal: string) {
+function checkDirectory(record: ImportRecord | undefined, directory?: string) {
+  check(
+    !record || record.directory === directory,
+    'target_changed',
+    'Destination directory changed.',
+    409,
+  );
+}
+
+export async function readImport(
+  ctx: PortableContext,
+  journal: string,
+  directory?: string,
+) {
   const previous = await readOperation<ImportRecord>(journal);
+  checkDirectory(previous, directory);
   if (previous?.state.status !== 'pending') return previous;
   return withOperation(
     journal,
     async () => {
       const current = await readOperation<ImportRecord>(journal);
+      checkDirectory(current, directory);
       return current && reconcile(ctx, journal, current);
     },
     async () => previous,
   );
 }
 
-async function verifyImport(ctx: PortableContext, record: ImportRecord) {
+export async function verifyImport(
+  ctx: PortableContext,
+  record: ImportRecord,
+  verifyMove = false,
+) {
   const { runtime } = ctx;
   const sessionId = importSessionId(record);
   ctx.assertCurrent();
   const service = createWorkspaceRuntimeSessionService(runtime);
-  const stat = await lstat(service.getSessionTranscriptPath(sessionId)).catch(
-    () => undefined,
-  );
+  const file = service.getSessionTranscriptPath(sessionId);
+  const stat = await lstat(file).catch(() => undefined);
   check(
     stat &&
       stat.isFile() &&
@@ -315,8 +403,9 @@ async function verifyImport(ctx: PortableContext, record: ImportRecord) {
         (stat.dev === record.candidate.dev &&
           stat.ino === record.candidate.ino)) &&
       (await service.getSessionLocation(sessionId)) === 'active' &&
-      (await fileDigest(service.getSessionTranscriptPath(sessionId))) ===
-        record.historyDigest,
+      (await fileDigest(file)) === record.historyDigest &&
+      ((!verifyMove && !record.candidate?.bookmark) ||
+        bookmarksMatchVersion(file, record.candidate?.bookmark?.version)),
     'target_changed',
     'The destination session changed.',
     409,
@@ -329,6 +418,19 @@ async function verifyImport(ctx: PortableContext, record: ImportRecord) {
     'invalid_session',
     'Session history cannot be restored.',
   );
+  if (verifyMove) {
+    // Resuming the imported session can recreate its title sidecar.
+    const title = readMoveTitle(file, 'target_changed')?.payload;
+    const { customTitle, titleSource } = projection.runtime.recording;
+    check(
+      !title ||
+        (title.customTitle === customTitle?.trim() &&
+          title.titleSource === (titleSource ?? 'manual')),
+      'target_changed',
+      'The destination title changed.',
+      409,
+    );
+  }
   if (record.created?.length) {
     const restored = record.state.artifacts.filter(
       (a) => a.status === 'restored',
@@ -350,6 +452,8 @@ async function publish(
   jsonl: string,
   stage: string,
   lease: SessionWriterLease,
+  assertRollbackCurrent: () => void,
+  bookmarks?: readonly PersistedSessionBookmark[],
 ) {
   const { runtime } = ctx;
   const sessionId = importSessionId(record);
@@ -369,19 +473,56 @@ async function publish(
     'Session cannot resume.',
   );
   const service = createWorkspaceRuntimeSessionService(runtime);
-  const file = service.getSessionTranscriptPath(sessionId);
+  const file = importTranscriptPath(service, sessionId);
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const suffix = randomUUID();
   const temp = file + '.import-' + suffix;
+  const bookmarkFile = sessionBookmarksSidecarPathForTranscript(file);
+  let stagedBookmarks: string | undefined;
   try {
     await writeFile(temp, jsonl, { flag: 'wx', mode: 0o600, flush: true });
     const { dev, ino } = await lstat(temp);
     record.candidate = { dev, ino, suffix };
     record.historyDigest = sha(jsonl);
+    const version = bookmarks && bookmarkVersion(bookmarks);
+    if (version && bookmarks) {
+      const bookmarkTemp = bookmarkFile + '.import-' + suffix;
+      await writeFile(bookmarkTemp, bookmarkContent(bookmarks), {
+        flag: 'wx',
+        mode: 0o600,
+        flush: true,
+      });
+      stagedBookmarks = bookmarkTemp;
+      const { dev, ino } = await lstat(bookmarkTemp);
+      record.candidate.bookmark = { dev, ino, version };
+    }
     await recordOperation(journal, record);
     await lease.assertOwnedAndUnchanged();
     ctx.assertCurrent();
-    await link(temp, file);
+    if (stagedBookmarks) {
+      check(
+        !lstatSync(file, { throwIfNoEntry: false }),
+        'session_conflict',
+        'The session or file is already in use.',
+        409,
+      );
+      await link(stagedBookmarks, bookmarkFile);
+      ctx.assertCurrent();
+    }
+    try {
+      await link(temp, file);
+    } catch (error) {
+      const candidate = record.candidate;
+      if (
+        (error as NodeJS.ErrnoException).code === 'EEXIST' &&
+        candidate?.bookmark
+      ) {
+        assertRollbackCurrent();
+        lease.assertCleanupOwned();
+        rollbackPublishedBookmarks(file, candidate.bookmark, candidate);
+      }
+      throw error;
+    }
     try {
       await verifyImport(ctx, record);
     } catch (error) {
@@ -397,6 +538,7 @@ async function publish(
     }
   } finally {
     await unlink(temp).catch(() => undefined);
+    if (stagedBookmarks) await unlink(stagedBookmarks).catch(() => undefined);
   }
 }
 
@@ -410,11 +552,29 @@ export async function importSession(
     stage: string;
     operationId: string;
     options: z.infer<typeof importOptions>;
+    transfer?: {
+      directory: string;
+      receiverId: string;
+      sessionId: string;
+      assertGranted: () => void;
+    };
   },
 ) {
   const { runtime } = ctx;
   const { file, filename, digest, stage, operationId, options } = source;
-  const journal = operationPath(runtime, operationId);
+  const { transfer } = source;
+  // Revocation stops further writes. Rollback still needs the original
+  // workspace checks to remove unchanged copies created by this operation.
+  const writer = transfer
+    ? {
+        ...ctx,
+        assertCurrent() {
+          ctx.assertCurrent();
+          transfer.assertGranted();
+        },
+      }
+    : ctx;
+  const journal = operationPath(runtime, operationId, transfer?.receiverId);
   const input = sha(
     JSON.stringify([
       digest,
@@ -427,6 +587,7 @@ export async function importSession(
   const previous = async () => {
     ctx.assertCurrent();
     const existing = await readOperation<ImportRecord>(journal);
+    checkDirectory(existing, transfer?.directory);
     check(
       !existing || existing.input === input,
       'operation_conflict',
@@ -439,6 +600,7 @@ export async function importSession(
     journal,
     async () => {
       const existing = await previous();
+      writer.assertCurrent();
       if (existing) {
         await reconcile(ctx, journal, existing);
         if (
@@ -449,6 +611,14 @@ export async function importSession(
       }
       const record: ImportRecord = {
         input,
+        ...(transfer && {
+          directory: transfer.directory,
+          transfer: {
+            receiverId: transfer.receiverId,
+            digest,
+            includeArtifacts: options.includeArtifacts,
+          },
+        }),
         created: existing?.created?.filter(
           (entry) =>
             options.idPolicy === 'regenerate' &&
@@ -458,7 +628,7 @@ export async function importSession(
         ),
         state: {
           operationId,
-          sessionId: existing?.state.sessionId,
+          sessionId: transfer?.sessionId ?? existing?.state.sessionId,
           workspaceCwd: runtime.workspaceCwd,
           workspaceId: runtime.workspaceId,
           status: 'pending',
@@ -474,6 +644,22 @@ export async function importSession(
           filename,
           options.includeArtifacts ? stage : undefined,
         );
+        check(
+          !bundle.manifest?.bookmarks || options.idPolicy === 'preserve',
+          'invalid_session_bundle',
+          'Session bookmarks require keeping the original session ID.',
+        );
+        if (transfer) {
+          check(
+            bundle.sourceSessionId === transfer.sessionId &&
+              bundle.manifest?.artifactMode ===
+                (options.includeArtifacts ? 'complete' : 'excluded') &&
+              (!options.includeArtifacts ||
+                !bundle.manifest.artifactsIncomplete),
+            'transfer_mismatch',
+            'The session or its files do not match the transfer.',
+          );
+        }
         const regenerate = options.idPolicy === 'regenerate';
         const sessionId =
           record.state.sessionId ??
@@ -489,7 +675,16 @@ export async function importSession(
         if (bundle.manifest)
           check(
             claims.size === original.artifacts.length &&
-              original.artifacts.every((a) => claims.has(a.id)),
+              original.artifacts.every((a) => {
+                const item = claims.get(a.id);
+                if (!item || !transfer) return !!item;
+                if (!options.includeArtifacts)
+                  return item.status === 'excluded';
+                return (
+                  item.status ===
+                  (a.storage === 'external_url' ? 'reference' : 'included')
+                );
+              }),
           );
         ctx.assertCurrent();
         reservation = await deps.requestedSessionIdAdmission.reserveCreate(
@@ -499,7 +694,7 @@ export async function importSession(
         return await deps.archiveCoordinator.runExclusiveAfterShared(
           sessionId,
           async () => {
-            ctx.assertCurrent();
+            writer.assertCurrent();
             const lease = await createWorkspaceRuntimeSessionService(
               runtime,
             ).acquireSessionWriterLease(sessionId, {
@@ -511,7 +706,7 @@ export async function importSession(
               const save = () => recordOperation(journal, record);
               if (bundle.files.size) await save();
               const restoredArtifacts = await restoreFiles(
-                ctx,
+                writer,
                 sessionId,
                 bundle,
                 original,
@@ -558,7 +753,16 @@ export async function importSession(
                 507,
               );
               ctx.assertCurrent();
-              await publish(ctx, record, journal, jsonl, stage, lease);
+              await publish(
+                writer,
+                record,
+                journal,
+                jsonl,
+                stage,
+                lease,
+                ctx.assertCurrent,
+                bundle.manifest?.bookmarks,
+              );
               record.state.status = 'succeeded';
               await save();
             } finally {
@@ -571,7 +775,7 @@ export async function importSession(
       } catch (error) {
         let failure = error;
         if (record.state.status !== 'succeeded') {
-          if (record.created?.length) {
+          if (record.created?.length || record.candidate?.bookmark) {
             ctx.assertCurrent();
             const sessionId = importSessionId(record);
             const service = createWorkspaceRuntimeSessionService(runtime);
@@ -582,12 +786,7 @@ export async function importSession(
               !(await service.getSessionLocation(sessionId))
             ) {
               try {
-                await checkImportFiles(
-                  ctx,
-                  sessionId,
-                  record.created,
-                  'rollback',
-                );
+                await rollbackImportCopies(ctx, record);
               } catch (cleanupError) {
                 ctx.assertCurrent();
                 failure = cleanupError;
@@ -612,5 +811,7 @@ export async function importSession(
       );
       return record;
     },
+    // Wait out the first writer's slow initial receipt fsync on loaded hosts.
+    { retries: 10, minTimeout: 50, maxTimeout: 500 },
   );
 }

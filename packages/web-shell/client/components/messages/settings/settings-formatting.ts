@@ -15,6 +15,8 @@ import {
   WebShellThemeId,
   themeSettingToWebShellTheme,
 } from '../../../themeContext';
+import { DICTATION_SETTINGS } from '../../../settings';
+import { userLevelEffective } from '../../../settings-reset-effects';
 import { isSettingHonoredInScope } from '../settings-search';
 import { isUserOnlySetting } from '../settings-scope-policy';
 import {
@@ -132,6 +134,11 @@ export function resolveValue(
   setting: DaemonSettingDescriptor,
   scope: Scope,
 ): unknown {
+  if (setting.key === 'voiceModel' || DICTATION_SETTINGS.has(setting.key)) {
+    return scope === 'user'
+      ? userLevelEffective(setting)
+      : setting.values.effective;
+  }
   const scopeVal =
     scope === 'user' ? setting.values.user : setting.values.workspace;
   return scopeVal !== undefined ? scopeVal : setting.values.effective;
@@ -226,6 +233,7 @@ export const LOCAL_SETTING_IDS = {
   appearance: 'builtin:appearance',
   careMode: 'builtin:care-mode',
   chatWidth: 'builtin:chat-width',
+  chatNoiseMode: 'builtin:chat-noise-mode',
   fontSize: 'builtin:font-size',
   arrowKeyHistory: 'builtin:arrow-key-history',
   browserNotifications: 'builtin:browser-notifications',

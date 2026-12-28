@@ -20,6 +20,7 @@ import {
   resolveTrustedRuntime,
   sendGenerationClosedError,
 } from './workspace-route-runtime.js';
+import { sendAcpMethodNotFoundResponse } from './server/acp-method-not-found.js';
 import { WorkspaceGenerationClosedError } from './workspace-registry.js';
 import type {
   WorkspaceRegistry,
@@ -98,12 +99,11 @@ export function mountMemoryImportRoutes(
         propose: async (input, signal) => {
           signal.throwIfAborted();
           active(runtime);
-          const response =
-            await runtime.bridge.invokeWorkspaceCommand<MemoryImportBatchProposal>(
-              SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan,
-              { ...input },
-              { timeoutMs: 130_000 },
-            );
+          const response = (await runtime.bridge.invokeWorkspaceCommand(
+            SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan,
+            { ...input },
+            { timeoutMs: 130_000 },
+          )) as MemoryImportBatchProposal;
           signal.throwIfAborted();
           active(runtime);
           return response;
@@ -264,6 +264,7 @@ function sendError(res: Response, error: unknown): void {
     });
     return;
   }
+  if (sendAcpMethodNotFoundResponse(res, error)) return;
   debugLogger.warn('Workspace memory import request failed.', error);
   res.status(500).json({
     code: 'memory_import_failed',

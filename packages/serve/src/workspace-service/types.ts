@@ -15,6 +15,7 @@
  */
 
 import type {
+  AcpSessionBridge,
   ServeWorkspaceMcpStatus,
   ServeWorkspaceSkillsStatus,
   ServeWorkspaceSkillsRefreshResult,
@@ -91,22 +92,15 @@ export interface WorkspaceRequestContext {
  * without taking a direct reference to the bridge (avoiding circular
  * dependency).
  */
-export type QueryWorkspaceStatusFn = <T>(
-  method: string,
-  idle: () => T,
-  params?: Record<string, unknown>,
-) => Promise<T>;
+export type QueryWorkspaceStatusFn = AcpSessionBridge['queryWorkspaceStatus'];
 
 /**
  * Callback shape for invoking workspace-level mutation commands
  * through the ACP child. Analogous to `QueryWorkspaceStatusFn` but
  * for state-changing operations (e.g. restart MCP server, toggle tool).
  */
-export type InvokeWorkspaceCommandFn = <T>(
-  method: string,
-  params?: Record<string, unknown>,
-  opts?: { timeoutMs?: number },
-) => Promise<T>;
+export type InvokeWorkspaceCommandFn =
+  AcpSessionBridge['invokeWorkspaceCommand'];
 
 export type RefreshExtensionsForAllSessionsFn = (
   sessionIds?: readonly string[],
@@ -304,7 +298,10 @@ export interface DaemonWorkspaceService {
   ): Promise<RestartMcpServerResult>;
 
   /** Reload all settings (env + model + permissions + tools + memory). */
-  reload(ctx: WorkspaceRequestContext): Promise<ReloadResponse>;
+  reload(
+    ctx: WorkspaceRequestContext,
+    options?: { beforeChildReload?: () => Promise<void> },
+  ): Promise<ReloadResponse>;
 
   /** Reload only the runtime model-provider registry and spawn environment. */
   reloadModelProviders(

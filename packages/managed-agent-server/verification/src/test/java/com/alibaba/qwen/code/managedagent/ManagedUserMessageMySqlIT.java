@@ -253,9 +253,8 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
                 new JdbcManagedUserMessageStore(paused, new ObjectMapper(), new RequestDigests(), policy));
         long deadlocks = MySqlLockProbe.innodbDeadlocks(mysqlJdbc);
         try {
-            paused.atOnce("INSERT INTO ma_user_message (", sessions, session -> inTransactionOf(
-                    JdbcManagedUserMessageStore.class, "command", () -> store.command(tenant, "actor", session, "submit",
-                            new Command("submit", null, null, List.of(new InputBlock("input_text", "queued"))))));
+            paused.atOnce("INSERT INTO ma_user_message (", sessions, session -> store.command(tenant, "actor", session,
+                    "submit", new Command("submit", null, null, List.of(new InputBlock("input_text", "queued")))));
             transactions.executeWithoutResult(transaction -> sessions.forEach(session -> mysqlJdbc.update(
                     "INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status,"
                             + " gmt_create, gmt_modified) VALUES (?, ?, ?, ?, '[]', ?, 'RUNNING', 1, 1)",
@@ -310,9 +309,8 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
                         return result;
                     }));
             assertThat(claimed.await(30, TimeUnit.SECONDS)).isTrue();
-            Future<?> submit = executor.submit(() -> inTransactionOf(JdbcManagedUserMessageStore.class, "command",
-                    () -> store.command(tenant, "actor", "racing", "submit",
-                            new Command("submit", null, null, List.of(new InputBlock("input_text", "queued"))))));
+            Future<?> submit = executor.submit(() -> store.command(tenant, "actor", "racing", "submit",
+                    new Command("submit", null, null, List.of(new InputBlock("input_text", "queued")))));
             assertThatThrownBy(() -> submit.get(500, TimeUnit.MILLISECONDS))
                     .as("the submit waits for the claim's Session row").isInstanceOf(TimeoutException.class);
             release.countDown();
@@ -371,9 +369,8 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
                         return result;
                     }));
             assertThat(claimed.await(30, TimeUnit.SECONDS)).isTrue();
-            Future<?> submit = executor.submit(() -> inTransactionOf(JdbcManagedUserMessageStore.class, "command",
-                    () -> store.command(tenant, "actor", "racing-auth", "submit",
-                            new Command("submit", null, null, List.of(new InputBlock("input_text", "queued"))))));
+            Future<?> submit = executor.submit(() -> store.command(tenant, "actor", "racing-auth", "submit",
+                    new Command("submit", null, null, List.of(new InputBlock("input_text", "queued")))));
             assertThatThrownBy(() -> submit.get(500, TimeUnit.MILLISECONDS))
                     .as("the submit waits for the Session row locked by authorizeOrdinaryStatus")
                     .isInstanceOf(TimeoutException.class);

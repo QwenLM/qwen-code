@@ -80,6 +80,22 @@ export function RestartRecoveryPanel({
   workspaceLabels,
 }: RestartRecoveryPanelProps) {
   const { t } = useI18n();
+  function interruptionLabel(reason: string) {
+    switch (reason) {
+      case 'in_flight':
+        return t('restartRecovery.inFlight');
+      case 'daemon_shutdown':
+        return t('restartRecovery.daemonShutdown');
+      case 'workspace_removed':
+        return t('restartRecovery.workspaceRemoved');
+      case 'trust_reconfigured':
+        return t('restartRecovery.trustReconfigured');
+      case 'interrupted':
+        return t('restartRecovery.interrupted');
+      default:
+        return `${t('restartRecovery.interrupted')} (${reason})`;
+    }
+  }
   const [rows, setRows] = useState<RestartRecoveryRow[]>([]);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -513,13 +529,7 @@ export function RestartRecoveryPanel({
                 <p className="text-xs text-muted-foreground">
                   {row.sessionId.slice(0, 8)} ·{' '}
                   {formatTimestamp(Date.parse(row.lastActivityAt))} ·{' '}
-                  {row.interruption === 'in_flight'
-                    ? t('restartRecovery.inFlight')
-                    : row.interruption === 'daemon_shutdown'
-                      ? t('restartRecovery.daemonShutdown')
-                      : row.interruption === 'interrupted'
-                        ? t('restartRecovery.interrupted')
-                        : `${t('restartRecovery.interrupted')} (${row.interruption})`}
+                  {interruptionLabel(row.interruption)}
                 </p>
                 {row.autoContinueCircuitBroken && (
                   <p

@@ -11,11 +11,12 @@ import {
   type ApprovalMode,
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
-  REASONING_EFFORT_TIERS,
+  isSessionReasoningEffort,
   type ReasoningEffort,
 } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { MAX_SUB_SESSION_PROMPT_CHARS } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { CreateSubSessionInfo } from '@qwen-code/acp-bridge/bridgeOptions';
+import { isSessionStartupConfigError } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import { parseCallerSuppliedSessionId } from '../support/config/session-id.js';
 import {
   SubSessionLaunchRefusal,
@@ -123,13 +124,13 @@ const LAUNCH_FIELDS: Record<
   },
   name: { required: false, valid: (v) => text(v, 200) },
   model: { required: false, valid: (v) => text(v, 256) },
+  reasoningEffort: {
+    required: false,
+    valid: isSessionReasoningEffort,
+  },
   callerReasoningEffort: {
     required: false,
-    valid: (v) =>
-      v === 'default' ||
-      v === 'none' ||
-      (typeof v === 'string' &&
-        REASONING_EFFORT_TIERS.includes(v as ReasoningEffort)),
+    valid: isSessionReasoningEffort,
   },
 };
 
@@ -146,32 +147,26 @@ interface LaunchRequest {
   sessionId?: string;
   name?: string;
   model?: string;
+  reasoningEffort?: ReasoningEffort | 'default' | 'none';
   callerReasoningEffort?: ReasoningEffort | 'default' | 'none';
 }
 
-/**
- * Routes another daemon calls to start sub-sessions here. They sit before the
- * bearer gate and accept only a link grant: the daemon's own token is not
- * one. Every route is selected-runtime scoped and never falls back to the
- * primary runtime.
- */
-export function registerDaemonLinkRoutes(
-  app: Application,
-  deps: DaemonLinkRouteDeps,
-): void {
-  const keepaliveMs = deps.keepaliveMs ?? KEEPALIVE_MS;
-  const openStreams = new Map<string, number>();
+const refuse = (
+  res: Response,
+  status: number,
+  code: string,
+  error: string,
+  extra: Record<string, unknown> = {},
+) => {
+  res.status(status).json({ error, code, ...extra });
+};
+
+export function daemonLinkAuth(
+  deps: Pick<DaemonLinkRouteDeps, 'authenticator' | 'rateLimiter'>,
+  limit: string,
+): RequestHandler {
   const sourceOf = (req: Request) =>
     req.ip || req.socket.remoteAddress || 'unknown';
-  const refuse = (
-    res: Response,
-    status: number,
-    code: string,
-    error: string,
-    extra: Record<string, unknown> = {},
-  ) => {
-    res.status(status).json({ error, code, ...extra });
-  };
   const limited = (req: Request, res: Response, key: string) => {
     if (!deps.rateLimiter || deps.rateLimiter.checkRate(key, 'mutation')) {
       return false;
@@ -188,38 +183,50 @@ export function registerDaemonLinkRoutes(
 
   // Runs before the body is parsed, so a wrong secret gets nothing read on
   // its behalf. Failures are throttled per source, so guessing stays bounded.
-  const authenticated = (limit: string): RequestHandler => {
-    const json = express.json({ limit });
-    return (req, res, next) => {
-      res.setHeader('Cache-Control', 'no-store');
-      const secret = bearer(req);
-      void Promise.resolve(
-        secret ? deps.authenticator.authenticate(secret) : undefined,
-      ).then((grant) => {
-        if (!grant) {
-          if (limited(req, res, `daemon-link:auth-failure:${sourceOf(req)}`)) {
-            return;
-          }
-          refuse(
-            res,
-            401,
-            'unauthorized',
-            'A valid daemon link grant is required.',
-          );
+  const json = express.json({ limit });
+  return (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const secret = bearer(req);
+    void Promise.resolve(
+      secret ? deps.authenticator.authenticate(secret) : undefined,
+    ).then((grant) => {
+      if (!grant) {
+        if (limited(req, res, `daemon-link:auth-failure:${sourceOf(req)}`)) {
           return;
         }
-        if (limited(req, res, `daemon-link:${grant.id}`)) return;
-        res.locals['daemonLinkGrant'] = grant;
-        json(req, res, (error?: unknown) => {
-          if (error) {
-            refuse(res, 400, 'invalid_request', 'Invalid JSON request body.');
-            return;
-          }
-          next();
-        });
-      }, next);
-    };
+        refuse(
+          res,
+          401,
+          'unauthorized',
+          'A valid daemon link grant is required.',
+        );
+        return;
+      }
+      if (limited(req, res, `daemon-link:${grant.id}`)) return;
+      res.locals['daemonLinkGrant'] = grant;
+      json(req, res, (error?: unknown) => {
+        if (error) {
+          refuse(res, 400, 'invalid_request', 'Invalid JSON request body.');
+          return;
+        }
+        next();
+      });
+    }, next);
   };
+}
+
+/**
+ * Routes another daemon calls to start sub-sessions here. They sit before the
+ * bearer gate and accept only a link grant: the daemon's own token is not
+ * one. Every route is selected-runtime scoped and never falls back to the
+ * primary runtime.
+ */
+export function registerDaemonLinkRoutes(
+  app: Application,
+  deps: DaemonLinkRouteDeps,
+): void {
+  const keepaliveMs = deps.keepaliveMs ?? KEEPALIVE_MS;
+  const openStreams = new Map<string, number>();
 
   /** Whether the grant reaches a workspace; a grant without a list reaches all. */
   const reaches = (
@@ -322,7 +329,7 @@ export function registerDaemonLinkRoutes(
 
   app.post(
     '/daemon-link/sub-sessions/resolve',
-    authenticated('16kb'),
+    daemonLinkAuth(deps, '16kb'),
     (req: Request, res: Response) => {
       const grant = res.locals['daemonLinkGrant'] as DaemonLinkGrant;
       const input = objectBody(req);
@@ -351,6 +358,7 @@ export function registerDaemonLinkRoutes(
         protocolVersion: DAEMON_LINK_PROTOCOL_VERSION,
         supportsSessionFollowUp: true,
         supportsCallerReasoningEffort: true,
+        supportsRequestedReasoningEffort: true,
         workspaceId: resolution.workspaceId,
         workspaceCwd: resolution.workspaceCwd,
         workspaceGeneration: resolution.workspaceGeneration,
@@ -360,7 +368,7 @@ export function registerDaemonLinkRoutes(
 
   app.post(
     '/daemon-link/sub-sessions',
-    authenticated('1mb'),
+    daemonLinkAuth(deps, '1mb'),
     (req: Request, res: Response) => {
       const grant = res.locals['daemonLinkGrant'] as DaemonLinkGrant;
       const input = objectBody(req);
@@ -388,12 +396,15 @@ export function registerDaemonLinkRoutes(
         return;
       }
       const launch = input as unknown as LaunchRequest;
-      if (launch.sessionId !== undefined && (launch.model || launch.name)) {
+      if (
+        launch.sessionId !== undefined &&
+        (launch.model || launch.name || launch.reasoningEffort)
+      ) {
         refuse(
           res,
           400,
           'invalid_launch_request',
-          'A follow-up cannot set a model or name.',
+          'A follow-up cannot set a model, name or reasoningEffort.',
         );
         return;
       }
@@ -437,6 +448,7 @@ export function registerDaemonLinkRoutes(
       countSseStream('daemonLink', req, res);
 
       let accepted = false;
+      let dispatched = false;
       let ended = false;
       let streamClosed = false;
       let resultWritten = launch.completion === 'sent';
@@ -527,6 +539,11 @@ export function registerDaemonLinkRoutes(
           signal: new AbortController().signal,
           reserve: () => () => {},
           reserveFirstTurn: () => () => {},
+          dispatched() {
+            if (launch.completion !== 'first-turn') return;
+            dispatched = true;
+            if (accepted) emit('dispatched', {});
+          },
           started(task: { id: string; sessionId: string }) {
             accepted = true;
             res.status(200);
@@ -540,6 +557,7 @@ export function registerDaemonLinkRoutes(
               workspaceCwd: target.workspaceCwd,
               workspaceGeneration: target.workspaceGeneration,
             });
+            if (dispatched) emit('dispatched', {});
             if (ended || streamClosed) return;
             keepalive = setInterval(() => {
               if (!streamIsAuthorized()) return;
@@ -586,6 +604,9 @@ export function registerDaemonLinkRoutes(
           : {}),
         ...(launch.name ? { name: launch.name } : {}),
         ...(launch.model ? { model: launch.model } : {}),
+        ...(launch.reasoningEffort
+          ? { reasoningEffort: launch.reasoningEffort }
+          : {}),
       };
       target.launcher.launchForRemoteCaller(info, caller).then(
         (result) => {
@@ -619,6 +640,8 @@ export function registerDaemonLinkRoutes(
                 ? 500
                 : LAUNCH_REFUSAL_STATUS[error.code];
             refuse(res, status, error.code, message);
+          } else if (isSessionStartupConfigError(error)) {
+            refuse(res, 400, error.code, error.message);
           } else {
             refuse(res, 500, 'launch_failed', message);
           }

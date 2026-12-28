@@ -751,25 +751,37 @@ export class HostedChannelSession {
    * An explicit resend: a new chain beside the unknown or rejected one,
    * carrying only the segments proven unsent (decision 11).
    */
-  resend(deliveryId: string): Promise<ChannelDelivery> {
+  resend(deliveryId: string, resendKey?: string): Promise<ChannelDelivery> {
     return this.serial(async () => {
       const original = this.mustDelivery(deliveryId);
+      const stableId =
+        resendKey === undefined
+          ? undefined
+          : `${deliveryId}:r${createHash('sha256')
+              .update(resendKey)
+              .digest('hex')
+              .slice(0, 16)}`;
+      if (stableId !== undefined) {
+        const existing = this.delivery(stableId);
+        if (existing !== undefined) return existing;
+      }
       if (!channelDeliveryResendable(original)) {
         throw new Error(
           `Channel delivery ${deliveryId} is ${original.run.delivery?.state} and cannot be resent.`,
         );
       }
-      let attempt = 1;
-      while (
-        this.delivery(channelResendDeliveryId(deliveryId, attempt)) !==
-        undefined
-      ) {
-        attempt += 1;
+      let resentId = stableId;
+      if (resentId === undefined) {
+        let attempt = 1;
+        while (
+          this.delivery(channelResendDeliveryId(deliveryId, attempt)) !==
+          undefined
+        ) {
+          attempt += 1;
+        }
+        resentId = channelResendDeliveryId(deliveryId, attempt);
       }
-      const record = channelDeliveryResendBody(
-        original,
-        channelResendDeliveryId(deliveryId, attempt),
-      );
+      const record = channelDeliveryResendBody(original, resentId);
       await this.commitDelivery(record, 1, 'planChannelDelivery');
       return record;
     });

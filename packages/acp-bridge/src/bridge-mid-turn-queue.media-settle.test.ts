@@ -756,11 +756,6 @@ describe('createAcpSessionBridge — mid-turn message queue (media and settle pr
     await new Promise((r) => setTimeout(r, 10));
     const p2 = send('p2', 'prompt-2'); // queued behind p1 ⇒ pendingPromptCount = 2
     expect(
-      await handle.agentConnection.extMethod('craft/drainMidTurnQueue', {
-        sessionId: session.sessionId,
-      }),
-    ).toEqual({ messages: [], items: [], hasQueuedPrompt: true });
-    expect(
       bridge.enqueueMidTurnMessage(session.sessionId, 'x', {
         clientId: session.clientId,
       }),
@@ -785,7 +780,6 @@ describe('createAcpSessionBridge — mid-turn message queue (media and settle pr
           content: [{ type: 'text', text: 'x' }],
         },
       ],
-      hasQueuedPrompt: false,
     });
     expect((await injected).promptId).toBe('prompt-2');
 

@@ -54,6 +54,18 @@ function isExcludedManagedEnvKey(
 
 export const SETTINGS_DIRECTORY_NAME = QWEN_DIR;
 
+let processEnvWriteGeneration = 0;
+
+/**
+ * Monotonic counter bumped whenever environment loading may mutate
+ * `process.env`. Consumers that cache "this workspace's env is applied" must
+ * include this generation so unrelated loads (settings loads, failed session
+ * loads, list requests) cannot leave a stale applied stamp.
+ */
+export function getProcessEnvWriteGeneration(): number {
+  return processEnvWriteGeneration;
+}
+
 const RELOAD_EXCLUDED_KEYS = new Set([
   ...PROJECT_ENV_HARDCODED_EXCLUSIONS,
   // QWEN_SERVER_TOKEN is covered by the spread above: the serve daemon bearer
@@ -110,10 +122,19 @@ const inheritedDotEnvKeys = new Set<string>();
 const inheritedSettingsEnvKeys = new Set<string>();
 const inheritedWorkspaceKeys = new Set<string>();
 
-// Validate inherited metadata before loading files, then preserve it for child CLIs.
-const inheritedProvenance = process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
-delete process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
-if (inheritedProvenance) {
+/**
+ * Parses inherited env provenance metadata from `env`, merges it into the
+ * process's provenance sets, removes the raw variable, and preserves the
+ * normalized provenance payload on `env` for child CLIs.
+ */
+export function applyInheritedEnvProvenanceFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  const inheritedProvenance = env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
+  delete env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
+  if (!inheritedProvenance) {
+    return;
+  }
   const sources: unknown = JSON.parse(inheritedProvenance);
   const workspaceRaw = (sources as Record<string, unknown> | null)?.[
     'workspace'
@@ -139,8 +160,11 @@ if (inheritedProvenance) {
   if (Array.isArray(workspaceRaw)) {
     for (const key of workspaceRaw) inheritedWorkspaceKeys.add(key);
   }
-  Object.assign(process.env, getRelaunchEnvProvenance());
+  Object.assign(env, getRelaunchEnvProvenance());
 }
+
+// Validate inherited metadata before loading files, then preserve it for child CLIs.
+applyInheritedEnvProvenanceFromEnv(process.env);
 
 // Model credentials and endpoints that the docs name for each auth type
 // (docs/users/configuration/auth.md). Providers read them when a request is
@@ -1108,6 +1132,7 @@ export function loadEnvironment(
     scrubManagedLocalEnvExclusions(process.env, isExcluded);
   }
   Object.assign(process.env, getRelaunchEnvProvenance());
+  processEnvWriteGeneration += 1;
   publishPendingCompileCache();
 }
 
@@ -1344,6 +1369,7 @@ export function reloadEnvironment(
     scrubManagedLocalEnvExclusions(process.env, isExcluded);
   }
   Object.assign(process.env, getRelaunchEnvProvenance());
+  processEnvWriteGeneration += 1;
 
   return {
     updatedKeys: isExcluded

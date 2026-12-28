@@ -23,6 +23,24 @@ describe('Japanese Web Shell language tags', () => {
     expect(languageDirection('ja')).toBe('ltr');
   });
 
+  it('localizes workspace interruptions in restart recovery', () => {
+    const t = getTranslator('ja');
+    expect(t('restartRecovery.workspaceRemoved')).toBe(
+      'ワークスペースが削除されました',
+    );
+    expect(t('restartRecovery.trustReconfigured')).toBe(
+      'ワークスペースの信頼設定が変更されました',
+    );
+  });
+
+  it('localizes the mobile brand name setting', () => {
+    const t = getTranslator('ja');
+    expect(t('appearance.mobileBrandName')).toBe('モバイルでブランド名を表示');
+    expect(t('appearance.mobileBrandNameHint')).toBe(
+      'サイドバーのロゴの横に名前を表示します。',
+    );
+  });
+
   it('localizes settings schema labels', () => {
     const t = getTranslator('ja');
     expect(t('settings.category.General')).toBe('一般');

@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash, createHmac } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -12,6 +11,13 @@ import express from 'express';
 import type { Application, ErrorRequestHandler } from 'express';
 import { isLoopbackAddress } from './loopback-binds.js';
 import { mountManagedLocalAssetsBridgeRoutes } from './managed-local-assets-bridge.js';
+import { mountManagedLocalWorkerManagement } from './managed-local-worker-management.js';
+import { signedManagedHeaders } from './managed-local-signed-headers.js';
+import { mountManagedLocalWorkerRoutes } from './managed-local-worker-routes.js';
+import type { ManagedLocalPersonalWorker } from './managed-local-personal-worker.js';
+import type { ManagedLocalWorkerGatewayStatus } from './managed-local-worker-gateway.js';
+
+export { signedManagedHeaders } from './managed-local-signed-headers.js';
 
 export interface ManagedLocalOpsRuntimeInfo {
   cliVersion?: string;
@@ -36,6 +42,9 @@ export interface ManagedLocalOpsRuntimeContext {
   harnessToken?: string;
   redactedSecrets?: readonly string[];
   runtimeInfo?: ManagedLocalOpsRuntimeInfo;
+  probeWorkerGatewayStatus?: () => Promise<
+    ManagedLocalWorkerGatewayStatus | undefined
+  >;
 }
 
 export interface ManagedLocalWebOptions {
@@ -46,6 +55,7 @@ export interface ManagedLocalWebOptions {
   productScope: string;
   agentId: string;
   managedOnly?: boolean;
+  localUpdateAvailable?: boolean;
   approvalMode?: 'default' | 'auto-edit';
   dataDirectory?: string;
   resolveTrustedWorkspaceCwd?: (cwd: string) => string | null;
@@ -55,6 +65,11 @@ export interface ManagedLocalWebOptions {
     modelId?: string;
   }>;
   localOps?: ManagedLocalOpsRuntimeContext;
+  workerManagement?: Parameters<typeof mountManagedLocalWorkerManagement>[1];
+  personalWorker?: {
+    controller: ManagedLocalPersonalWorker;
+    authorized: (req: express.Request) => boolean;
+  };
 }
 
 const MANAGED_TERMINAL_UPGRADE_PATH =
@@ -213,39 +228,6 @@ export function forwardManagedAcpUpgrade(
   forwardManagedWebSocketUpgrade(java, req, socket, head, tracked, '/acp');
 }
 
-export function signedManagedHeaders(options: {
-  method: string;
-  path: string;
-  body: Buffer;
-  signingKey: string;
-  tenantId: string;
-  actorId: string;
-  idempotencyKey?: string;
-}): Record<string, string> {
-  const queryIndex = options.path.indexOf('?');
-  const timestamp = String(Math.floor(Date.now() / 1000));
-  const canonical = [
-    'qwen-broker-auth-v1',
-    options.method,
-    queryIndex < 0 ? options.path : options.path.slice(0, queryIndex),
-    queryIndex < 0 ? '' : options.path.slice(queryIndex + 1),
-    options.tenantId,
-    options.actorId,
-    timestamp,
-    createHash('sha256').update(options.body).digest('hex'),
-    options.idempotencyKey ?? '',
-  ].join('\n');
-  return {
-    'X-Qwen-Tenant-Id': options.tenantId,
-    'X-Qwen-Actor-Id': options.actorId,
-    'X-Qwen-Signature-Timestamp': timestamp,
-    'X-Qwen-Signature': `v1=${createHmac('sha256', options.signingKey).update(canonical).digest('hex')}`,
-    ...(options.idempotencyKey === undefined
-      ? {}
-      : { 'Idempotency-Key': options.idempotencyKey }),
-  };
-}
-
 const RESPONSE_HEADERS = [
   'content-type',
   'content-length',
@@ -324,10 +306,25 @@ export function mountManagedLocalWeb(
       enableWorkspaceBinding: true,
       modelPresets: options.modelPresets,
       ...(options.managedOnly ? { managedOnly: true } : {}),
-      ...(localOpsAvailable ? { localOpsAvailable: true } : {}),
+      ...(localOpsAvailable
+        ? { localOpsAvailable: true, localTelemetryAvailable: true }
+        : {}),
+      ...(options.managedOnly && options.localUpdateAvailable
+        ? { localUpdateAvailable: true }
+        : {}),
     });
   });
+  if (options.workerManagement) {
+    mountManagedLocalWorkerManagement(app, options.workerManagement);
+  }
   if (options.dataDirectory) {
+    if (options.personalWorker) {
+      mountManagedLocalWorkerRoutes(
+        app,
+        options.dataDirectory,
+        options.personalWorker,
+      );
+    }
     mountManagedLocalAssetsBridgeRoutes(app, {
       dataDirectory: options.dataDirectory,
       tenantId: options.tenantId,

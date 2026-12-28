@@ -23,7 +23,8 @@ import {
   AskUserQuestionAsyncTool,
   WaitForUserInputTool,
 } from '../tools/async-user-question.js';
-import { ReadFileTool } from '../tools/read-file.js';
+import { ExecTool } from '../tools/exec.js';
+import { buildReadFileDescription, ReadFileTool } from '../tools/read-file.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
 import type { ContentGenerator } from './contentGenerator.js';
@@ -34,8 +35,8 @@ const video: RuntimeContentGeneratorView = {
   contentGeneratorConfig: { model: 'fast', modalities: { video: true } },
 };
 
-function setup() {
-  const config = makeFakeConfig({ experimentalZedIntegration: true });
+function setup(toolMode: 'direct' | 'code_mode' | 'repl' = 'direct') {
+  const config = makeFakeConfig({ experimentalZedIntegration: true, toolMode });
   config['contentGeneratorConfig'] = { model: 'main', modalities: {} };
   const registry = new ToolRegistry(config);
   config['toolRegistry'] = registry;
@@ -87,6 +88,38 @@ describe('tool declarations across agent contexts', () => {
     await client.setTools();
     expect(tools()).toContain('watch a video');
   });
+
+  it.each(['code_mode', 'repl'] as const)(
+    'refreshes read_file metadata in %s when switching models',
+    async (mode) => {
+      const { config, registry } = setup(mode);
+      registry.registerTool(new ExecTool(config));
+      const client = config.getLlmClient();
+      const chat = new LlmChat(config);
+      client['chat'] = chat;
+
+      for (const hasVideo of [false, true, false]) {
+        const modalities = { video: hasVideo };
+        config['contentGeneratorConfig'] = {
+          model: hasVideo ? 'video' : 'text',
+          modalities,
+        };
+        await client.setTools();
+        expect(chat.getGenerationConfig().tools).toMatchObject([
+          {
+            functionDeclarations: [
+              {
+                name: ToolNames.EXEC,
+                description: expect.stringContaining(
+                  JSON.stringify(buildReadFileDescription(modalities)),
+                ),
+              },
+            ],
+          },
+        ]);
+      }
+    },
+  );
 
   it('warms lazy main tools outside the triggering teammate and model', async () => {
     const { config, registry } = setup();

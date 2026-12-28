@@ -86,6 +86,32 @@ async function launch(link: DaemonLink, idleMs?: number) {
 }
 
 describe('resolving a workspace on a linked daemon', () => {
+  it.each([true, undefined])(
+    'reads requested effort support from the resolve response (%s)',
+    async (advertised) => {
+      const link = await serve((_req, res) => {
+        res.end(
+          JSON.stringify({
+            ...BINDING,
+            supportsRequestedReasoningEffort: advertised,
+          }),
+        );
+      });
+      const capabilities = {};
+      await resolveLinkedWorkspace(
+        link,
+        'ws-b',
+        undefined,
+        false,
+        capabilities,
+      );
+      expect(capabilities).toHaveProperty(
+        'requestedReasoningEffort',
+        advertised === true,
+      );
+    },
+  );
+
   it.each(['127.0.0.1', 'localhost'])(
     'sends the secret and returns the binding via %s',
     async (hostname) => {
@@ -312,6 +338,7 @@ describe('following a launch on a linked daemon', () => {
       const body =
         sse('accepted', { sessionId: 'child', ...BINDING }) +
         ': keepalive\r\n\r\n' +
+        sse('dispatched', {}) +
         sse('waiting', { waitingForInput: true }) +
         sse('first_turn', { result: 'PONG', stopReason: 'end_turn' }) +
         sse('settled', { status: 'completed' });
@@ -323,6 +350,7 @@ describe('following a launch on a linked daemon', () => {
     expect(error).toBeUndefined();
     expect(events).toEqual([
       { type: 'accepted', sessionId: 'child', ...BINDING },
+      { type: 'dispatched' },
       { type: 'waiting', waitingForInput: true },
       { type: 'first_turn', result: 'PONG', stopReason: 'end_turn' },
       { type: 'settled', status: 'completed' },

@@ -113,6 +113,7 @@ describe('Session', () => {
       );
       expect(mockLlmClient.captureCacheSafeParams).toHaveBeenCalledOnce();
       expect(mockMemoryManager.scheduleExtract).toHaveBeenCalledWith({
+        belowCompactionWarn: false,
         projectRoot: '/repo',
         sessionId: 'test-session-id',
         history: finalHistory,

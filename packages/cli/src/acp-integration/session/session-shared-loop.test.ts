@@ -1337,7 +1337,6 @@ describe('Session', () => {
           drained = true;
           return {
             messages: ['use plan B instead', 'block this message'],
-            hasQueuedPrompt: false,
           };
         }
         return { messages: [] };
@@ -1441,7 +1440,7 @@ describe('Session', () => {
       );
       vi.mocked(mockClient.extMethod).mockImplementation(async (method) =>
         method === 'craft/drainMidTurnQueue'
-          ? { messages: ['keep this steering message'], hasQueuedPrompt: false }
+          ? { messages: ['keep this steering message'] }
           : {},
       );
       const send = useSharedRounds([
@@ -1919,6 +1918,28 @@ describe('Session', () => {
       expect(send).toHaveBeenCalledOnce();
     });
 
+    it('closes the planner turn in live recovery after a successful handoff', async () => {
+      const call = { id: 'plan', name: 'exit_plan_mode', args: {} };
+      const send = useSharedRounds([toolCall(call), finished()]);
+      runAcpToolBatchSpy.mockResolvedValue({
+        stop: 'tool_ended_turn',
+        parts: [
+          {
+            functionResponse: {
+              id: call.id,
+              name: call.name,
+              response: { output: 'sent' },
+            },
+          },
+        ],
+        results: [],
+        stopAfterPermissionCancel: false,
+      });
+      await expect(prompt()).resolves.toMatchObject({ stopReason: 'end_turn' });
+      expect(send).toHaveBeenCalledOnce();
+      expect(mockChat.getCompletedToolCallIds()).toEqual([call.id]);
+    });
+
     it('ends the turn when a tool asks to end it', async () => {
       useTool(core.Kind.Other, 'goal_checkpoint');
       runAcpToolBatchSpy.mockImplementation(
@@ -2349,6 +2370,7 @@ describe('Session', () => {
         mockConfig.getCronScheduler = vi.fn().mockReturnValue({
           size: 1,
           hasPendingWork: true,
+          hasWorkFromChain: () => false,
           start: vi.fn((callback: (job: { prompt: string }) => void) =>
             callback({ prompt, ...job }),
           ),
@@ -2741,7 +2763,7 @@ describe('Session', () => {
           .mockImplementation(async (method: string) =>
             method === 'qwen/control/live/capture-screen-context'
               ? liveCapture()
-              : { messages: [], hasQueuedPrompt: false },
+              : { messages: [] },
           );
         await session.enableLiveScreenContext();
         const permissionManager = {

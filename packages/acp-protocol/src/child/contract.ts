@@ -1,0 +1,63 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { ContextStatusRequests } from './families/context-status.js';
+import type {
+  HistoryNotifications,
+  HistoryRequests,
+} from './families/history.js';
+import type {
+  LifecycleNotifications,
+  LifecycleRequests,
+} from './families/lifecycle.js';
+import type {
+  ModeModelNotifications,
+  ModeModelRequests,
+} from './families/mode-model.js';
+import type {
+  TurnControlNotifications,
+  TurnControlRequests,
+  TurnControlRequestsToDaemon,
+} from './families/turn-control.js';
+import type * as methods from './methods.js';
+
+type Names<T> = T extends string ? T : T[keyof T];
+
+/** Every private method and notification name of the protocol. */
+export type MethodName = Names<(typeof methods)[keyof typeof methods]>;
+
+// A name is missing here until its family has types.
+export interface DaemonToChildRequests
+  extends LifecycleRequests,
+    TurnControlRequests,
+    ContextStatusRequests,
+    ModeModelRequests,
+    HistoryRequests {}
+export type ChildToDaemonRequests = TurnControlRequestsToDaemon;
+export interface ChildToDaemonNotifications
+  extends LifecycleNotifications,
+    TurnControlNotifications,
+    ModeModelNotifications,
+    HistoryNotifications {}
+
+export type ParamsOf<Map, M extends keyof Map> = Map[M] extends {
+  params: infer P;
+}
+  ? P
+  : never;
+
+export type ResultOf<Map, M extends keyof Map> = Map[M] extends {
+  result: infer R;
+}
+  ? R
+  : never;
+
+/** What a child implements; one that lacks a method leaves its key out. */
+export type ChildRequestHandlers = {
+  [M in keyof DaemonToChildRequests]: (
+    params: ParamsOf<DaemonToChildRequests, M>,
+  ) => Promise<ResultOf<DaemonToChildRequests, M>>;
+};

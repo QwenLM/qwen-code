@@ -21,6 +21,7 @@ import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.convert.DurationUnit;
 import org.springframework.boot.web.server.Ssl;
 import org.springframework.context.EnvironmentAware;
+import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.Environment;
 
 import java.io.IOException;
@@ -86,6 +87,7 @@ public class ManagedAgentProperties
     private final Events events = new Events();
     private final RuntimeBroker runtimeBroker = new RuntimeBroker();
     private final Auth auth = new Auth();
+    private final Security security = new Security();
     private final InternalServer internalServer = new InternalServer();
     private final Automation automation = new Automation();
     private final Channels channels = new Channels();
@@ -462,13 +464,6 @@ public class ManagedAgentProperties
             throw new IllegalStateException(
                     "qwen.managed-agent.events.delta-materialize-delay must be zero or positive");
         }
-        // Pull channels no longer forward this value to the SDK builder, so its
-        // refusal has to live here or a negative override would bind silently.
-        Duration harnessHeartbeat = harness.getHeartbeatInterval();
-        if (harnessHeartbeat == null || harnessHeartbeat.isNegative()) {
-            throw new IllegalStateException(
-                    "qwen.managed-agent.harness.heartbeat-interval must be zero or positive");
-        }
         long timeout = harness.getApprovalTimeout().toMillis();
         if (timeout < 1000 || timeout > 86400000) {
             throw new IllegalStateException("Hosted approval timeout must be between 1s and 24h;"
@@ -544,6 +539,13 @@ public class ManagedAgentProperties
                         || !runtimeBroker.isVerifiedWorkspaceRecoveryEnabled())) {
             throw new IllegalStateException("Workspace creation requires Workspace files, durable"
                     + " local-process execution and verified Workspace recovery");
+        }
+        if (runtimeBroker.isLocalGithubAuthEnabled()
+                && (!runtimeBroker.isEnabled()
+                        || !"local-process".equals(runtimeBroker.getProvisioner())
+                        || runtimeBroker.getSsh().isEnabled())) {
+            throw new IllegalStateException(
+                    "Local GitHub auth fallback requires an enabled local-process Runtime Broker without SSH provisioners");
         }
         // A definition Session publishes its instructions through the
         // Session Store at Harness create, so the Harness implies the
@@ -624,14 +626,14 @@ public class ManagedAgentProperties
 
     /** Static Workspace profile eligibility. Provider transport is validated at assembly or preflight. */
     public boolean isExternalWorkspaceFilesConfigured() {
-        if (!ExternalRuntimeKinds.isWorkspace(runtimeBroker.getProvisioner())
+        if (!runtimeBroker.isExternalWorkspaceEnabled()
                 || !harness.isWorkspaceFilesEnabled() || !harness.isEnabled()
-                || !sessionStore.isEnabled() || !runtimeBroker.isEnabled()) {
+                || !sessionStore.isEnabled()) {
             return false;
         }
         try {
             new RuntimeProviderRegistry()
-                    .require(runtimeBroker.getProvisioner())
+                    .require(RuntimeProviderKinds.EXTERNAL_WORKSPACE)
                     .validateProfile(this);
             return harness.getApprovalMode() != null
                     && Set.of("yolo", "default", "auto-edit").contains(harness.getApprovalMode().toLowerCase(Locale.ROOT));
@@ -833,8 +835,6 @@ public class ManagedAgentProperties
         private Duration requestTimeout = Duration.ofSeconds(30);
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration loadTimeout = Duration.ofSeconds(120);
-        @DurationUnit(ChronoUnit.SECONDS)
-        private Duration heartbeatInterval = Duration.ZERO;
         /**
          * Turn-level deadline passed to the Harness at prompt admission. An
          * admitted Turn outliving it is settled by the Harness as a
@@ -880,6 +880,43 @@ public class ManagedAgentProperties
         // carries the default into the generated reference page.
         private int maxPayloadBytes = 61440;
         private String relayUrl = "";
+    }
+
+    @Getter
+    @Setter
+    public static class Security {
+        private String profile;
+    }
+
+    void validateSecurityProfile(boolean publicLoopback, String mode) {
+        String profile = security.getProfile();
+        String requested = environment == null ? null
+                : environment.getProperty("QWEN_MANAGED_AGENT_SECURITY_PROFILE");
+        if (profile == null) {
+            profile = requested;
+        }
+        if (profile == null) {
+            return;
+        }
+        if (requested != null && !requested.equals(profile)) {
+            throw new IllegalStateException("Conflicting Managed security profiles.");
+        }
+        switch (profile) {
+            case "enterprise", "untrusted-saas" -> throw new IllegalStateException(
+                    "Shared Managed security profiles are not supported.");
+            case "trusted-local" -> {
+                if (!(environment instanceof ConfigurableEnvironment env) || !env.matchesProfiles("managed-local")
+                        || !"v1".equals(env.getSystemEnvironment().get("QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION"))
+                        || environment.containsProperty("management.server.port")
+                        || !publicLoopback || internalServer.getPort() != 0
+                        || !"signed".equals(mode) || auth.isAllowInsecureBind()
+                        || StringUtils.isNotBlank(trustedActorHeader)) {
+                    throw new IllegalStateException("trusted-local requires launcher loopback admission,"
+                            + " managed-local, signed authentication and no additional listeners or overrides.");
+                }
+            }
+            default -> throw new IllegalStateException("Unknown Managed security profile.");
+        }
     }
 
     @Getter
@@ -1016,6 +1053,7 @@ public class ManagedAgentProperties
         private List<String> subagentApprovalModeAllowedActors = List.of();
         private List<String> subagentApprovalModeAllowedSources = List.of();
         private String subagentApprovalModeMax = "default";
+        private String platformPackagesFile = "";
 
         public void setAllowedActors(List<String> value) { allowedActors = List.copyOf(value); }
 
@@ -1059,6 +1097,10 @@ public class ManagedAgentProperties
                 throw new IllegalStateException(
                         "Invalid qwen.managed-agent.extensions.subagent-approval-mode-max: "
                                 + subagentApprovalModeMax);
+            }
+            if (!platformPackagesFile.isBlank() && !enabled) {
+                throw new IllegalStateException("qwen.managed-agent.extensions.platform-packages-file"
+                        + " requires qwen.managed-agent.extensions.enabled");
             }
         }
     }
@@ -1175,14 +1217,19 @@ public class ManagedAgentProperties
         private List<WorkspaceMount> workspaceMounts = List.of();
         private String workspaceCreationRoot = "";
         private boolean localDirectoryImportEnabled;
+        private boolean localGithubAuthEnabled;
         private String isolationClass = "session";
         private String boundSessionIsolationClass = "session";
         private boolean toolMeasurements;
         private boolean webTerminal;
+        private boolean externalWorkspaceCompanionEnabled;
+        private boolean externalWebTerminal;
+        private boolean externalOwnerRecoveryEnabled;
         private boolean externalUserShell;
         private String stateDirectory = "";
         private boolean durableLocalProcess = true;
         private int localWarmPoolSize;
+        private boolean physicalWorkerPoolEnabled;
         private boolean trustedLocalRebootRecovery = true;
         private boolean operatorRecoveryEnabled;
         private boolean verifiedWorkspaceRecoveryEnabled;

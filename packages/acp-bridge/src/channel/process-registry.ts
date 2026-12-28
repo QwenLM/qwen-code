@@ -32,6 +32,13 @@ const STRING_EXEC_OPTIONS: ExecFileOptionsWithStringEncoding = {
 /** A proven exit with a nonzero code or signal, not a failure to prove cleanup. */
 export class ProcessExitError extends Error {}
 
+/**
+ * Windows taskkill succeeded but the child exit event missed the deadline.
+ * POSIX timeouts stay ordinary errors because even a complete scan can miss
+ * a reparented descendant or a process group created after the scan.
+ */
+export class ProcessTreeExitTimeoutError extends Error {}
+
 export interface ProcessAttachmentOptions {
   /**
    * The caller owns the complete process tree rooted at this child. POSIX
@@ -43,6 +50,7 @@ export interface ProcessAttachmentOptions {
 export interface TrackedChildProcess {
   readonly exited: Promise<AcpChannelExitInfo | undefined>;
   readonly registryReleased: Promise<void>;
+  readonly isTerminating: boolean;
   terminate(): Promise<void>;
   killSync(): void;
 }
@@ -75,8 +83,20 @@ interface OwnershipSnapshot {
 export class ProcessRegistry {
   private readonly reservations = new Set<symbol>();
   private readonly children = new Set<TrackedChild>();
+  private readonly releaseListeners = new Set<
+    (tracked: TrackedChildProcess) => void
+  >();
   private draining = false;
   private shutdownPromise: Promise<void> | undefined;
+
+  onChildReleased(
+    listener: (tracked: TrackedChildProcess) => void,
+  ): () => void {
+    this.releaseListeners.add(listener);
+    return () => {
+      this.releaseListeners.delete(listener);
+    };
+  }
 
   reserve(): ProcessReservation {
     if (this.draining) {
@@ -96,6 +116,15 @@ export class ProcessRegistry {
           options?.ownsProcessTree === true,
           () => {
             this.children.delete(tracked);
+            if (this.draining) return;
+            for (const listener of [...this.releaseListeners]) {
+              if (this.draining) return;
+              try {
+                listener(tracked);
+              } catch {
+                // Best-effort lifecycle notification.
+              }
+            }
           },
         );
         this.children.add(tracked);
@@ -178,6 +207,7 @@ class TrackedChild implements TrackedChildProcess {
   private releasePollTimer: NodeJS.Timeout | undefined;
   private releaseStateCheckInFlight = false;
   private spawnConfirmed = false;
+  private teardownRequested = false;
   private terminatePromise: Promise<void> | undefined;
   private terminating = false;
   private terminationSettled = false;
@@ -210,6 +240,7 @@ class TrackedChild implements TrackedChildProcess {
   }
 
   terminate(): Promise<void> {
+    this.teardownRequested = true;
     if (this.terminatePromise) return this.terminatePromise;
     this.terminating = true;
     if (this.releasePollTimer) {
@@ -228,6 +259,10 @@ class TrackedChild implements TrackedChildProcess {
     return this.terminatePromise;
   }
 
+  get isTerminating(): boolean {
+    return this.terminating || this.teardownRequested;
+  }
+
   get needsProcessTreeSnapshot(): boolean {
     return (
       this.ownsProcessTree &&
@@ -238,6 +273,7 @@ class TrackedChild implements TrackedChildProcess {
   }
 
   killSync(processTable?: ProcessTable | null): void {
+    this.teardownRequested = true;
     if (!this.ownsProcessTree) {
       this.killDirectChildSync();
       return;
@@ -472,10 +508,10 @@ class TrackedChild implements TrackedChildProcess {
     );
     const exitInfo = await waitForPromise(this.exited, remainingMs).catch(
       () => {
-        throw new Error(
-          `ACP child pid=${rootPid} did not exit within ${EXIT_DEADLINE_MS}ms` +
-            (treeKillError ? `; ${treeKillError.message}` : ''),
-        );
+        const message = `ACP child pid=${rootPid} did not exit within ${EXIT_DEADLINE_MS}ms`;
+        if (treeKillError)
+          throw new Error(`${message}; ${treeKillError.message}`);
+        throw new ProcessTreeExitTimeoutError(message);
       },
     );
     this.release();

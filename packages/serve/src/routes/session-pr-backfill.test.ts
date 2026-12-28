@@ -1015,6 +1015,34 @@ describe('backfillWorkspaceSessionPrs', () => {
         },
       ]);
     });
+
+    it('reads the codereview route shape for the qualified identity', async () => {
+      // Aone mr view resolves `<host>/<repoPath>/codereview/<id>`; the
+      // identity must strip `/codereview/<id>` or the qualifier declines.
+      aoneOrigin('group/subgroup/project');
+      await seedSession(SESSION_A);
+      await appendUserText(
+        SESSION_A,
+        '/verify-pr 26430560 --repo group/subgroup/project',
+      );
+      const result = await backfillWorkspaceSessionPrs(
+        runtime,
+        undefined,
+        undefined,
+        { aoneBackend: fakeAoneBackend() },
+      );
+      expect(result).toMatchObject({ bound: 1, platform: 'aone' });
+      const prs = await readSessionPrs(
+        sessionService.getPrSessionPathForArchiveState(SESSION_A, 'active'),
+      );
+      expect(prs).toMatchObject([
+        {
+          number: 26430560,
+          url: 'https://code.alibaba-inc.com/group/subgroup/project/codereview/26430560',
+          role: 'verify',
+        },
+      ]);
+    });
   });
   it('persists a draft PR as open', async () => {
     // The sidecar snapshot has no 'draft' variant, and isValidSessionPr

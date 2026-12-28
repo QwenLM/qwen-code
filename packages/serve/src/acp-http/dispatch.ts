@@ -62,6 +62,10 @@ import {
   PermissionPolicyNotImplementedError,
   SessionArchivingError,
 } from '../acp-session-bridge.js';
+import {
+  acpMethodNotFoundPayload,
+  isAcpMethodNotFoundError,
+} from '../server/acp-method-not-found.js';
 import type * as BridgeErrors from '../acp-session-bridge.js';
 import { runWithAsyncTranscriptTailUuid } from '../prompt-terminal-ledger.js';
 import { FsError } from '../fs/errors.js';
@@ -170,6 +174,7 @@ import {
 import { collectWorkspaceMemoryStatus } from '../workspace-memory.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
 import { createWorkspaceAgentsLoader } from '../workspace-agents-lazy.js';
+import { rejectFixedWorkspaceTrustRpc } from '../standby/fixed-trust.js';
 import {
   InvalidCursorError,
   listWorkspaceSessionsForResponse,
@@ -1206,6 +1211,12 @@ export function toRpcError(err: unknown): {
           field: (err as { field?: unknown }).field,
         },
       };
+    case 'SessionBusyError':
+      return {
+        code: RPC.INTERNAL_ERROR,
+        message: errMsg(err),
+        data: { errorKind: 'session_busy', httpStatus: 409 },
+      };
     case 'SessionNotFoundError':
     case 'InvalidSessionScopeError':
     case 'WorkspaceMismatchError':
@@ -1280,6 +1291,18 @@ export function toRpcError(err: unknown): {
       };
     }
     default:
+      if (isAcpMethodNotFoundError(err)) {
+        const payload = acpMethodNotFoundPayload(err);
+        return {
+          code: RPC.METHOD_NOT_FOUND,
+          message: payload.error,
+          data: {
+            errorKind: 'not_implemented',
+            httpStatus: 501,
+            ...(payload.method ? { method: payload.method } : {}),
+          },
+        };
+      }
       return {
         code: RPC.INTERNAL_ERROR,
         message: 'Internal error',
@@ -1365,8 +1388,24 @@ export class AcpDispatcher {
     private readonly workspaceRegistry?: WorkspaceRegistry,
     private readonly executionSandbox?: ExecutionSandboxSettings,
     private readonly isLiveSessionActive = liveSessionIsolation?.isSessionActive,
+    private readonly isStandbyBoundWorkspace?: (
+      workspaceCwd: string,
+    ) => boolean,
   ) {
     this.loadWorkspaceAgents = createWorkspaceAgentsLoader(boundWorkspace);
+  }
+
+  private rejectIfFixedTrust(
+    conn: AcpConnection,
+    id: JsonRpcId | undefined,
+  ): boolean {
+    return rejectFixedWorkspaceTrustRpc({
+      workspaceRegistry: this.workspaceRegistry,
+      boundWorkspace: this.boundWorkspace,
+      isStandbyBoundWorkspace: this.isStandbyBoundWorkspace,
+      conn,
+      id,
+    });
   }
 
   private sessionListCache() {
@@ -2921,6 +2960,7 @@ export class AcpDispatcher {
 
         case 'session/close': {
           const sessionId = String(params['sessionId'] ?? '');
+          const requireIdle = this.parseRequireIdle(params);
           if (!this.requireOwned(conn, sessionId, id)) return;
           if (this.rejectActiveLiveSessionMutation(conn, id, [sessionId])) {
             return;
@@ -2944,7 +2984,10 @@ export class AcpDispatcher {
             await this.bridge.closeSession(
               sessionId,
               this.sessionCtx(conn, sessionId, loopback),
-              { cancelReason: 'user' },
+              {
+                cancelReason: 'user',
+                ...(requireIdle ? { requireIdle: true } : {}),
+              },
             );
           };
           try {
@@ -3929,6 +3972,7 @@ export class AcpDispatcher {
         }
 
         case `${QWEN_METHOD_NS}workspace/trust/request`: {
+          if (this.rejectIfFixedTrust(conn, id)) return;
           const desiredState = params['desiredState'];
           if (desiredState !== 'trusted' && desiredState !== 'untrusted') {
             if (id !== undefined) {
@@ -3984,6 +4028,7 @@ export class AcpDispatcher {
         }
 
         case `${QWEN_METHOD_NS}workspace/trust/grant`: {
+          if (this.rejectIfFixedTrust(conn, id)) return;
           const ctx = this.wsCtx(conn, method);
           const status = await this.workspace.getWorkspaceTrustStatus(ctx);
           if (!status.folderTrustEnabled) {
@@ -4912,6 +4957,10 @@ export class AcpDispatcher {
             });
             this.replyConn(conn, id, task);
           } catch (err) {
+            if (isAcpMethodNotFoundError(err)) {
+              if (id !== undefined) conn.sendConn(rpcErrorFrame(id, err));
+              return;
+            }
             const code = extractRememberErrorCode(err);
             if (id !== undefined) {
               conn.sendConn(
@@ -5087,6 +5136,10 @@ export class AcpDispatcher {
             });
             this.replyConn(conn, id, task);
           } catch (err) {
+            if (isAcpMethodNotFoundError(err)) {
+              if (id !== undefined) conn.sendConn(rpcErrorFrame(id, err));
+              return;
+            }
             const code = extractRememberErrorCode(err, 'dream_failed');
             if (id !== undefined) {
               conn.sendConn(
@@ -5770,6 +5823,7 @@ export class AcpDispatcher {
                 coordinator: this.archiveCoordinator,
                 resolveConflicts,
                 requireIdle,
+                isProtectedLiveSession: this.isLiveSessionActive,
                 assertCanMutate: assertGenerationOpen,
               }),
           );

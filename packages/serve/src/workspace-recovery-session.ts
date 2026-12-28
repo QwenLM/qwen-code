@@ -690,10 +690,10 @@ export async function verifyRecoverySession(
     const outcome = object(json(await read(outcomeRef)));
     const envelope = parseToolResultEnvelope(outcome['envelope']);
     const manifestRef = envelope.capture?.manifest ?? null;
-    const lostCancellation =
+    const lostOutput =
       outcome['version'] === 1 &&
       outcome['decision'] === 'blocked' &&
-      envelope.executionStatus === 'cancelled' &&
+      envelope.executionStatus !== 'not_started' &&
       envelope.capture?.captureStatus === 'unavailable' &&
       envelope.capture.captureReason === 'producer_lost' &&
       envelope.capture.deliveryStatus === 'pending' &&
@@ -711,7 +711,7 @@ export async function verifyRecoverySession(
             envelope.capture?.captureStatus === 'complete') ||
           (outcome['decision'] === 'blocked' &&
             envelope.capture?.captureStatus === 'detached') ||
-          lostCancellation),
+          lostOutput),
       'unsettled or conflicting Shell receipt',
     );
     if (outcome['version'] === 1) {
@@ -722,8 +722,7 @@ export async function verifyRecoverySession(
           identity['executionCallId'] === event.payload['executionCallId'],
         'local Shell identity conflicts',
       );
-      if (envelope.executionStatus === 'not_started' || lostCancellation)
-        return;
+      if (envelope.executionStatus === 'not_started' || lostOutput) return;
       requireValue(manifestRef, 'local Shell receipt has no capture');
       const parsed = await manifest(manifestRef);
       requireValue(

@@ -35,7 +35,7 @@ export interface PortabilityDeps extends ImportDeps {
   policy?: SessionPortabilityPolicy;
 }
 
-function portableRoute(
+export function portableRoute(
   action: (req: Request, res: Response) => Promise<void>,
 ): RequestHandler {
   return async (req, res) => {
@@ -51,13 +51,14 @@ function portableRoute(
       res.status(error.status).json({
         code: error.code,
         error: error.message,
-        retryable: error.status >= 500,
+        retryable:
+          error.status >= 500 || error.code === 'operation_in_progress',
       });
     }
   };
 }
 
-function supported(runtime: WorkspaceRuntime) {
+export function supported(runtime: WorkspaceRuntime) {
   return (
     runtime.trusted &&
     !!runtime.generationGuard &&
@@ -67,7 +68,7 @@ function supported(runtime: WorkspaceRuntime) {
   );
 }
 
-function portableContext(
+export function portableContext(
   deps: PortabilityDeps,
   id: string,
   generation?: unknown,
@@ -101,7 +102,7 @@ function portableContext(
 }
 
 // Reading a pending receipt can also roll back an interrupted restore.
-function runImportOperation<T>(
+export function runImportOperation<T>(
   runtime: WorkspaceRuntime,
   run: () => Promise<T>,
 ) {

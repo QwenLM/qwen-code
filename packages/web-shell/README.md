@@ -220,6 +220,8 @@ daemon 自身。页面的防嵌入策略可能要求使用外部打开。远程�
 卡片动作会标为 Preview，因为宿主可能自行渲染其内容；未提供回调时，这类产物
 在默认面板只有元信息，卡片保持 Open。
 
+`getSessionSourceOpener({ parentSessionId, locator })` 用于「来源」面板中的外部会话和超出锁定工作区的本地会话。Web Shell 在渲染和点击时都会调用它。宿主根据当前用户权限同步返回打开函数，无权限或尚未确认权限时返回 `undefined`。请将实际导航放在返回的函数里。未提供打开函数时，面板只展示会话信息。普通本地会话沿用 Web Shell 的会话导航。远程会话通过浏览器已连接的 daemon 打开，在锁定工作区或未提供远程连接能力时仅展示。
+
 `filterArtifact(artifact, { turnId, sourceSessionId })` 返回是否展示消息末尾的
 产物卡片。过滤先于折叠数量计算，并应用于主会话、分屏和嵌套会话。
 它不删除产物记录、不改变会话产物同步结果，也不隐藏文件变更卡片。
@@ -1094,15 +1096,27 @@ daemon 不净化它读到的文件。该配置只从 User / System / SystemDefau
 设置白名单（`settings.includeItems`）需包含 `builtin:font-size` 才会显示
 设置页的「字号大小」一栏；两者共享同一份浏览器本地字号偏好。
 
-双栏模式下，桌面端左侧包含常驻图标栏和可收起的首页栏。
-首页保留新建会话、置顶和工作区会话；
-主要功能入口直接显示在图标栏；底部只保留「更多」与「展开／收起」，
-版本号、设置、主题及其他已启用底部操作收进「更多」，关闭菜单不中断更新检查或本地文件连接。
-仅首页时收起／展开按钮放在二级底部，收起保留原有 56px 窄条与悬浮会话面板。存在一级栏时按钮只放一级底部，所有二级栏均无此按钮；收起后二级完全隐藏，仅剩 56px 一级栏。点击首页或一级展开按钮恢复会话栏，点击功能图标打开对应的现有页面。
+双栏模式下，桌面端左侧包含 56px 常驻图标栏和可收起的首页栏。
+展开／收起按钮固定在图标栏顶部。首页保留新建会话、置顶和工作区会话。
+点击首页或展开按钮可恢复会话栏。空间不足时，图标栏中的其他入口收进「更多」。
+展开时两栏共用底部区域，点击品牌和版本所在行打开「更多」。收起时点击底部品牌图标打开同一菜单。
+设置、主题及其他已启用的底部操作位于菜单内，关闭菜单不中断更新检查或本地文件连接。
+仅首页布局仍在底部提供展开／收起按钮，收起后保留窄条和悬浮会话面板。
 收起／展开及 Cmd/Ctrl+B 只改变侧栏显隐，保留当前页面、URL 和未保存的表单内容，不创建新会话或清除聊天草稿。
 
 宿主现有 `sidebar` 配置保持有效：`false` 同时隐藏两栏，`primaryNav.items` 和
-`footer.items` 继续控制内置入口；自定义品牌、导航及底部 renderer 保留在首页的宽区域。
+`footer.items` 继续控制内置入口。双栏模式可通过 `sidebar.footer.slots` 定制底部，
+每一项接受 React 节点或返回节点的无参函数。手机导航面板与仅首页布局继续使用原有配置。
+
+| 插槽         | 用途                                                     |
+| ------------ | -------------------------------------------------------- |
+| `above`      | 展开时放在品牌行上方，未提供内容时沿用 `footer.render`。 |
+| `primary`    | 替换展开时「更多」按钮内的品牌、状态及版本。             |
+| `actions`    | 在展开时的品牌行末尾放置独立操作。                       |
+| `railFooter` | 替换收起时「更多」按钮内的品牌图标。                     |
+| `moreExtra`  | 在「更多」菜单中的版本信息上方插入内容。                 |
+
+`primary` 和 `railFooter` 位于按钮内部，请使用非交互内容。独立按钮应放在 `actions` 或 `moreExtra` 中。
 
 如需在一级图标栏或底部／「更多」菜单中加入自定义入口，并在右侧主内容区直接承载业务工作台，可配置 `primaryNav.customItems` 与 `footer.customItems`：
 
@@ -1196,7 +1210,7 @@ Live 和频道右侧标题都为「设置」，左栏标题与首页品牌名共
 
 `WebShellSettingsOptions.includeItems` 与 `excludeItems` 接受 `WebShellSettingItemId` 值。可导入 `WEB_SHELL_SETTING_ITEM_IDS` 获取受支持的只读列表。这些 ID 是经过整理的别名，而不是 daemon 的配置路径：`setting:language` 对应语言控件（界面语言），`setting:output-language` 对应模型输出语言（用户作用域，仅用户标签页显示），`setting:fast-model` 对应快速模型选择器。即使内部 schema 路径变化，别名也保持稳定。设置本身被删除时，它的别名会一并从 `WebShellSettingItemId` 中移除，TypeScript 宿主需要同时从 `includeItems` 和 `excludeItems` 中删掉该 ID。未知的运行时 ID 不匹配任何条目；配置白名单后，尚无公开别名的字段也会隐藏。
 
-前端内置块有自己的 ID：`builtin:chat-width`、`builtin:font-size`、`builtin:care-mode`、`builtin:arrow-key-history`、`builtin:browser-notifications`、`builtin:read-aloud`、`builtin:markdown-selection-actions`、`builtin:live-setup`、`builtin:local-control`、`builtin:connections`、`builtin:archived-sessions`、`builtin:desktop-conversations` 和 `builtin:model-management`。`builtin:connections` 区块仅在 standalone 构建中渲染，而 standalone 入口不接收 `settings` 呈现配置，因此该 ID 目前对嵌入方没有作用。`builtin:desktop-conversations` 区块仅在打包桌面壳内渲染（设置 → 桌面 → 会话文件夹），用于选择独立会话的工作目录根；普通浏览器与嵌入宿主不显示。模型管理块与普通 Model 字段独立过滤；仅排除普通 Model 字段时，模型列表与选择仍然可用；配置白名单时需包含 `builtin:model-management` 才会显示该块。浏览器通知与聊天宽度相互独立。既有的能力和隐藏限制仍然适用，白名单不能强制显示不可用的控件，也不会改变排序。
+前端内置块有自己的 ID：`builtin:chat-width`、`builtin:chat-noise-mode`、`builtin:font-size`、`builtin:care-mode`、`builtin:arrow-key-history`、`builtin:browser-notifications`、`builtin:read-aloud`、`builtin:markdown-selection-actions`、`builtin:live-setup`、`builtin:local-control`、`builtin:connections`、`builtin:archived-sessions`、`builtin:desktop-conversations` 和 `builtin:model-management`。`builtin:connections` 区块仅在 standalone 构建中渲染，而 standalone 入口不接收 `settings` 呈现配置，因此该 ID 目前对嵌入方没有作用。`builtin:desktop-conversations` 区块仅在打包桌面壳内渲染（设置 → 桌面 → 会话文件夹），用于选择独立会话的工作目录根；普通浏览器与嵌入宿主不显示。模型管理块与普通 Model 字段独立过滤；仅排除普通 Model 字段时，模型列表与选择仍然可用；配置白名单时需包含 `builtin:model-management` 才会显示该块。浏览器通知与聊天宽度相互独立。既有的能力和隐藏限制仍然适用，白名单不能强制显示不可用的控件，也不会改变排序。
 
 归档会话管理位于 **设置 → 归档会话**，直接展示现有归档列表及工作区分组；侧边栏不再常驻“已归档”区块。只有进入该分类时才加载归档，离开后停止相关订阅。该分类沿用原有侧边栏归档功能的能力限制，禁用侧边栏的嵌入宿主不展示此分类；可通过 `builtin:archived-sessions` 控制其设置入口。嵌入宿主需在 `sidebar.footer.items` 中提供 `settings`，使用设置白名单时需加入 `builtin:archived-sessions`；既有白名单升级后不会自动加入该入口，隐藏设置入口或排除此分类会隐藏归档管理界面，底层归档 API 不受影响。支持来源元数据时，归档页内可独立切换任务／频道，不改变侧边栏活跃会话的筛选。
 
@@ -1323,8 +1337,9 @@ const modelPicker: WebShellModelPickerOptions = {
 
 将上面的 `modelPicker` 传给 `WebShell` 或 `WebShellWithProviders`。示例模型和
 `0.5×` 为虚构展示数据。打开选择器时直接展示模型列表。列表去重后超过 8 行
-（含不可用模型）时在顶部显示搜索框。搜索框（及移动端的底部思考强度滑块）保持固定，
-宿主头部位于滚动列表最前面。`currentModelId` 始终来自所属输入框实际选中的模型。
+（含不可用模型）时在顶部显示搜索框。桌面浮层将宿主头部固定在最顶部（搜索框上方），
+底部面板将搜索框（及底部思考强度滑块）保持固定，宿主头部放在滚动列表最前面。
+`currentModelId` 始终来自所属输入框实际选中的模型。
 
 桌面端若同时配置了 `mountItemDetails`，行级上下文 `WebShellModelPickerItemContext` 会携带
 `hoverCardManaged: true`，宿主可在 `displayContentByModelId` 中跳过旧版自建桌面 hover 卡片，

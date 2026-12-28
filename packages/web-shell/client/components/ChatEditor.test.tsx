@@ -849,6 +849,24 @@ describe('ChatEditor simple composer', () => {
     );
   });
 
+  it('keeps simple dictation available beside Continue', () => {
+    composerCoreState.hasContent = false;
+    const container = renderChatEditor({
+      customization: simple,
+      visibleToolbarActions: ['voice'],
+      continueAction: { label: 'Continue', pending: false, onClick: vi.fn() },
+    });
+    const play = () =>
+      container.querySelector('[data-web-shell-composer-continue]');
+    expect(play()).not.toBeNull();
+    expect(
+      container.querySelector<HTMLElement>('[data-web-shell-simple-voice]')
+        ?.hidden,
+    ).toBe(false);
+    act(() => voiceButtonState.onActiveChange?.(true));
+    expect(play()).toBeNull();
+  });
+
   it('keeps the editor and controls mounted throughout simple voice capture', () => {
     const container = renderChatEditor({
       customization: simple,
@@ -1117,7 +1135,7 @@ describe('ChatEditor voice toolbar integration', () => {
     expect(composerCoreState.focus).toHaveBeenCalled();
   });
 
-  it('does not insert anything when the finalized dictation is empty', async () => {
+  it('cancels submission without inserting when finalized dictation is blank', async () => {
     composerCoreState.hasContent = true;
     voiceButtonState.flush.mockResolvedValue('   ');
     renderChatEditor({ visibleToolbarActions: ['voice'] });
@@ -1128,7 +1146,7 @@ describe('ChatEditor voice toolbar integration', () => {
       | undefined;
     expect(prepareSubmit).toBeTypeOf('function');
     await act(async () => {
-      await prepareSubmit!();
+      await expect(prepareSubmit!()).rejects.toThrow();
     });
     expect(voiceButtonState.flush).toHaveBeenCalledOnce();
     expect(composerCoreState.insertText).not.toHaveBeenCalled();
@@ -3871,9 +3889,9 @@ describe('ChatEditor Plan toolbar switch fallback', () => {
     const trigger = container.querySelector<HTMLButtonElement>(
       '[data-web-shell-mode-button]',
     )!;
-    expect(trigger.textContent).toBe('');
+    expect(trigger.textContent).toBe('Full Access');
     expect(trigger.getAttribute('aria-description')).toBe('Full Access');
-    expect(trigger.querySelector('[class*="toolBtnArrow"]')).toBeNull();
+    expect(trigger.querySelector('[class*="toolBtnArrow"]')).not.toBeNull();
     act(() => trigger.click());
     const labels = Array.from(
       document.querySelectorAll('[data-web-shell-toolbar-popover] button'),
@@ -5741,6 +5759,9 @@ describe('ChatEditor model picker host content', () => {
       '[data-testid="custom-model-header"]',
     )!;
     expect(
+      document.querySelector('[data-desktop-model-list]')!.contains(header),
+    ).toBe(false);
+    expect(
       header.compareDocumentPosition(row(modelA.id)) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
@@ -5756,6 +5777,33 @@ describe('ChatEditor model picker host content', () => {
     );
     act(() => row(modelA.id).focus());
     expect(update.mock.lastCall?.[0].currentModelId).toBe(modelB.id);
+
+    const searchable = {
+      ...props,
+      availableModels: [modelA, modelB, ...extraModels],
+    };
+    rerenderChatEditor(container, searchable);
+    const search = document.querySelector('input[type="search"]')!;
+    const list = document.querySelector('[data-desktop-model-list]')!;
+    expect(list.contains(header)).toBe(false);
+    expect(
+      header.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    open(container);
+    const restore = mockCoarsePointerMedia();
+    try {
+      open(renderChatEditor(searchable));
+      const sheet = document.querySelector(
+        '[data-web-shell-model-sheet-list]',
+      )!;
+      const sh = sheet.querySelector('[data-testid="custom-model-header"]')!;
+      const ss = sheet.querySelector('input[type="search"]')!;
+      expect(
+        ss.compareDocumentPosition(sh) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    } finally {
+      restore();
+    }
   });
 
   it('opens the model picker as a bottom sheet on coarse pointers', async () => {
@@ -10643,7 +10691,7 @@ describe('ChatEditor composerIntegrations boundary', () => {
     });
     await act(async () => {
       resolveStaleFlush('must not insert into session 2');
-      await staleFlushPending;
+      await expect(staleFlushPending).rejects.toThrow();
     });
     expect(composerCoreState.insertText).not.toHaveBeenCalled();
 

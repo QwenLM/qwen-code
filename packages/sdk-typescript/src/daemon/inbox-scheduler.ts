@@ -4,44 +4,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-type Check<T> = (value: unknown) => value is T;
-type Value<C> = C extends Check<infer T> ? T : never;
-type Fields = Record<string, Check<unknown>>;
-type Shape<F extends Fields> = {
-  [K in keyof F as undefined extends Value<F[K]> ? never : K]: Value<F[K]>;
-} & {
-  [K in keyof F as undefined extends Value<F[K]> ? K : never]?: Value<F[K]>;
-};
-
-function object<F extends Fields>(fields: F): Check<Shape<F>> {
-  const entries = Object.entries(fields);
-  return (v): v is Shape<F> =>
-    typeof v === 'object' &&
-    v !== null &&
-    !Array.isArray(v) &&
-    Object.keys(v).every((k) => Object.hasOwn(fields, k)) &&
-    entries.every(([k, check]) => check((v as Record<string, unknown>)[k]));
-}
-function optional<T>(check: Check<T>): Check<T | undefined> {
-  return (v): v is T | undefined => v === undefined || check(v);
-}
-function array<T>(check: Check<T>): Check<T[]> {
-  return (v): v is T[] => Array.isArray(v) && v.every(check);
-}
-function choice<T extends string>(...values: T[]): Check<T> {
-  return (v): v is T => values.includes(v as T);
-}
-function parse<T>(check: Check<T>) {
-  return (v: unknown): T => {
-    if (!check(v)) throw new Error('Invalid Inbox Agent response');
-    return v;
-  };
-}
+import {
+  array,
+  choice,
+  object,
+  optional,
+  parse,
+  type Value,
+} from './inbox-validators.js';
 function createValidators() {
   const text = (v: unknown): v is string => typeof v === 'string';
-  const id = (v: unknown): v is string => text(v) && v.length > 0;
+  const noteText = (v: unknown): v is string => text(v) && v.length > 0;
+  const id = (v: unknown): v is string =>
+    text(v) && v.length > 0 && v.trim().length > 0 && !/\p{Cc}/u.test(v);
   const flag = (v: unknown): v is boolean => typeof v === 'boolean';
   const ids = array(id);
+  const reasoningEffort = choice('low', 'medium', 'high', 'xhigh', 'max');
   const nonempty = (v: unknown): v is string[] => ids(v) && v.length > 0;
   const count = (v: unknown): v is number =>
     typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
@@ -83,12 +61,53 @@ function createValidators() {
   });
   const policy = (v: unknown): v is Value<typeof policyShape> =>
     policyShape(v) && (!v.prSignals || v.eventKinds.includes('pr_attention'));
-  const note = object({ workspaceId: id, text: id });
+  const note = object({ workspaceId: id, text: noteText });
   const file = object({ workspaceId: id, path: id });
+  const learning = object({
+    enabled: flag,
+    maxEpisodes: (v): v is number => limit(v) && v <= 10000,
+    retentionDays: (v): v is number => limit(v) && v <= 365,
+    minPatternSupport: (v): v is number => count(v) && v >= 3,
+    minAgreementRate: (v): v is number =>
+      typeof v === 'number' && Number.isFinite(v) && v >= 0.5 && v <= 1,
+  });
+  const sessionModelId = (v: unknown): v is string =>
+    id(v) && !v.trim().startsWith('inbox-http:');
+  const modelPoolMember = object({
+    modelServiceId: sessionModelId,
+    reasoningEffort: optional(reasoningEffort),
+    enabled: flag,
+  });
+  const modelPoolShape = object({
+    id,
+    name: id,
+    purpose: id,
+    costTier: choice('flash', 'high'),
+    members: array(modelPoolMember),
+  });
+  const modelPool = (v: unknown): v is Value<typeof modelPoolShape> => {
+    if (!modelPoolShape(v) || v.members.length === 0) return false;
+    if (!v.members.some((member) => member.enabled)) return false;
+    return (
+      new Set(
+        v.members.map(
+          (member) =>
+            `${member.modelServiceId}\u0000${member.reasoningEffort ?? ''}`,
+        ),
+      ).size === v.members.length
+    );
+  };
+  const modelPools = (v: unknown): v is Array<Value<typeof modelPoolShape>> => {
+    if (!Array.isArray(v) || v.length === 0 || !v.every(modelPool)) {
+      return false;
+    }
+    return new Set(v.map((pool) => pool.id)).size === v.length;
+  };
   const settings = object({
     mode,
     modelServiceId: optional(id),
-    executionModelServiceId: optional(id),
+    executionModelServiceId: optional(sessionModelId),
+    modelPools: optional(modelPools),
     workspaceIds: ids,
     instructions: text,
     session: object({
@@ -110,22 +129,68 @@ function createValidators() {
       (v): v is Value<typeof note> | Value<typeof file> => note(v) || file(v),
     ),
     policies: array(policy),
+    learning: optional(learning),
   });
-  const view = parse(
-    object({
-      revision: count,
-      settings: (s): s is Value<typeof settings> =>
-        settings(s) &&
-        (s.mode === 'off' || !!s.modelServiceId) &&
-        new Set(s.policies.map((p) => p.id)).size === s.policies.length &&
-        s.knowledge.every((k) => s.workspaceIds.includes(k.workspaceId)) &&
-        s.policies.every((p) =>
-          p.workspaceIds.every((w) => s.workspaceIds.includes(w)),
-        ),
-      workspaceIds: ids,
-      modelServiceIds: ids,
-    }),
-  );
+  const viewCheck = object({
+    revision: count,
+    unavailableModels: optional(
+      object({
+        mode,
+        modelServiceId: optional(id),
+        executionModelServiceId: optional(sessionModelId),
+      }),
+    ),
+    settings: (s): s is Value<typeof settings> =>
+      settings(s) &&
+      (s.mode === 'off' || !!s.modelServiceId) &&
+      new Set(s.policies.map((p) => p.id)).size === s.policies.length &&
+      s.knowledge.every((k) => s.workspaceIds.includes(k.workspaceId)) &&
+      s.policies.every((p) =>
+        p.workspaceIds.every((w) => s.workspaceIds.includes(w)),
+      ),
+    workspaceIds: ids,
+    modelServiceIds: ids,
+  });
+  const isView = (v: unknown): v is Value<typeof viewCheck> => {
+    if (!viewCheck(v)) return false;
+    const allowed = new Set(v.modelServiceIds);
+    const { modelServiceId, executionModelServiceId } = v.settings;
+    const missing = v.unavailableModels;
+    if (missing) {
+      if (
+        v.settings.mode !== 'off' ||
+        (!missing.modelServiceId && !missing.executionModelServiceId) ||
+        (missing.mode !== 'off' && !modelServiceId && !missing.modelServiceId)
+      )
+        return false;
+      for (const key of [
+        'modelServiceId',
+        'executionModelServiceId',
+      ] as const) {
+        const value = missing[key];
+        if (value && (v.settings[key] || allowed.has(value))) return false;
+      }
+    }
+    return (
+      (modelServiceId === undefined || allowed.has(modelServiceId)) &&
+      (executionModelServiceId === undefined ||
+        allowed.has(executionModelServiceId))
+    );
+  };
+  const strictViewCheck = (v: unknown): v is Value<typeof viewCheck> => {
+    if (!isView(v)) return false;
+    if (v.settings.mode === 'off')
+      return !v.unavailableModels || v.unavailableModels.mode === 'off';
+    const allowed = new Set(v.modelServiceIds);
+    return (
+      !v.settings.modelPools ||
+      v.settings.modelPools.every((pool) =>
+        pool.members.every((member) => allowed.has(member.modelServiceId)),
+      )
+    );
+  };
+  const view = parse(isView);
+  const strictView = parse(strictViewCheck);
   const status = parse(
     object({
       mode,
@@ -179,6 +244,10 @@ function createValidators() {
   );
   return {
     view,
+    strictView,
+    isView,
+    isStrictView: strictViewCheck,
+    isPolicy: policy,
     status,
     page,
     preview,
@@ -199,6 +268,9 @@ export function validators() {
 }
 export type DaemonInboxAgentSettingsView = ReturnType<Validators['view']>;
 export type DaemonInboxAgentSettings = DaemonInboxAgentSettingsView['settings'];
+export type DaemonInboxLearningSettings = NonNullable<
+  DaemonInboxAgentSettings['learning']
+>;
 export type DaemonInboxAgentPolicy =
   DaemonInboxAgentSettings['policies'][number];
 export type DaemonInboxAgentStatus = ReturnType<Validators['status']>;
@@ -209,7 +281,10 @@ export type DaemonInboxCaseDetail = ReturnType<
   ReturnType<Validators['caseDetail']>
 >;
 export type DaemonInboxAgentPreview = ReturnType<Validators['preview']>;
-export type DaemonInboxCaseChoice = { revision: number } & (
+export type DaemonInboxCaseChoice = {
+  revision: number;
+  expectedHead?: string;
+} & (
   | {
       choice: 'accept' | 'reject' | 'defer';
       decisionId: string;

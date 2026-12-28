@@ -98,6 +98,13 @@ import {
   stopPrWatch,
   type PrWatchDrainDeps,
 } from './pr-watch-drain.js';
+import {
+  createSessionPrFastRefreshScheduler,
+  notifyUnknownMergeableStates,
+  type ResolvedMergeableHandler,
+  type ScheduleBoundSessionPrBindRefresh,
+  type UnknownMergeableHandler,
+} from './session-pr-fast-refresh.js';
 
 export const DEFAULT_SESSION_PR_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 const FIRST_RUN_DELAY_MS = 60_000;
@@ -189,6 +196,8 @@ export interface SessionPrRefreshOptions {
     suppressTransitionFiles?: Set<string>;
     log?: (message: string) => void;
   };
+  onUnknownMergeable?: UnknownMergeableHandler;
+  onMergeableResolved?: ResolvedMergeableHandler;
   /** Cancels in-flight `gh` subprocesses and skips further network fetches. */
   signal?: AbortSignal;
 }
@@ -518,6 +527,12 @@ function activityFromWatchState(
     ...(state.approvedByTotal !== undefined
       ? { approvedByTotal: state.approvedByTotal }
       : {}),
+    ...(state.changesRequestedBy !== undefined
+      ? { changesRequestedBy: [...state.changesRequestedBy] }
+      : {}),
+    ...(state.changesRequestedByTotal !== undefined
+      ? { changesRequestedByTotal: state.changesRequestedByTotal }
+      : {}),
     ...(state.latestComment !== undefined
       ? { latestComment: { ...state.latestComment } }
       : {}),
@@ -529,6 +544,18 @@ function activityFromWatchState(
       : {}),
     ...(state.unresolvedReviewThreadsTruncated === true
       ? { unresolvedReviewThreadsTruncated: true }
+      : {}),
+    ...(state.unresolvedReviewThreadAuthors !== undefined
+      ? {
+          unresolvedReviewThreadAuthors:
+            state.unresolvedReviewThreadAuthors.map((entry) => ({ ...entry })),
+        }
+      : {}),
+    ...(state.unresolvedReviewThreadAuthorsTotal !== undefined
+      ? {
+          unresolvedReviewThreadAuthorsTotal:
+            state.unresolvedReviewThreadAuthorsTotal,
+        }
       : {}),
   };
 }
@@ -576,6 +603,7 @@ async function watchProjectionForBinding(
         }
       }
       const activity = activityFromWatchState(read.state);
+      let watchHasNewerComments = false;
       if (activity && previousActivity) {
         // Approvers ride the comment query. A snapshot that never learned
         // them (a fresh watch directory, comment reads failing since, or a
@@ -592,6 +620,20 @@ async function watchProjectionForBinding(
             activity.approvedByTotal = previousActivity.approvedByTotal;
           }
         }
+        if (activity.changesRequestedBy === undefined) {
+          if (previousActivity.changesRequestedBy !== undefined) {
+            activity.changesRequestedBy = [
+              ...previousActivity.changesRequestedBy,
+            ];
+          }
+          if (
+            activity.changesRequestedByTotal === undefined &&
+            previousActivity.changesRequestedByTotal !== undefined
+          ) {
+            activity.changesRequestedByTotal =
+              previousActivity.changesRequestedByTotal;
+          }
+        }
         // Verification rides the comment query alongside commentsObservedAt.
         // Keep the entire comment slice at the sidecar's fresher stamp when the
         // watch snapshot's comment observation is strictly older (or absent) so
@@ -603,7 +645,7 @@ async function watchProjectionForBinding(
         const watchCommentsAt = activity.commentsObservedAt
           ? Date.parse(activity.commentsObservedAt)
           : NaN;
-        const watchHasNewerComments =
+        watchHasNewerComments =
           Number.isFinite(watchCommentsAt) &&
           (!Number.isFinite(sidecarCommentsAt) ||
             watchCommentsAt > sidecarCommentsAt);
@@ -622,6 +664,19 @@ async function watchProjectionForBinding(
             activity.approvedByTotal = previousActivity.approvedByTotal;
           } else {
             delete activity.approvedByTotal;
+          }
+          if (previousActivity.changesRequestedBy !== undefined) {
+            activity.changesRequestedBy = [
+              ...previousActivity.changesRequestedBy,
+            ];
+          } else {
+            delete activity.changesRequestedBy;
+          }
+          if (previousActivity.changesRequestedByTotal !== undefined) {
+            activity.changesRequestedByTotal =
+              previousActivity.changesRequestedByTotal;
+          } else {
+            delete activity.changesRequestedByTotal;
           }
           if (previousActivity.latestComment !== undefined) {
             activity.latestComment = { ...previousActivity.latestComment };
@@ -644,6 +699,22 @@ async function watchProjectionForBinding(
               previousActivity.unresolvedReviewThreadsTruncated;
           } else {
             delete activity.unresolvedReviewThreadsTruncated;
+          }
+          if (previousActivity.unresolvedReviewThreadAuthors !== undefined) {
+            activity.unresolvedReviewThreadAuthors =
+              previousActivity.unresolvedReviewThreadAuthors.map((entry) => ({
+                ...entry,
+              }));
+          } else {
+            delete activity.unresolvedReviewThreadAuthors;
+          }
+          if (
+            previousActivity.unresolvedReviewThreadAuthorsTotal !== undefined
+          ) {
+            activity.unresolvedReviewThreadAuthorsTotal =
+              previousActivity.unresolvedReviewThreadAuthorsTotal;
+          } else {
+            delete activity.unresolvedReviewThreadAuthorsTotal;
           }
         } else if (!watchHasNewerComments) {
           // Equal comment timestamps (or neither carries commentsObservedAt):
@@ -670,9 +741,33 @@ async function watchProjectionForBinding(
               activity.verification = { ...previousActivity.verification };
             }
           }
+          if (
+            activity.unresolvedReviewThreads !== undefined &&
+            activity.unresolvedReviewThreads ===
+              previousActivity.unresolvedReviewThreads &&
+            activity.unresolvedReviewThreadAuthors === undefined &&
+            previousActivity.unresolvedReviewThreadAuthors !== undefined
+          ) {
+            activity.unresolvedReviewThreadAuthors =
+              previousActivity.unresolvedReviewThreadAuthors.map((entry) => ({
+                ...entry,
+              }));
+            if (
+              activity.unresolvedReviewThreadAuthorsTotal === undefined &&
+              previousActivity.unresolvedReviewThreadAuthorsTotal !== undefined
+            ) {
+              activity.unresolvedReviewThreadAuthorsTotal =
+                previousActivity.unresolvedReviewThreadAuthorsTotal;
+            }
+          }
         }
       }
-      if (activity && previousActivity && preserveUnobservedComments) {
+      if (
+        activity &&
+        previousActivity &&
+        preserveUnobservedComments &&
+        !watchHasNewerComments
+      ) {
         if (activity.commentsObservedAt === undefined) {
           activity.commentsObservedAt = previousActivity.commentsObservedAt;
         }
@@ -682,6 +777,22 @@ async function watchProjectionForBinding(
         if (activity.unresolvedReviewThreads === undefined) {
           activity.unresolvedReviewThreads =
             previousActivity.unresolvedReviewThreads;
+          if (
+            activity.unresolvedReviewThreads !== undefined &&
+            previousActivity.unresolvedReviewThreadAuthors !== undefined
+          ) {
+            activity.unresolvedReviewThreadAuthors =
+              previousActivity.unresolvedReviewThreadAuthors.map((entry) => ({
+                ...entry,
+              }));
+          }
+          if (
+            activity.unresolvedReviewThreads !== undefined &&
+            previousActivity.unresolvedReviewThreadAuthorsTotal !== undefined
+          ) {
+            activity.unresolvedReviewThreadAuthorsTotal =
+              previousActivity.unresolvedReviewThreadAuthorsTotal;
+          }
         }
         if (activity.unresolvedReviewThreadsTruncated === undefined) {
           activity.unresolvedReviewThreadsTruncated =
@@ -1630,6 +1741,13 @@ export async function refreshWorkspaceSessionPrStates(
       updated += await (options.archiveCoordinator
         ? options.archiveCoordinator.runSharedMany([target.sessionId], commit)
         : commit());
+      notifyUnknownMergeableStates(
+        target.sessionId,
+        states,
+        extraForeignStates,
+        options.onUnknownMergeable,
+        options.onMergeableResolved,
+      );
     } catch (error) {
       // A draining daemon accepts no further session maintenance — stop the
       // sweep instead of failing every remaining target one by one.
@@ -1673,7 +1791,7 @@ export async function refreshWorkspaceSessionPrStates(
 }
 
 export type RefreshBoundSessionPrResult =
-  | { kind: 'ok'; pr: SessionPrInfo }
+  | { kind: 'ok'; pr: SessionPrInfo; rateLimited?: boolean }
   | {
       kind: 'error';
       status: 400 | 403 | 404 | 409 | 503;
@@ -1723,11 +1841,20 @@ export async function refreshBoundSessionPr(
     signal?: AbortSignal;
     suppressTransitionFiles?: Set<string>;
     viewFailures?: Map<string, PrWatchViewFailureStreak>;
+    automatic?: boolean;
+    observePrs?: SessionPrRefreshOptions['observePrs'];
     now?: () => number;
   },
 ): Promise<RefreshBoundSessionPrResult> {
   const service = createWorkspaceRuntimeSessionService(runtime);
-  const location = await service.getSessionLocation(sessionId);
+  let location = await service.getSessionLocation(sessionId);
+  if (
+    location === undefined &&
+    options.automatic &&
+    runtime.bridge.hasSessionOrPendingRegistration(sessionId)
+  ) {
+    location = 'active';
+  }
   if (location === 'conflict' || location === undefined) {
     return sessionPrRefreshError(
       404,
@@ -1805,6 +1932,7 @@ export async function refreshBoundSessionPr(
 
   const now = options.now ?? Date.now;
   let commentsObserved = false;
+  const rateLimitedScopes = new Set<string>();
   const observation = await observeWorkspacePrBindings(
     [
       {
@@ -1820,6 +1948,10 @@ export async function refreshBoundSessionPr(
       eventsForHost: options.prWatch.eventsForHost,
       env: runtime.env.effectiveEnv,
       viewPullRequest: options.prWatch.viewPullRequest,
+      viewFailures: options.automatic ? options.viewFailures : undefined,
+      viewActionsJobFailure: options.prWatch.viewActionsJobFailure,
+      viewWorkflowRunSupplements: options.prWatch.viewWorkflowRunSupplements,
+      resolveSelfComments: options.prWatch.resolveSelfComments,
       ...(options.prWatch.viewCommentActivity
         ? { viewCommentActivity: options.prWatch.viewCommentActivity }
         : {}),
@@ -1835,6 +1967,7 @@ export async function refreshBoundSessionPr(
         ? { suppressTransitionFiles: options.suppressTransitionFiles }
         : {}),
       ...(options.signal ? { signal: options.signal } : {}),
+      rateLimitedScopes,
       onCommentsObserved: () => {
         commentsObserved = true;
       },
@@ -1864,7 +1997,9 @@ export async function refreshBoundSessionPr(
   }
   // An explicit user refresh that succeeded clears any periodic backoff streak
   // so subsequent background sweeps also resume immediately.
-  options.viewFailures?.delete(prWatchFileKey(identity));
+  if (!options.automatic && !rateLimitedScopes.size) {
+    options.viewFailures?.delete(prWatchFileKey(identity));
+  }
 
   const projection =
     terminalWatchProjection ??
@@ -1952,7 +2087,23 @@ export async function refreshBoundSessionPr(
       'The committed pull request snapshot could not be read back.',
     );
   }
-  return { kind: 'ok', pr: toSessionPrInfo(pr) };
+  if (
+    updated &&
+    location === 'active' &&
+    committed.status === 'ok' &&
+    !runtime.generationGuard?.closed
+  ) {
+    options.observePrs?.(
+      runtime,
+      sessionId,
+      committed.prs.map(toSessionPrInfo),
+    );
+  }
+  return {
+    kind: 'ok',
+    pr: toSessionPrInfo(pr),
+    ...(rateLimitedScopes.size ? { rateLimited: true } : {}),
+  };
 }
 
 /**
@@ -2022,6 +2173,7 @@ export function startSessionPrRefreshTimer(deps: {
         sessionId: string,
         prNumber: number,
       ): Promise<RefreshBoundSessionPrResult>;
+      scheduleBindRefresh?: ScheduleBoundSessionPrBindRefresh;
     }
   | undefined {
   const intervalMs = resolveSessionPrRefreshIntervalMs(deps.env ?? process.env);
@@ -2082,6 +2234,7 @@ export function startSessionPrRefreshTimer(deps: {
   /** The directory `pendingSwitchFiles` was computed for; undefined = unbound. */
   let pendingSwitchDir: string | undefined;
   let running = false;
+  let tickRunning = false;
   const inFlightRefreshes = new Map<
     WorkspaceRuntime,
     Map<string, Promise<RefreshBoundSessionPrResult>>
@@ -2092,23 +2245,33 @@ export function startSessionPrRefreshTimer(deps: {
   let disposed = false;
   let stopWatchPromise: Promise<void> | undefined;
   const shutdownController = new AbortController();
+  const isDraining = (): boolean =>
+    disposed || stopped || shutdownController.signal.aborted;
+  const fastRefresh = createSessionPrFastRefreshScheduler({
+    refreshBoundPr: (r, id, n) => refreshNow(r, id, n, true),
+    isRuntimeCurrent: (r) =>
+      !r.generationGuard?.closed &&
+      deps.workspaceRegistry.listAll().includes(r),
+    isDraining,
+  });
   // The observation holds the owner record for the whole tick, and the drain
   // state cannot see that phase, so shutdown waits on the tick itself too.
   const tickWaiters = new Set<() => void>();
   const tickIdle = (): Promise<void> =>
-    new Promise<void>((resolve) => {
-      if (!running) {
-        resolve();
-        return;
-      }
-      tickWaiters.add(resolve);
-    });
+    running
+      ? new Promise<void>((resolve) => {
+          tickWaiters.add(resolve);
+        })
+      : Promise.resolve();
+  const waitIdle = async (): Promise<void> => {
+    while (running || tickRunning) await tickIdle();
+  };
   const waitTickBounded = async (timeoutMs: number): Promise<void> => {
-    if (!running) return;
+    if (!running && !tickRunning) return;
     let timerHandle: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        tickIdle(),
+        waitIdle(),
         new Promise<void>((resolve) => {
           timerHandle = setTimeout(resolve, timeoutMs);
           timerHandle.unref?.();
@@ -2119,10 +2282,14 @@ export function startSessionPrRefreshTimer(deps: {
     }
   };
   const tick = async (): Promise<void> => {
-    if (running || shutdownController.signal.aborted) return;
-    running = true;
-    const endTask = deps.trackBackgroundTask?.('pr-refresh-tick');
+    if (tickRunning || isDraining()) return;
+    tickRunning = true;
+    let endTask: (() => void) | undefined;
     try {
+      while (running) await tickIdle();
+      if (isDraining()) return;
+      running = true;
+      endTask = deps.trackBackgroundTask?.('pr-refresh-tick');
       // Anchor the watch deadline at the tick start (master §1).
       const tickStart = (deps.now ?? Date.now)();
       // Resolved per tick, not carried: a tick whose watch deps have gone away
@@ -2295,7 +2462,14 @@ export function startSessionPrRefreshTimer(deps: {
               now: deps.now,
               daemonLog: deps.daemonLog,
               signal: shutdownController.signal,
-              ...(watchSeam ? { prWatch: watchSeam } : {}),
+              ...(watchSeam
+                ? {
+                    prWatch: watchSeam,
+                    onUnknownMergeable: fastRefresh.unknownHandlerFor(runtime),
+                    onMergeableResolved:
+                      fastRefresh.resolvedHandlerFor(runtime),
+                  }
+                : {}),
             },
           );
           // Only trusted workspaces are refreshed, so the untrusted primary
@@ -2406,6 +2580,7 @@ export function startSessionPrRefreshTimer(deps: {
     } finally {
       endTask?.();
       running = false;
+      tickRunning = false;
       for (const resolve of tickWaiters) resolve();
       tickWaiters.clear();
     }
@@ -2417,16 +2592,90 @@ export function startSessionPrRefreshTimer(deps: {
   const stopTimers = (): void => {
     clearTimeout(first);
     clearInterval(timer);
+    fastRefresh.dispose();
   };
   const dispose = (): void => {
     disposed = true;
     stopTimers();
   };
+  const refreshNow = async (
+    runtime: WorkspaceRuntime,
+    sessionId: string,
+    prNumber: number,
+    automatic = false,
+  ): Promise<RefreshBoundSessionPrResult> => {
+    const disabled = (): RefreshBoundSessionPrResult =>
+      sessionPrRefreshError(
+        503,
+        'pr_refresh_disabled',
+        'On-demand PR refresh is unavailable in this daemon configuration.',
+      );
+    if (deps.observationEnabled === false || isDraining()) return disabled();
+    let forRuntime = inFlightRefreshes.get(runtime);
+    if (!forRuntime) {
+      forRuntime = new Map();
+      inFlightRefreshes.set(runtime, forRuntime);
+    }
+    const key = `${automatic ? 'automatic' : 'manual'}\0${sessionId}\0${prNumber}`;
+    const existing = forRuntime.get(key);
+    if (existing) return existing;
+    const target = forRuntime;
+    const promise = (async (): Promise<RefreshBoundSessionPrResult> => {
+      while (running) await tickIdle();
+      if (isDraining()) return disabled();
+      const watchDeps = deps.getPrWatchDeps?.();
+      if (!watchDeps || deps.observationEnabled === false) return disabled();
+      if (
+        (lastWatchDir !== undefined && lastWatchDir !== watchDeps.watchDir) ||
+        (activeWatchDir !== undefined && activeWatchDir !== watchDeps.watchDir)
+      ) {
+        return sessionPrRefreshError(
+          503,
+          'pr_watch_dir_changing',
+          'The PR watch directory is changing; retry after the next observation tick.',
+        );
+      }
+      running = true;
+      const endTask = deps.trackBackgroundTask?.('pr-refresh-manual');
+      try {
+        const res = await refreshBoundSessionPr(runtime, sessionId, prNumber, {
+          archiveCoordinator: deps.getArchiveCoordinator?.(),
+          prWatch: watchDeps,
+          onClaimed: () => {
+            activeWatchDir = watchDeps.watchDir;
+          },
+          signal: shutdownController.signal,
+          ...(pendingSwitchFiles
+            ? { suppressTransitionFiles: pendingSwitchFiles }
+            : {}),
+          viewFailures: prWatchViewFailures,
+          automatic,
+          observePrs: deps.observePrs,
+          now: deps.now,
+        });
+        if (!automatic)
+          fastRefresh.observeRefreshResult(runtime, sessionId, prNumber, res);
+        return res;
+      } finally {
+        endTask?.();
+        running = false;
+        for (const resolve of tickWaiters) resolve();
+        tickWaiters.clear();
+      }
+    })();
+    target.set(key, promise);
+    try {
+      return await promise;
+    } finally {
+      if (target.get(key) === promise) {
+        target.delete(key);
+        if (target.size === 0) inFlightRefreshes.delete(runtime);
+      }
+    }
+  };
   return {
     dispose,
-    whenIdle(): Promise<void> {
-      return tickIdle();
-    },
+    whenIdle: waitIdle,
     /**
      * Stop the PR watch in the order master §2 requires: stop the timer, let
      * the in-flight observation, restores and admissions settle, then release
@@ -2457,7 +2706,7 @@ export function startSessionPrRefreshTimer(deps: {
           state: prDrainState,
           watchDir: () => activeWatchDir,
           stopTimer: stopTimers,
-          waitForTick: tickIdle,
+          waitForTick: waitIdle,
           log: (message) => process.stderr.write(`[serve] ${message}\n`),
         });
         shutdownController.abort();
@@ -2471,93 +2720,12 @@ export function startSessionPrRefreshTimer(deps: {
     isRefreshAvailable(): boolean {
       return (
         deps.observationEnabled !== false &&
-        !disposed &&
-        !stopped &&
-        !shutdownController.signal.aborted &&
+        !isDraining() &&
         Boolean(deps.getPrWatchDeps?.())
       );
     },
-    async refreshNow(
-      runtime: WorkspaceRuntime,
-      sessionId: string,
-      prNumber: number,
-    ): Promise<RefreshBoundSessionPrResult> {
-      const disabled = (): RefreshBoundSessionPrResult =>
-        sessionPrRefreshError(
-          503,
-          'pr_refresh_disabled',
-          'On-demand PR refresh is unavailable in this daemon configuration.',
-        );
-      if (
-        deps.observationEnabled === false ||
-        disposed ||
-        stopped ||
-        shutdownController.signal.aborted
-      ) {
-        return disabled();
-      }
-      let forRuntime = inFlightRefreshes.get(runtime);
-      if (!forRuntime) {
-        forRuntime = new Map();
-        inFlightRefreshes.set(runtime, forRuntime);
-      }
-      const key = `${sessionId}\0${prNumber}`;
-      const existing = forRuntime.get(key);
-      if (existing) return existing;
-      const target = forRuntime;
-      const promise = (async (): Promise<RefreshBoundSessionPrResult> => {
-        while (running) await tickIdle();
-        if (disposed || stopped || shutdownController.signal.aborted) {
-          return disabled();
-        }
-        const watchDeps = deps.getPrWatchDeps?.();
-        if (!watchDeps || deps.observationEnabled === false) {
-          return disabled();
-        }
-        if (
-          (lastWatchDir !== undefined && lastWatchDir !== watchDeps.watchDir) ||
-          (activeWatchDir !== undefined &&
-            activeWatchDir !== watchDeps.watchDir)
-        ) {
-          return sessionPrRefreshError(
-            503,
-            'pr_watch_dir_changing',
-            'The PR watch directory is changing; retry after the next observation tick.',
-          );
-        }
-        running = true;
-        const endTask = deps.trackBackgroundTask?.('pr-refresh-manual');
-        try {
-          return await refreshBoundSessionPr(runtime, sessionId, prNumber, {
-            archiveCoordinator: deps.getArchiveCoordinator?.(),
-            prWatch: watchDeps,
-            onClaimed: () => {
-              activeWatchDir = watchDeps.watchDir;
-            },
-            signal: shutdownController.signal,
-            ...(pendingSwitchFiles
-              ? { suppressTransitionFiles: pendingSwitchFiles }
-              : {}),
-            viewFailures: prWatchViewFailures,
-            now: deps.now,
-          });
-        } finally {
-          endTask?.();
-          running = false;
-          for (const resolve of tickWaiters) resolve();
-          tickWaiters.clear();
-        }
-      })();
-      target.set(key, promise);
-      try {
-        return await promise;
-      } finally {
-        if (target.get(key) === promise) {
-          target.delete(key);
-          if (target.size === 0) inFlightRefreshes.delete(runtime);
-        }
-      }
-    },
+    refreshNow,
+    scheduleBindRefresh: fastRefresh.scheduleOnBind,
     /**
      * Deliver a just-restored session's pending transitions without waiting for
      * the next tick (design §2). Runs on this timer's own drain state: a second
@@ -2654,7 +2822,22 @@ export function installSessionPrRefreshLocals(
         );
       });
   };
+  let depsSettled = false;
+  const scheduleBindRefresh = options.handle?.scheduleBindRefresh
+    ? (r: WorkspaceRuntime, id: string, n: number) => {
+        const invoke = () => {
+          if (!options.isCurrentGeneration()) return;
+          options.getTimer()?.scheduleBindRefresh?.(r, id, n);
+        };
+        if (depsSettled) invoke();
+        else void options.depsReady.then(invoke, () => undefined);
+      }
+    : undefined;
+  if (scheduleBindRefresh && options.isCurrentGeneration()) {
+    locals['scheduleBoundSessionPrBindRefresh'] = scheduleBindRefresh;
+  }
   return options.depsReady.then(() => {
+    depsSettled = true;
     if (!options.isCurrentGeneration()) return;
     Object.assign(locals, {
       sessionPrRefreshBoot: undefined,
@@ -2665,6 +2848,7 @@ export function installSessionPrRefreshLocals(
             { isAvailable: () => options.handle!.isRefreshAvailable() },
           )
         : undefined,
+      scheduleBoundSessionPrBindRefresh: scheduleBindRefresh,
     });
   });
 }

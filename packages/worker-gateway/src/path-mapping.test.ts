@@ -326,6 +326,12 @@ describe('path-mapping and contract utilities', () => {
         '/internal/managed-runtime/v3/foo/../execute',
       ),
     ).toBe(true);
+    expect(
+      isOrdinaryToolExecutionPath('/internal/managed-runtime/v3%5Cexecute'),
+    ).toBe(true);
+    expect(
+      isOrdinaryToolExecutionPath('/internal/managed-runtime/v3\\execute'),
+    ).toBe(true);
 
     // Leading whitespace and deep nesting (>8 levels) are all caught without stack overflow.
     expect(() =>

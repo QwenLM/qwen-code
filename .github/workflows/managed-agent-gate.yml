@@ -58,6 +58,9 @@ jobs:
       sha: '${{ steps.paths.outputs.sha }}'
       tier: '${{ steps.tier.outputs.tier }}'
       coverage: '${{ steps.paths.outputs.coverage }}'
+      event_transport: '${{ steps.paths.outputs.event_transport }}'
+      hosted_shards: '${{ steps.paths.outputs.hosted_shards }}'
+      hosted_failover: '${{ steps.paths.outputs.hosted_failover }}'
     steps:
       - name: 'Restore workspace ownership'
         if: "${{ runner.environment == 'self-hosted' }}"
@@ -192,13 +195,29 @@ jobs:
             merge_group) base="${MERGE_GROUP_BASE}" ;;
             *) base="$(git rev-parse HEAD^1)" ;;
           esac
+          all_hosted='["workspace","runtime-relay","workflow-extensions","public-workspace"]'
           if [[ "${base}" =~ ^0+$ ]]; then
             coverage=both
+            event_transport=full
+            hosted_shards="${all_hosted}"
+            hosted_failover=full
           else
             git fetch --no-tags --depth=1 origin "${base}"
             coverage="$(git diff --name-only --no-renames -z "${base}" HEAD | node .github/scripts/managed-agent-gate-scope.mjs)"
+            if [[ "${EVENT_NAME}" == 'pull_request_review' ]]; then
+              git diff --name-only --no-renames -z "${base}" HEAD | node .github/scripts/managed-agent-gate-scope.mjs --full-scope >> "${GITHUB_OUTPUT}"
+            else
+              event_transport=full
+              hosted_shards="${all_hosted}"
+              hosted_failover=full
+            fi
           fi
           echo "coverage=${coverage}" >> "${GITHUB_OUTPUT}"
+          if [[ -n "${event_transport:-}" ]]; then
+            echo "event_transport=${event_transport}" >> "${GITHUB_OUTPUT}"
+            echo "hosted_shards=${hosted_shards}" >> "${GITHUB_OUTPUT}"
+            echo "hosted_failover=${hosted_failover}" >> "${GITHUB_OUTPUT}"
+          fi
           echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
 
       # The full suite runs once per head commit, on its first approval:
@@ -230,6 +249,9 @@ jobs:
       ref: '${{ needs.scope.outputs.sha }}'
       tier: '${{ needs.scope.outputs.tier }}'
       linux_only: true
+      event_transport: '${{ needs.scope.outputs.event_transport }}'
+      hosted_shards: '${{ needs.scope.outputs.hosted_shards }}'
+      hosted_failover: '${{ needs.scope.outputs.hosted_failover }}'
 
   # Approval runs have their own context so a background result cannot
   # replace the PR's fast gate. Keep no-op reviews distinct for deduplication.

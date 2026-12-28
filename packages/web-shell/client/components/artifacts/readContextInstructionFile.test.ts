@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import type { DaemonCapabilities, DaemonClient } from '@qwen-code/sdk/daemon';
 import { readContextInstructionFile } from './readContextInstructionFile';

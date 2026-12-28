@@ -58,6 +58,31 @@ export const RU_PART5: Record<
   'goals.notYetEvaluated': 'ещё не оценено',
   'goals.openSessionHint': 'Открыть сессию этой цели',
   'goals.viewAll': 'Все цели',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'goals.filterAll': 'Все',
+        'goals.filterActive': 'В работе',
+        'goals.attention': 'Требуют внимания',
+        'goals.search': 'Поиск целей или сессий',
+        'goals.allWorkspaces': 'Все рабочие области',
+        'goals.sort': 'Сортировка целей',
+        'goals.newest': 'Сначала новые',
+        'goals.budgetSort': 'По доле расхода бюджета',
+        'goals.reset': 'Сбросить фильтры',
+        'goals.noMatches': 'Нет целей, соответствующих фильтрам.',
+        'goals.confirmClear':
+          'Снять цель? Автономное продолжение остановится, переписка сохранится.',
+        'goals.confirmRenew':
+          'Возобновление разрешит новый бюджет автономного выполнения.',
+        'goals.renew': 'Разрешить и продолжить',
+        'goals.details': 'Сведения о цели',
+        'goals.blockedHint':
+          'Откройте сессию и устраните препятствие перед продолжением.',
+        'goals.limitedHint': 'Перед повтором проверьте причину в сессии.',
+        'goals.error.goalChanged':
+          'Цель изменилась. Проверьте её и повторите попытку.',
+      }),
   'goals.budget.turns': 'Ходы',
   'goals.budget.tokens': 'Токены',
   'goals.budget.time': 'Активное время',
@@ -146,7 +171,13 @@ export const RU_PART5: Record<
   'plan.toggle.on': 'Сначала составить план',
   'plan.toggle.off': (v) =>
     `Планирование; после одобрения выполнить в режиме ${v?.mode}. Нажмите, чтобы выйти из планирования.`,
+  'toolName.exit_plan_mode': 'Подтверждение выполнения плана',
   'approval.option.executePlan': (v) => `Одобрить и выполнить · ${v?.mode}`,
+  'approval.option.executeHere': (v) => `Выполнить здесь · ${v?.mode}`,
+  'approval.planSubSessionFailed':
+    'Не удалось подтвердить запуск дочерней сессии. Перед повторной попыткой проверьте результат инструмента.',
+  'approval.option.executeInSubSession': (v) =>
+    `Выполнить в новой дочерней сессии (только план) · ${v?.mode}`,
   'mode.label.plan': 'План',
   'mode.label.default': 'Запрашивать одобрение',
   'mode.label.auto-edit': 'Автоправка',
@@ -471,6 +502,7 @@ export const RU_PART5: Record<
   'stats.toolTime': 'Время инструментов',
   'stats.total': 'Всего',
   'stats.totalReviewed': 'Всего просмотренных предложений:',
+  'stats.unavailable': 'Расход для этой сессии недоступен.',
   'contextUsage.refresh': 'Обновить',
   'contextUsage.remaining': 'Осталось',
   'contextUsage.advanced': 'Дополнительно · расход по категориям',
@@ -826,6 +858,9 @@ export const RU_PART5: Record<
   'sources.attachmentsLoadFailed': (v) =>
     `Не удалось загрузить файлы: ${v?.error ?? 'Неизвестная ошибка'}`,
   'sources.openOriginal': 'Открыть оригинал',
+  'sources.openSession': 'Открыть сессию',
+  'sources.displayOnly': 'Только просмотр',
+  'sources.details': 'Сведения об источнике',
   'sources.unavailable': 'Эта ссылка больше недоступна в этой рабочей области.',
   'environment.attachments': 'Вложения',
   'environment.artifacts': 'Артефакты',
