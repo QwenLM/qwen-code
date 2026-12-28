@@ -371,14 +371,16 @@ async function inspect(
     ).filter(visible);
     const paths = new Set(others.map(safe));
     const indexModes = new Map<string, string>();
+    const indexBlobs = new Map<string, string>();
     for (const entry of index) {
       if (entry.startsWith('M ')) unavailable();
       if (!visibleEntry(entry)) continue;
-      const match = /^H (100(?:644|755)) [a-f0-9]+ 0\t([\s\S]+)$/.exec(entry);
+      const match = /^H (100(?:644|755)) ([a-f0-9]+) 0\t([\s\S]+)$/.exec(entry);
       if (!match) unavailable();
-      const path = safe(match[2]);
+      const path = safe(match[3]);
       paths.add(path);
       indexModes.set(path, match[1]);
+      indexBlobs.set(path, match[2]);
     }
     const tree = names(await git(['ls-tree', '-rz', baseCommit])).filter(
       visibleEntry,
@@ -575,40 +577,136 @@ async function inspect(
       );
     }
     await writeFile(join(snapshotGitDir, 'HEAD'), 'ref: refs/heads/main\n');
-    if (head.length === 64) {
-      await writeFile(
-        join(snapshotGitDir, 'config'),
-        '[core]\n\trepositoryFormatVersion = 1\n[extensions]\n\tobjectFormat = sha256\n',
-      );
+    await writeFile(
+      join(snapshotGitDir, 'config'),
+      head.length === 64
+        ? '[core]\n\trepositoryFormatVersion = 1\n[extensions]\n\tobjectFormat = sha256\n'
+        : '',
+    );
+    const configKeys = (
+      await git(['config', '--no-includes', '--name-only', '--list', '-z'])
+    )
+      .toString('utf8')
+      .split('\0')
+      .filter(Boolean);
+    const driverBinary: Array<[string, string]> = [];
+    for (const key of configKeys
+      .filter((key) => /^diff\.[A-Za-z0-9._-]+\.binary$/i.test(key))
+      .sort()) {
+      if (driverBinary.length >= 1000) unavailable();
+      const value = (
+        await git(['config', '--no-includes', '--bool', '--get', key])
+      )
+        .toString('utf8')
+        .trim();
+      if (value !== 'true' && value !== 'false') unavailable();
+      driverBinary.push([key, value]);
+      await git(['config', key, value], { gitDir: snapshotGitDir });
     }
 
     const netIndex = join(temp, `net-index-${captureSeq}`);
     await git(['read-tree', '--empty'], { index: netIndex });
     if (regular.length) {
-      const stdinPaths =
-        regular
-          .map((entry) =>
-            entry.path.startsWith('"') || entry.path.includes('\\')
-              ? `"${entry.path.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
-              : entry.path,
-          )
-          .join('\n') + '\n';
-      const blobIds = (
-        await git(['hash-object', '-w', '--stdin-paths'], {
+      const pathsByName = new Set(regular.map((entry) => entry.path));
+      const attrRaw = (
+        await git(['check-attr', '--stdin', '-z', 'text'], {
           cwd: workDir,
           gitDir: snapshotGitDir,
-          alt: false,
-          stdin: stdinPaths,
+          stdin: regular.map((entry) => entry.path + '\0').join(''),
         })
       )
         .toString('utf8')
-        .trimEnd()
-        .split('\n');
-      if (
-        blobIds.length !== regular.length ||
-        blobIds.some((id) => !oid.test(id))
-      )
+        .split('\0');
+      if (attrRaw.pop() !== '' || attrRaw.length !== regular.length * 3)
         unavailable();
+      const autoCandidates: string[] = [];
+      for (let i = 0; i < attrRaw.length; i += 3) {
+        if (!pathsByName.has(attrRaw[i]) || attrRaw[i + 1] !== 'text')
+          unavailable();
+        if (attrRaw[i + 2] === 'auto' && indexBlobs.has(attrRaw[i]))
+          autoCandidates.push(attrRaw[i]);
+      }
+      const preservePaths = new Set<string>();
+      if (autoCandidates.length) {
+        const crlfOids = new Set<string>();
+        const oids = [
+          ...new Set(autoCandidates.map((p) => indexBlobs.get(p)!)),
+        ];
+        const blobData = await git(['cat-file', '--batch'], {
+          stdin: oids.join('\n') + '\n',
+        });
+        let pos = 0;
+        for (const expected of oids) {
+          const end = blobData.indexOf(10, pos);
+          if (end < 0) unavailable();
+          const [actual, type, sizeText] = blobData
+            .toString('ascii', pos, end)
+            .split(' ');
+          const size = Number(sizeText);
+          if (
+            actual !== expected ||
+            type !== 'blob' ||
+            !/^\d+$/.test(sizeText) ||
+            end + 1 + size + 1 > blobData.length ||
+            blobData[end + 1 + size] !== 10
+          )
+            unavailable();
+          const body = blobData.subarray(end + 1, end + 1 + size);
+          if (body.includes('\r\n')) crlfOids.add(expected);
+          pos = end + 1 + size + 1;
+        }
+        if (pos !== blobData.length) unavailable();
+        for (const p of autoCandidates)
+          if (crlfOids.has(indexBlobs.get(p)!)) preservePaths.add(p);
+      }
+      const hashGroup = async (list: typeof regular, noFilters: boolean) => {
+        if (!list.length) return new Map<string, string>();
+        const stdinPaths =
+          list
+            .map((entry) =>
+              entry.path.startsWith('"') || entry.path.includes('\\')
+                ? `"${entry.path.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+                : entry.path,
+            )
+            .join('\n') + '\n';
+        const ids = (
+          await git(
+            [
+              'hash-object',
+              '-w',
+              ...(noFilters ? ['--no-filters'] : []),
+              '--stdin-paths',
+            ],
+            {
+              cwd: workDir,
+              gitDir: snapshotGitDir,
+              alt: false,
+              stdin: stdinPaths,
+            },
+          )
+        )
+          .toString('utf8')
+          .trimEnd()
+          .split('\n');
+        if (ids.length !== list.length || ids.some((id) => !oid.test(id)))
+          unavailable();
+        return new Map(list.map((entry, i) => [entry.path, ids[i]]));
+      };
+      const filteredIds = await hashGroup(
+        regular.filter((entry) => !preservePaths.has(entry.path)),
+        false,
+      );
+      const rawIds = await hashGroup(
+        regular.filter((entry) => preservePaths.has(entry.path)),
+        true,
+      );
+      const blobIds = regular.map((entry) => {
+        const id = (preservePaths.has(entry.path) ? rawIds : filteredIds).get(
+          entry.path,
+        );
+        if (!id) unavailable();
+        return id;
+      });
       await git(['update-index', '--add', '-z', '--index-info'], {
         index: netIndex,
         stdin:
@@ -656,6 +754,7 @@ async function inspect(
           flags,
           netTree,
           attrDigest,
+          driverBinary,
         ]),
       )
       .digest('hex');

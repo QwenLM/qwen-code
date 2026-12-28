@@ -15,6 +15,7 @@ import {
 } from 'node:fs';
 import {
   mkdtemp,
+  readFile,
   realpath,
   rename,
   rm,
@@ -268,6 +269,10 @@ describe.skipIf(process.platform === 'win32')(
       await expect(run(ctx, { operation: 'changes' })).rejects.toMatchObject({
         status: 409,
       });
+      await rm(path.join(wt, 'sub'));
+      expect((await run(ctx, { operation: 'changes' })).operation).toBe(
+        'changes',
+      );
 
       const infoTarget = path.join(temp, 'external-info');
       mkdirSync(infoTarget);
@@ -277,6 +282,65 @@ describe.skipIf(process.platform === 'win32')(
       await symlink(infoTarget, gitInfo);
       await expect(run(ctx, { operation: 'changes' })).rejects.toMatchObject({
         status: 409,
+      });
+    });
+
+    it('preserves indexed CRLF under text=auto and invalidates snapshots across worktree EOL flips', async () => {
+      const { workspace, wt, git, baseCommit, changes, patch } =
+        setupWorktree();
+      const tracked = path.join(wt, 'tracked.txt');
+      await writeFile(tracked, 'base\r\n');
+      git('-C', wt, 'add', 'tracked.txt');
+      await writeFile(
+        path.join(workspace, '.git/info/attributes'),
+        '*.txt text=auto\n',
+      );
+      await writeFile(tracked, 'base\n');
+      await writeFile(path.join(wt, 'other.txt'), 'other\n');
+      const first = await changes();
+      await writeFile(tracked, 'base\r\n');
+      expect(git('-C', wt, 'diff', 'HEAD', '--name-only')).toBe('tracked.txt');
+      const third = await changes();
+      expect(third.snapshot).not.toBe(first.snapshot);
+      expect(third.files).toContainEqual({
+        path: 'tracked.txt',
+        status: 'M',
+      });
+      await expect(patch(first.snapshot)).rejects.toBeInstanceOf(StaleSnapshot);
+      const exported = await patch(third.snapshot);
+      const clean = path.join(temp, 'clean-apply');
+      execFileSync(
+        'git',
+        ['worktree', 'add', '-q', '--detach', clean, baseCommit],
+        { cwd: workspace },
+      );
+      execFileSync('git', ['apply', '-'], { cwd: clean, input: exported });
+      expect(await readFile(path.join(clean, 'tracked.txt'), 'utf8')).toBe(
+        'base\r\n',
+      );
+    });
+
+    it('honors diff.<driver>.binary flags in snapshot and refuses text export for them', async () => {
+      const { wt, git, changes, patch } = setupWorktree();
+      await writeFile(path.join(wt, '.gitattributes'), '*.txt diff=opaque\n');
+      const tracked = path.join(wt, 'tracked.txt');
+      await writeFile(tracked, 'base\nworld\n');
+      const first = await changes();
+      git('config', '--local', 'diff.opaque.binary', 'true');
+      const binary = await changes();
+      expect(binary.files).toContainEqual({
+        path: 'tracked.txt',
+        status: 'binary',
+      });
+      expect(binary.snapshot).not.toBe(first.snapshot);
+      await expect(patch(first.snapshot)).rejects.toBeInstanceOf(StaleSnapshot);
+      await expect(patch(binary.snapshot)).rejects.toMatchObject({
+        status: 409,
+      });
+      git('config', '--local', 'diff.opaque.binary', 'false');
+      expect((await changes()).files).toContainEqual({
+        path: 'tracked.txt',
+        status: 'M',
       });
     });
 
