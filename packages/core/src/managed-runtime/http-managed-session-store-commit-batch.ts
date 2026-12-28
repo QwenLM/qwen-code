@@ -123,7 +123,14 @@ const EXTENDED_BATCHABLE_OPERATIONS: ReadonlySet<string> = new Set([
   'applyExtensions.apply.prepared',
   'applyExtensions.apply.committed',
 ]);
-const NON_JOURNAL_STORE_PATHS: ReadonlySet<string> = new Set([
+/**
+ * Store requests that need no flush of the held commits: none resolves a
+ * journal record a held commit changes. A skill grant query does walk the
+ * committed `config_install` chain, but only back to its last `active`
+ * record, and the one `config_install` record the Harness holds is
+ * `apply.prepared`.
+ */
+const FLUSH_EXEMPT_STORE_PATHS: ReadonlySet<string> = new Set([
   '/memory:query',
   '/writers:renew',
   '/approval:query',
@@ -224,8 +231,7 @@ export class CommitBatcher {
 
   /**
    * Held commits reach the Store before any request that could read what
-   * they write. Read-only queries that inspect no journal state (memory,
-   * approval, skill grants, model config), claims and renewals do not need
+   * they write. `FLUSH_EXEMPT_STORE_PATHS`, claims and renewals do not need
    * a flush; a claim still waits for a held queued message, whose commit
    * consumes it. An unsettled append is resolved by the next commit first.
    */
@@ -234,7 +240,7 @@ export class CommitBatcher {
       (this.held.length > 0 || this.inFlight !== undefined) &&
       this.client.pendingAppend === undefined &&
       !path.startsWith('/transactions:commit') &&
-      !NON_JOURNAL_STORE_PATHS.has(path) &&
+      !FLUSH_EXEMPT_STORE_PATHS.has(path) &&
       !(path === '/user-messages:claim' && !this.holdsQueuedInput())
     )
       return this.sendHeld();

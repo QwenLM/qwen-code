@@ -2207,7 +2207,9 @@ export class LocalManagedSessionAuthority {
    * by the record's own identity and follows the journal, so the first
    * revision must open its run and each later one must be a successor of the
    * one before. An input commits in the same transaction, together with the
-   * wake the authority generates for it.
+   * wake the authority generates for it. The Store refuses both events inside
+   * a commit batch and a refusal stops this writer's appends, so a commit
+   * carrying an input must never be marked `batchWithNext`.
    */
   async commitExtensionRecord(
     command: ManagedSessionCommand,

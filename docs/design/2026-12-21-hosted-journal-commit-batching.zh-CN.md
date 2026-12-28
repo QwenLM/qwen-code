@@ -266,8 +266,8 @@ Turn 开始处另有一组（#21907）：暂存本 Turn 自己的输入记录，
 
 - `JournalCommit.BATCHABLE` 扩展支持 `commitHookRecord`、`commitMcpRecord`、`applyExtensions.apply.prepared` 和 `applyExtensions.apply.committed`，且限定 `domain.committed` 仅允许 `hook_registration`、`hook_execution`、`mcp_configuration`、`mcp_operation`、`config_install` 域（`activation.changed`、`input.accepted`、`wake.requested` 与 `hosted.cleanup` 仍被拒绝）。这些提交都不持有 Session 根锁之外的任何锁。
 - `WriterGrant` 独立声明 `extendedCommitBatches: true`（与 `commitBatches: true` 解耦），确保新 Harness 连接旧 Store 时对扩展操作自动回退到单次提交，不会发送旧版拒绝的批次。
-- `CommitBatcher.beforeRequest` 同步豁免不读取日志状态的只读 Store 查询（`/approval:query`、`/skill-grants:query`、`/model-config:query`），避免首字前元数据查询过早冲刷已暂存提交。
-- `HostedHookSession`、`HostedMcpSession` 与 `HostedExtensionSession` 均将 `broker.beforeRequest` 接入 `authority.sendHeldCommits()`，保证 §4.2 的不变量：任何 Runtime Broker 请求发出前不会残留未落库的暂存提交。
+- `CommitBatcher.beforeRequest` 同步豁免首字前的只读 Store 查询（`/approval:query`、`/skill-grants:query`、`/model-config:query`），避免首字前元数据查询过早冲刷已暂存提交。三者都不会解析出被已暂存首字前提交改变过的日志记录：审批选择与模型配置读取各自的表行，而 skill grant 查询只沿已提交的 `config_install` 链回溯到最后一条 `active` 记录，且 Harness 唯一会暂存的 `config_install` 记录是 `apply.prepared`。
+- `HostedHookSession`、`HostedMcpSession` 与 `HostedExtensionSession` 在发出各自首字前 prepare、activate、configure 与 dispatch 调用的 broker 上，将 `broker.beforeRequest` 接入 `authority.sendHeldCommits()`，使这些请求先发送 §4.2 的暂存提交。该 hook 为可选且默认无操作：在其他位置构造的 broker（Turn 清理、lifecycle 与 configuration 路由、runtime 恢复、会话挂起、automation gate）不会冲刷，因此不得在有暂存提交时运行。
 
 ### 首字前（pre-model）分组
 
