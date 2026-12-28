@@ -211,6 +211,8 @@ const FAILURE_PATTERNS: FailurePattern[] = [
       /Unknown database\s+'[^']+'/i,
       /Managed schema requires a dedicated application catalog/i,
       /SELECT command denied.*performance_schema/i,
+      /SELECT command denied.*user_variables_by_thread/i,
+      /SELECT command denied to user/i,
       /CREATE command denied to user/i,
     ],
   },

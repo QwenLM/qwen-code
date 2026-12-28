@@ -927,6 +927,65 @@ describe.skipIf(process.platform === 'win32')(
       expect(withOriginal?.formattedMessage).not.toContain('my-secret-pw');
     });
 
+    it('classifies MySQL SELECT privilege denial without schema name as mysql-catalog-invalid ahead of FlywaySqlException', async () => {
+      temporary = await mkdtemp(
+        path.join(os.tmpdir(), 'managed-local-mysql-priv-diag-'),
+      );
+      const directory = path.join(temporary, 'data');
+      await mkdir(path.join(directory, 'logs'), {
+        recursive: true,
+        mode: 0o700,
+      });
+      await chmod(directory, 0o700);
+      const logPath = path.join(directory, 'logs', 'server.log');
+      const target = 'mysql://127.0.0.1:3306/qwen_managed_agent';
+
+      const realMySql84Log = [
+        "Caused by: org.flywaydb.core.internal.exception.FlywaySqlException: Unable to determine value for 'foreign_key_checks' variable",
+        '\tat org.flywaydb.database.mysql.MySQLConnection.getIntVariableValue(MySQLConnection.java:68)',
+        'Caused by: java.sql.SQLException: connection disabled',
+        '\tat org.flywaydb.database.mysql.MySQLConnection.<init>(MySQLConnection.java:57)',
+        "Caused by: java.sql.SQLSyntaxErrorException: SELECT command denied to user 'qwen_managed'@'localhost' for table 'user_variables_by_thread'",
+        '\tat org.flywaydb.core.internal.jdbc.JdbcTemplate.queryForStringList(JdbcTemplate.java:95)',
+        '\tat org.flywaydb.database.mysql.MySQLConnection.hasUserVariableResetCapability(MySQLConnection.java:84)',
+      ].join('\n');
+
+      await writeFile(logPath, realMySql84Log, { mode: 0o600 });
+      const diagnosis = await diagnoseManagedLocalStartupFailure({
+        dataDirectory: directory,
+        logPath,
+        databaseEngine: 'mysql',
+        databaseTarget: target,
+      });
+      expect(diagnosis?.kind).toBe('mysql-catalog-invalid');
+      expect(diagnosis?.excerpt).toContain(
+        "SELECT command denied to user 'qwen_managed'@'localhost' for table 'user_variables_by_thread'",
+      );
+      expect(diagnosis?.recoverySteps.join('\n')).toContain(
+        'SELECT on performance_schema.user_variables_by_thread',
+      );
+      expect(diagnosis?.formattedMessage).toContain(
+        'Diagnosis [mysql-catalog-invalid]',
+      );
+
+      // Also verify future Flyway read probes that emit a different table name.
+      const otherReadProbeLog = [
+        'Caused by: org.flywaydb.core.internal.exception.FlywaySqlException: Unable to check MySQL state',
+        "Caused by: java.sql.SQLSyntaxErrorException: SELECT command denied to user 'qwen_managed'@'127.0.0.1' for table 'session_variables'",
+      ].join('\n');
+      await writeFile(logPath, otherReadProbeLog, { mode: 0o600 });
+      const otherDiagnosis = await diagnoseManagedLocalStartupFailure({
+        dataDirectory: directory,
+        logPath,
+        databaseEngine: 'mysql',
+        databaseTarget: target,
+      });
+      expect(otherDiagnosis?.kind).toBe('mysql-catalog-invalid');
+      expect(otherDiagnosis?.excerpt).toContain(
+        "SELECT command denied to user 'qwen_managed'@'127.0.0.1' for table 'session_variables'",
+      );
+    });
+
     it('refuses H2 startup when storage metadata is corrupt and no H2 database files establish ownership', async () => {
       temporary = await mkdtemp(
         path.join(os.tmpdir(), 'managed-local-corrupt-meta-'),
