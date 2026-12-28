@@ -35,6 +35,21 @@ describe('subSessionCreateParams', () => {
     });
   });
 
+  it('forwards reasoningEffort with the model', () => {
+    expect(
+      subSessionCreateParams({
+        ...base,
+        model: 'm1',
+        reasoningEffort: 'low',
+      }),
+    ).toEqual({
+      prompt: 'edit',
+      completion: 'sent',
+      model: 'm1',
+      reasoningEffort: 'low',
+    });
+  });
+
   it('forwards baseRef without a dependency list', () => {
     expect(
       subSessionCreateParams({

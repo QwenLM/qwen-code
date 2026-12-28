@@ -20,6 +20,7 @@ export function subSessionCreateParams(
       ? { dependsOnSessionIds: req.dependsOnSessionIds }
       : {}),
     ...(req.model ? { model: req.model } : {}),
+    ...(req.reasoningEffort ? { reasoningEffort: req.reasoningEffort } : {}),
     ...(req.name ? { name: req.name } : {}),
     ...(req.workspace !== undefined
       ? {
