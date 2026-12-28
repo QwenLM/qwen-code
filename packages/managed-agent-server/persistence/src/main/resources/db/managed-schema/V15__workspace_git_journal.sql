@@ -19,4 +19,4 @@ CREATE TABLE ma_workspace_git_journal (
     CONSTRAINT pk_ma_workspace_git_journal_id PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Workspace Git execution journal and clone receipts.';
 
-CREATE INDEX idx_ma_workspace_git_journal_pending ON ma_workspace_git_journal (state, gmt_modified, id);
+CREATE INDEX idx_ma_workspace_git_journal_pending ON ma_workspace_git_journal (state, id);

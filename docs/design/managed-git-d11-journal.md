@@ -6,11 +6,11 @@
 
 The [read-only surface](managed-workspace-git.md) cannot resolve a lost write reply. D11 ports W3 persistence only. It adds `ma_workspace_git_journal` to `ManagedSchemaContract` without extending the closed operation kinds. No routes, beans, dispatch, grants, W1/W2/W4 or fallback verifier. Integration must reauthorize even replay and supply real fencing, observations and independent stop verification.
 
-Main ends at V13. V15 avoids two pending V14 proposals (#22497 and #22383); recheck ordering and history assertions before merge. Never backfill gaps after shipping. No `compat_`: an older recovery path cannot safely ignore Git ownership. Drain old instances before upgrade; do not edit shipped SQL or repair history.
+The branching base ended at V13. Main has since landed V14 (`V14__session_ask_user_question_enabled.sql`, #22794) and is merged into this branch, so V15 follows V14 contiguously. The earlier V14 proposals (#22497 and #22383) must renumber above V15 (V16+) if pursued. Never backfill gaps after shipping: Flyway rejects resolved-but-unapplied lower versions at startup (`FlywayValidateException`) and `outOfOrder` CI blocks them. No `compat_`: an older recovery path cannot safely ignore Git ownership. Drain old instances before upgrade; do not edit shipped SQL or repair history.
 
 ## Admission and audit
 
-`WorkspaceGitJournal.admit` binds `(tenant, actor, requestId)` to operation, target and canonical request digest, excluding reservation randomness. Insert and SQL reservation share one transaction. Exact duplicates return the current entry without repeating effects; mismatches conflict. Operation IDs and non-null retry sources are unique. Lock the owned source for cancellation or retry; only failed or cancelled jobs allow a successor with fresh receipt and registration IDs.
+`WorkspaceGitJournal.admit` binds `(tenant, actor, requestId)` to operation, target and canonical request digest, excluding reservation randomness. Insert and SQL reservation share one transaction. Exact duplicates return the current entry without repeating effects; mismatches conflict. Malformed admission arguments, intents, non-canonical file or cwd paths and out-of-range `pending` limits return 400 `invalid_request`; replay, state-machine and proof conflicts stay 409 `workspace_git_conflict`. File paths reuse `WorkspaceGitProtocol.path`; workspace `cwdRelative` must equal `WorkspaceRelativePath.normalize`. Operation IDs and non-null retry sources are unique. Lock the owned source for cancellation or retry; only failed or cancelled jobs allow a successor with fresh receipt and registration IDs.
 
 `Entry` includes `operation` and `cloneJob()`. Store ordered JSON intent, cumulative evidence and sanitized result or error, not messages, credentials or process output. Physical, common, worktree and parent IDs must be canonical `local-storage/1` or `local-storage/2` references, not opaque keys. Syntax does not establish ownership.
 
@@ -20,6 +20,6 @@ Main ends at V13. V15 avoids two pending V14 proposals (#22497 and #22383); rech
 
 `pending(1..256)` only lists candidates. Each replica advances by row ID through a fixed high-water mark then wraps. Restarts can revisit rows; only a current locked entry may advance.
 
-## Acceptance (pending H)
+## Acceptance
 
 On fresh and upgraded H2 and MySQL 8.4, verify V13 data retention, schema keys and timestamps, one reservation under concurrent replay, rollback, physical ID rejection, row 257 despite new arrivals, proof rejection and durable blocking. Real supervisor and process recovery remain integration gates; this layer cannot enable writes.

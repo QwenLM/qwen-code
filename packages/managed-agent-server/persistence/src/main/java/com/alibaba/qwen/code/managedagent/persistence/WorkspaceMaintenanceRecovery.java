@@ -375,6 +375,7 @@ public final class WorkspaceMaintenanceRecovery {
     }
 
     static WorkspaceOperations.Kind kind(JdbcTemplate jdbc, ContextBinding binding, String maintenance) {
+        // Global operation_id lookup is intentional: refuse Git IDs regardless of tenant scope.
         if (!jdbc.queryForList("SELECT operation_id FROM ma_workspace_git_journal WHERE operation_id = ?",
                 String.class, maintenance).isEmpty()) {
             throw blocked();

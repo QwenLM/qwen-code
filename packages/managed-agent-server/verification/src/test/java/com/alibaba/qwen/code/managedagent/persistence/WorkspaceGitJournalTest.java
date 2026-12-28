@@ -16,6 +16,7 @@ import javax.sql.DataSource;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
@@ -175,7 +176,8 @@ class WorkspaceGitJournalTest {
         var current = journal.move(run, "running", Map.of("before", snapshot(HEAD), "intended", after), NONE);
         var calls = new AtomicInteger();
         assertThatThrownBy(() -> journal.move(pending, "running", START, calls::incrementAndGet)).isInstanceOf(ManagedAgentException.class);
-        assertThatThrownBy(() -> journal.move(run, "running", START, calls::incrementAndGet)).isInstanceOf(ManagedAgentException.class);
+        assertThatThrownBy(() -> journal.move(current, "running", Map.of("executionId", "other", "hostId", "host", "bootId", "boot"),
+                calls::incrementAndGet)).isInstanceOf(ManagedAgentException.class);
         assertThat(current.generation()).isOne();
         var evidence = Map.<String, Object>of("actual", after, "proof", proof(current));
         assertThatThrownBy(() -> journal.move(current, "failed", evidence, calls::incrementAndGet)).isInstanceOf(ManagedAgentException.class);
@@ -208,6 +210,21 @@ class WorkspaceGitJournalTest {
         assertThatThrownBy(() -> journal.move(run, "failed", evidence, calls::incrementAndGet))
                 .isInstanceOf(ManagedAgentException.class);
         assertThat(replica().pending(1)).containsExactly(run);
+
+        var freshNd = journal.move(journal.admit("tenant", "actor", "third", "commit", HASH, HASH, INTENT, NONE),
+                "running", START, NONE);
+        var ndProof = new HashMap<>(proof(freshNd));
+        ndProof.remove("isolationId");
+        ndProof.put("kind", "notDispatched");
+        reject(409, () -> journal.move(freshNd, "failed",
+                Map.of("proof", ndProof, "actual", snapshot(HEAD)), calls::incrementAndGet));
+
+        var clone = journal.move(queuedJob("nd-clone"), "running", START, NONE);
+        var cloneProof = new HashMap<>(proof(clone));
+        cloneProof.remove("isolationId");
+        cloneProof.put("kind", "notDispatched");
+        reject(409, () -> journal.move(clone, "succeeded", Map.of("proof", cloneProof), calls::incrementAndGet));
+        assertThat(replica().get("tenant", "actor", clone.operationId()).state()).isEqualTo("running");
         assertThat(calls).hasValue(1);
     }
 
@@ -270,7 +287,9 @@ class WorkspaceGitJournalTest {
         var cancelling = journal.get("tenant", "actor", id);
         assertThatThrownBy(() -> journal.admit("tenant", "actor", "retry", "cloneRetry", id, HASH, retry,
                 calls::incrementAndGet)).isInstanceOf(ManagedAgentException.class);
-        assertThatThrownBy(() -> journal.move(run, "succeeded", Map.of("proof", proof(run), "published", true),
+        assertThatThrownBy(() -> journal.move(cancelling, "succeeded", Map.of("proof", proof(cancelling), "published", true),
+                calls::incrementAndGet)).isInstanceOf(ManagedAgentException.class);
+        assertThatThrownBy(() -> journal.move(cancelling, "cancelled", Map.of("proof", proof(cancelling), "published", true),
                 calls::incrementAndGet)).isInstanceOf(ManagedAgentException.class);
         journal.move(cancelling, "cancelled", Map.of("proof", proof(cancelling), "published", false), NONE);
         var next = journal.admit("tenant", "actor", "retry", "cloneRetry", id, HASH, retry, calls::incrementAndGet);
@@ -298,6 +317,211 @@ class WorkspaceGitJournalTest {
         assertThat(replica().get("tenant", "actor", job.operationId())).isEqualTo(blocked);
         assertThat(journal.pending(1)).isEmpty();
         assertThat(calls).hasValue(0);
+    }
+
+    private static void reject(int status, org.assertj.core.api.ThrowableAssert.ThrowingCallable action) {
+        assertThatThrownBy(action).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getStatus()).isEqualTo(status));
+    }
+
+    private static Map<String, Object> stageIntent(Object files) {
+        var intent = new HashMap<String, Object>(INTENT);
+        intent.remove("previewId");
+        intent.put("previewId", HASH);
+        intent.put("files", files);
+        return intent;
+    }
+
+    @Test
+    void validatesAllWriteShapesAgainstCanonicalPathsAndLocators() {
+        List<Map<String, Object>> locators = List.of(Map.of("sessionId", "session-1"),
+                Map.of("workspaceId", "ws-1", "cwdRelative", "."),
+                Map.of("workspaceId", "ws-1", "cwdRelative", "src/main"));
+        for (String operation : List.of("stage", "unstage", "commit", "createBranch", "switchBranch",
+                "addRemote", "setRemote", "removeRemote")) {
+            boolean files = operation.equals("stage") || operation.equals("unstage");
+            for (int li = 0; li < locators.size(); li++) {
+                var intent = new HashMap<String, Object>(INTENT);
+                intent.put("locator", locators.get(li));
+                if (files) {
+                    intent.put("files", List.of(Map.of("path", "src/a file.txt", "version", HASH)));
+                } else if (!operation.equals("commit")) {
+                    intent.remove("previewId");
+                    intent.put("refsVersion", HASH);
+                }
+                String key = "ok-" + operation + "-" + li;
+                var admitted = journal.admit("tenant", "actor", key, operation, HASH, HASH, intent, NONE);
+                assertThat(admitted.state()).isEqualTo("pending");
+            }
+        }
+
+        var base = stageIntent(List.of(Map.of("path", "ok.txt", "version", HASH)));
+        for (String badPath : List.of("../.git/config", ".git/hooks/pre-commit", "/etc/passwd", "C:x", "a\\b",
+                "x".repeat(1025), "", "sub/../ok.txt")) {
+            var intent = new HashMap<>(base);
+            intent.put("files", List.of(Map.of("path", badPath, "version", HASH)));
+            reject(400, () -> journal.admit("tenant", "actor", "bad", "stage", HASH, HASH, intent, NONE));
+        }
+        List<Map<String, Object>> badFiles = List.of(Map.<String, Object>of("path", "ok.txt"),
+                Map.<String, Object>of("path", "ok.txt", "version", HASH, "x", 1));
+        for (Map<String, Object> badFile : badFiles) {
+            var intent = new HashMap<>(base);
+            intent.put("files", List.of(badFile));
+            reject(400, () -> journal.admit("tenant", "actor", "bad", "stage", HASH, HASH, intent, NONE));
+        }
+        var emptyFiles = new HashMap<>(base);
+        emptyFiles.put("files", List.of());
+        reject(400, () -> journal.admit("tenant", "actor", "bad", "stage", HASH, HASH, emptyFiles, NONE));
+        var manyFiles = new HashMap<>(base);
+        manyFiles.put("files", java.util.Collections.nCopies(257, Map.of("path", "ok.txt", "version", HASH)));
+        reject(400, () -> journal.admit("tenant", "actor", "bad", "stage", HASH, HASH, manyFiles, NONE));
+
+        for (Object cwd : List.of("../../outside", "/abs", "a\\b", "", "./", "a/./b", "C:x", "x".repeat(1100))) {
+            var intent = new HashMap<>(INTENT);
+            intent.put("locator", Map.of("workspaceId", "ws-1", "cwdRelative", cwd));
+            reject(400, () -> journal.admit("tenant", "actor", "bad", "commit", HASH, HASH, intent, NONE));
+        }
+        List<Map<String, Object>> badLocators = List.of(Map.<String, Object>of(), Map.<String, Object>of("workspaceId", "ws-1"),
+                Map.<String, Object>of("sessionId", "s", "workspaceId", "w"),
+                Map.<String, Object>of("sessionId", "s", "x", "y", "z", "q"));
+        for (Map<String, Object> badLocator : badLocators) {
+            var intent = new HashMap<>(INTENT);
+            intent.put("locator", badLocator);
+            reject(400, () -> journal.admit("tenant", "actor", "bad", "commit", HASH, HASH, intent, NONE));
+        }
+        var wrongVersionKey = new HashMap<>(INTENT);
+        wrongVersionKey.put("refsVersion", HASH);
+        reject(400, () -> journal.admit("tenant", "actor", "bad", "commit", HASH, HASH, wrongVersionKey, NONE));
+        var commitWithFiles = stageIntent(List.of(Map.of("path", "ok.txt", "version", HASH)));
+        reject(400, () -> journal.admit("tenant", "actor", "bad", "commit", HASH, HASH, commitWithFiles, NONE));
+        reject(400, () -> journal.admit("tenant", "actor", "bad", "unknownOp", HASH, HASH, INTENT, NONE));
+    }
+
+    @Test
+    void separatesInvalidArgumentsFromStateAndReplayConflicts() {
+        reject(400, () -> journal.pending(0));
+        reject(400, () -> journal.pending(257));
+        reject(400, () -> journal.admit("tenant", "actor", "bad key", "commit", HASH, HASH, INTENT, NONE));
+        reject(400, () -> journal.admit("tenant", "actor", "req", "commit", HASH, "bad", INTENT, NONE));
+        reject(400, () -> journal.admit("tenant", "actor", "req", "commit", "bad target", HASH, INTENT, NONE));
+        var base = admit(journal, NONE);
+        reject(409, () -> journal.admit("tenant", "actor", "request", "commit", HASH, "c".repeat(64), INTENT, NONE));
+        reject(409, () -> journal.admit("tenant", "actor", "request", "stage", HASH, HASH, stageIntent(
+                List.of(Map.of("path", "ok.txt", "version", HASH))), NONE));
+        var run = running(base);
+        reject(409, () -> journal.move(base, "running", START, NONE));
+        var badProof = proof(run);
+        badProof.put("extra", "field");
+        reject(409, () -> journal.verifyStop(run, badProof));
+        reject(409, () -> journal.move(run, "succeeded", Map.of("proof", badProof, "published", true), NONE));
+    }
+
+    @Test
+    void pinsProgressSettlementAndProofShapeGuards() {
+        var run = running(admit(journal, NONE));
+        var calls = new AtomicInteger();
+        var otherStart = Map.<String, Object>of("executionId", "other-exec", "hostId", "host", "bootId", "boot");
+        reject(409, () -> journal.move(run, "running", otherStart, calls::incrementAndGet));
+        var before = snapshot(HEAD);
+        var after = snapshot(HASH);
+        var badHead = snapshot("c".repeat(40));
+        reject(409, () -> journal.move(run, "running", Map.of("before", badHead, "intended", after), NONE));
+        var planned = journal.move(run, "running", Map.of("before", before, "intended", after), NONE);
+        reject(409, () -> journal.move(planned, "running", Map.of("before", before, "intended", after), NONE));
+        reject(409, () -> journal.move(planned, "running", Map.of("isolationId", "other-group"), NONE));
+        reject(409, () -> journal.move(planned, "running", Map.of("percent", 5), NONE));
+
+        var failedProof = proof(planned);
+        var failed = journal.move(planned, "failed", Map.of("proof", failedProof, "actual", before), calls::incrementAndGet);
+        assertThat(failed.state()).isEqualTo("failed");
+        var planned2 = journal.move(running(admitOther("p2")), "running", Map.of("before", before, "intended", after), NONE);
+        reject(409, () -> journal.move(planned2, "succeeded", Map.of("proof", proof(planned2), "actual", before), NONE));
+        reject(409, () -> journal.move(planned2, "failed", Map.of("proof", proof(planned2), "actual", after), NONE));
+
+        var queuedJob = journal.admit("tenant", "actor", "qjob", "cloneStart", "scope", HASH, cloneIntent("q"), NONE);
+        var cancelled = journal.admit("tenant", "actor", "qcancel", "cloneCancel", queuedJob.operationId(), HASH,
+                Map.of("sourceJobId", queuedJob.operationId()),
+                () -> journal.move(queuedJob, "cancelled", Map.of(), NONE));
+        assertThat(cancelled).isNotNull();
+        var qAfter = journal.get("tenant", "actor", queuedJob.operationId());
+        assertThat(qAfter.state()).isEqualTo("cancelled");
+        assertThat(qAfter.generation()).isZero();
+
+        var job1 = running(journal.admit("tenant", "actor", "j1", "cloneStart", "scope", HASH, cloneIntent("k1"), NONE));
+        var jProgress = journal.move(job1, "running", Map.of("percent", 36), NONE);
+        for (Object percent : List.of(-1, 101, 36, 20)) {
+            reject(409, () -> journal.move(jProgress, "running", Map.of("percent", percent), NONE));
+        }
+        var jNext = journal.move(jProgress, "running", Map.of("percent", 40), NONE);
+        assertThat(((Map<?, ?>) jNext.data().get("evidence")).get("percent")).isEqualTo(40);
+
+        var nonDispatchedRunning = journal.move(queuedJob("nd-job"), "running", START, NONE);
+        var ndProof = proof(nonDispatchedRunning);
+        ndProof.remove("isolationId");
+        ndProof.put("kind", "notDispatched");
+        ndProof.put("extra", "field");
+        reject(409, () -> journal.verifyStop(nonDispatchedRunning, ndProof));
+        var rebootExtra = proof(nonDispatchedRunning);
+        rebootExtra.put("kind", "reboot");
+        rebootExtra.remove("isolationId");
+        rebootExtra.put("observedBootId", "next");
+        rebootExtra.put("extra", "field");
+        reject(409, () -> journal.verifyStop(nonDispatchedRunning, rebootExtra));
+    }
+
+    private Entry admitOther(String requestId) {
+        return journal.admit("tenant", "actor", requestId, "commit", HASH, HASH, INTENT, NONE);
+    }
+
+    private Entry queuedJob(String requestId) {
+        return journal.admit("tenant", "actor", requestId, "cloneStart", "scope", HASH, cloneIntent(requestId), NONE);
+    }
+
+    @Test
+    void pinsRetrySourceTypeTargetAndFreshIdentityGuards() {
+        var nonJob = admit(journal, NONE);
+        var calls = new AtomicInteger();
+        reject(409, () -> journal.admit("tenant", "actor", "c-nonjob", "cloneCancel", nonJob.operationId(), HASH,
+                Map.of("sourceJobId", nonJob.operationId()), () -> {
+                    throw new AssertionError("reserve must not run");
+                }));
+        var job = queuedJob("src-job");
+        reject(400, () -> journal.admit("tenant", "actor", "retry-mismatch", "cloneRetry", HASH, HASH,
+                Map.of("name", "test", "url", "https://github.com/org/repo", "receiptKey", "r2",
+                        "registrationId", "g2", "parentId", PARENT, "sourceJobId", job.operationId()), calls::incrementAndGet));
+
+        var failedJob = journal.move(journal.move(job, "running", START, NONE), "failed",
+                Map.of("proof", notDispatchedProof(job.operationId())), NONE);        assertThat(failedJob.state()).isEqualTo("failed");
+        var failedRetryIntent = cloneIntent("fresh-key");
+        failedRetryIntent.put("sourceJobId", failedJob.operationId());
+        var retried = journal.admit("tenant", "actor", "retry-from-failed", "cloneRetry", failedJob.operationId(), HASH,
+                failedRetryIntent, calls::incrementAndGet);
+        assertThat(retried.state()).isEqualTo("queued");
+        assertThat(calls).hasValue(1);
+
+        var source = running(journal.admit("tenant", "actor", "src2", "cloneStart", "scope", HASH, cloneIntent("orig"), NONE));
+        var cancelling = journal.move(source, "cancelling", Map.of(), NONE);
+        var cancelled = journal.move(cancelling, "cancelled", Map.of("proof", proof(cancelling), "published", false), NONE);
+        var reuseKey = new HashMap<>(cloneIntent("brand-new"));
+        reuseKey.put("sourceJobId", cancelled.operationId());
+        var origIntent = (Map<?, ?>) cancelled.data().get("intent");
+        reuseKey.put("receiptKey", origIntent.get("receiptKey"));
+        reject(409, () -> journal.admit("tenant", "actor", "reuse-key", "cloneRetry", cancelled.operationId(), HASH,
+                reuseKey, calls::incrementAndGet));
+        var reuseReg = new HashMap<>(cloneIntent("brand-new-2"));
+        reuseReg.put("sourceJobId", cancelled.operationId());
+        reuseReg.put("registrationId", origIntent.get("registrationId"));
+        reject(409, () -> journal.admit("tenant", "actor", "reuse-reg", "cloneRetry", cancelled.operationId(), HASH,
+                reuseReg, calls::incrementAndGet));
+        assertThat(calls).hasValue(1);
+    }
+
+    private static Map<String, Object> notDispatchedProof(String operationId) {
+        var proof = new HashMap<String, Object>(START);
+        proof.put("operationId", operationId);
+        proof.put("generation", 1);
+        proof.put("kind", "notDispatched");
+        return proof;
     }
 
     @Test

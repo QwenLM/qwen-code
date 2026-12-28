@@ -2,6 +2,8 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceException;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceRelativePath;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRef;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.fasterxml.jackson.core.JsonParser;
@@ -25,6 +27,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiPredicate;
+import java.util.regex.Pattern;
 
 /** Internal only: callers authorize before admission (including replay) and supply verified observations. */
 public final class WorkspaceGitJournal {
@@ -54,12 +57,20 @@ public final class WorkspaceGitJournal {
     private static final Set<String> WRITE = Set.of("stage", "unstage", "commit", "createBranch", "switchBranch",
             "addRemote", "setRemote", "removeRemote");
     private static final Set<String> SNAPSHOT = Set.of("head", "symbolicRef", "index", "files", "refs", "config");
-    private static final String HASH = "[a-f0-9]{64}";
-    private static final String OID = "[a-f0-9]{40}|[a-f0-9]{64}";
-    private static final String ID = "[a-zA-Z0-9_.:-]{1,256}";
+    private static final Pattern HASH = Pattern.compile("[a-f0-9]{64}");
+    private static final Pattern OID = Pattern.compile("[a-f0-9]{40}|[a-f0-9]{64}");
+    private static final Pattern ID = Pattern.compile("[a-zA-Z0-9_.:-]{1,256}");
+    private static final Pattern TENANT = Pattern.compile("\\S{1,36}");
+    private static final Pattern REQUEST_ID = Pattern.compile("[!-~]{1,128}");
+    private static final Pattern HEX32 = Pattern.compile("[a-f0-9]{32}");
+    private static final Pattern KIND = Pattern.compile("exited|reboot|notDispatched");
+    private static final Pattern NAME = Pattern.compile("[^\\p{Cntrl}]{1,128}");
+    private static final Pattern URL = Pattern.compile("https://github\\.com/[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*/[A-Za-z0-9_.-]+");
+    private static final Pattern DEVICE_UUID = Pattern.compile("[0-9a-f]{32}");
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
     private final BiPredicate<Entry, Map<String, Object>> stopVerifier;
+    // Per-replica cursor: one journal instance per replica owns this rotation.
     private long scanAfter;
     private long scanThrough;
 
@@ -73,15 +84,23 @@ public final class WorkspaceGitJournal {
 
     public Entry admit(String tenant, String actor, String requestId, String operation, String target,
             String digest, Map<String, Object> intent, Runnable reserve) {
-        require(tenant.matches("\\S{1,36}") && actor.matches("\\S{1,36}") && requestId.matches("[!-~]{1,128}")
-                && target.matches(ID) && digest.matches(HASH));
+        valid(tenant != null && TENANT.matcher(tenant).matches() && actor != null
+                && TENANT.matcher(actor).matches() && requestId != null && REQUEST_ID.matcher(requestId).matches()
+                && target != null && ID.matcher(target).matches() && digest != null && HASH.matcher(digest).matches());
         boolean retry = "cloneRetry".equals(operation);
         boolean cancel = "cloneCancel".equals(operation);
         boolean write = WRITE.contains(operation);
         String initial = write ? "pending" : cancel ? "succeeded" : "queued";
         validateIntent(operation, intent);
-        String source = retry || cancel ? field(intent, "sourceJobId", "[a-f0-9]{32}") : null;
-        require(source == null || source.equals(target));
+        final String source;
+        if (retry || cancel) {
+            Object raw = intent.get("sourceJobId");
+            valid(raw instanceof String text && HEX32.matcher(text).matches());
+            source = (String) raw;
+        } else {
+            source = null;
+        }
+        valid(source == null || source.equals(target));
         String data = encode(Map.of("intent", intent, "evidence", Map.of()));
         String id = UUID.randomUUID().toString().replace("-", "");
         return transaction.execute(status -> {
@@ -117,7 +136,7 @@ public final class WorkspaceGitJournal {
     }
 
     public synchronized List<Entry> pending(int limit) {
-        require(limit > 0 && limit <= 256);
+        valid(limit > 0 && limit <= 256);
         // A fixed high-water mark lets every replica wrap even under continuous admission.
         if (scanAfter == 0) {
             scanThrough = jdbc.queryForObject("SELECT COALESCE(MAX(id), 0) FROM ma_workspace_git_journal", Long.class);
@@ -253,7 +272,7 @@ public final class WorkspaceGitJournal {
                 && proof.get("generation") instanceof Integer generation && generation == current.generation()
                 && facts.get("executionId").equals(proof.get("executionId"))
                 && facts.get("hostId").equals(proof.get("hostId")) && facts.get("bootId").equals(proof.get("bootId")));
-        String kind = field(proof, "kind", "exited|reboot|notDispatched");
+        String kind = field(proof, "kind", KIND);
         if ("exited".equals(kind)) {
             require(proof.size() == 7 && field(proof, "isolationId", ID).equals(facts.get("isolationId")));
         } else if ("reboot".equals(kind)) {
@@ -269,17 +288,27 @@ public final class WorkspaceGitJournal {
     }
 
     private static void validateIntent(String operation, Map<String, Object> intent) {
+        try {
+            validateIntentShape(operation, intent);
+        } catch (ManagedAgentException | IllegalArgumentException | WorkspaceException error) {
+            throw WorkspaceGitProtocol.invalid();
+        }
+    }
+
+    private static void validateIntentShape(String operation, Map<String, Object> intent) {
         if ("cloneCancel".equals(operation)) {
             require(intent.keySet().equals(Set.of("sourceJobId")));
         } else if (isJob(operation)) {
             require(intent.size() == ("cloneStart".equals(operation) ? 5 : 6));
-            field(intent, "name", "[^\\p{Cntrl}]{1,128}");
-            field(intent, "url", "https://github\\.com/[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*/[A-Za-z0-9_.-]+");
+            field(intent, "name", NAME);
+            field(intent, "url", URL);
             field(intent, "receiptKey", ID);
             field(intent, "registrationId", ID);
             physicalRef(intent.get("parentId"));
         } else {
-            require(WRITE.contains(operation));
+            if (!WRITE.contains(operation)) {
+                throw new IllegalArgumentException();
+            }
             for (String key : List.of("physicalId", "commonId", "worktreeId")) {
                 physicalRef(intent.get(key));
             }
@@ -290,7 +319,10 @@ public final class WorkspaceGitJournal {
             } else {
                 require(locator.size() == 2);
                 field(locator, "workspaceId", ID);
-                field(locator, "cwdRelative", "[^\\p{Cntrl}]{0,4096}");
+                Object cwd = locator.get("cwdRelative");
+                if (!(cwd instanceof String text) || !cwd.equals(WorkspaceRelativePath.normalize(text))) {
+                    throw new IllegalArgumentException();
+                }
             }
             boolean files = "stage".equals(operation) || "unstage".equals(operation);
             field(intent, files || "commit".equals(operation) ? "previewId" : "refsVersion", HASH);
@@ -300,7 +332,9 @@ public final class WorkspaceGitJournal {
                 for (Object item : (List<?>) intent.get("files")) {
                     var file = object(item);
                     require(file.size() == 2);
-                    field(file, "path", "[^\\p{Cntrl}]{1,4096}");
+                    if (!WorkspaceGitProtocol.path(file.get("path"))) {
+                        throw new IllegalArgumentException();
+                    }
                     field(file, "version", HASH);
                 }
             }
@@ -308,18 +342,20 @@ public final class WorkspaceGitJournal {
     }
 
     private static void physicalRef(Object value) {
-        require(value instanceof String text && text.length() <= ManagedIdentityRefs.PHYSICAL_REF_BYTES);
         try {
-            var parts = ManagedIdentityRef.decode(((String) value).getBytes(StandardCharsets.UTF_8));
-            require(parts.size() == 5 && !parts.contains(null) && parts.get(1).matches(HASH));
+            if (!(value instanceof String text) || text.length() > ManagedIdentityRefs.PHYSICAL_REF_BYTES) {
+                throw new IllegalArgumentException();
+            }
+            var parts = ManagedIdentityRef.decode(text.getBytes(StandardCharsets.UTF_8));
+            require(parts.size() == 5 && !parts.contains(null) && HASH.matcher(parts.get(1)).matches());
             String device = parts.get(2);
-            require("local-storage/2".equals(parts.getFirst()) && device.matches("[0-9a-f]{32}")
+            require("local-storage/2".equals(parts.getFirst()) && DEVICE_UUID.matcher(device).matches()
                     || "local-storage/1".equals(parts.getFirst()) && unsigned(device));
             require(unsigned(parts.get(3)));
             Instant birth = Instant.parse(parts.get(4));
             require(birth.isAfter(Instant.EPOCH) && birth.toString().equals(parts.get(4)));
-        } catch (IllegalArgumentException | DateTimeParseException invalid) {
-            throw conflict();
+        } catch (IllegalArgumentException | DateTimeParseException | ManagedAgentException invalid) {
+            throw WorkspaceGitProtocol.invalid();
         }
     }
 
@@ -327,8 +363,8 @@ public final class WorkspaceGitJournal {
         return Long.toUnsignedString(Long.parseUnsignedLong(value)).equals(value);
     }
 
-    private static String field(Map<?, ?> values, String key, String pattern) {
-        require(values.get(key) instanceof String text && text.matches(pattern));
+    private static String field(Map<?, ?> values, String key, Pattern pattern) {
+        require(values.get(key) instanceof String text && pattern.matcher(text).matches());
         return (String) values.get(key);
     }
 
@@ -351,6 +387,12 @@ public final class WorkspaceGitJournal {
             return JSON.readValue(encoded, new TypeReference<>() { });
         } catch (IOException failure) {
             throw conflict();
+        }
+    }
+
+    private static void valid(boolean condition) {
+        if (!condition) {
+            throw WorkspaceGitProtocol.invalid();
         }
     }
 
