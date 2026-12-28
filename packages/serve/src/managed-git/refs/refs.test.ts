@@ -104,6 +104,28 @@ it.each(['createBranch', 'addRemote', 'setRemote', 'removeRemote'] as const)(
   },
   15000,
 );
+it('reserves both the loose ref and reflog before creating a branch', async () => {
+  const input = {
+    operation: 'createBranch' as const,
+    name: 'topic',
+    ...(await guard()),
+  };
+  const metadataEntries = new Set(['refs/heads', 'logs/refs/heads']);
+  while (metadataEntries.size < 19_998)
+    metadataEntries.add(String(metadataEntries.size));
+  const context = { ...ctx(), metadataEntries };
+  const observe = (phase: string) => plan(context, { phase, input });
+  const prepared = await observe('prepare');
+  if (prepared.operation !== 'prepare') throw new Error();
+  metadataEntries.add('one-too-many');
+  await expect(observe('prepare')).rejects.toMatchObject({ status: 503 });
+  await expect(run(context, input)).rejects.toMatchObject({ status: 503 });
+  expect(git('branch', '--list', 'topic')).toBe('');
+  expect(await observe('actual')).toMatchObject({
+    data: { actual: prepared.data.before },
+  });
+});
+
 it('refuses a branch that would resolve an unlisted symbolic tag', async () => {
   const input = {
     operation: 'createBranch' as const,
