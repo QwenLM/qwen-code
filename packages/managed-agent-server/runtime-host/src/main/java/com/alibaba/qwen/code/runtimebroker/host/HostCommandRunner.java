@@ -13,6 +13,9 @@ import java.util.concurrent.TimeUnit;
 public final class HostCommandRunner {
     private static final int RECORD_LIMIT = 64 * 1024;
 
+    // Default cap for listVerified callers without an explicit budget; WorkspaceGitHubListCache clamps to remaining request time.
+    static final Duration GITHUB_LIST_TIMEOUT = Duration.ofSeconds(26);
+
     private static final Set<String> PREVIEW_NETWORK_KEYS = Set.of(
             "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH",
             "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy");
@@ -38,6 +41,12 @@ public final class HostCommandRunner {
 
     static Result runGitHubPreview(List<String> command, byte[] input) {
         return run(command, input, Duration.ofSeconds(15), true, WorkspaceFileProcess.MAX_GITHUB_RESPONSE_BYTES,
+                Mode.GITHUB_PREVIEW);
+    }
+
+    static Result runGitHubList(List<String> command, byte[] input, Duration timeout) {
+        Duration budget = timeout != null ? timeout : GITHUB_LIST_TIMEOUT;
+        return run(command, input, budget, true, WorkspaceFileProcess.MAX_GITHUB_RESPONSE_BYTES,
                 Mode.GITHUB_PREVIEW);
     }
 

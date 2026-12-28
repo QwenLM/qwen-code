@@ -230,13 +230,12 @@ it('does not reapply a late check from another workspace', async () => {
     }),
   );
   fireEvent.click(button);
-  fetch.mockResolvedValueOnce(
-    Response.json({ ...page, previewId: 'second', rows: [] }),
-  );
+  fetch.mockResolvedValueOnce(Response.json({ ...page, rows: [row] }));
   switchWorkspace();
-  await screen.findByText('No matching PRs');
+  await screen.findByRole('link');
   await act(async () => finish(Response.json(checks)));
-  expect(screen.queryByRole('link')).toBeNull();
+  expect(screen.getByRole('link')).toBeTruthy();
+  expect(screen.getByText('Load CI')).toBeTruthy();
   expect(screen.queryByRole('alert')).toBeNull();
 });
 it.each([
@@ -374,4 +373,24 @@ it('does not extend the preview deadline when checks arrive', async () => {
   await act(async () => vi.advanceTimersByTimeAsync(1));
   expect(screen.queryByRole('link')).toBeNull();
   expect(screen.getByRole('alert').textContent).toMatch(/expired/);
+});
+it('shows temporarily unavailable text when initial summary list rejects', async () => {
+  const rejection = {
+    then: (_r: unknown, reject: (e: Error) => void) =>
+      reject(new Error('down')),
+  };
+  mount(rejection);
+  expect(await screen.findByText('CI temporarily unavailable')).toBeTruthy();
+  expect(screen.queryByText(/A local workspace/)).toBeNull();
+});
+it('shows temporarily unavailable text on the initial 30 s summary timeout', async () => {
+  vi.useFakeTimers();
+  mount(new Promise(() => {}));
+  await act(async () => vi.advanceTimersByTimeAsync(30000));
+  expect(screen.getByRole('alert').textContent).toContain(
+    'CI temporarily unavailable',
+  );
+  expect(screen.getByRole('alert').textContent).not.toMatch(
+    /A local workspace/,
+  );
 });

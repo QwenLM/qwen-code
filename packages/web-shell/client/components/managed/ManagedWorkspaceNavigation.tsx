@@ -99,6 +99,7 @@ export function ManagedWorkspaceNavigation({
     workspaceLabel: string,
     cwdRelative?: string,
     previewTrigger?: HTMLButtonElement,
+    githubPrListCache?: boolean,
   ) => void;
   renderSessionActions?: (session: ManagedAgentSessionSummary) => ReactNode;
 }) {
@@ -110,17 +111,28 @@ export function ManagedWorkspaceNavigation({
   const [loading, setLoading] = useState(true);
   const [supported, setSupported] = useState(false);
   const [artifactLibrary, setArtifactLibrary] = useState(false);
-  const [previewScope, setPreviewScope] = useState<{
+  const [prScope, setPrScope] = useState<{
     provider: ManagedAgentProvider;
     clientId: string;
+    preview: boolean;
+    cache: boolean;
   }>();
+  const currentScope =
+    prScope?.provider === provider && prScope.clientId === clientId
+      ? prScope
+      : undefined;
   const canPreview =
-    previewScope?.provider === provider &&
-    previewScope.clientId === clientId &&
-    Boolean(provider.githubPrs?.preview);
+    currentScope?.preview === true && Boolean(provider.githubPrs?.preview);
+  const canCache = currentScope?.cache === true;
   useLayoutEffect(
-    () => (canPreview ? onInvalidatePrPreview : undefined),
-    [canPreview, onInvalidatePrPreview, workspaceFilterId, workspaces],
+    () => (canPreview || canCache ? onInvalidatePrPreview : undefined),
+    [
+      canPreview,
+      canCache,
+      onInvalidatePrPreview,
+      workspaceFilterId,
+      workspaces,
+    ],
   );
   const [error, setError] = useState<string>();
   const [externalRevision, setExternalRevision] = useState(0);
@@ -142,7 +154,7 @@ export function ManagedWorkspaceNavigation({
     setLoading(true);
     setError(undefined);
     setNextCursor(undefined);
-    setPreviewScope(undefined);
+    setPrScope(undefined);
     void binding.list({ clientId, limit: 50, signal: abort.signal }).then(
       (page) => {
         if (abort.signal.aborted) return;
@@ -157,11 +169,12 @@ export function ManagedWorkspaceNavigation({
         setNextCursor(page.nextCursor);
         setSupported(page.supported);
         setArtifactLibrary(page.artifactLibrary === true);
-        setPreviewScope(
-          page.supported && page.githubPrCiPreview === true
-            ? { provider, clientId }
-            : undefined,
-        );
+        setPrScope({
+          provider,
+          clientId,
+          preview: page.supported && page.githubPrCiPreview === true,
+          cache: page.supported && page.githubPrListCache === true,
+        });
         setLoading(false);
       },
       (failure: unknown) => {
@@ -201,14 +214,15 @@ export function ManagedWorkspaceNavigation({
       setNextCursor(page.nextCursor);
       setSupported(page.supported);
       setArtifactLibrary(page.artifactLibrary === true);
-      setPreviewScope(
-        page.supported && page.githubPrCiPreview === true
-          ? { provider, clientId }
-          : undefined,
-      );
+      setPrScope({
+        provider,
+        clientId,
+        preview: page.supported && page.githubPrCiPreview === true,
+        cache: page.supported && page.githubPrListCache === true,
+      });
     } catch (failure) {
       if (!abort.signal.aborted) {
-        setPreviewScope(undefined);
+        setPrScope(undefined);
         setError(failure instanceof Error ? failure.message : String(failure));
       }
     } finally {
@@ -296,7 +310,14 @@ export function ManagedWorkspaceNavigation({
             onSelectSession={onSelectSession}
             onOpenArtifactLibrary={onOpenArtifactLibrary}
             onOpenGit={group.workspace ? onOpenGit : undefined}
-            onOpenGitHubPrs={provider.githubPrs ? onOpenGitHubPrs : undefined}
+            onOpenGitHubPrs={
+              !provider.githubPrs
+                ? undefined
+                : canCache && group.workspace && onOpenGitHubPrs
+                  ? (id, name, cwd, trigger) =>
+                      onOpenGitHubPrs(id, name, cwd, trigger, true)
+                  : onOpenGitHubPrs
+            }
             renderSessionActions={renderSessionActions}
           />
         );

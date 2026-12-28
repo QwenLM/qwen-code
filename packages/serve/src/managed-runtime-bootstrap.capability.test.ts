@@ -83,7 +83,9 @@ describe('managed runtime bootstrap bundled capabilities', () => {
         workspaceGit: 1,
         workspaceGitHubCiPreview: 1,
         workspaceFileSave: 1,
-        ...(enabled ? { workspaceGitHubListIdentity: 1 } : {}),
+        ...(enabled
+          ? { workspaceGitHubListIdentity: 1, workspaceGitHubListCache: 1 }
+          : {}),
       });
     }
   });

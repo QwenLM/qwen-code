@@ -2195,6 +2195,50 @@ Local focused tests, macOS developer receipts and the existing Linux static-exte
 gate below establish different boundaries. Complete package Linux/SSH cleanup,
 fault injection and real-provider qualification remain separate acceptance gates.
 
+### Platform packages
+
+A deployment can add its own packages to every new Session, for example the Hooks and
+MCP servers of the platform that embeds Managed Agent. Set
+`QWEN_MANAGED_AGENT_PLATFORM_PACKAGES_FILE` to a JSON file:
+
+```json
+{
+  "packages": [
+    {
+      "id": "guard",
+      "revision": "3",
+      "archive": "guard-3.tar.gz",
+      "target": { "platform": "linux", "arch": "any" },
+      "settings": "/run/secrets/guard.json"
+    }
+  ]
+}
+```
+
+- `archive` is an original extension ZIP or tar.gz. `settings` is optional and names a
+  JSON object of string values, such as credentials from a Secret. Relative paths start
+  at the directory of the list.
+- The server reads the list, the archives and the settings at startup. An invalid list
+  stops startup. A change needs a restart, and changed archive bytes need a new
+  `revision`. It reaches new Sessions only.
+- The caller needs no right to manage extensions and cannot leave the packages out. The
+  deployment needs extension packages (`qwen.managed-agent.extensions.enabled`), extension
+  execution and a Hosted Harness that advertises `managed-package-preparation/1`.
+  `self-service-enabled` is not needed. Settings are stored encrypted with the Runtime
+  credential key.
+- A Session without a Workspace, or whose tool profile cannot run extensions, is refused
+  with `platform_packages_unsupported`. When a package cannot be installed, the Session
+  is refused with `platform_package_unavailable` and the server log names the package. A
+  later change that drops or replaces a package is refused with
+  `platform_package_required`.
+- Child agents are off in these Sessions, because some children start without their
+  parent's packages and would run tools without its Hooks.
+- Skill grants and MCP `trust: true` need the source ID `platform-packages` in the
+  matching `*-allowed-sources` list.
+
+An embedding application can supply the list itself with a
+`ManagedPlatformPackageSource` bean, which replaces the file.
+
 ## Managed-only Skill and MCP installation
 
 Set `qwen.managed-agent.extensions.self-service-enabled=true` to allow authorized Workspace operators in the extension deployment allowlist to upload ZIP/tar.gz Skill or extension archives and author ordinary stdio, Streamable HTTP and SSE MCP connections without a local daemon. The Hosted Harness must advertise `managed-package-preparation/1`; pool preparation uses an accepting capable member without creating Session placement. Both the uploader and Session query expose permission and apply eligibility, and the server rechecks them.

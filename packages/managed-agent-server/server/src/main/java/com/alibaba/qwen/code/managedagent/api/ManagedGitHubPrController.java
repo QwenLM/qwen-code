@@ -79,15 +79,6 @@ public class ManagedGitHubPrController {
     public record RefreshRequest(String sessionId) {
     }
 
-    public record ListWorkspacePrsRequest(
-            String workspaceId,
-            String cwdRelative,
-            String state,
-            String author,
-            String search,
-            Integer limit) {
-    }
-
     public record ResolveWorkspacePrRequest(
             String workspaceId,
             String cwdRelative,
@@ -201,16 +192,10 @@ public class ManagedGitHubPrController {
     }
 
     @PostMapping(WEB_SHELL_BASE + "/workspaces/github/prs/list")
-    public Map<String, Object> listWorkspacePrs(TenantContext tenant, @RequestBody ListWorkspacePrsRequest request) {
-        return service.listWorkspacePrs(
-                tenant.tenantId(),
-                tenant.requireActorId(),
-                request.workspaceId(),
-                request.cwdRelative(),
-                request.state(),
-                request.author(),
-                request.search(),
-                request.limit());
+    public Map<String, Object> listWorkspacePrs(TenantContext tenant, @RequestBody Map<String, Object> request,
+            HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        return service.listWorkspacePrs(tenant.tenantId(), tenant.requireActorId(), request);
     }
 
     @PostMapping(WEB_SHELL_BASE + "/workspaces/github/prs/resolve")

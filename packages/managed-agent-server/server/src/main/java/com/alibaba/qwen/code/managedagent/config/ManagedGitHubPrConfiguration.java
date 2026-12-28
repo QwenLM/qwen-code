@@ -56,6 +56,7 @@ public class ManagedGitHubPrConfiguration {
             ObjectProvider<WorkspaceGitHubExecutor> executorProvider,
             ObjectProvider<ManagedSessionStore> internalSessionsProvider,
             ManagedAgentProperties properties,
+            @Value("${QWEN_MANAGED_GITHUB_PR_LIST_CACHE:false}") boolean listCache,
             @Qualifier("managedAgentObjectMapper") ObjectMapper json) {
         return new ManagedGitHubPrService(
                 sessions,
@@ -65,6 +66,6 @@ public class ManagedGitHubPrConfiguration {
                 executorProvider.getIfAvailable(),
                 internalSessionsProvider.getIfAvailable(),
                 properties,
-                json);
+                json, listCache);
     }
 }

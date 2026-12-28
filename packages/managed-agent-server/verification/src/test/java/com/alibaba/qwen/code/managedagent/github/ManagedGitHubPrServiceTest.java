@@ -110,7 +110,7 @@ class ManagedGitHubPrServiceTest {
         executor = mock(WorkspaceGitHubExecutor.class);
         properties = new ManagedAgentProperties();
         service = new ManagedGitHubPrService(
-                sessions, workspaces, prStore, credentialStore, executor, internalSessions, properties, json);
+                sessions, workspaces, prStore, credentialStore, executor, internalSessions, properties, json, true);
 
         jdbc.update(
                 "INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id,"
@@ -190,6 +190,37 @@ class ManagedGitHubPrServiceTest {
                     assertThat(ex.getCode()).isEqualTo("github_credential_required");
                 });
         verifyNoInteractions(executor);
+    }
+
+    @Test
+    void validatesNegotiationBeforeNormalizingDefaultsAndKeepsLegacyReadsLive() {
+        for (var extra : List.of(Map.of("cacheMode", "revalidate"), Map.of("cacheMode", "unknown"),
+                Map.of("refresh", true), Map.of("cacheMode", "prefer", "ifEntryId", "x"),
+                Map.of("cacheMode", "revalidate", "ifEntryId", "x", "refresh", true),
+                Map.of("cacheMode", "prefer", "limit", 30.1), Map.of("cacheMode", "prefer", "author", ""),
+                Map.of("cacheMode", "prefer", "search", "-x"), Map.of("cacheMode", "prefer", "refresh", "true"))) {
+            var request = new java.util.HashMap<String, Object>(extra);
+            request.put("workspaceId", WORKSPACE);
+            assertThatThrownBy(() -> service.listWorkspacePrs(TENANT, ACTOR, request))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(400));
+        }
+        verifyNoInteractions(executor);
+        var ok = Map.<String, Object>of("kind", "ok");
+        when(executor.list(eq(TENANT), eq(ACTOR), any(), any(), eq(true), eq(30), any(), any())).thenReturn(ok);
+        for (var query : List.of(Map.of("workspaceId", WORKSPACE, "cacheMode", "prefer"),
+                Map.of("workspaceId", WORKSPACE, "cacheMode", "prefer", "state", "open", "limit", 30))) {
+            assertThat(service.listWorkspacePrs(TENANT, ACTOR, new java.util.HashMap<>(query))).isSameAs(ok);
+        }
+        var nullable = new java.util.HashMap<String, Object>(Map.of("workspaceId", WORKSPACE, "cacheMode", "prefer"));
+        nullable.put("state", null);
+        nullable.put("limit", null);
+        nullable.put("cwdRelative", null);
+        nullable.put("author", null);
+        nullable.put("search", null);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR, nullable)).isSameAs(ok);
+        properties.getRuntimeBroker().setLocalGithubAuthEnabled(true);
+        when(executor.execute(eq(TENANT), eq(ACTOR), eq(null), eq(WORKSPACE), eq("."), any())).thenReturn(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR, Map.of("workspaceId", WORKSPACE))).isSameAs(ok);
     }
 
     @Test

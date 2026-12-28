@@ -23,7 +23,7 @@ vi.mock('./managed-workspace-github-preview.js', async (importOriginal) => {
     >();
   return {
     ...original,
-    fetchManagedGitHubPreview: vi.fn(async () => {
+    fetchManagedGitHubGraphQL: vi.fn(async () => {
       hooks.duringFetch?.();
       return { kind: 'preview', rows: [], hasMore: false };
     }),

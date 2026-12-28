@@ -161,7 +161,7 @@ function PreviewBody({
     let timer: ReturnType<typeof setTimeout>;
     let nextDeadline: number;
     let nextMessage: 'managed.prPreviewError' | 'managed.prPreviewUnavailable' =
-      'managed.prPreviewError';
+      'managed.prPreviewUnavailable';
     const elapsed = () =>
       Math.max(performance.now() - start, Date.now() - wall);
     const clear = (
@@ -223,8 +223,14 @@ function PreviewBody({
       schedule(deadline);
       return true;
     };
-    const fail = () => {
-      if (!abort.signal.aborted) clear();
+    const fail = (err: unknown) => {
+      if (!abort.signal.aborted)
+        clear(
+          false,
+          (err as { status?: unknown })?.status === 409
+            ? 'managed.prPreviewError'
+            : 'managed.prPreviewUnavailable',
+        );
     };
     setData(undefined);
     setError(undefined);
@@ -233,7 +239,7 @@ function PreviewBody({
     setTimes({});
     document.addEventListener('visibilitychange', visibility);
     window.addEventListener('focus', visibility);
-    schedule(30_000);
+    schedule(30_000, 'managed.prPreviewUnavailable');
     void api
       .list(request, abort.signal)
       .then((page) => {

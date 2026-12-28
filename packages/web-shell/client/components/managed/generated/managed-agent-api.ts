@@ -2917,6 +2917,11 @@ export interface components {
                 /** @description Trusted single-user local deployment can browse and import existing host directories without a pre-registered Workspace. Missing or false means unsupported. */
                 localDirectoryImport?: boolean;
                 /**
+                 * @description Explicitly negotiated full GitHub PR list caching. Absent when disabled.
+                 * @enum {integer}
+                 */
+                githubPrListCache?: 1;
+                /**
                  * @description Explicit read-only GitHub PR preview. Omitted when unavailable.
                  * @enum {integer}
                  */
@@ -3723,6 +3728,15 @@ export interface components {
             prs: components["schemas"]["WebShellSessionPr"][];
         };
         WebShellWorkspaceGitHubPrListRequest: {
+            /**
+             * @description Only when githubPrListCache is 1. Omit for legacy live reads.
+             * @enum {string}
+             */
+            cacheMode?: "prefer" | "revalidate";
+            /** @description Manual refresh with prefer bypasses freshness, not authorization. */
+            refresh?: boolean;
+            /** @description Displayed version. Required for revalidate; optional for manual refresh. */
+            ifEntryId?: string;
             workspaceId: string;
             cwdRelative?: string | null;
             /** @enum {string|null} */
@@ -3759,7 +3773,16 @@ export interface components {
             host?: string | null;
             localGhFallbackEnabled: boolean;
         };
+        /** @description Negotiated ok responses carry cacheState and fetchedAt. Only reusable versions carry entryId and remainingMs. A revalidationTimeout is not a list and authorizes retention only for the matching retainEntryId until the original deadline. */
         WebShellWorkspaceGitHubPrListResponse: {
+            /** @enum {string} */
+            cacheState?: "fresh" | "stale" | "live";
+            /** Format: int64 */
+            fetchedAt?: number;
+            entryId?: string;
+            retainEntryId?: string;
+            remainingMs?: number;
+            retryAfterMs?: number;
             protocolVersion?: number;
             kind: string;
             pullRequests?: {
@@ -7885,6 +7908,15 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            /** @description Negotiated list worker failed or returned invalid data (`workspace_github_unavailable` is returned with status 502 on the negotiated cache path). */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             503: components["responses"]["Unavailable"];
         };
     };

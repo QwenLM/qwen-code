@@ -27,6 +27,17 @@ class WorkspaceFileProcessTest {
     Path temp;
 
     @Test
+    void githubListChildUsesProvidedTimeout() {
+        var quick = HostCommandRunner.runGitHubList(List.of(nodePath(), "-e", "process.stdout.write('{}')"),
+                new byte[0], Duration.ofSeconds(5));
+        assertThat(quick.exitCode()).isZero();
+        long start = System.nanoTime();
+        assertThatThrownBy(() -> HostCommandRunner.runGitHubList(List.of(nodePath(), "-e", "setTimeout(() => {}, 5000)"),
+                new byte[0], Duration.ofMillis(300))).isInstanceOf(RuntimeBrokerException.class);
+        assertThat(Duration.ofNanos(System.nanoTime() - start).toMillis()).isLessThan(3_000L);
+    }
+
+    @Test
     void boundsLocalGitAndRejectsLegacyWorkers() throws Exception {
         Path entry = temp.resolve("git.mjs");
         var process = new WorkspaceFileProcess();
@@ -290,6 +301,13 @@ class WorkspaceFileProcessTest {
         Files.writeString(entry, script.replace("workspaceGitHub:1", "workspaceGitHubCiPreview:1"));
         assertThat(process.supportsGitHubPreview(node, entry.toString())).isTrue();
         assertThat(WorkspaceFileProcess.github(node, entry.toString(), request)).containsKey("github");
+        var list = Map.<String, Object>of("github", Map.of("protocolVersion", 1, "operation", "listVerified"));
+        assertThat(process.supportsGitHubListCache(node, entry.toString())).isFalse();
+        assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), list))
+                .isInstanceOf(RuntimeBrokerException.class);
+        Files.writeString(entry, script.replace("workspaceGitHub:1", "workspaceGitHubListCache:1"));
+        assertThat(process.supportsGitHubListCache(node, entry.toString())).isTrue();
+        assertThat(WorkspaceFileProcess.github(node, entry.toString(), list)).containsKey("github");
         Files.writeString(entry, script);
         assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), request))
                 .isInstanceOf(RuntimeBrokerException.class);

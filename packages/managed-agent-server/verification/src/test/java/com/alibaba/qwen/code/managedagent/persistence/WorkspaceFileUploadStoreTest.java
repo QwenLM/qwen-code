@@ -868,7 +868,7 @@ class WorkspaceFileUploadStoreTest {
         String sha = "a".repeat(40);
         var row = Map.of("number", 3, "headSha", sha, "title", "title", "url", "https://github.com/org/repo/pull/3",
                 "isDraft", false, "author", "user", "updatedAt", 1L, "ci", Map.of("state", "unconfirmed"));
-        when(local.readGitHub(anyString(), anyString(), any())).thenAnswer(call -> {
+        when(local.readGitHub(anyString(), anyString(), any(), any())).thenAnswer(call -> {
             calls.incrementAndGet();
             Map<String, Object> envelope = call.getArgument(2);
             var op = ((Map<?, ?>) envelope.get("github")).get("operation");
@@ -908,7 +908,7 @@ class WorkspaceFileUploadStoreTest {
         var entered = new CountDownLatch(2);
         var release = new CountDownLatch(1);
         var calls = new AtomicInteger();
-        when(local.readGitHub(anyString(), anyString(), any())).thenAnswer(call -> {
+        when(local.readGitHub(anyString(), anyString(), any(), any())).thenAnswer(call -> {
             Map<String, Object> envelope = call.getArgument(2);
             assertThat(((Map<?, ?>) envelope.get("github")).get("operation")).isEqualTo("listIdentity");
             if (calls.incrementAndGet() <= 2) {
@@ -949,7 +949,7 @@ class WorkspaceFileUploadStoreTest {
         files.configureLocalFiles(local);
         var reply = new LinkedHashMap<String, Object>();
         String key = "a".repeat(64);
-        org.mockito.Mockito.when(local.readGitHub(anyString(), anyString(), any())).thenAnswer(call -> {
+        org.mockito.Mockito.when(local.readGitHub(anyString(), anyString(), any(), any())).thenAnswer(call -> {
             Map<String, Object> envelope = call.getArgument(2);
             Map<?, ?> github = (Map<?, ?>) envelope.get("github");
             return Map.of("github", "listIdentity".equals(github.get("operation"))
@@ -995,7 +995,7 @@ class WorkspaceFileUploadStoreTest {
         files.configureLocalFiles(local);
         var calls = new AtomicInteger();
         var change = new AtomicInteger();
-        org.mockito.Mockito.when(local.readGitHub(anyString(), anyString(), any())).thenAnswer(call -> {
+        org.mockito.Mockito.when(local.readGitHub(anyString(), anyString(), any(), any())).thenAnswer(call -> {
             Map<String, Object> envelope = call.getArgument(2);
             Map<?, ?> github = (Map<?, ?>) envelope.get("github");
             if (calls.incrementAndGet() % 3 != 2) {

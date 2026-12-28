@@ -1012,6 +1012,7 @@ export interface ManagedAgentProvider {
       canImportLocalDirectory?: boolean;
       supportsApprovalModeSelection?: boolean;
       githubPrCiPreview?: boolean;
+      githubPrListCache?: boolean;
       artifactLibrary?: boolean;
     }>;
     get(
@@ -1127,9 +1128,19 @@ export interface ManagedAgentProvider {
     ): Promise<{ sessionId: string; prs: DaemonSessionPrInfo[] }>;
     listWorkspacePrs(
       workspaceId: string,
-      query?: DaemonGitHubPullRequestsQuery,
+      query?: DaemonGitHubPullRequestsQuery & {
+        cacheMode?: 'prefer' | 'revalidate';
+        ifEntryId?: string;
+      },
       cwdRelative?: string,
-    ): Promise<DaemonGitHubPullRequestList>;
+    ): Promise<
+      DaemonGitHubPullRequestList & {
+        cacheState?: 'live' | 'fresh' | 'stale';
+        entryId?: string;
+        remainingMs?: number;
+        retryAfterMs?: number;
+      }
+    >;
     listWorkspacePrFiles(
       workspaceId: string,
       prNumber: number,
