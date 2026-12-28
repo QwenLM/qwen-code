@@ -171,6 +171,26 @@ it('reports single-pass counts for a successful non-atomic Managed restore', asy
   ).toEqual(await fs.readFile(path.join(source, 'database/managed.mv.db')));
 });
 
+it.runIf(process.platform === 'linux')(
+  'publishes a Managed restore atomically without staging leftovers',
+  async () => {
+    const source = path.join(root, 'source');
+    await seedManaged(source);
+    const publication = await restoreBackup(target, {
+      managed: () => exportManagedBackupStream(source),
+    });
+    expect(publication).toBe('atomic-no-replace');
+    expect(
+      (await fs.readdir(root)).filter((name) =>
+        name.startsWith('.qwen-restore-'),
+      ),
+    ).toEqual([]);
+    expect(
+      await fs.readFile(path.join(target, 'database/managed.mv.db')),
+    ).toEqual(await fs.readFile(path.join(source, 'database/managed.mv.db')));
+  },
+);
+
 it('rejects Managed targets with .git segments or semicolons before publishing', async () => {
   const source = path.join(root, 'source');
   await seedManaged(source);

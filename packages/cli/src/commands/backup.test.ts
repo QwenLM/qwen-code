@@ -216,8 +216,86 @@ it('round trips only offline Managed H2 and separates restore modes', async () =
   }
 });
 
+it('pins Managed overlap guards', async () => {
+  await run('init', '--to', target);
+  const source = path.join(home, 'managed-local');
+  const state = await openManagedLocalState(source, {
+    cliVersion: '1.0.0',
+    runtimeFingerprint: 'fixture',
+  });
+  const db = 'database/managed.mv.db';
+  try {
+    await fs.writeFile(path.join(source, db), 'database');
+    await state.markStartupReady();
+  } finally {
+    await state.release();
+  }
+  const snapshot = await run(
+    'create',
+    '--to',
+    target,
+    '--managed-data-dir',
+    source,
+  );
+
+  const inQwenHome = path.join(home, 'managed-restored');
+  await expect(
+    run(
+      'restore',
+      snapshot.snapshotId,
+      '--from',
+      target,
+      '--managed-data-dir',
+      inQwenHome,
+    ),
+  ).rejects.toThrow('overlaps protected root');
+  await expect(fs.stat(inQwenHome)).rejects.toMatchObject({ code: 'ENOENT' });
+
+  const outerSource = path.join(root, 'outer-managed');
+  const outerState = await openManagedLocalState(outerSource, {
+    cliVersion: '1.0.0',
+    runtimeFingerprint: 'fixture',
+  });
+  try {
+    await fs.writeFile(path.join(outerSource, db), 'database');
+    await outerState.markStartupReady();
+  } finally {
+    await outerState.release();
+  }
+  const repoInside = path.join(outerSource, 'repo-inside');
+  await fs.mkdir(repoInside);
+  await run('init', '--to', repoInside);
+  await expect(
+    run('create', '--to', repoInside, '--managed-data-dir', outerSource),
+  ).rejects.toThrow('overlaps protected root');
+  await expect(run('list', '--from', repoInside)).resolves.toEqual([]);
+
+  const keyInside = path.join(outerSource, 'key-inside.bin');
+  await fs.writeFile(keyInside, await fs.readFile(key), { mode: 0o600 });
+  await expect(
+    yargs([
+      'backup',
+      'create',
+      '--to',
+      target,
+      '--managed-data-dir',
+      outerSource,
+      '--repository-id',
+      repository,
+      '--key-file',
+      keyInside,
+    ])
+      .command(backupCommand)
+      .exitProcess(false)
+      .fail((message, error) => {
+        throw error ?? new Error(message);
+      })
+      .parseAsync(),
+  ).rejects.toThrow('overlaps protected root');
+});
+
 it.runIf(process.platform !== 'win32')(
-  'pins Managed overlap and canonical source guards',
+  'pins Managed canonical source guards',
   async () => {
     await run('init', '--to', target);
     const source = path.join(home, 'managed-local');
@@ -225,75 +303,12 @@ it.runIf(process.platform !== 'win32')(
       cliVersion: '1.0.0',
       runtimeFingerprint: 'fixture',
     });
-    const db = 'database/managed.mv.db';
     try {
-      await fs.writeFile(path.join(source, db), 'database');
+      await fs.writeFile(path.join(source, 'database/managed.mv.db'), 'db');
       await state.markStartupReady();
     } finally {
       await state.release();
     }
-    const snapshot = await run(
-      'create',
-      '--to',
-      target,
-      '--managed-data-dir',
-      source,
-    );
-
-    const inQwenHome = path.join(home, 'managed-restored');
-    await expect(
-      run(
-        'restore',
-        snapshot.snapshotId,
-        '--from',
-        target,
-        '--managed-data-dir',
-        inQwenHome,
-      ),
-    ).rejects.toThrow('overlaps protected root');
-    await expect(fs.stat(inQwenHome)).rejects.toMatchObject({ code: 'ENOENT' });
-
-    const outerSource = path.join(root, 'outer-managed');
-    const outerState = await openManagedLocalState(outerSource, {
-      cliVersion: '1.0.0',
-      runtimeFingerprint: 'fixture',
-    });
-    try {
-      await fs.writeFile(path.join(outerSource, db), 'database');
-      await outerState.markStartupReady();
-    } finally {
-      await outerState.release();
-    }
-    const repoInside = path.join(outerSource, 'repo-inside');
-    await fs.mkdir(repoInside);
-    await run('init', '--to', repoInside);
-    await expect(
-      run('create', '--to', repoInside, '--managed-data-dir', outerSource),
-    ).rejects.toThrow('overlaps protected root');
-    await expect(run('list', '--from', repoInside)).resolves.toEqual([]);
-
-    const keyInside = path.join(outerSource, 'key-inside.bin');
-    await fs.writeFile(keyInside, await fs.readFile(key), { mode: 0o600 });
-    await expect(
-      yargs([
-        'backup',
-        'create',
-        '--to',
-        target,
-        '--managed-data-dir',
-        outerSource,
-        '--repository-id',
-        repository,
-        '--key-file',
-        keyInside,
-      ])
-        .command(backupCommand)
-        .exitProcess(false)
-        .fail((message, error) => {
-          throw error ?? new Error(message);
-        })
-        .parseAsync(),
-    ).rejects.toThrow('overlaps protected root');
 
     const linkSource = path.join(root, 'link-source');
     await fs.symlink(source, linkSource, 'dir');
@@ -316,6 +331,47 @@ it.runIf(process.platform !== 'win32')(
     );
   },
 );
+
+it('rejects Managed sources with invalid H2 path shapes before publication', async () => {
+  await run('init', '--to', target);
+  const base = path.join(root, 'shape-source');
+  const state = await openManagedLocalState(base, {
+    cliVersion: '1.0.0',
+    runtimeFingerprint: 'fixture',
+  });
+  try {
+    await fs.writeFile(path.join(base, 'database/managed.mv.db'), 'db');
+    await state.markStartupReady();
+  } finally {
+    await state.release();
+  }
+  const semicolon = path.join(root, 'source;bad');
+  await fs.rename(base, semicolon);
+  await expect(
+    run('create', '--to', target, '--managed-data-dir', semicolon),
+  ).rejects.toThrow('cannot contain ";"');
+  expect(await run('list', '--from', target)).toEqual([]);
+
+  let current = semicolon;
+  if (process.platform !== 'win32') {
+    const colon = path.join(root, 'source:bad');
+    await fs.rename(current, colon);
+    await expect(
+      run('create', '--to', target, '--managed-data-dir', colon),
+    ).rejects.toThrow('cannot contain ":"');
+    expect(await run('list', '--from', target)).toEqual([]);
+    current = colon;
+  }
+
+  const gitParent = path.join(root, 'gitseg');
+  await fs.mkdir(gitParent);
+  const gitPath = path.join(gitParent, '.git');
+  await fs.rename(current, gitPath);
+  await expect(
+    run('create', '--to', target, '--managed-data-dir', gitPath),
+  ).rejects.toThrow('.git metadata directory');
+  expect(await run('list', '--from', target)).toEqual([]);
+});
 
 it('does not publish a snapshot when a source changes after the first block', async () => {
   await run('init', '--to', target);
