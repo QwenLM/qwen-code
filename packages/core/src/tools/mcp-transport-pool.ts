@@ -1092,6 +1092,7 @@ export class McpTransportPool {
       onClosedForThisEntry,
       (name) => this.aggregateStatusByName(name),
       options?.bundledGeneratedUi === true,
+      (work) => this.track(work),
     );
     entryRef.current = entry;
     if (holder) this.budgetHolders.set(entry, holder);
@@ -1251,6 +1252,7 @@ export class McpTransportPool {
       // connections of that name the pool has.
       (name) => this.aggregateStatusByName(name),
       options?.bundledGeneratedUi === true,
+      (work) => this.track(work),
     );
     entryRef.current = entry;
     if (holder) this.budgetHolders.set(entry, holder);

@@ -1441,6 +1441,80 @@ describe('McpTransportPool', () => {
       expect(mocked.close).toHaveBeenCalledTimes(1);
       expect(pool.getSnapshot().byName['srv']).toBeUndefined();
     });
+
+    it('tracks drain_timer forceShutdown in pool settling and awaits it in drainAll', async () => {
+      let releaseClose!: () => void;
+      const closeGate = new Promise<void>((resolve) => {
+        releaseClose = resolve;
+      });
+      mockMcpSuccess();
+      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport').mockReturnValue({
+        close: vi.fn().mockImplementation(() => closeGate),
+      } as unknown as SdkClientStdioLib.StdioClientTransport);
+
+      const pool = mkPool({ drainDelayMs: 10 });
+      const conn = await acquire(
+        pool,
+        'srv',
+        new MCPServerConfig('node'),
+        's1',
+      );
+      conn.release();
+
+      await vi.advanceTimersByTimeAsync(10);
+      const { settling } = pool as unknown as {
+        settling: Set<Promise<unknown>>;
+      };
+      expect(settling.size).toBeGreaterThan(0);
+
+      let drainResolved = false;
+      const draining = pool.drainAll({ timeoutMs: 5000 }).then((res) => {
+        drainResolved = true;
+        return res;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(drainResolved).toBe(false);
+
+      releaseClose();
+      await draining;
+      expect(drainResolved).toBe(true);
+      expect(settling.size).toBe(0);
+    });
+
+    it('tracks silent-drop teardown in pool settling and awaits it in drainAll', async () => {
+      let releaseClose!: () => void;
+      const closeGate = new Promise<void>((resolve) => {
+        releaseClose = resolve;
+      });
+      const mocked = mockMcpSuccess();
+      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport').mockReturnValue({
+        close: vi.fn().mockImplementation(() => closeGate),
+      } as unknown as SdkClientStdioLib.StdioClientTransport);
+
+      const pool = mkPool();
+      await acquire(pool, 'srv', new MCPServerConfig('node'), 's1');
+      sdkOnError(mocked, new Error('EPIPE'));
+
+      const { settling } = pool as unknown as {
+        settling: Set<Promise<unknown>>;
+      };
+      expect(settling.size).toBeGreaterThan(0);
+
+      let drainResolved = false;
+      const draining = pool.drainAll({ timeoutMs: 5000 }).then((res) => {
+        drainResolved = true;
+        return res;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(drainResolved).toBe(false);
+
+      releaseClose();
+      await draining;
+      expect(drainResolved).toBe(true);
+      expect(settling.size).toBe(0);
+    });
   });
 
   describe('workspace budget integration (F2 commit 6)', () => {
