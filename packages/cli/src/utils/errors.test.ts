@@ -20,6 +20,9 @@ import {
   handleMaxTurnsExceededError,
 } from './errors.js';
 import { _resetCleanupFunctionsForTest, registerCleanup } from './cleanup.js';
+import { flushStdout } from './flush-stdout.js';
+
+vi.mock('./flush-stdout.js', () => ({ flushStdout: vi.fn() }));
 
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 const debugLoggerSpy = vi.hoisted(() => ({
@@ -966,6 +969,29 @@ describe('errors', () => {
       );
 
       expect(cleanupOrder).toEqual(['cleanup', 'exit:53']);
+    });
+
+    it('waits for the reader of stdout, but not long when told to stop', async () => {
+      const exits = [
+        [() => handleMaxTurnsExceededError(mockConfig), undefined],
+        [() => handleCancellationError(mockConfig), 5_000],
+        [
+          () =>
+            handleBudgetExceededError(mockConfig, {
+              kind: 'wall-time',
+              limit: 1,
+              observed: 1,
+              message: 'Run aborted',
+            }),
+          5_000,
+        ],
+      ] as const;
+      for (const [exit, limitMs] of exits) {
+        _resetExitLatchForTest();
+        await expect(exit()).rejects.toThrow('process.exit called');
+        expect(flushStdout).toHaveBeenLastCalledWith(limitMs);
+      }
+      expect(flushStdout).toHaveBeenCalledTimes(3);
     });
 
     it('handleError drains registered cleanups before exit (JSON mode)', async () => {

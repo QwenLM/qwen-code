@@ -20,6 +20,7 @@ import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.j
 import { getErrorMessage } from '@qwen-code/serve/support/utils/get-error-message.js';
 import type { BudgetExceeded } from './runBudget.js';
 import { runExitCleanup } from './cleanup.js';
+import { flushStdout } from './flush-stdout.js';
 import { writeStderrLine } from './stdioHelpers.js';
 
 export { getErrorMessage };
@@ -95,14 +96,19 @@ function getNumericExitCode(errorCode: string | number): number {
 // caller's process.exit fires.
 let exiting = false;
 
+/** How long a run that was told to stop waits for the reader of its output. */
+const STOPPED_FLUSH_LIMIT_MS = 5_000;
+
 async function exitAfterCleanup(
   code: number,
   onExitCommitted?: () => void,
+  flushLimitMs?: number,
 ): Promise<never> {
   if (exiting) return new Promise<never>(() => {});
   exiting = true;
   onExitCommitted?.();
   await runExitCleanup();
+  await flushStdout(flushLimitMs);
   // `return` so process.exit's `never` narrows the function's terminating
   // statement — without it TS reports "function returning 'never' cannot
   // have a reachable end point" because await doesn't propagate `never`.
@@ -259,7 +265,11 @@ export async function handleCancellationError(
   } else {
     writeStderrLine(cancellationError.message);
   }
-  return exitAfterCleanup(cancellationError.exitCode, onExitCommitted);
+  return exitAfterCleanup(
+    cancellationError.exitCode,
+    onExitCommitted,
+    STOPPED_FLUSH_LIMIT_MS,
+  );
 }
 
 /**
@@ -323,5 +333,9 @@ export async function handleBudgetExceededError(
   } else {
     writeStderrLine(fatal.message);
   }
-  return exitAfterCleanup(fatal.exitCode, onExitCommitted);
+  return exitAfterCleanup(
+    fatal.exitCode,
+    onExitCommitted,
+    STOPPED_FLUSH_LIMIT_MS,
+  );
 }

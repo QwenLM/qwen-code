@@ -33,6 +33,7 @@ import {
 import { AlreadyReportedError } from './utils/errors.js';
 import { cliServeHost } from './serve-host.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
+import { flushStdout } from './utils/flush-stdout.js';
 import { UPDATE_COMPLETE_EXIT_CODE } from './utils/processUtils.js';
 import { TOP_LEVEL_HELP_OPTIONS } from './config/top-level-options.js';
 import { serveCommandMetadata } from '@qwen-code/serve/support/commands/serve-command-metadata.js';
@@ -99,6 +100,8 @@ vi.mock('@qwen-code/serve/managed-runtime-attestation-worker.js', () => ({
 vi.mock('./llm.js', () => ({
   main: mocks.main,
 }));
+
+vi.mock('./utils/flush-stdout.js', () => ({ flushStdout: vi.fn() }));
 
 vi.mock('./utils/bundled-chunk-resolver.js', () => ({
   installBundledChunkResolver: mocks.installBundledChunkResolver,
@@ -2522,6 +2525,7 @@ describe('bootstrap error handling', () => {
     ).rejects.toThrow('process.exit:7');
 
     expect(stderr.join('')).toBe('');
+    expect(flushStdout).toHaveBeenCalled();
   });
 
   it('prints unexpected errors with the generic critical header', async () => {

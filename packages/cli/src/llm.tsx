@@ -90,6 +90,7 @@ import {
   registerCleanup,
   runExitCleanup,
 } from './utils/cleanup.js';
+import { flushStdout } from './utils/flush-stdout.js';
 import { acquireSessionScannerWorkerLifecycle } from '@qwen-code/qwen-code-core/services/session-scanner-worker-lifecycle.js';
 import { persistRunUsageOnExit } from './utils/usage-persistence.js';
 import { AppEvent, appEvents } from './utils/events.js';
@@ -1801,6 +1802,7 @@ export async function main() {
       } finally {
         await runExitCleanup();
       }
+      await flushStdout();
       // `runNonInteractiveStreamJson` doesn't return an explicit exit
       // code yet, so a cleanup task that mutates `process.exitCode`
       // could clobber a non-zero failure signal. This is currently safe
@@ -1865,6 +1867,7 @@ export async function main() {
       // Call cleanup before process.exit, which causes cleanup to not run.
       await runExitCleanup();
     }
+    await flushStdout();
     // Capture the exit code BEFORE cleanup so any cleanup task that mutates
     // process.exitCode can't silently turn an explicit failure into success.
     process.exit(exitCode);

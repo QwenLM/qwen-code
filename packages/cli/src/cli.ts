@@ -36,6 +36,7 @@ import { initStartupProfiler } from './utils/startupProfiler.js';
 import { installBundledChunkResolver } from './utils/bundled-chunk-resolver.js';
 import { initCpuProfiler } from './utils/cpuProfiler.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
+import { flushStdout } from './utils/flush-stdout.js';
 import { installCliServeHost } from './serve-host.js';
 import {
   handleUncaughtException,
@@ -762,6 +763,7 @@ export async function handleCriticalError(error: unknown): Promise<void> {
     import('./utils/deferred-core-runtime.js'),
     import('./utils/errors.js'),
   ]);
+  await flushStdout();
 
   if (error instanceof FatalError) {
     let errorMessage = error.message;
