@@ -1,0 +1,173 @@
+import { realpathSync } from 'node:fs';
+import { mkdir, readFile, statfs } from 'node:fs/promises';
+import { availableParallelism, totalmem } from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { createManager } from './manager.mjs';
+
+const interval = 10_000;
+const timeout = 5_000;
+
+function reportUrl({ version, serverUrl, nodeId, deviceToken }) {
+  const url = URL.parse(serverUrl);
+  if (
+    version !== 1 ||
+    typeof nodeId !== 'string' ||
+    !nodeId.trim() ||
+    typeof deviceToken !== 'string' ||
+    !/^\S+$/.test(deviceToken) ||
+    !url ||
+    url.username ||
+    url.password ||
+    /[?#]/.test(serverUrl) ||
+    (url.protocol !== 'https:' &&
+      !(
+        url.protocol === 'http:' &&
+        (url.hostname === 'localhost' ||
+          url.hostname === '[::1]' ||
+          /^127\.\d+\.\d+\.\d+$/.test(url.hostname))
+      ))
+  ) {
+    throw new Error('Invalid paired worker configuration or insecure URL');
+  }
+  url.pathname = `${url.pathname.replace(/\/+$/, '')}/v1/worker/v1/runner-report`;
+  return url;
+}
+
+export async function runFleet(
+  config,
+  worker,
+  signal,
+  { request = fetch, makeManager = createManager, wait = sleep } = {},
+) {
+  const url = reportUrl(worker);
+  const { repo, poolId, labels, slots, stateDir } = config;
+  if (config.dockerHost !== undefined)
+    throw new Error('Fleet requires local Docker');
+  let manager = makeManager(config);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  let state = 'draining';
+  let completion;
+  let lease;
+  // A stopped manager can resolve even when its final slot cleanup failed.
+  // Verify under the pool lock before advertising stopped or accepting grants.
+  async function reconcile() {
+    try {
+      await manager.start({ cleanupOnly: true });
+      state = 'stopped';
+    } catch {
+      console.error('fleet: cleanup failed; remaining in drain');
+      manager = makeManager(config);
+    }
+    completion = undefined;
+  }
+  function drain() {
+    clearTimeout(lease);
+    if (state !== 'running') return;
+    state = 'draining';
+    manager.stop();
+  }
+  signal.addEventListener('abort', drain, { once: true });
+  try {
+    while (!signal.aborted) {
+      if (state === 'draining' && !completion) await reconcile();
+      if (signal.aborted) break;
+      const started = performance.now();
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+      const reported = state;
+      let enabled = false;
+      try {
+        const { bavail, bsize } = await statfs(stateDir);
+        deadline.throwIfAborted();
+        const response = await request(url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${worker.deviceToken}`,
+            'Content-Type': 'application/json',
+          },
+          redirect: 'error',
+          signal: deadline,
+          body: JSON.stringify({
+            resources: {
+              cpuCount: availableParallelism(),
+              memoryBytes: totalmem(),
+              freeDiskBytes: bavail * bsize,
+              slots,
+            },
+            runner: { repo, poolId, labels, state: reported },
+          }),
+        });
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          throw new Error();
+        }
+        const reply = await response.json();
+        if (typeof reply?.enabled !== 'boolean') throw new Error();
+        enabled = reply.enabled;
+      } catch {
+        if (!signal.aborted)
+          console.error('fleet: report failed; disabling runners');
+      }
+      if (!enabled || deadline.aborted) drain();
+      else if (reported === 'stopped' && state === 'stopped') {
+        state = 'running';
+        completion = manager
+          .start()
+          .catch(() => {
+            console.error('fleet: manager failed');
+          })
+          .finally(() => {
+            clearTimeout(lease);
+            state = 'draining';
+            manager = makeManager(config);
+            return reconcile();
+          });
+      }
+      // Expire independently of a stuck disk check or transport. A report
+      // started during drain cannot grant a new manager permission to run.
+      if (state === 'running') {
+        clearTimeout(lease);
+        lease = setTimeout(drain, interval + timeout);
+      }
+      if (signal.aborted) break;
+      await wait(interval - (performance.now() - started), undefined, {
+        signal,
+      }).catch((error) => {
+        if (!signal.aborted) throw error;
+      });
+    }
+  } finally {
+    signal.removeEventListener('abort', drain);
+    drain();
+    await completion;
+  }
+}
+
+if (
+  process.argv[1] &&
+  realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+  const shutdown = new AbortController();
+  const stop = () => shutdown.abort();
+  process.on('SIGTERM', stop);
+  process.on('SIGINT', stop);
+  try {
+    if (process.argv.length !== 4 || !process.env.GH_TOKEN?.trim()) {
+      console.error(
+        'Requires GH_TOKEN. Usage: node fleet.mjs CONFIG WORKER_CONFIG',
+      );
+      process.exitCode = 1;
+    } else {
+      await runFleet(
+        JSON.parse(await readFile(process.argv[2], 'utf8')),
+        JSON.parse(await readFile(process.argv[3], 'utf8')),
+        shutdown.signal,
+      );
+    }
+  } catch {
+    console.error(
+      'fleet: startup failed; check manager and paired worker configuration',
+    );
+    process.exitCode = 1;
+  }
+}

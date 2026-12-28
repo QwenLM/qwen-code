@@ -1,0 +1,161 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { randomUUID } from 'node:crypto';
+import { GatewayError } from './errors.js';
+import type { SqliteGatewayStore } from './store.js';
+import type { AuthenticatedWorkerNode } from './types.js';
+
+interface WorkerResources {
+  cpuCount: number;
+  memoryBytes: number;
+  freeDiskBytes: number;
+  slots: number;
+}
+
+function parseReport(body: Record<string, unknown>) {
+  const r = body['resources'] as Partial<WorkerResources> | undefined;
+  const runner = body['runner'] as Record<string, unknown> | undefined;
+  const repo = runner?.['repo'];
+  const poolId = runner?.['poolId'];
+  const labels = runner?.['labels'];
+  const state = runner?.['state'];
+  const integer = (value: unknown, min = 1): value is number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= min;
+  if (
+    !integer(r?.cpuCount) ||
+    !integer(r.memoryBytes) ||
+    !integer(r.freeDiskBytes, 0) ||
+    !integer(r.slots) ||
+    r.slots > 64 ||
+    typeof repo !== 'string' ||
+    !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(repo) ||
+    typeof poolId !== 'string' ||
+    !/^[a-zA-Z0-9][\w.-]{0,39}$/.test(poolId) ||
+    !Array.isArray(labels) ||
+    !labels.length ||
+    labels.length > 64 ||
+    !labels.every(
+      (label) => typeof label === 'string' && /^[\w-]{1,63}$/.test(label),
+    ) ||
+    (state !== 'running' && state !== 'draining' && state !== 'stopped')
+  ) {
+    throw new GatewayError(
+      400,
+      'invalid_runner_report',
+      'Invalid runner report.',
+    );
+  }
+  const { cpuCount, memoryBytes, freeDiskBytes, slots } = r;
+  return {
+    resources: { cpuCount, memoryBytes, freeDiskBytes, slots },
+    runner: { repo, poolId, labels: labels as string[], state },
+  };
+}
+
+interface Snapshot {
+  report: ReturnType<typeof parseReport>;
+  revision: string;
+  policy: string;
+  expiresAt: number;
+}
+
+function key(node: AuthenticatedWorkerNode) {
+  return JSON.stringify([
+    node.tenantId,
+    node.actorId,
+    node.nodeId,
+    node.tokenGeneration,
+  ]);
+}
+
+export class RunnerFleet {
+  readonly #reports = new Map<string, Snapshot>();
+  constructor(
+    private readonly store: SqliteGatewayStore,
+    private readonly now: () => number,
+  ) {}
+
+  sweep() {
+    const now = this.now();
+    for (const [id, report] of this.#reports) {
+      if (report.expiresAt <= now) this.#reports.delete(id);
+    }
+  }
+
+  #current(node: AuthenticatedWorkerNode) {
+    const current = this.#reports.get(key(node));
+    return current && current.expiresAt > this.now() ? current : undefined;
+  }
+
+  report(node: AuthenticatedWorkerNode, body: Record<string, unknown>) {
+    const report = parseReport(body);
+    const { repo, poolId, labels } = report.runner;
+    const policy = JSON.stringify([
+      node.actorId,
+      repo,
+      poolId,
+      labels,
+      report.resources.slots,
+    ]);
+    const previous = this.#current(node);
+    const revision =
+      previous?.policy === policy ? previous.revision : randomUUID();
+    const grant = this.store.runnerGrant(node.tenantId, node.nodeId);
+    if (grant && grant !== policy)
+      this.store.setRunnerGrant(node.tenantId, node.nodeId, undefined);
+    this.#reports.set(key(node), {
+      report,
+      revision,
+      policy,
+      expiresAt: this.now() + 30_000,
+    });
+    return { enabled: grant === policy };
+  }
+
+  describe(node: AuthenticatedWorkerNode) {
+    const current = this.#current(node);
+    const enabled = !!this.store.runnerGrant(node.tenantId, node.nodeId);
+    if (!current) return enabled ? { enabled } : undefined;
+    return { enabled, revision: current.revision, report: current.report };
+  }
+
+  update(node: AuthenticatedWorkerNode, body: Record<string, unknown>) {
+    const enabled = body['enabled'];
+    if (typeof enabled !== 'boolean')
+      throw new GatewayError(
+        400,
+        'invalid_runner_state',
+        'Expected enabled boolean.',
+      );
+    const current = this.#current(node);
+    if (enabled && (!current || current.revision !== body['revision'])) {
+      throw new GatewayError(
+        409,
+        'runner_changed',
+        'Refresh the worker before enabling runners.',
+      );
+    }
+    if (enabled && current) {
+      const { repo, poolId } = current.report.runner;
+      if (
+        !this.store.setRunnerGrant(node.tenantId, node.nodeId, {
+          policy: current.policy,
+          poolKey: `${repo}/${poolId}`.toLowerCase(),
+        })
+      ) {
+        throw new GatewayError(
+          409,
+          'runner_pool_unavailable',
+          'Runner pool unavailable.',
+        );
+      }
+    } else {
+      this.store.setRunnerGrant(node.tenantId, node.nodeId);
+    }
+    return { enabled };
+  }
+}

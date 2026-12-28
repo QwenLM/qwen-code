@@ -871,6 +871,11 @@ it('hides the local service status entry on external gateways and opens ManagedL
 it('suppresses multi-tenant Service Status launcher when ManagedLocalOpsContext is active', async () => {
   const statusRequests: string[] = [];
   vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/v1/personal-workers/nodes')) {
+      return Response.json({
+        nodes: [{ nodeId: 'pwn_ci', fleet: { enabled: true } }],
+      });
+    }
     if (url.endsWith('/managed/boot')) {
       return Response.json({
         ...options,
@@ -908,4 +913,16 @@ it('suppresses multi-tenant Service Status launcher when ManagedLocalOpsContext 
     host.querySelector('aside [aria-label="Local service status"]'),
   ).not.toBeNull();
   expect(host.querySelector('[data-managed-status-entry]')).toBeNull();
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>(
+        'aside [aria-label="Local service status"]',
+      )!
+      .click(),
+  );
+  const dialog = document.querySelector('[role="dialog"]');
+  expect(dialog?.textContent).toContain('Drain runner');
+  expect(
+    dialog?.querySelector('[data-testid="worker-toggle-drain"]'),
+  ).toBeNull();
 });

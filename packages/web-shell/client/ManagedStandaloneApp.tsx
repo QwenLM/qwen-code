@@ -17,6 +17,7 @@ import {
   type JavaManagedAgentProviderOptions,
 } from './components/managed/java-managed-agent-provider';
 import { ManagedAgentWebShell } from './components/LazyPages';
+import { RemoteComputeNodesCard } from './components/managed/compute-nodes/RemoteComputeNodesCard';
 import type { WorkerGatewayRequester } from './components/managed/compute-nodes/worker-gateway-client';
 import { ManagedLocalOpsCard } from './components/managed/ManagedLocalOpsCard';
 import {
@@ -282,15 +283,18 @@ export function ManagedStandaloneApp({
     state.localUpdateAvailable === true && !isDesktopShell();
   const renderLocalOps = useCallback(
     () => (
-      <ManagedLocalOpsCard
-        request={localOpsRequest}
-        standalone
-        updateSlot={
-          localUpdateEnabled ? (
-            <DaemonUpdateStatusRow client={localOpsUpdateClient} />
-          ) : undefined
-        }
-      />
+      <>
+        <ManagedLocalOpsCard
+          request={localOpsRequest}
+          standalone
+          updateSlot={
+            localUpdateEnabled ? (
+              <DaemonUpdateStatusRow client={localOpsUpdateClient} />
+            ) : undefined
+          }
+        />
+        <RemoteComputeNodesCard request={localOpsRequest} fleetOnly />
+      </>
     ),
     [localOpsRequest, localOpsUpdateClient, localUpdateEnabled],
   );

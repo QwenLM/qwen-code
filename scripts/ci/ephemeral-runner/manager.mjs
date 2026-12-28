@@ -908,6 +908,11 @@ export function createManager(config, dependencies = {}) {
     };
     await save(slot, state);
     await assertStillOwner();
+    if (stopping) {
+      // No JIT request was sent; don't leave an uncertain registration.
+      await rm(slotPath(slot), { force: true });
+      return;
+    }
     let result;
     try {
       result = parseJson(
@@ -1018,8 +1023,8 @@ export function createManager(config, dependencies = {}) {
         throw new Error('Invalid container ID from remote Docker');
       state.containerId = id;
       await save(slot, state);
+      await assertStillOwner();
       if (!stopping) {
-        await assertStillOwner();
         await run('docker', ['start', id]);
         log(
           `slot ${slot}: started runner ${state.runnerName}, id ${state.runnerId}, container ${id}`,
@@ -1385,7 +1390,7 @@ export function createManager(config, dependencies = {}) {
     };
   }
 
-  async function start() {
+  async function start({ cleanupOnly = false } = {}) {
     const lock = await acquireLock();
     lockToken = lock.token;
     try {
@@ -1428,8 +1433,9 @@ export function createManager(config, dependencies = {}) {
           ).trim(),
         ),
       );
+      const localSlots = [...slots, ...states, ...networkSlots];
       if (
-        [...slots, ...states, ...networkSlots].some(
+        localSlots.some(
           (slot) =>
             !/^\d+$/.test(slot) ||
             Number(slot) < 1 ||
@@ -1445,6 +1451,13 @@ export function createManager(config, dependencies = {}) {
       const results = await Promise.allSettled(
         Array.from({ length: config.slots }, async (_, i) => {
           const slot = i + 1;
+          if (cleanupOnly) {
+            if (localSlots.includes(String(slot))) {
+              await assertStillOwner();
+              await cleanup(slot, await load(slot));
+            }
+            return;
+          }
           let failures = 0;
           let lastMessage;
           let consecutiveFailures = 0;

@@ -56,6 +56,7 @@ export interface RemoteComputeNodesCardProps {
   readonly gatewayOrigin?: string;
   readonly refreshKey?: number;
   readonly alwaysVisible?: boolean;
+  readonly fleetOnly?: boolean;
   readonly onWorkspaceCreated?: (workspace: PersonalWorkspaceRecord) => void;
 }
 
@@ -194,6 +195,7 @@ const RemoteComputeNodesDirectCard = React.forwardRef<
     gatewayOrigin,
     refreshKey = 0,
     alwaysVisible = false,
+    fleetOnly,
     onWorkspaceCreated,
   },
   ref,
@@ -218,6 +220,7 @@ const RemoteComputeNodesDirectCard = React.forwardRef<
       gatewayOrigin={resolvedOrigin}
       refreshKey={refreshKey}
       alwaysVisible={alwaysVisible}
+      fleetOnly={fleetOnly}
       onWorkspaceCreated={onWorkspaceCreated}
     />
   );
@@ -267,6 +270,7 @@ interface RemoteComputeNodesCardBodyProps {
   readonly gatewayOrigin?: string;
   readonly refreshKey: number;
   readonly alwaysVisible: boolean;
+  readonly fleetOnly?: boolean;
   readonly onWorkspaceCreated?: (workspace: PersonalWorkspaceRecord) => void;
 }
 
@@ -274,7 +278,14 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   HTMLDivElement,
   RemoteComputeNodesCardBodyProps
 >(function RemoteComputeNodesCardBody(
-  { client, gatewayOrigin, refreshKey, alwaysVisible, onWorkspaceCreated },
+  {
+    client,
+    gatewayOrigin,
+    refreshKey,
+    alwaysVisible,
+    fleetOnly,
+    onWorkspaceCreated,
+  },
   ref,
 ) {
   const copy = useComputeNodesMessages();
@@ -293,7 +304,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   const [notice, setNotice] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<{
     nodeId: string;
-    kind: 'probe' | 'drain' | 'enable' | 'remove';
+    kind: 'probe' | 'drain' | 'enable' | 'remove' | 'runner';
   } | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
 
@@ -334,6 +345,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       }
       setSupported(true);
       setNodes(nodeResult.nodes);
+      if (fleetOnly) return;
 
       // Optional diagnostics can take longer than workspace discovery. Keep the
       // previous policy visible until the new one resolves so an unchanged
@@ -376,7 +388,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
-  }, [client, copy, alwaysVisible]);
+  }, [client, copy, alwaysVisible, fleetOnly]);
 
   useEffect(() => {
     void loadData();
@@ -396,7 +408,11 @@ const RemoteComputeNodesCardBody = React.forwardRef<
 
   const updateSingleNode = useCallback((updated: WorkerGatewayNode) => {
     setNodes((prev) =>
-      prev.map((item) => (item.nodeId === updated.nodeId ? updated : item)),
+      prev.map((item) =>
+        item.nodeId === updated.nodeId
+          ? { ...updated, fleet: updated.fleet ?? item.fleet }
+          : item,
+      ),
     );
     notifyPersonalWorkerCatalogRefresh();
   }, []);
@@ -438,6 +454,28 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       } else {
         setError(formatWorkerGatewayError(failure, copy));
       }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleToggleRunner = async ({ nodeId, fleet }: WorkerGatewayNode) => {
+    if (!fleet) return;
+    setBusyAction({ nodeId, kind: 'runner' });
+    setError(null);
+    setNotice(null);
+    try {
+      if (fleet.enabled) {
+        await client.setRunnerEnabled(nodeId, { enabled: false });
+      } else if (fleet.report && fleet.revision) {
+        await client.setRunnerEnabled(nodeId, {
+          enabled: true,
+          revision: fleet.revision,
+        });
+      }
+      await loadData();
+    } catch (failure) {
+      setError(formatWorkerGatewayError(failure, copy));
     } finally {
       setBusyAction(null);
     }
@@ -489,6 +527,86 @@ const RemoteComputeNodesCardBody = React.forwardRef<
 
   if (supported !== true) {
     return null;
+  }
+
+  function renderFleet(node: WorkerGatewayNode) {
+    const { fleet } = node;
+    if (!fleet) return null;
+    const { resources, runner } = fleet.report ?? {};
+    return (
+      <div className="space-y-1 border-t border-border pt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-medium text-foreground">
+            {copy.runnerDesired(fleet.enabled)}
+          </span>
+          {copy.runnerReported[runner?.state ?? 'stale']}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={
+              loading ||
+              !!busyAction ||
+              (!fleet.enabled && (!runner || !fleet.revision))
+            }
+            onClick={() => void handleToggleRunner(node)}
+          >
+            {busyAction?.nodeId === node.nodeId && busyAction.kind === 'runner'
+              ? copy.refreshing
+              : fleet.enabled
+                ? copy.drainRunner
+                : copy.enableRunner}
+          </Button>
+        </div>
+        {runner && resources && (
+          <>
+            <p>{[runner.repo, runner.poolId, ...runner.labels].join(' · ')}</p>
+            <p className="tabular-nums">
+              {copy.runnerCapacity(
+                resources.cpuCount,
+                formatCapacityBytes(resources.memoryBytes) ?? '—',
+                formatCapacityBytes(resources.freeDiskBytes) ?? '—',
+                resources.slots,
+              )}
+            </p>
+          </>
+        )}
+      </div>
+    );
+  }
+
+  if (fleetOnly) {
+    const hosts = nodes.filter(
+      (node) => node.fleet && node.status !== 'REVOKED',
+    );
+    if (!hosts.length) return null;
+    return (
+      <Card ref={ref} size="sm">
+        <CardHeader className="flex items-center justify-between">
+          <CardTitle>GitHub Actions</CardTitle>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={loading}
+            onClick={() => void loadData()}
+          >
+            {loading ? copy.refreshing : copy.refresh}
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {error && <p role="alert">{error}</p>}
+          {hosts.map((node) => (
+            <div key={node.nodeId}>
+              <p className="text-sm break-all">
+                {node.displayName} · {node.nodeId}
+              </p>
+              {renderFleet(node)}
+            </div>
+          ))}
+        </CardContent>
+      </Card>
+    );
   }
 
   const onlineCount = nodes.filter(
@@ -640,6 +758,8 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                             {copy.allowedRootsLabel(node.allowedRoots)}
                           </p>
                         )}
+
+                      {!isRevoked && renderFleet(node)}
 
                       {(effectiveMode === 'files-only-server-disabled' ||
                         effectiveMode === 'files-only-node-disabled') && (

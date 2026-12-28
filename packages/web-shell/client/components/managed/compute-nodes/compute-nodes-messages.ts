@@ -30,6 +30,16 @@ export interface ComputeNodesMessages {
   probing: string;
   drain: string;
   drainingAction: string;
+  runnerDesired: (enabled: boolean) => string;
+  runnerReported: Record<'running' | 'stopped' | 'draining' | 'stale', string>;
+  runnerCapacity: (
+    cpu: number,
+    ram: string,
+    disk: string,
+    slots: number,
+  ) => string;
+  enableRunner: string;
+  drainRunner: string;
   enable: string;
   enablingAction: string;
   bindWorkspace: string;
@@ -184,6 +194,17 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   probing: 'Probing…',
   drain: 'Drain',
   drainingAction: 'Draining…',
+  runnerDesired: (enabled) => (enabled ? 'Runner enabled' : 'Runner disabled'),
+  runnerReported: {
+    running: 'Reported: running',
+    stopped: 'Reported: stopped',
+    draining: 'Reported: draining',
+    stale: 'Report expired',
+  },
+  runnerCapacity: (cpu, ram, disk, slots) =>
+    `${cpu} CPU · ${ram} RAM · ${disk} free disk · Slots: ${slots}`,
+  enableRunner: 'Enable runner',
+  drainRunner: 'Drain runner',
   enable: 'Enable',
   enablingAction: 'Enabling…',
   bindWorkspace: 'Bind workspace',
@@ -364,6 +385,17 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   probing: '探活中…',
   drain: '排空',
   drainingAction: '排空中…',
+  runnerDesired: (enabled) => (enabled ? 'Runner 已启用' : 'Runner 已禁用'),
+  runnerReported: {
+    running: '上报：运行中',
+    stopped: '上报：已停止',
+    draining: '上报：排空中',
+    stale: '报告已过期',
+  },
+  runnerCapacity: (cpu, ram, disk, slots) =>
+    `${cpu} 核 CPU · ${ram} 内存 · ${disk} 可用磁盘 · ${slots} 个槽位`,
+  enableRunner: '启用 Runner',
+  drainRunner: '排空 Runner',
   enable: '启用',
   enablingAction: '启用中…',
   bindWorkspace: '绑定工作区',

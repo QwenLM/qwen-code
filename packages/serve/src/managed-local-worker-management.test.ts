@@ -79,8 +79,61 @@ it('requires the primary credential and loopback host before parsing', async () 
   expect(upstream).not.toHaveBeenCalled();
 });
 
+const revision = '7318dd32-6230-456c-8336-e8a148d1e745';
+const runner = `${base}/nodes/pwn_1/runner`;
+
+it.each([true, false])(
+  'projects runner enabled=%s for the server owner',
+  async (enabled) => {
+    upstream.mockResolvedValueOnce(
+      Response.json({ enabled, internal: 'hidden' }),
+    );
+    await request(app)
+      .post(`${runner}?actorId=other`)
+      .set('Authorization', auth)
+      .set('X-Qwen-Actor-Id', 'other')
+      .send({ enabled, revision, tenantId: 'other', actorId: 'other' })
+      .expect(200, { enabled });
+    expect(upstream.mock.calls).toHaveLength(1);
+    expect(upstream.mock.calls[0]).toMatchObject([
+      `https://gateway.example${runner}`,
+      {
+        method: 'POST',
+        headers: {
+          'X-Qwen-Tenant-Id': options.tenantId,
+          'X-Qwen-Actor-Id': options.actorId,
+          'X-Qwen-Management-Token': options.managementToken,
+        },
+        body: JSON.stringify(enabled ? { enabled, revision } : { enabled }),
+      },
+    ]);
+  },
+);
+
+it('rejects unauthorized or malformed runner requests before forwarding', async () => {
+  await request(app).post(runner).send({ enabled: false }).expect(403);
+  for (const body of [
+    { enabled: 'false' },
+    { enabled: true },
+    { enabled: true, revision: 1 },
+  ]) {
+    await request(app)
+      .post(runner)
+      .set('Authorization', auth)
+      .send(body)
+      .expect(400);
+  }
+  await request(app)
+    .post('/v1/worker/v1/runner-report')
+    .set('Authorization', auth)
+    .expect(404);
+  expect(upstream).not.toHaveBeenCalled();
+});
+
 it('uses only server credentials and the supported discovery query', async () => {
-  const result = { nodes: [{ nodeId: 'pwn_1' }] };
+  const result = {
+    nodes: [{ nodeId: 'pwn_1', fleet: { enabled: false, revision } }],
+  };
   upstream.mockResolvedValueOnce(
     Response.json(result, {
       headers: {

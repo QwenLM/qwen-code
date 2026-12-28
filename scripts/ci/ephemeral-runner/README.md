@@ -350,6 +350,50 @@ belongs to the manager for this state directory. If it was reused by an
 unrelated process, stop all managers using the directory and disable their
 automatic restarts before removing the stale `manager.lock` file.
 
+## Optional managed fleet (local execution host)
+
+Use `fleet.mjs` **instead of** the standalone `manager.mjs` command/service.
+Stop the existing service first. Use one paired node and one unique pool ID
+per dedicated host. Give each pool its own persistent, host-local `stateDir`;
+never share or copy it between nodes. Use local Docker (`dockerHost` is
+rejected). Keep both scripts together. The repository, restricted
+runner group, labels, image and slot limit come only from the local manager
+configuration. Obtain operator approval before allowing real registration.
+
+Pair once as the manager account (skip this step if already paired):
+
+```sh
+mkdir -m 700 "$HOME/runner-empty-root"
+qwen worker connect --server https://gateway.example.org --no-shell --root "$HOME/runner-empty-root"
+```
+
+No `qwen worker start` or worker service is needed. Keep the paired JSON and
+GitHub credentials readable only by the manager account, outside workspace
+roots and container mounts. Supply the actual config path if pairing used
+`--config`. Fleet requires HTTPS or loopback HTTP and refuses redirects.
+
+```sh
+set -a; . /etc/qwen-ephemeral-runner/credentials.env; set +a
+node scripts/ci/ephemeral-runner/fleet.mjs /etc/qwen-ephemeral-runner/config.json "$HOME/.qwen/personal-worker.json"
+```
+
+At startup and after shutdown of a manager, fleet takes the manager lock
+and reconciles only slots with local state files, containers or networks.
+This runs even when disabled, without provisioning runners. Failed cleanup
+keeps the node draining and retries before accepting grants. A clean host
+reports stopped. Reports normally run every 10 seconds. Check the node's
+persisted enablement before starting: a previous grant may still be enabled.
+Only an affirmative report response starts or renews the manager. Capacity
+is advisory: CPU, memory and free space on the local `stateDir` filesystem,
+not remote Docker capacity. The manager still checks the Docker disk itself.
+
+Disable the node to drain. A rejected, invalid or timed-out report (5 seconds)
+also stops replenishment. In-flight jobs get the existing `drainTimeoutSeconds`
+plus `shutdownGraceSeconds` window, followed by cleanup. Reports continue
+while draining; re-enabling requires a fresh grant after cleanup. SIGTERM or
+SIGINT drains and exits without changing the saved enablement. Restart after
+changing either configuration or rotating the device token.
+
 ## Install and operate
 
 Install `manager.mjs` in `/opt/qwen-ephemeral-runner/`, install the supplied

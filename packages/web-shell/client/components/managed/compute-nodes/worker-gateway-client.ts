@@ -33,6 +33,24 @@ export interface WorkerGatewayNodeCapacity {
 }
 
 export interface WorkerGatewayNode {
+  readonly fleet?: {
+    enabled: boolean;
+    revision?: string;
+    report?: {
+      resources: {
+        cpuCount: number;
+        memoryBytes: number;
+        freeDiskBytes: number;
+        slots: number;
+      };
+      runner: {
+        repo: string;
+        poolId: string;
+        labels: readonly string[];
+        state: 'stopped' | 'running' | 'draining';
+      };
+    };
+  };
   readonly nodeId: string;
   readonly displayName: string;
   readonly status: WorkerNodeStatus;
@@ -259,6 +277,11 @@ export interface WorkerGatewayClient {
   ): Promise<WorkerGatewayNode>;
   removeNode(nodeId: string, signal?: AbortSignal): Promise<WorkerGatewayNode>;
   probeNode(nodeId: string, signal?: AbortSignal): Promise<WorkerGatewayNode>;
+  setRunnerEnabled(
+    nodeId: string,
+    body: { enabled: true; revision: string } | { enabled: false },
+    signal?: AbortSignal,
+  ): Promise<{ enabled: boolean }>;
   drainNode(nodeId: string, signal?: AbortSignal): Promise<WorkerGatewayNode>;
   enableNode(nodeId: string, signal?: AbortSignal): Promise<WorkerGatewayNode>;
   probeDirectory(
@@ -994,6 +1017,17 @@ export function createWorkerGatewayClient(
         },
       );
       return unwrapNodePayload(parsed);
+    },
+
+    async setRunnerEnabled(nodeId, body, signal) {
+      return requestJson<{ enabled: boolean }>(
+        encodeNodePath(nodeId, '/runner'),
+        {
+          method: 'POST',
+          body,
+          signal,
+        },
+      );
     },
 
     async drainNode(nodeId, signal) {

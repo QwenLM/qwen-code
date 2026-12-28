@@ -357,6 +357,36 @@ test('creates a new runner and container per job and keeps GitHub token out of D
   );
 });
 
+test('locked cleanup only touches local leftovers and retries failed shutdown cleanup', async (t) => {
+  const f = await fixture(t);
+  f.setRunner({ id: 99, name: 'ecs-qwen-trial-01' });
+  const recover = () => createManager(f.config, f).start({ cleanupOnly: true });
+  await recover();
+  assert.ok(!f.calls.some((c) => c.program === 'gh'));
+  f.setFailDelete(true);
+  const command = (program, args, options) => {
+    if (args[0] === 'start') manager.stop();
+    return f.command(program, args, options);
+  };
+  const manager = createManager(f.config, { command });
+  await manager.start();
+  f.calls.length = 0;
+  await assert.rejects(recover(), /deletion was rejected/);
+  f.setFailDelete(false);
+  await recover();
+  assert.deepEqual(f.runnerList(), []);
+  const interrupted = createManager(f.config, {
+    ...f,
+    statfs: async () => {
+      interrupted.stop();
+      return { bavail: 100, bsize: 4096 };
+    },
+  });
+  await interrupted.cycle(1);
+  assert.ok(!f.calls.some((c) => c.args.includes('POST')));
+  assert.ok(!(await readdir(f.config.stateDir)).includes('slot-1.json'));
+});
+
 test('passes proxy configuration to container environment', async (t) => {
   const f = await fixture(t);
   f.config.proxy = {
