@@ -2,6 +2,8 @@
 
 [English](managed-local-serve.md) | [简体中文](managed-local-serve.zh-CN.md)
 
+For encrypted snapshots and disaster recovery, see [Offline Managed H2](./backup-recovery.md#offline-managed-h2).
+
 Managed local uses a persistent embedded H2 database by default, and also supports
 connecting to an existing local or remote MySQL 8+ database when configured
 explicitly. With local Java 21 installed,

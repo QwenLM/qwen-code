@@ -1,0 +1,145 @@
+# 备份与灾难恢复
+
+[English](./backup-recovery.md) | [简体中文](./backup-recovery.zh-CN.md)
+
+使用 `qwen backup` 创建加密快照，无需启动守护进程。可以指定另一块磁盘上的目录，也可以使用阿里云 OSS 前缀。**已经丢失数据？** 不要运行 `init`。找回原密钥、仓库 ID 和位置，按下文设置变量，直接[列出快照并恢复](#恢复到新目录)。
+
+## 确定备份范围
+
+普通快照至少需要一个符合条件的非空文件。它不是主目录的完整副本。设置、登录凭据、日志、工作区文件和 Managed 数据需要另行备份。
+
+- **全局指令**：默认备份 Qwen 主目录中的 `QWEN.md` 和 `AGENTS.md`。设置 `context.fileName` 后使用指定名称替代默认值。只能使用不带路径的 `.md` 文件名（扩展名不区分大小写），以 ASCII 字母或数字开头，之后仅含 ASCII 字母、数字、点、下划线或连字符。`notes/team.md` 这样的名称会阻止创建普通快照，请先修正配置。
+- **记忆**：递归收集记忆根目录中 `memories/` 和 `projects/<key>/memory/` 下的 `.md` 文件，以及运行时根目录中 `imported-project-memory/<64 位小写十六进制数>/` 下的 `.md` 文件。每棵记忆目录树都跳过顶层 `archive/` 目录，但不排除隐藏笔记。检查全局指令和 `memories/` 根目录的符号链接，其指向的内容可能被纳入。
+- **会话**：默认关闭。启用后，收集所选运行时根目录下各项目中符合条件的普通会话记录，包括 `projects/<key>/chats/<id>.jsonl` 和 `projects/<key>/chats/archive/<id>.jsonl`，不限于当前项目。内容**不脱敏**。跳过空记录文件和识别为 Managed 的记录文件。
+
+手动创建时依次使用 `QWEN_RUNTIME_DIR`、全局 `advanced.runtimeOutputDir`、`QWEN_HOME` 或 `~/.qwen`，不使用工作区设置来确定历史记录根目录。定时任务使用主工作区的会话根目录。两者都不会遍历所有独立的运行时根目录。将 `QWEN_RUNTIME_DIR` 设为相同的绝对路径可统一范围。`QWEN_CODE_MEMORY_BASE_DIR` 只覆盖记忆根目录，未设置时记忆根目录跟随运行时根目录。
+
+## 准备仓库
+
+以下 Bash 示例使用 POSIX 路径，请替换为实际值。使用不含符号链接或 `..` 的规范绝对路径，先创建私有父目录。密钥、调度配置和 STS 凭据必须**分开**保存在工作区、数据根目录、日志目录和备份仓库之外的普通文件中。文件归运行账户所有，权限设为 `0600`，链接数为一，每个文件不超过 64 KiB。不要把秘密值写入命令参数、日志或 Git。
+
+`init --generate-key` 在 POSIX 上创建新的私有 **32 字节二进制密钥**，不会覆盖已有文件。若已有 32 字节二进制密钥，省略 `--generate-key`；不要使用口令、十六进制或 Base64 文本。初始化时省略 `--repository-id` 可随机生成 ID，也可像示例一样指定唯一的 32 位小写十六进制 ID。后续命令均使用返回的 `repositoryId`。
+
+**创建快照前**，记下位置、地域（如适用）和 ID，并在本机和仓库之外安全保管密钥的离线副本。即使初始化失败，也要保留已生成的密钥。新密钥无法恢复旧快照。保留包含 `repository.json` 在内的整个 `qwen-code/<repositoryId>/` 目录树，不能只保存快照清单。
+
+### 指定目录
+
+先挂载目标磁盘并创建可写目录。不要使用文件系统根目录、用户主目录本身，也不要与数据根目录互相包含。挂载的共享存储必须支持硬链接和稳定的文件标识。
+
+```bash
+target=/mnt/backup/qwen
+opts=(--repository-id 0123456789abcdef0123456789abcdef --key-file /srv/private/disk.key)
+qwen backup init --to "$target" --generate-key "${opts[@]}"
+```
+
+若无法创建硬链接，先解决文件系统问题。不要复用已有的仓库目录，即使它是空的。如果初始化留下了仓库目录，请保留现场并换用新 ID。复用已生成的密钥时不要再传 `--generate-key`。
+
+### 通过 CLI 使用阿里云 OSS
+
+选择从未开启过版本控制的私有 Bucket。版本控制已启用或已暂停时均拒绝写入，操作期间不要更改。账户和 Bucket 必须允许通过默认公网端点访问数据（注意中国内地地域的限制），这不要求开放公共读权限。使用 `oss://bucket/prefix`，前缀非空、不超过 906 字节且不以斜杠结尾。每段使用字母、数字、`_` 或 `-`，首字符之后还允许使用点。
+
+临时 STS 凭据只授予检查 Bucket 版本控制、列举仓库前缀以及读写其中对象的权限，不授予删除权限。将以下 JSON 私密保存为 `/srv/private/sts.json`，用实际临时值替换占位符。凭据过期后先更新再重试；STS 不能替代恢复密钥。
+
+```json
+{
+  "accessKeyId": "EXAMPLE_ONLY",
+  "accessKeySecret": "EXAMPLE_ONLY",
+  "securityToken": "EXAMPLE_ONLY"
+}
+```
+
+```bash
+target=oss://example-backup/archive
+opts=(--repository-id fedcba9876543210fedcba9876543210 --key-file /srv/private/oss.key
+      --oss-region cn-hangzhou --oss-credentials-file /srv/private/sts.json)
+qwen backup init --to "$target" --generate-key "${opts[@]}"
+```
+
+每个仓库只初始化一次。后续每次操作都从**同一个**示例中设置 `target` 和 `opts`，仅在使用 OSS 时保留两个 OSS 参数。正式依赖该存储前，先做一次恢复演练。
+
+## 创建快照
+
+以下两条普通备份命令二选一，第一条不含会话，第二条包含会话。检查 JSON 结果中的 `sources`、`excluded` 和 `fileCount`，记下 `snapshotId`。
+
+```bash
+qwen backup create --to "$target" "${opts[@]}"
+```
+
+```bash
+qwen backup create --to "$target" "${opts[@]}" --include-sessions
+```
+
+每个会话文件只读取初始长度内的内容。完整的末条记录即使没有换行符也会保留。因写入中断而残缺的末条记录及之后追加的内容不纳入快照。完整记录无效或原有内容被改写可能导致快照失败，请暂停写入后重试。各文件并非在同一时刻截取，也不保证一轮对话已结束。
+
+### 离线备份 Managed H2
+
+完成或取消工作，交由原所有者处理结果不明的操作，关闭会话，停止[本地 Managed](./managed-local-serve.zh-CN.md) 和所有数据库使用者。导出期间保持停机。传入实例的数据目录，而非数据库文件。不要绕过锁，也不能与 `--include-sessions` 一起使用。
+
+```bash
+qwen backup create --to "$target" "${opts[@]}" --managed-data-dir /srv/managed
+```
+
+这份独立的 `managed` 快照包含 `database/managed.mv.db`、私有 `state.json`、`storage-meta.json` 和备份清单。不包含普通数据、工作区内容或 MySQL。导入的项目和其他文件系统状态需另行保存；MySQL 请使用数据库原生备份工具，并保留配套的 Managed 目录。为 `backups/` 下的临时私有数据库副本预留空间。不要用系统生成的 `portable-*` 命名方式存放自己的副本，后续导出可能清理遗留副本。
+
+## 恢复到新目录
+
+在可信恢复主机上重新指定原仓库和密钥。若设置损坏导致无法列举或恢复，请将 `QWEN_RUNTIME_DIR` 显式设为运行时目录的绝对路径。同时检查标准输出和标准错误：
+
+```bash
+qwen backup list --from "$target" "${opts[@]}"
+```
+
+出现 `Skipping unreadable backup manifest: <id>` 时，即使退出码为 0，结果也可能不完整。如果存在清单但全部不可读，列举会失败。保留仓库并排查权限或损坏问题。列举只验证清单，不能证明每个数据块都可读。
+
+根据 `createdAt` 和 `sources` 选择事故前已知可用的快照。替换下方的示例**快照** ID，不要填仓库 ID。在活动数据和仓库之外准备私有父目录。目标目录本身**必须不存在**，空目录也不行。每次恢复只选一种模式：
+
+```bash
+qwen backup restore 11111111111111111111111111111111 --from "$target" "${opts[@]}" --to /srv/drill/files
+```
+
+```bash
+qwen backup restore 22222222222222222222222222222222 --from "$target" "${opts[@]}" --managed-data-dir /srv/drill/managed
+```
+
+两种模式都在目标旁的 `.qwen-restore-*` 中暂存解密文件。检查成功 JSON 中的 `publication`。`atomic-no-replace` 在支持 `/usr/bin/python3` 和 `renameat2` 的 Linux 系统上一次性发布整个目录。`exclusive-non-atomic` 会在标准错误中告警，并独占创建目标后写入；中断可能留下不完整文件和暂存区中的 `INCOMPLETE` 标记。
+
+**中断或出现清理告警后**，把所有残留当作明文限制访问，尤其是 Managed 身份和密钥。即使没有标记，也不要使用中断的目标或暂存副本。换一个新目录重试。人工删除前先核实残留内容，不要手动删除仓库对象。
+
+1. 对照列表核对返回的 `snapshotId`、`sources` 和 `fileCount`，抽查代表性内容。失败时尝试更早的快照或另一份独立副本。
+2. 对普通文件，先审阅指令和会话。停止写入并保留当前文件，再按需把已审阅的文件复制回各自根目录。恢复会话无需额外参数。恢复不会自动合并到活动数据中。
+3. 对 H2，保持原实例离线。先用兼容运行时在隔离环境中一起验证恢复的状态和数据库，再切换启动器的 `--managed-data-dir`。不要同时运行同一身份的两个副本。定期重复演练。
+
+## 定时备份普通数据到目录
+
+默认不调度。在可信的单用户 POSIX 主机上私密保存 `/srv/private/schedule.json`，与已初始化的目录示例保持一致。仅支持目录目标，不支持 OSS 或 Managed 数据库导出。仅对获准保存对话的目标将 `includeSessions` 设为 `true`。
+
+```json
+{
+  "targets": [
+    {
+      "id": "disk",
+      "name": "Daily disk",
+      "type": "directory",
+      "directory": "/mnt/backup/qwen",
+      "repositoryId": "0123456789abcdef0123456789abcdef",
+      "keyFile": "/srv/private/disk.key",
+      "intervalMinutes": 1440,
+      "includeSessions": false
+    }
+  ]
+}
+```
+
+从独立工作区启动非沙箱的本地[守护进程](./qwen-serve-manage.zh-CN.md)。每次手动重启都要重新传入[配置参数](./qwen-serve-config.zh-CN.md)：
+
+```bash
+qwen serve --hostname 127.0.0.1 --backup-config /srv/private/schedule.json
+```
+
+使用唯一 `id`（1–64 个 ASCII 字母、数字、`_` 或 `-`）、非空白 `name`（1–80 个字母、数字、空格、`_` 或 `-`），`intervalMinutes` 为 1 到 35791 的整数。就绪后等待一个完整周期才首次运行。同一目标繁忙时跳过当次触发。如需立即备份，请先手动创建快照，周期过后再用 `list` 确认出现新时间戳。
+
+### 处理告警
+
+- 私有配置无效可能阻止启动。出现 `Invalid or duplicate backup schedules disabled` 时检查 ID、名称和周期。出现 `Backup failed` 时检查挂载、空间、权限、密钥、ID 和源文件稳定性。出现 `Backup cancelled` 或 `Backup shutdown timeout` 时核对最后发布的快照，不要假定成功。
+- `Backup target disk: Possible backup source loss` 会阻止发布。相较最近一次普通快照，非会话来源消失、要求包含会话但原有会话全部消失、文件数减少**超过 50%** 或总字节数减少**超过 70%** 都可能触发。统计时排除会话；若两份快照都有会话，还会比较包含会话的总量。
+- 暂停调度，检查挂载、根目录、环境和误删情况后再重试。手动 `create` **不执行**该检查，可能改变比较基准。保留完好的快照。失败的任务可能留下没有已发布清单的加密块，请监测容量，不要仅凭对象存在就判断备份成功。

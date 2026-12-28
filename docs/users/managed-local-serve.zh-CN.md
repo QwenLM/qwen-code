@@ -2,6 +2,8 @@
 
 [English](managed-local-serve.md) | [简体中文](managed-local-serve.zh-CN.md)
 
+加密快照和灾难恢复见[离线备份 Managed H2](./backup-recovery.zh-CN.md#离线备份-managed-h2)。
+
 Managed 本地模式默认使用持久化嵌入式 H2 数据库，同时也支持通过显式配置连接
 已有的本机或远端 MySQL 8+ 数据库。本机安装 Java 21 后，首次 Managed
 启动会自动下载匹配的 Java 服务 JAR。复用运行本地 Qwen 的 Node、
