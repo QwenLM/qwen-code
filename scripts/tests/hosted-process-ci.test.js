@@ -988,13 +988,13 @@ describe('Hosted real-process gates', () => {
   });
 
   it.each([
-    // Step ceilings today (252 + 20 + 50 + 20): Verify, the Broker fault
+    // Step ceilings today (253 + 20 + 50 + 20): Verify, the Broker fault
     // gates, admission and O4. The failover arms moved to their own job.
-    // The MySQL job's ceiling carries 18 minutes of setup allowance, above
+    // The MySQL job's ceiling carries 17 minutes of setup allowance, above
     // the 13-minute floor: a Verify that timed out used to skip admission,
     // and now that path too can fill all four ceilings, so a slow setup
     // must still leave the O4 gates time to run.
-    ['hosted-harness-mysql', 342, 360, 18],
+    ['hosted-harness-mysql', 343, 360, 17],
     // Thirty deterministic E2E arms at 10 each plus the
     // before-first-attempt arm at 5 plus the capped
     // rewritten-command cgroup delegation at 10 plus the PR-watch

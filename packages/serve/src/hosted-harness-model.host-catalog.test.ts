@@ -5,7 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { llmPreparedProviderPin } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
@@ -13,11 +13,28 @@ import type { Settings } from '@qwen-code/settings/config/settings.js';
 import { HostedModelUnavailableError } from './hosted-agent-definition.js';
 import {
   applyHostedCatalogContextWindow,
+  applyHostedModelPin,
   prepareHostedCatalogContextWindow,
+  readExplicitSettingsContextWindow,
   resolveHostedCatalogModelConfiguration,
 } from './hosted-harness-model.js';
 import { encodeManagedLocalModelId } from './managed-local-models.js';
 import { resolveHostedResumeTokenCounts } from './hosted-turn-token-counts.js';
+
+beforeEach(() => {
+  for (const key of [
+    'QWEN_OAUTH',
+    'GOOGLE_API_KEY',
+    'GOOGLE_MODEL',
+    'GOOGLE_CLOUD_PROJECT',
+    'OPENAI_MODEL',
+    'QWEN_MODEL',
+    'ANTHROPIC_MODEL',
+    'GEMINI_MODEL',
+  ]) {
+    vi.stubEnv(key, '');
+  }
+});
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -99,29 +116,70 @@ describe('Hosted Harness dynamic host model catalog resolution', () => {
     ).toBeUndefined();
   });
 
-  it('supports single-modelProviders fallback and OPENAI_WIRE_API=responses env inference', () => {
+  it('supports single-modelProviders fallback (baseUrl, provider fields, wireApi=responses) and Anthropic/Gemini gateways', () => {
+    vi.stubEnv('OPENAI_API_KEY', 'secret');
+    vi.stubEnv('OPENAI_BASE_URL', '');
+    const missingBaseUrlSettings = {
+      security: { auth: { selectedType: AuthType.USE_OPENAI } },
+      modelProviders: {
+        openai: [
+          {
+            id: 'gw',
+            envKey: 'OPENAI_API_KEY',
+            baseUrl: 'https://gateway.example/v1',
+            generationConfig: {
+              customHeaders: { 'X-Gateway-Tenant': 'acme' },
+              samplingParams: { temperature: 0 },
+              maxRetries: 1,
+              reasoning: false,
+              contextWindowSize: 128_000,
+            },
+          },
+        ],
+      },
+    } as unknown as Settings;
+    expect(
+      resolveHostedCatalogModelConfiguration(missingBaseUrlSettings, {
+        modelId: 'model-b-200k',
+        revision: 1,
+        contextWindowSize: 200_000,
+        hostCatalog: true,
+      }),
+    ).toMatchObject({
+      authType: AuthType.USE_OPENAI,
+      model: 'model-b-200k',
+      apiKey: 'secret',
+      baseUrl: 'https://gateway.example/v1',
+      customHeaders: { 'X-Gateway-Tenant': 'acme' },
+      samplingParams: { temperature: 0 },
+      maxRetries: 1,
+      reasoning: false,
+      contextWindowSize: 200_000,
+    });
+
     vi.stubEnv('OPENAI_API_KEY', '');
     vi.stubEnv('GATEWAY_ONLY_KEY', 'provider-only-secret');
-    const providerOnly: Settings = {
+    const responsesProviderOnly = {
       security: { auth: { selectedType: AuthType.USE_OPENAI } },
       modelProviders: {
         openai: [
           {
             id: 'model-a',
+            wireApi: 'responses',
             envKey: 'GATEWAY_ONLY_KEY',
             baseUrl: 'https://single.example/v1',
           },
         ],
       },
-    };
+    } as unknown as Settings;
     expect(
-      resolveHostedCatalogModelConfiguration(providerOnly, {
+      resolveHostedCatalogModelConfiguration(responsesProviderOnly, {
         modelId: 'model-unlisted',
         revision: 1,
         hostCatalog: true,
       }),
     ).toMatchObject({
-      authType: AuthType.USE_OPENAI,
+      authType: AuthType.USE_OPENAI_RESPONSES,
       model: 'model-unlisted',
       apiKey: 'provider-only-secret',
       baseUrl: 'https://single.example/v1',
@@ -147,6 +205,78 @@ describe('Hosted Harness dynamic host model catalog resolution', () => {
       apiKey: 'resp-secret',
       baseUrl: 'https://resp.example/v1',
     });
+
+    vi.stubEnv('ANTHROPIC_API_KEY', 'anth-secret');
+    vi.stubEnv('ANTHROPIC_BASE_URL', 'https://anth.example/v1');
+    expect(
+      resolveHostedCatalogModelConfiguration(
+        { security: { auth: { selectedType: AuthType.USE_ANTHROPIC } } },
+        { modelId: 'claude-cat', revision: 1, hostCatalog: true },
+      ),
+    ).toMatchObject({
+      authType: AuthType.USE_ANTHROPIC,
+      model: 'claude-cat',
+      apiKey: 'anth-secret',
+      baseUrl: 'https://anth.example/v1',
+    });
+
+    vi.stubEnv('GEMINI_API_KEY', 'gem-secret');
+    expect(
+      resolveHostedCatalogModelConfiguration(
+        { security: { auth: { selectedType: AuthType.USE_GEMINI } } },
+        { modelId: 'gemini-cat', revision: 1, hostCatalog: true },
+      ),
+    ).toMatchObject({
+      authType: AuthType.USE_GEMINI,
+      model: 'gemini-cat',
+      apiKey: 'gem-secret',
+    });
+  });
+
+  it('excludes account auth types during host-catalog pin and preserves pre-switch settings window cap', async () => {
+    const switchModel = vi.fn().mockResolvedValue(undefined);
+    const pinConfig = {
+      getAllConfiguredModels: () => [
+        { id: 'coder-model', authType: AuthType.QWEN_OAUTH },
+        { id: 'coder-model', authType: AuthType.QWEN_SUBSCRIPTION },
+        { id: 'coder-model', authType: AuthType.USE_OPENAI },
+      ],
+      switchModel,
+    } as never;
+    await expect(
+      applyHostedModelPin(pinConfig, { id: 'coder-model' }),
+    ).rejects.toThrow(HostedModelUnavailableError);
+    await applyHostedModelPin(
+      pinConfig,
+      { id: 'coder-model' },
+      { excludeAccountAuthTypes: true },
+    );
+    expect(switchModel).toHaveBeenCalledWith(
+      AuthType.USE_OPENAI,
+      'coder-model',
+      { requireCachedCredentials: true },
+    );
+
+    const postSwitchActive: { contextWindowSize?: number } = {
+      contextWindowSize: 131_072,
+    };
+    const postSwitchSources: Record<string, { kind: string }> = {
+      contextWindowSize: { kind: 'computed' },
+    };
+    const settingsCap = readExplicitSettingsContextWindow({
+      model: { generationConfig: { contextWindowSize: 64_000 } },
+    } as unknown as Settings);
+    expect(
+      prepareHostedCatalogContextWindow(
+        {
+          getContentGeneratorConfig: () => postSwitchActive,
+          getContentGeneratorConfigSources: () => postSwitchSources,
+        } as never,
+        200_000,
+        settingsCap,
+      ),
+    ).toBe(64_000);
+    expect(postSwitchActive.contextWindowSize).toBe(64_000);
   });
 
   it('clamps catalog contextWindowSize by an explicit deployment operator limit', () => {

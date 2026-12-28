@@ -111,7 +111,11 @@ class HostedHarnessModelCatalogTest {
             assertThrows(IllegalArgumentException.class, () -> SubmitHarnessTurn.builder()
                     .modelSelection("m", 1, null, 0L, null, true));
             assertThrows(IllegalArgumentException.class, () -> SubmitHarnessTurn.builder()
+                    .modelSelection("m", 1, null, 9_007_199_254_740_992L, null, true));
+            assertThrows(IllegalArgumentException.class, () -> SubmitHarnessTurn.builder()
                     .modelSelection("m", 1, null, 32_768L, List.of("low", "low"), true));
+            assertThrows(IllegalArgumentException.class, () -> SubmitHarnessTurn.builder()
+                    .modelSelection("m", 1, null, 32_768L, List.of("bogus"), true));
             assertThrows(IllegalArgumentException.class, () -> SubmitHarnessTurn.builder()
                     .modelSelection("m", 1, "xhigh", 32_768L, List.of("low", "high"), true));
             assertThrows(IllegalArgumentException.class, () -> SubmitHarnessTurn.builder()

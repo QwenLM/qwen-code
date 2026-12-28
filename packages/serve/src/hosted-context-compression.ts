@@ -49,6 +49,7 @@ import {
   applyHostedCatalogContextWindow,
   applyHostedModelPin,
   prepareHostedCatalogContextWindow,
+  readExplicitSettingsContextWindow,
   resolveHostedCatalogModelConfiguration,
 } from './hosted-harness-model.js';
 import type { HostedAgentDefinition } from './hosted-agent-definition.js';
@@ -74,7 +75,7 @@ export interface HostedCompressionIntent {
 }
 
 interface CompressionRequest extends HostedCompressionIntent {
-  version: 1;
+  version: 1 | 2;
   historyCutSequence: number;
   providerPin: string;
   policyPin: string;
@@ -271,13 +272,13 @@ export class HostedContextCompression {
       try {
         requestRef = await this.publish({
           ...intent,
-          version: 1,
+          version: 2,
           historyCutSequence,
           instructions,
           providerPin: llmPreparedProviderPin(
             config.getContentGeneratorConfig(),
           ),
-          policyPin: this.policyPin(config),
+          policyPin: this.policyPin(config, true),
           history: history.apiHistory,
           historyPromptIds: history.apiHistory.map(
             (entry) => getApiHistoryPromptId(entry) ?? null,
@@ -355,12 +356,20 @@ export class HostedContextCompression {
     await this.running;
   }
 
-  private policyPin(config: Awaited<ReturnType<typeof loadCliConfig>>): string {
+  private policyPin(
+    config: Awaited<ReturnType<typeof loadCliConfig>>,
+    includeContextWindow = true,
+  ): string {
     return digest({
       compression: config.getChatCompression(),
       compactionModel: config.getCompactionModel(),
       fastModel: config.getFastModel(),
-      contextWindowSize: config.getContentGeneratorConfig()?.contextWindowSize,
+      ...(includeContextWindow
+        ? {
+            contextWindowSize:
+              config.getContentGeneratorConfig()?.contextWindowSize,
+          }
+        : {}),
       models: config
         .getAllConfiguredModels()
         .map(({ id, authType, registryBaseUrl }) => ({
@@ -428,11 +437,17 @@ export class HostedContextCompression {
           intent.modelSelection
             ? { id: intent.modelSelection.modelId }
             : this.options.agentDefinition?.model,
+          {
+            excludeAccountAuthTypes: Boolean(
+              intent.modelSelection?.hostCatalog,
+            ),
+          },
         );
       const effectiveCatalogWindow = !effectiveModelConfig
         ? prepareHostedCatalogContextWindow(
             config,
             intent.modelSelection?.contextWindowSize,
+            readExplicitSettingsContextWindow(settings.merged),
           )
         : undefined;
       config.setUserMemory(instructions);
@@ -571,13 +586,19 @@ export class HostedContextCompression {
     try {
       const request = await this.read<CompressionRequest>(current.requestRef);
       config = await this.createConfig(request, request.instructions);
+      const policyMatches =
+        request.version === 2
+          ? request.policyPin === this.policyPin(config, true)
+          : request.version === 1 &&
+            (request.policyPin === this.policyPin(config, false) ||
+              request.policyPin === this.policyPin(config, true));
       if (
-        request.version !== 1 ||
+        (request.version !== 1 && request.version !== 2) ||
         request.operationId !== current.operationId ||
         request.historyCutSequence !== current.historyCutSequence ||
         request.providerPin !==
           llmPreparedProviderPin(config.getContentGeneratorConfig()) ||
-        request.policyPin !== this.policyPin(config)
+        !policyMatches
       )
         throw new Error('Saved compression configuration is unavailable.');
       const chat = config.getLlmClient().getChat();
@@ -664,6 +685,7 @@ export class HostedContextCompression {
       }
       const session = this.options.session;
       const uuid = randomUUID();
+      const activeModel = config.getContentGeneratorConfig()?.model;
       const record = {
         ...session.authority.recordEnvelope,
         uuid,
@@ -672,6 +694,7 @@ export class HostedContextCompression {
         timestamp: new Date().toISOString(),
         type: 'system',
         subtype: 'chat_compression',
+        ...(activeModel ? { model: activeModel } : {}),
         systemPayload: {
           info: candidate.info,
           compressedHistory: candidate.newHistory,

@@ -286,8 +286,10 @@ final class ChildSessionAdmissions {
             String childReasoningEfforts = null;
             int childHostCatalog = 0;
             if (parent.modelConfigDigest() == null && !snapshot.path("modelRoute").has("origin")) {
-                var parentRows = jdbc.query("SELECT model_id, model_context_window, model_reasoning_efforts,"
-                        + " is_host_catalog_model FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                String sourcePromptId = snapshot.path("sourcePromptId").asText();
+                var sourceRows = jdbc.query("SELECT model_id, model_context_window, model_reasoning_efforts,"
+                        + " is_host_catalog_model FROM ma_turn"
+                        + " WHERE tenant_id = ? AND session_id = ? AND prompt_id = ?",
                         (row, index) -> {
                             long window = row.getLong("model_context_window");
                             Long contextWindow = row.wasNull() ? null : window;
@@ -297,11 +299,25 @@ final class ChildSessionAdmissions {
                                 row.getString("model_reasoning_efforts"),
                                 row.getInt("is_host_catalog_model")
                             };
-                        }, tenantId, parentSessionId);
-                if (!parentRows.isEmpty() && childModelId.equals(parentRows.getFirst()[0])) {
-                    childContextWindow = (Long) parentRows.getFirst()[1];
-                    childReasoningEfforts = (String) parentRows.getFirst()[2];
-                    childHostCatalog = (Integer) parentRows.getFirst()[3];
+                        }, tenantId, parentSessionId, sourcePromptId);
+                if (sourceRows.isEmpty()) {
+                    sourceRows = jdbc.query("SELECT model_id, model_context_window, model_reasoning_efforts,"
+                            + " is_host_catalog_model FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                            (row, index) -> {
+                                long window = row.getLong("model_context_window");
+                                Long contextWindow = row.wasNull() ? null : window;
+                                return new Object[] {
+                                    row.getString("model_id"),
+                                    contextWindow,
+                                    row.getString("model_reasoning_efforts"),
+                                    row.getInt("is_host_catalog_model")
+                                };
+                            }, tenantId, parentSessionId);
+                }
+                if (!sourceRows.isEmpty() && childModelId.equals(sourceRows.getFirst()[0])) {
+                    childContextWindow = (Long) sourceRows.getFirst()[1];
+                    childReasoningEfforts = (String) sourceRows.getFirst()[2];
+                    childHostCatalog = (Integer) sourceRows.getFirst()[3];
                 }
             }
             jdbc.update("UPDATE ma_session SET public_child_agents_version=1, external_package_child_proof_json=?,"

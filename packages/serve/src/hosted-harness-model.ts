@@ -99,6 +99,7 @@ import {
   AuthType,
   type ContentGeneratorConfig,
 } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { MODEL_GENERATION_CONFIG_FIELDS } from '@qwen-code/qwen-code-core/models/constants.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import type { Settings } from '@qwen-code/settings/config/settings.js';
 import {
@@ -293,20 +294,30 @@ function tryResolveHostedDeploymentGateway(
     deferReasoningEffort: true,
     env,
   });
-  if (!resolved.apiKey.trim()) {
-    const providers = collectProviderModelsForProtocol(
-      settings.modelProviders,
-      settings.providerProtocol,
-      selectedAuthType,
+  if (!resolved.apiKey.trim() || !resolved.baseUrl?.trim()) {
+    const candidateProtocols: AuthType[] =
+      selectedAuthType === AuthType.USE_OPENAI ||
+      selectedAuthType === AuthType.USE_OPENAI_RESPONSES
+        ? [AuthType.USE_OPENAI, AuthType.USE_OPENAI_RESPONSES]
+        : [selectedAuthType];
+    const providers = candidateProtocols.flatMap((protocol) =>
+      collectProviderModelsForProtocol(
+        settings.modelProviders,
+        settings.providerProtocol,
+        protocol,
+      ).map((provider) => ({ protocol, provider })),
     );
     const distinctGateways = new Set(
-      providers.map((p) => `${p.baseUrl ?? ''}\0${p.envKey ?? ''}`),
+      providers.map(
+        ({ protocol, provider }) =>
+          `${protocol}\0${provider.baseUrl ?? ''}\0${provider.envKey ?? ''}`,
+      ),
     );
     if (providers.length > 0 && distinctGateways.size === 1) {
       resolved = resolveCliGenerationConfig({
-        argv: { model: providers[0]!.id },
+        argv: { model: providers[0]!.provider.id },
         settings,
-        selectedAuthType,
+        selectedAuthType: providers[0]!.protocol,
         deferReasoningEffort: true,
         env,
       });
@@ -323,73 +334,15 @@ function tryResolveHostedDeploymentGateway(
   const topGen = settings.model?.generationConfig as
     | Partial<ContentGeneratorConfig>
     | undefined;
-  const topWindow =
-    typeof topGen?.contextWindowSize === 'number' &&
-    Number.isFinite(topGen.contextWindowSize) &&
-    topGen.contextWindowSize > 0
-      ? topGen.contextWindowSize
-      : undefined;
-  const effectiveTimeout = resolved.generationConfig.timeout ?? topGen?.timeout;
-  return {
+  const topWindow = readExplicitSettingsContextWindow(settings);
+  const gateway: Omit<ContentGeneratorConfig, 'model'> & {
+    authType: AuthType;
+  } = {
     authType,
     apiKey: resolved.apiKey,
     ...(resolved.baseUrl ? { baseUrl: resolved.baseUrl } : {}),
     ...(resolved.generationConfig.proxy
       ? { proxy: resolved.generationConfig.proxy }
-      : {}),
-    ...(effectiveTimeout !== undefined ? { timeout: effectiveTimeout } : {}),
-    ...(topGen?.streamIdleTimeoutMs !== undefined
-      ? { streamIdleTimeoutMs: topGen.streamIdleTimeoutMs }
-      : {}),
-    ...(topGen?.maxRetries !== undefined
-      ? { maxRetries: topGen.maxRetries }
-      : {}),
-    ...(topGen?.retryInitialDelayMs !== undefined
-      ? { retryInitialDelayMs: topGen.retryInitialDelayMs }
-      : {}),
-    ...(topGen?.retryMaxDelayMs !== undefined
-      ? { retryMaxDelayMs: topGen.retryMaxDelayMs }
-      : {}),
-    ...(topGen?.retryErrorCodes !== undefined
-      ? { retryErrorCodes: topGen.retryErrorCodes }
-      : {}),
-    ...(topGen?.customHeaders ? { customHeaders: topGen.customHeaders } : {}),
-    ...(topGen?.samplingParams
-      ? { samplingParams: topGen.samplingParams }
-      : {}),
-    ...(topGen?.extra_body ? { extra_body: topGen.extra_body } : {}),
-    ...(topGen?.schemaCompliance
-      ? { schemaCompliance: topGen.schemaCompliance }
-      : {}),
-    ...(topGen?.enableCacheControl !== undefined
-      ? { enableCacheControl: topGen.enableCacheControl }
-      : {}),
-    ...(topGen?.enableRequestMetadata !== undefined
-      ? { enableRequestMetadata: topGen.enableRequestMetadata }
-      : {}),
-    ...(topGen?.forceGlobalCacheScope !== undefined
-      ? { forceGlobalCacheScope: topGen.forceGlobalCacheScope }
-      : {}),
-    ...(topGen?.cacheRetention !== undefined
-      ? { cacheRetention: topGen.cacheRetention }
-      : {}),
-    ...(topGen?.cacheRetentionByBlock !== undefined
-      ? { cacheRetentionByBlock: topGen.cacheRetentionByBlock }
-      : {}),
-    ...(topGen?.thinkingMandatory !== undefined
-      ? { thinkingMandatory: topGen.thinkingMandatory }
-      : {}),
-    ...(topGen?.modalities !== undefined
-      ? { modalities: topGen.modalities }
-      : {}),
-    ...(topGen?.imageDetail !== undefined
-      ? { imageDetail: topGen.imageDetail }
-      : {}),
-    ...(topGen?.splitToolMedia !== undefined
-      ? { splitToolMedia: topGen.splitToolMedia }
-      : {}),
-    ...(topGen?.toolResultContentFormat !== undefined
-      ? { toolResultContentFormat: topGen.toolResultContentFormat }
       : {}),
     ...(topWindow !== undefined ? { contextWindowSize: topWindow } : {}),
     ...(resolved.generationConfig.enableOpenAILogging !== undefined
@@ -399,6 +352,32 @@ function tryResolveHostedDeploymentGateway(
       ? { openAILoggingDir: resolved.generationConfig.openAILoggingDir }
       : {}),
   };
+  const target = gateway as Record<string, unknown>;
+  const resolvedGen = resolved.generationConfig as Record<string, unknown>;
+  const settingsGen = topGen as Record<string, unknown> | undefined;
+  for (const field of MODEL_GENERATION_CONFIG_FIELDS) {
+    if (field === 'contextWindowSize') continue;
+    const value = resolvedGen[field] ?? settingsGen?.[field];
+    if (value !== undefined) {
+      target[field] = value;
+    }
+  }
+  return gateway;
+}
+
+export function readExplicitSettingsContextWindow(
+  settings: Settings,
+): number | undefined {
+  const topWindow = (
+    settings.model?.generationConfig as
+      | Partial<ContentGeneratorConfig>
+      | undefined
+  )?.contextWindowSize;
+  return typeof topWindow === 'number' &&
+    Number.isFinite(topWindow) &&
+    topWindow > 0
+    ? topWindow
+    : undefined;
 }
 
 export function resolveHostedCatalogModelConfiguration(
@@ -489,6 +468,7 @@ export function resolveHostedCatalogModelConfiguration(
 export function prepareHostedCatalogContextWindow(
   config: Awaited<ReturnType<typeof loadCliConfig>>,
   catalogContextWindowSize: number | undefined,
+  explicitSettingsWindow?: number,
 ): number | undefined {
   if (catalogContextWindowSize === undefined) return undefined;
   const sources = config.getContentGeneratorConfigSources?.();
@@ -496,7 +476,7 @@ export function prepareHostedCatalogContextWindow(
   const current =
     config.getContentGeneratorConfig?.()?.contextWindowSize ??
     config.getModelsConfig?.()?.getGenerationConfig?.()?.contextWindowSize;
-  const explicitLimit =
+  const configExplicitLimit =
     typeof current === 'number' &&
     current > 0 &&
     source !== undefined &&
@@ -504,6 +484,10 @@ export function prepareHostedCatalogContextWindow(
     source.kind !== 'default'
       ? current
       : undefined;
+  const explicitLimit =
+    configExplicitLimit !== undefined && explicitSettingsWindow !== undefined
+      ? Math.min(configExplicitLimit, explicitSettingsWindow)
+      : (configExplicitLimit ?? explicitSettingsWindow);
   const effective =
     explicitLimit !== undefined
       ? Math.min(catalogContextWindowSize, explicitLimit)
@@ -541,12 +525,18 @@ export function applyHostedCatalogContextWindow(
 export async function applyHostedModelPin(
   config: Awaited<ReturnType<typeof loadCliConfig>>,
   model: HostedAgentDefinition['model'] | undefined,
+  options?: { excludeAccountAuthTypes?: boolean },
 ): Promise<void> {
   if (!model) return;
   try {
     const matches = config
       .getAllConfiguredModels()
-      .filter((entry) => matchesHostedConfiguredModel(entry, model.id));
+      .filter(
+        (entry) =>
+          (!options?.excludeAccountAuthTypes ||
+            !HOST_CATALOG_ACCOUNT_AUTH_TYPES.has(entry.authType)) &&
+          matchesHostedConfiguredModel(entry, model.id),
+      );
     if (matches.length !== 1) throw new HostedModelUnavailableError();
     const selected = matches[0]!;
     await config.switchModel(selected.authType, selected.id, {
@@ -921,12 +911,16 @@ export async function runHostedHarnessTextTurn(input: {
         : model,
       input.publicChildModelRoute.origin ?? input.publicChildModelRoute,
     );
-  else if (!effectiveModelConfig) await applyHostedModelPin(config, model);
+  else if (!effectiveModelConfig)
+    await applyHostedModelPin(config, model, {
+      excludeAccountAuthTypes: Boolean(input.modelSelection?.hostCatalog),
+    });
   const effectiveCatalogWindow =
     !effectiveModelConfig && !input.publicChildModelRoute?.origin
       ? prepareHostedCatalogContextWindow(
           config,
           input.modelSelection?.contextWindowSize,
+          readExplicitSettingsContextWindow(settings.merged),
         )
       : undefined;
   const requestedReasoningEffort = sessionModelConfig

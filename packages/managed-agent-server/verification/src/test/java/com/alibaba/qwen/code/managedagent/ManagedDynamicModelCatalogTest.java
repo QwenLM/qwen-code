@@ -146,15 +146,32 @@ class ManagedDynamicModelCatalogTest {
                 Map.of("models", List.of()), 409).at("/error/code").asText())
                 .isEqualTo("model_catalog_conflict");
 
-        // Advance revision 1 -> 2, reject stale expectedRevision=1 on PUT/DELETE, then DELETE expectedRevision=2 back to static.
+        // Advance revision 1 -> 2, reject stale expectedRevision=1 on PUT/DELETE, publish empty models:[] (rev 3) withdrawing all models, then DELETE back to static.
         JsonNode v2 = catalogJson("PUT", "/internal/managed-model-catalog/v1/catalog", Map.of(
                 "expectedRevision", 1,
                 "models", List.of(Map.of("modelId", "model-c-200k", "label", "Model C", "contextWindowSize", 200_000))),
                 200);
         assertThat(v2.path("revision").asLong()).isEqualTo(2L);
+        assertThat(catalogJson("PUT", "/internal/managed-model-catalog/v1/catalog", Map.of(
+                "expectedRevision", 1,
+                "models", List.of(Map.of("modelId", "model-stale", "label", "Stale"))), 409)
+                .at("/error/code").asText()).isEqualTo("model_catalog_conflict");
+        assertThat(catalogJson("GET", "/internal/managed-model-catalog/v1/catalog", null, 200)
+                .path("revision").asLong()).isEqualTo(2L);
         assertThat(catalogJson("DELETE", "/internal/managed-model-catalog/v1/catalog?expectedRevision=1", null, 409)
                 .at("/error/code").asText()).isEqualTo("model_catalog_conflict");
-        JsonNode reset = catalogJson("DELETE", "/internal/managed-model-catalog/v1/catalog?expectedRevision=2",
+        JsonNode withdrawn = catalogJson("PUT", "/internal/managed-model-catalog/v1/catalog", Map.of(
+                "expectedRevision", 2,
+                "models", List.of()), 200);
+        assertThat(withdrawn.path("source").asText()).isEqualTo("dynamic");
+        assertThat(withdrawn.path("revision").asLong()).isEqualTo(3L);
+        assertThat(withdrawn.path("models")).isEmpty();
+        assertThat(service.queryWebShellSessionOptions(tenant, "alice", "qwen-code").models()).isEmpty();
+        assertCode(() -> transaction().execute(status -> service.createWorkspaceSession(
+                tenant, "alice", "alice-empty-dynamic", "qwen-code", null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), null, null, null, "static-fallback")),
+                "unsupported_model");
+        JsonNode reset = catalogJson("DELETE", "/internal/managed-model-catalog/v1/catalog?expectedRevision=3",
                 null, 200);
         assertThat(reset.path("source").asText()).isEqualTo("static");
         assertThat(reset.at("/models/0/modelId").asText()).isEqualTo("static-fallback");
@@ -285,6 +302,9 @@ class ManagedDynamicModelCatalogTest {
         var staticCounterpart = transaction().execute(status -> service.createWorkspaceSession(
                 tenant, "alice", "alice-static-counterpart", "qwen-code", null, null, null, List.of(),
                 new WorkspaceSelection("ws", "."), null, null, null, "static-fallback"));
+        var dynamicOnly = transaction().execute(status -> service.createWorkspaceSession(
+                tenant, "alice", "alice-dynamic-only", "qwen-code", null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), null, null, null, "model-a-128k"));
         assertThat(store.findSessionModelSnapshot(tenant, staticCounterpart.sessionId()).hostCatalog()).isTrue();
         catalogStore.deleteCatalog(tenant, null);
         var postResetTurn = transaction().execute(status -> store.insertTurnCommand(
@@ -295,6 +315,15 @@ class ManagedDynamicModelCatalogTest {
         assertThat(postResetSnapshot).isEqualTo(new TurnModelSelection(
                 "static-fallback", 1, null, 65_536L, null, false));
         assertThat(store.findSessionModelSnapshot(tenant, staticCounterpart.sessionId()).hostCatalog()).isFalse();
+        assertCode(() -> transaction().execute(status -> store.insertTurnCommand(
+                tenant, "SUBMIT_TURN", "alice-dynamic-only-after-delete", "sha256:" + "6".repeat(64),
+                dynamicOnly.sessionId(), List.of(Map.of("type", "text", "text", "after-delete")),
+                "sha256:" + "6".repeat(64), "alice")),
+                "model_unavailable");
+        assertCode(() -> transaction().execute(status -> store.beginContextCompression(
+                tenant, dynamicOnly.sessionId(), "alice", "actor-digest", "compress-after-delete",
+                "req-digest", 0L, true)),
+                "model_unavailable");
     }
 
     @Test
@@ -371,16 +400,20 @@ class ManagedDynamicModelCatalogTest {
         assertThat(store.findTurnModelSnapshot(tenant, s2.sessionId(), s2Turn.promptId()).contextWindowSize())
                 .isEqualTo(128_000L);
 
-        // Depth-1 public child inherits host-catalog window/efforts/flag when sharing the parent's model without origin (R1-8).
+        // Depth-1 public child inherits frozen host-catalog window/flag from source ma_turn even after live parent model switch (R1-8, R2-1).
         jdbc.update("UPDATE ma_session SET public_child_agents_version = 1 WHERE tenant_id = ? AND session_id = ?",
                 tenant, s2.sessionId());
-        var hostChildSnapshot = json.readTree("""
-                {"version":1,"sourcePromptId":"src-1","approvalMode":"default","approvalRevision":0,
-                 "modelId":"tenant-a-128k","modelRevision":1,"skillsRef":null,
-                 "modelRoute":{"authType":"openai",
-                   "endpointDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                   "providerPin":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}
-                """);
+        transaction().execute(status -> service.changeWebShellSessionModel(
+                tenant, "alice", s2.sessionId(), "s2-live-switch", "tenant-a-32k", 1L, null));
+        assertThat(store.findSessionModelSnapshot(tenant, s2.sessionId()).modelId()).isEqualTo("tenant-a-32k");
+        String routeJson = """
+                {"authType":"openai",
+                 "endpointDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                 "providerPin":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}""";
+        var hostChildSnapshot = json.readTree(
+                "{\"version\":1,\"sourcePromptId\":\"" + s2Turn.promptId() + "\",\"approvalMode\":\"default\","
+                        + "\"approvalRevision\":0,\"modelId\":\"tenant-a-128k\",\"modelRevision\":1,"
+                        + "\"skillsRef\":null,\"modelRoute\":" + routeJson + "}");
         var childAdmitted = transaction().execute(status -> store.insertPublicChildSessionCommand(
                 tenant, s2.sessionId(), "child-host-cat", "child-host-cat-digest", "child",
                 List.of(Map.of("type", "text", "text", "hello child")), "child-payload",
@@ -390,6 +423,39 @@ class ManagedDynamicModelCatalogTest {
         assertThat(childModel.modelId()).isEqualTo("tenant-a-128k");
         assertThat(childModel.contextWindowSize()).isEqualTo(128_000L);
         assertThat(childModel.hostCatalog()).isTrue();
+
+        // Origin-routed or mismatched-model depth-1 children do not inherit host-catalog columns (R2-11).
+        String hexC = "c".repeat(64);
+        String hexD = "d".repeat(64);
+        var originChildSnapshot = json.readTree(
+                "{\"version\":1,\"sourcePromptId\":\"" + s2Turn.promptId() + "\",\"approvalMode\":\"default\","
+                        + "\"approvalRevision\":0,\"modelId\":\"tenant-a-128k\",\"modelRevision\":1,\"skillsRef\":null,"
+                        + "\"modelRoute\":{\"authType\":\"openai\","
+                        + "\"endpointDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\","
+                        + "\"providerPin\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\","
+                        + "\"origin\":{\"modelId\":\"origin-model\",\"authType\":\"openai\","
+                        + "\"endpointDigest\":\"" + hexC + "\",\"providerPin\":\"" + hexD + "\"}}}");
+        var originChild = transaction().execute(status -> store.insertPublicChildSessionCommand(
+                tenant, s2.sessionId(), "child-origin", "child-origin-digest", "child",
+                List.of(Map.of("type", "text", "text", "origin")), "origin-payload",
+                new SessionLineage(s2.sessionId(), s2.sessionId(), "run-child-2", 1), originChildSnapshot));
+        var originModel = store.findTurnModelSnapshot(tenant, originChild.sessionId(),
+                store.findTurn(tenant, originChild.sessionId(), originChild.turnId()).orElseThrow().promptId());
+        assertThat(originModel.contextWindowSize()).isNull();
+        assertThat(originModel.hostCatalog()).isFalse();
+
+        var mismatchChildSnapshot = json.readTree(
+                "{\"version\":1,\"sourcePromptId\":\"" + s2Turn.promptId() + "\",\"approvalMode\":\"default\","
+                        + "\"approvalRevision\":0,\"modelId\":\"tenant-a-32k\",\"modelRevision\":2,"
+                        + "\"skillsRef\":null,\"modelRoute\":" + routeJson + "}");
+        var mismatchChild = transaction().execute(status -> store.insertPublicChildSessionCommand(
+                tenant, s2.sessionId(), "child-mismatch", "child-mismatch-digest", "child",
+                List.of(Map.of("type", "text", "text", "mismatch")), "mismatch-payload",
+                new SessionLineage(s2.sessionId(), s2.sessionId(), "run-child-3", 1), mismatchChildSnapshot));
+        var mismatchModel = store.findTurnModelSnapshot(tenant, mismatchChild.sessionId(),
+                store.findTurn(tenant, mismatchChild.sessionId(), mismatchChild.turnId()).orElseThrow().promptId());
+        assertThat(mismatchModel.contextWindowSize()).isNull();
+        assertThat(mismatchModel.hostCatalog()).isFalse();
     }
 
     private JsonNode catalogJson(String method, String path, Object body, int expectedStatus) throws Exception {

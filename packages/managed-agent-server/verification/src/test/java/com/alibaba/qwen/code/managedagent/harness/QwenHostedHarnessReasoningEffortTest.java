@@ -92,6 +92,11 @@ class QwenHostedHarnessReasoningEffortTest {
         when(sessions.findTurnModelSnapshot(TENANT, SESSION_ID, PROMPT_ID))
                 .thenReturn(new TurnModelSelection("gpt-5.4", 2, "high", null, null, false));
         assertThat(connector.serves(TENANT, SESSION_ID, null)).isFalse();
+
+        // Attachment-capable connector still lazily reads active Turn when Session snapshot is non-null (R2-22).
+        clearInvocations(sessions);
+        assertThat(attachmentsConnector.serves(TENANT, SESSION_ID, null)).isFalse();
+        verify(sessions).findActiveTurns(TENANT, List.of(SESSION_ID));
     }
 
     @Test
@@ -116,6 +121,15 @@ class QwenHostedHarnessReasoningEffortTest {
                 "operationId", "op-1", "expectedCompactionRevision", 0,
                 "modelSelection", Map.of("modelId", "gpt-5.4", "revision", 2, "reasoningEffort", "high"))))
                 .hasMessageContaining("reasoning effort");
+        when(sessions.findSessionModelSnapshot(TENANT, SESSION_ID))
+                .thenReturn(new TurnModelSelection("gpt-5.4", 2, "high", null, null, false));
+        assertThatThrownBy(() -> oldConnector.prepareContextCompression(TENANT, SESSION_ID, Map.of(
+                "operationId", "op-session-effort", "expectedCompactionRevision", 0)))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("unsupported_feature");
+                });
+        when(sessions.findSessionModelSnapshot(TENANT, SESSION_ID)).thenReturn(null);
 
         var newClient = client(List.of("model-selection/1", "reasoning-effort/1"));
         var plainNoWorkspace = sessionRecord(null, false, null);
@@ -186,6 +200,14 @@ class QwenHostedHarnessReasoningEffortTest {
                     assertThat(error.getStatus()).isEqualTo(409);
                     assertThat(error.getCode()).isEqualTo("unsupported_feature");
                     assertThat(error.getMessage()).contains("host model catalog");
+                });
+        assertThatThrownBy(() -> oldConnector.prepareContextCompression(TENANT, SESSION_ID, Map.of(
+                "operationId", "op-efforts-only", "expectedCompactionRevision", 0,
+                "modelSelection", Map.of("modelId", "qwen-dynamic-32k", "revision", 1,
+                        "reasoningEfforts", List.of("low")))))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("unsupported_feature");
                 });
 
         var newClient = client(List.of("model-selection/1", "reasoning-effort/1", "host-model-catalog/1"));

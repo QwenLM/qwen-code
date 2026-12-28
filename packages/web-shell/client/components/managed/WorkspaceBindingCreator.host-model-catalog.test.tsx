@@ -374,5 +374,58 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
     });
     await renderCreator(provider);
     expect(container.textContent).toContain('unsupported approval modes');
+
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    const blankLabelProvider = makeProvider({
+      getSessionOptions: vi.fn().mockResolvedValue({
+        approvalMode: 'default',
+        availableApprovalModes: ['default'],
+        modelSelectionSupported: true,
+        models: [{ modelId: 'x', label: '   ' }],
+      }),
+    });
+    await renderCreator(blankLabelProvider);
+    expect(container.textContent).toContain('unsupported approval modes');
+  });
+
+  it('suppresses revoked boot modelPresets when live session-options reports an authoritative empty catalog', async () => {
+    const createSession = vi.fn().mockResolvedValue({ sessionId: 'session-3' });
+    const getSession = vi.fn().mockResolvedValue({
+      sessionId: 'session-3',
+      agentId: 'qwen-code',
+      approvalMode: 'default',
+      initialApprovalMode: 'default',
+      workspace: { workspaceId: 'ws-a', cwdRelative: '.' },
+    });
+    const provider = makeProvider({
+      modelPresets: [
+        { agentId: 'qwen-code', modelId: 'boot-revoked', label: 'Revoked' },
+      ],
+      getSessionOptions: vi.fn().mockResolvedValue({
+        approvalMode: 'default',
+        availableApprovalModes: ['default'],
+        modelSelectionSupported: false,
+        models: [],
+      }),
+      createSession,
+      getSession,
+    });
+    await renderCreator(provider);
+
+    expect(editorMocks.props?.availableModels?.map((m) => m.id)).toEqual([
+      'qwen-code',
+    ]);
+    await act(async () => {
+      await editorMocks.props!.onSubmit!('Use server default');
+      await flush();
+    });
+    await act(flush);
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(createSession.mock.calls[0]?.[0]).toMatchObject({
+      agentId: 'qwen-code',
+      text: 'Use server default',
+    });
+    expect(createSession.mock.calls[0]?.[0]).not.toHaveProperty('modelId');
   });
 });

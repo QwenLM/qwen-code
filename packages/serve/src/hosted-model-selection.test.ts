@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import express from 'express';
+import supertest from 'supertest';
 import { describe, expect, it } from 'vitest';
 import type { Config, ContentGeneratorConfig } from '@qwen-code/qwen-code-core';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
@@ -13,6 +15,7 @@ import {
   HostedReasoningEffortUnsupportedError,
   parseHostedModelSelection,
 } from './hosted-model-selection.js';
+import { registerHostedLifecycleRoutes } from './hosted-harness-session/lifecycle-routes.js';
 
 describe('Hosted Turn model selection', () => {
   it('replaces a flat tier but rejects an incompatible nested override before applying it', () => {
@@ -187,5 +190,38 @@ describe('Hosted Turn model selection', () => {
     expect(() =>
       applyHostedReasoningEffort(nonQwenConfig, 'low', { hostCatalog: true }),
     ).toThrow(HostedReasoningEffortUnsupportedError);
+  });
+
+  it('returns 400 invalid_hosted_model_selection for malformed modelSelection on context compression route', async () => {
+    const app = express();
+    app.use(express.json());
+    const sessions = new Map([
+      [
+        'sess-1',
+        {
+          clientId: 'client-1',
+          toolProfile: 'hosted-workspace-shell/1',
+          childDepth: 0,
+        } as never,
+      ],
+    ]);
+    registerHostedLifecycleRoutes({
+      app,
+      sessions,
+      contract: {} as never,
+      brokerOptions: undefined,
+      releaseOrphanedConfigOwners: async () => false,
+      releaseLeaseNow: async () => false,
+    });
+    const res = await supertest(app)
+      .post('/session/sess-1/context/compress')
+      .set('X-Qwen-Client-Id', 'client-1')
+      .send({
+        operationId: 'op-bad-ms',
+        expectedCompactionRevision: 0,
+        modelSelection: { modelId: 'm', revision: 1, contextWindowSize: 0 },
+      });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('invalid_hosted_model_selection');
   });
 });

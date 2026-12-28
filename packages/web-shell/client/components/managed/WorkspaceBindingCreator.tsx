@@ -455,8 +455,8 @@ export function WorkspaceBindingCreator({
     ManagedSessionOptions & { agentId: string }
   >();
   const [catalogModels, setCatalogModels] = useState<
-    readonly ManagedModelOption[]
-  >([]);
+    readonly ManagedModelOption[] | null
+  >(null);
   const [optionsLoading, setOptionsLoading] = useState(false);
   const [optionsError, setOptionsError] = useState<string>();
   const [optionsRevision, setOptionsRevision] = useState(0);
@@ -550,9 +550,9 @@ export function WorkspaceBindingCreator({
     ...otherAgentPresets.map((item) => item.modelId ?? item.agentId),
   ]);
   const effectivePresets: readonly ManagedModelPreset[] =
-    catalogModels.length > 0
+    catalogModels !== null
       ? [
-          ...(includeDefaultPreset
+          ...(includeDefaultPreset || catalogModels.length === 0
             ? [
                 {
                   agentId: binding.agentId,
@@ -1184,11 +1184,16 @@ export function WorkspaceBindingCreator({
           throw new Error(t('managed.approvalOptionsInvalid'));
         }
         if (agentId === binding.agentId) {
-          setCatalogModels(
-            options.modelSelectionSupported && options.models?.length
-              ? options.models
-              : [],
-          );
+          if (options.modelSelectionSupported && options.models !== undefined) {
+            setCatalogModels(options.models);
+          } else if (
+            options.modelSelectionSupported === false &&
+            Array.isArray(options.models)
+          ) {
+            setCatalogModels([]);
+          } else {
+            setCatalogModels(null);
+          }
         }
         setSessionOptions((current) => ({
           ...options,
@@ -1248,11 +1253,16 @@ export function WorkspaceBindingCreator({
               options.models.length)
         )
           return;
-        setCatalogModels(
-          options.modelSelectionSupported && options.models?.length
-            ? options.models
-            : [],
-        );
+        if (options.modelSelectionSupported && options.models !== undefined) {
+          setCatalogModels(options.models);
+        } else if (
+          options.modelSelectionSupported === false &&
+          Array.isArray(options.models)
+        ) {
+          setCatalogModels([]);
+        } else {
+          setCatalogModels(null);
+        }
       } catch {
         /* Non-blocking catalog discovery when viewing another agent preset. */
       }
