@@ -312,6 +312,17 @@ it('escapes newline spoofing in file paths instead of rendering phantom rows', a
   expect(text).toContain('real.ts');
 });
 
+it('refuses an all-zero baseCommit from a direct caller', async () => {
+  call.mockResolvedValueOnce({
+    operation: 'changes',
+    data: { ...result.data, baseCommit: '0'.repeat(40) },
+  });
+  await render();
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+    'Session changes unavailable',
+  );
+});
+
 it('does not treat a 500 spoofing workspace_git_too_large as a size limit', async () => {
   call.mockRejectedValueOnce(
     Object.assign(new Error('boom'), {

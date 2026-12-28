@@ -6,7 +6,34 @@
 
 import { expect, it } from 'vitest';
 import type { ManagedAgentSessionSummary } from './managed-agent-provider';
-import { mergeManagedGitCatalog } from './managed-git-session';
+import {
+  mergeManagedGitCatalog,
+  resolveManagedGitSession,
+} from './managed-git-session';
+
+it('rejects an unresolved detail even when the listed worktree matches and allows inspect', () => {
+  const listed = {
+    sessionId: 's1',
+    updatedAt: 20,
+    workspace: { workspaceId: 'ws', cwdRelative: '.', state: 'ready' },
+    worktree: {
+      id: 'wt1',
+      sessionId: 's1',
+      workspaceId: 'ws',
+      cwdRelative: '.',
+      baseCommit: 'a'.repeat(40),
+      revision: 1,
+      state: 'ready',
+      gitInspect: true,
+    },
+  } as unknown as ManagedAgentSessionSummary;
+  const detailUnverified = {
+    ...listed,
+    worktree: { ...listed.worktree, gitInspect: undefined },
+  } as ManagedAgentSessionSummary;
+  expect(resolveManagedGitSession(detailUnverified, listed)).toBeUndefined();
+  expect(resolveManagedGitSession(listed, listed)).toBe(listed);
+});
 
 function row(sessionId: string, updatedAt: number, gitInspect: boolean) {
   return {
