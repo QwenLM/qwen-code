@@ -436,6 +436,7 @@ export async function inspectSessionGit(
     }
     if (signal.aborted) return failure('workspace_git_unavailable');
     await target.verify();
+    if (signal.aborted) return failure('workspace_git_unavailable');
     return { protocolVersion: 1, ...result };
   } catch (error) {
     const code =

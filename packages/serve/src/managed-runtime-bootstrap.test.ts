@@ -425,6 +425,47 @@ setInterval(() => {}, 1000);
     });
   });
 
+  it('frames attribute hashes unambiguously when raw bytes contain NUL separators', async () => {
+    const probe = await sessionProbe();
+    const wt = path.join(workspace, probe.cwdRelative);
+    await writeFile(path.join(wt, 'sub', 'a.txt'), 'changed sub\n');
+    await appendFile(
+      path.join(workspace, '.git/info/exclude'),
+      '.gitattributes\n',
+    );
+    const d = '\0sub/.gitattributes\0';
+    const rootAttr = path.join(wt, '.gitattributes');
+    const subAttr = path.join(wt, 'sub', '.gitattributes');
+    await writeFile(rootAttr, '# root\n' + d);
+    await writeFile(subAttr, '*.txt -diff\n');
+    const first = await executeSshBootstrap(probe);
+    expect(first).toMatchObject({
+      inspect: {
+        data: {
+          files: expect.arrayContaining([
+            { path: 'sub/a.txt', status: 'binary' },
+          ]),
+        },
+      },
+    });
+    const snap = (first['inspect'] as { data: { snapshot: string } }).data
+      .snapshot;
+    await writeFile(rootAttr, '# root\n');
+    await writeFile(subAttr, d + '*.txt -diff\n');
+    const second = await executeSshBootstrap(probe);
+    expect(
+      (second['inspect'] as { data: { snapshot: string } }).data.snapshot,
+    ).not.toBe(snap);
+    expect(
+      await executeSshBootstrap({
+        ...probe,
+        inspect: { ...probe.inspect, operation: 'patch', snapshot: snap },
+      }),
+    ).toMatchObject({
+      inspect: { error: { code: 'workspace_git_conflict' } },
+    });
+  });
+
   it('separates stale snapshots from engine failures and preserves original errors', async () => {
     const probe = await sessionProbe();
     const changes = await import('./managed-git/changes/changes.js');

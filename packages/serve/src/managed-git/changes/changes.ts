@@ -548,6 +548,7 @@ async function inspect(
     for (const entry of tree) addParents(entry.slice(entry.indexOf('\t') + 1));
     if (attrDirs.size > 50000) unavailable();
     for (const dirRel of attrDirs) {
+      signal.throwIfAborted();
       const rel = dirRel ? `${dirRel}/.gitattributes` : '.gitattributes';
       if (!visible(rel) || materialize.has(rel)) continue;
       safe(rel);
@@ -565,6 +566,7 @@ async function inspect(
     const workDir = join(temp, `net-worktree-${captureSeq++}`);
     await mkdir(workDir, { recursive: true });
     for (const [rel, item] of materialize) {
+      signal.throwIfAborted();
       const target = join(workDir, rel);
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, item.bytes, {
@@ -636,19 +638,22 @@ async function inspect(
         unavailable();
       infoAttrBytes = await readVerified(infoAttrPath, infoAttrStat);
     }
-    const attrHash = createHash('sha256');
-    if (infoAttrBytes) attrHash.update(infoAttrBytes);
-    attrHash.update('\0');
+    const attrFields: Array<[string, string]> = [];
     for (const [rel, item] of [...materialize].sort(([a], [b]) =>
       a < b ? -1 : a > b ? 1 : 0,
     )) {
       if (rel === '.gitattributes' || rel.endsWith('/.gitattributes')) {
-        attrHash.update(rel);
-        attrHash.update('\0');
-        attrHash.update(item.bytes);
-        attrHash.update('\0');
+        attrFields.push([rel, item.bytes.toString('base64')]);
       }
     }
+    const attrDigest = createHash('sha256')
+      .update(
+        JSON.stringify([
+          infoAttrBytes ? infoAttrBytes.toString('base64') : null,
+          attrFields,
+        ]),
+      )
+      .digest('hex');
     const diffGitDir = join(temp, `diff-gitdir-${captureSeq}`);
     await mkdir(join(diffGitDir, 'objects'), { recursive: true });
     await mkdir(join(diffGitDir, 'refs'), { recursive: true });
@@ -669,7 +674,7 @@ async function inspect(
           index,
           flags,
           netTree,
-          attrHash.digest('hex'),
+          attrDigest,
         ]),
       )
       .digest('hex');
@@ -925,6 +930,7 @@ export async function run(ctx: Context, input: Input): Promise<Output> {
         );
       });
     }
+    signal.throwIfAborted();
   } catch (error) {
     if (error instanceof PatchTooLarge || error instanceof StaleSnapshot)
       throw error;
