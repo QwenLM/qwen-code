@@ -118,6 +118,12 @@ final class RuntimeToolAcknowledgements {
             original = new RuntimeSession(original.getHarnessSessionId(), original.getRuntimeSessionId(),
                     original.getTurnKind(), original.getScope().withLifecycleAuthority(authority));
         }
+        if (RuntimeToolMeasurements.selected(execution.getReference())
+                && execution.getResult() != null
+                && !execution.getResult().containsKey(RuntimeToolMeasurements.FIELD)
+                && "not_started".equals(execution.getResult().get("executionStatus"))) {
+            return CompletableFuture.completedFuture(null);
+        }
         CompletionStage<Void> acknowledgement = RuntimeToolMeasurements.selected(
                         execution.getReference())
                 ? transport.acknowledgeV4(

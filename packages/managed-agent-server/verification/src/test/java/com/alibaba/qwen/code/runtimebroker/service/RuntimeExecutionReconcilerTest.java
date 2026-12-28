@@ -39,6 +39,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class RuntimeExecutionReconcilerTest {
@@ -77,6 +78,27 @@ class RuntimeExecutionReconcilerTest {
         scheduler.shutdownNow();
         var failure = assertThrows(ExecutionException.class, () -> waiting.get(2, TimeUnit.SECONDS));
         assertTrue(failure.getCause() instanceof TimeoutException);
+    }
+
+    @Test
+    @Timeout(15)
+    void settledNotStartedMeasuredResultSkipsWorkerStatus() {
+        var registry = mock(RuntimeBindingRegistry.class);
+        var transport = mock(RuntimeTransport.class);
+        var original = mock(ToolExecutionRecord.class);
+        when(original.isSettled()).thenReturn(true);
+        when(original.getReference()).thenReturn(Map.of("resultProtocol", 4));
+        when(original.getResult()).thenReturn(Map.of("executionStatus", "not_started"));
+        var clock = Clock.systemUTC();
+        var reconciler = new RuntimeExecutionReconciler(registry, mock(RuntimeExecutionState.class),
+                mock(ToolExecutionRepository.class), mock(RuntimeProvisioner.class), transport, null,
+                Duration.ofSeconds(10), clock, mock(ScheduledExecutorService.class), new AtomicBoolean(),
+                new ExecutionObservationCooldown(clock, mock(ScheduledExecutorService.class)));
+        assertEquals(original, reconciler.measuredResult(original, 0).toCompletableFuture().join());
+        assertEquals(Map.of("state", "settled"),
+                reconciler.acknowledgeMeasured(mock(SessionContext.class), original, Map.of())
+                        .toCompletableFuture().join());
+        verifyNoInteractions(registry, transport);
     }
 
     @ParameterizedTest
