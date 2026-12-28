@@ -1406,6 +1406,10 @@ export class HostedHookSession {
     options?: { readonly batchSettled?: boolean },
   ): Promise<HookOutput | undefined> {
     await this.ensureReady(signal);
+    // Only the pre-model dispatcher opts in. Tool recovery needs the child
+    // intent before dispatch and the child result before the plan settles.
+    const batchExecution =
+      options?.batchSettled === true && this.canBatchCommits;
     const previous = this.session.authority.extensionRecord(
       'hook_execution',
       occurrenceId,
@@ -1622,7 +1626,7 @@ export class HostedHookSession {
         run: this.run(occurrenceId, this.catalog!),
       };
       await this.commit('hook_execution', occurrenceId, marker, {
-        batchWithNext: this.canBatchCommits,
+        batchWithNext: batchExecution,
       });
     }
     if (marker.run.execution === 'intent') {
@@ -1632,7 +1636,7 @@ export class HostedHookSession {
         run: { ...marker.run, state: 'running', execution: 'dispatch_started' },
       };
       await this.commit('hook_execution', occurrenceId, marker, {
-        batchWithNext: this.canBatchCommits,
+        batchWithNext: batchExecution,
       });
     }
     const results: HookExecutionResult[] = [];
@@ -1655,7 +1659,9 @@ export class HostedHookSession {
         signal,
         prompt,
         reusedInputRef,
-        !hook.async && batchSettled,
+        batchExecution
+          ? { holdResult: !hook.async && batchSettled }
+          : undefined,
       );
       return hookExecutionResult(result, hook, event);
     };
@@ -1839,8 +1845,7 @@ export class HostedHookSession {
       ...(output ? { output: createHookOutput(event, output) } : {}),
     });
     const batchSettled =
-      options?.batchSettled === true &&
-      this.canBatchCommits &&
+      batchExecution &&
       !cancelled &&
       output?.continue !== false &&
       output?.decision !== 'block' &&
@@ -1871,7 +1876,7 @@ export class HostedHookSession {
     signal: AbortSignal,
     prompt?: HostedPromptHookRunner,
     reusedInputRef?: ManagedSessionDurableRef,
-    batchSettled = false,
+    batch?: { readonly holdResult: boolean },
   ): Promise<ManagedHookResult> {
     const id = `hook-${digest([marker.occurrenceId, ordinal])}`;
     const existing = this.session.authority.extensionRecord(
@@ -1907,7 +1912,7 @@ export class HostedHookSession {
         };
     if (!existing)
       await this.commit('hook_execution', id, record, {
-        batchWithNext: this.canBatchCommits,
+        batchWithNext: batch !== undefined,
       });
     if (record.resultRef) return this.read<ManagedHookResult>(record.resultRef);
     if (record.run.execution === 'not_started_proven') {
@@ -1992,7 +1997,7 @@ export class HostedHookSession {
         };
         await this.commit('hook_execution', id, record, {
           batchWithNext:
-            this.canBatchCommits && hook.config.type === HookType.Prompt,
+            batch !== undefined && hook.config.type === HookType.Prompt,
         });
         if (
           executionSignal.aborted ||
@@ -2163,11 +2168,7 @@ export class HostedHookSession {
         });
         throw new HostedHookRecoveryRequiredError();
       }
-      return this.settleExecution(
-        record,
-        response.result,
-        batchSettled && this.canBatchCommits,
-      );
+      return this.settleExecution(record, response.result, batch?.holdResult);
     };
     const result = perform();
     this.pending.set(id, { result, admitted, abort });

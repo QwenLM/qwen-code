@@ -80,6 +80,15 @@ beforeEach(async () => {
         onceKey: null,
         config: { type: HookType.Command },
       },
+      {
+        hookId: 'before-tool',
+        eventName: HookEventName.PreToolUse,
+        sequential: false,
+        async: false,
+        failClosed: true,
+        onceKey: null,
+        config: { type: HookType.Command },
+      },
     ],
   };
   vi.spyOn(HostedWorkspaceBroker.prototype, 'warm').mockResolvedValue();
@@ -132,6 +141,22 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await session.close();
   await rm(root, { recursive: true, force: true });
+});
+
+it('persists the PreToolUse child intent and result before the next write', async () => {
+  const hooks = new HostedHookSession(options, session, pin);
+  await hooks.ensureReady();
+  const spy = vi.spyOn(session.authority, 'commitExtensionRecord');
+  await hooks.fire(
+    HookEventName.PreToolUse,
+    'call-1',
+    { tool_name: 'read_file' },
+    new AbortController().signal,
+  );
+  expect(spy.mock.calls).toHaveLength(6);
+  expect(
+    spy.mock.calls.every(([, , , opts]) => opts?.batchWithNext !== true),
+  ).toBe(true);
 });
 
 it('marks adjacent hook registration and pre-model execution commits batchWithNext while keeping dispatch durable', async () => {
