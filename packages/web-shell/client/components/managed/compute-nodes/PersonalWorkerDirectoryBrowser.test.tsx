@@ -13,7 +13,9 @@ import { PersonalWorkerDirectoryBrowser } from './PersonalWorkerDirectoryBrowser
 import { setInputValue } from './personal-worker-test-fixtures';
 import type { WorkerGatewayNode } from './worker-gateway-client';
 
-function makeNode(): WorkerGatewayNode {
+function makeNode(
+  overrides: Partial<WorkerGatewayNode> = {},
+): WorkerGatewayNode {
   return {
     nodeId: 'pwn_1',
     displayName: 'mac',
@@ -30,6 +32,7 @@ function makeNode(): WorkerGatewayNode {
     revokedAt: null,
     createdAt: 1,
     updatedAt: 1,
+    ...overrides,
   };
 }
 
@@ -437,5 +440,157 @@ describe('PersonalWorkerDirectoryBrowser remount breadcrumbs', () => {
       }),
     );
     expect(onBrowsingChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('keeps a failed probe when a stale child entry matches the selected path', async () => {
+    const startDir = '/Users/alice/Work';
+    const child = `${startDir}/app-repo`;
+    const listDirectory = vi.fn(async (_id: string, p: string) => {
+      if (p === startDir) {
+        return {
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: p,
+          directories: [{ name: 'app-repo', canonicalPath: child }],
+          truncated: false,
+        };
+      }
+      return {
+        exists: false,
+        isDirectory: false,
+        allowed: false,
+        reason: 'path_not_found',
+      };
+    });
+    const onProbeErrorChange = vi.fn();
+    const client = { listDirectory, probeDirectory: vi.fn() };
+    function Harness() {
+      const [path, setPath] = useState(startDir);
+      return (
+        <I18nProvider language="en">
+          <PersonalWorkerDirectoryBrowser
+            node={makeNode()}
+            client={client}
+            path={path}
+            onPathChange={setPath}
+            isolationClass="session"
+            onIsolationClassChange={() => {}}
+            probeError="This directory is not available."
+            onProbeErrorChange={onProbeErrorChange}
+          />
+        </I18nProvider>
+      );
+    }
+    await act(async () => {
+      root.render(<Harness />);
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+
+    const input = container.querySelector<HTMLInputElement>(
+      '#managed-personal-worker-path',
+    )!;
+    await act(async () => {
+      setInputValue(input, child);
+    });
+    onProbeErrorChange.mockClear();
+
+    const childButton = [...container.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'app-repo',
+    )!;
+    await act(async () => {
+      childButton.click();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    });
+    expect(onProbeErrorChange).not.toHaveBeenCalled();
+  });
+
+  it('reloads the tree when Up targets the manually edited parent path', async () => {
+    const startDir = '/Users/alice/Work';
+    const child = `${startDir}/app-repo`;
+    const listDirectory = vi.fn(async (_id: string, p: string) => ({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: p,
+      directories:
+        p === startDir ? [{ name: 'app-repo', canonicalPath: child }] : [],
+      truncated: false,
+    }));
+    const client = { listDirectory, probeDirectory: vi.fn() };
+    function Harness() {
+      const [path, setPath] = useState(startDir);
+      return (
+        <I18nProvider language="en">
+          <PersonalWorkerDirectoryBrowser
+            node={makeNode()}
+            client={client}
+            path={path}
+            onPathChange={setPath}
+            isolationClass="session"
+            onIsolationClassChange={() => {}}
+            onProbeErrorChange={vi.fn()}
+          />
+        </I18nProvider>
+      );
+    }
+    await act(async () => {
+      root.render(<Harness />);
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    const childButton = [...container.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'app-repo',
+    )!;
+    await act(async () => {
+      childButton.click();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    });
+
+    const input = container.querySelector<HTMLInputElement>(
+      '#managed-personal-worker-path',
+    )!;
+    await act(async () => {
+      setInputValue(input, startDir);
+    });
+    listDirectory.mockClear();
+    const rootCrumb = container.querySelector<HTMLButtonElement>('nav button')!;
+    await act(async () => {
+      rootCrumb.click();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    });
+    expect(listDirectory).toHaveBeenCalledWith(
+      'pwn_1',
+      startDir,
+      expect.anything(),
+    );
+  });
+
+  it('treats a bare Windows drive root as containing its paths', async () => {
+    const driveRoot = 'C:\\';
+    const listDirectory = vi.fn(async (_id: string, p: string) => ({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: p,
+      directories: [],
+      truncated: false,
+    }));
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerDirectoryBrowser
+            node={makeNode({ allowedRoots: ['C:\\'] })}
+            client={{ listDirectory, probeDirectory: vi.fn() }}
+            path={driveRoot}
+            onPathChange={() => {}}
+            isolationClass="session"
+            onIsolationClassChange={() => {}}
+            onProbeErrorChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    expect(container.textContent).not.toContain('Allowed roots');
   });
 });

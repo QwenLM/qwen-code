@@ -68,8 +68,10 @@ export function directoryProbeReason(result: DirectoryProbeResult) {
 }
 
 function isPathWithinRoot(path: string, root: string): boolean {
-  const norm = (value: string) =>
-    value.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  const norm = (value: string) => {
+    const stripped = value.replace(/\\/g, '/').replace(/\/+$/, '');
+    return /^[A-Za-z]:$/.test(stripped) ? `${stripped}/` : stripped || '/';
+  };
   const normalizedRoot = norm(root);
   const normalizedPath = norm(path);
   const caseInsensitive = /^[A-Za-z]:\//.test(normalizedRoot);
@@ -94,8 +96,10 @@ function buildInitialTrail(
   rawPath: string,
   roots: readonly string[],
 ): BreadcrumbEntry[] {
-  const norm = (value: string) =>
-    value.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  const norm = (value: string) => {
+    const stripped = value.replace(/\\/g, '/').replace(/\/+$/, '');
+    return /^[A-Za-z]:$/.test(stripped) ? `${stripped}/` : stripped || '/';
+  };
   const normPath = norm(rawPath);
   const match = roots
     .filter((root) => Boolean(root?.trim()))
@@ -368,24 +372,26 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
   ]);
 
   const handleSelectRoot = (root: string) => {
-    if (root.trim() === activePathRef.current) {
-      if (browseError) {
-        void loadDirectory(root, [{ label: root, path: root }], false);
-      }
-      return;
-    }
+    const target = root.trim();
+    const sameSelection = target === activePathRef.current;
+    if (target === currentDir.trim() && sameSelection && !browseError) return;
     selectionSeqRef.current += 1;
-    cancelProbe();
-    onPathChange(root);
+    if (!sameSelection) {
+      cancelProbe();
+      onPathChange(root);
+    }
     if (supportsList && node.online && node.status === 'ACTIVE') {
-      void loadDirectory(root, [{ label: root, path: root }], true);
+      void loadDirectory(root, [{ label: root, path: root }], !sameSelection);
     }
   };
 
   const handleOpenChild = (entry: DirectoryListEntry) => {
-    selectionSeqRef.current += 1;
-    cancelProbe();
-    onPathChange(entry.canonicalPath);
+    const sameSelection = entry.canonicalPath.trim() === activePathRef.current;
+    if (!sameSelection) {
+      selectionSeqRef.current += 1;
+      cancelProbe();
+      onPathChange(entry.canonicalPath);
+    }
     const nextTrail = [
       ...(breadcrumbs.length > 0
         ? breadcrumbs
@@ -394,22 +400,29 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
           : []),
       { label: entry.name, path: entry.canonicalPath },
     ];
-    void loadDirectory(entry.canonicalPath, nextTrail, true);
+    void loadDirectory(entry.canonicalPath, nextTrail, !sameSelection);
   };
 
   const handleBreadcrumb = (index: number) => {
     const target = breadcrumbs[index];
     if (!target) return;
-    if (target.path.trim() === activePathRef.current) {
-      if (browseError) {
-        void loadDirectory(target.path, breadcrumbs.slice(0, index + 1), false);
-      }
+    const sameSelection = target.path.trim() === activePathRef.current;
+    if (
+      target.path.trim() === currentDir.trim() &&
+      sameSelection &&
+      !browseError
+    )
       return;
-    }
     selectionSeqRef.current += 1;
-    cancelProbe();
-    onPathChange(target.path);
-    void loadDirectory(target.path, breadcrumbs.slice(0, index + 1), true);
+    if (!sameSelection) {
+      cancelProbe();
+      onPathChange(target.path);
+    }
+    void loadDirectory(
+      target.path,
+      breadcrumbs.slice(0, index + 1),
+      !sameSelection,
+    );
   };
 
   const handleManualPathChange = (nextPath: string) => {
