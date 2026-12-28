@@ -2281,6 +2281,20 @@ export type WorkspaceCommandResult<M extends string> =
     ? ResultOf<DaemonToChildRequests, M>
     : unknown;
 
+/** The bridge adds the workspace's directory. */
+export type WorkspaceStatusParams<M extends string> =
+  M extends keyof DaemonToChildRequests
+    ? Omit<ParamsOf<DaemonToChildRequests, M>, 'cwd'>
+    : Record<string, unknown>;
+
+/** What the caller's `idle` returns until the protocol types the method. */
+export type WorkspaceStatusResult<
+  M extends string,
+  T,
+> = M extends keyof DaemonToChildRequests
+  ? ResultOf<DaemonToChildRequests, M>
+  : T;
+
 export interface AcpSessionBridge extends WorkspaceEventBridge {
   retireSessionIfIdle?(
     identity: SessionRetirementIdentity,
@@ -2898,11 +2912,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * Returns `idle()` when no child is running. Used by DaemonWorkspaceService
    * to forward status methods without coupling to their concrete shapes.
    */
-  queryWorkspaceStatus<T>(
-    method: string,
-    idle: () => T,
-    params?: Record<string, unknown>,
-  ): Promise<T>;
+  queryWorkspaceStatus<M extends string, T>(
+    method: M,
+    idle: () => WorkspaceStatusResult<M, T>,
+    params?: WorkspaceStatusParams<M>,
+  ): Promise<WorkspaceStatusResult<M, T>>;
 
   /**
    * Generic workspace command invocation delegated through the live ACP

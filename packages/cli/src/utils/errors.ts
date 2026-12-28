@@ -242,14 +242,20 @@ export function handleToolError(
   );
 }
 
+export const CANCELLED_MESSAGE = 'Operation cancelled.';
+
 /**
  * Handles cancellation/abort signals consistently.
  */
 export async function handleCancellationError(
   config: Config,
   onExitCommitted?: () => void,
+  exitCode?: 130 | 143,
 ): Promise<never> {
-  const cancellationError = new FatalCancellationError('Operation cancelled.');
+  const cancellationError = new FatalCancellationError(
+    CANCELLED_MESSAGE,
+    exitCode,
+  );
 
   if (config.getOutputFormat() === OutputFormat.JSON) {
     const formatter = new JsonFormatter();
@@ -270,7 +276,7 @@ export async function handleCancellationError(
 }
 
 /**
- * Handles max session turns exceeded consistently.
+ * The message for a run that reached its turn limit.
  *
  * When `--json-schema` is active the error gets an extra hint pointing at the
  * common reasons a structured-output run never terminated: the model never
@@ -279,16 +285,22 @@ export async function handleCancellationError(
  * failure modes surface as the same generic "increase maxSessionTurns" line
  * even though the fix is a permissions / schema change, not a turns bump.
  */
-export async function handleMaxTurnsExceededError(
-  config: Config,
-): Promise<never> {
+export function maxTurnsExceededMessage(config: Config): string {
   const baseMessage =
     'Reached max session turns for this session. Increase the number of turns by specifying maxSessionTurns in settings.json.';
   const jsonSchemaActive = config.getJsonSchema?.() !== undefined;
-  const message = jsonSchemaActive
+  return jsonSchemaActive
     ? `${baseMessage}\nNote: --json-schema is active. If the model never called structured_output, verify it isn't denied by permissions.deny / --exclude-tools and that the schema is satisfiable.`
     : baseMessage;
-  const maxTurnsError = new FatalTurnLimitedError(message);
+}
+
+/** Handles max session turns exceeded consistently. */
+export async function handleMaxTurnsExceededError(
+  config: Config,
+): Promise<never> {
+  const maxTurnsError = new FatalTurnLimitedError(
+    maxTurnsExceededMessage(config),
+  );
 
   if (config.getOutputFormat() === OutputFormat.JSON) {
     const formatter = new JsonFormatter();
@@ -315,12 +327,10 @@ export async function handleMaxTurnsExceededError(
  * turn-cap exit code 53 and SIGINT's 130 so CI scripts can branch on the
  * reason.
  *
- * The output shape intentionally mirrors `handleMaxTurnsExceededError` /
+ * The stderr shape intentionally mirrors `handleMaxTurnsExceededError` /
  * `handleCancellationError`: structured JSON only on `OutputFormat.JSON`
- * and plain stderr for everything else (incl. STREAM_JSON). Emitting a
- * structured envelope on STREAM_JSON too is a real gap, but it's a
- * codebase-wide convention question that affects cancel / max-turns
- * equally, not a budget-specific decision.
+ * and plain text for everything else (incl. STREAM_JSON). A one-shot run
+ * writes its `result` to stdout before it calls these handlers.
  */
 export async function handleBudgetExceededError(
   config: Config,

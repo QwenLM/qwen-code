@@ -29,10 +29,10 @@ def report(suites):
     return '<testsuites failures="0" errors="0">%s</testsuites>' % body
 
 FULL = {
-    'cli': {'1': [('src/a.test.ts', 40)], '2': [('src/b.test.ts', 20)]},
-    'core': {'1': [('src/c.test.ts', 30)], '2': [('src/d.test.ts', 5)]},
-    'serve': {'1': [('src/e.test.ts', 25)], '2': [('src/f.test.ts', 5)]},
-    'web-shell': {'1': [('App.test.tsx', 60)], '2': [('utils/x.test.ts', 12)]},
+    'cli': {'1': [('src/a.test.ts', 40)], '2': [('src/b.test.ts', 20)], '3': [('src/g.test.ts', 15)]},
+    'core': {'1': [('src/c.test.ts', 30)], '2': [('src/d.test.ts', 5)], '3': [('src/h.test.ts', 18)]},
+    'serve': {'1': [('src/e.test.ts', 25)], '2': [('src/f.test.ts', 5)], '3': [('src/i.test.ts', 11)]},
+    'web-shell': {'1': [('App.test.tsx', 60)], '2': [('utils/x.test.ts', 12)], '3': [('utils/y.test.ts', 14)]},
 }
 
 def write_run(scenario, run, packages):
@@ -40,7 +40,7 @@ def write_run(scenario, run, packages):
     directory.mkdir(parents=True, exist_ok=True)
     metadata = {'id': int(run), 'event': 'pull_request', 'conclusion': 'success'}
     (directory / (run + '.json')).write_text(json.dumps(metadata))
-    for shard in ('1', '2'):
+    for shard in ('1', '2', '3'):
         path = directory / (run + '-' + shard + '.zip')
         with zipfile.ZipFile(str(path), 'w') as archive:
             for package, by_shard in packages.items():
@@ -96,10 +96,14 @@ describe.skipIf(process.platform === 'win32')('refresh-unit-weights', () => {
     expect(JSON.parse(stdout)).toEqual({
       'cli/src/a.test.ts': 40,
       'cli/src/b.test.ts': 20,
+      'cli/src/g.test.ts': 15,
       'core/src/c.test.ts': 30,
+      'core/src/h.test.ts': 18,
       'serve/src/e.test.ts': 25,
+      'serve/src/i.test.ts': 11,
       'web-shell/client/App.test.tsx': 60,
       'web-shell/client/utils/x.test.ts': 12,
+      'web-shell/client/utils/y.test.ts': 14,
     });
   });
 
@@ -108,7 +112,7 @@ describe.skipIf(process.platform === 'win32')('refresh-unit-weights', () => {
     expect(status).not.toBe(0);
     expect(stdout).toBe('');
     expect(stderr).toContain('Expected packages/core/junit.xml in');
-    expect(stderr).toMatch(/500[123]-[12]\.zip/);
+    expect(stderr).toMatch(/500[123]-[123]\.zip/);
   });
 
   it('rejects shard archives that disagree on package coverage', () => {

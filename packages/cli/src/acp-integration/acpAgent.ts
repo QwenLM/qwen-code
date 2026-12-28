@@ -456,7 +456,7 @@ import { renderPreparedGoalUpdate } from './session/recovered-goal-update.js';
 import { TurnSkillLeases } from './session/turn-skill-leases.js';
 import { ActiveWorkReporter } from './active-work-reporter.js';
 import { answerChannelPing } from './channel-ping.js';
-import { childResult } from './child-protocol.js';
+import { childResult, notifyDaemon, sessionIdOf } from './child-protocol.js';
 import {
   shouldProbeChildHeap,
   startChildHeapProbe,
@@ -590,8 +590,6 @@ import {
   type ServeWorkspaceMcpResourcesStatus,
   type ServePreflightCell,
   type ServePreflightKind,
-  type ServeSessionContextStatus,
-  type ServeSessionSupportedCommandsStatus,
   type ServeSessionLspStatus,
   type ServeSessionAgentsStatus,
   type ServeSessionAgentTrace,
@@ -606,7 +604,6 @@ import {
   type ServeWorkspaceMcpStatus,
   type ServeWorkspaceProviderModel,
   type ServeWorkspaceProviderStatus,
-  type ServeWorkspaceProvidersStatus,
   type ServeWorkspaceSkillsStatus,
   type ServeWorkspaceToolStatus,
   type ServeWorkspaceToolsStatus,
@@ -631,6 +628,12 @@ import {
   SESSION_SOURCES_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import type {
+  SessionContextResult,
+  SessionSupportedCommandsResult,
+  WorkspacePreflightResult,
+} from '@qwen-code/acp-protocol/child/families/context-status.js';
+import type { WorkspaceProvidersResult } from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import type { TurnSkillLeaseResult } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { subscribeModelRouteHealth } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
 import {
@@ -4711,6 +4714,15 @@ class QwenAgent implements Agent {
     );
   }
 
+  private async reconnectMissingMcpServer(serverName: string): Promise<void> {
+    const finish = this.mcpPool?.beginManualReconnect(serverName);
+    try {
+      await this.reconcileMcpServerAcrossLiveConfigs(serverName, 'discover');
+    } finally {
+      finish?.();
+    }
+  }
+
   private enqueueWorkspaceMcpDiscovery(
     label: string,
     run: () => Promise<void>,
@@ -4973,10 +4985,7 @@ class QwenAgent implements Agent {
             }),
           );
         } else {
-          await this.reconcileMcpServerAcrossLiveConfigs(
-            serverName,
-            'discover',
-          );
+          await this.reconnectMissingMcpServer(serverName);
         }
       } catch (error) {
         errors.push(error);
@@ -6197,12 +6206,11 @@ class QwenAgent implements Agent {
     this.unsubscribeModelRouteHealth?.();
     this.unsubscribeModelRouteHealth = routeHealthRequested
       ? subscribeModelRouteHealth((event) => {
-          void this.connection
-            .extNotification(
-              MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
-              event as unknown as Record<string, unknown>,
-            )
-            .catch(() => undefined);
+          void notifyDaemon(
+            this.connection,
+            MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
+            event,
+          ).catch(() => undefined);
         })
       : undefined;
 
@@ -9689,7 +9697,7 @@ class QwenAgent implements Agent {
   private buildWorkspaceProvidersStatus(
     config: Config,
     workspaceModelPreferences: boolean,
-  ): ServeWorkspaceProvidersStatus {
+  ): WorkspaceProvidersResult {
     try {
       const workspaceCwd = liveWorkspaceCwd(config);
       // Sole caller passes the daemon-level config, so both coordinates would
@@ -9875,7 +9883,7 @@ class QwenAgent implements Agent {
 
   private async buildAcpPreflightCells(
     config: Config,
-  ): Promise<{ cells: ServePreflightCell[]; errors?: ServeStatusCell[] }> {
+  ): Promise<WorkspacePreflightResult> {
     // Drive emission order from the shared `ACP_PREFLIGHT_KINDS` constant
     // (also consumed by `createIdleAcpPreflightCells` from
     // `@qwen-code/acp-bridge/status`)
@@ -10302,7 +10310,7 @@ class QwenAgent implements Agent {
 
   private async buildSessionContextStatus(
     sessionId: string,
-  ): Promise<ServeSessionContextStatus> {
+  ): Promise<SessionContextResult> {
     const session = this.sessionOrThrow(sessionId);
     const config = session.getConfig();
     const recovery = await session.getRecoveryStatusForClient();
@@ -10397,7 +10405,7 @@ class QwenAgent implements Agent {
 
   private async buildSessionSupportedCommandsStatus(
     sessionId: string,
-  ): Promise<ServeSessionSupportedCommandsStatus> {
+  ): Promise<SessionSupportedCommandsResult> {
     const session = this.sessionOrThrow(sessionId);
     const config = session.getConfig();
     const { availableCommands, availableSkills } =
@@ -11379,19 +11387,23 @@ class QwenAgent implements Agent {
           this.workspaceSettings,
         )) as unknown as Record<string, unknown>;
       case SERVE_STATUS_EXT_METHODS.workspaceTools:
-        return this.buildWorkspaceToolsStatus(this.config) as unknown as Record<
-          string,
-          unknown
-        >;
+        return childResult(
+          SERVE_STATUS_EXT_METHODS.workspaceTools,
+          this.buildWorkspaceToolsStatus(this.config),
+        );
       case SERVE_STATUS_EXT_METHODS.workspaceProviders:
-        return this.buildWorkspaceProvidersStatus(
-          this.config,
-          params['workspaceModelPreferences'] === true,
-        ) as unknown as Record<string, unknown>;
+        return childResult(
+          SERVE_STATUS_EXT_METHODS.workspaceProviders,
+          this.buildWorkspaceProvidersStatus(
+            this.config,
+            params['workspaceModelPreferences'] === true,
+          ),
+        );
       case SERVE_STATUS_EXT_METHODS.workspacePreflight:
-        return (await this.buildAcpPreflightCells(
-          this.config,
-        )) as unknown as Record<string, unknown>;
+        return childResult(
+          SERVE_STATUS_EXT_METHODS.workspacePreflight,
+          await this.buildAcpPreflightCells(this.config),
+        );
       case SERVE_STATUS_EXT_METHODS.workspaceResource: {
         // Process-wide rss/cpu of this ACP child, for the Daemon Status
         // child-resource chart. cpuPercent is a delta since the previous poll
@@ -11445,41 +11457,28 @@ class QwenAgent implements Agent {
         });
       }
       case SERVE_STATUS_EXT_METHODS.sessionContext: {
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
-        return (await this.buildSessionContextStatus(
-          sessionId,
-        )) as unknown as Record<string, unknown>;
+        const sessionId = sessionIdOf(params);
+        return childResult(
+          SERVE_STATUS_EXT_METHODS.sessionContext,
+          await this.buildSessionContextStatus(sessionId),
+        );
       }
       case SERVE_STATUS_EXT_METHODS.sessionContextUsage: {
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
-        return (await this.buildSessionContextUsageStatus(
-          sessionId,
-          params['detail'] === true,
-        )) as unknown as Record<string, unknown>;
+        const sessionId = sessionIdOf(params);
+        return childResult(
+          SERVE_STATUS_EXT_METHODS.sessionContextUsage,
+          await this.buildSessionContextUsageStatus(
+            sessionId,
+            params['detail'] === true,
+          ),
+        );
       }
       case SERVE_STATUS_EXT_METHODS.sessionSupportedCommands: {
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
-        return (await this.buildSessionSupportedCommandsStatus(
-          sessionId,
-        )) as unknown as Record<string, unknown>;
+        const sessionId = sessionIdOf(params);
+        return childResult(
+          SERVE_STATUS_EXT_METHODS.sessionSupportedCommands,
+          await this.buildSessionSupportedCommandsStatus(sessionId),
+        );
       }
       case SERVE_STATUS_EXT_METHODS.sessionTasks: {
         const sessionId = params['sessionId'];
@@ -11571,17 +11570,11 @@ class QwenAgent implements Agent {
         )) as unknown as Record<string, unknown>;
       }
       case SERVE_STATUS_EXT_METHODS.sessionLspStatus: {
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
-        return this.buildSessionLspStatus(sessionId) as unknown as Record<
-          string,
-          unknown
-        >;
+        const sessionId = sessionIdOf(params);
+        return childResult(
+          SERVE_STATUS_EXT_METHODS.sessionLspStatus,
+          this.buildSessionLspStatus(sessionId),
+        );
       }
       case SERVE_STATUS_EXT_METHODS.sessionResources: {
         const sessionId = params['sessionId'];
@@ -11893,17 +11886,11 @@ class QwenAgent implements Agent {
         }
       }
       case SERVE_STATUS_EXT_METHODS.sessionStats: {
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
-        return this.buildSessionStatsStatus(sessionId) as unknown as Record<
-          string,
-          unknown
-        >;
+        const sessionId = sessionIdOf(params);
+        return childResult(
+          SERVE_STATUS_EXT_METHODS.sessionStats,
+          this.buildSessionStatsStatus(sessionId),
+        );
       }
       case SERVE_STATUS_EXT_METHODS.sessionMessageGroups: {
         const sessionId = params['sessionId'];
@@ -12714,7 +12701,7 @@ class QwenAgent implements Agent {
           );
         }
         const start = Date.now();
-        await this.reconcileMcpServerAcrossLiveConfigs(serverName, 'discover');
+        await this.reconnectMissingMcpServer(serverName);
         const disconnectedRuntime = this.getLiveMcpConfigs(serverName).find(
           (liveConfig) =>
             this.getMcpServerStatus(liveConfig, serverName) !==
@@ -13601,7 +13588,10 @@ class QwenAgent implements Agent {
         );
       }
       case SERVE_CONTROL_EXT_METHODS.sessionModelUsage:
-        return handleSessionModelUsage(params, this.sessionOrThrow.bind(this));
+        return childResult(
+          SERVE_CONTROL_EXT_METHODS.sessionModelUsage,
+          handleSessionModelUsage(params, this.sessionOrThrow.bind(this)),
+        );
       case SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification: {
         const sessionId = params['sessionId'];
         const displayText = params['displayText'];
@@ -14368,15 +14358,9 @@ class QwenAgent implements Agent {
         return { sessionId, released: true };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionApprovalMode: {
-        const sessionId = params['sessionId'];
+        const sessionId = sessionIdOf(params);
         const mode = params['mode'];
         const planMode = params['planMode'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
         if (
           typeof mode !== 'string' ||
           !APPROVAL_MODES.includes(mode as ApprovalMode)
@@ -14422,7 +14406,7 @@ class QwenAgent implements Agent {
         if ((current === 'plan') !== (previous === 'plan')) {
           session.clearActiveTodoPlanRevision();
         }
-        return {
+        return childResult(SERVE_CONTROL_EXT_METHODS.sessionApprovalMode, {
           previous,
           current,
           ...(current === ApprovalMode.PLAN
@@ -14431,7 +14415,7 @@ class QwenAgent implements Agent {
                   config.getPlanExecutionMode?.() ?? config.getPrePlanMode?.(),
               }
             : {}),
-        };
+        });
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow: {
         const enabled = params['enabled'];
@@ -14460,16 +14444,10 @@ class QwenAgent implements Agent {
         return { enabled, sessionsUpdated };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionLanguage: {
-        const sessionId = params['sessionId'];
+        const sessionId = sessionIdOf(params);
         const language = params['language'];
         const syncOutputLanguage = params['syncOutputLanguage'] === true;
 
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
         const allowedLanguages = [
           ...SUPPORTED_LANGUAGES.map((l) => l.code),
           'auto',
@@ -14503,11 +14481,11 @@ class QwenAgent implements Agent {
           this.config.getShellExecutionSandbox?.() ||
           session.getConfig().getShellExecutionSandbox?.()
         ) {
-          return {
+          return childResult(SERVE_CONTROL_EXT_METHODS.sessionLanguage, {
             language: resolvedLanguage,
             outputLanguage: null,
             refreshed: false,
-          };
+          });
         }
 
         try {
@@ -14574,7 +14552,11 @@ class QwenAgent implements Agent {
           outputLanguage = fileWriteOk ? settingValue : null;
         }
 
-        return { language: resolvedLanguage, outputLanguage, refreshed };
+        return childResult(SERVE_CONTROL_EXT_METHODS.sessionLanguage, {
+          language: resolvedLanguage,
+          outputLanguage,
+          refreshed,
+        });
       }
       case SERVE_CONTROL_EXT_METHODS.userLanguage: {
         // Sessionless counterpart of `sessionLanguage`. The daemon process
@@ -14656,7 +14638,11 @@ class QwenAgent implements Agent {
           }
         }
 
-        return { language: resolvedLanguage, sessions, failed };
+        return childResult(SERVE_CONTROL_EXT_METHODS.userLanguage, {
+          language: resolvedLanguage,
+          sessions,
+          failed,
+        });
       }
       case SKIP_RETRY_DELAY_EXT_METHOD: {
         const sessionId = params['sessionId'];
@@ -14927,13 +14913,7 @@ class QwenAgent implements Agent {
         );
       }
       case SERVE_CONTROL_EXT_METHODS.sessionShellHistory: {
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
+        const sessionId = sessionIdOf(params);
         const command = params['command'];
         if (typeof command !== 'string') {
           throw RequestError.invalidParams(
@@ -14954,7 +14934,10 @@ class QwenAgent implements Agent {
             },
           ],
         });
-        return { sessionId, injected: true };
+        return childResult(SERVE_CONTROL_EXT_METHODS.sessionShellHistory, {
+          sessionId,
+          injected: true,
+        });
       }
       case SERVE_CONTROL_EXT_METHODS.sessionTaskCancel: {
         const sessionId = params['sessionId'];
@@ -16816,10 +16799,10 @@ class QwenAgent implements Agent {
           settingScope,
           settingsCwd,
         );
-        return buildPermissionSettings(settings) as unknown as Record<
-          string,
-          unknown
-        >;
+        return childResult(
+          PERMISSIONS_SET_RULES_METHOD,
+          buildPermissionSettings(settings),
+        );
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload: {
         this.workspaceSessionCache.invalidateExtensions();
@@ -16830,7 +16813,13 @@ class QwenAgent implements Agent {
           ])
         ) {
           debugLogger.warn('Model-provider settings reload failed');
-          return { configsRefreshed: 0, configsFailed: 1 };
+          return childResult(
+            SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload,
+            {
+              configsRefreshed: 0,
+              configsFailed: 1,
+            },
+          );
         }
         const reloadRevision = ++this.modelProviderReloadRevision;
         const merged = this.settings.merged;
@@ -16870,7 +16859,13 @@ class QwenAgent implements Agent {
               configsFailed++;
             }
           }
-          return { configsRefreshed, configsFailed };
+          return childResult(
+            SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload,
+            {
+              configsRefreshed,
+              configsFailed,
+            },
+          );
         }
         const subscriptionModels = merged.modelProviders?.[
           AuthType.QWEN_SUBSCRIPTION
@@ -16927,7 +16922,13 @@ class QwenAgent implements Agent {
             reloadRevision !== this.modelProviderReloadRevision ||
             subscriptionSession.getIdentity() !== subscriptionIdentity
           )
-            return { configsRefreshed: 0, configsFailed: 1 };
+            return childResult(
+              SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload,
+              {
+                configsRefreshed: 0,
+                configsFailed: 1,
+              },
+            );
         }
 
         const updateSubscriptionCatalog = (config: Config) => {
@@ -16997,11 +16998,14 @@ class QwenAgent implements Agent {
           }
         }
 
-        return {
-          configsRefreshed,
-          configsFailed,
-          ...(modelCatalogWarning ? { modelCatalogWarning } : {}),
-        };
+        return childResult(
+          SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload,
+          {
+            configsRefreshed,
+            configsFailed,
+            ...(modelCatalogWarning ? { modelCatalogWarning } : {}),
+          },
+        );
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceReload: {
         if (params['modelPreferencesOnly'] === true) {

@@ -587,6 +587,7 @@ class Session {
         controlService: this.controlService ?? undefined,
         captureMonitorNotifications: false,
         captureMonitorRegistrations: false,
+        sessionTurn: true,
         recoverableCancellation: true,
         onBudgetExceeded: this.markTurnBudgetExceeded,
       });
@@ -690,6 +691,7 @@ class Session {
         continueInterrupted: true,
         captureMonitorNotifications: false,
         captureMonitorRegistrations: false,
+        sessionTurn: true,
         recoverableCancellation: true,
         onBudgetExceeded: this.markTurnBudgetExceeded,
         onResultEmitted: () => {
@@ -765,6 +767,7 @@ class Session {
           notificationDisplayText: combinedDisplayText,
           captureMonitorNotifications: false,
           captureMonitorRegistrations: false,
+          sessionTurn: true,
           recoverableCancellation: true,
           onBudgetExceeded: this.markTurnBudgetExceeded,
         },

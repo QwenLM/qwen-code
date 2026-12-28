@@ -1828,9 +1828,9 @@ export async function main() {
       ?.takeInitialUserMessage();
     if (!input && !sessionStartMessage) {
       writeStderrLine(
-        `No input provided via stdin. Input can be provided by piping data into gemini or using the --prompt option.`,
+        'No input provided. Pass a prompt with qwen -p "<prompt>" or pipe it into qwen.',
       );
-      process.exit(1);
+      process.exit(42);
     }
 
     const { nextPromptId, runWithSessionStartMessage } = await import(
