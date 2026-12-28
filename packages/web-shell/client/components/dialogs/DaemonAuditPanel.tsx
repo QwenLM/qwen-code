@@ -13,6 +13,7 @@ import {
   isLocalAuditTarget,
 } from '../DaemonAuditAlerts';
 import { createDaemonRestRequest } from '../../daemon/rest-request.js';
+import { isAuditUnavailableStatus } from '../../config/daemon';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
@@ -268,11 +269,11 @@ function AuditRecords({
         if (signal.aborted) return;
         if (!response.ok) {
           setStatus(
-            response.status === 403
-              ? 'forbidden'
-              : response.status === 404 || response.status === 503
-                ? 'disabled'
-                : 'failed',
+            !isAuditUnavailableStatus(response.status)
+              ? 'failed'
+              : response.status === 403
+                ? 'forbidden'
+                : 'disabled',
           );
           return;
         }

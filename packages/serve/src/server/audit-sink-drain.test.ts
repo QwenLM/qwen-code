@@ -12,6 +12,7 @@ import type { AccessAuditRecord } from './access-audit.js';
 
 const state = vi.hoisted(() => ({
   stalled: false,
+  stallOnOpenCall: undefined as number | undefined,
   openCalls: 0,
   onOpen: undefined as (() => void) | undefined,
   rejectOpen: undefined as ((error: Error) => void) | undefined,
@@ -27,7 +28,8 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     ...actual,
     open: (...args: Parameters<typeof actual.open>) => {
       state.openCalls++;
-      if (!state.stalled) return actual.open(...args);
+      if (!state.stalled && state.openCalls !== state.stallOnOpenCall)
+        return actual.open(...args);
       state.onOpen?.();
       return new Promise((_, reject) => {
         state.rejectOpen = reject;
@@ -64,6 +66,7 @@ const record: AccessAuditRecord = {
 
 afterEach(() => {
   state.stalled = false;
+  state.stallOnOpenCall = undefined;
   state.openCalls = 0;
   state.onOpen = undefined;
   state.rejectOpen = undefined;
@@ -116,6 +119,13 @@ it('bounds close to 250 ms and accounts abandoned queued records once', async ()
       ),
     );
 
+    let repeatedSettled = false;
+    void sink.close().then(() => {
+      repeatedSettled = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(repeatedSettled).toBe(true);
+
     // A late failure from the abandoned in-flight open must not double-drop
     // or start appending the queued second record.
     vi.useRealTimers();
@@ -124,6 +134,41 @@ it('bounds close to 250 ms and accounts abandoned queued records once', async ()
     await sink.close();
     expect(sink.getStatus().droppedRecords).toBe(2);
     expect(state.openCalls).toBe(1);
+  } finally {
+    vi.useRealTimers();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('counts only records still pending when close times out after a successful append', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'audit-sink-drain-partial-'));
+  try {
+    state.stallOnOpenCall = 2;
+    const openReached = new Promise<void>((resolve) => {
+      state.onOpen = resolve;
+    });
+    const stderr = vi.fn();
+    const sink = createAccessAuditSink(join(directory, 'daemon.log'), {
+      stderr,
+    });
+    const second: AccessAuditRecord = { ...record, requestId: 'stalled-2' };
+    const secondBytes = Buffer.byteLength(`${JSON.stringify(second)}\n`);
+
+    sink.write(record);
+    sink.write(second);
+    await openReached;
+
+    vi.useFakeTimers();
+    const closing = sink.close();
+    await vi.advanceTimersByTimeAsync(250);
+    await closing;
+    expect(sink.getStatus().droppedRecords).toBe(1);
+    expect(stderr).toHaveBeenCalledOnce();
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining(
+        `close timed out; dropped 1 records (${secondBytes} bytes)`,
+      ),
+    );
   } finally {
     vi.useRealTimers();
     await rm(directory, { recursive: true, force: true });

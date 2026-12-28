@@ -211,6 +211,18 @@ describe('isPageOriginDaemon', () => {
   });
 });
 
+describe('isAuditUnavailableStatus', () => {
+  it('accepts only the expected unavailable statuses', async () => {
+    const mod = await import('./daemon');
+    for (const status of [403, 404, 503]) {
+      expect(mod.isAuditUnavailableStatus(status)).toBe(true);
+    }
+    for (const status of [400, 401, 402, 500, 501, 502, 504]) {
+      expect(mod.isAuditUnavailableStatus(status)).toBe(false);
+    }
+  });
+});
+
 describe('buildDaemonConnectionUrl', () => {
   it('switches daemon while clearing session-scoped state', async () => {
     const { buildDaemonConnectionUrl } = await import('./daemon');
