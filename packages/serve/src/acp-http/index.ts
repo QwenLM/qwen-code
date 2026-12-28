@@ -11,7 +11,7 @@ import type { Duplex } from 'node:stream';
 import type { Application, Request, Response } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { HttpAcpBridge } from '@qwen-code/acp-bridge/bridgeTypes';
-import { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { normalizeSessionIdForLookup } from '../support/config/session-id.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';

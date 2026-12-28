@@ -2222,8 +2222,11 @@ public class SurfaceAdmissionAcceptanceTest {
                             + "\"policyRevision\":\"policy\","
                             + "\"optionId\":\"allow\"}}";
             }
-            case TOOL_RESULT_GET -> "{\"sessionId\":\"" + session
-                    + "\",\"itemId\":\"" + artifactItemId + "\"}";
+            case TOOL_RESULT_GET -> entry == SurfaceRegistry.WEBSHELL_TOOL_DETAILS_BATCH_GET
+                    ? "{\"sessionId\":\"" + session
+                            + "\",\"itemIds\":[\"" + artifactItemId + "\"]}"
+                    : "{\"sessionId\":\"" + session
+                            + "\",\"itemId\":\"" + artifactItemId + "\"}";
             case ARTIFACT_GET -> "{\"sessionId\":\"" + session
                     + "\",\"artifactId\":\"" + artifactId + "\"}";
             case ARTIFACT_LIST -> "{\"sessionId\":\"" + session + "\"}";

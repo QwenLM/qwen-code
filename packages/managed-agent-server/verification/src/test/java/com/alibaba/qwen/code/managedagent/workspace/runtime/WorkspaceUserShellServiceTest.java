@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.workspace.runtime;
 
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.UserShellCommandResult;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
@@ -13,6 +14,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 
@@ -39,6 +42,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -195,6 +199,122 @@ class WorkspaceUserShellServiceTest {
         assertThat(result.exitCode()).isZero();
         verify(http).send(any(HttpRequest.class),
                 ArgumentMatchers.<HttpResponse.BodyHandler<InputStream>>any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "400, '{\"code\":\"managed_user_shell_invalid\"}'",
+            "404, '{\"error\":\"not_found\"}'",
+            "409, '{\"code\":\"managed_user_shell_not_started\"}'",
+            "409, '{\"code\":\"managed_runtime_identity_conflict\"}'"
+    })
+    void preStartWorkerRejectionAbandonsAndReleasesHold(int statusCode, String body) throws Exception {
+        ObjectMapper json = new ObjectMapper();
+        RuntimeBindingRecord binding = binding(URI.create("http://127.0.0.1:43190"));
+        ToolExecutionRecord hold = terminalHold(ToolExecutionRecord.State.PREPARED);
+        ToolExecutionRecord abandoned = terminalHold(ToolExecutionRecord.State.ABANDONED);
+
+        RuntimeBrokerOperations broker = mock(RuntimeBrokerOperations.class);
+        when(broker.admitTerminalHold(eq("session-a"), anyString()))
+                .thenReturn(CompletableFuture.completedFuture(new TerminalHoldAdmission(hold, true)));
+        when(broker.abandonTerminalHold(eq("session-a"), anyString(), eq("terminal-attach:term-1:process")))
+                .thenReturn(CompletableFuture.completedFuture(abandoned));
+        when(broker.release("session-a", "terminal-term-1", false, null))
+                .thenReturn(CompletableFuture.completedFuture(true));
+
+        ManagedAgentService sessions = mock(ManagedAgentService.class);
+        when(sessions.requireIdleForUserShell(eq("tenant"), eq("session-a"), anyString()))
+                .thenReturn(".");
+
+        WorkspaceTerminalRelayService terminal = mock(WorkspaceTerminalRelayService.class);
+        when(terminal.admitUserShell(eq("tenant"), eq("actor"), eq("session-a"))).thenReturn(binding);
+
+        HttpClient http = mock(HttpClient.class);
+        HttpResponse<InputStream> workerResponse = errorResponse(statusCode, body);
+        when(http.send(any(HttpRequest.class),
+                ArgumentMatchers.<HttpResponse.BodyHandler<InputStream>>any()))
+                .thenReturn(workerResponse);
+
+        WorkspaceUserShellService service =
+                new WorkspaceUserShellService(sessions, broker, terminal, json, http);
+
+        assertThatThrownBy(() -> service.execute("tenant", "actor", "session-a", "pwd"))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> {
+                    ManagedAgentException managed = (ManagedAgentException) error;
+                    assertThat(managed.getStatus()).isEqualTo(409);
+                    assertThat(managed.getCode()).isEqualTo("workspace_unavailable");
+                });
+
+        verify(broker).abandonTerminalHold(eq("session-a"), anyString(), eq("terminal-attach:term-1:process"));
+        verify(broker).release("session-a", "terminal-term-1", false, null);
+        verify(broker, never()).stopBackgroundProcess(anyString(), anyString(), anyString());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "409, '{\"code\":\"managed_user_shell_unavailable\"}'",
+            "409, 'not-json'",
+            "500, '{\"code\":\"managed_user_shell_not_started\"}'"
+    })
+    void ambiguousWorkerFailureKeepsHoldForBackgroundStop(int statusCode, String body) throws Exception {
+        ObjectMapper json = new ObjectMapper();
+        RuntimeBindingRecord binding = binding(URI.create("http://127.0.0.1:43190"));
+        ToolExecutionRecord hold = terminalHold(ToolExecutionRecord.State.PREPARED);
+
+        RuntimeBrokerOperations broker = mock(RuntimeBrokerOperations.class);
+        when(broker.admitTerminalHold(eq("session-a"), anyString()))
+                .thenReturn(CompletableFuture.completedFuture(new TerminalHoldAdmission(hold, true)));
+        when(broker.stopBackgroundProcess(eq("tenant"), eq("session-a"), eq("terminal-attach:term-1")))
+                .thenReturn(CompletableFuture.completedFuture(hold));
+
+        ManagedAgentService sessions = mock(ManagedAgentService.class);
+        when(sessions.requireIdleForUserShell(eq("tenant"), eq("session-a"), anyString()))
+                .thenReturn(".");
+
+        WorkspaceTerminalRelayService terminal = mock(WorkspaceTerminalRelayService.class);
+        when(terminal.admitUserShell(eq("tenant"), eq("actor"), eq("session-a"))).thenReturn(binding);
+
+        HttpClient http = mock(HttpClient.class);
+        HttpResponse<InputStream> workerResponse = errorResponse(statusCode, body);
+        when(http.send(any(HttpRequest.class),
+                ArgumentMatchers.<HttpResponse.BodyHandler<InputStream>>any()))
+                .thenReturn(workerResponse);
+
+        WorkspaceUserShellService service =
+                new WorkspaceUserShellService(sessions, broker, terminal, json, http);
+
+        assertThatThrownBy(() -> service.execute("tenant", "actor", "session-a", "pwd"))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> {
+                    ManagedAgentException managed = (ManagedAgentException) error;
+                    assertThat(managed.getStatus()).isEqualTo(409);
+                    assertThat(managed.getCode()).isEqualTo("workspace_unavailable");
+                });
+
+        verify(broker).stopBackgroundProcess("tenant", "session-a", "terminal-attach:term-1");
+        verify(broker, never()).abandonTerminalHold(anyString(), anyString(), anyString());
+        verify(broker, never()).release(anyString(), anyString(), eq(false), any());
+    }
+
+    private static ToolExecutionRecord terminalHold(ToolExecutionRecord.State state) {
+        Instant abandonedAt = state == ToolExecutionRecord.State.ABANDONED ? Instant.EPOCH : null;
+        String lossEvidenceId = state == ToolExecutionRecord.State.ABANDONED ? "loss-1" : null;
+        return new ToolExecutionRecord("terminal-attach:term-1:process",
+                "idem-1", "binding-1", 1, "session-a", "terminal-term-1", "turn-1", "tool-1",
+                "digest-1",
+                Map.of("sessionId", "terminal-term-1", "promptId", "turn-1",
+                        "callId", "tool-1", "argsDigest", "digest-1"),
+                state, null, null, 0, false, null, null, 0, 1, null,
+                abandonedAt, lossEvidenceId);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static HttpResponse<InputStream> errorResponse(int statusCode, String body) {
+        HttpResponse<InputStream> response = mock(HttpResponse.class);
+        when(response.statusCode()).thenReturn(statusCode);
+        when(response.body()).thenReturn(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+        return response;
     }
 
     @SuppressWarnings("unchecked")

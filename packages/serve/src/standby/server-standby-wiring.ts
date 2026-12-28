@@ -6,6 +6,7 @@
 
 import type { Application } from 'express';
 import type { StandbyChannelPool } from '@qwen-code/acp-bridge/standbyChannelPool';
+import type { LoadCompiledExtensionCatalogOptions } from '@qwen-code/qwen-code-core/extension/compiled-extension-catalog.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import type { WorkspaceRuntimeProvenance } from '../managed-scratch-workspace.js';
 import {
@@ -13,6 +14,10 @@ import {
   type PendingDirectBindRequest,
   type StandbyBindStateReader,
 } from '../routes/standby-control.js';
+import {
+  registerCompiledIndexControlRoutes,
+  type CompiledIndexControlHandle,
+} from './compiled-index-control.js';
 import type { WorkspaceManagementHandle } from '../routes/workspace-management.js';
 import type { StandbyPrimaryReadinessProvider } from '../routes/workspace-runtime.js';
 import type { ServeAppLifecycleController } from '../serve-app-lifecycle.js';
@@ -34,6 +39,7 @@ export interface ServeAppStandbyDeps {
   ) => () => void;
   onStandbyBindStateReady?: (reader: StandbyBindStateReader) => void;
   worktreeRetentionInitialDelayMs?: number;
+  compiledIndexCatalogOptions?: LoadCompiledExtensionCatalogOptions;
 }
 
 export interface ServerStandbyWiring {
@@ -74,6 +80,7 @@ export function createServerStandbyWiring(params: {
   const { enabled, deps, workspaceRegistry, isClosing, daemonLog } = params;
   const standbyBindStateRef: { current?: StandbyBindStateReader } = {};
   let mountedStandbyBindState: StandbyBindStateReader | undefined;
+  let mountedCompiledIndexHandle: CompiledIndexControlHandle | undefined;
 
   const isBoundWorkspace = (workspaceCwd: string): boolean =>
     standbyBindStateRef.current?.isBoundWorkspaceCwd(workspaceCwd) === true;
@@ -207,6 +214,25 @@ export function createServerStandbyWiring(params: {
       : {},
     mountControl(app, workspaceManagementHandle, serveAppLifecycle) {
       if (!enabled) return;
+      const reportDiagnostic = (line: string) => {
+        if (daemonLog) {
+          daemonLog.error(line);
+        } else {
+          writeStderrLine(line);
+        }
+      };
+      const compiledIndexHandle = registerCompiledIndexControlRoutes(app, {
+        workspaceRegistry,
+        safeBody,
+        isClosing,
+        onDiagnosticLine: reportDiagnostic,
+        catalogOptions: deps.compiledIndexCatalogOptions,
+        waitForInFlightBind: () =>
+          standbyBindStateRef.current?.waitForInFlightBind() ??
+          Promise.resolve(false),
+      });
+      mountedCompiledIndexHandle = compiledIndexHandle;
+      serveAppLifecycle.addAppDrain(() => compiledIndexHandle.sealAndWait());
       const standbyBindState = registerStandbyControlRoutes(app, {
         workspaceRegistry,
         safeBody,
@@ -218,13 +244,7 @@ export function createServerStandbyWiring(params: {
         isClosing,
         isStandbyPoolReady: () =>
           deps.standbyPool?.snapshot().state === 'ready',
-        onDiagnosticLine: (line) => {
-          if (daemonLog) {
-            daemonLog.error(line);
-          } else {
-            writeStderrLine(line);
-          }
-        },
+        onDiagnosticLine: reportDiagnostic,
         createWorkspaceRuntime: deps.createWorkspaceRuntime,
         disposeUnpublishedRuntime: deps.disposeUnpublishedWorkspaceRuntime,
         publishStandbyBoundRuntime:
@@ -242,13 +262,24 @@ export function createServerStandbyWiring(params: {
             deps.worktreeRetentionInitialDelayMs,
           );
         },
+        getActiveCompiledIndexState: () =>
+          compiledIndexHandle.getActiveCompiledIndexState(),
       });
       mountedStandbyBindState = standbyBindState;
       standbyBindStateRef.current = standbyBindState;
       serveAppLifecycle.addAppDrain(() => standbyBindState.sealAndWait());
+      const compositeStandbyHandle: StandbyBindStateReader = {
+        ...standbyBindState,
+        sealAndWait: async () => {
+          await Promise.all([
+            standbyBindState.sealAndWait(),
+            compiledIndexHandle.sealAndWait(),
+          ]);
+        },
+      };
       (
         app.locals as { standbyBindHandle?: StandbyBindStateReader }
-      ).standbyBindHandle = standbyBindState;
+      ).standbyBindHandle = compositeStandbyHandle;
       deps.onStandbyBindStateReady?.(standbyBindState);
     },
     shouldSkipScheduledKeepalive(runtime) {
@@ -256,8 +287,11 @@ export function createServerStandbyWiring(params: {
         enabled && runtime.primary && !isBoundWorkspace(runtime.workspaceCwd)
       );
     },
-    sealAndWait() {
-      return mountedStandbyBindState?.sealAndWait() ?? Promise.resolve();
+    async sealAndWait() {
+      await Promise.all([
+        mountedStandbyBindState?.sealAndWait(),
+        mountedCompiledIndexHandle?.sealAndWait(),
+      ]);
     },
   };
 }

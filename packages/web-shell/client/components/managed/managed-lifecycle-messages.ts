@@ -102,6 +102,20 @@ export const MANAGED_LIFECYCLE_MESSAGES_JA = {
     '先に実行中のタスクを停止してから、もう一度お試しください。',
   'managed.lifecycle.storageUnavailable':
     'ブラウザのストレージが利用できません。操作を安全に保存できませんでした。',
+  'managed.gitChanges.title': 'セッション変更',
+  'managed.gitChanges.download': 'パッチをダウンロード',
+  'managed.gitChanges.preparing': 'パッチを準備中…',
+  'managed.gitChanges.summary': (v?: Record<string, string | number>) =>
+    `${v?.base} からの差分 · ${v?.count} 件のファイル`,
+  'managed.gitChanges.empty': '差分はありません',
+  'managed.gitChanges.tooLarge':
+    '結果が大きすぎます。変更を減らして更新してください。',
+  'managed.gitChanges.binary':
+    'バイナリ変更が含まれているためパッチをダウンロードできません。',
+  'managed.gitChanges.error':
+    'セッション変更を取得できませんでした。更新して再試行してください。',
+  'managed.gitChanges.exportError':
+    'パッチをダウンロードできませんでした。更新して再試行してください。',
 };
 
 export const MANAGED_LIFECYCLE_MESSAGES_ZH = {
@@ -202,6 +216,19 @@ export const MANAGED_LIFECYCLE_MESSAGES_RU = {
     'Сначала остановите выполняющуюся задачу, затем повторите.',
   'managed.lifecycle.storageUnavailable':
     'Хранилище браузера недоступно. Операцию нельзя было безопасно сохранить.',
+  'managed.gitChanges.title': 'Изменения сессии',
+  'managed.gitChanges.download': 'Скачать патч',
+  'managed.gitChanges.preparing': 'Подготовка патча…',
+  'managed.gitChanges.summary': (v?: Record<string, string | number>) =>
+    `Чистые изменения с ${v?.base} · файлов: ${v?.count}`,
+  'managed.gitChanges.empty': 'Нет чистых изменений',
+  'managed.gitChanges.tooLarge':
+    'Результат слишком большой. Уменьшите изменения и обновите.',
+  'managed.gitChanges.binary': 'Патч недоступен для бинарных изменений.',
+  'managed.gitChanges.error':
+    'Изменения сессии недоступны. Обновите и повторите.',
+  'managed.gitChanges.exportError':
+    'Не удалось скачать патч. Обновите и повторите.',
 };
 
 export const MANAGED_LIFECYCLE_MESSAGES_AR = {
@@ -253,4 +280,17 @@ export const MANAGED_LIFECYCLE_MESSAGES_AR = {
     'أوقف المهمة قيد التشغيل أولاً، ثم حاول مجدداً.',
   'managed.lifecycle.storageUnavailable':
     'تخزين المتصفح غير متاح. تعذر حفظ العملية بأمان.',
+  'managed.gitChanges.title': 'تغييرات الجلسة',
+  'managed.gitChanges.download': 'تنزيل التصحيح',
+  'managed.gitChanges.preparing': 'جارٍ تحضير التصحيح…',
+  'managed.gitChanges.summary': (v?: Record<string, string | number>) =>
+    `عدد الملفات المتغيرة: ${v?.count} · منذ ${v?.base}`,
+  'managed.gitChanges.empty': 'لا توجد تغييرات صافية',
+  'managed.gitChanges.tooLarge':
+    'النتيجة كبيرة جداً. قلّل التغييرات وحدّث الصفحة.',
+  'managed.gitChanges.binary': 'التصحيح غير متاح للتغييرات الثنائية.',
+  'managed.gitChanges.error':
+    'تعذر تحميل تغييرات الجلسة. حدّث الصفحة للمحاولة مرة أخرى.',
+  'managed.gitChanges.exportError':
+    'تعذر تنزيل التصحيح. حدّث الصفحة للمحاولة مرة أخرى.',
 };

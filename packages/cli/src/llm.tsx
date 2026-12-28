@@ -39,6 +39,7 @@ import {
   PRIVATE_EXTERNAL_TOOL_GUARD_ENV,
   PRIVATE_EXTERNAL_TOOL_GUARD_PROVIDER_ENV,
 } from '@qwen-code/acp-bridge/externalToolGuard';
+import { PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV } from '@qwen-code/acp-bridge/standbyChannelPool';
 import dns from 'node:dns';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -106,7 +107,10 @@ import {
   markAcpStartup,
   recordAcpConfigStartupEvent,
 } from './utils/acp-startup-profiler.js';
-import { maybeAwaitAcpStandbyBind } from './acp-integration/acp-standby-handoff.js';
+import {
+  consumeColdDirectBindBootstrapEnv,
+  maybeAwaitAcpStandbyBind,
+} from './acp-integration/acp-standby-handoff.js';
 import {
   exitWhenSupervisorExits,
   relaunchAppInChildProcess,
@@ -492,11 +496,15 @@ export async function main() {
       ? EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE
       : undefined;
   delete process.env[PRIVATE_EXTERNAL_TOOL_GUARD_PROVIDER_ENV];
+  const coldDirectBind = consumeColdDirectBindBootstrapEnv();
   const updateCompleteExitCode = resolveUpdateCompleteExitCode();
 
   const standbyBind = await maybeAwaitAcpStandbyBind();
+  const directBind =
+    standbyBind ??
+    (privateAcpParentCapability !== undefined ? coldDirectBind : undefined);
   const lightweightStandbyBootstrap =
-    standbyBind?.standbyOnlyLightweightBootstrap === true;
+    directBind?.standbyOnlyLightweightBootstrap === true;
   if (standbyBind) {
     privateAcpParentCapability = standbyBind.privateParentCapability;
     conversationsRuntimeMarkerSeen = standbyBind.conversationsRuntime;
@@ -624,6 +632,7 @@ export async function main() {
   // A user-level .env or settings reload may have reintroduced the marker;
   // the accepted value already lives in immutable local state.
   delete process.env[PRIVATE_CONVERSATIONS_RUNTIME_ENV];
+  delete process.env[PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV];
 
   // Propagate corruption state to child process via env vars so
   // relaunchAppInChildProcess() doesn't lose the marker.
@@ -1479,6 +1488,12 @@ export async function main() {
             privateExternalToolGuardProvider ===
               EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE,
           settingsWatcher,
+          ...(directBind?.compiledIndexPath
+            ? { compiledIndexPath: directBind.compiledIndexPath }
+            : {}),
+          ...(directBind?.extensionPins
+            ? { extensionPins: directBind.extensionPins }
+            : {}),
           ...(lightweightStandbyBootstrap
             ? {
                 standbyOnlyLightweightBootstrap: true,
