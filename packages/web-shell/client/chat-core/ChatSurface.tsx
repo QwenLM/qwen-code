@@ -483,6 +483,10 @@ export function ChatSurface({
       availableModels: composerProps?.availableModels ?? [],
       unavailableModels: composerProps?.unavailableModels,
       currentReasoning: composerProps?.reasoning,
+      compactOverlays: composerProps?.compactOverlays,
+      modelShortcutsKey: composerProps?.modelShortcutsKey,
+      modelRoutes: composerProps?.modelRoutes,
+      mountUnavailableModelTooltip: composerProps?.mountUnavailableModelTooltip,
     };
   }, [
     activeApproval,
@@ -492,6 +496,10 @@ export function ChatSurface({
     composerProps?.availableModels,
     composerProps?.unavailableModels,
     composerProps?.reasoning,
+    composerProps?.compactOverlays,
+    composerProps?.modelShortcutsKey,
+    composerProps?.modelRoutes,
+    composerProps?.mountUnavailableModelTooltip,
   ]);
 
   const decisionCards = (

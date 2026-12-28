@@ -1,8 +1,7 @@
 import type { Message, PermissionRequest } from '../adapters/types.js';
 import type { PromptFile, PromptImage } from '../adapters/promptTypes.js';
 import type { ComposerSubmitMetadata } from '../hooks/useComposerCore.js';
-
-import type { ReasoningSelection } from '@qwen-code/sdk/daemon';
+import type { NewSessionReasoningSelection } from '../utils/new-session-policy.js';
 
 /**
  * Explicit user overrides selected on the plan-approval card.
@@ -11,7 +10,7 @@ import type { ReasoningSelection } from '@qwen-code/sdk/daemon';
 export interface PlanApprovalSelection {
   readonly planExecutionMode?: string;
   readonly subSessionModel?: string;
-  readonly subSessionReasoningEffort?: ReasoningSelection;
+  readonly subSessionReasoningEffort?: NewSessionReasoningSelection;
 }
 
 export type Admission = 'accepted' | 'rejected' | 'unknown';

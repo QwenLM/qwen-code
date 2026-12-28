@@ -61,105 +61,21 @@ button.resetButton:focus-visible {
 }
 
 button.configTrigger {
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  min-height: 36px;
-  padding: 6px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--secondary);
-  color: var(--foreground);
-  font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
-  );
-  font-weight: 500;
-  line-height: 1.4;
-  cursor: pointer;
-  appearance: none;
-  transition:
-    border-color 150ms ease,
-    background-color 150ms ease;
+  min-width: 0;
+  max-width: 100%;
 }
 
-button.configTrigger:hover:not(:disabled) {
-  border-color: var(--agent-blue-500, var(--primary));
+button.configTrigger > span:nth-last-child(2) {
+  display: block;
 }
 
-button.configTrigger:focus-visible {
-  outline: 2px solid var(--agent-blue-500, var(--primary));
-  outline-offset: 2px;
+button.configTrigger > span:not(:nth-last-child(2)) {
+  flex-shrink: 0;
 }
 
 button.configTrigger:disabled {
   opacity: 0.5;
   cursor: not-allowed;
-}
-
-button.configTriggerOverridden {
-  border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
-  background: color-mix(in srgb, var(--primary) 11%, var(--background));
-}
-
-.triggerMain {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.triggerIcon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
-  opacity: 0.85;
-}
-
-.triggerIcon svg {
-  width: 14px;
-  height: 14px;
-}
-
-.triggerChevron {
-  flex-shrink: 0;
-  opacity: 0.7;
-}
-
-.modeTrigger {
-  flex-shrink: 0;
-}
-
-.modelTrigger {
-  min-width: 0;
-  flex: 0 1 auto;
-}
-
-.modelName {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.effortSeparator {
-  flex-shrink: 0;
-  color: var(--muted-foreground);
-}
-
-.effortLabel {
-  flex-shrink: 0;
-  color: var(--muted-foreground);
-  white-space: nowrap;
-}
-
-.effortLabelOverridden {
-  color: var(--primary);
 }
 
 .footerActions {
@@ -273,13 +189,6 @@ button.execMenuTrigger:disabled {
   cursor: not-allowed;
 }
 
-/* Popovers */
-.popoverContent {
-  width: min(320px, calc(100vw - 24px));
-  padding: 8px;
-  gap: 8px;
-}
-
 .menuContent {
   width: min(296px, calc(100vw - 24px));
   padding: 6px;
@@ -336,182 +245,6 @@ button.execMenuTrigger:disabled {
   line-height: 1.4;
 }
 
-.popoverHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-inline: 2px;
-  font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
-  );
-}
-
-.popoverTitle {
-  font-weight: 500;
-  color: var(--foreground);
-}
-
-.searchInput {
-  width: 100%;
-  min-height: 32px;
-  padding: 6px 10px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--background);
-  color: var(--foreground);
-  font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
-  );
-  outline: none;
-}
-
-.searchInput:focus-visible {
-  border-color: var(--primary);
-}
-
-.modelList {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: 192px;
-  overflow-y: auto;
-}
-
-button.modelRow {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  width: 100%;
-  padding: 7px 8px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--foreground);
-  text-align: start;
-  font-family: inherit;
-  font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
-  );
-  cursor: pointer;
-}
-
-button.modelRow:hover:not(:disabled) {
-  background: var(--secondary);
-}
-
-button.modelRowActive {
-  background: color-mix(in srgb, var(--primary) 11%, var(--background));
-}
-
-button.modelRow:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.modelRowTop {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-}
-
-.modelRowName {
-  font-weight: 500;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.modelRowMeta {
-  flex-shrink: 0;
-  color: var(--muted-foreground);
-  white-space: nowrap;
-}
-
-.modelRowDesc {
-  width: 100%;
-  color: var(--muted-foreground);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.effortSection {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 8px;
-  padding-inline: 2px;
-  border-top: 1px solid var(--border);
-  font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
-  );
-}
-
-.effortHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--muted-foreground);
-}
-
-.effortRow {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-button.effortOption {
-  min-height: 30px;
-  padding: 4px 10px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--background);
-  color: var(--foreground);
-  font-family: inherit;
-  font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
-  );
-  font-weight: 500;
-  cursor: pointer;
-}
-
-button.effortOption:hover:not(:disabled) {
-  border-color: var(--primary);
-}
-
-button.effortOptionActive {
-  border-color: transparent;
-  background: var(--primary);
-  color: var(--primary-foreground);
-}
-
-button.effortOption:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.emptyState {
-  padding: 12px 8px;
-  color: var(--muted-foreground);
-  text-align: center;
-  font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
-  );
-}
-
 /* Tier 2: Asymmetric 2x2 aligned grid (left col shorter ~35%, right col wider ~65%) */
 @container approval-card (max-width: 559px) {
   .footer {
@@ -543,7 +276,7 @@ button.effortOption:disabled {
 @container approval-card (max-width: 419px) {
   .footerConfig {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: fit-content(48%) minmax(0, 1fr);
     gap: 6px;
   }
 
@@ -575,8 +308,7 @@ button.effortOption:disabled {
   button.configTrigger,
   button.rejectBtn,
   button.execPrimary,
-  button.execMenuTrigger,
-  button.effortOption {
+  button.execMenuTrigger {
     min-height: 44px;
   }
 }

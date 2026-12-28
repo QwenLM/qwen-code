@@ -6,6 +6,7 @@
 
 import {
   useEffect,
+  useId,
   useMemo,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -15,27 +16,36 @@ import type { ReasoningSelection } from '@qwen-code/sdk/daemon';
 import type { DaemonReasoningControls } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { PermissionRequest } from '../../adapters/types';
 import type { PlanApprovalSelection } from '../../chat-core/contract';
+import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
+import { MODEL_SHEET_QUERY } from '../../hooks/useIsTouchComposer';
 import { useI18n } from '../../i18n';
+import { useTheme } from '../../themeContext';
+import type { ComposerModelHint } from '../../utils/composerModels';
+import type {
+  WebShellUnavailableModel,
+  WebShellUnavailableModelTooltipMount,
+} from '../../unavailableModels';
 import {
-  appendUnavailableComposerModels,
-  type ComposerModelHint,
-  type ComposerModelOption,
-} from '../../utils/composerModels';
-import type { WebShellUnavailableModel } from '../../unavailableModels';
-import { ModeIcon } from '../ModeIcon';
-import { ModelIcon } from '../ToolbarDropdownRow';
+  ApprovalModeContent,
+  getApprovalModeItems,
+  getModeLabel,
+} from '../ChatEditor-approval-mode';
 import {
-  getReasoningRowLabel,
-  getReasoningStops,
+  ComposerReasoningControls,
+  getReasoningStatusLabel,
 } from '../ComposerReasoningControls';
-import { filterToolbarDropdownItems } from '../toolbarDropdown';
+import { ModelTriggerButton } from '../ModelHealthBadge';
+import { ModelIcon } from '../ToolbarDropdownRow';
+import { ToolbarPopover } from '../ToolbarPopover';
+import { useModelShortcuts } from '../model-shortcuts';
+import { useComposerHover } from '../use-composer-hover';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
-import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
+import composerStyles from '../ChatEditor.module.css';
 import styles from './PlanApprovalFooter.module.css';
 
 export interface PlanApprovalConfig {
@@ -45,6 +55,10 @@ export interface PlanApprovalConfig {
   readonly availableModels: readonly ComposerModelHint[];
   readonly unavailableModels?: readonly WebShellUnavailableModel[];
   readonly currentReasoning?: DaemonReasoningControls;
+  readonly compactOverlays?: boolean;
+  readonly modelShortcutsKey?: string;
+  readonly modelRoutes?: ReadonlyMap<string, string>;
+  readonly mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
 }
 
 export interface PlanApprovalFooterProps {
@@ -74,18 +88,6 @@ function deriveEffortSelection(
   return reasoning.effort;
 }
 
-function formatEffortLabel(
-  effort: ReasoningSelection | undefined,
-  reasoning: DaemonReasoningControls | undefined,
-  t: ReturnType<typeof useI18n>['t'],
-): string | undefined {
-  if (!reasoning) return undefined;
-  if (effort === 'none') return t('reasoning.effort.none');
-  if (effort === 'default') return t('reasoning.effort.default');
-  if (effort) return t(`reasoning.effort.${effort}`);
-  return getReasoningRowLabel(reasoning, t);
-}
-
 function stopEscapeToCard(event: ReactKeyboardEvent) {
   if (event.key === 'Escape') {
     event.stopPropagation();
@@ -107,7 +109,7 @@ export function PlanApprovalFooter({
   onConfirm,
   onFocusOption,
 }: PlanApprovalFooterProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const executeDisabled = disabled || onlyCancel;
   const initialEffort = useMemo(
     () => deriveEffortSelection(config.currentReasoning),
@@ -121,9 +123,20 @@ export function PlanApprovalFooter({
     ReasoningSelection | undefined
   >(initialEffort);
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
-  const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
   const [targetMenuOpen, setTargetMenuOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
+  const pickerContext = {
+    composerId: useId(),
+    sessionId: request.sessionId,
+    currentModelId: selectedModelId || undefined,
+    language,
+    theme: useTheme(),
+  };
+  const mobileSheet = useIsLargeScreen(MODEL_SHEET_QUERY);
+  const { modelDropdownOpen, setModelDropdownOpen, closePickers, hover } =
+    useComposerHover(
+      executeDisabled || mobileSheet || modeMenuOpen || targetMenuOpen,
+      pickerContext,
+    );
 
   useEffect(() => {
     setSelectedMode(config.planExecutionMode);
@@ -131,65 +144,47 @@ export function PlanApprovalFooter({
     setSelectedModelId(config.currentModel);
     setSelectedEffort(initialEffort);
     setModeMenuOpen(false);
-    setModelPopoverOpen(false);
+    closePickers();
     setTargetMenuOpen(false);
-    setSearchQuery('');
   }, [
     request.id,
     config.planExecutionMode,
     config.currentModel,
     hereOption.id,
     initialEffort,
+    closePickers,
   ]);
 
-  const modeChoices = useMemo(() => {
-    const filtered = config.availableModes.filter((mode) => mode !== 'plan');
-    if (filtered.length === 0) return [config.planExecutionMode];
-    return filtered.includes(config.planExecutionMode)
-      ? filtered
-      : [config.planExecutionMode, ...filtered];
-  }, [config.availableModes, config.planExecutionMode]);
+  const modeItems = useMemo(
+    () =>
+      getApprovalModeItems(
+        [...config.availableModes, config.planExecutionMode],
+        t,
+      ),
+    [config.availableModes, config.planExecutionMode, t],
+  );
 
-  const modelOptions = useMemo<ComposerModelOption[]>(() => {
-    const merged = appendUnavailableComposerModels(
-      config.availableModels,
-      config.unavailableModels,
-    );
+  const availableModels = useMemo(() => {
     if (
-      config.currentModel &&
-      !merged.some((item) => item.id === config.currentModel)
+      !config.currentModel ||
+      config.availableModels.some((item) => item.id === config.currentModel)
     ) {
-      merged.unshift({
+      return config.availableModels;
+    }
+    return [
+      {
         id: config.currentModel,
         label: config.currentModel,
         reasoningPreview: config.currentReasoning,
-      });
-    }
-    return merged;
-  }, [
-    config.availableModels,
+      },
+      ...config.availableModels,
+    ];
+  }, [config.availableModels, config.currentModel, config.currentReasoning]);
+  const modelOptions = useModelShortcuts(
+    config.modelShortcutsKey,
+    availableModels,
     config.unavailableModels,
-    config.currentModel,
-    config.currentReasoning,
-  ]);
-
-  const searchableModels = useMemo(
-    () =>
-      modelOptions.map((item) => ({
-        ...item,
-        label: item.label || item.id,
-        searchText: [item.id, item.description ?? ''].join(' '),
-      })),
-    [modelOptions],
-  );
-
-  const visibleModels = useMemo(
-    () =>
-      filterToolbarDropdownItems(
-        searchableModels,
-        searchableModels.length > 8 ? searchQuery : '',
-      ),
-    [searchableModels, searchQuery],
+    config.modelRoutes,
   );
 
   const selectedModel = useMemo(
@@ -223,39 +218,31 @@ export function PlanApprovalFooter({
     return { ...selectedReasoning, enabled: true, effort: selectedEffort };
   }, [selectedReasoning, selectedEffort]);
 
-  const effortStops = useMemo(
-    () => (effectiveReasoning ? getReasoningStops(effectiveReasoning) : []),
-    [effectiveReasoning],
-  );
-
   const hasModelOverride =
     selectedModelId !== config.currentModel || selectedEffort !== initialEffort;
   const isSubSession = selectedTarget === subOption.id;
-  const modelDisplayName =
+  const modelLabel =
     selectedModel?.label || selectedModelId || t('model.select');
-  const effortText = formatEffortLabel(selectedEffort, selectedReasoning, t);
+  const modelChipLabel = effectiveReasoning
+    ? `${modelLabel} · ${getReasoningStatusLabel(effectiveReasoning, t)}`
+    : modelLabel;
 
-  const handleSelectModel = (model: ComposerModelOption) => {
-    if (model.disabled) return;
-    const nextReasoning =
-      model.id === config.currentModel && config.currentReasoning
-        ? config.currentReasoning
+  const stageModel = (modelId: string, effort?: ReasoningSelection) => {
+    const model = modelOptions.find((item) => item.id === modelId);
+    if (executeDisabled || !model || model.disabled) return;
+
+    const reasoning =
+      modelId === config.currentModel
+        ? (config.currentReasoning ?? model.reasoningPreview)
         : model.reasoningPreview;
-    const nextEffort = deriveEffortSelection(nextReasoning);
-    setSelectedModelId(model.id);
+    const nextEffort =
+      effort ??
+      (modelId === selectedModelId
+        ? selectedEffort
+        : deriveEffortSelection(reasoning));
+    setSelectedModelId(modelId);
     setSelectedEffort(nextEffort);
-    const overridden =
-      model.id !== config.currentModel || nextEffort !== initialEffort;
-    if (overridden) {
-      setSelectedTarget(subOption.id);
-    }
-  };
-
-  const handleSelectEffort = (value: ReasoningSelection) => {
-    setSelectedEffort(value);
-    const overridden =
-      selectedModelId !== config.currentModel || value !== initialEffort;
-    if (overridden) {
+    if (modelId !== config.currentModel || nextEffort !== initialEffort) {
       setSelectedTarget(subOption.id);
     }
   };
@@ -303,7 +290,7 @@ export function PlanApprovalFooter({
     onConfirm(selectedTarget, selection);
   };
 
-  const modeLabel = t(`mode.label.${selectedMode}`);
+  const modeLabel = getModeLabel(selectedMode, t);
   const execButtonLabel = isSubSession
     ? t('approval.option.executeInSubSessionShort')
     : t('approval.option.executeHereShort');
@@ -326,243 +313,97 @@ export function PlanApprovalFooter({
       )}
 
       <div className={styles.footer} data-plan-approval-bar>
-        <div className={styles.footerConfig} data-plan-approval-config>
-          <DropdownMenu
-            open={modeMenuOpen}
-            onOpenChange={setModeMenuOpen}
-            modal={false}
-          >
-            <DropdownMenuTrigger
-              type="button"
-              className={`${styles.configTrigger} ${styles.modeTrigger}`}
-              disabled={executeDisabled}
-              aria-label={t('approval.plan.chooseMode')}
-              data-approval-shortcuts-ignore
-              data-plan-mode-trigger
-            >
-              <span className={styles.triggerMain}>
-                <span className={styles.triggerIcon} aria-hidden="true">
-                  <ModeIcon mode={selectedMode} />
-                </span>
-                <span>{modeLabel}</span>
-              </span>
-              <ChevronDown
-                size={13}
-                className={styles.triggerChevron}
-                aria-hidden="true"
-              />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="start"
-              side="top"
-              className={styles.menuContent}
-              data-approval-shortcuts-ignore
-              onKeyDown={stopEscapeToCard}
-            >
-              <div className={styles.menuHeader}>
-                {t('approval.plan.chooseMode')}
-              </div>
-              {modeChoices.map((mode) => {
-                const active = mode === selectedMode;
-                return (
-                  <DropdownMenuItem
-                    key={mode}
-                    className={`${styles.menuItem}${active ? ` ${styles.menuItemActive}` : ''}`}
-                    data-plan-mode-option={mode}
-                    onSelect={() => {
-                      setSelectedMode(mode);
-                      setModeMenuOpen(false);
-                    }}
-                  >
-                    <span className={styles.menuItemTop}>
-                      <span>{t(`mode.label.${mode}`)}</span>
-                      {active && (
-                        <span
-                          className={styles.menuItemCheck}
-                          aria-hidden="true"
-                        >
-                          ✓
-                        </span>
-                      )}
-                    </span>
-                  </DropdownMenuItem>
-                );
-              })}
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          <Popover
-            open={modelPopoverOpen}
+        <div
+          className={styles.footerConfig}
+          data-plan-approval-config
+          onKeyDown={(event) => event.stopPropagation()}
+        >
+          <ToolbarPopover
+            compact={config.compactOverlays}
+            modePopover
+            open={modeMenuOpen && !executeDisabled}
+            items={modeItems}
+            activeId={selectedMode}
+            tooltip={modeLabel}
             onOpenChange={(open) => {
-              setModelPopoverOpen(open);
-              if (!open) setSearchQuery('');
+              setModeMenuOpen(open);
+              if (open) closePickers();
             }}
-          >
-            <PopoverTrigger asChild>
+            onSelect={(mode) => {
+              setSelectedMode(mode);
+              setModeMenuOpen(false);
+            }}
+            trigger={
               <button
                 type="button"
-                className={`${styles.configTrigger} ${styles.modelTrigger}${
-                  hasModelOverride ? ` ${styles.configTriggerOverridden}` : ''
-                }`}
+                className={`${composerStyles.toolBtn} ${composerStyles.modeToolBtn} ${styles.configTrigger} ${selectedMode === 'yolo' ? composerStyles.modeToolBtnDanger : ''}`}
                 disabled={executeDisabled}
-                aria-label={t('approval.plan.chooseModel')}
-                data-approval-shortcuts-ignore
-                data-plan-model-trigger
+                aria-label={t('approval.plan.chooseMode')}
+                aria-description={modeLabel}
+                data-web-shell-toolbar-popover-trigger
+                data-plan-mode-trigger
               >
-                <span className={styles.triggerMain}>
-                  <span className={styles.triggerIcon} aria-hidden="true">
-                    <ModelIcon />
-                  </span>
-                  <span className={styles.modelName}>{modelDisplayName}</span>
-                  {effortText && (
-                    <>
-                      <span
-                        className={styles.effortSeparator}
-                        aria-hidden="true"
-                      >
-                        ·
-                      </span>
-                      <span
-                        className={`${styles.effortLabel}${
-                          hasModelOverride
-                            ? ` ${styles.effortLabelOverridden}`
-                            : ''
-                        }`}
-                      >
-                        {effortText}
-                      </span>
-                    </>
-                  )}
-                </span>
-                <ChevronDown
-                  size={13}
-                  className={styles.triggerChevron}
-                  aria-hidden="true"
-                />
+                <ApprovalModeContent mode={selectedMode} label={modeLabel} />
               </button>
-            </PopoverTrigger>
-            <PopoverContent
-              align="start"
-              side="top"
-              className={styles.popoverContent}
-              data-approval-shortcuts-ignore
-              onKeyDown={stopEscapeToCard}
-            >
-              <div className={styles.popoverHeader}>
-                <span className={styles.popoverTitle}>
-                  {t('approval.plan.chooseModel')}
-                </span>
-                {hasModelOverride && (
-                  <button
-                    type="button"
-                    className={styles.resetButton}
-                    disabled={executeDisabled}
-                    onClick={handleResetModel}
-                  >
-                    {t('approval.plan.resetModel')}
-                  </button>
-                )}
-              </div>
+            }
+          />
 
-              {modelOptions.length > 8 && (
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(event) => setSearchQuery(event.target.value)}
-                  placeholder={t('model.search')}
-                  aria-label={t('model.search')}
-                  className={styles.searchInput}
+          <ToolbarPopover
+            compact={config.compactOverlays}
+            hover={hover.model}
+            open={modelDropdownOpen && !executeDisabled}
+            items={modelOptions}
+            activeId={selectedModelId}
+            tooltip={modelChipLabel}
+            pickerContext={pickerContext}
+            itemTooltipMount={config.mountUnavailableModelTooltip}
+            currentReasoning={effectiveReasoning}
+            reasoningControls={
+              effectiveReasoning ? (
+                <ComposerReasoningControls
+                  reasoning={effectiveReasoning}
+                  busy={executeDisabled}
+                  onSelect={(value) => stageModel(selectedModelId, value)}
                 />
-              )}
-
-              <div className={styles.modelList} role="listbox">
-                {visibleModels.length === 0 ? (
-                  <div className={styles.emptyState}>
-                    {searchQuery
-                      ? t('model.noMatch', { query: searchQuery })
-                      : t('model.none')}
-                  </div>
-                ) : (
-                  visibleModels.map((model) => {
-                    const active = model.id === selectedModelId;
-                    const rowEffort =
-                      model.id === config.currentModel &&
-                      config.currentReasoning
-                        ? formatEffortLabel(
-                            selectedModelId === config.currentModel
-                              ? selectedEffort
-                              : initialEffort,
-                            config.currentReasoning,
-                            t,
-                          )
-                        : model.reasoningPreview
-                          ? getReasoningRowLabel(model.reasoningPreview, t)
-                          : undefined;
-                    return (
-                      <button
-                        key={model.id}
-                        type="button"
-                        role="option"
-                        aria-selected={active}
-                        disabled={model.disabled}
-                        data-plan-model-option={model.id}
-                        className={`${styles.modelRow}${active ? ` ${styles.modelRowActive}` : ''}`}
-                        onClick={() => handleSelectModel(model)}
-                      >
-                        <span className={styles.modelRowTop}>
-                          <span className={styles.modelRowName}>
-                            {model.label}
-                          </span>
-                          {rowEffort && (
-                            <span className={styles.modelRowMeta}>
-                              {rowEffort}
-                            </span>
-                          )}
-                        </span>
-                        {(model.tooltip || model.description) && (
-                          <span className={styles.modelRowDesc}>
-                            {model.tooltip || model.description}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-
-              <div className={styles.effortSection} data-plan-effort-section>
-                <div className={styles.effortHeader}>
+              ) : (
+                <div className={composerStyles.reasoningThinkingRow}>
                   <span>{t('reasoning.effort')}</span>
-                  {!effectiveReasoning && (
-                    <span>{t('approval.plan.noReasoning')}</span>
-                  )}
+                  <span>{t('approval.plan.noReasoning')}</span>
                 </div>
-                {effectiveReasoning && (
-                  <div
-                    className={styles.effortRow}
-                    role="group"
-                    aria-label={t('reasoning.effort')}
-                  >
-                    {effortStops.map((stop) => (
-                      <button
-                        key={stop.value}
-                        type="button"
-                        disabled={!stop.supported}
-                        aria-pressed={stop.active}
-                        data-plan-effort-option={stop.value}
-                        className={`${styles.effortOption}${
-                          stop.active ? ` ${styles.effortOptionActive}` : ''
-                        }`}
-                        onClick={() => handleSelectEffort(stop.value)}
-                      >
-                        {t(`reasoning.effort.${stop.value}`)}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </PopoverContent>
-          </Popover>
+              )
+            }
+            effortBusy={executeDisabled}
+            onOpenChange={(open) => {
+              setModelDropdownOpen(open);
+              if (open) setModeMenuOpen(false);
+            }}
+            onSelect={(modelId, source) => {
+              stageModel(modelId);
+              if (source !== 'sheet') closePickers();
+            }}
+            onSelectEffort={(modelId, value) => {
+              stageModel(modelId, value);
+              closePickers();
+            }}
+            trigger={
+              <ModelTriggerButton
+                {...hover.model.trigger}
+                type="button"
+                className={`${composerStyles.toolBtn} ${composerStyles.modelToolBtn} ${styles.configTrigger}`}
+                disabled={executeDisabled}
+                ariaLabel={t('approval.plan.chooseModel')}
+                aria-description={modelChipLabel}
+                chipLabel={modelChipLabel}
+                displayText={modelChipLabel}
+                showModelLabel
+                icon={<ModelIcon />}
+                health={undefined}
+                language={language}
+                data-plan-model-trigger
+                onClick={hover.model.pinOnClick}
+              />
+            }
+          />
         </div>
 
         <div className={styles.footerActions} data-plan-approval-actions>

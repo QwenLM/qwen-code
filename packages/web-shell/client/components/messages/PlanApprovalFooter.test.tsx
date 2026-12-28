@@ -9,13 +9,16 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from '@testing-library/react';
 import type { PermissionRequest } from '../../adapters/types';
+import { MODEL_SHEET_QUERY } from '../../hooks/useIsTouchComposer';
 import { I18nProvider } from '../../i18n';
 import {
   PlanApprovalFooter,
@@ -112,7 +115,17 @@ function openRadixMenu(button: HTMLElement) {
   fireEvent.keyDown(button, { key: 'Enter' });
 }
 
-afterEach(cleanup);
+function openModelPicker() {
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Model and reasoning effort' }),
+  );
+  return screen.getByRole('dialog', { name: 'Select Model' });
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe('PlanApprovalFooter responsive contract', () => {
   it('defines 1-row, 2x2 asymmetric aligned 2-row, and column-reverse 3-row container rules', () => {
@@ -136,19 +149,23 @@ describe('PlanApprovalFooter interactions', () => {
     );
   });
 
-  it('auto-switches to sub-session when picking another model and forwards model + effort', () => {
+  it('stages another model and effort from the desktop picker for a new sub-session', () => {
     const { onConfirm } = renderFooter();
 
+    const picker = openModelPicker();
+    const model = within(picker).getByRole('button', { name: 'Qwen3.8-Max' });
+    act(() => model.focus());
+    const effort = screen.getByRole('group', { name: 'Effort' });
     fireEvent.click(
-      screen.getByRole('button', { name: 'Model and reasoning effort' }),
+      within(effort).getByRole('button', { name: /extra high/i }),
     );
-    fireEvent.click(screen.getByRole('option', { name: /Qwen3\.8-Max/ }));
 
     expect(
       screen.getByText(
         'Switched to a new sub-session to keep this session model unchanged.',
       ),
     ).toBeTruthy();
+    expect(onConfirm).not.toHaveBeenCalled();
     fireEvent.click(
       screen.getByRole('button', { name: 'Run in new sub-session' }),
     );
@@ -157,52 +174,72 @@ describe('PlanApprovalFooter interactions', () => {
       'execute_in_sub_session',
       {
         subSessionModel: 'qwen3.8-max',
-        subSessionReasoningEffort: 'medium',
+        subSessionReasoningEffort: 'xhigh',
       },
     );
   });
 
-  it('supports approval mode override for both current and sub-session execution', () => {
+  it.each([
+    ['Run in this session', 'restore_previous'],
+    ['Run in new sub-session', 'execute_in_sub_session'],
+  ])('stages the shared mode picker selection for %s', (label, optionId) => {
     const { onConfirm } = renderFooter();
-
-    openRadixMenu(
+    if (optionId === 'execute_in_sub_session') {
+      openRadixMenu(
+        screen.getByRole('button', { name: 'Choose execution target' }),
+      );
+      fireEvent.click(
+        screen.getByRole('menuitem', { name: /Run in new sub-session/ }),
+      );
+    }
+    fireEvent.click(
       screen.getByRole('button', { name: 'Execution approval mode' }),
     );
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Full Access' }));
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Run in this session' }),
-    );
-
-    expect(onConfirm).toHaveBeenCalledExactlyOnceWith('restore_previous', {
+    const fullAccess = screen.getByRole('button', {
+      name: /Full Access \(yolo\)/,
+    });
+    expect(
+      fullAccess.querySelector('[style*="--mode-icon-url"]'),
+    ).not.toBeNull();
+    fireEvent.click(fullAccess);
+    expect(onConfirm).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: label }));
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith(optionId, {
       planExecutionMode: 'yolo',
     });
   });
 
-  it('hides Off for mandatory-thinking models and shows Not supported when reasoning is absent', () => {
+  it('uses the mobile effort slider and hides unavailable reasoning options', () => {
+    const desktopQuery = window.matchMedia(MODEL_SHEET_QUERY);
+    const matchMedia = window.matchMedia;
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) =>
+      query === MODEL_SHEET_QUERY
+        ? { ...desktopQuery, matches: true }
+        : matchMedia(query),
+    );
     renderFooter();
 
+    const sheet = openModelPicker();
+    expect(sheet.hasAttribute('data-web-shell-model-sheet')).toBe(true);
+    expect(within(sheet).getByRole('slider', { name: 'Effort' })).toBeTruthy();
+    expect(within(sheet).queryByRole('button', { name: 'Off' })).toBeNull();
     fireEvent.click(
-      screen.getByRole('button', { name: 'Model and reasoning effort' }),
+      within(sheet).getByRole('button', { name: 'Qwen3-Coder-Next' }),
     );
-    const effortSection = screen
-      .getByRole('group', { name: 'Effort' })
-      .closest('[data-plan-effort-section]') as HTMLElement;
+    expect(within(sheet).getByText('Not supported')).toBeTruthy();
+    expect(within(sheet).queryByRole('slider', { name: 'Effort' })).toBeNull();
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Done' }));
     expect(
-      within(effortSection).queryByRole('button', { name: 'Off' }),
-    ).toBeNull();
-
-    fireEvent.click(screen.getByRole('option', { name: /Qwen3-Coder-Next/ }));
-    expect(within(effortSection).getByText('Not supported')).toBeTruthy();
+      screen.getByRole('button', { name: 'Run in new sub-session' }),
+    ).toBeTruthy();
   });
 
   it('resets model override when switching target back to this session', () => {
     const { onConfirm } = renderFooter();
 
     fireEvent.click(
-      screen.getByRole('button', { name: 'Model and reasoning effort' }),
+      within(openModelPicker()).getByRole('button', { name: 'Qwen3.8-Max' }),
     );
-    fireEvent.click(screen.getByRole('option', { name: /Qwen3\.8-Max/ }));
-    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' });
 
     openRadixMenu(
       screen.getByRole('button', { name: 'Choose execution target' }),
@@ -225,22 +262,7 @@ describe('PlanApprovalFooter interactions', () => {
     );
   });
 
-  it('closes model popover on Escape without triggering reject callback', () => {
-    const { onConfirm } = renderFooter();
-    const modelTrigger = screen.getByRole('button', {
-      name: 'Model and reasoning effort',
-    });
-
-    fireEvent.click(modelTrigger);
-    const listbox = screen.getByRole('listbox');
-    expect(listbox).toBeTruthy();
-
-    fireEvent.keyDown(listbox, { key: 'Escape' });
-    expect(screen.queryByRole('listbox')).toBeNull();
-    expect(onConfirm).not.toHaveBeenCalled();
-  });
-
-  it('routes ToolApproval ArrowDown focus and digit 2 shortcut through PlanApprovalFooter selection', () => {
+  it('keeps picker keys local, restores trigger focus, and uses the staged choices for digit 2', async () => {
     const onConfirm = vi.fn();
     render(
       <I18nProvider>
@@ -262,11 +284,19 @@ describe('PlanApprovalFooter interactions', () => {
     fireEvent.keyDown(continueBtn, { key: 'ArrowDown' });
     expect(document.activeElement).toBe(execBtn);
 
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Model and reasoning effort' }),
+    const picker = openModelPicker();
+    fireEvent.keyDown(picker, { key: '2' });
+    fireEvent.keyDown(picker, { key: 'Escape' });
+    expect(onConfirm).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole('button', { name: 'Model and reasoning effort' }),
+      ),
     );
-    fireEvent.click(screen.getByRole('option', { name: /Qwen3\.8-Max/ }));
-    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' });
+
+    fireEvent.click(
+      within(openModelPicker()).getByRole('button', { name: 'Qwen3.8-Max' }),
+    );
 
     const subExecBtn = screen.getByRole('button', {
       name: 'Run in new sub-session',
