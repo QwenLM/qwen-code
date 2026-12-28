@@ -34,7 +34,7 @@ export function createRuntimeHistoryOwners(options: {
       const key = JSON.stringify([root, cwd]);
       let entry = owners.get(key);
       if (!entry) {
-        const release = holdHistoryOwner(root, cwd);
+        const release = holdHistoryOwner(root, cwd, 'runtime');
         if (!release) return () => {};
         entry = { count: 0, release };
         owners.set(key, entry);
