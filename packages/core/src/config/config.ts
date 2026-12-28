@@ -50,6 +50,7 @@ import process from 'node:process';
 
 // Types
 import type {
+  AuthRefreshMode,
   ContentGenerator,
   ContentGeneratorConfig,
   InputModalities,
@@ -5895,13 +5896,13 @@ export class Config {
    */
   async refreshAuth(
     authMethod: AuthType,
-    isInitialAuth?: boolean,
+    authMode?: AuthRefreshMode,
     subscriptionFallbackModel?: string,
     allowUnlistedSubscriptionModel?: boolean,
   ) {
     return this.rebuildContentGenerator(
       authMethod,
-      isInitialAuth,
+      authMode,
       subscriptionFallbackModel,
       allowUnlistedSubscriptionModel,
     );
@@ -5909,10 +5910,11 @@ export class Config {
 
   private async rebuildContentGenerator(
     authMethod: AuthType,
-    isInitialAuth: boolean | undefined,
+    authMode: AuthRefreshMode | undefined,
     subscriptionFallbackModel?: string,
     allowUnlistedSubscriptionModel?: boolean,
   ) {
+    const isInitialAuth = authMode === true;
     const hookOwner = captureHookExecutionOwner(this, null);
     if (!this.contentGenerator && authMethod === this.initialAuthType) {
       authMethod = this.initialResolvedAuthType ?? authMethod;
@@ -6035,7 +6037,7 @@ export class Config {
     this.contentGenerator = await createContentGenerator(
       newContentGeneratorConfig,
       this,
-      requireCached ? true : isInitialAuth,
+      requireCached ? true : authMode,
     );
     // Only assign to instance properties after successful initialization
     this.contentGeneratorConfig = newContentGeneratorConfig;
