@@ -110,6 +110,17 @@ it.each([true, false])(
   },
 );
 
+it('rejects invalid runner responses instead of confirming a change', async () => {
+  for (const result of [{}, { enabled: 'true' }]) {
+    upstream.mockResolvedValueOnce(Response.json(result));
+    await request(app)
+      .post(runner)
+      .set('Authorization', auth)
+      .send({ enabled: true, revision })
+      .expect(502);
+  }
+});
+
 it('rejects unauthorized or malformed runner requests before forwarding', async () => {
   await request(app).post(runner).send({ enabled: false }).expect(403);
   for (const body of [
@@ -124,7 +135,7 @@ it('rejects unauthorized or malformed runner requests before forwarding', async 
       .expect(400);
   }
   await request(app)
-    .post('/v1/worker/v1/runner-report')
+    .post(`${base}/nodes/pwn_1/runner-report`)
     .set('Authorization', auth)
     .expect(404);
   expect(upstream).not.toHaveBeenCalled();

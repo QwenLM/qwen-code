@@ -304,8 +304,11 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   const [notice, setNotice] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<{
     nodeId: string;
-    kind: 'probe' | 'drain' | 'enable' | 'remove' | 'runner';
+    kind: 'probe' | 'drain' | 'enable' | 'remove';
   } | null>(null);
+  const [runnerActions, setRunnerActions] = useState(
+    () => new Map<string, { pending?: 'enable' | 'drain'; error?: string }>(),
+  );
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
 
   // Dialog states
@@ -379,7 +382,12 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         isWorkerGatewayClientError(failure) &&
         failure.code !== 'network_error' &&
         !failure.code.startsWith('http_');
-      if (alwaysVisible || supportedRef.current === true || knownGatewayError) {
+      if (
+        fleetOnly ||
+        alwaysVisible ||
+        supportedRef.current === true ||
+        knownGatewayError
+      ) {
         setSupported(true);
         setError(formatWorkerGatewayError(failure, copy, copy.loadFailed));
       } else {
@@ -390,10 +398,17 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     }
   }, [client, copy, alwaysVisible, fleetOnly]);
 
-  useEffect(() => {
+  const refresh = useCallback(() => {
+    setRunnerActions(
+      (prev) => new Map([...prev].filter(([, action]) => action.pending)),
+    );
     void loadData();
+  }, [loadData]);
+
+  useEffect(() => {
+    refresh();
     return () => abortRef.current?.abort();
-  }, [loadData, refreshKey]);
+  }, [refresh, refreshKey]);
 
   const handleConnected = useCallback(
     (node: WorkerGatewayNode) => {
@@ -461,9 +476,14 @@ const RemoteComputeNodesCardBody = React.forwardRef<
 
   const handleToggleRunner = async ({ nodeId, fleet }: WorkerGatewayNode) => {
     if (!fleet) return;
-    setBusyAction({ nodeId, kind: 'runner' });
+    setRunnerActions((prev) =>
+      new Map(prev).set(nodeId, {
+        pending: fleet.enabled ? 'drain' : 'enable',
+      }),
+    );
     setError(null);
     setNotice(null);
+    let actionError: string | undefined;
     try {
       let result;
       if (fleet.enabled) {
@@ -486,9 +506,14 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       );
       await loadData();
     } catch (failure) {
-      setError(formatWorkerGatewayError(failure, copy));
+      actionError = formatWorkerGatewayError(failure, copy);
     } finally {
-      setBusyAction(null);
+      setRunnerActions((prev) => {
+        const next = new Map(prev);
+        if (actionError) next.set(nodeId, { error: actionError });
+        else next.delete(nodeId);
+        return next;
+      });
     }
   };
 
@@ -543,6 +568,8 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   function renderFleet(node: WorkerGatewayNode) {
     const { fleet } = node;
     if (!fleet) return null;
+    const { pending, error: runnerError } =
+      runnerActions.get(node.nodeId) ?? {};
     const { resources, runner } = fleet.report ?? {};
     return (
       <div className="space-y-1 border-t border-border pt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
@@ -556,19 +583,22 @@ const RemoteComputeNodesCardBody = React.forwardRef<
             size="sm"
             variant="outline"
             disabled={
-              loading ||
-              !!busyAction ||
+              !!pending ||
+              busyAction?.nodeId === node.nodeId ||
               (!fleet.enabled && (!runner || !fleet.revision))
             }
             onClick={() => void handleToggleRunner(node)}
           >
-            {busyAction?.nodeId === node.nodeId && busyAction.kind === 'runner'
-              ? copy.refreshing
-              : fleet.enabled
-                ? copy.drainRunner
-                : copy.enableRunner}
+            {pending === 'drain'
+              ? copy.drainingAction
+              : pending === 'enable'
+                ? copy.enablingAction
+                : fleet.enabled
+                  ? copy.drainRunner
+                  : copy.enableRunner}
           </Button>
         </div>
+        {runnerError && <p role="alert">{runnerError}</p>}
         {runner && resources && (
           <>
             <p>{[runner.repo, runner.poolId, ...runner.labels].join(' · ')}</p>
@@ -590,7 +620,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     const hosts = nodes.filter(
       (node) => node.fleet && node.status !== 'REVOKED',
     );
-    if (!hosts.length) return null;
+    if (!hosts.length && !error && !loading) return null;
     return (
       <Card ref={ref} size="sm">
         <CardHeader className="flex items-center justify-between">
@@ -600,7 +630,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
             size="sm"
             variant="outline"
             disabled={loading}
-            onClick={() => void loadData()}
+            onClick={refresh}
           >
             {loading ? copy.refreshing : copy.refresh}
           </Button>
@@ -657,7 +687,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
               size="sm"
               variant="outline"
               disabled={loading}
-              onClick={() => void loadData()}
+              onClick={refresh}
             >
               {loading ? copy.refreshing : copy.refresh}
             </Button>
@@ -699,7 +729,10 @@ const RemoteComputeNodesCardBody = React.forwardRef<
             <div className="divide-y divide-border rounded-md border border-border">
               {nodes.map((node) => {
                 const state = resolveNodeDisplayState(node);
-                const isBusy = busyAction?.nodeId === node.nodeId;
+                const action =
+                  busyAction?.nodeId === node.nodeId ? busyAction.kind : null;
+                const isBusy =
+                  !!action || !!runnerActions.get(node.nodeId)?.pending;
                 const isRevoked = state === 'REVOKED';
                 const canBind = state === 'ONLINE';
                 const isConfirmingRemove = confirmRemoveId === node.nodeId;
@@ -794,9 +827,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                           disabled={isBusy}
                           onClick={() => void handleProbe(node.nodeId)}
                         >
-                          {isBusy && busyAction?.kind === 'probe'
-                            ? copy.probing
-                            : copy.probe}
+                          {action === 'probe' ? copy.probing : copy.probe}
                         </Button>
                         <Button
                           type="button"
@@ -806,9 +837,9 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                           data-testid="worker-toggle-drain"
                           onClick={() => void handleToggleDrain(node)}
                         >
-                          {isBusy && busyAction?.kind === 'drain'
+                          {action === 'drain'
                             ? copy.drainingAction
-                            : isBusy && busyAction?.kind === 'enable'
+                            : action === 'enable'
                               ? copy.enablingAction
                               : node.draining
                                 ? copy.enable

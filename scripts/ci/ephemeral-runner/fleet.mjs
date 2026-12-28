@@ -56,8 +56,8 @@ export async function runFleet(
     try {
       await manager.start({ cleanupOnly: true });
       state = 'stopped';
-    } catch {
-      console.error('fleet: cleanup failed; remaining in drain');
+    } catch (error) {
+      console.error('fleet: cleanup failed; remaining in drain', error.message);
       manager = makeManager(config);
     }
     completion = undefined;
@@ -77,6 +77,7 @@ export async function runFleet(
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
       const reported = state;
       let enabled = false;
+      let status;
       try {
         const { bavail, bsize } = await statfs(stateDir);
         deadline.throwIfAborted();
@@ -99,6 +100,7 @@ export async function runFleet(
           }),
         });
         if (!response.ok) {
+          status = response.status;
           void response.body?.cancel().catch(() => {});
           throw new Error();
         }
@@ -106,16 +108,22 @@ export async function runFleet(
         if (typeof reply?.enabled !== 'boolean') throw new Error();
         enabled = reply.enabled;
       } catch {
-        if (!signal.aborted)
-          console.error('fleet: report failed; disabling runners');
+        if (!signal.aborted) {
+          const reason = status
+            ? `HTTP ${status}`
+            : deadline.aborted
+              ? 'timeout'
+              : 'transport or invalid response';
+          console.error(`fleet: report failed (${reason}); disabling runners`);
+        }
       }
       if (!enabled || deadline.aborted) drain();
       else if (reported === 'stopped' && state === 'stopped') {
         state = 'running';
         completion = manager
           .start()
-          .catch(() => {
-            console.error('fleet: manager failed');
+          .catch((error) => {
+            console.error('fleet: manager failed', error.message);
           })
           .finally(() => {
             clearTimeout(lease);

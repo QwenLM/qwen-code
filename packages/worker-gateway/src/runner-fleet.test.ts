@@ -7,7 +7,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createWorkerGateway } from './gateway-server.js';
 import { actorHeaders, postJson } from './test-helpers.js';
 
@@ -21,6 +21,7 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       providerToken: 'provider',
       now: () => now,
     });
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   let gateway = await open();
   try {
     const owner = actorHeaders('tenant', 'alice', 'management');
@@ -70,6 +71,21 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       (await a.report({ ...body, resources: { ...body.resources, slots: 65 } }))
         .status,
     ).toBe(400);
+    const labels = Array.from({ length: 100 }, (_, i) => `label-${i}`);
+    const reportRunner = (runner: Record<string, unknown>) =>
+      a.report({ ...body, runner: { ...body.runner, ...runner } });
+    for (const invalid of [
+      { repo: 'org/repo/sub' },
+      { poolId: 'host/a' },
+      { labels: [] },
+      { labels: [{}] },
+      { labels: ['a'.repeat(64)] },
+      { labels: [...labels, 'extra'] },
+      { state: 'unknown' },
+    ]) {
+      expect((await reportRunner(invalid)).status).toBe(400);
+    }
+    expect((await reportRunner({ labels })).status).toBe(200);
     expect((await a.report(body)).json).toEqual({ enabled: false });
     const node = await a.read();
     expect(node).toMatchObject({
@@ -77,6 +93,8 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       fleet: { enabled: false, report: body },
     });
     const enable = { enabled: true, revision: node.fleet?.revision };
+    vi.advanceTimersByTime(10_000);
+    expect((await a.read()).fleet?.revision).toBe(enable.revision);
     const update = (data: unknown, headers = owner) =>
       postJson(a.url() + '/runner', data, headers);
     expect(
@@ -139,6 +157,10 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect((await update(fresh)).status).toBe(200);
     now += 30_001;
     expect((await update(fresh)).status).toBe(409);
+    vi.advanceTimersByTime(10_000);
+    // A backwards clock jump must not resurrect a swept revision.
+    now -= 30_001;
+    expect((await update(fresh)).status).toBe(409);
     expect((await update({ enabled: false })).json).toEqual({ enabled: false });
     await b.report(body);
     const takeover = () =>
@@ -166,6 +188,7 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect((await a.report(body)).status).toBe(401);
   } finally {
     await gateway.close();
+    vi.useRealTimers();
     await rm(dir, { recursive: true, force: true });
   }
 });

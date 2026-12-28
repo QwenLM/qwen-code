@@ -24,7 +24,7 @@ it('keeps the managed Linux probe manual, unprivileged and checkout-free', () =>
     {
       name: expect.any(String),
       shell: 'bash',
-      run: `test "$(uname -s)" = Linux\nnode -e 'console.log(process.version)'`,
+      run: `test "$(uname -s)" = Linux\nnode -e 'console.log(process.version); if (parseInt(process.versions.node, 10) < 22) process.exit(1)'`,
     },
   ]);
 });

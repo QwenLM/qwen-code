@@ -728,7 +728,10 @@ describe('ManagedLocalOpsCard', () => {
         },
       });
       const request = vi.fn(async (path: string) => {
-        if (path === '/managed/local/worker')
+        if (
+          path === '/managed/local/worker' ||
+          path === '/v1/personal-workers/nodes'
+        )
           return new Response(null, { status: 404 });
         fetchCalls += 1;
         return new Response(JSON.stringify(degradedPayload), {
@@ -845,7 +848,10 @@ describe('ManagedLocalOpsCard', () => {
     vi.setSystemTime(new Date('2026-12-15T00:00:20.000Z'));
     let fetchCalls = 0;
     const request = vi.fn(async (path: string) => {
-      if (path === '/managed/local/worker')
+      if (
+        path === '/managed/local/worker' ||
+        path === '/v1/personal-workers/nodes'
+      )
         return new Response(null, { status: 404 });
       fetchCalls += 1;
       return new Response(JSON.stringify(makeStatus()), {

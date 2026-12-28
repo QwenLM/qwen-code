@@ -15,4 +15,4 @@ jobs:
         shell: 'bash'
         run: |-
           test "$(uname -s)" = Linux
-          node -e 'console.log(process.version)'
+          node -e 'console.log(process.version); if (parseInt(process.versions.node, 10) < 22) process.exit(1)'

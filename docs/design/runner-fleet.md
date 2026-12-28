@@ -17,7 +17,9 @@ Personal Workers bind workspaces to nodes. CI needs replaceable capacity, not re
 
 Within one Gateway database the first enable permanently pairs one node with one repository/pool ID. Drain and revocation do not release this identity: a disconnected manager may still be cleaning up. Use a new ID and a new pairing for replacements. Never clone a device configuration. Reports expire after 30 seconds; enabling requires the current revision. Token rotation, changes to labels, repository, pool or slots invalidate approval. A manager reporting `running` is not proof of an idle GitHub runner.
 
-For the smoke job configure `self-hosted`, `Linux`, `qwen-managed` labels on dedicated hosts. See [operator instructions](../../scripts/ci/ephemeral-runner/README.md#optional-managed-fleet-local-execution-host). Open Local service status in managed-only mode after the first report. Refresh to check observed state.
+Recovery checks all existing slots in the pool, including those above a reduced limit. Only provisioning uses the new limit. Hosts can report up to 100 labels.
+
+For the smoke job configure `self-hosted`, `Linux`, `qwen-managed` labels on dedicated hosts with Node.js 22 or newer in the runner image. See [operator instructions](../../scripts/ci/ephemeral-runner/README.md#optional-managed-fleet-local-execution-host). Open Local service status in managed-only mode. Manual refresh also discovers hosts after an empty or failed first load.
 
 ## Acceptance
 
