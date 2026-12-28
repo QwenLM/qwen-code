@@ -832,6 +832,7 @@ export class LlmClient {
   );
   private readonly surfacedRelevantAutoMemoryPaths = new Set<string>();
   private shutdownRequested = false;
+  private toolsInitialized = false;
   private readonly settledSteerInputs = new WeakSet<SteerInput>();
   private readonly interactionStartTypes = new Map<string, SendMessageType>();
   private readonly userPromptAdmissions = new WeakMap<
@@ -1737,6 +1738,10 @@ export class LlmClient {
     this.forceFullIdeContext = true;
   }
 
+  hasSetTools(): boolean {
+    return this.toolsInitialized;
+  }
+
   async setTools(options: { skipHistoryReveal?: boolean } = {}): Promise<void> {
     if (!this.isInitialized()) {
       return;
@@ -1772,6 +1777,7 @@ export class LlmClient {
       ? [{ functionDeclarations: toolDeclarations }]
       : [];
     this.getChat().setTools(tools);
+    this.toolsInitialized = true;
     this.config.refreshWorkflowMode();
     this.queueAddedMcpToolsReminder(deferredTools ?? []);
     this.queueMcpServerInstructionsReminder(
@@ -3338,6 +3344,7 @@ export class LlmClient {
         this.compressionObserverOptions,
       );
       this.chat = chat;
+      this.toolsInitialized = false;
       const hasPrelude = history.length > (extraHistory?.length ?? 0);
       this.startupGitStatus.bindChat(chat, startupGitProbe, hasPrelude);
 
