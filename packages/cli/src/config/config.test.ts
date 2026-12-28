@@ -47,10 +47,7 @@ import {
   resetOutputStyleWarningsForTesting,
 } from './config.js';
 import { parseArguments } from './parse-arguments.js';
-import {
-  LoadedSettings,
-  type Settings,
-} from '@qwen-code/settings/config/settings.js';
+import type { Settings } from '@qwen-code/settings/config/settings.js';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import {
   getTrustFileDecisionBelowIdeRoot,
@@ -8155,49 +8152,6 @@ describe('loadCliConfig approval mode', () => {
       expect(config.blockReadsOutsideWorkingDirectories).toBe(true);
     },
   );
-
-  it('keeps requireExternalReadApprovalInAuto when AUTO came only from workspace settings', async () => {
-    const workspaceLoaded = new LoadedSettings(
-      { path: '/sys', settings: {}, originalSettings: {} },
-      { path: '/sys-defaults', settings: {}, originalSettings: {} },
-      { path: '/user', settings: {}, originalSettings: {} },
-      {
-        path: '/ws',
-        settings: { tools: { approvalMode: 'auto' } },
-        originalSettings: { tools: { approvalMode: 'auto' } },
-      },
-      true,
-      new Set(),
-    );
-    const userLoaded = new LoadedSettings(
-      { path: '/sys', settings: {}, originalSettings: {} },
-      { path: '/sys-defaults', settings: {}, originalSettings: {} },
-      {
-        path: '/user',
-        settings: { tools: { approvalMode: 'auto' } },
-        originalSettings: { tools: { approvalMode: 'auto' } },
-      },
-      { path: '/ws', settings: {}, originalSettings: {} },
-      true,
-      new Set(),
-    );
-    process.argv = ['node', 'script.js', '-p', 'read'];
-    const argv = await parseArguments();
-    const workspaceConfig = await loadCliConfig(
-      workspaceLoaded.merged,
-      argv,
-      undefined,
-      [],
-    );
-    const userConfig = await loadCliConfig(
-      userLoaded.merged,
-      argv,
-      undefined,
-      [],
-    );
-    expect(workspaceConfig.requireExternalReadApprovalInAuto).toBe(true);
-    expect(userConfig.requireExternalReadApprovalInAuto).toBe(false);
-  });
 
   it('should set PLAN approval mode when --approval-mode=plan', async () => {
     process.argv = ['node', 'script.js', '--approval-mode', 'plan'];

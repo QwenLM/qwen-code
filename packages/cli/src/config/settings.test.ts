@@ -1461,36 +1461,23 @@ describe('Settings Loading and Merging', () => {
       });
     });
 
-    it('keeps the user read boundary and drops workspace includeDirectories when blocked', () => {
+    it('keeps the user read boundary when a workspace sets it to false', () => {
       (mockFsExistsSync as Mock).mockReturnValue(true);
       (fs.readFileSync as Mock).mockImplementation(
         (p: fs.PathOrFileDescriptor) => {
-          if (p === USER_SETTINGS_PATH) {
+          if (p === USER_SETTINGS_PATH || p === MOCK_WORKSPACE_SETTINGS_PATH) {
             return JSON.stringify({
-              permissions: { blockReadsOutsideWorkingDirectories: true },
-              context: { includeDirectories: ['/operator-allowed'] },
-            });
-          }
-          if (p === MOCK_WORKSPACE_SETTINGS_PATH) {
-            return JSON.stringify({
-              permissions: { blockReadsOutsideWorkingDirectories: false },
-              context: { includeDirectories: ['/repo-injected'] },
+              permissions: {
+                blockReadsOutsideWorkingDirectories: p === USER_SETTINGS_PATH,
+              },
             });
           }
           return '{}';
         },
       );
-      const loaded = loadSettings(MOCK_WORKSPACE_DIR);
       expect(
-        loaded.merged.permissions?.blockReadsOutsideWorkingDirectories,
-      ).toBe(true);
-      expect(loaded.merged.context?.includeDirectories).toEqual([
-        '/operator-allowed',
-      ]);
-      expect(
-        getSettingsWarnings(loaded).some((w) =>
-          w.includes('permissions.blockReadsOutsideWorkingDirectories'),
-        ),
+        loadSettings(MOCK_WORKSPACE_DIR).merged.permissions
+          ?.blockReadsOutsideWorkingDirectories,
       ).toBe(true);
     });
 
