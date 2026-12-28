@@ -1849,6 +1849,9 @@ export default {
   'Background agent needs approval':
     "L'agent en arrière-plan nécessite une approbation",
   'from nested agent': "de l'agent imbriqué",
+  'Requested by {{agent}}': 'Demandé par {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" a besoin de votre approbation. Envoyez ou effacez votre saisie pour répondre.',
   'Approve or deny the request above':
     'Approuvez ou refusez la demande ci-dessus',
   Running: 'En cours',
