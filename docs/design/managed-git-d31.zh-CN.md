@@ -1,0 +1,15 @@
+# D31：受监督的公开 GitHub Clone
+
+[English](managed-git-d31.md) | [简体中文](managed-git-d31.zh-CN.md)
+
+## 边界
+
+`WorkspaceGitClone` 已创建私有目录并核验发布，但缺少执行器。`WorkspaceGitCloneJobs` 扫描获授权的排队任务；多副本由 SQL 认领仲裁，不依赖调度器。工厂及 Bean 注册归 D30。不使用普通 probe、凭据、私库或回退。
+
+## 执行
+
+`LinuxGitCloneSupervisor` 在有容量硬上限的专用文件系统上绑定既有空目录和父目录身份。要求固定只读镜像、隔离网络、运维证明的 GitHub 专属出口及一次性 cgroup。`esbuild.config.js` 将 `packages/serve/src/managed-git/clone/worker.ts` 独立打包为 `dist/clone.mjs`。仅接受匿名 GitHub HTTPS。检出前锁定抓取的默认提交，通过版本化回复的 `data.head` 返回。`WorkspaceGitCloneChannel` 在派发前绑定隔离域，仅在核实退出后向 Runner 返回预期 HEAD。进度不代表发布。停止未知则阻止复用。
+
+## 验收与待落实依赖
+
+本地合成 TLS 夹具须证明 HEAD 一致、取消、目标校验及拒绝重定向、认证和不安全树。Java 测试覆盖绑定、帧、调度与发布。启用前 D30 须核验部署隔离、出口目的地和容量硬上限，接入 Clone 专属证明校验并在 Linux 验证；套接字身份本身不能证明路由。

@@ -422,8 +422,19 @@ const workerGatewayBuild = esbuild.build({
   keepNames: true,
 });
 
+const cloneBuild = esbuild.build({
+  entryPoints: ['packages/serve/src/managed-git/clone/worker.ts'],
+  outfile: 'dist/clone.mjs',
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+  define: { QWEN_CLONE_VERSION: JSON.stringify(pkg.version) },
+});
+
 Promise.all([
   mainBuild,
+  cloneBuild,
   workerBuild,
   codeModeHostBuild,
   sandboxWorkersBuild,

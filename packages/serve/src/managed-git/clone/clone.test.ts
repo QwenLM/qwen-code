@@ -1,0 +1,341 @@
+import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:https';
+import {
+  lstat,
+  mkdtemp,
+  mkdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { Readable } from 'node:stream';
+import { run, type Context } from './clone.js';
+import { exchange } from './transport.js';
+
+const url = 'https://github.com/example/sample.git';
+const input = { operation: 'cloneStart', url } as const;
+let dir: string;
+let root: string;
+let endpoint: string;
+let trusted: boolean;
+let mode: 'public' | 'private' | 'redirect' | 'stall';
+let controller: AbortController;
+let fetchPid: number | undefined;
+let server: ReturnType<typeof createServer>;
+const requests = vi.fn();
+const progress = vi.fn();
+let reservation: Context['reservation'];
+const ctx = () => ({ root, signal: controller.signal, progress, reservation });
+async function reserve() {
+  await mkdir(root);
+  const stat = await lstat(root, { bigint: true });
+  reservation = {
+    device: String(stat.dev),
+    inode: String(stat.ino),
+    socket: endpoint,
+  };
+}
+const frame = JSON.stringify({
+  gitClone: { operation: 'cloneStart', protocolVersion: 1, url },
+  protocolVersion: 1,
+});
+function send(text = frame) {
+  return exchange(Readable.from([Buffer.from(text)]), ctx(), 'fixture');
+}
+
+vi.mock('node:child_process', async (load) => {
+  const real = await load<typeof import('node:child_process')>();
+  return {
+    ...real,
+    spawn(
+      file: string,
+      args: string[],
+      options: import('node:child_process').SpawnOptions,
+    ) {
+      expect(options.env).not.toHaveProperty('GIT_SSL_NO_VERIFY');
+      expect(options.env).not.toHaveProperty('GITHUB_TOKEN');
+      expect(args).toContain('http.sslVerify=true');
+      if (args.includes('fetch')) {
+        expect(args).toContainEqual(
+          expect.stringMatching(/^http\.proxy=http:\/\/127\.0\.0\.1:\d+$/),
+        );
+        if (trusted) args.unshift('-c', `http.sslCAInfo=${dir}/cert`);
+      }
+      const child = real.spawn(file, args, options);
+      if (args.includes('fetch')) fetchPid = child.pid;
+      return child;
+    },
+  };
+});
+
+function git(...args: string[]) {
+  return execFileSync('/usr/bin/git', args, {
+    cwd: dir,
+    env: {
+      PATH: '/usr/bin:/bin',
+      HOME: dir,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+    },
+  });
+}
+
+beforeEach(async () => {
+  vi.clearAllMocks();
+  dir = await realpath(await mkdtemp(join(tmpdir(), 'g7-')));
+  root = join(dir, 'new');
+  controller = new AbortController();
+  trusted = true;
+  mode = 'public';
+  execFileSync(
+    'openssl',
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'ec',
+      '-pkeyopt',
+      'ec_paramgen_curve:prime256v1',
+      '-nodes',
+      '-days',
+      '1',
+      '-subj',
+      '/CN=localhost',
+      '-addext',
+      'subjectAltName=DNS:github.com',
+      '-keyout',
+      'key',
+      '-out',
+      'cert',
+    ],
+    {
+      cwd: dir,
+      stdio: 'ignore',
+      env: { PATH: process.env['PATH'], HOME: dir },
+    },
+  );
+  git('init', '--template=', '-q', '-b', 'main', 'source');
+  await writeFile(join(dir, 'source/file'), 'synthetic');
+  git('-C', 'source', 'add', 'file');
+  commit();
+  server = createServer(
+    {
+      key: await readFile(join(dir, 'key')),
+      cert: await readFile(join(dir, 'cert')),
+    },
+    (req, res) => {
+      requests(req.url, req.headers.authorization);
+      if (mode === 'stall') return;
+      if (mode === 'private') {
+        res
+          .writeHead(401, { 'WWW-Authenticate': 'Basic realm="fixture"' })
+          .end('synthetic-private');
+        return;
+      }
+      if (mode === 'redirect') {
+        res.writeHead(302, { Location: `${endpoint}/other` }).end();
+        return;
+      }
+      if (req.method === 'GET') {
+        res.setHeader(
+          'Content-Type',
+          'application/x-git-upload-pack-advertisement',
+        );
+        res.write('001e# service=git-upload-pack\n0000');
+        res.end(
+          git('upload-pack', '--stateless-rpc', '--advertise-refs', 'source'),
+        );
+      } else {
+        res.setHeader('Content-Type', 'application/x-git-upload-pack-result');
+        const body: Buffer[] = [];
+        req.on('data', (chunk) => body.push(chunk));
+        req.on('end', () => {
+          const pack = execFileSync(
+            '/usr/bin/git',
+            ['upload-pack', '--stateless-rpc', 'source'],
+            {
+              cwd: dir,
+              env: {
+                HOME: dir,
+                PATH: '/usr/bin:/bin',
+                GIT_CONFIG_NOSYSTEM: '1',
+              },
+              input: Buffer.concat(body),
+            },
+          );
+          res.end(pack);
+        });
+      }
+    },
+  );
+  endpoint = join(dir, 's');
+  await new Promise<void>((resolve) => server.listen(endpoint, resolve));
+  await reserve();
+});
+
+function commit() {
+  git(
+    '-C',
+    'source',
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@example.invalid',
+    'commit',
+    '-qm',
+    'fixture',
+  );
+}
+
+afterEach(async () => {
+  server.closeAllConnections();
+  await new Promise((resolve) => server.close(resolve));
+  await rm(dir, { recursive: true, force: true });
+});
+
+it('checks out the default branch anonymously and reports only numeric milestones', async () => {
+  vi.stubEnv('GITHUB_TOKEN', 'synthetic-secret');
+  try {
+    expect(JSON.parse(await send())).toEqual({
+      protocolVersion: 1,
+      ok: true,
+      result: {
+        qwenVersion: 'fixture',
+        gitClone: {
+          protocolVersion: 1,
+          operation: 'cloneStart',
+          data: {
+            v: 1,
+            head: git('-C', 'source', 'rev-parse', 'HEAD').toString().trim(),
+          },
+        },
+      },
+    });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  expect(await readFile(join(root, 'file'), 'utf8')).toBe('synthetic');
+  expect(git('-C', root, 'remote', 'get-url', 'origin').toString().trim()).toBe(
+    url,
+  );
+  expect(git('-C', root, 'symbolic-ref', 'HEAD').toString().trim()).toBe(
+    'refs/heads/main',
+  );
+  expect(requests.mock.calls.map((c) => c[1])).toEqual([undefined, undefined]);
+  expect(progress.mock.calls.flat()).toEqual([0, 10, 75, 90, 100]);
+});
+
+it('rejects malformed, credentialed and noncanonical requests before reservation', async () => {
+  for (const invalid of [
+    'http://github.com/a/b',
+    'https://x@github.com/a/b',
+    'https://github.com:443/a/b',
+    'https://github.com/a/..',
+    url + '?q',
+    url + '#x',
+    url + '/',
+    url + '%20',
+  ])
+    await expect(run(ctx(), { ...input, url: invalid })).rejects.toThrow(
+      'Invalid',
+    );
+  const credentials = { ...ctx(), authFd: 3 };
+  await expect(run(credentials as unknown as Context, input)).rejects.toThrow(
+    'unavailable',
+  );
+  for (const text of [
+    frame.replace('1', '2'),
+    frame.replace('{', '{"root":"/",'),
+    frame.replace('{', '{"protocolVersion":1,'),
+    frame.replace('"url"', '"authFd":3,"url"'),
+    frame + ' '.repeat(65536),
+  ])
+    await expect(send(text)).rejects.toThrow('Invalid frame');
+  expect(progress).not.toHaveBeenCalled();
+  expect(requests).not.toHaveBeenCalled();
+});
+
+it('rejects missing, mismatched, occupied or aliased targets', async () => {
+  const missing = join(dir, 'absent');
+  await expect(run({ ...ctx(), root: missing }, input)).rejects.toThrow();
+  await expect(lstat(missing)).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(
+    run({ ...ctx(), reservation: { ...reservation, inode: '0' } }, input),
+  ).rejects.toThrow('Clone failed');
+  await expect(
+    run(
+      {
+        ...ctx(),
+        reservation: { ...reservation, socket: join(dir, 'missing') },
+      },
+      input,
+    ),
+  ).rejects.toThrow('Clone failed');
+  await writeFile(join(root, 'keep'), 'keep');
+  await expect(run(ctx(), input)).rejects.toThrow();
+  const alias = join(dir, 'alias');
+  await symlink(root, alias);
+  for (const target of [alias, join(alias, 'child')])
+    await expect(run({ ...ctx(), root: target }, input)).rejects.toThrow();
+  expect(await readFile(join(root, 'keep'), 'utf8')).toBe('keep');
+  expect(requests).not.toHaveBeenCalled();
+});
+
+it('retains cancelled work and retries only in fresh storage', async () => {
+  mode = 'stall';
+  requests.mockImplementationOnce(() => controller.abort('synthetic'));
+  await expect(run(ctx(), input)).rejects.toThrow('Clone cancelled');
+  expect(fetchPid).toBeGreaterThan(0);
+  expect(() => process.kill(-fetchPid!, 0)).toThrow(
+    expect.objectContaining({ code: 'ESRCH' }),
+  );
+  expect(await readFile(join(root, '.git/config'), 'utf8')).toContain(url);
+  controller = new AbortController();
+  mode = 'public';
+  await expect(run(ctx(), input)).rejects.toThrow();
+  root = join(dir, 'retry');
+  await reserve();
+  await send();
+  expect(requests).toHaveBeenCalledTimes(3);
+});
+
+it.each(['private', 'redirect', 'tls'] as const)(
+  'fails closed: %s',
+  async (kind) => {
+    if (kind === 'tls') trusted = false;
+    else mode = kind;
+    await expect(run(ctx(), input)).rejects.toThrow(/^Clone failed$/);
+    expect(requests).toHaveBeenCalledTimes(trusted ? 1 : 0);
+    expect(progress).not.toHaveBeenCalledWith(100);
+  },
+);
+
+it('rejects escaping symlinks before checkout', async () => {
+  await symlink('../outside', join(dir, 'source/link'));
+  git('-C', 'source', 'add', 'link');
+  commit();
+  await expect(run(ctx(), input)).rejects.toThrow('Clone failed');
+  expect(progress).toHaveBeenLastCalledWith(75);
+});
+
+it('rejects gitlinks before checkout', async () => {
+  git(
+    '-C',
+    'source',
+    'update-index',
+    '--add',
+    '--cacheinfo',
+    `160000,${git('-C', 'source', 'rev-parse', 'HEAD').toString().trim()},nested`,
+  );
+  commit();
+  await expect(run(ctx(), input)).rejects.toThrow('Clone failed');
+  expect(progress).toHaveBeenLastCalledWith(75);
+  await expect(readFile(join(root, 'file'))).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
+});
