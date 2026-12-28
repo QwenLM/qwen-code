@@ -11,6 +11,7 @@ import {
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { createDeferred } from '../../test/deferred';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { getShadowAwareActiveElement } from '../../utils/dom';
 import { ManagedWorkspaceGitDialog } from './ManagedWorkspaceGitDialog';
@@ -98,7 +99,7 @@ describe('ManagedWorkspaceGitDialog focus and cross-realm errors', () => {
 
   it('does not override focus that a sibling layout effect already placed on a surviving button', async () => {
     let setDowngrade: ((next: boolean) => void) | undefined;
-    const pending = Promise.withResolvers<never>();
+    const pending = createDeferred<never>();
     const fullClient: Pick<
       WorkspaceGitReadClient,
       'readWorkspaceGit' | 'inspectWorkspaceGit'

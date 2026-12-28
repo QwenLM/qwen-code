@@ -10,27 +10,14 @@ import { act, useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { createDeferred } from '../../test/deferred';
+import { createFakeIndexedDB } from '../../test/fake-indexeddb';
 import type { ManagedAgentProvider } from './managed-agent-provider';
+import { saveManagedPending } from './managed-pending-storage';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
 import { useManagedGitDialog } from './use-managed-git-dialog';
 
 vi.mock('../ChatEditor', () => ({ ChatEditor: () => null }));
-
-const pendingReadControl = vi.hoisted(() => ({
-  override: undefined as undefined | ((key: string) => Promise<unknown>),
-}));
-
-vi.mock('./managed-pending-storage', async (importOriginal) => {
-  const mod =
-    await importOriginal<typeof import('./managed-pending-storage')>();
-  return {
-    ...mod,
-    readManagedPending: (key: string) =>
-      pendingReadControl.override
-        ? pendingReadControl.override(key)
-        : mod.readManagedPending(key),
-  };
-});
 
 const workspace = {
   workspaceId: 'ws-a',
@@ -40,6 +27,7 @@ const workspace = {
 };
 const other = { ...workspace, workspaceId: 'ws-b', defaultCwdRelative: 'docs' };
 const target = { workspaceId: 'ws-b', cwdRelative: 'docs' };
+const pendingKey = 'qwen-managed-workspace-create:git-creator';
 const flush = () => new Promise((done) => setTimeout(done, 20));
 
 function setup() {
@@ -73,6 +61,8 @@ function setup() {
     await act(async () => root.unmount());
     container.remove();
     sessionStorage.removeItem('qwen-managed-workspace-selection:git-creator');
+    sessionStorage.removeItem(pendingKey);
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
   const render = (workspaceId?: string) =>
@@ -110,7 +100,7 @@ it('keeps an off-page Git selection while refreshing the workspace list', async 
   await render('ws-b');
   expect(onGitSelection).toHaveBeenLastCalledWith(target);
   onGitSelection.mockClear();
-  const pending = Promise.withResolvers<typeof other>();
+  const pending = createDeferred<typeof other>();
   get.mockReturnValueOnce(pending.promise);
   const refresh = [...container.querySelectorAll('button')].find(
     (button) => button.textContent === 'Refresh',
@@ -381,26 +371,28 @@ it('clears retention suspension when the list reload explicit get fails before e
 });
 
 it.each([
-  { pendingWorkspace: 'ws-a', visible: true },
-  { pendingWorkspace: 'ws-missing', visible: false },
+  { pendingWorkspace: 'ws-a', storage: 'inline' },
+  { pendingWorkspace: 'ws-missing', storage: 'inline' },
+  { pendingWorkspace: 'ws-a', storage: 'deferred' },
+  { pendingWorkspace: 'ws-a', storage: 'missing' },
 ])(
-  'aligns Git discovery and status reads with the pending attempt banner ($pendingWorkspace)',
-  async ({ pendingWorkspace, visible }) => {
-    sessionStorage.setItem(
-      'qwen-managed-workspace-create:git-creator',
-      JSON.stringify({
+  'aligns Git discovery and reads with the pending attempt ($pendingWorkspace, $storage)',
+  async ({ pendingWorkspace, storage }) => {
+    const { root, container, provider: base } = setup();
+    const db = createFakeIndexedDB({ deferGets: storage === 'deferred' });
+    vi.stubGlobal('indexedDB', db.factory);
+    const text = storage === 'inline' ? 'hi' : 'x'.repeat(200 * 1024);
+    expect(
+      await saveManagedPending(pendingKey, {
         agentId: 'agent',
         workspaceId: pendingWorkspace,
         cwdRelative: 'services/api',
-        input: [{ type: 'text', text: 'hi' }],
+        input: [{ type: 'text', text }],
         clientId: 'client',
         idempotencyKey: 'idem-pending-1',
       }),
-    );
-    onTestFinished(() => {
-      sessionStorage.removeItem('qwen-managed-workspace-create:git-creator');
-    });
-    const { root, provider } = setup();
+    ).toBe(true);
+    if (storage === 'missing') db.stores.clear();
     const capabilities = vi.fn().mockResolvedValue({ gitInspect: false });
     const readWorkspaceGit = vi.fn().mockResolvedValue({
       operation: 'status',
@@ -415,9 +407,9 @@ it.each([
         conflicted: 0,
       },
     });
-    provider.gitDiscovery = {
-      capabilities,
-      readWorkspaceGit,
+    const provider = {
+      ...base,
+      gitDiscovery: { capabilities, readWorkspaceGit },
     };
     let openGit:
       | ((
@@ -450,208 +442,49 @@ it.each([
       ),
     );
     await act(flush);
-    if (!visible) {
+    expect(readWorkspaceGit).not.toHaveBeenCalled();
+    if (storage !== 'inline' || pendingWorkspace === 'ws-missing') {
       expect(sidebarTarget).toBeUndefined();
-      expect(
-        capabilities.mock.calls.some(
-          ([scope]) => scope.workspaceId === 'ws-missing',
-        ),
-      ).toBe(false);
+      expect(capabilities).not.toHaveBeenCalled();
+    }
+    if (pendingWorkspace === 'ws-missing') return;
+    if (storage === 'missing') {
+      expect(container.querySelector('[role=alert]')?.textContent).toContain(
+        'may already have been submitted',
+      );
+      const discard = [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'Discard this request',
+      )!;
+      await act(async () => discard.click());
+      expect(sidebarTarget).toEqual({ workspaceId: 'ws-a', cwdRelative: '.' });
       return;
     }
-    expect(sidebarTarget).toEqual({
-      workspaceId: 'ws-a',
-      cwdRelative: 'services/api',
-    });
-    expect(
-      capabilities.mock.calls.every(
-        ([scope]) =>
-          scope.workspaceId === 'ws-a' && scope.cwdRelative === 'services/api',
-      ),
-    ).toBe(true);
+    if (storage === 'deferred') await act(async () => db.releaseLoads());
+    const expected = { workspaceId: 'ws-a', cwdRelative: 'services/api' };
+    expect(sidebarTarget).toEqual(expected);
+    expect(capabilities).toHaveBeenCalled();
+    expect(readWorkspaceGit).not.toHaveBeenCalled();
+    for (const [scope] of capabilities.mock.calls)
+      expect(scope).toEqual(expected);
     const trigger = document.body.appendChild(document.createElement('button'));
-    await act(async () =>
-      openGit?.({ workspaceId: 'ws-a', cwdRelative: 'services/api' }, trigger),
-    );
+    await act(async () => openGit?.(expected, trigger));
     trigger.remove();
     await act(flush);
     expect(readWorkspaceGit).toHaveBeenCalledWith(
-      {
-        workspaceId: 'ws-a',
-        cwdRelative: 'services/api',
-        operation: 'status',
-      },
+      { ...expected, operation: 'status' },
       expect.any(AbortSignal),
     );
+    for (const [request] of readWorkspaceGit.mock.calls)
+      expect(request).toMatchObject(expected);
   },
 );
-
-it('emits no probe or status read before an async pending record finishes restoring', async () => {
-  const pendingKey = 'qwen-managed-workspace-create:git-creator';
-  sessionStorage.setItem(
-    pendingKey,
-    JSON.stringify({ storage: 'indexeddb', pendingId: 'p-idb-1' }),
-  );
-  const record = Promise.withResolvers<unknown>();
-  pendingReadControl.override = () => record.promise;
-  onTestFinished(() => {
-    pendingReadControl.override = undefined;
-    sessionStorage.removeItem(pendingKey);
-  });
-  const { root, provider } = setup();
-  const capabilities = vi.fn().mockResolvedValue({ gitInspect: false });
-  const readWorkspaceGit = vi.fn().mockResolvedValue({
-    operation: 'status',
-    data: {
-      v: 2,
-      branch: 'main',
-      detached: false,
-      hasHead: true,
-      staged: 0,
-      unstaged: 0,
-      untracked: 0,
-      conflicted: 0,
-    },
-  });
-  provider.gitDiscovery = { capabilities, readWorkspaceGit };
-  let sidebarTarget: { workspaceId: string; cwdRelative: string } | undefined;
-  let openGit:
-    | ((target: { workspaceId: string; cwdRelative: string }) => void)
-    | undefined;
-  function Harness() {
-    const git = useManagedGitDialog({ provider, interactive: true });
-    sidebarTarget = git.gitWorkspace;
-    openGit = git.openGit ? (target) => git.openGit?.(target, null) : undefined;
-    return (
-      <>
-        <WorkspaceBindingCreator
-          provider={provider}
-          clientId="client"
-          onCreated={vi.fn()}
-          onGitSelection={git.onGitSelection}
-        />
-        {git.gitDialog}
-      </>
-    );
-  }
-  await act(async () =>
-    root.render(
-      <I18nProvider language="en">
-        <Harness />
-      </I18nProvider>,
-    ),
-  );
-  await act(flush);
-  expect(capabilities).not.toHaveBeenCalled();
-  expect(sidebarTarget).toBeUndefined();
-  await act(async () =>
-    record.resolve({
-      agentId: 'agent',
-      workspaceId: 'ws-a',
-      cwdRelative: 'services/api',
-      input: [{ type: 'text', text: 'hi' }],
-      clientId: 'client',
-      idempotencyKey: 'idem-idb-1',
-    }),
-  );
-  await act(flush);
-  expect(capabilities.mock.calls.length).toBeGreaterThan(0);
-  expect(
-    capabilities.mock.calls.every(
-      ([scope]) =>
-        scope.workspaceId === 'ws-a' && scope.cwdRelative === 'services/api',
-    ),
-  ).toBe(true);
-  await act(async () =>
-    openGit?.({ workspaceId: 'ws-a', cwdRelative: 'services/api' }),
-  );
-  await act(flush);
-  expect(readWorkspaceGit).toHaveBeenCalledWith(
-    {
-      workspaceId: 'ws-a',
-      cwdRelative: 'services/api',
-      operation: 'status',
-    },
-    expect.any(AbortSignal),
-  );
-  expect(
-    readWorkspaceGit.mock.calls.every(
-      ([request]) => request.cwdRelative === 'services/api',
-    ),
-  ).toBe(true);
-});
-
-it('keeps Git closed on failed pending restore until the user discards the record', async () => {
-  const pendingKey = 'qwen-managed-workspace-create:git-creator';
-  sessionStorage.setItem(
-    pendingKey,
-    JSON.stringify({ storage: 'indexeddb', pendingId: 'p-idb-err' }),
-  );
-  pendingReadControl.override = () =>
-    Promise.reject(new Error('indexeddb unavailable'));
-  onTestFinished(() => {
-    pendingReadControl.override = undefined;
-    sessionStorage.removeItem(pendingKey);
-  });
-  const { root, container, provider } = setup();
-  const capabilities = vi.fn().mockResolvedValue({ gitInspect: false });
-  provider.gitDiscovery = {
-    capabilities,
-    readWorkspaceGit: vi.fn().mockResolvedValue({
-      operation: 'status',
-      data: {
-        v: 2,
-        branch: 'main',
-        detached: false,
-        hasHead: true,
-        staged: 0,
-        unstaged: 0,
-        untracked: 0,
-        conflicted: 0,
-      },
-    }),
-  };
-  let sidebarTarget: { workspaceId: string; cwdRelative: string } | undefined;
-  function Harness() {
-    const git = useManagedGitDialog({ provider, interactive: true });
-    sidebarTarget = git.gitWorkspace;
-    return (
-      <>
-        <WorkspaceBindingCreator
-          provider={provider}
-          clientId="client"
-          onCreated={vi.fn()}
-          onGitSelection={git.onGitSelection}
-        />
-        {git.gitDialog}
-      </>
-    );
-  }
-  await act(async () =>
-    root.render(
-      <I18nProvider language="en">
-        <Harness />
-      </I18nProvider>,
-    ),
-  );
-  await act(flush);
-  expect(container.querySelector('[role=alert]')).not.toBeNull();
-  expect(capabilities).not.toHaveBeenCalled();
-  expect(sidebarTarget).toBeUndefined();
-  const discard = [...container.querySelectorAll('button')].find((b) =>
-    /discard/i.test(b.textContent || ''),
-  )!;
-  await act(async () => discard.click());
-  await act(flush);
-  expect(sidebarTarget).toEqual({ workspaceId: 'ws-a', cwdRelative: '.' });
-});
-
 function makeDiscoveryProvider(
   storageKey: string,
   capabilities: ReturnType<typeof vi.fn>,
 ) {
   return {
-    ...setuplessProviderBase(storageKey),
+    storageKey,
+    canCancel: false,
     gitDiscovery: {
       capabilities,
       readWorkspaceGit: vi.fn().mockResolvedValue({
@@ -668,13 +501,6 @@ function makeDiscoveryProvider(
         },
       }),
     },
-  } as unknown as ManagedAgentProvider;
-}
-
-function setuplessProviderBase(storageKey: string) {
-  return {
-    storageKey,
-    canCancel: false,
     workspaceBinding: {
       agentId: 'agent',
       list: vi.fn().mockResolvedValue({
@@ -693,24 +519,17 @@ function setuplessProviderBase(storageKey: string) {
     submitPrompt: vi.fn(),
     cancel: vi.fn(),
     queryCancelOperation: vi.fn(),
-  };
+  } as unknown as ManagedAgentProvider;
 }
 
-it('clears prior provider selection and never probes new provider while its restore is pending or failed', async () => {
-  const keyA = 'qwen-managed-workspace-create:prov-a';
+it('clears prior provider selection and never probes a new provider whose pending restore fails', async () => {
   const keyB = 'qwen-managed-workspace-create:prov-b';
   sessionStorage.setItem(
     keyB,
     JSON.stringify({ storage: 'indexeddb', pendingId: 'p-b-restore' }),
   );
-  const pendingB = Promise.withResolvers<unknown>();
-  pendingReadControl.override = (key) =>
-    key === keyB ? pendingB.promise : Promise.resolve(null);
-  onTestFinished(() => {
-    pendingReadControl.override = undefined;
-    sessionStorage.removeItem(keyA);
-    sessionStorage.removeItem(keyB);
-  });
+  const db = createFakeIndexedDB({ failRequests: true });
+  vi.stubGlobal('indexedDB', db.factory);
   const capA = vi.fn().mockResolvedValue({ gitInspect: false });
   const capB = vi.fn().mockResolvedValue({ gitInspect: false });
   const providerA = makeDiscoveryProvider('prov-a', capA);
@@ -738,16 +557,14 @@ it('clears prior provider selection and never probes new provider while its rest
     </I18nProvider>
   );
   await act(async () => root.render(view(providerA)));
-  await act(flush);
-  expect(sidebarTarget).toEqual({ workspaceId: 'ws-a', cwdRelative: '.' });
-  expect(capA).toHaveBeenCalled();
+  await vi.waitFor(() =>
+    expect(sidebarTarget).toEqual({ workspaceId: 'ws-a', cwdRelative: '.' }),
+  );
   capB.mockClear();
   await act(async () => root.render(view(providerB)));
-  await act(flush);
-  expect(sidebarTarget).toBeUndefined();
-  expect(capB).not.toHaveBeenCalled();
-  await act(async () => pendingB.reject(new Error('idb restore failed')));
-  await act(flush);
+  await act(async () => {
+    await new Promise((done) => setTimeout(done, 20));
+  });
   expect(sidebarTarget).toBeUndefined();
   expect(capB).not.toHaveBeenCalled();
 });
@@ -763,25 +580,9 @@ it('never renders or clicks an old-key pending banner on a new provider before r
     clientId: 'client',
     idempotencyKey: 'idem-A',
   };
-  const recB = {
-    agentId: 'agent',
-    workspaceId: 'ws-a',
-    cwdRelative: 'dir-b',
-    input: [{ type: 'text', text: 'B' }],
-    clientId: 'client',
-    idempotencyKey: 'idem-B',
-  };
-  sessionStorage.setItem(keyA, JSON.stringify(recA));
-  sessionStorage.setItem(keyB, JSON.stringify(recB));
-  pendingReadControl.override = (key) =>
-    key === keyB
-      ? new Promise(() => {})
-      : Promise.resolve(JSON.parse(sessionStorage.getItem(key) || 'null'));
-  onTestFinished(() => {
-    pendingReadControl.override = undefined;
-    sessionStorage.removeItem(keyA);
-    sessionStorage.removeItem(keyB);
-  });
+  const recB = { ...recA, cwdRelative: 'dir-b', idempotencyKey: 'idem-B' };
+  expect(await saveManagedPending(keyA, recA)).toBe(true);
+  expect(await saveManagedPending(keyB, recB)).toBe(true);
   const providerA = makeDiscoveryProvider('pka', vi.fn());
   const providerB = makeDiscoveryProvider('pkb', vi.fn());
   const bCreateSession = providerB.createSession as ReturnType<typeof vi.fn>;
@@ -810,20 +611,24 @@ it('never renders or clicks an old-key pending banner on a new provider before r
     </I18nProvider>
   );
   await act(async () => root.render(view(providerA)));
-  await act(flush);
+  await act(async () => {
+    await new Promise((done) => setTimeout(done, 20));
+  });
   await act(async () => root.render(view(providerB)));
-  await act(flush);
+  await act(async () => {
+    await new Promise((done) => setTimeout(done, 20));
+  });
   expect(layoutBannerLabels).toEqual(['none']);
-  expect(sessionStorage.getItem(keyB)).not.toBeNull();
+  expect(JSON.parse(sessionStorage.getItem(keyB) || 'null')).toEqual(recB);
   expect(bCreateSession).not.toHaveBeenCalled();
 });
 
 it('hides Git entry and skips probes when pending banner workspace is not active in items', async () => {
   const storageKey = 'arch-prov';
   const key = `qwen-managed-workspace-create:${storageKey}`;
-  sessionStorage.setItem(
-    key,
-    JSON.stringify({
+  onTestFinished(() => sessionStorage.removeItem(key));
+  expect(
+    await saveManagedPending(key, {
       agentId: 'agent',
       workspaceId: 'ws-a',
       cwdRelative: 'services/api',
@@ -831,11 +636,10 @@ it('hides Git entry and skips probes when pending banner workspace is not active
       clientId: 'client',
       idempotencyKey: 'idem-arch',
     }),
-  );
-  onTestFinished(() => sessionStorage.removeItem(key));
+  ).toBe(true);
   const capabilities = vi.fn().mockResolvedValue({ gitInspect: false });
-  const archivedWorkspace = { ...workspace, state: 'archived' };
   const provider = makeDiscoveryProvider(storageKey, capabilities);
+  const archivedWorkspace = { ...workspace, state: 'archived' };
   provider.workspaceBinding!.list = vi.fn().mockResolvedValue({
     data: [archivedWorkspace],
     defaultWorkspace: archivedWorkspace,
@@ -866,7 +670,9 @@ it('hides Git entry and skips probes when pending banner workspace is not active
       </I18nProvider>,
     ),
   );
-  await act(flush);
+  await act(async () => {
+    await new Promise((done) => setTimeout(done, 30));
+  });
   expect(sidebarTarget).toBeUndefined();
   expect(capabilities).not.toHaveBeenCalled();
 });

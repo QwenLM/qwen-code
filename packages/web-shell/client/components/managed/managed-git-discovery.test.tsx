@@ -10,9 +10,11 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { createDeferred } from '../../test/deferred';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
 import {
+  type GitScope,
   InvalidWorkspaceGitCapabilitiesError,
   normalizeGitCwd,
 } from './managed-workspace-git';
@@ -66,7 +68,7 @@ it('rejects malformed capabilities when WebKit reports a DOMException', async ()
   ).rejects.toBeInstanceOf(InvalidWorkspaceGitCapabilitiesError);
 });
 
-it.each([workspace, session, tree])(
+it.each<GitScope>([workspace, session, tree])(
   'sends only the selected locator and does not infer inspect %#',
   async (target) => {
     const fetch = vi
@@ -100,7 +102,7 @@ it.each([workspace, session, tree])(
 );
 
 it('drops late grants and removes access on focus revalidation or worktree changes', async () => {
-  const late = Promise.withResolvers<Response>();
+  const late = createDeferred<Response>();
   const fetch = vi
     .fn<typeof globalThis.fetch>()
     .mockReturnValueOnce(late.promise)
@@ -345,9 +347,9 @@ it('aborts in-flight focus probes on read 403 so a late reply cannot resurrect t
     operationId: 'op',
   };
   const summary = makeManagedSessionSummary('s', { workspace, worktree });
-  const inFlightRead = Promise.withResolvers<never>();
+  const inFlightRead = createDeferred<never>();
   const read = vi.fn().mockReturnValue(inFlightRead.promise);
-  const lateCap = Promise.withResolvers<{ gitInspect: boolean }>();
+  const lateCap = createDeferred<{ gitInspect: boolean }>();
   const capabilities = vi
     .fn()
     .mockResolvedValueOnce({ gitInspect: true })
@@ -751,7 +753,7 @@ it.each([
   ['mismatched cwd worktree', { worktree: { cwdRelative: 'other' } }],
   ['empty worktree id', { worktree: { id: '' } }],
   ['non-ready workspace', { workspace: { state: 'recovery_blocked' } }],
-])('does not probe for %s summaries', async (_name, overrides) => {
+] as const)('does not probe for %s summaries', async (_name, overrides) => {
   const fetch = vi.fn<typeof globalThis.fetch>();
   const provider = host(fetch);
   const baseWorktree = {
@@ -764,8 +766,14 @@ it.each([
     operationId: 'op',
   };
   const summary = makeManagedSessionSummary('s', {
-    workspace: { ...workspace, ...(overrides.workspace ?? {}) },
-    worktree: { ...baseWorktree, ...(overrides.worktree ?? {}) },
+    workspace: {
+      ...workspace,
+      ...('workspace' in overrides && overrides.workspace),
+    },
+    worktree: {
+      ...baseWorktree,
+      ...('worktree' in overrides && overrides.worktree),
+    },
   });
   const container = document.body.appendChild(document.createElement('div'));
   const root = createRoot(container);
