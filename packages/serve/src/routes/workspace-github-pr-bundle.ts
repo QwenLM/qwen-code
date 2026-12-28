@@ -9,7 +9,10 @@ import { fetchGitHubPrAutomationReports } from '@qwen-code/qwen-code-core/utils/
 import { findGitRoot } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import type { PrWatchUiDirOptions } from '../server/pr-watch-store.js';
-import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
 import { registerWorkspaceGitHubPrActionsRoutes } from './workspace-github-pr-actions.js';
 import {
   createWorkspacePrDecisionCache,
@@ -29,7 +32,12 @@ import {
   createPrNodeIdCache,
   registerWorkspaceGitHubPrViewedRoutes,
 } from './workspace-github-pr-viewed.js';
-import { registerWorkspaceQualifiedGitHubPrsRoutes } from './workspace-github-prs.js';
+import {
+  automationReportsMatchDecisionHead,
+  isRuntimeCommitAllowed,
+  registerWorkspaceQualifiedGitHubPrsRoutes,
+  runtimeScopeKey,
+} from './workspace-github-prs.js';
 
 const REPORT_CACHE_TTL_MS = 30_000;
 const REPORT_CACHE_MAX_ENTRIES = 64;
@@ -42,9 +50,19 @@ interface ReportFetchResult {
 interface ReportInflightEntry {
   rootKey: string;
   number: number;
+  runtime: WorkspaceRuntime;
   controller: AbortController;
   subscribers: number;
   promise: Promise<ReportFetchResult>;
+}
+
+interface ReportCacheEntry {
+  rootKey: string;
+  number: number;
+  runtime: WorkspaceRuntime;
+  storedAt: number;
+  reports: unknown[];
+  warnings: string[];
 }
 
 export function registerWorkspaceGitHubPrRoutesBundle(
@@ -58,38 +76,35 @@ export function registerWorkspaceGitHubPrRoutesBundle(
 ): void {
   const prNodeIdCache = createPrNodeIdCache();
   const fileDiffCache = createWorkspacePrFileDiffCache();
-  const { invalidatePrsCache, invalidatePrFiles } =
-    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
-      ...deps,
-      onViewedFilesResolved: (entry) => {
-        prNodeIdCache.set(
-          entry.rootKey,
-          entry.envFingerprint,
-          entry.repo,
-          entry.prNumber,
-          {
-            url: entry.url,
-            host: entry.host,
-            prNodeId: entry.prNodeId,
-          },
-        );
-      },
-      onInvalidatePrsCache: (cwd, prNumber) => {
-        fileDiffCache.invalidate(cwd, prNumber);
-      },
-    });
-  const decisionCache = createWorkspacePrDecisionCache();
-  const discussionCache = createWorkspacePrDiscussionCache();
-  const reportCache = new Map<
-    string,
-    {
-      rootKey: string;
-      number: number;
-      storedAt: number;
-      reports: unknown[];
-      warnings: string[];
-    }
-  >();
+  const {
+    invalidatePrsCache,
+    invalidatePrFiles,
+    latestFilesRepoScope,
+    filesReadScopesFor,
+  } = registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+    ...deps,
+    onViewedFilesResolved: (entry) => {
+      prNodeIdCache.set(
+        entry.rootKey,
+        entry.envFingerprint,
+        entry.repo,
+        entry.prNumber,
+        {
+          url: entry.url,
+          host: entry.host,
+          prNodeId: entry.prNodeId,
+        },
+      );
+    },
+    onInvalidatePrsCache: (cwd, prNumber) => {
+      fileDiffCache.invalidate(cwd, prNumber);
+    },
+  });
+  const isRuntimeActive = (runtime: WorkspaceRuntime): boolean =>
+    isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
+  const decisionCache = createWorkspacePrDecisionCache({ isRuntimeActive });
+  const discussionCache = createWorkspacePrDiscussionCache({ isRuntimeActive });
+  const reportCache = new Map<string, ReportCacheEntry>();
   const reportInflight = new Map<string, ReportInflightEntry>();
 
   const subscribeReport = (
@@ -170,7 +185,8 @@ export function registerWorkspaceGitHubPrRoutesBundle(
         throw new Error('The GitHub request was aborted.');
       }
       const rootKey = findGitRoot(runtime.workspaceCwd) ?? runtime.workspaceCwd;
-      const cacheKey = `${rootKey}\u0000${runtime.workspaceCwd}\u0000${decision.url}\u0000${decision.headSha ?? ''}`;
+      const runtimeScope = runtimeScopeKey(runtime);
+      const cacheKey = `${runtimeScope}\u0000${rootKey}\u0000${runtime.workspaceCwd}\u0000${decision.url}\u0000${decision.headSha ?? ''}`;
       const now = Date.now();
       if (opts?.refresh) {
         reportCache.delete(cacheKey);
@@ -180,18 +196,34 @@ export function registerWorkspaceGitHubPrRoutesBundle(
         }
       } else {
         const cached = reportCache.get(cacheKey);
-        if (cached && now - cached.storedAt < REPORT_CACHE_TTL_MS) {
+        if (
+          cached &&
+          cached.runtime === runtime &&
+          isRuntimeActive(cached.runtime) &&
+          now - cached.storedAt < REPORT_CACHE_TTL_MS &&
+          automationReportsMatchDecisionHead(decision.headSha, {
+            reports: cached.reports,
+          })
+        ) {
           return { reports: cached.reports, warnings: cached.warnings };
         }
+        if (cached) reportCache.delete(cacheKey);
         const existingInflight = reportInflight.get(cacheKey);
         if (existingInflight) {
-          return subscribeReport(cacheKey, existingInflight, signal);
+          if (
+            existingInflight.runtime === runtime &&
+            isRuntimeActive(existingInflight.runtime)
+          ) {
+            return subscribeReport(cacheKey, existingInflight, signal);
+          }
+          reportInflight.delete(cacheKey);
         }
       }
       const controller = new AbortController();
       const entry: ReportInflightEntry = {
         rootKey,
         number: decision.number,
+        runtime,
         controller,
         subscribers: 0,
         promise: Promise.resolve({
@@ -213,7 +245,13 @@ export function registerWorkspaceGitHubPrRoutesBundle(
           if (outcome.kind === 'error') {
             throw new Error(outcome.message);
           }
-          if (reportInflight.get(cacheKey) === entry) {
+          if (!automationReportsMatchDecisionHead(decision.headSha, outcome)) {
+            return { reports: [], warnings: [] };
+          }
+          if (
+            reportInflight.get(cacheKey) === entry &&
+            isRuntimeActive(runtime)
+          ) {
             if (reportCache.size >= REPORT_CACHE_MAX_ENTRIES) {
               const oldestKey = reportCache.keys().next().value;
               if (oldestKey !== undefined) reportCache.delete(oldestKey);
@@ -221,6 +259,7 @@ export function registerWorkspaceGitHubPrRoutesBundle(
             reportCache.set(cacheKey, {
               rootKey,
               number: decision.number,
+              runtime,
               storedAt: Date.now(),
               reports: outcome.reports,
               warnings: outcome.warnings,
@@ -282,6 +321,8 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     sendBridgeError: deps.sendBridgeError,
     mutate: deps.mutate,
     prNodeIdCache,
+    latestFilesRepoScope,
+    filesReadScopesFor,
     onPrViewedMutated: (workspaceCwd, prNumber) => {
       invalidatePrFiles(workspaceCwd, prNumber);
     },

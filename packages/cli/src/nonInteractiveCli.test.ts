@@ -70,6 +70,7 @@ import {
 } from '@qwen-code/qwen-code-core';
 import { getAutoMemorySnapshot } from '@qwen-code/qwen-code-core/memory/request-context.js';
 import { FinishReason, type Content, type Part } from '@google/genai';
+import type { SendMessageOptions } from '@qwen-code/qwen-code-core/core/client.js';
 import { LlmChat } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import { Turn } from '@qwen-code/qwen-code-core/core/turn.js';
 import { LoopEventBus } from '@qwen-code/qwen-code-core/event-bus/bus.js';
@@ -3798,6 +3799,7 @@ describe('runNonInteractive', () => {
           emittedApproval = true;
           teamEvents.emit(TeamEventType.TEAMMATE_APPROVAL_REQUEST, {
             teammateName: 'worker',
+            callId: 'call-1',
             toolName: 'run_shell_command',
             toolInput: { command: "python -c 'print(1)'" },
             confirmationDetails: {
@@ -3863,6 +3865,7 @@ describe('runNonInteractive', () => {
           emittedApproval = true;
           teamEvents.emit(TeamEventType.TEAMMATE_APPROVAL_REQUEST, {
             teammateName: 'worker',
+            callId: 'call-1',
             toolName: 'run_shell_command',
             toolInput: { command: "python -c 'print(1)'" },
             confirmationDetails: {
@@ -10508,6 +10511,10 @@ describe('runNonInteractive', () => {
 
   it('ends the run at the client session turn limit on the shared loop (#15325)', async () => {
     setupMetricsMock();
+    vi.mocked(mockConfig.getMaxSessionTurns).mockReturnValue(1);
+    vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+      OutputFormat.STREAM_JSON,
+    );
     mockLlmClient.sendMessageStream.mockReturnValueOnce(
       createStreamFromEvents([{ type: LlmEventType.MaxSessionTurns }]),
     );
@@ -10523,6 +10530,9 @@ describe('runNonInteractive', () => {
     expect(processStderrSpy).toHaveBeenCalledWith(
       expect.stringContaining('Reached max session turns'),
     );
+    expect(processStdoutSpy).toHaveBeenCalledWith(
+      expect.stringContaining('"num_turns":0'),
+    );
   });
 
   // Intended difference: headless charges a drain item one turn, while the
@@ -10531,6 +10541,10 @@ describe('runNonInteractive', () => {
   it('handles the client session turn limit inside a drain item', async () => {
     useSharedLoopWithModToolHooks();
     setupMetricsMock();
+    vi.mocked(mockConfig.getMaxSessionTurns).mockReturnValue(2);
+    vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+      OutputFormat.STREAM_JSON,
+    );
 
     const notificationXml =
       '<task-notification>\n' +
@@ -10577,7 +10591,12 @@ describe('runNonInteractive', () => {
           },
         ]),
       )
-      .mockReturnValueOnce(createStreamFromEvents([drainToolCallEvent]))
+      .mockImplementationOnce(
+        (_parts, _signal, _promptId, options: SendMessageOptions) => {
+          options.onSessionTurnAdmitted?.();
+          return createStreamFromEvents([drainToolCallEvent]);
+        },
+      )
       .mockReturnValueOnce(
         createStreamFromEvents([{ type: LlmEventType.MaxSessionTurns }]),
       );
@@ -10601,6 +10620,9 @@ describe('runNonInteractive', () => {
     );
     expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(3);
     expect(mockCoreExecuteToolCall).toHaveBeenCalledTimes(1);
+    expect(processStdoutSpy).toHaveBeenCalledWith(
+      expect.stringContaining('"num_turns":2'),
+    );
   });
 
   it.skip('should emit a single user envelope when userEnvelope is provided', async () => {

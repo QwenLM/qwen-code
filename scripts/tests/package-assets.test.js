@@ -719,14 +719,20 @@ describe('package asset scripts', () => {
       'export-transcript-document.css',
     );
     expect(distPackageJson.files).toContain('execution-worker.js');
+    expect(distPackageJson.files).toContain(
+      'managed-workspace-github-identity.mjs',
+    );
     expect(distPackageJson.files).toContain('mem0');
+    expect(distPackageJson.files).toContain('worker-gateway');
     expect(distPackageJson.files).toContain('generated-ui');
   });
 
   it.each([
     'execution-worker.js',
+    'managed-workspace-github-identity.mjs',
     'mem0/main.js',
     'mem0/write-confirmation.js',
+    'worker-gateway/cli.js',
     'generated-ui/main.js',
     'generated-ui/app.html',
     'generated-ui/skills/generated-ui/SKILL.md',
@@ -762,7 +768,11 @@ describe('package asset scripts', () => {
     ).toBe(true);
   });
 
-  it.each(['mem0/main.js', 'mem0/write-confirmation.js'])(
+  it.each([
+    'mem0/main.js',
+    'mem0/write-confirmation.js',
+    'worker-gateway/cli.js',
+  ])(
     'recognizes a Windows missing-artifact error for %s',
     (missingArtifact) => {
       const message =
@@ -2968,6 +2978,7 @@ syncBuiltinESMExports();
     createNativeVendorArtifacts(rootDir);
     writeFile(rootDir, 'dist/mem0/main.js', '');
     writeFile(rootDir, 'dist/mem0/write-confirmation.js', '');
+    writeFile(rootDir, 'dist/worker-gateway/cli.js', '');
     for (const file of [
       'main.js',
       'app.html',
@@ -2978,6 +2989,7 @@ syncBuiltinESMExports();
     }
     writeFile(rootDir, 'dist/cli.js', '');
     writeFile(rootDir, 'dist/execution-worker.js', '');
+    writeFile(rootDir, 'dist/managed-workspace-github-identity.mjs', '');
     writeFile(rootDir, 'dist/sandboxBwrapRelay.js', '');
     writeFile(rootDir, 'dist/sandboxLandlockRelay.js', '');
     writeFile(rootDir, 'dist/sandboxFileWorker.js', '');

@@ -160,7 +160,18 @@ function getPermissionContent(
           : nested?.['type'] === 'text' && typeof nested['text'] === 'string'
             ? nested['text']
             : undefined;
-      return text ? [{ type: 'text', text }] : [];
+      if (!text) return [];
+      const meta = getRecord(nested?.['_meta']);
+      const fallback = getRecord(meta?.['autoModeFallback']);
+      const reason = getString(fallback, 'reason');
+      const detail = getString(fallback, 'detail');
+      return [
+        {
+          type: 'text',
+          text,
+          ...(reason && { autoModeFallback: { reason, detail } }),
+        },
+      ];
     });
     if (content.length > 0) return { content };
   }

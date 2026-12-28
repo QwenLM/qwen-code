@@ -1632,11 +1632,27 @@ describe('fetchGitHubPullRequestView', () => {
     expect(options.env).not.toHaveProperty('GH_REPO');
   });
 
+  it.each(['github.com:8443', 'ghe:80', '[::1]:8443'])(
+    'pins the port for a single PR view on %s',
+    async (host) => {
+      mockGhSuccess(ghPrView());
+      await fetchGitHubPullRequestView(
+        `https://user:pw@${host}/o/r/pull/7/files?x=1#y`,
+        tmp.dir,
+      );
+      expect(mockExecFile.mock.calls[0]?.[1]).toEqual([
+        'pr',
+        'view',
+        '7',
+        '--repo',
+        `${host}/o/r`,
+        '--json',
+        expect.any(String),
+      ]);
+    },
+  );
+
   it.each([
-    [
-      'https://user:pw@github.com:8443/o/r/pull/7/files?x=1#y',
-      'https://github.com:8443/o/r/pull/7',
-    ],
     [
       'https://github.com/O.rg/R_e-po/pull/7.diff',
       'https://github.com/O.rg/R_e-po/pull/7',
@@ -2743,12 +2759,15 @@ describe('fetchPullRequestByReference', () => {
     expect((mockExecFile.mock.calls[0][2] as { cwd: string }).cwd).toBe(subdir);
   });
 
-  it('passes a URL reference through unchanged', async () => {
-    const url = 'https://github.example.com/o/r/pull/5';
+  it.each([
+    ['github.example.com', ['https://github.example.com/o/r/pull/5']],
+    ['ghe.example.com:80', ['5', '--repo', 'ghe.example.com:80/o/r']],
+  ])('resolves a PR URL on %s without losing the port', async (host, args) => {
+    const url = `https://${host}/o/r/pull/5`;
     mockGhSuccess({ number: 5, url, state: 'MERGED' }, [
       'pr',
       'view',
-      url,
+      ...args,
       '--json',
       'number,url,state',
     ]);

@@ -91,6 +91,9 @@ describe('parsePromptLink', () => {
     for (const text of ['\u200b', '  \u200d/cmd', '!cmd', 'a'.repeat(8001)]) {
       expect(parse(text)?.text).toBe('');
     }
+    expect(
+      parse('> [Quoted reply](qwen-quote://v1/m1)\n> excerpt\n\n/clear')?.text,
+    ).toBe('');
     expect(parse('\u200b\u200b')).toMatchObject({ text: '', removed: 2 });
     expect(parse('x'.repeat(8000))?.text).toHaveLength(8000);
     expect(

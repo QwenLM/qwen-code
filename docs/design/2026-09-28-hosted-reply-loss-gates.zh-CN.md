@@ -12,16 +12,17 @@ Issue #12872 FG6a 覆盖打包后的 Hosted Harness 与 Runtime Broker 之间的
 
 为 `HostedWorkspaceToolTurnIT` 增加独立故障驱动，使用现有打包 Harness 辅助类、假模型、Spring 服务和真实 worker。FG6a 测试要求提供 `mysql.url` 和 `mysql.user`；缺少兼容 MySQL 的数据库时必须失败。每个用例使用独立的已保存 Workspace 和 Session。保留现有正常路径驱动作为回归门禁。
 
-代理转发请求并读完 Broker 的真实应答后，关闭下游连接。代理记录请求身份和上游应答，每个用例必须证明故障确实触发。Prepare 仅在传输失败时重试一次，复用原有预留字段。明确的 Broker 拒绝及无效应答不重试。连续丢失 prepare 应答仍保持阻塞。
+代理转发请求并读完 Broker 的真实应答后，关闭下游连接。代理记录请求身份和上游应答，每个用例必须证明故障确实触发。Prepare 仅在传输失败时重发，共用一个 180 秒上限，复用原有预留字段。得不到应答的状态查询或取消在同一上限内再次发出。明确的 Broker 拒绝及无效应答不重试，Session 保持阻塞。门禁不会等满该上限，由客户端单元测试覆盖。
 
 | 应答                   | 预期证据                                                                            |
 | ---------------------- | ----------------------------------------------------------------------------------- |
 | acquire                | 没有预留或启动；Session 阻塞；存储所有权保留                                        |
 | prepare                | 两次请求、相同预留身份、一次执行和一次启动                                          |
-| prepare 两次           | 一个预留、没有启动；Session 阻塞；保留所有权                                        |
+| prepare 两次           | 三次请求、相同预留身份、一次执行和一次启动                                          |
+| prepare 被拒绝         | 先丢应答，再收到明确拒绝：一个预留、没有启动；Session 阻塞；保留所有权              |
 | start                  | 一次启动，状态只查询原执行；一次副作用                                              |
-| status                 | 不新增启动或身份；Session 阻塞；模型不继续                                          |
-| cancel                 | 预留后、启动前取消；即使取消已生效，丢回复仍阻塞；零副作用                          |
+| status                 | 再次查询；不新增启动或身份；得到一个结果后模型继续                                  |
+| cancel                 | 预留后、启动前取消；再次发出，得到一个 cancelled 结果和 Turn；零副作用              |
 | release                | 结果已持久化，没有终态 Turn；当前及冷加载 Session 均拒绝输入                        |
 | release-before-forward | 回合已 settle；detach 时的终态排空偿还欠下的释放；Session 为 RELEASED，不保留所有权 |
 
@@ -39,7 +40,7 @@ Status 用例使用仅测试可见的 future 暂停真实 transport 的完成通
 
 对每类故障临时移除对应的生产防护，要求门禁失败；每次变异之间恢复源码和 bundle。审计完整差异并反向质疑通过的证据，直到连续两轮干净。审计第五轮之后仅接受 Critical 修复。
 
-已在 macOS、Node 22.22.2、Java 21 和 MariaDB 10.11.19 上验证：八个故障用例及原 Workspace 回归全部通过，同时通过 137 个 Java 单元测试和 53 个定向 CLI 测试。恢复后的 Maven 运行耗时 26.7 秒；CI 时限保持不变。Build、typecheck、格式检查、ESLint 和 Checkstyle 均通过。
+第一版（prepare 只重试一次，丢失 status 或 cancel 应答即阻塞 Session）已在 macOS、Node 22.22.2、Java 21 和 MariaDB 10.11.19 上验证：该版本的八个故障用例及原 Workspace 回归全部通过，同时通过 137 个 Java 单元测试和 53 个定向 CLI 测试。恢复后的 Maven 运行耗时 26.7 秒；CI 时限保持不变。Build、typecheck、格式检查、ESLint 和 Checkstyle 均通过。
 
 九个临时生产变异均被检测到：将不确定 acquire 当作普通错误、移除 prepare 重试、更换预留身份、超过重试上限、重复 start、吞掉 status 或 cancel 丢回复，以及分别吞掉两个 release 场景的失败。每个变异均在行为断言处失败，其中身份更换会留下孤立预留，导致 release 被拒绝。源码和 bundle 已恢复，完整门禁再次通过。
 

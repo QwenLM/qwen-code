@@ -216,12 +216,13 @@ describe('session-dir-index-cache', () => {
 
     const readdirSpy = vi.spyOn(fs.promises, 'readdir');
 
-    // 1st lookup warms the shared cache (reads active + archived once) using a
-    // letters-containing UUID so uppercase query genuinely differs from filename.
+    // 1st lookup warms the shared cache (reads active chats, archived chats,
+    // and harness project dir once) using a letters-containing UUID so
+    // uppercase query genuinely differs from filename.
     await expect(
       service.findSessionIdIgnoringCase(SESSION_C.toUpperCase()),
     ).resolves.toBe(SESSION_C);
-    expect(readdirSpy).toHaveBeenCalledTimes(2);
+    expect(readdirSpy).toHaveBeenCalledTimes(3);
 
     // 2nd hit and a miss both reuse the settled directory index (0 extra readdirs).
     await expect(service.findSessionIdIgnoringCase(SESSION_C)).resolves.toBe(
@@ -230,7 +231,7 @@ describe('session-dir-index-cache', () => {
     await expect(
       service.findSessionIdIgnoringCase(MISSING_ID),
     ).resolves.toBeUndefined();
-    expect(readdirSpy).toHaveBeenCalledTimes(2);
+    expect(readdirSpy).toHaveBeenCalledTimes(3);
 
     // Adding a new file while the clock is settled past the new mtime/ctime
     // exercises post-settle signature invalidation (not the 50ms racily-clean
@@ -641,5 +642,40 @@ describe('session-dir-index-cache', () => {
     );
     expect(afterEarly.kind).toBe('indexed');
     expect(readdirSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('resolves case-variant archived sessions from extraArchivedDir on settled clocks', async () => {
+    const { root, activeDir, archivedDir } = makeSettledChatsLayout();
+    const extraArchivedDir = path.join(root, 'harness', 'archive');
+    fs.mkdirSync(extraArchivedDir, { recursive: true });
+    const archivedUpper = SESSION_D.toUpperCase();
+    fs.writeFileSync(
+      path.join(extraArchivedDir, `${archivedUpper}.jsonl`),
+      '{}\n',
+    );
+    const settledNow = () => Date.now() + 10_000;
+    const getLocation = vi.fn(async (id: string) =>
+      id === archivedUpper ? ('archived' as const) : undefined,
+    );
+
+    const withoutExtra = await lookupCachedSessionIdInChatsDirs(
+      activeDir,
+      archivedDir,
+      SESSION_D,
+      getLocation,
+      settledNow,
+    );
+    expect(withoutExtra).toEqual({ kind: 'resolved', sessionId: undefined });
+
+    const withExtra = await lookupCachedSessionIdInChatsDirs(
+      activeDir,
+      archivedDir,
+      SESSION_D,
+      getLocation,
+      settledNow,
+      undefined,
+      extraArchivedDir,
+    );
+    expect(withExtra).toEqual({ kind: 'resolved', sessionId: archivedUpper });
   });
 });
