@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
@@ -228,6 +234,39 @@ posixIt(
     expect(existsSync(marker)).toBe(false);
     git('config', 'filter.lfs.clean', 'true');
     await expect(preview()).rejects.toMatchObject({ status: 409 });
+  },
+);
+
+posixIt(
+  'uses the validated config for status and cached diffs and rejects drift before staging',
+  async () => {
+    const p = await preview();
+    const before = readFileSync(path('.git/index'));
+    const wrapper = nodeWrapper(`
+const { execFileSync, spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const i = args.findIndex(arg => arg === 'status' || arg === 'diff');
+if (i >= 0) {
+  execFileSync('/usr/bin/git', ['config', 'user.name', 'Changed']);
+  const name = execFileSync('/usr/bin/git', [...args.slice(0, i), 'config', 'user.name']);
+  fs.appendFileSync('.git/observed', args[i] + ' ' + name);
+}
+process.exit(spawnSync('/usr/bin/git', args, { stdio: 'inherit' }).status ?? 1);
+`);
+    await expect(
+      run(ctx(wrapper), {
+        ...p.guard,
+        operation: 'stage',
+        files: p.select('a'),
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    const seen = readFileSync(path('.git/observed'), 'utf8');
+    expect(seen).toContain('status Local\n');
+    expect(seen).toContain('diff Local\n');
+    expect(seen).not.toContain('Changed');
+    expect(git('config', 'user.name')).toBe('Changed');
+    expect(readFileSync(path('.git/index'))).toEqual(before);
   },
 );
 

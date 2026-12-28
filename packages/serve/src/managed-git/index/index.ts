@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
@@ -8,6 +14,7 @@ import {
   open,
   realpath,
   rm,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
@@ -173,6 +180,7 @@ type Plan =
 async function worker(
   { root, signal, gitExecutable = '/usr/bin/git' }: Context,
   input: Input,
+  privateDir: string,
   planning?: z.infer<typeof phase>,
 ): Promise<Output | Plan> {
   const deadline = Date.now() + 22000;
@@ -188,10 +196,17 @@ async function worker(
   ): Promise<Buffer> {
     const timeout = Math.min(5000, deadline - Date.now());
     if (timeout <= 0 || signal.aborted) throw new IndexError(503);
+    // Only ref and repository metadata plumbing needs the live Git directory.
+    const live = [
+      'rev-parse',
+      'symbolic-ref',
+      'for-each-ref',
+      'update-ref',
+    ].includes(args[0]);
     const result = execute(
       gitExecutable,
       [
-        '--git-dir=.git',
+        live ? '--git-dir=.git' : `--git-dir=${privateDir}`,
         '--work-tree=.',
         '--no-pager',
         '--literal-pathspecs',
@@ -273,10 +288,24 @@ async function worker(
       (await realpath(root)) === root,
   );
   check(findGitRootWithin(root, root).gitRoot === root);
-  const marker = await stat(join(root, '.git'));
-  check(marker?.isDirectory());
+  const dir = join(root, '.git');
+  check(
+    (await stat(dir))?.isDirectory() && !(await stat(join(dir, 'commondir'))),
+  );
+  // Validate the exact bytes that content commands will read, even if the
+  // checkout's config is replaced while Git is starting up.
+  const configBytes = await readMetadata('config');
+  const configPath = join(privateDir, 'config');
+  await writeFile(configPath, configBytes, { mode: 0o600, flag: 'wx' });
   const config = records(
-    await git('config', '--local', '--no-includes', '--null', '--list'),
+    await git(
+      'config',
+      '--file',
+      configPath,
+      '--no-includes',
+      '--null',
+      '--list',
+    ),
   );
   const user: Record<string, string> = {};
   let filemode = true;
@@ -296,7 +325,6 @@ async function worker(
     }
   }
   const suggestion = identitySchema.safeParse(user).data;
-  const dir = (await git('rev-parse', '--absolute-git-dir')).trimEnd();
   for (const name of [
     'MERGE_HEAD',
     'CHERRY_PICK_HEAD',
@@ -309,8 +337,8 @@ async function worker(
     'index.lock',
   ])
     check(!(await stat(join(dir, name))));
-  async function copyIndex(target: string) {
-    const source = join(dir, 'index');
+  async function readMetadata(name: 'config' | 'index') {
+    const source = join(dir, name);
     const before = await stat(source);
     check(before !== undefined && before.isFile());
     const handle = await open(
@@ -322,15 +350,24 @@ async function worker(
       check(
         info.isFile() &&
           isSameFileIdentity(before, info) &&
-          info.size > 0 &&
+          (name === 'config' || info.size > 0) &&
           info.size <= 64 * 1024 * 1024,
       );
       const bytes = await handle.readFile();
       check(bytes.length === info.size);
-      await writeFile(target, bytes, { mode: 0o600, flag: 'wx' });
+      return bytes;
     } finally {
       await handle.close();
     }
+  }
+  async function copyIndex(target: string) {
+    await writeFile(target, await readMetadata('index'), {
+      mode: 0o600,
+      flag: 'wx',
+    });
+  }
+  async function checkConfig() {
+    check(configBytes.equals(await readMetadata('config')));
   }
   check(
     (await stat(join(dir, 'index')))?.isFile() &&
@@ -339,6 +376,11 @@ async function worker(
   const branch = (await git('symbolic-ref', '-q', 'HEAD')).trimEnd();
   check(branch.startsWith('refs/heads/'));
   const head = (await git('rev-parse', '--verify', 'HEAD^{commit}')).trimEnd();
+  await mkdir(join(privateDir, 'refs'));
+  await writeFile(join(privateDir, 'HEAD'), head + '\n');
+  await symlink(join(dir, 'info'), join(privateDir, 'info'));
+  isolation['GIT_INDEX_FILE'] = join(dir, 'index');
+  isolation['GIT_OBJECT_DIRECTORY'] = join(dir, 'objects');
   const emptyTree = (
     await executeGit(['hash-object', '-t', 'tree', '--stdin'], '')
   ).trimEnd();
@@ -369,6 +411,14 @@ async function worker(
     return { entries, digest: hash(hash(entries) + hash(paths)) };
   }
   const initial = await readIndex();
+  async function checkLiveState() {
+    check(
+      (await readIndex()).digest === initial.digest &&
+        (await git('symbolic-ref', '-q', 'HEAD')) === `${branch}\n` &&
+        (await git('rev-parse', 'HEAD')) === `${head}\n`,
+    );
+    await checkConfig();
+  }
   const index = new TextDecoder('utf-8', { ignoreBOM: true }).decode(
     initial.entries,
   );
@@ -556,11 +606,13 @@ async function worker(
       config: hash(JSON.stringify(config)),
     };
   }
-  if (planning === 'actual')
+  if (planning === 'actual') {
+    await checkConfig();
     return {
       operation: 'actual',
       data: { v: 1, actual: snapshot(head, initial.digest) },
     };
+  }
   const diff = [
     'diff',
     '--cached',
@@ -594,6 +646,7 @@ async function worker(
       }
     }
   }
+  await checkConfig();
   const previewId = hash(
     JSON.stringify([
       branch,
@@ -646,6 +699,7 @@ async function worker(
       isolation['GIT_ALTERNATE_OBJECT_DIRECTORIES'] = objects;
       const next = await apply(input);
       const intended = snapshot(next, (await readIndex()).digest);
+      await checkConfig();
       check(
         input.operation === 'commit'
           ? next !== head
@@ -694,11 +748,7 @@ async function worker(
             (await readIndex(privateEnv)).digest === initial.digest,
         );
         if (planning) return commit;
-        check(
-          (await readIndex()).digest === initial.digest &&
-            (await git('symbolic-ref', '-q', 'HEAD')) === `${branch}\n` &&
-            (await git('rev-parse', 'HEAD')) === `${head}\n`,
-        );
+        await checkLiveState();
         await git('update-ref', '--no-deref', branch, commit, head);
         return commit;
       } finally {
@@ -751,11 +801,7 @@ async function worker(
             ).trimEnd();
       additions += `${entry.mode} ${oid}\t${path}\0`;
     }
-    check(
-      (await readIndex()).digest === initial.digest &&
-        (await git('symbolic-ref', '-q', 'HEAD')) === `${branch}\n` &&
-        (await git('rev-parse', 'HEAD')) === `${head}\n`,
-    );
+    await checkLiveState();
     await executeGit(
       ['update-index', '-z', '--index-info'],
       removals + additions,
@@ -792,8 +838,10 @@ async function dispatch(
 ) {
   const parsed = schema.safeParse(input);
   if (!parsed.success) throw new IndexError(400);
+  let privateDir: string | undefined;
   try {
-    return await worker(ctx, parsed.data, planning);
+    privateDir = await mkdtemp(join(tmpdir(), 'g8-git-'));
+    return await worker(ctx, parsed.data, privateDir, planning);
   } catch (error) {
     if (error instanceof IndexError) throw error;
     const err = error as NodeJS.ErrnoException & {
@@ -828,5 +876,8 @@ async function dispatch(
     )
       throw new IndexError(503);
     throw new IndexError(typeof err.code === 'number' ? 409 : 503);
+  } finally {
+    if (privateDir)
+      await rm(privateDir, { recursive: true, force: true }).catch(() => {});
   }
 }

@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
@@ -654,6 +660,44 @@ exec /usr/bin/git "$@"
     readFileSync(path('.git/poison-fired'), 'utf8').trim().split('\n'),
   ).toHaveLength(2);
 });
+
+posixIt.each(['config', 'branch', 'index'])(
+  'rejects %s drift during commit-tree before advancing the branch',
+  async (kind) => {
+    git('branch', 'topic');
+    const p = await preview();
+    const wrapper = path('.git/git');
+    writeFileSync(
+      wrapper,
+      `#!/bin/sh
+set -e
+for arg do
+  if [ "$arg" = commit-tree ]; then
+    case ${kind} in
+      config) /usr/bin/git config user.name Changed ;;
+      branch) /usr/bin/git symbolic-ref HEAD refs/heads/topic ;;
+      index) GIT_INDEX_FILE=.git/index /usr/bin/git add a ;;
+    esac
+  fi
+done
+exec /usr/bin/git "$@"
+`,
+      { mode: 0o755 },
+    );
+    await expect(
+      run(
+        { root, signal: AbortSignal.timeout(20000), gitExecutable: wrapper },
+        { ...commit, ...p.guard },
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+    if (kind === 'config') expect(git('config', 'user.name')).toBe('Changed');
+    if (kind === 'branch')
+      expect(git('branch', '--show-current')).toBe('topic');
+    if (kind === 'index') expect(git('show', ':a')).toBe('later');
+    expect(git('rev-parse', 'main')).toBe(p.head);
+    expect(git('rev-parse', 'topic')).toBe(p.head);
+  },
+);
 
 posixIt(
   'commits only to the confirmed branch ref even if HEAD switches before update-ref',
