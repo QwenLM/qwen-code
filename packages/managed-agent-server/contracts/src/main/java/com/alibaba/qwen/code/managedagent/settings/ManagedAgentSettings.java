@@ -307,6 +307,9 @@ public interface ManagedAgentSettings {
         public default int getLocalWarmPoolSize() {
             return 0;
         }
+        public default boolean isPhysicalWorkerPoolEnabled() {
+            return false;
+        }
         public boolean isTrustedLocalRebootRecovery();
         public boolean isOperatorRecoveryEnabled();
         public boolean isVerifiedWorkspaceRecoveryEnabled();

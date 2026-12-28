@@ -1229,6 +1229,7 @@ public class ManagedAgentProperties
         private String stateDirectory = "";
         private boolean durableLocalProcess = true;
         private int localWarmPoolSize;
+        private boolean physicalWorkerPoolEnabled;
         private boolean trustedLocalRebootRecovery = true;
         private boolean operatorRecoveryEnabled;
         private boolean verifiedWorkspaceRecoveryEnabled;

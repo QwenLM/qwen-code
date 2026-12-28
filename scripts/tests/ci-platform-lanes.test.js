@@ -375,7 +375,7 @@ it('prices the test step above the measured lane cost on either event', () => {
   const step = ci.jobs.test.steps.find(
     (s) => s.name === 'Run tests and generate reports',
   );
-  expect(step['timeout-minutes']).toBe(55);
+  expect(step['timeout-minutes']).toBe(60);
   expect(typeof step['timeout-minutes']).toBe('number');
   // 41.1min measured honest cost, so the cap must leave real headroom over
   // it rather than the sub-four-minute margin that timed out.
@@ -390,7 +390,7 @@ it('prices the test step above the measured lane cost on either event', () => {
   // cap stays a numeric literal: check-ci-budget.mjs counts an
   // expression-valued one as unbounded.
   const jobCap = ci.jobs.test['timeout-minutes'];
-  expect(typeof jobCap).toBe('number');
+  expect(jobCap).toBe(75);
   expect(jobCap - step['timeout-minutes']).toBeGreaterThanOrEqual(15);
 });
 
