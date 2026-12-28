@@ -8,6 +8,8 @@ import { randomBytes } from 'node:crypto';
 import { lstat, open, realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type { Argv, CommandModule } from 'yargs';
+import { z } from 'zod';
+import { OssBackupStorage } from '@qwen-code/serve/backup/oss.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   getMemoryBaseDir,
@@ -107,12 +109,14 @@ async function outsideRoots(file: string, roots: string[]) {
   }
 }
 
-async function privateFile(file: string, roots: string[]) {
+async function privateFile(file: string, roots: string[], oss = false) {
   await outsideRoots(file, roots);
   const opened = await openNoFollowRegularFileForRead(file);
   if (!opened.ok)
     throw new Error(`Key file failed no-follow open (${opened.kind}): ${file}`);
   const { handle, stat } = opened;
+  let bytes: Buffer | undefined;
+  let closed = false;
   try {
     if (stat.nlink !== 1)
       throw new Error(
@@ -126,9 +130,31 @@ async function privateFile(file: string, roots: string[]) {
       throw new Error(
         `Key file must not grant group or other permissions (mode ${(stat.mode & 0o777).toString(8)}): ${file}`,
       );
-    return await handle.readFile();
-  } finally {
+    if (oss && (!process.geteuid || stat.uid !== process.geteuid()))
+      throw new Error();
+    bytes = Buffer.alloc(stat.size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(
+        bytes,
+        offset,
+        bytes.length - offset,
+      );
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    const finalStat = await handle.stat();
+    if (offset !== stat.size || finalStat.size !== stat.size)
+      throw new Error('Private file size changed while reading');
+    const result = bytes.subarray(0, offset);
     await handle.close();
+    closed = true;
+    return result;
+  } catch (error) {
+    bytes?.fill(0);
+    throw error;
+  } finally {
+    if (!closed) await handle.close().catch(() => {});
   }
 }
 
@@ -186,12 +212,23 @@ async function generateKey(file: string, roots: string[], key: Buffer) {
 }
 
 function keyOptions(args: Argv) {
-  return args.option('key-file', {
-    type: 'string',
-    demandOption: true,
-    describe:
-      'Absolute path to an independently saved private 32-byte binary recovery key',
-  });
+  return args
+    .option('key-file', {
+      type: 'string',
+      demandOption: true,
+      describe:
+        'Absolute path to an independently saved private 32-byte binary recovery key',
+    })
+    .option('oss-region', {
+      type: 'string',
+      describe:
+        'Required for Alibaba Cloud OSS on POSIX (e.g. cn-hangzhou). The default public endpoint must allow data access for the bucket. Restrictions apply to mainland China buckets',
+    })
+    .option('oss-credentials-file', {
+      type: 'string',
+      describe:
+        'Absolute path to private STS JSON (accessKeyId, accessKeySecret, securityToken); required for OSS on POSIX',
+    });
 }
 
 function common(args: Argv) {
@@ -205,6 +242,8 @@ function common(args: Argv) {
 type Options = {
   repositoryId: string;
   keyFile: string;
+  ossRegion?: string;
+  ossCredentialsFile?: string;
 } & (
   | { action: 'init'; to: string; generateKey?: boolean }
   | {
@@ -224,8 +263,16 @@ type Options = {
 );
 
 async function run(options: Options) {
-  const { action, repositoryId, keyFile } = options;
+  const { action, repositoryId, keyFile, ossRegion, ossCredentialsFile } =
+    options;
   const target = 'from' in options ? options.from : options.to;
+  const isOssUri = typeof target === 'string' && target.startsWith('oss://');
+  const oss = isOssUri ? /^oss:\/\/([^/]+)(?:\/(.*))?$/.exec(target) : null;
+  if (isOssUri && (!oss || !oss[2] || oss[2].endsWith('/'))) {
+    throw new Error(
+      'OSS repository target must be oss://bucket/prefix with a non-empty prefix and no trailing slash',
+    );
+  }
   let step = 'validate repository ID and target';
   try {
     if (
@@ -237,9 +284,13 @@ async function run(options: Options) {
       );
     if (typeof target !== 'string')
       throw new Error('Repository directory argument is required');
-    if (!path.isAbsolute(target))
+    if (!oss && !path.isAbsolute(target))
       throw new Error(
         `Repository directory must be an absolute path: ${target}`,
+      );
+    if (!oss && (ossRegion !== undefined || ossCredentialsFile !== undefined))
+      throw new Error(
+        '--oss-region and --oss-credentials-file are only valid for oss:// repositories',
       );
     step = 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)';
     const { roots: sources, settings } = await sourceRoots(
@@ -251,11 +302,12 @@ async function run(options: Options) {
       ...Object.values(sources),
       path.join(sources.memoryRoot, USER_AUTO_MEMORY_DIRNAME),
     ];
-    const excluded = [...protectedRoots, target];
+    const excluded = oss ? [...protectedRoots] : [...protectedRoots, target];
     const managed =
       action === 'create' || action === 'restore'
         ? options.managedDataDir
         : undefined;
+    step = 'validate --managed-data-dir';
     if (Array.isArray(managed)) {
       throw new Error('pass --managed-data-dir once.');
     }
@@ -273,7 +325,7 @@ async function run(options: Options) {
     if (managed !== undefined) {
       step = 'validate absolute Managed data directory';
       if (action === 'create') {
-        await outsideRoots(managed, [target]);
+        await outsideRoots(managed, oss ? [] : [target]);
         if (path.relative(await realpath(managed), managed))
           throw new Error(
             `Managed data directory must be a canonical path without symlinks: ${managed}`,
@@ -283,11 +335,56 @@ async function run(options: Options) {
       protectedRoots.push(managed);
       excluded.push(managed);
     }
+    let remote: OssBackupStorage | undefined;
+    if (oss) {
+      if (typeof ossRegion !== 'string' || !ossRegion.trim()) {
+        step = 'validate OSS --oss-region';
+        throw new Error();
+      }
+      if (
+        typeof ossCredentialsFile !== 'string' ||
+        !ossCredentialsFile.trim()
+      ) {
+        step = 'validate OSS --oss-credentials-file';
+        throw new Error();
+      }
+      if (path.resolve(ossCredentialsFile) === path.resolve(keyFile)) {
+        step = 'validate OSS credential and key file separation';
+        throw new Error();
+      }
+      const root = `${oss[2] ? `${oss[2]}/` : ''}qwen-code/${repositoryId}/`;
+      const blockObjectName = `${root}objects/${'0'.repeat(32)}/${'0'.repeat(32)}`;
+      if (Buffer.byteLength(blockObjectName) > 1023) {
+        step = 'validate OSS prefix length (max 906 bytes)';
+        throw new Error();
+      }
+      step =
+        'validate OSS location, --oss-region and private --oss-credentials-file';
+      const bytes = await privateFile(ossCredentialsFile, excluded, true);
+      try {
+        const credentials = z
+          .object({
+            accessKeyId: z.string(),
+            accessKeySecret: z.string(),
+            securityToken: z.string(),
+          })
+          .parse(JSON.parse(bytes.toString()));
+        remote = new OssBackupStorage({
+          bucket: oss[1],
+          prefix: oss[2],
+          region: ossRegion,
+          repositoryId,
+          credentials,
+        });
+      } finally {
+        bytes.fill(0);
+      }
+    }
     step = 'read private 32-byte key file outside data and backup directories';
     const generate = action === 'init' && options.generateKey === true;
     const key = generate
       ? randomBytes(32)
-      : await privateFile(keyFile, excluded);
+      : await privateFile(keyFile, excluded, !!oss);
     let service: BackupService;
     try {
       if (key.length !== 32)
@@ -305,9 +402,10 @@ async function run(options: Options) {
       step = 'connect to backup directory';
       const directory = { directory: target, repositoryId, protectedRoots };
       const storage =
-        action === 'init'
+        remote ??
+        (action === 'init'
           ? await DirectoryBackupStorage.create(directory)
-          : await DirectoryBackupStorage.open(directory);
+          : await DirectoryBackupStorage.open(directory));
       step =
         action === 'init'
           ? 'initialize repository'
@@ -413,6 +511,7 @@ async function run(options: Options) {
       ),
     );
   } catch (cause) {
+    if (oss) throw new Error(`Backup failed to ${step}.`);
     const detail =
       cause instanceof Error && cause.message ? ` (${cause.message})` : '';
     throw new Error(`Backup failed to ${step}.${detail}`, { cause });
@@ -422,7 +521,7 @@ async function run(options: Options) {
 const location = {
   type: 'string',
   demandOption: true,
-  describe: 'Existing absolute directory',
+  describe: 'Existing absolute directory or oss://bucket/prefix (POSIX)',
 } as const;
 
 export const backupCommand: CommandModule = {

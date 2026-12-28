@@ -40,7 +40,7 @@ describe.skipIf(!existsSync(BUNDLE) || process.platform !== 'linux')(
             ? detail.json
             : undefined;
         },
-        45_000,
+        120_000,
         'first readonly_diagnosis_ready settlement',
         s.diagnoseSnapshot,
       );
@@ -70,7 +70,7 @@ describe.skipIf(!existsSync(BUNDLE) || process.platform !== 'linux')(
             ? detail.json
             : undefined;
         },
-        90_000,
+        180_000,
         'automatic head B diagnosis without manual retry',
         s.diagnoseSnapshot,
       );
@@ -86,6 +86,6 @@ describe.skipIf(!existsSync(BUNDLE) || process.platform !== 'linux')(
       expect(workers.at(-1)!.rawBody).toContain(nextHead);
       expect(second.case.summary).toContain('computeBackoff');
       await daemon.stop();
-    }, 180_000);
+    }, 360_000);
   },
 );

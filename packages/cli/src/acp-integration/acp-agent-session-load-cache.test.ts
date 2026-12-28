@@ -360,7 +360,7 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
     }
   });
 
-  it('reuses merged settings with env references when no workspace env is pending', async () => {
+  it('reuses settings referencing environment variables until workspace env changes', async () => {
     const { settings } = createRealDiskSettings(tempRoot, {
       workspaceDir,
       modelKey: 'qwen-oauth/qwen3-coder-plus',
@@ -373,7 +373,10 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
     vi.mocked(loadSettings).mockReturnValue(settings);
 
     const s1 = makeSessionConfig('sess-env-ref', workspaceDir);
-    vi.mocked(loadCliConfig).mockResolvedValueOnce(s1.config);
+    const s2 = makeSessionConfig('sess-env-ref-2', workspaceDir);
+    vi.mocked(loadCliConfig)
+      .mockResolvedValueOnce(s1.config)
+      .mockResolvedValueOnce(s2.config);
     vi.mocked(Session).mockImplementation(
       (_id, cfg) =>
         ({
@@ -400,10 +403,23 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
         mcpServers: [],
       });
 
-      // No workspace env source is pending and env generation/file stamps are
-      // stable, so the snapshot is reusable without an atomic settings reload.
-      expect(atomicReloadSpy).not.toHaveBeenCalled();
-      expect(s1.setFastModel).not.toHaveBeenCalled();
+      // With no workspace env pending and unchanged environment generation,
+      // request settings are reused without re-reading scopes from disk.
+      expect(atomicReloadSpy).toHaveBeenCalledTimes(0);
+
+      // Changing workspace .env invalidates the settings snapshot so the next
+      // load re-reads scopes from disk.
+      fs.writeFileSync(
+        path.join(workspaceDir, '.env'),
+        'S4_FAST_MODEL=override-model\n',
+      );
+      await agent.loadSession({
+        sessionId: 'sess-env-ref-2',
+        cwd: workspaceDir,
+        mcpServers: [],
+      });
+
+      expect(atomicReloadSpy).toHaveBeenCalledTimes(1);
     } finally {
       mockConnectionState.resolve();
       await agentPromise;
