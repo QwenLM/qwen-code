@@ -310,6 +310,13 @@ export type ManagedReasoningEffort =
   | 'xhigh'
   | 'max';
 
+export interface ManagedModelOption {
+  modelId: string;
+  label: string;
+  contextWindowSize?: number;
+  reasoningEfforts?: ManagedReasoningEffort[];
+}
+
 export interface ManagedSessionOptions {
   approvalMode: ManagedApprovalMode;
   availableApprovalModes: ManagedApprovalMode[];
@@ -318,6 +325,7 @@ export interface ManagedSessionOptions {
   skillsSupported?: boolean;
   modelSelectionSupported?: boolean;
   reasoningEffortSupported?: boolean;
+  models?: ManagedModelOption[];
 }
 
 export interface ManagedSessionApproval extends ManagedSessionOptions {
@@ -352,11 +360,7 @@ export interface ManagedModelSelection {
 }
 
 export interface ManagedSessionModels {
-  models: {
-    modelId: string;
-    label: string;
-    reasoningEfforts?: ManagedReasoningEffort[];
-  }[];
+  models: ManagedModelOption[];
   modelSelection: ManagedModelSelection;
   supported: boolean;
   reasoningEffortSupported?: boolean;
@@ -869,6 +873,12 @@ export interface ManagedAgentProvider {
       itemId: string,
       options: ManagedAgentRequestOptions,
     ): Promise<components['schemas']['WebShellToolDetails']>;
+    getBatch?(
+      sessionId: string,
+      itemIds: readonly string[],
+      options: ManagedAgentRequestOptions,
+    ): Promise<components['schemas']['WebShellToolDetailsBatchResponse']>;
+    readonly maxBatchItems?: number;
   };
   readonly tasks?: {
     list(

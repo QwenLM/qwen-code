@@ -222,6 +222,21 @@ public final class ManagedSchema {
         }
     }
 
+    public record MigrationHistory(String latestAppliedVersion, String incompatibleFutureVersion) {}
+
+    public static MigrationHistory migrationHistory(Connection connection, String latestVersion)
+            throws SQLException {
+        if (!ManagedSchemaCatalog.hasHistory(connection)) {
+            return new MigrationHistory(null, null);
+        }
+        var report = ManagedSchemaCatalog.readHistory(connection, latestVersion);
+        String applied = report.applied().stream()
+                .max(ManagedSchema::compareVersionStrings)
+                .map(ManagedSchema::normalizeVersion)
+                .orElse(null);
+        return new MigrationHistory(applied, report.incompatibleFutureVersion());
+    }
+
     public static int schemaVersion(DataSource source) {
         List<MigrationScript> scripts = migrations();
         return schemaVersion(source, scripts, canonicalTargetTables(scripts));
@@ -232,13 +247,9 @@ public final class ManagedSchema {
         List<MigrationScript> ordered = requireNonEmptyOrdered(scripts);
         validate(source, ordered, expectedTables);
         try (Connection connection = source.getConnection()) {
-            List<String> applied = ManagedSchemaCatalog.appliedHistoryVersions(connection);
-            if (!applied.isEmpty()) {
-                String highest =
-                        applied.stream()
-                                .max(ManagedSchema::compareVersionStrings)
-                                .orElseThrow();
-                String normalized = normalizeVersion(highest);
+            String normalized = migrationHistory(connection, ordered.getLast().normalizedVersion())
+                    .latestAppliedVersion();
+            if (normalized != null) {
                 int dot = normalized.indexOf('.');
                 return Integer.parseInt(dot < 0 ? normalized : normalized.substring(0, dot));
             }
