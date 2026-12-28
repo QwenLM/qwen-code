@@ -182,6 +182,7 @@ const CHILD_TO_DAEMON_NOTIFICATIONS = [
   'qwen/notify/session/artifact-event',
   'qwen/notify/session/generation/event',
   'qwen/notify/session/goal-changed',
+  'qwen/notify/session/llm-request-dispatched',
   'qwen/notify/session/mod-log',
   'qwen/notify/session/permission-cancelled',
   'qwen/notify/session/pr-binding',
