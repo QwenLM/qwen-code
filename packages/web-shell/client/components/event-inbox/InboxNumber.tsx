@@ -49,8 +49,7 @@ export function InboxNumber({
 }) {
   const { t } = useI18n();
   const [copied, flashCopied] = useCopiedFlash();
-  const [failed, setFailed] = useState(false);
-  const [feedback, setFeedback] = useState('');
+  const [copyState, setCopyState] = useState<'pending' | 'failed'>();
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -58,24 +57,25 @@ export function InboxNumber({
       mountedRef.current = false;
     };
   }, []);
-  useEffect(() => {
-    if (!copied && !failed) setFeedback('');
-  }, [copied, failed]);
   if (!numbered(event)) return null;
   const label = `E${event.eventNumber}`;
   const link = allowLink ? shareLink(label) : undefined;
+  const feedback =
+    copyState === 'failed'
+      ? t('trajectory.inspector.copyFailed')
+      : !copyState && copied
+        ? t('code.copied')
+        : '';
   async function copy(text: string) {
-    setFeedback('');
+    setCopyState('pending');
     try {
       await writeClipboardText(text);
       if (!mountedRef.current) return;
-      setFailed(false);
+      setCopyState(undefined);
       flashCopied();
-      setFeedback(t('code.copied'));
     } catch {
       if (!mountedRef.current) return;
-      setFailed(true);
-      setFeedback(t('trajectory.inspector.copyFailed'));
+      setCopyState('failed');
     }
   }
   return (

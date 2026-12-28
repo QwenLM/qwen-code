@@ -97,12 +97,20 @@ it('loads one snapshot, skips unnumbered and invalid rows and copies only a clea
     }),
   });
   const getInboxEvent = vi.fn();
-  render(records({ requestRest, getInboxEvent }));
-  const number = await screen.findByText('E123');
-  await act(async () => {
+  const { container } = render(records({ requestRest, getInboxEvent }));
+  // Copy as soon as the async row appears, before its passive effects run.
+  const observer = new MutationObserver(() => {
+    const number = screen.queryByText('E123');
+    if (!number) return;
+    observer.disconnect();
     fireEvent.click(number);
   });
-  expect(screen.getByRole('status').textContent).toBe('Copied!');
+  observer.observe(container, { childList: true, subtree: true });
+  try {
+    expect(await screen.findByText('Copied!')).toBeTruthy();
+  } finally {
+    observer.disconnect();
+  }
   expect(writeText).toHaveBeenCalledWith('E123');
   writeText.mockRejectedValueOnce(new Error());
   fireEvent.click(screen.getByText('Copy link'));
