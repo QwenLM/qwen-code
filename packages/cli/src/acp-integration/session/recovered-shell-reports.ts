@@ -8,24 +8,22 @@ import { RequestError } from '@agentclientprotocol/sdk';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { markInterruptedShellReported } from './interrupted-shells.js';
 
-const pendingReports = new Map<string, Set<string>>();
+const pendingReports = new WeakMap<Config, Set<string>>();
 
 export function deferInterruptedShellReported(
   config: Config,
   taskId: string,
 ): void {
-  const sessionId = config.getSessionId();
-  const pending = pendingReports.get(sessionId) ?? new Set<string>();
+  const pending = pendingReports.get(config) ?? new Set<string>();
   pending.add(taskId);
-  pendingReports.set(sessionId, pending);
+  pendingReports.set(config, pending);
 }
 
 export async function flushInterruptedShellReported(
   config: Config,
   taskIds?: readonly string[],
 ): Promise<number> {
-  const sessionId = config.getSessionId();
-  const pending = pendingReports.get(sessionId);
+  const pending = pendingReports.get(config);
   if (!pending?.size) return 0;
   const delivered = taskIds
     ? [...taskIds].filter((taskId) => pending.has(taskId))
@@ -38,7 +36,7 @@ export async function flushInterruptedShellReported(
       flushed += 1;
     }
   }
-  if (pending.size === 0) pendingReports.delete(sessionId);
+  if (pending.size === 0) pendingReports.delete(config);
   return flushed;
 }
 
