@@ -647,6 +647,106 @@ describe('App Split View return semantics', () => {
     expect(loadSplitSessions()).toEqual(['s2']);
   });
 
+  it('exits and flushes deferred deletion cleanup when the newer uncontrolled split classification fails with 503', async () => {
+    const notFound = new DaemonHttpError(
+      404,
+      { code: 'standalone_session_not_found' },
+      'not found',
+    );
+    const unavailable = new DaemonHttpError(
+      503,
+      { code: 'service_unavailable' },
+      'unavailable',
+    );
+    let rejectPendingS2: ((err: unknown) => void) | undefined;
+    mockWorkspace.capabilities = {
+      features: [STANDALONE_SESSIONS_CAPABILITY],
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    mockWorkspace.client.getStandaloneSession.mockImplementation(
+      (sessionId: string) => {
+        if (sessionId === 's2') {
+          return new Promise((_resolve, reject) => {
+            rejectPendingS2 = reject;
+          });
+        }
+        return Promise.reject(notFound);
+      },
+    );
+    mockConnection.status = 'connected';
+    mockConnection.sessionId = 'other-session';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+    saveSplitSessions(['session-1']);
+
+    const onSplitSessionIdsChange = vi.fn();
+    const { container } = renderApp({ onSplitSessionIdsChange });
+    await flush();
+    expect(testState.latestSplitViewProps?.sessionIds).toEqual(['session-1']);
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-sessions-overview"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    const overviewOpenSplit = testState.latestSessionOverviewProps?.onOpenSplit;
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-split-view"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    onSplitSessionIdsChange.mockClear();
+
+    await act(async () => {
+      overviewOpenSplit?.(['s2']);
+      await Promise.resolve();
+    });
+    expect(rejectPendingS2).toBeDefined();
+
+    // Delete 'session-1' while ['s2'] is still classifying; cleanup is deferred.
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="delete-session"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(onSplitSessionIdsChange).not.toHaveBeenCalled();
+
+    // Now ['s2'] fails with 503: deferred cleanup must flush so Split View
+    // stays exited, storage is empty, host learns [], and re-entering Split
+    // View never resurrects the deleted 'session-1'.
+    await act(async () => {
+      rejectPendingS2!(unavailable);
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="split-view-page"]'),
+    ).toBeNull();
+    expect(loadSplitSessions()).toEqual([]);
+    expect(onSplitSessionIdsChange).toHaveBeenCalledWith([]);
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-split-view"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(testState.latestSplitViewProps?.sessionIds).toEqual([
+      'other-session',
+    ]);
+  });
+
   it('does not cancel or overwrite a controlled pending split open when the last old pane is deleted', async () => {
     const notFound = new DaemonHttpError(
       404,

@@ -7,7 +7,9 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  flushDeferredSplitViewPrune,
   pruneDeletedSplitViewSessions,
+  type DeferredSplitPruneState,
   type PruneDeletedSplitViewParams,
 } from './useSplitViewPersistence';
 import {
@@ -161,5 +163,41 @@ describe('pruneDeletedSplitViewSessions', () => {
     expect(params.handleSplitExit).toHaveBeenCalledTimes(1);
     // handleSplitExit itself notifies the controlled host via notifyControlledSplitClose.
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('replays a deferred uncontrolled deletion cleanup if the pending classification yields no targets', () => {
+    saveSplitSessions(['A']);
+    const onChange = vi.fn();
+    const deferredSplitPruneRef: { current: DeferredSplitPruneState | null } = {
+      current: null,
+    };
+    const params = createParams({
+      externalSplitControlled: false,
+      pendingSplitOpenRef: { current: { generation: 3, sessionIds: ['B'] } },
+      splitClassificationGenerationRef: { current: 3 },
+      splitSessionIdsRef: { current: ['A'] },
+      mainViewRef: { current: 'split' },
+      onSplitSessionIdsChangeRef: { current: onChange },
+      deferredSplitPruneRef,
+    });
+
+    pruneDeletedSplitViewSessions(['A'], params);
+    expect(params.setSplitSessionIds).not.toHaveBeenCalled();
+    expect(params.handleSplitExit).not.toHaveBeenCalled();
+    expect(onChange).not.toHaveBeenCalled();
+    expect(deferredSplitPruneRef.current).toEqual({
+      deletedIds: ['A'],
+      pendingNotify: true,
+    });
+
+    // Pending classification settles with no eligible targets (e.g. 503 or standalone).
+    params.pendingSplitOpenRef.current = null;
+    flushDeferredSplitViewPrune(params);
+
+    expect(deferredSplitPruneRef.current).toBeNull();
+    expect(params.setSplitSessionIds).toHaveBeenCalledWith([]);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith([]);
+    expect(params.handleSplitExit).toHaveBeenCalledTimes(1);
   });
 });
