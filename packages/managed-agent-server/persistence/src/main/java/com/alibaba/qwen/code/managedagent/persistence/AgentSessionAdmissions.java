@@ -9,7 +9,6 @@ import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationComma
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
@@ -46,7 +45,7 @@ final class AgentSessionAdmissions {
     private final String approvalMode;
     private final JdbcManagedWorkspaceRegistry workspaces;
     private final String agentRevision;
-    private final List<WebShellModelOption> modelCatalog;
+    private final ManagedModelCatalogStore modelCatalog;
     private final JdbcManagedAgentDefinitionStore definitions;
     private final JdbcManagedSessionSkills creationSkills;
     private final JdbcSessionWorktreeStore sessionWorktrees;
@@ -70,7 +69,7 @@ final class AgentSessionAdmissions {
             String approvalMode,
             JdbcManagedWorkspaceRegistry workspaces,
             String agentRevision,
-            List<WebShellModelOption> modelCatalog,
+            ManagedModelCatalogStore modelCatalog,
             JdbcManagedAgentDefinitionStore definitions,
             JdbcManagedSessionSkills creationSkills,
             JdbcSessionWorktreeStore sessionWorktrees,
@@ -238,8 +237,7 @@ final class AgentSessionAdmissions {
             return replayWorkspaceCommand(tenantId, actorId,
                     requestDigest, existing.getFirst(), false);
         }
-        ManagedSessionModelConfigs.validateInitialSelection(modelCatalog, workspaceFilesEnabled,
-                agentId, modelConfig, modelId, command.reasoningEffort(), command.reasoningEffortSupported());
+        var selectedModel = modelCatalog.resolveInitialSelection(command, workspaceFilesEnabled);
         AgentSessionPolicies.AgentPin resolvedPin = sessionPolicies.resolveAgentPin(tenantId, agentId, requestedRevision, true);
         requireCreationScope(tenantId, idempotencyKey, true);
         ResolvedBinding workspace = workspaces.resolveForCreation(tenantId, actorId, selection);
@@ -313,7 +311,7 @@ final class AgentSessionAdmissions {
         ResolvedBinding target = worktree == null ? workspace : worktree.target(workspace);
         Admission admission = insertSession(tenantId, "CREATE_SESSION", idempotencyKey,
                 requestDigest, agentId, title, input, payloadDigest,
-                target, actorId, pin, planMode, modelId, command.reasoningEffort(), command.sessionId(),
+                target, actorId, pin, planMode, selectedModel, command.reasoningEffort(), command.sessionId(),
                 command.askUserQuestionEnabled());
         ManagedMemoryStore.bind(jdbc, tenantId, actorId, admission.sessionId(), command.memoryStoreId());
         if (modelConfig != null) {
@@ -503,10 +501,9 @@ final class AgentSessionAdmissions {
     Admission insertSession(String tenantId, String operation, String idempotencyKey,
             String requestDigest, String agentId, String title, List<Map<String, Object>> input,
             String payloadDigest, ResolvedBinding resolved, String actorId, AgentSessionPolicies.AgentPin pin,
-            boolean planMode, String modelId, String reasoningEffort, String requestedSessionId,
-            boolean askUserQuestionEnabled) {
-        ContextBinding workspace = resolved == null ? null
-                : resolved.binding();
+            boolean planMode, ManagedModelCatalogStore.ResolvedSelection selectedModel, String reasoningEffort,
+            String requestedSessionId, boolean askUserQuestionEnabled) {
+        ContextBinding workspace = resolved == null ? null : resolved.binding();
         long now = clock.millis();
         // The Hosted Harness keys Sessions by ID alone and refuses to place an ID that several tenants
         // use, so a requested ID that any tenant holds is refused here instead of admitted unplaceable.
@@ -516,25 +513,19 @@ final class AgentSessionAdmissions {
         }
         String sessionId = requestedSessionId != null ? requestedSessionId : UUID.randomUUID().toString();
         String turnId = input.isEmpty() ? null : AgentStoreRows.publicId("turn");
-        String promptId = input.isEmpty() ? null
-                : UUID.randomUUID().toString();
-        byte[] actorKey = actorId == null ? null
-                : ManagedWorkspaceRegistry.actorKey(tenantId, actorId);
-        jdbc.update("INSERT INTO ma_session (tenant_id,"
-                        + " session_id, agent_id, agent_revision,"
-                        + " agent_definition_digest, title,"
-                        + " status, gmt_create, gmt_modified, workspace_id,"
-                        + " workspace_generation, workspace_storage_id,"
-                        + " cwd_relative, context_config_ref,"
-                        + " context_revision, workspace_config_ref,"
-                        + " workspace_policy_ref, tool_profile,"
-                        + " creator_actor_key, owner_actor_key, owner_only, approval_mode,"
-                        + " is_plan_enabled, selected_approval_mode, approval_revision, model_id, model_revision,"
-                        + " reasoning_effort, is_ask_user_question_enabled) VALUES"
-                        + " (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?,"
-                        + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                tenantId, sessionId, agentId, pin.revision(), pin.digest(),
-                title, now, now,
+        String promptId = input.isEmpty() ? null : UUID.randomUUID().toString();
+        byte[] actorKey = actorId == null ? null : ManagedWorkspaceRegistry.actorKey(tenantId, actorId);
+        String modelId = selectedModel == null ? null : selectedModel.option().modelId();
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, agent_revision,"
+                        + " agent_definition_digest, title, status, gmt_create, gmt_modified, workspace_id,"
+                        + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref,"
+                        + " context_revision, workspace_config_ref, workspace_policy_ref, tool_profile,"
+                        + " creator_actor_key, owner_actor_key, owner_only, approval_mode, is_plan_enabled,"
+                        + " selected_approval_mode, approval_revision, model_id, model_revision, reasoning_effort,"
+                        + " is_ask_user_question_enabled, model_context_window, model_reasoning_efforts,"
+                        + " is_host_catalog_model) VALUES"
+                        + " (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                tenantId, sessionId, agentId, pin.revision(), pin.digest(), title, now, now,
                 workspace == null ? null : workspace.getWorkspaceId(),
                 workspace == null ? null : workspace.getWorkspaceGeneration(),
                 workspace == null ? null : workspace.getStorageId(),
@@ -547,7 +538,10 @@ final class AgentSessionAdmissions {
                 actorId, actorId, workspace == null && actorId != null,
                 workspace != null || pin.digest() != null ? pin.approvalMode() : "yolo",
                 planMode, planMode ? pin.approvalMode() : null, planMode ? 1 : 0, modelId, modelId == null ? 0 : 1,
-                reasoningEffort, askUserQuestionEnabled);
+                reasoningEffort, askUserQuestionEnabled,
+                selectedModel == null ? null : selectedModel.option().contextWindowSize(),
+                selectedModel == null ? null : selectedModel.encodedReasoningEfforts(),
+                selectedModel != null && selectedModel.hostCatalog() ? 1 : 0);
         jdbc.update("INSERT INTO ma_event_stream"
                         + " (tenant_id, session_id, stream_kind, stream_id,"
                         + " covered_sequence, gmt_modified) VALUES"

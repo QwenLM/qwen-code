@@ -47,6 +47,7 @@ import {
   type HostedWorkspaceBrokerOptions,
 } from '../hosted-workspace-broker.js';
 import { hostedRuntimeSessionId } from '../hosted-workspace-tool-turn.js';
+import { planHostedChannelReply } from './channel-replies.js';
 import { stopPublicChildSource } from './interaction-routes.js';
 import { noteSessionActivity } from './lifecycle-routes.js';
 import {
@@ -694,6 +695,7 @@ export function runSettleProjection(
         }),
       );
       session.eventIngests?.get(promptId)?.wake();
+      await planHostedChannelReply(session, promptId);
       if (brokerOptions) await retryHostedCleanup(session, brokerOptions);
     });
     liftRecoveryBlock(session);

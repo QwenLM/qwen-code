@@ -85,6 +85,7 @@ import {
   LocalControlService,
 } from './local-control/index.js';
 import { registerWorkspaceLocalControlRoutes } from './routes/workspace-local-control.js';
+import { registerDaemonAuditRoute } from './routes/daemon-audit.js';
 import {
   mountAuthGateAndHealth,
   mountPreAuthHealthRoute,
@@ -327,6 +328,7 @@ import {
   type RateLimiterInstance,
 } from './rate-limit.js';
 import { resolveAcpHttpEnabled } from './acp-http-enabled.js';
+import type { WsAudit } from './server/ws-audit.js';
 import { VirtualSubagentSessions } from './virtual-subagent-sessions.js';
 import {
   createTotalSessionAdmissionController,
@@ -360,6 +362,10 @@ import {
   type DaemonInFlightTracker,
 } from './server/in-flight-tracker.js';
 import { installAccessLogMiddleware } from './server/access-log.js';
+import {
+  installAccessAuditMiddleware,
+  type AccessAuditSink,
+} from './server/access-audit.js';
 import { setupDeviceFlowRegistry } from './server/device-flow-registry.js';
 import {
   installFinalErrorHandler,
@@ -778,6 +784,7 @@ export interface ServeAppDeps
    * stderr-only behavior.
    */
   daemonLog?: DaemonLogger;
+  accessAudit?: AccessAuditSink;
   startup?: DaemonStartupSnapshot;
   /** Advertise only when the injected channel controller enforces this limit. */
   maxChannelControlWorkspaces?: number;
@@ -2694,6 +2701,7 @@ export function createServeApp(
   // lines (and 404s) with the caller's trace.
   installAccessLogMiddleware(app, daemonLog);
   app.use(daemonInboundTraceIdCaptureMiddleware);
+  installAccessAuditMiddleware(app, deps.accessAudit);
 
   // The loopback Host allowlist stays ahead of the pre-auth health routes so
   // the DNS-rebinding defense covers them. On non-loopback binds only the
@@ -3014,6 +3022,10 @@ export function createServeApp(
     exposeHealthPreAuth,
     healthRoutes,
   });
+
+  if (deps.accessAudit && opts.profile !== 'hosted-harness') {
+    registerDaemonAuditRoute(app, deps.accessAudit, trustedLoopbackMode);
+  }
 
   if (deps.managedLocalWeb) {
     app.use(
@@ -5181,6 +5193,7 @@ export function createServeApp(
   // and BEFORE the final error handler so malformed `/acp` bodies still
   // route through the JSON error contract below.
   acpHandleRef.current = mountAcpHttp(app, primaryBridge, {
+    accessAudit: deps.accessAudit,
     enabled: acpHttpEnabledAtBoot,
     boundWorkspace: primaryBoundWorkspace,
     daemonEnv: daemonEnvAtBoot,
@@ -5254,6 +5267,7 @@ export function createServeApp(
               socket: Duplex,
               head: Buffer,
               tracked: Set<Duplex>,
+              audit?: WsAudit,
             ) => {
               const rawPath = (req.url ?? '').split('?')[0] ?? '';
               if (isManagedTerminalUpgradePath(rawPath)) {
@@ -5263,6 +5277,7 @@ export function createServeApp(
                   socket,
                   head,
                   tracked,
+                  audit,
                 );
               } else if (isManagedAcpUpgradeRequest(req, false)) {
                 forwardManagedAcpUpgrade(
@@ -5271,8 +5286,11 @@ export function createServeApp(
                   socket,
                   head,
                   tracked,
+                  audit,
                 );
               } else {
+                if (audit) audit.auth = 'rejected';
+                audit?.reject();
                 socket.destroy();
               }
             },

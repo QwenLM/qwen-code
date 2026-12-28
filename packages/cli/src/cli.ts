@@ -71,10 +71,7 @@ export const TOP_LEVEL_COMMANDS = [
     'Internal helpers used by the /autofix-ci skill (branch CI guard probe, CI logs, infrastructure rerun, isolated worktree prepare, guardrail-checked Draft PR publish, reconcile, status, cleanup)',
   ],
   ['auth', 'Configure authentication (removed)'],
-  [
-    'backup',
-    'Back up and restore Qwen data in a directory (no OSS or Managed)',
-  ],
+  ['backup', 'Back up and restore Qwen data or offline Managed H2'],
   [
     'batch <command>',
     'Run many independent requests through the DashScope Batch API',
