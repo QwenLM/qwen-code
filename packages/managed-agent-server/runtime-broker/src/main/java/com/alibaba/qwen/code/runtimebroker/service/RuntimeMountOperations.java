@@ -28,11 +28,14 @@ final class RuntimeMountOperations {
     private final RuntimeMountOperation.Store store;
     private final ScheduledExecutorService scheduler;
     private final Duration lease;
+    private final RuntimeBindingRegistry bindingRegistry;
 
-    RuntimeMountOperations(RuntimeSessionRepository sessions, ScheduledExecutorService scheduler, Duration lease) {
+    RuntimeMountOperations(RuntimeSessionRepository sessions, ScheduledExecutorService scheduler, Duration lease,
+            RuntimeBindingRegistry bindingRegistry) {
         this.store = sessions.mountOperations();
         this.scheduler = scheduler;
         this.lease = lease.compareTo(Duration.ofSeconds(30)) < 0 ? Duration.ofSeconds(30) : lease;
+        this.bindingRegistry = bindingRegistry;
     }
 
     void verify(RuntimeMountOperation operation) {
@@ -72,11 +75,11 @@ final class RuntimeMountOperations {
      */
     CompletionStage<RuntimeSessionRecord> reclaim(SessionContext context, RuntimeSessionRecord record,
             RuntimeLifecycleAuthority authority, String claim,
-            BiFunction<RuntimeLease, RuntimeSession, CompletionStage<Void>> hook,
-            RuntimeBindingRegistry registry) {
-        return run(context, Mode.ACQUIRE, claim, op -> registry.handoffDeployment(
-                () -> hook.apply(context.lease(), mountSession(context, authority).withMountOperation(op.id()))
-                        .thenApply(ignored -> record)));
+            BiFunction<RuntimeLease, RuntimeSession, CompletionStage<Void>> hook) {
+        return run(context, Mode.ACQUIRE, claim, op -> {
+            var session = mountSession(context, authority).withMountOperation(op.id());
+            return bindingRegistry.handoffDeployment(() -> hook.apply(context.lease(), session));
+        }).thenApply(ignored -> record);
     }
 
     private static RuntimeSession mountSession(SessionContext context, RuntimeLifecycleAuthority authority) {

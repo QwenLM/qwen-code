@@ -489,47 +489,48 @@ final class RuntimeExecutionDispatcher {
             result.put("error", Map.of("type", denied.getCode(), "message", denied.getMessage()));
             return CompletableFuture.completedFuture(result);
         }
-        return measured
-                ? response
-                        .thenCompose(answer -> {
-                            if ("settled".equals(answer.get("state"))
-                                    && answer.get("result") instanceof Map<?, ?> raw) {
-                                @SuppressWarnings("unchecked")
-                                Map<String, Object> result = (Map<String, Object>) raw;
-                                return CompletableFuture.completedFuture(result);
-                            }
-                            asyncInitialRpcMs.compareAndSet(null,
-                                    RuntimeExecutionPhaseTimings.toMillis(
-                                            System.nanoTime() - rpcStartNanos));
-                            return awaitV3Result(context, executing, clock.instant().plus(v3ResultWindow));
-                        })
-                : grant == null
-                ? response
-                : response
-                        .handle((answer, error) -> {
-                            if (nonRetryableToolV3(error)) {
-                                throw new CompletionException(unwrap(error));
-                            }
-                            if (error == null && answer != null
-                                    && "settled".equals(answer.get("state"))
-                                    && answer.get("result") instanceof Map<?, ?> result
-                                    && (externalShell
-                                            || "not_started".equals(result.get("executionStatus")))) {
-                                @SuppressWarnings("unchecked")
-                                Map<String, Object> settled = (Map<String, Object>) result;
-                                return settled;
-                            }
-                            if (error == null) {
-                                asyncInitialRpcMs.compareAndSet(null,
-                                        RuntimeExecutionPhaseTimings.toMillis(
-                                                System.nanoTime() - rpcStartNanos));
-                            }
-                            return null;
-                        })
-                        .thenCompose(notStarted -> notStarted != null
-                                ? CompletableFuture.completedFuture(notStarted)
-                                : awaitV3Result(context, executing,
-                                        clock.instant().plus(v3ResultWindow)));
+        if (measured) {
+            return response.thenCompose(answer -> {
+                if ("settled".equals(answer.get("state"))
+                        && answer.get("result") instanceof Map<?, ?> raw) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> result = (Map<String, Object>) raw;
+                    return CompletableFuture.completedFuture(result);
+                }
+                asyncInitialRpcMs.compareAndSet(null,
+                        RuntimeExecutionPhaseTimings.toMillis(
+                                System.nanoTime() - rpcStartNanos));
+                return awaitV3Result(context, executing, clock.instant().plus(v3ResultWindow));
+            });
+        }
+        if (grant == null) {
+            return response;
+        }
+        return response
+                .handle((answer, error) -> {
+                    if (nonRetryableToolV3(error)) {
+                        throw new CompletionException(unwrap(error));
+                    }
+                    if (error == null && answer != null
+                            && "settled".equals(answer.get("state"))
+                            && answer.get("result") instanceof Map<?, ?> result
+                            && (externalShell
+                                    || "not_started".equals(result.get("executionStatus")))) {
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> settled = (Map<String, Object>) result;
+                        return settled;
+                    }
+                    if (error == null) {
+                        asyncInitialRpcMs.compareAndSet(null,
+                                RuntimeExecutionPhaseTimings.toMillis(
+                                        System.nanoTime() - rpcStartNanos));
+                    }
+                    return null;
+                })
+                .thenCompose(notStarted -> notStarted != null
+                        ? CompletableFuture.completedFuture(notStarted)
+                        : awaitV3Result(context, executing,
+                                clock.instant().plus(v3ResultWindow)));
     }
 
     @SuppressWarnings("unchecked")
