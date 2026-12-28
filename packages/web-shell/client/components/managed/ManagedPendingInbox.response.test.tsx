@@ -557,6 +557,56 @@ it('restores the explicit question retry after reopening the detail within the s
   );
 });
 
+it('keeps the original question answer when leaving while its submission is in flight', async () => {
+  const { open, listPending, respond } = setup();
+  const question = {
+    kind: 'question' as const,
+    sessionId: 'owner',
+    actionId: 'a',
+    functionCallId: 'ask',
+    inputRevision: 1,
+    policyRevision: 'hosted-user-question/1',
+    toolName: 'ask_user_question',
+    inboxResponseEligible: true,
+    expiresAt: action.expiresAt,
+    questions: [
+      {
+        id: 'q1',
+        prompt: 'Which color?',
+        multiple: false,
+        required: true,
+        allowText: true,
+        options: [
+          { id: 'q1o1', label: 'Red', description: 'Warm' },
+          { id: 'q1o2', label: 'Blue', description: 'Cool' },
+        ],
+      },
+    ],
+  };
+  listPending.mockResolvedValue([question]);
+  const first = Promise.withResolvers<void>();
+  respond
+    .mockImplementationOnce(async () => {
+      await first.promise;
+    })
+    .mockImplementationOnce(async (_, __, options) => {
+      options.onAccepted?.(op);
+      options.onSettlement?.(decided);
+    });
+  await open();
+  await press('Red');
+  await act(async () => button('Submit').click());
+  await press('back');
+  await act(async () => first.reject(Error('offline')));
+  await click('[data-web-shell-managed-pending-open]');
+  expect(button('Try again')).toBeTruthy();
+  await press('Try again');
+  expect(respond).toHaveBeenCalledTimes(2);
+  expect(respond.mock.calls[0]?.[2].idempotencyKey).toBe(
+    respond.mock.calls[1]?.[2].idempotencyKey,
+  );
+});
+
 it('returns focus to the row that opened the detail and falls back to search after completion', async () => {
   const { open, respond } = setup();
   await open();

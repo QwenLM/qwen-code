@@ -19,8 +19,13 @@ import {
 import { Input } from '../ui/input';
 import type {
   ManagedAgentActionResponse,
+  ManagedAgentPendingAction,
   ManagedAgentProvider,
 } from './managed-agent-provider';
+import {
+  inboxResponseState,
+  subscribeEndedResponses,
+} from './managed-response-guard';
 import {
   fetchManagedFleetSnapshot,
   MAX_MANAGED_FLEET_SESSIONS,
@@ -54,7 +59,14 @@ export function ManagedPendingInbox({
   const [revision, setRevision] = useState(0);
   const [selected, setSelected] = useState<ManagedFleetPendingItem>();
   const [retryAnswers, setRetryAnswers] = useState<
-    Record<string, ManagedAgentActionResponse>
+    Record<
+      string,
+      {
+        response: ManagedAgentActionResponse;
+        action: ManagedAgentPendingAction;
+        expiresAt: number;
+      }
+    >
   >({});
   const searchRef = useRef<HTMLInputElement>(null);
   const lastDetail = useRef<ManagedFleetPendingItem | undefined>(undefined);
@@ -70,6 +82,56 @@ export function ManagedPendingInbox({
     setRetryAnswers({});
     lastDetail.current = undefined;
   }, [provider, clientId]);
+  useEffect(
+    () =>
+      subscribeEndedResponses(provider, () => {
+        setRetryAnswers((current) => {
+          let changed = false;
+          const next = { ...current };
+          for (const [locator, entry] of Object.entries(current)) {
+            const state = inboxResponseState(
+              provider,
+              clientId,
+              entry.action,
+              locator,
+            );
+            if (
+              entry.expiresAt <= Date.now() ||
+              (state !== 'retry' && state !== 'busy')
+            ) {
+              delete next[locator];
+              changed = true;
+            }
+          }
+          return changed ? next : current;
+        });
+      }),
+    [provider, clientId],
+  );
+  useEffect(() => {
+    const entries = Object.values(retryAnswers);
+    if (entries.length === 0) return;
+    const delay =
+      Math.min(...entries.map((entry) => entry.expiresAt)) - Date.now();
+    if (!Number.isFinite(delay) || delay > 2147483646) return;
+    const timer = setTimeout(
+      () => {
+        setRetryAnswers((current) => {
+          let changed = false;
+          const next = { ...current };
+          for (const [locator, entry] of Object.entries(current)) {
+            if (entry.expiresAt <= Date.now()) {
+              delete next[locator];
+              changed = true;
+            }
+          }
+          return changed ? next : current;
+        });
+      },
+      Math.max(0, delay) + 1,
+    );
+    return () => clearTimeout(timer);
+  }, [retryAnswers]);
   useEffect(() => {
     if (!open) {
       lastDetail.current = undefined;
@@ -99,15 +161,20 @@ export function ManagedPendingInbox({
   function setRetryAnswer(
     locator: string,
     response: ManagedAgentActionResponse | undefined,
+    action?: ManagedAgentPendingAction,
   ) {
     setRetryAnswers((current) => {
-      if (response === undefined) {
+      if (response === undefined || !action) {
         if (!(locator in current)) return current;
         const next = { ...current };
         delete next[locator];
         return next;
       }
-      return { ...current, [locator]: response };
+      if (action.expiresAt <= Date.now()) return current;
+      return {
+        ...current,
+        [locator]: { response, action, expiresAt: action.expiresAt },
+      };
     });
   }
   function jump(item: ManagedFleetPendingItem) {
@@ -184,10 +251,12 @@ export function ManagedPendingInbox({
             provider={provider}
             clientId={clientId}
             retryAnswer={
-              detail.inboxTarget ? retryAnswers[detail.inboxTarget] : undefined
+              detail.inboxTarget
+                ? retryAnswers[detail.inboxTarget]?.response
+                : undefined
             }
-            onRetryAnswer={(response) =>
-              setRetryAnswer(detail.inboxTarget ?? '', response)
+            onRetryAnswer={(response, action) =>
+              setRetryAnswer(detail.inboxTarget ?? '', response, action)
             }
             onBack={() => setSelected(undefined)}
             onOpen={() => jump(detail)}

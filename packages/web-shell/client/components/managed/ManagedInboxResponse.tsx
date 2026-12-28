@@ -50,7 +50,10 @@ export function ManagedInboxResponse({
   onOpen: () => void;
   onComplete: () => void;
   retryAnswer?: ManagedAgentActionResponse;
-  onRetryAnswer?: (response: ManagedAgentActionResponse | undefined) => void;
+  onRetryAnswer?: (
+    response: ManagedAgentActionResponse | undefined,
+    action?: ManagedAgentPendingAction,
+  ) => void;
 }) {
   const { t } = useI18n();
   const [action, setAction] = useState<ManagedAgentPendingAction>();
@@ -71,8 +74,12 @@ export function ManagedInboxResponse({
   const [pending, setPending] = useState(false);
   const [tooLarge, setTooLarge] = useState(false);
   const originalAnswer = retryAnswer;
-  const setOriginalAnswer =
-    onRetryAnswer ?? ((_: ManagedAgentActionResponse | undefined) => {});
+  const onRetryAnswerRef = useRef(onRetryAnswer);
+  onRetryAnswerRef.current = onRetryAnswer;
+  const setOriginalAnswer = (
+    response: ManagedAgentActionResponse | undefined,
+    source?: ManagedAgentPendingAction,
+  ) => onRetryAnswer?.(response, source);
   const controller = useRef<AbortController | undefined>(undefined);
   const sending = useRef(false);
   const back = useRef<HTMLButtonElement>(null);
@@ -94,7 +101,13 @@ export function ManagedInboxResponse({
     const delay = item.expiresAt - Date.now();
     const timer =
       delay <= 2147483647
-        ? setTimeout(() => setExpired(true), Math.max(0, delay))
+        ? setTimeout(
+            () => {
+              setExpired(true);
+              onRetryAnswerRef.current?.(undefined);
+            },
+            Math.max(0, delay),
+          )
         : undefined;
     void readInboxTarget(provider, clientId, item, signal).then(
       (target) => {
@@ -125,7 +138,6 @@ export function ManagedInboxResponse({
       return false;
     sending.current = true;
     setPending(true);
-    let attempted = false;
     try {
       let fresh: ManagedAgentPendingAction | undefined = action;
       if (response !== undefined) {
@@ -149,20 +161,33 @@ export function ManagedInboxResponse({
           : response && fresh.kind === 'question'
             ? questionResponseKey(fresh, response.answers)
             : '';
-      attempted = true;
+      if (response && typeof response !== 'string' && fresh.kind === 'question')
+        setOriginalAnswer(response, fresh);
       const done = await sendManagedResponse(provider, fresh, response, {
         clientId,
         signal,
         idempotencyKey,
         inboxTarget: locator,
       });
-      if (!signal.aborted && done) onComplete();
+      if (!signal.aborted && done) {
+        setOriginalAnswer(undefined);
+        onComplete();
+      }
       return done;
     } catch {
       if (!signal.aborted) {
         const next = inboxResponseState(provider, clientId, action, locator);
-        if (attempted && next === 'retry') setOriginalAnswer(response);
-        else if (next === 'ready') setUnavailable(true);
+        if (next === 'retry') {
+          if (
+            response &&
+            typeof response !== 'string' &&
+            action?.kind === 'question'
+          )
+            setOriginalAnswer(response, action);
+        } else {
+          setOriginalAnswer(undefined);
+          if (next === 'ready') setUnavailable(true);
+        }
       }
       return false;
     } finally {
