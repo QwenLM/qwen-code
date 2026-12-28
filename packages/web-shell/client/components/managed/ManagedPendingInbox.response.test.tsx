@@ -1,0 +1,410 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import { ManagedPendingInbox } from './ManagedPendingInbox';
+import type {
+  ManagedAgentPendingPermissionAction,
+  ManagedAgentProvider,
+} from './managed-agent-provider';
+import { sendManagedResponse } from './managed-response-guard';
+import { inboxTarget } from './managed-inbox-target';
+
+const text = JSON.stringify({
+  toolName: 'write_file',
+  input: { file_path: 'example', content: 'synthetic' },
+});
+const action: ManagedAgentPendingPermissionAction = {
+  sessionId: 'owner',
+  actionId: 'a',
+  functionCallId: 'call',
+  toolName: 'write_file',
+  inputRevision: 1,
+  policyRevision: 'hosted-tool-approval/1',
+  expiresAt: Date.now() + 600000,
+  options: [
+    { id: 'allow', label: 'Allow' },
+    { id: 'deny', label: 'Deny' },
+  ],
+  inboxResponseEligible: true,
+  inputPreview: { text, truncated: false, byteLength: text.length },
+};
+type Actions = NonNullable<ManagedAgentProvider['actions']>;
+const op = { sessionId: 'owner', operationId: 'op' };
+const decided = {
+  ...op,
+  status: 'completed' as const,
+  actionResolution: {
+    actionId: 'a',
+    outcome: 'decided' as const,
+    receiptId: 'r',
+    decisionReceiptId: 'd',
+  },
+};
+const host = document.createElement('div');
+let root: ReturnType<typeof createRoot>;
+function setup() {
+  document.body.append(host);
+  root = createRoot(host);
+  const respond = vi.fn<Actions['respond']>();
+  const confirmResponse = vi.fn<NonNullable<Actions['confirmResponse']>>();
+  const listPending = vi
+    .fn<Actions['listPending']>()
+    .mockImplementation(async () => [structuredClone(action)]);
+  const listSessions = vi.fn(async () => ({
+    sessions: [
+      {
+        sessionId: 'owner',
+        workspace: { workspaceId: 'A' },
+        capabilities: { actions: true },
+      },
+    ],
+  }));
+  const provider = {
+    storageKey: 'test',
+    listSessions,
+    actions: { listPending, respond, confirmResponse },
+  } as unknown as ManagedAgentProvider;
+  const jump = vi.fn();
+  async function render(clientId = 'client') {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <ManagedPendingInbox
+            provider={provider}
+            clientId={clientId}
+            onOpenSession={jump}
+          />
+        </I18nProvider>,
+      ),
+    );
+  }
+  async function open() {
+    await render();
+    await click('[data-web-shell-pending-inbox]');
+    await click('[data-web-shell-managed-pending-open]');
+  }
+  return {
+    open,
+    render,
+    provider,
+    listSessions,
+    listPending,
+    respond,
+    confirmResponse,
+    jump,
+  };
+}
+function button(label: string) {
+  return [...document.querySelectorAll('button')].find((el) =>
+    el.textContent?.includes(label),
+  )!;
+}
+async function click(selector: string) {
+  await act(async () =>
+    document.querySelector<HTMLButtonElement>(selector)!.click(),
+  );
+}
+async function press(label = 'Yes, allow once') {
+  await act(async () => button(label).click());
+}
+afterEach(() => {
+  if (root) act(() => root.unmount());
+  host.remove();
+});
+
+it('leaves unsupported and incomplete input on the jump path', () => {
+  for (const patch of [
+    { inboxResponseEligible: undefined },
+    { inboxResponseEligible: false },
+    { toolName: 'run_shell_command' },
+    { toolName: 'exit_plan_mode' },
+    { sessionId: 'child' },
+    { inputPreview: undefined },
+    { inputPreview: { ...action.inputPreview!, truncated: true } },
+    { inputPreview: { text: '{}', truncated: false, byteLength: 2 } },
+    { options: [{ id: 'allow', label: 'Allow' }] },
+  ])
+    expect(inboxTarget({ ...action, ...patch }, 'owner')).toBeUndefined();
+});
+
+it.each([
+  { sessionId: 'other' },
+  { actionId: 'other' },
+  { functionCallId: 'other' },
+  { inputRevision: 2 },
+  { policyRevision: 'new' },
+  { inboxResponseEligible: false },
+  { expiresAt: Date.now() - 1 },
+  {
+    inputPreview: {
+      ...action.inputPreview!,
+      text: text.replace('example', 'changed'),
+    },
+  },
+])('does not substitute changed targets %j', async (patch) => {
+  const { open, listPending, respond, jump } = setup();
+  await open();
+  listPending.mockResolvedValueOnce([{ ...action, ...patch }]);
+  await press();
+  expect(respond).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain('unavailable');
+  await press('Open session');
+  expect(jump).toHaveBeenCalledWith(
+    expect.objectContaining({ actionSessionId: 'owner', actionId: 'a' }),
+  );
+});
+
+it('rejects an ambiguous detail and does not select the next row', async () => {
+  const { open, listPending, respond } = setup();
+  listPending
+    .mockResolvedValueOnce([action])
+    .mockResolvedValueOnce([action, action]);
+  await open();
+  expect(button('Yes, allow once')).toBeUndefined();
+  expect(respond).not.toHaveBeenCalled();
+});
+
+it('drops a submission recheck after switching clients', async () => {
+  const { open, render, listPending, respond } = setup();
+  await open();
+  const late = Promise.withResolvers<(typeof action)[]>();
+  listPending.mockReturnValueOnce(late.promise);
+  await press();
+  await render('next');
+  await act(async () => late.resolve([action]));
+  expect(respond).not.toHaveBeenCalled();
+});
+
+it('settles the original chat observer once when Inbox checks an admitted response', async () => {
+  const { open, respond, confirmResponse, provider, listSessions } = setup();
+  const onSettlement = vi.fn();
+  respond.mockImplementationOnce(async (_, __, options) => {
+    options.onAccepted?.(op);
+    throw Error('offline');
+  });
+  await expect(
+    sendManagedResponse(provider, action, 'allow', {
+      clientId: 'client',
+      idempotencyKey: 'a:allow',
+      signal: new AbortController().signal,
+      onSettlement,
+    }),
+  ).rejects.toThrow('offline');
+  await open();
+  confirmResponse.mockImplementationOnce(async (_, __, options) => {
+    options.onSettlement?.(decided);
+    options.onSettlement?.(decided);
+  });
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(action.expiresAt + 1);
+  try {
+    await press('Check status');
+  } finally {
+    clock.mockRestore();
+  }
+  expect(onSettlement).toHaveBeenCalledExactlyOnceWith(decided);
+  expect(listSessions).toHaveBeenCalledTimes(2);
+  expect(respond).toHaveBeenCalledTimes(1);
+  expect(confirmResponse).toHaveBeenCalledTimes(1);
+});
+
+it('locks chat while sending, then confirms only the original operation across remounts', async () => {
+  const { open, respond, confirmResponse, listSessions, provider } = setup();
+  const late = Promise.withResolvers<void>();
+  respond.mockImplementation(async (_, __, options) => {
+    options.onAccepted?.(op);
+    await late.promise;
+  });
+  await open();
+  await press();
+  expect(listSessions).toHaveBeenCalledTimes(1);
+  expect(
+    await sendManagedResponse(provider, action, 'deny', {
+      clientId: 'client',
+      idempotencyKey: 'a:deny',
+    }),
+  ).toBe(false);
+  await act(async () => root.render(null));
+  await open();
+  expect(button('Reject').disabled).toBe(true);
+  await act(async () => late.reject(Error('offline')));
+  confirmResponse
+    .mockImplementationOnce(async (_, __, options) =>
+      options.onSettlement?.({
+        ...decided,
+        actionResolution: { ...decided.actionResolution, actionId: 'wrong' },
+      }),
+    )
+    .mockImplementationOnce(async (_, __, options) =>
+      options.onSettlement?.(decided),
+    );
+  await act(async () => {
+    await expect(
+      sendManagedResponse(provider, action, 'allow', {
+        clientId: 'client',
+        idempotencyKey: 'a:allow',
+      }),
+    ).rejects.toThrow('target mismatch');
+  });
+  expect(listSessions).toHaveBeenCalledTimes(2);
+  await press('Check status');
+  expect(listSessions).toHaveBeenCalledTimes(3);
+  expect(respond).toHaveBeenCalledTimes(1);
+  expect(confirmResponse.mock.calls.map(([s, id]) => [s, id])).toEqual([
+    ['owner', 'op'],
+    ['owner', 'op'],
+  ]);
+});
+
+it.each(['action_response_delivery_failed', 'workspace_unavailable'])(
+  'routes terminal failure %s back to the session',
+  async (code) => {
+    const { open, respond, jump } = setup();
+    respond.mockImplementationOnce(async (_, __, options) => {
+      options.onAccepted?.(op);
+      options.onSettlement?.({ ...op, status: 'failed' });
+      throw { code };
+    });
+    await open();
+    await press();
+    expect(button('Try again')).toBeUndefined();
+    expect(button('Yes, allow once')).toBeUndefined();
+    await press('Open session');
+    expect(jump).toHaveBeenCalledTimes(1);
+    expect(respond).toHaveBeenCalledTimes(1);
+  },
+);
+
+it('keeps 403 disabled after closing and reopening', async () => {
+  const { open, respond, provider } = setup();
+  respond.mockRejectedValue({ status: 403 });
+  await open();
+  await press();
+  await press('back');
+  await click('[data-web-shell-managed-pending-open]');
+  expect(button('Reject').disabled).toBe(true);
+  expect(document.body.textContent).toContain('Workspace operator');
+  expect(
+    await sendManagedResponse(provider, action, 'allow', {
+      clientId: 'client',
+      idempotencyKey: 'a:allow',
+    }),
+  ).toBe(false);
+  expect(respond).toHaveBeenCalledTimes(1);
+});
+
+it.each(['forbidden', 'unknown', 'accepted', 'remount'])(
+  'keeps structured answers visible after %s',
+  async (failure) => {
+    const { open, listPending, respond, confirmResponse, listSessions } =
+      setup();
+    const question = {
+      kind: 'question' as const,
+      sessionId: 'owner',
+      actionId: 'a',
+      functionCallId: 'ask',
+      inputRevision: 1,
+      policyRevision: 'hosted-user-question/1',
+      toolName: 'ask_user_question',
+      inboxResponseEligible: true,
+      expiresAt: action.expiresAt,
+      questions: [
+        {
+          id: 'q1',
+          prompt: 'Which color?',
+          multiple: false,
+          required: true,
+          allowText: true,
+          options: [
+            { id: 'q1o1', label: 'Red', description: 'Warm' },
+            { id: 'q1o2', label: 'Blue', description: 'Cool' },
+          ],
+        },
+      ],
+    };
+    listPending.mockResolvedValue([question]);
+    respond
+      .mockImplementationOnce(async (_, __, options) => {
+        if (failure === 'forbidden') throw { status: 403 };
+        if (failure === 'accepted') options.onAccepted?.(op);
+        throw Error('offline');
+      })
+      .mockImplementationOnce(async (_, __, options) => {
+        options.onAccepted?.(op);
+        options.onSettlement?.(decided);
+      });
+    confirmResponse.mockImplementation(async (_, __, options) =>
+      options.onSettlement?.(decided),
+    );
+    await open();
+    await press('Red');
+    expect(respond).not.toHaveBeenCalled();
+    await press('Submit');
+    expect(document.body.textContent).toContain('Which color?');
+    expect(listSessions).toHaveBeenCalledTimes(1);
+    expect(respond.mock.calls[0]?.[1]).toEqual({
+      kind: 'question',
+      answers: [{ questionId: 'q1', optionIds: ['q1o1'] }],
+    });
+    if (failure === 'forbidden') {
+      expect(document.body.textContent).toContain('Workspace operator');
+      expect(button('Submit').disabled).toBe(true);
+      return;
+    }
+    if (failure === 'remount') {
+      await act(async () => root.render(null));
+      await open();
+      await press('Blue');
+      listPending.mockRejectedValueOnce(Error('offline'));
+      await press('Submit');
+      expect(respond).toHaveBeenCalledTimes(1);
+      await press('Submit');
+      expect(respond).toHaveBeenCalledTimes(1);
+      await press('Red');
+      await press('Submit');
+      expect(respond).toHaveBeenCalledTimes(2);
+      expect(respond.mock.calls[1]?.[2].idempotencyKey).toBe(
+        respond.mock.calls[0]?.[2].idempotencyKey,
+      );
+      return;
+    }
+    if (failure === 'unknown') {
+      await press('Try again');
+      expect(respond).toHaveBeenCalledTimes(2);
+      expect(respond.mock.calls[1]?.[2].idempotencyKey).toBe(
+        respond.mock.calls[0]?.[2].idempotencyKey,
+      );
+    } else {
+      await press('Check status');
+      expect(respond).toHaveBeenCalledTimes(1);
+      expect(confirmResponse).toHaveBeenCalledTimes(1);
+    }
+    expect(listSessions).toHaveBeenCalledTimes(2);
+  },
+);
+
+it('only retries an identical unknown decision explicitly', async () => {
+  const { open, respond, listSessions } = setup();
+  respond
+    .mockRejectedValueOnce(Error('offline'))
+    .mockImplementationOnce(async (_, __, options) => {
+      options.onAccepted?.(op);
+      options.onSettlement?.(decided);
+    });
+  await open();
+  await press();
+  expect(listSessions).toHaveBeenCalledTimes(1);
+  expect(button('Reject').disabled).toBe(true);
+  await act(async () => root.render(null));
+  await open();
+  expect(button('Reject').disabled).toBe(true);
+  await press('Try again');
+  expect(
+    respond.mock.calls.map(([a, r, o]) => [a.actionId, r, o.idempotencyKey]),
+  ).toEqual([
+    ['a', 'allow', 'a:allow'],
+    ['a', 'allow', 'a:allow'],
+  ]);
+  expect(listSessions).toHaveBeenCalledTimes(3);
+});

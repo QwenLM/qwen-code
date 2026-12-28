@@ -1,0 +1,274 @@
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
+import { useI18n } from '../../i18n';
+import { AskUserQuestion } from '../messages/AskUserQuestion';
+import { ToolApproval } from '../messages/ToolApproval';
+import { Button } from '../ui/button';
+import {
+  MANAGED_QUESTION_SUBMIT_OPTION_ID,
+  normalizeManagedQuestionAnswers,
+  toManagedQuestionPermissionRequest,
+} from './chat-controller';
+import type {
+  ManagedAgentActionResponse,
+  ManagedAgentPendingAction,
+  ManagedAgentProvider,
+} from './managed-agent-provider';
+import { toManagedPermissionRequest } from './managed-approval';
+import type { ManagedFleetPendingItem } from './managed-fleet-adapter';
+import { readInboxTarget } from './managed-inbox-target';
+import {
+  canonicalQuestionAnswers,
+  exceedsManagedQuestionAnswerLimits,
+  questionResponseKey,
+} from './managed-question-response';
+import {
+  inboxResponseState,
+  sendManagedResponse,
+  subscribeEndedResponses,
+} from './managed-response-guard';
+
+export function ManagedInboxResponse({
+  item,
+  provider,
+  clientId,
+  onBack,
+  onOpen,
+  onComplete,
+}: {
+  item: ManagedFleetPendingItem;
+  provider: ManagedAgentProvider;
+  clientId: string;
+  onBack: () => void;
+  onOpen: () => void;
+  onComplete: () => void;
+}) {
+  const { t } = useI18n();
+  const [action, setAction] = useState<ManagedAgentPendingAction>();
+  const request = useMemo(
+    () =>
+      action?.kind === 'question'
+        ? toManagedQuestionPermissionRequest(action)
+        : action
+          ? toManagedPermissionRequest(action, [])
+          : undefined,
+    [action],
+  );
+  const [answerError, setAnswerError] = useState(false);
+  const [expired, setExpired] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [tooLarge, setTooLarge] = useState(false);
+  const [originalAnswer, setOriginalAnswer] =
+    useState<ManagedAgentActionResponse>();
+  const controller = useRef<AbortController | undefined>(undefined);
+  const sending = useRef(false);
+  const back = useRef<HTMLButtonElement>(null);
+  const locator = item.inboxTarget!;
+  const state = useSyncExternalStore(
+    (listener) => subscribeEndedResponses(provider, listener),
+    () =>
+      action
+        ? inboxResponseState(provider, clientId, action, locator)
+        : 'ready',
+  );
+  useLayoutEffect(() => {
+    back.current?.focus();
+    const current = new AbortController();
+    controller.current = current;
+    const { signal } = current;
+    const delay = item.expiresAt - Date.now();
+    const timer =
+      delay <= 2147483647
+        ? setTimeout(() => setExpired(true), Math.max(0, delay))
+        : undefined;
+    void readInboxTarget(provider, clientId, item, signal).then(
+      (target) => {
+        if (!signal.aborted) {
+          if (target) setAction(target);
+          else setUnavailable(true);
+        }
+      },
+      () => {
+        if (!signal.aborted) setUnavailable(true);
+      },
+    );
+    return () => {
+      current.abort();
+      clearTimeout(timer);
+    };
+  }, [provider, clientId, item]);
+  async function submit(response?: ManagedAgentActionResponse) {
+    const signal = controller.current?.signal;
+    if (!signal || signal.aborted || !action || sending.current || unavailable)
+      return false;
+    sending.current = true;
+    setPending(true);
+    let attempted = false;
+    try {
+      const fresh =
+        response === undefined
+          ? action
+          : await readInboxTarget(provider, clientId, item, signal);
+      if (signal.aborted) return false;
+      if (!fresh || (response !== undefined && fresh.expiresAt <= Date.now())) {
+        setUnavailable(true);
+        return false;
+      }
+      if (inboxResponseState(provider, clientId, fresh, locator) !== state)
+        return false;
+      const idempotencyKey =
+        typeof response === 'string'
+          ? `${fresh.actionId}:${response}`
+          : response && fresh.kind === 'question'
+            ? questionResponseKey(fresh, response.answers)
+            : '';
+      attempted = true;
+      const done = await sendManagedResponse(provider, fresh, response, {
+        clientId,
+        signal,
+        idempotencyKey,
+        inboxTarget: locator,
+      });
+      if (!signal.aborted && done) onComplete();
+      return done;
+    } catch {
+      if (!signal.aborted) {
+        const next = inboxResponseState(provider, clientId, action, locator);
+        if (attempted && next === 'retry') setOriginalAnswer(response);
+        else if (next === 'ready') setUnavailable(true);
+      }
+      return false;
+    } finally {
+      sending.current = false;
+      if (!signal.aborted) setPending(false);
+    }
+  }
+  const question = action?.kind === 'question';
+  const retry =
+    state === 'allow' || state === 'deny'
+      ? state
+      : state === 'retry'
+        ? originalAnswer
+        : undefined;
+  const disabled =
+    pending ||
+    state === 'busy' ||
+    state === 'check' ||
+    state === 'forbidden' ||
+    !!retry;
+  return (
+    <div className="min-w-0 space-y-3 [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap justify-between gap-2">
+        <Button ref={back} variant="outline" onClick={onBack}>
+          {t('common.back')}
+        </Button>
+        <Button variant="secondary" onClick={onOpen}>
+          {t('sources.openSession')}
+        </Button>
+      </div>
+      <p className="text-sm font-medium">
+        {item.workspaceLabel} · {item.sessionTitle} · {item.actionSessionId}
+      </p>
+      {unavailable ||
+      state === 'blocked' ||
+      (expired && state !== 'check' && state !== 'forbidden') ? (
+        <p role="alert">{t('sessionsOverview.fleet.inboxUnavailable')}</p>
+      ) : !action || !request ? (
+        <p role="status">{t('common.loading')}</p>
+      ) : (
+        <>
+          {state === 'forbidden' && (
+            <p role="alert">
+              {t(
+                question
+                  ? 'managed.question.forbidden'
+                  : 'managed.approval.forbidden',
+              )}
+            </p>
+          )}
+          {(pending || state === 'busy') && (
+            <p role="status">{t('common.loading')}</p>
+          )}
+          {state === 'check' && (
+            <Button disabled={pending} onClick={() => void submit()}>
+              {t('session.checkStatus')}
+            </Button>
+          )}
+          {(state === 'retry' || retry) && (
+            <>
+              <p role="alert">
+                {t(
+                  question
+                    ? 'managed.question.failed'
+                    : 'managed.approval.failed',
+                )}
+              </p>
+              {retry && (
+                <Button disabled={pending} onClick={() => void submit(retry)}>
+                  {t('common.retry')}
+                  {typeof retry === 'string' &&
+                    ` · ${t(retry === 'allow' ? 'approval.option.allowOnce' : 'approval.option.rejectOnce')}`}
+                </Button>
+              )}
+            </>
+          )}
+          {answerError && !disabled && !tooLarge && (
+            <p role="alert">{t('askUser.submitFailed')}</p>
+          )}
+          {tooLarge && <p role="alert">{t('managed.question.tooLarge')}</p>}
+          {action.kind === 'question' ? (
+            <AskUserQuestion
+              request={request}
+              keyboardActive={false}
+              customInputLabel={t('managed.question.other')}
+              disabled={disabled}
+              onError={() => setAnswerError(true)}
+              onConfirm={async (id, option, _, answers) => {
+                if (
+                  id !== action.actionId ||
+                  option !== MANAGED_QUESTION_SUBMIT_OPTION_ID ||
+                  !answers
+                )
+                  return false;
+                const normalized = normalizeManagedQuestionAnswers(
+                  action,
+                  answers,
+                );
+                if (
+                  !normalized ||
+                  exceedsManagedQuestionAnswerLimits(normalized)
+                ) {
+                  setTooLarge(true);
+                  return false;
+                }
+                setTooLarge(false);
+                return submit({
+                  kind: 'question',
+                  answers: canonicalQuestionAnswers(action, normalized),
+                });
+              }}
+            />
+          ) : (
+            <ToolApproval
+              request={request}
+              disabled={disabled}
+              showBrowserNotifications={false}
+              keyboardActive={false}
+              escapeDismisses
+              onDismiss={onBack}
+              onConfirm={async (id, option) => {
+                if (id === action.actionId) await submit(option);
+              }}
+            />
+          )}
+        </>
+      )}
+    </div>
+  );
+}

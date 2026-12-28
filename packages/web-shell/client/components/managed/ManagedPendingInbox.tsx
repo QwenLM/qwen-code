@@ -24,6 +24,7 @@ import {
   type ManagedFleetPendingItem,
   type ManagedFleetSnapshot,
 } from './managed-fleet-adapter';
+import { ManagedInboxResponse } from './ManagedInboxResponse';
 import { ManagedFleetPendingQueue } from './ManagedFleetSection';
 
 export function ManagedPendingInbox({
@@ -48,6 +49,24 @@ export function ManagedPendingInbox({
       ? result.snapshot
       : undefined;
   const [revision, setRevision] = useState(0);
+  const [selected, setSelected] = useState<ManagedFleetPendingItem>();
+  const detail =
+    open &&
+    snapshot &&
+    snapshot !== 'failed' &&
+    selected &&
+    snapshot.pendingQueue.includes(selected)
+      ? selected
+      : undefined;
+  function jump(item: ManagedFleetPendingItem) {
+    changeOpen(false);
+    onOpenSession(item);
+  }
+  function refresh() {
+    setSelected(undefined);
+    setResult(undefined);
+    setRevision((value) => value + 1);
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -72,6 +91,7 @@ export function ManagedPendingInbox({
   }, [open, provider, clientId, revision]);
 
   function changeOpen(next: boolean) {
+    setSelected(undefined);
     setOpen(next);
     setResult(undefined);
     setQuery('');
@@ -89,7 +109,7 @@ export function ManagedPendingInbox({
           <span className="truncate">{t('sessionsOverview.fleet.inbox')}</span>
         </Button>
       </DialogTrigger>
-      <DialogContent className="grid-cols-1 sm:max-w-[min(42rem,calc(100%-2rem))]">
+      <DialogContent className="max-h-[90dvh] grid-cols-1 overflow-y-auto sm:max-w-[min(42rem,calc(100%-2rem))]">
         <DialogHeader className="pe-6">
           <DialogTitle>{t('sessionsOverview.fleet.inbox')}</DialogTitle>
           <DialogDescription>
@@ -98,53 +118,66 @@ export function ManagedPendingInbox({
             })}
           </DialogDescription>
         </DialogHeader>
-        <div className="flex items-center gap-2">
-          <Input
-            type="search"
-            aria-label={t('common.search')}
-            placeholder={t('common.search')}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
+        {detail ? (
+          <ManagedInboxResponse
+            item={detail}
+            provider={provider}
+            clientId={clientId}
+            onBack={() => setSelected(undefined)}
+            onOpen={() => jump(detail)}
+            onComplete={refresh}
           />
-          <Button
-            variant="outline"
-            size="icon"
-            aria-label={t('common.refresh')}
-            disabled={!snapshot}
-            onClick={() => {
-              setResult(undefined);
-              setRevision((value) => value + 1);
-            }}
-          >
-            <RefreshCwIcon />
-          </Button>
-        </div>
-        {!snapshot ? (
-          <p role="status">{t('sessionsOverview.fleet.loading')}</p>
-        ) : snapshot === 'failed' ? (
-          <p role="alert">{t('sessionsOverview.fleet.loadFailed')}</p>
         ) : (
           <>
-            {snapshot.truncated && (
-              <p role="status">{t('sessionsOverview.fleet.inboxMore')}</p>
+            <div className="flex items-center gap-2">
+              <Input
+                type="search"
+                aria-label={t('common.search')}
+                placeholder={t('common.search')}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+              <Button
+                variant="outline"
+                size="icon"
+                aria-label={t('common.refresh')}
+                disabled={!snapshot}
+                onClick={refresh}
+              >
+                <RefreshCwIcon />
+              </Button>
+            </div>
+            {!snapshot ? (
+              <p role="status">{t('sessionsOverview.fleet.loading')}</p>
+            ) : snapshot === 'failed' ? (
+              <p role="alert">{t('sessionsOverview.fleet.loadFailed')}</p>
+            ) : (
+              <>
+                {snapshot.truncated && (
+                  <p role="status">{t('sessionsOverview.fleet.inboxMore')}</p>
+                )}
+                {snapshot.partialWarnings.length > 0 && (
+                  <p role="alert">{t('sessionsOverview.fleet.inboxPartial')}</p>
+                )}
+                {snapshot.pendingQueue.length === 0 &&
+                  !snapshot.partialWarnings.includes('actions') && (
+                    <p role="status">
+                      {t('sessionsOverview.fleet.inboxEmpty')}
+                    </p>
+                  )}
+                <ManagedFleetPendingQueue
+                  items={snapshot.pendingQueue}
+                  searchQuery={query}
+                  statusFilter="all"
+                  noMatches={<p role="status">{t('common.noResults')}</p>}
+                  onOpenAction={(item) =>
+                    item.inboxTarget && item.expiresAt > Date.now()
+                      ? setSelected(item)
+                      : jump(item)
+                  }
+                />
+              </>
             )}
-            {snapshot.partialWarnings.length > 0 && (
-              <p role="alert">{t('sessionsOverview.fleet.inboxPartial')}</p>
-            )}
-            {snapshot.pendingQueue.length === 0 &&
-              !snapshot.partialWarnings.includes('actions') && (
-                <p role="status">{t('sessionsOverview.fleet.inboxEmpty')}</p>
-              )}
-            <ManagedFleetPendingQueue
-              items={snapshot.pendingQueue}
-              searchQuery={query}
-              statusFilter="all"
-              noMatches={<p role="status">{t('common.noResults')}</p>}
-              onOpenAction={(item) => {
-                changeOpen(false);
-                onOpenSession(item);
-              }}
-            />
           </>
         )}
       </DialogContent>

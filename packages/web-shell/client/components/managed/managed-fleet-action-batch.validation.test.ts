@@ -47,6 +47,48 @@ function setup(...responses: unknown[]) {
   return { provider, calls, batch: provider.actions!.listPendingBatch! };
 }
 
+it('removes eligibility on duplicate targets across Java pages', async () => {
+  const eligible = { ...action, inboxResponseEligible: true };
+  const { provider } = setup(
+    { data: [eligible], hasMore: true, nextCursor: 'next' },
+    { data: [eligible], hasMore: false },
+  );
+  expect(await provider.actions!.listPending('a', request)).toMatchObject([
+    { actionId: 'approve', inboxResponseEligible: false },
+  ]);
+});
+
+it.each([true, false, undefined, 'true'])(
+  'projects only boolean Inbox eligibility (%s)',
+  async (flag) => {
+    const data = [
+      { ...action, inboxResponseEligible: flag },
+      {
+        ...action,
+        actionId: 'ask',
+        kind: 'question',
+        questions: [question],
+        inboxResponseEligible: flag,
+      },
+    ];
+    const result = { ...page, data };
+    const { provider, batch } = setup(result, {
+      results: [
+        { ...a, page: result },
+        { ...b, page: { data: [], hasMore: false } },
+      ],
+    });
+    const single = await provider.actions!.listPending('a', request);
+    const grouped = await batch([a, b], request);
+    const expected = typeof flag === 'boolean' ? flag : undefined;
+    expect(single.map((item) => item.inboxResponseEligible)).toEqual([
+      expected,
+      expected,
+    ]);
+    expect(grouped.get('a')).toEqual(single);
+  },
+);
+
 it.each([
   ['blank toolName', { ...action, toolName: ' ' }],
   [
