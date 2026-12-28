@@ -67,7 +67,7 @@ Valid synchronous IDs mean `stored`; a V3 accepted event means `accepted`, not c
 
 Reuse the direct external-context adapter, MCP and confirmation code. Bundle self-contained `dist/mem0/main.js` and `dist/mem0/write-confirmation.js`, without another npm dependency or publication. npm and standalone packaging reject missing runtime files and include the `mem0` directory.
 
-Administrators can build the [generic dialect Extension](../../integrations/external-context-mem0/README.md) from source. Its package and extension manifest follow the Qwen Code release version. The workspace is private, so the release workflow skips npm publication and registry lookups for it. This supersedes the [standalone publication plan](external-context-mem0-extension.md#packaging-and-service-ownership).
+Administrators can build the [generic dialect Extension](external-context-mem0-extension.md#packaging-and-service-ownership) from source. Its package and extension manifest follow the Qwen Code release version. The workspace is private, so the release workflow skips npm publication and registry lookups for it.
 
 ## Validation and acceptance
 
