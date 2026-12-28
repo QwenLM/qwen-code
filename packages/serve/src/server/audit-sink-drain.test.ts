@@ -38,12 +38,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       if (!state.stalledMkdir) return actual.mkdir(...args);
       state.onMkdir?.();
       return new Promise<void>((resolve, reject) => {
-        state.releaseMkdir = () => {
+        state.releaseMkdir = () =>
           actual.mkdir(...args).then(
             () => resolve(),
             (error) => reject(error),
           );
-        };
       });
     },
   };
