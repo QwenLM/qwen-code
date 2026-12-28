@@ -1,0 +1,618 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { randomUUID } from 'node:crypto';
+import type {
+  RequestPermissionRequest,
+  SessionNotification,
+} from '@agentclientprotocol/sdk';
+import {
+  CHILD_NOTIFICATIONS,
+  START_TURN_METHOD,
+} from '@qwen-code/acp-protocol/child/methods.js';
+import { normalizeSessionId } from './session-id.js';
+
+export type BackgroundTaskKind =
+  | 'agent'
+  | 'monitor'
+  | 'shell'
+  | 'workflow'
+  | 'video'
+  | 'peer';
+
+export interface BackgroundTurnMetadata {
+  readonly turnId: string;
+  readonly taskId: string;
+  readonly kind: BackgroundTaskKind;
+  readonly startedAt: number;
+  readonly toolUseId?: string;
+  readonly sourceTurnId?: string;
+  readonly label?: string;
+}
+
+export interface TurnLifecycleThreadEvent {
+  kind: string;
+  commandUuid?: string;
+  state?: string;
+  message?: unknown;
+}
+
+export interface TurnLifecycleHost {
+  isDaemonChild(): boolean;
+  isForegroundPrompt(sessionId: string, commandUuid?: string): boolean;
+  extMethod?: (
+    method: string,
+    params: Record<string, unknown>,
+  ) => Promise<Record<string, unknown>>;
+  extNotification?: (
+    method: string,
+    params: Record<string, unknown>,
+  ) => Promise<void>;
+  interruptTurn?(sessionId: string): Promise<void>;
+  flushSessionUpdates?(sessionId: string): Promise<void>;
+  now?: () => number;
+  admissionTimeoutMs?: number;
+}
+
+interface BackgroundTurnState {
+  readonly kind: 'background_notification';
+  readonly sessionId: string;
+  readonly commandUuid: string;
+  readonly turn: BackgroundTurnMetadata;
+  readonly admission: Promise<boolean>;
+  admitted: boolean;
+  rejected: boolean;
+  settled: boolean;
+}
+
+interface GoalTurnState {
+  readonly kind: 'goal';
+  readonly sessionId: string;
+  readonly commandUuid: string;
+  readonly turnId: string;
+  readonly admission: Promise<void>;
+  settled: boolean;
+}
+
+type AutomaticTurnState = BackgroundTurnState | GoalTurnState;
+
+interface ParsedTaskNotification {
+  readonly taskId: string;
+  readonly agentId?: string;
+  readonly toolUseId?: string;
+  readonly summary?: string;
+}
+
+const DEFAULT_ADMISSION_TIMEOUT_MS = 5_000;
+const MAX_ID_CHARS = 256;
+const MAX_OPTIONAL_META_CHARS = 4_096;
+
+/**
+ * Coordinates ACP turn lifecycle signals (`_qwencode/start_turn` outbound
+ * admission requests/notifications and `_qwencode/end_turn` notifications) for
+ * non-foreground turns without interfering with foreground `session/prompt`
+ * RPC settlement.
+ */
+export class TurnLifecycleController {
+  private readonly activeTurns = new Map<string, AutomaticTurnState>();
+  private readonly lastCompletedRpcPromptId = new Map<string, string>();
+  private disposed = false;
+
+  constructor(private readonly host: TurnLifecycleHost) {}
+
+  recordForegroundPrompt(sessionId: string, promptId: string): void {
+    if (!promptId) return;
+    this.lastCompletedRpcPromptId.set(
+      normalizeSessionId(sessionId),
+      promptId.slice(0, MAX_OPTIONAL_META_CHARS),
+    );
+  }
+
+  recordCompletedPrompt(sessionId: string, promptId: string): void {
+    this.recordForegroundPrompt(sessionId, promptId);
+  }
+
+  onThreadEvent(sessionId: string, event: TurnLifecycleThreadEvent): void {
+    if (this.disposed) return;
+    const key = normalizeSessionId(sessionId);
+
+    if (
+      event.kind === 'commandLifecycle' &&
+      typeof event.commandUuid === 'string' &&
+      event.commandUuid.length > 0
+    ) {
+      if (
+        event.state === 'completed' ||
+        event.state === 'cancelled' ||
+        event.state === 'discarded'
+      ) {
+        const active = this.activeTurns.get(key);
+        if (active && active.commandUuid === event.commandUuid) {
+          this.settleTurn(
+            key,
+            active,
+            event.state === 'completed' ? 'end_turn' : 'cancelled',
+          );
+        }
+      }
+      return;
+    }
+
+    if (event.kind === 'messageReplay') {
+      const inbound = event.message as
+        | {
+            isSynthetic?: boolean;
+            isMeta?: boolean;
+            commandMode?: string;
+            origin?: { kind?: string; taskType?: string };
+            message?: { content?: unknown };
+          }
+        | undefined;
+      if (inbound?.isSynthetic !== true) return;
+      const commandUuid =
+        typeof event.commandUuid === 'string' && event.commandUuid.length > 0
+          ? event.commandUuid
+          : randomUUID();
+      if (this.host.isForegroundPrompt(sessionId, commandUuid)) return;
+
+      const text = extractInboundText(inbound.message?.content);
+      const parsedXml = text ? parseTaskNotificationXml(text) : undefined;
+      const isBackgroundNotification =
+        inbound.commandMode === 'task-notification' ||
+        inbound.origin?.kind === 'task-notification' ||
+        inbound.origin?.kind === 'peer' ||
+        parsedXml !== undefined;
+
+      if (isBackgroundNotification) {
+        this.startBackgroundTurn(
+          sessionId,
+          key,
+          commandUuid,
+          inbound.origin,
+          parsedXml,
+        );
+      } else if (inbound.commandMode === 'prompt' && inbound.isMeta === true) {
+        this.startGoalTurn(sessionId, key, commandUuid);
+      }
+      return;
+    }
+
+    if (event.kind === 'threadMessage') {
+      const message = event.message as
+        | {
+            type?: string;
+            subtype?: string;
+            stop_reason?: string;
+            is_error?: boolean;
+          }
+        | undefined;
+      if (message?.type === 'result') {
+        const active = this.activeTurns.get(key);
+        if (active) {
+          this.settleTurn(key, active, mapResultStopReason(message));
+        }
+      }
+      return;
+    }
+
+    if (event.kind === 'turnFailed') {
+      const active = this.activeTurns.get(key);
+      if (active) {
+        this.settleTurn(key, active, 'cancelled');
+      }
+    }
+  }
+
+  onCancel(sessionId: string): void {
+    const key = normalizeSessionId(sessionId);
+    const active = this.activeTurns.get(key);
+    if (active) {
+      this.settleTurn(key, active, 'cancelled');
+    }
+  }
+
+  getOutboundGate(sessionId: string): Promise<void> | undefined {
+    const active = this.activeTurns.get(normalizeSessionId(sessionId));
+    if (!active) return undefined;
+    return active.admission.then(
+      () => undefined,
+      () => undefined,
+    );
+  }
+
+  async waitForOutboundGate(sessionId: string): Promise<void> {
+    await this.getOutboundGate(sessionId);
+  }
+
+  shouldSuppressOutboundUpdate(
+    sessionId: string,
+    updateKind?: SessionNotification['update']['sessionUpdate'],
+  ): boolean {
+    if (updateKind !== undefined && !isTurnScopedSessionUpdate(updateKind)) {
+      return false;
+    }
+    const active = this.activeTurns.get(normalizeSessionId(sessionId));
+    return (
+      active?.kind === 'background_notification' && active.rejected === true
+    );
+  }
+
+  decorateOutboundUpdate(
+    notification: SessionNotification,
+  ): SessionNotification {
+    if (!isTurnScopedSessionUpdate(notification.update.sessionUpdate)) {
+      return notification;
+    }
+    const active = this.activeTurns.get(
+      normalizeSessionId(notification.sessionId),
+    );
+    if (
+      !active ||
+      active.kind !== 'background_notification' ||
+      !active.admitted ||
+      this.host.isForegroundPrompt(notification.sessionId)
+    ) {
+      return notification;
+    }
+    const update = notification.update as Record<string, unknown>;
+    const existingMeta = isRecord(update['_meta'])
+      ? update['_meta']
+      : undefined;
+    if (
+      existingMeta?.['backgroundTurn'] !== undefined ||
+      existingMeta?.['source'] === 'background_task_completed'
+    ) {
+      return notification;
+    }
+    return {
+      ...notification,
+      update: {
+        ...notification.update,
+        _meta: {
+          ...existingMeta,
+          backgroundTurn: active.turn,
+        },
+      },
+    };
+  }
+
+  decorateOutboundPermission(
+    params: RequestPermissionRequest,
+  ): RequestPermissionRequest {
+    const active = this.activeTurns.get(normalizeSessionId(params.sessionId));
+    if (!active || this.host.isForegroundPrompt(params.sessionId)) {
+      return params;
+    }
+    const existingMeta = isRecord(params._meta) ? params._meta : undefined;
+    if (active.kind === 'background_notification') {
+      if (!active.admitted || existingMeta?.['backgroundTurn'] !== undefined) {
+        return params;
+      }
+      return {
+        ...params,
+        _meta: {
+          ...existingMeta,
+          backgroundTurn: active.turn,
+        },
+      };
+    }
+    if (existingMeta?.['goalTurnId'] !== undefined) {
+      return params;
+    }
+    return {
+      ...params,
+      _meta: {
+        ...existingMeta,
+        goalTurnId: active.turnId,
+      },
+    };
+  }
+
+  isActiveTurnCommand(sessionId: string, commandUuid: string): boolean {
+    const active = this.activeTurns.get(normalizeSessionId(sessionId));
+    return active !== undefined && active.commandUuid === commandUuid;
+  }
+
+  clearSession(sessionId: string): void {
+    const key = normalizeSessionId(sessionId);
+    const active = this.activeTurns.get(key);
+    if (active) {
+      this.settleTurn(key, active, 'cancelled', { skipFlush: true });
+    }
+    this.lastCompletedRpcPromptId.delete(key);
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const [key, active] of [...this.activeTurns.entries()]) {
+      this.settleTurn(key, active, 'cancelled', { skipFlush: true });
+    }
+    this.activeTurns.clear();
+    this.lastCompletedRpcPromptId.clear();
+  }
+
+  private startBackgroundTurn(
+    sessionId: string,
+    key: string,
+    commandUuid: string,
+    origin: { kind?: string; taskType?: string } | undefined,
+    parsed: ParsedTaskNotification | undefined,
+  ): void {
+    const existing = this.activeTurns.get(key);
+    if (existing && !existing.settled) {
+      this.settleTurn(key, existing, 'cancelled', { skipFlush: true });
+    }
+
+    const turnId = commandUuid.slice(0, MAX_ID_CHARS);
+    const taskId = (parsed?.taskId || turnId).slice(0, MAX_ID_CHARS);
+    const afterPromptId = this.lastCompletedRpcPromptId.get(key);
+    const turn: BackgroundTurnMetadata = {
+      turnId,
+      taskId,
+      kind: inferBackgroundTaskKind(origin, parsed),
+      startedAt: (this.host.now ?? Date.now)(),
+      ...(parsed?.toolUseId
+        ? { toolUseId: parsed.toolUseId.slice(0, MAX_OPTIONAL_META_CHARS) }
+        : {}),
+      ...(afterPromptId ? { sourceTurnId: afterPromptId } : {}),
+      ...(parsed?.summary
+        ? { label: parsed.summary.slice(0, MAX_OPTIONAL_META_CHARS) }
+        : {}),
+    };
+
+    const state: BackgroundTurnState = {
+      kind: 'background_notification',
+      sessionId,
+      commandUuid,
+      turn,
+      admission: Promise.resolve(true),
+      admitted: false,
+      rejected: false,
+      settled: false,
+    };
+
+    if (
+      this.host.isDaemonChild() &&
+      typeof this.host.extMethod === 'function'
+    ) {
+      const extMethod = this.host.extMethod;
+      const timeoutMs =
+        this.host.admissionTimeoutMs ?? DEFAULT_ADMISSION_TIMEOUT_MS;
+      const requestPayload: Record<string, unknown> = {
+        sessionId,
+        source: 'background_notification',
+        ...turn,
+        ...(afterPromptId ? { afterPromptId } : {}),
+      };
+
+      const admissionPromise = (async (): Promise<boolean> => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const response = await Promise.race([
+            extMethod(START_TURN_METHOD, requestPayload),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(
+                () => reject(new Error('Background turn admission timed out')),
+                timeoutMs,
+              );
+              timer.unref?.();
+            }),
+          ]);
+          if (this.disposed) {
+            state.rejected = true;
+            state.admitted = false;
+            return false;
+          }
+          if (response?.['accepted'] === false) {
+            state.rejected = true;
+            state.admitted = false;
+            void this.host.interruptTurn?.(sessionId).catch(() => {});
+            return false;
+          }
+          state.admitted = true;
+          return true;
+        } catch (error) {
+          if (this.disposed) {
+            state.rejected = true;
+            state.admitted = false;
+            return false;
+          }
+          const code =
+            typeof error === 'object' && error !== null && 'code' in error
+              ? (error as { code?: unknown }).code
+              : undefined;
+          if (code === -32601) {
+            state.admitted = false;
+            state.rejected = false;
+            return true;
+          }
+          state.rejected = true;
+          state.admitted = false;
+          void this.host.interruptTurn?.(sessionId).catch(() => {});
+          return false;
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+      })();
+      (state as { admission: Promise<boolean> }).admission = admissionPromise;
+    }
+
+    this.activeTurns.set(key, state);
+  }
+
+  private startGoalTurn(
+    sessionId: string,
+    key: string,
+    commandUuid: string,
+  ): void {
+    const existing = this.activeTurns.get(key);
+    if (existing && !existing.settled) {
+      this.settleTurn(key, existing, 'cancelled', { skipFlush: true });
+    }
+
+    const turnId = commandUuid.slice(0, MAX_ID_CHARS);
+    const admission =
+      this.host.isDaemonChild() &&
+      typeof this.host.extNotification === 'function'
+        ? this.host
+            .extNotification(START_TURN_METHOD, {
+              sessionId,
+              source: 'goal',
+              turnId,
+            })
+            .catch(() => {})
+        : Promise.resolve();
+
+    this.activeTurns.set(key, {
+      kind: 'goal',
+      sessionId,
+      commandUuid,
+      turnId,
+      admission,
+      settled: false,
+    });
+  }
+
+  private settleTurn(
+    key: string,
+    turn: AutomaticTurnState,
+    reason: string,
+    options: { skipFlush?: boolean } = {},
+  ): void {
+    if (turn.settled) return;
+    turn.settled = true;
+
+    void (async () => {
+      try {
+        await turn.admission.catch(() => false);
+        if (!options.skipFlush && this.host.flushSessionUpdates) {
+          await this.host.flushSessionUpdates(turn.sessionId).catch(() => {});
+        }
+      } finally {
+        if (this.activeTurns.get(key) === turn) {
+          this.activeTurns.delete(key);
+        }
+      }
+
+      if (typeof this.host.extNotification !== 'function') return;
+      if (turn.kind === 'background_notification') {
+        if (turn.rejected) return;
+        await this.host.extNotification(CHILD_NOTIFICATIONS.endTurn, {
+          sessionId: turn.sessionId,
+          reason,
+          source: 'background_notification',
+          ...(turn.admitted ? { turnId: turn.turn.turnId } : {}),
+        });
+        return;
+      }
+
+      await this.host.extNotification(CHILD_NOTIFICATIONS.endTurn, {
+        sessionId: turn.sessionId,
+        reason,
+        source: 'goal',
+        turnId: turn.turnId,
+        promptId: turn.turnId,
+      });
+    })().catch(() => {});
+  }
+}
+
+function mapResultStopReason(result: {
+  subtype?: string;
+  stop_reason?: string;
+  is_error?: boolean;
+}): string {
+  if (result.stop_reason === 'refusal') return 'refusal';
+  if (result.subtype === 'error_max_turns') return 'max_turn_requests';
+  if (result.is_error === true || result.subtype === 'error_during_execution') {
+    return 'cancelled';
+  }
+  return 'end_turn';
+}
+
+function inferBackgroundTaskKind(
+  origin: { kind?: string; taskType?: string } | undefined,
+  parsed: ParsedTaskNotification | undefined,
+): BackgroundTaskKind {
+  if (origin?.kind === 'peer') return 'peer';
+  if (origin?.taskType === 'local_bash') return 'shell';
+  if (origin?.taskType === 'local_agent' || parsed?.agentId) return 'agent';
+  if (
+    origin?.taskType === 'monitor' ||
+    parsed?.summary?.startsWith('Monitor ')
+  ) {
+    return 'monitor';
+  }
+  if (origin?.taskType === 'workflow') return 'workflow';
+  if (parsed?.summary?.startsWith('Background command ')) return 'shell';
+  return 'agent';
+}
+
+function extractInboundText(content: unknown): string | undefined {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return undefined;
+  const parts: string[] = [];
+  for (const block of content) {
+    if (
+      isRecord(block) &&
+      block['type'] === 'text' &&
+      typeof block['text'] === 'string'
+    ) {
+      parts.push(block['text']);
+    }
+  }
+  return parts.length > 0 ? parts.join('\n') : undefined;
+}
+
+function isTurnScopedSessionUpdate(
+  kind: SessionNotification['update']['sessionUpdate'],
+): boolean {
+  return (
+    kind === 'agent_message_chunk' ||
+    kind === 'agent_thought_chunk' ||
+    kind === 'user_message_chunk' ||
+    kind === 'tool_call' ||
+    kind === 'tool_call_update' ||
+    kind === 'plan'
+  );
+}
+
+function parseTaskNotificationXml(
+  input: string,
+): ParsedTaskNotification | undefined {
+  const start = input.indexOf('<task-notification>');
+  if (start === -1) return undefined;
+  const end = input.indexOf('</task-notification>', start);
+  if (end === -1) return undefined;
+  const body = input.slice(start, end);
+  const readTag = (tag: string): string | undefined => {
+    const match = body.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`));
+    const value = match?.[1]?.trim();
+    return value ? unescapeXml(value) : undefined;
+  };
+  const taskId = readTag('task-id');
+  if (!taskId) return undefined;
+  return {
+    taskId,
+    agentId: readTag('agent-id'),
+    toolUseId: readTag('tool-use-id'),
+    summary: readTag('summary'),
+  };
+}
+
+function unescapeXml(value: string): string {
+  return value
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&apos;', "'")
+    .replaceAll('&amp;', '&');
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}

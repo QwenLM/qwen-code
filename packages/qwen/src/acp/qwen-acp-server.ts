@@ -8,6 +8,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { access } from 'node:fs/promises';
 import {
   RequestError,
+  type CancelNotification,
   type ForkSessionRequest,
   type ForkSessionResponse,
   type InitializeRequest,
@@ -138,11 +139,14 @@ import {
 import { createWorkspaceRefreshHandlers } from './ext/workspace-refresh-control.js';
 import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
 import { createWorkspaceStatusHandlers } from './ext/workspace-status.js';
+import { PermissionCancellationTracker } from './permission-cancellation.js';
+import { RetryStatusTracker } from './retry-status.js';
 import {
   normalizeSessionId,
   parseRequestedSessionId,
   sessionIdConflict,
 } from './session-id.js';
+import { TurnLifecycleController } from './turn-lifecycle.js';
 import type { UpdateMetaTracker } from './update-meta.js';
 
 type ThreadUserMessage = Parameters<
@@ -202,6 +206,9 @@ export class QwenAcpServer extends AcpServer {
   private readonly sessionRewind: SessionRewindController;
   private readonly sessionGoal: SessionGoalController;
   private readonly sessionSideActions: SessionSideActionsController;
+  private readonly turnLifecycle: TurnLifecycleController;
+  private readonly retryStatus: RetryStatusTracker;
+  private readonly permissionCancellation: PermissionCancellationTracker;
   private readonly extHandlers: ReadonlyMap<string, ExtHandler>;
   private readonly onSessionTitleChanged: (payload: {
     sessionId: string;
@@ -305,10 +312,95 @@ export class QwenAcpServer extends AcpServer {
         }
       }
     });
+    this.turnLifecycle = new TurnLifecycleController({
+      isDaemonChild: () => this.isDaemonChild(),
+      isForegroundPrompt: (sessionId, commandUuid) => {
+        const active = this.activePrompts.get(normalizeSessionId(sessionId));
+        if (!active || active.size === 0) return false;
+        if (!commandUuid) return true;
+        for (const record of active) {
+          if (record.promptId === commandUuid) return true;
+        }
+        return false;
+      },
+      extMethod:
+        typeof params.connection.extMethod === 'function'
+          ? (method, payload) => params.connection.extMethod(method, payload)
+          : undefined,
+      extNotification:
+        typeof params.connection.extNotification === 'function'
+          ? (method, payload) =>
+              params.connection.extNotification(method, payload)
+          : undefined,
+      interruptTurn: async (sessionId) => {
+        if (!this.manager.isLive(sessionId)) return;
+        await this.manager.interrupt(
+          this.getCallContext(sessionId),
+          sessionId,
+          { cancelQueued: false },
+        );
+      },
+      flushSessionUpdates: async (sessionId) => {
+        const state = this.getSessionState(sessionId);
+        if (!state) return;
+        await state.eventChain?.catch(() => {});
+        await state.updateChain?.catch(() => {});
+      },
+    });
+    const isPrimaryTurnCommand = (
+      sessionId: string,
+      commandUuid?: string,
+    ): boolean => {
+      if (!commandUuid) return true;
+      const key = normalizeSessionId(sessionId);
+      if (this.turnLifecycle.isActiveTurnCommand(sessionId, commandUuid)) {
+        return true;
+      }
+      const executing = this.executingPromptIds.get(key);
+      if (executing !== undefined) {
+        return executing === commandUuid;
+      }
+      return true;
+    };
+    this.retryStatus = new RetryStatusTracker({
+      isDaemonChild: () => this.isDaemonChild(),
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      isTurnCommand: isPrimaryTurnCommand,
+      extNotification:
+        typeof params.connection.extNotification === 'function'
+          ? (method, payload) =>
+              params.connection.extNotification(method, payload)
+          : undefined,
+    });
+    this.permissionCancellation = new PermissionCancellationTracker({
+      isDaemonChild: () => this.isDaemonChild(),
+      isTurnCommand: isPrimaryTurnCommand,
+      extNotification:
+        typeof params.connection.extNotification === 'function'
+          ? (method, payload) =>
+              params.connection.extNotification(method, payload)
+          : undefined,
+    });
     options.updateMeta?.setMessageReader(
       (sessionId) =>
         this.manager.get?.(sessionId)?.peekQueryRunner()?.getMessages() ?? [],
     );
+    options.updateMeta?.setOutboundHooks({
+      getOutboundGate: (sessionId) =>
+        this.turnLifecycle.getOutboundGate(sessionId),
+      beforeOutbound: (sessionId) =>
+        this.turnLifecycle.waitForOutboundGate(sessionId),
+      shouldSuppressUpdate: (sessionId, updateKind) =>
+        this.turnLifecycle.shouldSuppressOutboundUpdate(sessionId, updateKind),
+      decorateUpdate: (notification) =>
+        this.turnLifecycle.decorateOutboundUpdate(notification),
+      observeUpdate: (notification) =>
+        this.permissionCancellation.observeOutboundUpdate(notification),
+      preparePermission: (request) =>
+        this.permissionCancellation.prepareRequest(
+          this.turnLifecycle.decorateOutboundPermission(request),
+        ),
+    });
     if (this.isDaemonChild()) {
       options.updateMeta?.setDaemonModeVocabulary(true);
       options.updateMeta?.setConfigReader((sessionId) =>
@@ -1272,6 +1364,9 @@ export class QwenAcpServer extends AcpServer {
     };
     const active = this.activePromptsFor(sessionId);
     active.add(record);
+    if (promptId) {
+      this.turnLifecycle.recordForegroundPrompt(sessionId, promptId);
+    }
     const renameToken = isExplicitRenamePrompt(record.promptText)
       ? Symbol()
       : undefined;
@@ -1286,6 +1381,7 @@ export class QwenAcpServer extends AcpServer {
       const response = await super.prompt(forwardedParams);
       const effectivePromptId = promptId ?? response.userMessageId ?? undefined;
       if (effectivePromptId) {
+        this.turnLifecycle.recordCompletedPrompt(sessionId, effectivePromptId);
         const promptSlice = truncateTurnText(record.promptText);
         const resultSlice = truncateTurnText(record.resultText);
         const state =
@@ -1356,6 +1452,7 @@ export class QwenAcpServer extends AcpServer {
       }
       throw error;
     } finally {
+      this.retryStatus.clear(sessionId);
       if (
         renameToken &&
         this.titleSources.get(sessionId)?.token === renameToken
@@ -1365,6 +1462,16 @@ export class QwenAcpServer extends AcpServer {
       active.delete(record);
       if (active.size === 0) this.activePrompts.delete(sessionId);
       resolveSettled();
+    }
+  }
+
+  override async cancel(params: CancelNotification): Promise<void> {
+    this.permissionCancellation.cancelSession(params.sessionId);
+    try {
+      await super.cancel(params);
+    } finally {
+      this.retryStatus.clear(params.sessionId);
+      this.turnLifecycle.onCancel(params.sessionId);
     }
   }
 
@@ -1530,6 +1637,9 @@ export class QwenAcpServer extends AcpServer {
     const sessionKey = normalizeSessionId(sessionId);
     this.options.midTurn?.onThreadEvent(sessionId, event);
     this.options.updateMeta?.onThreadEvent(sessionId, event);
+    this.turnLifecycle.onThreadEvent(sessionId, event);
+    this.retryStatus.onThreadEvent(sessionId, event);
+    this.permissionCancellation.onThreadEvent(sessionId, event);
     this.sessionStats.onThreadEvent(sessionId, event);
     if (this.sessionGoal.onThreadEvent(sessionId, event)) {
       if (
@@ -1700,6 +1810,8 @@ export class QwenAcpServer extends AcpServer {
     | {
         readonly active?: boolean;
         readonly disposed?: boolean;
+        readonly eventChain?: Promise<void>;
+        readonly updateChain?: Promise<void>;
         readonly host: { sendAvailableCommands(): Promise<void> };
       }
     | undefined {
@@ -1710,6 +1822,8 @@ export class QwenAcpServer extends AcpServer {
           {
             readonly active?: boolean;
             readonly disposed?: boolean;
+            readonly eventChain?: Promise<void>;
+            readonly updateChain?: Promise<void>;
             readonly host: { sendAvailableCommands(): Promise<void> };
           }
         >;
@@ -1829,6 +1943,9 @@ export class QwenAcpServer extends AcpServer {
     this.activePrompts.delete(key);
     this.executingPromptIds.delete(key);
     this.turnLedger.clearSession(key);
+    this.turnLifecycle.clearSession(sessionId);
+    this.retryStatus.clearSession(sessionId);
+    this.permissionCancellation.cancelSession(sessionId);
     this.sessionStats.clearSession(key);
     this.sessionTasks.cleanupSession(key);
     this.runtimeMcp.cleanupSession(key);
@@ -1857,6 +1974,9 @@ export class QwenAcpServer extends AcpServer {
       CoreEvent.HookDiagnosticsChanged,
       this.onHookDiagnosticsChanged,
     );
+    this.turnLifecycle.dispose();
+    this.retryStatus.dispose();
+    this.permissionCancellation.cancelAll();
     this.sessionSideActions.dispose();
     this.options.updateMeta?.dispose();
   }
