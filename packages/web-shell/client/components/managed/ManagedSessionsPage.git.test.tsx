@@ -226,3 +226,141 @@ it.each(cases)(
     }
   },
 );
+
+it('keeps an open dialog and its in-flight read across unchanged focus revalidation, then revokes on denial', async () => {
+  stubMatchMedia(true);
+  const slot = document.body.appendChild(document.createElement('div'));
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  const workspace = {
+    workspaceId: 'ws',
+    displayName: 'Project',
+    state: 'active',
+    defaultCwdRelative: 'src',
+    canCreateSession: true,
+  };
+  let signal: AbortSignal | undefined;
+  let finishRead!: () => void;
+  const read = vi.fn().mockImplementation(
+    (_request: unknown, nextSignal: AbortSignal) =>
+      new Promise((resolve, reject) => {
+        signal = nextSignal;
+        finishRead = () =>
+          resolve({
+            operation: 'status',
+            data: { v: 2, available: true, filesCount: 0, files: [] },
+          });
+        nextSignal.addEventListener('abort', () =>
+          reject(new DOMException('aborted', 'AbortError')),
+        );
+      }),
+  );
+  const first = Promise.resolve({ gitInspect: false });
+  const pendingRecheck = Promise.withResolvers<{ gitInspect: boolean }>();
+  const capabilities = vi
+    .fn()
+    .mockReturnValueOnce(first)
+    .mockReturnValueOnce(pendingRecheck.promise)
+    .mockRejectedValueOnce(new Error('revoked'));
+  const providerBase = (): ManagedAgentProvider => ({
+    storageKey: 'git-focus',
+    canCancel: false,
+    workspaceBinding: {
+      agentId: 'agent',
+      list: vi.fn().mockResolvedValue({
+        data: [workspace],
+        defaultWorkspace: workspace,
+        supported: true,
+      }),
+      get: vi.fn(),
+      createEmpty: vi.fn(),
+    },
+    listSessions: vi.fn().mockResolvedValue({ sessions: [] }),
+    getSession: vi.fn(),
+    getTranscript: vi.fn(),
+    subscribeEvents: vi.fn().mockImplementation(emptyManagedEventStream),
+    createSession: vi.fn(),
+    submitPrompt: vi.fn(),
+    cancel: vi.fn(),
+    queryCancelOperation: vi.fn(),
+  });
+  async function press(el: HTMLElement) {
+    await act(async () => {
+      el.focus();
+      el.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+  }
+  try {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId={undefined}
+            onSelectSession={vi.fn()}
+            navigationTarget={slot}
+            managedAgentProvider={
+              {
+                ...providerBase(),
+                workspaceGit: undefined,
+                gitDiscovery: { capabilities, readWorkspaceGit: read },
+              } as ManagedAgentProvider
+            }
+          />
+        </I18nProvider>,
+      ),
+    );
+    let slotButton = slot.querySelector<HTMLButtonElement>(
+      '[aria-label="Git: Project"]',
+    );
+    for (let attempt = 0; !slotButton && attempt < 20; attempt++) {
+      await act(async () => new Promise((done) => setTimeout(done, 25)));
+      slotButton = slot.querySelector<HTMLButtonElement>(
+        '[aria-label="Git: Project"]',
+      );
+    }
+    expect(slotButton).not.toBeNull();
+    await press(slotButton!);
+    const item = Array.from(
+      document.querySelectorAll<HTMLElement>('[role=menuitem]'),
+    ).find((el) => el.textContent === 'Git')!;
+    await press(item);
+    const openedDialog = document.querySelector('[role=dialog]');
+    expect(openedDialog).not.toBeNull();
+    expect(signal?.aborted).toBe(false);
+
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    expect(capabilities).toHaveBeenCalledTimes(2);
+    expect(slotButton!.isConnected).toBe(true);
+    expect(document.querySelector('[role=dialog]')).toBe(openedDialog);
+    expect(signal?.aborted).toBe(false);
+
+    await act(async () => pendingRecheck.resolve({ gitInspect: false }));
+    expect(document.querySelector('[role=dialog]')).toBe(openedDialog);
+    expect(signal?.aborted).toBe(false);
+
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    for (
+      let attempt = 0;
+      capabilities.mock.calls.length < 3 ||
+      document.querySelector('[role=dialog]') !== null;
+      attempt++
+    ) {
+      if (attempt > 20) break;
+      await act(async () => new Promise((done) => setTimeout(done, 10)));
+    }
+    expect(capabilities).toHaveBeenCalledTimes(3);
+    expect(document.querySelector('[role=dialog]')).toBeNull();
+    expect(signal?.aborted).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    slot.remove();
+    vi.unstubAllGlobals();
+  }
+});

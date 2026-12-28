@@ -226,6 +226,25 @@ describe('WorkspaceBindingCreator', () => {
     vi.useRealTimers();
   });
 
+  it('publishes selected Git targets without transient clearing and clears on unmount', async () => {
+    directCreation();
+    let current: { workspaceId: string; cwdRelative: string } | undefined;
+    await render(true, false, undefined, {
+      onGitSelection: (next) => {
+        current = next;
+      },
+    });
+    expect(current?.workspaceId).toBe(workspace.workspaceId);
+    await workspaceAction('Working directory');
+    await typeInput('managed-workspace-cwd', 'edited-dir');
+    expect(current).toBeDefined();
+    await act(async () => new Promise((done) => setTimeout(done, 350)));
+    expect(current).toBeDefined();
+    await act(async () => root.unmount());
+    expect(current).toBeUndefined();
+    root = createRoot(container);
+  });
+
   const remoteWorkspace = {
     ...workspace,
     workspaceId: 'ws-remote',

@@ -73,62 +73,55 @@ export function useManagedGitDialog({
   } = selected ?? {};
   const contextRevision = summary?.workspace?.contextRevision;
   const [refresh, setRefresh] = useState(0);
-  const scope = useMemo(() => {
-    if (
-      !interactive ||
-      !provider.gitDiscovery ||
-      !id ||
-      !cwdRelative ||
-      (workspaceId && workspaceId !== id)
-    )
-      return;
-    return {
-      contextRevision,
-      refresh,
-      target: {
-        workspaceId: id,
-        cwdRelative,
-        sessionId,
-        worktreeId,
-        worktreeRevision,
-      },
-    };
-  }, [
-    provider,
-    interactive,
-    workspaceId,
-    id,
-    cwdRelative,
-    sessionId,
-    worktreeId,
-    worktreeRevision,
-    contextRevision,
-    refresh,
-  ]);
+  const key =
+    interactive &&
+    discovery &&
+    id &&
+    cwdRelative &&
+    (!workspaceId || workspaceId === id)
+      ? JSON.stringify({
+          workspaceId: id,
+          cwdRelative,
+          sessionId,
+          worktreeId,
+          worktreeRevision,
+        })
+      : undefined;
   const [grant, setGrant] = useState<{
-    scope: GitScope;
+    key: string;
     gitInspect: boolean;
   }>();
   useEffect(() => {
-    if (!scope || !discovery) return;
+    if (!key || !discovery) return;
     const abort = new AbortController();
     const recheck = () => setRefresh((n) => n + 1);
     window.addEventListener('focus', recheck);
-    void discovery.capabilities(scope.target, abort.signal).then(
+    void discovery.capabilities(JSON.parse(key) as GitScope, abort.signal).then(
       ({ gitInspect }) => {
-        if (!abort.signal.aborted)
-          setGrant({ scope: scope.target, gitInspect });
+        if (abort.signal.aborted) return;
+        setGrant((current) =>
+          current?.key === key && current.gitInspect === gitInspect
+            ? current
+            : { key, gitInspect },
+        );
       },
       () => {
-        if (!abort.signal.aborted) setGrant(undefined);
+        if (!abort.signal.aborted)
+          setGrant((current) => (current?.key === key ? undefined : current));
       },
     );
     return () => {
       abort.abort();
       window.removeEventListener('focus', recheck);
     };
-  }, [scope, discovery]);
-  const access = grant && grant.scope === scope?.target ? grant : undefined;
+  }, [key, discovery, refresh, contextRevision]);
+  const access = useMemo(
+    () =>
+      grant && key && grant.key === key
+        ? { scope: JSON.parse(key) as GitScope, gitInspect: grant.gitInspect }
+        : undefined,
+    [grant, key],
+  );
   const client = useMemo<
     | Pick<WorkspaceGitReadClient, 'readWorkspaceGit' | 'inspectWorkspaceGit'>
     | undefined
@@ -150,14 +143,13 @@ export function useManagedGitDialog({
               error.code === 'workspace_git_not_repository'
             )
           )
-            setGrant((current) => (current === access ? undefined : current));
+            setGrant((current) => (current?.key === key ? undefined : current));
           throw error;
         }
       },
     };
-  }, [access, discovery, provider]);
+  }, [access, discovery, provider, key]);
   const [gitDialog, setGitDialog] = useState<{
-    client: typeof client;
     target: ManagedGitTarget;
     triggerRef: RefObject<HTMLButtonElement | null>;
   }>();
@@ -174,7 +166,7 @@ export function useManagedGitDialog({
                   target.cwdRelative !== access.scope.cwdRelative))
           )
             return;
-          setGitDialog({ client, target, triggerRef: { current: trigger } });
+          setGitDialog({ target, triggerRef: { current: trigger } });
         }
       : undefined;
 
@@ -182,9 +174,13 @@ export function useManagedGitDialog({
     setGitDialog(undefined);
   }
 
+  useEffect(() => {
+    if (!client) setGitDialog(undefined);
+  }, [client]);
+
   useEffect(
     () => setGitDialog(undefined),
-    [provider, workspaceId, sessionId, interactive, client],
+    [provider, workspaceId, sessionId, interactive],
   );
 
   const target = gitDialog?.target;
@@ -215,7 +211,7 @@ export function useManagedGitDialog({
       ? tree
       : undefined;
   const dialog =
-    interactive && client && gitDialog?.client === client ? (
+    interactive && client && gitDialog ? (
       'credentialsFor' in gitDialog.target ? (
         provider.workspaceGit && (
           <ManagedGitCredentialsDialog

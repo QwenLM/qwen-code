@@ -106,6 +106,51 @@ describe('Managed workspace navigation', () => {
     )!;
   }
 
+  it('scopes discovered Git to its matching group without relying on caller filtering', async () => {
+    const onOpenGit = vi.fn();
+    list.mockResolvedValue({
+      data: [
+        { ...workspace, displayName: 'First', defaultCwdRelative: 'one' },
+        {
+          ...workspace,
+          workspaceId: 'b',
+          displayName: 'Second',
+          defaultCwdRelative: 'two',
+        },
+      ],
+      supported: true,
+    });
+    await render({
+      provider: {
+        ...provider,
+        gitDiscovery: {
+          capabilities: vi.fn(),
+          readWorkspaceGit: vi.fn(),
+        },
+      },
+      gitWorkspace: { workspaceId: 'b', cwdRelative: 'only-b' },
+      onOpenGit,
+    });
+    expect(group('a').querySelector('[aria-label="Git: First"]')).toBeNull();
+    const trigger = group('b').querySelector<HTMLButtonElement>(
+      '[aria-label="Git: Second"]',
+    )!;
+    await act(async () => {
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    const items = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    );
+    expect(items.map((el) => el.textContent)).toEqual(['Git']);
+    await act(async () => items[0]!.click());
+    expect(onOpenGit).toHaveBeenCalledWith(
+      { workspaceId: 'b', cwdRelative: 'only-b' },
+      trigger,
+    );
+  });
+
   it('opens Git with the default directory and credentials with only the workspace id', async () => {
     const onOpenGit = vi.fn();
     list.mockResolvedValue({
