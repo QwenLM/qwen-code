@@ -1020,7 +1020,11 @@ export class BackgroundAgentResumeService {
         target.subagentConfig,
         target.isFork,
       );
-      stampBackgroundPromptPolicy(activeAgentConfig, shouldBubble);
+      stampBackgroundPromptPolicy(
+        activeAgentConfig,
+        shouldBubble,
+        target.isFork,
+      );
 
       const records = await jsonl.read<ChatRecord>(outputFile);
       const recovery = recoverTranscript(records);

@@ -730,8 +730,11 @@ export function shouldBubbleBackgroundApproval(
 export function stampBackgroundPromptPolicy(
   config: Config,
   shouldBubble: boolean,
+  isFork: boolean,
 ): void {
-  config.getShouldAvoidPermissionPrompts = () => !shouldBubble;
+  const canUseIdeDiff = isFork && config.isInteractive();
+  config.getShouldAvoidPermissionPrompts = (channel) =>
+    !shouldBubble && !(channel === 'ide-diff' && canUseIdeDiff);
 }
 
 // The deferred-tool catalog renders `description.split('\n')[0]`, so this
@@ -3884,7 +3887,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         shouldRunInBackground &&
         shouldBubbleBackgroundApproval(this.config, subagentConfig, isFork);
       if (shouldRunInBackground) {
-        stampBackgroundPromptPolicy(agentConfig, shouldBubble);
+        stampBackgroundPromptPolicy(agentConfig, shouldBubble, isFork);
       }
 
       // Background agents need a dedicated emitter so their transcript never

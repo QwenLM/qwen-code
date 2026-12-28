@@ -47,7 +47,10 @@ import {
   _resetCachedIdeServerHost,
 } from './ide-client.js';
 import { ideContextStore } from './ideContext.js';
-import { IdeContextNotificationSchema } from './types.js';
+import {
+  IdeContextNotificationSchema,
+  IdeDiffAcceptedNotificationSchema,
+} from './types.js';
 import * as fs from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import * as dns from 'node:dns';
@@ -853,6 +856,159 @@ describe('IdeClient', () => {
 
       expect(statusOf(ideClient)).toBe(IDEConnectionStatus.Connected);
       expect(ideClient.isDiffingEnabled()).toBe(enabled);
+    });
+  });
+
+  describe('IDE diff connection lifetime', () => {
+    const filePath = '/test/workspace/mock.txt';
+    const otherPath = '/test/workspace/other.txt';
+    const mockedTools = [{ name: 'openDiff' }, { name: 'closeDiff' }];
+
+    beforeEach(() => {
+      process.env['QWEN_CODE_IDE_SERVER_PORT'] = '8080';
+      mockConfigFile({ port: '8080' });
+      readdir.mockResolvedValue([]);
+      mockClient.request
+        .mockResolvedValue({ content: [] })
+        .mockResolvedValueOnce({ tools: mockedTools });
+    });
+
+    const connectDiffIde = async () => {
+      const ide = await connectClient();
+      expect(ide.isDiffingEnabled()).toBe(true);
+      return ide;
+    };
+
+    const diffResult = (diff: ReturnType<IdeClient['openDiff']>) =>
+      diff.catch((error: unknown) => error);
+
+    const accept = (
+      client: Mocked<Client>,
+      content: string,
+      path = filePath,
+    ) => {
+      const onAccepted = client.setNotificationHandler.mock.calls.findLast(
+        ([schema]) => schema === IdeDiffAcceptedNotificationSchema,
+      )?.[1];
+      if (!onAccepted) throw new Error('Expected the IDE diff handler');
+      return onAccepted({
+        jsonrpc: '2.0',
+        method: 'ide/diffAccepted',
+        params: { filePath: path, content },
+      });
+    };
+
+    it.each(['onerror', 'onclose', 'disconnect'] as const)(
+      'settles an acknowledged diff and a queued diff on %s',
+      async (exit) => {
+        const ide = await connectDiffIde();
+        const pending = diffResult(ide.openDiff(filePath, 'first'));
+        const queued = diffResult(ide.openDiff(filePath, 'queued'));
+        await vi.waitFor(() =>
+          expect(mockClient.request).toHaveBeenCalledTimes(2),
+        );
+
+        if (exit === 'disconnect') await ide.disconnect();
+        else if (exit === 'onerror')
+          mockClient.onerror?.(new Error('Connection lost'));
+        else mockClient.onclose?.();
+
+        expect(await pending).toMatchObject({
+          message: 'IDE connection ended before diff confirmation.',
+        });
+        expect(await queued).toMatchObject({
+          message: 'IDE client is not connected.',
+        });
+        expect(
+          mockClient.request.mock.calls.filter(
+            ([request]) =>
+              request.method === 'tools/call' &&
+              request.params?.['name'] === 'openDiff',
+          ),
+        ).toHaveLength(1);
+      },
+    );
+
+    it('does not open a queued diff whose request has ended', async () => {
+      const ide = await connectDiffIde();
+      const first = ide.openDiff(filePath, 'first');
+      const stale = diffResult(
+        ide.openDiff(filePath, 'queued', { isCurrent: () => false }),
+      );
+      await vi.waitFor(() =>
+        expect(mockClient.request).toHaveBeenCalledTimes(2),
+      );
+
+      await accept(mockClient, 'first');
+      await expect(first).resolves.toMatchObject({ status: 'accepted' });
+      expect(await stale).toMatchObject({
+        message: 'IDE diff request is no longer active.',
+      });
+      expect(mockClient.request).toHaveBeenCalledTimes(2);
+    });
+
+    it('releases the queue when the caller cancels an open diff', async () => {
+      const ide = await connectDiffIde();
+      const controller = new AbortController();
+      const pending = diffResult(
+        ide.openDiff(filePath, 'first', { signal: controller.signal }),
+      );
+      const queued = ide.openDiff(otherPath, 'queued');
+      await vi.waitFor(() =>
+        expect(mockClient.request).toHaveBeenCalledTimes(2),
+      );
+
+      controller.abort();
+      expect(await pending).toMatchObject({
+        message: 'IDE diff request was cancelled.',
+      });
+      await vi.waitFor(() =>
+        expect(mockClient.request).toHaveBeenCalledTimes(3),
+      );
+      await expect(ide.openDiff(filePath, 'another edit')).rejects.toThrow(
+        'An earlier IDE diff for this file could not be confirmed closed.',
+      );
+      await accept(mockClient, 'queued', otherPath);
+      await expect(queued).resolves.toMatchObject({ status: 'accepted' });
+      await ide.resolveDiffFromCli(filePath, 'rejected');
+      expect(mockClient.request).toHaveBeenCalledTimes(3);
+    });
+
+    it('declines the unresolved path even if a late reply reaches the new connection', async () => {
+      const ide = await connectDiffIde();
+      const previous = diffResult(ide.openDiff(filePath, 'first'));
+      await vi.waitFor(() =>
+        expect(mockClient.request).toHaveBeenCalledTimes(2),
+      );
+      mockClient.onclose?.();
+      expect(await previous).toMatchObject({
+        message: 'IDE connection ended before diff confirmation.',
+      });
+
+      const next = {
+        ...mockClient,
+        request: vi
+          .fn()
+          .mockResolvedValue({ content: [] })
+          .mockResolvedValueOnce({ tools: mockedTools }),
+        setNotificationHandler: vi.fn(),
+      } as unknown as Mocked<Client>;
+      vi.mocked(Client).mockReturnValue(next);
+      await ide.connect();
+      await expect(ide.openDiff(filePath, 'another edit')).rejects.toThrow(
+        'An earlier IDE diff for this file could not be confirmed closed.',
+      );
+      expect(next.request).toHaveBeenCalledTimes(1);
+      const current = ide.openDiff(otherPath, 'current');
+      await vi.waitFor(() => expect(next.request).toHaveBeenCalledTimes(2));
+
+      await accept(mockClient, 'old response');
+      await accept(next, 'rebroadcast old response');
+      await accept(next, 'current response', otherPath);
+      await expect(current).resolves.toEqual({
+        status: 'accepted',
+        content: 'current response',
+      });
     });
   });
 

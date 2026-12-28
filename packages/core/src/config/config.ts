@@ -13880,9 +13880,10 @@ export class Config {
   /**
    * Whether interactive permission prompts should be auto-denied.
    * True for background agents that have no UI to show prompts.
+   * The scheduler can check the IDE diff channel separately for eligible edits.
    * PermissionRequest hooks still run and can override the denial.
    */
-  getShouldAvoidPermissionPrompts(): boolean {
+  getShouldAvoidPermissionPrompts(_channel?: 'ide-diff'): boolean {
     return false;
   }
 

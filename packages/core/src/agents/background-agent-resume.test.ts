@@ -2243,9 +2243,9 @@ describe('BackgroundAgentResumeService', () => {
       expect(
         await service.resumeBackgroundAgent(agentId, 'continue'),
       ).toBeDefined();
-      expect(create.mock.calls[0][1].getShouldAvoidPermissionPrompts()).toBe(
-        !hasApprovalListener,
-      );
+      const avoid = create.mock.calls[0][1].getShouldAvoidPermissionPrompts;
+      expect(avoid()).toBe(!hasApprovalListener);
+      expect(avoid('ide-diff')).toBe(false);
       expect(bridge).toHaveBeenCalledTimes(hasApprovalListener ? 1 : 0);
       await waitForStatus(agentId, 'completed');
       create.mockRestore();

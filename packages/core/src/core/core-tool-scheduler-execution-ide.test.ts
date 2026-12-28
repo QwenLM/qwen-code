@@ -94,7 +94,11 @@ describe('execution environment IDE boundary', () => {
         expect(IdeClient.getInstance).toHaveBeenCalledWith({
           sandboxed: false,
         });
-        expect(openDiff).toHaveBeenCalledWith('/etc/hosts', 'worker updated');
+        expect(openDiff).toHaveBeenCalledWith(
+          '/etc/hosts',
+          'worker updated',
+          expect.objectContaining({ isCurrent: expect.any(Function) }),
+        );
       }
     },
   );
@@ -157,7 +161,11 @@ describe('execution environment IDE boundary', () => {
       const insideFile = path.join(workspace, 'src', 'index.ts');
       await runWith(basePolicy, insideFile);
       expect(getInstanceSpy).toHaveBeenCalledWith({ sandboxed: true });
-      expect(openDiff).toHaveBeenCalledWith(insideFile, 'new');
+      expect(openDiff).toHaveBeenCalledWith(
+        insideFile,
+        'new',
+        expect.objectContaining({ isCurrent: expect.any(Function) }),
+      );
 
       getInstanceSpy.mockClear();
       openDiff.mockClear();
@@ -180,7 +188,11 @@ describe('execution environment IDE boundary', () => {
       // Fails closed cleanly when IDE HTTP endpoint rejects openDiff
       openDiff.mockRejectedValueOnce(new Error('ECONNREFUSED'));
       await expect(runWith(basePolicy, insideFile)).resolves.toBeUndefined();
-      expect(openDiff).toHaveBeenCalledWith(insideFile, 'new');
+      expect(openDiff).toHaveBeenCalledWith(
+        insideFile,
+        'new',
+        expect.objectContaining({ isCurrent: expect.any(Function) }),
+      );
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }

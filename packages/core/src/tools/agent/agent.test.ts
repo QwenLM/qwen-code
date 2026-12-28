@@ -4258,6 +4258,9 @@ describe('AgentTool', () => {
         expect(lastCreate[1].getShouldAvoidPermissionPrompts()).toBe(
           !hasApprovalListener,
         );
+        expect(lastCreate[1].getShouldAvoidPermissionPrompts('ide-diff')).toBe(
+          !interactive,
+        );
         expect(stubRegistry.bridgeApprovalEvents).toHaveBeenCalledTimes(
           hasApprovalListener ? 1 : 0,
         );
