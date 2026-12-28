@@ -143,7 +143,8 @@ async function privateFile(file: string, roots: string[], oss = false) {
       offset += bytesRead;
     }
     const finalStat = await handle.stat();
-    if (offset !== stat.size || finalStat.size !== stat.size) throw new Error();
+    if (offset !== stat.size || finalStat.size !== stat.size)
+      throw new Error('Private file size changed while reading');
     const result = bytes.subarray(0, offset);
     await handle.close();
     closed = true;
@@ -220,7 +221,7 @@ function keyOptions(args: Argv) {
     .option('oss-region', {
       type: 'string',
       describe:
-        'Required for Alibaba Cloud OSS on POSIX, e.g. cn-hangzhou. Uses the default public endpoint; new China mainland users may need default-public data access enabled',
+        'Required for Alibaba Cloud OSS on POSIX (e.g. cn-hangzhou). The default public endpoint must allow data access for the bucket. Restrictions apply to mainland China buckets',
     })
     .option('oss-credentials-file', {
       type: 'string',
