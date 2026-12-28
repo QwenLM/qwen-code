@@ -61,6 +61,7 @@ describe('ciGuard settings loading', () => {
       },
     });
     vi.stubEnv('HOME', home);
+    vi.stubEnv('QWEN_HOME', join(home, '.qwen'));
     vi.stubEnv('GUARD_BRANCH', 'main');
     vi.stubEnv('AUTOFIX_REMOTE', 'origin');
     expect(loadCiGuardConfig(repo)).toMatchObject({

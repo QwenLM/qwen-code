@@ -21,6 +21,7 @@ const TEST_MODULE_RE = /^(?:node:test|vitest|jest|@jest\/globals|mocha)$/;
 
 type Binding =
   | { kind: 'testRoot' }
+  | { kind: 'testNamespace' }
   | { kind: 'skipFunction' }
   | { kind: 'contextParam' }
   | { kind: 'testCollection' }
@@ -33,6 +34,7 @@ type Binding =
 
 type Resolved =
   | { kind: 'testRoot' }
+  | { kind: 'testNamespace' }
   | { kind: 'skipFunction' }
   | { kind: 'contextParam' }
   | { kind: 'testCollection' }
@@ -168,6 +170,8 @@ class SkipDetector {
       switch (binding.kind) {
         case 'testRoot':
           return { kind: 'testRoot' };
+        case 'testNamespace':
+          return { kind: 'testNamespace' };
         case 'skipFunction':
           return { kind: 'skipFunction' };
         case 'contextParam':
@@ -198,6 +202,10 @@ class SkipDetector {
     ) {
       const object = this.resolveExpr(node.object);
       const key = this.staticKeyName(node.property, node.computed);
+      if (object.kind === 'testNamespace' && key) {
+        if (STANDARD_ROOTS.has(key)) return { kind: 'testRoot' };
+        if (SKIP_KEYS.has(key)) return { kind: 'skipFunction' };
+      }
       if (
         key &&
         SKIP_KEYS.has(key) &&
@@ -841,12 +849,15 @@ class SkipDetector {
       }
       const name = decl.id.name;
       if (init) {
-        if (this.requireModuleName(init) === 'node:test') {
-          this.declare(name, { kind: 'testRoot' });
+        const requiredModule = this.requireModuleName(init);
+        if (requiredModule && TEST_MODULE_RE.test(requiredModule)) {
+          this.declare(name, { kind: 'testNamespace' });
         } else {
           const resolved = this.resolveExpr(init);
           if (resolved.kind === 'testRoot') {
             this.declare(name, { kind: 'testRoot' });
+          } else if (resolved.kind === 'testNamespace') {
+            this.declare(name, { kind: 'testNamespace' });
           } else if (resolved.kind === 'skipFunction') {
             this.declare(name, { kind: 'skipFunction' });
             this.mark(init);
@@ -963,6 +974,11 @@ class SkipDetector {
           ) {
             this.declare(spec.local.name, { kind: 'testRoot' });
           } else if (
+            spec.type === 'ImportNamespaceSpecifier' &&
+            TEST_MODULE_RE.test(sourceName)
+          ) {
+            this.declare(spec.local.name, { kind: 'testNamespace' });
+          } else if (
             spec.type === 'ImportDefaultSpecifier' &&
             TEST_MODULE_RE.test(sourceName)
           ) {
@@ -1022,6 +1038,8 @@ class SkipDetector {
           const resolved = this.resolveExpr(rhs);
           if (resolved.kind === 'testRoot') {
             this.updateBinding(left.name, { kind: 'testRoot' });
+          } else if (resolved.kind === 'testNamespace') {
+            this.updateBinding(left.name, { kind: 'testNamespace' });
           } else if (resolved.kind === 'skipFunction') {
             this.updateBinding(left.name, { kind: 'skipFunction' });
             this.mark(node);

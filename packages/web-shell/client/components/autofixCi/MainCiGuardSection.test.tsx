@@ -176,4 +176,40 @@ describe('MainCiGuardSection', () => {
       ),
     );
   });
+  it('drops a stale workspace save drain instead of sending a new workspace patch', async () => {
+    const config = makeCiGuardConfig({ enabled: true });
+    const saved = makeCiGuardStatus({ config: { ...config, enabled: false } });
+    const a = Promise.withResolvers<DaemonAutofixCiStatus>();
+    const b = Promise.withResolvers<DaemonAutofixCiStatus>();
+    const update = vi
+      .fn()
+      .mockReturnValueOnce(a.promise)
+      .mockReturnValueOnce(b.promise)
+      .mockResolvedValue(saved);
+    const actions = {
+      getAutofixCiStatus: vi.fn(async () =>
+        makeCiGuardStatus({ config, health: 'healthy' }),
+      ),
+      updateAutofixCiConfig: update,
+      probeAutofixCi: vi.fn(),
+    };
+    const base = { enabledCapability: true, locale: 'en' as const, actions };
+    const { rerender } = render(
+      <MainCiGuardSection {...base} workspaceId="ws-a" />,
+    );
+    await expectHealth('Healthy');
+    fireEvent.click(screen.getByTestId('main-ci-guard-expand'));
+    fireEvent.click(screen.getByTestId('main-ci-guard-toggle'));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    rerender(<MainCiGuardSection {...base} workspaceId="ws-b" />);
+    await expectHealth('Healthy');
+    fireEvent.click(screen.getByTestId('main-ci-guard-toggle'));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByTestId('main-ci-guard-toggle'));
+    a.resolve(saved);
+    b.resolve(saved);
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(3));
+    const wsCalls = update.mock.calls.map(([, ws]) => ws);
+    expect(wsCalls).toEqual(['ws-a', 'ws-b', 'ws-b']);
+  });
 });

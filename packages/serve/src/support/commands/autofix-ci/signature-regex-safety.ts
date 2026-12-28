@@ -131,6 +131,10 @@ function characterClassWildcard(
   const seen = new Set<AST.CharacterSet['kind']>();
   const negated = new Set<AST.CharacterSet['kind']>();
   for (const el of node.elements) {
+    if (el.type === 'CharacterClassRange') {
+      if (el.min.value <= 0 && el.max.value >= 0xffff) return true;
+      continue;
+    }
     if (el.type !== 'CharacterSet') continue;
     if (el.negate) negated.add(el.kind);
     else seen.add(el.kind);
@@ -185,7 +189,6 @@ function compileCharacterClass(node: AST.CharacterClass): AstNode | null {
 
 interface ConvertState {
   quantifiers: number;
-  hasConsumedLiteral: boolean;
 }
 
 function convertAlternatives(
@@ -230,7 +233,6 @@ function convertElement(
   switch (node.type) {
     case 'Character': {
       if (!isSupportedCharacterRaw(node.raw)) return null;
-      state.hasConsumedLiteral = true;
       const literal = String.fromCharCode(node.value);
       const canon = ecmascriptCanonical(literal);
       return {
@@ -578,17 +580,40 @@ function buildNfa(root: AstNode): LinearNfa | null {
 
 const regexParser = new RegExpParser();
 
+/**
+ * Minimum number of literal characters consumed outside lookaheads on every
+ * accepting path. Catch-all patterns must not hide their wildcard body behind
+ * a lookahead that merely mentions literal probe strings.
+ */
+function requiredConsumedLiteralCount(node: AstNode): number {
+  switch (node.kind) {
+    case 'pred':
+      return node.literal === undefined ? 0 : 1;
+    case 'seq':
+      return node.items.reduce(
+        (sum, item) => sum + requiredConsumedLiteralCount(item),
+        0,
+      );
+    case 'alt':
+      return node.branches.length === 0
+        ? 0
+        : Math.min(...node.branches.map(requiredConsumedLiteralCount));
+    case 'repeat':
+      return node.min > 0
+        ? node.min * requiredConsumedLiteralCount(node.body)
+        : 0;
+    default:
+      return 0;
+  }
+}
+
 function parseCustomPattern(pattern: string): AstNode | null {
   try {
     const parsed = regexParser.parsePattern(pattern, 0, pattern.length, {
       unicode: false,
     });
-    const state: ConvertState = {
-      quantifiers: 0,
-      hasConsumedLiteral: false,
-    };
-    const ast = convertAlternatives(parsed.alternatives, false, state);
-    return ast && state.hasConsumedLiteral ? ast : null;
+    const state: ConvertState = { quantifiers: 0 };
+    return convertAlternatives(parsed.alternatives, false, state);
   } catch {
     return null;
   }
@@ -679,6 +704,7 @@ export function compileValidatedCustomRegex(pattern: string): LinearNfa | null {
   const ast = parseCustomPattern(trimmed);
   if (!ast) return null;
   const normalizedAst = normalizeAst(ast);
+  if (requiredConsumedLiteralCount(normalizedAst) === 0) return null;
   if (hasUnsafeAst(normalizedAst)) return null;
   const nfa = buildNfa(normalizedAst);
   if (!nfa) return null;

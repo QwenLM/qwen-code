@@ -402,11 +402,13 @@ export function MainCiGuardSection({
     let inFlight: DaemonAutofixCiConfigPatch | null = null;
     try {
       while (patchQueueRef.current.length > 0) {
+        if (reloadEpoch !== reloadEpochRef.current) break;
         inFlight = patchQueueRef.current.shift()!;
         contentVersionRef.current += 1;
         const next = await actions.updateAutofixCiConfig(inFlight, workspaceId);
+        if (reloadEpoch !== reloadEpochRef.current) break;
         contentVersionRef.current += 1;
-        if (mountedRef.current && reloadEpoch === reloadEpochRef.current) {
+        if (mountedRef.current) {
           setStatus(next);
           if (
             inFlight.pollIntervalMinutes !== undefined &&
@@ -417,13 +419,15 @@ export function MainCiGuardSection({
         }
       }
     } catch (err) {
-      patchQueueRef.current = [];
-      contentVersionRef.current += 1;
-      if (mountedRef.current && reloadEpoch === reloadEpochRef.current) {
-        if (inFlight?.pollIntervalMinutes !== undefined) {
-          setIntervalResetNonce((n) => n + 1);
+      if (reloadEpoch === reloadEpochRef.current) {
+        patchQueueRef.current = [];
+        contentVersionRef.current += 1;
+        if (mountedRef.current) {
+          if (inFlight?.pollIntervalMinutes !== undefined) {
+            setIntervalResetNonce((n) => n + 1);
+          }
+          onError?.(err, copy.saveFailed);
         }
-        onError?.(err, copy.saveFailed);
       }
     } finally {
       if (saveEpoch === saveEpochRef.current) {

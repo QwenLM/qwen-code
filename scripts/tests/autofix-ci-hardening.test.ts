@@ -30,6 +30,7 @@ import {
 import {
   probeCommand,
   runProbe,
+  runRerunCi,
 } from '../../packages/serve/src/support/commands/autofix-ci/probe.js';
 import {
   GitHubActionsCiProvider,
@@ -224,6 +225,14 @@ describe('autofix-ci scanner and classifier hardening', () => {
         ]),
       ),
     ).toEqual(['js_ts_test_skip']);
+    for (const lines of [
+      ["import * as v from 'vitest';", "v.it.skip('x', () => {});"],
+      ["const v = require('vitest');", "v.it.skip('x', () => {});"],
+    ]) {
+      expect(detectAddedTestSkips(diffFor('src/a.test.ts', lines))).toEqual([
+        'js_ts_test_skip',
+      ]);
+    }
     const hostile = 'const check = 0 && ' + '&'.repeat(60) + '|';
     const started = performance.now();
     expect(detectAddedTestSkips(diffFor('src/a.test.ts', [hostile]))).toEqual(
@@ -270,6 +279,13 @@ describe('autofix-ci scanner and classifier hardening', () => {
       classifyInfraFailure('FAIL timed out waiting', ['timed out|timeout'])
         .isInfra,
     ).toBe(true);
+    const lookaheadBypass = '^(?!(?:ok|PASS 1/1|00)$)[\\s\\S]+$';
+    expect(isSafeCustomRegex(lookaheadBypass)).toBe(false);
+    expect(
+      classifyInfraFailure('ERROR actual test failure', [lookaheadBypass])
+        .isInfra,
+    ).toBe(false);
+    expect(isSafeCustomRegex('[\\0-\\uFFFF]+[\\0-\\uFFFF]+error')).toBe(false);
   });
 
   it('matches protected-path braces and classes with minimatch', () => {
@@ -871,7 +887,12 @@ describe('autofix-ci hardening round verification', () => {
           reproCommand: CALC_CHECK,
           verifyCommand: 'git config --local core.fsmonitor true',
         }),
-      ).rejects.toMatchObject({ code: 'verification_failed' });
+      ).rejects.toMatchObject({
+        code: 'verification_failed',
+        message: expect.stringContaining(
+          'configuration or hooks changed during',
+        ),
+      });
       await runCleanup({ cwd: repo.cloneDir, branch: 'main', all: true });
       const prepared3 = await runPrepare({
         cwd: repo.cloneDir,
@@ -886,9 +907,14 @@ describe('autofix-ci hardening round verification', () => {
           provider,
           reproCommand: CALC_CHECK,
           verifyCommand:
-            'echo x > "$(git rev-parse --git-path hooks/pre-push)"',
+            'mkdir -p "$(git rev-parse --git-dir)/hooks" && echo x > "$(git rev-parse --git-dir)/hooks/pre-push"',
         }),
-      ).rejects.toMatchObject({ code: 'verification_failed' });
+      ).rejects.toMatchObject({
+        code: 'verification_failed',
+        message: expect.stringContaining(
+          'configuration or hooks changed during',
+        ),
+      });
       await runCleanup({ cwd: repo.cloneDir, branch: 'main', all: true });
       const prepared4 = await runPrepare({
         cwd: repo.cloneDir,
@@ -905,7 +931,12 @@ describe('autofix-ci hardening round verification', () => {
           reproCommand: CALC_CHECK,
           verifyCommand: leakVerify,
         }),
-      ).rejects.toMatchObject({ code: 'verification_failed' });
+      ).rejects.toMatchObject({
+        code: 'verification_failed',
+        message: expect.stringContaining(
+          'configuration or hooks changed during',
+        ),
+      });
     },
   );
 
@@ -961,6 +992,14 @@ describe('autofix-ci hardening round verification', () => {
         }),
       () => runReconcile({ cwd: repo.cloneDir, ...REPO, provider }),
       () => runCleanup({ cwd: repo.cloneDir, ...REPO }),
+      () => runProbe({ cwd: repo.cloneDir, ...REPO, provider }),
+      () =>
+        runRerunCi({
+          cwd: repo.cloneDir,
+          ...REPO,
+          runId: 501,
+          provider,
+        }),
     ]) {
       await expect(run()).rejects.toMatchObject({
         code: 'invalid_config',
