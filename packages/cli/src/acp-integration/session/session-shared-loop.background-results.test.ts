@@ -78,6 +78,52 @@ describe('background results that arrive during a prompt', () => {
     ).toHaveLength(19);
   });
 
+  it.each([59_999, 60_000])(
+    'annotates only stale results at %i ms and preserves the original transcript',
+    async (delay) => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(100_000);
+      const notify = mockBackgroundShellRegistry.setNotificationCallback.mock
+        .calls[0][0] as Notify;
+      const xml =
+        '<task-notification>\n<task-id>bg_test</task-id>\n</task-notification>';
+      try {
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockImplementationOnce(async () => {
+            notify('shell complete', xml, {
+              shellId: 'bg_test',
+              status: 'completed',
+            });
+            clock.mockReturnValue(100_000 + delay);
+            return completedText('Initial response');
+          })
+          .mockImplementation(async () => completedText('Noted'));
+        await start();
+        await vi.waitFor(() =>
+          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2),
+        );
+        await session.waitForActiveTurnsToSettle();
+        const sent = vi.mocked(mockChat.sendMessageStream).mock.calls[1][1]
+          .message;
+        expect(sent).toContainEqual({
+          text:
+            delay < 60_000
+              ? xml
+              : expect.stringContaining(
+                  '<delivery-delay-ms>60000</delivery-delay-ms>',
+                ),
+        });
+        expect(
+          mockChatRecordingService.recordNotification.mock.calls.map(
+            ([message]) => message,
+          ),
+        ).toEqual([[{ text: xml }]]);
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+
   it('delivers monitor, workflow and shell results in a turn each and then releases the shell', async () => {
     const callback = (mock: { mock: { calls: unknown[][] } }) =>
       mock.mock.calls[0][0] as Notify;

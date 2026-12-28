@@ -255,14 +255,16 @@ function Repository({
   const retryButtonRef = useRef<HTMLButtonElement>(null);
   const statusResultRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const rootNode = statusResultRef.current?.getRootNode();
-    if (!rootNode) return;
+    const host =
+      statusResultRef.current?.closest('[role="dialog"]') ??
+      statusResultRef.current?.getRootNode();
+    if (!host) return;
     const record = (event: Event) => {
       if (event.target && (event.target as Node).nodeType === 1)
         lastDialogFocusRef.current = event.target as Element;
     };
-    rootNode.addEventListener('focusin', record, true);
-    return () => rootNode.removeEventListener('focusin', record, true);
+    host.addEventListener('focusin', record, true);
+    return () => host.removeEventListener('focusin', record, true);
   }, [snapshot]);
   useLayoutEffect(() => {
     const dropped =
@@ -280,19 +282,14 @@ function Repository({
         !button?.isConnected
       )
         return;
-      const root = button.getRootNode();
+      const dialog = button.closest('[role="dialog"]');
+      if (!dialog) return;
+      const root = dialog.getRootNode();
       const active =
         root instanceof Document || root instanceof ShadowRoot
           ? root.activeElement
           : null;
-      const isCloseFallback =
-        active &&
-        (active as Element).getAttribute?.('data-slot') === 'dialog-close';
-      if (
-        isFocusUnclaimed(root) ||
-        active === button.closest('[role="dialog"]') ||
-        isCloseFallback
-      )
+      if (active === dialog || (active !== null && dialog.contains(active)))
         button.focus();
     });
   }, [inspectAvailable, canIndex, canRefs]);

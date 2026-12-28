@@ -4,6 +4,7 @@ import { act, StrictMode, useLayoutEffect, type ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { createDeferred } from '../../test/deferred';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 import type { ManagedGitTarget } from './ManagedWorkspaceNavigation';
 import { makeManagedSessionSummary } from './managed-sessions-page.test-helpers';
@@ -48,7 +49,7 @@ function mount(element: ReactElement) {
 it.each(['pending', 'denied', 'transient'] as const)(
   'clears the workspace selection on Session switch before returning (%s Session probe)',
   async (mode) => {
-    const pending = Promise.withResolvers<{ gitInspect: boolean }>();
+    const pending = createDeferred<{ gitInspect: boolean }>();
     const provider = customProvider({
       capabilities: vi.fn().mockImplementation((scope: GitScope) => {
         if (scope.sessionId !== 's')
@@ -354,7 +355,7 @@ it('blocks credentials and foreign targets on openGit even with a hybrid provide
 });
 
 it('ignores a late read 403 after the dialog already aborted its signal', async () => {
-  const pending = Promise.withResolvers<never>();
+  const pending = createDeferred<never>();
   let readSignal: AbortSignal | undefined;
   const provider = customProvider({
     capabilities: vi.fn().mockResolvedValue({ gitInspect: false }),
@@ -486,8 +487,8 @@ it('normalizes an unnormalized summary cwd across session menu and inspect match
 });
 
 it('aborts an in-flight focus probe on inspect 403 so a late probe cannot revive inspect', async () => {
-  const lateCap = Promise.withResolvers<{ gitInspect: boolean }>();
-  const inspectResult = Promise.withResolvers<never>();
+  const lateCap = createDeferred<{ gitInspect: boolean }>();
+  const inspectResult = createDeferred<never>();
   const capabilities = vi
     .fn()
     .mockResolvedValueOnce({ gitInspect: true })
@@ -632,4 +633,202 @@ it('drops a legacy dialog from the committed DOM on provider swap before passive
   );
   expect(layoutDialogPresence.at(-1)).toBe(false);
   expect(document.querySelector('[role=dialog]')).toBeNull();
+});
+
+it('does not treat two distinct invalid cwd strings as equal for embedded inspect', async () => {
+  const badSummary = makeManagedSessionSummary('s', {
+    workspace: { workspaceId: 'ws', cwdRelative: '/a', state: 'ready' },
+    worktree: {
+      workspaceId: 'ws',
+      cwdRelative: '/b',
+      sessionId: 's',
+      id: 't',
+      revision: 1,
+      branch: 'main',
+      baseCommit: 'a'.repeat(40),
+      state: 'ready',
+      operationId: 'op',
+      gitInspect: true,
+    },
+  });
+  const base = customProvider({
+    capabilities: vi.fn(),
+    readWorkspaceGit: vi.fn(),
+  });
+  const { gitDiscovery: _omit, ...rest } = base;
+  const inspectWorkspaceGit = vi.fn().mockReturnValue(new Promise(() => {}));
+  const provider: ManagedAgentProvider = {
+    ...rest,
+    workspaceGit: {
+      readWorkspaceGit: vi.fn().mockResolvedValue({
+        operation: 'status',
+        data: {
+          v: 2,
+          branch: 'main',
+          detached: false,
+          hasHead: true,
+          staged: 0,
+          unstaged: 0,
+          untracked: 0,
+          conflicted: 0,
+        },
+      }),
+      inspectWorkspaceGit,
+      getWorkspaceGitHubCredentialStatus: vi.fn(),
+      setWorkspaceGitHubCredential: vi.fn(),
+    },
+  };
+  let open:
+    | ((target: ManagedGitTarget, trigger: HTMLButtonElement | null) => void)
+    | undefined;
+  function Probe() {
+    const git = useManagedGitDialog({
+      provider,
+      interactive: true,
+      findSession: () => badSummary,
+    });
+    open = git.openGit;
+    return <>{git.gitDialog}</>;
+  }
+  const m = mount(
+    <I18nProvider language="en">
+      <Probe />
+    </I18nProvider>,
+  );
+  await m.initial();
+  const trigger = document.body.appendChild(document.createElement('button'));
+  await act(async () => open?.({ sessionId: 's' }, trigger));
+  trigger.remove();
+  await act(flush);
+  expect(document.querySelector('[role=dialog]')).not.toBeNull();
+  expect(
+    [
+      ...document.querySelectorAll<HTMLButtonElement>('[role=dialog] button'),
+    ].some((b) => b.textContent === 'Session changes'),
+  ).toBe(false);
+  expect(inspectWorkspaceGit).not.toHaveBeenCalled();
+});
+
+async function flush() {
+  await new Promise((done) => setTimeout(done, 20));
+}
+
+it.each([
+  ['../outside', '../outside'],
+  ['/abs', '/abs'],
+])(
+  'rejects identical invalid cwd strings in embedded inspect (%s)',
+  async (wsCwd, treeCwd) => {
+    const badSummary = makeManagedSessionSummary('s', {
+      workspace: { workspaceId: 'ws', cwdRelative: wsCwd, state: 'ready' },
+      worktree: {
+        workspaceId: 'ws',
+        cwdRelative: treeCwd,
+        sessionId: 's',
+        id: 't',
+        revision: 1,
+        branch: 'main',
+        baseCommit: 'a'.repeat(40),
+        state: 'ready',
+        operationId: 'op',
+        gitInspect: true,
+      },
+    });
+    const base = customProvider({
+      capabilities: vi.fn(),
+      readWorkspaceGit: vi.fn(),
+    });
+    const { gitDiscovery: _omit, ...rest } = base;
+    const provider: ManagedAgentProvider = {
+      ...rest,
+      workspaceGit: {
+        readWorkspaceGit: vi.fn().mockResolvedValue({
+          operation: 'status',
+          data: {
+            v: 2,
+            branch: 'main',
+            detached: false,
+            hasHead: true,
+            staged: 0,
+            unstaged: 0,
+            untracked: 0,
+            conflicted: 0,
+          },
+        }),
+        inspectWorkspaceGit: vi.fn().mockReturnValue(new Promise(() => {})),
+        getWorkspaceGitHubCredentialStatus: vi.fn(),
+        setWorkspaceGitHubCredential: vi.fn(),
+      },
+    };
+    let open:
+      | ((target: ManagedGitTarget, trigger: HTMLButtonElement | null) => void)
+      | undefined;
+    function Probe() {
+      const git = useManagedGitDialog({
+        provider,
+        interactive: true,
+        findSession: () => badSummary,
+      });
+      open = git.openGit;
+      return <>{git.gitDialog}</>;
+    }
+    const m = mount(
+      <I18nProvider language="en">
+        <Probe />
+      </I18nProvider>,
+    );
+    await m.initial();
+    const trigger = document.body.appendChild(document.createElement('button'));
+    await act(async () => open?.({ sessionId: 's' }, trigger));
+    trigger.remove();
+    await act(flush);
+    expect(
+      [
+        ...document.querySelectorAll<HTMLButtonElement>('[role=dialog] button'),
+      ].some((b) => b.textContent === 'Session changes'),
+    ).toBe(false);
+  },
+);
+
+it('matches openGit workspace targets by normalized relative directory', async () => {
+  const provider = customProvider({
+    capabilities: vi.fn().mockResolvedValue({ gitInspect: false }),
+    readWorkspaceGit: vi.fn().mockResolvedValue({
+      operation: 'status',
+      data: {
+        v: 2,
+        branch: 'main',
+        detached: false,
+        hasHead: true,
+        staged: 0,
+        unstaged: 0,
+        untracked: 0,
+        conflicted: 0,
+      },
+    }),
+  });
+  let open:
+    | ((target: ManagedGitTarget, trigger: HTMLButtonElement | null) => void)
+    | undefined;
+  let select:
+    | ((w: { workspaceId: string; cwdRelative: string }) => void)
+    | undefined;
+  function Probe() {
+    const git = useManagedGitDialog({ provider, interactive: true });
+    select = git.onGitSelection;
+    open = git.openGit;
+    return <>{git.gitDialog}</>;
+  }
+  const m = mount(
+    <I18nProvider language="en">
+      <Probe />
+    </I18nProvider>,
+  );
+  await m.initial();
+  await act(async () => select?.({ workspaceId: 'ws', cwdRelative: 'src' }));
+  expect(open).toBeDefined();
+  await act(async () =>
+    open?.({ workspaceId: 'ws', cwdRelative: './src/' }, null),
+  );
+  expect(document.querySelector('[role=dialog]')).not.toBeNull();
 });

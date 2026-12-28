@@ -50,6 +50,12 @@ export const MOD_ROWS_CLIENT_CAPABILITY = 'qwen.modRows';
  * the single-threaded ACP stdio NDJSON pipe.
  */
 export const SAME_HOST_STAGING_CAPABILITY_META_KEY = 'qwenSameHostStaging';
+/**
+ * Advertises that the daemon bridge acknowledges deferred recovered-shell
+ * report markers after a successful session restore.
+ */
+export const RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY =
+  'qwen.recoveredShellReportsAck';
 
 // --- `initialize` response ------------------------------------------------
 

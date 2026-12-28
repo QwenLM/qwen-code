@@ -11,7 +11,7 @@ import type {
 } from './managed-agent-provider';
 import { normalizeGitCwd } from './managed-workspace-git';
 
-function sameRelativeCwd(a: string, b: string): boolean {
+export function sameRelativeCwd(a: string, b: string): boolean {
   try {
     return normalizeGitCwd(a) === normalizeGitCwd(b);
   } catch {

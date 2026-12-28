@@ -1,9 +1,17 @@
 // @vitest-environment jsdom
 
-import { act, useLayoutEffect, useState, type ReactElement } from 'react';
+import {
+  act,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactElement,
+} from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { createDeferred } from '../../test/deferred';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { getShadowAwareActiveElement } from '../../utils/dom';
 import { ManagedWorkspaceGitDialog } from './ManagedWorkspaceGitDialog';
@@ -91,7 +99,7 @@ describe('ManagedWorkspaceGitDialog focus and cross-realm errors', () => {
 
   it('does not override focus that a sibling layout effect already placed on a surviving button', async () => {
     let setDowngrade: ((next: boolean) => void) | undefined;
-    const pending = Promise.withResolvers<never>();
+    const pending = createDeferred<never>();
     const fullClient: Pick<
       WorkspaceGitReadClient,
       'readWorkspaceGit' | 'inspectWorkspaceGit'
@@ -150,5 +158,67 @@ describe('ManagedWorkspaceGitDialog focus and cross-realm errors', () => {
       ...portal.querySelectorAll<HTMLButtonElement>('button'),
     ].find((b) => b.textContent === 'History');
     expect(getShadowAwareActiveElement(dialog)).toBe(history);
+  });
+
+  it('does not steal focus from another dialog when inspect downgrade microtask runs', async () => {
+    let setOtherOpen: ((open: boolean) => void) | undefined;
+    const pending = Promise.withResolvers<never>();
+    const fullClient: Pick<
+      WorkspaceGitReadClient,
+      'readWorkspaceGit' | 'inspectWorkspaceGit'
+    > = {
+      readWorkspaceGit: vi.fn().mockResolvedValue(status),
+      inspectWorkspaceGit: vi.fn().mockReturnValue(pending.promise),
+    };
+    function View() {
+      const [otherOpen, setOpen] = useState(false);
+      setOtherOpen = setOpen;
+      return (
+        <>
+          <ManagedWorkspaceGitDialog
+            client={
+              otherOpen
+                ? { readWorkspaceGit: fullClient.readWorkspaceGit }
+                : fullClient
+            }
+            inspectTree={inspectTree}
+            locator={{ sessionId: 's1' }}
+            onClose={() => {}}
+          />
+          {otherOpen && <OtherModal />}
+        </>
+      );
+    }
+    function OtherModal() {
+      const ref = useRef<HTMLButtonElement>(null);
+      useEffect(() => {
+        ref.current?.focus();
+      }, []);
+      return (
+        <div role="dialog" aria-label="Other dialog">
+          <button ref={ref} data-slot="dialog-close" type="button">
+            Other close
+          </button>
+        </div>
+      );
+    }
+    await render(<View />);
+    await vi.waitFor(() =>
+      expect(portal.textContent).toContain('Session changes'),
+    );
+    await act(async () => {
+      [...portal.querySelectorAll<HTMLButtonElement>('button')]
+        .find((b) => b.textContent === 'Session changes')!
+        .click();
+    });
+    const refresh = [
+      ...portal.querySelectorAll<HTMLButtonElement>('button'),
+    ].find((b) => b.textContent === 'Refresh')!;
+    await act(async () => refresh.focus());
+    await act(async () => {
+      setOtherOpen?.(true);
+      await new Promise((done) => setTimeout(done, 20));
+    });
+    expect(document.activeElement?.textContent).toBe('Other close');
   });
 });

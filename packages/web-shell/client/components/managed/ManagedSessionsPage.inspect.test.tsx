@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { createDeferred } from '../../test/deferred';
 import { getShadowAwareActiveElement } from '../../utils/dom';
 import { ManagedSessionsPage } from './ManagedSessionsPage';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
@@ -415,7 +416,7 @@ it.each(['tab', 'panel control'] as const)(
   'moves focus to Changes when inspect 403 unmounts the focused %s',
   async (target) => {
     await open(ready, true, undefined, 's1', true);
-    const denied = Promise.withResolvers<Response>();
+    const denied = createDeferred<Response>();
     fetch.mockImplementation((input) =>
       String(input).includes('/workspaces/git/inspect')
         ? denied.promise

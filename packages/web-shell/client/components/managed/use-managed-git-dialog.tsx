@@ -5,6 +5,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { sameRelativeCwd } from './managed-git-session';
 import { isNonRetryableClientError } from './managed-request-error';
 import { ManagedGitCredentialsDialog } from './ManagedGitCredentialsDialog';
 import { ManagedWorkspaceGitDialog } from './ManagedWorkspaceGitDialog';
@@ -102,6 +103,11 @@ export function useManagedGitDialog({
   if (selectionInactive !== wasSelectionInactive) {
     setWasSelectionInactive(selectionInactive);
     if (selectionInactive) setSelection(undefined);
+  }
+  const [prevProvider, setPrevProvider] = useState(provider);
+  if (prevProvider !== provider) {
+    setPrevProvider(provider);
+    setSelection(undefined);
   }
   const selected: GitScope | undefined =
     sessionId !== undefined
@@ -307,7 +313,10 @@ export function useManagedGitDialog({
                 ? target.sessionId !== access.scope.sessionId
                 : access.scope.sessionId !== undefined ||
                   target.workspaceId !== access.scope.workspaceId ||
-                  target.cwdRelative !== access.scope.cwdRelative))
+                  !sameRelativeCwd(
+                    target.cwdRelative,
+                    access.scope.cwdRelative,
+                  )))
           )
             return;
           setGitDialog({ provider, target, triggerRef: { current: trigger } });
@@ -341,7 +350,7 @@ export function useManagedGitDialog({
       ? tree.gitInspect !== false &&
         access?.scope.sessionId === tree.sessionId &&
         access.scope.workspaceId === tree.workspaceId &&
-        access.scope.cwdRelative === normalizedGitCwd(tree.cwdRelative) &&
+        sameRelativeCwd(access.scope.cwdRelative, tree.cwdRelative) &&
         access.scope.worktreeId === tree.id &&
         access.scope.worktreeRevision === tree.revision
       : tree.gitInspect === true) &&
@@ -351,8 +360,7 @@ export function useManagedGitDialog({
     workspace &&
     (!workspace.state || workspace.state === 'ready') &&
     tree.workspaceId === workspace.workspaceId &&
-    normalizedGitCwd(tree.cwdRelative) ===
-      normalizedGitCwd(workspace.cwdRelative)
+    sameRelativeCwd(tree.cwdRelative, workspace.cwdRelative)
       ? tree
       : undefined;
   const scope = sessionScope(session);

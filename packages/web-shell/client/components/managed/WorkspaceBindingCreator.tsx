@@ -381,6 +381,16 @@ export function WorkspaceBindingCreator({
   const pendingKey = `qwen-managed-workspace-create:${provider.storageKey}`;
   const [pending, setPending] = useState(() => readPending(pendingKey));
   const pendingRef = useRef(pending);
+  const [pendingRestoreState, setPendingRestoreState] = useState<{
+    key: string;
+    status: 'loading' | 'ready' | 'failed';
+  }>(() => ({ key: pendingKey, status: 'loading' }));
+  const pendingRestoreReady =
+    pendingRestoreState.key === pendingKey &&
+    pendingRestoreState.status === 'ready';
+  const pendingRestoreFailed =
+    pendingRestoreState.key === pendingKey &&
+    pendingRestoreState.status === 'failed';
   const workspacePendingKey = `qwen-managed-workspace-registration:${provider.storageKey}`;
   const [pendingWorkspace, setPendingWorkspace] = useState(() =>
     readPendingWorkspace(workspacePendingKey),
@@ -637,6 +647,7 @@ export function WorkspaceBindingCreator({
       : undefined;
   const gitSelectionCallback = useRef(onGitSelection);
   gitSelectionCallback.current = onGitSelection;
+  const publishedTargetRef = useRef(false);
   const hasGitSelectionCallback = Boolean(onGitSelection);
   const pendingGitTargetId =
     pending &&
@@ -650,9 +661,18 @@ export function WorkspaceBindingCreator({
   const pendingGitCwd = pending?.cwdRelative ?? '.';
   useEffect(() => {
     const publishTo = gitSelectionCallback.current;
-    if (!publishTo || loading) return;
+    if (!publishTo) return;
+    const emit = (target?: { workspaceId: string; cwdRelative: string }) => {
+      publishedTargetRef.current = target !== undefined;
+      publishTo(target);
+    };
+    if (!pendingRestoreReady) {
+      if (publishedTargetRef.current) emit(undefined);
+      return;
+    }
+    if (loading) return;
     if (pending) {
-      publishTo(
+      emit(
         pendingGitTargetId
           ? { workspaceId: pendingGitTargetId, cwdRelative: pendingGitCwd }
           : undefined,
@@ -661,10 +681,10 @@ export function WorkspaceBindingCreator({
     }
     if (unconfirmedRetention && unconfirmedRetention === selected) return;
     if (!gitTargetId) {
-      publishTo(undefined);
+      emit(undefined);
       return;
     }
-    const publish = () => publishTo({ workspaceId: gitTargetId, cwdRelative });
+    const publish = () => emit({ workspaceId: gitTargetId, cwdRelative });
     if (!cwdEdited.current) {
       publish();
       return;
@@ -681,14 +701,22 @@ export function WorkspaceBindingCreator({
     pending,
     pendingGitTargetId,
     pendingGitCwd,
+    pendingRestoreReady,
   ]);
   useEffect(() => () => gitSelectionCallback.current?.(), []);
   const [busy, setBusy] = useState(true);
+  const [renderedPendingKey, setRenderedPendingKey] = useState(pendingKey);
+  if (renderedPendingKey !== pendingKey) {
+    setRenderedPendingKey(pendingKey);
+    const inline = readPending(pendingKey);
+    pendingRef.current = inline;
+    setPending(inline);
+    setBusy(true);
+  }
   // True only while a creation request is in flight. Neither `busy` (also set
   // by the pending-restore window) nor `workspaceCreating` (the add-workspace
   // flow) describes this, and the screen has no queue to report through.
   const [creatingSession, setCreatingSession] = useState(false);
-  const [pendingRestoreFailed, setPendingRestoreFailed] = useState(false);
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState<string>();
   const [pathError, setPathError] = useState<string>();
@@ -897,7 +925,7 @@ export function WorkspaceBindingCreator({
   useEffect(() => {
     const abort = new AbortController();
     commandLifetime.current = abort;
-    setPendingRestoreFailed(false);
+    setPendingRestoreState({ key: pendingKey, status: 'loading' });
     setBusy(true);
     void readManagedPending(pendingKey).then(
       (value) => {
@@ -905,13 +933,16 @@ export function WorkspaceBindingCreator({
         const saved = readPending(pendingKey, value);
         pendingRef.current = saved;
         setPending(saved);
+        setPendingRestoreState({ key: pendingKey, status: 'ready' });
         if (saved?.worktree) {
           setWorktreeMode(true);
         }
         setBusy(false);
       },
       () => {
-        if (!abort.signal.aborted) setPendingRestoreFailed(true);
+        if (!abort.signal.aborted) {
+          setPendingRestoreState({ key: pendingKey, status: 'failed' });
+        }
       },
     );
     return () => abort.abort();
@@ -2284,7 +2315,7 @@ export function WorkspaceBindingCreator({
               }
               pendingRef.current = undefined;
               setPending(undefined);
-              setPendingRestoreFailed(false);
+              setPendingRestoreState({ key: pendingKey, status: 'ready' });
               setBusy(false);
               setError(undefined);
             }}
