@@ -256,6 +256,14 @@ describe('PersonalWorkerDirectoryBrowser remount breadcrumbs', () => {
         (b) => b.textContent?.trim() === '/Users/alice/Work',
       ),
     ).toBe(true);
+    const rootButton = [...container.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === '/Users/alice/Work',
+    )!;
+    await act(async () => {
+      rootButton.click();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    });
+    expect(listDirectory).toHaveBeenCalledTimes(2);
   });
 
   it('keeps the single allowed-root shortcut available after a child listing fails', async () => {
@@ -377,5 +385,57 @@ describe('PersonalWorkerDirectoryBrowser remount breadcrumbs', () => {
       for (let i = 0; i < 8; i++) await Promise.resolve();
     });
     expect(onProbeErrorChange).not.toHaveBeenCalled();
+  });
+
+  it('clears browsing when switching to a node without directory browsing during a probe', async () => {
+    const listDirectory = vi.fn(async (_id: string, p: string) => ({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: p,
+      directories: [],
+      truncated: false,
+    }));
+    const probeDirectory = vi.fn(() => new Promise<never>(() => {}));
+    const onBrowsingChange = vi.fn();
+    const renderNode = async (node: WorkerGatewayNode) => {
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <PersonalWorkerDirectoryBrowser
+              node={node}
+              client={{ listDirectory, probeDirectory }}
+              path="/Users/alice/Work"
+              onPathChange={() => {}}
+              isolationClass="session"
+              onIsolationClassChange={() => {}}
+              onProbeErrorChange={vi.fn()}
+              onBrowsingChange={onBrowsingChange}
+            />
+          </I18nProvider>,
+        );
+        await new Promise((r) => setTimeout(r, 10));
+      });
+    };
+
+    await renderNode(makeNode());
+    const probeButton = [...container.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Probe directory',
+    )!;
+    await act(async () => {
+      probeButton.click();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(onBrowsingChange).toHaveBeenLastCalledWith(true);
+
+    await renderNode(
+      makeNode({
+        nodeId: 'pwn_no_browse',
+        displayName: 'no-browse',
+        capabilities: ['files/1'],
+        allowedRoots: ['/srv/other'],
+      }),
+    );
+    expect(onBrowsingChange).toHaveBeenLastCalledWith(false);
   });
 });

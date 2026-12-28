@@ -336,6 +336,7 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
     probeAbortRef.current = null;
     setProbeBusy(false);
     setProbeState(null);
+    onBrowsingChangeRef.current?.(!!browseAbortRef.current);
   }, []);
 
   useEffect(() => {
@@ -367,7 +368,12 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
   ]);
 
   const handleSelectRoot = (root: string) => {
-    if (root.trim() === activePathRef.current) return;
+    if (root.trim() === activePathRef.current) {
+      if (browseError) {
+        void loadDirectory(root, [{ label: root, path: root }], false);
+      }
+      return;
+    }
     selectionSeqRef.current += 1;
     cancelProbe();
     onPathChange(root);
@@ -394,7 +400,12 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
   const handleBreadcrumb = (index: number) => {
     const target = breadcrumbs[index];
     if (!target) return;
-    if (target.path.trim() === activePathRef.current) return;
+    if (target.path.trim() === activePathRef.current) {
+      if (browseError) {
+        void loadDirectory(target.path, breadcrumbs.slice(0, index + 1), false);
+      }
+      return;
+    }
     selectionSeqRef.current += 1;
     cancelProbe();
     onPathChange(target.path);
