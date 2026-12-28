@@ -66,6 +66,56 @@ class ManagedActionBatchTest {
     private final HttpClient http = HttpClient.newHttpClient();
 
     @Test
+    void inboxEligibilityIsDisplayOnly() throws Exception {
+        String root = create();
+        String child = create();
+        jdbc.update("UPDATE ma_session SET public_child_agents_version=1, tool_profile='hosted-workspace-files/1'"
+                + " WHERE tenant_id=? AND session_id IN (?,?)", TENANT, root, child);
+        jdbc.update("UPDATE ma_session SET parent_session_id=?, root_session_id=?, parent_child_run_id='run-inbox',"
+                + " child_depth=1 WHERE tenant_id=? AND session_id=?", root, root, TENANT, child);
+        String get = "/api/agent/web-shell/v1/actions/get";
+        for (String session : List.of(root, child)) {
+            var journal = new ActionJournal(journals, TENANT, session, 100, 9007199254740991L);
+            var input = Map.of("file_path", "notes.md", "content", "hello");
+            journal.withInput(json.writeValueAsBytes(Map.of("harnessSessionId", session, "runtimeSessionId", "runtime",
+                    "payloadJson", json.writeValueAsString(Map.of("toolName", "write_file", "input", input)))));
+            journal.change("requested", null);
+            var target = Map.of("sessionId", session);
+            var detail = Map.of("sessionId", session, "actionId", journal.id);
+            var view = post(get, detail, 200);
+            assertThat(post(QUERY, target, 200).at("/data/0")).isEqualTo(view);
+            assertThat(post(BATCH, Map.of("targets", List.of(target)), 200).at("/results/0/page/data/0")).isEqualTo(view);
+            assertThat(view.path("inboxResponseEligible")).isEqualTo(json.valueToTree(session.equals(root)));
+            if (session.equals(root)) {
+                jdbc.update("UPDATE ma_session SET owner_only=FALSE, owner_actor_key='another' WHERE tenant_id=? AND session_id=?", TENANT, root);
+                assertThat(post(get, detail, 200)).isEqualTo(view);
+                var response = Map.of("kind", "permission", "inputRevision", 1,
+                        "policyRevision", "hosted-tool-approval/1", "optionId", "allow");
+                assertThat(post("/api/agent/web-shell/v1/actions/respond", Map.of("sessionId", root, "actionId", journal.id,
+                        "idempotencyKey", "reader", "response", response), 403).at("/error/code").asText()).isEqualTo("action_forbidden");
+            }
+        }
+        jdbc.execute("SET QUERY_STATISTICS TRUE");
+        try {
+            String count = "SELECT COALESCE(SUM(EXECUTION_COUNT),0) FROM INFORMATION_SCHEMA.QUERY_STATISTICS"
+                    + " WHERE LOWER(SQL_STATEMENT) LIKE 'select%ma_%' AND LOWER(SQL_STATEMENT) NOT LIKE '%query_statistics%'";
+            long before = jdbc.queryForObject(count, Long.class);
+            actionService.listPublic(TENANT, "owner", root, null, 20, true);
+            long middle = jdbc.queryForObject(count, Long.class);
+            actionService.listWebShell(TENANT, "owner", root, null, 20, true);
+            long after = jdbc.queryForObject(count, Long.class);
+            assertThat(after - middle).isPositive().isEqualTo(middle - before);
+        } finally {
+            jdbc.execute("SET QUERY_STATISTICS FALSE");
+        }
+        var page = post(QUERY, Map.of("sessionId", root, "includeChildren", true), 200);
+        assertThat(page.path("data").size()).isEqualTo(2);
+        for (var item : page.path("data")) {
+            assertThat(item.path("inboxResponseEligible")).isEqualTo(json.valueToTree(root.equals(item.path("sessionId").asText())));
+        }
+    }
+
+    @Test
     void matchesSinglePagesAndRechecksChildAccessOnContinuation() throws Exception {
         String root = create();
         String child = create();
@@ -81,6 +131,7 @@ class ManagedActionBatchTest {
                         "options":[{"label":"First","description":"One"},{"label":"Second","description":"Two"}]}]}
                         """));
         question.change("requested", null);
+        jdbc.update("UPDATE ma_session SET tool_profile='hosted-workspace-files/3' WHERE tenant_id=? AND session_id=?", TENANT, root);
         var otherLog = new ActionJournal(journals, TENANT, other, 200, 9007199254740991L);
         new ActionJournal(otherLog, 200, 9007199254740991L).change("requested", null);
         new ActionJournal(otherLog, 150, 9007199254740991L).change("requested", null);
@@ -91,6 +142,17 @@ class ManagedActionBatchTest {
         assertThat(first.get(0).path("page")).isEqualTo(post(QUERY,
                 Map.of("sessionId", root, "includeChildren", true, "limit", 1), 200));
         assertThat(first.at("/0/page/data/0/kind").asText()).isEqualTo("question");
+        assertThat(first.at("/0/page/data/0/inboxResponseEligible").booleanValue()).isTrue();
+        var detail = Map.of("sessionId", root, "actionId", question.id);
+        String get = "/api/agent/web-shell/v1/actions/get";
+        assertThat(post(get, detail, 200)).isEqualTo(first.at("/0/page/data/0"));
+        for (String profile : List.of("hosted-workspace-shell/4", "hosted-workspace-external-shell/1", "unknown")) {
+            jdbc.update("UPDATE ma_session SET tool_profile=? WHERE tenant_id=? AND session_id=?", profile, TENANT, root);
+            assertThat(post(get, detail, 200).path("inboxResponseEligible")).isEqualTo(json.valueToTree(false));
+        }
+        jdbc.update("UPDATE ma_session SET tool_profile='hosted-workspace-files/3', is_plan_enabled=TRUE,"
+                + " selected_approval_mode='default', approval_revision=1 WHERE tenant_id=? AND session_id=?", TENANT, root);
+        assertThat(post(get, detail, 200).path("inboxResponseEligible")).isEqualTo(json.valueToTree(false));
         assertThat(first.at("/1/page")).isEqualTo(post(QUERY, Map.of("sessionId", other, "limit", 1), 200));
         assertThat(first.at("/1/page/hasMore").asBoolean()).isTrue();
         assertThat(first.at("/1/page/nextCursor").isTextual()).isTrue();

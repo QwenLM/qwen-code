@@ -507,8 +507,11 @@ class ManagedActionsTest {
                     ? prefix + "a".repeat(8191 - prefix.length()) + "😀tail" + suffix
                     : prefix + "a".repeat(length - prefix.length() - suffix.length()) + suffix;
             ActionJournal journal = inputAction(tenant, session, payload);
+            jdbc.update("UPDATE ma_session SET tool_profile='hosted-workspace-files/1' WHERE tenant_id=? AND session_id=?", tenant, session);
             for (JsonNode view : inputViews(tenant, session, journal.id)) {
                 boolean web = view.has("actionId");
+                assertThat(view.has("inboxResponseEligible")).isEqualTo(web);
+                assertThat(view.path("inboxResponseEligible").asBoolean()).isEqualTo(web && "exact".equals(boundary));
                 JsonNode preview = view.path(web ? "inputPreview" : "input_preview");
                 String text = preview.path("text").asText();
                 assertThat(text).isEqualTo(payload.substring(0, prefixBytes));
