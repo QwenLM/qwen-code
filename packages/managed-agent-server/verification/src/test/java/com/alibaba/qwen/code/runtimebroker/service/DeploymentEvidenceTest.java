@@ -15,6 +15,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
+import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
@@ -44,6 +45,7 @@ import static java.util.concurrent.CompletableFuture.completedFuture;
 import static java.util.concurrent.CompletableFuture.failedFuture;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -658,6 +660,58 @@ class DeploymentEvidenceTest {
             InOrder order = inOrder(transport);
             order.verify(transport, times(1)).reclaimMcp(any(), any());
             order.verify(transport, times(1)).releaseMount(any(), any());
+        }
+    }
+
+    @Test
+    void terminalEstablishedCallbackWorksAfterWithdrawalAndProtectsReusedHold() {
+        when(transport.acquire(any(), any())).thenReturn(completedFuture(null));
+        when(transport.reclaimMount(any(), any())).thenReturn(completedFuture(null));
+        when(transport.releaseMount(any(), any())).thenReturn(completedFuture(true));
+        when(transport.release(any(), any())).thenReturn(completedFuture(true));
+        var startup = new Provider("external-workspace");
+        try (var broker = service(startup, managedScope)) {
+            startup.evidence = broker.requireDeploymentEvidence(TARGET);
+            startup.evidence.replace(1, VALID);
+            var a = broker.admitTerminalHold("harness", "term-1").toCompletableFuture().join();
+            var b = broker.admitTerminalHold("harness", "term-1").toCompletableFuture().join();
+            assertTrue(a.created());
+            assertFalse(b.created());
+            assertEquals(a.hold().getExecutionCallId(), b.hold().getExecutionCallId());
+
+            startup.evidence.replace(2, null);
+            broker.markTerminalPtyEstablished("harness", "term-1").toCompletableFuture().join();
+            startup.evidence.replace(3, VALID);
+            assertNull(broker.abandonTerminalHold("harness", "term-1",
+                    a.hold().getExecutionCallId()).toCompletableFuture().join());
+            var failure = assertThrows(CompletionException.class,
+                    () -> broker.release("harness", a.hold().getRuntimeSessionId())
+                            .toCompletableFuture().join());
+            assertEquals("runtime_session_held",
+                    assertInstanceOf(RuntimeBrokerException.class, failure.getCause()).getCode());
+        }
+    }
+
+    @Test
+    void terminalCleanupCallbackSettlesHoldAfterWithdrawal() {
+        when(transport.acquire(any(), any())).thenReturn(completedFuture(null));
+        when(transport.reclaimMount(any(), any())).thenReturn(completedFuture(null));
+        when(transport.releaseMount(any(), any())).thenReturn(completedFuture(true));
+        when(transport.release(any(), any())).thenReturn(completedFuture(true));
+        var startup = new Provider("external-workspace");
+        try (var broker = service(startup, managedScope)) {
+            startup.evidence = broker.requireDeploymentEvidence(TARGET);
+            startup.evidence.replace(1, VALID);
+            var admission = broker.admitTerminalHold("harness", "term-1").toCompletableFuture().join();
+            startup.evidence.replace(2, null);
+            var settled = broker.abandonTerminalHold("harness", "term-1",
+                    admission.hold().getExecutionCallId()).toCompletableFuture().join();
+            assertNotNull(settled);
+            assertEquals(ToolExecutionRecord.State.SETTLED, settled.getState());
+            assertTrue(broker.release("harness", admission.hold().getRuntimeSessionId())
+                    .toCompletableFuture().join());
+            assertNull(broker.abandonTerminalHold("harness", "term-1",
+                    admission.hold().getExecutionCallId()).toCompletableFuture().join());
         }
     }
 
