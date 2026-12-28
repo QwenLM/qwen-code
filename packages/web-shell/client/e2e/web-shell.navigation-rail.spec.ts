@@ -326,7 +326,15 @@ for (const theme of ['dark', 'light']) {
     await page.goto(`/e2e/navigation-rail-harness.html?custom&${theme}`);
     const rail = page.locator(railSelector);
     const home = rail.locator('[data-web-shell-home-trigger]');
+    const footer = page.getByText('Host footer', { exact: true });
+    await expect(footer).toBeVisible();
+    await rail.getByRole('button', { name: 'Collapse', exact: true }).click();
+    await expect(footer).toBeAttached();
+    await expect(footer).toBeHidden();
+    await rail.getByRole('button', { name: 'Expand', exact: true }).click();
+    await expect(footer).toBeVisible();
     await rail.getByRole('button', { name: 'Plugins', exact: true }).click();
+    await expect(footer).toBeHidden();
     await home.hover();
     const preview = page.locator('[data-web-shell-home-popover]');
     await expect(preview).toBeVisible();
