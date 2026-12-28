@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, createRef } from 'react';
+import { act, createRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -131,6 +131,66 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     expect(
       container.querySelector('[data-testid="composer-task-chips"]'),
     ).toBeNull();
+  });
+
+  it('hides acknowledgement controls when no handler is supplied', () => {
+    const failed = makeSubSession({ id: 'f', status: 'failed' });
+    renderChips({ tasks: [failed], fleet: { subSessions: [failed] } });
+    act(() =>
+      container.querySelector<HTMLButtonElement>('button[data-fleet]')!.click(),
+    );
+    expect(container.textContent).toContain('Failed');
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        (button) => button.textContent === 'Acknowledge',
+      ),
+    ).toBe(false);
+  });
+
+  it('reclaims keyboard focus when acknowledging the focused row removes it', () => {
+    const first = makeSubSession({ id: 'f1', status: 'failed' });
+    const second = makeSubSession({ id: 'f2', status: 'failed' });
+    const rawTasks = [first, second];
+    function Stateful() {
+      const [tasks, setTasks] = useState(rawTasks);
+      return (
+        <ComposerTaskChips
+          tasks={rawTasks}
+          sessionKey="s"
+          includeAgents={false}
+          onSelectTask={vi.fn()}
+          subSessionFleet={{
+            subSessions: tasks,
+            onAcknowledge: (items) =>
+              setTasks((current) =>
+                current.filter((task) => !items.includes(task)),
+              ),
+          }}
+        />
+      );
+    }
+    act(() =>
+      root!.render(
+        <I18nProvider language="en">
+          <Stateful />
+        </I18nProvider>,
+      ),
+    );
+    const chip = container.querySelector<HTMLButtonElement>(
+      'button[data-kind="session"]',
+    )!;
+    act(() => chip.click());
+    const acknowledge = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent === 'Acknowledge')!;
+    act(() => acknowledge.focus());
+    expect(document.activeElement).toBe(acknowledge);
+    act(() => acknowledge.click());
+    expect(container.textContent).not.toContain('Worker f1');
+    expect(document.activeElement).toBe(chip);
+    expect(
+      container.querySelector('[data-testid="composer-task-list"]'),
+    ).not.toBeNull();
   });
 
   it('keeps the reconnecting row reachable after all other issues are acknowledged', () => {

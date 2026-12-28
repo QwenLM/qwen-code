@@ -622,7 +622,7 @@ export const ComposerTaskChips = forwardRef<
       (firstKind && chipRefs.current.get(firstKind));
     if (chip) chip.focus({ preventScroll: true });
     else onReturnToInput?.();
-  }, [kinds, firstKind, openKind, onReturnToInput]);
+  }, [fleetEntries, kinds, firstKind, openKind, onReturnToInput]);
 
   const listOpen = Boolean(openGroup);
   const dismissibleOpen = listOpen || confirmingStopKey !== null;
@@ -1022,7 +1022,7 @@ export const ComposerTaskChips = forwardRef<
           total,
         });
       } else if (failed === 0) {
-        label = t('environment.subSessions');
+        label = t('subSessionFleet.chip.title', { completed, total });
       } else {
         label = t('subSessionFleet.chip.failed', {
           failed,

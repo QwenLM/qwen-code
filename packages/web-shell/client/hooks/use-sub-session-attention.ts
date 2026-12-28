@@ -4,8 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useMemo, useState } from 'react';
+import {
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { DaemonSessionSubSessionTaskStatus as Task } from '@qwen-code/sdk/daemon';
+
+const MAX_ACKNOWLEDGED_VERSIONS = 256;
 
 function version(task: Task) {
   return JSON.stringify([
@@ -19,15 +27,42 @@ function version(task: Task) {
   ]);
 }
 
-function read(key: string): Set<string> {
+function merge(stored: Set<string>, local: Set<string>) {
+  const merged = new Set([...stored, ...local]);
+  if (merged.size <= MAX_ACKNOWLEDGED_VERSIONS) return merged;
+  return new Set([...merged].slice(-MAX_ACKNOWLEDGED_VERSIONS));
+}
+
+function getRaw(key: string) {
   try {
-    const value: unknown = JSON.parse(window.localStorage.getItem(key) ?? '[]');
+    return window.localStorage.getItem(key) ?? '[]';
+  } catch {
+    // Unavailable storage must not suppress reminders.
+    return '[]';
+  }
+}
+
+function parse(raw: string): Set<string> {
+  try {
+    const value: unknown = JSON.parse(raw);
     if (Array.isArray(value))
       return new Set(value.filter((v) => typeof v === 'string'));
   } catch {
-    // Unavailable or corrupt storage must not suppress reminders.
+    // Corrupt storage must not suppress reminders.
   }
   return new Set();
+}
+
+function read(key: string) {
+  return parse(getRaw(key));
+}
+
+function write(key: string, versions: Set<string>) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify([...versions]));
+  } catch {
+    // Keep the current view usable when persistence is blocked.
+  }
 }
 
 export function useSubSessionAttention(
@@ -37,9 +72,30 @@ export function useSubSessionAttention(
 ) {
   const key = `qwen:sub-session-ack:${JSON.stringify([daemon, parent])}`;
   const [saved, setSaved] = useState<{ key: string; versions: Set<string> }>();
+  const savedRef = useRef(saved);
+  savedRef.current = saved;
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      const onStorage = (event: StorageEvent) => {
+        if (event.key !== key) return;
+        const fresh = read(key);
+        const local =
+          savedRef.current?.key === key ? savedRef.current.versions : undefined;
+        const merged = local ? merge(fresh, local) : fresh;
+        if (merged.size !== fresh.size) write(key, merged);
+        onStoreChange();
+      };
+      window.addEventListener('storage', onStorage);
+      return () => window.removeEventListener('storage', onStorage);
+    },
+    [key],
+  );
+  const raw = useSyncExternalStore(subscribe, () => getRaw(key));
+  const stored = useMemo(() => parse(raw), [raw]);
   const versions = useMemo(
-    () => (saved?.key === key ? saved.versions : read(key)),
-    [key, saved],
+    () => (saved?.key === key ? merge(stored, saved.versions) : stored),
+    [key, saved, stored],
   );
   const acknowledged = useMemo(
     () =>
@@ -54,17 +110,15 @@ export function useSubSessionAttention(
   );
   const acknowledge = useCallback(
     (items: readonly Task[]) => {
-      const next = new Set([...versions, ...read(key)]);
+      const added = new Set<string>();
       for (const item of items) {
         if (item.status === 'failed' || item.status === 'interrupted')
-          next.add(version(item));
+          added.add(version(item));
       }
+      if (added.size === 0) return;
+      const next = merge(read(key), new Set([...versions, ...added]));
       setSaved({ key, versions: next });
-      try {
-        window.localStorage.setItem(key, JSON.stringify([...next]));
-      } catch {
-        // Keep the current view usable when persistence is blocked.
-      }
+      write(key, next);
     },
     [key, versions],
   );

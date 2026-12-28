@@ -759,6 +759,11 @@
     background-clip: content-box;
   }
 
+  .fleetPanelButton {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+
   .chipConfirmStop,
   .rowConfirmStop {
     min-width: 44px;

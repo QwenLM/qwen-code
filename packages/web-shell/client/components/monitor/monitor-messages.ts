@@ -337,7 +337,7 @@ export const MONITOR_MESSAGES_ZH: Messages = {
     `子任务集群 (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.openPanel': '集群面板',
   'subSessionFleet.ack': '知道了',
-  'subSessionFleet.ackAll': '全部已知',
+  'subSessionFleet.ackAll': '全部确认',
   'subSessionFleet.history': '历史异常（已确认）',
   'subSessionFleet.unknown': '状态未知',
   'subSessionFleet.chip.running': (v) =>
@@ -441,7 +441,7 @@ export const MONITOR_MESSAGES_ZH_TW: Messages = {
     `子任務群集 (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.openPanel': '群集面板',
   'subSessionFleet.ack': '知道了',
-  'subSessionFleet.ackAll': '全部已知',
+  'subSessionFleet.ackAll': '全部確認',
   'subSessionFleet.history': '歷史異常（已確認）',
   'subSessionFleet.unknown': '狀態未知',
   'subSessionFleet.chip.running': (v) =>

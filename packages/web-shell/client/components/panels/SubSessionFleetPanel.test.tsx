@@ -72,6 +72,34 @@ describe('SubSessionFleetPanel', () => {
     act(() => history.querySelector('button')!.click());
     expect(onOpen).toHaveBeenCalledWith(task);
   });
+  it('excludes acknowledged history from the live summary while keeping current rows', () => {
+    const past = makeTask('past', { status: 'failed', endTime: 100 });
+    const runA = makeTask('run-a', { status: 'running' });
+    const runB = makeTask('run-b', { status: 'running' });
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <SubSessionFleetPanel
+            subSessions={[past, runA, runB]}
+            acknowledged={new Set([past])}
+          />
+        </I18nProvider>,
+      ),
+    );
+    const overview = container.querySelector(
+      '[data-testid="sub-session-fleet-overview"]',
+    )!;
+    expect(overview.textContent).toContain('2 running');
+    expect(overview.textContent).not.toContain('failed');
+    const list = container.querySelector('ul')!;
+    expect(list.textContent).toContain('Slice run-a');
+    expect(list.textContent).toContain('Slice run-b');
+    expect(list.textContent).not.toContain('Slice past');
+    expect(container.querySelector('details')!.textContent).toContain(
+      'Acknowledged issues · 1',
+    );
+  });
+
   it('renders aggregate progress bar, status filters, branch/PR signals, and inline stop controls', () => {
     const onOpen = vi.fn();
     const onCancel = vi.fn();

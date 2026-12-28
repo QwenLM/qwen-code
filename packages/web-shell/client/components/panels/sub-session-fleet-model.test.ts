@@ -13,6 +13,7 @@ import {
   buildSubSessionFleetEntries,
   classifySubSessionBucket,
   filterSubSessionFleet,
+  fleetStatusNotes,
   summarizeSubSessionFleet,
 } from './sub-session-fleet-model';
 
@@ -71,6 +72,26 @@ describe('sub-session-fleet-model', () => {
         lostContact: true,
       }),
     ).toBe('unknown');
+    expect(
+      summarizeSubSessionFleet(
+        buildSubSessionFleetEntries([
+          makeTask('reconnecting', {
+            status: 'running',
+            trackingStatus: 'lost-contact',
+          }),
+        ]),
+      ),
+    ).toMatchObject({ running: 1, shouldShowFleetChip: true });
+    const mixed = summarizeSubSessionFleet(
+      buildSubSessionFleetEntries([
+        makeTask('i', { status: 'interrupted' }),
+        makeTask('u', { status: 'failed', lostContact: true }),
+      ]),
+    );
+    expect(mixed).toMatchObject({ interrupted: 1, unknown: 1, failed: 0 });
+    expect(fleetStatusNotes(mixed, (key) => key)).toBe(
+      'restartRecovery.interrupted 1 · subSessionFleet.unknown 1',
+    );
   });
 
   it('orders waiting -> failed -> running -> completed -> cancelled while preserving intra-bucket order', () => {
