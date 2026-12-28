@@ -160,9 +160,12 @@ it('keeps waiting across fingerprint skips and a full reread, not a new head or 
   expect(blocked.inboxAttention?.reasons.map((reason) => reason.state)).toEqual(
     ['action', 'action', 'action'],
   );
+  const interrupted = derivePrAttention(blocked, blocked, interval);
+  expect(interrupted?.complete).toBe(false);
+  expect(interrupted?.reasons).toEqual(blocked.inboxAttention?.reasons);
   expect(
     derivePrAttention(
-      blocked,
+      { ...blocked, inboxAttention: interrupted },
       { ...previous, checks: 'passing' },
       interval,
       request,
