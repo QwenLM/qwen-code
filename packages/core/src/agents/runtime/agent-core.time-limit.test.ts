@@ -9,6 +9,7 @@ import { AgentCore } from './agent-core.js';
 import {
   AgentEventEmitter,
   AgentEventType,
+  type AgentStreamTextEvent,
   type AgentUsageEvent,
 } from './agent-events.js';
 import { AgentTerminateMode } from './agent-types.js';
@@ -54,11 +55,62 @@ function chatAnswering(textMs: number, usageMs: number) {
   } as unknown as LlmChat;
 }
 
+/**
+ * A round whose first attempt is given up after one chunk `firstMs` after the
+ * request, and whose retry answers with the usage `finalMs` after it.
+ */
+function chatRetrying(firstMs: number, finalMs: number) {
+  return {
+    sendMessageStream: async () =>
+      (async function* () {
+        await new Promise((resolve) => setTimeout(resolve, firstMs));
+        yield {
+          type: 'chunk',
+          value: modelChunk([{ text: 'Lost.' }], 'STOP'),
+        };
+        yield { type: 'retry' };
+        await new Promise((resolve) => setTimeout(resolve, finalMs - firstMs));
+        yield {
+          type: 'chunk',
+          value: modelChunk([{ text: 'Done.' }], 'STOP', USAGE),
+        };
+      })(),
+    getHistoryToolCallFingerprints: () => [],
+    addHistory: vi.fn(),
+  } as unknown as LlmChat;
+}
+
+/**
+ * A final answer in two text chunks, the second `gapMs` behind the first,
+ * with the usage in a chunk of its own right after it.
+ */
+function chatAnsweringInParts(firstMs: number, gapMs: number) {
+  return {
+    sendMessageStream: async () =>
+      (async function* () {
+        await new Promise((resolve) => setTimeout(resolve, firstMs));
+        yield {
+          type: 'chunk',
+          value: modelChunk([{ text: 'First.' }], undefined),
+        };
+        await new Promise((resolve) => setTimeout(resolve, gapMs));
+        yield {
+          type: 'chunk',
+          value: modelChunk([{ text: 'Done.' }], 'STOP'),
+        };
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        yield { type: 'chunk', value: modelChunk([], undefined, USAGE) };
+      })(),
+    getHistoryToolCallFingerprints: () => [],
+    addHistory: vi.fn(),
+  } as unknown as LlmChat;
+}
+
 /** Synchronous listeners on the round's events, and the tools it may call. */
 interface RoundHooks {
   onUsage?: (event: AgentUsageEvent) => void;
   onRoundText?: () => void;
-  onStreamText?: () => void;
+  onStreamText?: (event: AgentStreamTextEvent) => void;
   onRoundStart?: () => void;
   tools?: MockTool[];
 }
@@ -96,8 +148,8 @@ async function runWithTimeLimit(
   emitter.on(AgentEventType.ROUND_TEXT, () => {
     onRoundText?.();
   });
-  emitter.on(AgentEventType.STREAM_TEXT, () => {
-    onStreamText?.();
+  emitter.on(AgentEventType.STREAM_TEXT, (event) => {
+    onStreamText?.(event);
   });
   emitter.on(AgentEventType.ROUND_START, () => {
     onRoundStart?.();
@@ -314,6 +366,52 @@ describe('AgentCore usage of a round that outlived the time limit', () => {
       );
 
       expect(result.terminateMode).toBe(AgentTerminateMode.TIMEOUT);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the listener time a given-up attempt spent off the retried attempt's arrival", async () => {
+    vi.useFakeTimers();
+    try {
+      // The first attempt's chunk lands 30 s in and its stream listener takes
+      // 2 ms of the clock; the attempt is then retried. The retry's answer
+      // lands 1 ms before the limit in the provider's time and is read 1 ms
+      // past it: the clock the listener used did not come back.
+      const { result, usageEvents } = await runWithTimeLimit(
+        chatRetrying(30_000, 59_999),
+        1,
+        { onStreamText: () => vi.setSystemTime(Date.now() + 2) },
+      );
+
+      expect(result.terminateMode).toBeNull();
+      expect(result.text).toBe('Done.');
+      expect(usageEvents).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the listener time of every earlier chunk, not only the last one', async () => {
+    vi.useFakeTimers();
+    try {
+      // Two text chunks, each with a listener that takes some of the clock:
+      // 2 ms after the first, 3 ms after the second, which is read on the
+      // limit. The usage chunk behind them is read 3 ms past it, 2 ms past
+      // it in the second listener's time alone.
+      const { result } = await runWithTimeLimit(
+        chatAnsweringInParts(59_990, 8),
+        1,
+        {
+          onStreamText: (event) => {
+            if (event.text === 'First.') vi.setSystemTime(Date.now() + 2);
+            if (event.text === 'Done.') vi.setSystemTime(Date.now() + 3);
+          },
+        },
+      );
+
+      expect(result.terminateMode).toBeNull();
+      expect(result.text).toBe('First.Done.');
     } finally {
       vi.useRealTimers();
     }

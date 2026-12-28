@@ -1711,7 +1711,9 @@ export class AgentCore {
     // Wall-clock time the round's synchronous listeners have taken. It comes
     // off each chunk's arrival: a listener that holds the clock for 2 ms has
     // the next chunk read 2 ms late, and the limit asks when the round
-    // landed, not when the listeners gave it back (#22503).
+    // landed, not when the listeners gave it back. A retried attempt keeps
+    // the count: the clock a given-up attempt's listeners used is gone for
+    // good (#22503).
     let listenerMs = 0;
     const emitCounted = (emit: () => void) => {
       const startedAt = Date.now();
@@ -1788,7 +1790,6 @@ export class AgentCore {
       model.usageMetadata = undefined;
       model.responseId = undefined;
       model.arrivedAt = undefined;
-      listenerMs = 0;
       model.finishReason = undefined;
       model.wasOutputTruncated = false;
     };
