@@ -125,7 +125,7 @@ export type GithubEnvelope = Envelope & {
 
 export type GithubNoticeInput = Pick<
   GithubEnvelope,
-  'senderId' | 'isExplicitMention' | 'inputSource' | 'ciFailure'
+  'senderId' | 'isExplicitMention' | 'ciFailure'
 >;
 
 function trusted(envelope: GithubNoticeInput, login: unknown): boolean {
@@ -156,7 +156,6 @@ export function identifyNotice(
   if (!trusted(envelope, login)) return;
   const failure = patrolFailure(body, number);
   if (failure) {
-    envelope.inputSource = 'automated';
     envelope.ciFailure = {
       ...failure,
       origin,

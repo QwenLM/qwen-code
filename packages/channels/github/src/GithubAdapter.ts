@@ -3366,7 +3366,11 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         channelName: this.name,
         senderId,
         senderName: comment.user?.login || 'unknown',
-        inputSource: githubInputSource(comment.user, hasMention),
+        inputSource: githubInputSource(
+          comment.user,
+          hasMention,
+          this.trustedCiBotLogin,
+        ),
         chatId: ctx.chatId,
         threadId: ctx.threadId,
         messageId: String(comment.id),
@@ -3612,7 +3616,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       inputSource: githubBatchInputSource(
         comments,
         botUsername,
-        (event, body) => this.identifyNotice(event, body, ctx.issueNumber),
+        this.trustedCiBotLogin,
       ),
       text: `${AGGREGATE_COMMENTS_PROMPT_PREFIX}${summary}`,
       isGroup: true,
@@ -3878,7 +3882,11 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       chatId,
       threadId,
       messageId: `issue-body-${issueNumber}`,
-      inputSource: githubInputSource(issue.user, isMentioned),
+      inputSource: githubInputSource(
+        issue.user,
+        isMentioned,
+        this.trustedCiBotLogin,
+      ),
       text,
       isGroup: true,
       isMentioned,
@@ -3953,13 +3961,16 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
     );
   }
 
+  private get trustedCiBotLogin(): string | undefined {
+    return (this.config as GithubConfig).trustedCiBotLogin;
+  }
+
   private identifyNotice(
     event: GithubNoticeInput,
     body: string,
     pr: number,
   ): void {
-    const { trustedCiBotLogin } = this.config as GithubConfig;
-    identifyNotice(event, trustedCiBotLogin, body, pr, this.webOrigin);
+    identifyNotice(event, this.trustedCiBotLogin, body, pr, this.webOrigin);
   }
 
   private async dispatchEnvelope(
@@ -5520,7 +5531,9 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
           }${typeof badId === 'string' ? ` (${badId})` : ''}`,
         );
       }
-      this.inboundTaskSnapshot = parsed.map(normalizeInboundTaskSource);
+      this.inboundTaskSnapshot = parsed.map((task) =>
+        normalizeInboundTaskSource(task, this.trustedCiBotLogin),
+      );
       return this.inboundTaskSnapshot;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -6959,7 +6972,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       const { sessionId, role } = target;
       const key = boundEventKey(
         envelope,
-        (this.config as GithubConfig).trustedCiBotLogin,
+        this.trustedCiBotLogin,
         this.webOrigin,
         task.issueNumber,
         role,

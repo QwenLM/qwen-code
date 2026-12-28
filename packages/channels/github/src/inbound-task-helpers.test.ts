@@ -55,6 +55,57 @@ describe('inbound-task-helpers', () => {
     });
   });
 
+  describe('normalizeInboundTaskSource', () => {
+    it.each([
+      ['single comment', '42', ['C_42'], 'human-mention', 'automated'],
+      [
+        'one aggregate member',
+        'agg:abc',
+        ['C_42'],
+        'human-mention',
+        'automated',
+      ],
+      [
+        'mixed aggregate',
+        'agg:abc',
+        ['C_42', 'C_43'],
+        'human-mention',
+        'human-mention',
+      ],
+      ['unmarked legacy comment', '42', ['C_42'], undefined, undefined],
+    ] as const)(
+      'only corrects an attributable stored CI message (%s)',
+      (_label, messageId, dispatchedComments, inputSource, expected) => {
+        const task: InboundTaskRecord = {
+          version: 1,
+          id: 'ci-task',
+          createdAt: '2026-07-01T00:00:00.000Z',
+          updatedAt: '2026-07-01T00:00:00.000Z',
+          state: 'accepted',
+          issueNumber: 42,
+          source: { chatId: 'owner/repo', messageId },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'patrol',
+            senderName: 'Patrol',
+            chatId: 'owner/repo',
+            messageId,
+            text: 'please check',
+            isGroup: true,
+            isMentioned: true,
+            isReplyToBot: false,
+            ...(inputSource ? { inputSource } : {}),
+          },
+          dedupe: { dispatchedComments: [...dispatchedComments] },
+        };
+
+        expect(
+          normalizeInboundTaskSource(task, 'PaTrOl').envelope?.inputSource,
+        ).toBe(expected);
+      },
+    );
+  });
+
   describe('yieldToEventLoop', () => {
     it('leaves the microtask queue so pending timers can fire between iterations', async () => {
       let timerFiredBeforeFinish = false;

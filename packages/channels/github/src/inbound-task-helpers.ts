@@ -6,6 +6,7 @@ import type {
 } from '@qwen-code/channel-base';
 import { PR_BINDING_ROLES } from '@qwen-code/channel-base';
 import process from 'node:process';
+import { isConfiguredCiBotAuthor } from './github-input-source.js';
 import { isPrCiFailure } from './pr-ci-failure.js';
 
 export type StaticGroupDenialReason =
@@ -185,12 +186,20 @@ function isChannelInputSource(value: unknown): value is ChannelInputSource {
 
 export function normalizeInboundTaskSource(
   task: InboundTaskRecord,
+  trustedCiBotLogin?: string,
 ): InboundTaskRecord {
   const stored: StoredEnvelope | undefined = task.envelope;
   if (!stored) return task;
-  const source = isChannelInputSource(stored.inputSource)
+  const storedSource = isChannelInputSource(stored.inputSource)
     ? stored.inputSource
     : undefined;
+  // In a mixed aggregate, senderId names only the first member.
+  const misclassifiedCiAuthor =
+    (storedSource === 'human' || storedSource === 'human-mention') &&
+    (!stored.messageId?.startsWith('agg:') ||
+      task.dedupe.dispatchedComments?.length === 1) &&
+    isConfiguredCiBotAuthor(stored.senderId, trustedCiBotLogin);
+  const source = misclassifiedCiAuthor ? 'automated' : storedSource;
   const legacyNotice = !source && isPrCiFailure(stored.ciFailure);
   if (
     !('automated' in stored) &&
