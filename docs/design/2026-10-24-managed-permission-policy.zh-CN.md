@@ -26,8 +26,9 @@
 writer 范围 SQL 读取固定策略；缺少原始真人提示时，Auto 回退人工审批。这些规则约束
 模型工具调用，不约束内部唤醒投递或 Hook 副作用。
 
-每类最多 32 条，合计最多 64 条；每条最多 512 UTF-8 字节，编码后的对象最多
-8192 UTF-8 字节。规则须无首尾空白、非空、不含控制字符，且同类中不重复。
+`allow` 列表最多 64 条，`ask` 与 `deny` 列表各最多 32 条，三组合计最多 64 条；
+每条最多 512 UTF-8 字节，紧凑 JSON 编码后的对象最多 8192 UTF-8 字节。规则须无
+首尾空白、非空、不含控制字符，且同类中不重复。
 首版接受工具名与别名、MCP server/tool 名称模式、Shell 命令模式及 WebFetch
 `domain:` 模式。明确拒绝文件路径限定和其他参数谓词，因为 Harness 无法解析远端
 文件系统的规范路径。这些规则约束执行输入，不构成操作系统隔离边界。
@@ -66,6 +67,18 @@ Hook allow 或分类器越过。MCP 匹配使用生产者携带的 server/tool �
 能力发现决定能否提供新选项，不能静默丢弃已有策略。租户、owner/OPERATOR、
 Workspace 和 writer generation 校验保持权威。编辑器说明可移植语法及空闲要求。
 它不编辑 daemon 设置、不修改固定 AgentDefinition，也不启用不受支持的工具。
+
+将 `allow` 上限从 32 条提升至 64 条沿用 `permission-rules/1` 契约标识，保持线
+格式、64 条总预算、8192 字节紧凑 JSON 上限（及 SQL `CHECK` 约束）、单条语法校
+验、去重检查以及 `deny > ask > allow` 优先级不变。不超过 32 条 `allow` 的策略在
+新旧版本之间完全互通。由于各端校验器均独立执行列表上限，仍将 `allow` 限制在
+32 条的旧版组件（旧版 Hosted Harness、旧版 Managed Agent Server 副本、旧版
+Java SDK 或旧版 WebShell 客户端）在遇到 33–64 条 `allow` 规则时会 fail-closed
+拒绝（返回 HTTP 400 `invalid_permission_rules` /
+`invalid_hosted_approval_selection` 或在准入/读回时报错），绝不静默丢弃、截断
+或放宽规则。滚动升级时，应先升级读取与执行端（Hosted Harness 与
+WebShell/客户端），再升级全部 Managed Agent Server 与 Java SDK 副本，随后再由
+调用方配置超过 32 条的 `allow` 规则。
 
 按照仓库首发 schema 约定，直接修改共享 V1 基线。本构建需要初始化新的开发数据库，
 既有数据库没有升级迁移。

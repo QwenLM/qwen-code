@@ -12,6 +12,8 @@ import { I18nProvider } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { useComposerCore, type UseComposerCoreReturn } from './useComposerCore';
 import { getPromptHistoryStorageKey } from './useInputHistory';
+import { expandPromptWithReplyQuotes } from '../utils/reply-quote';
+import { replyQuote } from '../test/replyQuoteHelper';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -25,10 +27,12 @@ function Harness({
   atWorkspaceCwd,
   sessionId,
   onSubmit = noopSubmit,
+  onDraftReplaced,
 }: {
   atWorkspaceCwd: string;
   sessionId: string;
   onSubmit?: ReturnType<typeof vi.fn>;
+  onDraftReplaced?: () => void;
 }) {
   latest = useComposerCore({
     onSubmit,
@@ -36,6 +40,7 @@ function Harness({
     editorTheme: {},
     atWorkspaceCwd,
     sessionId,
+    onDraftReplaced,
   });
   return <div ref={latest.containerRef} />;
 }
@@ -56,6 +61,7 @@ function makeAltKeyEvent(key: string, code: string, shiftKey = false) {
 async function mount(
   workspaceCwd: string,
   onSubmit?: ReturnType<typeof vi.fn>,
+  onDraftReplaced?: () => void,
 ) {
   container = document.createElement('div');
   document.body.append(container);
@@ -68,6 +74,7 @@ async function mount(
             atWorkspaceCwd={workspaceCwd}
             sessionId="session-search-controls"
             onSubmit={onSubmit}
+            onDraftReplaced={onDraftReplaced}
           />
         </I18nProvider>
       </WebShellPortalRootContext.Provider>,
@@ -112,6 +119,49 @@ it('submits the active match on desktop Enter', async () => {
   expect(enter.preventDefault).toHaveBeenCalled();
   expect(onSubmit).toHaveBeenCalledTimes(1);
   expect(onSubmit.mock.calls[0][0]).toBe('desktop previous prompt');
+});
+
+it('notifies onDraftReplaced when a history match replaces the draft but not on Esc cancel', async () => {
+  const workspaceCwd = '/workspace/history-draft-replace';
+  localStorage.setItem(
+    getPromptHistoryStorageKey(workspaceCwd),
+    JSON.stringify(['other history prompt', 'older history prompt']),
+  );
+  const onSubmit = vi.fn();
+  const onDraftReplaced = vi.fn();
+  await mount(workspaceCwd, onSubmit, onDraftReplaced);
+  const makeKey = (key: string) =>
+    ({
+      key,
+      ctrlKey: false,
+      nativeEvent: { isComposing: false },
+      preventDefault: vi.fn(),
+    }) as unknown as React.KeyboardEvent<HTMLInputElement>;
+
+  act(() => latest!.setText('tracked link draft'));
+  act(() => latest!.searchState.openHistorySearch());
+  const escape = makeKey('Escape');
+  act(() => latest!.searchState.handleSearchKeyDown(escape));
+  expect(escape.preventDefault).toHaveBeenCalled();
+  expect(onDraftReplaced).not.toHaveBeenCalled();
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(latest!.getText()).toBe('tracked link draft');
+
+  act(() => latest!.searchState.openHistorySearch());
+  const selectedMatch = latest!.searchState.searchMatches[0]!;
+  const enter = makeKey('Enter');
+  act(() => latest!.searchState.handleSearchKeyDown(enter));
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+  expect(onSubmit.mock.calls[0][0]).toBe(selectedMatch);
+  expect(onDraftReplaced).toHaveBeenCalledTimes(1);
+
+  act(() => latest!.setText('tracked link draft 2'));
+  act(() => latest!.searchState.openHistorySearch());
+  const tab = makeKey('Tab');
+  act(() => latest!.searchState.handleSearchKeyDown(tab));
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+  expect(onDraftReplaced).toHaveBeenCalledTimes(2);
+  expect(latest!.getText()).toBe(selectedMatch);
 });
 
 it('navigates history search with ArrowDown/ArrowUp, supports multi-token queries, and updates on pin/delete', async () => {
@@ -427,4 +477,48 @@ it('guards history shortcuts for modifiers, IME, shell mode, and empty matches',
   const empty = makeAltKeyEvent('p', 'KeyP');
   act(() => latest!.searchState.handleSearchKeyDown(empty));
   expect(empty.preventDefault).not.toHaveBeenCalled();
+});
+
+it('restores history quotes into chips and sends commands with only their own context', async () => {
+  const workspaceCwd = '/workspace/history-quote-restore';
+  const historyQuote = replyQuote('assistant-history', 'History excerpt');
+  const expanded = expandPromptWithReplyQuotes([historyQuote], 'Why?');
+  localStorage.setItem(
+    getPromptHistoryStorageKey(workspaceCwd),
+    JSON.stringify([expanded, '/context detail']),
+  );
+  const onSubmit = vi.fn();
+  await mount(workspaceCwd, onSubmit);
+  const draftQuote = replyQuote(
+    'assistant-draft-other',
+    'Unrelated draft quote',
+  );
+  act(() => {
+    latest!.handle.addReplyQuote?.(draftQuote);
+    latest!.setText('draft');
+  });
+  const search = (value: string, key: 'Tab' | 'Enter') => {
+    act(() => latest!.searchState.openHistorySearch());
+    act(() =>
+      latest!.searchState.handleSearchInput({
+        target: { value },
+        nativeEvent: { isComposing: false },
+      } as unknown as React.ChangeEvent<HTMLInputElement>),
+    );
+    const event = {
+      key,
+      ctrlKey: false,
+      nativeEvent: { isComposing: false },
+      preventDefault: vi.fn(),
+    } as unknown as React.KeyboardEvent<HTMLInputElement>;
+    act(() => latest!.searchState.handleSearchKeyDown(event));
+  };
+  search('Why?', 'Tab');
+  expect(latest!.getText()).toBe('Why?');
+  expect(latest!.handle.getReplyQuotes?.()).toEqual([historyQuote]);
+
+  search('context detail', 'Enter');
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+  expect(onSubmit.mock.calls[0]![0]).toBe('/context detail');
+  expect(onSubmit.mock.calls[0]![0]).not.toContain('qwen-quote://');
 });

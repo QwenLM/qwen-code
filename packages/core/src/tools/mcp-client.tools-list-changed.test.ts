@@ -534,11 +534,21 @@ describe('McpClient tool refresh on pooled connections', () => {
       drainDelayMs: 1_000,
     });
     const cfg = new MCPServerConfig('scripted-server');
-    const acquire = (
+    const acquire = async (
       sessionId: string,
       r: ReturnType<typeof sessionRegistries>,
-    ) =>
-      pool.acquire(serverName, cfg, sessionId, r.tools, r.prompts, r.resources);
+    ) => {
+      const connection = await pool.acquire(
+        serverName,
+        cfg,
+        sessionId,
+        r.tools,
+        r.prompts,
+        r.resources,
+      );
+      connection.project();
+      return connection;
+    };
     try {
       const a = sessionRegistries();
       const b = sessionRegistries();
@@ -586,7 +596,7 @@ describe('McpClient tool refresh on pooled connections', () => {
         ['A', a],
         ['B', b],
       ] as const) {
-        await pool.acquire(
+        const connection = await pool.acquire(
           serverName,
           cfg,
           sessionId,
@@ -594,6 +604,7 @@ describe('McpClient tool refresh on pooled connections', () => {
           r.prompts,
           r.resources,
         );
+        connection.project();
       }
       const [restart] = await pool.restartByName(serverName);
       expect(restart?.restarted).toBe(true);

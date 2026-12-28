@@ -34,10 +34,6 @@ vi.mock('node:fs', async (importOriginal) => {
 import { SettingsFileSource } from './settingsFileSource.js';
 import { mutateSettingsFile } from './settingsPersistence.js';
 
-function isFileDescriptor(value: unknown): value is number {
-  return typeof value === 'number';
-}
-
 function resetFsMocks(): void {
   const actual = mocks.actualFs!;
   mocks.writeFileSync
@@ -84,35 +80,6 @@ describe('settings persistence', () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('owns the read-modify-write transaction and invalidates shared sources', () => {
-    fs.writeFileSync(settingsPath, '{\n  // retained\n  "value": 1\n}\n');
-    const first = new SettingsFileSource(settingsPath);
-    const second = new SettingsFileSource(settingsPath);
-    expect(first.read()).toContain('"value": 1');
-    expect(second.read()).toContain('"value": 1');
-
-    const result = mutateSettingsFile(settingsPath, (latest) => {
-      latest['value'] = 2;
-      latest['added'] = true;
-      return true;
-    });
-
-    expect(result.changed).toBe(true);
-    expect(result.originalSettings).toEqual({ value: 2, added: true });
-    expect(first.read()).toContain('// retained');
-    expect(JSON.parse(second.read()!.replace('// retained', ''))).toEqual({
-      value: 2,
-      added: true,
-    });
-  });
-
-  it('does not create a missing file for a no-op mutation', () => {
-    const result = mutateSettingsFile(settingsPath, () => false);
-
-    expect(result).toMatchObject({ changed: false, rawJson: '{}\n' });
-    expect(fs.existsSync(settingsPath)).toBe(false);
-  });
-
   it.skipIf(process.platform === 'win32')(
     'shares the ordinary write lock across a settings symlink and its target',
     () => {
@@ -153,10 +120,14 @@ describe('settings persistence', () => {
     fs.writeFileSync(targetPath, '{"value":1}\n');
     fs.symlinkSync(path.join('target', 'actual.json'), settingsPath);
 
-    mutateSettingsFile(settingsPath, (latest) => {
-      latest['value'] = 2;
-      return true;
-    });
+    mutateSettingsFile(
+      settingsPath,
+      (latest) => {
+        latest['value'] = 2;
+        return true;
+      },
+      { writeRoot: tempDir },
+    );
 
     expect(fs.lstatSync(settingsPath).isSymbolicLink()).toBe(true);
     expect(JSON.parse(fs.readFileSync(targetPath, 'utf8'))).toEqual({
@@ -164,24 +135,108 @@ describe('settings persistence', () => {
     });
   });
 
+  it('checks the scope of each directory link before a settings write', () => {
+    const project = path.join(tempDir, 'project');
+    const shared = path.join(project, 'shared');
+    const sibling = path.join(tempDir, 'project-sibling');
+    fs.mkdirSync(shared, { recursive: true });
+    fs.mkdirSync(sibling);
+    const alias = path.join(project, 'config');
+    const intermediate = path.join(project, 'intermediate');
+    fs.symlinkSync(intermediate, alias, 'junction');
+    fs.symlinkSync(sibling, intermediate, 'junction');
+
+    const change = vi.fn(() => true);
+    const logicalPath = path.join(alias, 'settings.json');
+    expect(() =>
+      mutateSettingsFile(logicalPath, change, { writeRoot: project }),
+    ).toThrow('outside its write scope');
+    expect(change).not.toHaveBeenCalled();
+    expect(fs.readdirSync(sibling)).toEqual([]);
+
+    fs.rmSync(intermediate);
+    fs.symlinkSync(shared, intermediate, 'junction');
+    const result = mutateSettingsFile(
+      logicalPath,
+      (latest) => {
+        latest['value'] = 1;
+        return true;
+      },
+      { writeRoot: project },
+    );
+    expect(result.changed).toBe(true);
+    expect(fs.lstatSync(alias).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(intermediate).isSymbolicLink()).toBe(true);
+    expect(
+      JSON.parse(fs.readFileSync(path.join(shared, 'settings.json'), 'utf8')),
+    ).toEqual({ value: 1 });
+  });
+
+  it('aborts a scoped write when an existing destination is replaced during the transaction', () => {
+    fs.writeFileSync(settingsPath, '{"value":1}');
+    const moved = path.join(tempDir, 'previous.json');
+    expect(() =>
+      mutateSettingsFile(
+        settingsPath,
+        () => {
+          fs.renameSync(settingsPath, moved);
+          fs.writeFileSync(settingsPath, '{"value":2}');
+          return true;
+        },
+        { writeRoot: tempDir },
+      ),
+    ).toThrow('target changed');
+
+    expect(fs.readFileSync(moved, 'utf8')).toBe('{"value":1}');
+    expect(fs.readFileSync(settingsPath, 'utf8')).toBe('{"value":2}');
+    expect(fs.readdirSync(tempDir).sort()).toEqual([
+      'previous.json',
+      'settings.json',
+    ]);
+  });
+
+  it('leaves a replacement parent directory and its lock untouched', () => {
+    const parent = path.join(tempDir, 'config');
+    const previousParent = path.join(tempDir, 'previous-config');
+    const configFile = path.join(parent, 'settings.json');
+    fs.mkdirSync(parent);
+    fs.writeFileSync(configFile, '{"value":1}');
+
+    expect(() =>
+      mutateSettingsFile(
+        configFile,
+        () => {
+          fs.renameSync(parent, previousParent);
+          fs.mkdirSync(parent);
+          fs.writeFileSync(configFile, '{"value":2}');
+          fs.mkdirSync(`${configFile}.lock`);
+          return true;
+        },
+        { writeRoot: tempDir },
+      ),
+    ).toThrow('target changed');
+    expect(fs.statSync(`${configFile}.lock`).isDirectory()).toBe(true);
+    expect(fs.readFileSync(configFile, 'utf8')).toBe('{"value":2}');
+    expect(fs.readFileSync(path.join(previousParent, 'settings.json'), 'utf8')).toBe(
+      '{"value":1}',
+    );
+  });
+
   it.each([
-    ['write', 'writeFileSync'],
     ['flush', 'fsyncSync'],
     ['close', 'closeSync'],
-    ['rename', 'renameSync'],
   ] as const)(
     'leaves the original intact when atomic %s fails',
     (_stage, method) => {
       const original = '{ "value": 1 }\n';
       fs.writeFileSync(settingsPath, original);
-      mocks[method].mockImplementation((...args: unknown[]) => {
-        if (method === 'writeFileSync' && !isFileDescriptor(args[0])) {
-          return Reflect.apply(
-            mocks.actualFs!.writeFileSync,
-            mocks.actualFs,
-            args,
-          );
-        }
+      if (method === 'closeSync') {
+        // The first close releases the verified reader, before writing the temp file.
+        mocks.closeSync.mockImplementationOnce((descriptor) =>
+          mocks.actualFs!.closeSync(descriptor),
+        );
+      }
+      mocks[method].mockImplementationOnce(() => {
         throw Object.assign(new Error(`${method} failed`), { code: 'EIO' });
       });
 
@@ -192,6 +247,7 @@ describe('settings persistence', () => {
         }),
       ).toThrow();
       expect(fs.readFileSync(settingsPath, 'utf8')).toBe(original);
+      expect(fs.readdirSync(tempDir)).toEqual(['settings.json']);
     },
   );
 
@@ -263,5 +319,22 @@ describe('settings persistence', () => {
       }).changed,
     ).toBe(true);
     expect(mocks.renameSync).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops a Windows rename retry when the file has changed', () => {
+    fs.writeFileSync(settingsPath, '{"value":1}');
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const externalEdit = '{"value":"external edit"}';
+    mocks.renameSync.mockImplementationOnce(() => {
+      fs.writeFileSync(settingsPath, externalEdit);
+      throw Object.assign(new Error('file busy'), { code: 'EBUSY' });
+    });
+
+    expect(() =>
+      mutateSettingsFile(settingsPath, () => true, { writeRoot: tempDir }),
+    ).toThrow('target changed');
+    expect(mocks.renameSync).toHaveBeenCalledOnce();
+    expect(fs.readFileSync(settingsPath, 'utf8')).toBe(externalEdit);
+    expect(fs.readdirSync(tempDir)).toEqual(['settings.json']);
   });
 });

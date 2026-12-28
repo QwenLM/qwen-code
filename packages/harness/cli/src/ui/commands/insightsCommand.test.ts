@@ -4,10 +4,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateInsights } from '@qwen-code/core';
 import { insightsCommand } from './insightsCommand.js';
 import type { CommandContext } from './types.js';
+
+const launch = vi.hoisted(() => ({
+  spawn: vi.fn(() => ({ unref: vi.fn() })),
+  platform: vi.fn(() => process.platform),
+}));
+
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:child_process')>()),
+  spawn: launch.spawn,
+}));
+vi.mock('node:os', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:os')>()),
+  platform: launch.platform,
+}));
 
 vi.mock('@qwen-code/core', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@qwen-code/core')>()),
@@ -33,6 +47,23 @@ function makeContext(workingDir: string): CommandContext {
 }
 
 describe('insightsCommand', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    launch.platform.mockReturnValue(process.platform);
+  });
+
+  it('opens a Windows local report without cmd, detachment or path interpretation', async () => {
+    launch.platform.mockReturnValue('win32');
+    vi.mocked(generateInsights).mockResolvedValueOnce({
+      htmlPath: 'C:\\reports\\Qoder & test #1.html',
+    } as never);
+    await insightsCommand.action!(makeContext('/repo'), '');
+    expect(launch.spawn).toHaveBeenCalledExactlyOnceWith(
+      'rundll32.exe', ['url,OpenURL', 'file:///C:/reports/Qoder%20&%20test%20%231.html'],
+      { detached: false, stdio: 'ignore', windowsHide: true },
+    );
+  });
+
   it.each(['/repo', '/repo/.qwen/worktrees/feature'])(
     'scans the original project history when running in %s',
     async (workingDir) => {

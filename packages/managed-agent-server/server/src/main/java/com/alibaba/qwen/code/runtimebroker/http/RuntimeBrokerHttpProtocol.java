@@ -258,6 +258,22 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                         "protocolVersion", 1, "harnessSessionId", sessionId, "servers", definitions));
                 return;
             }
+            int ownedExecution = relative.indexOf("/executions/");
+            if ("GET".equals(exchange.getRequestMethod()) && relative.startsWith("/harness-sessions/")
+                    && ownedExecution > 0) {
+                String sessionId = pathId(relative.substring("/harness-sessions/".length(), ownedExecution));
+                String executionCallId = pathId(relative.substring(ownedExecution + "/executions/".length()));
+                Map<String, String> query = query(exchange.getRequestURI());
+                String requestId = requireQuery(query, "requestId");
+                if (!sessionId.equals(requireQuery(query, "harnessSessionId"))) {
+                    throw new IllegalArgumentException("Invalid execution owner request");
+                }
+                enrichSpan(exchange, sessionId, null, executionCallId, requestId, null, null, null);
+                complete(exchange, service.executionOwner(sessionId, executionCallId), owner -> Map.of(
+                        "protocolVersion", 1, "harnessSessionId", sessionId,
+                        "executionCallId", executionCallId, "runtimeSessionId", owner));
+                return;
+            }
             if ("POST".equals(exchange.getRequestMethod())
                     && "/runtimes:capabilities".equals(relative)) {
                 Map<String, Object> body = requestBody(exchange, "capabilities request");
@@ -580,6 +596,20 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                             runtimeSessionId, "released", released));
             return;
         }
+        if ("POST".equals(exchange.getRequestMethod()) && suffix.endsWith(":drain")) {
+            String runtimeSessionId = pathId(suffix.substring(0, suffix.length() - ":drain".length()));
+            Map<String, Object> body = requestBody(exchange, "drain request");
+            requireProtocol(body);
+            JsonCodec.requiredString(body, "requestId", "drain request");
+            String harnessSessionId = JsonCodec.requiredString(body, "harnessSessionId", "drain request");
+            if (!runtimeSessionId.equals(JsonCodec.requiredString(body, "runtimeSessionId", "drain request"))) {
+                throw new RuntimeBrokerException(409, "runtime_session_conflict", "Runtime Session identity differs", false);
+            }
+            String claim = JsonCodec.requiredString(body, "mountClaimId", "drain request");
+            complete(exchange, service.drain(harnessSessionId, runtimeSessionId, claim, lifecycleAuthority(exchange)),
+                    drained -> envelope(harnessSessionId, runtimeSessionId, "drained", drained));
+            return;
+        }
         if ("POST".equals(exchange.getRequestMethod())
                 && suffix.endsWith(":release-mount")) {
             String runtimeSessionId = pathId(suffix.substring(0,
@@ -775,7 +805,11 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                             Boolean.parseBoolean(reconcile), true), spanExecutor(exchange)),
                     observation -> {
                         enrichSpanFromRecord(exchange, observation.getRecord());
-                        return observedExecutionEnvelope(harnessSessionId, runtimeSessionId, observation);
+                        Map<String, Object> response = observedExecutionEnvelope(harnessSessionId, runtimeSessionId, observation);
+                        if (service.isResumable(observation.getRecord())) {
+                            response.put("resumable", true);
+                        }
+                        return response;
                     });
             return;
         }
@@ -1213,6 +1247,9 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
             if (suffix.endsWith("/control")) {
                 return ROUTE_PREFIX + "/tool-sessions/{id}/control";
             }
+            if (suffix.endsWith(":drain")) {
+                return ROUTE_PREFIX + "/tool-sessions/{id}:drain";
+            }
             if (suffix.endsWith(":release-mount")) {
                 return ROUTE_PREFIX + "/tool-sessions/{id}:release-mount";
             }
@@ -1233,6 +1270,9 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
             }
             if (relative.endsWith("/mcp-definitions")) {
                 return ROUTE_PREFIX + "/harness-sessions/{id}/mcp-definitions";
+            }
+            if (relative.contains("/executions/")) {
+                return ROUTE_PREFIX + "/harness-sessions/{id}/executions/{id}";
             }
         }
         return ROUTE_PREFIX + "/*";

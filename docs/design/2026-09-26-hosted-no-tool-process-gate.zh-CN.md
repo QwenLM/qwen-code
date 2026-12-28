@@ -14,7 +14,7 @@ PR #12713 的 Hosted 无工具运行时曾通过 mock 测试，但打包 CLI 边
 
 ## 隔离和失败处理
 
-每个用例拥有独立临时 home、工作区及 Store 目录、临时端口上的 loopback listener，以及受时限约束的子进程。临时根目录使用 `qwen-e2e-home-` 前缀，被中途拆除的 worker 遗留的目录可由集成测试清扫器回收。只要集成运行自己拥有临时 home（即未设置 `QWEN_HOME`），就会执行清扫，扫描该运行的临时目录。必需的无 AK lane 固定了 `QWEN_HOME`，聚焦配置没有 global setup，因此两者都不清扫。经 `run-e2e-tests.sh` 运行的各 Linux E2E leg 只清扫该脚本为每次运行新建的私有临时目录，其中没有早先留下的目录；`cli` 路径过滤 lane 和 macOS E2E leg 使用默认临时目录，会回收这些目录。子进程环境采用白名单，仅使用本地假凭据；调用方的 `HOME` 或 `QWEN_HOME` 进入子进程，或调用方环境被整体传入时，用例失败。`qwen serve` 的 listening banner 匹配和清理序列（SIGTERM，5 秒后 SIGKILL）位于与 daemon 测试 harness 共用的模块中，该模块不导入 SDK 和 core。包括启动超时和断言失败在内，始终终止进程、中止 SSE reader、关闭 fixture listener 并清理临时状态。失败时保留有界诊断，teardown 在所有配置下使用同一显式 hook 时限。缺少构建前置必须明确失败，不得因缺少凭据而跳过。
+每个用例拥有独立临时 home、工作区及 Store 目录、临时端口上的 loopback listener，以及受时限约束的子进程。默认集成测试配置会为每次运行创建独立的临时目录，即使调用方设置了 `QWEN_HOME` 也一样。清理时只移除本次运行的目录，其中包括工作进程退出时留下的临时文件。聚焦配置没有全局初始化，由各用例自行清理。后续运行不会按目录前缀或时间清理旧目录。子进程环境采用白名单，仅使用本地假凭据；调用方的 `HOME` 或 `QWEN_HOME` 进入子进程，或调用方环境被整体传入时，用例失败。`qwen serve` 的 listening banner 匹配和清理序列（SIGTERM，5 秒后 SIGKILL）位于与 daemon 测试 harness 共用的模块中，该模块不导入 SDK 和 core。包括启动超时和断言失败在内，始终终止进程、中止 SSE reader、关闭 fixture listener 并清理临时状态。失败时保留有界诊断，teardown 在所有配置下使用同一显式 hook 时限。缺少构建前置必须明确失败，不得因缺少凭据而跳过。
 
 ## CI 与数据库切片
 

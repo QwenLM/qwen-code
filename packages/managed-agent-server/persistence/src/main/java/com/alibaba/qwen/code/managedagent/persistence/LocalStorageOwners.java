@@ -123,8 +123,11 @@ final class LocalStorageOwners {
         }
     }
 
+    static void lockGuards(JdbcTemplate jdbc, String tenantId, StorageIdentityReader.Identity identity) {
+        WorkspaceStorageKindGuard.lockDomains(jdbc, tenantId, "local-storage-host/" + identity.hostId());
+    }
+
     static void requireNonOverlapping(JdbcTemplate jdbc, StorageIdentityReader.Identity identity) {
-        WorkspaceStorageKindGuard.lockDomain(jdbc, "local-storage-host/" + identity.hostId());
         String key = physicalKey(identity);
         var owners = jdbc.queryForList("SELECT physical_id, mount_root FROM ma_storage_owner"
                 + " WHERE mount_host_id = ? AND storage_kind IN ('LOCAL', 'SSH_LOCAL') FOR UPDATE", identity.hostId());

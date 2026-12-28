@@ -14,12 +14,17 @@ import {
   createModelStreamIdleTimeoutError,
 } from './modelStreamTimeouts.js';
 
-/** SSE 首帧与首帧后 idle 的超时声明；活动续期只作用于 idle。 */
+/** SSE 首帧与首帧后 idle 的超时声明；默认需收到业务事件才切入 idle，可按需允许任意流活动提前切入 idle。 */
 export interface SseTimeouts {
   readonly firstPayloadTimeoutMs?: number;
   readonly bodyIdleTimeoutMs?: number;
-  /** 首帧之后按任意读取活动续期；首包预算不随活动续期。 */
+  /** 进入 idle 阶段后按任意读取活动续期；首包阶段不随活动续期。 */
   readonly resetTimeoutOnStreamActivity?: boolean;
+  /**
+   * 收到任意非空流字节（如 `:connected` / `: keepalive` 注释帧）即切入 `bodyIdleTimeoutMs` 计时阶段。
+   * 用于空闲期仅靠心跳保活的长连接订阅。
+   */
+  readonly enterIdleOnStreamActivity?: boolean;
 }
 
 import type { SseEvent } from '../../protocol/provider/sse-client.js';
@@ -99,8 +104,16 @@ export async function* streamSse(
         receivedEvent ? 'stream idle timeout' : 'first payload timeout',
       );
       if (done) break;
-      if (timeouts.resetTimeoutOnStreamActivity)
-        lastActivityAt = performance.now();
+      const hasBytes = value !== undefined && value.byteLength > 0;
+      if (hasBytes) {
+        const now = performance.now();
+        if (timeouts.resetTimeoutOnStreamActivity) lastActivityAt = now;
+        if (timeouts.enterIdleOnStreamActivity && !receivedEvent) {
+          receivedEvent = true;
+          lastEventAt = now;
+          lastActivityAt = now;
+        }
+      }
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
       buffer = lines.pop() ?? '';

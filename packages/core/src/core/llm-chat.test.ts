@@ -64,6 +64,7 @@ import {
   type StreamEvent,
 } from './llm-chat.js';
 import { ModelAvailabilityService } from './model-availability-service.js';
+import { startModelInvocationObservation } from '../telemetry/model-observation.js';
 import { CodeModeSession } from '../code-mode/session.js';
 import {
   findLatestPermissionContext,
@@ -736,6 +737,33 @@ describe('LlmChat', async () => {
     return collecting;
   }
 
+  it('records a channel failure when stream setup rejects', async () => {
+    (mockConfig as unknown as Record<string, unknown>)[
+      'getAllConfiguredModels'
+    ] = () => [{ authType: AuthType.USE_GEMINI, id: 'test-model' }];
+    const onChannelSample = vi.fn();
+    const error = new Error('refused');
+    streamMock().mockImplementationOnce(async () => {
+      startModelInvocationObservation({
+        sessionId: 'test-session-id',
+        executionId: 'setup-failed',
+        model: 'test-model',
+        startedAt: Date.now(),
+        retryAttempt: 1,
+      })?.finish('error', error);
+      throw error;
+    });
+    const stream = await chat.sendMessageStream(
+      'test-model',
+      { message: 'hi' },
+      'p-setup',
+      undefined,
+      { isSessionTurn: true, onChannelSample },
+    );
+    await expect(drain(stream)).rejects.toThrow('refused');
+    expect(onChannelSample.mock.calls[0]?.[0]?.success).toBe(false);
+  });
+
   it('sends the REPL resume notice on the first live request only, outside stored history', async () => {
     const repl = new CodeModeSession();
     repl.resumeNoticePending = true;
@@ -1260,7 +1288,7 @@ describe('LlmChat', async () => {
         undefined,
         {
           onPreparedRequest: async (request) => {
-            saved = request;
+            saved = structuredClone(request);
           },
         },
       );
@@ -1451,7 +1479,7 @@ describe('LlmChat', async () => {
             undefined,
             {
               onPreparedRequest: async (request) => {
-                prepared.push(request);
+                prepared.push(structuredClone(request));
               },
             },
           ),
@@ -1541,7 +1569,7 @@ describe('LlmChat', async () => {
         {
           onModelRequestDispatched: dispatched,
           onPreparedRequest: async (prepared) => {
-            saved = prepared;
+            saved = structuredClone(prepared);
             entered();
             await gate;
           },
@@ -1565,69 +1593,36 @@ describe('LlmChat', async () => {
       );
     });
 
-    it('avoids snapshot copies above the capture budget while sending live', async () => {
+    it('lends the live conversation without copying or serializing it', async () => {
       streamMock().mockResolvedValue(
         streamOf(stopResponse([{ text: 'done' }])),
       );
-      let copiedDuringCapture = -1;
       const clone = vi.spyOn(globalThis, 'structuredClone');
-      const callback: LlmPreparedRequestCallback = async (prepared) => {
-        copiedDuringCapture = clone.mock.calls.length;
-        expect(JSON.stringify(prepared).length).toBeGreaterThan(64 * 1024);
-      };
-      callback.maxSnapshotBytes = 64 * 1024;
+      const stringify = vi.spyOn(JSON, 'stringify');
+      const isPrepared = ([value]: unknown[]) =>
+        !!value && typeof value === 'object' && 'providerPin' in value;
+      let copied = -1;
+      let serialized = -1;
+      let lent: Content[] | undefined;
       const response = await chat.sendMessageStream(
         'test-model',
-        { message: 'x'.repeat(100_000) },
-        'large-prompt',
+        { message: 'original' },
+        'prompt',
         undefined,
-        { onPreparedRequest: callback },
-      );
-      clone.mockClear();
-      await drain(response);
-      expect(copiedDuringCapture).toBe(0);
-      expect(streamMock()).toHaveBeenCalledOnce();
-    });
-
-    it.each([0, 64 * 1024])(
-      'copies the prepared conversation only with a positive snapshot budget (%s)',
-      async (maxSnapshotBytes) => {
-        streamMock().mockResolvedValue(
-          streamOf(stopResponse([{ text: 'done' }])),
-        );
-        const clone = vi.spyOn(globalThis, 'structuredClone');
-        const stringify = vi.spyOn(JSON, 'stringify');
-        let copiedDuringCapture = -1;
-        let serializedDuringCapture = -1;
-        const callback = Object.assign(
-          async () => {
-            copiedDuringCapture = clone.mock.calls.length;
-            serializedDuringCapture = stringify.mock.calls.filter(
-              ([value]) =>
-                value &&
-                typeof value === 'object' &&
-                'providerPin' in value &&
-                'request' in value &&
-                'history' in value,
-            ).length;
+        {
+          onPreparedRequest: async (prepared) => {
+            copied = clone.mock.calls.filter(isPrepared).length;
+            serialized = stringify.mock.calls.filter(isPrepared).length;
+            lent = prepared.request.contents;
           },
-          { maxSnapshotBytes },
-        );
-        const response = await chat.sendMessageStream(
-          'test-model',
-          { message: 'observation only' },
-          'prompt',
-          undefined,
-          { onPreparedRequest: callback },
-        );
-        clone.mockClear();
-        stringify.mockClear();
-        await drain(response);
-        expect(copiedDuringCapture).toBe(maxSnapshotBytes > 0 ? 1 : 0);
-        expect(serializedDuringCapture).toBe(maxSnapshotBytes > 0 ? 1 : 0);
-        expect(streamMock()).toHaveBeenCalledOnce();
-      },
-    );
+        },
+      );
+      await drain(response);
+      expect(copied).toBe(0);
+      expect(serialized).toBe(0);
+      expect(streamMock()).toHaveBeenCalledOnce();
+      expect(streamMock().mock.calls[0][0].contents).toBe(lent);
+    });
 
     it('does not send, retry or fall back after a failed durability barrier', async () => {
       const dispatched = vi.fn();
@@ -1733,19 +1728,21 @@ describe('LlmChat', async () => {
       streamMock().mockResolvedValue(
         streamOf(stopResponse([{ text: 'recovered' }])),
       );
-      const prepared = vi.fn();
+      let prepared: LlmPreparedRequest | undefined;
       await drain(
         await chat.sendPreparedMessageStream(
           saved,
           'original-prompt',
           new AbortController().signal,
-          prepared,
+          async (request) => {
+            prepared = structuredClone(request);
+          },
         ),
       );
       expect(chat['generationConfig']).toBe(originalConfig);
       expect(compression).not.toHaveBeenCalled();
       expect(streamMock().mock.calls[0][0]).toMatchObject(saved.request);
-      expect(prepared.mock.calls[0][0]).toMatchObject(saved);
+      expect(prepared).toMatchObject(saved);
       expect(
         chat.getHistory().filter((item) => item.role === 'user'),
       ).toHaveLength(1);
@@ -1914,7 +1911,7 @@ describe('LlmChat', async () => {
             undefined,
             {
               onPreparedRequest: async (prepared) => {
-                saved = prepared;
+                saved = structuredClone(prepared);
               },
             },
           ),
@@ -5569,7 +5566,7 @@ describe('LlmChat', async () => {
         undefined,
         {
           onPreparedRequest: async (prepared) => {
-            snapshots.push(prepared.request.contents);
+            snapshots.push(structuredClone(prepared.request.contents));
           },
         },
       );
@@ -7281,7 +7278,9 @@ describe('LlmChat', async () => {
         const snapshotTokens = estimateContentTokens([
           content('user', snapshot),
         ]);
-        expect(snapshotTokens).toBeGreaterThan(10000);
+        // The snapshot is budgeted per request, so this only pins that it is
+        // large enough for the accounting below not to be vacuous.
+        expect(snapshotTokens).toBeGreaterThan(1000);
         await run('Reseed catalog.');
         expect(
           getAutoMemorySnapshot(target.getHistory(), catalog),
@@ -9060,7 +9059,7 @@ describe('LlmChat', async () => {
             {
               onModelRequestDispatched: handoffs,
               onPreparedRequest: async (prepared) => {
-                saved.push(prepared);
+                saved.push(structuredClone(prepared));
               },
             },
           ),
@@ -16511,7 +16510,34 @@ describe('LlmChat', async () => {
       expectStreamCalls(5);
     });
 
-    it('should pop dangling recovery message and emit STOP chunk when recovery throws', async () => {
+    it.each([
+      FinishReason.STOP,
+      FinishReason.SAFETY,
+      FinishReason.IMAGE_SAFETY,
+      FinishReason.IMAGE_RECITATION,
+      FinishReason.IMAGE_PROHIBITED_CONTENT,
+      FinishReason.IMAGE_OTHER,
+    ])(
+      'keeps %s when transport fails after recovery closes',
+      async (reason) => {
+        serveStreams(
+          truncated('initial'),
+          truncated('escalated'),
+          streamThenThrow(
+            [textChunk('done', reason)],
+            new Error('transport failed after close'),
+          ),
+        );
+        const events = await collect(
+          await sendPro('essay', 'prompt-closed-recovery'),
+        );
+        expect(events.at(-1)).toMatchObject({
+          type: StreamEventType.CHUNK,
+          value: { candidates: [{ finishReason: reason }] },
+        });
+      },
+    );
+    it('should pop dangling recovery message and preserve truncation when recovery throws', async () => {
       serveStreams(
         truncated('partial'),
         truncated('still partial'),
@@ -16522,12 +16548,12 @@ describe('LlmChat', async () => {
         await sendPro('recovery fails', 'prompt-recovery-fail'),
       );
 
-      // The last chunk is the catch's synthetic STOP chunk.
+      // The failed continuation leaves the answer truncated.
       const lastChunk = eventsOfType(events, StreamEventType.CHUNK).at(-1)!;
       expect(
         (lastChunk as { value: GenerateContentResponse }).value.candidates?.[0]
           ?.finishReason,
-      ).toBe('STOP');
+      ).toBe(FinishReason.MAX_TOKENS);
       // No dangling recovery user message: roles alternate, so providers don't
       // reject the next turn as consecutive same-role content.
       const history = chat.getHistory();
@@ -16553,7 +16579,7 @@ describe('LlmChat', async () => {
           'synthetic recovery mid-tool_use cut',
         ),
       );
-      // The catch swallows the error and emits a synthetic STOP chunk.
+      // The catch emits a terminal chunk.
       await drain(
         await sendPro(
           'recovery throws after functionCall',
@@ -18656,6 +18682,7 @@ describe('LlmChat', async () => {
       vi.mocked(cachedMirror()).mockClear();
       catalog = 'catalog';
       expect(chat.peekLastPromptTokenCount()).toBe(0);
+      expect(chat.peekNextPromptTokenCount()).toBe(0);
       expect(promptMirror()).not.toHaveBeenCalled();
       expect(chat.getLastPromptTokenCount()).toBe(0);
       expect(chat.getLastOutputTokenCount()).toBe(0);
@@ -18707,7 +18734,10 @@ describe('LlmChat', async () => {
 
     it('restores retained counts when the route switches back (#9506)', () => {
       chat.seedResumeTokenCounts(321, 45, true);
+      expect(chat.peekNextPromptTokenCount()).toBe(366);
       switchRoute('anthropic-model@beef1234');
+      expect(chat.peekNextPromptTokenCount()).toBe(0);
+      expect(chat.peekLastPromptTokenCount(true)).toBe(321);
       expect(chat.peekLastPromptTokenCount()).toBe(0);
       expect(chat.getLastPromptTokenCount()).toBe(0);
       expect(chat.getLastOutputTokenCount()).toBe(0);
@@ -18717,6 +18747,8 @@ describe('LlmChat', async () => {
       switchRoute('gemini-pro@test0001');
       vi.mocked(promptMirror()).mockClear();
       expect(chat.peekLastPromptTokenCount()).toBe(321);
+      expect(chat.peekNextPromptTokenCount()).toBe(366);
+      expect(chat.peekLastPromptTokenCount(true)).toBe(0);
       expect(promptMirror()).not.toHaveBeenCalled();
       expect(chat.getLastPromptTokenCount()).toBe(321);
       expect(chat.getLastOutputTokenCount()).toBe(45);

@@ -13,7 +13,10 @@
  * entry so every checker is a standalone file.
  */
 
-import { checkWriteToolInput, logCheckedPaths } from '../file-check-flow.js';
+import {
+  checkWriteToolInputAsync,
+  logCheckedPathsAsync,
+} from '../file-check-flow.js';
 import type { HostToolChecker } from '../rule-precedence.js';
 import { WRITE_FILE_TOOL_NAME } from '../../tool-names.js';
 import {
@@ -23,22 +26,26 @@ import {
 
 export function createWriteToolChecker(
   deps: InternalPathDeps = qwenInternalPathDeps,
+  toolName = WRITE_FILE_TOOL_NAME,
 ): HostToolChecker {
   return {
-    check: (input, context) => {
+    check: async (input, context) => {
       const ctx = {
         ...context,
         internalPaths:
-          context.internalPaths ?? deps.resolve({ cwd: context.cwd }),
+          context.internalPaths ??
+          (deps.resolveAsync
+            ? await deps.resolveAsync({ cwd: context.cwd })
+            : deps.resolve({ cwd: context.cwd })),
       };
-      logCheckedPaths(
-        WRITE_FILE_TOOL_NAME,
+      const resolved = await logCheckedPathsAsync(
+        toolName,
         input,
         ctx,
         ['file_path'],
         'file_path',
       );
-      return checkWriteToolInput(input, ctx);
+      return checkWriteToolInputAsync(input, ctx, resolved);
     },
   };
 }

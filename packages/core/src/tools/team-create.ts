@@ -178,6 +178,7 @@ class TeamCreateInvocation extends BaseToolInvocation<
       type: 'team_result',
       teamName,
       action: 'created',
+      createdAt: teamFile.createdAt,
     };
     const llmContent =
       `Team "${teamName}" created.` +
