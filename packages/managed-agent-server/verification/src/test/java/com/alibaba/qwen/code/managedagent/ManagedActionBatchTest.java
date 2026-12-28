@@ -10,9 +10,9 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.session.ManagedActionService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -29,6 +29,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 
@@ -39,6 +40,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -61,7 +63,7 @@ class ManagedActionBatchTest {
     @LocalServerPort private int port;
     @Autowired private ObjectMapper json;
     @Autowired private JdbcManagedSessionStore journals;
-    @Autowired @Qualifier("managedJdbcTemplate") private JdbcTemplate jdbc;
+    @MockitoSpyBean(name = "managedJdbcTemplate") private JdbcTemplate jdbc;
     @MockitoSpyBean private ManagedActionService actionService;
     private final HttpClient http = HttpClient.newHttpClient();
 
@@ -95,19 +97,13 @@ class ManagedActionBatchTest {
                         "idempotencyKey", "reader", "response", response), 403).at("/error/code").asText()).isEqualTo("action_forbidden");
             }
         }
-        jdbc.execute("SET QUERY_STATISTICS TRUE");
-        try {
-            String count = "SELECT COALESCE(SUM(EXECUTION_COUNT),0) FROM INFORMATION_SCHEMA.QUERY_STATISTICS"
-                    + " WHERE LOWER(SQL_STATEMENT) LIKE 'select%ma_%' AND LOWER(SQL_STATEMENT) NOT LIKE '%query_statistics%'";
-            long before = jdbc.queryForObject(count, Long.class);
-            actionService.listPublic(TENANT, "owner", root, null, 20, true);
-            long middle = jdbc.queryForObject(count, Long.class);
-            actionService.listWebShell(TENANT, "owner", root, null, 20, true);
-            long after = jdbc.queryForObject(count, Long.class);
-            assertThat(after - middle).isPositive().isEqualTo(middle - before);
-        } finally {
-            jdbc.execute("SET QUERY_STATISTICS FALSE");
-        }
+        clearInvocations(jdbc);
+        actionService.listPublic(TENANT, "owner", root, null, 20, true);
+        long publicReads = scopedReads(root, child);
+        clearInvocations(jdbc);
+        actionService.listWebShell(TENANT, "owner", root, null, 20, true);
+        long webReads = scopedReads(root, child);
+        assertThat(webReads).isPositive().isEqualTo(publicReads);
         var page = post(QUERY, Map.of("sessionId", root, "includeChildren", true), 200);
         assertThat(page.path("data").size()).isEqualTo(2);
         for (var item : page.path("data")) {
@@ -152,11 +148,23 @@ class ManagedActionBatchTest {
         rewriteOptions(refRoot, ref);
         assertInboxEligibility(refRoot, ref.id, false);
 
+        String schemaRoot = eligibleRoot();
+        ActionJournal schema = completeQuestion(schemaRoot);
+        ((ObjectNode) schema.options.get("inputRef")).put("schemaVersion", 2);
+        rewriteOptions(schemaRoot, schema);
+        assertInboxEligibility(schemaRoot, schema.id, false);
+
         String continuationRoot = eligibleRoot();
         ActionJournal continuation = completeQuestion(continuationRoot);
         continuation.options.remove("continuationRef");
         rewriteOptions(continuationRoot, continuation);
         assertInboxEligibility(continuationRoot, continuation.id, false);
+
+        String continuationKindRoot = eligibleRoot();
+        ActionJournal continuationKind = completeQuestion(continuationKindRoot);
+        ((ObjectNode) continuationKind.options.get("continuationRef")).put("kind", "managed-message");
+        rewriteOptions(continuationKindRoot, continuationKind);
+        assertInboxEligibility(continuationKindRoot, continuationKind.id, false);
 
         String humanRoot = eligibleRoot();
         ActionJournal human = new ActionJournal(journals, TENANT, humanRoot, 100, 9_007_199_254_740_991L)
@@ -436,6 +444,27 @@ class ManagedActionBatchTest {
         assertThat(jdbc.update("UPDATE ma_session_record SET options_json = ?"
                         + " WHERE tenant_id=? AND session_id=? AND action_id=?",
                 json.writeValueAsString(journal.options), TENANT, session, journal.id)).isEqualTo(1);
+    }
+
+    private long scopedReads(String... sessionIds) {
+        var ids = Set.of(sessionIds);
+        return mockingDetails(jdbc).getInvocations().stream()
+                .filter(invocation -> mentions(invocation.getArguments(), ids))
+                .count();
+    }
+
+    private static boolean mentions(Object[] arguments, Set<String> ids) {
+        return Arrays.stream(arguments).anyMatch(argument -> mentions(argument, ids));
+    }
+
+    private static boolean mentions(Object argument, Set<String> ids) {
+        if (argument instanceof String text) {
+            return ids.contains(text);
+        }
+        if (argument instanceof Object[] nested) {
+            return mentions(nested, ids);
+        }
+        return false;
     }
 
     private void assertInboxEligibility(String session, String actionId, boolean expected) throws Exception {
