@@ -124,16 +124,42 @@ class JournalCommitBatchTest {
     }
 
     @Test
+    void hookRegistrationAndExecutionBatchMatchesSequentialCommits() {
+        ExtensionRecordJournal sequential = open("hook-seq");
+        List<CommitReceipt> one = new ArrayList<>();
+        for (CommitTransactionRequest request : hookRegistrationAndExecution(sequential)) {
+            one.add(transactions.execute(status -> sequential.commit(request)));
+        }
+        ExtensionRecordJournal batched = open("hook-batch");
+        List<CommitTransactionRequest> batch = hookRegistrationAndExecution(batched);
+
+        List<CommitReceipt> receipts = commitBatch("hook-batch", batch);
+
+        assertThat(receipts).extracting(CommitReceipt::journalRevision).containsExactly(2L, 3L, 4L, 5L, 6L, 7L);
+        assertThat(receipts).extracting(CommitReceipt::commitDigest)
+                .containsExactlyElementsOf(one.stream().map(CommitReceipt::commitDigest).toList());
+        assertThat(receipts).noneMatch(CommitReceipt::replayed);
+        assertThat(transactionRows("hook-batch")).isEqualTo(transactionRows("hook-seq"));
+        assertThat(head("hook-batch")).isEqualTo(head("hook-seq"));
+        assertThat(count("ma_session_record", "hook-batch")).isEqualTo(count("ma_session_record", "hook-seq"));
+    }
+
+    @Test
     void onlyMessageAttemptAndPlanCommitsJoinABatch() {
         ExtensionRecordJournal journal = open("refused");
         CommitTransactionRequest message = message(journal, "m1");
         journal.committed(message);
         CommitTransactionRequest monitor = journal.request("monitor-1",
                 json.createObjectNode().put("monitorId", "monitor-1"), 1000);
+        CommitTransactionRequest disguisedDomain = journal.request("commitHookRecord", "disguised-1",
+                ExtensionRecordJournal.bytes(json.createObjectNode().put("monitorId", "monitor-1")), 1000,
+                event -> {}, records -> records, 0, "monitor_run", List.of());
         CommitTransactionRequest activation = journal.request("commitMessage", "a1", "body".getBytes(), 1000,
                 event -> event.put("kind", "activation.changed"), lines -> lines);
+        CommitTransactionRequest inputAccepted = journal.request("commitMessage", "i1", "body".getBytes(), 1000,
+                event -> event.put("kind", "input.accepted"), lines -> lines);
 
-        for (CommitTransactionRequest refused : List.of(monitor, activation)) {
+        for (CommitTransactionRequest refused : List.of(monitor, disguisedDomain, activation, inputAccepted)) {
             assertThatThrownBy(() -> commitBatch("refused", List.of(message, refused)))
                     .isInstanceOfSatisfying(ManagedAgentException.class,
                             error -> assertThat(error.getCode()).isEqualTo(ManagedSessionStoreModels.ERROR_INVALID_REQUEST));
@@ -160,6 +186,108 @@ class JournalCommitBatchTest {
 
     private List<CommitReceipt> commitBatch(String session, List<CommitTransactionRequest> batch) {
         return transactions.execute(status -> sessions.commitBatch(TENANT, session, ExtensionRecordJournal.TOKEN, batch));
+    }
+
+    private List<CommitTransactionRequest> hookRegistrationAndExecution(
+            ExtensionRecordJournal journal) {
+        byte[] catalogBytes = ExtensionRecordJournal.bytes(json.createObjectNode().putArray("hooks"));
+        CommitResource catalog = new CommitResource("managed-hook-catalog:" + ExtensionRecordJournal.sha256(catalogBytes),
+                "managed-hook-catalog", 1, catalogBytes.length, ExtensionRecordJournal.sha256(catalogBytes),
+                Base64.getEncoder().encodeToString(catalogBytes));
+        byte[] inputBytes = ExtensionRecordJournal.bytes(json.createObjectNode().put("prompt", "hi"));
+        CommitResource input = new CommitResource("managed-hook-input:" + ExtensionRecordJournal.sha256(inputBytes),
+                "managed-hook-input", 1, inputBytes.length, ExtensionRecordJournal.sha256(inputBytes),
+                Base64.getEncoder().encodeToString(inputBytes));
+        ObjectNode planJson = json.createObjectNode().put("registrationId", "reg-1")
+                .put("sequential", false);
+        planJson.putArray("hooks");
+        planJson.set("input", json.createObjectNode().put("prompt", "hi"));
+        byte[] planBytes = ExtensionRecordJournal.bytes(planJson);
+        CommitResource plan = new CommitResource("managed-hook-plan:" + ExtensionRecordJournal.sha256(planBytes),
+                "managed-hook-plan", 1, planBytes.length, ExtensionRecordJournal.sha256(planBytes),
+                Base64.getEncoder().encodeToString(planBytes));
+        byte[] resultBytes = ExtensionRecordJournal.bytes(json.createObjectNode());
+        CommitResource result = new CommitResource("managed-hook-result:" + ExtensionRecordJournal.sha256(resultBytes),
+                "managed-hook-result", 1, resultBytes.length, ExtensionRecordJournal.sha256(resultBytes),
+                Base64.getEncoder().encodeToString(resultBytes));
+        String digest = ExtensionRecordJournal.sha256(catalogBytes);
+        List<CommitTransactionRequest> requests = new ArrayList<>();
+        for (String[] step : List.of(
+                new String[] {"reg-1", "admitted"},
+                new String[] {"reg-1:2", "running"},
+                new String[] {"reg-1:3", "settled"})) {
+            ObjectNode reg = hookRegistrationBody("reg-1", catalog, digest, step[1]);
+            CommitTransactionRequest req = journal.request("commitHookRecord", step[0],
+                    ExtensionRecordJournal.bytes(reg), 1000, event -> {}, lines -> lines, 0,
+                    "hook_registration", "admitted".equals(step[1]) ? List.of(catalog) : List.of());
+            requests.add(req);
+            journal.committed(req);
+        }
+        for (String[] step : List.of(
+                new String[] {"occ-1", "admitted", "intent", ""},
+                new String[] {"occ-1:2", "running", "dispatch_started", ""},
+                new String[] {"occ-1:3", "settled", "settled", "result"})) {
+            CommitResource resRef = step[3].isEmpty() ? null : result;
+            List<CommitResource> extras = "intent".equals(step[2])
+                    ? List.of(plan, input)
+                    : (resRef == null ? List.of() : List.of(resRef));
+            ObjectNode exec = hookExecutionBody("occ-1", "reg-1", plan, input, resRef, digest, step[1], step[2]);
+            CommitTransactionRequest req = journal.request("commitHookRecord", step[0],
+                    ExtensionRecordJournal.bytes(exec), 1000, event -> {}, lines -> lines, 0,
+                    "hook_execution", extras);
+            requests.add(req);
+            journal.committed(req);
+        }
+        return requests;
+    }
+
+    private ObjectNode resourceRef(CommitResource resource) {
+        return json.createObjectNode()
+                .put("resourceId", resource.resourceId())
+                .put("kind", resource.kind())
+                .put("schemaVersion", resource.schemaVersion())
+                .put("byteLength", resource.byteLength())
+                .put("digest", resource.digest());
+    }
+
+    private ObjectNode hookRun(String effectId, String digest, String state, String execution) {
+        ObjectNode run = json.createObjectNode().put("state", state).putNull("reason")
+                .putNull("executionCallId").put("effectId", effectId)
+                .putNull("dispatchId").putNull("deliveryId").putNull("runtime").putNull("delivery");
+        if (execution == null) {
+            run.putNull("execution");
+        } else {
+            run.put("execution", execution);
+        }
+        run.putObject("definition").put("definitionId", "catalog-1")
+                .put("definitionRevision", 1).put("definitionDigest", digest);
+        return run;
+    }
+
+    private ObjectNode hookRegistrationBody(String id, CommitResource catalog, String digest, String state) {
+        ObjectNode body = json.createObjectNode().put("registrationId", id)
+                .put("catalogId", "catalog-1").put("catalogRevision", 1);
+        body.set("catalogRef", resourceRef(catalog));
+        body.set("run", hookRun(id, digest, state, null));
+        return body;
+    }
+
+    private ObjectNode hookExecutionBody(String id, String regId, CommitResource plan, CommitResource input,
+            CommitResource result, String digest, String state, String execution) {
+        ObjectNode body = json.createObjectNode().put("hookExecutionId", id)
+                .put("occurrenceId", id).put("runtimeSessionId", "rt-1")
+                .put("registrationId", regId).put("eventName", "UserPromptSubmit")
+                .put("ordinal", 0).put("hookId", "__plan__")
+                .putNull("onceKey").put("cancelRequested", false);
+        body.set("planRef", resourceRef(plan));
+        body.set("inputRef", resourceRef(input));
+        if (result == null) {
+            body.putNull("resultRef");
+        } else {
+            body.set("resultRef", resourceRef(result));
+        }
+        body.set("run", hookRun(id, digest, state, execution));
+        return body;
     }
 
     private CommitTransactionRequest message(ExtensionRecordJournal journal, String id) {

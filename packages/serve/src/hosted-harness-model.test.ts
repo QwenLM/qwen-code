@@ -2624,6 +2624,9 @@ describe('Hosted Harness model boundary', () => {
       }),
       input.signal,
       undefined,
+      undefined,
+      undefined,
+      undefined,
     );
   });
 
@@ -2791,6 +2794,9 @@ describe('Hosted Harness model boundary', () => {
         error_details: '[API Error: provider failed]',
       }),
       input.signal,
+      undefined,
+      undefined,
+      undefined,
       undefined,
     );
 

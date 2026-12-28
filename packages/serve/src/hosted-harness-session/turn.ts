@@ -1007,15 +1007,13 @@ export async function executeHostedTurn(
               ))
           )
             inputRecord.uuid = `${initialQueued[0].id}:${initialQueued[0].revision}`;
-          // The model attempt follows with no effect in between, so the two
-          // commits share a transaction. A workflow runs before its next
-          // commit, and a Hook Session reads the Store first.
+          // The next pre-model commit (first Hook occurrence or model attempt)
+          // follows with no external effect in between, so they share a batch.
+          // A workflow runs before its next commit.
           await session.managed.sink.write(
             inputRecord,
             undefined,
-            workflowLaunch === undefined && !session.hooks
-              ? { batchWithNext: true }
-              : undefined,
+            workflowLaunch === undefined ? { batchWithNext: true } : undefined,
           );
           savedMessages.add(inputRecord);
           markHostedTurn('inputCommitted');

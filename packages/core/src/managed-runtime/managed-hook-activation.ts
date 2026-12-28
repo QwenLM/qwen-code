@@ -310,7 +310,7 @@ class LocalManagedHookModelScope {
         await commit(
           success ? 'output_committed' : 'abandoned',
           usageRef,
-          success && kind === 'hosted',
+          success && (kind === 'hosted' || this.operation === null),
         );
         return;
       }
