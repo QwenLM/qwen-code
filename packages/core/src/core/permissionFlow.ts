@@ -29,7 +29,11 @@ import {
   evaluatePermissionRules,
 } from './permission-helpers.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
-import { parseRule, SHELL_TOOL_NAMES } from '../permissions/rule-parser.js';
+import {
+  parseRule,
+  SHELL_TOOL_NAMES,
+  toolMatchesRuleToolName,
+} from '../permissions/rule-parser.js';
 import type {
   PermissionCheckContext,
   PermissionDecision,
@@ -183,6 +187,17 @@ export async function evaluatePermissionFlow(
   // ── L3: Tool's default permission ───────────────────────────────────
   const defaultPermission = await invocation.getDefaultPermission(signal);
 
+  // Apply explicit Plan full access to the built-in Read group before rules.
+  // Using YOLO at confirmation time would also skip an explicit ask rule.
+  const allowPlanRead =
+    defaultPermission === 'ask' &&
+    config.getPlanExecutionMode?.() === ApprovalMode.YOLO &&
+    config.getApprovalMode() === ApprovalMode.PLAN &&
+    toolMatchesRuleToolName(ToolNames.READ_FILE, toolName) &&
+    !invocation.mcpIdentity &&
+    !config.permissionsAllowOnly?.includes(toolName) &&
+    !config.getFileSystemService?.()?.textFileIo;
+
   // ── L4: PermissionManager override ──────────────────────────────────
   const pm = config.getPermissionManager?.();
   const pmCtx = buildPermissionCheckContext(
@@ -197,7 +212,11 @@ export async function evaluatePermissionFlow(
     finalPermission: ruled,
     pmForcedAsk,
     pmExplicitAllow,
-  } = await evaluatePermissionRules(pm, defaultPermission, pmCtx);
+  } = await evaluatePermissionRules(
+    pm,
+    allowPlanRead ? 'allow' : defaultPermission,
+    pmCtx,
+  );
   // The manager answers `deny` for a write inside a command, for callers that
   // cannot ask a hook. Here a hook still can approve it.
   const isUnattendedCommandWrite =

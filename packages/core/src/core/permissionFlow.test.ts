@@ -133,6 +133,116 @@ const mockConfirmationDetails = (type: string): ToolCallConfirmationDetails =>
   ({ type }) as unknown as ToolCallConfirmationDetails;
 
 describe('evaluatePermissionFlow', () => {
+  describe('local reads during Plan', () => {
+    const planRead = (
+      toolName: string,
+      config: Partial<Config> = {},
+      invocation: Partial<AnyToolInvocation> = {},
+    ) =>
+      evaluatePermissionFlow(
+        mockConfig({
+          getApprovalMode: () => ApprovalMode.PLAN,
+          getPlanExecutionMode: () => ApprovalMode.YOLO,
+          ...config,
+        }),
+        mockInvocation(invocation),
+        toolName,
+        { file_path: '/outside/image.png' },
+      );
+
+    it.each([
+      ToolNames.READ_FILE,
+      ToolNames.ZOOM_IMAGE,
+      ToolNames.LS,
+      ToolNames.GLOB,
+      ToolNames.GREP,
+    ])('allows %s with explicit full access', async (name) => {
+      expect(await planRead(name)).toMatchObject({
+        defaultPermission: 'ask',
+        finalPermission: 'allow',
+      });
+    });
+
+    it.each([
+      undefined,
+      ApprovalMode.DEFAULT,
+      ApprovalMode.AUTO,
+      ApprovalMode.AUTO_EDIT,
+    ])(
+      'keeps the read prompt with execution policy %s even after YOLO',
+      async (policy) => {
+        const flow = await planRead(ToolNames.READ_FILE, {
+          getPrePlanMode: () => ApprovalMode.YOLO,
+          getPlanExecutionMode: () => policy,
+        });
+        expect(flow.finalPermission).toBe('ask');
+      },
+    );
+
+    it.each(['ask', 'deny'])('respects an explicit %s rule', async (rule) => {
+      const flow = await planRead(ToolNames.READ_FILE, {
+        getPermissionManager: vi
+          .fn()
+          .mockReturnValue(mockPm(rule, 'Read', true)),
+      });
+      expect(flow.finalPermission).toBe(rule);
+      expect(flow.pmForcedAsk).toBe(rule === 'ask');
+    });
+
+    it.each([
+      ToolNames.WRITE_FILE,
+      ToolNames.EDIT,
+      ToolNames.WEB_FETCH,
+      ToolNames.READ_MCP_RESOURCE,
+    ])('does not grant %s full access', async (name) => {
+      expect((await planRead(name)).finalPermission).toBe('ask');
+    });
+
+    it('preserves mandatory interaction and intrinsic denial', async () => {
+      const required = await planRead(
+        ToolNames.READ_FILE,
+        {},
+        {
+          requiresUserInteraction: () => true,
+        },
+      );
+      expect(required.finalPermission).toBe('ask');
+      const denied = await planRead(
+        ToolNames.READ_FILE,
+        {},
+        {
+          getDefaultPermission: async () => 'deny',
+        },
+      );
+      expect(denied.finalPermission).toBe('deny');
+    });
+
+    it('keeps host-managed reads and MCP namesakes subject to approval', async () => {
+      const managed = await planRead(ToolNames.READ_FILE, {
+        getFileSystemService: vi.fn().mockReturnValue({ textFileIo: {} }),
+      });
+      expect(managed.finalPermission).toBe('ask');
+      const mcp = await planRead(
+        ToolNames.READ_FILE,
+        {},
+        {
+          mcpIdentity: {
+            serverName: 'test',
+            serverToolName: ToolNames.READ_FILE,
+          },
+        },
+      );
+      expect(mcp.finalPermission).toBe('ask');
+    });
+
+    it('still requires an explicit rule for allow-only reads in Plan', async () => {
+      const flow = await planRead(ToolNames.READ_FILE, {
+        permissionsAllowOnly: [ToolNames.READ_FILE],
+      });
+      expect(flow.finalPermission).toBe('deny');
+    });
+  });
+
   it('passes caller cancellation to intrinsic permission evaluation', async () => {
     const invocation = mockInvocation();
     const controller = new AbortController();
