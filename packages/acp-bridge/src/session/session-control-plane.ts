@@ -88,7 +88,6 @@ import type {
   RebuiltSessionArtifactSnapshot,
   SessionPromptReconciliationResult,
   ShellOutputEvent,
-  TurnResultRecordPayload,
 } from '@qwen-code/qwen-code-core';
 import { TrustGateError } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
@@ -180,9 +179,7 @@ import {
   type ServeSessionAgentsStatus,
   type ServeSessionTeamStatus,
   type ServeSessionAgentTrace,
-  type ServeSessionStatsStatus,
   type ServeSessionContextStatus,
-  type ServeSessionLspStatus,
   type ServeSessionResourcesStatus,
   type ServeSessionSavedWorkflowStatus,
   type ServeSessionTaskRuntimeStatus,
@@ -205,9 +202,18 @@ import {
   QWEN_AGENT_MESSAGE_META_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type { WorkspaceChangeParams } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import type {
+  UserLanguageParams,
+  UserLanguageResult,
+} from '@qwen-code/acp-protocol/child/families/mode-model.js';
+import type {
+  SessionTurnStatusResult,
+  TurnResultRecordPayload,
+} from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import {
   createSessionStatusReadCoordinator,
   isWorkspaceContextInvalidatingMethod,
+  type UntypedMethodName,
 } from './session-status-read-cache.js';
 import {
   countActiveSessionSlots,
@@ -365,6 +371,8 @@ import {
   type BridgeSessionTurnIndexPageRequest,
   type BridgeGenerationStreamEvent,
   type BridgeWorkspaceGenerationStreamEvent,
+  type WorkspaceStatusParams,
+  type WorkspaceStatusResult,
   type BridgePromptContentBlock,
   type BridgePromptRequest,
   type RuntimeMcpServerAddResult,
@@ -4556,9 +4564,11 @@ export function createSessionControlPlane(
     const previousDrain = pending.cancelForwardDrain;
     const initial = (async () => {
       try {
-        const extension = entry.connection
-          .extMethod(PROMPT_CANCEL_METHOD, notification)
-          .then((result) => ({ kind: 'result' as const, result }));
+        const extension = requestChild(
+          entry.connection,
+          PROMPT_CANCEL_METHOD,
+          notification,
+        ).then((result) => ({ kind: 'result' as const, result }));
         const outcome = await raceLongLived(
           [
             extension,
@@ -4574,7 +4584,7 @@ export function createSessionControlPlane(
         );
         if (outcome.kind === 'deadline') return;
         const { result } = outcome;
-        if (typeof result['cancelled'] !== 'boolean') {
+        if (typeof result.cancelled !== 'boolean') {
           throw new Error(
             `${PROMPT_CANCEL_METHOD} returned an invalid acknowledgement`,
           );
@@ -5294,6 +5304,7 @@ export function createSessionControlPlane(
           );
         });
       },
+      opts.resolveSessionAccess,
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -6591,9 +6602,10 @@ export function createSessionControlPlane(
       let succeeded = false;
       statusCache.invalidate(entry.events, 'context');
       try {
-        const response = (await raceLongLived(
+        const response = await raceLongLived(
           withTimeout(
-            entry.connection.extMethod(
+            requestChild(
+              entry.connection,
               SERVE_CONTROL_EXT_METHODS.sessionApprovalMode,
               {
                 sessionId: entry.sessionId,
@@ -6605,11 +6617,7 @@ export function createSessionControlPlane(
             SERVE_CONTROL_EXT_METHODS.sessionApprovalMode,
           ),
           getTransportClosedReject(entry),
-        )) as {
-          previous: ApprovalMode;
-          current: ApprovalMode;
-          planExecutionMode?: ApprovalMode;
-        };
+        );
 
         if (
           typeof response.current !== 'string' ||
@@ -6627,8 +6635,9 @@ export function createSessionControlPlane(
         ) {
           throw new Error('Agent returned an invalid plan execution mode');
         }
-        const planExecutionMode =
-          response.current === 'plan' ? response.planExecutionMode : undefined;
+        const planExecutionMode = (
+          response.current === 'plan' ? response.planExecutionMode : undefined
+        ) as ApprovalMode | undefined;
 
         let persisted = false;
         if (persist) {
@@ -6675,8 +6684,8 @@ export function createSessionControlPlane(
         succeeded = true;
         return {
           sessionId: entry.sessionId,
-          mode: response.current,
-          previous: response.previous,
+          mode: response.current as ApprovalMode,
+          previous: response.previous as ApprovalMode,
           persisted,
           ...(planExecutionMode ? { planExecutionMode } : {}),
         };
@@ -7031,12 +7040,12 @@ export function createSessionControlPlane(
     return current;
   };
 
-  const requestWorkspaceStatus = async <T>(
-    method: string,
-    idle: () => T,
-    params: Record<string, unknown> = {},
+  const requestWorkspaceStatus = async <M extends string, T>(
+    method: M,
+    idle: () => WorkspaceStatusResult<M, T>,
+    params?: WorkspaceStatusParams<M>,
     managedServerNames?: ReadonlySet<string>,
-  ): Promise<T> => {
+  ): Promise<WorkspaceStatusResult<M, T>> => {
     const info = liveChannelInfo();
     if (!info) {
       if (
@@ -7046,7 +7055,7 @@ export function createSessionControlPlane(
         return {
           ...workspaceMcpStatusCache,
           source: 'cache',
-        } as T;
+        } as unknown as WorkspaceStatusResult<M, T>;
       }
       return idle();
     }
@@ -7081,7 +7090,7 @@ export function createSessionControlPlane(
       if (method === SERVE_STATUS_EXT_METHODS.workspaceMcp) {
         const rawStatus = response as unknown as ServeWorkspaceMcpStatus;
         if (!Array.isArray(rawStatus.servers)) {
-          return response as unknown as T;
+          return response as unknown as WorkspaceStatusResult<M, T>;
         }
         const rawServers = rawStatus.servers;
         const effectiveManagedServerNames = new Set([
@@ -7135,7 +7144,7 @@ export function createSessionControlPlane(
         workspaceMcpStatusCache =
           response as unknown as ServeWorkspaceMcpStatus;
       }
-      return response as unknown as T;
+      return response as unknown as WorkspaceStatusResult<M, T>;
     });
   };
 
@@ -7190,33 +7199,30 @@ export function createSessionControlPlane(
   // The last sessionless language change on a paired Bridge. A Legacy child
   // re-reads the persisted settings when it starts; a Managed channel that
   // starts later is sent this before its first session request instead.
-  let rememberedUserLanguage:
-    | { language: string; syncOutputLanguage: boolean; scope?: 'workspace' }
-    | undefined;
+  let rememberedUserLanguage: UserLanguageParams | undefined;
   const sendUserLanguage = (
     info: ChannelInfo,
-    params: {
-      language: string;
-      syncOutputLanguage: boolean;
-      scope?: 'workspace';
-      outputOnly?: boolean;
-    },
-  ): Promise<{ language: string; sessions: number; failed: number }> => {
+    params: UserLanguageParams,
+  ): Promise<UserLanguageResult> => {
     const response = statusCache.withChannelContextMutation(info, () =>
       withTimeout(
         raceLongLived(
-          info.connection.extMethod(SERVE_CONTROL_EXT_METHODS.userLanguage, {
-            language: params.language,
-            syncOutputLanguage: params.syncOutputLanguage,
-            ...(params.scope ? { scope: params.scope } : {}),
-            ...(params.outputOnly ? { outputOnly: true } : {}),
-          }),
+          requestChild(
+            info.connection,
+            SERVE_CONTROL_EXT_METHODS.userLanguage,
+            {
+              language: params.language,
+              syncOutputLanguage: params.syncOutputLanguage,
+              ...(params.scope ? { scope: params.scope } : {}),
+              ...(params.outputOnly ? { outputOnly: true } : {}),
+            },
+          ),
           getChannelClosedReject(info),
         ),
         initTimeoutMs,
         SERVE_CONTROL_EXT_METHODS.userLanguage,
       ),
-    ) as Promise<{ language: string; sessions: number; failed: number }>;
+    );
     info.userLanguageDelivery = response.then(
       () => undefined,
       () => undefined,
@@ -7249,7 +7255,7 @@ export function createSessionControlPlane(
 
   const requestGeneratedUiState = async <T>(
     sessionId: string,
-    method: string,
+    method: UntypedMethodName,
     params: Record<string, unknown>,
     clientId: string,
   ): Promise<T> => {
@@ -7572,9 +7578,10 @@ export function createSessionControlPlane(
     // flight; we re-run once after releasing the guard (see `finally`).
     let rerun = false;
     try {
-      const status = await requestSessionStatus<ServeSessionContextStatus>(
+      const status = await requestSessionStatus(
         entry.sessionId,
         SERVE_STATUS_EXT_METHODS.sessionContext,
+        {},
       );
       if (genOf() !== genBefore) {
         // A newer change published during our RPC; its own
@@ -8080,7 +8087,7 @@ export function createSessionControlPlane(
     entry.generatedUiRefreshGeneration = generation;
     setGeneratedUiStatus(entry, undefined);
     try {
-      const response = await requestSessionStatus<ServeSessionContextStatus>(
+      const response = await requestSessionStatus(
         entry.sessionId,
         SERVE_STATUS_EXT_METHODS.sessionContext,
         {},
@@ -11343,6 +11350,10 @@ export function createSessionControlPlane(
       return liveChannelInfos().length;
     },
 
+    getWorkspaceControlPid() {
+      return liveChannelInfo()?.channel.pid;
+    },
+
     getWorkspaceRuntimeLifecycleSnapshot() {
       const channels = liveChannelInfos();
       const runtimeLive = channels.length > 0;
@@ -12986,11 +12997,12 @@ export function createSessionControlPlane(
       if (!entry) throw new SessionNotFoundError(sessionId);
       if (!entry.retryStatus) return { skipped: false };
       try {
-        const response = await entry.connection.extMethod(
+        const response = await requestChild(
+          entry.connection,
           SKIP_RETRY_DELAY_EXT_METHOD,
           { sessionId },
         );
-        return { skipped: response['skipped'] === true };
+        return { skipped: response.skipped === true };
       } catch {
         return { skipped: false };
       }
@@ -13311,7 +13323,7 @@ export function createSessionControlPlane(
           ) {
             unansweredRestorePrompts.delete(activePrompt);
           }
-          return true;
+          return outcome.resolvedOptionId === optionId;
         case 'recorded': // consensus-policy intermediate vote
           return true;
         case 'already_resolved':
@@ -15088,7 +15100,7 @@ export function createSessionControlPlane(
             typeof params?.['serverName'] === 'string'
           ) {
             invalidateWorkspaceMcpDetailCache(params['serverName']);
-            await requestWorkspaceStatus<ServeWorkspaceMcpStatus>(
+            await requestWorkspaceStatus(
               SERVE_STATUS_EXT_METHODS.workspaceMcp,
               () => {
                 throw new BridgeChannelClosedError(
@@ -15367,9 +15379,10 @@ export function createSessionControlPlane(
       return statusCache.read(sessionId, 'context', async () =>
         modelSwitch.guardedContext(
           entry,
-          await requestSessionStatus<ServeSessionContextStatus>(
+          await requestSessionStatus(
             sessionId,
             SERVE_STATUS_EXT_METHODS.sessionContext,
+            {},
           ),
         ),
       );
@@ -15380,9 +15393,10 @@ export function createSessionControlPlane(
         getEntry: (id) => byId.get(id),
         readContext: (id) =>
           statusCache.read<ServeSessionContextStatus>(id, 'context', () =>
-            requestSessionStatus<ServeSessionContextStatus>(
+            requestSessionStatus(
               id,
               SERVE_STATUS_EXT_METHODS.sessionContext,
+              {},
             ),
           ),
         invalidateContext: (entry) =>
@@ -15406,6 +15420,7 @@ export function createSessionControlPlane(
       return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionSupportedCommands,
+        {},
       );
     },
 
@@ -15469,9 +15484,10 @@ export function createSessionControlPlane(
     },
 
     async getSessionLspStatus(sessionId) {
-      return requestSessionStatus<ServeSessionLspStatus>(
+      return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionLspStatus,
+        {},
       );
     },
 
@@ -15529,10 +15545,7 @@ export function createSessionControlPlane(
       action,
       expectedExtensionGeneration,
     ) {
-      return requestSessionStatus<{
-        extensionGeneration?: number;
-        unsupportedExtensionComponent?: true;
-      }>(sessionId, TURN_SKILL_LEASE_METHOD, {
+      return requestSessionStatus(sessionId, TURN_SKILL_LEASE_METHOD, {
         key,
         action,
         expectedExtensionGeneration,
@@ -15698,15 +15711,12 @@ export function createSessionControlPlane(
 
       // Accept/reject pre-check: the agent classifies the last turn (and rejects
       // when one is already in flight) without firing anything.
-      const decision = await requestSessionStatus<{
-        accepted: boolean;
-        interruption: 'none' | 'interrupted_prompt' | 'interrupted_turn';
-      }>(
+      const decision = await requestSessionStatus(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionContinue,
         typeof context?.confirmCancellation === 'string'
           ? { confirmCancellation: context.confirmCancellation }
-          : undefined,
+          : {},
       );
 
       if (!decision.accepted) {
@@ -15823,9 +15833,10 @@ export function createSessionControlPlane(
 
     async getSessionStatsStatus(sessionId) {
       return statusCache.read(sessionId, 'stats', () =>
-        requestSessionStatus<ServeSessionStatsStatus>(
+        requestSessionStatus(
           sessionId,
           SERVE_STATUS_EXT_METHODS.sessionStats,
+          {},
         ),
       );
     },
@@ -16131,9 +16142,10 @@ export function createSessionControlPlane(
         beginSideRequest,
         transportClosed,
         readContext: () =>
-          requestSessionStatus<ServeSessionContextStatus>(
+          requestSessionStatus(
             sessionId,
             SERVE_STATUS_EXT_METHODS.sessionContext,
+            {},
           ),
         assertOwner: () => {
           assertAttachableSessionEntry(sessionId, entry);
@@ -16234,13 +16246,14 @@ export function createSessionControlPlane(
         context?.clientId,
       );
 
-      const result = (await statusCache.withInvalidation(
+      const result = await statusCache.withInvalidation(
         entry.events,
         'context',
         () =>
           raceLongLived(
             withTimeout(
-              entry.connection.extMethod(
+              requestChild(
+                entry.connection,
                 SERVE_CONTROL_EXT_METHODS.sessionLanguage,
                 {
                   sessionId,
@@ -16253,11 +16266,7 @@ export function createSessionControlPlane(
             ),
             getTransportClosedReject(entry),
           ),
-      )) as {
-        language: string;
-        outputLanguage: string | null;
-        refreshed: boolean;
-      };
+      );
 
       try {
         entry.events.publish({
@@ -16313,11 +16322,7 @@ export function createSessionControlPlane(
       const results = await Promise.allSettled(
         channels.map((info) => sendUserLanguage(info, params)),
       );
-      const applied: Array<{
-        language: string;
-        sessions: number;
-        failed: number;
-      }> = [];
+      const applied: UserLanguageResult[] = [];
       let rejection: unknown;
       results.forEach((settled, index) => {
         if (settled.status === 'fulfilled') {
@@ -16511,11 +16516,7 @@ export function createSessionControlPlane(
       }
 
       const rewindGenerationBeforeRead = entry.rewindGeneration;
-      let result: {
-        v: number;
-        sessionId: string;
-        turnResult: TurnResultRecordPayload | null;
-      };
+      let result: SessionTurnStatusResult;
       try {
         result = await requestSessionStatus(
           sessionId,
@@ -17014,13 +17015,13 @@ export function createSessionControlPlane(
         }
         // Best-effort: an agent without the method still drains the queue at
         // its next tool boundary.
-        void entry.connection
-          .extMethod(MID_TURN_SEND_NOW_METHOD, { sessionId: entry.sessionId })
-          .catch((error: unknown) => {
-            writeStderrLine(
-              `[mid-turn] session=${JSON.stringify(entry.sessionId)} send-now request failed: ${JSON.stringify(extractErrorMessage(error))}`,
-            );
-          });
+        void requestChild(entry.connection, MID_TURN_SEND_NOW_METHOD, {
+          sessionId: entry.sessionId,
+        }).catch((error: unknown) => {
+          writeStderrLine(
+            `[mid-turn] session=${JSON.stringify(entry.sessionId)} send-now request failed: ${JSON.stringify(extractErrorMessage(error))}`,
+          );
+        });
       };
       // The child takes a request with no drain out as proof that the host
       // still holds the input, so a drain that is still resolving attachments
@@ -17505,7 +17506,8 @@ export function createSessionControlPlane(
         try {
           await withTimeout(
             raceLongLived(
-              entry.connection.extMethod(
+              requestChild(
+                entry.connection,
                 SERVE_CONTROL_EXT_METHODS.sessionShellHistory,
                 { sessionId, command, output: historyOutput, exitCode },
               ),
@@ -18109,7 +18111,7 @@ export function createSessionControlPlane(
               else runtimeMcpServerDisabled.delete(serverName);
               runtimeMcpServerConfigRevision++;
             }
-            await requestWorkspaceStatus<ServeWorkspaceMcpStatus>(
+            await requestWorkspaceStatus(
               SERVE_STATUS_EXT_METHODS.workspaceMcp,
               () => {
                 throw new BridgeChannelClosedError(

@@ -609,6 +609,12 @@ class HostedPublicWorkspaceIT {
         // waiting in Java could still take the next claim, so it ends first.
         latencyPollsBlocked = true;
         await().atMost(Duration.ofSeconds(30)).until(() -> successorPollsInFlight.get() == 0);
+        // B still holds this Session but no longer answers. A read that waited for it would outlast this client's
+        // ten-second timeout.
+        assertThat(placements.holder(tenant, session).live()).isTrue();
+        for (int each : List.of(port, pullReplica.getWebServer().getPort())) {
+            request(each, "GET", route, null, null, "actor", 200);
+        }
         String waiting = request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
                 "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child")),
                 "pull-only-waiting-session", "actor", 202).path("id").asText();

@@ -81,6 +81,14 @@ function useTableSelectionScope() {
   return useTranscriptRenderMode() === 'interactive' ? scope : undefined;
 }
 
+export function useTableComposer() {
+  const target = useContext(TableComposerContext);
+  const scope = useTableSelectionScope();
+  return scope && target?.enabled && target.scope === scope
+    ? target
+    : undefined;
+}
+
 export function useTableSelectionReset(reset: () => void) {
   const scope = useTableSelectionScope();
   const previous = useRef(scope);

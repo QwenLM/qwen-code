@@ -13,7 +13,6 @@ import type { ChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invo
 import type {
   ApprovalMode,
   McpAppToolResult,
-  BackgroundNotificationTurn,
   ManagedToolV2Client,
   GoalControlRequest,
   GoalSnapshotV2,
@@ -26,8 +25,6 @@ import type {
   SessionSourceRemoveResult,
   GeneratedUiStateSnapshot,
   GeneratedUiStateWriteResult,
-  TurnResultCode,
-  TurnResultErrorPayload,
   SessionExternalRecordRequest,
   SessionExternalRecordResponse,
   SessionPromptReconciliationResult,
@@ -102,6 +99,13 @@ import type {
   BridgeConversationDirectoryExpectation,
   ChildHeapReport,
 } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import type {
+  BackgroundNotificationTurn,
+  SessionRetryStatus,
+  TurnResultCode,
+  TurnResultErrorPayload,
+  TurnSkillLeaseResult,
+} from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import type {
   DaemonToChildRequests,
   ParamsOf,
@@ -481,7 +485,7 @@ export interface BridgeStandaloneSpawnRequest {
   automaticMemory?: SessionAutomaticMemoryPolicy;
 }
 
-export type { BackgroundNotificationTurn };
+export type { BackgroundNotificationTurn, SessionRetryStatus };
 
 export function parseBackgroundNotificationTurn(
   value: unknown,
@@ -1226,16 +1230,6 @@ export type BridgePendingInteraction =
   | BridgePendingUserQuestionInteraction;
 
 /** Wire-format mirror of the SDK's `DaemonSessionSummary`; keep fields synchronized. */
-export interface SessionRetryStatus {
-  attempt: number;
-  maxRetries: number;
-  delayMs: number;
-  retryAt: number;
-  statusCode?: number;
-  phase?: 'http' | 'rate_limit';
-  errorMessage?: string;
-}
-
 export interface BridgeSessionSummary {
   sessionId: string;
   workspaceCwd: string;
@@ -1418,6 +1412,8 @@ export interface BridgeSessionGoal {
     /** Why the Goal last stopped, or the verifier's most recent reason. */
     lastReason?: string;
   } | null;
+  /** True when read from persisted disk state because the live engine does not support goal methods (`-32601`). */
+  readOnly?: true;
 }
 
 export interface SessionPrCommentActivityInfo {
@@ -2285,10 +2281,29 @@ export type WorkspaceCommandResult<M extends string> =
     ? ResultOf<DaemonToChildRequests, M>
     : unknown;
 
+/**
+ * Delegation approval guard. Pass `observed` exactly once to validate the first
+ * context read; later dispatch-time calls omit `observed` and skip the
+ * live-entry and publish-generation checks.
+ */
 export type SessionApprovalModeGuard = (observed?: {
   mode: ApprovalMode;
   planExecutionMode?: ApprovalMode;
 }) => void;
+
+/** The bridge adds the workspace's directory. */
+export type WorkspaceStatusParams<M extends string> =
+  M extends keyof DaemonToChildRequests
+    ? Omit<ParamsOf<DaemonToChildRequests, M>, 'cwd'>
+    : Record<string, unknown>;
+
+/** What the caller's `idle` returns until the protocol types the method. */
+export type WorkspaceStatusResult<
+  M extends string,
+  T,
+> = M extends keyof DaemonToChildRequests
+  ? ResultOf<DaemonToChildRequests, M>
+  : T;
 
 export interface AcpSessionBridge extends WorkspaceEventBridge {
   retireSessionIfIdle?(
@@ -2907,11 +2922,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * Returns `idle()` when no child is running. Used by DaemonWorkspaceService
    * to forward status methods without coupling to their concrete shapes.
    */
-  queryWorkspaceStatus<T>(
-    method: string,
-    idle: () => T,
-    params?: Record<string, unknown>,
-  ): Promise<T>;
+  queryWorkspaceStatus<M extends string, T>(
+    method: M,
+    idle: () => WorkspaceStatusResult<M, T>,
+    params?: WorkspaceStatusParams<M>,
+  ): Promise<WorkspaceStatusResult<M, T>>;
 
   /**
    * Generic workspace command invocation delegated through the live ACP
@@ -3101,10 +3116,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     key: string,
     action: 'prepareExtensions' | 'release',
     expectedExtensionGeneration?: number,
-  ): Promise<{
-    extensionGeneration?: number;
-    unsupportedExtensionComponent?: true;
-  }>;
+  ): Promise<TurnSkillLeaseResult>;
   /** Read sanitized Skill and MCP snapshots for a live session. */
   getSessionResourcesStatus(
     sessionId: string,
@@ -3835,6 +3847,9 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * workspace runtime control when it is absent.
    */
   getWorkspaceRuntimeLifecycleSnapshot?(): BridgeWorkspaceRuntimeLifecycleSnapshot;
+
+  /** Live OS PID of the workspace-control ACP child, when running. */
+  getWorkspaceControlPid?(): number | undefined;
 
   getRuntimeStopSnapshot?(): BridgeRuntimeStopSnapshot;
   /** Captured cleanup completion; may outlive a failed stop response. */

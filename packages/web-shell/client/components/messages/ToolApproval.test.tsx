@@ -1190,6 +1190,36 @@ describe('ToolApproval accessibility', () => {
     expect(onConfirm).toHaveBeenCalledWith(req.id, 'restore_previous');
   });
 
+  it('keeps running here primary and offers both plan destinations in the approval menu', () => {
+    const child = 'execute_in_sub_session';
+    const req: PermissionRequest = {
+      ...planRequest,
+      title: 'Plan:',
+      options: [
+        { id: child, label: 'Child', kind: 'allow_once' },
+        { id: 'restore_previous', label: 'Here', kind: 'allow_once' },
+        { id: 'proceed_once', label: 'Manual', kind: 'allow_once' },
+        { id: 'cancel', label: 'Cancel', kind: 'reject_once' },
+      ],
+    };
+    render(true, req, undefined, 'en', undefined, 'yolo');
+    expect(container!.textContent).toContain('Confirm plan execution');
+    expect(container!.textContent).not.toContain('Plan:');
+    expect(optionLabels()).toEqual([
+      'Continue planning',
+      'Run in this session · Full Access',
+    ]);
+    expect(document.activeElement).toBe(optionButtons()[0]);
+    const items = openApprovalMenu();
+    expect(items.map((item) => item.textContent)).toEqual([
+      'Run in this session · Full Access',
+      'Run in new sub-session (plan only) · Full Access',
+    ]);
+    expect(onConfirm).not.toHaveBeenCalled();
+    act(() => items[1].click());
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith(req.id, child);
+  });
+
   it('does not invent a plan approval option missing from the server request', () => {
     render(undefined, planRequest, undefined, 'en', undefined, 'yolo');
     expect(optionButtons().map((button) => button.dataset.optionId)).toEqual([
@@ -1547,6 +1577,35 @@ describe('ToolApproval accessibility', () => {
       );
     },
   );
+
+  it.each([
+    ['allow_session_workspace', '本次会话始终允许访问此工作区'],
+    ['allow_session_directory', '本次会话始终允许访问此目录'],
+  ])('offers %s alongside one-time approval', (id, label) => {
+    render(
+      undefined,
+      {
+        ...request,
+        options: [
+          ...request.options,
+          {
+            id,
+            label: 'Session access\n/other/\u202eevil\u001b[31m',
+            kind: 'allow_always',
+          },
+        ],
+      },
+      undefined,
+      'zh-CN',
+    );
+    const items = openApprovalMenu();
+    expect(items.map((item) => item.textContent)).toEqual([
+      '允许一次',
+      label + '/other/\\u202eevil\\u001b[31m',
+    ]);
+    act(() => items[1]!.click());
+    expect(onConfirm).toHaveBeenCalledWith(request.id, id);
+  });
 
   it('styles the approval dropdown menu with the card font and content width', () => {
     render(undefined, scopedRequest);
