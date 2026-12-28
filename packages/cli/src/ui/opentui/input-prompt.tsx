@@ -1146,6 +1146,8 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
       isInputBusy: () =>
         claimedDraftRef.current !== null ||
         cancelPendingRef.current ||
+        draftRef.current.pending !== null ||
+        (searchActiveRef.current && searchSnapshot.current.text !== '') ||
         isVoiceActive?.() === true,
       setText: (text) => {
         replaceText(text);
@@ -1169,6 +1171,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
     cancelTurn,
     submitDraft,
     isVoiceActive,
+    searchActiveRef,
     invalidateImportedInput,
     replaceText,
     restoreSubmission,
