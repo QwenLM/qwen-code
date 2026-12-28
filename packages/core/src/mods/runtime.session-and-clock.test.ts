@@ -16,7 +16,7 @@ import {
 
 describe('ModRuntime with the real QuickJS worker', () => {
   const { runtimes, logs } = setupRuntimeTests();
-  const { create } = createModRuntimeHelpers(runtimes, logs);
+  const { create, createTerminal } = createModRuntimeHelpers(runtimes, logs);
 
   it('answers $.session.version through the API middleware chain', async () => {
     const versionFixture = fixture(

@@ -11,12 +11,16 @@ import {
   createModRuntimeHelpers,
   turnEnd,
   fixture,
+  prompt,
   signal,
 } from './runtime-test-fixtures.js';
 
 describe('ModRuntime with the real QuickJS worker', () => {
   const { runtimes, logs } = setupRuntimeTests();
-  const { createTurns } = createModRuntimeHelpers(runtimes, logs);
+  const { createTerminal, createTurns } = createModRuntimeHelpers(
+    runtimes,
+    logs,
+  );
 
   it('carries a prompt and an answer as long as the session lets them be', async () => {
     const runtime = await createTurns([
@@ -228,12 +232,6 @@ describe('ModRuntime with the real QuickJS worker', () => {
       'undefined',
     ]);
   });
-
-  const prompt = {
-    text: 'Fix it',
-    wait: false,
-    origin: { kind: 'composer' as const },
-  };
 
   it('names the plugins whose hooks hear prompt.submit', async () => {
     const runtime = await createTurns([

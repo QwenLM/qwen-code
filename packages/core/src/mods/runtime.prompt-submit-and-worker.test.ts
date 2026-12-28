@@ -20,6 +20,7 @@ import {
   setupRuntimeTests,
   createModRuntimeHelpers,
   fixture,
+  prompt,
   signal,
 } from './runtime-test-fixtures.js';
 

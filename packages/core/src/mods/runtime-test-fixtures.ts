@@ -53,6 +53,12 @@ export const turnEnd = {
   },
 };
 
+export const prompt = {
+  text: 'Fix it',
+  wait: false,
+  origin: { kind: 'composer' as const },
+};
+
 export function createModRuntimeHelpers(
   runtimes: ModRuntime[],
   logs: ModLog[],
