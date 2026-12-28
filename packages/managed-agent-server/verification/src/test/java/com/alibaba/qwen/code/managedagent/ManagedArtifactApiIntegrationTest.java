@@ -615,12 +615,20 @@ class ManagedArtifactApiIntegrationTest {
                 .put("id", "call-empty").put("name", "run_shell_command")
                 .set("response", JSON.createObjectNode().put("output", ""));
 
+        // Trailing record matching session-2's prompt/call ensures removing the metadata session_id filter turns red.
+        var foreignSentinel = JSON.createObjectNode().put("uuid", "batch-other-sentinel")
+                .put("daemonPromptId", "prompt-other");
+        foreignSentinel.putObject("message").putArray("parts").addObject().putObject("functionCall")
+                .put("id", "call-other").put("name", "read_file")
+                .set("args", JSON.createObjectNode().put("file_path", "secret.txt"));
+
         String records = String.join("\n",
                 detailsEvent("assistant", assistantRecord),
                 detailsEvent("tool_result", readResp),
                 detailsEvent("tool_result", shellResp),
                 detailsEvent("tool_result", mcpResp),
-                detailsEvent("tool_result", emptyResp));
+                detailsEvent("tool_result", emptyResp),
+                detailsEvent("assistant", foreignSentinel));
         byte[] bytes = records.getBytes(StandardCharsets.UTF_8);
         long last = fixture.jdbc().queryForObject("SELECT MAX(journal_revision) FROM ma_session_journal_tx", Long.class);
         fixture.jdbc().update("UPDATE ma_session_journal_tx SET record_bytes = ?, byte_length = ?, record_digest = ?"
@@ -822,13 +830,18 @@ class ManagedArtifactApiIntegrationTest {
         assertThat(capBody.getBytes(StandardCharsets.UTF_8).length).isLessThanOrEqualTo(1024 * 1024);
         JsonNode capItems = JSON.readTree(capBody).path("items");
         assertThat(capItems.size()).isEqualTo(20);
+        assertThat(capItems.path(twentyIds[0]).path("status").asText()).isEqualTo("available");
+        assertThat(capItems.path(twentyIds[19]).path("status").asText()).isEqualTo("limit_exceeded");
         int availableCount = 0;
         int limitCount = 0;
+        boolean sawLimit = false;
         for (String id : twentyIds) {
             String status = capItems.path(id).path("status").asText();
             if ("available".equals(status)) {
+                assertThat(sawLimit).isFalse();
                 availableCount++;
             } else if ("limit_exceeded".equals(status)) {
+                sawLimit = true;
                 limitCount++;
             }
         }
@@ -841,6 +854,171 @@ class ManagedArtifactApiIntegrationTest {
                 "corrupt".getBytes(StandardCharsets.UTF_8), "cap-calls");
         mvc.perform(asReader(toolDetailsBatch("session-1", newerItem)))
                 .andExpect(status().isConflict());
+    }
+
+    @Test
+    void batchToolDetailsEnforcesMidTxReadLimitCumulativeBudgetPageCapAndMidReadRevocation() throws Exception {
+        setupApi(ToolPublicationStoreTest.toolDetailsFixture(dataSource()));
+        String prompt = fixture.jdbc().queryForObject(
+                "SELECT prompt_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
+                String.class, "tenant-1", "session-1");
+        String turnId = fixture.jdbc().queryForObject(
+                "SELECT turn_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
+                String.class, "tenant-1", "session-1");
+        long last = fixture.jdbc().queryForObject(
+                "SELECT MAX(journal_revision) FROM ma_session_journal_tx", Long.class);
+        long first = fixture.jdbc().queryForObject(
+                "SELECT MIN(journal_revision) FROM ma_session_journal_tx", Long.class);
+
+        // 1. Same-transaction readLimitHit keeps already-completed item A available and degrades item B.
+        String itemA = itemId;
+        String itemB = "item-mid-tx-limit";
+        updateToolMessage(itemA, "read_file", "call-a", 0);
+        insertToolMessage("session-1", turnId, itemB, "read_file", "call-b", 0);
+        var callA = JSON.createObjectNode().put("uuid", "mid-call-a").put("daemonPromptId", prompt);
+        callA.putObject("message").putArray("parts").addObject().putObject("functionCall")
+                .put("id", "call-a").put("name", "read_file")
+                .set("args", JSON.createObjectNode().put("file_path", "a.txt"));
+        var resA = JSON.createObjectNode().put("uuid", "mid-res-a").put("daemonPromptId", prompt);
+        resA.putObject("message").putArray("parts").addObject().putObject("functionResponse")
+                .put("id", "call-a").put("name", "read_file")
+                .set("response", JSON.createObjectNode().put("output", "completed before limit"));
+        var overBudgetEvent = JSON.createObjectNode();
+        var ms = overBudgetEvent.putObject("managedSession").put("kind", "message.committed");
+        ms.putObject("sessionKey").put("tenantId", "tenant-1")
+                .put("workspaceId", "workspace-1").put("sessionId", "session-1");
+        var overPayload = ms.putObject("payload").put("role", "assistant").put("messageId", "mid-call-b");
+        overPayload.putObject("contentRef").put("kind", "managed-message")
+                .put("resourceId", "missing-huge").put("byteLength", 16 * 1024 * 1024 + 1);
+        String callAEvent = detailsEvent("assistant", callA);
+        String resAEvent = detailsEvent("tool_result", resA);
+        byte[] midTx = String.join("\n", callAEvent, resAEvent, overBudgetEvent.toString())
+                .getBytes(StandardCharsets.UTF_8);
+        fixture.jdbc().update("UPDATE ma_session_journal_tx SET record_bytes = ?, byte_length = ?, record_digest = ?"
+                        + " WHERE journal_revision = ?", midTx, midTx.length,
+                org.apache.commons.codec.digest.DigestUtils.sha256Hex(midTx), last);
+
+        mvc.perform(asReader(toolDetailsBatch("session-1", itemA, itemB)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items['" + itemA + "'].status").value("available"))
+                .andExpect(jsonPath("$.items['" + itemA + "'].details.output").value("completed before limit"))
+                .andExpect(jsonPath("$.items['" + itemB + "'].status").value("limit_exceeded"))
+                .andExpect(jsonPath("$.items['" + itemB + "'].details").doesNotExist());
+
+        // 2. Post-read authorize rejects mid-read grant revocation for both single and batch routes.
+        var realStore = new JdbcManagedToolDetailsStore(fixture.jdbc(),
+                new JdbcManagedExtensionRecordStore(fixture.jdbc()), JSON);
+        var revokingStore = new com.alibaba.qwen.code.managedagent.repository.ManagedToolDetailsStore() {
+            @Override
+            public com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellToolDetails read(
+                    String tenant, String workspace, String session, String id) {
+                var result = realStore.read(tenant, workspace, session, id);
+                fixture.jdbc().update("DELETE FROM ma_workspace_access WHERE actor_id = ?",
+                        "reader".getBytes(StandardCharsets.UTF_8));
+                return result;
+            }
+
+            @Override
+            public com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellToolDetailsBatchResponse readBatch(
+                    String tenant, String workspace, String session, java.util.List<String> ids) {
+                var result = realStore.readBatch(tenant, workspace, session, ids);
+                fixture.jdbc().update("DELETE FROM ma_workspace_access WHERE actor_id = ?",
+                        "reader".getBytes(StandardCharsets.UTF_8));
+                return result;
+            }
+        };
+        var revokingMvc = MockMvcBuilders.standaloneSetup(
+                        new ManagedToolDetailsController(new ManagedToolDetailsService(sessions, revokingStore)))
+                .setCustomArgumentResolvers(new TenantContextArgumentResolver())
+                .setControllerAdvice(new ApiExceptionHandler())
+                .setMessageConverters(new MappingJackson2HttpMessageConverter(JSON))
+                .addFilters(new RequestIdFilter(), new TenantContextFilter(JSON)).build();
+        revokingMvc.perform(asReader(toolDetailsBatch("session-1", itemA)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.items").doesNotExist());
+        fixture.jdbc().update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                        + " VALUES ('tenant-1', 'workspace-1', 'reader', 'READER')");
+        revokingMvc.perform(asReader(toolDetails()))
+                .andExpect(status().isNotFound());
+        fixture.jdbc().update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                        + " VALUES ('tenant-1', 'workspace-1', 'reader', 'READER')");
+
+        // 3. Cumulative 16 MiB read budget across valid <= 8 MiB rows keeps settled newer item available.
+        fixture.jdbc().update("DELETE FROM ma_public_event WHERE tenant_id = 'tenant-1'"
+                + " AND session_id = 'session-1' AND item_id = ?", itemA);
+        long midRev = last + 1;
+        long topRev = last + 2;
+        byte[] padSixMiB = ("{\"managedSession\":{\"kind\":\"noop\",\"pad\":\""
+                + "x".repeat(6 * 1024 * 1024) + "\"}}").getBytes(StandardCharsets.UTF_8);
+        String padDigest = org.apache.commons.codec.digest.DigestUtils.sha256Hex(padSixMiB);
+        byte[] topWithItemA = (callAEvent + "\n" + resAEvent + "\n"
+                + "{\"managedSession\":{\"kind\":\"noop\",\"pad\":\""
+                + "y".repeat(6 * 1024 * 1024) + "\"}}").getBytes(StandardCharsets.UTF_8);
+        fixture.jdbc().update("DELETE FROM ma_session_journal_tx WHERE journal_revision > ?", first);
+        fixture.jdbc().update("UPDATE ma_session_journal_tx SET record_bytes = ?, byte_length = ?, record_digest = ?"
+                        + " WHERE journal_revision = ?", padSixMiB, padSixMiB.length, padDigest, first);
+        insertJournalTx(first, midRev, padSixMiB, padDigest);
+        insertJournalTx(first, topRev, topWithItemA,
+                org.apache.commons.codec.digest.DigestUtils.sha256Hex(topWithItemA));
+
+        mvc.perform(asReader(toolDetailsBatch("session-1", itemA, itemB)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items['" + itemA + "'].status").value("available"))
+                .andExpect(jsonPath("$.items['" + itemA + "'].details.output").value("completed before limit"))
+                .andExpect(jsonPath("$.items['" + itemB + "'].status").value("limit_exceeded"))
+                .andExpect(jsonPath("$.items['" + itemB + "'].details").doesNotExist());
+
+        // 4. 512-page scan cap keeps an already-answered partial item available while degrading an unresolved item.
+        fixture.jdbc().update("DELETE FROM ma_session_journal_tx WHERE journal_revision > ?", first);
+        byte[] noopRow = "{\"managedSession\":{\"kind\":\"noop\"}}".getBytes(StandardCharsets.UTF_8);
+        String noopDigest = org.apache.commons.codec.digest.DigestUtils.sha256Hex(noopRow);
+        fixture.jdbc().update("UPDATE ma_session_journal_tx SET record_bytes = ?, byte_length = ?, record_digest = ?"
+                        + " WHERE journal_revision = ?", noopRow, noopRow.length, noopDigest, first);
+        var fillerRows = new java.util.ArrayList<Object[]>(512);
+        for (int index = 1; index <= 512; index++) {
+            long rev = first + index;
+            byte[] cmdRef = ("cmd-page-" + rev).getBytes(StandardCharsets.UTF_8);
+            fillerRows.add(new Object[] {
+                    rev, cmdRef, "tx-page-" + rev, "cmd-page-" + rev, noopRow, noopRow.length, noopDigest, first
+            });
+        }
+        fixture.jdbc().batchUpdate("INSERT INTO ma_session_journal_tx (tenant_id, workspace_id, session_id,"
+                        + " journal_revision, command_ref, transaction_id, operation, command_id, content_digest,"
+                        + " first_sequence, last_sequence, event_count, writer_generation, writer_id,"
+                        + " writer_token_hash, activation_epoch, record_encoding, record_bytes, byte_length,"
+                        + " record_digest, gmt_create)"
+                        + " SELECT tenant_id, workspace_id, session_id, ?, ?, ?, operation, ?, content_digest,"
+                        + " 0, 0, event_count, writer_generation, writer_id, writer_token_hash, activation_epoch,"
+                        + " record_encoding, ?, ?, ?, gmt_create"
+                        + " FROM ma_session_journal_tx WHERE journal_revision = ?",
+                fillerRows);
+        byte[] answerOnly = resAEvent.getBytes(StandardCharsets.UTF_8);
+        insertJournalTx(first, first + 513, answerOnly,
+                org.apache.commons.codec.digest.DigestUtils.sha256Hex(answerOnly));
+
+        mvc.perform(asReader(toolDetailsBatch("session-1", itemA, itemB)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items['" + itemA + "'].status").value("available"))
+                .andExpect(jsonPath("$.items['" + itemA + "'].details.inputStatus").value("unavailable"))
+                .andExpect(jsonPath("$.items['" + itemA + "'].details.resultStatus").value("available"))
+                .andExpect(jsonPath("$.items['" + itemA + "'].details.output").value("completed before limit"))
+                .andExpect(jsonPath("$.items['" + itemB + "'].status").value("limit_exceeded"))
+                .andExpect(jsonPath("$.items['" + itemB + "'].details").doesNotExist());
+    }
+
+    private void insertJournalTx(long templateRevision, long revision, byte[] bytes, String digest) {
+        byte[] cmdRef = ("cmd-batch-" + revision).getBytes(StandardCharsets.UTF_8);
+        fixture.jdbc().update("INSERT INTO ma_session_journal_tx (tenant_id, workspace_id, session_id,"
+                        + " journal_revision, command_ref, transaction_id, operation, command_id, content_digest,"
+                        + " first_sequence, last_sequence, event_count, writer_generation, writer_id,"
+                        + " writer_token_hash, activation_epoch, record_encoding, record_bytes, byte_length,"
+                        + " record_digest, gmt_create)"
+                        + " SELECT tenant_id, workspace_id, session_id, ?, ?, ?, operation, ?, content_digest,"
+                        + " 0, 0, event_count, writer_generation, writer_id, writer_token_hash, activation_epoch,"
+                        + " record_encoding, ?, ?, ?, gmt_create"
+                        + " FROM ma_session_journal_tx WHERE journal_revision = ?",
+                revision, cmdRef, "tx-batch-" + revision, "cmd-batch-" + revision,
+                bytes, bytes.length, digest, templateRevision);
     }
 
     private MockHttpServletRequestBuilder toolDetails() {

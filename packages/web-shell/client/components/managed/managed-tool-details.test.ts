@@ -432,7 +432,7 @@ it('isolates per-card aborts and aborts the chunk request only when every waiter
   await expect(pE).rejects.toThrow();
 });
 
-it('falls back to single-item get when an older server returns 404 not_found for batch-get', async () => {
+it('falls back to single-item get when an older server returns 404 not_found or http_404 for batch-get', async () => {
   const get = vi.fn(async (_sid: string, itemId: string) =>
     details({ output: `fallback:${itemId}` }),
   );
@@ -451,9 +451,11 @@ it('falls back to single-item get when an older server returns 404 not_found for
 
   const first = await Promise.all([
     load('p1:item-1', signal),
+    load('p1:item-1', signal),
     load('p1:item-2', signal),
   ]);
   expect(first.map((r) => r.rawOutput)).toEqual([
+    'fallback:item-1',
     'fallback:item-1',
     'fallback:item-2',
   ]);
@@ -471,4 +473,157 @@ it('falls back to single-item get when an older server returns 404 not_found for
   ]);
   expect(getBatch).toHaveBeenCalledTimes(1);
   expect(get).toHaveBeenCalledTimes(4);
+
+  // Spring Boot default 404 error bodies map to http_404 and must also latch fallback.
+  const springGet = vi.fn(async (_sid: string, itemId: string) =>
+    details({ output: `spring:${itemId}` }),
+  );
+  const springBatch = vi.fn().mockRejectedValue(
+    Object.assign(new Error('HTTP 404'), {
+      status: 404,
+      code: 'http_404',
+    }),
+  );
+  const springLoad = managedToolDetailsLoader(
+    { get: springGet, getBatch: springBatch, maxBatchItems: 20 },
+    's1',
+    'client-1',
+    '[cut]',
+  );
+  const springRes = await Promise.all([
+    springLoad('p1:s-1', signal),
+    springLoad('p1:s-2', signal),
+  ]);
+  expect(springRes.map((r) => r.rawOutput)).toEqual([
+    'spring:s-1',
+    'spring:s-2',
+  ]);
+  expect(springBatch).toHaveBeenCalledTimes(1);
+  expect(springGet).toHaveBeenCalledTimes(2);
+
+  // Session-level 404 (session_not_found) must NOT latch batchUnsupported or fan out to single gets.
+  const missingSessionGet = vi.fn();
+  const missingSessionBatch = vi.fn().mockRejectedValue(
+    Object.assign(new Error('Session not found'), {
+      status: 404,
+      code: 'session_not_found',
+    }),
+  );
+  const missingSessionLoad = managedToolDetailsLoader(
+    {
+      get: missingSessionGet,
+      getBatch: missingSessionBatch,
+      maxBatchItems: 20,
+    },
+    's1',
+    'client-1',
+    '[cut]',
+  );
+  const settledMissing = await Promise.allSettled([
+    missingSessionLoad('p1:m-1', signal),
+    missingSessionLoad('p1:m-2', signal),
+  ]);
+  expect(settledMissing.every((entry) => entry.status === 'rejected')).toBe(
+    true,
+  );
+  expect(missingSessionGet).not.toHaveBeenCalled();
+  await Promise.allSettled([
+    missingSessionLoad('p1:m-3', signal),
+    missingSessionLoad('p1:m-4', signal),
+  ]);
+  expect(missingSessionBatch).toHaveBeenCalledTimes(2);
+});
+
+it('falls back to single-item get for limit_exceeded entries while keeping unavailable rejected', async () => {
+  const singleError = Object.assign(new Error('Single limit exceeded'), {
+    status: 413,
+    code: 'tool_details_limit',
+  });
+  const get = vi.fn(async (_sid: string, itemId: string) => {
+    if (itemId === 'item-still-huge') throw singleError;
+    return details({ output: `single:${itemId}` });
+  });
+  const getBatch = vi.fn().mockResolvedValue({
+    items: {
+      'item-ok': {
+        status: 'available',
+        details: details({ output: 'batch:ok' }),
+      },
+      'item-capped': { status: 'limit_exceeded' },
+      'item-still-huge': { status: 'limit_exceeded' },
+      'item-missing': { status: 'unavailable' },
+    },
+  });
+  const load = managedToolDetailsLoader(
+    { get, getBatch, maxBatchItems: 20 },
+    's1',
+    'client-1',
+    '[cut]',
+  );
+  const a = new AbortController();
+  const b = new AbortController();
+  const c = new AbortController();
+  const [ok, cappedA, cappedB, stillHuge, missing] = await Promise.allSettled([
+    load('p1:item-ok', a.signal),
+    load('p1:item-capped', a.signal),
+    load('p1:item-capped', b.signal),
+    load('p1:item-still-huge', c.signal),
+    load('p1:item-missing', c.signal),
+  ]);
+
+  expect(getBatch).toHaveBeenCalledTimes(1);
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(get.mock.calls.map(([, id]) => id)).toEqual([
+    'item-capped',
+    'item-still-huge',
+  ]);
+  expect(ok).toMatchObject({
+    status: 'fulfilled',
+    value: { rawOutput: 'batch:ok' },
+  });
+  expect(cappedA).toMatchObject({
+    status: 'fulfilled',
+    value: { rawOutput: 'single:item-capped' },
+  });
+  expect(cappedB).toEqual(cappedA);
+  expect(stillHuge).toEqual({ status: 'rejected', reason: singleError });
+  expect(missing.status).toBe('rejected');
+});
+
+it('preserves this binding when a custom host implements getBatch as a method', async () => {
+  const host = {
+    prefix: 'bound',
+    get: vi.fn(),
+    getBatch(
+      _sid: string,
+      ids: readonly string[],
+    ): Promise<{
+      items: Record<
+        string,
+        { status: 'available'; details: ReturnType<typeof details> }
+      >;
+    }> {
+      return Promise.resolve({
+        items: Object.fromEntries(
+          ids.map((id) => [
+            id,
+            {
+              status: 'available' as const,
+              details: details({ output: `${this.prefix}:${id}` }),
+            },
+          ]),
+        ),
+      });
+    },
+  };
+  const load = managedToolDetailsLoader(host, 's1', 'client-1', '[cut]');
+  const signal = new AbortController().signal;
+  const results = await Promise.all([
+    load('p1:item-1', signal),
+    load('p1:item-2', signal),
+  ]);
+  expect(results.map((r) => r.rawOutput)).toEqual([
+    'bound:item-1',
+    'bound:item-2',
+  ]);
 });

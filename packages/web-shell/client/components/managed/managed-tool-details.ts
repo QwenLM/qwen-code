@@ -30,14 +30,18 @@ function abortError(signal: AbortSignal): unknown {
 }
 
 function isBatchRouteUnsupported(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'status' in error &&
-    'code' in error &&
-    (error as { status?: unknown }).status === 404 &&
-    (error as { code?: unknown }).code === 'not_found'
-  );
+  if (typeof error !== 'object' || error === null) return false;
+  const status = (error as { status?: unknown }).status;
+  const code = (error as { code?: unknown }).code;
+  return status === 404 && (code === 'not_found' || code === 'http_404');
+}
+
+function safeCall<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return fn();
+  } catch (error) {
+    return Promise.reject(error);
+  }
 }
 
 function mapToolDetails(
@@ -121,54 +125,64 @@ export function managedToolDetailsLoader(
     if (active.length === 0) return;
     if (active.length === 1) {
       const waiter = active[0];
-      void reader
-        .get(targetSessionId, itemId, { clientId, signal: waiter.signal })
-        .then(
-          (detail) => {
-            if (waiter.settled) return;
-            waiter.settled = true;
-            waiter.resolve(mapToolDetails(detail, truncatedLabel));
-          },
-          (error: unknown) => {
-            if (waiter.settled) return;
-            waiter.settled = true;
-            waiter.reject(error);
-          },
-        );
+      if (waiter.signal.aborted) {
+        waiter.settled = true;
+        waiter.reject(abortError(waiter.signal));
+        return;
+      }
+      void safeCall(() =>
+        reader.get(targetSessionId, itemId, {
+          clientId,
+          signal: waiter.signal,
+        }),
+      ).then(
+        (detail) => {
+          if (waiter.settled) return;
+          waiter.settled = true;
+          waiter.resolve(mapToolDetails(detail, truncatedLabel));
+        },
+        (error: unknown) => {
+          if (waiter.settled) return;
+          waiter.settled = true;
+          waiter.reject(error);
+        },
+      );
       return;
     }
     const controller = new AbortController();
     attachAbort(active, controller);
     if (controller.signal.aborted) return;
-    void reader
-      .get(targetSessionId, itemId, { clientId, signal: controller.signal })
-      .then(
-        (detail) => {
-          const mapped = mapToolDetails(detail, truncatedLabel);
-          for (const waiter of active) {
-            detachWaiter(waiter);
-            if (waiter.settled) continue;
-            waiter.settled = true;
-            waiter.resolve(mapped);
-          }
-        },
-        (error: unknown) => {
-          for (const waiter of active) {
-            detachWaiter(waiter);
-            if (waiter.settled) continue;
-            waiter.settled = true;
-            waiter.reject(error);
-          }
-        },
-      );
+    void safeCall(() =>
+      reader.get(targetSessionId, itemId, {
+        clientId,
+        signal: controller.signal,
+      }),
+    ).then(
+      (detail) => {
+        const mapped = mapToolDetails(detail, truncatedLabel);
+        for (const waiter of active) {
+          detachWaiter(waiter);
+          if (waiter.settled) continue;
+          waiter.settled = true;
+          waiter.resolve(mapped);
+        }
+      },
+      (error: unknown) => {
+        for (const waiter of active) {
+          detachWaiter(waiter);
+          if (waiter.settled) continue;
+          waiter.settled = true;
+          waiter.reject(error);
+        }
+      },
+    );
   };
 
   const runBatchChunk = (
     targetSessionId: string,
     chunk: ReadonlyArray<readonly [string, PendingWaiter[]]>,
   ) => {
-    const getBatch = reader.getBatch;
-    if (!getBatch || batchUnsupported) {
+    if (!reader.getBatch || batchUnsupported) {
       for (const [itemId, waiters] of chunk) {
         runSingle(targetSessionId, itemId, waiters);
       }
@@ -185,10 +199,12 @@ export function managedToolDetailsLoader(
     attachAbort(allWaiters, controller);
     if (controller.signal.aborted) return;
     const itemIds = chunk.map(([itemId]) => itemId);
-    void getBatch(targetSessionId, itemIds, {
-      clientId,
-      signal: controller.signal,
-    }).then(
+    void safeCall(() =>
+      reader.getBatch!(targetSessionId, itemIds, {
+        clientId,
+        signal: controller.signal,
+      }),
+    ).then(
       (response) => {
         for (const waiter of allWaiters) detachWaiter(waiter);
         const items = response?.items ?? {};
@@ -203,12 +219,10 @@ export function managedToolDetailsLoader(
               waiter.settled = true;
               waiter.resolve(mapped);
             }
+          } else if (entry?.status === 'limit_exceeded') {
+            runSingle(targetSessionId, itemId, waiters);
           } else {
-            const error = new Error(
-              entry?.status === 'limit_exceeded'
-                ? 'Tool details exceed the bounded batch limit.'
-                : 'Tool details are unavailable.',
-            );
+            const error = new Error('Tool details are unavailable.');
             for (const waiter of waiters) {
               if (waiter.settled) continue;
               waiter.settled = true;

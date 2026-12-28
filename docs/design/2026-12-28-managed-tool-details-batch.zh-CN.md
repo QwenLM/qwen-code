@@ -37,7 +37,7 @@ Managed Web Shell 的工具生命周期事件（`item.tool_call.updated`）只�
 
 ### 1. 接口契约与上限
 
-契约版本 `1.176.0` 新增 `POST /api/agent/web-shell/v1/tool-details/batch-get`（`operationId: batchGetWebShellToolDetails`，响应头 `Cache-Control: private, no-store`，在 `SurfaceRegistry` 中复用能力 `TOOL_RESULT_GET` 与规则类 `READER_ACTOR`）。
+契约版本 `1.177.0` 新增 `POST /api/agent/web-shell/v1/tool-details/batch-get`（`operationId: batchGetWebShellToolDetails`，响应头 `Cache-Control: private, no-store`，在 `SurfaceRegistry` 中复用能力 `TOOL_RESULT_GET` 与规则类 `READER_ACTOR`）。
 
 **请求（`WebShellToolDetailsBatchRequest`，`additionalProperties: false`）**：
 
@@ -103,7 +103,7 @@ Managed Web Shell 的工具生命周期事件（`item.tool_call.updated`）只�
 - `ManagedToolDetailsService.getBatch` 在读取前调用一次 `authorize(tenant, sessionId)`，读取后再次调用 `authorize(tenant, sessionId)`，完整保留可信 Actor、租户隔离、Session 可见性、Workspace 读权限、非 `DELETING` 状态以及读中撤权防护。
 - 未授权或不存在的 Session 在顶层直接拒绝（`401` / `403` / `404`），不返回任何条目数据。
 - 元数据查询严格限定在 `(tenant_id, session_id, item_id IN (...), item_type = 'tool_call')`。任何不属于当前 Session 的 ID（包括同一 Workspace 下另一个可读 Session 的 ID）在进入 journal 扫描前即被直接标记为 `status: "unavailable"`，既不泄露数据，也不会通过 `limit_exceeded` 泄露存在性。
-- 存储完整性损坏（已提交 journal 行或资源摘要不匹配）与单条读取一致，fail-closed 返回 `409 Conflict`。
+- 存储完整性损坏与单条读取保持一致的 fail-closed 行为：已提交资源损坏返回 `409 Conflict`，已提交 journal 行摘要不匹配返回 `500 Internal Server Error`。
 
 ### 3. 服务端单趟有界历史扫描（`JdbcManagedToolDetailsStore.readBatch`）
 
@@ -116,7 +116,7 @@ Managed Web Shell 的工具生命周期事件（`item.tool_call.updated`）只�
    - 每个访问到的 journal 事务（含 OSS pack 解压、SHA-256 校验、按行切分）最多读取一次。
    - 事务内每条 `message.committed` 资源（`assistant` 或 `tool_result`）最多读取并解析一次，同时匹配所有 `prompt == daemonPromptId` 且 `revision < target.beforeRevision` 的活跃目标。若当前范围内没有活跃目标还需要响应（`!answered`），则跳过 `tool_result` 资源读取；若范围内没有活跃目标，则跳过 `assistant` 资源读取。
    - 单个事务的所有行处理完毕后，将所有 `called == true` 的目标移出 `activeTargets`（因为 call 总是先于 result 提交，更旧的事务不可能包含该调用的响应）。
-   - 若单条 journal 事务行超出 8 MiB 单行上限，仅扫描窗口覆盖该 revision 的目标标记为 `limit_exceeded`，更旧的目标继续跳过该行向下扫描；若整批 16 MiB 读取字节预算耗尽，已退出的目标保留其 `available` 详情，仍在搜索中的活跃目标标记为 `limit_exceeded`。
+   - 若单条 journal 事务行超出 8 MiB 单行上限，仅扫描窗口覆盖该 revision 的目标标记为 `limit_exceeded`，更旧的目标继续跳过该行向下扫描；若整批 16 MiB 读取字节预算耗尽，已退出的目标以及已经同时完成 `called` 与 `answered` 的目标保留其 `available` 详情，尚未完成读取的活跃目标标记为 `limit_exceeded`。
    - 与单条 `read(...)` 复用同一套 `input`、`text`、`error`、`truncated`、`mediaOmitted`、`shellResult` 提取辅助方法，保证批量与单条输出不会漂移。
 5. 按去重后的请求顺序组装 `items` 并确定性校验 `MAX_RESPONSE_BYTES`，超出预算的后续 `available` 条目降级为 `limit_exceeded`，保留前面已装入的条目。
 
@@ -134,8 +134,8 @@ Managed Web Shell 的工具生命周期事件（`item.tool_call.updated`）只�
     - 若某 Session 桶内仅包含 1 个唯一 `itemId`（例如用户单击展开单张卡片），直接调用 `reader.get(...)`，开销最小且完全兼容现有单条行为。
     - 若某 Session 桶内包含 `>= 2` 个唯一 `itemId` 且存在 `reader.getBatch`，按 `maxBatchItems`（默认 `20`）分块，每块发送 1 次 `reader.getBatch(...)`。
     - 隔离每个等待者的 `AbortSignal`：单个卡片折叠只中止该等待者自身的 Promise（若尚未发出则直接从待发队列移除），不会取消同批其他卡片；仅当一个分块内的所有等待者均中止（如切换 Session 或隐藏 keep-alive 标签页）时才中止底层 HTTP 请求。
-    - `available` 条目按与单条一致的逻辑映射并 resolve；`unavailable` 或 `limit_exceeded` 条目 reject 对应等待者的 Promise，使 `ToolDetailsContext` 结束 loading 且不缓存失败、不丢弃同批其他结果。
-    - 若 `reader.getBatch` 收到旧版服务端的 HTTP `404`（错误码 `not_found`），该 loader 实例自动停用批量路径并平滑回退到单条 `reader.get(...)`。
+    - `available` 条目按与单条一致的逻辑映射并 resolve；`limit_exceeded` 条目逐条自动回退到单条 `reader.get(...)`（让该卡片使用独立的单条预算且不再回到批量路径）；`unavailable` 条目 reject 对应等待者的 Promise，使 `ToolDetailsContext` 结束 loading 且不缓存失败、不丢弃同批其他结果。
+    - 若 `reader.getBatch` 收到旧版服务端的 HTTP `404`（错误码 `not_found` 或 `http_404`，兼容 Spring Boot 默认 404 响应体，同时仍排除会话级 `session_not_found`），该 loader 实例自动停用批量路径并平滑回退到单条 `reader.get(...)`。
 
 ## 影响文件
 
@@ -143,7 +143,7 @@ Managed Web Shell 的工具生命周期事件（`item.tool_call.updated`）只�
 - 服务端契约与 OpenAPI：`packages/managed-agent-server/contracts/src/main/resources/openapi/managed-agent-public-api.openapi.json`、`ApiModels.java`、`ManagedToolDetailsStore.java`。
 - 服务端实现：`ManagedToolDetailsController.java`、`ManagedToolDetailsService.java`、`JdbcManagedToolDetailsStore.java`。
 - 服务端路由注册、契约与集成测试及文档：`SurfaceRegistry.java`、`verification/src/test/resources/capability-parity/managed-surface.txt`、`SurfaceAdmissionAcceptanceTest.java`、`ManagedAgentApiContractTest.java`、`ManagedArtifactApiIntegrationTest.java`（由 `ManagedToolDetailsMySqlIT` 在 MySQL 8.4 上复用执行）、`packages/managed-agent-server/README.md`。
-- Web Shell 客户端与测试：`generated/managed-agent-api.ts`、`java-managed-agent-client.ts`、`managed-agent-provider.ts`、`java-managed-agent-provider.ts`、`managed-tool-details.ts`、`managed-tool-details.test.ts`、`ToolDetailsContext.test.tsx`、`java-managed-agent-provider.test.ts`、`build-artifact.test.ts`。
+- Web Shell 客户端与测试：`generated/managed-agent-api.ts`、`java-managed-agent-client.ts`、`managed-agent-provider.ts`、`java-managed-agent-provider.ts`、`managed-tool-details.ts`、`managed-tool-details.test.ts`、`ToolDetailsContext.test.tsx`、`java-managed-agent-provider.tool-details-batch.test.ts`、`build-artifact.test.ts`。
 
 ## 约束与风险
 
@@ -159,9 +159,9 @@ Managed Web Shell 的工具生命周期事件（`item.tool_call.updated`）只�
   3. 读取前后强制执行当前租户、可信 Actor、Session 与 Workspace 读权限；未授权 Session 读取被拒绝（`401`/`403`/`404`）；来自同一 Workspace 下另一可读 Session 的 ID 返回 `unavailable`，不泄露任何数据或存在性信息。
   4. 条数上限（`20`）、总响应体积上限（`1 MiB`）与历史读上限（`512` 事务 / `16 MiB`）均落盘实现并文档化；单趟倒序扫描服务整批请求，避免重复扫描同一段历史，且绝不启动 Harness 或重跑工具。
 - **验证项**：
-  - `ManagedArtifactApiIntegrationTest`（H2）与 `ManagedToolDetailsMySqlIT`（MySQL 8.4）中的完整验证场景：同一 Session 包含成功的 `read_file`、失败的 `run_shell_command`（含 `shellResult` 与独立 `error`）、输出截断的 MCP 调用，与重复 ID、未知 ID、以及来自第二个可读 Session 的 ID 一并请求；核对与 `/tool-details/get` 逐字段一致、单趟查询无重复扫描、撤销权限后拒绝访问、超上限 `itemIds` 返回 `400`、命中历史读上限与总响应体积上限时仅超限条目降级为 `limit_exceeded`、以及损坏提交字节返回 `409`。
+  - `ManagedArtifactApiIntegrationTest`（H2）与 `ManagedToolDetailsMySqlIT`（MySQL 8.4）中的完整验证场景：同一 Session 包含成功的 `read_file`、失败的 `run_shell_command`（含 `shellResult` 与独立 `error`）、输出截断的 MCP 调用，与重复 ID、未知 ID、以及来自第二个可读 Session 的 ID 一并请求；核对与 `/tool-details/get` 逐字段一致、单趟查询无重复扫描、读前与读中撤销权限后拒绝访问、超上限 `itemIds` 返回 `400`、单行 / 累计 `16 MiB` / `512` 页历史读上限与 `1 MiB` 总响应体积上限时仅超限条目降级为 `limit_exceeded`、以及损坏已提交资源字节返回 `409`。
   - 契约与接口一致性门禁：`ManagedAgentApiContractTest`、`SurfaceRegistryGateTest`、`SurfaceAdmissionAcceptanceTest`、`ManagedSurfaceCaptureTest`、`ClassSizeRatchetTest`、双 Checkstyle 以及 `packages/serve/src/capability-parity.test.ts`。
-  - Web Shell 测试：`managed-tool-details.test.ts`（合并、去重、超过 20 条分块、子会话按 Session 分组、部分失败不丢弃成功项、单卡中止 vs 整块中止、`404` 回退）、`ToolDetailsContext.test.tsx`（多卡同时展开合并为单次批量请求 + 折叠卡片懒加载）、`java-managed-agent-provider.test.ts`、`build-artifact.test.ts`、`typecheck`、`lint`、`build:managed-host` 以及仓库根目录 `npm run build && npm run typecheck`。
+  - Web Shell 测试：`managed-tool-details.test.ts`（合并、去重、超过 20 条分块、子会话按 Session 分组、部分失败不丢弃成功项、单卡中止 vs 整块中止、`limit_exceeded` 单条回退、`404 not_found` / `http_404` 回退）、`ToolDetailsContext.test.tsx`（多卡同时展开合并为单次批量请求 + 折叠卡片懒加载 + `limit_exceeded` 回退渲染）、`java-managed-agent-provider.tool-details-batch.test.ts`、`build-artifact.test.ts`、`typecheck`、`lint`、`build:managed-host` 以及仓库根目录 `npm run build && npm run typecheck`。
 
 ## 待决问题
 

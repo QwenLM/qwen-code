@@ -37,7 +37,7 @@ Issuing $N$ single-item requests for one Session therefore repeats the HTTP roun
 
 ### 1. API contract and limits
 
-Contract version `1.176.0` adds `POST /api/agent/web-shell/v1/tool-details/batch-get` (`operationId: batchGetWebShellToolDetails`, `Cache-Control: private, no-store`, `SurfaceRegistry` capability `TOOL_RESULT_GET`, rule class `READER_ACTOR`).
+Contract version `1.177.0` adds `POST /api/agent/web-shell/v1/tool-details/batch-get` (`operationId: batchGetWebShellToolDetails`, `Cache-Control: private, no-store`, `SurfaceRegistry` capability `TOOL_RESULT_GET`, rule class `READER_ACTOR`).
 
 **Request (`WebShellToolDetailsBatchRequest`, `additionalProperties: false`)**:
 
@@ -103,7 +103,7 @@ Contract version `1.176.0` adds `POST /api/agent/web-shell/v1/tool-details/batch
 - `ManagedToolDetailsService.getBatch` calls `authorize(tenant, sessionId)` once before reading and once after reading, preserving trusted-actor, tenant-scope, Session visibility, Workspace read grant, non-`DELETING`, and mid-read revocation checks.
 - Unauthorized or missing Sessions fail at the top level with `401` / `403` / `404` and return no item data.
 - Metadata lookup is strictly scoped to `(tenant_id, session_id, item_id IN (...), item_type = 'tool_call')`. Any ID not present in this Session (including an ID from another readable Session in the same Workspace) is immediately resolved as `status: "unavailable"` before any journal scan begins, revealing neither data nor existence information (not even via `limit_exceeded`).
-- Storage integrity corruption (digest mismatch on committed journal rows or committed resources) fails closed with `409 Conflict`, consistent with single-item reads.
+- Storage integrity corruption fails closed consistently with single-item reads: corrupt committed resources return `409 Conflict`, and journal-row digest mismatches fail closed with `500 Internal Server Error`.
 
 ### 3. Single-pass bounded history scan (`JdbcManagedToolDetailsStore.readBatch`)
 
@@ -116,7 +116,7 @@ Contract version `1.176.0` adds `POST /api/agent/web-shell/v1/tool-details/batch
    - Read, pack-resolve, SHA-256-verify, and split each visited journal transaction at most once.
    - Read and parse each `message.committed` resource (`assistant` or `tool_result`) at most once per transaction, matching it against all `activeTargets` whose `prompt` equals `daemonPromptId` and `revision < target.beforeRevision`. Skip reading `tool_result` resources when no eligible active target still needs a response (`!answered`), and skip reading `assistant` resources when no eligible active target is in range.
    - After finishing all lines of the current transaction, retire every target with `called == true` (a call always commits before its result, so older transactions cannot answer it).
-   - If a single journal row exceeds the 8 MiB per-row limit, only targets whose scan window includes that revision become `limit_exceeded` and older targets jump below it; if the batch 16 MiB byte read limit is exhausted, already-retired targets keep their `available` details while still-active targets become `limit_exceeded`.
+   - If a single journal row exceeds the 8 MiB per-row limit, only targets whose scan window includes that revision become `limit_exceeded` and older targets jump below it; if the batch 16 MiB byte read limit is exhausted, already-retired targets and targets that already became both `called` and `answered` keep their `available` details while incomplete active targets become `limit_exceeded`.
    - Share the exact same `input`, `text`, `error`, `truncated`, `mediaOmitted`, and `shellResult` extraction helpers with single-item `read(...)` so single and batch results cannot drift.
 5. Enforce `MAX_RESPONSE_BYTES` deterministically in deduplicated request order when assembling `items`, degrading overflow entries from `available` to `limit_exceeded` while keeping all earlier entries.
 
@@ -134,8 +134,8 @@ Contract version `1.176.0` adds `POST /api/agent/web-shell/v1/tool-details/batch
     - If a session bucket has only 1 unique `itemId` (e.g., clicking a single card), route to `reader.get(...)` for minimal overhead and full compatibility with single-item expectations.
     - If a session bucket has `>= 2` unique `itemId`s and `reader.getBatch` is available, chunk unique IDs by `maxBatchItems` (default `20`) and issue one `reader.getBatch(...)` call per bounded chunk.
     - Isolate per-waiter `AbortSignal`s: aborting one card rejects only that waiter (and drops it before flush if not yet sent) without cancelling sibling cards; aborting all waiters in a chunk aborts the underlying HTTP request.
-    - Map each `available` entry identically to single-item reads; reject individual waiters for `unavailable` or `limit_exceeded` entries so `ToolDetailsContext` stops loading without caching failures or discarding sibling results.
-    - If `reader.getBatch` fails with HTTP `404` and code `not_found` (an older server without `/tool-details/batch-get`), disable batching for that loader instance and fall back cleanly to `reader.get(...)`.
+    - Map each `available` entry identically to single-item reads; fall back per entry to `reader.get(...)` when an entry reports `limit_exceeded` (giving that card its own single-item read budget without looping back into batch), and reject individual waiters for `unavailable` entries so `ToolDetailsContext` stops loading without caching failures or discarding sibling results.
+    - If `reader.getBatch` fails with HTTP `404` and code `not_found` or `http_404` (an older server without `/tool-details/batch-get`, including Spring Boot's default 404 body, while still excluding session-level `session_not_found`), disable batching for that loader instance and fall back cleanly to `reader.get(...)`.
 
 ## Files affected
 
@@ -143,7 +143,7 @@ Contract version `1.176.0` adds `POST /api/agent/web-shell/v1/tool-details/batch
 - Server contracts & OpenAPI: `packages/managed-agent-server/contracts/src/main/resources/openapi/managed-agent-public-api.openapi.json`, `ApiModels.java`, `ManagedToolDetailsStore.java`.
 - Server implementation: `ManagedToolDetailsController.java`, `ManagedToolDetailsService.java`, `JdbcManagedToolDetailsStore.java`.
 - Server registry, contract, integration tests & docs: `SurfaceRegistry.java`, `verification/src/test/resources/capability-parity/managed-surface.txt`, `SurfaceAdmissionAcceptanceTest.java`, `ManagedAgentApiContractTest.java`, `ManagedArtifactApiIntegrationTest.java` (also run on MySQL 8.4 via `ManagedToolDetailsMySqlIT`), `packages/managed-agent-server/README.md`.
-- Web Shell client & tests: `generated/managed-agent-api.ts`, `java-managed-agent-client.ts`, `managed-agent-provider.ts`, `java-managed-agent-provider.ts`, `managed-tool-details.ts`, `managed-tool-details.test.ts`, `ToolDetailsContext.test.tsx`, `java-managed-agent-provider.test.ts`, `build-artifact.test.ts`.
+- Web Shell client & tests: `generated/managed-agent-api.ts`, `java-managed-agent-client.ts`, `managed-agent-provider.ts`, `java-managed-agent-provider.ts`, `managed-tool-details.ts`, `managed-tool-details.test.ts`, `ToolDetailsContext.test.tsx`, `java-managed-agent-provider.tool-details-batch.test.ts`, `build-artifact.test.ts`.
 
 ## Constraints and risks
 
@@ -159,9 +159,9 @@ Contract version `1.176.0` adds `POST /api/agent/web-shell/v1/tool-details/batch
   3. Current tenant, trusted actor, Session, and Workspace read permissions are enforced before and after reads; unauthorized Session reads are rejected (`401`/`403`/`404`); an ID from another readable Session in the same Workspace returns `unavailable` with no data or existence leak.
   4. Item count (`20`), total response size (`1 MiB`), and history read (`512` transactions / `16 MiB`) limits are enforced and documented; one backward scan serves all requested items without repeated scans of the same history and without starting a Harness or rerunning tools.
 - **Verification checks**:
-  - Server verification scenario in `ManagedArtifactApiIntegrationTest` (H2) and `ManagedToolDetailsMySqlIT` (MySQL 8.4): Session with successful `read_file`, failed `run_shell_command` (with `shellResult` and separate `error`), truncated MCP call, requested together with a duplicate ID, an unknown ID, and an ID from a second readable Session; verify exact parity against `/tool-details/get`, single-pass SQL/resource read behavior (no repeated journal scans), access revocation refusal, over-limit `itemIds` (`400`), history limit and response-size limit partial degradation (`limit_exceeded`), and corrupt committed bytes (`409`).
+  - Server verification scenario in `ManagedArtifactApiIntegrationTest` (H2) and `ManagedToolDetailsMySqlIT` (MySQL 8.4): Session with successful `read_file`, failed `run_shell_command` (with `shellResult` and separate `error`), truncated MCP call, requested together with a duplicate ID, an unknown ID, and an ID from a second readable Session; verify exact parity against `/tool-details/get`, single-pass SQL/resource read behavior (no repeated journal scans), pre-read and mid-read access revocation refusal, over-limit `itemIds` (`400`), per-row / cumulative `16 MiB` / `512`-page history limits and `1 MiB` response-size limit partial degradation (`limit_exceeded`), and corrupt committed resource bytes (`409`).
   - Contract and parity gates: `ManagedAgentApiContractTest`, `SurfaceRegistryGateTest`, `SurfaceAdmissionAcceptanceTest`, `ManagedSurfaceCaptureTest`, `ClassSizeRatchetTest`, Checkstyle, and `packages/serve/src/capability-parity.test.ts`.
-  - Web Shell tests: `managed-tool-details.test.ts` (coalescing, deduplication, >20 chunking, multi-session child-ID grouping, partial failures, per-waiter vs full-chunk abort, 404 fallback), `ToolDetailsContext.test.tsx` (multi-card replay batching + collapsed card laziness), `java-managed-agent-provider.test.ts`, `build-artifact.test.ts`, `typecheck`, `lint`, `build:managed-host`, and root `npm run build && npm run typecheck`.
+  - Web Shell tests: `managed-tool-details.test.ts` (coalescing, deduplication, >20 chunking, multi-session child-ID grouping, partial failures, per-waiter vs full-chunk abort, `limit_exceeded` single-item fallback, `404 not_found` / `http_404` fallback), `ToolDetailsContext.test.tsx` (multi-card replay batching + collapsed card laziness + `limit_exceeded` fallback rendering), `java-managed-agent-provider.tool-details-batch.test.ts`, `build-artifact.test.ts`, `typecheck`, `lint`, `build:managed-host`, and root `npm run build && npm run typecheck`.
 
 ## Open questions
 

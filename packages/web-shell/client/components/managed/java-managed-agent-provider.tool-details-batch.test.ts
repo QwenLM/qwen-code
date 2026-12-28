@@ -6,6 +6,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
+import { managedToolDetailsLoader } from './managed-tool-details';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -71,5 +72,59 @@ describe('createJavaManagedAgentProvider tool details batching', () => {
       'tenant',
     );
     expect(new Headers(request?.headers).get('X-Qwen-Actor-Id')).toBe('actor');
+  });
+
+  it('falls back to single-item gets when an older Spring Boot server returns its default 404 body', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            timestamp: '2026-12-28T00:00:00.000+00:00',
+            status: 404,
+            error: 'Not Found',
+            path: '/api/agent/web-shell/v1/tool-details/batch-get',
+          },
+          404,
+        ),
+      )
+      .mockImplementation(async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { itemId: string };
+        return jsonResponse({
+          input: { file_path: `${body.itemId}.md` },
+          inputStatus: 'available',
+          output: `single:${body.itemId}`,
+          error: null,
+          truncated: false,
+          resultStatus: 'available',
+          mediaOmitted: false,
+        });
+      });
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: 'https://product.example',
+      productScope: 'tenant:actor',
+      fetch: fetchImpl,
+    });
+    const load = managedToolDetailsLoader(
+      provider.toolDetails!,
+      'session-1',
+      'client',
+      '[cut]',
+    );
+    const signal = new AbortController().signal;
+
+    const results = await Promise.all([
+      load('turn:item-1', signal),
+      load('turn:item-2', signal),
+    ]);
+    expect(results.map((r) => r.rawOutput)).toEqual([
+      'single:item-1',
+      'single:item-2',
+    ]);
+    expect(fetchImpl.mock.calls.map(([url]) => String(url))).toEqual([
+      'https://product.example/api/agent/web-shell/v1/tool-details/batch-get',
+      'https://product.example/api/agent/web-shell/v1/tool-details/get',
+      'https://product.example/api/agent/web-shell/v1/tool-details/get',
+    ]);
   });
 });

@@ -73,24 +73,24 @@ public class JdbcManagedToolDetailsStore
         }
         long before = beforeRevision(tenant, workspace, session, itemId, attributes);
         Target target = new Target(itemId, prompt, name, callId, before);
-        int remaining = READ_LIMIT;
+        int[] remaining = {READ_LIMIT};
         // A call commits before its result, so once the newest-first scan has
         // finished the transaction holding the call, no older one can answer it.
         for (int page = 0; page < MAX_SCAN_PAGES && !target.called; page++) {
-            List<Journal> rows = readNextJournal(tenant, workspace, session, before, remaining);
+            List<Journal> rows = readNextJournal(tenant, workspace, session, before, remaining[0]);
             if (rows.isEmpty()) {
                 break;
             }
             for (Journal row : rows) {
-                byte[] bytes = resolveJournalBytes(tenant, session, row, remaining);
+                byte[] bytes = resolveJournalBytes(tenant, session, row, remaining[0]);
                 if (bytes == null) {
                     throw limit();
                 }
                 if (!DigestUtils.sha256Hex(bytes).equals(row.digest())) {
                     throw new IllegalStateException("Stored tool journal is corrupt");
                 }
-                remaining -= bytes.length;
-                if (remaining < 0) {
+                remaining[0] -= bytes.length;
+                if (remaining[0] < 0) {
                     throw limit();
                 }
                 before = row.revision();
@@ -101,9 +101,7 @@ public class JdbcManagedToolDetailsStore
                     if (!isMessageCommitted(event, key, payload, tenant, workspace, session)) {
                         continue;
                     }
-                    Message message = message(tenant, session, payload.path("contentRef"), remaining);
-                    remaining -= message.readBytes();
-                    JsonNode record = parse(message.bytes());
+                    JsonNode record = parse(message(tenant, session, payload.path("contentRef"), remaining));
                     if (!target.prompt.equals(record.path("daemonPromptId").asText())
                             || !payload.path("messageId").asText().equals(record.path("uuid").asText())) {
                         continue;
@@ -132,7 +130,7 @@ public class JdbcManagedToolDetailsStore
         List<Target> active = new ArrayList<>(targetsById.values());
         Set<String> limitExceeded = new LinkedHashSet<>();
         long cursor = Long.MAX_VALUE;
-        int remaining = BATCH_READ_LIMIT;
+        int[] remaining = {BATCH_READ_LIMIT};
         boolean readLimitHit = false;
         int pagesScanned = 0;
         // Walk committed journal transactions newest-first in one pass. When newer
@@ -145,7 +143,7 @@ public class JdbcManagedToolDetailsStore
                 }
             }
             long nextBefore = Math.min(cursor, maxBefore);
-            int rowLimit = Math.min(remaining, READ_LIMIT);
+            int rowLimit = Math.min(remaining[0], READ_LIMIT);
             List<Journal> rows = readNextJournal(tenant, workspace, session, nextBefore, rowLimit);
             if (rows.isEmpty()) {
                 break;
@@ -172,8 +170,8 @@ public class JdbcManagedToolDetailsStore
             if (!DigestUtils.sha256Hex(bytes).equals(row.digest())) {
                 throw new IllegalStateException("Stored tool journal is corrupt");
             }
-            remaining -= bytes.length;
-            if (remaining < 0) {
+            remaining[0] -= bytes.length;
+            if (remaining[0] < 0) {
                 readLimitHit = true;
                 break;
             }
@@ -195,9 +193,9 @@ public class JdbcManagedToolDetailsStore
                 if (!needsRole(eligible, role)) {
                     continue;
                 }
-                Message message;
+                byte[] messageBytes;
                 try {
-                    message = message(tenant, session, payload.path("contentRef"), remaining);
+                    messageBytes = message(tenant, session, payload.path("contentRef"), remaining);
                 } catch (ManagedAgentException error) {
                     if (LIMIT_EXCEEDED_CODE.equals(error.getCode())) {
                         readLimitHit = true;
@@ -208,8 +206,7 @@ public class JdbcManagedToolDetailsStore
                     }
                     throw error;
                 }
-                remaining -= message.readBytes();
-                JsonNode record = parse(message.bytes());
+                JsonNode record = parse(messageBytes);
                 String daemonPromptId = record.path("daemonPromptId").asText();
                 String messageId = payload.path("messageId").asText();
                 if (!messageId.equals(record.path("uuid").asText())) {
@@ -235,7 +232,9 @@ public class JdbcManagedToolDetailsStore
         }
         if (readLimitHit) {
             for (Target target : active) {
-                limitExceeded.add(target.itemId);
+                if (!(target.called && target.answered)) {
+                    limitExceeded.add(target.itemId);
+                }
             }
         } else if (pagesScanned == MAX_SCAN_PAGES) {
             for (Target target : active) {
@@ -283,25 +282,23 @@ public class JdbcManagedToolDetailsStore
         eventParams.add(session);
         eventParams.addAll(candidateIds);
         Map<String, String> latestSourceKey = new HashMap<>();
-        jdbc.query("SELECT item_id, source_key FROM ma_public_event WHERE tenant_id = ?"
-                        + " AND session_id = ? AND item_id IN (" + eventPlaceholders + ")"
+        jdbc.query("SELECT item_id, source_key FROM (SELECT item_id, source_key,"
+                        + " ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY sequence_id DESC) AS rn"
+                        + " FROM ma_public_event WHERE tenant_id = ? AND session_id = ?"
+                        + " AND item_id IN (" + eventPlaceholders + ")"
                         + " AND event_type = 'item.tool_call.updated' AND source_key IS NOT NULL"
-                        + " ORDER BY sequence_id DESC",
+                        + ") ranked WHERE rn = 1",
                 row -> {
-                    latestSourceKey.putIfAbsent(row.getString(1), row.getString(2));
+                    latestSourceKey.put(row.getString(1), row.getString(2));
                 },
                 eventParams.toArray());
         Map<String, Long> sequencesById = new LinkedHashMap<>();
         Set<Long> distinctSequences = new LinkedHashSet<>();
         for (Candidate candidate : candidates.values()) {
-            long sequence = candidate.sourceSequence();
-            String key = latestSourceKey.get(candidate.itemId());
-            if (key != null) {
-                try {
-                    sequence = Math.max(sequence, Long.parseLong(key.substring(key.lastIndexOf(':') + 1)));
-                } catch (NumberFormatException error) {
-                    continue;
-                }
+            Long sequence = resolveSourceSequence(candidate.sourceSequence(),
+                    latestSourceKey.get(candidate.itemId()));
+            if (sequence == null) {
+                continue;
             }
             sequencesById.put(candidate.itemId(), sequence);
             if (sequence > 0) {
@@ -618,20 +615,28 @@ public class JdbcManagedToolDetailsStore
         return output.textValue().isEmpty() ? error.textValue() : output.textValue() + "\n\n" + error.textValue();
     }
 
+    private static Long resolveSourceSequence(long baseSequence, String latestKey) {
+        if (latestKey == null) {
+            return baseSequence;
+        }
+        try {
+            return Math.max(baseSequence,
+                    Long.parseLong(latestKey.substring(latestKey.lastIndexOf(':') + 1)));
+        } catch (NumberFormatException error) {
+            return null;
+        }
+    }
+
     private long beforeRevision(String tenant, String workspace, String session,
             String itemId, JsonNode attributes) {
-        long sequence = attributes.path("sourceSequence").asLong(0);
         var keys = jdbc.query("SELECT source_key FROM ma_public_event WHERE tenant_id = ?"
                         + " AND session_id = ? AND item_id = ? AND event_type = 'item.tool_call.updated'"
                         + " AND source_key IS NOT NULL ORDER BY sequence_id DESC LIMIT 1",
                 (row, index) -> row.getString(1), tenant, session, itemId);
-        if (!keys.isEmpty()) {
-            String key = keys.getFirst();
-            try {
-                sequence = Math.max(sequence, Long.parseLong(key.substring(key.lastIndexOf(':') + 1)));
-            } catch (NumberFormatException error) {
-                throw unavailable();
-            }
+        Long sequence = resolveSourceSequence(attributes.path("sourceSequence").asLong(0),
+                keys.isEmpty() ? null : keys.getFirst());
+        if (sequence == null) {
+            throw unavailable();
         }
         if (sequence == 0) {
             return Long.MAX_VALUE;
@@ -645,30 +650,38 @@ public class JdbcManagedToolDetailsStore
         return Math.addExact(revisions.getFirst(), 1);
     }
 
-    private Message message(String tenant, String session, JsonNode ref, int remaining) {
+    private byte[] message(String tenant, String session, JsonNode ref, int[] remaining) {
         String kind = ref.path("kind").asText();
         if (!List.of("managed-message", "managed-message-chunks").contains(kind)) {
             throw unavailable();
         }
-        if (ref.path("byteLength").asLong() > remaining) {
+        if (ref.path("byteLength").asLong() > remaining[0]) {
             throw limit();
         }
         byte[] bytes = resources.readCommittedResource(tenant, session, ref).bytes();
-        if ("managed-message".equals(kind)) {
-            return new Message(bytes, bytes.length);
+        remaining[0] -= bytes.length;
+        if (remaining[0] < 0) {
+            throw limit();
         }
-        remaining -= bytes.length;
+        if ("managed-message".equals(kind)) {
+            return bytes;
+        }
         ByteArrayOutputStream joined = new ByteArrayOutputStream();
         for (JsonNode part : parse(bytes).path("parts")) {
             if (!"managed-message-part".equals(part.path("kind").asText())) {
                 throw unavailable();
             }
-            if (part.path("byteLength").asLong() > remaining - joined.size()) {
+            if (part.path("byteLength").asLong() > remaining[0]) {
                 throw limit();
             }
-            joined.writeBytes(resources.readCommittedResource(tenant, session, part).bytes());
+            byte[] partBytes = resources.readCommittedResource(tenant, session, part).bytes();
+            remaining[0] -= partBytes.length;
+            if (remaining[0] < 0) {
+                throw limit();
+            }
+            joined.writeBytes(partBytes);
         }
-        return new Message(joined.toByteArray(), bytes.length + joined.size());
+        return joined.toByteArray();
     }
 
     private JsonNode parse(byte[] bytes) {
@@ -680,8 +693,6 @@ public class JdbcManagedToolDetailsStore
     }
 
     private record Journal(long revision, String digest, byte[] bytes, long byteLength, boolean packed) { }
-
-    private record Message(byte[] bytes, int readBytes) { }
 
     private record ItemMetadata(String itemId, String promptId, String attributesJson) { }
 

@@ -622,3 +622,73 @@ it('batches several expanded cards during replay into one request while keeping 
   expect(container.textContent).toContain('readme body');
   expect(container.textContent).toContain('shell failure text');
 });
+
+it('renders cards via single-item fallback when the batch endpoint marks an entry limit_exceeded', async () => {
+  const get = vi.fn().mockResolvedValue({
+    input: { command: 'cat big.log' },
+    inputStatus: 'available',
+    output: 'recovered via single get',
+    error: null,
+    truncated: false,
+    resultStatus: 'available',
+    mediaOmitted: false,
+  });
+  const getBatch = vi.fn().mockResolvedValue({
+    items: {
+      'item-first': {
+        status: 'available',
+        details: {
+          input: { file_path: 'README.md' },
+          inputStatus: 'available',
+          output: 'batch first body',
+          error: null,
+          truncated: false,
+          resultStatus: 'available',
+          mediaOmitted: false,
+        },
+      },
+      'item-tail': {
+        status: 'limit_exceeded',
+      },
+    },
+  });
+  const loader = managedToolDetailsLoader(
+    { get, getBatch, maxBatchItems: 20 },
+    'session-1',
+    'client-1',
+    '[truncated]',
+  );
+
+  await act(async () => {
+    render(
+      <ToolDetailsContext.Provider value={loader}>
+        <ToolLine
+          tool={tool({
+            callId: 'turn:item-first',
+            toolName: 'read_file',
+            status: 'completed',
+          })}
+          forceExpanded
+        />
+        <ToolLine
+          tool={tool({
+            callId: 'turn:item-tail',
+            toolName: 'run_shell_command',
+            status: 'completed',
+          })}
+          forceExpanded
+        />
+      </ToolDetailsContext.Provider>,
+    );
+  });
+
+  expect(getBatch).toHaveBeenCalledTimes(1);
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(get).toHaveBeenCalledWith(
+    'session-1',
+    'item-tail',
+    expect.objectContaining({ clientId: 'client-1' }),
+  );
+  expect(container.textContent).toContain('batch first body');
+  expect(container.textContent).toContain('recovered via single get');
+});
