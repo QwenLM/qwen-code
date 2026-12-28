@@ -20,6 +20,47 @@ export type ParsedWebShellSwarmCommand =
   | { kind: 'overview' | 'board' }
   | { kind: 'stop' };
 
+export function isSwarmExperimentalEnabled(
+  settings: readonly { key: string; values: { effective?: unknown } }[],
+  state: { error?: unknown; status?: unknown },
+): boolean {
+  return (
+    !state.error &&
+    state.status !== undefined &&
+    settings.find((s) => s.key === 'experimental.swarm')?.values.effective ===
+      true
+  );
+}
+
+export function useAppSwarmCommand(
+  opts: Omit<SwarmCommandOptions, 'available'> & {
+    eligible: boolean;
+    shadowed: boolean;
+    settings: readonly { key: string; values: { effective?: unknown } }[];
+    settingsState: { error?: unknown; status?: unknown };
+  },
+) {
+  const enabled =
+    opts.eligible &&
+    isSwarmExperimentalEnabled(opts.settings, opts.settingsState);
+  const run = useWebShellSwarmCommand({ ...opts, available: enabled });
+  const trySubmit = useCallback(
+    (
+      cmd: string,
+      text: string,
+      hasAttachments: boolean,
+      blocked: boolean,
+      commitAccepted?: () => void,
+      retainDraft?: ComposerSubmitMetadata['retainDraftDuringSessionCreation'],
+    ): boolean | undefined => {
+      if (opts.shadowed || cmd.toLowerCase() !== 'swarm') return undefined;
+      return run(text, hasAttachments, blocked, commitAccepted, retainDraft);
+    },
+    [opts.shadowed, run],
+  );
+  return { menuAvailable: enabled && !opts.shadowed, trySubmit };
+}
+
 export function parseWebShellSwarmCommand(
   rawText: string,
 ): ParsedWebShellSwarmCommand | null {

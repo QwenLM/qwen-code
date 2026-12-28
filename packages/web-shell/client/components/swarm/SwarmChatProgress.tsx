@@ -12,10 +12,6 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import {
-  useActions,
-  useConnection,
-} from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import {
   buildSwarmTabId,
@@ -29,9 +25,17 @@ import {
 import type {
   SwarmHydratedSnapshot,
   SwarmMemberRecord,
+  SwarmSnapshotQuery,
+  SwarmSnapshotResponse,
+  SwarmUpdatedSignal,
   SwarmWorkItem,
 } from './swarm-types';
 import { useSwarmSnapshot } from './useSwarmSnapshot';
+
+type SwarmSnapshotGetter = (
+  query?: SwarmSnapshotQuery,
+  targetSessionId?: string,
+) => Promise<SwarmSnapshotResponse>;
 
 type Progress = Pick<
   ReturnType<typeof useSwarmSnapshot>,
@@ -40,6 +44,9 @@ type Progress = Pick<
 const SwarmProgressContext = createContext<{
   sessionId?: string;
   panelId?: string | null;
+  connectionStatus?: string;
+  swarmUpdate?: SwarmUpdatedSignal;
+  getSwarm?: SwarmSnapshotGetter;
   progress: Progress | null;
   publish: (progress: Progress | null) => void;
 } | null>(null);
@@ -47,16 +54,30 @@ const SwarmProgressContext = createContext<{
 export function SwarmProgressProvider({
   sessionId,
   panelId,
+  connectionStatus,
+  swarmUpdate,
+  getSwarm,
   children,
 }: {
   sessionId?: string;
   panelId?: string | null;
+  connectionStatus?: string;
+  swarmUpdate?: SwarmUpdatedSignal;
+  getSwarm?: SwarmSnapshotGetter;
   children: ReactNode;
 }) {
   const [progress, setProgress] = useState<Progress | null>(null);
   const value = useMemo(
-    () => ({ sessionId, panelId, progress, publish: setProgress }),
-    [sessionId, panelId, progress],
+    () => ({
+      sessionId,
+      panelId,
+      connectionStatus,
+      swarmUpdate,
+      getSwarm,
+      progress,
+      publish: setProgress,
+    }),
+    [sessionId, panelId, connectionStatus, swarmUpdate, getSwarm, progress],
   );
   return (
     <SwarmProgressContext.Provider value={value}>
@@ -163,17 +184,21 @@ function ProgressSummary({ snapshot, connectionHealth }: Progress) {
 function ChatOnlyProgress({
   sessionId,
   swarmId,
+  connectionStatus,
+  swarmUpdate,
+  getSwarm,
 }: {
   sessionId: string;
   swarmId: string;
+  connectionStatus: string;
+  swarmUpdate?: SwarmUpdatedSignal;
+  getSwarm: SwarmSnapshotGetter;
 }) {
-  const connection = useConnection();
-  const { getSwarm } = useActions();
   const { snapshot, connectionHealth } = useSwarmSnapshot({
     sessionId,
     swarmId,
-    connectionStatus: connection.status,
-    swarmUpdate: connection.swarmUpdate,
+    connectionStatus,
+    swarmUpdate,
     getSwarm,
   });
   return (
@@ -193,8 +218,16 @@ export function SwarmChatProgress({
   const id = buildSwarmTabId(sessionId, swarmId);
   // Only subscribe here while the panel for this goal is closed.
   if (owner.panelId !== id) {
+    if (!owner.getSwarm || !owner.connectionStatus) return null;
     return (
-      <ChatOnlyProgress key={id} sessionId={sessionId} swarmId={swarmId} />
+      <ChatOnlyProgress
+        key={id}
+        sessionId={sessionId}
+        swarmId={swarmId}
+        connectionStatus={owner.connectionStatus}
+        swarmUpdate={owner.swarmUpdate}
+        getSwarm={owner.getSwarm}
+      />
     );
   }
   const { progress } = owner;

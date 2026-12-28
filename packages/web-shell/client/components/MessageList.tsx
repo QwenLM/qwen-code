@@ -3736,22 +3736,15 @@ export const MessageList = memo(
     const compactMode = useContext(CompactModeContext);
     const editableUserTurn = useMemo(() => {
       const turnIndexById = new Map<string, number>();
-      const swarmTurns = new Map<string, string>();
-      let latestSwarmTurn: string | undefined;
       let lastId: string | undefined;
       let turnIndex = 0;
       for (const message of messages) {
         if (message.role !== 'user' || message.agentMessage?.sentTo) continue;
         turnIndexById.set(message.id, turnIndex);
-        const swarmId = swarm.swarmActivationId(message.promptId);
-        if (swarmId) {
-          swarmTurns.set(message.id, swarmId);
-          latestSwarmTurn = message.id;
-        }
         lastId = message.id;
         turnIndex += 1;
       }
-      return { lastId, turnIndexById, swarmTurns, latestSwarmTurn };
+      return { lastId, turnIndexById, ...swarm.collectSwarmTurns(messages) };
     }, [messages]);
     const historicalTurns = useHistoricalTurns(
       messages,
@@ -6798,10 +6791,6 @@ export const MessageList = memo(
           const links = { sourceSessionId, workspaceCwd, onTurnOutputOpen };
           if (displayItem.type === 'turn_collapse') {
             const { turnCollapse, tools } = displayItem;
-            const showLinks =
-              import.meta.env.MODE !== 'transcript' &&
-              turnCollapse.collapsed &&
-              !editableUserTurn.swarmTurns.has(turnCollapse.turnId);
             return (
               <>
                 <TurnCollapseRow
@@ -6810,9 +6799,11 @@ export const MessageList = memo(
                   onToggleCollapse={handleToggleCollapse}
                   layout={turnLayout}
                 />
-                {showLinks && (
-                  <swarm.SwarmOpenActionRow tools={tools} {...links} />
-                )}
+                {import.meta.env.MODE !== 'transcript' &&
+                  turnCollapse.collapsed &&
+                  !editableUserTurn.swarmTurns.has(turnCollapse.turnId) && (
+                    <swarm.SwarmOpenActionRow tools={tools} {...links} />
+                  )}
               </>
             );
           }
@@ -7020,21 +7011,11 @@ export const MessageList = memo(
               onLocateReplyQuote={handleLocateReplyQuote}
             />
           );
-          const { message } = displayItem;
-          const swarmId =
-            import.meta.env.MODE !== 'transcript' &&
-            editableUserTurn.swarmTurns.get(message.id);
-          if (!swarmId || message.role !== 'user') return row;
-          return (
-            <>
-              {row}
-              <swarm.SwarmChatActions
-                showProgress={message.id === editableUserTurn.latestSwarmTurn}
-                swarmId={swarmId}
-                message={message}
-                {...links}
-              />
-            </>
+          return swarm.wrapSwarmUserRow(
+            row,
+            displayItem.message,
+            editableUserTurn,
+            links,
           );
         };
 

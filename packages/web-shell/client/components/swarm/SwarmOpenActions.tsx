@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ReactNode } from 'react';
 import { HexagonIcon } from 'lucide-react';
-import type { ACPToolCall, UserMessage } from '../../adapters/types';
+import type { ACPToolCall, Message, UserMessage } from '../../adapters/types';
 import { useI18n } from '../../i18n';
 import { useTranscriptRenderMode } from '../../transcriptRenderMode';
 import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
@@ -45,6 +46,54 @@ export function swarmActivationId(promptId?: string) {
   return /^swarm:activate:([a-zA-Z0-9][a-zA-Z0-9._-]{0,127}):[a-f0-9-]{36}$/.exec(
     promptId ?? '',
   )?.[1];
+}
+
+export interface SwarmTurnIndex {
+  swarmTurns: Map<string, string>;
+  latestSwarmTurn?: string;
+}
+
+export function collectSwarmTurns(
+  messages: readonly Message[],
+): SwarmTurnIndex {
+  const swarmTurns = new Map<string, string>();
+  let latestSwarmTurn: string | undefined;
+  for (const message of messages) {
+    if (message.role !== 'user' || message.agentMessage?.sentTo) continue;
+    const swarmId = swarmActivationId(message.promptId);
+    if (swarmId) {
+      swarmTurns.set(message.id, swarmId);
+      latestSwarmTurn = message.id;
+    }
+  }
+  return { swarmTurns, latestSwarmTurn };
+}
+
+export function wrapSwarmUserRow(
+  row: ReactNode,
+  message: Message,
+  turns: SwarmTurnIndex,
+  links: {
+    sourceSessionId?: string;
+    workspaceCwd?: string;
+    onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
+  },
+): ReactNode {
+  if (import.meta.env.MODE === 'transcript' || message.role !== 'user')
+    return row;
+  const swarmId = turns.swarmTurns.get(message.id);
+  if (!swarmId) return row;
+  return (
+    <>
+      {row}
+      <SwarmChatActions
+        showProgress={message.id === turns.latestSwarmTurn}
+        swarmId={swarmId}
+        message={message}
+        {...links}
+      />
+    </>
+  );
 }
 
 export function SwarmChatActions({

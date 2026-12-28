@@ -5,6 +5,7 @@
  */
 
 import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
+import * as teamTabs from '../team/team-tab-persistence';
 import { buildSwarmTabId } from './swarm-helpers';
 import type { SwarmPanelTab } from './swarm-types';
 
@@ -98,4 +99,23 @@ export function upsertSwarmPanelTab<T extends { id: string; title: string }>(
   const next = [...tabs];
   next[existingIndex] = { ...tabs[existingIndex], ...tab };
   return next;
+}
+
+export function applyTeamOrSwarmTab<T extends { id: string; title: string }>(
+  request: Extract<TurnOutputOpenRequest, { kind: 'team' | 'swarm' }>,
+  sessionId: string | undefined,
+  workspaceCwd: string | undefined,
+  setTabs: (updater: (tabs: T[]) => T[]) => void,
+): string | undefined {
+  const tab =
+    request.kind === 'team'
+      ? teamTabs.createTeamPanelTab(request, sessionId, workspaceCwd)
+      : createSwarmPanelTab(request, sessionId, workspaceCwd);
+  if (!tab) return undefined;
+  setTabs((tabs) =>
+    tab.kind === 'team'
+      ? teamTabs.upsertTeamPanelTab(tabs, tab as unknown as T)
+      : upsertSwarmPanelTab(tabs, tab as unknown as T),
+  );
+  return tab.id;
 }
