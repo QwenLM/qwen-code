@@ -291,6 +291,7 @@ describe('front-door access audit', () => {
     pendingUpgradeAudit(sink, '10.0.0.6', '/workspaces/ws1/voice/stream')(503);
     pendingUpgradeAudit(sink, '10.0.0.7', '/live/web?key=private')(503);
     pendingUpgradeAudit(sink, '10.0.0.8', '/workspaces/ws1/acp')(503);
+    pendingUpgradeAudit(sink, '10.0.0.9', '/terminal')(503);
     pendingUpgradeAudit(sink, '10.0.0.5', '/junk?key=private')(503);
     expect(events).toMatchObject([
       {
@@ -316,6 +317,7 @@ describe('front-door access audit', () => {
       },
       { route: '/live/web', sourceIp: '10.0.0.7' },
       { route: '/workspaces/:workspace/acp', sourceIp: '10.0.0.8' },
+      { route: '/terminal', sourceIp: '10.0.0.9' },
       { route: 'unknown', sourceIp: '10.0.0.5' },
     ]);
     expect(JSON.stringify(events)).not.toContain('private');

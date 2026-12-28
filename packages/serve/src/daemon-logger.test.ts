@@ -2197,6 +2197,50 @@ describe('initDaemonLogger fallback retention', () => {
     },
   );
 
+  it('removes the paired audit directory when fallback initialization fails after allocation', async () => {
+    const stable = await createLogger({
+      boundWorkspace: '/w',
+      baseDir: tmp,
+      runId: '11111111111111111111111111111111',
+      stderr: () => {},
+      policy: { stableAcquireBudgetMs: 0 },
+    });
+    const runId = '55555555555555555555555555555555';
+    const auditDir = path.join(tmp, 'daemon', 'audits', `run-${runId}`);
+    await fsPromises.mkdir(auditDir, { recursive: true, mode: 0o700 });
+    await fsPromises.writeFile(path.join(auditDir, 'audit.log'), 'stale\n');
+    const activePath = path.join(
+      tmp,
+      'daemon',
+      'runs',
+      `run-${runId}`,
+      'daemon.log',
+    );
+    const failed = await createLogger({
+      boundWorkspace: '/w',
+      baseDir: tmp,
+      runId,
+      stderr: () => {},
+      policy: { stableAcquireBudgetMs: 0 },
+      fs: {
+        ...fsPromises,
+        lstat: (async (target: Parameters<typeof fsPromises.lstat>[0]) => {
+          if (String(target) === activePath) {
+            throw new Error('fallback active probe failed');
+          }
+          return fsPromises.lstat(target);
+        }) as typeof fsPromises.lstat,
+      },
+    });
+    expect(failed.getStatus()).toMatchObject({
+      mode: 'stderr-only',
+      issues: ['init_failed'],
+    });
+    expect(existsSync(auditDir)).toBe(false);
+    expect(existsSync(path.dirname(activePath))).toBe(false);
+    await stable.close();
+  });
+
   it('refuses a new fallback family when cleanup fails', async () => {
     const stable = await createLogger({
       boundWorkspace: '/w',

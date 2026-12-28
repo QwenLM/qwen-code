@@ -65,6 +65,7 @@ export function classifyUpgradeAuditRoute(rawUrl: string | undefined): string {
   if (pathname === '/voice/stream') return '/voice/stream';
   if (pathname === '/live/web' || pathname === '/live/host') return pathname;
   if (pathname === '/cdp') return '/cdp';
+  if (pathname === '/terminal') return '/terminal';
   return 'unknown';
 }
 

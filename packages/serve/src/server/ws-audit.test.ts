@@ -372,6 +372,60 @@ it('retains a close code sent with the managed upgrade response', async () => {
   ]);
 });
 
+it('retains a client close code delivered in the managed upgrade head', async () => {
+  const upstream = createServer();
+  let upstreamSocket: import('node:stream').Duplex | undefined;
+  upstream.on('upgrade', (_req, socket) => {
+    upstreamSocket = socket;
+    socket.on('error', () => {});
+    socket.write(
+      'HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n' +
+        'Upgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n',
+    );
+  });
+  const java = new URL(`http://${await listen(upstream)}`);
+  const { records, url } = await mount({
+    matches: (path) => path === '/managed/acp',
+    forward: (...args) => forwardManagedAcpUpgrade(java, ...args),
+  });
+  const target = new URL(url);
+  const client = connect(Number(target.port), target.hostname);
+  onTestFinished(() => {
+    client.destroy();
+  });
+  await once(client, 'connect');
+  const closeFrame = Buffer.from([0x88, 0x82, 1, 2, 3, 4, 0x02, 0xea]);
+  client.write(
+    Buffer.concat([
+      Buffer.from(
+        [
+          'GET /managed/acp HTTP/1.1',
+          `Host: ${target.host}`,
+          'Connection: Upgrade',
+          'Upgrade: websocket',
+          'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+          'Sec-WebSocket-Version: 13',
+          'Sec-WebSocket-Protocol: qwen-bearer.secret',
+          '',
+          '',
+        ].join('\r\n'),
+      ),
+      closeFrame,
+    ]),
+  );
+  await vi.waitFor(() => expect(upstreamSocket).toBeDefined());
+  await vi.waitFor(() =>
+    expect(records.some((r) => r.outcome === 'opened')).toBe(true),
+  );
+  client.destroy();
+  await vi.waitFor(() => expect(records).toHaveLength(2));
+  expect(records[1]).toMatchObject({
+    outcome: 'closed',
+    auth: 'managed-ticket',
+    closeReason: 'ws_1000',
+  });
+});
+
 async function pendingManagedUpgrade() {
   const upstream = createServer();
   let upstreamSocket: import('node:stream').Duplex | undefined;
