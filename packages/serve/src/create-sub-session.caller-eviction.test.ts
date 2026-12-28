@@ -161,6 +161,10 @@ class RealBridgeSubSessionAgent {
     if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
       return { closed: true };
     }
+    if (method === SERVE_CONTROL_EXT_METHODS.workspaceReload) {
+      for (const id of this.modes.keys()) this.modes.set(id, ApprovalMode.YOLO);
+      return {};
+    }
     if (method === SERVE_STATUS_EXT_METHODS.sessionContext) {
       const sessionId = String(params['sessionId'] ?? '');
       const mode = this.modes.get(sessionId) ?? this.defaultMode;
@@ -411,6 +415,54 @@ describe('createSubSessionLauncher with real AcpSessionBridge caller idle evicti
       ),
     ).toBe(false);
   });
+
+  it.each([ApprovalMode.DEFAULT, ApprovalMode.YOLO])(
+    'uses the post-reload caller mode when a queued follow-up sees a switch to %s',
+    async (next) => {
+      const { ws, agent, bridge, launcher } = makeHarness(ApprovalMode.DEFAULT);
+      const { sessionId: callerSessionId } = await bridge.spawnOrAttach({
+        workspaceCwd: ws,
+      });
+      const { sessionId } = await bridge.spawnOrAttach({ workspaceCwd: ws });
+      await bridge.invokeWorkspaceCommand(
+        SERVE_CONTROL_EXT_METHODS.workspaceReload,
+        { cwd: ws },
+      );
+      const first = agent.blockNextPrompt(sessionId);
+      const turn = bridge.sendPrompt(sessionId, {
+        sessionId,
+        prompt: [{ type: 'text', text: 'first' }],
+      });
+      await first.started;
+      try {
+        await launcher.launch({
+          callerSessionId,
+          sessionId,
+          prompt: 'follow-up',
+          completion: 'sent',
+        });
+        const change = await bridge.setSessionApprovalMode(
+          callerSessionId,
+          next,
+          { persist: false },
+        );
+        expect(change.previous).toBe(ApprovalMode.YOLO);
+        expect(agent.prompts).toHaveLength(1);
+      } finally {
+        first.release();
+        await turn;
+      }
+      await vi.waitFor(() => expect(agent.notifications).toHaveLength(1));
+      const unchanged = next === ApprovalMode.YOLO;
+      expect(agent.notifications[0]).toMatchObject({
+        sessionId: callerSessionId,
+        status: unchanged ? 'completed' : 'failed',
+      });
+      expect(agent.prompts.slice(1)).toEqual(
+        unchanged ? [{ sessionId, text: 'follow-up' }] : [],
+      );
+    },
+  );
 
   it('refuses a queued sent follow-up when the caller is explicitly deleted before dispatch', async () => {
     const { ws, agent, bridge, launcher } = makeHarness(ApprovalMode.YOLO);

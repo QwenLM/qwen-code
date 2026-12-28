@@ -2285,6 +2285,11 @@ export type WorkspaceCommandResult<M extends string> =
     ? ResultOf<DaemonToChildRequests, M>
     : unknown;
 
+export type SessionApprovalModeGuard = (observed?: {
+  mode: ApprovalMode;
+  planExecutionMode?: ApprovalMode;
+}) => void;
+
 export interface AcpSessionBridge extends WorkspaceEventBridge {
   retireSessionIfIdle?(
     identity: SessionRetirementIdentity,
@@ -3005,12 +3010,13 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * Capture a guard for a live approval-mode read used by the daemon.
    * Pass `allowIdleEviction: true` for caller-side guards that must survive
    * idle/detached eviction and same-mode reloads while a delegated prompt
-   * waits in another session's queue.
+   * waits in another session's queue. Supply the observed modes when
+   * validating the context read, then call without arguments at dispatch.
    */
   captureSessionApprovalModeGuard(
     sessionId: string,
     opts?: { allowIdleEviction?: boolean },
-  ): () => void;
+  ): SessionApprovalModeGuard;
 
   /** Read structured context-window usage for a live session. */
   getSessionContextUsageStatus(

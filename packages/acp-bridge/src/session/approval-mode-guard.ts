@@ -5,6 +5,7 @@
  */
 
 import { SessionNotFoundError } from '../bridgeErrors.js';
+import type { SessionApprovalModeGuard } from '../bridgeTypes.js';
 
 export const APPROVAL_MODE_CHANGED_DELEGATION_ERROR =
   'The session approval mode changed during delegation. Retry the launch.';
@@ -27,6 +28,7 @@ export interface ApprovalModeGuardedEntry {
 interface SessionApprovalModeHistory {
   lastObservedMode: string | undefined;
   lastObservedPlanExecutionMode: string | undefined;
+  confirmedReloadGeneration?: number;
   changeGeneration: number;
   terminationGeneration: number;
 }
@@ -137,7 +139,7 @@ export function createApprovalModeGuardTracker<
     captureGuard(
       sessionId: string,
       opts?: { allowIdleEviction?: boolean },
-    ): () => void {
+    ): SessionApprovalModeGuard {
       const entry = deps.getLiveEntry(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
       const approvalModeReload = deps.assertLiveEntry(sessionId, entry);
@@ -168,10 +170,9 @@ export function createApprovalModeGuardTracker<
       const workspaceReloadGeneration = workspaceReload.generation;
       const changeGeneration = history.changeGeneration;
       const terminationGeneration = history.terminationGeneration;
-      const capturedMode = entry.currentApprovalMode;
-      const capturedPlanExecutionMode = entry.planExecutionMode;
+      let readEntry: TEntry | undefined = entry;
 
-      const assertCurrent = () => {
+      const assertCurrent: SessionApprovalModeGuard = (observed) => {
         deps.assertBridgeActive();
         const live = deps.getLiveEntry(sessionId);
         if (
@@ -187,11 +188,31 @@ export function createApprovalModeGuardTracker<
           workspaceReload.generation !== workspaceReloadGeneration ||
           history.changeGeneration !== changeGeneration ||
           (liveReload && liveReload.inFlight > 0) ||
-          live?.approvalModeRoundtripInFlight ||
-          (live &&
-            (live.currentApprovalMode !== capturedMode ||
-              live.planExecutionMode !== capturedPlanExecutionMode))
+          live?.approvalModeRoundtripInFlight
         ) {
+          throw new Error(APPROVAL_MODE_CHANGED_DELEGATION_ERROR);
+        }
+        if (!observed) return;
+        if (
+          !readEntry ||
+          live !== readEntry ||
+          readEntry.approvalModePublishGeneration !== generation
+        ) {
+          throw new Error(APPROVAL_MODE_CHANGED_DELEGATION_ERROR);
+        }
+        readEntry = undefined;
+        // Reload can change ACP context without a mode publication. Only the
+        // first validated read after reload may replace the cached baseline.
+        if (history.confirmedReloadGeneration !== workspaceReloadGeneration) {
+          history.lastObservedMode = observed.mode;
+          history.lastObservedPlanExecutionMode = observed.planExecutionMode;
+          history.confirmedReloadGeneration = workspaceReloadGeneration;
+        } else if (
+          history.lastObservedMode !== observed.mode ||
+          history.lastObservedPlanExecutionMode !== observed.planExecutionMode
+        ) {
+          history.changeGeneration++;
+          delete history.confirmedReloadGeneration;
           throw new Error(APPROVAL_MODE_CHANGED_DELEGATION_ERROR);
         }
       };

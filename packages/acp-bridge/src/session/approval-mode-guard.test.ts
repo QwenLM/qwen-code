@@ -67,8 +67,53 @@ describe('approval mode guard tracker', () => {
       currentId = id;
       return tracker.captureGuard(id, { allowIdleEviction: true });
     };
-    return { tracker, reload, capture };
+    return { tracker, reload, capture, entry };
   }
+
+  it('rejects a stale context response if a mode was published during the read', () => {
+    const { capture, entry } = setup();
+    const guard = capture('live');
+    entry.approvalModePublishGeneration++;
+    expect(() => guard({ mode: ApprovalMode.YOLO })).toThrow(MODE_CHANGED);
+  });
+
+  it('rejects both delegations when concurrent context reads disagree', () => {
+    const { capture } = setup();
+    const pending = capture('caller');
+    const other = capture('caller');
+    other({ mode: ApprovalMode.DEFAULT });
+    expect(() => pending({ mode: ApprovalMode.YOLO })).toThrow(MODE_CHANGED);
+    expect(other).toThrow(MODE_CHANGED);
+    const retry = capture('caller');
+    retry({ mode: ApprovalMode.YOLO });
+    expect(retry).not.toThrow();
+  });
+
+  it('shares concurrent plan reads and remembers changes across eviction', () => {
+    const { capture, tracker } = setup();
+    const before = capture('caller');
+    before({ mode: ApprovalMode.DEFAULT });
+    const stale = capture('caller');
+    tracker.recordOfflineWorkspaceReload(true, {});
+    expect(before).toThrow(MODE_CHANGED);
+    expect(() => stale({ mode: ApprovalMode.DEFAULT })).toThrow(MODE_CHANGED);
+    const first = capture('caller');
+    const second = capture('caller');
+    const modes = {
+      mode: ApprovalMode.PLAN,
+      planExecutionMode: ApprovalMode.YOLO,
+    };
+    first(modes);
+    second(modes);
+    capture('other');
+    tracker.recordMode('caller', ApprovalMode.PLAN, ApprovalMode.YOLO);
+    expect(first).not.toThrow();
+    expect(second).not.toThrow();
+    tracker.recordMode('caller', ApprovalMode.PLAN, ApprovalMode.DEFAULT);
+    tracker.recordMode('caller', ApprovalMode.PLAN, ApprovalMode.YOLO);
+    expect(first).toThrow(MODE_CHANGED);
+    expect(second).toThrow(MODE_CHANGED);
+  });
 
   it('retains live histories and invalidates the oldest evicted guard at capacity', () => {
     const { capture } = setup();
@@ -97,7 +142,9 @@ describe('approval mode guard tracker', () => {
 });
 
 describe('captureSessionApprovalModeGuard with allowIdleEviction', () => {
-  it.each(['delete', 'kill', 'retire'] as const)(
+  const terminationOperations = ['delete', 'kill'];
+  if (process.platform !== 'win32') terminationOperations.push('retire');
+  it.each(terminationOperations)(
     'blocks pending and confirmed %s',
     async (operation) => {
       const root = mkdtempSync(join(tmpdir(), 'guard-'));
