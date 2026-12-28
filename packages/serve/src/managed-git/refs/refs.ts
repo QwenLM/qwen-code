@@ -411,7 +411,8 @@ async function worker(
       requireState(Buffer.byteLength(lines.join('\n')) + 1 <= 1024 * 1024);
       return hash(JSON.stringify(lines.sort()));
     };
-    const refsEvidenceDigest = digestRefs(allRefs);
+    const refsEvidenceDigest =
+      operation === 'switchBranch' ? '' : digestRefs(allRefs);
     const before: Evidence | undefined = phase
       ? {
           head,

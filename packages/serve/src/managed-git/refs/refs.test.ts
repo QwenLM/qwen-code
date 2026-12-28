@@ -170,6 +170,7 @@ it('refuses direct remote writes when refs evidence exceeds 1 MiB', async () => 
   );
   writeFileSync(join(root, '.git/packed-refs'), tags.join(''));
   git('remote', 'add', 'origin', url);
+  git('branch', 'other');
   const configBefore = readFileSync(join(root, '.git/config'));
   expect(await inspect()).toMatchObject({ head });
   const common = { name: 'origin', ...(await guard()) };
@@ -187,6 +188,12 @@ it('refuses direct remote writes when refs evidence exceeds 1 MiB', async () => 
     await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
   }
   expect(readFileSync(join(root, '.git/config'))).toEqual(configBefore);
+  await run(ctx(), {
+    operation: 'switchBranch',
+    name: 'other',
+    ...(await guard()),
+  });
+  expect(git('branch', '--show-current')).toBe('other');
 });
 it('creates without checkout, then switches and returns the new tip', async () => {
   const base = git('rev-parse', 'HEAD');
