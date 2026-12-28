@@ -12,6 +12,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
+import { useManagedGitDialog } from './use-managed-git-dialog';
 
 vi.mock('../ChatEditor', () => ({ ChatEditor: () => null }));
 
@@ -362,3 +363,109 @@ it('clears retention suspension when the list reload explicit get fails before e
   await act(flush);
   expect(onGitSelection).toHaveBeenLastCalledWith(undefined);
 });
+
+it.each([
+  { pendingWorkspace: 'ws-a', visible: true },
+  { pendingWorkspace: 'ws-missing', visible: false },
+])(
+  'aligns Git discovery and status reads with the pending attempt banner ($pendingWorkspace)',
+  async ({ pendingWorkspace, visible }) => {
+    sessionStorage.setItem(
+      'qwen-managed-workspace-create:git-creator',
+      JSON.stringify({
+        agentId: 'agent',
+        workspaceId: pendingWorkspace,
+        cwdRelative: 'services/api',
+        input: [{ type: 'text', text: 'hi' }],
+        clientId: 'client',
+        idempotencyKey: 'idem-pending-1',
+      }),
+    );
+    onTestFinished(() => {
+      sessionStorage.removeItem('qwen-managed-workspace-create:git-creator');
+    });
+    const { root, provider } = setup();
+    const capabilities = vi.fn().mockResolvedValue({ gitInspect: false });
+    const readWorkspaceGit = vi.fn().mockResolvedValue({
+      operation: 'status',
+      data: {
+        v: 2,
+        branch: 'main',
+        detached: false,
+        hasHead: true,
+        staged: 0,
+        unstaged: 0,
+        untracked: 0,
+        conflicted: 0,
+      },
+    });
+    provider.gitDiscovery = {
+      capabilities,
+      readWorkspaceGit,
+    };
+    let openGit:
+      | ((
+          target: { workspaceId: string; cwdRelative: string },
+          trigger: HTMLButtonElement | null,
+        ) => void)
+      | undefined;
+    let sidebarTarget: { workspaceId: string; cwdRelative: string } | undefined;
+    function Harness() {
+      const git = useManagedGitDialog({ provider, interactive: true });
+      openGit = git.openGit;
+      sidebarTarget = git.gitWorkspace;
+      return (
+        <>
+          <WorkspaceBindingCreator
+            provider={provider}
+            clientId="client"
+            onCreated={vi.fn()}
+            onGitSelection={git.onGitSelection}
+          />
+          {git.gitDialog}
+        </>
+      );
+    }
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <Harness />
+        </I18nProvider>,
+      ),
+    );
+    await act(flush);
+    if (!visible) {
+      expect(sidebarTarget).toBeUndefined();
+      expect(
+        capabilities.mock.calls.some(
+          ([scope]) => scope.workspaceId === 'ws-missing',
+        ),
+      ).toBe(false);
+      return;
+    }
+    expect(sidebarTarget).toEqual({
+      workspaceId: 'ws-a',
+      cwdRelative: 'services/api',
+    });
+    expect(
+      capabilities.mock.calls.every(
+        ([scope]) =>
+          scope.workspaceId === 'ws-a' && scope.cwdRelative === 'services/api',
+      ),
+    ).toBe(true);
+    const trigger = document.body.appendChild(document.createElement('button'));
+    await act(async () =>
+      openGit?.({ workspaceId: 'ws-a', cwdRelative: 'services/api' }, trigger),
+    );
+    trigger.remove();
+    await act(flush);
+    expect(readWorkspaceGit).toHaveBeenCalledWith(
+      {
+        workspaceId: 'ws-a',
+        cwdRelative: 'services/api',
+        operation: 'status',
+      },
+      expect.any(AbortSignal),
+    );
+  },
+);

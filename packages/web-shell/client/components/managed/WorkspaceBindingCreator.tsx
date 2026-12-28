@@ -573,9 +573,27 @@ export function WorkspaceBindingCreator({
   const gitSelectionCallback = useRef(onGitSelection);
   gitSelectionCallback.current = onGitSelection;
   const hasGitSelectionCallback = Boolean(onGitSelection);
+  const pendingGitTargetId =
+    pending &&
+    !creationOnly &&
+    items.some(
+      (item) =>
+        item.workspaceId === pending.workspaceId && item.state === 'active',
+    )
+      ? pending.workspaceId
+      : undefined;
+  const pendingGitCwd = pending?.cwdRelative ?? '.';
   useEffect(() => {
     const publishTo = gitSelectionCallback.current;
     if (!publishTo || loading) return;
+    if (pending) {
+      publishTo(
+        pendingGitTargetId
+          ? { workspaceId: pendingGitTargetId, cwdRelative: pendingGitCwd }
+          : undefined,
+      );
+      return;
+    }
     if (unconfirmedRetention && unconfirmedRetention === selected) return;
     if (!gitTargetId) {
       publishTo(undefined);
@@ -595,6 +613,9 @@ export function WorkspaceBindingCreator({
     unconfirmedRetention,
     selected,
     hasGitSelectionCallback,
+    pending,
+    pendingGitTargetId,
+    pendingGitCwd,
   ]);
   useEffect(() => () => gitSelectionCallback.current?.(), []);
   const [busy, setBusy] = useState(true);

@@ -8,7 +8,7 @@
 
 ## 选择与交接
 
-仅活动创建页所选目标（含目录）或当前 Session 详情触发 `POST /api/agent/web-shell/v1/workspaces/git/read`，发送 `operation: capabilities` 及 `{workspaceId, cwdRelative}` 或 `{sessionId}`。`cwdRelative` 在发送与比较前按与服务端一致的相对路径规则规范化。不扫描列表、不预读状态、不做 Session 回退。服务端能力契约（`/workspaces/git/read` 的 `operation: "capabilities"`）校验操作者、绑定和选定的 worker。要求操作匹配、数据 `v: 1`、`gitRead: true`、布尔型 `gitInspect`、精确 Workspace 与规范化目录，以及 Session、READY 工作树身份和修订的存在性与值均匹配。D10 仅可为该工作树使用返回的 `gitInspect`，不能从读取权限推断。
+仅活动创建页所选目标（含目录）或当前 Session 详情触发 `POST /api/agent/web-shell/v1/workspaces/git/read`，发送 `operation: capabilities` 及 `{workspaceId, cwdRelative}` 或 `{sessionId}`。显示创建结果未确认横幅时，仅在该横幅工作区已在加载列表中确认活跃时发布横幅上的 `workspaceId` 与 `cwdRelative`，无法确认则发布 `undefined` 隐藏入口；不得以重载后的默认目录替代。`cwdRelative` 在发送与比较前按与服务端一致的相对路径规则规范化。不扫描列表、不预读状态、不做 Session 回退。服务端能力契约（`/workspaces/git/read` 的 `operation: "capabilities"`）校验操作者、绑定和选定的 worker。要求操作匹配、数据 `v: 1`、`gitRead: true`、布尔型 `gitInspect`、精确 Workspace 与规范化目录，以及 Session、READY 工作树身份和修订的存在性与值均匹配。D10 仅可为该工作树使用返回的 `gitInspect`，不能从读取权限推断。
 
 ## 生命周期与验收
 
