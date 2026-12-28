@@ -49,6 +49,7 @@ class ManagedSchemaConfigurationTest {
                 .containsEntry("model_revision", 0L)
                 .containsEntry("reasoning_effort", null)
                 .containsEntry("is_model_config_reasoning", 0)
+                .containsEntry("is_ask_user_question_enabled", true)
                 .containsEntry("selected_approval_mode", null)
                 .containsEntry("approval_revision", 0L)
                 .containsEntry("harness_instance_id", null)
@@ -58,7 +59,7 @@ class ManagedSchemaConfigurationTest {
         assertThat(jdbc.queryForList("SELECT * FROM \"flyway_schema_history\" ORDER BY \"installed_rank\""))
                 .isEqualTo(history);
         assertThat(jdbc.queryForList("SELECT \"version\" FROM \"flyway_schema_history\""
-                + " WHERE \"version\" IS NOT NULL ORDER BY \"installed_rank\"", String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "15");
+                + " WHERE \"version\" IS NOT NULL ORDER BY \"installed_rank\"", String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15");
     }
 
     @Test

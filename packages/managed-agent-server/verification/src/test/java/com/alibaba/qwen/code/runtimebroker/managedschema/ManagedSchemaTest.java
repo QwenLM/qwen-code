@@ -248,12 +248,13 @@ class ManagedSchemaTest {
         ManagedSchema.initialize(source);
         assertEquals(15, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
-            try (var row = statement.executeQuery("SELECT model_id,model_revision,reasoning_effort,is_model_config_reasoning FROM ma_session")) {
+            try (var row = statement.executeQuery("SELECT model_id,model_revision,reasoning_effort,is_model_config_reasoning,is_ask_user_question_enabled FROM ma_session")) {
                 assertTrue(row.next());
                 assertNull(row.getObject(1));
                 assertEquals(0, row.getLong(2));
                 assertNull(row.getObject(3));
                 assertFalse(row.getBoolean(4));
+                assertTrue(row.getBoolean(5));
             }
             try (var row = statement.executeQuery("SELECT model_id,model_revision,reasoning_effort FROM ma_turn")) {
                 assertTrue(row.next());
@@ -271,6 +272,8 @@ class ManagedSchemaTest {
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET reasoning_effort='extreme'"));
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET reasoning_effort='extreme'"));
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET model_revision=9007199254740992"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET is_ask_user_question_enabled=2"));
+            statement.execute("UPDATE ma_session SET is_ask_user_question_enabled=0");
         }
         ManagedSchema.validate(source);
     }

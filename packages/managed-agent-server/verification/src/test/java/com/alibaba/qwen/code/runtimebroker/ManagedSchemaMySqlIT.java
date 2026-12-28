@@ -146,7 +146,7 @@ class ManagedSchemaMySqlIT {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"10", "11", "12", "13"})
+    @ValueSource(strings = {"10", "11", "12", "13", "14"})
     void upgradingPreservesRuntimeSessionsWithoutGrantingAMountClaim(String version) throws Exception {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
             var source = database.source();
@@ -238,7 +238,7 @@ class ManagedSchemaMySqlIT {
             new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
 
             assertEquals(15, ManagedSchema.schemaVersion(source));
-            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "15"),
+            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"),
                     jdbc.queryForList(
                             "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL"
                                     + " ORDER BY installed_rank",
@@ -314,7 +314,7 @@ class ManagedSchemaMySqlIT {
             assertEquals(history, jdbc.queryForList(
                     "SELECT installed_rank, version, type, success FROM flyway_schema_history"
                             + " ORDER BY installed_rank"));
-            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "15"),
+            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"),
                     jdbc.queryForList(
                             "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank", String.class));
             assertWitnessPreserved(flywayFirst.source(), witness);
