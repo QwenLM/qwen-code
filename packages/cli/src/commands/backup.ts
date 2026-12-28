@@ -266,8 +266,16 @@ async function run(options: Options) {
   const { action, repositoryId, keyFile, ossRegion, ossCredentialsFile } =
     options;
   const target = 'from' in options ? options.from : options.to;
-  const oss =
-    typeof target === 'string' && /^oss:\/\/([^/]+)\/(.+)$/.exec(target);
+  const isOssUri = typeof target === 'string' && target.startsWith('oss://');
+  const oss = isOssUri ? /^oss:\/\/([^/]+)(?:\/(.*))?$/.exec(target) : null;
+  if (
+    isOssUri &&
+    (!oss || oss[0] !== target || !oss[2] || oss[2].endsWith('/'))
+  ) {
+    throw new Error(
+      'OSS repository target must be oss://bucket/prefix with a non-empty prefix and no trailing slash',
+    );
+  }
   let step = 'validate repository ID and target';
   try {
     if (
@@ -302,6 +310,7 @@ async function run(options: Options) {
       action === 'create' || action === 'restore'
         ? options.managedDataDir
         : undefined;
+    step = 'validate --managed-data-dir';
     if (Array.isArray(managed)) {
       throw new Error('pass --managed-data-dir once.');
     }
@@ -331,16 +340,26 @@ async function run(options: Options) {
     }
     let remote: OssBackupStorage | undefined;
     if (oss) {
+      if (typeof ossRegion !== 'string') {
+        step = 'validate OSS --oss-region';
+        throw new Error();
+      }
+      if (typeof ossCredentialsFile !== 'string') {
+        step = 'validate OSS --oss-credentials-file';
+        throw new Error();
+      }
+      if (path.resolve(ossCredentialsFile) === path.resolve(keyFile)) {
+        step = 'validate OSS credential and key file separation';
+        throw new Error();
+      }
+      const root = `${oss[2] ? `${oss[2]}/` : ''}qwen-code/${repositoryId}/`;
+      const blockObjectName = `${root}objects/${'0'.repeat(32)}/${'0'.repeat(32)}`;
+      if (Buffer.byteLength(blockObjectName) > 1023) {
+        step = 'validate OSS prefix length (max 906 bytes)';
+        throw new Error();
+      }
       step =
         'validate OSS location, --oss-region and private --oss-credentials-file';
-      const blockObjectName = `${oss[2]}/qwen-code/${repositoryId}/objects/${'0'.repeat(32)}/${'0'.repeat(32)}`;
-      if (
-        typeof ossRegion !== 'string' ||
-        typeof ossCredentialsFile !== 'string' ||
-        path.resolve(ossCredentialsFile) === path.resolve(keyFile) ||
-        Buffer.byteLength(blockObjectName) > 1023
-      )
-        throw new Error();
       const bytes = await privateFile(ossCredentialsFile, excluded, true);
       try {
         const credentials = z

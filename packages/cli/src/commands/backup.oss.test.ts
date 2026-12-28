@@ -115,6 +115,20 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     return objects;
   }
 
+  it('rejects bucket-root or trailing-slash OSS targets with a prefix remedy', async () => {
+    for (const bad of [
+      'oss://demo-bucket',
+      'oss://demo-bucket/',
+      'oss://demo-bucket/prefix/',
+      'oss://demo-bucket/prefix\n',
+    ]) {
+      await expect(run('init', '--to', bad, ...flags())).rejects.toThrow(
+        /^OSS repository target must be oss:\/\/bucket\/prefix with a non-empty prefix and no trailing slash$/,
+      );
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('round-trips offline Managed H2 through OSS with separate private files', async () => {
     mockOss();
     const source = path.join(root, 'managed');
@@ -191,9 +205,83 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
         '--generate-key',
         ...flags(),
       ),
-    ).rejects.toThrow('validate OSS');
+    ).rejects.toThrow(
+      /^Backup failed to validate OSS prefix length \(max 906 bytes\)\.$/,
+    );
     expect(fetch).not.toHaveBeenCalled();
     await expect(fs.stat(key)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('gives distinct static stages for OSS flag and path preconditions', async () => {
+    await expect(
+      run('list', '--from', uri, '--oss-credentials-file', file),
+    ).rejects.toThrow(/^Backup failed to validate OSS --oss-region\.$/);
+    await expect(
+      run(
+        'list',
+        '--from',
+        uri,
+        '--oss-region',
+        'cn-hangzhou',
+        '--oss-region',
+        'cn-beijing',
+        '--oss-credentials-file',
+        file,
+      ),
+    ).rejects.toThrow(/^Backup failed to validate OSS --oss-region\.$/);
+    await expect(
+      run('list', '--from', uri, '--oss-region', 'cn-hangzhou'),
+    ).rejects.toThrow(
+      /^Backup failed to validate OSS --oss-credentials-file\.$/,
+    );
+    await expect(
+      run(
+        'list',
+        '--from',
+        uri,
+        '--oss-region',
+        'cn-hangzhou',
+        '--oss-credentials-file',
+        key,
+      ),
+    ).rejects.toThrow(
+      /^Backup failed to validate OSS credential and key file separation\.$/,
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('reports managed data directory argument failures in their stage', async () => {
+    const source = path.join(root, 'managed-source');
+    const id = '1'.repeat(32);
+    const cases: string[][] = [
+      [
+        'create',
+        '--to',
+        uri,
+        '--managed-data-dir',
+        source,
+        '--managed-data-dir',
+        source,
+      ],
+      [
+        'restore',
+        id,
+        '--from',
+        uri,
+        '--managed-data-dir',
+        source,
+        '--managed-data-dir',
+        source,
+      ],
+      ['create', '--to', uri, '--managed-data-dir', `${source} `],
+      ['restore', id, '--from', uri, '--managed-data-dir', `${source} `],
+    ];
+    for (const args of cases) {
+      await expect(run(...args, ...flags())).rejects.toThrow(
+        /^Backup failed to validate --managed-data-dir\.$/,
+      );
+    }
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('round-trips encrypted snapshots through signed standard endpoints', async () => {
