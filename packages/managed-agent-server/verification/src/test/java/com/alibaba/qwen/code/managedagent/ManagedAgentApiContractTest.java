@@ -2180,6 +2180,15 @@ class ManagedAgentApiContractTest {
         exchange(drift, "webShellWorkspaceGitInspect", 404,
                 post(WEB_SHELL + "/workspaces/git/inspect").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\",\"operation\":\"changes\"}");
+        exchange(drift, "webShellWorkspaceGitMutate", 409,
+                post(WEB_SHELL + "/workspaces/git/mutate").header(TENANT, tenant).principal(actor(tenant)),
+                """
+                {"operation":"createBranch","sessionId":"%s","requestId":"create","name":"topic",
+                 "target":"%s","expectedHead":"%s","refsVersion":"%s"}
+                """.formatted(missingPrSession, "a".repeat(64), "b".repeat(40), "c".repeat(64)));
+        exchange(drift, "webShellWorkspaceGitClone", 409,
+                post(WEB_SHELL + "/workspaces/git/clone").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"operation\":\"cloneStatus\",\"jobId\":\"0123456789abcdef0123456789abcdef\"}");
         exchange(drift, "webShellWorkspaceGitRead", 404,
                 post(WEB_SHELL + "/workspaces/git/read").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\",\"operation\":\"status\"}");
@@ -3859,7 +3868,7 @@ class ManagedAgentApiContractTest {
     }
 
     @Test
-    void gitInspectRequiresOnlySessionAndOperationSpecificFields() {
+    void gitSessionChangesAndPatchRequireOnlySessionAndOperationSpecificFields() {
         String pointer = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitInspect"));
         var request = objectMapper.createObjectNode().put("sessionId", "s").put("operation", "changes");
         assertThat(CONTRACT.validate(pointer, request)).isEmpty();
@@ -3870,6 +3879,25 @@ class ManagedAgentApiContractTest {
         assertThat(CONTRACT.validate(pointer, request.put("snapshot", "A".repeat(64)))).isNotEmpty();
         assertThat(CONTRACT.validate(pointer, request.put("snapshot", "a".repeat(64)))).isEmpty();
         assertThat(CONTRACT.validate(pointer, request.put("sessionId", ""))).isNotEmpty();
+    }
+
+    @Test
+    void gitCommandSchemasRequireUnambiguousLocatorsAndPreconditions() {
+        String inspect = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitInspect"));
+        var preview = objectMapper.createObjectNode().put("operation", "preview").put("sessionId", "s");
+        assertThat(CONTRACT.validate(inspect, preview)).isEmpty();
+        assertThat(CONTRACT.validate(inspect, preview.put("workspaceId", "w").put("cwdRelative", "."))).isNotEmpty();
+        String mutate = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitMutate"));
+        var branch = objectMapper.createObjectNode().put("operation", "createBranch").put("sessionId", "s")
+                .put("requestId", "r").put("name", "topic").put("target", "a".repeat(64)).put("expectedHead", "b".repeat(40));
+        assertThat(CONTRACT.validate(mutate, branch)).isNotEmpty();
+        assertThat(CONTRACT.validate(mutate, branch.put("refsVersion", "c".repeat(64)))).isEmpty();
+        String clone = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitClone"));
+        var job = objectMapper.createObjectNode().put("operation", "cloneStatus").put("jobId", "a".repeat(32));
+        assertThat(CONTRACT.validate(clone, job)).isEmpty();
+        assertThat(CONTRACT.validate(clone, job.put("operation", "cloneRetry"))).isNotEmpty();
+        assertThat(CONTRACT.validate(clone, job.put("requestId", "r"))).isEmpty();
+        assertThat(CONTRACT.validate(clone, job.put("actor", "other"))).isNotEmpty();
     }
 
     @Test

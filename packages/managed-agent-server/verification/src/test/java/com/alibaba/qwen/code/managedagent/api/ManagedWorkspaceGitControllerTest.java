@@ -10,25 +10,51 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.http.converter.json.Jackson2ObjectMapperBuilder;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class ManagedWorkspaceGitControllerTest {
     private final ObjectMapper mapper = Jackson2ObjectMapperBuilder.json().build();
+    private static final String BASE = "/api/agent/web-shell/v1/workspaces/git/";
+    private static final String HASH = "a".repeat(64);
+    private static final String HEAD = "b".repeat(40);
+    private static final String JOB = "c".repeat(32);
+    private static final String COMMON = "\"workspaceId\":\"w\",\"cwdRelative\":\".\",\"requestId\":\"r\",\"target\":\""
+            + HASH + "\",\"expectedHead\":\"" + HEAD + "\",";
+    private static final String FILE = "{\"path\":\"a b\",\"version\":\"" + HASH + "\"}";
+    private static final String STAGE = "{" + COMMON + "\"operation\":\"stage\",\"previewId\":\"" + HASH + "\",\"files\":[" + FILE + "]}";
+    private static final String PREVIEW = "{\"operation\":\"preview\",\"sessionId\":\"s\"}";
+    private static final String CLONE = "{\"operation\":\"cloneStart\",\"name\":\"n\",\"requestId\":\"r\",\"url\":\"https://github.com/o/r.git\"}";
+    private final WorkspaceFileStore files = mock(WorkspaceFileStore.class);
+    private final WorkspaceGitInspector inspector = mock(WorkspaceGitInspector.class);
+    private final WorkspaceGitCommands commands = mock(WorkspaceGitCommands.class);
+    private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new ManagedWorkspaceGitController(
+            files, inspector, mapper, Optional.of(commands)))
+            .addFilters(new RequestIdFilter())
+            .setControllerAdvice(new ApiExceptionHandler()).setCustomArgumentResolvers(new TenantContextArgumentResolver()).build();
 
     private static MockMvc http(WorkspaceFileStore files, WorkspaceGitInspector inspector, ObjectMapper mapper) {
-        return MockMvcBuilders.standaloneSetup(new ManagedWorkspaceGitController(files, inspector, mapper))
+        return MockMvcBuilders.standaloneSetup(new ManagedWorkspaceGitController(files, inspector, mapper, Optional.empty()))
+                .addFilters(new RequestIdFilter())
                 .setControllerAdvice(new ApiExceptionHandler())
                 .setCustomArgumentResolvers(new TenantContextArgumentResolver())
                 .build();
@@ -39,20 +65,41 @@ class ManagedWorkspaceGitControllerTest {
     }
 
     @Test
-    void inspectRequiresBodyAndDoesNotCacheSessionData() throws Exception {
+    void rejectsNullAndFailsClosedWithoutCommandSupport() throws Exception {
         var files = mock(WorkspaceFileStore.class);
         var inspector = mock(WorkspaceGitInspector.class);
-        var controller = new ManagedWorkspaceGitController(files, inspector, mapper);
-        var tenant = new TenantContext("tenant", "actor");
-        assertThatThrownBy(() -> controller.inspect(tenant, null)).isInstanceOfSatisfying(ManagedAgentException.class,
-                e -> assertThat(e.getStatus()).isEqualTo(400));
+        MockMvc disabled = http(files, inspector, mapper);
+        for (String json : List.of("null", PREVIEW, PREVIEW.replace("preview", "refs"), STAGE, CLONE)) {
+            String route = json.equals(STAGE) ? "mutate" : json.equals(CLONE) ? "clone" : "inspect";
+            var response = disabled.perform(post(BASE + route).contentType(MediaType.APPLICATION_JSON).content(json)
+                    .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("tenant", "actor")))
+                    .andExpect(header().string("Cache-Control", "no-store"));
+            if (json.equals("null")) {
+                response.andExpect(status().isBadRequest());
+            } else {
+                response.andExpect(status().isConflict()).andExpect(jsonPath("$.error.code").value("workspace_git_unsupported"));
+                if (!route.equals("inspect")) {
+                    response.andExpect(header().string(RequestIdFilter.HEADER, "r"))
+                            .andExpect(jsonPath("$.error.request_id").value("r"));
+                }
+            }
+        }
         verifyNoInteractions(files, inspector);
-        Map<String, Object> request = Map.of("sessionId", "s", "operation", "changes");
-        Map<String, Object> result = Map.of("operation", "changes", "data", Map.of());
-        when(inspector.inspect("tenant", "actor", request)).thenReturn(result);
-        var response = controller.inspect(tenant, request);
-        assertThat(response.getBody()).isEqualTo(mapper.writeValueAsBytes(result));
-        assertThat(response.getHeaders().getCacheControl()).contains("no-store");
+    }
+
+    @Test
+    void commandAdmissionCountsUtf8BytesBeforeDispatch() throws Exception {
+        var disabled = http(files, inspector, mapper);
+        for (var entry : Map.of("inspect", PREVIEW, "mutate", STAGE, "clone", CLONE.replace("\"n\"", "\"项目\"")).entrySet()) {
+            String body = entry.getValue();
+            String exact = body + " ".repeat(2097152 - body.getBytes(StandardCharsets.UTF_8).length);
+            disabled.perform(post(BASE + entry.getKey()).contentType(MediaType.APPLICATION_JSON).content(exact)
+                    .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a")))
+                    .andExpect(status().isConflict()).andExpect(header().string("Cache-Control", "no-store"))
+                    .andExpect(jsonPath("$.error.code").value("workspace_git_unsupported"));
+            send(entry.getKey(), exact + " ", 400).andExpect(jsonPath("$.error.code").value("invalid_request"));
+        }
+        verifyNoInteractions(commands, files, inspector);
     }
 
     @Test
@@ -111,7 +158,7 @@ class ManagedWorkspaceGitControllerTest {
     void mapsNullAndInvalidCwdBodiesToInvalidRequestWithoutDispatch() {
         var files = mock(WorkspaceFileStore.class);
         var inspector = mock(WorkspaceGitInspector.class);
-        var controller = new ManagedWorkspaceGitController(files, inspector, mapper);
+        var controller = new ManagedWorkspaceGitController(files, inspector, mapper, Optional.empty());
         var tenant = new TenantContext("tenant", "actor");
         for (var bad : List.<Map<String, Object>>of(Map.of(), Map.of("sessionId", "s", "workspaceId", "ws"),
                 Map.of("workspaceId", "ws", "cwdRelative", "../x", "operation", "status"))) {
@@ -129,5 +176,106 @@ class ManagedWorkspaceGitControllerTest {
         var ok = controller.read(tenant, Map.of("sessionId", "s1", "operation", "status"));
         assertThat(ok.getStatusCode().value()).isEqualTo(200);
         assertThat(ok.getHeaders().getCacheControl()).contains("no-store");
+    }
+
+    private ResultActions send(String route, String json, int expected) throws Exception {
+        return mvc.perform(post(BASE + route).requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
+                .contentType("application/json").content(json)).andExpect(status().is(expected))
+                .andExpect(header().string("Cache-Control", "no-store"));
+    }
+
+    @Test
+    void keepsSessionChangesOnG6() throws Exception {
+        var json = new ObjectMapper();
+        for (var query : List.of(Map.<String, Object>of("sessionId", "s", "operation", "changes"),
+                Map.<String, Object>of("sessionId", "s", "operation", "patch", "snapshot", HASH))) {
+            when(inspector.inspect("t", "a", query)).thenReturn(Map.of("operation", query.get("operation")));
+            send("inspect", json.writeValueAsString(query), 200).andExpect(jsonPath("$.operation").value(query.get("operation")));
+            verify(inspector).inspect("t", "a", query);
+        }
+        verifyNoInteractions(commands);
+    }
+
+    @Test
+    void dispatchesOnlyValidatedCommandsWithTrustedActor() throws Exception {
+        when(commands.handle(eq("t"), eq("a"), anyMap())).thenAnswer(call -> {
+            Map<String, Object> query = call.getArgument(2);
+            String op = (String) query.get("operation");
+            return Map.of("operation", op, "data", switch (op) {
+                case "preview" -> Map.of("v", 1, "target", HASH, "head", HEAD, "previewId", HASH, "files", List.of(), "stagedPatch", "");
+                case "refs" -> Map.of("v", 1, "target", HASH, "head", HEAD, "refsVersion", HASH, "branches", List.of(), "remotes", List.of());
+                case "cloneStart", "cloneCancel", "cloneStatus", "cloneRetry" -> Map.of("v", 1, "jobId", JOB, "state", "queued");
+                default -> Map.of("v", 1, "head", HEAD);
+            });
+        });
+        var disabled = http(files, inspector, mapper);
+        command(disabled, "inspect", PREVIEW).andExpect(jsonPath("$.data.target").value(HASH));
+        command(disabled, "inspect", PREVIEW.replace("preview", "refs"));
+        command(disabled, "mutate", STAGE).andExpect(jsonPath("$.operation").value("stage"))
+                .andExpect(header().string(RequestIdFilter.HEADER, "r"));
+        command(disabled, "mutate", STAGE.replace("stage", "unstage"));
+        command(disabled, "mutate", "{" + COMMON + "\"operation\":\"commit\",\"previewId\":\"" + HASH
+                + "\",\"identity\":{\"name\":\"A\",\"email\":\"a@b\"},\"message\":\"msg\"}");
+        for (String op : List.of("createBranch", "switchBranch", "addRemote", "setRemote", "removeRemote")) {
+            String url = op.equals("addRemote") || op.equals("setRemote") ? ",\"url\":\"https://github.com/a/b\"" : "";
+            command(disabled, "mutate", "{" + COMMON + "\"operation\":\"" + op + "\",\"name\":\"topic\",\"refsVersion\":\"" + HASH + "\"" + url + "}");
+        }
+        command(disabled, "clone", CLONE).andExpect(jsonPath("$.data.jobId").value(JOB))
+                .andExpect(header().string(RequestIdFilter.HEADER, "r"));
+        for (String op : List.of("cloneStatus", "cloneRetry", "cloneCancel")) {
+            command(disabled, "clone", "{\"operation\":\"" + op + "\",\"jobId\":\"" + JOB + "\"" + (op.equals("cloneStatus") ? "}" : ",\"requestId\":\"r\"}"));
+        }
+        verifyNoInteractions(files, inspector);
+    }
+
+    private ResultActions command(MockMvc disabled, String route, String json) throws Exception {
+        disabled.perform(post(BASE + route).requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
+                .contentType(MediaType.APPLICATION_JSON).content(json))
+                .andExpect(status().isConflict()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.error.code").value("workspace_git_unsupported"));
+        return send(route, json, 200);
+    }
+
+    @Test
+    void rejectsUntrustedOrAmbiguousInputBeforeDispatch() throws Exception {
+        for (String route : List.of("inspect", "mutate", "clone")) {
+            mvc.perform(post(BASE + route).requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", null))
+                    .contentType("application/json").content("{}")).andExpect(status().isUnauthorized());
+        }
+        for (String body : List.of("null", "[]", PREVIEW + "{}", PREVIEW.replace("{", "{\"operation\":\"changes\","),
+                PREVIEW.replace("{", "{\"workspaceId\":null,"), PREVIEW.replace("{", "{\"root\":\"/tmp\","),
+                PREVIEW.replace("preview", "unknown"), STAGE, " ".repeat(2097152) + PREVIEW)) {
+            send("inspect", body, 400);
+        }
+        for (String body : List.of(PREVIEW, STAGE.replace(HEAD, "abc"), STAGE.replace(HASH, HASH.toUpperCase()),
+                STAGE.replace(FILE, FILE + "," + FILE), STAGE.replace(FILE, ""), STAGE.replace("a b", "../x"),
+                STAGE.replace("a b", ".GiT/index"), STAGE.replace("\"path\"", "\"path\":1,\"path\""), STAGE.replace("\"r\"", "42"))) {
+            send("mutate", body, 400);
+        }
+        send("mutate", STAGE.replace("previewId", "refsVersion"), 400);
+        send("mutate", STAGE.replace("\".\"", "\"../x\""), 400)
+                .andExpect(jsonPath("$.error.code").value("invalid_request"));
+        send("mutate", STAGE.replace("\"r\"", "\"bad id\""), 400);
+        send("inspect", PREVIEW.replace("sessionId", "scopeVersion"), 400);
+        send("clone", CLONE.replace("requestId", "actor"), 400);
+        send("clone", CLONE.replace("/o/", "/a--b/"), 400);
+        send("clone", CLONE.replace("{", "{\"credentialWorkspaceId\":\"w\","), 400);
+        verifyNoInteractions(commands, files, inspector);
+    }
+
+    @Test
+    void rejectsMalformedOrMismatchedEnvelopes() throws Exception {
+        when(commands.handle(eq("t"), eq("a"), anyMap()))
+                .thenReturn(Map.of("operation", "unstage", "data", Map.of("v", 1, "head", HEAD)))
+                .thenReturn(Map.of("operation", "stage", "data", Map.of("v", 2, "head", HEAD)))
+                .thenReturn(Map.of("operation", "stage", "data", Map.of("v", 1, "head", HEAD, "stderr", "secret")))
+                .thenReturn(Map.of("operation", "cloneStart", "data", Map.of("v", 1, "jobId", JOB, "state", "queued", "workspaceId", "w")));
+        send("mutate", STAGE, 503);
+        send("mutate", STAGE, 503);
+        send("mutate", STAGE, 503).andExpect(jsonPath("$.data").doesNotExist());
+        send("clone", CLONE, 503);
+        when(commands.handle(eq("t"), eq("a"), anyMap())).thenReturn(
+                Map.of("operation", "cloneStatus", "data", Map.of("v", 1, "jobId", JOB, "state", "running")));
+        send("clone", "{\"operation\":\"cloneStatus\",\"jobId\":\"" + "d".repeat(32) + "\"}", 503);
     }
 }
