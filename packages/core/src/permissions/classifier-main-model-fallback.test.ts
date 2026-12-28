@@ -57,5 +57,6 @@ it('reviews a native fast-classifier deadline with the distinct session model', 
   expect(sideQuery.mock.calls[1]?.[1]).toMatchObject({
     model: 'synthetic-main',
     maxAttempts: 1,
+    strictTextFallback: true,
   });
 });
