@@ -192,7 +192,7 @@ public class ManagedModelCatalogStore {
                         .map(CatalogEntry::toWebShellOption)
                         .toList();
         ManagedSessionModelConfigs.validateInitialSelection(visible, workspaceFilesEnabled,
-                command.agentId(), command.modelConfig(), modelId,
+                command.modelConfig(), modelId,
                 command.reasoningEffort(), command.reasoningEffortSupported());
         if (modelId == null) {
             return null;

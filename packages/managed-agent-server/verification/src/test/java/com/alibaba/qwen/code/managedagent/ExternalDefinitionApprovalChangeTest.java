@@ -11,10 +11,12 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalChangeResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedModelCatalogStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -58,6 +60,7 @@ class ExternalDefinitionApprovalChangeTest {
     @Autowired private ObjectMapper json;
     @Autowired private PlatformTransactionManager manager;
     @Autowired private JdbcManagedAgentDefinitionStore definitions;
+    @Autowired private ManagedModelCatalogStore catalog;
     private String tenant;
     private JdbcManagedWorkspaceRegistry extRegistry;
     private HarnessConnector harness;
@@ -364,6 +367,48 @@ class ExternalDefinitionApprovalChangeTest {
                 .containsExactly("default", "auto-edit");
         assertThat(change(builtInShell, "actor", "builtin-auto-edit", "auto-edit", 0L).approvalMode())
                 .isEqualTo("auto-edit");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void selectsCatalogModelAtCreationForPublishedDefinition(boolean fullExecution) throws Exception {
+        ReflectionTestUtils.setField(service, "externalExecutionConfiguration", fullExecution);
+        catalog.putCatalog(tenant, null, List.of(
+                new ManagedModelCatalogStore.CatalogEntry("model-a", "A", 32_768L, List.of("low", "high"), null),
+                new ManagedModelCatalogStore.CatalogEntry("model-other", "Other", null, null, List.of("other"))));
+        var definition = define(WorkspaceToolProfiles.EXTERNAL_SHELL, "default", "Model agent");
+        assertThat(service.queryWebShellSessionOptions(tenant, "actor", definition.agentId())
+                .modelSelectionSupported()).isFalse();
+        assertCode(() -> createWithModel(definition, "model-a", "high"), "unsupported_feature");
+
+        when(harness.supportsModelSelection()).thenReturn(true);
+        when(harness.supportsReasoningEffort()).thenReturn(true);
+        when(harness.supportsHostModelCatalog()).thenReturn(true);
+        var options = service.queryWebShellSessionOptions(tenant, "actor", definition.agentId());
+        assertThat(options.modelSelectionSupported()).isTrue();
+        assertThat(options.reasoningEffortSupported()).isTrue();
+        assertThat(options.models()).extracting(option -> option.modelId()).containsExactly("model-a");
+        assertCode(() -> createWithModel(definition, "model-other", null), "unsupported_model");
+        assertCode(() -> createWithModel(definition, "model-a", "max"), "unsupported_reasoning_effort");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE tenant_id=?", Integer.class, tenant))
+                .isZero();
+
+        String sessionId = createWithModel(definition, "model-a", "high");
+        var selected = new WebShellModelSelection("model-a", 1, "high");
+        var summary = service.getWebShellSession(tenant, "actor", sessionId);
+        assertThat(summary.modelSelection()).isEqualTo(selected);
+        assertThat(store.findSession(tenant, sessionId).orElseThrow().agentDefinitionDigest())
+                .isEqualTo(definition.digest());
+        assertThat(store.findTurnModelSelection(tenant, sessionId, admitTextTurn(sessionId, "first", "hello")))
+                .isEqualTo(selected);
+    }
+
+    private String createWithModel(JdbcManagedAgentDefinitionStore.DefinitionRevision definition,
+            String modelId, String reasoningEffort) {
+        return transaction().execute(status -> service.createWorkspaceSession(
+                tenant, "actor", "model-" + UUID.randomUUID(), definition.agentId(),
+                Long.toString(definition.revision()), null, null, List.of(), new WorkspaceSelection("ws", "."),
+                null, null, null, modelId, null, null, null, null, null, null, reasoningEffort)).sessionId();
     }
 
     private JdbcManagedAgentDefinitionStore.DefinitionRevision define(

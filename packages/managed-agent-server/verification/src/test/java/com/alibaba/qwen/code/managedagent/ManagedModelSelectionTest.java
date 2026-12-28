@@ -139,7 +139,7 @@ class ManagedModelSelectionTest {
     }
 
     @Test
-    void initialModelRefusesUnsupportedCatalogCapabilityAndCustomAgentWithoutCreatingSession() {
+    void initialModelRefusesUnsupportedCatalogCapabilityWithoutCreatingSession() {
         int before = jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE tenant_id=?", Integer.class, tenant);
         assertCode(() -> transaction().execute(status -> service.createWorkspaceSession(tenant, "actor", "unknown",
                 "qwen-code", null, null, null, List.of(), new WorkspaceSelection("ws", "."), null, null, null,
@@ -149,9 +149,6 @@ class ManagedModelSelectionTest {
                 "qwen-code", null, null, null, List.of(), new WorkspaceSelection("ws", "."), null, null, null,
                 "model-a")), "unsupported_feature");
         when(harness.supportsModelSelection()).thenReturn(true);
-        assertCode(() -> transaction().execute(status -> service.createWorkspaceSession(tenant, "actor", "custom",
-                "agent-custom", null, null, null, List.of(), new WorkspaceSelection("ws", "."), null, null, null,
-                "model-a")), "unsupported_feature");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE tenant_id=?", Integer.class, tenant))
                 .isEqualTo(before);
         assertThat(service.queryWebShellSessionOptions(tenant, "actor", "qwen-code").modelSelectionSupported()).isTrue();

@@ -4416,7 +4416,7 @@ export interface components {
             requestId?: string | null;
             idempotencyKey: string;
             agentId: string;
-            /** @description Optional host-catalog model for a bound built-in qwen-code Session. Requires modelSelectionSupported. Persisted atomically before the first Turn and included in creation idempotency; omission preserves the default model and old digest. */
+            /** @description Optional host-catalog model for a bound Session of the built-in qwen-code agent or a published AgentDefinition; it takes precedence over the model named by the definition. Requires modelSelectionSupported. Persisted atomically before the first Turn and included in creation idempotency; omission preserves the default model and old digest. */
             modelId?: string;
             /**
              * @description Optional initial reasoning effort tier for a catalog model selected via modelId. Requires reasoningEffortSupported and a catalog model that declares this tier; cannot be combined with modelConfig or supplied without modelId. Included in creation idempotency when present; omission preserves the default behavior and old digest.

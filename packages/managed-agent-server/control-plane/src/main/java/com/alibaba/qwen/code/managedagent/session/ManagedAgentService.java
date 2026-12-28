@@ -487,11 +487,10 @@ public class ManagedAgentService implements UserMessagePolicy {
             String tenantId, String actorId, String agentId) {
         requireModelActor(actorId);
         var options = store.workspaceSessionOptions(tenantId, agentId);
-        List<WebShellModelOption> catalog = "qwen-code".equals(agentId)
-                ? store.modelOptions(tenantId, actorId, harness.supportsHostModelCatalog()) : List.of();
+        List<WebShellModelOption> catalog = store.modelOptions(
+                tenantId, actorId, harness.supportsHostModelCatalog());
         if (externalFilesConfiguration && !externalExecutionConfiguration) {
-            boolean modelSelection = "qwen-code".equals(agentId)
-                    && (workspaces.externalFilesAvailable() || workspaces.externalShellAvailable())
+            boolean modelSelection = (workspaces.externalFilesAvailable() || workspaces.externalShellAvailable())
                     && !catalog.isEmpty() && harness.supportsModelSelection();
             return new WebShellSessionOptions(options.approvalMode(), options.availableApprovalModes(),
                     false, false, harness.supportsSessionSkills(), modelSelection,
@@ -508,7 +507,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     modelSelection, modelSelection && harness.supportsReasoningEffort(),
                     modelSelection ? catalog : List.of());
         }
-        boolean modelSelection = "qwen-code".equals(agentId) && store.workspaceFilesEnabled()
+        boolean modelSelection = store.workspaceFilesEnabled()
                 && !catalog.isEmpty() && harness.supportsModelSelection();
         return new WebShellSessionOptions(options.approvalMode(), options.availableApprovalModes(),
                 harness.supportsPlanMode() && harness.supportsAgentDefinitionApprovalSelection()
@@ -954,13 +953,13 @@ public class ManagedAgentService implements UserMessagePolicy {
                         && workspaces.externalShellAvailable())) {
             throw new ManagedAgentException(409, "workspace_unavailable", "External Workspace creation is unavailable.");
         }
-        if (modelId != null && (!"qwen-code".equals(agentId) || !harness.supportsModelSelection())) {
+        if (modelId != null && !harness.supportsModelSelection()) {
             throw new ManagedAgentException(409, "unsupported_feature",
-                    "Initial model selection is unavailable for this Agent.");
+                    "Initial model selection is unavailable.");
         }
-        if (reasoningEffort != null && (!"qwen-code".equals(agentId) || !harness.supportsReasoningEffort())) {
+        if (reasoningEffort != null && !harness.supportsReasoningEffort()) {
             throw new ManagedAgentException(409, "unsupported_feature",
-                    "Initial reasoning effort selection is unavailable for this Agent.");
+                    "Initial reasoning effort selection is unavailable.");
         }
         if (!additions.isEmpty() && !harness.supportsSessionSkills()) {
             throw new ManagedAgentException(409, "unsupported_feature",
