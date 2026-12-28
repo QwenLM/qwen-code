@@ -8,6 +8,7 @@ import { setServeHost } from '@qwen-code/serve/host.js';
 import type { ServeArgs } from '@qwen-code/serve/types.js';
 import type { WorkerRole } from '@qwen-code/serve/worker-roles.js';
 import type { Argv, CommandModule } from 'yargs';
+import { assertNoLegacyToolNamesForServe } from './legacy-tool-preflight.js';
 import { qwenServeHost } from './serve-host.js';
 import {
   describeUnsupportedRole,
@@ -63,8 +64,11 @@ async function runServe(argv: readonly string[]): Promise<void> {
     '@qwen-code/serve/fast-path.js'
   );
   const parsed = parseServeFastPathArgs(argv);
+  let checkedLegacyToolNames = false;
   if (parsed.kind === 'serve') {
     rejectUnsupported(describeUnsupportedServeOption(parsed.options));
+    await assertNoLegacyToolNamesForServe(parsed.options.workspace);
+    checkedLegacyToolNames = true;
   }
   if (await tryRunServeFastPath(argv)) return;
 
@@ -73,7 +77,7 @@ async function runServe(argv: readonly string[]): Promise<void> {
   );
   const command: CommandModule<unknown, ServeArgs> = {
     ...serveCommand,
-    handler: (args) => {
+    handler: async (args) => {
       rejectUnsupported(
         describeUnsupportedServeOption({
           ...args,
@@ -81,6 +85,13 @@ async function runServe(argv: readonly string[]): Promise<void> {
           experimentalPairedEngines: args['experimental-paired-engines'],
         }),
       );
+      if (
+        !checkedLegacyToolNames &&
+        args['managed-web-config'] === undefined &&
+        !args['managed-only']
+      ) {
+        await assertNoLegacyToolNamesForServe(args.workspace);
+      }
       return serveCommand.handler(args);
     },
   };
