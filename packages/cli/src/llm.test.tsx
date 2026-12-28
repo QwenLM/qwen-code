@@ -3016,7 +3016,7 @@ describe('llm.tsx main function', () => {
     processExitSpy.mockRestore();
   });
 
-  it('starts housekeeping and cleans up stream-json success and failure', async () => {
+  it.each([false, true])('stream-json exit (stopped %s)', async (stopped) => {
     const originalIsTTY = Object.getOwnPropertyDescriptor(
       process.stdin,
       'isTTY',
@@ -3086,7 +3086,7 @@ describe('llm.tsx main function', () => {
       .mockResolvedValue(validatedConfig);
     const runStreamJsonSpy = vi
       .spyOn(streamJsonModule, 'runNonInteractiveStreamJson')
-      .mockResolvedValue(undefined);
+      .mockResolvedValue(stopped);
 
     vi.mocked(loadSettings).mockReturnValue({
       user: userSettings,
@@ -3283,6 +3283,7 @@ describe('llm.tsx main function', () => {
     );
     // The run that failed exits elsewhere.
     expect(flushStdout).toHaveBeenCalledOnce();
+    expect(flushStdout).toHaveBeenCalledWith(stopped ? 5_000 : undefined);
   });
 });
 
@@ -4840,7 +4841,10 @@ describe('startInteractiveUI', () => {
     pushKittyProtocolFlags: vi.fn(),
   }));
 
-  vi.mock('./utils/flush-stdout.js', () => ({ flushStdout: vi.fn() }));
+  vi.mock('./utils/flush-stdout.js', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('./utils/flush-stdout.js')>()),
+    flushStdout: vi.fn(),
+  }));
 
   vi.mock('./utils/cleanup.js', () => ({
     cleanupCheckpoints: vi.fn(() => Promise.resolve()),

@@ -90,7 +90,7 @@ import {
   registerCleanup,
   runExitCleanup,
 } from './utils/cleanup.js';
-import { flushStdout } from './utils/flush-stdout.js';
+import { flushStdout, STOPPED_FLUSH_LIMIT_MS } from './utils/flush-stdout.js';
 import { acquireSessionScannerWorkerLifecycle } from '@qwen-code/qwen-code-core/services/session-scanner-worker-lifecycle.js';
 import { persistRunUsageOnExit } from './utils/usage-persistence.js';
 import { AppEvent, appEvents } from './utils/events.js';
@@ -1793,8 +1793,9 @@ export async function main() {
         nonInteractiveConfig,
         settings,
       );
+      let stoppedBySignal: boolean;
       try {
-        await runNonInteractiveStreamJson(
+        stoppedBySignal = await runNonInteractiveStreamJson(
           nonInteractiveConfig,
           trimmedInput.length > 0 ? trimmedInput : '',
           settings,
@@ -1802,7 +1803,7 @@ export async function main() {
       } finally {
         await runExitCleanup();
       }
-      await flushStdout();
+      await flushStdout(stoppedBySignal ? STOPPED_FLUSH_LIMIT_MS : undefined);
       // `runNonInteractiveStreamJson` doesn't return an explicit exit
       // code yet, so a cleanup task that mutates `process.exitCode`
       // could clobber a non-zero failure signal. This is currently safe

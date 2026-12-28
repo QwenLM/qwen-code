@@ -22,7 +22,10 @@ import {
 import { _resetCleanupFunctionsForTest, registerCleanup } from './cleanup.js';
 import { flushStdout } from './flush-stdout.js';
 
-vi.mock('./flush-stdout.js', () => ({ flushStdout: vi.fn() }));
+vi.mock('./flush-stdout.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./flush-stdout.js')>()),
+  flushStdout: vi.fn(),
+}));
 
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 const debugLoggerSpy = vi.hoisted(() => ({
@@ -973,7 +976,7 @@ describe('errors', () => {
 
     it('waits for the reader of stdout, but not long when told to stop', async () => {
       const exits = [
-        [() => handleMaxTurnsExceededError(mockConfig), undefined],
+        [() => handleMaxTurnsExceededError(mockConfig), 5_000],
         [() => handleCancellationError(mockConfig), 5_000],
         [
           () =>

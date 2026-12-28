@@ -31,6 +31,7 @@ import {
 } from '../config/environment.js';
 import { PRIVATE_RELAUNCH_ENV_PROVENANCE } from '../config/shared-env-keys.js';
 import { CHECKED_NODE_VERSION_ENV } from './env-provenance.js';
+import { notifySupervisorDisconnected } from './flush-stdout.js';
 
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
@@ -45,6 +46,10 @@ vi.mock('node:child_process', async (importOriginal) => {
 
 vi.mock('./cleanup.js', () => ({
   runExitCleanup: vi.fn(() => Promise.resolve()),
+}));
+
+vi.mock('./flush-stdout.js', () => ({
+  notifySupervisorDisconnected: vi.fn(),
 }));
 
 vi.mock('node:tty', async (importOriginal) => {
@@ -901,6 +906,7 @@ describe.skipIf(!process.channel)('exitWhenSupervisorExits', () => {
       .spyOn(process, 'exit')
       .mockImplementation((() => undefined) as typeof process.exit);
     vi.mocked(runExitCleanup).mockClear();
+    vi.mocked(notifySupervisorDisconnected).mockClear();
   });
 
   afterEach(() => {
@@ -917,6 +923,7 @@ describe.skipIf(!process.channel)('exitWhenSupervisorExits', () => {
 
     expect(listeners).toEqual([]);
     expect(unrefSpy).not.toHaveBeenCalled();
+    expect(notifySupervisorDisconnected).not.toHaveBeenCalled();
   });
 
   it('exits after a grace period once the supervisor channel closes', async () => {
@@ -941,8 +948,10 @@ describe.skipIf(!process.channel)('exitWhenSupervisorExits', () => {
       expect(process.env['QWEN_CODE_RELAUNCH_SUPERVISED']).toBeUndefined();
       expect(unrefSpy).toHaveBeenCalledOnce();
       expect(listeners).toHaveLength(1);
+      expect(notifySupervisorDisconnected).not.toHaveBeenCalled();
 
       listeners[0]!();
+      expect(notifySupervisorDisconnected).toHaveBeenCalledOnce();
 
       // The host's own signal or closed input starts the mode's shutdown;
       // this only bounds how long the process may run on.

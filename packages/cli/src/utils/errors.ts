@@ -20,7 +20,7 @@ import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.j
 import { getErrorMessage } from '@qwen-code/serve/support/utils/get-error-message.js';
 import type { BudgetExceeded } from './runBudget.js';
 import { runExitCleanup } from './cleanup.js';
-import { flushStdout } from './flush-stdout.js';
+import { flushStdout, STOPPED_FLUSH_LIMIT_MS } from './flush-stdout.js';
 import { writeStderrLine } from './stdioHelpers.js';
 
 export { getErrorMessage };
@@ -95,9 +95,6 @@ function getNumericExitCode(errorCode: string | number): number {
 // suspends forever in the unresolved promise and gets killed when the first
 // caller's process.exit fires.
 let exiting = false;
-
-/** How long a run that was told to stop waits for the reader of its output. */
-const STOPPED_FLUSH_LIMIT_MS = 5_000;
 
 async function exitAfterCleanup(
   code: number,
@@ -304,7 +301,11 @@ export async function handleMaxTurnsExceededError(
   } else {
     writeStderrLine(maxTurnsError.message);
   }
-  return exitAfterCleanup(maxTurnsError.exitCode);
+  return exitAfterCleanup(
+    maxTurnsError.exitCode,
+    undefined,
+    STOPPED_FLUSH_LIMIT_MS,
+  );
 }
 
 /**

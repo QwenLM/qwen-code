@@ -8,7 +8,7 @@ import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { once } from 'node:events';
 import type { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const SIZE = 1_000_000;
 
@@ -72,4 +72,75 @@ describe('flushStdout', () => {
       expect(await start('300')).toEqual([7, null]);
     }, 20_000);
   });
+});
+
+describe('flushStdout with queued output', () => {
+  const write = vi.fn<(chunk: string, callback: () => void) => boolean>();
+
+  beforeEach(() => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    write.mockReset().mockReturnValue(false);
+    vi.spyOn(process, 'stdout', 'get').mockReturnValue({
+      destroyed: false,
+      writableLength: 1,
+      on: vi.fn(),
+      write,
+    } as unknown as typeof process.stdout);
+    vi.spyOn(process, 'once').mockReturnValue(process);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('keeps waiting for a connected reader on natural exit', async () => {
+    const { flushStdout } = await import('./flush-stdout.js');
+    const finished = vi.fn();
+    const flushing = flushStdout().then(finished);
+
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(finished).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledOnce();
+
+    write.mock.calls[0]![1]();
+    await flushing;
+    expect(finished).toHaveBeenCalledOnce();
+  });
+
+  it('bounds the stdout wait for a stopped run to five seconds', async () => {
+    const { flushStdout, STOPPED_FLUSH_LIMIT_MS } = await import(
+      './flush-stdout.js'
+    );
+    const finished = vi.fn();
+    void flushStdout(STOPPED_FLUSH_LIMIT_MS).then(finished);
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(finished).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(finished).toHaveBeenCalledOnce();
+  });
+
+  it.each(['before', 'during'] as const)(
+    'ends the stdout wait when the supervisor disconnects %s the wait',
+    async (timing) => {
+      const { flushStdout, notifySupervisorDisconnected } = await import(
+        './flush-stdout.js'
+      );
+      const finished = vi.fn();
+      if (timing === 'before') notifySupervisorDisconnected();
+
+      void flushStdout().then(finished);
+      if (timing === 'during') {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(finished).not.toHaveBeenCalled();
+        notifySupervisorDisconnected();
+      }
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(finished).toHaveBeenCalledOnce();
+      expect(write).toHaveBeenCalledTimes(timing === 'before' ? 0 : 1);
+    },
+  );
 });

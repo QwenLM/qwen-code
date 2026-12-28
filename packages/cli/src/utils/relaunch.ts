@@ -22,6 +22,7 @@ import {
   CHECKED_NODE_VERSION_ENV,
   RELAUNCH_SUPERVISED_ENV,
 } from './env-provenance.js';
+import { notifySupervisorDisconnected } from './flush-stdout.js';
 import { writeStderrLine } from './stdioHelpers.js';
 
 const debugLogger = createDebugLogger('RELAUNCH');
@@ -109,6 +110,7 @@ export function exitWhenSupervisorExits(graceMs = ORPHAN_GRACE_MS): void {
       exit();
       return;
     }
+    notifySupervisorDisconnected();
     debugLogger.debug('Supervisor gone; exiting after the grace period.');
     // Nothing is signalled here: a host that signals the process group, or
     // closes this process's input, starts the mode's own shutdown, and a

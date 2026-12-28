@@ -438,7 +438,7 @@ describe('runNonInteractiveStreamJson', () => {
         } else {
           finishMemory(1);
         }
-        await run;
+        await expect(run).resolves.toBe(completion === 'SIGINT');
         expect(finished).toBe(true);
         expect(tasks).toEqual(completion === 'SIGINT' ? [memory] : []);
         expect(process.listeners('SIGINT')).toEqual(signalListeners);
@@ -451,6 +451,32 @@ describe('runNonInteractiveStreamJson', () => {
         finishMemory(0);
         await run;
       }
+    },
+  );
+
+  it.each(['SIGINT', 'SIGTERM'] as const)(
+    'reports %s received while the session waits for stdin',
+    async (signal) => {
+      let endInput!: () => void;
+      const eof = new Promise<void>((resolve) => {
+        endInput = resolve;
+      });
+      mockInputReader.read = async function* () {
+        yield createUserMessage('completed turn');
+        await eof;
+      };
+
+      const run = runNonInteractiveStreamJson(config, '');
+      try {
+        await vi.waitFor(() =>
+          expect(runNonInteractiveMock).toHaveBeenCalledOnce(),
+        );
+        process.emit(signal, signal);
+      } finally {
+        endInput();
+      }
+
+      await expect(run).resolves.toBe(true);
     },
   );
 

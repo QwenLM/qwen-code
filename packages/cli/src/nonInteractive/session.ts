@@ -1087,7 +1087,7 @@ class Session {
    * 4. control_cancel - synchronous
    * 5. user_message - enqueued for processing
    */
-  async run(): Promise<void> {
+  async run(): Promise<boolean> {
     try {
       debugLogger.info('[Session] Starting session', this.sessionId);
 
@@ -1170,6 +1170,7 @@ class Session {
         this.cleanupSignalHandlers();
       }
     }
+    return this.isShuttingDown;
   }
 }
 
@@ -1243,7 +1244,7 @@ export async function runNonInteractiveStreamJson(
   config: Config,
   input: string,
   settings: LoadedSettings = createMinimalSettings(),
-): Promise<void> {
+): Promise<boolean> {
   let initialPrompt: CLIUserMessage | undefined = undefined;
   if (input && input.trim().length > 0) {
     const sessionId = config.getSessionId();
@@ -1260,7 +1261,7 @@ export async function runNonInteractiveStreamJson(
 
   const manager = new Session(config, initialPrompt, settings);
   try {
-    await manager.run();
+    return await manager.run();
   } finally {
     await settleChatRecording(config, { finalize: true });
     await manager.dispose();
