@@ -154,6 +154,63 @@ it('renders real ACP result and SDK transcript events in expanded generic detail
   expect(host.querySelector('[role="region"] a')).toBeNull();
 });
 
+it('shows v2 execution metadata in the card labels and shared SQL view', async () => {
+  const v2 =
+    'data-result/v2 ' +
+    JSON.stringify({
+      ...data,
+      execution: {
+        status: 'success',
+        durationMs: 2500,
+        timestamp: '2026-12-28T10:15:30Z',
+        engine: 'DuckDB',
+      },
+    });
+  render(replay(v2));
+  expect(host.querySelector('table')).not.toBeNull();
+  expect(host.textContent).toContain('Status: Succeeded');
+  expect(host.textContent).toContain('Duration: 2.5 sec');
+  expect(host.textContent).toContain('Engine: DuckDB');
+  await click('SQL');
+  expect(host.querySelector('[aria-label="SQL"] code')?.textContent).toBe(
+    data.displaySql,
+  );
+  expect(host.textContent).toContain('Status: Succeeded');
+  expect(host.textContent).toContain('Engine: DuckDB');
+  expect(host.textContent.match(/Engine: DuckDB/g)).toHaveLength(1);
+  expect(host.querySelector('time')?.getAttribute('datetime')).toBe(
+    '2026-12-28T10:15:30Z',
+  );
+});
+
+it('shows v2 execution metadata without displaySql on the card label row', () => {
+  const withoutSql = { ...data, displaySql: undefined };
+  const v2 =
+    'data-result/v2 ' +
+    JSON.stringify({
+      ...withoutSql,
+      execution: {
+        status: 'error',
+        durationMs: 1250,
+        timestamp: '2026-12-28T10:15:30Z',
+        engine: 'DuckDB',
+      },
+    });
+  render(replay(v2));
+  expect(host.querySelector('table')).not.toBeNull();
+  expect(host.textContent).toContain('Status: Failed');
+  expect(host.textContent).toContain('Duration: 1.2 sec');
+  expect(host.textContent).toContain('Engine: DuckDB');
+  expect(host.querySelector('time')?.getAttribute('datetime')).toBe(
+    '2026-12-28T10:15:30Z',
+  );
+  expect(
+    [...host.querySelectorAll('button')].some(
+      (button) => button.textContent === 'SQL',
+    ),
+  ).toBe(false);
+});
+
 it('keeps the full column name available in fields even when the sticky heading is ellipsized', async () => {
   const name = 'W'.repeat(128);
   render(replay(wire.replace('label', name)));

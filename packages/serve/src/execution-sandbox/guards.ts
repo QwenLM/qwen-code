@@ -5,7 +5,10 @@
  */
 
 import type { SetSessionModelRequest } from '@agentclientprotocol/sdk';
-import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  SESSION_INITIAL_CWD_META_KEY,
+  SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
+} from '@qwen-code/acp-bridge/bridgeTypes';
 import type { Application, RequestHandler } from 'express';
 import type { ChannelFactory } from '@qwen-code/acp-bridge/channel';
 import {
@@ -701,7 +704,10 @@ export function getServeSandboxSessionRequestError(
       ? (body['_meta'] as Record<string, unknown>)
       : undefined;
   if (
+    body['workingDir'] !== undefined ||
+    body['initialCwd'] !== undefined ||
     body['initialWorkingDir'] !== undefined ||
+    meta?.[SESSION_INITIAL_CWD_META_KEY] !== undefined ||
     meta?.['qwen.initialWorkingDir'] !== undefined ||
     meta?.['initialWorkingDir'] !== undefined
   ) {

@@ -148,12 +148,12 @@ qwen --version        # 必须 ≥ 0.24.2；0.24.1 及之前不含 #10410，会�
 
 **豁免名单**（判据是 `permission-manager.ts` 的 `isExemptFromEagerAllowList`——**"豁免"和"常驻"是两件事**，下面分开列）：
 
-- **豁免且常驻**（写不写进 `tools.eager` 都进首轮请求，构成地板）：`ask_user_question` 751 · `exit_plan_mode` 592 · `enter_plan_mode` 343 · `tool_search` 394 · `tool_call` 148。合计约 **2,230 token 的地板**。
-- **豁免但不常驻**（自身 `shouldDefer=true`，首轮本来就不发 schema，所以**不占地板**，列进白名单也不会把它拉回来）：`task_stop`、`mcp__*`、`computer_use__*`。`structured_output` 也在豁免名单里。
+- **豁免且常驻**（写不写进 `tools.eager` 都进首轮请求，构成地板）：`ask_user_question` 751 · `exit_plan_mode` 592 · `enter_plan_mode` 343 · `tool_search` 394 · `tool_call` 148 · `task_stop` 102。合计约 **2,330 token 的地板**。
+- **豁免但不常驻**（自身 `shouldDefer=true`，首轮本来就不发 schema，所以**不占地板**，列进白名单也不会把它拉回来）：`mcp__*`、`computer_use__*`。`structured_output` 也在豁免名单里。
 
 > **2026-09-20 更正**：原文写的地板是 2,163（含 `task_stop` 102、`tool_search` 375、且没有 `tool_call`）。三处都变了——`tool_call` 是 #10410 新增的桥接另一半、豁免且常驻（实测 148）；`tool_search` 已从 375 漂到 394；`task_stop` 自身 `shouldDefer=true`，本来就不常驻、不该计入。**但"本来就不常驻"是 `≥ 0.24.2` 的说法，不适用于它所更正的那份 `v0.24.1` 读数**：旧读数里那 102 是 `v0.24.1` 的 threshold-10 预加载把 `task_stop` 每次请求都声明了出来（同理还有按族放行的按需工具，见 §2.5）。上面这几个数字来自评审在本仓已构建产物上用快照自带的估算器实测（不是我测的），**按你自己的 `/context detail` 读数为准**。
 >
-> 注意 `task_stop` 虽然不占地板，**它仍然是豁免的**（`permission-manager.ts` 的 `isExemptFromEagerAllowList` 里有 `ToolNames.TASK_STOP`），所以别把它当成"可以靠 `tools.eager` 收掉"的工具：`run_shell_command` 的描述明确要求用 `task_stop`（而不是按进程名 kill）来停后台命令，deny 掉它会直接砍掉这条被推荐的停止流程。
+> **2026-12 更正**：`task_stop` 已改为豁免且常驻（102），已计入上方 **2,330** 地板；`permissions.deny` 仍会禁用它，`tools.eager` 为空也可直接停止后台命令。§2.5/§8 按当前口径同步为地板 **2,330**（相对 `v0.24.1` 合计 **+167**）、激进版约 **6,035**、保守版约 **9,648**；`v0.24.1` 历史读数保持不变。
 
 ### 2.2 要写的配置
 
@@ -208,7 +208,7 @@ python3 -m json.tool <projectRoot>/.qwen/settings.json
 | 保守版（含 `agent`）   |         **9,481** | −56% |
 | 激进版（不含 `agent`） |         **5,868** | −73% |
 
-**这两个预期值算的是 `地板 + 白名单内 schema`（激进版 = 2,163 + (4,080 − 375)），但别把它当成"不含按需池"**：白名单条目会**按族放行**（`rule-parser.ts` 的 `toolMatchesRuleToolName`）——`read_file` 带出 `zoom_image`（READ_TOOLS）、`run_shell_command` 带出 `monitor`，这两个默认都是按需工具，所以 `v0.24.1` 的 threshold-10 预加载本来就把它们（连同豁免的 `task_stop`）声明了出来，那份预期值里含着按需池的一部分。`≥ 0.24.2` 上有两股相反的力：地板从 2,163 涨到 2,230（**+67**，见 §2.1 的更正），同时这批按族放行的按需工具不再被预加载（实测 `monitor` −467、`zoom_image` −279）。**净方向取决于白名单，不是"一定略高"**：评审在真实 TUI 里用 §2.2 的激进版量到 **−681**（首轮声明工具 15 → 13，provider 的 `prompt_tokens` 15,912 → 15,231），保守版约 **−0.8k**（`-p`，9.0k → 8.2k）。所以读数比上表**低几百**同样正常，不是配置没生效。完整推导见 §8 第 1 条。
+**这两个预期值算的是 `地板 + 白名单内 schema`（激进版 = 2,163 + (4,080 − 375)），但别把它当成"不含按需池"**：白名单条目会**按族放行**（`rule-parser.ts` 的 `toolMatchesRuleToolName`）——`read_file` 带出 `zoom_image`（READ_TOOLS）、`run_shell_command` 带出 `monitor`，这两个默认都是按需工具，所以 `v0.24.1` 的 threshold-10 预加载本来就把它们（连同豁免的 `task_stop`）声明了出来，那份预期值里含着按需池的一部分。`≥ 0.24.2` 上有两股相反的力：地板从 2,163 涨到 2,330（**+167**，见 §2.1 的更正），同时这批按族放行的按需工具不再被预加载（实测 `monitor` −467、`zoom_image` −279）。**净方向取决于白名单，不是"一定略高"**：评审在真实 TUI 里用 §2.2 的激进版量到 **−681**（首轮声明工具 15 → 13，provider 的 `prompt_tokens` 15,912 → 15,231），保守版约 **−0.8k**（`-p`，9.0k → 8.2k）。所以读数比上表**低几百**同样正常，不是配置没生效。完整推导见 §8 第 1 条。
 
 **没变化 = 配置没被接受**，按 §2.3 的三条逐一排查（先看是不是写漏了、再看 scope 覆盖、再开 debug 日志看 `Unknown setting`）。
 
@@ -342,7 +342,7 @@ ls ~/.qwen/extensions/*/skills/
    - **第 1 行缺环境时，不要拿 §0.1 的 ~17,300 去补。** ~17,300 是**第 2 行**（`≥ 0.24.2`、未改配置）的预期读数，不是第 1 行的替代值；拿它当第 1 行会让"第 2 行 − 第 1 行"恒等于 0，把 #10410 那一笔直接算没。真要估它，只能用 `v0.24.1` 上实测过的 **21,461**（本文 §1 的基线）当参照，写成"约 21,461 − 你的第 2 行读数"，并**标注这是跨量具估算、含 #12119 的口径差**，不能当实测归因上报。
    - **两次都请保留 `/context detail` 的完整输出**（不只记内置工具那一个数），这样口径差事后还能被识别；如果只能留一个数字，第 1 行就只能当参考、不能当基线。
 
-1. §2.5 的 `builtinTools` 实测值（`v0.24.1` 口径的预期是 9,481 或 5,868）。**这两个预期值算的是 `地板 + 白名单内 schema`（激进版 5,868 = 2,163 + (4,080 − 375)；保守版 9,481 = 5,868 + 3,613 的 `agent`），但它们并不"不含按需池"**：白名单条目会**按族放行**（`rule-parser.ts` 的 `toolMatchesRuleToolName`），`read_file` 带出 `zoom_image`（READ_TOOLS）、`run_shell_command` 带出 `monitor`，这两个和豁免的 `task_stop` 一样默认按需，而 `v0.24.1` 的 threshold-10 预加载把它们每次请求都声明了出来。`≥ 0.24.2` 上两股力相反：地板 2,163 → 2,230（`tool_call` +148、`tool_search` 375→394、`task_stop` −102，合计 **+67**；只算这一项的话激进版 ≈ `2,230 + 3,705 = 5,935`、保守版 ≈ `9,548`），同时这批按族放行的按需工具不再预加载（实测 **`monitor` −467、`zoom_image` −279**）。**所以净方向取决于白名单**：本机实测激进版 **−681**（真实 TUI，首轮声明工具 15 → 13、provider 的 `prompt_tokens` 15,912 → 15,231），保守版约 **−0.8k**（`-p`，9.0k → 8.2k）。另有一项减项是 #12142 把 Agent 工具 `run_in_background` 里 341 字符（≈85 token）的 teammate 说明改成按开关门控，但它 ① 只落在**保守版**（激进版白名单里没有 `agent`），② 还要求该部署本来就开着 `isAgentTeamEnabled()`（默认关；没开的话这段以前也没发，减不到）。**读数比 9,481/5,868 低几百或高几十都可能是正常的**，按 §2.3 排查前先把地板与按族放行的按需工具这两项对一下。若无变化，附上 debug 日志里的 `Unknown setting` 行与它报的 settings 路径。
+1. §2.5 的 `builtinTools` 实测值（`v0.24.1` 口径的预期是 9,481 或 5,868）。**这两个预期值算的是 `地板 + 白名单内 schema`（激进版 5,868 = 2,163 + (4,080 − 375)；保守版 9,481 = 5,868 + 3,613 的 `agent`），但它们并不"不含按需池"**：白名单条目会**按族放行**（`rule-parser.ts` 的 `toolMatchesRuleToolName`），`read_file` 带出 `zoom_image`（READ_TOOLS）、`run_shell_command` 带出 `monitor`，这两个和豁免的 `task_stop` 一样默认按需，而 `v0.24.1` 的 threshold-10 预加载把它们每次请求都声明了出来。`≥ 0.24.2` 上两股力相反：地板 2,163 → 2,330（`tool_call` +148、`tool_search` 375→394、`task_stop` ±0，合计 **+167**；只算这一项的话激进版 ≈ `2,330 + 3,705 = 6,035`、保守版 ≈ `9,648`），同时这批按族放行的按需工具不再预加载（实测 **`monitor` −467、`zoom_image` −279**）。**所以净方向取决于白名单**：本机实测激进版 **−681**（真实 TUI，首轮声明工具 15 → 13、provider 的 `prompt_tokens` 15,912 → 15,231），保守版约 **−0.8k**（`-p`，9.0k → 8.2k）。另有一项减项是 #12142 把 Agent 工具 `run_in_background` 里 341 字符（≈85 token）的 teammate 说明改成按开关门控，但它 ① 只落在**保守版**（激进版白名单里没有 `agent`），② 还要求该部署本来就开着 `isAgentTeamEnabled()`（默认关；没开的话这段以前也没发，减不到）。**读数比 9,481/5,868 低几百或高几十都可能是正常的**，按 §2.3 排查前先把地板与按族放行的按需工具这两项对一下。若无变化，附上 debug 日志里的 `Unknown setting` 行与它报的 settings 路径。
 2. §2.4 的 subagent 清单及各自的 `tools` 字段。
 3. §3.3 两条命令的输出。
 4. 3–5 个"真干过活"的长会话记录（`<QWEN_HOME>/projects/*/chats/*.jsonl`），用于算 §4 的工具输出占比与上下文增长曲线。每条 `assistant` 记录里的 `usageMetadata.promptTokenCount` 就是完整的增长曲线。
