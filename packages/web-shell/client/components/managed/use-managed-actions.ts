@@ -684,6 +684,21 @@ export function useManagedActions(
               admitted = true;
               options?.onAccepted?.(admission);
             },
+            onSettlement(settlement) {
+              if (
+                settlement.status === 'failed' &&
+                ownerRef.current === owner
+              ) {
+                answeredAt.current.delete(key);
+                setAnswered((current) => {
+                  if (!current.has(key)) return current;
+                  const next = new Set(current);
+                  next.delete(key);
+                  return next;
+                });
+              }
+              options?.onSettlement?.(settlement);
+            },
             clientId,
             idempotencyKey,
           },

@@ -316,6 +316,11 @@ export async function sendManagedResponse(
         : undefined;
     if (code === 'action_response_decision_expired') {
       expired.add(version);
+      if (scope.get(key) === attempt) {
+        for (const release of attempt.observers.values()) release();
+        attempt.observers.clear();
+        scope.delete(key);
+      }
     } else if (
       code === 'action_already_resolved' ||
       code === 'action_expired' ||
