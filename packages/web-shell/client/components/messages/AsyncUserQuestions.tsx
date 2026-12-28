@@ -17,12 +17,24 @@ import {
   parseAsyncUserReply,
 } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import type { QueuedPrompt } from '../QueuedPromptDisplay';
-import { AskUserQuestion, type Question } from './AskUserQuestion';
+import { AskUserQuestion } from './AskUserQuestion';
 
+// Declaration-safe mirror of AskUserQuestionParams['questions']:
+// @qwen-code/qwen-code-core is private, so deriving this from
+// `typeof parseAskUserQuestionParams` leaks a repo-only import into `.d.ts`.
 export interface PendingAsyncUserQuestion {
   id: string;
   rawInput: {
-    questions: Question[];
+    questions: {
+      question: string;
+      header: string;
+      options: {
+        label: string;
+        description: string;
+        recommended?: boolean;
+      }[];
+      multiSelect?: boolean;
+    }[];
   };
 }
 

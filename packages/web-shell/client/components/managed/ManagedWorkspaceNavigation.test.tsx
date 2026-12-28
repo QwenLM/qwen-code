@@ -422,6 +422,92 @@ describe('Managed workspace navigation', () => {
     ).toBeNull();
   });
 
+  it('requires both preview capabilities and revokes preview on pagination', async () => {
+    const open = vi.fn();
+    const invalidate = vi.fn();
+    const githubPrs = {
+      ...({} as NonNullable<ManagedAgentProvider['githubPrs']>),
+      preview: { list: vi.fn(), checks: vi.fn() },
+    };
+    const page = {
+      supported: true,
+      data: [
+        { ...workspace, defaultCwdRelative: 'src' },
+        { ...workspace, workspaceId: 'pw_0011223344556677' },
+      ],
+      nextCursor: 'next',
+    };
+    const preview = () =>
+      group('a').querySelector<HTMLButtonElement>(
+        'button[aria-label="PR quick preview: Project"]',
+      );
+    list.mockResolvedValue({ ...page, githubPrCiPreview: true });
+    await render({
+      provider: {
+        ...provider,
+        githubPrs: { ...githubPrs, preview: undefined },
+      },
+      onOpenGitHubPrs: open,
+      onInvalidatePrPreview: invalidate,
+    });
+    expect(preview()).toBeNull();
+    list.mockResolvedValue({ ...page, githubPrCiPreview: 1 });
+    await render({ provider: { ...provider, githubPrs } });
+    expect(preview()).toBeNull();
+    list.mockResolvedValue({ ...page, githubPrCiPreview: true });
+    await render({
+      revision: 1,
+      sessions: [session('one', 'a'), session('outside', 'unpaged')],
+    });
+    expect(
+      group('unpaged').querySelector('button[aria-label^="PR quick preview:"]'),
+    ).toBeNull();
+    const remote = group('pw_0011223344556677');
+    expect(
+      remote.querySelector('[aria-label^="PR quick preview:"]'),
+    ).toBeNull();
+    expect(
+      remote.querySelector('[aria-label^="Pull requests:"]'),
+    ).not.toBeNull();
+    await act(async () => preview()!.click());
+    expect(open).toHaveBeenCalledWith('a', 'Project', 'src', preview());
+    list.mockResolvedValue({ data: [], supported: true });
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Load more Workspace"]')!
+        .click(),
+    );
+    expect(preview()).toBeNull();
+    expect(invalidate).toHaveBeenCalledOnce();
+    expect(
+      group('a').querySelector('button[aria-label="Pull requests: Project"]'),
+    ).not.toBeNull();
+  });
+
+  it('opts discovered workspaces into list caching independently of preview', async () => {
+    const open = vi.fn();
+    list.mockResolvedValue({
+      supported: true,
+      data: [{ ...workspace, defaultCwdRelative: 'src' }],
+      githubPrListCache: true,
+    });
+    await render({
+      provider: {
+        ...provider,
+        githubPrs: {} as NonNullable<ManagedAgentProvider['githubPrs']>,
+      },
+      onOpenGitHubPrs: open,
+    });
+    await act(async () =>
+      group('a')
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Pull requests: Project"]',
+        )!
+        .click(),
+    );
+    expect(open).toHaveBeenCalledWith('a', 'Project', 'src', undefined, true);
+  });
+
   it('passes the workspace defaultCwdRelative to the PR handler', async () => {
     const openGitHubPrs = vi.fn();
     list.mockResolvedValue({

@@ -5,9 +5,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, expectTypeOf, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import type { parseAskUserQuestionParams } from '@qwen-code/qwen-code-core/core/ask-user-question-restore.js';
 import type {
   DaemonTranscriptBlock,
   DaemonToolTranscriptBlock,
@@ -236,4 +237,12 @@ it('collects pending async questions with their raw input', () => {
   expect(collectPendingAsyncUserQuestions([question], [])).toEqual([
     { id: 'question-1', rawInput: question.rawInput },
   ]);
+});
+
+it('keeps PendingAsyncUserQuestion structurally identical to core AskUserQuestionParams', () => {
+  expectTypeOf<
+    PendingAsyncUserQuestion['rawInput']['questions']
+  >().toEqualTypeOf<
+    NonNullable<ReturnType<typeof parseAskUserQuestionParams>>['questions']
+  >();
 });

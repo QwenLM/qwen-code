@@ -17,6 +17,11 @@ public final class ManagedExtensionPackages {
 
     private ManagedExtensionPackages() { }
 
+    public static boolean validSettings(Map<String, String> values) {
+        return values != null && values.size() <= 128 && values.entrySet().stream().allMatch(entry -> entry.getKey() != null
+                && entry.getKey().matches("[A-Za-z_][A-Za-z0-9_]{0,127}") && entry.getValue() != null);
+    }
+
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Pin(String extensionId, long packageRevision, String packageDigest,
             Long settingsRevision) {
