@@ -1352,6 +1352,13 @@ export async function deleteWorkspaceSkillFile(
 
   const root = await resolveSkillRoot(workspaceCwd, skill);
   assertWritableSkillRoot(root, scope);
+  if (!FD_ANCHOR_SUPPORTED) {
+    fileError(
+      'unsafe_skill_path',
+      'Skill file deletion requires a filesystem with directory handle anchors',
+      400,
+    );
+  }
 
   const { existingStats } = await resolveContainedFilePath(
     root.realRoot,
