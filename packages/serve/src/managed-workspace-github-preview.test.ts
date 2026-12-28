@@ -668,6 +668,19 @@ describe('managed GitHub preview v1', () => {
     expect(await run(input)).toEqual(unavailable);
     expect(gh).not.toHaveBeenCalled();
   });
+  it('reports a scope change when summary repository name differs from the remote', async () => {
+    gh.mockResolvedValueOnce(
+      response({
+        nameWithOwner: 'Org/Other',
+        pullRequests: {
+          totalCount: 0,
+          nodes: [],
+          pageInfo: { hasNextPage: false },
+        },
+      }),
+    );
+    expect(await run()).toEqual(scopeChanged);
+  });
   it('reports a different repository already selected before dispatch', async () => {
     expect(await run({ ...checks, repositoryName: 'other/repo' })).toEqual(
       scopeChanged,

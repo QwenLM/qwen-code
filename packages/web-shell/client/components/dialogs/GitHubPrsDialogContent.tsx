@@ -882,12 +882,19 @@ export function GitHubPrsContentInner({
               clearView(result.available);
             } else {
               setTimedOut(false);
-              setSelectedPr((prev) =>
-                prev &&
-                result.pullRequests.some((p) => p.number === prev.number)
-                  ? prev
-                  : null,
+              const hadFocus = Boolean(
+                contentRef.current?.contains(document.activeElement),
               );
+              setSelectedPr((prev) => {
+                if (
+                  prev &&
+                  result.pullRequests.some((p) => p.number === prev.number)
+                ) {
+                  return prev;
+                }
+                if (prev && hadFocus) restoreFocus.current = true;
+                return null;
+              });
             }
             if (result.available && entryId && remainingMs !== undefined) {
               const next = {

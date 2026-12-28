@@ -224,6 +224,34 @@ class ManagedGitHubPrServiceTest {
     }
 
     @Test
+    void enforcesOpenApiLengthBoundsOnNegotiatedListRequests() {
+        String maxWorkspace = "w".repeat(128);
+        String overWorkspace = "w".repeat(129);
+        String maxCwd = "a".repeat(1024);
+        String overCwd = "a".repeat(1025);
+        for (var invalid : List.of(
+                Map.<String, Object>of("workspaceId", "", "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", " ", "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", overWorkspace, "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "cwdRelative", overCwd, "cacheMode", "prefer"))) {
+            assertThatThrownBy(() -> service.listWorkspacePrs(TENANT, ACTOR, invalid))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(400);
+                        assertThat(error.getCode()).isEqualTo("invalid_request");
+                        assertThat(error.getMessage()).isEqualTo("Invalid GitHub list request.");
+                    });
+        }
+        verifyNoInteractions(executor);
+        when(workspaces.canRead(TENANT, ACTOR, maxWorkspace)).thenReturn(true);
+        var ok = Map.<String, Object>of("kind", "ok");
+        when(executor.list(eq(TENANT), eq(ACTOR), any(), any(), eq(true), eq(30), any(), any())).thenReturn(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", maxWorkspace, "cacheMode", "prefer"))).isSameAs(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", WORKSPACE, "cwdRelative", maxCwd, "cacheMode", "prefer"))).isSameAs(ok);
+    }
+
+    @Test
     void localModeAllowsHostGhFallbackWhenExplicitlyEnabled() {
         properties.getRuntimeBroker().setLocalGithubAuthEnabled(true);
         AtomicReference<Map<String, Object>> captured = new AtomicReference<>();

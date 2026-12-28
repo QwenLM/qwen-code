@@ -315,6 +315,69 @@ it('keeps open detail without pending search on SWR replacement and advances ent
   expect(list.mock.calls[2]![1]).toMatchObject({ ifEntryId: 'b' });
 });
 
+it('closes open detail and restores focus inside the dialog when SWR drops the open PR', async () => {
+  files.mockResolvedValue({ available: false });
+  const next = Promise.withResolvers<unknown>();
+  list
+    .mockResolvedValueOnce(stale)
+    .mockReturnValueOnce(next.promise)
+    .mockResolvedValue(fresh);
+  await render();
+  await click('pr-row-2');
+  const back = button('pr-detail-back')!;
+  expect(back).not.toBeNull();
+  await act(async () => {
+    back.focus();
+  });
+  expect(document.activeElement).toBe(back);
+  await act(async () => {
+    next.resolve({
+      ...fresh,
+      entryId: 'b',
+      cacheState: 'fresh',
+      pullRequests: [
+        {
+          ...fresh.pullRequests[0],
+          number: 9,
+          title: 'Replacement PR',
+          url: 'https://github.com/a/b/pull/9',
+        },
+      ],
+    });
+  });
+  expect(button('pr-detail-back')).toBeNull();
+  expect(button('pr-row-9')).not.toBeNull();
+  expect(document.activeElement).toBe(button('github-prs-refresh'));
+  expect(document.activeElement).not.toBe(document.body);
+  expect(container.contains(document.activeElement)).toBe(true);
+  await click('github-prs-refresh');
+  expect(list).toHaveBeenCalledTimes(3);
+  expect(list.mock.calls[2]![1]).toMatchObject({ ifEntryId: 'b' });
+});
+
+it('does not pull focus to refresh when SWR drops the open PR while focus is outside content', async () => {
+  files.mockResolvedValue({ available: false });
+  const next = Promise.withResolvers<unknown>();
+  list.mockResolvedValueOnce(stale).mockReturnValueOnce(next.promise);
+  await render();
+  await click('pr-row-2');
+  expect(button('pr-detail-back')).not.toBeNull();
+  await act(async () => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+  });
+  expect(document.activeElement).toBe(document.body);
+  await act(async () => {
+    next.resolve({
+      ...fresh,
+      entryId: 'b',
+      cacheState: 'fresh',
+      pullRequests: [],
+    });
+  });
+  expect(button('pr-detail-back')).toBeNull();
+  expect(document.activeElement).not.toBe(button('github-prs-refresh'));
+});
+
 it('prefers only default queries and never loops on a stale replacement', async () => {
   list
     .mockResolvedValueOnce(stale)
