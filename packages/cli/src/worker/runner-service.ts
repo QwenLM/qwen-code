@@ -140,7 +140,7 @@ const systemdEscapes: Record<string, string> = {
   "'": "'",
 };
 
-// Read ExecStart arguments without invoking a shell. Hex and octal
+// Read systemd command arguments without invoking a shell. Hex and octal
 // escapes encode bytes, so decode UTF-8 only after assembling the whole word.
 function systemdArguments(command: string): string[] {
   const args: string[] = [];
@@ -245,7 +245,10 @@ export async function assertRunnerDisconnected(
     .join('\n')
     .replace(/\\\n/g, ' ');
   for (const line of definition.split('\n')) {
-    const command = /^\s*ExecStart\s*=(.*)$/.exec(line)?.[1];
+    const command =
+      /^\s*Exec(?:Condition|Start(?:Pre|Post)?|Reload|Stop(?:Post)?)\s*=(.*)$/.exec(
+        line,
+      )?.[1];
     if (!command) continue;
     for (const value of runnerConfigPaths(command, definition)) {
       const absolute = path.isAbsolute(value)

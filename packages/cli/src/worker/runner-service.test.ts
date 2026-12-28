@@ -384,12 +384,32 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     ).rejects.toThrow('runner disable');
   });
 
+  it.each([
+    'ExecCondition',
+    'ExecStartPre',
+    'ExecStartPost',
+    'ExecReload',
+    'ExecStop',
+    'ExecStopPost',
+  ])('protects the pairing referenced only by %s', async (directive) => {
+    await manageRunnerService('enable', args);
+    await fs.writeFile(
+      file,
+      `[Service]\n${directive}=/bin/qwen worker runner start --config /tmp/worker.json --manager-config /tmp/manager.json\nExecStart=/bin/true\n`,
+    );
+    await expect(assertRunnerDisconnected('/tmp/worker.json')).rejects.toThrow(
+      'runner disable',
+    );
+    await assertRunnerDisconnected('/tmp/manager.json');
+  });
+
   it('ignores config-like text inside a different argument or directive', async () => {
     await manageRunnerService('enable', args);
     await fs.writeFile(
       file,
       [
         '[Service]',
+        'ExecSearchPath=/tmp/with --config /tmp/worker.json',
         'Environment="EXTRA= --config /tmp/worker.json "',
         'ExecStart=/bin/qwen worker runner start --manager-config "/tmp/with --config /tmp/worker.json inside" --config /tmp/worker.json.bak',
       ].join('\n'),
