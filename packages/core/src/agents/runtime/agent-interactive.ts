@@ -263,10 +263,10 @@ export class AgentInteractive {
         },
       );
 
-      // Match the rejected user-cancel path below. Marking the round as
-      // failed would discard inputs still waiting in midRoundQueue.
+      // Cancellation is not a round error. The master signal still decides
+      // whether pending inputs are discarded or requeued in finally.
       if (
-        this.roundCancelledByUser &&
+        this.roundAbortController.signal.aborted &&
         result.terminateMode === AgentTerminateMode.CANCELLED
       ) {
         return;

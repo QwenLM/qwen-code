@@ -4,18 +4,29 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, it, vi } from 'vitest';
-import { StreamEventType } from '../../core/llm-chat.js';
+import { afterEach, expect, it, vi } from 'vitest';
+import { LoopEventBus } from '../../event-bus/bus.js';
+import {
+  LlmRequestPreparationError,
+  StreamEventType,
+} from '../../core/llm-chat.js';
 import { modelChunk, streamOf } from '../../test-utils/model-fixtures.js';
+import { AgentEventType } from './agent-events.js';
 import { ContextState } from './agent-headless.js';
 import { createHeadlessWithChat } from './agent-headless.test-helper.js';
 import { AgentInteractive } from './agent-interactive.js';
 import { AgentStatus, AgentTerminateMode } from './agent-types.js';
 
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 it.each(['request', 'chunk'])(
   'ends as CANCELLED when a parent cancels a pending %s',
   async (phase) => {
-    const { headless, send } = await createHeadlessWithChat();
+    const { headless, send, config } = await createHeadlessWithChat();
+    const publish = vi.spyOn(LoopEventBus.prototype, 'publish');
+    const debug = vi.spyOn(config.getDebugLogger(), 'debug');
     const parent = new AbortController();
     // Trigger cancellation only after the provider is listening for it.
     const pending = (signal: AbortSignal) =>
@@ -39,6 +50,12 @@ it.each(['request', 'chunk'])(
     expect(headless.getTerminateMode()).toBe(AgentTerminateMode.CANCELLED);
     expect(headless.getLastError()).toBeUndefined();
     expect(send).toHaveBeenCalledTimes(1);
+    const events = publish.mock.calls.map(([event]) => event.type);
+    expect(events).not.toContain('handler.failed');
+    expect(events).toContain('llm.settled');
+    expect(debug).not.toHaveBeenCalledWith(
+      expect.stringContaining('rejected during cancellation'),
+    );
   },
 );
 
@@ -47,6 +64,7 @@ it('records a concurrent failure without logging provider details or failing the
   const debug = vi.spyOn(config.getDebugLogger(), 'debug');
   const parent = new AbortController();
   const failure = new TypeError('private provider detail');
+  failure.name = 'provider-controlled name';
   send.mockImplementationOnce(async () => {
     parent.abort();
     throw failure;
@@ -55,11 +73,50 @@ it('records a concurrent failure without logging provider details or failing the
   expect(headless.getTerminateMode()).toBe(AgentTerminateMode.CANCELLED);
   expect(headless.getLastError()).toBeUndefined();
   expect(debug).toHaveBeenCalledWith(
-    'Subagent round rejected during cancellation',
+    expect.stringMatching(
+      /^\[AgentCore\] run [\da-f-]{36} round 1 rejected during cancellation \(TypeError\)$/,
+    ),
   );
   expect(debug.mock.calls.flat()).not.toContain(failure);
   expect(JSON.stringify(debug.mock.calls)).not.toContain(failure.message);
+  expect(JSON.stringify(debug.mock.calls)).not.toContain(failure.name);
 });
+
+it.each(['preparation', 'round end'])(
+  'preserves a %s failure racing a parent cancel',
+  async (phase) => {
+    const { headless, send } = await createHeadlessWithChat();
+    const parent = new AbortController();
+    const failure =
+      phase === 'preparation'
+        ? new LlmRequestPreparationError('could not persist request')
+        : new Error('round end failed');
+    const onError = vi.fn();
+    headless.getCore().eventEmitter.on(AgentEventType.ERROR, onError);
+    if (phase === 'preparation') {
+      send.mockImplementationOnce(async () => {
+        parent.abort();
+        throw failure;
+      });
+    } else {
+      send.mockResolvedValueOnce(
+        streamOf({
+          type: StreamEventType.CHUNK,
+          value: modelChunk([{ text: 'Done' }]),
+        }),
+      );
+      headless.getCore().eventEmitter.on(AgentEventType.ROUND_END, () => {
+        parent.abort();
+        throw failure;
+      });
+    }
+    await expect(
+      headless.execute(new ContextState(), parent.signal),
+    ).rejects.toBe(failure);
+    expect(headless.getTerminateMode()).toBe(AgentTerminateMode.ERROR);
+    expect(onError).toHaveBeenCalledTimes(1);
+  },
+);
 
 it.each(['round', 'agent'])(
   'handles injected input when cancelling the %s during a request',
@@ -104,6 +161,7 @@ it.each(['round', 'agent'])(
     await agent.waitForCompletion();
     if (scope === 'agent') {
       expect(agent.getStatus()).toBe(AgentStatus.CANCELLED);
+      expect(agent.getLastRoundError()).toBeUndefined();
       expect(send).toHaveBeenCalledTimes(1);
       return;
     }
