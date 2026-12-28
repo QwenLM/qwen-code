@@ -1502,8 +1502,9 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                         TOOL_RESULT_LIMIT_BYTES + 4096)
                 .thenApply(
                         bytes -> bytes == null
-                                ? Map.of("state", "settled", "result",
-                                        shellEnvironmentUnsupported(capture != null))
+                                ? Map.of("state", "settled", "result", RuntimeToolMeasurements.unmeasured(
+                                        RuntimeToolMeasurements.executionProtocol(reference),
+                                        shellEnvironmentUnsupported(capture != null)))
                                 : parseV4Response(
                                         bytes,
                                         "execute",
@@ -2649,7 +2650,8 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             String operation = path.substring(path.lastIndexOf('/') + 1);
             if (response.statusCode() != 200) {
                 outcome.compareAndSet(null, "http_error");
-                if (refused != null && response.statusCode() == 400) {
+                if (refused != null && response.statusCode() == 400
+                        && response.headers().firstValue(ManagedShellEnvironment.WORKER_HEADER).isEmpty()) {
                     refused.set(true);
                 }
                 RuntimeBrokerException providerError =

@@ -2092,7 +2092,6 @@ export class HostedWorkspaceToolTurn {
        */
       memberPlanMode?: boolean;
       publicPlanMode?: boolean;
-      /** What the Turn's Shell children get on top of the Worker's own. */
       shellEnvironment?: ManagedShellEnvironment;
       recoveryBroker?: HostedWorkspaceBroker;
       /** Loads the Session's packages again on a restarted External worker. */
@@ -8140,6 +8139,7 @@ export class HostedWorkspaceToolTurn {
         closing: authority.currentActivation?.phase !== 'active',
         childWorkspaces: this.childWorkspaces,
         childSnapshots: this.childSnapshots,
+        shellEnvironment: this.shellEnvironment,
       });
     } catch (cause) {
       if (!isMessageRefusal(cause)) throw cause;
@@ -8188,6 +8188,7 @@ export class HostedWorkspaceToolTurn {
           closing,
           childWorkspaces: this.childWorkspaces,
           childSnapshots: this.childSnapshots,
+          shellEnvironment: this.shellEnvironment,
         });
       } catch (cause) {
         if (!isMessageRefusal(cause)) throw cause;
@@ -8799,13 +8800,15 @@ export class HostedWorkspaceToolTurn {
     // The launch pin (decision 2): computed from the exact script bytes
     // that ride the envelope — the child re-verifies before it runs.
     const definition = workflowDefinitionPin(script);
+    const launch = {
+      definition,
+      script,
+      args: args ?? null,
+      shellEnvironment: this.shellEnvironment,
+    };
     let envelopeBytes: number;
     try {
-      envelopeBytes = encodeWorkflowLaunchEnvelope({
-        definition,
-        script,
-        args: args ?? null,
-      }).byteLength;
+      envelopeBytes = encodeWorkflowLaunchEnvelope(launch).byteLength;
     } catch (cause) {
       if (!(cause instanceof ManagedSessionRecordError)) throw cause;
       envelopeBytes = Number.POSITIVE_INFINITY;
@@ -8841,9 +8844,7 @@ export class HostedWorkspaceToolTurn {
       ownerScopeId: key.sessionId,
       rootSessionId: key.sessionId,
       completion: request.agentBackground ? 'sent' : 'tool',
-      script,
-      args: args ?? null,
-      definition,
+      ...launch,
       workingDirectory: '.',
       executionCallId: childRunId,
     });
@@ -8951,6 +8952,7 @@ export class HostedWorkspaceToolTurn {
         {
           closing: this.session.authority.currentActivation?.phase !== 'active',
           childWorkspaces: this.childWorkspaces,
+          shellEnvironment: this.shellEnvironment,
         },
       );
       answer = (each) =>

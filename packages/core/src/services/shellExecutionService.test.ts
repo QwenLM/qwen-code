@@ -2301,6 +2301,17 @@ describe('ShellExecutionService child_process fallback', () => {
       config,
     );
   const groupKill = (signal?: string) => [-mockChildProcess.pid!, signal];
+
+  it('applies the Managed environment of the call', async () => {
+    vi.stubEnv('MANAGED_CLEARED', 'worker');
+    await managedShellEnvironmentContext.run(
+      { MANAGED_SET: 'session', MANAGED_CLEARED: null },
+      () => runChunks('env', []),
+    );
+    const env = mockCpSpawn.mock.calls[0][2].env;
+    expect(env['MANAGED_SET']).toBe('session');
+    expect(env).not.toHaveProperty('MANAGED_CLEARED');
+  });
   const dataChunksOf = (events: Array<{ type: string; chunk?: unknown }>) =>
     events.filter((e) => e.type === 'data').map((e) => e.chunk);
 

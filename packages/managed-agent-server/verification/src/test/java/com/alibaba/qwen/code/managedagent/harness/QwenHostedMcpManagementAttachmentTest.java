@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.daemon.SubmitHarnessTurn;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSelection;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedActionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
@@ -271,6 +272,7 @@ class QwenHostedMcpManagementAttachmentTest {
                     new ContextBinding("tenant", "workspace", 1, "storage", ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1),
                     "default", "hosted-workspace-shell/1", "a".repeat(64));
             when(sessions.requireSession("tenant", SESSION)).thenReturn(session);
+            when(sessions.findTurnSelection(any(), any(), any())).thenReturn(new TurnSelection(null, null));
             var definitions = mock(JdbcManagedAgentDefinitionStore.class);
             when(definitions.pinnedContent(session)).thenReturn(Map.of());
             var actions = mock(JdbcManagedActionStore.class);

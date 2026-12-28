@@ -70,7 +70,12 @@ describe('step hand-over of a running Turn', () => {
         } as never;
       },
     );
+    environments.length = 0;
     state.model.mockImplementation(async ({ toolTurn, signal, ...input }) => {
+      environments.push(
+        (toolTurn as unknown as { shellEnvironment?: unknown })
+          .shellEnvironment,
+      );
       if (input.resumeFromToolResults) await toolTurn!.consumeResults();
       const callId = randomUUID();
       const args = { file_path: 'notes.txt', content: 'hello' };
@@ -100,6 +105,8 @@ describe('step hand-over of a running Turn', () => {
     };
   });
 
+  const shellEnvironment = { PROJECT_ID: 'alpha', REGION: null };
+  const environments: unknown[] = [];
   const placed = (placementEpoch: number) => ({
     managedSessionStore: { ...store(), writerToken: 'a'.repeat(32) },
     harnessPlacement: { instanceId: 'pod-a', bootId: BOOT_ID, placementEpoch },
@@ -122,6 +129,7 @@ describe('step hand-over of a running Turn', () => {
       .send({
         prompt,
         promptId: PROMPT_ID,
+        shellEnvironment,
         payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
         ...(ingest
           ? { eventDelivery: { mode: 'ingest', turnId: TURN_ID } }
@@ -208,6 +216,7 @@ describe('step hand-over of a running Turn', () => {
     await expectReleased(second, nextClientId);
     expect(continued).not.toHaveBeenCalled();
     expect(state.ownershipTransitions).toEqual(handedOver);
+    expect(environments).toEqual([shellEnvironment, shellEnvironment]);
   });
 
   it.each([

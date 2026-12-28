@@ -34,6 +34,9 @@ class ManagedShellEnvironmentTest {
             assertThatThrownBy(() -> ManagedShellEnvironment.parse(value))
                     .isInstanceOf(IllegalArgumentException.class);
         }
+        List<String> names = java.util.stream.IntStream.range(0, 33).mapToObj(index -> "K" + index).toList();
+        assertThat(ManagedShellEnvironment.allowlist(names.subList(0, 32))).hasSize(32);
+        assertThatThrownBy(() -> ManagedShellEnvironment.allowlist(names)).isInstanceOf(IllegalArgumentException.class);
         assertThat(fixture.required("accepted")).isNotEmpty();
         assertThat(fixture.required("refused")).isNotEmpty();
     }

@@ -717,6 +717,17 @@ describe('managed workflow child operations (#13803)', () => {
           }),
         ),
       ).toEqual({ ...envelope, args: null });
+      const environment = {
+        ...envelope,
+        shellEnvironment: { PROJECT_ID: 'alpha', REGION: null },
+      };
+      const bytes = encodeWorkflowLaunchEnvelope(environment);
+      expect(decodeWorkflowLaunchEnvelope(bytes)).toEqual(environment);
+      expect(() =>
+        decodeWorkflowLaunchEnvelope(
+          Buffer.from(bytes.toString().replace('PROJECT_ID', 'PATH')),
+        ),
+      ).toThrow('refused name');
     });
 
     it('refuses an oversized envelope and non-serializable args', () => {

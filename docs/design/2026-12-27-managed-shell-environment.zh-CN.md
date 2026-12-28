@@ -57,8 +57,13 @@
   `QWEN_*` 等；
 - 不得控制加载器或解释器：`LD_*`、`DYLD_*`、`BASH_ENV`、`NODE_OPTIONS`、
   `PYTHONPATH`、`JAVA_TOOL_OPTIONS`、`GIT_*`、`NPM_CONFIG_*` 等；
-- 不得像凭证：以 `TOKEN`、`SECRET`、`PASSWORD`、`API_KEY`、`ACCESS_KEY` 以及扩展
-  透传已拒绝的其他后缀结尾的名称。
+- 不得改变程序信任哪些 TLS 对端：`NODE_TLS_REJECT_UNAUTHORIZED`、
+  `NODE_EXTRA_CA_CERTS`、`SSL_CERT_FILE`、`REQUESTS_CA_BUNDLE` 等；
+- 不得像凭证：`TOKEN`、`SECRET`、`PASSWORD`、`API_KEY`、`ACCESS_KEY` 以及扩展透传
+  已拒绝的其他名称，无论单独出现还是位于 `_` 之后。
+
+`HTTP_PROXY` 等代理变量可以使用，因为宿主可能需要为每个客户设置代理。运维方一旦列出
+这类名称，就等于允许宿主决定其命令的流量去向。
 
 Worker 会对收到的每个名称再次应用同一规则。Java 与 TypeScript 用同一份共享
 fixture 文件测试各自的实现，因此两套规则不会产生偏差。
@@ -168,8 +173,10 @@ Harness 在 prompt 请求的 `shellEnvironment` 中收到该映射，并把它�
   同一事务中把应答存为回执。之后对同一输入 ID 的查询会得到已存储的应答，因此恢复
   后的唤醒 Turn 保持原来的值。只有 writer grant 表明功能已开启时，Harness 才会
   查询。
-- **子 Agent** 使用发起它的父 Turn 的值。Harness 把值写入启动记录，服务器再把它们
-  复制到新的子 Session。父 Session 之后的变更不会影响正在运行的子 Agent。
+- **子 Agent 与工作流子任务** 使用发起它的父 Turn 的值。Harness 把值写入启动记录，
+  服务器再把它们复制到新的子 Session。父 Session 之后的变更不会影响正在运行的子任务。
+  向已完成的子 Agent 发送消息会启动一次新的子运行；这同样是一次启动，因此使用发送
+  消息的那个 Turn 的值。
 
 ### 5. 传递到 Shell 子进程
 
@@ -187,8 +194,13 @@ Worker 从工具参数中移除该字段，进行检查，并用 `AsyncLocalStor
 
 | 旧组件  | 结果                                                                                                                                                                                      |
 | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Harness | 它不声明 `shell-environment/1`。服务器拒绝该设置，也不会把使用它的 Session 交给这个 Harness。                                                                                             |
+| Harness | 它不声明 `shell-environment/1`。服务器拒绝该设置，也不会把带有值的 Session，或带有值的活动 Turn 所在的 Session，交给这个 Harness。                                                        |
 | Worker  | Broker 在输入旁加上 `shellEnvironment: true`。请求格式是封闭的，因此旧 Worker 会在启动任何东西之前应答 400。Broker 把该调用结算为 `not_started`，错误为 `shell_environment_unsupported`。 |
+
+认识该标记的 Worker 在每次应答工具请求时都会发送响应头
+`X-Qwen-Managed-Shell-Environment`。因此它自己的 400 应答会保留原因；只有不带该响应头
+的 400 才表示“不支持”。在带测量的协议上，Broker 会补上旧 Worker 没有发送的结果摘要，
+因为没有摘要的带测量结果无法被确认。
 
 旧 Worker 也会拒绝带有该字段的 `!{…}` 步骤，因为它在那里只接受 `command` 和
 `timeout`。
@@ -228,6 +240,8 @@ Worker 从工具参数中移除该字段，进行检查，并用 `AsyncLocalStor
 - schema 检查会拒绝回滚到没有 V15 的服务器。可以改为清空该设置来关闭功能。
 - 启用该设置后，每次 Turn 受理增加一次读取，存在值时再增加一次更新。每个唤醒 Turn
   增加一次请求和一条回执。
+- 如果唤醒 Turn 在设置为空时启动，而在运维方填写设置之后才恢复，它从恢复时起使用
+  Session 的值。功能关闭期间 Harness 没有查询过值，因此没有已存储的应答。
 - 启用该设置之前必须先升级外部 Worker。在此之前，带有值的 Session 的 Shell 调用会以
   `not_started` 失败；其他 Session 不受影响。
 
@@ -235,12 +249,14 @@ Worker 从工具参数中移除该字段，进行检查，并用 `AsyncLocalStor
 
 - Java 与 TypeScript 共用一份接受与拒绝名称的 fixture。
 - Java：创建、读取、替换、清除、冲突、重放、角色检查、受理时固定、允许列表变更、
-  唤醒回执、子 Agent 继承、不含该字段的预览、旧 Worker 的 `not_started`。
-- Harness：解析、携带不同映射的重放、恢复、唤醒 Turn、子 Agent 启动记录、拒绝模型
-  提供的字段、分类器输入。
+  唤醒回执、子 Agent 与工作流子任务的继承、不含该字段的预览、旧 Worker 的
+  `not_started`、新 Worker 拒绝请求时的原因。
+- Harness：解析、携带不同映射的重放、恢复、唤醒 Turn、子 Agent、续接和工作流的启动
+  记录、拒绝模型提供的字段、分类器输入。
 - 使用真实子进程的 Worker：前台、PTY、后台、监视器和扩展 Shell；移除 Worker 自有的
   变量；两个 Session 同时运行；`process.env` 不变。
-- 经由服务器、Harness 和 Worker 运行 Issue 中的完整场景。
+- 经由服务器、Harness 和 Worker 运行 Issue 中的完整场景，其中一个 Turn 在等待审批时
+  由另一个 Harness 接管。
 
 ## 验收标准
 

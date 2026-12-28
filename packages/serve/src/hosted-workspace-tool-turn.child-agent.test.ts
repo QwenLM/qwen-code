@@ -169,7 +169,6 @@ function createTurn(
     | 'hooks'
     | 'clientFiles'
     | 'processChildMember'
-    | 'shellEnvironment'
   > = {},
   externalPackageChildren = false,
 ): HostedWorkspaceToolTurn {
@@ -416,6 +415,20 @@ it('refuses inference when the child dispatch generation is unacknowledged', asy
   ).rejects.toThrow();
   await expect(turn.finish()).rejects.toThrow();
   expect(broker.recordChildDispatch).toHaveBeenCalledTimes(1);
+});
+
+it('gives a child the Shell environment of its Turn', async () => {
+  const shellEnvironment = { PROJECT_ID: 'alpha', REGION: null };
+  const turn = createTurn();
+  Object.assign(turn, { shellEnvironment });
+  await executeAgent(
+    turn,
+    call({ description: 'audit', prompt: 'review', run_in_background: true }),
+  );
+  const { inputRef } = children.record('prompt:call-1')!;
+  expect(
+    decodeChildLaunchEnvelope(await session.resources.read(inputRef)),
+  ).toMatchObject({ shellEnvironment });
 });
 
 it('launches only a named, model-bound package agent on an admitted external workspace', async () => {

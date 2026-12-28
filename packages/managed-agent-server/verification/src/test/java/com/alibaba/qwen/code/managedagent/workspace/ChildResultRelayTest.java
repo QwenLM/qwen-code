@@ -445,10 +445,11 @@ class ChildResultRelayTest {
                         + "\"definitionRevision\":1,"
                         + "\"definitionDigest\":\"" + "a".repeat(64)
                         + "\"},\"script\":\"return args.x + 1;\","
-                        + "\"args\":{\"x\":1}}");
+                        + "\"args\":{\"x\":1},\"shellEnvironment\":{\"PROJECT_ID\":\"alpha\"}}");
         when(sessions.createWorkflowChildSession(TENANT, PARENT, RUN,
                 "workflow/audit", 1L, "a".repeat(64), "return args.x + 1;",
-                Map.of("x", 1))).thenReturn(
+                Map.of("x", 1), new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode()
+                        .put("PROJECT_ID", "alpha"))).thenReturn(
                     new CommandAdmission(CHILD, null, "accepted", false));
         RuntimeBindingRecord binding = privateBinding();
         when(binding.getBindingId()).thenReturn("binding-1");
@@ -504,7 +505,7 @@ class ChildResultRelayTest {
                 anyString(), anyString(), anyString(), Mockito.anyBoolean());
         verify(sessions, never()).createWorkflowChildSession(anyString(),
                 anyString(), anyString(), anyString(), anyLong(), anyString(),
-                anyString(), any());
+                anyString(), any(), any());
     }
 
     @Test

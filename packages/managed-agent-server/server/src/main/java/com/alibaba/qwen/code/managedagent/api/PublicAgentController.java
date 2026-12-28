@@ -131,7 +131,8 @@ public class PublicAgentController {
             throw new ManagedAgentException(400, "invalid_tool_profile",
                     "A requested tool profile requires a bound Workspace.");
         }
-        if (selection == null && request.environment() != null) {
+        if (selection == null && request.environment() != null
+                && !(request.environment().isObject() && request.environment().isEmpty())) {
             throw new ManagedAgentException(400, "unsupported_feature",
                     "Shell environment variables require a bound Workspace.");
         }

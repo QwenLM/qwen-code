@@ -12,10 +12,13 @@ import {
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { assertManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 
+/** An empty object is the same as no value. */
 export function parseHostedShellEnvironment(
   value: unknown,
 ): ManagedShellEnvironment | undefined {
-  return value === undefined ? undefined : parseManagedShellEnvironment(value);
+  if (value === undefined) return undefined;
+  const environment = parseManagedShellEnvironment(value);
+  return Object.keys(environment).length ? environment : undefined;
 }
 
 /**

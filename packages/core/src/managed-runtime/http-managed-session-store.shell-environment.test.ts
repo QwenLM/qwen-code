@@ -24,7 +24,11 @@ function jsonResponse(body: unknown): Response {
   });
 }
 
-async function openStores(shellEnvironment: boolean, answer?: unknown) {
+async function openStores(
+  shellEnvironment: boolean,
+  answer?: unknown,
+  renewed = shellEnvironment,
+) {
   const queries: unknown[] = [];
   const stores = createHttpManagedSessionStores({
     baseUrl: 'http://127.0.0.1:8080',
@@ -40,7 +44,9 @@ async function openStores(shellEnvironment: boolean, answer?: unknown) {
           committedSequence: 0,
           lastCommitDigest: null,
           activationEpoch: 0,
-          shellEnvironment,
+          shellEnvironment: String(input).endsWith('/writers:renew')
+            ? renewed
+            : shellEnvironment,
         });
       queries.push(JSON.parse(String(init?.body)));
       return jsonResponse(answer);
@@ -82,6 +88,19 @@ describe('HTTP Managed Session store Shell environment', () => {
       await expect(stores.shellEnvironment('loop:1')).rejects.toThrow(
         'refused name',
       );
+    } finally {
+      await stores.stopLocal();
+    }
+  });
+
+  it('follows the offer of the latest writer grant', async () => {
+    const { stores, queries } = await openStores(false, null, true);
+    try {
+      await stores.shellEnvironment('loop:1');
+      expect(queries).toHaveLength(0);
+      await stores.assertWritable();
+      await stores.shellEnvironment('loop:1');
+      expect(queries).toHaveLength(1);
     } finally {
       await stores.stopLocal();
     }

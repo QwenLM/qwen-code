@@ -2472,6 +2472,16 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 }
             }
         }
+        if (!supportsShellEnvironment() && session.workspace() != null) {
+            if (activeTurn == null && !attachmentsRefusable) {
+                activeTurn = activeTurn(session);
+            }
+            var frozen = activeTurn == null ? null : sessions.findTurnSelection(session.tenantId(),
+                    session.sessionId(), activeTurn.promptId());
+            if (frozen != null && frozen.shellEnvironment() != null) {
+                throw new IllegalStateException("Hosted Shell environment is unavailable");
+            }
+        }
         if (!WorkspaceToolProfiles.supportsApprovalSelection(session)) {
             return;
         }

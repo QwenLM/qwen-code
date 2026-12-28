@@ -270,8 +270,14 @@ describe.skipIf(process.platform === 'win32')(
             [managed, { shellEnvironment: false }],
             [input(), { shellEnvironment: true }],
             [input({ PATH: '/tmp' }), { shellEnvironment: true }],
-          ] as const)
-            expect((await execute(value, marker)).status).toBe(400);
+          ] as const) {
+            const refused = await execute(value, marker);
+            expect(refused.status).toBe(400);
+            // Tells the Broker that this Worker knows the marker.
+            expect(
+              refused.headers.get('x-qwen-managed-shell-environment'),
+            ).toBe('1');
+          }
           // Without a capture publisher the v3 route refuses only after it has
           // admitted the request.
           const admitted = version === 3 ? 409 : 200;

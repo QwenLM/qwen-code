@@ -67,9 +67,16 @@ accepted. The server refuses to start when a name is not acceptable:
 - it must not control a loader or an interpreter: `LD_*`, `DYLD_*`,
   `BASH_ENV`, `NODE_OPTIONS`, `PYTHONPATH`, `JAVA_TOOL_OPTIONS`, `GIT_*`,
   `NPM_CONFIG_*` and similar;
-- it must not look like a credential: names ending in `TOKEN`, `SECRET`,
-  `PASSWORD`, `API_KEY`, `ACCESS_KEY` and the other suffixes that the extension
-  pass-through already refuses.
+- it must not change which TLS peers a program trusts:
+  `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`,
+  `REQUESTS_CA_BUNDLE` and similar;
+- it must not look like a credential: `TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`,
+  `ACCESS_KEY` and the other names that the extension pass-through already
+  refuses, alone or after a `_`.
+
+Proxy variables such as `HTTP_PROXY` are accepted, because a host may need a
+proxy for each customer. An operator who lists one lets the host choose where
+the traffic of its commands goes.
 
 The Worker applies the same rule again to every name it receives. Java and
 TypeScript test their implementations against one shared fixture file, so the
@@ -191,10 +198,12 @@ Two kinds of Turns have no such request:
   the same input ID gets the stored answer, so a recovered wake Turn keeps its
   values. The Harness asks only when its writer grant says that the feature is
   on.
-- **Child agents** take the values of the parent Turn that launched them. The
-  Harness writes them into the launch record, and the server copies them to the
-  new child Session. A later change in the parent does not reach a running
-  child.
+- **Child agents and workflow children** take the values of the parent Turn that
+  launched them. The Harness writes them into the launch record, and the server
+  copies them to the new child Session. A later change in the parent does not
+  reach a running child. A message to a completed child starts a new child run;
+  that is a launch too, so it takes the values of the Turn that sends the
+  message.
 
 ### 5. Delivery to the Shell child
 
@@ -214,8 +223,15 @@ applies it for foreground, PTY, background, monitor and extension children.
 
 | Old part | What happens                                                                                                                                                                                                                         |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Harness  | It does not advertise `shell-environment/1`. The server refuses the setting, and does not hand a Session that uses it to this Harness.                                                                                               |
+| Harness  | It does not advertise `shell-environment/1`. The server refuses the setting, and does not hand a Session with values, or with an active Turn that has values, to this Harness.                                                       |
 | Worker   | The Broker adds `shellEnvironment: true` next to the input. The request format is closed, so an old Worker answers 400 before it starts anything. The Broker settles the call as `not_started` with `shell_environment_unsupported`. |
+
+A Worker that knows the marker sends the header
+`X-Qwen-Managed-Shell-Environment` with each answer to a tool request. Its own
+400 answers therefore keep their reason; only a 400 without the header means
+"unsupported". On the measured protocol the Broker adds the result digest that
+an old Worker did not send, because a measured result cannot be acknowledged
+without it.
 
 An old Worker also refuses a `!{…}` step that has the field, because it accepts
 only `command` and `timeout` there.
@@ -261,6 +277,9 @@ output. This is why the feature is not for secrets.
   feature can be turned off by emptying the setting instead.
 - With the setting enabled, each Turn admission adds one read, and one update
   when values exist. Each wake Turn adds one request and one receipt.
+- A wake Turn that started while the setting was empty, and is recovered after
+  an operator filled it, takes the Session's values from then on. The Harness
+  did not ask for values while the feature was off, so no answer was stored.
 - An external Worker must be upgraded before the setting is enabled. Until then
   Shell calls of Sessions with values fail as `not_started`; other Sessions are
   not affected.
@@ -269,14 +288,17 @@ output. This is why the feature is not for secrets.
 
 - Shared fixture for accepted and refused names in Java and TypeScript.
 - Java: create, read, replace, clear, conflict, replay, role checks, freezing at
-  admission, a changed allowlist, wake receipt, child inheritance, preview
-  without the field, `not_started` for an old Worker.
-- Harness: parsing, replay with a different map, recovery, wake Turns, child
-  launch record, refusal of a model-supplied field, classifier input.
+  admission, a changed allowlist, wake receipt, inheritance by child agents and
+  workflow children, preview without the field, `not_started` for an old Worker,
+  the reason of a newer Worker's refusal.
+- Harness: parsing, replay with a different map, recovery, wake Turns, launch
+  records of child agents, continuations and workflows, refusal of a
+  model-supplied field, classifier input.
 - Worker with real child processes: foreground, PTY, background, monitor and
   extension Shell; removal of a variable that the Worker has; two Sessions at
   the same time; unchanged `process.env`.
-- The complete scenario of the issue through the server, Harness and Worker.
+- The complete scenario of the issue through the server, Harness and Worker,
+  with a Turn that another Harness takes over while it waits for approval.
 
 ## Acceptance criteria
 

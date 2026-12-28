@@ -13,17 +13,20 @@ import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionResourceObjects;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcShellEnvironmentStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedNativeJournalSnapshots;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Message;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -32,6 +35,8 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -52,6 +57,7 @@ class ManagedSessionStoreControllerTest {
     private final JdbcManagedSessionStore store = mock(JdbcManagedSessionStore.class);
     private final JdbcManagedUserMessageStore userMessages = mock(JdbcManagedUserMessageStore.class);
     private final JdbcSessionResourceObjects resourceObjects = mock(JdbcSessionResourceObjects.class);
+    private final JdbcShellEnvironmentStore shellEnvironments = mock(JdbcShellEnvironmentStore.class);
     private final ManagedSessionStoreController controller = new ManagedSessionStoreController(
             store, userMessages,
             mock(ManagedNativeJournalSnapshots.class), resourceObjects);
@@ -120,6 +126,38 @@ class ManagedSessionStoreControllerTest {
             assertThat(advertised.sessionResourceObjects()).isTrue();
         }
         assertThat(grant.sessionResourceObjects()).isFalse();
+
+        ReflectionTestUtils.setField(controller, "shellEnvironments", shellEnvironments);
+        assertThat(controller.renew(tenant, "session", "token", null, new HttpHeaders()).shellEnvironment()).isFalse();
+        when(shellEnvironments.enabled()).thenReturn(true);
+        assertThat(controller.renew(tenant, "session", "token", null, new HttpHeaders()).shellEnvironment()).isTrue();
+    }
+
+    @Test
+    void theShellEnvironmentOfAWakeNeedsTheCurrentWriter() throws Exception {
+        ReflectionTestUtils.setField(controller, "shellEnvironments", shellEnvironments);
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(controller)
+                .setCustomArgumentResolvers(new TenantContextArgumentResolver()).build();
+        Function<String, MockHttpServletRequestBuilder> query = content ->
+                post("/internal/managed-session-store/v1/sessions/session/shell-environment:query")
+                        .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("tenant", "actor"))
+                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, "token")
+                        .contentType(MediaType.APPLICATION_JSON).content(content);
+        String body = "{\"workspaceId\":\"ws\",\"writerId\":\"writer\",\"writerGeneration\":3,\"inputId\":\"loop:1\"}";
+        when(shellEnvironments.bindWake(eq("tenant"), eq("session"), eq("loop:1"), any())).thenAnswer(call -> {
+            call.<Runnable>getArgument(3).run();
+            return Map.of("PROJECT_ID", "alpha");
+        });
+        mvc.perform(query.apply(body)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.PROJECT_ID").value("alpha"));
+        var owner = ArgumentCaptor.forClass(AuthorizeLifecycleRequest.class);
+        verify(store).authorizeOrdinary(eq("tenant"), eq("session"), eq("token"), owner.capture());
+        assertThat(owner.getValue().writerId()).isEqualTo("writer");
+        assertThat(owner.getValue().writerGeneration()).isEqualTo(3);
+
+        for (String invalid : List.of(body.replace("loop:1", ""), body.replace(":3", ":0"))) {
+            mvc.perform(query.apply(invalid)).andExpect(status().isBadRequest());
+        }
     }
 
     @Test

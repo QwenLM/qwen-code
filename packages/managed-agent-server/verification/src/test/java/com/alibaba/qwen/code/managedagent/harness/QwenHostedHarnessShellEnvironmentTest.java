@@ -8,8 +8,12 @@ import com.alibaba.qwen.code.daemon.SubmitHarnessTurn;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSelection;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -48,6 +52,23 @@ class QwenHostedHarnessShellEnvironmentTest {
         when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(sessionRecord(true)));
         when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(sessionRecord(true));
         assertThat(older.serves(TENANT, SESSION_ID, null)).isFalse();
+
+        // The values of one Turn count too: the Session itself never had any.
+        when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(new SessionRecord(TENANT, SESSION_ID, "qwen-code",
+                null, null, "ACTIVE", null, null, 0, 0, 0, 0, 0, null, 0, new ContextBinding(TENANT, "workspace", 1,
+                        "storage", ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1), "default", null));
+        var turn = mock(TurnRecord.class);
+        when(turn.promptId()).thenReturn(PROMPT_ID);
+        when(turn.input()).thenReturn(CONTENT);
+        var active = mock(TurnSummary.class);
+        when(active.turnId()).thenReturn("turn-1");
+        when(sessions.findActiveTurns(TENANT, List.of(SESSION_ID))).thenReturn(Map.of(SESSION_ID, active));
+        when(sessions.findTurn(TENANT, SESSION_ID, "turn-1")).thenReturn(Optional.of(turn));
+        when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID))
+                .thenReturn(new TurnSelection(null, Map.of("PROJECT_ID", "alpha")));
+        assertThat(older.serves(TENANT, SESSION_ID, null)).isFalse();
+        when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID)).thenReturn(new TurnSelection(null, null));
+        assertThat(older.serves(TENANT, SESSION_ID, null)).isTrue();
     }
 
     @Test

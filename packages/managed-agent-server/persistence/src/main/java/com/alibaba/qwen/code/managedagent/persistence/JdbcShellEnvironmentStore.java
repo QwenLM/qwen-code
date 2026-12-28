@@ -122,20 +122,18 @@ public class JdbcShellEnvironmentStore implements ShellEnvironmentStore {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Map<String, String> bindWake(String tenantId, String sessionId, String inputId, Runnable authorize) {
         authorize.run();
+        String key = ManagedSchemaKeys.key(BIND_WAKE, inputId);
         ManagedReceipts.Receipt bound = ManagedReceipts.find(jdbc, NAMESPACE, tenantId, ReceiptScope.SESSION, sessionId,
-                BIND_WAKE + ":" + inputId, false);
+                key, false);
         if (bound != null) {
             return bound.resultJson() == null ? null : read(json, bound.resultJson(), VALUES);
         }
-        if (!enabled()) {
-            return null;
-        }
         Row session = row(tenantId, sessionId, true);
         Map<String, String> effective = session.hasShell() ? effective(session.values(), null) : null;
-        ManagedReceipts.insert(jdbc, NAMESPACE, tenantId, ReceiptScope.SESSION, sessionId, BIND_WAKE + ":" + inputId,
-                "", BIND_WAKE, null, sessionId, null, "COMPLETED", session.status(), true, clock.millis());
+        ManagedReceipts.insert(jdbc, NAMESPACE, tenantId, ReceiptScope.SESSION, sessionId, key, "", BIND_WAKE,
+                null, sessionId, null, "COMPLETED", session.status(), true, clock.millis());
         if (effective != null) {
-            saveResult(ReceiptScope.SESSION, tenantId, sessionId, BIND_WAKE + ":" + inputId, write(effective));
+            saveResult(ReceiptScope.SESSION, tenantId, sessionId, key, write(effective));
         }
         return effective;
     }

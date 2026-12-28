@@ -32,7 +32,10 @@ import {
   type ManagedToolReference,
   type ToolResultAcknowledgement,
 } from './managed-runtime-tool-executor.js';
-import { admitsShellEnvironmentMarker } from './managed-runtime-tool-routes.js';
+import {
+  admitsShellEnvironmentMarker,
+  advertiseShellEnvironment,
+} from './managed-runtime-tool-routes.js';
 
 function closed(
   value: unknown,
@@ -212,6 +215,7 @@ export function registerManagedRuntimeToolV3Routes(
   app.post(
     routes['execute'].path,
     managedRuntimeNoStore,
+    advertiseShellEnvironment,
     authorizeManagedRuntime(identity),
     managedRuntimeJsonBody(routes['execute'].requestBodyLimitBytes),
     async (req: Request, res: Response) => {

@@ -23,6 +23,8 @@ public final class ManagedShellEnvironment {
     public static final String FIELD = "managedEnvironment";
     /** The Worker request field that says the input carries an environment. */
     public static final String REQUEST_MARKER = "shellEnvironment";
+    /** A Worker that knows the field sends this header with each answer to a tool request. */
+    public static final String WORKER_HEADER = "X-Qwen-Managed-Shell-Environment";
     public static final String UNSUPPORTED_BY_WORKER = "shell_environment_unsupported";
     public static final int MAX_KEYS = 32;
     private static final int MAX_KEY_LENGTH = 128;
@@ -37,12 +39,18 @@ public final class ManagedShellEnvironment {
     private static final Set<String> RESERVED = Set.of(
             // Owned by the shell or the runtime.
             "PATH", "HOME", "USERPROFILE", "SHELL", "USER", "LOGNAME", "PWD", "OLDPWD", "TMPDIR", "TMP", "TEMP",
-            "TERM", "PAGER", "ENV", "IFS", "CDPATH", "SHELLOPTS", "BASHOPTS", "PS1", "PS2", "PS4", "PROMPT_COMMAND",
-            "ZDOTDIR", "TRACEPARENT", "TRACESTATE", "CLAUDE_PLUGIN_ROOT", "EXTENSIONPATH",
-            // Load code into, or redirect, a program that the child starts.
-            "NODE_OPTIONS", "NODE_PATH", "NODE_REPL_EXTERNAL_MODULE", "BUN_OPTIONS", "OPENSSL_CONF", "GCONV_PATH",
+            "TERM", "PAGER", "ENV", "IFS", "CDPATH", "SHELLOPTS", "BASHOPTS", "PS0", "PS1", "PS2", "PS4",
+            "PROMPT_COMMAND", "ZDOTDIR", "TRACEPARENT", "TRACESTATE", "CLAUDE_PLUGIN_ROOT", "EXTENSIONPATH",
+            // Not an ordinary property in the Worker: assigning it would lose the value.
+            "__PROTO__",
+            // Load code into a program that the child starts, or change what it trusts.
+            "NODE_OPTIONS", "NODE_PATH", "NODE_REPL_EXTERNAL_MODULE", "NODE_EXTRA_CA_CERTS",
+            "NODE_TLS_REJECT_UNAUTHORIZED", "ELECTRON_RUN_AS_NODE", "BUN_OPTIONS", "OPENSSL_CONF", "OPENSSL_ENGINES",
+            "OPENSSL_MODULES", "SSL_CERT_DIR", "SSL_CERT_FILE", "SSLKEYLOGFILE", "CURL_CA_BUNDLE",
+            "REQUESTS_CA_BUNDLE", "GCONV_PATH", "GLIBC_TUNABLES", "LOCPATH", "LESSOPEN", "LESSCLOSE", "SSH_ASKPASS",
             "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONDONTWRITEBYTECODE", "PERL5LIB", "PERL5OPT",
-            "RUBYLIB", "RUBYOPT", "CLASSPATH", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS");
+            "RUBYLIB", "RUBYOPT", "GEM_HOME", "GEM_PATH", "LUA_INIT", "LUA_PATH", "LUA_CPATH", "CLASSPATH",
+            "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS");
 
     private ManagedShellEnvironment() { }
 

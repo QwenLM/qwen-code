@@ -31,7 +31,10 @@ import {
   ManagedToolInvalidError,
   ManagedToolUnavailableError,
 } from './managed-runtime-tool-executor.js';
-import { admitsShellEnvironmentMarker } from './managed-runtime-tool-routes.js';
+import {
+  admitsShellEnvironmentMarker,
+  advertiseShellEnvironment,
+} from './managed-runtime-tool-routes.js';
 import { MANAGED_RUNTIME_TOOL_V4_ROUTES } from './managed-runtime-route-definitions.js';
 export { MANAGED_RUNTIME_TOOL_V4_ROUTES };
 
@@ -86,6 +89,7 @@ export function registerManagedRuntimeToolV4Routes(
     app.post(
       route.path,
       managedRuntimeNoStore,
+      advertiseShellEnvironment,
       authorizeManagedRuntime(identity),
       nameManagedRuntimeIncarnation(identity),
       managedRuntimeJsonBody(route.requestBodyLimitBytes),

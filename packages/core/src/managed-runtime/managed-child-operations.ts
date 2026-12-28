@@ -374,6 +374,7 @@ export interface WorkflowLaunchEnvelope {
   readonly script: string;
   /** The structured value bound to the script's `args` global; null when absent. */
   readonly args: unknown;
+  readonly shellEnvironment?: ManagedShellEnvironment;
 }
 
 /**
@@ -498,6 +499,7 @@ export function encodeWorkflowLaunchEnvelope(
         definition: envelope.definition,
         script: envelope.script,
         args: envelope.args ?? null,
+        shellEnvironment: envelope.shellEnvironment,
       },
       // JSON.stringify silently DROPS function- and symbol-valued members
       // and rewrites a non-finite number as null instead of throwing;
@@ -560,7 +562,9 @@ export function decodeWorkflowLaunchEnvelope(
     );
   }
   const record = value as Record<string, unknown>;
-  const keys = Object.keys(record).sort();
+  const keys = Object.keys(record)
+    .filter((key) => key !== 'shellEnvironment')
+    .sort();
   if (keys.join(',') !== 'args,definition,script') {
     throw new ManagedSessionRecordError(
       'Workflow launch envelope must have exactly definition, script and args.',
@@ -581,6 +585,13 @@ export function decodeWorkflowLaunchEnvelope(
     definition,
     script: record['script'],
     args: record['args'] as unknown,
+    ...(record['shellEnvironment'] === undefined
+      ? {}
+      : {
+          shellEnvironment: parseManagedShellEnvironment(
+            record['shellEnvironment'],
+          ),
+        }),
   });
 }
 

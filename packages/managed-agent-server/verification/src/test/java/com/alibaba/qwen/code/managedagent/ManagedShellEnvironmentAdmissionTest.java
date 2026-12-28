@@ -145,11 +145,19 @@ class ManagedShellEnvironmentAdmissionTest {
         when(harness.supportsShellEnvironment()).thenReturn(true);
         host = host();
         assertCode(() -> replace(session, "off", 2, "{}"), "unsupported_feature");
+        host = host("PROJECT_ID");
+        jdbc.update("UPDATE ma_session SET tool_profile='hosted-workspace-files/1' WHERE tenant_id=?", tenant);
+        assertCode(() -> replace(session, "no-shell", 2, "{}"), "unsupported_feature");
+        jdbc.update("UPDATE ma_session SET tool_profile='hosted-workspace-shell/1', status='CLOSED' WHERE tenant_id=?",
+                tenant);
+        assertCode(() -> replace(session, "closed", 2, "{}"), "session_not_active");
     }
 
     @Test
     void refusedValuesAreNamedButNeverRepeated() {
-        String session = create("create", values("alpha", "rg1")).sessionId();
+        var created = create("create", values("alpha", "rg1"));
+        settle(created);
+        String session = created.sessionId();
         for (String[] refused : new String[][] {
                 {"{\"TENANT_REGION\":\"private\"}", "shell_environment_key_not_allowed"},
                 {"{\"PATH\":\"private\"}", "shell_environment_key_not_allowed"},
@@ -163,28 +171,57 @@ class ManagedShellEnvironmentAdmissionTest {
                     .hasMessageNotContaining("private");
         }
         assertThat(host.api().get(tenant, "actor", session).revision()).isEqualTo(1);
+        Integer turns = turns();
+        assertCode(() -> submit(session, "turn-name", "{\"TENANT_REGION\":\"private\"}"),
+                "shell_environment_key_not_allowed");
+        assertThat(turns()).isEqualTo(turns);
+    }
+
+    @Test
+    void theLimitCountsTheSessionAndTheTurnTogether() {
+        String[] names = java.util.stream.IntStream.range(0, 9).mapToObj(index -> "K" + index).toArray(String[]::new);
+        host = host(names);
+        String large = "\":\"" + "a".repeat(1000) + "\"";
+        var created = create("large", "{\"" + String.join(large + ",\"", List.of(names).subList(0, 8)) + large + "}");
+        settle(created);
+        Integer turns = turns();
+        assertCode(() -> submit(created.sessionId(), "too-large", "{\"K8" + large + "}"), "invalid_shell_environment");
+        assertThat(turns()).isEqualTo(turns);
     }
 
     @Test
     void aWakeTurnKeepsItsFirstAnswer() {
         String session = create("create", values("alpha", "rg1")).sessionId();
         var authorized = new AtomicInteger();
-        assertThat(host.environments().bindWake(tenant, session, "wake-1", authorized::incrementAndGet))
-                .containsEntry("PROJECT_ID", "alpha");
+        assertThat(wake(session, "wake-1", authorized::incrementAndGet)).containsEntry("PROJECT_ID", "alpha");
         replace(session, "switch", 1, "{\"PROJECT_ID\":\"beta\"}");
-        assertThat(host.environments().bindWake(tenant, session, "wake-1", authorized::incrementAndGet))
+        assertThat(wake(session, "wake-1", authorized::incrementAndGet))
                 .containsEntry("PROJECT_ID", "alpha").containsEntry("RESOURCE_GROUP_ID", "rg1");
-        assertThat(host.environments().bindWake(tenant, session, "wake-2", authorized::incrementAndGet))
+        // The longest input id that the route accepts.
+        String longest = "w".repeat(256);
+        assertThat(wake(session, longest, authorized::incrementAndGet))
                 .containsEntry("PROJECT_ID", "beta").containsEntry("RESOURCE_GROUP_ID", null);
         assertThat(authorized).hasValue(3);
-        assertThatThrownBy(() -> host.environments().bindWake(tenant, session, "wake-1", () -> {
+        assertThatThrownBy(() -> wake(session, "wake-1", () -> {
             throw new ManagedAgentException(409, "managed_session_writer_conflict", "stale");
         })).isInstanceOf(ManagedAgentException.class);
 
         String plain = create("plain", null).sessionId();
-        assertThat(host.environments().bindWake(tenant, plain, "wake", authorized::incrementAndGet)).isNull();
+        assertThat(wake(plain, "wake", authorized::incrementAndGet)).isNull();
+        host = host();
+        assertThat(wake(session, "off", authorized::incrementAndGet)).isNull();
+        host = host("PROJECT_ID", "RESOURCE_GROUP_ID");
         replace(plain, "late", 0, "{\"PROJECT_ID\":\"beta\"}");
-        assertThat(host.environments().bindWake(tenant, plain, "wake", authorized::incrementAndGet)).isNull();
+        assertThat(wake(plain, "wake", authorized::incrementAndGet)).isNull();
+        assertThat(wake(session, "off", authorized::incrementAndGet)).isNull();
+    }
+
+    private java.util.Map<String, String> wake(String session, String inputId, Runnable authorize) {
+        return in(() -> host.environments().bindWake(tenant, session, inputId, authorize));
+    }
+
+    private Integer turns() {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id=?", Integer.class, tenant);
     }
 
     @Test
@@ -201,6 +238,18 @@ class ManagedShellEnvironmentAdmissionTest {
         assertCode(() -> replace(child.sessionId(), "child", 1, "{}"), "unsupported_feature");
         assertThat(environment(in(() -> host.service().createChildSession(tenant, parent, "run-2", "audit", "review",
                 false)))).isNull();
+        assertThat(frozen(in(() -> host.service().createWorkflowChildSession(tenant, parent, "run-3", "workflow/audit",
+                1, "a".repeat(64), "return 1;", null, launched)))).isEqualTo("alpha/unset");
+        // What the operator no longer allows is not handed on.
+        JsonNode wider = json("{\"PROJECT_ID\":\"alpha\",\"TENANT_REGION\":\"eu\"}");
+        CommandAdmission narrowed = in(() -> host.service().createChildSession(tenant, parent, "run-4", "audit",
+                "review", false, null, wider));
+        assertThat(host.api().get(tenant, "actor", narrowed.sessionId()).values()).containsOnlyKeys("PROJECT_ID");
+        host = host();
+        CommandAdmission disabled = in(() -> host.service().createChildSession(tenant, parent, "run-5", "audit",
+                "review", false, null, launched));
+        assertThat(environment(disabled)).isNull();
+        assertThat(host.store().requireSession(tenant, disabled.sessionId()).shellEnvironment()).isFalse();
     }
 
     private CommandAdmission create(String key, String environment) {

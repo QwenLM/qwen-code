@@ -24,7 +24,10 @@ import {
   ManagedMcpToolUnknownError,
   type ManagedToolReference,
 } from './managed-runtime-tool-executor.js';
-import { MANAGED_SHELL_ENVIRONMENT_FIELD } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js';
+import {
+  MANAGED_SHELL_ENVIRONMENT_FIELD,
+  MANAGED_SHELL_ENVIRONMENT_HEADER,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js';
 import { CONFINEMENT_DENIED } from './managed-private-root.js';
 import { ManagedMcpError } from './managed-mcp-control.js';
 import { MANAGED_RUNTIME_FENCE_ROUTE } from './managed-runtime-route-definitions.js';
@@ -103,6 +106,16 @@ export function admitsShellEnvironmentMarker(
   );
 }
 
+/** Tells the Broker that a refusal by this Worker is not about the marker. */
+export const advertiseShellEnvironment: express.RequestHandler = (
+  _req,
+  res,
+  next,
+) => {
+  res.setHeader(MANAGED_SHELL_ENVIRONMENT_HEADER, '1');
+  next();
+};
+
 function invalid(res: express.Response): void {
   res.status(400).json({
     code: 'managed_runtime_attestation_invalid',
@@ -126,6 +139,7 @@ export function registerManagedRuntimeToolRoutes(
   app.post(
     routes.get('execute')!.path,
     managedRuntimeNoStore,
+    advertiseShellEnvironment,
     authorizeManagedRuntime(identity),
     nameManagedRuntimeIncarnation(identity),
     managedRuntimeJsonBody(routes.get('execute')!.requestBodyLimitBytes),

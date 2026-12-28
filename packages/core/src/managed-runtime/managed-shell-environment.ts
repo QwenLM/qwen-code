@@ -20,6 +20,10 @@ export const MANAGED_SHELL_ENVIRONMENT_FIELD = 'managedEnvironment';
 
 export const MANAGED_SHELL_ENVIRONMENT_FEATURE = 'shell-environment/1';
 
+/** A Worker that knows the field says so on each answer to a tool request. */
+export const MANAGED_SHELL_ENVIRONMENT_HEADER =
+  'X-Qwen-Managed-Shell-Environment';
+
 export const MANAGED_SHELL_ENVIRONMENT_LIMITS = Object.freeze({
   maxKeys: 32,
   maxKeyLength: 128,
@@ -56,6 +60,7 @@ const RESERVED_KEYS = new Set([
   'CDPATH',
   'SHELLOPTS',
   'BASHOPTS',
+  'PS0',
   'PS1',
   'PS2',
   'PS4',
@@ -65,13 +70,30 @@ const RESERVED_KEYS = new Set([
   'TRACESTATE',
   'CLAUDE_PLUGIN_ROOT',
   'EXTENSIONPATH',
-  // Load code into, or redirect, a program that the child starts.
+  // Not an ordinary property: assigning it would lose the value.
+  '__PROTO__',
+  // Load code into a program that the child starts, or change what it trusts.
   'NODE_OPTIONS',
   'NODE_PATH',
   'NODE_REPL_EXTERNAL_MODULE',
+  'NODE_EXTRA_CA_CERTS',
+  'NODE_TLS_REJECT_UNAUTHORIZED',
+  'ELECTRON_RUN_AS_NODE',
   'BUN_OPTIONS',
   'OPENSSL_CONF',
+  'OPENSSL_ENGINES',
+  'OPENSSL_MODULES',
+  'SSL_CERT_DIR',
+  'SSL_CERT_FILE',
+  'SSLKEYLOGFILE',
+  'CURL_CA_BUNDLE',
+  'REQUESTS_CA_BUNDLE',
   'GCONV_PATH',
+  'GLIBC_TUNABLES',
+  'LOCPATH',
+  'LESSOPEN',
+  'LESSCLOSE',
+  'SSH_ASKPASS',
   'PYTHONPATH',
   'PYTHONHOME',
   'PYTHONSTARTUP',
@@ -80,6 +102,11 @@ const RESERVED_KEYS = new Set([
   'PERL5OPT',
   'RUBYLIB',
   'RUBYOPT',
+  'GEM_HOME',
+  'GEM_PATH',
+  'LUA_INIT',
+  'LUA_PATH',
+  'LUA_CPATH',
   'CLASSPATH',
   'JAVA_TOOL_OPTIONS',
   'JDK_JAVA_OPTIONS',

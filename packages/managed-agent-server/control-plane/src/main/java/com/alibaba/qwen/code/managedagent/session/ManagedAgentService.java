@@ -1146,7 +1146,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                 description.isBlank() ? prompt : "[" + description + "]\n\n" + prompt)), false);
         return insertChildSession(tenantId, parentSessionId, childRunId,
                 description.isBlank() ? "child agent" : StringUtils.truncate(description, 256), input, isolated, snapshot,
-                environment == null ? null : SessionShellEnvironmentService.parse(environment, true));
+                SessionShellEnvironmentService.optional(environment, true));
     }
 
     /**
@@ -1161,7 +1161,7 @@ public class ManagedAgentService implements UserMessagePolicy {
     public CommandAdmission createWorkflowChildSession(String tenantId,
             String parentSessionId, String childRunId, String definitionId,
             long definitionRevision, String definitionDigest, String script,
-            Object args) {
+            Object args, JsonNode environment) {
         Map<String, Object> block = new LinkedHashMap<>();
         block.put("type", "workflow_launch");
         Map<String, Object> definition = new LinkedHashMap<>();
@@ -1176,17 +1176,11 @@ public class ManagedAgentService implements UserMessagePolicy {
         List<Map<String, Object>> input = List.of(block);
         String title = StringUtils.truncate(Objects.requireNonNull(definitionId), 256);
         return insertChildSession(tenantId, parentSessionId, childRunId,
-                title, input, false);
+                title, input, false, null, SessionShellEnvironmentService.optional(environment, true));
     }
 
     /** The shared child creation: parent admitted, lineage stamped, first
      * turn minted from {@code input}, replay by the derived creation key. */
-    private CommandAdmission insertChildSession(String tenantId,
-            String parentSessionId, String childRunId, String title,
-            List<Map<String, Object>> input, boolean isolated) {
-        return insertChildSession(tenantId, parentSessionId, childRunId, title, input, isolated, null, null);
-    }
-
     private CommandAdmission insertChildSession(String tenantId, String parentSessionId,
             String childRunId, String title, List<Map<String, Object>> input, boolean isolated,
             JsonNode snapshot, Map<String, String> shellEnvironment) {

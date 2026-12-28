@@ -157,6 +157,7 @@ export interface WorkflowLaunchParams {
   readonly definition: DefinitionPin;
   readonly workingDirectory: string;
   readonly executionCallId: string;
+  readonly shellEnvironment?: ManagedShellEnvironment;
 }
 
 const TRUSTED: ManagedSessionActor = { class: 'trusted_entry' };
@@ -757,6 +758,8 @@ export class HostedChildAgentSession {
     /** #13753 I3: the host also serves snapshots, which a continued
      * snapshot run needs likewise. */
     readonly childSnapshots?: boolean;
+    /** What a continuation's Shell children get, as from a first launch. */
+    readonly shellEnvironment?: ManagedShellEnvironment;
   }): Promise<ChildMessageRoute> {
     return this.inWrites(async () => {
       const content = Buffer.from(params.text, 'utf8');
@@ -905,9 +908,9 @@ export class HostedChildAgentSession {
                 ),
             ) + params.text;
       // The bound is the smaller carrier: the continuation's launch
-      // envelope, built from the chain's own description and definition,
-      // which no later state changes — so a running and a completed task
-      // answer the same text alike.
+      // envelope, built from the chain's own description and definition and
+      // the sending Turn's Shell environment, which no later state changes —
+      // so a running and a completed task answer the same text alike.
       const launch = decodeChildLaunchEnvelope(
         await this.store.resources.read(run.inputRef),
       );
@@ -917,6 +920,7 @@ export class HostedChildAgentSession {
           description: launch.description,
           prompt: instruction,
           definition: launch.definition,
+          shellEnvironment: params.shellEnvironment,
         });
       } catch (cause) {
         if (!(cause instanceof ManagedSessionRecordError)) throw cause;
@@ -1335,6 +1339,9 @@ export class HostedChildAgentSession {
       definition: params.definition,
       script: params.script,
       args: params.args ?? null,
+      ...(params.shellEnvironment
+        ? { shellEnvironment: params.shellEnvironment }
+        : {}),
     };
     const { inputRef } = await this.admitLaunch(
       { ...params, workspaceMode: 'shared' as const },

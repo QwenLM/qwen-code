@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent;
 
+import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -54,6 +55,7 @@ class HostedShellEnvironmentProcessIT {
             "printf '%s/%s' \"${PROJECT_ID-unset}\" \"${RESOURCE_GROUP_ID-unset}\"";
     private static final String BACKGROUND = "BACKGROUND";
     private static final String HELD = "HELD";
+    private static final String MOVED = "MOVED";
 
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient http = HttpClient.newHttpClient();
@@ -65,7 +67,8 @@ class HostedShellEnvironmentProcessIT {
     private ServletWebServerApplicationContext spring;
     private HttpServer model;
     private Process harness;
-    private Path harnessLog;
+    private final List<Path> harnessLogs = new ArrayList<>();
+    private IsolatedManagedSchemaMySqlTestDatabase mysqlDatabase;
     private Path child;
     private Path cli;
     private String node;
@@ -84,6 +87,9 @@ class HostedShellEnvironmentProcessIT {
             } finally {
                 if (model != null) {
                     model.stop(0);
+                }
+                if (mysqlDatabase != null) {
+                    mysqlDatabase.close();
                 }
             }
         }
@@ -118,21 +124,30 @@ class HostedShellEnvironmentProcessIT {
         assertThat(output(HELD)).isEqualTo("alpha/rg1");
         assertThat(run(first, "a6", "A6", null)).isEqualTo("beta/unset");
 
+        // A Turn that another Harness takes over after a crash keeps the values it started with.
+        String moved = submit(first, "a9", MOVED, Map.of("RESOURCE_GROUP_ID", "rg5"));
+        JsonNode waiting = await().atMost(Duration.ofSeconds(60)).until(() -> pendingAction(first), found -> found != null);
+        replace(first, "moved", 2, Map.of("PROJECT_ID", "gamma"));
+        stopHarness();
+        startHarness("environment-harness-2");
+        answer(first, waiting);
+        awaitCompleted(first, moved);
+        assertThat(output(MOVED)).isEqualTo("beta/rg5");
+
         // A detached command gets the same values as a foreground one.
         awaitCompleted(first, submit(first, "a7", BACKGROUND, Map.of("RESOURCE_GROUP_ID", "rg4")));
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
                 assertThat(child.resolve("background.txt")).as("%s", modelRequests.getLast().path("messages"))
-                        .hasContent("beta/rg4"));
+                        .hasContent("gamma/rg4"));
 
-        // Cleared values stay away after another Harness process has loaded the idle Session.
-        replace(first, "clear", 2, Map.of());
-        stopHarness();
-        startHarness("environment-harness-2");
+        replace(first, "clear", 3, Map.of());
         assertThat(run(first, "a8", "A8", null)).isEqualTo("unset/unset");
         assertThat(run(second, "b2", "B2", null)).isEqualTo("gamma/rg3");
 
         assertThat(modelRequests.toString()).doesNotContain("managedEnvironment", "shellEnvironment");
-        assertThat(Files.readString(harnessLog)).doesNotContain("gamma");
+        for (Path log : harnessLogs) {
+            assertThat(Files.readString(log)).doesNotContain("gamma");
+        }
     }
 
     private String create(String key, Map<String, String> environment) throws Exception {
@@ -218,7 +233,7 @@ class HostedShellEnvironmentProcessIT {
         for (JsonNode message : messages) {
             if ("user".equals(message.path("role").asText())) {
                 String text = message.path("content").toString();
-                for (String marker : List.of("A1", "A2", "A3", "A4", "A6", "A8", "B1", "B2", BACKGROUND, HELD)) {
+                for (String marker : List.of("A1", "A2", "A3", "A4", "A6", "A8", "B1", "B2", BACKGROUND, HELD, MOVED)) {
                     if (text.contains(marker)) {
                         found = marker;
                     }
@@ -279,20 +294,27 @@ class HostedShellEnvironmentProcessIT {
         model.start();
         modelUrl = "http://127.0.0.1:" + model.getAddress().getPort() + "/v1";
         port = HostedGateTestSupport.reservePort();
+        boolean mysql = System.getProperty("mysql.url") != null;
+        if (mysql) {
+            mysqlDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
+        }
 
         List<String> arguments = new ArrayList<>(List.of(
                 "--server.address=127.0.0.1",
                 "--server.port=" + port,
-                "--spring.datasource.url=jdbc:h2:mem:" + tenant
-                        + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE",
-                "--spring.datasource.driver-class-name=org.h2.Driver",
-                "--spring.datasource.username=sa",
-                "--spring.datasource.password=",
+                "--spring.datasource.url=" + (mysql ? mysqlDatabase.url() : "jdbc:h2:mem:" + tenant
+                        + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE"),
+                "--spring.datasource.driver-class-name=" + (mysql ? "com.mysql.cj.jdbc.Driver" : "org.h2.Driver"),
+                "--spring.datasource.username=" + System.getProperty("mysql.user", "sa"),
+                "--spring.datasource.password=" + System.getProperty("mysql.password", ""),
                 "--qwen.managed-agent.shell-environment-keys=PROJECT_ID,RESOURCE_GROUP_ID",
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + port,
                 "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
+                "--qwen.managed-agent.session-store.writer-lease-duration=8s",
+                "--qwen.managed-agent.dispatch.lease-duration=9s",
+                "--qwen.managed-agent.dispatch.lease-renew-interval=3s",
                 "--qwen.managed-agent.harness.enabled=true",
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
                 "--qwen.managed-agent.harness.workspace-shell-enabled=true",
@@ -346,7 +368,8 @@ class HostedShellEnvironmentProcessIT {
                 "telemetry", Map.of("enabled", false),
                 "modelProviders", Map.of("openai", List.of(Map.of("id", "environment-model",
                         "envKey", "OPENAI_API_KEY", "baseUrl", modelUrl))))));
-        harnessLog = temporary.resolve(instance + ".log");
+        Path harnessLog = temporary.resolve(instance + ".log");
+        harnessLogs.add(harnessLog);
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
                 "serve", "--profile", "hosted-harness", "--http-bridge", "--require-auth", "--no-web",
                 "--workspace", temporary.resolve("decoy").toString(),
@@ -382,11 +405,7 @@ class HostedShellEnvironmentProcessIT {
     private void stopHarness() throws Exception {
         if (harness != null) {
             harness.descendants().forEach(ProcessHandle::destroyForcibly);
-            harness.destroy();
-            if (!harness.waitFor(5, TimeUnit.SECONDS)) {
-                harness.destroyForcibly();
-                harness.waitFor(5, TimeUnit.SECONDS);
-            }
+            harness.destroyForcibly().waitFor(10, TimeUnit.SECONDS);
             harness = null;
         }
     }

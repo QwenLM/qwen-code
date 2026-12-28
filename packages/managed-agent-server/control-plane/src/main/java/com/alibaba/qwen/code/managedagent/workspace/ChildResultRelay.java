@@ -550,6 +550,7 @@ public class ChildResultRelay {
         // row is a child agent by construction, so the default is not a
         // guess — only a present kind selects another envelope.
         String kind = body.path("kind").asText("child_agent");
+        JsonNode environment = envelope.get("shellEnvironment");
         CommandAdmission admission;
         switch (kind) {
             case "workflow" -> {
@@ -564,7 +565,7 @@ public class ChildResultRelay {
                             definition.required("definitionDigest").asText(),
                             envelope.required("script").asText(),
                             args == null || args.isNull() ? null
-                                    : mapper.convertValue(args, Object.class));
+                                    : mapper.convertValue(args, Object.class), environment);
                 } catch (ManagedAgentException refused) {
                     if ("child_parent_unavailable".equals(refused.getCode())) {
                         failCreation(row, refused.getCode(), now);
@@ -598,7 +599,6 @@ public class ChildResultRelay {
                     return;
                 }
                 try {
-                    JsonNode environment = envelope.get("shellEnvironment");
                     admission = environment != null
                             ? sessions.createChildSession(pending.tenantId(), pending.parentSessionId(),
                                     pending.childRunId(), description, prompt, isolated,

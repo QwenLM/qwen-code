@@ -10,6 +10,10 @@ import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
 import type { HostedApprovalWaiters } from './hosted-tool-approval.js';
 import {
+  bindHostedShellEnvironment,
+  parseHostedShellEnvironment,
+} from './hosted-shell-environment.js';
+import {
   calls,
   parts,
   foregroundParts,
@@ -110,6 +114,26 @@ it('sends the environment with a Shell call and hides it from Hooks', async () =
   );
   expect(JSON.stringify(seen)).not.toContain('alpha');
   expect(JSON.stringify(await session.sink.project())).not.toContain('alpha');
+});
+
+it('binds a value to Shell and Monitor inputs only', () => {
+  const input = { command: 'env' };
+  for (const name of ['run_shell_command', 'monitor'])
+    expect(bindHostedShellEnvironment(name, input, environment)).toEqual({
+      ...input,
+      managedEnvironment: environment,
+    });
+  expect(bindHostedShellEnvironment('write_file', input, environment)).toBe(
+    input,
+  );
+  expect(() =>
+    bindHostedShellEnvironment(
+      'write_file',
+      { managedEnvironment: {} },
+      undefined,
+    ),
+  ).toThrow('not a tool argument');
+  expect(parseHostedShellEnvironment({})).toBeUndefined();
 });
 
 it('leaves a call that starts no Shell unchanged', async () => {
