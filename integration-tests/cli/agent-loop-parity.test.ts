@@ -237,6 +237,7 @@ function streamFrames(stdout: string, dir: string): unknown[] {
               subtype: frame['subtype'],
               is_error: frame['is_error'],
               result: frame['result'],
+              error: frame['error'],
               num_turns: frame['num_turns'],
             },
             dir,
@@ -740,6 +741,43 @@ describe('headless agent loop', () => {
     },
     240_000,
   );
+
+  it('uses the operator tool-call cap in bare mode', async () => {
+    const result = await run({
+      name: 'bare mode tool-call cap',
+      prompt: 'Read both files.',
+      args: ['--bare'],
+      requests: 1,
+      settings: { model: { maxToolCallsPerTurn: 0 } },
+      prepare: (rig) => {
+        rig.createFile(
+          '.qwen-home/settings.json',
+          JSON.stringify({ model: { maxToolCallsPerTurn: 1 } }),
+        );
+        rig.createFile('a.txt', 'alpha\n');
+        rig.createFile('b.txt', 'beta\n');
+      },
+      reply: (messages, dir) =>
+        toolResults(messages) === 0
+          ? {
+              toolCalls: [
+                read(join(dir, 'a.txt'), 'call_a'),
+                read(join(dir, 'b.txt'), 'call_b'),
+              ],
+            }
+          : { content: 'Both read.' },
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.frames.filter(isResult)).toMatchObject([
+      {
+        is_error: true,
+        error: {
+          message: expect.stringContaining('`model.maxToolCallsPerTurn` (1)'),
+        },
+      },
+    ]);
+  }, 60_000);
 
   it('ends a stream-json message past --max-session-turns at the limit (#15325)', async () => {
     const scenario: Scenario = {
