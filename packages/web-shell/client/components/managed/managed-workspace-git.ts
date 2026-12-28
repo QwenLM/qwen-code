@@ -35,3 +35,31 @@ export type Result =
   | { operation: 'diff'; data: Public<DaemonWorkspaceGitDiff> }
   | { operation: 'diffFile'; data: Public<DaemonWorkspaceGitDiffHunks> }
   | { operation: 'log'; data: Public<DaemonGitLog> };
+
+export interface WorkspaceGitHubCredentialStatus {
+  workspaceId: string;
+  configured: boolean;
+  source: 'workspace' | 'channel' | 'local_gh' | 'none';
+  host?: string | null;
+  localGhFallbackEnabled: boolean;
+}
+
+export interface WorkspaceGitReadClient {
+  readWorkspaceGit(
+    request: Locator & Query,
+    signal?: AbortSignal,
+  ): Promise<Result>;
+  getWorkspaceGitHubCredentialStatus(
+    workspaceId: string,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitHubCredentialStatus>;
+  setWorkspaceGitHubCredential(
+    request: {
+      workspaceId: string;
+      token?: string;
+      host?: string;
+      clear?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<WorkspaceGitHubCredentialStatus>;
+}

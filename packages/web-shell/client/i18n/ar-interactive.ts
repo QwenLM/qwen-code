@@ -1858,6 +1858,49 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'scheduledTasks.lastFired': (v) => `آخر تشغيل: ${v?.['when'] ?? ''}`,
   'scheduledTasks.lastChecked': (v) => `آخر فحص: ${v?.['when'] ?? ''}`,
   'scheduledTasks.runNow': 'تشغيل الآن',
+  'scheduledTasks.list.search':
+    'الاسم أو الطلب أو مساحة العمل أو رقم طلب السحب',
+  'scheduledTasks.list.filters': 'عوامل التصفية',
+  'scheduledTasks.list.clear': 'مسح عوامل التصفية',
+  'scheduledTasks.list.empty': 'لا توجد مهام مطابقة',
+  'scheduledTasks.list.all': 'الكل',
+  'scheduledTasks.list.enabled': 'مفعّلة',
+  'scheduledTasks.list.paused': 'متوقفة مؤقتًا',
+  'scheduledTasks.list.attention': 'تحتاج إلى انتباه',
+  'scheduledTasks.list.mode': 'وضع الجلسة',
+  'scheduledTasks.list.feature': 'الميزة',
+  'scheduledTasks.list.gate': 'البوابة',
+  'scheduledTasks.list.webhook': 'Webhook',
+  'scheduledTasks.list.watch': 'مراقبة طلبات السحب',
+  'scheduledTasks.list.created': 'الأحدث أولًا',
+  'scheduledTasks.list.next': 'التشغيل التالي',
+  'scheduledTasks.list.recent': 'آخر تشغيل',
+  'scheduledTasks.list.first': 'ما يحتاج إلى انتباه أولًا',
+  'scheduledTasks.more': 'المزيد من إجراءات المهمة',
+  'scheduledTasks.triggered': 'تم التفعيل',
+  'scheduledTasks.noTrigger': 'لا يوجد سجل تفعيل',
+  'scheduledTasks.dispatchFailed': 'فشل الإرسال · لا توجد جلسة',
+  'scheduledTasks.fallback': 'تم الرجوع إلى جلسة المهمة',
+  'scheduledTasks.quiet': 'البوابة صامتة · لم تُرسل المطالبة',
+  'scheduledTasks.delivered': 'تم التسليم عبر البوابة',
+  'scheduledTasks.runDiag.withheld': 'تم التخطي. راجع الشروط المسبقة.',
+  'scheduledTasks.runDiag.gateFailed': 'فشلت البوابة. تحقق من الأمر وتبعياته.',
+  'scheduledTasks.runDiag.gateBlocked':
+    'حُظرت البوابة. تحقق من الثقة بمساحة العمل وأذونات الأمر.',
+  'scheduledTasks.summary': 'ملخص الإعدادات',
+  'scheduledTasks.advanced': 'إعدادات متقدمة',
+  'scheduledTasks.sessionModel': 'استخدام نموذج الجلسة',
+  'scheduledTasks.oneShotSchedule': (v) =>
+    `تعمل مرة واحدة عند التطابق التالي (${v?.['schedule']})`,
+  'scheduledTasks.previousCheck': (v) => `الفحص السابق · ${v?.['result']}`,
+  'scheduledTasks.confirmOneShot': (v) =>
+    `هل تريد تشغيل «${v?.['name']}» الآن؟ هذه هي المرة الوحيدة للتشغيل، ولن تعمل المهمة في موعدها المحدد.`,
+  'scheduledTasks.nextRunLocal': (v) =>
+    `التشغيل التالي: ${v?.['when']} (بالتوقيت المحلي للمتصفح)`,
+  'scheduledTasks.dailyTriggers': (v) =>
+    `عدد مرات التفعيل المجدولة في اليوم (24 ساعة): ${v?.['count']}.`,
+  'scheduledTasks.gateTip':
+    'يمكن لأمر البوابة تخطي التشغيل عند عدم وجود تغييرات.',
   'scheduledTasks.enable': 'تفعيل',
   'scheduledTasks.disable': 'تعطيل',
   'scheduledTasks.delete': 'حذف',
@@ -1896,16 +1939,14 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'scheduledTasks.runKind.manual': 'يدوي',
   'scheduledTasks.runKind.withheld': 'تم تخطيه',
   'scheduledTasks.runKind.sessionDispatchFailed':
-    'فشلت الجلسة الجديدة، لم يعمل شيء',
+    'تعذر إنشاء جلسة جديدة ولم يُرسل الطلب. تحقق من النموذج والمجموعة قبل إعادة المحاولة.',
   'scheduledTasks.runKind.sessionDispatchFallback':
-    'فشلت الجلسة الجديدة، وتم التشغيل في جلسة المهمة',
+    'تعذر إنشاء جلسة جديدة فاستُخدمت جلسة المهمة. راجعها قبل إعادة المحاولة.',
   'scheduledTasks.openRunSession': 'فتح جلسة التشغيل هذه',
   'scheduledTasks.error.runFailed': 'فشل تسجيل عملية التشغيل',
   'scheduledTasks.error.oneShotConsumedButFailed':
     'حُذفت المهمة ولكن تعذر تسليم الموجه — لم تعمل أبدًا. أعد إنشاءها للمحاولة مرة أخرى.',
   'scheduledTasks.dueNow': 'مستحقة الآن',
-  'scheduledTasks.nextRunTooltip': (v) =>
-    `التشغيل التالي: ${v?.['when'] ?? ''}`,
   'scheduledTasks.dur.d': 'ي',
   'scheduledTasks.dur.h': 'س',
   'scheduledTasks.dur.m': 'د',
@@ -2191,6 +2232,45 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localFiles.disconnect': 'فصل',
   'localFiles.openInNewTab': 'فتح في علامة تبويب جديدة',
   'localFiles.directory': 'الدليل',
+  'localFiles.browser.title': 'تصفح الملفات المحلية',
+  'localFiles.browser.description': 'تصفح الملفات في الدليل المحلي المرتبط.',
+  'localFiles.browser.search': 'البحث عن الملفات',
+  'localFiles.browser.close': 'إغلاق متصفح الملفات',
+  'localFiles.browser.copyPath': 'نسخ المسار',
+  'localFiles.browser.pathCopied': 'تم نسخ المسار',
+  'localFiles.browser.pathCopyFailed': 'تعذر نسخ المسار',
+  'localFiles.browser.reference': 'إدراج مرجع',
+  'localFiles.staleReference':
+    'لم يعد مرجع الملف المحلي صالحًا. أزل المرجع واختر الملف مرة أخرى.',
+  'localFiles.browser.selectFile': 'اختر ملفًا لمعاينة محتواه.',
+  'localFiles.browser.loading': 'جارٍ التحميل…',
+  'localFiles.browser.empty': 'لم يتم العثور على ملفات.',
+  'localFiles.browser.noMatches': 'لا توجد ملفات مطابقة.',
+  'localFiles.browser.retry': 'إعادة المحاولة',
+  'localFiles.browser.emptyDirectory': 'الدليل فارغ',
+  'localFiles.browser.truncated':
+    'بعض العناصر مخفية لأن محتويات هذا الدليل مقتطعة.',
+  'localFiles.browser.previewLoading': 'جارٍ تحميل الملف…',
+  'localFiles.browser.previewTruncated':
+    'تم اقتطاع المعاينة؛ يحتوي الملف على مزيد من المحتوى.',
+  'localFiles.browser.emptyFile': '(ملف فارغ)',
+  'localFiles.browser.lines': (v) =>
+    arPlural(
+      v?.['count'],
+      '0 أسطر',
+      'سطر واحد',
+      'سطران',
+      `${v?.['count']} أسطر`,
+      `${v?.['count']} سطرًا`,
+      `${v?.['count']} سطر`,
+    ),
+  'localFiles.browser.expand': 'توسيع',
+  'localFiles.browser.collapse': 'طي',
+  'localFiles.examples': 'إدراج مطالبة',
+  'localFiles.analyze': 'اشرح بنية الدليل المحلي المرتبط بهذه الجلسة.',
+  'localFiles.search': 'ابحث في الدليل المحلي المرتبط بهذه الجلسة عن: ',
+  'localFiles.readme':
+    'اكتب مسودة ملف README للدليل المحلي المرتبط بهذه الجلسة.',
   'localFiles.tools': (v) =>
     arPlural(
       v?.['count'],
@@ -4645,6 +4725,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channels.platform.name.dingtalk': 'DingTalk',
   'channels.platform.name.feishu': 'Feishu',
   'channels.platform.name.wecom': 'WeCom',
+  'channels.platform.name.generic-webhook': 'Generic Webhook',
   'channels.method.title': (v) => `اختيار اتصال ${v?.['platform'] ?? 'القناة'}`,
   'channels.method.description': (v) =>
     `اختر كيفية اتصال هذه القناة بـ ${v?.['platform'] ?? 'المنصة'}.`,
@@ -5298,6 +5379,54 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channelEvents.filterChannel': 'القناة',
   'channelEvents.allChannels': 'جميع القنوات',
   'channelEvents.filterType': 'النوع',
+  'channelEvents.filterResult': 'النتيجة',
+  'channelEvents.result.all': 'كل النتائج',
+  'channelEvents.result.failed': 'فشل',
+  'channelEvents.result.filtered': 'تمت التصفية',
+  'channelEvents.result.pending': 'قيد الانتظار',
+  'channelEvents.result.success': 'نجاح',
+  'channelEvents.window': (v) =>
+    `تسري تصفية النتائج على الأحداث المحمّلة فقط (حتى ${v?.['limit'] ?? 0} حدث).`,
+  'channelEvents.noMatch': 'لا توجد نتائج مطابقة في الأحداث المحمّلة.',
+  'channelEvents.truncatedEmpty': 'لا توجد أحداث في النافذة المحمّلة.',
+  'channelEvents.hint.sender':
+    'قارن معرّف المرسل بقائمة المرسلين المسموح لهم في القناة.',
+  'channelEvents.hint.groupSender':
+    'قارن معرّف المرسل بقائمة أعضاء المجموعة أو المستودع المسموح لهم.',
+  'channelEvents.hint.senderPolicy':
+    'تحقق من سياسة المرسلين وقائمة السماح في القناة.',
+  'channelEvents.hint.group': 'تحقق من وجود المجموعة في قائمة السماح للقناة.',
+  'channelEvents.hint.policy':
+    'تحقق من سياسات المجموعات والرسائل المباشرة للقناة.',
+  'channelEvents.hint.bindings':
+    'تحقق من ارتباطات PR والوصول إلى الجلسات وبيانات اعتماد العامل في الـ daemon.',
+  'channelEvents.hint.pairing': 'راجع طلب الاقتران في إعدادات القناة.',
+  'channelEvents.hint.pairingPolicy':
+    'تحقق من سياسة اقتران المجموعات في القناة؛ وافق على المجموعة في إعدادات القناة أو اذكر الروبوت لبدء الاقتران.',
+  'channelEvents.hint.preflight':
+    'تحقق من قائمة المرسلين المسموح لهم وسياسة المجموعات ومسارات الرسائل في القناة.',
+  'channelEvents.hint.mention': 'اذكر الروبوت باستخدام @ للحصول على رد.',
+  'channelEvents.hint.boundWatch':
+    'تأكد من أن جلسة review/verify المرتبطة تحتفظ بمراقبة نشطة لهذا الـ PR.',
+  'channelEvents.hint.boundTargets':
+    'تحقق من الجلسات المرتبطة بـ PR وأدوارها وقوالب الإجراءات والمراقبات النشطة واستثناءات المؤلفين.',
+  'channelEvents.hint.commentWatch':
+    'إذا كان أحد الجلسات المرتبطة هو من نشر هذا التعليق، فهذا التخطي متوقع؛ وإلا فتحقق من الجلسات المرتبطة بـ PR وإعدادات مراقبة تعليقات PR.',
+  'channelEvents.hint.route': 'تحقق من مسارات الرسائل المهيأة للقناة.',
+  'channelEvents.hint.github':
+    'تحقق من حدود GitHub API وأذونات المستودع وملفات حالة القناة المحلية.',
+  'channelEvents.hint.localState':
+    'تحقق من مساحة القرص في الـ daemon وملفات حالة القناة المحلية.',
+  'channelEvents.hint.deadLetter':
+    'تحقق من الجلسة المرتبطة وأخطاء التسليم الأخيرة وسجل dead-letter في القناة.',
+  'channelEvents.hint.budget':
+    'انتظر تجدد حصة GitHub API ثم تحقق من الاستطلاع التالي.',
+  'channelEvents.hint.cursorAgedOut':
+    'قم بزيادة تكرار استطلاع هذا المستودع أو قلّل التراكم حتى تُعالج الأحداث قبل انتهاء صلاحية المؤشر.',
+  'channelEvents.hint.repoFailed':
+    'تحقق من صلاحية الوصول إلى المستودع وإعداده وتفاصيل الخطأ.',
+  'channelEvents.hint.ambiguous':
+    'تحقق من وجود رد في الوجهة قبل إعادة المحاولة.',
   'channelEvents.typeAll': 'الكل',
   'channelEvents.type.inbound': 'وارد',
   'channelEvents.type.outbound': 'صادر',
@@ -5310,6 +5439,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channelEvents.outcome.posting': 'جارٍ النشر',
   'channelEvents.outcome.failed': 'فشل',
   'channelEvents.outcome.failed_ambiguous': 'فشل (ربما نُشر)',
+  'channelEvents.outcome.repo_failed': 'فشل استطلاع المستودع',
+  'channelEvents.outcome.cursor_aged_out': 'انتهت صلاحية المؤشر',
   'channelEvents.outcome.ok': 'سليم',
   'channelEvents.outcome.degraded': 'متدهور',
   'channelEvents.outcome.recovered': 'مُستعاد',

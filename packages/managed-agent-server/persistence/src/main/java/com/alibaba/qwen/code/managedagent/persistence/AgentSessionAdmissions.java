@@ -250,8 +250,7 @@ final class AgentSessionAdmissions {
                     WorkspaceToolProfiles.CONFINED_SHELL, false, false, List.of());
         }
         if (planMode && (!planModeSupported || !approvalSelectionSupported
-                || pin.hooks() || pin.mcp() || !(WorkspaceToolProfiles.FILES.equals(pin.toolProfile())
-                || WorkspaceToolProfiles.isPublicShell(pin.toolProfile())))) {
+                || !SessionPlanMode.isPlanModeEligibleProfile(pin.toolProfile()))) {
             throw new ManagedAgentException(409, "unsupported_feature", "Plan mode is unavailable");
         }
         if (!input.isEmpty() && WorkspaceToolProfiles.isPublicShell(pin.toolProfile())

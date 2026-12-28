@@ -30,8 +30,9 @@ describe('managed runtime bootstrap bundled capabilities', () => {
     expect(mainEnd).toBeGreaterThan(mainStart);
     const mainConfig = source.slice(mainStart, mainEnd);
     expect(mainConfig).toContain("cli: 'packages/cli/src/cli.ts'");
-    expect(mainConfig).toMatch(
-      /define:\s*\{[\s\S]*?__QWEN_GITHUB_IDENTITY_WORKER__:\s*'true'/,
+    const defines = /^\s*define:\s*\{([^}]*)\}/m.exec(mainConfig)?.[1];
+    expect(defines).toMatch(
+      /^\s*__QWEN_GITHUB_IDENTITY_WORKER__:\s*'true',?\s*$/m,
     );
   });
 
@@ -54,6 +55,8 @@ describe('managed runtime bootstrap bundled capabilities', () => {
       './managed-context-envelope.js',
       './managed/ssh-worktree.js',
       './managed-workspace-github.js',
+      './managed-workspace-git.js',
+      './workspace-git-read.js',
     ]);
     const stubPlugin: Plugin = {
       name: 'stub-non-help-bootstrap-deps',
@@ -90,16 +93,14 @@ describe('managed runtime bootstrap bundled capabilities', () => {
         }),
       ) as { protocolVersion: number; capabilities: Record<string, unknown> };
       expect(doc.protocolVersion).toBe(1);
-      if (enabled) {
-        expect(doc.capabilities['workspaceGitHubListIdentity']).toBe(1);
-      } else {
-        expect(doc.capabilities).toEqual({
-          workspaceFiles: 1,
-          workspaceFileUpload: 1,
-          workspaceGitHub: 1,
-          workspaceFileSave: 1,
-        });
-      }
+      expect(doc.capabilities).toEqual({
+        workspaceFiles: 1,
+        workspaceFileUpload: 1,
+        workspaceGitHub: 1,
+        workspaceGit: 1,
+        workspaceFileSave: 1,
+        ...(enabled ? { workspaceGitHubListIdentity: 1 } : {}),
+      });
     }
   });
 });

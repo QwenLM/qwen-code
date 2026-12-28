@@ -65,7 +65,7 @@
 
 ## HTTP 与 TypeScript SDK（S1、S3、S6、S7）
 
-在 `serve/routes/inbox-agent.ts` 的 `/daemon/inbox/agent` 下增加接口，使用 `strictGate`、主凭证和 `no-store`。控制面属于进程全局；每次读写重新校验工作区可见性。`packages/sdk-typescript/src/daemon/DaemonClient.ts` 校验响应，末尾接受可选 `AbortSignal`。现有方法保持不变。下文 `SettingsView` = `{revision, settings, workspaceIds, modelServiceIds}`，可选 id 按授权过滤。
+在 `serve/routes/inbox-agent.ts` 的 `/daemon/inbox/agent` 下增加接口，使用 `strictGate`、主凭证和 `no-store`。控制面属于进程全局；每次读写重新校验工作区可见性。`packages/sdk-typescript/src/daemon/DaemonClient.ts` 校验响应，末尾接受可选 `AbortSignal`。现有方法保持不变。下文 `SettingsView` = `{revision, settings, workspaceIds, modelServiceIds, unavailableModels?}`，可选 id 按授权过滤；当已保存决策/执行模型被撤销而临时进入有效 `off` 状态时，`unavailableModels` 携带已保存模式与失效模型 ID（见 [Inbox M1](inbox-m1-model-pools.zh-CN.md)）。
 
 - `GET /settings` → `getInboxAgentSettings()` → `SettingsView`。
 - `PATCH /settings` → `updateInboxAgentSettings({revision, settings})` → `SettingsView`。完整替换配置，原子落盘后生效，旧决策失效。

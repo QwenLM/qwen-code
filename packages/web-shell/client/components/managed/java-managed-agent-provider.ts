@@ -50,6 +50,8 @@ export interface JavaManagedAgentProviderOptions
   /** Include tenant and actor identity; replace this scope/provider when either changes. Token refresh alone can use getHeaders. */
   productScope?: string;
   enableWorkspaceBinding?: boolean;
+  /** Opt in only when the server and workers support Managed Git reads. */
+  enableWorkspaceGit?: boolean;
   /** Set to false when targeting a server that does not mount session-turn-timings/query. Defaults to true. */
   enableTurnTimings?: boolean;
   /**
@@ -1502,6 +1504,17 @@ export function createJavaManagedAgentProvider(
                 },
                 options.signal,
               ),
+          },
+        }
+      : {}),
+    ...(options.enableWorkspaceGit === true
+      ? {
+          workspaceGit: {
+            readWorkspaceGit: client.readWorkspaceGit.bind(client),
+            getWorkspaceGitHubCredentialStatus:
+              client.getWorkspaceGitHubCredentialStatus.bind(client),
+            setWorkspaceGitHubCredential:
+              client.setWorkspaceGitHubCredential.bind(client),
           },
         }
       : {}),
