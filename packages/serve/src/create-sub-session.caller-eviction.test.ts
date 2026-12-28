@@ -45,7 +45,10 @@ function deferred<T = void>() {
   return { promise, resolve, reject };
 }
 
-function makeModes(currentModeId: ApprovalMode) {
+function makeModes(
+  currentModeId: ApprovalMode,
+  planExecutionMode?: ApprovalMode,
+) {
   return {
     currentModeId,
     availableModes: [
@@ -53,6 +56,9 @@ function makeModes(currentModeId: ApprovalMode) {
       { id: ApprovalMode.YOLO, name: 'YOLO' },
       { id: ApprovalMode.PLAN, name: 'Plan' },
     ],
+    ...(currentModeId === ApprovalMode.PLAN && planExecutionMode
+      ? { _meta: { planExecutionMode } }
+      : {}),
   };
 }
 
@@ -73,6 +79,7 @@ class RealBridgeSubSessionAgent {
   private nextId = 1;
   private readonly idPrefix: string;
   private readonly modes = new Map<string, ApprovalMode>();
+  private readonly planExecutionModes = new Map<string, ApprovalMode>();
   private readonly defaultMode: ApprovalMode;
   private readonly blockedPromptGates = new Map<
     string,
@@ -115,27 +122,39 @@ class RealBridgeSubSessionAgent {
     };
   }
 
+  private modesFor(sessionId: string) {
+    const mode = this.modes.get(sessionId) ?? this.defaultMode;
+    return makeModes(
+      mode,
+      mode === ApprovalMode.PLAN
+        ? (this.planExecutionModes.get(sessionId) ?? ApprovalMode.DEFAULT)
+        : undefined,
+    );
+  }
+
+  setPlanExecutionMode(sessionId: string, mode: ApprovalMode): void {
+    this.planExecutionModes.set(sessionId, mode);
+  }
+
   async newSession(): Promise<NewSessionResponse> {
     const sessionId = `${this.idPrefix}-0000-4000-8000-${String(this.nextId++).padStart(12, '0')}`;
     this.modes.set(sessionId, this.defaultMode);
     return {
       sessionId,
-      modes: makeModes(this.defaultMode),
+      modes: this.modesFor(sessionId),
     };
   }
 
   async resumeSession(
     params: ResumeSessionRequest,
   ): Promise<ResumeSessionResponse> {
-    const mode = this.modes.get(params.sessionId) ?? this.defaultMode;
-    return { modes: makeModes(mode) };
+    return { modes: this.modesFor(params.sessionId) };
   }
 
   async loadSession(
     params: ResumeSessionRequest,
   ): Promise<ResumeSessionResponse> {
-    const mode = this.modes.get(params.sessionId) ?? this.defaultMode;
-    return { modes: makeModes(mode) };
+    return { modes: this.modesFor(params.sessionId) };
   }
 
   async authenticate(): Promise<void> {}
@@ -167,11 +186,10 @@ class RealBridgeSubSessionAgent {
     }
     if (method === SERVE_STATUS_EXT_METHODS.sessionContext) {
       const sessionId = String(params['sessionId'] ?? '');
-      const mode = this.modes.get(sessionId) ?? this.defaultMode;
       return {
         canAcceptBackgroundNotifications: true,
         state: {
-          modes: makeModes(mode),
+          modes: this.modesFor(sessionId),
         },
       };
     }
@@ -180,7 +198,14 @@ class RealBridgeSubSessionAgent {
       const previous = this.modes.get(sessionId) ?? this.defaultMode;
       const next = params['mode'] as ApprovalMode;
       this.modes.set(sessionId, next);
-      return { previous, current: next };
+      return {
+        previous,
+        current: next,
+        planExecutionMode:
+          next === ApprovalMode.PLAN
+            ? (this.planExecutionModes.get(sessionId) ?? ApprovalMode.DEFAULT)
+            : undefined,
+      };
     }
     if (method === SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification) {
       this.notifications.push({
@@ -416,9 +441,20 @@ describe('createSubSessionLauncher with real AcpSessionBridge caller idle evicti
     ).toBe(false);
   });
 
-  it.each([ApprovalMode.DEFAULT, ApprovalMode.YOLO])(
-    'uses the post-reload caller mode when a queued follow-up sees a switch to %s',
-    async (next) => {
+  it.each([
+    {
+      next: ApprovalMode.DEFAULT,
+      label: 'switch back to default',
+      unchanged: false,
+    },
+    {
+      next: ApprovalMode.YOLO,
+      label: 'reapply reloaded yolo',
+      unchanged: true,
+    },
+  ])(
+    'uses the post-reload caller mode when queued ($label)',
+    async ({ next, unchanged }) => {
       const { ws, agent, bridge, launcher } = makeHarness(ApprovalMode.DEFAULT);
       const { sessionId: callerSessionId } = await bridge.spawnOrAttach({
         workspaceCwd: ws,
@@ -453,14 +489,69 @@ describe('createSubSessionLauncher with real AcpSessionBridge caller idle evicti
         await turn;
       }
       await vi.waitFor(() => expect(agent.notifications).toHaveLength(1));
-      const unchanged = next === ApprovalMode.YOLO;
       expect(agent.notifications[0]).toMatchObject({
         sessionId: callerSessionId,
         status: unchanged ? 'completed' : 'failed',
       });
+      if (!unchanged) {
+        expect(agent.notifications[0]?.modelText).toContain(
+          'approval mode changed',
+        );
+      }
       expect(agent.prompts.slice(1)).toEqual(
         unchanged ? [{ sessionId, text: 'follow-up' }] : [],
       );
+    },
+  );
+
+  it.each([
+    { afterPlanExec: ApprovalMode.DEFAULT, dispatch: true },
+    { afterPlanExec: ApprovalMode.YOLO, dispatch: false },
+  ])(
+    'carries planExecutionMode from the caller context read into the queued guard ($afterPlanExec)',
+    async ({ afterPlanExec, dispatch }) => {
+      const { ws, agent, bridge, launcher } = makeHarness(ApprovalMode.PLAN);
+      const caller = await bridge.spawnOrAttach({ workspaceCwd: ws });
+      const kid = await bridge.spawnOrAttach({ workspaceCwd: ws });
+      agent.setPlanExecutionMode(caller.sessionId, ApprovalMode.DEFAULT);
+
+      const turn1 = agent.blockNextPrompt(kid.sessionId);
+      const turn1Promise = bridge.sendPrompt(kid.sessionId, {
+        sessionId: kid.sessionId,
+        prompt: [{ type: 'text', text: 'first turn' }],
+      });
+      await turn1.started;
+
+      await launcher.launch({
+        callerSessionId: caller.sessionId,
+        sessionId: kid.sessionId,
+        prompt: 'queued plan-mode follow-up',
+        completion: 'sent',
+      });
+
+      // Same currentModeId ('plan'), only planExecutionMode re-applied or changed.
+      agent.setPlanExecutionMode(caller.sessionId, afterPlanExec);
+      await bridge.setSessionApprovalMode(caller.sessionId, ApprovalMode.PLAN, {
+        persist: false,
+      });
+      expect(agent.prompts).toHaveLength(1);
+
+      turn1.release();
+      await turn1Promise;
+      await vi.waitFor(() => expect(agent.notifications).toHaveLength(1));
+      expect(agent.notifications[0]?.status).toBe(
+        dispatch ? 'completed' : 'failed',
+      );
+      if (dispatch) {
+        expect(agent.prompts.slice(1)).toEqual([
+          { sessionId: kid.sessionId, text: 'queued plan-mode follow-up' },
+        ]);
+      } else {
+        expect(agent.notifications[0]?.modelText).toContain(
+          'approval mode changed',
+        );
+        expect(agent.prompts).toHaveLength(1);
+      }
     },
   );
 
@@ -524,9 +615,21 @@ describe('createSubSessionLauncher with real AcpSessionBridge caller idle evicti
     ).toBe(false);
   });
 
-  it.each([false, true])(
-    'rechecks a queued cross-workspace follow-up after caller reload (change mode: %s)',
-    async (changeMode) => {
+  it.each([
+    { callerModeChange: false, targetChange: false, label: 'same mode' },
+    {
+      callerModeChange: true,
+      targetChange: false,
+      label: 'caller mode change',
+    },
+    {
+      callerModeChange: false,
+      targetChange: true,
+      label: 'target generation change',
+    },
+  ])(
+    'rechecks a queued cross-workspace follow-up after caller reload ($label)',
+    async ({ callerModeChange, targetChange }) => {
       const wsA = makeWorkspaceDir('qwen-sub-cross-a-');
       const wsB = makeWorkspaceDir('qwen-sub-cross-b-');
       const agentA = new RealBridgeSubSessionAgent(
@@ -559,6 +662,7 @@ describe('createSubSessionLauncher with real AcpSessionBridge caller idle evicti
         getArchiveCoordinator: () => coordinatorB,
         isTrusted: () => true,
       });
+      let targetGeneration = 'gen-b';
       const launcherA = createSubSessionLauncher({
         boundWorkspace: wsA,
         getBridge: () => bridgeA,
@@ -570,8 +674,12 @@ describe('createSubSessionLauncher with real AcpSessionBridge caller idle evicti
               launcher: launcherB,
               workspaceId: 'ws-b',
               workspaceCwd: wsB,
-              workspaceGeneration: 'gen-b',
-              assertCurrent: () => {},
+              workspaceGeneration: targetGeneration,
+              assertCurrent: () => {
+                if (targetGeneration !== 'gen-b') {
+                  throw new Error('Target workspace changed.');
+                }
+              },
             };
           }
           return {
@@ -611,34 +719,40 @@ describe('createSubSessionLauncher with real AcpSessionBridge caller idle evicti
         workspaceCwd: wsA,
       });
       expect(bridgeA.sessionCount).toBe(1);
-      if (changeMode)
+      if (callerModeChange)
         await bridgeA.setSessionApprovalMode(
           caller.sessionId,
           ApprovalMode.DEFAULT,
           { persist: false },
         );
+      if (targetChange) targetGeneration = 'gen-b-reloaded';
       expect(agentB.prompts).toHaveLength(1);
       turn1.release();
       await turn1Promise;
       await vi.waitFor(() => {
         expect(agentA.notifications).toHaveLength(1);
       });
+      const dispatch = !callerModeChange && !targetChange;
       expect(agentA.notifications[0]?.status).toBe(
-        changeMode ? 'failed' : 'completed',
+        dispatch ? 'completed' : 'failed',
       );
-      if (changeMode)
+      if (callerModeChange)
         expect(agentA.notifications[0]?.modelText).toContain(
           'approval mode changed',
         );
+      if (targetChange)
+        expect(agentA.notifications[0]?.modelText).toContain(
+          'Target workspace changed',
+        );
       expect(agentB.prompts.slice(1)).toEqual(
-        changeMode
-          ? []
-          : [
+        dispatch
+          ? [
               {
                 sessionId: kid.sessionId,
                 text: 'cross-workspace queued follow-up',
               },
-            ],
+            ]
+          : [],
       );
     },
   );

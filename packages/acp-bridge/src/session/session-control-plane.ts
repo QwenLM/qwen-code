@@ -4332,12 +4332,19 @@ export function createSessionControlPlane(
   const approvalModeGuards = createApprovalModeGuardTracker<SessionEntry>({
     hasLiveEntry: (id) => byId.has(id),
     getLiveEntry: (id) => byId.get(id),
-    assertLiveEntry: (id, entry) =>
-      assertLivePromptEntry(id, entry).approvalModeReload,
+    assertLiveEntry: (id, e) => assertLivePromptEntry(id, e).approvalModeReload,
     assertBridgeActive: () => {
       if (shuttingDown) throw new WorkspaceDrainingError(boundWorkspace ?? '');
       assertRuntimeNotStopping();
     },
+    readContext: (e) =>
+      requestSessionStatus(
+        e.sessionId,
+        SERVE_STATUS_EXT_METHODS.sessionContext,
+        {},
+      ),
+    applyMode: (e, p) => publishApprovalModeChanged(e, p, undefined),
+    invalidateContext: (e) => statusCache.invalidate(e.events, 'context'),
   });
 
   const trackApprovalModeReload = <T>(ci: ChannelInfo, request: Promise<T>) =>
@@ -6600,19 +6607,28 @@ export function createSessionControlPlane(
     const approvalWork = entry.approvalModeQueue.then(async () => {
       entry.approvalModeRoundtripInFlight = true;
       let succeeded = false;
+      let failureCause: unknown;
       statusCache.invalidate(entry.events, 'context');
+      let modeRequest:
+        | Promise<{
+            current: string;
+            previous: string;
+            planExecutionMode?: string;
+          }>
+        | undefined;
       try {
+        modeRequest = requestChild(
+          entry.connection,
+          SERVE_CONTROL_EXT_METHODS.sessionApprovalMode,
+          {
+            sessionId: entry.sessionId,
+            mode,
+            ...(planMode !== undefined ? { planMode } : {}),
+          },
+        );
         const response = await raceLongLived(
           withTimeout(
-            requestChild(
-              entry.connection,
-              SERVE_CONTROL_EXT_METHODS.sessionApprovalMode,
-              {
-                sessionId: entry.sessionId,
-                mode,
-                ...(planMode !== undefined ? { planMode } : {}),
-              },
-            ),
+            modeRequest,
             initTimeoutMs,
             SERVE_CONTROL_EXT_METHODS.sessionApprovalMode,
           ),
@@ -6689,18 +6705,19 @@ export function createSessionControlPlane(
           persisted,
           ...(planExecutionMode ? { planExecutionMode } : {}),
         };
+      } catch (error) {
+        failureCause = error;
+        throw error;
       } finally {
         statusCache.invalidate(entry.events, 'context');
         entry.approvalModeRoundtripInFlight = false;
-        if (succeeded) {
-          void reconcileAfterRoundtrip(entry, 'approvalMode');
-        } else {
-          // A public timeout does not cancel the underlying ACP mode switch.
-          approvalModeGuards.recordAbortedRoundtrip(entry.sessionId);
-          writeStderrLine(
-            `[reconcile] session=${entry.sessionId} target=approvalMode action=skipped reason=roundtrip_failed`,
+        if (succeeded) void reconcileAfterRoundtrip(entry, 'approvalMode');
+        else
+          approvalModeGuards.recordFailure(
+            entry.sessionId,
+            failureCause,
+            modeRequest,
           );
-        }
       }
     });
     entry.approvalModeQueue = approvalWork.then(
@@ -8149,26 +8166,21 @@ export function createSessionControlPlane(
       );
     }
     const mode = resp.modes?.currentModeId;
-    const observedMode =
-      typeof mode === 'string' && KNOWN_APPROVAL_MODES.has(mode)
-        ? mode
-        : undefined;
-    const selected = resp.modes?._meta?.['planExecutionMode'];
-    const observedPlanExecutionMode =
-      observedMode === 'plan' &&
-      typeof selected === 'string' &&
-      selected !== 'plan' &&
-      KNOWN_APPROVAL_MODES.has(selected)
-        ? selected
-        : undefined;
-    approvalModeGuards.recordMode(
-      entry.sessionId,
-      observedMode,
-      observedPlanExecutionMode,
-    );
-    if (observedMode !== undefined) {
-      entry.currentApprovalMode = observedMode;
-      entry.planExecutionMode = observedPlanExecutionMode;
+    if (typeof mode === 'string' && KNOWN_APPROVAL_MODES.has(mode)) {
+      entry.currentApprovalMode = mode;
+      const selected = resp.modes?._meta?.['planExecutionMode'];
+      entry.planExecutionMode =
+        mode === 'plan' &&
+        typeof selected === 'string' &&
+        selected !== 'plan' &&
+        KNOWN_APPROVAL_MODES.has(selected)
+          ? selected
+          : undefined;
+      approvalModeGuards.recordMode(
+        entry.sessionId,
+        mode,
+        entry.planExecutionMode,
+      );
     } else if (mode != null) {
       writeStderrLine(
         `[seed] session=${entry.sessionId} target=approvalMode action=dropped value=${JSON.stringify(mode)} reason=${typeof mode !== 'string' ? 'invalid_type' : 'unknown_mode'}`,
@@ -10459,11 +10471,8 @@ export function createSessionControlPlane(
       activePromptCounter--;
       touchActivity(entry);
     }
+    approvalModeGuards.recordClosed(sessionId, forDeletion || !!retirement);
     byId.delete(sessionId);
-    if (forDeletion || retirement)
-      approvalModeGuards.recordTermination(sessionId);
-    if (entry.approvalModeRoundtripInFlight)
-      approvalModeGuards.recordAbortedRoundtrip(sessionId);
     sessionReaper.start();
     telemetry.metrics?.sessionLifecycle('close');
     emitSessionLifecycle({
@@ -15145,12 +15154,8 @@ export function createSessionControlPlane(
         });
       }
       const info = liveChannelInfo();
-      if (!info && !runtimeStop && !shuttingDown) {
-        approvalModeGuards.recordOfflineWorkspaceReload(
-          method === SERVE_CONTROL_EXT_METHODS.workspaceReload,
-          params,
-        );
-      }
+      if (!info && !runtimeStop && !shuttingDown)
+        approvalModeGuards.recordOfflineWorkspaceReload(method, params);
       // A stopping runtime refuses workspace control as before, so nothing is
       // propagated and no engine is treated as unacknowledged.
       const change =
