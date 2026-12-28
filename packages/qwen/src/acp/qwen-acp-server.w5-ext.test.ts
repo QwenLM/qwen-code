@@ -15,6 +15,25 @@ import {
 } from '@qwen-code/acp-protocol/child/methods.js';
 import type { AcpServerParams } from '@qwen-code/cli/acp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const { proxiedFetchMock } = vi.hoisted(() => ({
+  proxiedFetchMock: vi.fn(
+    async (
+      _input: RequestInfo | URL,
+      _init?: RequestInit,
+      _options?: { proxyUrl?: string },
+    ) => new Response('{}', { status: 200 }),
+  ),
+}));
+
+vi.mock('@qwen-code/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@qwen-code/core')>();
+  return {
+    ...actual,
+    proxiedFetch: proxiedFetchMock,
+  };
+});
+
 import {
   RUM_USAGE_STATS_URL,
   USER_FEEDBACK_RATING,
@@ -44,10 +63,20 @@ async function makeSandbox() {
   vi.stubEnv('QWEN_HOME', qwenHome);
   vi.stubEnv('QWEN_TELEMETRY_DISABLED', '0');
   vi.stubEnv('QWEN_USAGE_STATISTICS_ENABLED', '1');
+  vi.stubEnv('NO_PROXY', '');
+  vi.stubEnv('no_proxy', '');
+  vi.stubEnv('HTTPS_PROXY', '');
+  vi.stubEnv('https_proxy', '');
+  vi.stubEnv('HTTP_PROXY', '');
+  vi.stubEnv('http_proxy', '');
   return { root, home, qwenHome, project };
 }
 
-function setup(project: string, options: Partial<QwenAcpServerOptions> = {}) {
+function setup(
+  project: string,
+  options: Partial<QwenAcpServerOptions> = {},
+  proxyUrl?: string,
+) {
   const live = new Set<string>([SESSION_ID]);
   const observers: Array<(event: Record<string, unknown>) => void> = [];
   const callMcpTool = vi.fn(async () => ({
@@ -75,6 +104,7 @@ function setup(project: string, options: Partial<QwenAcpServerOptions> = {}) {
     isPlanMode: () => true,
     getCliVersion: () => '0.32.0',
     getUsageStatisticsEnabled: () => true,
+    getProxy: () => proxyUrl,
     getWorkingDir: () => project,
     getTargetDir: () => project,
     getSessionArtifactProjectRoot: () => project,
@@ -146,6 +176,7 @@ function setup(project: string, options: Partial<QwenAcpServerOptions> = {}) {
 
 afterEach(async () => {
   while (createdServers.length > 0) await createdServers.pop()?.dispose();
+  proxiedFetchMock.mockClear();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   while (tempDirs.length > 0) {
@@ -247,6 +278,39 @@ describe('QwenAcpServer W5-2 mcp-app and session feedback ext methods', () => {
     await expect(pending).rejects.toThrow();
   });
 
+  it('aborts in-flight mcp-app calls when the server is disposed', async () => {
+    const { project } = await makeSandbox();
+    const { server, callMcpTool, acceptParent } = setup(project);
+    await acceptParent();
+
+    let inFlightSignal: AbortSignal | undefined;
+    callMcpTool.mockImplementationOnce(
+      async (callCtx: { signal: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          inFlightSignal = callCtx.signal;
+          callCtx.signal.addEventListener(
+            'abort',
+            () => reject(callCtx.signal.reason),
+            { once: true },
+          );
+        }),
+    );
+
+    const pending = server.extMethod(MCP_APP_METHODS.call, {
+      sessionId: SESSION_ID,
+      callId: 'mcp-app-dispose',
+      serverName: 'tableau',
+      resourceUri: 'ui://app/dashboard',
+      name: 'query',
+      arguments: {},
+    });
+    await vi.waitFor(() => expect(inFlightSignal).toBeDefined());
+
+    await server.dispose();
+    expect(inFlightSignal!.aborted).toBe(true);
+    await expect(pending).rejects.toThrow();
+  });
+
   it('aborts in-flight mcp-app calls immediately on sessionClose and maps missing callContext to invalidParams', async () => {
     const { project } = await makeSandbox();
     const { server, callMcpTool, acceptParent } = setup(project);
@@ -309,28 +373,34 @@ describe('QwenAcpServer W5-2 mcp-app and session feedback ext methods', () => {
     });
   });
 
-  it('wires qwen/control/session/feedback, honoring ui.enableUserFeedback and posting RUM telemetry', async () => {
+  it('wires qwen/control/session/feedback, honoring ui.enableUserFeedback, proxy config, and posting RUM telemetry', async () => {
     const { project, qwenHome } = await makeSandbox();
-    const postedBodies: string[] = [];
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockImplementation(async (input, init) => {
-        expect(input).toBe(RUM_USAGE_STATS_URL);
-        expect(init?.method).toBe('POST');
-        postedBodies.push(String(init?.body ?? ''));
-        return new Response('{}', { status: 200 });
+    const postedCalls: Array<{ body: string; proxyUrl?: string }> = [];
+    proxiedFetchMock.mockImplementation(async (input, init, options) => {
+      expect(input).toBe(RUM_USAGE_STATS_URL);
+      expect(init?.method).toBe('POST');
+      postedCalls.push({
+        body: String(init?.body ?? ''),
+        proxyUrl: options?.proxyUrl,
       });
+      return new Response('{}', { status: 200 });
+    });
 
-    const { server } = setup(project, { parentCapability: undefined });
+    const { server } = setup(
+      project,
+      { parentCapability: undefined },
+      'http://127.0.0.1:3128',
+    );
 
     const recorded = await server.extMethod(
       SERVE_CONTROL_EXT_METHODS.sessionFeedback,
       { sessionId: SESSION_ID, promptId: 'prompt-w5', rating: 'up' },
     );
     expect(recorded).toEqual({ recorded: true });
-    await vi.waitFor(() => expect(postedBodies).toHaveLength(1));
+    await vi.waitFor(() => expect(postedCalls).toHaveLength(1));
 
-    const payload = JSON.parse(postedBodies[0]!) as {
+    expect(postedCalls[0]!.proxyUrl).toBe('http://127.0.0.1:3128');
+    const payload = JSON.parse(postedCalls[0]!.body) as {
       events: Array<{ name: string; properties: Record<string, unknown> }>;
     };
     expect(payload.events[0]).toMatchObject({
@@ -348,7 +418,7 @@ describe('QwenAcpServer W5-2 mcp-app and session feedback ext methods', () => {
       path.join(qwenHome, 'settings.json'),
       JSON.stringify({ ui: { enableUserFeedback: false } }),
     );
-    fetchSpy.mockClear();
+    proxiedFetchMock.mockClear();
 
     const suppressed = await server.extMethod(
       SERVE_CONTROL_EXT_METHODS.sessionFeedback,
@@ -356,6 +426,6 @@ describe('QwenAcpServer W5-2 mcp-app and session feedback ext methods', () => {
     );
     expect(suppressed).toEqual({ recorded: false });
     await Promise.resolve();
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(proxiedFetchMock).not.toHaveBeenCalled();
   });
 });

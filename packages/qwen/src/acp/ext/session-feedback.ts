@@ -8,7 +8,13 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
-import { runLogger, type Config } from '@qwen-code/core';
+import {
+  isProxyActiveForUrl,
+  proxiedFetch,
+  resolveProxyFromEnvironment,
+  runLogger,
+  type Config,
+} from '@qwen-code/core';
 import { parseSettingsText } from '@qwen-code/resource';
 import {
   getGlobalQwenDirLite,
@@ -86,6 +92,7 @@ export type SessionFeedbackConfig = Pick<
 > & {
   getCliVersion?(): string;
   getUsageStatisticsEnabled?(): boolean;
+  getProxy?(): string | undefined;
   getWorkingDir?(): string;
   getTargetDir?(): string;
   getSessionArtifactProjectRoot?(): string;
@@ -260,8 +267,22 @@ function readSourceChannel(
   return undefined;
 }
 
+export function resolveRumProxyUrl(
+  config: Pick<SessionFeedbackConfig, 'getProxy'>,
+  env: Readonly<NodeJS.ProcessEnv> = process.env,
+): string | undefined {
+  const candidate =
+    config.getProxy?.()?.trim() ||
+    resolveProxyFromEnvironment(env as NodeJS.ProcessEnv)?.proxy;
+  if (!candidate) return undefined;
+  return isProxyActiveForUrl(candidate, new URL(RUM_USAGE_STATS_URL))
+    ? candidate
+    : undefined;
+}
+
 async function defaultSendRumPayload(
   payload: RumFeedbackPayload,
+  proxyUrl?: string,
 ): Promise<void> {
   let body: string;
   try {
@@ -274,12 +295,16 @@ async function defaultSendRumPayload(
     return;
   }
   try {
-    const response = await fetch(RUM_USAGE_STATS_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-      body,
-      signal: AbortSignal.timeout(RUM_REQUEST_TIMEOUT_MS),
-    });
+    const response = await proxiedFetch(
+      RUM_USAGE_STATS_URL,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        body,
+        signal: AbortSignal.timeout(RUM_REQUEST_TIMEOUT_MS),
+      },
+      proxyUrl ? { proxyUrl } : {},
+    );
     if (!response.ok) {
       runLogger.debug(
         `[session-feedback] RUM upload returned status ${response.status}`,
@@ -390,7 +415,11 @@ export async function handleSessionFeedback(
       _v: `qwen-code@${version}`,
     };
 
-    const send = host.sendRumPayload ?? defaultSendRumPayload;
+    const proxyUrl = resolveRumProxyUrl(config, env);
+    const send =
+      host.sendRumPayload ??
+      ((rumPayload: RumFeedbackPayload) =>
+        defaultSendRumPayload(rumPayload, proxyUrl));
     void Promise.resolve()
       .then(() => send(payload))
       .catch((error) => {

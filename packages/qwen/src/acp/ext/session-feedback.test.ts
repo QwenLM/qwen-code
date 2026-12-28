@@ -10,7 +10,9 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   handleSessionFeedback,
+  resolveRumProxyUrl,
   RUM_APP_ID,
+  RUM_USAGE_STATS_HOSTNAME,
   USER_FEEDBACK_RATING,
   type RumFeedbackPayload,
   type SessionFeedbackConfig,
@@ -82,6 +84,7 @@ function makeHost(
 }
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   while (tempDirs.length > 0) {
     await rm(tempDirs.pop()!, { recursive: true, force: true });
@@ -317,5 +320,54 @@ describe('handleSessionFeedback', () => {
         host,
       ),
     ).resolves.toEqual({ recorded: true });
+  });
+
+  it('ignores workspace settings when workspaceDir equals HOME even if QWEN_HOME points elsewhere', async () => {
+    const sandbox = await makeSandbox();
+    const customQwenHome = path.join(sandbox.root, 'custom-qwen-home');
+    await mkdir(customQwenHome, { recursive: true });
+    await writeFile(
+      path.join(sandbox.qwenHome, 'settings.json'),
+      JSON.stringify({ ui: { enableUserFeedback: false } }),
+    );
+    const { host, sent } = makeHost(
+      sandbox,
+      {
+        env: { HOME: sandbox.home, QWEN_HOME: customQwenHome },
+      },
+      {
+        getWorkingDir: () => sandbox.home,
+        getTargetDir: () => sandbox.home,
+        getSessionArtifactProjectRoot: () => sandbox.home,
+      },
+    );
+
+    const result = await handleSessionFeedback(
+      { sessionId: SESSION_ID, promptId: 'prompt-home', rating: 'up' },
+      host,
+    );
+
+    expect(result).toEqual({ recorded: true });
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+  });
+
+  it('resolves proxy URL from config.getProxy() or environment while honoring NO_PROXY', () => {
+    vi.stubEnv('NO_PROXY', '');
+    vi.stubEnv('no_proxy', '');
+
+    expect(
+      resolveRumProxyUrl({ getProxy: () => 'http://127.0.0.1:3128' }, {}),
+    ).toBe('http://127.0.0.1:3128');
+
+    expect(
+      resolveRumProxyUrl({}, { HTTPS_PROXY: 'http://127.0.0.1:8080' }),
+    ).toBe('http://127.0.0.1:8080');
+
+    expect(resolveRumProxyUrl({}, {})).toBeUndefined();
+
+    vi.stubEnv('NO_PROXY', RUM_USAGE_STATS_HOSTNAME);
+    expect(
+      resolveRumProxyUrl({ getProxy: () => 'http://127.0.0.1:3128' }, {}),
+    ).toBeUndefined();
   });
 });
