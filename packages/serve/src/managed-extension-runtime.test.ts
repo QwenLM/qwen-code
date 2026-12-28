@@ -6,13 +6,17 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import express from 'express';
 import * as tar from 'tar';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ManagedExtensionRuntime,
+  registerManagedExtensionRuntimeRoutes,
   type ManagedExtensionRuntimeDependencies,
 } from './managed-extension-runtime.js';
 
@@ -933,6 +937,110 @@ describe('content-only component degradation', () => {
     expect(superseded[0]!.roots.length).toBeGreaterThan(0);
     for (const root of superseded[0]!.roots) {
       await expect(fs.access(root)).rejects.toThrow();
+    }
+  });
+
+  it('schedules background prematerialization and warmCompile after upload, deduplicates, and drains on close', async () => {
+    const warmed: Array<{ directory: string; digest: string }> = [];
+    let releaseWarm!: () => void;
+    let warmStarted!: () => void;
+    const warmStartedPromise = new Promise<void>((resolve) => {
+      warmStarted = resolve;
+    });
+    const deps: ManagedExtensionRuntimeDependencies = {
+      ...dependencies(),
+      warmCompile: async (directory, digest) => {
+        warmed.push({ directory, digest });
+        warmStarted();
+        await new Promise<void>((resolve) => {
+          releaseWarm = resolve;
+        });
+      },
+    };
+    const runtime = new ManagedExtensionRuntime(deps);
+    const archive = await packageArchive('bg-warm');
+    await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+
+    runtime.schedulePackageWarm(archive.digest);
+    runtime.schedulePackageWarm(archive.digest);
+    await warmStartedPromise;
+    expect(warmed).toHaveLength(1);
+    expect(warmed[0]!.digest).toBe(archive.digest);
+    const templateDir = path.join(
+      runtime.cache.directory,
+      'materialized',
+      archive.digest,
+    );
+    await expect(fs.stat(templateDir)).resolves.toBeDefined();
+
+    const closePromise = runtime.closeSkillSnapshots();
+    releaseWarm();
+    await closePromise;
+
+    // Scheduling after close is ignored.
+    const archive2 = await packageArchive('bg-warm-after-close');
+    await runtime.cache.upload(archive2.digest, Readable.from(archive2.bytes));
+    runtime.schedulePackageWarm(archive2.digest);
+    await runtime.drainBackgroundWarmups();
+    expect(warmed).toHaveLength(1);
+  });
+
+  it('triggers non-blocking background prematerialize and warmCompile from the PUT upload route', async () => {
+    const warmed: string[] = [];
+    let warmStarted!: () => void;
+    let releaseWarm!: () => void;
+    const warmStartedPromise = new Promise<void>((resolve) => {
+      warmStarted = resolve;
+    });
+    const runtime = new ManagedExtensionRuntime({
+      ...dependencies(),
+      warmCompile: async (_directory, digest) => {
+        warmed.push(digest);
+        warmStarted();
+        await new Promise<void>((resolve) => {
+          releaseWarm = resolve;
+        });
+      },
+    });
+    const app = express();
+    const identity = {
+      token: 'secret-token',
+      leaseId: 'lease-1',
+      epoch: 1,
+      tenantId: 'tenant-1',
+      workspaceId: 'workspace-1',
+    };
+    registerManagedExtensionRuntimeRoutes(app, identity, runtime);
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    try {
+      const { port } = server.address() as AddressInfo;
+      const archive = await packageArchive('put-bg-warm');
+      const response = await fetch(
+        `http://127.0.0.1:${port}/internal/managed-runtime/v3/extensions/packages/${archive.digest}`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${identity.token}`,
+            'Cache-Control': 'no-store',
+            'X-Qwen-Managed-Lease-Id': identity.leaseId,
+            'X-Qwen-Managed-Lease-Epoch': String(identity.epoch),
+            'Content-Type': 'application/gzip',
+          },
+          body: new Uint8Array(archive.bytes),
+        },
+      );
+      expect(response.status).toBe(200);
+      await warmStartedPromise;
+      expect(warmed).toEqual([archive.digest]);
+    } finally {
+      releaseWarm?.();
+      await runtime.closeSkillSnapshots();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
     }
   });
 });
