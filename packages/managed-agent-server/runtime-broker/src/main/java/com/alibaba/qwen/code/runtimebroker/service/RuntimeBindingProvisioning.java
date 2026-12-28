@@ -153,6 +153,17 @@ final class RuntimeBindingProvisioning {
                             boolean invalidate = cause instanceof RuntimeBrokerException failure
                                     && IDENTITY_FAILURES.contains(failure.getCode());
                             bindingRegistry.handleFailedConfirm(context, invalidate, cause);
+                            if (RuntimeTermination.isLost(cause)) {
+                                // The binding is no longer live here, so this reconciles it and starts its successor.
+                                safeStage(() -> ensureBinding(request)).whenComplete((next, failure) -> {
+                                    if (failure == null) {
+                                        confirmed.complete(next);
+                                    } else {
+                                        confirmed.completeExceptionally(unwrap(failure));
+                                    }
+                                });
+                                return;
+                            }
                             confirmed.completeExceptionally(cause);
                         }
                     }, provisionTracing.tracer().inCurrentContext());

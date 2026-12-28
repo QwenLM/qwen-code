@@ -8816,6 +8816,19 @@ describe('Server Config (config.ts)', () => {
         true,
       );
 
+    it('forwards explicit Qwen OAuth login to the content generator', async () => {
+      const config = makeConfig({ authType: AuthType.QWEN_OAUTH });
+      stubContentGenerator();
+
+      await config.refreshAuth(AuthType.QWEN_OAUTH, 'qwen-oauth-login');
+
+      expect(createContentGenerator).toHaveBeenLastCalledWith(
+        expect.objectContaining({ authType: AuthType.QWEN_OAUTH }),
+        config,
+        'qwen-oauth-login',
+      );
+    });
+
     it('creates the initial generator with the model API resolved from raw OpenAI settings', async () => {
       const config = makeConfig({
         authType: AuthType.USE_OPENAI,
@@ -12701,17 +12714,15 @@ describe('Server Config (config.ts)', () => {
   });
 
   describe('getMaxToolCallsPerTurn', () => {
-    it('has no cap when unset', () => {
-      expect(makeConfig().getMaxToolCallsPerTurn()).toBe(
-        Number.POSITIVE_INFINITY,
-      );
+    it('defaults to 1000 when unset', () => {
+      expect(makeConfig().getMaxToolCallsPerTurn()).toBe(1000);
     });
 
-    it('has no cap when a settings file sets it to null', () => {
+    it('defaults to 1000 when a settings file sets it to null', () => {
       const config = makeConfig({
         maxToolCallsPerTurn: null as unknown as number,
       });
-      expect(config.getMaxToolCallsPerTurn()).toBe(Number.POSITIVE_INFINITY);
+      expect(config.getMaxToolCallsPerTurn()).toBe(1000);
     });
 
     it('should use a custom maxToolCallsPerTurn if provided', () => {

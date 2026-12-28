@@ -4,6 +4,7 @@ import {
   ChannelLoopSkippedError,
 } from './ChannelLoopScheduler.js';
 import type { ChannelLoop, ChannelLoopStore } from './ChannelLoopStore.js';
+import { ChannelToolCallCapError } from './channel-tool-call-cap.js';
 
 describe('ChannelLoopScheduler', () => {
   let jobs: ChannelLoop[];
@@ -151,6 +152,33 @@ describe('ChannelLoopScheduler', () => {
         runCount: 1,
       });
     });
+  });
+
+  it('records a capped recurring loop as failed', async () => {
+    jobs[0]!.consecutiveFailures = 1;
+    runLoopPrompt.mockRejectedValueOnce(
+      new ChannelToolCallCapError(
+        'Reached the tool-call cap',
+        'Partial draft',
+        '',
+      ),
+    );
+    const scheduler = new ChannelLoopScheduler({
+      store,
+      channels: new Map([['feishu-main', { runLoopPrompt }]]),
+      now: () => new Date(nowMs),
+      nextFireTime: () => new Date('2026-06-30T01:01:00.000Z'),
+    });
+
+    await scheduler.tick();
+
+    await vi.waitFor(() =>
+      expect(jobs[0]).toMatchObject({
+        lastStatus: 'error',
+        lastError: 'Reached the tool-call cap',
+        consecutiveFailures: 2,
+      }),
+    );
   });
 
   it('truncates long result previews before storing success', async () => {

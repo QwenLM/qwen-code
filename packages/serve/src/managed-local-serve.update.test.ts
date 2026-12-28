@@ -703,6 +703,76 @@ describe('runManagedLocalServe update restart wiring', () => {
     },
   );
 
+  it.each([
+    ['%71wen_managed_agent', undefined, true],
+    ['qwen_managed_agent_dev', undefined, false],
+    ['qwen_managed_agent', '1', false],
+  ] as const)(
+    'checks shared MySQL before opening state: %s, consent=%s',
+    async (catalog, consent, blocked) => {
+      vi.stubEnv('QWEN_MANAGED_LOCAL_ALLOW_SHARED_DB', consent);
+      mocks.resolveRuntime.mockResolvedValue({
+        requiresIsolatedDatabase: true,
+      });
+      mocks.openState.mockRejectedValueOnce(new Error('reached state'));
+      await expect(
+        runManagedLocalServe({
+          port: 0,
+          dataDirectory: dataDir,
+          databaseUrl: `jdbc:mysql://localhost/${catalog}`,
+          databaseUsername: 'test',
+          databasePassword: 'test',
+        }),
+      ).rejects.toThrow(
+        blocked ? 'QWEN_MANAGED_LOCAL_ALLOW_SHARED_DB' : 'reached state',
+      );
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['direct', 'nested', 'stable', 'unmarked'])(
+    'checks the bootstrap rather than the selected CLI (%s)',
+    async (mode) => {
+      const entry =
+        '/home/test/.qwen/updates/npm/abc/versions/0.33.1/node_modules/@qwen-code/qwen-code/';
+      let bootstrap: string | undefined = `${entry}cli-entry.js`;
+      if (mode === 'nested')
+        bootstrap = bootstrap.replace(
+          'abc/versions/0.33.1',
+          'def/versions/0.32.0',
+        );
+      if (mode === 'stable') bootstrap = launcherFile;
+      if (mode === 'unmarked') bootstrap = undefined;
+      vi.stubEnv('QWEN_CODE_CLI', bootstrap);
+      const fixed = mode !== 'stable';
+      mocks.resolveRuntime.mockResolvedValue({
+        java: '/usr/bin/java',
+        serverJar: '/opt/server.jar',
+        cliEntry: `${entry}cli.js`,
+        source: 'installed',
+      });
+      const handle = await runManagedLocalServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          dataDirectory: dataDir,
+          managedOnly: true,
+        },
+        { updateRestartArgv: ['serve', '--managed', '--managed-only'] },
+      );
+      try {
+        const instructions =
+          mocks.startGateway.mock.calls[0]![0]
+            .daemonUpdateManualOnlyInstructions;
+        if (fixed)
+          expect(instructions('0.33.1')[0]).toContain('startup script');
+        else expect(instructions).toBeUndefined();
+      } finally {
+        await handle.close();
+      }
+    },
+  );
+
   it.each(['colocated', 'explicit'] as const)(
     'passes manualOnlyInstructions when runtime source is %s',
     async (source) => {
