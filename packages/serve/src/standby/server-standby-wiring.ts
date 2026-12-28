@@ -85,11 +85,20 @@ export function createServerStandbyWiring(params: {
     deps.standbyPool?.snapshot().state === 'ready' ||
     standbyBindStateRef.current?.isBindingFromReadyPool() === true;
 
+  const canStandbyPrimaryBecomeReady = (afterWait = false): boolean => {
+    if (isStandbyPrimaryReady()) return true;
+    if (standbyBindStateRef.current?.isBinding() === true) return true;
+    const snap = deps.standbyPool?.snapshot();
+    if (!snap || snap.state === 'disposed' || snap.circuitOpen) return false;
+    return afterWait ? snap.state === 'warming' : true;
+  };
+
   const primaryReadiness: StandbyPrimaryReadinessProvider | undefined = enabled
     ? {
         isVirtualActive: (workspaceCwd: string) =>
           !isBoundWorkspace(workspaceCwd),
         isReady: isStandbyPrimaryReady,
+        canBecomeReady: canStandbyPrimaryBecomeReady,
         waitForReady: async (timeoutMs: number) => {
           if (isStandbyPrimaryReady()) return true;
           const ac = new AbortController();

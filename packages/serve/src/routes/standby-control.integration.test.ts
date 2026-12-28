@@ -820,4 +820,81 @@ describe('createServeApp({ standbyOnly: true }) integration regressions', () => 
       await pCh.kill().catch(() => pCh.killSync());
     }
   });
+
+  it('R5-1: primary runtime/ensure falls back to coordinator.ensure when standby pool cannot become ready, and keeps 503 while warming', async () => {
+    // 1. standbyPool undefined (QWEN_SERVE_ACP_STANDBY=0 or whole-CLI sandbox):
+    // status reports real cold state and both singular/qualified ensure cold-spawn cleanly.
+    for (const url of [
+      '/workspace/runtime/ensure',
+      (d: string) => `/workspaces/${enc(d)}/runtime/ensure`,
+    ]) {
+      const pDir = makeDir('r5-nopool-');
+      const { app, primary } = mkApp(pDir, { standbyPool: undefined });
+      const statusBefore = await authed(
+        app,
+        'get',
+        '/workspace/runtime/status',
+      );
+      expect(statusBefore.status).toBe(200);
+      expect(statusBefore.body).toMatchObject({
+        state: 'cold',
+        runtimeLive: false,
+      });
+      const target = typeof url === 'function' ? url(pDir) : url;
+      const ensured = await authed(app, 'post', target);
+      expect(ensured.status).toBe(200);
+      expect(ensured.body).toMatchObject({ state: 'idle', runtimeLive: true });
+      expect(primary.bridge.preheat).toHaveBeenCalledTimes(1);
+    }
+
+    // 2. Pool permanently unable to become ready (circuitOpen, disposed, or idle after waitForReady -> false):
+    for (const snap of [
+      { state: 'idle', circuitOpen: true },
+      { state: 'disposed', circuitOpen: false },
+      { state: 'idle', circuitOpen: false },
+    ] as const) {
+      const pDir = makeDir('r5-unready-');
+      const { app, primary } = mkApp(pDir, {
+        standbyPool: {
+          snapshot: () => snap,
+          waitForReady: async () => false,
+        } as unknown as StandbyChannelPool,
+      });
+      const ensured = await authed(
+        app,
+        'post',
+        `/workspaces/${enc(pDir)}/runtime/ensure`,
+      );
+      expect(ensured.status).toBe(200);
+      expect(ensured.body).toMatchObject({ state: 'idle', runtimeLive: true });
+      expect(primary.bridge.preheat).toHaveBeenCalledTimes(1);
+    }
+
+    // 3. Control: actively warming pool whose waitForReady times out still answers 503 runtime_still_starting.
+    const warmDir = makeDir('r5-warm-');
+    const warming = mkApp(warmDir, {
+      standbyPool: {
+        snapshot: () => ({ state: 'warming', circuitOpen: false }),
+        waitForReady: async () => false,
+      } as unknown as StandbyChannelPool,
+    });
+    const warmStatus = await authed(
+      warming.app,
+      'get',
+      `/workspaces/${enc(warmDir)}/runtime/status`,
+    );
+    expect(warmStatus.status).toBe(200);
+    expect(warmStatus.body).toMatchObject({
+      state: 'starting',
+      runtimeLive: false,
+    });
+    const warmEnsure = await authed(
+      warming.app,
+      'post',
+      `/workspaces/${enc(warmDir)}/runtime/ensure`,
+    );
+    expect(warmEnsure.status).toBe(503);
+    expect(warmEnsure.body.code).toBe('runtime_still_starting');
+    expect(warming.primary.bridge.preheat).not.toHaveBeenCalled();
+  });
 });
