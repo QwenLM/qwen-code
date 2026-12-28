@@ -1,12 +1,14 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { constants } from 'node:fs';
 import {
-  copyFile,
   lstat,
   mkdir,
   mkdtemp,
+  open,
   realpath,
   rm,
+  writeFile,
 } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -26,6 +28,7 @@ const pathSchema = z
   .refine(
     (path) =>
       !/^[a-z]:|[\\\p{Cc}\p{Cs}\p{Bidi_Control}]/iu.test(path) &&
+      !path.includes('�') &&
       path
         .split('/')
         .every(
@@ -44,7 +47,10 @@ const identitySchema = z.strictObject({
     .regex(/^[^<>\p{Cc}\p{Cs}\p{Bidi_Control}]+$/u)
     .refine(
       (name) =>
-        name === name.trim() && !name.startsWith('.') && !name.endsWith('.'),
+        name === name.trim() &&
+        !name.startsWith('.') &&
+        !name.endsWith('.') &&
+        !/["'.,:;<>\\]/.test(name[0] + name.at(-1)),
     ),
   email: z
     .string()
@@ -59,7 +65,10 @@ const guard = {
 const filesSchema = z
   .array(z.strictObject({ path: pathSchema, version: digest }))
   .min(1)
-  .max(256);
+  .max(256)
+  .refine(
+    (files) => new Set(files.map((file) => file.path)).size === files.length,
+  );
 const edits = [
   z.strictObject({
     operation: z.literal('stage'),
@@ -166,13 +175,17 @@ async function worker(
   input: Input,
   planning?: z.infer<typeof phase>,
 ): Promise<Output | Plan> {
-  const deadline = Date.now() + 25000;
+  const deadline = Date.now() + 22000;
   const date =
     input.operation === 'commit' ? `@${input.commitTime} +0000` : undefined;
   const isolation: Record<string, string> = {};
   const identity = input.operation === 'commit' ? input.identity : undefined;
   const git = (...args: string[]) => executeGit(args);
-  async function executeGit(args: string[], input?: Buffer | string) {
+  async function runGitBuffer(
+    args: string[],
+    input?: Buffer | string,
+    extraEnv?: Record<string, string>,
+  ): Promise<Buffer> {
     const timeout = Math.min(5000, deadline - Date.now());
     if (timeout <= 0 || signal.aborted) throw new IndexError(503);
     const result = execute(
@@ -192,6 +205,8 @@ async function worker(
         '-c',
         'commit.gpgSign=false',
         '-c',
+        'core.safecrlf=false',
+        '-c',
         'color.ui=false',
         ...args,
       ],
@@ -199,7 +214,10 @@ async function worker(
         cwd: root,
         signal,
         timeout,
-        maxBuffer: 2 * 1024 * 1024,
+        maxBuffer:
+          args[0] === 'ls-files' || args[0] === 'for-each-ref'
+            ? 64 * 1024 * 1024
+            : 2 * 1024 * 1024,
         encoding: 'buffer',
         env: {
           PATH: '/usr/bin:/bin',
@@ -215,6 +233,7 @@ async function worker(
           GIT_ALLOW_PROTOCOL: '',
           GIT_TERMINAL_PROMPT: '0',
           ...isolation,
+          ...extraEnv,
           GIT_AUTHOR_DATE: date,
           GIT_COMMITTER_DATE: date,
           GIT_AUTHOR_NAME: identity?.name,
@@ -226,15 +245,27 @@ async function worker(
     );
     if (input !== undefined) {
       const stdin = result.child.stdin;
-      stdin?.on('error', () => result.child.kill());
+      stdin?.on('error', () => {});
       stdin?.end(input);
     }
-    const { stdout, stderr } = await result;
-    check(!stderr.length);
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-      stdout,
-    );
+    const { stdout } = await result;
+    if (signal.aborted || Date.now() > deadline) throw new IndexError(503);
+    return Buffer.from(stdout);
   }
+  const indexGit = (extraEnv?: Record<string, string>) =>
+    runGitBuffer(['ls-files', '-svz'], undefined, extraEnv);
+  async function executeGit(
+    args: string[],
+    input?: Buffer | string,
+    extraEnv?: Record<string, string>,
+    strictText = false,
+  ) {
+    return new TextDecoder('utf-8', {
+      fatal: strictText,
+      ignoreBOM: true,
+    }).decode(await runGitBuffer(args, input, extraEnv));
+  }
+  if (process.platform === 'win32') throw new IndexError(503);
   check(
     isAbsolute(gitExecutable) &&
       isAbsolute(root) &&
@@ -242,20 +273,26 @@ async function worker(
   );
   check(findGitRootWithin(root, root).gitRoot === root);
   const marker = await stat(join(root, '.git'));
-  check(marker?.isDirectory() || marker?.isFile());
+  check(marker?.isDirectory());
   const config = records(
     await git('config', '--local', '--no-includes', '--null', '--list'),
   );
   const user: Record<string, string> = {};
+  let filemode = true;
   for (const entry of config) {
     const key = entry.split('\n', 1)[0]!;
     check(
-      /^(?:core\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|autocrlf|eol)|extensions\.objectformat|remote\..+\.(?:url|fetch)|branch\..+\.(?:remote|merge)|user\.(?:name|email))$/.test(
+      /^(?:core\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|autocrlf|eol|hookspath)|extensions\.objectformat|gc\.auto|commit\.gpgsign|remote\..+\.(?:url|fetch)|branch\..+\.(?:remote|merge)|user\.(?:name|email))$/i.test(
         key,
       ),
     );
-    if (key.startsWith('user.'))
+    if (key.startsWith('user.') && entry.length > key.length)
       user[key.slice(5)] = entry.slice(key.length + 1);
+    if (key === 'core.filemode') {
+      const value =
+        entry.length > key.length ? entry.slice(key.length + 1) : 'true';
+      filemode = !['false', 'no', 'off', '0', ''].includes(value.toLowerCase());
+    }
   }
   const suggestion = identitySchema.safeParse(user).data;
   const dir = (await git('rev-parse', '--absolute-git-dir')).trimEnd();
@@ -271,16 +308,54 @@ async function worker(
     'index.lock',
   ])
     check(!(await stat(join(dir, name))));
+  async function copyIndex(target: string) {
+    const source = join(dir, 'index');
+    const before = await stat(source);
+    check(before !== undefined && before.isFile());
+    const handle = await open(
+      source,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const info = await handle.stat();
+      check(
+        info.isFile() &&
+          isSameFileIdentity(before, info) &&
+          info.size > 0 &&
+          info.size <= 64 * 1024 * 1024,
+      );
+      const bytes = await handle.readFile();
+      check(bytes.length === info.size);
+      await writeFile(target, bytes, { mode: 0o600, flag: 'wx' });
+    } finally {
+      await handle.close();
+    }
+  }
+  check(
+    (await stat(join(dir, 'index')))?.isFile() &&
+      !(await git('rev-parse', '--shared-index-path')).trimEnd(),
+  );
   const branch = (await git('symbolic-ref', '-q', 'HEAD')).trimEnd();
   check(branch.startsWith('refs/heads/'));
   const head = (await git('rev-parse', '--verify', 'HEAD^{commit}')).trimEnd();
-  const index = await git('ls-files', '-svz');
+  const indexBuf = await indexGit();
+  const index = new TextDecoder('utf-8', { ignoreBOM: true }).decode(indexBuf);
   check(
     records(index).every((line) =>
-      /^H 100(?:644|755) [a-f0-9]+ 0\t/.test(line),
+      /^[HhSs] 100(?:644|755) [a-f0-9]+ 0\t/.test(line),
     ),
   );
+  const indexModes = new Map(
+    records(index).map((line) => {
+      const tab = line.indexOf('\t');
+      return [
+        line.slice(tab + 1),
+        line.slice(2, line.indexOf(' ', 2)),
+      ] as const;
+    }),
+  );
   const rows = new Map<string, FileRow>();
+  const untrackedPaths = new Set<string>();
   // Disable rename folding so both endpoints have independently guarded versions.
   const status = records(
     await git(
@@ -304,9 +379,19 @@ async function worker(
   );
   for (const line of [...status, ...untracked.map((path) => `?? ${path}`)]) {
     const path = line.slice(3);
-    check(
-      pathSchema.safeParse(path).success && /^(?:[ MAD][ MD]|\?\?) /.test(line),
-    );
+    check(/^(?:[ MAD][ MADT]|\?\?) /.test(line));
+    if (!pathSchema.safeParse(path).success) {
+      check(
+        !path
+          .split('/')
+          .some((seg) =>
+            /^(?:\.git$|\.qwen-child-workspaces$|\.qwen-managed-)/i.test(seg),
+          ),
+      );
+      continue;
+    }
+    if (line.startsWith('?? ')) untrackedPaths.add(path);
+    else untrackedPaths.delete(path);
     const row = rows.get(path) ?? {
       path,
       version: '',
@@ -317,7 +402,6 @@ async function worker(
     row.unstaged ||= line[1] !== ' ';
     rows.set(path, row);
   }
-  const files = [...rows.values()];
   const selected = new Set<string>();
   if (planning && input.operation !== 'preview') {
     const paths =
@@ -343,8 +427,10 @@ async function worker(
   }
   check(rows.size <= 256);
   const snapshots = new Map<string, { mode: string; bytes: Buffer }>();
+  const skippedRows = new Set<string>();
   let budget = 16 * 1024 * 1024;
   for (const row of rows.values()) {
+    if (signal.aborted || Date.now() > deadline) throw new IndexError(503);
     let current = root;
     const parts = row.path.split('/');
     row.version = hash('missing');
@@ -353,10 +439,18 @@ async function worker(
       const info = await stat(current);
       if (!info) break;
       if (i < parts.length - 1) {
-        check(info.isDirectory() && !(await stat(join(current, '.git'))));
+        if (!info.isDirectory() || (await stat(join(current, '.git')))) {
+          check(untrackedPaths.has(row.path));
+          skippedRows.add(row.path);
+          break;
+        }
         continue;
       }
-      check(info.isFile() && (budget -= info.size) >= 0);
+      if (!info.isFile()) {
+        if (untrackedPaths.has(row.path)) skippedRows.add(row.path);
+        break;
+      }
+      check((budget -= info.size) >= 0);
       const handle = await openNoFollowWithParentIdentity(current, {
         nonBlocking: true,
       });
@@ -365,14 +459,16 @@ async function worker(
         check(
           opened.isFile() &&
             isSameFileIdentity(info, opened) &&
-            (await realpath(current)) === current,
+            (await realpath(current)).normalize('NFC') ===
+              current.normalize('NFC'),
         );
         const bytes = Buffer.alloc(info.size + 1);
         check((await handle.read(bytes)).bytesRead === info.size);
-        row.version = hash(`file:${info.mode}:${hash(bytes)}`);
+        const gitMode = info.mode & 0o100 ? '100755' : '100644';
+        row.version = hash(`file:${gitMode}:${hash(bytes)}`);
         if (input.operation === 'stage')
           snapshots.set(row.path, {
-            mode: info.mode & 0o100 ? '100755' : '100644',
+            mode: filemode ? gitMode : (indexModes.get(row.path) ?? '100644'),
             bytes: bytes.subarray(0, info.size),
           });
       } finally {
@@ -380,6 +476,7 @@ async function worker(
       }
     }
   }
+  const files = [...rows.values()].filter((row) => !skippedRows.has(row.path));
   const refs = planning
     ? (
         await git(
@@ -391,7 +488,7 @@ async function worker(
         .split('\n')
         .map((line) => line.split('\0'))
     : [];
-  function snapshot(oid: string, entries: string): Snapshot {
+  function snapshot(oid: string, entries: Buffer): Snapshot {
     check(
       refs.some(
         ([name, value, target]) => name === branch && value === head && !target,
@@ -403,7 +500,7 @@ async function worker(
       index: hash(entries),
       files: hash(
         JSON.stringify(
-          [...selected].map((path) => [path, rows.get(path)!.version]),
+          [...selected].sort().map((path) => [path, rows.get(path)!.version]),
         ),
       ),
       refs: hash(
@@ -420,7 +517,7 @@ async function worker(
   if (planning === 'actual')
     return {
       operation: 'actual',
-      data: { v: 1, actual: snapshot(head, index) },
+      data: { v: 1, actual: snapshot(head, indexBuf) },
     };
   const diff = [
     'diff',
@@ -438,7 +535,12 @@ async function worker(
       stats.every((line) => !line.startsWith('-\t'))
     ) {
       try {
-        stagedPatch = await git(...diff, '--full-index', head, '--');
+        stagedPatch = await executeGit(
+          [...diff, '--full-index', head, '--'],
+          undefined,
+          undefined,
+          true,
+        );
         if (stagedPatch.includes('\0')) stagedPatch = '';
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
@@ -451,7 +553,15 @@ async function worker(
     }
   }
   const previewId = hash(
-    JSON.stringify([branch, head, hash(index), user, files, stagedPatch]),
+    JSON.stringify([
+      branch,
+      head,
+      hash(indexBuf),
+      config,
+      user,
+      files.filter((row) => row.staged),
+      stagedPatch,
+    ]),
   );
   if (input.operation === 'preview')
     return {
@@ -468,38 +578,32 @@ async function worker(
   check(input.expectedHead === head && input.previewId === previewId);
   if (input.operation === 'commit') check(stagedPatch);
   else {
-    check(
-      new Set(input.files.map((file) => file.path)).size === input.files.length,
-    );
     for (const file of input.files) {
       const row = rows.get(file.path);
       check(
-        row?.version === file.version &&
+        !skippedRows.has(file.path) &&
+          row?.version === file.version &&
           (input.operation === 'stage' ? row.unstaged : row.staged),
       );
     }
   }
   if (planning === 'prepare') {
-    const before = snapshot(head, index);
+    const before = snapshot(head, indexBuf);
     const objects = (
       await git('rev-parse', '--path-format=absolute', '--git-path', 'objects')
     ).trimEnd();
-    check(
-      !objects.includes(':') &&
-        (await stat(join(dir, 'index')))?.isFile() &&
-        !(await git('rev-parse', '--shared-index-path')),
-    );
+    check(!objects.includes(':'));
     const temp = await mkdtemp(join(tmpdir(), 'g8-plan-'));
     try {
       const privateIndex = join(temp, 'index');
       const privateObjects = join(temp, 'objects');
       await mkdir(privateObjects);
-      await copyFile(join(dir, 'index'), privateIndex);
+      await copyIndex(privateIndex);
       isolation['GIT_INDEX_FILE'] = privateIndex;
       isolation['GIT_OBJECT_DIRECTORY'] = privateObjects;
       isolation['GIT_ALTERNATE_OBJECT_DIRECTORIES'] = objects;
       const next = await apply(input);
-      const intended = snapshot(next, await git('ls-files', '-svz'));
+      const intended = snapshot(next, await indexGit());
       check(
         input.operation === 'commit'
           ? next !== head
@@ -507,7 +611,7 @@ async function worker(
       );
       return { operation: 'prepare', data: { v: 1, before, intended } };
     } finally {
-      await rm(temp, { recursive: true, force: true });
+      await rm(temp, { recursive: true, force: true }).catch(() => {});
     }
   }
   const next = await apply(input);
@@ -515,15 +619,59 @@ async function worker(
 
   // Integration holds the checkout lease; never commit the working tree.
   async function apply(input: Exclude<Input, { operation: 'preview' }>) {
+    if (input.operation === 'commit') {
+      // Build the commit tree from a verified private index snapshot, never the live index.
+      const temp = await mkdtemp(join(tmpdir(), 'g8-commit-'));
+      try {
+        const privateIndex = join(temp, 'index');
+        await copyIndex(privateIndex);
+        const privateEnv = { ...isolation, GIT_INDEX_FILE: privateIndex };
+        check((await indexGit(privateEnv)).equals(indexBuf));
+        const tree = (
+          await executeGit(
+            ['write-tree', '--ignore-cache-tree'],
+            undefined,
+            privateEnv,
+          )
+        ).trimEnd();
+        const commit = (
+          await executeGit(
+            ['commit-tree', tree, '-p', head, '-m', input.message],
+            undefined,
+            privateEnv,
+          )
+        ).trimEnd();
+        const { name, email } = input.identity;
+        const actual = await executeGit(
+          ['show', '-s', '--format=%an%x00%ae%x00%cn%x00%ce', commit],
+          undefined,
+          privateEnv,
+        );
+        check(
+          actual === [name, email, name, email].join('\0') + '\n' &&
+            (await indexGit(privateEnv)).equals(indexBuf),
+        );
+        if (planning) return commit;
+        check(
+          (await indexGit()).equals(indexBuf) &&
+            (await git('symbolic-ref', '-q', 'HEAD')) === `${branch}\n` &&
+            (await git('rev-parse', 'HEAD')) === `${head}\n`,
+        );
+        await git('update-ref', '--no-deref', branch, commit, head);
+        return commit;
+      } finally {
+        await rm(temp, { recursive: true, force: true }).catch(() => {});
+      }
+    }
     let indexInfo = '';
     if (input.operation === 'stage') {
-      // Feed one index transaction from validated snapshots, never reopen paths.
+      // Feed one index transaction from validated raw snapshots, never reopen paths.
       for (const { path } of input.files) {
         const snapshot = snapshots.get(path);
         const oid = snapshot
           ? (
               await executeGit(
-                ['hash-object', '-w', `--path=${path}`, '--stdin'],
+                ['hash-object', '-w', '--no-filters', '--stdin'],
                 snapshot.bytes,
               )
             ).trimEnd()
@@ -531,29 +679,12 @@ async function worker(
         indexInfo += `${snapshot?.mode ?? '0'} ${oid}\t${path}\0`;
       }
     }
-    let next = head;
-    if (input.operation === 'commit') {
-      const tree = (await git('write-tree')).trimEnd();
-      next = (
-        await git('commit-tree', tree, '-p', head, '-m', input.message)
-      ).trimEnd();
-      const { name, email } = input.identity;
-      const actual = await git(
-        'show',
-        '-s',
-        '--format=%an%x00%ae%x00%cn%x00%ce',
-        next,
-      );
-      check(actual === [name, email, name, email].join('\0') + '\n');
-    }
     check(
-      (await git('ls-files', '-svz')) === index &&
+      (await indexGit()).equals(indexBuf) &&
         (await git('symbolic-ref', '-q', 'HEAD')) === `${branch}\n` &&
         (await git('rev-parse', 'HEAD')) === `${head}\n`,
     );
-    if (input.operation === 'commit') {
-      if (!planning) await git('update-ref', 'HEAD', next, head);
-    } else if (input.operation === 'stage')
+    if (input.operation === 'stage')
       await executeGit(['update-index', '-z', '--index-info'], indexInfo);
     else
       await git(
@@ -563,7 +694,7 @@ async function worker(
         '--',
         ...input.files.map((file) => file.path),
       );
-    return next;
+    return head;
   }
 }
 
@@ -599,6 +730,37 @@ async function dispatch(
     return await worker(ctx, parsed.data, planning);
   } catch (error) {
     if (error instanceof IndexError) throw error;
-    throw new IndexError(ctx.signal.aborted ? 503 : 409);
+    const err = error as NodeJS.ErrnoException & {
+      killed?: boolean;
+      signal?: string | null;
+      syscall?: string;
+      stderr?: Buffer | string;
+    };
+    const stderr = Buffer.isBuffer(err.stderr)
+      ? err.stderr.toString('utf8')
+      : String(err.stderr ?? '');
+    if (
+      ctx.signal.aborted ||
+      err.killed ||
+      err.signal ||
+      err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ||
+      err.syscall?.startsWith('spawn') ||
+      (typeof err.code === 'string' &&
+        [
+          'ENOENT',
+          'EACCES',
+          'EPERM',
+          'EIO',
+          'EMFILE',
+          'ENFILE',
+          'ENOSPC',
+          'EROFS',
+        ].includes(err.code)) ||
+      /No space left on device|Permission denied|Read-only file system|Disk quota exceeded|Input\/output error|Too many open files/.test(
+        stderr,
+      )
+    )
+      throw new IndexError(503);
+    throw new IndexError(typeof err.code === 'number' ? 409 : 503);
   }
 }
