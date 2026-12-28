@@ -45,7 +45,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static java.util.concurrent.CompletableFuture.completedFuture;
 import static java.util.concurrent.CompletableFuture.failedFuture;
@@ -906,9 +908,26 @@ class DeploymentEvidenceTest {
         };
         var payload = "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"pwd\"}}";
         var digest = "sha256:" + org.apache.commons.codec.digest.DigestUtils.sha256Hex(payload);
-        try (var broker = serviceWithVerifier(provider, managedScope, verifier)) {
+        var evidenceRef = new AtomicReference<DeploymentEvidence>();
+        var withdraw = new AtomicBoolean();
+        var startup = new RuntimeProvisioner() {
+            @Override
+            public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request) {
+                return provider.provision(request);
+            }
+
+            @Override
+            public boolean isUsable(RuntimeLease lease) {
+                if (withdraw.get()) {
+                    evidenceRef.get().replace(2, null);
+                }
+                return true;
+            }
+        };
+        try (var broker = serviceWithVerifier(startup, managedScope, verifier)) {
             stubAttestation();
             var evidence = broker.requireDeploymentEvidence(TARGET);
+            evidenceRef.set(evidence);
             var boundaries = Instant.now().plusSeconds(600);
             evidence.replace(1, new Snapshot(TARGET, boundaries, boundaries));
             broker.warm("harness").toCompletableFuture().join();
@@ -917,7 +936,7 @@ class DeploymentEvidenceTest {
                     "argsDigest", "sha256:" + "a".repeat(64));
             var prepared = broker.prepareExecution("harness", "session", "key", reference, digest, "pub-1")
                     .toCompletableFuture().join();
-            evidence.replace(2, null);
+            withdraw.set(true);
             denied(broker.startExecution("harness", "session", prepared.getExecutionCallId(),
                     payload, "pub-1", "token"));
             verify(transport, never()).installPublication(any(), any(), any());
