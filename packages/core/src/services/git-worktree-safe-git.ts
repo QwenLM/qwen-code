@@ -20,20 +20,26 @@ export interface WorktreeHasWorkOptions {
   waiveSymlinks?: boolean;
 }
 
-function safeWorktreeGitEnv(): NodeJS.ProcessEnv {
+export function safeWorktreeGitEnv(
+  purpose: 'status' | 'mutation',
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...gitEnv(), GIT_ALLOW_PROTOCOL: 'file' };
-  for (const key of [
-    'GIT_CONFIG_GLOBAL',
-    'GIT_CONFIG_NOSYSTEM',
-    'GIT_CONFIG_SYSTEM',
-  ]) {
-    if (process.env[key] !== undefined) env[key] = process.env[key];
+  for (const [key, value] of Object.entries(process.env)) {
+    const name = key.toLowerCase();
+    if (
+      name === 'git_config_global' ||
+      name === 'git_config_nosystem' ||
+      name === 'git_config_system' ||
+      (purpose === 'status' && name === 'xdg_config_home')
+    ) {
+      env[key] = value;
+    }
   }
   return env;
 }
 
 async function getWorktreeSafeSimpleGit(repoPath: string): Promise<SimpleGit> {
-  const env = safeWorktreeGitEnv();
+  const env = safeWorktreeGitEnv('mutation');
   const extraConfig = [
     'core.hooksPath=/dev/null',
     'core.alternateRefsCommand=',
@@ -96,7 +102,7 @@ export async function runWorktreeStatusNoExec(
   args: readonly string[],
   maxBuffer = 64 * 1024 * 1024,
 ): Promise<{ stdout: string; stderr: string }> {
-  const env = safeWorktreeGitEnv();
+  const env = safeWorktreeGitEnv('status');
   const filterConfig = await getFilterDisabledConfigArgs(cwd, env);
   return new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
     childProcess.execFile(

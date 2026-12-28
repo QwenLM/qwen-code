@@ -162,7 +162,7 @@ function git(cwd: string, ...args: string[]): string {
   }).trim();
 }
 
-describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning', () => {
+describe('worktree delta snapshots, disposable subpaths, bounds, and pruning', () => {
   let root: string;
   let repo: string;
   let snapshotDir: string;
@@ -209,7 +209,7 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
     return members;
   }
 
-  it('captures a clean checkout as a tiny v3 root-only archive that verifies and restores', async () => {
+  it('captures a clean checkout as a tiny root-only archive that verifies and restores', async () => {
     const head = git(repo, 'rev-parse', 'HEAD');
     const meta = await buildWorktreeSnapshotMeta(repo, {
       sessionId: 'sess-clean',
@@ -228,7 +228,7 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
 
     const readMeta = await readWorktreeSnapshotMeta(result.metaPath);
     expect(readMeta.version).toBe(WORKTREE_SNAPSHOT_SCHEMA_VERSION);
-    expect(readMeta.version).toBe(3);
+    expect(readMeta.version).toBe(4);
 
     const restored = path.join(root, 'restored-clean');
     git(repo, 'worktree', 'add', '--detach', restored, head);
@@ -240,7 +240,7 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
         meta: { ...readMeta, branch: '' },
       }),
     ).toBe(true);
-    // Late edit to an untouched tracked file must fail v3 verification.
+    // Late edit to an untouched tracked file must fail delta verification.
     await fs.writeFile(path.join(restored, 'tracked-0.txt'), 'tampered\n');
     expect(
       await verifyRestoredWorktreeSnapshot({
@@ -281,7 +281,7 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
     await expect(verify()).resolves.toBe(false);
   });
 
-  it('archives only changed/untracked files in v3 delta mode and omits untouched tracked files', async () => {
+  it('archives only changed/untracked files in delta mode and omits untouched tracked files', async () => {
     await fs.writeFile(path.join(repo, 'tracked-3.txt'), 'edited-3\n');
     await fs.writeFile(path.join(repo, 'brand-new.txt'), 'hello\n');
     const head = git(repo, 'rev-parse', 'HEAD');
@@ -558,6 +558,43 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
     });
     expect(snap.checkoutMatchesCapture).toBe(true);
     expect(await listArchiveMembers(snap.snapshotPath)).toEqual(['./']);
+  });
+
+  it('verifies a v3 delta that omitted an ignored report under dist', async () => {
+    await fs.writeFile(path.join(repo, '.gitignore'), '*.csv\n');
+    git(repo, 'add', '.gitignore');
+    git(repo, 'commit', '-qm', 'ignore reports');
+    await fs.mkdir(path.join(repo, 'dist'));
+    await fs.writeFile(path.join(repo, 'dist/report.csv'), 'report');
+    await fs.writeFile(path.join(repo, 'notes.txt'), 'original');
+    await fs.mkdir(snapshotDir);
+    const snapshotPath = path.join(snapshotDir, 'v3.tar.gz');
+    const metaPath = path.join(snapshotDir, 'v3.json');
+    await tar.create({ cwd: repo, file: snapshotPath, gzip: true }, [
+      'notes.txt',
+    ]);
+    const head = git(repo, 'rev-parse', 'HEAD');
+    await fs.writeFile(
+      metaPath,
+      JSON.stringify({
+        version: 3,
+        sessionId: 'sess-v3',
+        slug: 'v3',
+        baseCommit: head,
+        headCommit: head,
+        branch: 'main',
+        dirty: { tracked: 0, untracked: 1, deleted: [] },
+        createdAt: 1000,
+      }),
+    );
+    const options = {
+      worktreePath: repo,
+      snapshotPath,
+      meta: await readWorktreeSnapshotMeta(metaPath),
+    };
+    await expect(verifyRestoredWorktreeSnapshot(options)).resolves.toBe(true);
+    await fs.writeFile(path.join(repo, 'notes.txt'), 'changed');
+    await expect(verifyRestoredWorktreeSnapshot(options)).resolves.toBe(false);
   });
 
   it('remains backward-compatible with legacy v2 full-tree snapshots', async () => {
@@ -857,13 +894,13 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
           headCommit: head,
           branch: 'main',
           dirty: { tracked: 0, untracked: 0, deleted: [] },
-          version: WORKTREE_SNAPSHOT_SCHEMA_VERSION,
+          version: 3,
         },
       }),
     ).toBe(true);
   });
 
-  it('rejects crafted v3 delta archives containing traversal members or unsafe deleted paths during verification', async () => {
+  it('rejects crafted delta archives containing traversal members or unsafe deleted paths during verification', async () => {
     const head = git(repo, 'rev-parse', 'HEAD');
     await fs.mkdir(snapshotDir, { recursive: true });
     const outsideFile = path.join(root, 'outside.txt');

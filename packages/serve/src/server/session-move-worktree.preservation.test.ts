@@ -9,8 +9,10 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import * as os from 'node:os';
@@ -71,7 +73,64 @@ describe('session-move-worktree preservation', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     rmSync(root, { recursive: true, force: true });
+  });
+
+  async function prepareBuildMove(repo: string) {
+    const baseCommit = git(repo, ['rev-parse', 'HEAD']);
+    const sibling = path.join(root, 'sibling');
+    git(repo, ['worktree', 'add', '-b', 'sibling', sibling, 'main']);
+    const { srcWtPath, branch } = await linkWorktreeSession({
+      repo,
+      slug: 'build',
+      baseCommit,
+    });
+    const source = await seedSource(repo, srcWtPath, branch, baseCommit);
+    const target = new SessionService(sibling, { runtimeBaseDir });
+    return { srcWtPath, source, target };
+  }
+
+  it('migrates build output ignored only by the global Git config', async () => {
+    const repo = path.join(root, 'repo');
+    initRepo(repo);
+    const { srcWtPath, source, target } = await prepareBuildMove(repo);
+    mkdirSync(path.join(srcWtPath, 'dist'));
+    writeFileSync(path.join(srcWtPath, 'dist/bundle.js'), 'build');
+    const excludes = path.join(root, 'excludes');
+    const config = path.join(root, 'gitconfig');
+    writeFileSync(excludes, 'dist/*.js\n');
+    git(repo, ['config', '--file', config, 'core.excludesFile', excludes]);
+    vi.stubEnv('GIT_CONFIG_GLOBAL', config);
+
+    const result = await runMove(source, target);
+    expect(result.worktreeOutcome).toBe('migrated');
+    expect(existsSync(srcWtPath)).toBe(false);
+    expect(existsSync(path.join(result.worktree!.path, 'dist/bundle.js'))).toBe(
+      false,
+    );
+  });
+
+  it('preserves a symlink mixed with ignored build output during migration', async () => {
+    const repo = path.join(root, 'repo');
+    initRepo(repo);
+    writeFileSync(path.join(repo, '.gitignore'), '**/dist/**\n');
+    git(repo, ['add', '.gitignore']);
+    git(repo, ['commit', '-m', 'ignore build output']);
+    const { srcWtPath, source, target } = await prepareBuildMove(repo);
+    const assets = path.join(srcWtPath, 'pkg/dist/assets');
+    mkdirSync(assets, { recursive: true });
+    writeFileSync(path.join(assets, 'app.js'), 'build');
+    const link = path.join(assets, 'report-link');
+    symlinkSync('../../../README.md', link);
+    expect(
+      git(srcWtPath, ['status', '--porcelain', '--ignored=matching']),
+    ).toContain('!! pkg/dist/assets/');
+
+    await expect(runMove(source, target)).rejects.toMatchObject({
+      reason: 'worktree_conflict',
+    });
+    expect(readlinkSync(link)).toBe('../../../README.md');
   });
 
   it.each([

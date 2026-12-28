@@ -8,13 +8,9 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { isPathInsideWorktreeRoot } from '../utils/worktree-root.js';
 
-/**
- * Top-level (or nested directory) ignored directory names that hold purely
- * regenerable build/dependency caches. Shared between `worktreeHasWork` and
- * `worktree-snapshot-service` so both gates waive and exclude the exact same
- * paths (invariant R6-1).
- */
-export const DISPOSABLE_IGNORED_ROOTS: ReadonlySet<string> = new Set([
+// V2 and V3 omitted these paths from the archive. Extend only the current
+// lists below when adding new disposable paths.
+const LEGACY_SNAPSHOT_ROOTS = new Set([
   'node_modules',
   'dist',
   'coverage',
@@ -30,6 +26,18 @@ export const DISPOSABLE_IGNORED_ROOTS: ReadonlySet<string> = new Set([
   '.gradle',
 ]);
 
+const LEGACY_SNAPSHOT_SUBPATHS = [
+  '.qwen/worktrees',
+  '.qwen/tmp',
+  '.qwen/cache',
+  'target/debug',
+  'target/release',
+];
+
+export const DISPOSABLE_IGNORED_ROOTS: ReadonlySet<string> = new Set(
+  LEGACY_SNAPSHOT_ROOTS,
+);
+
 /**
  * Multi-segment ignored subpaths that are always regenerable or tool-managed
  * scratch/nested worktrees (e.g. `.qwen/worktrees/`, `.qwen/tmp/`,
@@ -38,12 +46,8 @@ export const DISPOSABLE_IGNORED_ROOTS: ReadonlySet<string> = new Set([
  * or `.qwen/pr-drafts/`.
  */
 export const DISPOSABLE_IGNORED_SUBPATHS: readonly string[] = [
-  '.qwen/worktrees',
-  '.qwen/tmp',
-  '.qwen/cache',
+  ...LEGACY_SNAPSHOT_SUBPATHS,
   '.turbo/cache',
-  'target/debug',
-  'target/release',
 ];
 
 // The configured root belongs to the parent repository. Inside one of
@@ -73,6 +77,32 @@ function normalizeDisposableSubpath(
     return undefined;
   }
   return posix;
+}
+
+export function legacySnapshotPaths(worktreeRoot?: string) {
+  const custom = normalizeDisposableSubpath(worktreeRoot);
+  const subpaths = custom
+    ? [...LEGACY_SNAPSHOT_SUBPATHS, custom]
+    : LEGACY_SNAPSHOT_SUBPATHS;
+  return {
+    isDisposableIgnoredEntry(entry: string): boolean {
+      const isDir = entry.endsWith('/');
+      const trimmed = entry.replace(/\/+$/, '');
+      return (
+        LEGACY_SNAPSHOT_ROOTS.has(entry.split('/')[0]) ||
+        (isDir && LEGACY_SNAPSHOT_ROOTS.has(path.posix.basename(trimmed))) ||
+        subpaths.some(
+          (sub) =>
+            trimmed === sub ||
+            trimmed.startsWith(`${sub}/`) ||
+            (isDir && trimmed.endsWith(`/${sub}`)),
+        )
+      );
+    },
+    disposableSubpathsUnderIgnoredDir(ignoredDir: string): string[] {
+      return subpathsUnderIgnoredDir(ignoredDir, subpaths);
+    },
+  };
 }
 
 // Cargo writes these files next to debug/ and release/. Never exempt the
@@ -120,15 +150,26 @@ export function disposableSubpathsUnderIgnoredDir(
   ignoredDir: string,
   worktreeRoot?: string,
 ): string[] {
+  return subpathsUnderIgnoredDir(
+    ignoredDir,
+    DISPOSABLE_IGNORED_SUBPATHS,
+    normalizeDisposableSubpath(worktreeRoot),
+  );
+}
+
+function subpathsUnderIgnoredDir(
+  ignoredDir: string,
+  subpaths: readonly string[],
+  custom?: string,
+): string[] {
   if (!ignoredDir.endsWith('/')) return [];
   const trimmed = ignoredDir.replace(/\/+$/, '');
   if (trimmed.length === 0) return [];
   const found = new Set<string>();
   const prefix = `${trimmed}/`;
   const lastSeg = trimmed.split('/').at(-1) ?? '';
-  const custom = normalizeDisposableSubpath(worktreeRoot);
   if (custom?.startsWith(prefix)) found.add(custom);
-  for (const sub of DISPOSABLE_IGNORED_SUBPATHS) {
+  for (const sub of subpaths) {
     if (sub.startsWith(prefix)) {
       found.add(sub);
     } else if (sub.includes('/')) {

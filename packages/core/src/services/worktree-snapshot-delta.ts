@@ -19,6 +19,7 @@ import {
   disposableWorktreeRoot,
   isCargoCacheFile,
   isDisposableIgnoredEntry,
+  legacySnapshotPaths,
 } from './worktree-disposable-paths.js';
 import {
   getDisposableBuildEntries,
@@ -55,7 +56,8 @@ export class WorktreeSnapshotBoundExceededError extends Error {
 export interface SnapshotExclusionMatcher {
   dirs: Set<string>;
   files: Set<string>;
-  worktreeRoot?: string;
+  legacyV3: boolean;
+  paths: ReturnType<typeof legacySnapshotPaths>;
 }
 
 export interface DeltaSnapshotPlan {
@@ -120,12 +122,24 @@ function isExcludedBySnapshotMatcher(
 export async function readDeltaSnapshotExclusions(
   worktreePath: string,
   configuredRoot?: string,
+  legacyV3 = false,
 ): Promise<SnapshotExclusionMatcher> {
-  const worktreeRoot = disposableWorktreeRoot(worktreePath, configuredRoot);
+  const worktreeRoot = legacyV3
+    ? configuredRoot
+    : disposableWorktreeRoot(worktreePath, configuredRoot);
+  const paths = legacyV3
+    ? legacySnapshotPaths(worktreeRoot)
+    : {
+        isDisposableIgnoredEntry: (entry: string) =>
+          isDisposableIgnoredEntry(entry, worktreeRoot),
+        disposableSubpathsUnderIgnoredDir: (entry: string) =>
+          disposableSubpathsUnderIgnoredDir(entry, worktreeRoot),
+      };
   const matcher: SnapshotExclusionMatcher = {
     dirs: new Set<string>(),
     files: new Set<string>(),
-    ...(worktreeRoot ? { worktreeRoot } : {}),
+    legacyV3,
+    paths,
   };
   const { stdout } = await runGitCapture(
     worktreePath,
@@ -153,9 +167,9 @@ export async function readDeltaSnapshotExclusions(
     }
     if (xy !== '!!') continue;
     const entry = record.slice(3);
-    if (isBuildCandidate(entry)) {
+    if (!legacyV3 && isBuildCandidate(entry)) {
       buildCandidates.push(entry);
-    } else if (isDisposableIgnoredEntry(entry, worktreeRoot)) {
+    } else if (paths.isDisposableIgnoredEntry(entry)) {
       const normalized = normalizeDeltaRel(entry);
       if (!normalized) continue;
       if (entry.endsWith('/')) {
@@ -171,10 +185,7 @@ export async function readDeltaSnapshotExclusions(
         }
       }
     } else if (entry.endsWith('/')) {
-      for (const sub of disposableSubpathsUnderIgnoredDir(
-        entry,
-        worktreeRoot,
-      )) {
+      for (const sub of paths.disposableSubpathsUnderIgnoredDir(entry)) {
         matcher.dirs.add(sub);
       }
     }
@@ -266,7 +277,10 @@ async function readDeltaGitStatus(
     if (!rel) continue;
     if (xy === '!!') {
       if (rel === WORKTREE_SESSION_FILE) continue;
-      if (isExcludedBySnapshotMatcher(rel, matcher)) continue;
+      const excluded = matcher.legacyV3
+        ? matcher.paths.isDisposableIgnoredEntry(rawEntry)
+        : isExcludedBySnapshotMatcher(rel, matcher);
+      if (excluded) continue;
       if (rawEntry.endsWith('/')) {
         ignoredNonDisposableDirs.add(rel);
       } else {
@@ -378,7 +392,8 @@ async function walkWorktreeTree(options: {
 
       const excludedByMatcher =
         isExcludedBySnapshotMatcher(rel, matcher) ||
-        (isFile &&
+        (!matcher.legacyV3 &&
+          isFile &&
           collapsedIgnoredDirs.has(relativeDir) &&
           isCargoCacheFile(rel));
 
@@ -420,11 +435,9 @@ async function walkWorktreeTree(options: {
       if (
         hadExcludedChild &&
         (collapsedIgnoredDirs.has(relativeDir) ||
-          isDisposableIgnoredEntry(`${relativeDir}/`, matcher.worktreeRoot) ||
-          disposableSubpathsUnderIgnoredDir(
-            `${relativeDir}/`,
-            matcher.worktreeRoot,
-          ).length > 0)
+          matcher.paths.isDisposableIgnoredEntry(`${relativeDir}/`) ||
+          matcher.paths.disposableSubpathsUnderIgnoredDir(`${relativeDir}/`)
+            .length > 0)
       ) {
         suppressedDisposableDirs.add(relativeDir);
         return false;

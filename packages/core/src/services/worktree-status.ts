@@ -17,6 +17,7 @@ import {
 } from '../utils/gitUtils.js';
 import {
   runWorktreeStatusNoExec,
+  safeWorktreeGitEnv,
   type WorktreeHasWorkOptions,
 } from './git-worktree-safe-git.js';
 import {
@@ -173,7 +174,7 @@ export async function hasNonBuildEntries(
   worktreePath: string,
   candidates: string[],
   mode: WorktreeStatusMode = 'reaper',
-  env?: NodeJS.ProcessEnv,
+  env = safeWorktreeGitEnv('status'),
 ): Promise<boolean> {
   const outputs = await getDisposableBuildEntries(
     worktreePath,
@@ -187,6 +188,21 @@ export async function hasNonBuildEntries(
       debugLogger.debug(
         `worktreeHasWork: waiving !! ${entry} (disposable-output) at ${worktreePath}`,
       );
+    }
+  }
+  return false;
+}
+
+// Migration skips ignored files, so even one link among build artifacts
+// would disappear when the source checkout is removed.
+async function containsSymlink(dir: string): Promise<boolean> {
+  for (const child of await fs.readdir(dir, { withFileTypes: true })) {
+    if (child.isSymbolicLink()) return true;
+    if (
+      child.isDirectory() &&
+      (await containsSymlink(path.join(dir, child.name)))
+    ) {
+      return true;
     }
   }
   return false;
@@ -269,6 +285,13 @@ export async function hasWorktreeStatusChanges(
       )
         return true;
       if (status === '!!' && isBuildCandidate(entry)) {
+        if (
+          !allowSymlinks &&
+          entry.endsWith('/') &&
+          (await containsSymlink(path.join(worktreePath, entry)))
+        ) {
+          return true;
+        }
         buildCandidates.push(entry);
         continue;
       }
@@ -310,7 +333,7 @@ export async function hasWorktreeStatusChanges(
         `worktreeHasWork: waiving ${status} ${entry} (${waived}) at ${worktreePath}`,
       );
     }
-    if (await hasNonBuildEntries(worktreePath, buildCandidates, mode)) {
+    if (await hasNonBuildEntries(worktreePath, buildCandidates, mode, env)) {
       return true;
     }
     if (agentWaivers) {

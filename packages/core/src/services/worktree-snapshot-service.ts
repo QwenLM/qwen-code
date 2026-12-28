@@ -25,10 +25,9 @@ import {
   WORKTREE_SESSION_FILE,
   computeCarriedIdentities,
   hasHiddenIndexBit,
-  DISPOSABLE_IGNORED_ROOTS,
-  DISPOSABLE_IGNORED_SUBPATHS,
   worktreeHasPendingGitOperation,
 } from './gitWorktreeService.js';
+import { legacySnapshotPaths } from './worktree-disposable-paths.js';
 import { runGit } from '../utils/git-branches.js';
 import { NO_EXEC_CONFIG } from '../utils/gitUtils.js';
 import {
@@ -73,7 +72,8 @@ export {
 };
 
 export const LEGACY_FULL_SNAPSHOT_SCHEMA_VERSION = 2;
-export const WORKTREE_SNAPSHOT_SCHEMA_VERSION = 3;
+const LEGACY_DELTA_SNAPSHOT_SCHEMA_VERSION = 3;
+export const WORKTREE_SNAPSHOT_SCHEMA_VERSION = 4;
 const META_READ_MAX_BYTES = 64 * 1024;
 
 export interface WorktreeSnapshotMeta {
@@ -677,8 +677,7 @@ async function checkoutMatchesCapture(
   );
 }
 
-// V2 verification must reproduce the original capture policy, including
-// file-level ignores below top-level build roots. V3 uses the winning rule.
+// V2 stored the full tree, without a custom worktree root.
 async function readLegacySnapshotExclusions(
   worktreePath: string,
 ): Promise<DisposableIgnoredMatcher> {
@@ -697,6 +696,7 @@ async function readLegacySnapshotExclusions(
     64 * 1024 * 1024,
   );
   const matcher = { dirs: [] as string[], files: new Set<string>() };
+  const paths = legacySnapshotPaths();
   const records = statusOut.split('\0');
   for (let i = 0; i < records.length; i++) {
     const record = records[i];
@@ -728,20 +728,8 @@ async function readLegacySnapshotExclusions(
     }
     if (xy !== '!!') continue;
     const entry = record.slice(3);
-    const isDir = entry.endsWith('/');
-    const trimmed = entry.replace(/\/$/, '');
-    if (
-      DISPOSABLE_IGNORED_ROOTS.has(entry.split('/')[0]) ||
-      (isDir && DISPOSABLE_IGNORED_ROOTS.has(path.posix.basename(trimmed))) ||
-      DISPOSABLE_IGNORED_SUBPATHS.some(
-        (sub) =>
-          sub !== '.turbo/cache' &&
-          (trimmed === sub ||
-            entry.startsWith(`${sub}/`) ||
-            (isDir && trimmed.endsWith(`/${sub}`))),
-      )
-    ) {
-      if (isDir) matcher.dirs.push(entry);
+    if (paths.isDisposableIgnoredEntry(entry)) {
+      if (entry.endsWith('/')) matcher.dirs.push(entry);
       else matcher.files.add(entry);
     }
   }
@@ -755,10 +743,13 @@ export async function verifyRestoredWorktreeSnapshot(options: {
   meta: CaptureWorktreeSnapshotOptions['meta'] & { version?: number };
   worktreeRoot?: string;
 }): Promise<boolean> {
-  if (options.meta.version === WORKTREE_SNAPSHOT_SCHEMA_VERSION) {
+  const legacyV3 =
+    options.meta.version === LEGACY_DELTA_SNAPSHOT_SCHEMA_VERSION;
+  if (legacyV3 || options.meta.version === WORKTREE_SNAPSHOT_SCHEMA_VERSION) {
     const matcher = await readDeltaSnapshotExclusions(
       options.worktreePath,
       options.worktreeRoot,
+      legacyV3,
     );
     return verifyDeltaCheckoutMatchesCapture({
       worktreePath: options.worktreePath,
@@ -887,8 +878,8 @@ export async function captureWorktreeSnapshot(
  * Read and validate a snapshot metadata header. An unknown schema version is
  * refused rather than mis-restored; a missing or malformed header rejects.
  * Version 1 headers (no recorded deletions) are refused: they cannot
- * faithfully restore a tracked deletion. Both version 2 (legacy full-tree)
- * and version 3 (delta) headers are accepted.
+ * faithfully restore a tracked deletion. Version 2 stores the full tree.
+ * Versions 3 and 4 store deltas with different ignore rules.
  */
 export async function readWorktreeSnapshotMeta(
   metaPath: string,
@@ -904,6 +895,7 @@ export async function readWorktreeSnapshotMeta(
   const v = parsed as Record<string, unknown>;
   if (
     v['version'] !== LEGACY_FULL_SNAPSHOT_SCHEMA_VERSION &&
+    v['version'] !== LEGACY_DELTA_SNAPSHOT_SCHEMA_VERSION &&
     v['version'] !== WORKTREE_SNAPSHOT_SCHEMA_VERSION
   ) {
     throw new Error(

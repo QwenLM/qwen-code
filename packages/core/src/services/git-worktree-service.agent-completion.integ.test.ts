@@ -307,6 +307,10 @@ describe('GitWorktreeService.hasAgentWorktreeChanges', () => {
       );
       expect(status(wt)).toBe('!! output/coverage/app.js\0');
       await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(false);
+      await expect(worktreeHasWork(wt)).resolves.toBe(false);
+      await expect(
+        worktreeHasWork(wt, undefined, { mode: 'stale-sweep' }),
+      ).resolves.toBe(false);
     },
   );
 });
