@@ -175,12 +175,7 @@ export function useManagedCreationModel(
           (item) =>
             item.modelId === selection.modelId &&
             item.agentId === fallback.agentId,
-        ) &&
-        (!selection.reasoningEffort ||
-          (effortSupported &&
-            catalog
-              .get(selection.modelId)
-              ?.reasoningEfforts?.includes(selection.reasoningEffort))),
+        ),
     );
   const handoffPreset = handoffAgent
     ? presets.find((item) => item.agentId === handoffAgent)
@@ -209,6 +204,14 @@ export function useManagedCreationModel(
       )) ??
     models.find((item) => item.agentId === fallback.agentId) ??
     models[0]!;
+  const inheritedEffort =
+    inherited?.reasoningEffort &&
+    effortSupported &&
+    catalog
+      .get(inherited.modelId)
+      ?.reasoningEfforts?.includes(inherited.reasoningEffort)
+      ? inherited.reasoningEffort
+      : undefined;
   // Both the mobile sheet and the empty-session select ignore the active row.
   const selectedModel = manualUnresolved ? '' : selectedPreset.key;
   return {
@@ -219,7 +222,7 @@ export function useManagedCreationModel(
       if (key === selectedModel) return;
       select(key);
     },
-    reasoningEffort: inherited?.reasoningEffort,
+    reasoningEffort: inheritedEffort,
     loading,
     failed,
     retryRequired: manualUnresolved || (failed && !manual && !workspaceKnown),

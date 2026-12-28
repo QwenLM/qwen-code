@@ -392,11 +392,16 @@ export function SettingsMessage({
       setDirty: setManagedDraftDirty,
       setSaving: setManagedDraftSaving,
       resetToken: managedDraftReset,
+      locked:
+        modelDefaults.controller.saving ||
+        modelDefaults.leaveGuard.discardDeferred,
       guardNavigation: modelDefaults.leaveGuard.guardNavigation,
     }),
     [
       managedDraftDirty,
       managedDraftReset,
+      modelDefaults.controller.saving,
+      modelDefaults.leaveGuard.discardDeferred,
       modelDefaults.leaveGuard.guardNavigation,
     ],
   );

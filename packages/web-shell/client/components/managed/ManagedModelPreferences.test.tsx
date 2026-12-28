@@ -17,10 +17,24 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
 });
+const settle = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+const workspacesJson = (
+  data: unknown[] = [
+    { workspaceId: 'w', displayName: 'Project', canCreateSession: true },
+  ],
+) => ({ capabilities: { workspaceBinding: true }, data });
+const saveButton = () =>
+  Array.from(container.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Save',
+  )!;
 async function mount(
   fetch: typeof globalThis.fetch,
   query = '',
   guardNavigation: (action: () => void) => void = (action) => action(),
+  locked = false,
 ) {
   const provider = createJavaManagedAgentProvider({
     baseUrl: 'https://example.test',
@@ -34,7 +48,12 @@ async function mount(
     root.render(
       <I18nProvider language="en">
         <ManagedSettingsDraftContext.Provider
-          value={{ dirty: false, setDirty: () => undefined, guardNavigation }}
+          value={{
+            dirty: false,
+            setDirty: () => undefined,
+            guardNavigation,
+            locked,
+          }}
         >
           <ManagedModelPreferences provider={provider} query={query} />
         </ManagedSettingsDraftContext.Provider>
@@ -71,14 +90,8 @@ async function mountWithResetGuard(
   document.body.append(container);
   root = createRoot(container);
   await act(async () => root.render(<Wrapper />));
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  const save = () =>
-    Array.from(container.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Save',
-    )!;
-  return { guarded, save };
+  await settle();
+  return { guarded, save: saveButton };
 }
 async function choose(index: number, label: string) {
   const trigger =
@@ -114,16 +127,7 @@ it('guards switching scope while a managed default draft is unsaved', async () =
   await mount(
     async (url, init) => {
       if (String(url).endsWith('/workspaces/query'))
-        return Response.json({
-          capabilities: { workspaceBinding: true },
-          data: [
-            {
-              workspaceId: 'w',
-              displayName: 'Project',
-              canCreateSession: true,
-            },
-          ],
-        });
+        return Response.json(workspacesJson());
       const body = JSON.parse(String(init?.body ?? '{}'));
       bodies.push(body);
       return Response.json({ models, user });
@@ -157,9 +161,7 @@ it('guards the Retry reload while a managed default draft is unsaved', async () 
     '',
     guardNavigation,
   );
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
   expect(container.textContent).toContain('Alpha');
   expect(queries).toBe(1);
   await choose(0, 'Beta');
@@ -171,29 +173,18 @@ it('guards the Retry reload while a managed default draft is unsaved', async () 
   expect(guardNavigation).toHaveBeenCalledTimes(1);
   expect(queries).toBe(1);
   await act(async () => guardNavigation.mock.calls[0][0]());
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
   expect(queries).toBe(2);
 });
 it('clears the draft when the selection returns to the effective value', async () => {
   await mount(async (url) => {
     if (String(url).endsWith('/workspaces/query'))
-      return Response.json({
-        capabilities: { workspaceBinding: true },
-        data: [
-          { workspaceId: 'w', displayName: 'Project', canCreateSession: true },
-        ],
-      });
+      return Response.json(workspacesJson());
     return Response.json({ models, user });
   });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
   await choose(0, 'Workspace · Project');
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
   const save = () =>
     Array.from(container.querySelectorAll('button')).find(
       (button) => button.textContent === 'Save',
@@ -215,10 +206,7 @@ it('clears an unsupported stored reasoning effort when the model is selected', a
   const limited = [{ modelId: 'a', label: 'Alpha', reasoningEfforts: ['low'] }];
   await mount(async (url, init) => {
     if (String(url).endsWith('/workspaces/query'))
-      return Response.json({
-        capabilities: { workspaceBinding: true },
-        data: [],
-      });
+      return Response.json(workspacesJson([]));
     if (String(url).endsWith('/model-preferences/update')) {
       const body = JSON.parse(String(init?.body ?? '{}'));
       bodies.push(body);
@@ -229,50 +217,33 @@ it('clears an unsupported stored reasoning effort when the model is selected', a
       user: { modelId: 'a', reasoningEffort: 'max' },
     });
   });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
   expect(
     container.querySelector('[aria-label="New session model"]')?.textContent,
   ).toContain('Alpha');
   expect(
     container.querySelector('[aria-label="New session reasoning effort"]'),
   ).not.toBeNull();
-  const save = Array.from(container.querySelectorAll('button')).find(
-    (button) => button.textContent === 'Save',
-  )!;
+  const save = saveButton();
   expect(save.disabled).toBe(false);
   await act(async () => save.click());
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
   expect(bodies).toEqual([{ selection: { modelId: 'a' } }]);
 });
 it('does not create a workspace draft for an inherited stale user effort', async () => {
   const limited = [{ modelId: 'a', label: 'Alpha', reasoningEfforts: ['low'] }];
   await mount(async (url) => {
     if (String(url).endsWith('/workspaces/query'))
-      return Response.json({
-        capabilities: { workspaceBinding: true },
-        data: [
-          { workspaceId: 'w', displayName: 'Project', canCreateSession: true },
-        ],
-      });
+      return Response.json(workspacesJson());
     return Response.json({
       models: limited,
       user: { modelId: 'a', reasoningEffort: 'max' },
     });
   });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
   await choose(0, 'Workspace · Project');
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  const save = Array.from(container.querySelectorAll('button')).find(
-    (button) => button.textContent === 'Save',
-  )!;
+  await settle();
+  const save = saveButton();
   expect(save.disabled).toBe(true);
 });
 it('keeps a discarded stale layer dismissed after switching scope', async () => {
@@ -283,16 +254,7 @@ it('keeps a discarded stale layer dismissed after switching scope', async () => 
     enableWorkspaceBinding: true,
     fetch: async (url, init) => {
       if (String(url).endsWith('/workspaces/query'))
-        return Response.json({
-          capabilities: { workspaceBinding: true },
-          data: [
-            {
-              workspaceId: 'w',
-              displayName: 'Project',
-              canCreateSession: true,
-            },
-          ],
-        });
+        return Response.json(workspacesJson());
       if (String(url).endsWith('/model-preferences/query')) {
         const body = JSON.parse(String(init?.body ?? '{}')) as {
           workspaceId?: string;
@@ -311,17 +273,11 @@ it('keeps a discarded stale layer dismissed after switching scope', async () => 
   await choose(0, 'Workspace · Project');
   expect(guarded).toHaveLength(1);
   await act(async () => guarded[0]!());
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
+  await settle();
   expect(save().disabled).toBe(true);
   await choose(0, 'User');
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
   expect(save().disabled).toBe(true);
 });
 it('does not auto-draft from the previous scope snapshot when switching workspaces', async () => {
@@ -372,57 +328,36 @@ it('does not auto-draft from the previous scope snapshot when switching workspac
   const { guarded, save } = await mountWithResetGuard(provider);
   expect(save().disabled).toBe(true);
   await choose(0, 'Workspace · Project A');
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
   expect(save().disabled).toBe(false);
   await choose(0, 'Workspace · Project B');
   expect(guarded).toHaveLength(1);
   await act(async () => guarded.shift()!());
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
+  await settle();
   expect(save().disabled).toBe(false);
   await choose(0, 'Workspace · Project A');
   expect(guarded).toHaveLength(1);
   await act(async () => guarded.shift()!());
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
+  await settle();
   expect(save().disabled).toBe(true);
   await choose(0, 'Workspace · Project B');
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
+  await settle();
   expect(save().disabled).toBe(true);
 });
 it('offers a server-default option to clear a draft when no layer exists', async () => {
   await mount(async (url) => {
     if (String(url).endsWith('/workspaces/query'))
-      return Response.json({
-        capabilities: { workspaceBinding: true },
-        data: [],
-      });
+      return Response.json(workspacesJson([]));
     return Response.json({ models });
   });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
   expect(
     container.querySelector('[aria-label="New session model"]')?.textContent,
   ).toContain('Server default model');
-  const save = Array.from(container.querySelectorAll('button')).find(
-    (button) => button.textContent === 'Save',
-  )!;
+  const save = saveButton();
   await choose(0, 'Beta');
   expect(save.disabled).toBe(false);
   await choose(0, 'Server default model');
@@ -460,37 +395,24 @@ it('falls back to the user scope when a selected workspace disappears from the d
     }
     return Response.json({ models, user });
   });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
   await choose(0, 'Workspace · Project');
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
   expect(queries).toEqual([{}, { workspaceId: 'w' }]);
   const retry = Array.from(container.querySelectorAll('button')).find(
     (button) => button.textContent === 'Retry',
   )!;
   directoryGone = true;
   await act(async () => retry.click());
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
+  await settle();
   expect(queries.at(-1)).toEqual({});
 });
 it('ignores a late workspace response after switching back to personal settings', async () => {
   const pending = Promise.withResolvers<Response>();
   await mount(async (url, init) => {
     if (String(url).endsWith('/workspaces/query'))
-      return Response.json({
-        capabilities: { workspaceBinding: true },
-        data: [
-          { workspaceId: 'w', displayName: 'Project', canCreateSession: true },
-        ],
-      });
+      return Response.json(workspacesJson());
     if (JSON.parse(String(init?.body)).workspaceId) return pending.promise;
     return Response.json({ models, user });
   });
@@ -509,12 +431,7 @@ it('writes only the personal workspace layer and reset reveals the inherited mod
   const writes: unknown[] = [];
   await mount(async (url, init) => {
     if (String(url).endsWith('/workspaces/query'))
-      return Response.json({
-        capabilities: { workspaceBinding: true },
-        data: [
-          { workspaceId: 'w', displayName: 'Project', canCreateSession: true },
-        ],
-      });
+      return Response.json(workspacesJson());
     if (String(url).endsWith('/model-preferences/update')) {
       const body = JSON.parse(String(init?.body));
       writes.push(body);
@@ -568,6 +485,13 @@ it('keeps the draft after a failed save and retries the same effort', async () =
   );
   expect(container.querySelector('[role=status]')?.textContent).toBe('Saved');
 });
+it('disables edits while another draft is locked', async () => {
+  await mount(async () => Response.json({ models, user }), '', undefined, true);
+  const selects = container.querySelectorAll<HTMLElement>('[role=combobox]');
+  expect(selects.length).toBeGreaterThan(0);
+  for (const select of selects)
+    expect(select.matches(':disabled, [data-disabled]')).toBe(true);
+});
 it('shows an unavailable notice on a legacy server', async () => {
   await mount(async () => Response.json({}, { status: 404 }));
   expect(container.textContent).toContain('No models available');
@@ -609,23 +533,14 @@ it('treats an early missing-route 404 during the initial load as unsupported', a
   const pendingUser = Promise.withResolvers<Response>();
   await mount(async (url, init) => {
     if (String(url).endsWith('/workspaces/query'))
-      return Response.json({
-        capabilities: { workspaceBinding: true },
-        data: [
-          { workspaceId: 'w', displayName: 'Project', canCreateSession: true },
-        ],
-      });
+      return Response.json(workspacesJson());
     if (JSON.parse(String(init?.body)).workspaceId)
       return Response.json({ error: { code: 'not_found' } }, { status: 404 });
     return pendingUser.promise;
   });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
   await choose(0, 'Workspace · Project');
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
   expect(container.textContent).toContain('No models available');
   expect(container.textContent).not.toContain(
     'Could not load available models.',
@@ -638,12 +553,7 @@ it('treats an early coded workspace 404 during the initial load as a failure', a
   const pendingUser = Promise.withResolvers<Response>();
   await mount(async (url, init) => {
     if (String(url).endsWith('/workspaces/query'))
-      return Response.json({
-        capabilities: { workspaceBinding: true },
-        data: [
-          { workspaceId: 'w', displayName: 'Project', canCreateSession: true },
-        ],
-      });
+      return Response.json(workspacesJson());
     if (JSON.parse(String(init?.body)).workspaceId)
       return Response.json(
         { error: { code: 'workspace_not_found' } },
@@ -651,13 +561,9 @@ it('treats an early coded workspace 404 during the initial load as a failure', a
       );
     return pendingUser.promise;
   });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
   await choose(0, 'Workspace · Project');
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
   expect(container.textContent).toContain('Could not load available models.');
   expect(container.textContent).not.toContain('No models available');
   expect(
@@ -672,12 +578,7 @@ it('treats an early coded workspace 404 during the initial load as a failure', a
 it('treats a workspace 404 after a successful query as a failure', async () => {
   await mount(async (url, init) => {
     if (String(url).endsWith('/workspaces/query'))
-      return Response.json({
-        capabilities: { workspaceBinding: true },
-        data: [
-          { workspaceId: 'w', displayName: 'Project', canCreateSession: true },
-        ],
-      });
+      return Response.json(workspacesJson());
     if (JSON.parse(String(init?.body)).workspaceId)
       return Response.json(
         { error: { code: 'workspace_not_found' } },
@@ -685,14 +586,10 @@ it('treats a workspace 404 after a successful query as a failure', async () => {
       );
     return Response.json({ models, user });
   });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
   expect(container.textContent).toContain('Alpha');
   await choose(0, 'Workspace · Project');
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  await settle();
   expect(container.textContent).toContain('Could not load available models.');
   expect(container.textContent).not.toContain('No models available');
   expect(

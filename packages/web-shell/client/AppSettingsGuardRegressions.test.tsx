@@ -65,6 +65,38 @@ const persistedPaneIds = (): string[] => {
     (tab: { id: string }) => tab.id,
   );
 };
+const controlledSidebar = () => ({
+  primaryNav: {
+    items: ['newTask'] as const,
+    customItems: [
+      {
+        id: 'alpha',
+        label: 'Alpha',
+        icon: <span>A</span>,
+        panelKey: 'alpha-panel',
+        renderContent: () => <div data-testid="custom-alpha" />,
+      },
+      {
+        id: 'beta',
+        label: 'Beta',
+        icon: <span>B</span>,
+        panelKey: 'beta-panel',
+        renderContent: () => <div data-testid="custom-beta" />,
+      },
+    ],
+  },
+});
+const openArtifacts = async (container: HTMLElement): Promise<void> => {
+  await act(async () => {
+    container
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="open-artifacts-library"]',
+      )
+      ?.click();
+    await Promise.resolve();
+  });
+  await flush();
+};
 describe('App settings leave-guard regressions', () => {
   it('guards draft workspace switches from the command palette', async () => {
     draftContext();
@@ -357,5 +389,118 @@ describe('App settings leave-guard regressions', () => {
     });
     await flush();
     expect(onChange).toHaveBeenCalledWith(['s1']);
+  });
+  it('opens a pending controlled custom sidebar request after cancelling the guard', async () => {
+    setFeatures([], [PRIMARY]);
+    const base = {
+      sidebar: controlledSidebar(),
+      activeCustomSidebarItemId: 'alpha',
+      onActiveCustomSidebarItemChange: vi.fn(),
+    };
+    const { container, rerender } = renderApp({ ...base });
+    await flush();
+    expect(
+      container.querySelector('[data-testid="custom-alpha"]'),
+    ).not.toBeNull();
+    await openSettings(container);
+    const guard = captureGuard();
+    rerender({ ...base, activeCustomSidebarItemId: 'beta' });
+    await flush();
+    expect(guard.action).toBeDefined();
+    await act(async () => guard.cancel?.());
+    await flush();
+    const leave = captureGuard();
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-home"]')
+        ?.click(),
+    );
+    await flush();
+    await act(async () => leave.action?.());
+    await flush();
+    expect(
+      container.querySelector('[data-testid="custom-beta"]'),
+    ).not.toBeNull();
+  });
+  it('surfaces a deferred artifact jump load failure', async () => {
+    setFeatures(['session_artifacts', 'workspace_artifact_library'], [PRIMARY]);
+    const onToast = vi.fn();
+    const { container } = renderApp({ onToast });
+    await flush();
+    await openArtifacts(container);
+    const jump = testState.latestArtifactLibraryProps?.onJumpToSessionArtifact;
+    await openSettings(container);
+    const guard = captureGuard();
+    mockSessionActions.loadSession.mockRejectedValueOnce(
+      new Error('session deleted mid-jump'),
+    );
+    await act(async () => {
+      jump?.('sess-load-reject', 'art-snap-reject', 'active');
+      await Promise.resolve();
+    });
+    await flush();
+    expect(mockSessionActions.loadSession).not.toHaveBeenCalled();
+    await act(async () => guard.action?.());
+    await flush();
+    expect(onToast).toHaveBeenCalledWith('error', 'session deleted mid-jump');
+  });
+  it('sweeps orphan pane usage tabs while Settings keeps the requested pane', async () => {
+    mockConnection.sessionId = 'session-1';
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+    setFeatures(
+      ['standalone_sessions_v1'],
+      mockWorkspace.capabilities.workspaces,
+    );
+    const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
+    let rejectClassification!: (reason: unknown) => void;
+    mockWorkspace.client.getStandaloneSession.mockReturnValue(
+      new Promise((_resolve, reject) => {
+        rejectClassification = reject;
+      }),
+    );
+    const tab = (sessionId: string, kind = 'context_usage') => ({
+      id: `${kind}:${sessionId}`,
+      kind,
+      title: `Usage ${sessionId}`,
+      sessionId,
+      closeWithPane: true,
+    });
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'context_usage:pane-session',
+          tabs: [tab('pane-session'), tab('orphan-session', 'token_usage')],
+        },
+      }),
+    );
+    window.history.replaceState(null, '', '/settings?category=Model');
+    try {
+      renderApp({ splitSessionIds: ['pane-session'] }, undefined, true, true);
+      await flush();
+      const guard = captureGuard();
+      await act(async () =>
+        rejectClassification(
+          new DaemonHttpError(
+            404,
+            { code: 'standalone_session_not_found' },
+            'Not found',
+          ),
+        ),
+      );
+      await flush();
+      await act(async () => guard.cancel?.());
+      await flush();
+      expect(
+        document.body.querySelector('button[title="Usage pane-session"]'),
+      ).not.toBeNull();
+      expect(
+        document.body.querySelector('button[title="Usage orphan-session"]'),
+      ).toBeNull();
+      expect(persistedPaneIds()).toEqual(['context_usage:pane-session']);
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
   });
 });

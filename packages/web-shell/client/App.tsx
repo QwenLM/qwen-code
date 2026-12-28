@@ -17046,14 +17046,14 @@ export function App({
     effectiveSessionContext?.kind === 'live'
       ? (workspace.capabilities?.workspaceCwd ?? workspace.workspaceCwd)
       : getComposerWorkspaceCwd();
-  const secondarySettingsWorkspaceCwd =
-    settingsWorkspaceCwd &&
-    settingsWorkspaceCwd !== uiLanguageWorkspaceCwd &&
-    ordinaryWorkspaces.some(
-      (entry) => entry.cwd === settingsWorkspaceCwd && entry.trusted,
-    )
-      ? settingsWorkspaceCwd
+  const secondarySettingsWorkspaceFor = (cwd: string | undefined) =>
+    cwd &&
+    cwd !== uiLanguageWorkspaceCwd &&
+    ordinaryWorkspaces.some((entry) => entry.cwd === cwd && entry.trusted)
+      ? cwd
       : undefined;
+  const secondarySettingsWorkspaceCwd =
+    secondarySettingsWorkspaceFor(settingsWorkspaceCwd);
   const preferenceWorkspace = settingsWorkspaceCwd ?? uiLanguageWorkspaceCwd;
   const modelPreferencesWorkspaceCwd =
     modelPreferencesSupported &&
@@ -18985,6 +18985,58 @@ export function App({
     },
     [],
   );
+  const newSessionBlocked = useCallback(
+    (
+      intent: NewSessionIntent,
+      opts?: { allowRecoveryReset?: boolean },
+    ): boolean => {
+      if (
+        overloadPausedRef.current &&
+        !managedModeRef.current &&
+        !(opts?.allowRecoveryReset && intent.kind !== 'inherit')
+      ) {
+        pushToast(
+          'warning',
+          overloadDetailRef.current ?? t('sidebar.overloadPaused'),
+        );
+        return true;
+      }
+      if (
+        connectionRef.current.standaloneSession?.creationRecovery &&
+        !opts?.allowRecoveryReset
+      ) {
+        pushToast('warning', t('session.recoveryBlocksAction'));
+        return true;
+      }
+      if (
+        intent.kind !== 'workspace' &&
+        !lockedWorkspaceCwd &&
+        intent.kind !== 'inherit'
+      ) {
+        if (workspace.status === 'error' && !refreshWorkspaceCapabilities) {
+          pushToast('info', t('session.capabilitiesFailed'));
+          return true;
+        }
+        if (workspace.status !== 'error' && !workspaceCapabilitiesReady) {
+          pushToast('info', t('common.loading'));
+          return true;
+        }
+        if (!workspaceCapabilitiesRef.current) {
+          pushToast('info', t('session.capabilitiesFailed'));
+          return true;
+        }
+      }
+      return false;
+    },
+    [
+      lockedWorkspaceCwd,
+      pushToast,
+      refreshWorkspaceCapabilities,
+      t,
+      workspace.status,
+      workspaceCapabilitiesReady,
+    ],
+  );
   const createNewSessionDirect = useCallback(
     async (
       intent: NewSessionIntent,
@@ -19006,24 +19058,6 @@ export function App({
         rejectOnGuardCancel?: boolean;
       },
     ) => {
-      if (
-        overloadPausedRef.current &&
-        !managedModeRef.current &&
-        !(opts?.allowRecoveryReset && intent.kind !== 'inherit')
-      ) {
-        pushToast(
-          'warning',
-          overloadDetailRef.current ?? t('sidebar.overloadPaused'),
-        );
-        return false;
-      }
-      if (
-        connectionRef.current.standaloneSession?.creationRecovery &&
-        !opts?.allowRecoveryReset
-      ) {
-        pushToast('warning', t('session.recoveryBlocksAction'));
-        return false;
-      }
       setManagedHome(false);
       pendingManualTitleRef.current = opts?.carryManualTitle
         ? typeof opts.carryManualTitle === 'string'
@@ -19263,7 +19297,8 @@ export function App({
   );
   const createNewSession = useCallback(
     (...args: Parameters<typeof createNewSessionDirect>) => {
-      const opts = args[1];
+      const [intent, opts] = args;
+      if (newSessionBlocked(intent, opts)) return Promise.resolve(false);
       if (opts?.keepPanel) return createNewSessionDirect(...args);
       if (opts?.rejectOnGuardCancel) {
         return runOrBlock<Promise<boolean>>(
@@ -19277,7 +19312,7 @@ export function App({
         Promise.resolve(false),
       );
     },
-    [createNewSessionDirect, runOrBlock],
+    [createNewSessionDirect, newSessionBlocked, runOrBlock],
   );
   /**
    * Serializes workspace intent. An active session keeps its owner and is
@@ -20470,7 +20505,9 @@ export function App({
         // Suppress the generation bump for the jump's own load so a rejection
         // from `loadSidebarSession` stays current in `runArtifactLibrarySessionJump`'s
         // catch block and still clears pending state and surfaces the error.
-        if (artifactLibraryJumpDispatchingRef.current !== sessionId) {
+        if (artifactLibraryJumpDispatchingRef.current === sessionId) {
+          artifactLibraryJumpDispatchingRef.current = undefined;
+        } else {
           artifactLibraryJumpGenRef.current += 1;
         }
         if (
@@ -20704,11 +20741,11 @@ export function App({
         isCurrent: () => artifactLibraryJumpGenRef.current === jumpGen,
         loadSidebarSession: (id, cwd) => {
           artifactLibraryJumpDispatchingRef.current = id;
-          try {
-            return loadSidebarSession(id, cwd);
-          } finally {
-            artifactLibraryJumpDispatchingRef.current = undefined;
-          }
+          return loadSidebarSession(id, cwd).finally(() => {
+            if (artifactLibraryJumpDispatchingRef.current === id) {
+              artifactLibraryJumpDispatchingRef.current = undefined;
+            }
+          });
         },
         reportError,
       });
@@ -25933,7 +25970,7 @@ export function App({
   // The sidebar footer buttons for Session Overview and Split View; the view
   // hotkeys below run these same callbacks.
   const openCustomSidebarPanel = useCallback(
-    (id: string) => {
+    (id: string, onOpened?: () => void) => {
       guardLeave(() => {
         const key = toCustomSidebarPageKey(id);
         const currentNavigation = navigationRef.current;
@@ -25954,6 +25991,7 @@ export function App({
           }
           if (leavesPage) currentNavigation.reconcilePage(undefined);
         }
+        onOpened?.();
       });
     },
     [guardLeave, showChat],
@@ -25993,10 +26031,13 @@ export function App({
     }
     const targetItem = customSidebarItemsById.get(activeCustomSidebarItemId);
     if (!targetItem?.renderContent) return;
-    prevControlledCustomItemIdRef.current = activeCustomSidebarItemId;
-    if (activePanel !== toCustomSidebarPageKey(targetItem.id)) {
-      openCustomSidebarPanel(targetItem.id);
+    if (activePanel === toCustomSidebarPageKey(targetItem.id)) {
+      prevControlledCustomItemIdRef.current = activeCustomSidebarItemId;
+      return;
     }
+    openCustomSidebarPanel(targetItem.id, () => {
+      prevControlledCustomItemIdRef.current = activeCustomSidebarItemId;
+    });
   }, [
     activeCustomSidebarItemId,
     activePanel,
@@ -30483,16 +30524,8 @@ export function App({
                       target === 'channels';
                     const switchesSettingsWorkspace =
                       target === 'settings' &&
-                      workspaceCwd !== undefined &&
-                      workspaceCwd !==
-                        (secondarySettingsWorkspaceCwd ??
-                          uiLanguageWorkspaceCwd) &&
-                      (ordinaryWorkspaces.length > 0
-                        ? ordinaryWorkspaces.some(
-                            (entry) =>
-                              entry.cwd === workspaceCwd && entry.trusted,
-                          )
-                        : workspaceCwd === workspace.workspaceCwd);
+                      secondarySettingsWorkspaceFor(workspaceCwd) !==
+                        secondarySettingsWorkspaceCwd;
                     if (leavesSettings || switchesSettingsWorkspace) {
                       guardLeave(open);
                     } else {

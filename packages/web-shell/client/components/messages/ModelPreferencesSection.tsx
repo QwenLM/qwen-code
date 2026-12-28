@@ -188,6 +188,7 @@ export function useWorkspaceModelDefaults(
 export function useModelDefaults(
   state: ModelDefaultsState | undefined,
   models: DaemonModelPreferenceRow[],
+  locked = false,
 ) {
   const { t, language } = useI18n();
   const formId = useId();
@@ -245,6 +246,7 @@ export function useModelDefaults(
   const canSave =
     changes.length > 0 &&
     writable &&
+    !locked &&
     !saving &&
     !invalid &&
     !needsReload &&
@@ -280,7 +282,7 @@ export function useModelDefaults(
     formId,
     scope,
     needsReload,
-    readOnly: !writable || saving === scope,
+    readOnly: !writable || locked || saving === scope,
     saving: saving !== undefined,
     dirtyCounts,
     totalDirty,

@@ -156,7 +156,10 @@ export default function ManagedStandaloneSettings({
               </div>
             )}
           {!managedCardVisible && (
-            <p className="hidden p-4 text-muted-foreground peer-empty:block">
+            <p
+              role="status"
+              className="hidden p-4 text-muted-foreground peer-empty:block"
+            >
               {query ? t('settings.search.noResults') : t('model.none')}
             </p>
           )}

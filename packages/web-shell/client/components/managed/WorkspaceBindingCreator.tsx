@@ -561,7 +561,8 @@ export function WorkspaceBindingCreator({
     retryRequired: modelPreferencesRetryRequired,
     retry: retryModelPreferences,
   } = useManagedCreationModel(
-    sessionOptions?.modelSelectionSupported
+    sessionOptions?.agentId === binding.agentId &&
+      sessionOptions.modelSelectionSupported
       ? provider.modelPreferences
       : undefined,
     interactive && !creationOnly && !pending ? selected : '',
@@ -1247,7 +1248,7 @@ export function WorkspaceBindingCreator({
         {t('managed.model.reload')}
       </Button>
     </div>
-  ) : modelPreferencesRetryRequired ? (
+  ) : modelPreferencesRetryRequired && !modelLoading ? (
     <p role="alert" className="text-sm text-muted-foreground">
       {t('settings.option.serve.newSessionModel.unavailable')}
     </p>

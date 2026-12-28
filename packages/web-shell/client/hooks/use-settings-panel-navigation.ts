@@ -294,48 +294,42 @@ export function useSettingsPanelNavigation({
   );
 
   const handleOpenLocalControlSettings = useCallback(() => {
-    runGuarded(() => {
-      // The Daemon Status entrance runs after the settings panel unmounted and the
-      // transition reset cleared settingsInitialScope, so fall back to the last
-      // scope the user actually had; otherwise the round trip would drop a
-      // deliberate User choice back onto the default Workspace tab.
-      const scope = settingsInitialScope ?? lastSettingsScopeRef.current;
-      setSettingsInitialCategory('Daemon');
-      setSettingsInitialScope(scope);
-      openPanel('settings', {
-        category: 'Daemon',
-        ...(scope ? { scope } : {}),
-      });
+    // The Daemon Status entrance runs after the settings panel unmounted and the
+    // transition reset cleared settingsInitialScope, so fall back to the last
+    // scope the user actually had; otherwise the round trip would drop a
+    // deliberate User choice back onto the default Workspace tab.
+    const scope = settingsInitialScope ?? lastSettingsScopeRef.current;
+    setSettingsInitialCategory('Daemon');
+    setSettingsInitialScope(scope);
+    openPanel('settings', {
+      category: 'Daemon',
+      ...(scope ? { scope } : {}),
     });
-  }, [openPanel, runGuarded, settingsInitialScope]);
+  }, [openPanel, settingsInitialScope]);
 
   const handleOpenSettingTarget = useCallback(
     (target: SettingsFocusTarget) => {
-      runGuarded(() => {
-        closeMobileDrawer();
-        const scope =
-          target.scope ?? settingsInitialScope ?? lastSettingsScopeRef.current;
-        setSettingsInitialCategory(target.category);
-        setSettingsInitialScope(scope);
-        setSettingsFocusRequest((prev) => ({
-          targetId: target.targetId,
-          nonce: (prev?.nonce ?? 0) + 1,
-        }));
-        openPanel('settings', {
-          category: target.category,
-          ...(scope ? { scope } : {}),
-        });
+      closeMobileDrawer();
+      const scope =
+        target.scope ?? settingsInitialScope ?? lastSettingsScopeRef.current;
+      setSettingsInitialCategory(target.category);
+      setSettingsInitialScope(scope);
+      setSettingsFocusRequest((prev) => ({
+        targetId: target.targetId,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+      openPanel('settings', {
+        category: target.category,
+        ...(scope ? { scope } : {}),
       });
     },
-    [closeMobileDrawer, openPanel, runGuarded, settingsInitialScope],
+    [closeMobileDrawer, openPanel, settingsInitialScope],
   );
 
   const handleOpenModelSettings = useCallback(() => {
-    runGuarded(() => {
-      setSettingsInitialCategory('Model');
-      openPanel('settings', { category: 'Model' });
-    });
-  }, [openPanel, runGuarded]);
+    setSettingsInitialCategory('Model');
+    openPanel('settings', { category: 'Model' });
+  }, [openPanel]);
 
   const handleOpenDaemonStatus = useCallback(() => {
     runGuarded(() => {

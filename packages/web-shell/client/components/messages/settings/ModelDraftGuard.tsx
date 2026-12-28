@@ -39,6 +39,7 @@ export function useModelDraftLeaveGuard(
   saving = false,
 ): {
   dialogOpen: boolean;
+  discardDeferred: boolean;
   guardNavigation: (
     action: () => void,
     onCancel?: () => void,
@@ -144,7 +145,13 @@ export function useModelDraftLeaveGuard(
     for (const action of actions) action();
   }, [discardAll]);
 
-  return { dialogOpen, guardNavigation, cancelDiscard, confirmDiscard };
+  return {
+    dialogOpen,
+    discardDeferred,
+    guardNavigation,
+    cancelDiscard,
+    confirmDiscard,
+  };
 }
 
 export function ModelDefaultsDiscardDialog({

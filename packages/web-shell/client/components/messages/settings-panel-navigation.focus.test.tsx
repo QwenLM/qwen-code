@@ -67,7 +67,7 @@ describe('useSettingsPanelNavigation focus deep links', () => {
     });
   });
 
-  it('defers all four cross-link handlers through guardNavigation until confirmed', () => {
+  it('guards only panel-leaving links and opens Settings in place', () => {
     const openPanel = vi.fn();
     const setDaemonStatusTabRequest = vi.fn();
     const guardNavigation = vi.fn<(action: () => void) => void>();
@@ -86,29 +86,24 @@ describe('useSettingsPanelNavigation focus deep links', () => {
         setDaemonStatusTabRequest,
       }),
     );
-    const runGuarded = (invoke: () => void) => {
-      guardNavigation.mockClear();
-      openPanel.mockClear();
-      setDaemonStatusTabRequest.mockClear();
-      invoke();
-      expect(guardNavigation).toHaveBeenCalledOnce();
-      expect(openPanel).not.toHaveBeenCalled();
-      expect(setDaemonStatusTabRequest).not.toHaveBeenCalled();
-      guardNavigation.mock.calls[0]![0]();
-    };
-
-    runGuarded(() => result.current.handleOpenLocalControlSettings());
+    result.current.handleOpenLocalControlSettings();
+    expect(guardNavigation).not.toHaveBeenCalled();
     expect(openPanel).toHaveBeenCalledWith('settings', { category: 'Daemon' });
-    runGuarded(() =>
-      result.current.handleOpenSettingTarget({
-        category: 'Model',
-        targetId: 'setting:model.reasoningEffort',
-      }),
-    );
+    result.current.handleOpenSettingTarget({
+      category: 'Model',
+      targetId: 'setting:model.reasoningEffort',
+    });
+    expect(guardNavigation).not.toHaveBeenCalled();
     expect(openPanel).toHaveBeenCalledWith('settings', { category: 'Model' });
-    runGuarded(() => result.current.handleOpenModelSettings());
+    result.current.handleOpenModelSettings();
+    expect(guardNavigation).not.toHaveBeenCalled();
     expect(openPanel).toHaveBeenCalledWith('settings', { category: 'Model' });
-    runGuarded(() => result.current.handleOpenDaemonStatus());
+    openPanel.mockClear();
+    result.current.handleOpenDaemonStatus();
+    expect(guardNavigation).toHaveBeenCalledOnce();
+    expect(setDaemonStatusTabRequest).not.toHaveBeenCalled();
+    expect(openPanel).not.toHaveBeenCalled();
+    guardNavigation.mock.calls[0]![0]();
     expect(setDaemonStatusTabRequest).toHaveBeenCalledOnce();
     expect(openPanel).toHaveBeenCalledWith('status');
   });

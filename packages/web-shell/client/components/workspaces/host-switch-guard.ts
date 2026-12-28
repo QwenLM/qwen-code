@@ -3,10 +3,8 @@ import type { SettingsLeaveGuard } from '../../hooks/use-settings-leave-guard';
 export function guardCoveredHostSwitch(
   guardLeave: SettingsLeaveGuard,
   focusHost: () => void,
-  afterFocus: () => void,
+  refreshHosts: () => void,
 ): void {
-  guardLeave(() => {
-    focusHost();
-    afterFocus();
-  });
+  refreshHosts();
+  guardLeave(focusHost);
 }

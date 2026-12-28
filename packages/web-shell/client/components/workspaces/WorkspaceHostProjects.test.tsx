@@ -665,19 +665,19 @@ describe('WorkspaceSection storageKey', () => {
     }
   });
 
-  it('guards a covered-host switch once before focusing and refreshing', () => {
+  it('refreshes hosts outside the guard and focuses after it allows', () => {
     const focusHost = vi.fn();
-    const afterFocus = vi.fn();
+    const refreshHosts = vi.fn();
     let run: (() => void) | undefined;
     const guard = vi.fn((action: () => void) => {
       run = action;
     });
-    guardCoveredHostSwitch(guard, focusHost, afterFocus);
+    guardCoveredHostSwitch(guard, focusHost, refreshHosts);
     expect(guard).toHaveBeenCalledOnce();
+    expect(refreshHosts).toHaveBeenCalledOnce();
     expect(focusHost).not.toHaveBeenCalled();
-    expect(afterFocus).not.toHaveBeenCalled();
     act(() => run?.());
     expect(focusHost).toHaveBeenCalledOnce();
-    expect(afterFocus).toHaveBeenCalledOnce();
+    expect(refreshHosts).toHaveBeenCalledOnce();
   });
 });

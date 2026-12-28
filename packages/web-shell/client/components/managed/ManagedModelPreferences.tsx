@@ -116,7 +116,7 @@ function Preferences({
         ])
       : undefined;
   useEffect(() => {
-    setDraftDirty?.(Boolean(draft));
+    setDraftDirty?.(Boolean(draft) && !autoDraftStaleKeyRef.current);
   }, [draft, setDraftDirty]);
   useEffect(() => {
     if (resetToken === undefined) return;
@@ -251,6 +251,7 @@ function Preferences({
     defaultOptionValue += '_';
   }
   const saving = status === 'saving';
+  const locked = saving || Boolean(draftController?.locked);
   async function save(selection?: ManagedModelDefault) {
     setSavingDraft?.(true);
     setStatus('saving');
@@ -282,7 +283,7 @@ function Preferences({
         {workspaces.length > 0 && (
           <SettingSelect
             ariaLabel={t('settings.models.scope')}
-            disabled={saving}
+            disabled={locked}
             value={workspaceId ? `workspace:${workspaceId}` : 'user'}
             onChange={(value) => {
               const next =
@@ -316,7 +317,7 @@ function Preferences({
         {(status === 'failed' || directoryFailed) && (
           <Button
             type="button"
-            disabled={saving}
+            disabled={locked}
             variant="outline"
             onClick={() => {
               const reload = () => setRetry(retry + 1);
@@ -341,7 +342,7 @@ function Preferences({
                 control={
                   <SettingSelect
                     ariaLabel={t('settings.label.serve.newSessionModel')}
-                    disabled={saving}
+                    disabled={locked}
                     value={
                       model?.modelId ?? (effective ? '' : defaultOptionValue)
                     }
@@ -365,6 +366,7 @@ function Preferences({
                       })),
                     ]}
                     onChange={(modelId) => {
+                      autoDraftStaleKeyRef.current = undefined;
                       if (modelId === defaultOptionValue) {
                         setDraft(undefined);
                         setStatus('ready');
@@ -405,7 +407,7 @@ function Preferences({
                   control={
                     <SettingSelect
                       ariaLabel={t('settings.label.serve.newSessionEffort')}
-                      disabled={saving}
+                      disabled={locked}
                       value={selectedEffort ?? 'default'}
                       options={[
                         {
@@ -420,6 +422,7 @@ function Preferences({
                         })),
                       ]}
                       onChange={(value) => {
+                        autoDraftStaleKeyRef.current = undefined;
                         const reasoningEffort = model.reasoningEfforts?.find(
                           (item) => item === value,
                         );
@@ -457,7 +460,7 @@ function Preferences({
                 <Button
                   type="button"
                   size="sm"
-                  disabled={!draft || saving}
+                  disabled={!draft || locked}
                   onClick={() => void save(draft)}
                 >
                   {t('settings.action.save')}
@@ -468,7 +471,7 @@ function Preferences({
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={saving}
+                  disabled={locked}
                   onClick={() => void save()}
                 >
                   {t('settings.modelPreferences.inherit')}

@@ -12,7 +12,7 @@ const workspace = {
   defaultCwdRelative: '.',
 };
 
-test('continuing to edit after Back out of a dirty Managed draft restores the Settings category and scope URL', async ({
+test('continuing to edit after Back out of a dirty Managed draft restores the Settings category and scope URL @smoke', async ({
   page,
 }, testInfo) => {
   test.skip(

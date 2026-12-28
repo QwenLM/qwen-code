@@ -5,6 +5,7 @@ export interface ManagedSettingsDraft {
   setDirty: (dirty: boolean) => void;
   setSaving?: (saving: boolean) => void;
   resetToken?: number;
+  locked?: boolean;
   guardNavigation: (action: () => void) => void;
 }
 

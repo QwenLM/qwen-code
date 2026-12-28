@@ -48,7 +48,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { StandaloneContext } from './config/standalone';
 import { FontScaleProvider } from './typography/font-scale-context';
 import {
-  getTranslator,
+  useTranslator,
   useI18n,
   languageDirection,
   type WebShellLanguage,
@@ -538,7 +538,7 @@ function ManagedGatewaySurface({
   const { enabled: careMode } = useCareMode();
   const [chosenLanguage, setChosenLanguage] = useState<WebShellLanguage>();
   const activeLanguage = chosenLanguage ?? language;
-  const t = getTranslator(activeLanguage);
+  const t = useTranslator(activeLanguage);
   useEffect(() => {
     paintDocument(browser.theme, browser.appearance, careMode);
   }, [browser.theme, browser.appearance, careMode]);

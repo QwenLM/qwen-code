@@ -348,8 +348,8 @@ function LiveHostWorkspace({
     if (onOpenHostSession) {
       onOpenHostSession(origin, session.sessionId, workspace.cwd);
     } else {
-      // Without an in-app opener the legacy navigation still lands on the
-      // right host and project.
+      // Without an in-app session opener, focus or navigate through the shared
+      // host-workspace opener so covered hosts stay in-app.
       onOpenHostWorkspace(origin, workspace.id);
     }
   };

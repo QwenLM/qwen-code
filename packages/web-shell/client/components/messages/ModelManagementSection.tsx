@@ -580,7 +580,11 @@ export function useSettingsModelDefaults({
     () => entries.flatMap((entry) => entry.preferences ?? []),
     [entries],
   );
-  const controller = useModelDefaults(defaultsState, preferenceRows);
+  const controller = useModelDefaults(
+    defaultsState,
+    preferenceRows,
+    Boolean(extraDraft?.saving),
+  );
   const { discardAll } = controller;
   const activeStorageKey = canLoadBridge
     ? workspaceDefaults?.storageKey
@@ -615,6 +619,13 @@ export function useSettingsModelDefaults({
     hasDirtyDrafts,
     discardAllDrafts,
     controller.saving || Boolean(extraDraft?.saving),
+  );
+  const lockedController = useMemo<ModelDefaults>(
+    () =>
+      leaveGuard.discardDeferred
+        ? { ...controller, readOnly: true }
+        : controller,
+    [controller, leaveGuard.discardDeferred],
   );
   const searchableEntries = useMemo<SearchableModelEntry[]>(
     () =>
@@ -677,7 +688,7 @@ export function useSettingsModelDefaults({
 
   return {
     defaultsState,
-    controller,
+    controller: lockedController,
     leaveGuard,
     filterMatch,
     guardedWorkspaceControl,

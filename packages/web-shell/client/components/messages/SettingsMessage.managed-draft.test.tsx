@@ -36,6 +36,10 @@ const models = [
 ];
 const user = { modelId: 'a', reasoningEffort: 'high' };
 const workspace = { modelId: 'a', reasoningEffort: 'low' };
+const workspacesJson = {
+  capabilities: { workspaceBinding: true },
+  data: [{ workspaceId: 'w', displayName: 'Project', canCreateSession: true }],
+};
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
 afterEach(() => {
   for (const { root, container } of mounted.splice(0)) {
@@ -70,16 +74,7 @@ async function renderManagedSettings(options: RenderOptions = {}) {
     async (url: string | URL | Request, init?: RequestInit) => {
       const href = String(url);
       if (href.endsWith('/workspaces/query')) {
-        return Response.json({
-          capabilities: { workspaceBinding: true },
-          data: [
-            {
-              workspaceId: 'w',
-              displayName: 'Project',
-              canCreateSession: true,
-            },
-          ],
-        });
+        return Response.json(workspacesJson);
       }
       if (href.endsWith('/model-preferences/query')) {
         const body = JSON.parse(String(init?.body ?? '{}'));
@@ -215,6 +210,8 @@ const modelSelect = (container: HTMLElement) =>
   container.querySelector<HTMLElement>('[aria-label="New session model"]');
 const modifiedButton = (container: HTMLElement) =>
   container.querySelector<HTMLButtonElement>('[data-filter-modified-only]')!;
+const searchbox = (container: HTMLElement) =>
+  container.querySelector<HTMLInputElement>('input[role="searchbox"]');
 describe('SettingsMessage managed model default draft guard', () => {
   it('tracks Managed defaults and guards category, search, and scope changes', async () => {
     const { container, fetchMock } = await renderManagedSettings();
@@ -234,10 +231,7 @@ describe('SettingsMessage managed model default draft guard', () => {
     expect(modelSelect(container)?.textContent).toContain('Beta');
     setSearchValue(container, 'zzz-missing');
     expect(alertDialog()).toBeNull();
-    expect(
-      container.querySelector<HTMLInputElement>('input[role="searchbox"]')
-        ?.value,
-    ).toBe('zzz-missing');
+    expect(searchbox(container)?.value).toBe('zzz-missing');
     expect(indicator(container)).not.toBeNull();
     expect(modelSelect(container)?.closest('.hidden')).not.toBeNull();
     const hiddenUnload = new Event('beforeunload', { cancelable: true });
@@ -379,18 +373,12 @@ describe('SettingsMessage managed model default draft guard', () => {
     await flush();
     expect(alertDialog()).toBeNull();
     setSearchValue(container, 'zzz');
-    expect(
-      container.querySelector<HTMLInputElement>('input[role="searchbox"]')
-        ?.value,
-    ).toBe('zzz');
+    expect(searchbox(container)?.value).toBe('zzz');
     await rerender({
       focusRequest: { targetId: 'setting:some', nonce: 2 },
     });
     await flush();
-    expect(
-      container.querySelector<HTMLInputElement>('input[role="searchbox"]')
-        ?.value,
-    ).toBe('');
+    expect(searchbox(container)?.value).toBe('');
   });
   it('registers a close guard that confirms or cancels before leaving', async () => {
     const registerCloseGuard =
