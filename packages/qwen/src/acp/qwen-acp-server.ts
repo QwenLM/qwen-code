@@ -138,6 +138,7 @@ import {
 import { createWorkspaceRefreshHandlers } from './ext/workspace-refresh-control.js';
 import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
 import { createWorkspaceStatusHandlers } from './ext/workspace-status.js';
+import { createVscodeDirectHandlers } from './ext/vscode-direct.js';
 import {
   normalizeSessionId,
   parseRequestedSessionId,
@@ -996,6 +997,41 @@ export class QwenAcpServer extends AcpServer {
       ...this.sessionRewind.handlers(),
       ...this.sessionGoal.handlers(),
       ...this.sessionSideActions.handlers(),
+      ...createVscodeDirectHandlers({
+        isLive: (sessionId) => this.manager.isLive(sessionId),
+        getPrimaryDirectory,
+        getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+        getSessionConfig: (sessionId) => this.getLiveSessionConfig(sessionId),
+        getSessionProjectRoot: (sessionId) =>
+          this.getLiveSessionConfig(
+            sessionId,
+          )?.getSessionArtifactProjectRoot?.(),
+        isTrusted: isWorkspaceTrusted,
+        closeLiveSession: (sessionId) => this.closeSession({ sessionId }),
+        deleteSession: (projectDir, sessionId) =>
+          this.manager.deleteSession(projectDir, sessionId),
+        setSessionTitle: (sessionId, title) =>
+          this.manager.setSessionTitle(
+            this.getCallContext(sessionId),
+            sessionId,
+            title,
+          ),
+        renameSession: (projectDir, sessionId, title) =>
+          this.manager.renameSession(projectDir, sessionId, title),
+        markManualTitle: async (sessionId, fn) => {
+          const key = normalizeSessionId(sessionId);
+          const token = Symbol();
+          this.titleSources.set(key, { source: 'manual', token });
+          try {
+            await fn();
+          } finally {
+            if (this.titleSources.get(key)?.token === token) {
+              this.titleSources.delete(key);
+            }
+          }
+        },
+        rewindSession: (request) => this.sessionRewind.rewind(request),
+      }),
       ...createWorkspaceRefreshHandlers({
         getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
         isLive: (sessionId) => this.manager.isLive(sessionId),
