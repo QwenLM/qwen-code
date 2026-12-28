@@ -53,7 +53,9 @@ public class ManagedGitHubPrController {
         try {
             service.requireReadableWorkspace(tenant.tenantId(), actor, workspace);
         } catch (RuntimeException denied) {
-            preview.revoke(tenant.tenantId(), actor, workspace);
+            if (denied instanceof ManagedAgentException error && "workspace_not_found".equals(error.getCode())) {
+                preview.revoke(tenant.tenantId(), actor, workspace);
+            }
             throw denied;
         }
         return preview.read(tenant.tenantId(), actor, request, detail);

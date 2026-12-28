@@ -377,6 +377,22 @@ describe('OpenTuiToolConfirmation', () => {
     expect(onSettled).toHaveBeenCalledTimes(1);
   });
 
+  it('names the agent that made the call', () => {
+    const { container } = render(
+      <OpenTuiToolConfirmation
+        call={{
+          callId: 'call-1',
+          name: 'run_shell_command',
+          confirmationDetails: { ...execDetails(), onConfirm: vi.fn() },
+          requestedBy: 'helper',
+        }}
+        config={trustedConfig}
+        onSettled={() => {}}
+      />,
+    );
+    expect(container.textContent).toContain('Requested by helper');
+  });
+
   it('commits the highlighted outcome on Enter', () => {
     const onConfirm = vi.fn(async () => {});
     render(

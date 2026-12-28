@@ -2131,6 +2131,53 @@ exit 0
   );
 
   it.skipIf(process.platform === 'win32')(
+    'renders through a stdin-IGNORING spawn — a pipe stdin breaks freeze',
+    async () => {
+      // Pin fd 0's device identity to /dev/null via fstatSync(0): /dev/zero
+      // passed `-c /dev/stdin`, and path-based `-ef` breaks on macOS devfs.
+      probes.tmux = () => ({ status: 'ok', out: 'tmux 3.9' }) as const;
+      const realFreezeProbe = probes.freeze;
+      const realPath = process.env['PATH'];
+      const realBin = freezeRender.bin;
+      probes.freeze = () => ({ status: 'ok', out: '' }) as const;
+      const dir = mkdtempSync(join(tmpdir(), 'capture-tui-stdin-'));
+      writeFakeTmux(dir, '    :');
+      freezeRender.bin = join(dir, 'fakebin', 'freeze');
+      writeFileSync(
+        freezeRender.bin,
+        `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' --input-type=commonjs -e 'const fs = require("node:fs"); const s = fs.fstatSync(0); const n = fs.statSync("/dev/null"); if (!s.isCharacterDevice() || s.dev !== n.dev || s.ino !== n.ino || s.rdev !== n.rdev) { process.stderr.write("ERROR No input\\n"); process.exit(1); } fs.writeFileSync(process.argv.at(-1), "x");' -- "$@"\n`,
+        { mode: 0o755 },
+      );
+      process.env['PATH'] = `${join(dir, 'fakebin')}:${realPath ?? ''}`;
+      try {
+        await withStdio(() =>
+          runCaptureTui({
+            command: 'printf hi',
+            cwd: dir,
+            cols: 80,
+            rows: 24,
+            settleMs: 0,
+            until: 'MARK',
+            keys: undefined,
+            out: join(dir, 'cap'),
+            timeoutMs: 10_000,
+          } as never),
+        );
+        expect(process.exitCode).toBeUndefined();
+        expect(
+          JSON.parse(readFileSync(join(dir, 'cap.json'), 'utf8')).evidence,
+        ).toBe('png');
+      } finally {
+        if (realPath === undefined) delete process.env['PATH'];
+        else process.env['PATH'] = realPath;
+        freezeRender.bin = realBin;
+        probes.freeze = realFreezeProbe;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
     'spares a spared png the owner rewrote when the MANIFEST write fails',
     async () => {
       // The clear phase left the user's png (no manifest proved ownership)
@@ -4604,17 +4651,17 @@ exit 0
     }
   });
 
-  // skipIf(win32) like every shim-dependent sibling: an extensionless
-  // shebang script is not spawnable via CreateProcess and PATH joins with
-  // ';' there, so the real probe answers 'absent', the run refuses
-  // 'tmux is not installed' before either gate, and the call-log
-  // assertions pass VACUOUSLY — pinning nothing on the windows lane.
-  it.skipIf(process.platform === 'win32')(
-    'starts NO process before the marker gates refuse — pinned by call log',
-    async () => {
-      // Location-invariant assertions could not see a mutant that moved the
-      // --until compile below plan.start: the refusal looked identical while
-      // a real private server ran the user's command. The call log can.
+  // The tmux shim needs a POSIX shebang and PATH separator.
+  it.skipIf(process.platform === 'win32').each([
+    { args: { until: '[' }, reason: '--until is not a valid regex' },
+    { args: { ready: '[' }, reason: '--ready is not a valid regex' },
+    { args: { keys: [] }, reason: '--keys was given with no tokens' },
+    { args: { keys: [''] }, reason: '--keys must not contain an empty token' },
+  ])(
+    'rejects $args before starting a tmux session',
+    async ({ args, reason }) => {
+      // The same refusal after plan.start would already have run the
+      // user's command. Check the tmux call log as well as the reason.
       const dir = mkdtempSync(join(tmpdir(), 'capture-tui-order-'));
       try {
         const binDir = join(dir, 'fakebin');
@@ -4629,19 +4676,22 @@ exit 0
         const realPath = process.env['PATH'];
         process.env['PATH'] = `${binDir}:${realPath ?? ''}`;
         try {
-          await withStdio(() =>
+          const { stderr } = await withStdio(() =>
             runCaptureTui({
               command: 'printf hi',
               cwd: undefined,
               cols: 80,
               rows: 24,
               settleMs: 0,
-              until: '[',
+              until: undefined,
+              ready: undefined,
               keys: undefined,
+              ...args,
               out: join(dir, 'cap'),
               timeoutMs: 1000,
-            } as never),
+            }),
           );
+          expect(stderr).toContain(reason);
         } finally {
           probes.tmux = realTmuxProbe;
           if (realPath === undefined) delete process.env['PATH'];
@@ -7435,23 +7485,4 @@ describe.skipIf(!hasTmux)('capture-tui (real tmux)', () => {
       clearTimeout(orphanGuard);
     }
   }, 60_000);
-
-  it('renders through a stdin-IGNORING spawn — a pipe stdin breaks freeze', async () => {
-    // The production spawn sets stdio ignore because freeze treats a
-    // non-/dev/null stdin as "the input is stdin" (measured: EOF'd pipe →
-    // "ERROR No input", exit 1). spawnSync's pipe stdin EOFs at spawn — it
-    // never blocks — so this fake discriminates by SHAPE: fd 0 must be the
-    // /dev/null character device, or it fails the way real freeze does.
-    await withFakeFreeze(
-      // The property is stdin being /dev/null SPECIFICALLY, not "some
-      // character device": measured against freeze v0.2.2, a pty is a
-      // character device and hangs it indefinitely, while a regular file
-      // sends it into file mode — both would have satisfied a `-c` test
-      // while breaking the render. Compare the device itself.
-      '#!/bin/sh\nlast=;mid2=;mid3=;for a do mid3=$mid2; mid2=$last; last=$a; done\nif [ ! -c /dev/stdin ] || [ -t 0 ]; then echo "ERROR No input" >&2; exit 1; fi\nprintf x > "$last"\nexit 0\n',
-      () => run(),
-    );
-    const manifest = JSON.parse(readFileSync(join(dir, 'cap.json'), 'utf8'));
-    expect(manifest.evidence).toBe('png');
-  });
 });
