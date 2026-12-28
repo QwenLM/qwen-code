@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import type {
   RequestPermissionRequest,
   SessionNotification,
+  StopReason,
 } from '@agentclientprotocol/sdk';
 import {
   CHILD_NOTIFICATIONS,
@@ -67,7 +68,7 @@ interface BackgroundTurnState {
   readonly sessionId: string;
   readonly commandUuid: string;
   readonly turn: BackgroundTurnMetadata;
-  readonly admission: Promise<boolean>;
+  admission: Promise<boolean>;
   admitted: boolean;
   rejected: boolean;
   settled: boolean;
@@ -78,7 +79,7 @@ interface GoalTurnState {
   readonly sessionId: string;
   readonly commandUuid: string;
   readonly turnId: string;
-  readonly admission: Promise<void>;
+  admission: Promise<void>;
   lastTurnsUsed: number;
   aborted: boolean;
   settled: boolean;
@@ -471,7 +472,7 @@ export class TurnLifecycleController {
           if (timer !== undefined) clearTimeout(timer);
         }
       })();
-      (state as { admission: Promise<boolean> }).admission = admissionPromise;
+      state.admission = admissionPromise;
     }
 
     this.activeTurns.set(key, state);
@@ -527,7 +528,7 @@ export class TurnLifecycleController {
         })
         .catch(() => {});
     })();
-    (state as { admission: Promise<void> }).admission = admission;
+    state.admission = admission;
 
     this.activeTurns.set(key, state);
   }
@@ -535,7 +536,7 @@ export class TurnLifecycleController {
   private settleTurn(
     key: string,
     turn: AutomaticTurnState,
-    reason: string,
+    reason: StopReason,
     options: { skipFlush?: boolean } = {},
   ): Promise<void> {
     if (turn.settled) return Promise.resolve();
@@ -583,7 +584,7 @@ function mapResultStopReason(result: {
   subtype?: string;
   stop_reason?: string;
   is_error?: boolean;
-}): string {
+}): StopReason {
   if (result.stop_reason === 'refusal') return 'refusal';
   if (result.subtype === 'error_max_turns') return 'max_turn_requests';
   if (result.is_error === true || result.subtype === 'error_during_execution') {
