@@ -251,6 +251,22 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     expect(container.querySelector('button[data-kind="session"]')).toBeNull();
   });
 
+  it('draws a warning progress segment for interrupted issues', () => {
+    const interrupted = makeSubSession({ id: 'i', status: 'interrupted' });
+    renderChips({
+      tasks: [interrupted],
+      fleet: { subSessions: [interrupted] },
+    });
+    act(() =>
+      container.querySelector<HTMLButtonElement>('button[data-fleet]')!.click(),
+    );
+    const bar = container.querySelector('[role="progressbar"]')!;
+    const widths = Array.from(bar.children).map((segment) =>
+      Number.parseFloat((segment as HTMLElement).style.width),
+    );
+    expect(widths.reduce((sum, width) => sum + width, 0)).toBeCloseTo(100, 1);
+  });
+
   it('keeps the reconnecting row reachable after all other issues are acknowledged', () => {
     const task = makeSubSession({ trackingStatus: 'lost-contact' });
     renderChips({ tasks: [task], fleet: { subSessions: [task] } });

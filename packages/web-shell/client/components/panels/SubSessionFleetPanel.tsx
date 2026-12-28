@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type {
   DaemonSessionSubSessionTaskStatus,
   DaemonSessionSummary,
@@ -103,10 +103,12 @@ export function SubSessionFleetPanel({
   const history = entries.filter(({ task }) => acknowledged?.has(task));
   const current = entries.filter(({ task }) => !acknowledged?.has(task));
   const summary = summarizeSubSessionFleet(current);
-  const filteredEntries = filterSubSessionFleet(
-    current,
-    summary.total < 2 ? 'all' : filter,
-  );
+  const effectiveFilter: SubSessionFleetFilter =
+    summary.total < 2 ? 'all' : filter;
+  useEffect(() => {
+    if (summary.total < 2 && filter !== 'all') setFilter('all');
+  }, [filter, summary.total]);
+  const filteredEntries = filterSubSessionFleet(current, effectiveFilter);
 
   const notes = fleetStatusNotes(summary, t);
   const showFleetOverview = summary.total >= 2;
@@ -246,7 +248,7 @@ export function SubSessionFleetPanel({
             aria-label={t('environment.subSessions')}
           >
             {filterChips.map((chip) => {
-              const active = filter === chip.id;
+              const active = effectiveFilter === chip.id;
               return (
                 <button
                   key={chip.id}

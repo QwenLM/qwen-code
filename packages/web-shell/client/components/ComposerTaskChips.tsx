@@ -1201,6 +1201,14 @@ export const ComposerTaskChips = forwardRef<
                 }}
               />
             )}
+            {fleetSummary.interrupted + fleetSummary.unknown > 0 && (
+              <span
+                className={styles.fleetProgressWaiting}
+                style={{
+                  width: `${((fleetSummary.interrupted + fleetSummary.unknown) / fleetTotalSafe) * 100}%`,
+                }}
+              />
+            )}
             {fleetSummary.failed > 0 && (
               <span
                 className={styles.fleetProgressFailed}

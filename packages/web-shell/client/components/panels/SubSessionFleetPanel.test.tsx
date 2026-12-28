@@ -134,6 +134,47 @@ describe('SubSessionFleetPanel', () => {
     expect(widths.some((width) => Math.abs(width - 200 / 3) < 0.1)).toBe(true);
   });
 
+  it('resets a filter that becomes hidden when fewer than two rows remain', () => {
+    const interrupted = makeTask('i', {
+      status: 'interrupted',
+      endTime: 1200,
+    });
+    const doneA = makeTask('d1', { status: 'completed', endTime: 1200 });
+    const doneB = makeTask('d2', { status: 'completed', endTime: 1200 });
+    const renderPanel = (tasks: DaemonSessionSubSessionTaskStatus[]) =>
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SubSessionFleetPanel subSessions={tasks} />
+          </I18nProvider>,
+        ),
+      );
+    renderPanel([interrupted, doneA]);
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="sub-session-fleet-filter-issues"]',
+        )!
+        .click(),
+    );
+    expect(container.querySelector('ul')!.textContent).not.toContain(
+      'Slice d1',
+    );
+
+    renderPanel([doneA]);
+    expect(container.querySelector('ul')!.textContent).toContain('Slice d1');
+
+    renderPanel([doneA, doneB]);
+    expect(
+      container
+        .querySelector('[data-testid="sub-session-fleet-filter-all"]')!
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
+    const list = container.querySelector('ul')!.textContent;
+    expect(list).toContain('Slice d1');
+    expect(list).toContain('Slice d2');
+  });
+
   it('renders aggregate progress bar, status filters, branch/PR signals, and inline stop controls', () => {
     const onOpen = vi.fn();
     const onCancel = vi.fn();
