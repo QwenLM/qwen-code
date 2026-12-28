@@ -702,6 +702,7 @@ export function WorkspaceBindingCreator({
     pendingGitTargetId,
     pendingGitCwd,
     pendingRestoreReady,
+    provider,
   ]);
   useEffect(() => () => gitSelectionCallback.current?.(), []);
   const [busy, setBusy] = useState(true);
