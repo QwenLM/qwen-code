@@ -93,7 +93,7 @@ export interface DaemonInboxLearningDeps {
 }
 
 export interface DaemonInboxLearningHandle {
-  listVisibleEpisodes?(workspaceId: string): InboxEpisode[];
+  listVisibleEpisodes(workspaceId: string): InboxEpisode[];
   readPreferences?: ReturnType<
     typeof createInboxKnowledgePreferenceStore
   >['listForWorkspace'];
@@ -446,6 +446,9 @@ export function createDaemonInboxLearning(
     mountUnavailableLearningRoutes(app, deps.gate);
     const noop = () => undefined;
     return {
+      listVisibleEpisodes: () => {
+        throw new Error('Inbox learning unavailable');
+      },
       readActiveExperience: () => [],
       recordDecision: noop,
       recordUndo: noop,

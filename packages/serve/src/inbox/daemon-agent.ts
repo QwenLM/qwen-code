@@ -258,6 +258,11 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     app.use('/daemon/inbox/agent/cases', gate, (_req, res) =>
       res.status(503).json({ error: 'Inbox cases unavailable' }),
     );
+    app.get(
+      '/daemon/inbox/agent/events/:eventNumber/trace',
+      gate,
+      (_req, res) => res.status(503).json({ error: 'Inbox trace unavailable' }),
+    );
     mountUnavailableLearningRoutes(app, gate);
     return { stop: async () => {} };
   }
@@ -376,17 +381,16 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         ),
       );
       const episodes = learning
-        .listVisibleEpisodes?.(workspaceId)
+        .listVisibleEpisodes(workspaceId)
         .filter(
           (e) =>
             e.workspaceId === workspaceId &&
-            (e.humanAction === 'undo'
-              ? undoKeys.has(e.correlationKey)
-              : cases.some(
-                  (c) =>
-                    c.caseId === e.caseId &&
-                    c.decisions.some((d) => d.id === e.decisionId),
-                )),
+            (cases.some(
+              (c) =>
+                c.caseId === e.caseId &&
+                c.decisions.some((d) => d.id === e.decisionId),
+            ) ||
+              (e.humanAction === 'undo' && undoKeys.has(e.correlationKey))),
         )
         .map(
           ({ id, caseId, decisionId, humanAction, outcome, recordedAt }) => ({

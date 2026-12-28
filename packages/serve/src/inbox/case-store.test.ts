@@ -109,6 +109,60 @@ it('reads unambiguous legacy decisions without guessing across versions', () => 
   expect(store.trace('w', signal.event)).toEqual([]);
 });
 
+it('keeps unambiguous legacy decisions through reference recovery until a new version appears', () => {
+  const p = propose();
+  const rows = JSON.parse(readFileSync(file, 'utf8'));
+  delete rows[0].proposals;
+  writeFileSync(file, JSON.stringify(rows));
+  store = open();
+  store.recoverRef('ci', '1', '2');
+  store.recoverRef('ci', '2', '3');
+  const third = { id: 'ci', version: '3' };
+  for (const event of [signal.event, changed.event, third]) {
+    expect(open().trace('w', event)).toMatchObject([
+      {
+        caseId: p.id,
+        decisions: [
+          {
+            id: p.decisionId,
+            action: 'resume_session',
+            targetSessionId: 's',
+          },
+        ],
+      },
+    ]);
+  }
+  const [recovered] = JSON.parse(readFileSync(file, 'utf8'));
+  expect(recovered.legacyRefs).toEqual([signal.event, changed.event, third]);
+  const fourth = { ...signal, event: { id: 'ci', version: '4' } };
+  store.ingest(fourth);
+  for (const event of [signal.event, changed.event, third, fourth.event]) {
+    expect(open().trace('w', event)[0]?.decisions).toEqual([]);
+  }
+});
+
+it('carries proposal event refs through same-event reference recovery', () => {
+  const p = propose();
+  store.recoverRef('ci', '1', '2');
+  for (const event of [signal.event, changed.event]) {
+    expect(open().trace('w', event)).toMatchObject([
+      {
+        caseId: p.id,
+        decisions: [
+          {
+            id: p.decisionId,
+            action: 'resume_session',
+            targetSessionId: 's',
+          },
+        ],
+      },
+    ]);
+  }
+  const [row] = JSON.parse(readFileSync(file, 'utf8'));
+  expect(row.case.eventRefs).toEqual([changed.event]);
+  expect(row.proposals[0].eventRefs).toEqual([signal.event, changed.event]);
+});
+
 const ciPlan = (targetSessionId: string) => ({
   action: 'dispatch_playbook' as const,
   playbookId: 'fix_ci',

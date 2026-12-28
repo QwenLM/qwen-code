@@ -106,6 +106,7 @@ const entry = z.strictObject({
       }),
     )
     .optional(),
+  legacyRefs: z.array(ref).min(1).optional(),
   history: z.array(
     z.strictObject({
       at: revision,
@@ -384,8 +385,12 @@ export function createInboxCaseStore(deps: Dependencies) {
       for (const original of rows.values()) {
         const row = structuredClone(original);
         let touched = false;
+        const seenHasFrom = row.seen.some(
+          (r) => r.id === id && r.version === from,
+        );
+        const singleSeen = seenHasFrom && row.seen.length === 1;
         if (
-          row.seen.some((r) => r.id === id && r.version === from) &&
+          seenHasFrom &&
           !row.seen.some((r) => r.id === id && r.version === to)
         ) {
           row.seen.push({ id, version: to });
@@ -401,6 +406,31 @@ export function createInboxCaseStore(deps: Dependencies) {
           if (!row.seen.some((r) => r.id === id && r.version === to)) {
             row.seen.push({ id, version: to });
           }
+          touched = true;
+        }
+        for (const proposal of row.proposals ?? []) {
+          if (
+            proposal.eventRefs.some((r) => r.id === id && r.version === from) &&
+            !proposal.eventRefs.some((r) => r.id === id && r.version === to)
+          ) {
+            proposal.eventRefs.push({ id, version: to });
+            if (!row.seen.some((r) => r.id === id && r.version === to)) {
+              row.seen.push({ id, version: to });
+            }
+            touched = true;
+          }
+        }
+        if (singleSeen) {
+          row.legacyRefs = [
+            { id, version: from },
+            { id, version: to },
+          ];
+          touched = true;
+        } else if (
+          row.legacyRefs?.some((r) => r.id === id && r.version === from) &&
+          !row.legacyRefs.some((r) => r.id === id && r.version === to)
+        ) {
+          row.legacyRefs.push({ id, version: to });
           touched = true;
         }
         if (!touched) continue;
@@ -641,7 +671,16 @@ export function createInboxCaseStore(deps: Dependencies) {
             .map((p) => [p.id, p]),
         );
         const ids = new Set(plans.keys());
-        if (row.seen.length === 1) {
+        const legacyUnambiguous =
+          row.seen.length === 1 ||
+          (row.legacyRefs !== undefined &&
+            row.seen.length === row.legacyRefs.length &&
+            row.seen.every((r) =>
+              row.legacyRefs!.some(
+                (l) => l.id === r.id && l.version === r.version,
+              ),
+            ));
+        if (legacyUnambiguous) {
           if (c.decision) ids.add(c.decision.id);
           for (const h of row.history) if (h.decisionId) ids.add(h.decisionId);
         }

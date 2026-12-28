@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
@@ -36,7 +36,11 @@ it('traces only visible decisions, sessions, executions and episodes for the exa
     vi.unstubAllEnvs();
     rmSync(home, { recursive: true, force: true });
   });
-  const settings = { ...DEFAULT_INBOX_AGENT_SETTINGS, workspaceIds: ['a'] };
+  const settings = {
+    ...DEFAULT_INBOX_AGENT_SETTINGS,
+    workspaceIds: ['a'],
+    learning: { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: false },
+  };
   writeFileSync(
     join(home, 'settings.json'),
     JSON.stringify({ serve: { inboxAgent: settings } }),
@@ -157,6 +161,11 @@ it('traces only visible decisions, sessions, executions and episodes for the exa
     correlationKey: inboxEpisodeUndoCorrelationKey('a', 'exec'),
     humanAction: 'undo',
   });
+  episodes.append({
+    ...sample,
+    correlationKey: inboxEpisodeUndoCorrelationKey('a', 'missing-audit'),
+    humanAction: 'undo',
+  });
   const audit: InboxAuditEntry = {
     actionId: 'archive',
     executionId: 'exec',
@@ -218,7 +227,7 @@ it('traces only visible decisions, sessions, executions and episodes for the exa
     ],
     audit: [{ executionId: 'exec', sessionId: 'archived' }],
   });
-  expect(result.body.episodes).toHaveLength(2);
+  expect(result.body.episodes).toHaveLength(3);
   expect(result.body.episodes).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ decisionId }),
@@ -249,4 +258,143 @@ it('traces only visible decisions, sessions, executions and episodes for the exa
   await inbox.stop();
   expect(inbox.current()).toEqual([second]);
   await get('2').expect(404);
+});
+
+it('keeps trace unavailable behind the agent gates when the case journal cannot load', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'inbox-trace-cases-'));
+  vi.stubEnv('QWEN_HOME', home);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  });
+  writeFileSync(
+    join(home, 'settings.json'),
+    JSON.stringify({
+      serve: {
+        inboxAgent: { ...DEFAULT_INBOX_AGENT_SETTINGS, workspaceIds: ['a'] },
+      },
+    }),
+  );
+  const auditFilePath = join(home, 'audit');
+  mkdirSync(`${auditFilePath}.cases`);
+  const rt = {
+    workspaceId: 'a',
+    workspaceCwd: home,
+    trusted: true,
+    bridge: { listWorkspaceSessions: () => [] },
+    routeFileSystemFactory: { sshWorkspace: false },
+  };
+  const registry = {
+    primary: rt,
+    list: () => [rt],
+    getByWorkspaceId: () => rt,
+  } as unknown as WorkspaceRegistry;
+  const app = express();
+  const agent = startDaemonInboxAgent(app, {
+    auditFilePath,
+    adapters: {},
+    inbox: {
+      current: () => [],
+      subscribe: () => () => {},
+      lookup: () => undefined,
+      prBinding: () => undefined,
+    },
+    registry,
+    executor: { listAudit: () => [] } as unknown as InboxAgentExecutor,
+    config: () => ({ env: {} }),
+    isClosing: () => false,
+    runtimeToken: 'test',
+    strictGate(req, res, next) {
+      if (req.header('Origin')) res.sendStatus(401);
+      else next();
+    },
+  });
+  onTestFinished(agent.stop);
+  const api = request(await listenForInboxTest(app));
+  const path = '/daemon/inbox/agent/events/1/trace';
+  await api
+    .get(path)
+    .set('Authorization', 'Bearer other')
+    .expect(403)
+    .expect('Cache-Control', 'no-store');
+  await api
+    .get(path)
+    .set('Authorization', 'Bearer test')
+    .set('Origin', 'https://example.invalid')
+    .expect(401)
+    .expect('Cache-Control', 'no-store');
+  await api
+    .get(path)
+    .set('Authorization', 'Bearer test')
+    .expect(503)
+    .expect('Cache-Control', 'no-store')
+    .expect({ error: 'Inbox trace unavailable' });
+});
+
+it('returns trace unavailable rather than omitting episodes when learning storage cannot load', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'inbox-trace-episodes-'));
+  vi.stubEnv('QWEN_HOME', home);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  });
+  writeFileSync(
+    join(home, 'settings.json'),
+    JSON.stringify({
+      serve: {
+        inboxAgent: { ...DEFAULT_INBOX_AGENT_SETTINGS, workspaceIds: ['a'] },
+      },
+    }),
+  );
+  const auditFilePath = join(home, 'audit');
+  mkdirSync(`${auditFilePath}.episodes.json`);
+  const rt = {
+    workspaceId: 'a',
+    workspaceCwd: home,
+    trusted: true,
+    bridge: { listWorkspaceSessions: () => [] },
+    routeFileSystemFactory: { sshWorkspace: false },
+  };
+  const registry = {
+    primary: rt,
+    list: () => [rt],
+    getByWorkspaceId: () => rt,
+  } as unknown as WorkspaceRegistry;
+  const event = {
+    eventNumber: 1,
+    id: 'ci',
+    version: '1',
+    workspaceId: 'a',
+    sessionId: 'source',
+    kind: 'pr_attention',
+    summary: 'CI',
+    occurredAt: 1,
+  };
+  const app = express();
+  const agent = startDaemonInboxAgent(app, {
+    auditFilePath,
+    adapters: {},
+    inbox: {
+      current: () => [event],
+      subscribe: () => () => {},
+      lookup: (eventNumber) => (eventNumber === 1 ? event : undefined),
+      prBinding: () => undefined,
+    },
+    registry,
+    executor: { listAudit: () => [] } as unknown as InboxAgentExecutor,
+    config: () => ({ env: {} }),
+    isClosing: () => false,
+    runtimeToken: 'test',
+    strictGate(_req, _res, next) {
+      next();
+    },
+  });
+  onTestFinished(agent.stop);
+  const api = request(await listenForInboxTest(app));
+  await api
+    .get('/daemon/inbox/agent/events/1/trace')
+    .set('Authorization', 'Bearer test')
+    .expect(503)
+    .expect('Cache-Control', 'no-store')
+    .expect({ error: 'Inbox trace unavailable' });
 });
