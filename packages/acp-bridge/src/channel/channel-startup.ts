@@ -165,394 +165,419 @@ export function createChannelStartup({
     const startupStartedAt = Date.now();
     const startupAbort = new AbortController();
     const startup: ChannelFactoryStartupContext = {};
-    const factoryPromise = telemetry.withSpan(
-      'channel.spawn',
-      {
-        'qwen-code.daemon.bridge.operation': 'channel.spawn',
-        'qwen-code.daemon.channel.reused': false,
-        'qwen-code.daemon.acp_channel.id': acpChannelId,
-      },
-      async () =>
-        await factory(
-          boundWorkspace,
-          {
-            ...childEnvOverrides,
-            [PRIVATE_ACP_CAPABILITY_ENV]: privateParentCapability,
-          },
-          startupAbort.signal,
-          startup,
-        ),
-    );
-    let channel: AcpChannel;
+    let startupSucceeded = false;
+    let settledChannel: AcpChannel | undefined;
+    let startupError: unknown;
     try {
-      channel = await withTimeout(
-        factoryPromise,
-        initTimeoutMs,
-        'channel factory',
-      );
-    } catch (error) {
-      const failure =
-        error instanceof BridgeTimeoutError
-          ? (startup.getTimeoutError?.() ?? error)
-          : error;
-      startupAbort.abort(failure);
-      void factoryPromise.then(
-        (lateChannel) =>
-          terminateChannel(
-            lateChannel,
-            initTimeoutMs,
-            'late channel factory result',
-          ).catch((teardownError) => {
-            writeStderrLine(
-              `qwen serve: late ACP channel teardown failed: ${String(teardownError)}`,
-            );
-          }),
-        () => undefined,
-      );
-      throw failure;
-    }
-    let info: HarnessChannel;
-    try {
-      info = constructHarnessChannel(channel, acpChannelId, engine);
-    } catch (error) {
-      try {
-        channel.killSync();
-      } catch {
-        // The asynchronous teardown below remains authoritative.
-      }
-      try {
-        // Raw exit is successful teardown after the forced signal; kill()
-        // supplies the bounded failure path when exit is never observed.
-        await Promise.race([
-          channel.exited.then(() => undefined),
-          terminateChannel(
-            channel,
-            initTimeoutMs,
-            'channel construction failure',
-          ),
-        ]);
-      } catch (teardownError) {
-        throw new AggregateError(
-          [error, teardownError],
-          'ACP channel construction and teardown failed',
-        );
-      }
-      throw error;
-    }
-
-    const { connection } = info;
-    const markTransportFailed = (error: unknown) => {
-      if (!info.isDying) {
-        info.transportFailureInitiatedTeardown = true;
-      }
-      info.transportFailed = true;
-      info.transportFailureCode = safeTransportFailureCode(error);
-      info.transportFailureDetail = safeTransportFailureDetail(error);
-      info.isDying = true;
-      info.channelLiveness?.stop();
-      handleChannelTransportUnavailable(info);
-    };
-    void channel.transportFailed?.then(
-      markTransportFailed,
-      markTransportFailed,
-    );
-    channelLifecycle.track(info);
-    // Belt-and-suspenders leak detection. The set is intentionally
-    // multi-entry to cover the `killSession`-then-`spawnOrAttach`
-    // overlap window (size 2 per engine is legitimate: one dying + one fresh
-    // attach-target). Anything higher implies a `channel.exited`
-    // handler never fired for some prior channel — a real leak we'd
-    // otherwise notice only as gradually-growing RSS over hours.
-    // The warning surfaces it the moment it happens. Threshold is
-    // 2 per engine because that's the design ceiling; bumping it requires
-    // updating both this guard and the comments around
-    // `aliveChannels` declaration.
-    const engineChannels = [...channelLifecycle.values()].filter(
-      (candidate) => candidate.executionEngine === engine,
-    );
-    const leakCount = shardingEnabled
-      ? engineChannels.filter((candidate) => candidate.isDying).length
-      : engineChannels.length;
-    if (leakCount > 2) {
-      writeStderrLine(
-        `qwen serve: WARNING engine=${engine ?? 'single'} channelCount=${engineChannels.length}` +
-          `${shardingEnabled ? ` dyingCount=${leakCount}` : ''} ` +
-          `(expected at most 2 overlapping channels per engine) — possible channel leak; ` +
-          `check that prior channels' channel.exited fired and the handler ran cleanup.`,
-      );
-    }
-
-    // One-time channel.exited cleanup. The child dying takes ALL
-    // multiplexed sessions with it — iterate `sessionIds` (snapshot
-    // first to be safe against concurrent killSession during
-    // iteration), publish `session_died` on each session's bus,
-    // remove from byId / defaultEntry / pending tables.
-    //
-    // Registered BEFORE the `initialize` await so init-failure /
-    // child-crash / late-shutdown all converge here. During
-    // handshake `sessionIds` is empty — the cleanup loop no-ops,
-    // the stderr line still fires, and `aliveChannels.delete(info)`
-    // clears the entry through the normal exit path.
-    //
-    // BkUyD: drop from `aliveChannels` ONLY when the OS process is
-    // actually gone. Async kill paths mark `isDying = true` but
-    // leave the entry in `aliveChannels` until this handler fires,
-    // so `killAllSync` still has a reference to fire SIGKILL during
-    // the SIGTERM grace window — even if a concurrent `spawnOrAttach`
-    // has already reassigned `channelInfo` to a fresh channel.
-    void channel.exited.then((exitInfo) => {
-      handleChannelExit(info, exitInfo);
-    });
-
-    // Initialize handshake. The channel is already in
-    // `aliveChannels` and the `channel.exited` handler above is
-    // registered, so failure paths (init throw, timeout, late
-    // shutdown) only need to mark dying + kill — the handler does
-    // the alive-set cleanup when the OS reaps the child.
-    let channelLivenessNegotiated = false;
-    try {
-      await telemetry.withSpan(
-        'channel.initialize',
+      const factoryPromise = telemetry.withSpan(
+        'channel.spawn',
         {
-          'qwen-code.daemon.bridge.operation': 'channel.initialize',
+          'qwen-code.daemon.bridge.operation': 'channel.spawn',
+          'qwen-code.daemon.channel.reused': false,
           'qwen-code.daemon.acp_channel.id': acpChannelId,
         },
-        async () => {
-          const remainingBeforeStagingMs = Math.max(
-            1,
-            initTimeoutMs - (Date.now() - startupStartedAt),
-          );
-          const sameHostStaging = getSameHostStaging
-            ? await withTimeout(
-                raceChannelUnavailable(
-                  channel,
-                  getSameHostStaging(),
-                  'during initialize',
-                ),
-                remainingBeforeStagingMs,
-                'initialize',
-              )
-            : undefined;
-          const remainingStartupMs = Math.max(
-            1,
-            initTimeoutMs - (Date.now() - startupStartedAt),
-          );
-          const response = await withTimeout(
-            raceChannelUnavailable(
-              channel,
-              connection.initialize(
-                createChannelInitializeRequest(
-                  privateParentCapability,
-                  delegateReadTextFileToClient,
-                  sameHostStaging,
-                  desktopProject,
-                ),
-              ),
-              'during initialize',
-            ),
-            remainingStartupMs,
-            'initialize',
-          );
-          const capabilities = negotiateChannelCapabilities(
-            response,
-            isExternalToolGuardRequired(),
-          );
-          info.retirementReceipts = capabilities.retirementReceipts;
-          if (capabilities.activeWork) {
-            info.activeWork = { ...capabilities.activeWork, seq: 0 };
-          }
-          channelLivenessNegotiated = capabilities.channelLiveness;
-          try {
-            const attributes = getChannelStartupProfileAttributes(
-              response,
-              Date.now(),
-              initTimeoutMs,
-            );
-            if (attributes && telemetry.setActiveSpanAttributes) {
-              telemetry.setActiveSpanAttributes(attributes);
-            }
-          } catch {
-            // Startup profiling must not affect bridge behavior.
-          }
-          return response;
-        },
+        async () =>
+          await factory(
+            boundWorkspace,
+            {
+              ...childEnvOverrides,
+              [PRIVATE_ACP_CAPABILITY_ENV]: privateParentCapability,
+            },
+            startupAbort.signal,
+            startup,
+          ),
       );
-    } catch (err) {
-      // Mark the half-initialized channel as dying/unavailable, then
-      // kill it. Coalesced callers (`inFlightChannelSpawn` branch in
-      // `ensureChannel`) observe the same rejection on this promise
-      // and propagate it to their callers; the `inFlightSpawns`
-      // tracker is cleared in `spawnOrAttach`'s finally so a follow-
-      // up call retries cleanly. The `channel.exited` handler
-      // registered earlier removes `info` from `aliveChannels` once
-      // the OS reaps the child. `isDying` here is the cross-path
-      // invariant marker (matches `killSession` / `doSpawn`-
-      // newSession-failure / `shutdown`): "any channel in
-      // `aliveChannels` with `isDying === true` is mid-teardown."
-      info.isDying = true;
-      startupAbort.abort(err);
-      await terminateChannel(
-        channel,
-        initTimeoutMs,
-        'channel initialization failure',
-      ).catch(() => undefined);
-      throw err;
-    }
-
-    if (info.isDying) {
-      await channel.kill().catch(() => {});
-      throw new BridgeChannelClosedError('during initialize');
-    }
-
-    // Late-shutdown re-check: if shutdown flipped during the
-    // handshake, tear this channel down rather than leak past
-    // `process.exit(0)`. Same cleanup pattern as the init-failure
-    // path: mark dying + kill, let the exited handler reap.
-    if (isShuttingDown()) {
-      info.isDying = true;
-      startupAbort.abort(new Error('AcpSessionBridge is shutting down'));
-      await terminateChannel(channel, initTimeoutMs, 'late shutdown').catch(
-        () => undefined,
-      );
-      throw new Error('AcpSessionBridge is shutting down');
-    }
-    if (!channelLifecycle.has(info)) {
-      info.isDying = true;
-      const error = new BridgeChannelClosedError(
-        'during channel initialization',
-      );
-      startupAbort.abort(error);
-      await terminateChannel(
-        channel,
-        initTimeoutMs,
-        'exited during initialization',
-      ).catch(() => undefined);
-      throw error;
-    }
-
-    // Handshake succeeded — now publish the channel as the
-    // attach-available slot. `channelInfo` is assigned LAST so
-    // `ensureChannel`'s fast-path (`if (channelInfo && !.isDying)`)
-    // never returns a still-handshaking channel to a concurrent
-    // caller.
-    const previousRuntimeEpoch = runtimeEpochSource.current();
-    const nextRuntimeEpoch = runtimeEpochSource.allocate();
-    if (
-      !Number.isSafeInteger(previousRuntimeEpoch) ||
-      previousRuntimeEpoch < runtimeEpoch ||
-      !Number.isSafeInteger(nextRuntimeEpoch) ||
-      nextRuntimeEpoch <= previousRuntimeEpoch
-    ) {
-      info.isDying = true;
-      const epochError = new Error(
-        `Runtime epoch source must increase monotonically (local=${runtimeEpoch}, current=${previousRuntimeEpoch}, next=${nextRuntimeEpoch}).`,
-      );
-      startupAbort.abort(epochError);
-      await terminateChannel(
-        channel,
-        initTimeoutMs,
-        'invalid runtime epoch',
-      ).catch(() => undefined);
-      throw epochError;
-    }
-    runtimeEpoch = nextRuntimeEpoch;
-    info.runtimeEpoch = nextRuntimeEpoch;
-    info.lastUsedAt = Date.now();
-    channelLifecycle.publish(info);
-    info.handshakeComplete = true;
-    if (channelLivenessNegotiated) {
-      const failChannelLiveness = (error: ChannelLivenessFailure) => {
-        if (info.isDying || !channelLifecycle.has(info)) return;
-        markTransportFailed(error);
-        const evidence = error.evidence;
-        const sample = evidence?.lastSample;
-        telemetry.event('channel.liveness_failed', {
-          'qwen-code.daemon.acp_channel.id': info.id,
-          'qwen-code.daemon.channel.session_count': sessionCount(info),
-          'qwen-code.daemon.channel.transport_error_code': error.code,
-          // Per-field guards: the attribute contract admits no undefined
-          // values, and numeric zero (a zero-CPU stall's cpu_delta_ticks)
-          // is evidence, so guard numerics on !== undefined, not truthiness.
-          ...(evidence
-            ? {
-                ...(info.channel.pid !== undefined
-                  ? {
-                      'qwen-code.daemon.channel.liveness.pid': info.channel.pid,
-                    }
-                  : {}),
-                ...(sample
-                  ? {
-                      'qwen-code.daemon.channel.liveness.state': sample.state,
-                      ...(sample.wchan
-                        ? {
-                            'qwen-code.daemon.channel.liveness.wchan':
-                              sample.wchan,
-                          }
-                        : {}),
-                      'qwen-code.daemon.channel.liveness.rss_bytes':
-                        sample.rssBytes,
-                    }
-                  : {}),
-                ...(evidence.lastCpuDeltaTicks !== undefined
-                  ? {
-                      'qwen-code.daemon.channel.liveness.cpu_delta_ticks':
-                        evidence.lastCpuDeltaTicks,
-                    }
-                  : {}),
-                'qwen-code.daemon.channel.liveness.busy_extensions':
-                  evidence.busyExtensions,
-                'qwen-code.daemon.channel.liveness.consecutive_timeouts':
-                  evidence.consecutiveTimeouts,
-              }
-            : {}),
-        });
-        // SIGKILL destroys the scene; the evidence must land in the log
-        // before the kill so the next incident is triageable.
-        const evidenceSuffix = evidence
-          ? ` pid=${info.channel.pid ?? '?'} state=${sample?.state ?? '?'} wchan=${wchanEvidence(sample)} cpuDelta=${evidence.lastCpuDeltaTicks ?? '?'} busy=${evidence.busyExtensions} timeouts=${evidence.consecutiveTimeouts} rssMB=${rssMbEvidence(sample)}`
-          : '';
-        writeStderrLine(
-          `qwen serve: channel liveness failed (${error.code})${evidenceSuffix}; killing channel`,
+      let channel: AcpChannel;
+      try {
+        channel = await withTimeout(
+          factoryPromise,
+          initTimeoutMs,
+          'channel factory',
         );
-        if (info.channel.transportGuard) {
-          info.channel.transportGuard.fail(error);
-        } else {
-          void killChannelWithLog(info, 'channel liveness failure');
+      } catch (error) {
+        const failure =
+          error instanceof BridgeTimeoutError
+            ? (startup.getTimeoutError?.() ?? error)
+            : error;
+        startupAbort.abort(failure);
+        void factoryPromise.then(
+          (lateChannel) =>
+            terminateChannel(
+              lateChannel,
+              initTimeoutMs,
+              'late channel factory result',
+            ).catch((teardownError) => {
+              writeStderrLine(
+                `qwen serve: late ACP channel teardown failed: ${String(teardownError)}`,
+              );
+            }),
+          () => undefined,
+        );
+        throw failure;
+      }
+      let info: HarnessChannel;
+      try {
+        info = constructHarnessChannel(channel, acpChannelId, engine);
+      } catch (error) {
+        try {
+          channel.killSync();
+        } catch {
+          // The asynchronous teardown below remains authoritative.
         }
+        try {
+          // Raw exit is successful teardown after the forced signal; kill()
+          // supplies the bounded failure path when exit is never observed.
+          await Promise.race([
+            channel.exited.then(() => undefined),
+            terminateChannel(
+              channel,
+              initTimeoutMs,
+              'channel construction failure',
+            ),
+          ]);
+        } catch (teardownError) {
+          throw new AggregateError(
+            [error, teardownError],
+            'ACP channel construction and teardown failed',
+          );
+        }
+        throw error;
+      }
+
+      const { connection } = info;
+      const markTransportFailed = (error: unknown) => {
+        if (!info.isDying) {
+          info.transportFailureInitiatedTeardown = true;
+        }
+        info.transportFailed = true;
+        info.transportFailureCode = safeTransportFailureCode(error);
+        info.transportFailureDetail = safeTransportFailureDetail(error);
+        info.isDying = true;
+        info.channelLiveness?.stop();
+        handleChannelTransportUnavailable(info);
       };
-      info.channelLiveness = startChannelLivenessMonitor({
-        probe: (nonce) =>
-          requestChild(info.connection, SERVE_STATUS_EXT_METHODS.channelPing, {
-            v: CHANNEL_LIVENESS_VERSION,
-            nonce,
-          }),
-        sampleProcess: () => sampleChannelProcess(info.channel.pid),
-        onBusyExtension: ({ extension, limit, cpuDeltaTicks, sample }) => {
-          const graceSuffix = sample
-            ? ` state=${sample.state} wchan=${wchanEvidence(sample)} rssMB=${rssMbEvidence(sample)}`
+      void channel.transportFailed?.then(
+        markTransportFailed,
+        markTransportFailed,
+      );
+      channelLifecycle.track(info);
+      // Belt-and-suspenders leak detection. The set is intentionally
+      // multi-entry to cover the `killSession`-then-`spawnOrAttach`
+      // overlap window (size 2 per engine is legitimate: one dying + one fresh
+      // attach-target). Anything higher implies a `channel.exited`
+      // handler never fired for some prior channel — a real leak we'd
+      // otherwise notice only as gradually-growing RSS over hours.
+      // The warning surfaces it the moment it happens. Threshold is
+      // 2 per engine because that's the design ceiling; bumping it requires
+      // updating both this guard and the comments around
+      // `aliveChannels` declaration.
+      const engineChannels = [...channelLifecycle.values()].filter(
+        (candidate) => candidate.executionEngine === engine,
+      );
+      const leakCount = shardingEnabled
+        ? engineChannels.filter((candidate) => candidate.isDying).length
+        : engineChannels.length;
+      if (leakCount > 2) {
+        writeStderrLine(
+          `qwen serve: WARNING engine=${engine ?? 'single'} channelCount=${engineChannels.length}` +
+            `${shardingEnabled ? ` dyingCount=${leakCount}` : ''} ` +
+            `(expected at most 2 overlapping channels per engine) — possible channel leak; ` +
+            `check that prior channels' channel.exited fired and the handler ran cleanup.`,
+        );
+      }
+
+      // One-time channel.exited cleanup. The child dying takes ALL
+      // multiplexed sessions with it — iterate `sessionIds` (snapshot
+      // first to be safe against concurrent killSession during
+      // iteration), publish `session_died` on each session's bus,
+      // remove from byId / defaultEntry / pending tables.
+      //
+      // Registered BEFORE the `initialize` await so init-failure /
+      // child-crash / late-shutdown all converge here. During
+      // handshake `sessionIds` is empty — the cleanup loop no-ops,
+      // the stderr line still fires, and `aliveChannels.delete(info)`
+      // clears the entry through the normal exit path.
+      //
+      // BkUyD: drop from `aliveChannels` ONLY when the OS process is
+      // actually gone. Async kill paths mark `isDying = true` but
+      // leave the entry in `aliveChannels` until this handler fires,
+      // so `killAllSync` still has a reference to fire SIGKILL during
+      // the SIGTERM grace window — even if a concurrent `spawnOrAttach`
+      // has already reassigned `channelInfo` to a fresh channel.
+      void channel.exited.then((exitInfo) => {
+        handleChannelExit(info, exitInfo);
+      });
+
+      // Initialize handshake. The channel is already in
+      // `aliveChannels` and the `channel.exited` handler above is
+      // registered, so failure paths (init throw, timeout, late
+      // shutdown) only need to mark dying + kill — the handler does
+      // the alive-set cleanup when the OS reaps the child.
+      let channelLivenessNegotiated = false;
+      try {
+        await telemetry.withSpan(
+          'channel.initialize',
+          {
+            'qwen-code.daemon.bridge.operation': 'channel.initialize',
+            'qwen-code.daemon.acp_channel.id': acpChannelId,
+          },
+          async () => {
+            const remainingBeforeStagingMs = Math.max(
+              1,
+              initTimeoutMs - (Date.now() - startupStartedAt),
+            );
+            const sameHostStaging = getSameHostStaging
+              ? await withTimeout(
+                  raceChannelUnavailable(
+                    channel,
+                    getSameHostStaging(),
+                    'during initialize',
+                  ),
+                  remainingBeforeStagingMs,
+                  'initialize',
+                )
+              : undefined;
+            const remainingStartupMs = Math.max(
+              1,
+              initTimeoutMs - (Date.now() - startupStartedAt),
+            );
+            const response = await withTimeout(
+              raceChannelUnavailable(
+                channel,
+                connection.initialize(
+                  createChannelInitializeRequest(
+                    privateParentCapability,
+                    delegateReadTextFileToClient,
+                    sameHostStaging,
+                    desktopProject,
+                  ),
+                ),
+                'during initialize',
+              ),
+              remainingStartupMs,
+              'initialize',
+            );
+            const capabilities = negotiateChannelCapabilities(
+              response,
+              isExternalToolGuardRequired(),
+            );
+            info.retirementReceipts = capabilities.retirementReceipts;
+            if (capabilities.activeWork) {
+              info.activeWork = { ...capabilities.activeWork, seq: 0 };
+            }
+            channelLivenessNegotiated = capabilities.channelLiveness;
+            try {
+              const attributes = getChannelStartupProfileAttributes(
+                response,
+                Date.now(),
+                initTimeoutMs,
+              );
+              if (attributes && telemetry.setActiveSpanAttributes) {
+                telemetry.setActiveSpanAttributes(attributes);
+              }
+            } catch {
+              // Startup profiling must not affect bridge behavior.
+            }
+            return response;
+          },
+        );
+      } catch (err) {
+        // Mark the half-initialized channel as dying/unavailable, then
+        // kill it. Coalesced callers (`inFlightChannelSpawn` branch in
+        // `ensureChannel`) observe the same rejection on this promise
+        // and propagate it to their callers; the `inFlightSpawns`
+        // tracker is cleared in `spawnOrAttach`'s finally so a follow-
+        // up call retries cleanly. The `channel.exited` handler
+        // registered earlier removes `info` from `aliveChannels` once
+        // the OS reaps the child. `isDying` here is the cross-path
+        // invariant marker (matches `killSession` / `doSpawn`-
+        // newSession-failure / `shutdown`): "any channel in
+        // `aliveChannels` with `isDying === true` is mid-teardown."
+        info.isDying = true;
+        startupAbort.abort(err);
+        await terminateChannel(
+          channel,
+          initTimeoutMs,
+          'channel initialization failure',
+        ).catch(() => undefined);
+        throw err;
+      }
+
+      if (info.isDying) {
+        await channel.kill().catch(() => {});
+        throw new BridgeChannelClosedError('during initialize');
+      }
+
+      // Late-shutdown re-check: if shutdown flipped during the
+      // handshake, tear this channel down rather than leak past
+      // `process.exit(0)`. Same cleanup pattern as the init-failure
+      // path: mark dying + kill, let the exited handler reap.
+      if (isShuttingDown()) {
+        info.isDying = true;
+        startupAbort.abort(new Error('AcpSessionBridge is shutting down'));
+        await terminateChannel(channel, initTimeoutMs, 'late shutdown').catch(
+          () => undefined,
+        );
+        throw new Error('AcpSessionBridge is shutting down');
+      }
+      if (!channelLifecycle.has(info)) {
+        info.isDying = true;
+        const error = new BridgeChannelClosedError(
+          'during channel initialization',
+        );
+        startupAbort.abort(error);
+        await terminateChannel(
+          channel,
+          initTimeoutMs,
+          'exited during initialization',
+        ).catch(() => undefined);
+        throw error;
+      }
+
+      // Handshake succeeded — now publish the channel as the
+      // attach-available slot. `channelInfo` is assigned LAST so
+      // `ensureChannel`'s fast-path (`if (channelInfo && !.isDying)`)
+      // never returns a still-handshaking channel to a concurrent
+      // caller.
+      const previousRuntimeEpoch = runtimeEpochSource.current();
+      const nextRuntimeEpoch = runtimeEpochSource.allocate();
+      if (
+        !Number.isSafeInteger(previousRuntimeEpoch) ||
+        previousRuntimeEpoch < runtimeEpoch ||
+        !Number.isSafeInteger(nextRuntimeEpoch) ||
+        nextRuntimeEpoch <= previousRuntimeEpoch
+      ) {
+        info.isDying = true;
+        const epochError = new Error(
+          `Runtime epoch source must increase monotonically (local=${runtimeEpoch}, current=${previousRuntimeEpoch}, next=${nextRuntimeEpoch}).`,
+        );
+        startupAbort.abort(epochError);
+        await terminateChannel(
+          channel,
+          initTimeoutMs,
+          'invalid runtime epoch',
+        ).catch(() => undefined);
+        throw epochError;
+      }
+      runtimeEpoch = nextRuntimeEpoch;
+      info.runtimeEpoch = nextRuntimeEpoch;
+      info.lastUsedAt = Date.now();
+      channelLifecycle.publish(info);
+      info.handshakeComplete = true;
+      if (channelLivenessNegotiated) {
+        const failChannelLiveness = (error: ChannelLivenessFailure) => {
+          if (info.isDying || !channelLifecycle.has(info)) return;
+          markTransportFailed(error);
+          const evidence = error.evidence;
+          const sample = evidence?.lastSample;
+          telemetry.event('channel.liveness_failed', {
+            'qwen-code.daemon.acp_channel.id': info.id,
+            'qwen-code.daemon.channel.session_count': sessionCount(info),
+            'qwen-code.daemon.channel.transport_error_code': error.code,
+            // Per-field guards: the attribute contract admits no undefined
+            // values, and numeric zero (a zero-CPU stall's cpu_delta_ticks)
+            // is evidence, so guard numerics on !== undefined, not truthiness.
+            ...(evidence
+              ? {
+                  ...(info.channel.pid !== undefined
+                    ? {
+                        'qwen-code.daemon.channel.liveness.pid':
+                          info.channel.pid,
+                      }
+                    : {}),
+                  ...(sample
+                    ? {
+                        'qwen-code.daemon.channel.liveness.state': sample.state,
+                        ...(sample.wchan
+                          ? {
+                              'qwen-code.daemon.channel.liveness.wchan':
+                                sample.wchan,
+                            }
+                          : {}),
+                        'qwen-code.daemon.channel.liveness.rss_bytes':
+                          sample.rssBytes,
+                      }
+                    : {}),
+                  ...(evidence.lastCpuDeltaTicks !== undefined
+                    ? {
+                        'qwen-code.daemon.channel.liveness.cpu_delta_ticks':
+                          evidence.lastCpuDeltaTicks,
+                      }
+                    : {}),
+                  'qwen-code.daemon.channel.liveness.busy_extensions':
+                    evidence.busyExtensions,
+                  'qwen-code.daemon.channel.liveness.consecutive_timeouts':
+                    evidence.consecutiveTimeouts,
+                }
+              : {}),
+          });
+          // SIGKILL destroys the scene; the evidence must land in the log
+          // before the kill so the next incident is triageable.
+          const evidenceSuffix = evidence
+            ? ` pid=${info.channel.pid ?? '?'} state=${sample?.state ?? '?'} wchan=${wchanEvidence(sample)} cpuDelta=${evidence.lastCpuDeltaTicks ?? '?'} busy=${evidence.busyExtensions} timeouts=${evidence.consecutiveTimeouts} rssMB=${rssMbEvidence(sample)}`
             : '';
           writeStderrLine(
-            `qwen serve: channel liveness probe timed out but agent pid=${info.channel.pid ?? '?'} consumed CPU (${cpuDeltaTicks} ticks)${graceSuffix}; extending grace ${extension}/${limit}`,
+            `qwen serve: channel liveness failed (${error.code})${evidenceSuffix}; killing channel`,
           );
-        },
-        onFailure: failChannelLiveness,
-        ...(shardingEnabled
-          ? {
-              intervalMs: SHARD_CHANNEL_LIVENESS_INTERVAL_MS,
-              probeTimeoutMs: SHARD_CHANNEL_LIVENESS_PROBE_TIMEOUT_MS,
-            }
-          : {}),
-        isActive: () =>
-          (shardingEnabled
-            ? channelLifecycle.has(info)
-            : channelLifecycle.currentFor(engine) === info &&
-              channelLifecycle.has(info)) &&
-          !info.isDying &&
-          !isShuttingDown(),
-      });
+          if (info.channel.transportGuard) {
+            info.channel.transportGuard.fail(error);
+          } else {
+            void killChannelWithLog(info, 'channel liveness failure');
+          }
+        };
+        info.channelLiveness = startChannelLivenessMonitor({
+          probe: (nonce) =>
+            requestChild(
+              info.connection,
+              SERVE_STATUS_EXT_METHODS.channelPing,
+              {
+                v: CHANNEL_LIVENESS_VERSION,
+                nonce,
+              },
+            ),
+          sampleProcess: () => sampleChannelProcess(info.channel.pid),
+          onBusyExtension: ({ extension, limit, cpuDeltaTicks, sample }) => {
+            const graceSuffix = sample
+              ? ` state=${sample.state} wchan=${wchanEvidence(sample)} rssMB=${rssMbEvidence(sample)}`
+              : '';
+            writeStderrLine(
+              `qwen serve: channel liveness probe timed out but agent pid=${info.channel.pid ?? '?'} consumed CPU (${cpuDeltaTicks} ticks)${graceSuffix}; extending grace ${extension}/${limit}`,
+            );
+          },
+          onFailure: failChannelLiveness,
+          ...(shardingEnabled
+            ? {
+                intervalMs: SHARD_CHANNEL_LIVENESS_INTERVAL_MS,
+                probeTimeoutMs: SHARD_CHANNEL_LIVENESS_PROBE_TIMEOUT_MS,
+              }
+            : {}),
+          isActive: () =>
+            (shardingEnabled
+              ? channelLifecycle.has(info)
+              : channelLifecycle.currentFor(engine) === info &&
+                channelLifecycle.has(info)) &&
+            !info.isDying &&
+            !isShuttingDown(),
+        });
+      }
+      telemetry.metrics?.channelLifecycle('spawn');
+      startupSucceeded = true;
+      settledChannel = channel;
+      return info;
+    } catch (error) {
+      startupError = error;
+      throw error;
+    } finally {
+      try {
+        startup.onStartupSettled?.(
+          startupSucceeded && settledChannel
+            ? { ok: true, channel: settledChannel }
+            : { ok: false, error: startupError },
+        );
+      } catch {
+        // An observer must never break channel startup or teardown.
+      }
     }
-    telemetry.metrics?.channelLifecycle('spawn');
-    return info;
   }
 
   return {

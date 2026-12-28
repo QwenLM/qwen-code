@@ -52,6 +52,7 @@ export class QwenAcpAppFramework extends AcpAppFramework {
   override createAcpServer(params: AcpServerParams): AcpServer {
     const { connection, tracker } = wrapConnectionWithUpdateMeta(
       params.connection,
+      { daemonModeVocabulary: this.parentCapability !== undefined },
     );
     this.toolGuard?.connect(connection);
     return new QwenAcpServer(

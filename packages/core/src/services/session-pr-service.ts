@@ -1163,7 +1163,7 @@ const LOCK_OPTIONS: lockfile.LockOptions = {
   },
 };
 
-async function withSidecarLock<T>(
+export async function withSessionPrSidecarLock<T>(
   filePath: string,
   run: () => Promise<T>,
 ): Promise<T> {
@@ -1210,7 +1210,7 @@ function enqueuePrMutation<T>(
   const previous = mutationQueue.get(filePath) ?? Promise.resolve();
   const next = previous
     .catch(() => undefined)
-    .then(() => withSidecarLock(filePath, run));
+    .then(() => withSessionPrSidecarLock(filePath, run));
   mutationQueue.set(filePath, next);
   // The cleanup chain must absorb `next`'s rejection too — a derived
   // finally/catch promise would otherwise reject unhandled whenever the
@@ -1664,7 +1664,7 @@ export function moveSessionPrSidecar(
       ? [sourcePath, destinationPath]
       : [destinationPath, sourcePath];
   return enqueuePrMutation(first, () =>
-    withSidecarLock(second, async () => {
+    withSessionPrSidecarLock(second, async () => {
       if (!existsSync(sourcePath)) return;
       await fs.mkdir(path.dirname(destinationPath), { recursive: true });
       if (!existsSync(destinationPath)) {
