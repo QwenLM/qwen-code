@@ -4,7 +4,7 @@
 
 ## Scope
 
-Add `oss://bucket/prefix` to `init/create --to` and `list/restore --from` for ordinary data and offline Managed H2. Use `--managed-data-dir` for Managed creation and restoration. Restore to a new local directory with either `--to` (ordinary data only) or `--managed-data-dir`, never both. Live databases, MySQL and scheduling are out of scope.
+Add `oss://bucket/prefix` to `init/create --to` and `list/restore --from` for ordinary data and offline Managed H2. Use `--managed-data-dir` for Managed creation and restoration. Restore to a new local directory with either `--to` (ordinary data only) or `--managed-data-dir`, never both. Live databases, MySQL and scheduling are out of scope. This document extends the earlier backup designs; their OSS out-of-scope notes described those earlier increments.
 
 ## Contract
 

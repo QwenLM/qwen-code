@@ -114,6 +114,8 @@ async function privateFile(file: string, roots: string[], oss = false) {
   if (!opened.ok)
     throw new Error(`Key file failed no-follow open (${opened.kind}): ${file}`);
   const { handle, stat } = opened;
+  let bytes: Buffer | undefined;
+  let closed = false;
   try {
     if (stat.nlink !== 1)
       throw new Error(
@@ -129,7 +131,7 @@ async function privateFile(file: string, roots: string[], oss = false) {
       );
     if (oss && (!process.geteuid || stat.uid !== process.geteuid()))
       throw new Error();
-    const bytes = Buffer.alloc(stat.size + 1);
+    bytes = Buffer.alloc(stat.size + 1);
     let offset = 0;
     while (offset < bytes.length) {
       const { bytesRead } = await handle.read(
@@ -140,13 +142,16 @@ async function privateFile(file: string, roots: string[], oss = false) {
       if (!bytesRead) break;
       offset += bytesRead;
     }
-    if (offset !== stat.size) {
-      bytes.fill(0);
-      throw new Error();
-    }
-    return bytes.subarray(0, offset);
-  } finally {
+    if (offset !== stat.size) throw new Error();
+    const result = bytes.subarray(0, offset);
     await handle.close();
+    closed = true;
+    return result;
+  } catch (error) {
+    bytes?.fill(0);
+    throw error;
+  } finally {
+    if (!closed) await handle.close().catch(() => {});
   }
 }
 
@@ -213,7 +218,7 @@ function keyOptions(args: Argv) {
     })
     .option('oss-region', {
       type: 'string',
-      describe: 'Required for Alibaba Cloud OSS, e.g. cn-hangzhou',
+      describe: 'Required for Alibaba Cloud OSS on POSIX, e.g. cn-hangzhou',
     })
     .option('oss-credentials-file', {
       type: 'string',

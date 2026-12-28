@@ -239,6 +239,7 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     file = path.join(home, 'sts');
     await fs.writeFile(file, JSON.stringify(sts), { mode: 0o600 });
     await expect(init()).rejects.toThrow('validate OSS');
+    await fs.writeFile(key, JSON.stringify(sts), { mode: 0o600 });
     file = key;
     await expect(init()).rejects.toThrow('validate OSS');
     expect(fetch).not.toHaveBeenCalled();
@@ -249,7 +250,7 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     const list = () => run('list', '--from', uri, ...flags());
     await fs.writeFile(file, sts.accessKeySecret);
     await expect(list()).rejects.toThrow(
-      /^Backup failed to validate OSS [^()]+\.$/,
+      /^Backup failed to validate OSS location, --oss-region and private --oss-credentials-file\.$/,
     );
     expect(fetch).not.toHaveBeenCalled();
     await fs.writeFile(file, JSON.stringify(sts));
@@ -260,6 +261,158 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     expect(fetch).toHaveBeenCalled();
     expect(stderr).not.toHaveBeenCalled();
     expect(output).toBe('');
+  });
+
+  it('zeroes partially read private file bytes when reading fails', async () => {
+    await fs.writeFile(file, Buffer.alloc(65536, 0x73), { mode: 0o600 });
+    const size = (await fs.stat(file)).size;
+    const probe = await fs.open(file, 'r');
+    const prototype = Object.getPrototypeOf(probe) as {
+      read(
+        buffer: Buffer,
+        offset: number,
+        length: number,
+        position: number | null,
+      ): Promise<{ bytesRead: number; buffer: Buffer }>;
+    };
+    await probe.close();
+    let firstBuffer: Buffer | undefined;
+    let reads = 0;
+    const original = prototype.read;
+    vi.spyOn(prototype, 'read').mockImplementation(async function (
+      this: typeof probe,
+      buffer,
+      offset,
+      length,
+      position,
+    ) {
+      if (buffer.length !== size + 1) {
+        return original.call(this, buffer, offset, length, position);
+      }
+      if (reads++ === 0) {
+        firstBuffer = buffer;
+        buffer.fill(0x61, 0, 1024);
+        return { bytesRead: 1024, buffer };
+      }
+      throw new Error('synthetic read failure');
+    });
+    await expect(run('list', '--from', uri, ...flags())).rejects.toThrow(
+      /^Backup failed to validate OSS [^()]+\.$/,
+    );
+    expect(reads).toBe(2);
+    expect(firstBuffer?.every((byte) => byte === 0)).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects private files whose size changes while reading', async () => {
+    const payload = `${JSON.stringify(sts)}\n\n`;
+    const size = Buffer.byteLength(payload);
+    const probe = await fs.open(file, 'r');
+    const prototype = Object.getPrototypeOf(probe) as {
+      read(
+        buffer: Buffer,
+        offset: number,
+        length: number,
+        position: number | null,
+      ): Promise<{ bytesRead: number; buffer: Buffer }>;
+    };
+    await probe.close();
+    const original = prototype.read;
+    for (const grow of [true, false]) {
+      await fs.writeFile(file, payload, { mode: 0o600 });
+      let reads = 0;
+      const readSpy = vi
+        .spyOn(prototype, 'read')
+        .mockImplementation(async function (
+          this: typeof probe,
+          buffer,
+          offset,
+          length,
+          position,
+        ) {
+          if (buffer.length !== size + 1) {
+            return original.call(this, buffer, offset, length, position);
+          }
+          if (reads++ === 0) {
+            if (grow) {
+              Buffer.from(payload).copy(buffer);
+              buffer[size] = 0x20;
+              return { bytesRead: size + 1, buffer };
+            }
+            Buffer.from(payload).copy(buffer, 0, 0, size - 1);
+            return { bytesRead: size - 1, buffer };
+          }
+          return { bytesRead: 0, buffer };
+        });
+      await expect(run('list', '--from', uri, ...flags())).rejects.toThrow(
+        /^Backup failed to validate OSS [^()]+\.$/,
+      );
+      readSpy.mockRestore();
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('requires OSS private files to be owned by the current user', async () => {
+    const real = process.geteuid!();
+    let calls = 0;
+    const spy = vi
+      .spyOn(process as unknown as { geteuid: () => number }, 'geteuid')
+      .mockImplementation(() => (++calls === 2 ? real + 1 : real));
+    await expect(run('list', '--from', uri, ...flags())).rejects.toThrow(
+      /^Backup failed to read private 32-byte key file outside data and backup directories\.$/,
+    );
+    expect(calls).toBe(2);
+    spy.mockImplementation(() => real + 1);
+    await expect(run('list', '--from', uri, ...flags())).rejects.toThrow(
+      /^Backup failed to validate OSS [^()]+\.$/,
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('zeroes private file bytes when closing fails', async () => {
+    await fs.writeFile(file, Buffer.alloc(1024, 0x73), { mode: 0o600 });
+    const size = (await fs.stat(file)).size;
+    const probe = await fs.open(file, 'r');
+    const prototype = Object.getPrototypeOf(probe) as {
+      read(
+        buffer: Buffer,
+        offset: number,
+        length: number,
+        position: number | null,
+      ): Promise<{ bytesRead: number; buffer: Buffer }>;
+    };
+    await probe.close();
+    let captured: Buffer | undefined;
+    let reads = 0;
+    let closeAttempts = 0;
+    const originalRead = prototype.read;
+    vi.spyOn(prototype, 'read').mockImplementation(async function (
+      this: typeof probe,
+      buffer,
+      offset,
+      length,
+      position,
+    ) {
+      if (buffer.length !== size + 1) {
+        return originalRead.call(this, buffer, offset, length, position);
+      }
+      if (reads++ > 0) return { bytesRead: 0, buffer };
+      captured = buffer;
+      buffer.fill(0x61, 0, size);
+      const close = this.close.bind(this);
+      this.close = async () => {
+        closeAttempts++;
+        await close();
+        throw new Error('synthetic close failure');
+      };
+      return { bytesRead: size, buffer };
+    });
+    await expect(run('list', '--from', uri, ...flags())).rejects.toThrow(
+      /^Backup failed to validate OSS [^()]+\.$/,
+    );
+    expect(closeAttempts).toBe(2);
+    expect(captured?.every((byte) => byte === 0)).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 

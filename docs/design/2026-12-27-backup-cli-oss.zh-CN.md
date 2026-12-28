@@ -4,7 +4,7 @@
 
 ## 范围
 
-为普通数据和离线 Managed H2 的 `init/create --to` 和 `list/restore --from` 增加 `oss://bucket/prefix`。创建和恢复 Managed 快照使用 `--managed-data-dir`。恢复到本地新目录时，`--to`（仅普通数据）和 `--managed-data-dir` 必须二选一。不支持在线数据库、MySQL 和调度。
+为普通数据和离线 Managed H2 的 `init/create --to` 和 `list/restore --from` 增加 `oss://bucket/prefix`。创建和恢复 Managed 快照使用 `--managed-data-dir`。恢复到本地新目录时，`--to`（仅普通数据）和 `--managed-data-dir` 必须二选一。不支持在线数据库、MySQL 和调度。本文扩展此前的备份设计；早期文档中 OSS 不在范围内的说明仅对应当时的增量。
 
 ## 契约
 
