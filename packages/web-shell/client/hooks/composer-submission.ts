@@ -8,7 +8,11 @@ import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import type { WebShellComposerTag } from '../customization';
 import type { ReplyQuote } from '../utils/reply-quote';
 import { SLASH_COMMAND_PATTERN } from '../utils/slash-command-action';
-import { hasTablePreview, TABLE_PREVIEW_PREFIX } from '../utils/table-preview';
+import {
+  hasPossibleTablePreview,
+  hasTablePreview,
+  TABLE_PREVIEW_PREFIX,
+} from '../utils/table-preview';
 
 export function sameComposerTags(
   left: readonly WebShellComposerTag[],
@@ -50,7 +54,7 @@ export function hasTableSnapshot(
   text: string,
 ): boolean {
   return (
-    hasTablePreview(text) ||
+    hasPossibleTablePreview(text) ||
     tags.some((tag) => tag.kind === 'table-selection') ||
     annotations.some(({ reference }) => reference.kind === 'table-selection')
   );
@@ -74,12 +78,18 @@ const PREVIEW_MARKERS = [
   '"rows":[',
   '"omitted":{"rows":',
 ];
+const STRONG_PREVIEW_MARKERS = ['"rowBasis":"', '"omitted":{"rows":'];
 const MAX_PREVIEW_SPAN = 24 * 1024;
 const MARKER_LOOKAHEAD = 4 * 1024;
 
 interface PreviewSpan {
   start: number;
   end: number;
+}
+
+interface PreviewParseResult {
+  valid: boolean;
+  preview: boolean;
 }
 
 function findPreviewEnd(
@@ -132,28 +142,32 @@ function isPreviewRecord(record: Record<string, unknown>): boolean {
   );
 }
 
-function parsePreviewJson(json: string): boolean {
+function parsePreviewJson(json: string): PreviewParseResult {
   try {
     const parsed: unknown = JSON.parse(json.replace(/[\r\n\t]/g, ' '));
-    return (
-      !!parsed &&
-      typeof parsed === 'object' &&
-      !Array.isArray(parsed) &&
-      isPreviewRecord(parsed as Record<string, unknown>)
-    );
+    const valid =
+      !!parsed && typeof parsed === 'object' && !Array.isArray(parsed);
+    return {
+      valid,
+      preview: valid && isPreviewRecord(parsed as Record<string, unknown>),
+    };
   } catch {
-    return false;
+    return { valid: false, preview: false };
   }
 }
 
-function parsePreviewFragment(fragment: string): boolean {
+function parsePreviewFragment(fragment: string): PreviewParseResult {
   const body = fragment.trimStart().replace(/^,/, '');
-  return body.startsWith('"') && parsePreviewJson(`{${body}`);
+  if (!body.startsWith('"')) return { valid: false, preview: false };
+  return parsePreviewJson(`{${body}`);
 }
 
-function collectMarkerPositions(text: string): number[] {
+function collectMarkerPositions(
+  text: string,
+  markers: readonly string[] = PREVIEW_MARKERS,
+): number[] {
   const positions: number[] = [];
-  for (const marker of PREVIEW_MARKERS) {
+  for (const marker of markers) {
     let index = text.indexOf(marker);
     while (index >= 0) {
       positions.push(index);
@@ -188,11 +202,6 @@ function isJsonKeyAt(text: string, index: number): boolean {
     text[index] === '"' &&
     /^"[^"\n\\]{1,64}"[ \t]*:/.test(text.slice(index, index + 72))
   );
-}
-
-function hasStructuredPreviewFields(span: string): boolean {
-  const keys = span.match(/"[A-Za-z][\w$]*"[ \t]*:/g);
-  return (keys?.length ?? 0) >= 4 && hasTablePreview(span);
 }
 
 function hasEnoughPreviewFields(span: string): boolean {
@@ -313,6 +322,7 @@ function findNextPreviewSpan(
   text: string,
   from: number,
   markers: readonly number[],
+  strongMarkers: readonly number[],
 ): PreviewSpan | null {
   for (let i = from; i < text.length; i += 1) {
     if (text.startsWith(TABLE_PREVIEW_PREFIX, i)) {
@@ -322,7 +332,7 @@ function findNextPreviewSpan(
       if (text[objectStart] === '{') {
         const end = findPreviewEnd(text, objectStart, 0);
         if (end < 0) return { start: i, end: text.length };
-        if (parsePreviewJson(text.slice(objectStart, end))) {
+        if (parsePreviewJson(text.slice(objectStart, end)).preview) {
           return { start: i, end };
         }
         return {
@@ -336,22 +346,28 @@ function findNextPreviewSpan(
         text[objectStart] === '}'
       ) {
         const end = findPreviewEnd(text, body, 1);
-        if (end >= 0 && parsePreviewFragment(text.slice(body, end))) {
+        if (end >= 0 && parsePreviewFragment(text.slice(body, end)).preview) {
           return { start: i, end };
         }
         return { start: i, end: text.length };
       }
     }
     const limit = Math.min(text.length, i + MAX_PREVIEW_SPAN);
-    if (!hasMarkerWithin(markers, i, Math.min(limit, i + MARKER_LOOKAHEAD))) {
+    const lookahead = Math.min(limit, i + MARKER_LOOKAHEAD);
+    if (!hasMarkerWithin(markers, i, lookahead)) {
       continue;
     }
+    const canFailClosed = hasMarkerWithin(strongMarkers, i, lookahead);
     if (text[i] === '{') {
       const end = findPreviewEnd(text, i, 0, limit);
-      if (end >= 0 && parsePreviewJson(text.slice(i, end))) {
-        return { start: previewLineStart(text, i), end };
+      if (end >= 0) {
+        const parsed = parsePreviewJson(text.slice(i, end));
+        if (parsed.preview) {
+          return { start: previewLineStart(text, i), end };
+        }
+        if (parsed.valid) continue;
       }
-      if (isLineLeading(text, i)) {
+      if (canFailClosed && isLineLeading(text, i)) {
         const blockEnd = unclosedPreviewBlockEnd(text, i, limit);
         const span = text.slice(i, blockEnd);
         if (
@@ -364,18 +380,24 @@ function findNextPreviewSpan(
     }
     if (isJsonKeyAt(text, i)) {
       const end = findPreviewEnd(text, i, 1, limit);
-      if (end >= 0 && parsePreviewFragment(text.slice(i, end))) {
-        return { start: previewLineStart(text, i), end };
+      if (end >= 0) {
+        const parsed = parsePreviewFragment(text.slice(i, end));
+        if (parsed.preview) {
+          return { start: previewLineStart(text, i), end };
+        }
+        if (parsed.valid) continue;
       }
-      const blockEnd = unclosedPreviewBlockEnd(text, i, limit);
-      const span = text.slice(i, blockEnd);
-      if (
-        hasTablePreview(span) &&
-        !hasPreviewBannerBetween(text, i, blockEnd) &&
-        (hasStructuredPreviewFields(span) ||
-          (isLineLeading(text, i) && !hasBareProseWords(span)))
-      ) {
-        return { start: previewLineStart(text, i), end: blockEnd };
+      if (canFailClosed) {
+        const blockEnd = unclosedPreviewBlockEnd(text, i, limit);
+        const span = text.slice(i, blockEnd);
+        if (
+          hasTablePreview(span) &&
+          !hasPreviewBannerBetween(text, i, blockEnd) &&
+          (hasEnoughPreviewFields(span) ||
+            (isLineLeading(text, i) && !hasBareProseWords(span)))
+        ) {
+          return { start: previewLineStart(text, i), end: blockEnd };
+        }
       }
     }
   }
@@ -431,10 +453,11 @@ function removeRanges(text: string, ranges: readonly PreviewSpan[]): string {
 
 function stripPreviewSpans(text: string, removed: ReadonlySet<string>): string {
   const markers = collectMarkerPositions(text);
+  const strongMarkers = collectMarkerPositions(text, STRONG_PREVIEW_MARKERS);
   const ranges: PreviewSpan[] = [];
   let from = 0;
   while (from < text.length) {
-    const span = findNextPreviewSpan(text, from, markers);
+    const span = findNextPreviewSpan(text, from, markers, strongMarkers);
     if (!span) break;
     const spanText = text.slice(span.start, span.end);
     if (

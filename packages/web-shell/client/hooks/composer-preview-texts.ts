@@ -11,23 +11,26 @@ import {
   type InlineTagPlacement,
 } from '../utils/composerTag';
 
+const MAX_KNOWN_PREVIEW_TEXTS = 64;
+
 export function rememberPreviewTexts(
-  target: string[],
+  target: Set<string>,
   annotations: readonly DaemonInputAnnotation[] | undefined,
 ): void {
   for (const annotation of annotations ?? []) {
-    if (
-      annotation?.reference?.kind === 'table-selection' &&
-      annotation.text &&
-      !target.includes(annotation.text)
-    ) {
-      target.push(annotation.text);
+    if (annotation?.reference?.kind === 'table-selection' && annotation.text) {
+      target.add(annotation.text);
     }
+  }
+  while (target.size > MAX_KNOWN_PREVIEW_TEXTS) {
+    const oldest = target.values().next().value;
+    if (oldest === undefined) break;
+    target.delete(oldest);
   }
 }
 
 export function collectPreviewTexts(
-  restored: readonly string[],
+  restored: ReadonlySet<string>,
   tags: readonly WebShellComposerTag[],
   inlineTags: readonly InlineTagPlacement[],
 ): string[] {

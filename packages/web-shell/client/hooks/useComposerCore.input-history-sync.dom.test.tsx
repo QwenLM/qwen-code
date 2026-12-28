@@ -15,6 +15,8 @@ import { WebShellPortalRootContext } from '../portalRoot';
 import { TOUCH_COMPOSER_QUERY } from './useIsTouchComposer';
 import { createFakeIndexedDB } from '../test/fake-indexeddb';
 import { createInputAnnotationsFromComposerTags } from '../utils/composerTag';
+import { selectionTag } from '../components/table-selection/selection';
+import { TABLE_PREVIEW_PREFIX } from '../utils/table-preview';
 import { publishSidechannelRemotePrompt } from '../daemon/remotePromptSidechannel';
 import type {
   DaemonInputHistoryResult,
@@ -275,6 +277,52 @@ describe('useComposerCore cross-device input history sync', () => {
       expect(loadInputHistory).toHaveBeenCalledTimes(4);
     },
   );
+
+  it('strips a space-edited restored preview from local history', async () => {
+    const onSubmit = vi.fn();
+    let revision = 0;
+    const loadInputHistory = vi.fn(async () => ({
+      notModified: false,
+      kind: 'prompt',
+      entries: [],
+      revision: `rev${++revision}`,
+    }));
+    currentWorkspace = {
+      workspaceCwd: '/repo/primary',
+      capabilities: { features: ['workspace_input_history'] },
+      actions: { loadInputHistory },
+      client: makeFakeClient(),
+    };
+    await mount({ onSubmit });
+    const tag = selectionTag(
+      {
+        source: 'CSV',
+        columns: [0],
+        rowCount: 1,
+        sourceRow: () => 2,
+        heading: () => 'heading',
+        value: () => 'CONFIDENTIAL-alpha',
+      },
+      'en',
+    );
+    const preview = tag.serialized!;
+    const original = `${preview}\n\ncompare`;
+    const edited = `${preview
+      .slice(TABLE_PREVIEW_PREFIX.length + 1)
+      .replace('"rowBasis":', '"rowBasis": ')
+      .replace('"omitted":', '"omitted": ')}\n\ncompare`;
+    act(() => {
+      latest!.handle.setText(original);
+      latest!.handle.restoreInputAnnotations?.(
+        createInputAnnotationsFromComposerTags(original, [tag]),
+      );
+    });
+    act(() => latest!.handle.setText(edited));
+    await act(async () => latest!.submitText());
+    expect(onSubmit.mock.calls[0][0]).toBe(edited);
+    await act(async () => latest!.searchState.openHistorySearch());
+    expect(latest!.searchState.searchMatches).toEqual(['compare']);
+  });
 
   it('stashes a shell-mode draft into shell history before editing a command', async () => {
     const recordInputHistory = vi.fn().mockResolvedValue(undefined);

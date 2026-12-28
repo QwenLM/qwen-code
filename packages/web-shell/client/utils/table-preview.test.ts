@@ -1,6 +1,10 @@
 import { expect, it } from 'vitest';
 import { selectionTag } from '../components/table-selection/selection';
-import { TABLE_PREVIEW_PREFIX, hasTablePreview } from './table-preview';
+import {
+  TABLE_PREVIEW_PREFIX,
+  hasPossibleTablePreview,
+  hasTablePreview,
+} from './table-preview';
 
 it('recognizes intact and edited table previews without matching quoted prose', () => {
   const serialized = selectionTag(
@@ -31,4 +35,15 @@ it('recognizes intact and edited table previews without matching quoted prose', 
   expect(
     hasTablePreview('Why does "rowBasis":"worksheet" 1-based matter?'),
   ).toBe(false);
+  expect(hasTablePreview('"rowBasis": "worksheet","rows":[{"row":1}]}')).toBe(
+    false,
+  );
+  expect(
+    hasPossibleTablePreview('"rowBasis": "worksheet","rows":[{"row":1}]}'),
+  ).toBe(true);
+  expect(
+    hasPossibleTablePreview('What does "rowBasis":"worksheet" mean?'),
+  ).toBe(true);
+  expect(hasPossibleTablePreview('What does "rowBasis": mean?')).toBe(true);
+  expect(hasPossibleTablePreview('@report.csv')).toBe(false);
 });

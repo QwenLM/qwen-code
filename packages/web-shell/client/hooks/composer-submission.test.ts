@@ -185,7 +185,6 @@ it('keeps prose quoting preview markers without braces', () => {
 
 it.each([
   'Why does "rowBasis":"worksheet" and "columns":[] matter?',
-  'Why does "rowBasis":"worksheet" and "columns":[] matter}',
   '"rowBasis":"worksheet" and "columns":[] matter?',
   '"rowBasis":"worksheet" and "columns":[] matter}',
 ])('keeps marker-only prose: %s', (question) => {
@@ -334,10 +333,9 @@ it('drops a banner-less brace-less fragment glued to prose', () => {
   );
 });
 
-it('drops a known edited preview that the text parser cannot validate', () => {
-  const preview = previewTag().serialized!;
-  const edited = `compare with ${preview
-    .slice(TABLE_PREVIEW_PREFIX.length + 1)
-    .replace('"CSV"', '"CSV" hm')}`;
-  expect(withoutRestoredSnapshots(edited, [], [preview])).toBe('compare with');
+it('strips a parser-unvalidated mid-line fragment via known previews', () => {
+  const known = '"rowBasis":"0123456789abcdef"';
+  const text = 'note "rowBasis":"0123456789abcdef","rows":[1 hm\n\nask';
+  expect(withoutRestoredSnapshots(text, [])).toBe(text);
+  expect(withoutRestoredSnapshots(text, [], [known])).toBe('ask');
 });

@@ -1454,7 +1454,7 @@ export function useComposerCore(
   const pendingMobileCaretRef = useRef<number | null>(null);
   const composingRef = useRef(false);
   const restoredInputAnnotationsRef = useRef<DaemonInputAnnotation[]>([]);
-  const previewTextsRef = useRef<string[]>([]);
+  const previewTextsRef = useRef<Set<string>>(new Set());
   const skipNextRestoredAnnotationMappingRef = useRef(false);
   const draftIdentityRef = useRef({
     sessionId,
