@@ -228,6 +228,13 @@ describe('autofix-ci scanner and classifier hardening', () => {
     for (const lines of [
       ["import * as v from 'vitest';", "v.it.skip('x', () => {});"],
       ["const v = require('vitest');", "v.it.skip('x', () => {});"],
+      ['let v;', "v = require('vitest');", "v.it.skip('x', () => {});"],
+      ["const { skip: s } = require('vitest');", "s('x', () => {});"],
+      [
+        "import * as v from 'vitest';",
+        'const { skip: s } = v;',
+        "s('x', () => {});",
+      ],
     ]) {
       expect(detectAddedTestSkips(diffFor('src/a.test.ts', lines))).toEqual([
         'js_ts_test_skip',

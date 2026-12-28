@@ -817,6 +817,12 @@ class SkipDetector {
             const value = prop.value;
             if (key && STANDARD_ROOTS.has(key) && value.type === 'Identifier') {
               this.declare(value.name, { kind: 'testRoot' });
+            } else if (
+              key &&
+              SKIP_KEYS.has(key) &&
+              value.type === 'Identifier'
+            ) {
+              this.declare(value.name, { kind: 'skipFunction' });
             }
           }
         } else {
@@ -830,9 +836,18 @@ class SkipDetector {
                 : prop.value;
             if (
               key &&
+              STANDARD_ROOTS.has(key) &&
+              target.type === 'Identifier' &&
+              resolved.kind === 'testNamespace'
+            ) {
+              this.declare(target.name, { kind: 'testRoot' });
+            } else if (
+              key &&
               SKIP_KEYS.has(key) &&
               target.type === 'Identifier' &&
-              (resolved.kind === 'testRoot' || resolved.kind === 'contextParam')
+              (resolved.kind === 'testRoot' ||
+                resolved.kind === 'contextParam' ||
+                resolved.kind === 'testNamespace')
             ) {
               this.declare(target.name, { kind: 'skipFunction' });
             } else if (target.type === 'Identifier') {
@@ -1035,8 +1050,17 @@ class SkipDetector {
         }
         if (left?.type === 'Identifier') {
           const rhs = node.right;
+          const requiredModule = this.requireModuleName(rhs);
           const resolved = this.resolveExpr(rhs);
-          if (resolved.kind === 'testRoot') {
+          if (
+            requiredModule &&
+            TEST_MODULE_RE.test(requiredModule) &&
+            (node.operator === '=' ||
+              node.operator === '??=' ||
+              node.operator === '||=')
+          ) {
+            this.updateBinding(left.name, { kind: 'testNamespace' });
+          } else if (resolved.kind === 'testRoot') {
             this.updateBinding(left.name, { kind: 'testRoot' });
           } else if (resolved.kind === 'testNamespace') {
             this.updateBinding(left.name, { kind: 'testNamespace' });
