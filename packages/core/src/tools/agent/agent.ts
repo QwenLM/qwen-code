@@ -47,6 +47,7 @@ import {
 } from '../../agents/runtime/agent-headless.js';
 import type { SubagentExecutor } from '../../agents/runtime/subagent-executor.js';
 import { resolveAgentExecutionBackend } from '../../subagents/execution-backend.js';
+import { registerHeadlessShellNotifications } from '../../agents/runtime/headless-shell-notifications.js';
 import type { AgentExternalInput } from '../../agents/runtime/agent-types.js';
 import type { Content } from '@google/genai';
 import type { DispatchedLlmRequest } from '../../core/llm-chat.js';
@@ -1740,23 +1741,18 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     );
     monitorRegistry.setAgentLifecycleCallback(agentId, wake);
 
-    // Background shells this agent launches report back to it as well.
-    // `enqueue` returns false once the agent is finishing, and the shell
-    // registry then falls back to an ancestor or the session (#15748).
-    // Running shells are not cancelled on cleanup: unlike monitors, they
-    // are allowed to outlive the agent that started them.
-    const shellRegistry = this.config.getBackgroundShellRegistry();
-    shellRegistry.setAgentNotificationCallback(
+    // Shell processes may outlive the agent. Retire only the delivery route.
+    const releaseShellRoute = registerHeadlessShellNotifications(
+      this.config,
       agentId,
-      (_displayText, modelText) =>
-        acceptsShell() && enqueue({ kind: 'notification', text: modelText }),
+      acceptsShell,
     );
 
     return () => {
       monitorRegistry.cancelRunningForOwner(agentId, { notify: false });
       monitorRegistry.setAgentNotificationCallback(agentId, undefined);
       monitorRegistry.setAgentLifecycleCallback(agentId, undefined);
-      shellRegistry.setAgentNotificationCallback(agentId, undefined);
+      releaseShellRoute();
     };
   }
 

@@ -269,10 +269,7 @@ export class InProcessBackend implements Backend {
           return;
         }
         const status = interactive.getStatus();
-        if (
-          this.agents.get(config.agentId) !== interactive ||
-          !isTerminalStatus(status)
-        ) {
+        if (!isTerminalStatus(status)) {
           return;
         }
         const exitCode =

@@ -186,7 +186,10 @@ describe('ShellTool', () => {
   let registry: Record<
     'register' | 'get' | 'getAll' | 'cancel' | 'complete' | 'fail',
     Mock
-  > & { hasNotificationCallback: boolean };
+  > & {
+    hasNotificationCallback: boolean;
+    hasAgentNotificationCallback: () => boolean;
+  };
 
   /** The entry the run registered with the background registry. */
   const registeredEntry = () => registry.register.mock.calls[0][0];
@@ -354,6 +357,7 @@ describe('ShellTool', () => {
     };
     registry = {
       hasNotificationCallback: true,
+      hasAgentNotificationCallback: () => true,
       register: vi.fn(),
       get: vi.fn(),
       getAll: vi.fn().mockReturnValue([]),

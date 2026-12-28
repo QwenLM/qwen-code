@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { BackgroundTaskRegistry } from '../agents/background-tasks.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -80,6 +81,71 @@ describe('owner routing (#15748)', () => {
     reg.setAgentNotificationCallback('worker', owner);
     settle({ shellId: 'job', ownerAgentId: 'worker' });
     expect(owner).toHaveBeenCalledOnce();
+    expect(session).not.toHaveBeenCalled();
+  });
+
+  it('continues a surrendered claim through live ancestors once, even across a callback replacement', () => {
+    const session = vi.fn();
+    const stale = vi.fn(() => true);
+    const parent = vi.fn(() => true);
+    let fallback!: () => void;
+    reg.setNotificationCallback(session);
+    reg.setAgentNotificationCallback(
+      'child',
+      (_display, _text, _meta, release) => {
+        fallback = release!;
+        return true;
+      },
+    );
+    reg.setAgentNotificationCallback('parent', stale);
+    settle({
+      shellId: 's',
+      ownerAgentId: 'child',
+      ownerAncestorAgentIds: ['parent'],
+    });
+    reg.setAgentNotificationCallback('parent', parent);
+    fallback();
+    fallback();
+    reg.setNotificationCallback(session);
+    expect(stale).not.toHaveBeenCalled();
+    expect(parent).toHaveBeenCalledOnce();
+    expect(session).not.toHaveBeenCalled();
+  });
+
+  it('does not hand an old claim into a new session after reset', () => {
+    let fallback!: () => void;
+    const session = vi.fn();
+    reg.setAgentNotificationCallback('child', (_d, _t, _m, release) => {
+      fallback = release!;
+      return true;
+    });
+    settle({ shellId: 's', ownerAgentId: 'child' });
+    reg.reset();
+    reg.setNotificationCallback(session);
+    fallback();
+    expect(session).not.toHaveBeenCalled();
+  });
+
+  it('delivers to an in-process parent without requiring a background task row', () => {
+    const tasks = new BackgroundTaskRegistry();
+    tasks.register({
+      agentId: 'child',
+      description: 'nested',
+      isBackgrounded: false,
+      status: 'running',
+      parentAgentId: 'arena',
+      abortController: new AbortController(),
+      startTime: 1000,
+      outputFile: join(tempDir, 'nested.jsonl'),
+    });
+    const ownerAncestorAgentIds = tasks.getAncestorAgentIds('child');
+    tasks.unregisterForeground('child');
+    const arena = vi.fn(() => true);
+    const session = vi.fn();
+    reg.setAgentNotificationCallback('arena', arena);
+    reg.setNotificationCallback(session);
+    settle({ shellId: 's', ownerAgentId: 'child', ownerAncestorAgentIds });
+    expect(arena).toHaveBeenCalledOnce();
     expect(session).not.toHaveBeenCalled();
   });
 

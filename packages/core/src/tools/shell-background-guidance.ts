@@ -5,7 +5,10 @@
  */
 
 import type { Config } from '../config/config.js';
-import { isTopLevelSession } from '../agents/runtime/agent-context.js';
+import {
+  getCurrentAgentId,
+  isTopLevelSession,
+} from '../agents/runtime/agent-context.js';
 import { goalTurnContext } from '../goals/goal-turn-context.js';
 
 /**
@@ -26,19 +29,22 @@ export function statusFileGuidance(config: Config, statusPath: string): string {
 }
 
 export function runningShellGuidance(config: Config, id: string): string {
-  // Subagents share the parent registry and its notification callback, but
-  // completion notices only reach the main session and `task_stop` is not in
-  // their tool surface. Keep them on the status-file path.
-  if (!isTopLevelSession()) {
-    return `Do not sleep or poll for ${id}. Check the status file when needed.`;
+  const registry = config.getBackgroundShellRegistry();
+  const automatic = `A <task-notification> for ${id} will arrive automatically on exit. Do not sleep or poll.`;
+  const status = `Do not sleep or poll for ${id}. Check the status file when needed.`;
+  const owner = getCurrentAgentId();
+  // A live owner may receive a notice, but no shell keeps it alive.
+  // Unrouted agents still use the status file. Neither gets session-only actions.
+  if (owner !== null) {
+    return registry.hasAgentNotificationCallback(owner) ? automatic : status;
   }
   const stop = `To stop the now-background process: \`task_stop({ task_id: '${id}' })\`.`;
-  if (!config.getBackgroundShellRegistry().hasNotificationCallback) {
-    return `Do not sleep or poll for ${id}. Check the status file when needed.\n${stop}`;
+  if (!registry.hasNotificationCallback) {
+    return `${status}\n${stop}`;
   }
   const next =
     goalTurnContext.getStore() && config.isInteractive()
       ? `If nothing else can progress until this command exits, end this turn by calling update_goal with status="waiting", task_id="${id}" and a reason. A plain reply triggers another Goal turn. After notification, read the terminal status file once to verify the exit. Do not wait for persistent servers or watchers.`
       : 'If you have no independent work left, tell the user what is running and end your turn.';
-  return `A <task-notification> for ${id} will arrive automatically on exit. Do not sleep or poll.\n${next}\n${stop}`;
+  return `${automatic}\n${next}\n${stop}`;
 }

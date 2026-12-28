@@ -584,6 +584,7 @@ export const FOREGROUND_MODEL_SLOT_WAIT_CANCELLED =
 
 export class BackgroundTaskRegistry {
   private readonly agents = new Map<string, AgentTask>();
+  private readonly shellAncestors = new WeakMap<AgentTask, string[]>();
   private readonly residentAgents = new Map<string, ResidentBackgroundAgent>();
   private readonly messageWaiters = new Map<string, Set<MessageWaiter>>();
   private readonly finishingAgents = new Set<string>();
@@ -898,6 +899,16 @@ export class BackgroundTaskRegistry {
     // without remembering to. A caller-provided name wins.
     if (entry.parentName === undefined && entry.parentAgentId != null) {
       entry.parentName = this.agents.get(entry.parentAgentId)?.subagentType;
+    }
+    // A foreground intermediate may be unregistered before its child's
+    // shell starts. Capture the known lineage while both are present.
+    if (!entry.parentAgentId || entry.parentAgentId === entry.agentId) {
+      this.shellAncestors.delete(entry);
+    } else {
+      const parent = entry.parentAgentId;
+      const chain = [parent, ...this.getAncestorAgentIds(parent)];
+      const cycle = chain.indexOf(entry.agentId);
+      this.shellAncestors.set(entry, cycle < 0 ? chain : chain.slice(0, cycle));
     }
     this.agents.set(entry.agentId, entry);
     this.releaseFinishingWaiters(entry.agentId, true);
@@ -1542,23 +1553,11 @@ export class BackgroundTaskRegistry {
     return this.agents.get(agentId);
   }
 
-  /**
-   * Registered ancestors of `agentId` along `parentAgentId`, nearest first.
-   * The walk stops at the first id that is not registered. A visited set
-   * guards against cycles, as in `findBackgroundedAncestorAgentId`.
-   */
+  /** A parent can have a live shell route without a task row (Arena).
+   * Only delivery checks liveness. Approval routing still walks live tasks. */
   getAncestorAgentIds(agentId: string): string[] {
-    const ancestors: string[] = [];
-    const seen = new Set<string>([agentId]);
-    let id = this.agents.get(agentId)?.parentAgentId ?? undefined;
-    while (id !== undefined && !seen.has(id)) {
-      const entry = this.agents.get(id);
-      if (!entry) break;
-      seen.add(id);
-      ancestors.push(id);
-      id = entry.parentAgentId ?? undefined;
-    }
-    return ancestors;
+    const entry = this.agents.get(agentId);
+    return entry ? [...(this.shellAncestors.get(entry) ?? [])] : [];
   }
 
   /**

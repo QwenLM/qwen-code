@@ -18,6 +18,7 @@ import {
 } from './runtime/agent-events.js';
 import { AgentTerminateMode } from './runtime/agent-types.js';
 import { AgentHeadless, ContextState } from './runtime/agent-headless.js';
+import { registerHeadlessShellNotifications } from './runtime/headless-shell-notifications.js';
 import type { SubagentExecutor } from './runtime/subagent-executor.js';
 import {
   buildAgentTranscriptAttach,
@@ -1254,17 +1255,13 @@ export class BackgroundAgentResumeService {
       // registerOwnedMonitorNotifications (#15748).
       let currentAbortController: AbortController | undefined =
         bgAbortController;
-      const shellRegistry = this.config.getBackgroundShellRegistry();
-      shellRegistry.setAgentNotificationCallback(
+      const releaseShellRoute = registerHeadlessShellNotifications(
+        this.config,
         meta.agentId,
-        (_displayText, modelText) =>
+        () =>
           !currentAbortController?.signal.aborted &&
-          (subagent.isReasoning ||
-            subagent.getTerminateMode() === AgentTerminateMode.GOAL) &&
-          registry.queueExternalInput(meta.agentId, {
-            kind: 'notification',
-            text: modelText,
-          }),
+          (subagent.isReasoning === true ||
+            subagent.getTerminateMode() === AgentTerminateMode.GOAL),
       );
       let cleanedUpOwnedMonitorNotifications = false;
       cleanupOwnedMonitorNotifications = () => {
@@ -1275,7 +1272,7 @@ export class BackgroundAgentResumeService {
         });
         monitorRegistry.setAgentNotificationCallback(meta.agentId, undefined);
         monitorRegistry.setAgentLifecycleCallback(meta.agentId, undefined);
-        shellRegistry.setAgentNotificationCallback(meta.agentId, undefined);
+        releaseShellRoute();
       };
 
       const hookSystem = this.config.getHookSystem();

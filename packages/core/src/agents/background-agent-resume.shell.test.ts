@@ -18,8 +18,15 @@ import {
 } from './agent-transcript.js';
 import { AgentTerminateMode } from './runtime/agent-types.js';
 import { StopHookOutput } from '../hooks/types.js';
-import { AgentEventEmitter } from './runtime/agent-events.js';
-import { userText } from '../test-utils/model-fixtures.js';
+import { AgentHeadless } from './runtime/agent-headless.js';
+import { CoreToolScheduler, type ToolCall } from '../core/coreToolScheduler.js';
+import { StreamEventType, type LlmChat } from '../core/llm-chat.js';
+import { AgentEventEmitter, AgentEventType } from './runtime/agent-events.js';
+import {
+  streamOf,
+  modelChunk,
+  userText,
+} from '../test-utils/model-fixtures.js';
 import { createShellStopProbe } from '../test-utils/shell-notifications.js';
 
 describe('BackgroundAgentResumeService shell delivery', () => {
@@ -143,6 +150,218 @@ describe('BackgroundAgentResumeService shell delivery', () => {
       expect(registry.get(id)?.status).toBe(status);
     });
 
+  function startShell(
+    shells: ReturnType<Config['getBackgroundShellRegistry']>,
+    agentId: string,
+    ancestors: string[] = [],
+  ) {
+    const session = vi.fn();
+    shells.setNotificationCallback(session);
+    shells.register({
+      shellId: 'late',
+      ownerAgentId: agentId,
+      ownerAncestorAgentIds: ancestors,
+      command: 'echo ok',
+      cwd: tempDir,
+      outputPath: path.join(tempDir, 'late.output'),
+      status: 'running',
+      startTime: 1000,
+      abortController: new AbortController(),
+    });
+    return session;
+  }
+
+  it.each([
+    'hook',
+    'error',
+    'delivered',
+    'cancel between rounds',
+    'final drain',
+    'error after delivery',
+  ])('routes a mid-round shell only once on %s', async (exit) => {
+    const id = 'worker';
+    seedPaused('resumed', id, 'continue');
+    const emitter = new AgentEventEmitter();
+    const config = new Config({
+      cwd: tempDir,
+      targetDir: tempDir,
+      debugMode: false,
+      model: 'qwen3.8-flash',
+      usageStatisticsEnabled: false,
+      bareMode: true,
+    });
+    const tools = await config.createToolRegistry(undefined, {
+      skipDiscovery: true,
+    });
+    vi.spyOn(config, 'getToolRegistry').mockReturnValue(tools);
+    const scope = await AgentHeadless.create(
+      'researcher',
+      config,
+      { systemPrompt: 'Test agent' },
+      { model: 'qwen3.8-flash' },
+      { max_turns: 4 },
+      { tools: [] },
+      emitter,
+    );
+    const {
+      service,
+      hookSystem,
+      backgroundShellRegistry: shells,
+    } = createService({
+      subagent: scope,
+    });
+    const session = startShell(shells, id, ['parent']);
+    const parent = vi.fn(() => true);
+    if (exit === 'hook') shells.setAgentNotificationCallback('parent', parent);
+    const send = vi
+      .fn()
+      .mockImplementationOnce(() =>
+        exit === 'error'
+          ? (async function* () {
+              yield {
+                type: StreamEventType.CHUNK,
+                value: modelChunk([{ text: 'partial' }]),
+              };
+              throw new Error('failed after enqueue');
+            })()
+          : streamOf({
+              type: StreamEventType.CHUNK,
+              value:
+                exit === 'hook'
+                  ? {
+                      functionCalls: [
+                        { id: 'stop-call', name: 'read_file', args: {} },
+                      ],
+                    }
+                  : modelChunk([{ text: 'done' }]),
+            }),
+      )
+      .mockImplementationOnce(async function* () {
+        yield {
+          type: StreamEventType.CHUNK,
+          value: modelChunk([{ text: 'read it' }]),
+        };
+        if (exit === 'error after delivery')
+          throw new Error('the next request already opened');
+      });
+    vi.spyOn(scope.getCore(), 'createChat').mockResolvedValue({
+      sendMessageStream: send,
+      addHistory: vi.fn(),
+      getHistory: () => [],
+      getHistoryToolCallFingerprints: () => new Map(),
+    } as unknown as LlmChat);
+    vi.spyOn(scope.getCore(), 'prepareTools').mockResolvedValue([
+      { name: 'read_file' },
+    ]);
+    let queued = false;
+    const injected = vi.fn();
+    emitter.on(AgentEventType.EXTERNAL_MESSAGE, injected);
+    const complete = () => {
+      if (queued) return;
+      shells.complete('late', 0, 2000);
+      queued = registry.get(id)?.pendingMessages?.length === 1;
+      if (exit === 'hook') {
+        registry.queueMessage(id, 'keep');
+        registry.queueExternalInput(id, {
+          kind: 'notification',
+          text: 'monitor',
+        });
+      }
+    };
+    if (exit === 'final drain')
+      hookSystem.fireSubagentStopEvent.mockImplementationOnce(complete);
+    else emitter.on(AgentEventType.ROUND_START, complete);
+    const success = exit === 'delivered' || exit === 'final drain';
+    const received = success || exit === 'error after delivery';
+    if (exit === 'cancel between rounds')
+      emitter.on(AgentEventType.ROUND_END, () =>
+        registry.get(id)?.abortController.abort(),
+      );
+    const scheduler = vi
+      .spyOn(CoreToolScheduler.prototype, 'schedule')
+      .mockImplementation(async function (this: CoreToolScheduler, requests) {
+        const [request] = Array.isArray(requests) ? requests : [requests];
+        await (
+          this as unknown as {
+            onAllToolCallsComplete: (calls: ToolCall[]) => Promise<void>;
+          }
+        ).onAllToolCallsComplete([
+          {
+            status: 'success',
+            request,
+            response: {
+              callId: request.callId,
+              responseParts: [
+                {
+                  functionResponse: {
+                    id: request.callId,
+                    name: 'read_file',
+                    response: { output: 'ok' },
+                  },
+                },
+              ],
+              resultDisplay: 'ok',
+              hookStopReason: 'halt',
+            },
+          } as unknown as ToolCall,
+        ]);
+      });
+    try {
+      await service.resumeBackgroundAgent(id, 'continue');
+      await waitForStatus(
+        id,
+        success
+          ? 'completed'
+          : exit === 'cancel between rounds'
+            ? 'cancelled'
+            : 'failed',
+      );
+      expect(queued).toBe(true);
+      if (exit === 'hook')
+        expect(scope.getTerminateMode()).toBe(AgentTerminateMode.HOOK_STOPPED);
+      expect(send).toHaveBeenCalledTimes(received ? 2 : 1);
+      if (received)
+        expect(JSON.stringify(send.mock.calls[1])).toContain(
+          '<task-id>late</task-id>',
+        );
+      expect(parent).toHaveBeenCalledTimes(exit === 'hook' ? 1 : 0);
+      expect(session).toHaveBeenCalledTimes(
+        exit === 'error' || exit === 'cancel between rounds' ? 1 : 0,
+      );
+      expect(registry.get(id)?.pendingMessages).toEqual(
+        exit === 'hook'
+          ? ['keep', { kind: 'notification', text: 'monitor' }]
+          : [],
+      );
+      expect(injected).toHaveBeenCalledTimes(received ? 1 : 0);
+    } finally {
+      scheduler.mockRestore();
+      registry.disposeResidentAgent(id);
+    }
+  });
+
+  it('declines an aborted resume even while the task still looks running', async () => {
+    const id = 'abort-owner';
+    seedPaused('aborted', id, 'continue');
+    const subagent = stubSubagent({
+      isReasoning: true,
+      getTerminateMode: () => AgentTerminateMode.CANCELLED,
+    });
+    const { service, backgroundShellRegistry: shells } = createService({
+      subagent,
+    });
+    const session = startShell(shells, id);
+    const queue = vi.spyOn(registry, 'queueExternalInput');
+    subagent.execute.mockImplementation(async () => {
+      registry.get(id)!.abortController.abort();
+      shells.complete('late', 0, 2000);
+    });
+    await service.resumeBackgroundAgent(id, 'continue');
+    await waitForStatus(id, 'cancelled');
+    expect(queue).not.toHaveBeenCalled();
+    expect(session).toHaveBeenCalledOnce();
+  });
+
   it('falls back to the session when a shell finishes during a failed resume stop hook', async () => {
     const agentId = 'resume-owner';
     seedPaused('resume-test', agentId, 'resume owner');
@@ -151,18 +370,7 @@ describe('BackgroundAgentResumeService shell delivery', () => {
     });
     const { service, config, hookSystem } = createService({ subagent });
     const shells = config.getBackgroundShellRegistry();
-    const session = vi.fn();
-    shells.setNotificationCallback(session);
-    shells.register({
-      shellId: 'late',
-      ownerAgentId: agentId,
-      command: 'echo ok',
-      cwd: tempDir,
-      outputPath: path.join(tempDir, 'late.output'),
-      status: 'running',
-      startTime: 1000,
-      abortController: new AbortController(),
-    });
+    const session = startShell(shells, agentId);
     hookSystem.fireSubagentStopEvent.mockImplementation(async () => {
       shells.complete('late', 0, 2000);
     });

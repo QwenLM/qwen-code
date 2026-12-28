@@ -7,7 +7,7 @@
 import { expect, it } from 'vitest';
 import { BackgroundTaskRegistry } from './background-tasks.js';
 
-it('walks registered ancestors nearest first, stopping at a gap or cycle', () => {
+it('keeps launch ancestry across gaps without introducing cycles', () => {
   const registry = new BackgroundTaskRegistry();
   function register(agentId: string, parentAgentId?: string, depth = 0) {
     registry.register({
@@ -32,7 +32,9 @@ it('walks registered ancestors nearest first, stopping at a gap or cycle', () =>
 
   expect(registry.getAncestorAgentIds('leaf')).toEqual(['mid', 'root']);
   expect(registry.getAncestorAgentIds('root')).toEqual([]);
-  expect(registry.getAncestorAgentIds('orphan')).toEqual([]);
+  expect(registry.getAncestorAgentIds('orphan')).toEqual(['gone']);
+  registry.unregisterForeground('mid');
+  expect(registry.getAncestorAgentIds('leaf')).toEqual(['mid', 'root']);
   expect(registry.getAncestorAgentIds('unknown')).toEqual([]);
   expect(registry.getAncestorAgentIds('cycle-a')).toEqual(['cycle-b']);
   expect(registry.getAncestorAgentIds('self')).toEqual([]);

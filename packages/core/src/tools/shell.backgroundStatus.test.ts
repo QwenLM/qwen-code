@@ -301,34 +301,43 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     await waitFor(() => readStatus(statusPath)['status'] === 'cancelled');
     expect(typeof readStatus(statusPath)['endTime']).toBe('string');
   });
-  it('keeps subagent background shells on status-file guidance', async () => {
-    vi.mocked(mockConfig.isInteractive).mockReturnValue(true);
-    registry.setNotificationCallback(vi.fn());
-    await runWithAgentContext('general-purpose-child', async () => {
-      const result = await shellTool
-        .build({
-          command: `node -e "setTimeout(() => {}, 1500)"`,
-          is_background: true,
-        })
-        .execute(new AbortController().signal);
-      const text = String(result.llmContent);
-      const id = extractPath(text, 'id');
-      expect(text).toContain('Do not sleep or poll');
-      expect(text).toContain('Check the status file when needed');
-      expect(text).toContain('read the output file after completion');
-      expect(text).not.toContain('/tasks');
-      expect(text).not.toMatch(/<task-notification>|task_stop/);
-      expect(readStatus(extractPath(text, 'status file'))['ownerAgentId']).toBe(
-        'general-purpose-child',
-      );
-      expect(
-        shellTool.validateToolParams({
-          command: `sleep 5 # intentional-sleep: wait for ${id}`,
-          is_background: false,
-        }),
-      ).toBeNull();
-    });
-  });
+  it.each([true, false])(
+    'describes subagent delivery only with an owner route (%s)',
+    async (routed) => {
+      if (routed)
+        registry.setAgentNotificationCallback(
+          'general-purpose-child',
+          () => true,
+        );
+      vi.mocked(mockConfig.isInteractive).mockReturnValue(true);
+      registry.setNotificationCallback(vi.fn());
+      await runWithAgentContext('general-purpose-child', async () => {
+        const result = await shellTool
+          .build({
+            command: `node -e "setTimeout(() => {}, 1500)"`,
+            is_background: true,
+          })
+          .execute(new AbortController().signal);
+        const text = String(result.llmContent);
+        const id = extractPath(text, 'id');
+        expect(text).toContain('Do not sleep or poll');
+        if (routed) expect(text).toContain(`<task-notification> for ${id}`);
+        else expect(text).not.toContain('<task-notification>');
+        expect(text).toContain('read the output file after completion');
+        expect(text).not.toContain('/tasks');
+        expect(text).not.toMatch(/update_goal|task_stop/);
+        expect(
+          readStatus(extractPath(text, 'status file'))['ownerAgentId'],
+        ).toBe('general-purpose-child');
+        expect(
+          shellTool.validateToolParams({
+            command: `sleep 5 # intentional-sleep: wait for ${id}`,
+            is_background: false,
+          }),
+        ).toBeNull();
+      });
+    },
+  );
   it('does not spawn when cancelled while owner identity is resolved', async () => {
     const sessionId = mockConfig.getSessionId();
     writeAgentMeta(

@@ -5,7 +5,8 @@
  */
 
 import {
-  createShellStopProbe,
+  shellDeliveryCases,
+  checkShellDelivery,
   expectShellOwnerLifecycle,
 } from '../../test-utils/shell-notifications.js';
 import { convertToFunctionResponse } from '../../core/coreToolScheduler.js';
@@ -5646,23 +5647,17 @@ describe('AgentTool', () => {
       );
     });
 
-    it.each([true, false])(
-      'declines shell delivery at stop (background=%s)',
-      async (background) => {
-        if (!background) loadForeground();
-        else
-          vi.mocked(mockAgent.getTerminateMode).mockReturnValue(
-            AgentTerminateMode.MAX_TURNS,
-          );
-        mockRegistry.queueExternalInput.mockReturnValue(true);
-        const probe = createShellStopProbe(config.getBackgroundShellRegistry());
-        const hooks = installHookSystem();
-        vi.mocked(hooks.fireSubagentStopEvent).mockImplementation(probe.onStop);
-        if (background) await launch();
-        else await invoke(fg()).execute();
-        await vi.waitFor(() => expect(probe.accepted).toHaveBeenCalled());
-        expect(probe.accepted).toHaveBeenCalledWith(false);
-        expect(mockRegistry.queueExternalInput).not.toHaveBeenCalled();
+    it.each(shellDeliveryCases)(
+      'shell delivery during $phase (background=$background)',
+      async (scenario) => {
+        if (!scenario.background) loadForeground();
+        await checkShellDelivery(
+          config,
+          mockAgent,
+          installHookSystem(),
+          scenario,
+          () => (scenario.background ? launch() : invoke(fg()).execute()),
+        );
       },
     );
 
