@@ -1919,10 +1919,50 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Inspect cumulative Session worktree changes or download a snapshot patch
-         * @description Requires a visible READY local Session worktree, Workspace create access and workspaceGitInspect v1. The server supplies the original base commit. SSH is not enabled.
+         * Inspect Session changes, an index preview or repository refs
+         * @description Changes and patch require a visible READY local Session worktree, Workspace create access and workspaceGitInspect v1. Base commit and scope version are server-only. Preview and refs require independent write authorization and workspaceGitIndex or workspaceGitRefs v1 respectively. No SSH or caching.
          */
         post: operations["webShellWorkspaceGitInspect"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/git/mutate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply a conditional Workspace Git change
+         * @description Requires actor write grants, the matching preview or refs target and workspaceGitIndex or workspaceGitRefs v1. No network Git. Disabled without command support. Responses are not cacheable.
+         */
+        post: operations["webShellWorkspaceGitMutate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/git/clone": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start, inspect, cancel or retry an anonymous public GitHub clone
+         * @description Requires actor creation rights and workspaceGitClone v1. Jobs are actor scoped. Acceptance is not publication. Disabled without command support. Responses are not cacheable.
+         */
+        post: operations["webShellWorkspaceGitClone"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6000,6 +6040,15 @@ export interface components {
             /** @enum {string} */
             operation: "patch";
             snapshot: string;
+        } | {
+            /** @enum {string} */
+            operation: "preview" | "refs";
+            sessionId: string;
+        } | {
+            /** @enum {string} */
+            operation: "preview" | "refs";
+            workspaceId: string;
+            cwdRelative: string;
         };
         WebShellWorkspaceGitInspectResponse: {
             /** @enum {string} */
@@ -6024,6 +6073,206 @@ export interface components {
                 /** @enum {integer} */
                 v: 1;
                 patch: string;
+            };
+        } | {
+            /** @enum {string} */
+            operation: "preview";
+            data: {
+                /** @enum {integer} */
+                v: 1;
+                target: string;
+                head: string;
+                previewId: string;
+                files: {
+                    path: string;
+                    version: string;
+                    staged: boolean;
+                    unstaged: boolean;
+                }[];
+                stagedPatch: string;
+                identity?: components["schemas"]["WebShellWorkspaceGitIdentity"];
+            };
+        } | {
+            /** @enum {string} */
+            operation: "refs";
+            data: {
+                /** @enum {integer} */
+                v: 1;
+                target: string;
+                head: string;
+                refsVersion: string;
+                branches: {
+                    name: string;
+                    oid: string;
+                    current: boolean;
+                    occupied: boolean;
+                    upstream?: string;
+                    ahead?: number;
+                    behind?: number;
+                }[];
+                remotes: {
+                    name: string;
+                    url?: string;
+                }[];
+            };
+        };
+        WebShellWorkspaceGitIdentity: {
+            name: string;
+            email: string;
+        };
+        WebShellWorkspaceGitMutateRequest: {
+            /** @enum {string} */
+            operation: "stage" | "unstage";
+            requestId: string;
+            target: string;
+            expectedHead: string;
+            previewId: string;
+            files: {
+                path: string;
+                version: string;
+            }[];
+            sessionId: string;
+        } | {
+            /** @enum {string} */
+            operation: "stage" | "unstage";
+            requestId: string;
+            target: string;
+            expectedHead: string;
+            previewId: string;
+            files: {
+                path: string;
+                version: string;
+            }[];
+            workspaceId: string;
+            cwdRelative: string;
+        } | {
+            /** @enum {string} */
+            operation: "commit";
+            requestId: string;
+            target: string;
+            expectedHead: string;
+            previewId: string;
+            identity: components["schemas"]["WebShellWorkspaceGitIdentity"];
+            message: string;
+            sessionId: string;
+        } | {
+            /** @enum {string} */
+            operation: "commit";
+            requestId: string;
+            target: string;
+            expectedHead: string;
+            previewId: string;
+            identity: components["schemas"]["WebShellWorkspaceGitIdentity"];
+            message: string;
+            workspaceId: string;
+            cwdRelative: string;
+        } | {
+            /** @enum {string} */
+            operation: "createBranch" | "switchBranch";
+            requestId: string;
+            target: string;
+            expectedHead: string;
+            refsVersion: string;
+            name: string;
+            sessionId: string;
+        } | {
+            /** @enum {string} */
+            operation: "createBranch" | "switchBranch";
+            requestId: string;
+            target: string;
+            expectedHead: string;
+            refsVersion: string;
+            name: string;
+            workspaceId: string;
+            cwdRelative: string;
+        } | {
+            /** @enum {string} */
+            operation: "removeRemote";
+            requestId: string;
+            target: string;
+            expectedHead: string;
+            refsVersion: string;
+            name: string;
+            sessionId: string;
+        } | {
+            /** @enum {string} */
+            operation: "removeRemote";
+            requestId: string;
+            target: string;
+            expectedHead: string;
+            refsVersion: string;
+            name: string;
+            workspaceId: string;
+            cwdRelative: string;
+        } | {
+            /** @enum {string} */
+            operation: "addRemote" | "setRemote";
+            requestId: string;
+            target: string;
+            expectedHead: string;
+            refsVersion: string;
+            name: string;
+            url: string;
+            sessionId: string;
+        } | {
+            /** @enum {string} */
+            operation: "addRemote" | "setRemote";
+            requestId: string;
+            target: string;
+            expectedHead: string;
+            refsVersion: string;
+            name: string;
+            url: string;
+            workspaceId: string;
+            cwdRelative: string;
+        };
+        WebShellWorkspaceGitMutateResponse: {
+            /** @enum {string} */
+            operation: "stage" | "unstage" | "commit" | "createBranch" | "switchBranch" | "removeRemote" | "addRemote" | "setRemote";
+            data: {
+                /** @enum {integer} */
+                v: 1;
+                head: string;
+            };
+        };
+        WebShellWorkspaceGitCloneRequest: {
+            /** @enum {string} */
+            operation: "cloneStart";
+            requestId: string;
+            name: string;
+            url: string;
+        } | {
+            /** @enum {string} */
+            operation: "cloneStatus";
+            jobId: string;
+        } | {
+            /** @enum {string} */
+            operation: "cloneCancel" | "cloneRetry";
+            jobId: string;
+            requestId: string;
+        };
+        WebShellWorkspaceGitCloneResponse: {
+            /** @enum {string} */
+            operation: "cloneStart" | "cloneStatus" | "cloneCancel" | "cloneRetry";
+            data: {
+                /** @enum {integer} */
+                v: 1;
+                jobId: string;
+                /** @enum {string} */
+                state: "queued" | "running" | "cancelling" | "cancelled" | "failed" | "blocked";
+                percent?: number;
+            };
+        } | {
+            /** @enum {string} */
+            operation: "cloneStart" | "cloneStatus" | "cloneCancel" | "cloneRetry";
+            data: {
+                /** @enum {integer} */
+                v: 1;
+                jobId: string;
+                /** @enum {string} */
+                state: "succeeded";
+                percent?: number;
+                workspaceId: string;
             };
         };
         WebShellWorkspaceGitReadRequest: ({
@@ -9739,6 +9988,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WebShellWorkspaceGitInspectResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellWorkspaceGitMutate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceGitMutateRequest"];
+            };
+        };
+        responses: {
+            /** @description Complete result for the requested operation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceGitMutateResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellWorkspaceGitClone: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceGitCloneRequest"];
+            };
+        };
+        responses: {
+            /** @description Complete result for the requested operation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceGitCloneResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];

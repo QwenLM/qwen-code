@@ -661,12 +661,12 @@ public class SurfaceAdmissionAcceptanceTest {
             }
             case WORKSPACE_FILES -> {
                 expect(entry, null, 401, "actor_required");
-                String missing = switch (entry.capabilities().iterator().next()) {
-                    case WORKSPACE_FILES_UPLOAD_QUERY -> "workspace_upload_not_found";
-                    case WORKSPACE_GIT_INSPECT -> "session_not_found";
-                    default -> "workspace_not_found";
-                };
-                expect(entry, STRANGER, 404, missing);
+                switch (entry.capabilities().iterator().next()) {
+                    case WORKSPACE_GIT_CLONE, WORKSPACE_GIT_MUTATE -> expect(entry, STRANGER, 409, "workspace_git_unsupported");
+                    case WORKSPACE_GIT_INSPECT -> expect(entry, STRANGER, 404, "session_not_found");
+                    case WORKSPACE_FILES_UPLOAD_QUERY -> expect(entry, STRANGER, 404, "workspace_upload_not_found");
+                    default -> expect(entry, STRANGER, 404, "workspace_not_found");
+                }
             }
             case WORKSPACE_ALLOCATION -> {
                 expect(entry, null, 401, "actor_required");
@@ -2240,6 +2240,11 @@ public class SurfaceAdmissionAcceptanceTest {
                     """.formatted("a".repeat(40));
             case WORKSPACE_FILES_QUERY -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"directory\":\".\"}";
             case WORKSPACE_GIT_INSPECT -> "{\"sessionId\":\"" + session + "\",\"operation\":\"changes\"}";
+            case WORKSPACE_GIT_MUTATE -> """
+                    {"operation":"createBranch","workspaceId":"workspace","cwdRelative":".","name":"topic",
+                     "requestId":"probe","target":"%s","expectedHead":"%s","refsVersion":"%s"}
+                    """.formatted("a".repeat(64), "b".repeat(40), "c".repeat(64));
+            case WORKSPACE_GIT_CLONE -> "{\"operation\":\"cloneStatus\",\"jobId\":\"0123456789abcdef0123456789abcdef\"}";
             case WORKSPACE_GIT_READ -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"operation\":\"status\"}";
             case WORKSPACE_FILES_READ -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"path\":\"file.txt\",\"expectedScopeRevision\":\"revision\"}";
             case WORKSPACE_FILES_SAVE -> """
