@@ -1006,7 +1006,7 @@ class RuntimeBrokerServiceTest {
     @Test
     void gitHolderRefusesNonTerminalToolReplayAndDispatchById() {
         try (Fixture fixture = new Fixture(WORKSPACE_SCOPE)) {
-            var bound = join(fixture.service.acquire("harness", PROVIDER_SESSION, "bootstrap"));
+            join(fixture.service.acquire("harness", PROVIDER_SESSION, "bootstrap"));
             var jdbc = new org.springframework.jdbc.core.JdbcTemplate(fixture.dataSource);
             String physical = "f".repeat(64);
             jdbc.update("INSERT INTO ma_storage (tenant_id, storage_id, physical_id,"
@@ -1014,8 +1014,12 @@ class RuntimeBrokerServiceTest {
                     + " VALUES ('tenant', 'git-holder-storage', ?, 'LOCAL', 'REGISTERED', 1, '{}')", physical);
             jdbc.update("INSERT INTO ma_storage_owner (physical_id, tenant_id, storage_id, storage_kind, mount_state)"
                     + " VALUES (?, 'tenant', 'git-holder-storage', 'LOCAL', 'READY')", physical);
-            jdbc.update("UPDATE ma_runtime_binding SET storage_id = 'git-holder-storage' WHERE binding_id = ?",
-                    bound.getBindingId());
+            String workspaceId = WORKSPACE_SCOPE.getWorkspaceId();
+            if (jdbc.update("UPDATE ma_workspace SET storage_id = 'git-holder-storage' WHERE tenant_id = 'tenant' AND workspace_id = ?", workspaceId) == 0) {
+                jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation,"
+                        + " storage_id, display_name, config_ref, policy_ref, state)"
+                        + " VALUES ('tenant', ?, 1, 'git-holder-storage', 'ws', 'cfg', 'pol', 'ACTIVE')", workspaceId);
+            }
             Map<String, Object> reference = providerReference();
             ToolExecutionRecord prepared = join(fixture.service.prepareExecution(
                     "harness", PROVIDER_SESSION, "git-replay-key", reference));
