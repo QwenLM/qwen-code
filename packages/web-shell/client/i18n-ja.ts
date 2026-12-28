@@ -464,6 +464,11 @@ ${v.url}`
   'managed.result.emptyStream': '空の出力（0 バイト）',
   'managed.result.close': '出力を閉じる',
   'managed.result.refresh': '出力を更新',
+  'managed.result.catalog.itemId': '項目 ID',
+  'managed.result.catalog.turnId': 'ターン ID',
+  'managed.result.catalog.reasonCode': '理由コード',
+  'managed.result.catalog.stdoutArtifact': 'stdout アーティファクトあり',
+  'managed.result.catalog.noStdoutArtifact': 'stdout アーティファクトなし',
   'managed.phase.created': '作成済み',
   'managed.creationSkillsFromSettings':
     'スキルページで有効にしたスキルは、新しいマネージドセッションに追加されます。既存のセッションは元のスキルを維持します。',
