@@ -360,7 +360,11 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
     }
   });
 
-  it('takes the reload path when merged settings still reference environment variables', async () => {
+  it('reloads settings with environment references before applying a workspace .env', async () => {
+    fs.writeFileSync(
+      path.join(workspaceDir, '.env'),
+      'S4_FAST_MODEL=fast-model\n',
+    );
     const { settings } = createRealDiskSettings(tempRoot, {
       workspaceDir,
       modelKey: 'qwen-oauth/qwen3-coder-plus',
@@ -400,8 +404,8 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
         mcpServers: [],
       });
 
-      // A literal placeholder cannot prove it matches the environment that
-      // will be in effect, so file stamps alone must not enable reuse.
+      // The workspace .env is still pending, so matching file stamps alone
+      // cannot prove that the placeholder will expand to the same value.
       expect(atomicReloadSpy).toHaveBeenCalledTimes(1);
       expect(s1.setFastModel).toHaveBeenCalledWith('$S4_FAST_MODEL');
     } finally {
