@@ -1413,6 +1413,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/tool-details/batch-get": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Reads bounded saved input, output and error text for up to 20 tool calls in one Session in a single backward history scan (up to 512 journal transactions and 16 MiB of committed history bytes, total response capped at 1 MiB UTF-8 JSON). Deduplicates repeated itemIds within the 20-item limit. Requires a trusted actor and current Session/Workspace read access before and after reading; never starts a Harness or reruns tools. Missing records and IDs from another Session both return status unavailable with no existence leak. */
+        post: operations["batchGetWebShellToolDetails"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/tool-results/get": {
         parameters: {
             query?: never;
@@ -5621,6 +5638,26 @@ export interface components {
             /** @description Validated saved Shell display, when available. Text fields share an 8 KiB/200-line budget; directory and output-file paths share an 8 KiB UTF-8 budget. Legacy text remains in output. */
             shellResult?: components["schemas"]["WebShellShellResult"];
         };
+        WebShellToolDetailsBatchRequest: {
+            sessionId: string;
+            /** @description Up to 20 tool call itemIds in the requested Session. Duplicate IDs within the 20-item limit are accepted and deduplicated. */
+            itemIds: string[];
+        };
+        WebShellToolDetailsBatchEntry: {
+            /**
+             * @description available: details holds the saved bounded tool call details. unavailable: record missing, not a tool_call, pruned from retained history, or belongs to another Session. limit_exceeded: bounded history read limit (512 transactions / 16 MiB) or batch response size limit (1 MiB) prevented returning this item.
+             * @enum {string}
+             */
+            status: "available" | "unavailable" | "limit_exceeded";
+            /** @description Present when status is available; omitted otherwise. */
+            details?: components["schemas"]["WebShellToolDetails"];
+        };
+        WebShellToolDetailsBatchResponse: {
+            /** @description Per-item results keyed by each deduplicated requested itemId. Total serialized response size is bounded to 1 MiB UTF-8 JSON. */
+            items: {
+                [key: string]: components["schemas"]["WebShellToolDetailsBatchEntry"];
+            };
+        };
         WebShellToolResultRequest: {
             sessionId: string;
             itemId: string;
@@ -8794,6 +8831,70 @@ export interface operations {
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
             503: components["responses"]["ResourceTemporarilyUnavailable"];
+        };
+    };
+    batchGetWebShellToolDetails: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellToolDetailsBatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Per-item bounded saved tool call details keyed by deduplicated itemId. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellToolDetailsBatchResponse"];
+                };
+            };
+            /** @description Invalid request. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Trusted actor required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            403: components["responses"]["Forbidden"];
+            /** @description Unknown or unreadable Session. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description Resource temporarily unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
     getWebShellToolResult: {
