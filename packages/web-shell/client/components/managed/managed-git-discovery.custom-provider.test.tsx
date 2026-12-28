@@ -923,5 +923,49 @@ it('does not resurrect an earlier discovery grant on A to B to A before the retu
   });
   expect(discoveryA.capabilities).toHaveBeenCalledTimes(2);
   expect(m.container.textContent).toBe('off|closed');
-  a2.resolve({ gitInspect: false });
+  await act(async () => a2.resolve({ gitInspect: false }));
+});
+
+it('clears cached grant on interactive round-trip before the return probe settles', async () => {
+  const back = Promise.withResolvers<{ gitInspect: boolean }>();
+  const disc = {
+    capabilities: vi
+      .fn()
+      .mockResolvedValueOnce({ gitInspect: true })
+      .mockReturnValueOnce(back.promise),
+    readWorkspaceGit: vi.fn(),
+  };
+  const provider = customProvider(disc);
+  let select:
+    | ((w: { workspaceId: string; cwdRelative: string }) => void)
+    | undefined;
+  function Probe({ active }: { active: boolean }) {
+    const git = useManagedGitDialog({ provider, interactive: active });
+    select = git.onGitSelection;
+    return <div>{git.access ? 'granted' : 'off'}</div>;
+  }
+  const m = mount(
+    <I18nProvider language="en">
+      <Probe active />
+    </I18nProvider>,
+  );
+  await m.initial();
+  await act(async () => select?.({ workspaceId: 'ws', cwdRelative: '.' }));
+  expect(m.container.textContent).toBe('granted');
+  await m.render(
+    <I18nProvider language="en">
+      <Probe active={false} />
+    </I18nProvider>,
+  );
+  await m.render(
+    <I18nProvider language="en">
+      <Probe active />
+    </I18nProvider>,
+  );
+  await act(async () => select?.({ workspaceId: 'ws', cwdRelative: '.' }));
+  await act(async () => {
+    await new Promise((done) => setTimeout(done, 20));
+  });
+  expect(m.container.textContent).toBe('off');
+  await act(async () => back.resolve({ gitInspect: true }));
 });
