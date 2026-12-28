@@ -873,6 +873,14 @@ describe('managed GitHub preview v1', () => {
     expect(await run(checks)).toEqual(unavailable);
     expect(gh).toHaveBeenCalledTimes(2);
   });
+  it('reports a scope change when first-page nameWithOwner differs from request repositoryName only in case', async () => {
+    const { first } = pages();
+    gh.mockResolvedValueOnce(response({ pullRequest: row(first) }));
+    expect(await run({ ...checks, repositoryName: 'org/repo' })).toEqual(
+      scopeChanged,
+    );
+    expect(gh).toHaveBeenCalledTimes(1);
+  });
   it.each([
     { id: 'other' },
     { visibility: 'PRIVATE' },

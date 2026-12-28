@@ -268,7 +268,10 @@ class ManagedGitHubPrServiceTest {
         String entryId129 = "\uD834\uDD1E".repeat(129);
         for (var invalid : List.of(
                 Map.<String, Object>of("workspaceId", WORKSPACE, "search", search257, "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "search", "s".repeat(257), "cacheMode", "prefer"),
                 Map.<String, Object>of("workspaceId", WORKSPACE, "ifEntryId", entryId129,
+                        "refresh", true, "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "ifEntryId", "i".repeat(129),
                         "refresh", true, "cacheMode", "prefer"))) {
             assertThatThrownBy(() -> service.listWorkspacePrs(TENANT, ACTOR, invalid))
                     .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
