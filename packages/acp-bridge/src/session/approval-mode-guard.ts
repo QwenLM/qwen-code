@@ -5,9 +5,12 @@
  */
 
 import { RequestError } from '@agentclientprotocol/sdk';
+import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { SessionNotFoundError } from '../bridgeErrors.js';
 import { BridgeTimeoutError, SERVE_CONTROL_EXT_METHODS } from '../status.js';
 import type { SessionApprovalModeGuard } from '../bridgeTypes.js';
+
+const KNOWN_MODE_IDS: ReadonlySet<string> = new Set(APPROVAL_MODES);
 
 export const APPROVAL_MODE_CHANGED_DELEGATION_ERROR =
   'The session approval mode changed during delegation. Retry the launch.';
@@ -54,14 +57,6 @@ export interface ApprovalModeGuardTrackerDeps<
   ): void;
   invalidateContext(entry: TEntry): void;
 }
-
-const KNOWN_MODE_IDS = new Set([
-  'default',
-  'auto',
-  'auto-edit',
-  'yolo',
-  'plan',
-]);
 
 // Only failures thrown before any state mutation may keep queued guards alive:
 // trust-gate refusals, unknown method, and auth rejection. Invalid-params can

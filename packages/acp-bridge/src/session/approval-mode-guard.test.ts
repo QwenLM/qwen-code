@@ -171,6 +171,27 @@ describe('approval mode guard tracker', () => {
     }
   });
 
+  it('re-reads the current entry when it is replaced mid-confirmation read', async () => {
+    const { tracker, entry, setLiveEntry, setContextReader } = setup();
+    entry.currentApprovalMode = ApprovalMode.YOLO;
+    const nextEntry: {
+      approvalModePublishGeneration: number;
+      currentApprovalMode?: string;
+    } = {
+      approvalModePublishGeneration: 0,
+      currentApprovalMode: ApprovalMode.DEFAULT,
+    };
+    let readCount = 0;
+    setContextReader(async () => {
+      readCount++;
+      if (readCount === 1) setLiveEntry(nextEntry);
+      return { state: { modes: { currentModeId: ApprovalMode.DEFAULT } } };
+    });
+    tracker.trackLateRoundtrip('live', Promise.resolve({}));
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(readCount).toBe(2);
+  });
+
   it('drops invalid planExecutionMode values from late reads', async () => {
     const { tracker, entry, setContextReader } = setup();
     entry.currentApprovalMode = 'plan';
@@ -1007,6 +1028,94 @@ describe('captureSessionApprovalModeGuard with allowIdleEviction', () => {
       );
       expect(() => postReloadGuard({ mode: ApprovalMode.YOLO })).not.toThrow();
       expect(queuedGuard).not.toThrow();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('rejects queued guards when a resume response reports an unknown mode id', async () => {
+    const bridge = makeBridge({
+      maxDetachedRetainedSessions: 0,
+      sessionPromptSettledCloseGraceMs: 0,
+      channelFactory: async () =>
+        makeChannel({
+          initializeImpl: () => ({
+            protocolVersion: 1,
+            agentCapabilities: { loadSession: true },
+          }),
+          newSessionImpl: () => ({
+            sessionId: 'unknown-mode-resume',
+            modes: makeModes(ApprovalMode.YOLO),
+          }),
+          resumeSessionImpl: () => ({
+            modes: makeModes('custom-experimental-mode' as ApprovalMode),
+          }),
+          extMethodImpl: (method) =>
+            method === SERVE_CONTROL_EXT_METHODS.sessionClose
+              ? { closed: true }
+              : {},
+        }).channel,
+    });
+    try {
+      const caller = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const guard = bridge.captureSessionApprovalModeGuard(caller.sessionId, {
+        allowIdleEviction: true,
+      });
+      expect(() => guard({ mode: ApprovalMode.YOLO })).not.toThrow();
+      await bridge.detachClient(caller.sessionId, caller.clientId);
+      expect(bridge.sessionCount).toBe(0);
+      await bridge.resumeSession({
+        sessionId: caller.sessionId,
+        workspaceCwd: WS_A,
+      });
+      expect(guard).toThrow(MODE_CHANGED);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('terminates guards when a partially registered restore is abandoned', async () => {
+    const bridge = makeBridge({
+      maxDetachedRetainedSessions: 4,
+      sessionPromptSettledCloseGraceMs: 60_000,
+      channelFactory: async () =>
+        makeChannel({
+          initializeImpl: () => ({
+            protocolVersion: 1,
+            agentCapabilities: { loadSession: true },
+          }),
+          newSessionImpl: () => ({
+            sessionId: 'abandoned-restore-session',
+            modes: makeModes(ApprovalMode.YOLO),
+          }),
+          resumeSessionImpl: () => ({
+            modes: makeModes(ApprovalMode.YOLO),
+          }),
+          extMethodImpl: (method) => {
+            if (method === SERVE_CONTROL_EXT_METHODS.sessionClose)
+              return { closed: true };
+            if (method === SERVE_CONTROL_EXT_METHODS.sessionApprovalMode)
+              throw new Error('attach approval mode refused');
+            return {};
+          },
+        }).channel,
+    });
+    try {
+      const spawned = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const guard = bridge.captureSessionApprovalModeGuard(spawned.sessionId, {
+        allowIdleEviction: true,
+      });
+      expect(guard).not.toThrow();
+      await bridge.closeSession(spawned.sessionId);
+
+      await expect(
+        bridge.resumeSession({
+          sessionId: spawned.sessionId,
+          workspaceCwd: WS_A,
+          approvalMode: ApprovalMode.DEFAULT,
+        }),
+      ).rejects.toThrow();
+      expect(guard).toThrow(SessionNotFoundError);
     } finally {
       await bridge.shutdown();
     }

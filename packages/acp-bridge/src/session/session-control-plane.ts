@@ -6607,7 +6607,7 @@ export function createSessionControlPlane(
     const approvalWork = entry.approvalModeQueue.then(async () => {
       entry.approvalModeRoundtripInFlight = true;
       let succeeded = false;
-      let failureCause: unknown;
+      let cause: unknown;
       statusCache.invalidate(entry.events, 'context');
       let modeRequest:
         | Promise<{
@@ -6706,18 +6706,14 @@ export function createSessionControlPlane(
           ...(planExecutionMode ? { planExecutionMode } : {}),
         };
       } catch (error) {
-        failureCause = error;
+        cause = error;
         throw error;
       } finally {
         statusCache.invalidate(entry.events, 'context');
         entry.approvalModeRoundtripInFlight = false;
         if (succeeded) void reconcileAfterRoundtrip(entry, 'approvalMode');
         else
-          approvalModeGuards.recordFailure(
-            entry.sessionId,
-            failureCause,
-            modeRequest,
-          );
+          approvalModeGuards.recordFailure(entry.sessionId, cause, modeRequest);
       }
     });
     entry.approvalModeQueue = approvalWork.then(
@@ -8182,6 +8178,7 @@ export function createSessionControlPlane(
         entry.planExecutionMode,
       );
     } else if (mode != null) {
+      approvalModeGuards.recordAbortedRoundtrip(entry.sessionId);
       writeStderrLine(
         `[seed] session=${entry.sessionId} target=approvalMode action=dropped value=${JSON.stringify(mode)} reason=${typeof mode !== 'string' ? 'invalid_type' : 'unknown_mode'}`,
       );
