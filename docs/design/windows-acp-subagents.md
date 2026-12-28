@@ -64,8 +64,10 @@ tracks the live root and uses Windows `taskkill /T /F` to terminate its tree
 during disposal. The external ACP executor uses asynchronous termination.
 If the root exits before cleanup starts, the executor reports an unverified
 tree through an error event. Disposal closes the host's output pipes even if
-a surviving descendant inherited their write ends. Ordinary channels and
-managed workers can still release their resources after an unexpected exit.
+a surviving descendant inherited their write ends. The stderr forwarder
+prints its last buffered line once, even without a trailing newline or EOF.
+Ordinary channels and managed workers can still release their resources
+after an unexpected exit.
 Callers that use synchronous shutdown skip an exited PID even when asynchronous
 cleanup is still pending.
 A failed spawn owns no tree. A detached descendant can outlive its root.

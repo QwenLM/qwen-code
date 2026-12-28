@@ -372,6 +372,9 @@ class AcpSubagentExecutor implements SubagentExecutor {
       ownsProcessTree: true,
       reportUnverifiedWindowsTree: true,
     });
+    const forwarder = createStderrForwarder({
+      prefix: `[external-agent ${params.name}] `,
+    });
     const executor = new AcpSubagentExecutor(
       params,
       tracked,
@@ -381,15 +384,17 @@ class AcpSubagentExecutor implements SubagentExecutor {
             // A descendant can inherit the write ends after the root exits.
             child.stdout?.destroy();
             child.stderr?.destroy();
+            // destroy() can skip 'end' with a partial line still buffered.
+            if (child.stderr && !child.stderr.readableEnded) {
+              child.stderr.off('end', forwarder.onEnd);
+              forwarder.onEnd();
+            }
           }
         : undefined,
     );
     child.on('error', (error) => executor.fail(error));
     child.stdin!.on('error', (error) => executor.fail(error));
     child.stdout!.on('error', (error) => executor.fail(error));
-    const forwarder = createStderrForwarder({
-      prefix: `[external-agent ${params.name}] `,
-    });
     child.stderr!.setEncoding('utf8');
     child.stderr!.on('data', forwarder.onData);
     child.stderr!.on('end', forwarder.onEnd);

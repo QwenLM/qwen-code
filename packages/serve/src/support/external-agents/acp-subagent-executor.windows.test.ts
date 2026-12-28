@@ -113,33 +113,48 @@ describe('Windows ACP spawn', () => {
     );
   });
 
-  it('closes inherited output pipes when the root exits during startup', async () => {
-    files.set('c:\\agent bin\\agent.exe', '');
-    const child = Object.assign(new EventEmitter(), {
-      stdin: new PassThrough(),
-      stdout: new PassThrough(),
-      stderr: new PassThrough(),
-    });
-    vi.mocked(spawn).mockImplementationOnce(() => {
-      queueMicrotask(() => {
-        child.emit('spawn');
-        // A descendant still has both write ends. No EOF or close event.
-        child.emit('exit', 0, null);
+  it.each([true, false])(
+    'closes output pipes and flushes stderr once on early exit (inherited %s)',
+    async (inherited) => {
+      files.set('c:\\agent bin\\agent.exe', '');
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
       });
-      return child as unknown as ChildProcess;
-    });
-    try {
-      await expect(create('agent.exe')).rejects.toThrow(
-        'external agent "adapter" exited',
-      );
-      expect(child.stdout.destroyed).toBe(true);
-      expect(child.stderr.destroyed).toBe(true);
-    } finally {
-      child.stdin.destroy();
-      child.stdout.destroy();
-      child.stderr.destroy();
-    }
-  });
+      vi.mocked(spawn).mockImplementationOnce(() => {
+        queueMicrotask(() => {
+          child.emit('spawn');
+          child.stderr.write('first\nlast');
+          // A descendant can keep both write ends open past the root exit.
+          if (inherited) {
+            child.emit('exit', 0, null);
+          } else {
+            child.stderr.once('end', () => child.emit('exit', 0, null));
+            child.stderr.end();
+          }
+        });
+        return child as unknown as ChildProcess;
+      });
+      try {
+        await expect(create('agent.exe')).rejects.toThrow(
+          'external agent "adapter" exited',
+        );
+        expect(child.stdout.destroyed).toBe(true);
+        expect(child.stderr.destroyed).toBe(true);
+        expect(stderr.mock.calls.map(([line]) => line)).toEqual([
+          '[external-agent adapter] first\n',
+          '[external-agent adapter] last\n',
+        ]);
+      } finally {
+        stderr.mockRestore();
+        child.stdin.destroy();
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }
+    },
+  );
 
   it('passes a single absolute executable path and literal arguments', async () => {
     files.set('d:\\work tree\\agent.exe', '');
@@ -355,8 +370,10 @@ describe('Windows ACP spawn', () => {
     const denied = Object.assign(new Error('denied'), { code: 'EACCES' });
     files.set('c:\\agent bin\\agent.cmd', npmLauncher('cli.js'));
     files.set('c:\\agent bin\\cli.js', denied);
+    files.set('c:\\locked\\agent.cmd', denied);
     files.set('c:\\other\\agent.exe', '');
 
+    await expect(create('C:\\locked\\agent.cmd')).rejects.toBe(denied);
     await expect(create(bin + '\\cli.js')).rejects.toBe(denied);
     await expect(create('agent')).rejects.toBe(denied);
     expect(spawn).not.toHaveBeenCalled();
@@ -479,6 +496,7 @@ describe('Windows ACP spawn', () => {
     npmLauncher('\\script.js'),
     npmLauncher('C:script.js'),
     pnpmLauncher('C:script.js'),
+    npmLauncher('script\0.js'),
     npmLauncher('script.cmd'),
     'echo %*',
     'node "%~dp0\\script.js" %* & echo extra',

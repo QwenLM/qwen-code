@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -42,6 +42,7 @@ const fixture = String.raw`
 import { AgentSideConnection, ndJsonStream } from '@agentclientprotocol/sdk';
 import { Readable, Writable } from 'node:stream';
 import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
 const scenario = process.argv.at(-1);
 if (scenario === 'term-resistant' || scenario === 'late-after-timeout')
   process.on('SIGTERM', () => {});
@@ -92,8 +93,11 @@ connection = new AgentSideConnection(() => ({
       }
       return {stopReason:'end_turn'};
     }
-    if (scenario === 'launcher') {
-      const report = {pid: process.pid, args: process.argv.slice(2, -1), token: process.env.QWEN_SERVER_TOKEN ?? null, nodePath: process.env.NODE_PATH};
+    if (scenario === 'launcher' || scenario === 'project-launcher') {
+      const dependency = scenario === 'project-launcher'
+        ? createRequire(import.meta.url)('acp-fixture-only.cjs')
+        : null;
+      const report = {pid: process.pid, args: process.argv.slice(2, -1), token: process.env.QWEN_SERVER_TOKEN ?? null, nodePath: process.env.NODE_PATH, dependency};
       await send({sessionUpdate:'agent_message_chunk',content:{type:'text',text:JSON.stringify(report)}});
       return {stopReason:'end_turn'};
     }
@@ -1180,7 +1184,8 @@ describe('real ACP subprocess', () => {
       // Keep Node's real module resolution for the ACP SDK.
       const dir = await mkdtemp(join(process.cwd(), '.acp test 代理 '));
       const inherited = join(dir, 'existing modules');
-      const modules = join(dir, 'node_modules');
+      const project = launcher === projectPnpmLauncher;
+      const modules = join(dir, 'hoisted modules');
       vi.stubEnv('NODE_PATH', inherited);
       const args = ['', 'two words', 'a"b', '%PATH%', '& | < >', '尾部\\'];
       const options = params();
@@ -1189,7 +1194,18 @@ describe('real ACP subprocess', () => {
       options.eventEmitter!.on(AgentEventType.ERROR, error);
       try {
         options.spec.command = join(dir, 'agent.cmd');
-        options.spec.args = [...args, 'launcher'];
+        options.spec.args = [
+          ...args,
+          project ? 'project-launcher' : 'launcher',
+        ];
+        if (project) {
+          // Deliberately outside the entry's node_modules lookup chain.
+          await mkdir(modules);
+          await writeFile(
+            join(modules, 'acp-fixture-only.cjs'),
+            'module.exports = "hoisted";',
+          );
+        }
         await writeFile(join(dir, entry), '#!/usr/bin/env node\n' + fixture);
         await writeFile(options.spec.command, launcher(entry, modules));
         const executor = await create(options);
@@ -1201,10 +1217,8 @@ describe('real ACP subprocess', () => {
             pid: expect.any(Number),
             args,
             token: null,
-            nodePath:
-              launcher === projectPnpmLauncher
-                ? modules + ';' + inherited
-                : inherited,
+            nodePath: project ? modules + ';' + inherited : inherited,
+            dependency: project ? 'hoisted' : null,
           });
           pid = report.pid;
           expect(pid).toBeGreaterThan(0);
