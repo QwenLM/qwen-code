@@ -270,6 +270,7 @@ export async function sendManagedResponse(
   for (const [id, entry] of scope) {
     if (
       !entry.busy &&
+      entry.expiresAt <= now &&
       entry.deadline <= monotonic &&
       entry.observers.size === 0
     ) {

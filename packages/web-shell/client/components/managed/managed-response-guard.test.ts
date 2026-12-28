@@ -447,6 +447,48 @@ describe('page-local managed responses', () => {
     ).toBe(false);
     expect(respond).toHaveBeenCalledTimes(2);
   });
+  it('requires both wall clock and monotonic expiry before local cleanup after initial clock skew', async () => {
+    const base = Date.now();
+    const expiresAt = base + 60_000;
+    const skewed = { ...action, actionId: 'skewed', expiresAt };
+    const { provider, respond } = fixture();
+    respond.mockImplementationOnce(async (_action, _response, options) => {
+      options.onAccepted?.({
+        sessionId: action.sessionId,
+        operationId: 'op-skewed',
+      });
+      throw new Error('timeout');
+    });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAt - 10);
+    const abort = new AbortController();
+    await expect(
+      sendManagedResponse(provider, skewed, 'allow', {
+        ...command,
+        idempotencyKey: 'skewed:allow',
+        signal: abort.signal,
+        onSettlement: vi.fn(),
+      }),
+    ).rejects.toThrow('timeout');
+    abort.abort();
+    clock.mockRestore();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    respond.mockResolvedValueOnce(undefined);
+    expect(
+      await sendManagedResponse(
+        provider,
+        { ...action, actionId: 'other' },
+        'allow',
+        { ...command, idempotencyKey: 'other:allow' },
+      ),
+    ).toBe(true);
+    expect(
+      await sendManagedResponse(provider, skewed, 'deny', {
+        ...command,
+        idempotencyKey: 'skewed:deny',
+      }),
+    ).toBe(false);
+    expect(respond).toHaveBeenCalledTimes(2);
+  });
   it('does not remove a newer revision placeholder when an expired attempt rejects late', async () => {
     const { provider, respond } = fixture();
     const old = Promise.withResolvers<void>();
