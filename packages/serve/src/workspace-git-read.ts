@@ -264,7 +264,7 @@ async function canDiffFile(root: string, path: string) {
   return true;
 }
 
-async function copyIndex(dir: string, target: string) {
+export async function copyIndex(dir: string, target: string) {
   const source = join(dir, 'index');
   const info = await readIndexFingerprint(source);
   if (!info) {
@@ -635,6 +635,29 @@ async function history(
   };
 }
 
+export async function checkedGitDirectory(root: string, deadline: number) {
+  const marker = await stat(join(root, '.git'));
+  if (!marker) throw new ReadError('workspace_git_not_repository');
+  if (!marker.isFile() && !marker.isDirectory()) throw new ReadError();
+  const scanGit = reader(root, deadline);
+  const keys = records(
+    await scanGit('config', '--no-includes', '--name-only', '--list', '-z'),
+  );
+  for (const key of keys) {
+    if (
+      /^(filter|include|includeif)\./i.test(key) ||
+      /^core\.(worktree|attributesfile|excludesfile|fsmonitor|hookspath)$/i.test(
+        key,
+      ) ||
+      /^(extensions\.partialclone|remote\..*\.promisor)$/is.test(key) ||
+      /^diff\.(external|orderfile|.*\.(command|textconv))$/is.test(key) ||
+      /^merge\..*\.driver$/is.test(key)
+    )
+      throw new ReadError();
+  }
+  return (await scanGit('rev-parse', '--absolute-git-dir')).trimEnd();
+}
+
 export const readWorkspaceGit: GitReader = async (
   root,
   raw,
@@ -647,30 +670,11 @@ export const readWorkspaceGit: GitReader = async (
     if (!isAbsolute(root)) throw new ReadError('invalid_request');
     if (operation === 'diffFile' && !(await canDiffFile(root, query.path)))
       throw new ReadError('invalid_request');
-    const marker = await stat(join(root, '.git'));
-    if (!marker) throw new ReadError('workspace_git_not_repository');
-    if (!marker.isFile() && !marker.isDirectory()) throw new ReadError();
     const deadline = Math.min(
       Date.now() + 25000,
       suppliedDeadline ?? Number.POSITIVE_INFINITY,
     );
-    const scanGit = reader(root, deadline);
-    const keys = records(
-      await scanGit('config', '--no-includes', '--name-only', '--list', '-z'),
-    );
-    for (const key of keys) {
-      if (
-        /^(filter|include|includeif)\./i.test(key) ||
-        /^core\.(worktree|attributesfile|excludesfile|fsmonitor|hookspath)$/i.test(
-          key,
-        ) ||
-        /^(extensions\.partialclone|remote\..*\.promisor)$/is.test(key) ||
-        /^diff\.(external|orderfile|.*\.(command|textconv))$/is.test(key) ||
-        /^merge\..*\.driver$/is.test(key)
-      )
-        throw new ReadError();
-    }
-    const dir = (await scanGit('rev-parse', '--absolute-git-dir')).trimEnd();
+    const dir = await checkedGitDirectory(root, deadline);
     // git diff can rewrite stat-dirty index entries even with optional locks off.
     indexTemp = await mkdtemp(join(tmpdir(), 'qwen-git-read-'));
     const indexFile = join(indexTemp, 'index');

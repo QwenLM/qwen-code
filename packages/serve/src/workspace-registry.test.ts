@@ -11,6 +11,7 @@ import {
   createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
   createSingleWorkspaceRegistry,
+  resolveSessionAccess,
   type WorkspaceRuntime,
 } from './workspace-registry.js';
 import { sanitizeCwd } from '@qwen-code/qwen-code-core/utils/paths.js';
@@ -42,6 +43,57 @@ function makeRuntime(
     ...overrides,
   } as WorkspaceRuntime;
 }
+
+describe('resolveSessionAccess', () => {
+  it('selects the deepest live workspace and refuses unavailable owners', () => {
+    const registry = createWorkspaceRegistry([
+      makeRuntime('/a', { primary: true }),
+      makeRuntime('/b'),
+      makeRuntime('/b/nested'),
+      makeRuntime('/b/private', { trusted: false }),
+    ]);
+    const guard = registry.getEntryByWorkspaceCwd('/b/nested')!.current!.guard;
+    expect(resolveSessionAccess(registry, '/a', '/b/nested/docs')).toEqual({
+      root: '/b/nested',
+      generation: guard.id,
+    });
+    guard.close();
+    expect(
+      resolveSessionAccess(registry, '/a', '/b/nested/docs'),
+    ).toBeUndefined();
+    expect(
+      resolveSessionAccess(registry, '/a', '/b/private/docs'),
+    ).toBeUndefined();
+    expect(resolveSessionAccess(registry, '/b/private', '/a')).toBeUndefined();
+    expect(resolveSessionAccess(registry, '/a', '/backup/docs')).toEqual({
+      root: '/backup/docs',
+    });
+  });
+
+  it('refuses missing or closed callers and internal, unidentified or draining owners', () => {
+    const guard = createWorkspaceGenerationGuard();
+    const owner = makeRuntime('/b');
+    const registry = createWorkspaceRegistry([
+      makeRuntime('/a', { primary: true, generationGuard: guard }),
+      owner,
+      makeRuntime('/internal', {
+        provenance: 'live-conversation',
+        removable: false,
+      }),
+      makeRuntime('/unknown', {
+        generationGuard: { ...createWorkspaceGenerationGuard(), id: undefined },
+      }),
+    ]);
+    expect(resolveSessionAccess(undefined, '/a', '/b')).toBeUndefined();
+    expect(resolveSessionAccess(registry, '/missing', '/b')).toBeUndefined();
+    expect(resolveSessionAccess(registry, '/a', '/internal')).toBeUndefined();
+    expect(resolveSessionAccess(registry, '/a', '/unknown')).toBeUndefined();
+    expect(registry.beginDrain(owner)).toBe(true);
+    expect(resolveSessionAccess(registry, '/a', '/b')).toBeUndefined();
+    guard.close();
+    expect(resolveSessionAccess(registry, '/a', '/docs')).toBeUndefined();
+  });
+});
 
 describe('workspace project memory path collisions', () => {
   // `getProjectKey` is injective per path, so two distinct workspaces no

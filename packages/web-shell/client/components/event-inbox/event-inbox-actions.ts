@@ -94,6 +94,7 @@ export async function mutateInboxSessions(
   action: 'archive' | 'delete',
   unavailable: string,
   captureDeletion?: (cwd: string) => (ids: string[]) => void,
+  onDone?: (ids: string[]) => void,
 ) {
   const first = cards[0]!;
   const ids = cards.map((card) => card.sessionId);
@@ -122,6 +123,7 @@ export async function mutateInboxSessions(
       : [...result.archived, ...result.alreadyArchived]),
   ]);
   invalidate?.([...done]);
+  if (done.size > 0) onDone?.([...done]);
   const failed = new Map<string, string>();
   for (const card of cards) {
     const error = result.errors.find((e) => e.sessionId === card.sessionId);

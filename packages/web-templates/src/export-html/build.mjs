@@ -989,11 +989,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // measuring 2,163,733 bytes with component CSS unchanged at 2,068,155,
 // third-party inputs unchanged, and the forbidden-input guard passing.
 // The merged tree with PR #22528 (transcript-stubbed skill-editor message
-// modules add only empty import/spread scaffolding) and main #22582 measures
-// 2,178,743 injected JS bytes locally on Node 26.12.1 (component CSS
-// 2,071,331), with the forbidden-input guard passing and third-party inputs
+// modules add only empty import/spread scaffolding) and latest main measures
+// 2,180,583 injected JS bytes locally on Node 26.12.1 (component CSS
+// 2,071,840), with the forbidden-input guard passing and third-party inputs
 // unchanged. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_178_743;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_180_583;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

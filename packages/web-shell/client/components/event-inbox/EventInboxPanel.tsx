@@ -169,6 +169,7 @@ export interface EventInboxPanelProps {
   onCurrentSessionRemoved?: (
     session: SessionIdentity,
   ) => Promise<boolean | void> | boolean | void;
+  onSessionsDeleted?: (sessionIds: readonly string[]) => void;
   onOpenDaemonStatus?: () => void;
   includeOtherWorkspaces: boolean;
   workspaceCwd?: string;
@@ -182,6 +183,7 @@ export function EventInboxPanel({
   onClose,
   onOpenSession,
   onCurrentSessionRemoved,
+  onSessionsDeleted,
   onOpenDaemonStatus,
   includeOtherWorkspaces,
   workspaceCwd,
@@ -1025,6 +1027,7 @@ export function EventInboxPanel({
     duplicate: duplicateLiveSessionIds,
     onOpenSession,
     onCurrentSessionRemoved,
+    onSessionsDeleted,
     setError: setActionError,
     acknowledge: (items) => acknowledgeItems(items, false),
     ready: (card) =>

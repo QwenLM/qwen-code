@@ -83,6 +83,7 @@ interface RegisterWorkspaceSkillsRoutesDeps {
     | Promise<DaemonTrustPolicySnapshot>;
   workspaceRuntime: WorkspaceRuntime;
   workspaceRegistry?: WorkspaceRegistry;
+  isStandbyBoundWorkspace?: (workspaceCwd: string) => boolean;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   safeBody: (req: Request) => Record<string, unknown>;
   sendBridgeError: SendBridgeError;
@@ -154,7 +155,10 @@ async function sendArchiveAttempt(
   scope: WorkspaceSkillScope,
   deps: Pick<
     RegisterWorkspaceSkillsRoutesDeps,
-    'archiveInstalls' | 'getWorkspaceTrustPolicySnapshot' | 'workspaceRegistry'
+    | 'archiveInstalls'
+    | 'getWorkspaceTrustPolicySnapshot'
+    | 'workspaceRegistry'
+    | 'isStandbyBoundWorkspace'
   >,
   entry: WorkspaceEntry | undefined,
   runtime: WorkspaceRuntime | undefined,
@@ -176,7 +180,10 @@ async function sendArchiveAttempt(
       );
     const current = entry ? entry.current?.runtime : runtime;
     const trusted =
-      current?.provenance === 'managed-scratch' && current.trusted
+      (current?.provenance === 'managed-scratch' ||
+        current?.provenance === 'standby-bound' ||
+        deps.isStandbyBoundWorkspace?.(identity.workspaceCwd) === true) &&
+      current?.trusted
         ? true
         : deps.getWorkspaceTrustPolicySnapshot
           ? evaluateDaemonWorkspaceTrust(
@@ -992,6 +999,7 @@ export function registerWorkspaceQualifiedSkillsRoutes(
     | 'invalidateSkillsConfigStatus'
     | 'archiveInstalls'
     | 'getWorkspaceTrustPolicySnapshot'
+    | 'isStandbyBoundWorkspace'
   > & { workspaceRegistry: WorkspaceRegistry },
 ): void {
   registerWorkspaceQualifiedSkillFilesRoutes(app, {

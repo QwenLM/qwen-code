@@ -703,6 +703,16 @@ export const ZH: Messages = {
   'branchSelect.retry': '重试',
   'branchSelect.local': '本地',
   'gitDiff.title': '变更',
+  'managed.gitChanges.title': '会话变更',
+  'managed.gitChanges.download': '下载补丁',
+  'managed.gitChanges.preparing': '正在准备补丁…',
+  'managed.gitChanges.summary': (v) =>
+    `自 ${v?.base} 以来的净变更 · ${v?.count} 个文件`,
+  'managed.gitChanges.empty': '无净变更',
+  'managed.gitChanges.tooLarge': '结果超出大小限制，请减少变更后刷新。',
+  'managed.gitChanges.binary': '包含二进制变更，无法下载补丁。',
+  'managed.gitChanges.error': '无法获取会话变更，请刷新重试。',
+  'managed.gitChanges.exportError': '无法下载补丁，请刷新重试。',
   'gitDiff.summary': (v) =>
     `${v?.count ?? 0} 个文件 · +${v?.added ?? 0} −${v?.removed ?? 0}`,
   'gitDiff.loading': '加载变更中…',
@@ -871,7 +881,7 @@ export const ZH: Messages = {
   'toolName.advisor': '审查模型',
   'toolName.skill': '查看技能',
   'toolName.enter_plan_mode': '进入计划模式',
-  'toolName.exit_plan_mode': '退出计划模式',
+  'toolName.exit_plan_mode': '确认执行计划',
   'toolName.web_fetch': '网络搜索',
   'toolName.webfetch': '网络搜索',
   'toolName.fetch': '网络搜索',
@@ -945,6 +955,7 @@ export const ZH: Messages = {
   'toolName.savememory': '保存记忆',
   'toolName.askuserquestion': '询问用户',
   'toolName.toolsearch': '工具搜索',
+  'toolName.get_context_remaining': '查询剩余上下文',
   'about.auth': '认证',
   'about.baseUrl': 'Base URL',
   'about.fastModel': '快速模型',
@@ -1356,6 +1367,8 @@ export const ZH: Messages = {
   'approval.option.rejectOnce': '拒绝',
   'approval.option.allowAllEdits': '允许所有编辑',
   'approval.option.allowAlwaysProject': '项目内始终允许',
+  'approval.option.sessionWorkspace': '本次会话始终允许访问此工作区',
+  'approval.option.sessionDirectory': '本次会话始终允许访问此目录',
   'approval.option.allowAlwaysUser': '对此用户始终允许',
   'approval.option.allowAlwaysServer': '对此服务始终允许',
   'approval.option.allowAlwaysTool': '对此工具始终允许',
@@ -4341,6 +4354,15 @@ export const ZH: Messages = {
   'plan.toggle.on': '执行前先制定计划',
   'plan.toggle.off': (v) => `规划中，批准后按${v?.mode}执行。点击退出规划。`,
   'approval.option.executePlan': (v) => `批准并执行 · ${v?.mode}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'approval.option.executeHere': (v) => `在当前会话执行 · ${v?.mode}`,
+        'approval.planSubSessionFailed':
+          '未能确认子会话是否启动。请查看工具结果后再重试。',
+        'approval.option.executeInSubSession': (v) =>
+          `在新子会话执行（仅带入计划） · ${v?.mode}`,
+      } satisfies Messages)),
   'mode.label.plan': '计划',
   'mode.label.default': '请求批准',
   'mode.label.auto-edit': '自动编辑',
