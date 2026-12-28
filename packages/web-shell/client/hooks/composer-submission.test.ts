@@ -104,6 +104,13 @@ it('drops a reference token after a closed preview on the same line', () => {
   );
 });
 
+it('drops a reference token on the line after a closed preview', () => {
+  const preview = previewTag().serialized!;
+  expect(withoutRestoredSnapshots(`${preview}\n@colleague\n\nask`, [])).toBe(
+    'ask',
+  );
+});
+
 it('keeps the question when the banner is removed and columns are on a new line', () => {
   const preview = previewTag().serialized!;
   const split = preview
