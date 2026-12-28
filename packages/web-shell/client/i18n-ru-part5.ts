@@ -171,7 +171,26 @@ export const RU_PART5: Record<
   'plan.toggle.on': 'Сначала составить план',
   'plan.toggle.off': (v) =>
     `Планирование; после одобрения выполнить в режиме ${v?.mode}. Нажмите, чтобы выйти из планирования.`,
+  'toolName.exit_plan_mode': 'Подтверждение выполнения плана',
   'approval.option.executePlan': (v) => `Одобрить и выполнить · ${v?.mode}`,
+  'approval.option.executeHere': (v) => `Выполнить здесь · ${v?.mode}`,
+  'approval.option.executeHereShort': 'Выполнить здесь',
+  'approval.planSubSessionFailed':
+    'Не удалось подтвердить запуск дочерней сессии. Перед повторной попыткой проверьте результат инструмента.',
+  'approval.option.executeInSubSession': (v) =>
+    `Выполнить в новой дочерней сессии (только план) · ${v?.mode}`,
+  'approval.option.executeInSubSessionShort': 'В новой дочерней сессии',
+  'approval.plan.hereDescription':
+    'Сохранить контекст планирования и выйти из режима плана здесь',
+  'approval.plan.subSessionDescription':
+    'Передать только план; текущая сессия останется в режиме плана',
+  'approval.plan.chooseDestination': 'Выбор места выполнения',
+  'approval.plan.chooseMode': 'Режим одобрения выполнения',
+  'approval.plan.chooseModel': 'Модель и глубина рассуждения',
+  'approval.plan.switchedToSubSession':
+    'Переключено на новую дочернюю сессию, чтобы не менять модель текущей.',
+  'approval.plan.resetModel': 'Сбросить',
+  'approval.plan.noReasoning': 'Не поддерживается',
   'mode.label.plan': 'План',
   'mode.label.default': 'Запрашивать одобрение',
   'mode.label.auto-edit': 'Автоправка',
