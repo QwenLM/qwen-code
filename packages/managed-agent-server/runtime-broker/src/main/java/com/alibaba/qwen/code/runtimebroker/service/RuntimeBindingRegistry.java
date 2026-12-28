@@ -26,6 +26,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.mapFailure;
@@ -46,6 +47,7 @@ final class RuntimeBindingRegistry {
     private final Duration operationLeaseDuration;
     private final Clock clock;
     private volatile DeploymentEvidence evidence;
+    private Consumer<String> workerFailure = ignored -> {};
 
     synchronized DeploymentEvidence requireDeploymentEvidence(DeploymentEvidence.Scope deployment) {
         if (evidence != null) {
@@ -96,6 +98,14 @@ final class RuntimeBindingRegistry {
         this.brokerOwnerId = brokerOwnerId;
         this.operationLeaseDuration = operationLeaseDuration;
         this.clock = clock;
+    }
+
+    void setWorkerFailure(Consumer<String> workerFailure) {
+        this.workerFailure = workerFailure;
+    }
+
+    void workerFailed(String bindingId) {
+        workerFailure.accept(bindingId);
     }
 
     RuntimeBindingRecord findLatestBindingByHarnessSession(
@@ -221,6 +231,14 @@ final class RuntimeBindingRegistry {
 
     void removeSession(String runtimeSessionId, CompletableFuture<SessionContext> context) {
         sessions.remove(runtimeSessionId, context);
+    }
+
+    void removeSession(String runtimeSessionId, RuntimeBindingRecord binding) {
+        CompletableFuture<SessionContext> current = sessions.get(runtimeSessionId);
+        if (current != null && current.isDone() && !current.isCompletedExceptionally()
+                && current.join().binding().sameIdentity(binding)) {
+            sessions.remove(runtimeSessionId, current);
+        }
     }
 
     void removeSession(String runtimeSessionId) {
