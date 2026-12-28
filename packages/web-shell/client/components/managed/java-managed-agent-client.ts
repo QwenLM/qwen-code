@@ -20,6 +20,10 @@ import type {
 } from './managed-extension-types';
 import type { components } from './generated/managed-agent-api';
 import type { Locator, Query, Result } from './managed-workspace-git';
+import type {
+  Request as InspectRequest,
+  Result as InspectResult,
+} from './git/changes/SessionChanges';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
 import type {
   ManagedWorkspaceFileQueryRequest,
@@ -382,6 +386,21 @@ export class JavaManagedAgentClient {
     signal?: AbortSignal,
   ): Promise<ManagedSessionPrsResponse> {
     return this.post('/sessions/prs/refresh', { sessionId }, signal);
+  }
+
+  async inspectWorkspaceGit(
+    request: InspectRequest,
+    signal?: AbortSignal,
+  ): Promise<InspectResult> {
+    const result = await this.post<InspectResult>(
+      '/workspaces/git/inspect',
+      request,
+      signal,
+    );
+    if (result?.operation !== request.operation || result?.data?.v !== 1) {
+      throw new Error('Invalid workspace Git inspection response');
+    }
+    return result;
   }
 
   async previewPrs(
@@ -1352,6 +1371,18 @@ export class JavaManagedAgentClient {
     return this.post<Schemas['WebShellToolDetails']>(
       '/tool-details/get',
       { sessionId, itemId },
+      signal,
+    );
+  }
+
+  getToolDetailsBatch(
+    sessionId: string,
+    itemIds: readonly string[],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['WebShellToolDetailsBatchResponse']>(
+      '/tool-details/batch-get',
+      { sessionId, itemIds: [...itemIds] },
       signal,
     );
   }

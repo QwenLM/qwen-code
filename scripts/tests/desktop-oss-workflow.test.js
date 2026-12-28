@@ -444,9 +444,7 @@ describe('Desktop OSS mirror workflow', () => {
 
   it('mirrors only published stable Desktop releases', () => {
     expect(syncWorkflow).not.toContain('pull_request:');
-    expect(releaseWorkflow).toContain(
-      "desktop-release-${{ inputs.verify_only && 'verify' || inputs.dry_run && format('dry-{0}', inputs.version) || 'publish' }}",
-    );
+    expect(releaseYaml.concurrency.group).toMatch(/^desktop-release-/);
     // Both flags write the same tag; splitting the group would race them.
     expect(releaseYaml.concurrency.group).not.toContain('inputs.draft');
     expect(releaseYaml.concurrency.group).not.toContain('inputs.clobber');

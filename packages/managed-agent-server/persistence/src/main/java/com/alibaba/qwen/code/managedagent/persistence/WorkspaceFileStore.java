@@ -52,7 +52,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     private static final int MAX_EDIT_BYTES = 256 * 1024;
     private static final int EDIT_CHUNK_BYTES = 40 * 1024;
 
-    private LocalWorkspaceFiles localFiles;
+    LocalWorkspaceFiles localFiles;
     @Autowired
     public void configureLocalFiles(LocalWorkspaceFiles value) { localFiles = value; }
 
@@ -61,14 +61,14 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     public void configureWorktreeFiles(WorktreeFiles value) { worktreeFiles = value; }
 
     private final JdbcManagedWorkspaceRegistry registry;
-    private final WorkspaceStorageGuard guard;
+    final WorkspaceStorageGuard guard;
     private final SshWorkspaceFiles ssh;
-    private final ManagedAgentSettings properties;
-    private final JdbcTemplate jdbc;
+    final ManagedAgentSettings properties;
+    final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
-    private final TransactionTemplate readTransaction;
+    final TransactionTemplate readTransaction;
     private final ObjectMapper mapper;
-    private final Semaphore reads = new Semaphore(4);
+    final Semaphore reads = new Semaphore(4);
     private final Semaphore githubReads = new Semaphore(2);
     private final WorkspaceGitHubPreviewSupport previewSupport;
 
@@ -560,7 +560,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         }
     }
 
-    private static ManagedAgentException gitScopeFailure(ManagedAgentException failure) {
+    static ManagedAgentException gitScopeFailure(ManagedAgentException failure) {
         return failure.getCode().startsWith("worktree_") || "maintenance_stop_unverified".equals(failure.getCode())
                 ? WorkspaceGitProtocol.invalidScope() : failure;
     }
@@ -573,7 +573,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         }
     }
 
-    private Map<String, Object> localProbe(Map<String, String> root, ContextBinding binding, Map<String, Object> sessionFileScope) {
+    Map<String, Object> localProbe(Map<String, String> root, ContextBinding binding, Map<String, Object> sessionFileScope) {
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("protocolVersion", 1);
         request.put("operation", "probe");
@@ -673,7 +673,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         return Objects.requireNonNull(readTransaction.execute(status -> resolveScope(tenant, actor, locator, false, allowWorkspaceReader)));
     }
 
-    private Scope resolveScope(String tenant, String actor, Locator locator, boolean lock, boolean allowWorkspaceReader) {
+    Scope resolveScope(String tenant, String actor, Locator locator, boolean lock, boolean allowWorkspaceReader) {
         ContextBinding binding = locator.sessionId() == null
                 ? workspaceBinding(tenant, actor, locator, lock, allowWorkspaceReader)
                 : sessionBinding(tenant, actor, locator.sessionId(), lock);
