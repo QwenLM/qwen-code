@@ -59,7 +59,7 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       runner: {
         repo: 'org/repo',
         poolId: 'host-a',
-        labels: ['qwen-managed'],
+        labels: ['self-hosted', 'Linux', 'qwen-managed'],
         state: 'stopped',
       },
     };
@@ -93,7 +93,10 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       fleet: { enabled: false, report: body },
     });
     const enable = { enabled: true, revision: node.fleet?.revision };
+    now += 10_000;
     vi.advanceTimersByTime(10_000);
+    expect((await a.read()).fleet?.revision).toBe(enable.revision);
+    expect((await a.report(body)).json).toEqual({ enabled: false });
     expect((await a.read()).fleet?.revision).toBe(enable.revision);
     const update = (data: unknown, headers = owner) =>
       postJson(a.url() + '/runner', data, headers);
@@ -107,6 +110,27 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     ).toBe(404);
     expect((await update(enable)).json).toEqual({ enabled: true });
     expect((await a.report(body)).json).toEqual({ enabled: true });
+    expect(
+      (await reportRunner({ labels: [...body.runner.labels].reverse() })).json,
+    ).toEqual({ enabled: true });
+    expect(
+      (await reportRunner({ repo: 'Org/Repo', poolId: 'Host-A' })).json,
+    ).toEqual({ enabled: true });
+    expect((await a.read()).fleet?.revision).toBe(enable.revision);
+    expect((await update(enable)).status).toBe(200);
+    expect((await reportRunner({ labels: ['other'] })).json).toEqual({
+      enabled: false,
+    });
+    expect((await update(enable)).status).toBe(409);
+    await a.report(body);
+    expect(
+      (
+        await update({
+          enabled: true,
+          revision: (await a.read()).fleet?.revision,
+        })
+      ).status,
+    ).toBe(200);
     const secondOwner = actorHeaders('other', 'alice', 'management');
     const second = await enroll(secondOwner);
     expect((await second.report(body)).json).toEqual({ enabled: false });
