@@ -41,6 +41,16 @@ import {
   agentExecutionBackend,
 } from './agent-execution.js';
 
+// In worker threads os.homedir() can still resolve the operator's home
+// after HOME and USERPROFILE have changed. Follow the fixture in this suite.
+vi.mock(import('node:os'), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    homedir: () => process.env['HOME'] ?? actual.homedir(),
+  };
+});
+
 const REMOVED_LOOP_KEYS = [
   'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
   'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
@@ -160,12 +170,14 @@ const TRACKED_ENV = [
   'QWEN_CODE_MODELS_DEV_REFRESH',
 ] as const;
 
+// Capture the runner's temp root before clearing the tracked TMP variables.
+const fixtureRoot = os.tmpdir();
 let tmpDirs: string[] = [];
 const previousEnv = new Map<string, string | undefined>();
 
 function makeWorkspace(): string {
   const dir = fs.realpathSync(
-    fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-runtime-env-')),
+    fs.mkdtempSync(path.join(fixtureRoot, 'qwen-runtime-env-')),
   );
   tmpDirs.push(dir);
   return dir;
@@ -194,6 +206,8 @@ beforeEach(() => {
   const fakeHome = makeWorkspace();
   process.env['HOME'] = fakeHome;
   process.env['USERPROFILE'] = fakeHome;
+  // Never run a fixture write against the invoking user's home.
+  expect(os.homedir(), 'environment fixture home').toBe(fakeHome);
 });
 
 afterEach(() => {
@@ -1746,8 +1760,11 @@ describe('loadEnvironment', () => {
       }
       loadEnvironment(settings, workspace);
       reloadEnvironment(settings, workspace);
-      expect(process.env[NPM_RUNTIME_CONTEXT]).toBe(original);
-      expect(process.env[NPM_RUNTIME_CONTEXT.toLowerCase()]).toBeUndefined();
+      // Windows process.env aliases case variants outside worker threads.
+      // Check the exact names that a child would inherit.
+      const env = { ...process.env };
+      expect(env[NPM_RUNTIME_CONTEXT]).toBe(original);
+      expect(env[NPM_RUNTIME_CONTEXT.toLowerCase()]).toBeUndefined();
       const child = buildRuntimeEnvironment(
         settings,
         workspace,
