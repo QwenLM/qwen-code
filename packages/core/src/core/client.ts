@@ -494,6 +494,8 @@ export interface SendMessageOptions {
    * model request; a blocked or failed admission never calls it.
    */
   onPromptAdmitted?: () => void;
+  /** Called when this send passes the client's session-turn limit. */
+  onSessionTurnAdmitted?: () => void;
   /**
    * {@link LlmClient.admitUserPrompt}'s verdict on this prompt, applied in
    * place of running UserPromptSubmit again. It is spent by the UserQuery
@@ -5191,6 +5193,7 @@ export class LlmClient {
           return new Turn(this.getChat(), prompt_id);
         }
       }
+      options?.onSessionTurnAdmitted?.();
 
       // Ensure turns never exceeds MAX_TURNS to prevent infinite loops. A
       // runtime Goal turn honours the caller's budget like every other

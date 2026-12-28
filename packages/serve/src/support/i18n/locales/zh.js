@@ -400,6 +400,7 @@ export default {
   'toolDisplayName.ListSubSessions': '列出子会话',
   'toolDisplayName.WaitSubSessions': '等待子会话',
   'toolDisplayName.ListAgents': '列出 Agent',
+  'toolDisplayName.GetContextRemaining': '查询剩余上下文',
   'toolDisplayName.TaskCreate': '创建任务',
   'toolDisplayName.TaskUpdate': '更新任务',
   'toolDisplayName.TaskList': '任务列表',
@@ -2747,6 +2748,9 @@ export default {
   'Background agent needs approval': '后台 agent 等待审批',
   'Approve or deny the request above': '请批准或拒绝上方的请求',
   'from nested agent': '来自嵌套 agent',
+  'Requested by {{agent}}': '由 {{agent}} 发起',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '「{{agent}}」需要你审批。发送或清空输入框后即可处理。',
   Running: '运行中',
   Pausing: '暂停中',
   Paused: '已暂停',

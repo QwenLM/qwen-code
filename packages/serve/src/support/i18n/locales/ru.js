@@ -1768,6 +1768,9 @@ export default {
   'Background agent needs approval': 'Фоновый агент требует подтверждения',
   'Approve or deny the request above': 'Подтвердите или отклоните запрос выше',
   'from nested agent': 'от вложенного агента',
+  'Requested by {{agent}}': 'Запрос от {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" ожидает вашего одобрения. Отправьте или очистите ввод, чтобы ответить.',
   Running: 'Выполняется',
   Pausing: 'Приостанавливается',
   Paused: 'Приостановлено',
@@ -2699,6 +2702,7 @@ export default {
   'toolDisplayName.ReadFile': 'Чтение файла',
   'toolDisplayName.ZoomImage': 'Масштаб изображения',
   'toolDisplayName.Grep': 'Grep',
+  'toolDisplayName.GetContextRemaining': 'Проверка оставшегося контекста',
   'toolDisplayName.Glob': 'Glob',
   'toolDisplayName.Shell': 'Запуск команды',
   'toolDisplayName.Shell Command': 'Команда Shell',

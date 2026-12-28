@@ -200,6 +200,22 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/managed-git/changes/changes.ts',
+    {
+      reason:
+        'Session changes resolves git via host PATH without inheriting credentials or Git configuration from the host environment.',
+      accesses: { 'key:PATH': 1, 'key:SYSTEMROOT': 1 },
+    },
+  ],
+  [
+    'packages/serve/src/managed-git/refs/refs.ts',
+    {
+      reason:
+        'Refs worker resolves git via host PATH plus SYSTEMROOT on Windows without inheriting credentials or Git configuration from the host environment.',
+      accesses: { 'key:PATH': 1, 'key:SYSTEMROOT': 1 },
+    },
+  ],
+  [
     'packages/serve/src/workspace-git-read.ts',
     {
       reason:

@@ -57,6 +57,7 @@ import {
   type AvailableSkillEntry,
 } from './skill-utils.js';
 import { isBundledAutofixPr } from './autofix-pr-grants.js';
+import { canUsePlanFullAccess } from '../core/plan-execution-policy.js';
 import { resolveInteractionMode } from '../core/prompts.js';
 
 function skillRestoreEffectsDigest(skill: SkillConfig): string {
@@ -1139,14 +1140,20 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
    * needs to inspect the skill name and any inline args before the
    * skill loads, but the scheduler short-circuits at L4 when
    * `finalPermission === 'allow'`. The L3 default must be `'ask'` so
-   * the classifier projection added in this PR can be reached. A one-shot run
-   * checks the calls that follow instead, if the skill is only text.
+   * the classifier can review it. One-shot runs and Plan with Full Access
+   * can load text alone and check the calls that follow separately.
    */
   override async getDefaultPermission(): Promise<PermissionDecision> {
-    if (resolveInteractionMode(this.config) !== 'headless') return 'ask';
+    const headless = resolveInteractionMode(this.config) === 'headless';
+    if (!headless && !canUsePlanFullAccess(this.config, ToolNames.SKILL)) {
+      return 'ask';
+    }
     const skill = await this.loadSkill().catch(() => null);
+    // The user can change the policy while the skill loads. Pin the checked
+    // content so execution cannot pick up new hooks or tool grants.
     this.textSkill =
       skill &&
+      (headless || canUsePlanFullAccess(this.config, ToolNames.SKILL)) &&
       isTextOnlySkill(skill) &&
       !skillModelInvocationBlock(this.config, this.skillManager, skill)
         ? skill

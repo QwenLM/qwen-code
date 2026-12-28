@@ -601,6 +601,46 @@ describe('evaluateAutoMode', () => {
     expect(classifyAction).not.toHaveBeenCalled();
   });
 
+  it('keeps every external boundary when session access resolves false', async () => {
+    const access = { hasSessionAccess: vi.fn(async () => false) };
+    const shell = { toolName: ToolNames.SHELL, cwd: '/other' };
+    for (const [ctx, reason] of [
+      [onFile(ToolNames.READ_FILE, '/other/a'), 'external_read'],
+      [onFile(ToolNames.WRITE_FILE, '/other/a'), 'external_write'],
+      [shell, 'external_directory'],
+      [{ ...shell, command: 'npm test' }, 'external_directory'],
+    ] as const) {
+      expect(await evaluate(ctx, access)).toEqual({ via: 'fallback', reason });
+    }
+    expect(access.hasSessionAccess).toHaveBeenCalledTimes(4);
+    expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it('only lifts the external boundary for a session grant', async () => {
+    const access = { hasSessionAccess: vi.fn(async () => true) };
+    const read = onFile(ToolNames.READ_FILE, '/other/notes.md');
+    expect(
+      await evaluate(read, { ...access, pmForcedAsk: true }),
+    ).toMatchObject({ reason: 'ask_rule' });
+    expect(access.hasSessionAccess).not.toHaveBeenCalled();
+    for (const ctx of [read, onFile(ToolNames.WRITE_FILE, '/other/notes.md')]) {
+      expect((await evaluate(ctx, access)).via).toBe('fast-path:non-shell');
+    }
+    expect(
+      (await evaluate(onFile(ToolNames.WRITE_FILE, '/other/QWEN.md'), access))
+        .via,
+    ).toBe('classifier');
+    expect(
+      (
+        await evaluate(
+          { toolName: ToolNames.SHELL, command: 'npm test', cwd: '/other' },
+          access,
+        )
+      ).via,
+    ).toBe('classifier');
+    expect(access.hasSessionAccess).toHaveBeenLastCalledWith('/other');
+  });
+
   it('continues routing send_message, cron_create, and MCP tools through the classifier', async () => {
     for (const ctx of [
       { toolName: ToolNames.SEND_MESSAGE },

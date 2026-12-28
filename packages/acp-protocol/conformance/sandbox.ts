@@ -17,6 +17,8 @@ export interface Sandbox {
   readonly home: string;
   /** The workspace the child is started in, a new git repository. */
   readonly project: string;
+  /** Where the daemon and the child keep the sessions. */
+  readonly runtimeDir: string;
   /** HOME, XDG, temp and git config all point inside the sandbox. */
   readonly env: Record<string, string>;
   cleanup(): Promise<void>;
@@ -28,8 +30,11 @@ export async function createSandbox(): Promise<Sandbox> {
   );
   const home = path.join(root, 'home');
   const project = path.join(root, 'project');
+  const runtimeDir = path.join(root, 'runtime');
   const tmp = path.join(root, 'tmp');
-  await Promise.all([home, project, tmp].map((dir) => fs.mkdir(dir)));
+  await Promise.all(
+    [home, project, runtimeDir, tmp].map((dir) => fs.mkdir(dir)),
+  );
 
   const env: Record<string, string> = {
     HOME: home,
@@ -56,6 +61,7 @@ export async function createSandbox(): Promise<Sandbox> {
   return {
     home,
     project,
+    runtimeDir,
     env,
     // The child's last writes can race the removal.
     cleanup: () => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }),
