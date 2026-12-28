@@ -78,7 +78,7 @@ describe('TranscriptReplayMachine — timeline dividers', () => {
     });
   });
 
-  it('replays model switch and Thinking Effort transitions from session_model records and ignores rewind re-appends', () => {
+  it('replays model switch and Thinking Effort transitions from session_model records and ignores a same-binding rewind re-append', () => {
     const machine = createTranscriptReplayMachine();
     const emissions = [
       ...machine.project({
@@ -159,5 +159,89 @@ describe('TranscriptReplayMachine — timeline dividers', () => {
       previous: 'medium',
       next: 'high',
     });
+  });
+
+  it('does not resurrect a divider when a rewind re-appends a changed binding', () => {
+    const dividerIds = (records: Array<Record<string, unknown>>) => {
+      const machine = createTranscriptReplayMachine();
+      return records
+        .flatMap((record) => [
+          ...machine.project({ ...BASE, ...record } as never),
+        ])
+        .map((emission) => ({
+          id: emission.sourceRecordId,
+          source: (emission.update as { _meta?: Record<string, unknown> })
+            ._meta?.['source'],
+        }))
+        .filter(
+          (entry) =>
+            entry.source === 'model_change' ||
+            entry.source === 'reasoning_effort_change',
+        )
+        .map((entry) => entry.id);
+    };
+
+    const turn = {
+      uuid: 'u1',
+      type: 'user',
+      timestamp: '2026-12-28T00:00:01Z',
+      message: { role: 'user', parts: [{ text: 'turn 1' }] },
+    };
+    const reply = (model: string) => ({
+      uuid: 'a1',
+      type: 'assistant',
+      timestamp: '2026-12-28T00:00:02Z',
+      model,
+      message: { role: 'model', parts: [{ text: 'reply 1' }] },
+    });
+    // What `ChatRecordingService.rewindRecording` writes: the rewind record,
+    // then the live binding again with every transition field stripped.
+    const rewind = (timestamp: string) => ({
+      uuid: 'rw',
+      type: 'system',
+      subtype: 'rewind',
+      timestamp,
+      systemPayload: { targetTurnIndex: 0 },
+    });
+    const rebind = (payload: Record<string, unknown>) => ({
+      uuid: 'sm-rebind',
+      type: 'system',
+      subtype: 'session_model',
+      timestamp: '2026-12-28T00:00:04Z',
+      systemPayload: { authType: 'openai', ...payload },
+    });
+
+    // The rewind dropped a model switch: the retained branch ends on model-a
+    // while the live binding is already model-b.
+    expect(
+      dividerIds([
+        turn,
+        reply('model-a'),
+        rewind('2026-12-28T00:00:03Z'),
+        rebind({ modelId: 'model-b' }),
+      ]),
+    ).toEqual([]);
+
+    // Same for an effort the rewind dropped, while a genuine legacy record
+    // still replays as a divider.
+    expect(
+      dividerIds([
+        turn,
+        reply('model-b'),
+        {
+          uuid: 'sm-medium',
+          type: 'system',
+          subtype: 'session_model',
+          timestamp: '2026-12-28T00:00:03Z',
+          systemPayload: {
+            modelId: 'model-b',
+            authType: 'openai',
+            reasoningEffort: 'medium',
+          },
+        },
+        rewind('2026-12-28T00:00:04Z'),
+        { ...rebind({ modelId: 'model-b', reasoningEffort: 'high' }) },
+      ]),
+    ).toEqual(['sm-medium']);
   });
 });

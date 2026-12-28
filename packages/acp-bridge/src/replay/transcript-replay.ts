@@ -1340,6 +1340,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
   private lastModelId: string | undefined;
   private lastReasoningEffort: string | undefined;
   private hasRecordedSessionModel = false;
+  private previousRecordSubtype: string | undefined;
 
   constructor(private readonly options: TranscriptReplayMachineOptions) {
     const initialState = parseInitialState(
@@ -1428,6 +1429,13 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       );
     }
 
+    // `rewindRecording` re-appends the live session-model binding directly
+    // after the rewind record so a cold restore still sees it. That re-append
+    // carries no transition metadata, so without this the legacy inference in
+    // `projectSystemRecord` would rebuild the divider the rewind removed.
+    const isRewindRebind = this.previousRecordSubtype === 'rewind';
+    this.previousRecordSubtype = record.subtype;
+
     switch (record.type) {
       case 'user':
         this.hasConversationContent = true;
@@ -1448,7 +1456,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         }
         break;
       case 'system':
-        yield* this.projectSystemRecord(record, emit, meta);
+        yield* this.projectSystemRecord(record, emit, meta, isRewindRebind);
         break;
       default:
         this.report(
@@ -1938,6 +1946,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     record: TranscriptRecordInput,
     emit: (update: SessionUpdate) => TranscriptReplayEmission,
     meta: UpdateMetaOptions,
+    isRewindRebind: boolean,
   ): Iterable<TranscriptReplayEmission> {
     if (record.subtype === 'ui_telemetry') {
       // Emitted in place, at the telemetry record's own position, rather than
@@ -2236,7 +2245,9 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       const recordedEffort = readNonEmpty(payload?.['reasoningEffort']);
       const effectivePrevModel =
         explicitPrevModel ??
-        (this.hasConversationContent ? this.lastModelId : undefined);
+        (this.hasConversationContent && !isRewindRebind
+          ? this.lastModelId
+          : undefined);
       if (effectivePrevModel && effectivePrevModel !== modelId) {
         yield emit(
           createTranscriptMessageUpdate({
@@ -2274,6 +2285,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         );
       } else if (
         !explicitPrevModel &&
+        !isRewindRebind &&
         this.hasConversationContent &&
         this.lastModelId === modelId &&
         (this.hasRecordedSessionModel || recordedEffort !== undefined) &&
