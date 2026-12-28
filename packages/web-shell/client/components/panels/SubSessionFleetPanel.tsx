@@ -113,10 +113,15 @@ export function SubSessionFleetPanel({
   };
   useLayoutEffect(() => {
     if (filter === 'all') return;
-    if (
-      summary.total < 2 ||
-      (selectionHadMatchesRef.current && filteredEntries.length === 0)
-    ) {
+    if (summary.total < 2) {
+      setFilter('all');
+      return;
+    }
+    if (filteredEntries.length > 0) {
+      selectionHadMatchesRef.current = true;
+      return;
+    }
+    if (selectionHadMatchesRef.current) {
       setFilter('all');
     }
   }, [filter, filteredEntries.length, summary.total]);

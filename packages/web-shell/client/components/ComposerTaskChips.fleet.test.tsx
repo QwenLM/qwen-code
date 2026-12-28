@@ -186,6 +186,25 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     expect(row.textContent).not.toContain('Needs your answer');
   });
 
+  it('opens the fleet list with a warning tone for a lone reconnecting waiting task', () => {
+    const waiting = makeSubSession({
+      id: 'w',
+      waitingForInput: true,
+      trackingStatus: 'lost-contact',
+    });
+    renderChips({ tasks: [waiting], fleet: { subSessions: [waiting] } });
+    const chip = container.querySelector<HTMLButtonElement>(
+      'button[data-fleet="true"]',
+    )!;
+    expect(chip).not.toBeNull();
+    expect(chip.hasAttribute('data-warning')).toBe(true);
+    act(() => chip.click());
+    const row = container.querySelector(
+      `[data-testid="composer-task-row"][data-session-id="${waiting.sessionId}"]`,
+    )!;
+    expect(row.textContent).toContain('reconnecting to task stream');
+  });
+
   it('reclaims keyboard focus when acknowledging the focused row removes it', () => {
     const first = makeSubSession({ id: 'f1', status: 'failed' });
     const second = makeSubSession({ id: 'f2', status: 'failed' });

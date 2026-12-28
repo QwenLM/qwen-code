@@ -90,6 +90,27 @@ describe('sub-session-fleet-model', () => {
         ]),
       ),
     ).toMatchObject({ running: 1, shouldShowFleetChip: true });
+    expect(
+      summarizeSubSessionFleet(
+        buildSubSessionFleetEntries([
+          makeTask('waiting-reconnecting', {
+            status: 'running',
+            waitingForInput: true,
+            trackingStatus: 'lost-contact',
+          }),
+        ]),
+      ),
+    ).toMatchObject({ waiting: 1, shouldShowFleetChip: true });
+    expect(
+      summarizeSubSessionFleet(
+        buildSubSessionFleetEntries([
+          makeTask('waiting', {
+            status: 'running',
+            waitingForInput: true,
+          }),
+        ]),
+      ),
+    ).toMatchObject({ waiting: 1, shouldShowFleetChip: false });
     const mixed = summarizeSubSessionFleet(
       buildSubSessionFleetEntries([
         makeTask('i', { status: 'interrupted' }),

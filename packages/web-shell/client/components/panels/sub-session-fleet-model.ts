@@ -178,6 +178,10 @@ export function summarizeSubSessionFleet(
   const total = entries.length;
   const inProgress = running + waiting;
   const attention = waiting + failed + interrupted + unknown;
+  const reconnecting = entries.filter(
+    ({ task }) =>
+      task.status === 'running' && task.trackingStatus === 'lost-contact',
+  ).length;
 
   return {
     total,
@@ -193,7 +197,7 @@ export function summarizeSubSessionFleet(
     shouldShowFleetChip:
       (total >= 2 && inProgress > 0) ||
       failed + interrupted + unknown > 0 ||
-      (running === 1 && entries[0]?.task.trackingStatus === 'lost-contact'),
+      reconnecting > 0,
   };
 }
 

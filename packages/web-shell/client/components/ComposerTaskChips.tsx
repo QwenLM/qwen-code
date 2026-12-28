@@ -999,6 +999,10 @@ export const ComposerTaskChips = forwardRef<
       : '';
 
   const fleetNotes = fleetStatusNotes(fleetSummary, t);
+  const hasReconnecting = fleetEntries.some(
+    ({ task }) =>
+      task.status === 'running' && task.trackingStatus === 'lost-contact',
+  );
   const notesSuffix = fleetNotes ? ` · ${fleetNotes}` : '';
   const groupLabel = (group: ComposerTaskChipGroup) => {
     if (group.kind === 'session' && fleetActive) {
@@ -1486,7 +1490,9 @@ export const ComposerTaskChips = forwardRef<
               data-waiting={waiting ? '' : undefined}
               data-background-idle={backgroundIdleSingle ? 'true' : undefined}
               data-failed={failedOnly ? '' : undefined}
-              data-warning={isFleetChip && fleetNotes ? '' : undefined}
+              data-warning={
+                isFleetChip && (fleetNotes || hasReconnecting) ? '' : undefined
+              }
               aria-expanded={
                 multiple
                   ? openGroup === group

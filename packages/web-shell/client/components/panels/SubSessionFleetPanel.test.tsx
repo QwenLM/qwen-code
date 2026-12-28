@@ -230,6 +230,55 @@ describe('SubSessionFleetPanel', () => {
     );
   });
 
+  it('resets a filter that becomes populated after an empty selection and then empties', () => {
+    const runA = makeTask('run-a', { status: 'running' });
+    const runB = makeTask('run-b', { status: 'running' });
+    const failed = makeTask('failed', { status: 'failed', endTime: 1200 });
+    const renderPanel = (
+      tasks: DaemonSessionSubSessionTaskStatus[],
+      acknowledged?: ReadonlySet<DaemonSessionSubSessionTaskStatus>,
+    ) =>
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SubSessionFleetPanel
+              subSessions={tasks}
+              acknowledged={acknowledged}
+            />
+          </I18nProvider>,
+        ),
+      );
+    renderPanel([runA, runB]);
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="sub-session-fleet-filter-issues"]',
+        )!
+        .click(),
+    );
+    expect(container.textContent).toContain(
+      'No sub-sessions match this status.',
+    );
+
+    renderPanel([runA, runB, failed]);
+    expect(container.querySelector('ul')!.textContent).toContain(
+      'Slice failed',
+    );
+
+    renderPanel([runA, runB, failed], new Set([failed]));
+    expect(
+      container
+        .querySelector('[data-testid="sub-session-fleet-filter-all"]')!
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
+    const list = container.querySelector('ul')!.textContent;
+    expect(list).toContain('Slice run-a');
+    expect(list).toContain('Slice run-b');
+    expect(container.textContent).not.toContain(
+      'No sub-sessions match this status.',
+    );
+  });
+
   it('shows the reconnecting label for a waiting row with degraded tracking', () => {
     const waiting = makeTask('waiting', {
       status: 'running',
