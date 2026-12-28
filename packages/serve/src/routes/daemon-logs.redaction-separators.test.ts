@@ -60,6 +60,22 @@ describe('daemon log redaction separator rounds', () => {
     }
   });
 
+  it('scans repeated named whitespace and interleaved percent tokens linearly', () => {
+    for (const token of [
+      String.raw`\N{U+0020}`,
+      String.raw`\N{SPACE}`,
+      String.raw`\x25\x20`,
+      String.raw`\x25\x20\x25\x20`,
+    ]) {
+      const output = expectLinearRedaction(
+        (count) => `authorization${token.repeat(count)}!`,
+        2000,
+        8000,
+      );
+      expect(output).toContain('!');
+    }
+  });
+
   it('scans repeated quoted diagnostic tails after a nested auth quote linearly', () => {
     const output = expectLinearRedaction(
       (count) =>
@@ -504,6 +520,85 @@ describe('daemon log redaction separator rounds', () => {
     );
     expect(redacted).toContain(
       String.raw`note=see \https\u003a//[REDACTED]:[REDACTED]@example.com/p status=200`,
+    );
+  });
+
+  it('redacts round-90 percent tails, authorization marker tails, cookie empty pairs, named whitespace, and URL escapes', () => {
+    const redacted = redactDaemonLogText(
+      [
+        String.raw`authorization\x25\N{U+003a} layerTailSecret1 status=401`,
+        String.raw`authorization\x25\u{3a} layerTailSecret2 status=401`,
+        String.raw`authorization\x25\x{3a} layerTailSecret3 status=401`,
+        String.raw`authorization\x25\U0000003a layerTailSecret4 status=401`,
+        String.raw`authorization\x25\x20\x25\x20: layerTailSecret5 status=401`,
+        String.raw`authorization%25\N{U+003d} layerTailSecret6 status=401`,
+        String.raw`password%25\N{U+003d}layerTailSecret7 status=200`,
+        String.raw`authorization: [REDACTED]\u000bmarkerAuthSecret1 status=401`,
+        String.raw`authorization= [REDACTED]\u00a0markerAuthSecret2 status=401`,
+        String.raw`proxy-authorization: [REDACTED]\u2003markerAuthSecret3 status=401`,
+        String.raw`password: [REDACTED]\u000bmarkerPasswordOk status=200`,
+        String.raw`Cookie: ; b=cookieEmptySecret1 status=200`,
+        String.raw`Cookie: a=1; ; b=cookieEmptySecret2 status=200`,
+        String.raw`Cookie: =cookieEmptySecret3 status=200`,
+        String.raw`note="cookie: ; b=quotedCookieEmptySecret" status=200`,
+        String.raw`note="cookie: a=1; ; b=quotedCookieMidSecret" status=200`,
+        String.raw`authorization\N{U+0020}: spaceNameSecret1 status=401`,
+        String.raw`authorization\x25\N{U+0020}: spaceNameSecret2 status=401`,
+        String.raw`authorization\x25\N{SPACE}: spaceNameSecret3 status=401`,
+        String.raw`cookie\x25\N{TAB}: a=1; b=spaceNameSecret4 status=200`,
+        String.raw`authorization\x25\N{U+0009}: spaceNameSecret5 status=401`,
+        String.raw`authorization\N{TAB}: spaceNameSecret6 status=401`,
+        String.raw`authorization\x25\N{U+00A0}: spaceNameSecret7 status=401`,
+        String.raw`note=\xhttps://user:urlSchemeSecret1@example.com/p status=200`,
+        String.raw`note=\uhttps://user:urlSchemeSecret2@example.com/p status=200`,
+        String.raw`note=\\xhttps://user:urlSchemeSecret3@example.com/p status=200`,
+        String.raw`note=\xms://user:urlSchemeSecret4@example.com/p status=200`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'layerTailSecret1',
+      'layerTailSecret2',
+      'layerTailSecret3',
+      'layerTailSecret4',
+      'layerTailSecret5',
+      'layerTailSecret6',
+      'layerTailSecret7',
+      'markerAuthSecret1',
+      'markerAuthSecret2',
+      'markerAuthSecret3',
+      'markerPasswordOk',
+      'cookieEmptySecret1',
+      'cookieEmptySecret2',
+      'cookieEmptySecret3',
+      'quotedCookieEmptySecret',
+      'quotedCookieMidSecret',
+      'spaceNameSecret1',
+      'spaceNameSecret2',
+      'spaceNameSecret3',
+      'spaceNameSecret4',
+      'spaceNameSecret5',
+      'spaceNameSecret6',
+      'spaceNameSecret7',
+      'urlSchemeSecret1',
+      'urlSchemeSecret2',
+      'urlSchemeSecret3',
+      'urlSchemeSecret4',
+    ]) {
+      expect(redacted).not.toContain(secret);
+    }
+    expect(redacted).toContain(
+      String.raw`authorization\x25\N{U+003a} [REDACTED]`,
+    );
+    expect(redacted).toContain(
+      String.raw`authorization\x25\x20\x25\x20: [REDACTED]`,
+    );
+    expect(redacted).toContain('authorization: [REDACTED] status=401');
+    expect(redacted).toContain('password: [REDACTED] status=200');
+    expect(redacted).toContain('Cookie: [REDACTED] status=200');
+    expect(redacted).toContain('note="cookie: [REDACTED]" status=200');
+    expect(redacted).toContain(String.raw`authorization\N{U+0020}: [REDACTED]`);
+    expect(redacted).toContain(
+      String.raw`note=\xhttps://[REDACTED]:[REDACTED]@example.com/p status=200`,
     );
   });
 });

@@ -64,7 +64,7 @@ function hasControlChar(value: string): boolean {
 // Escaped separator tokens (`\x3a`, `\072`, `\u{3d}`, …) must not also match
 // as whitespace, or `WS* SEP WS*` becomes ambiguous and scans quadratically.
 const AUTH_WS_TOKEN_SRC =
-  '(?:[\\s\\x00-\\x1f\\x7f-\\x9f]|\\\\+u\\{(?!0{0,8}3[ad]\\})[0-9a-fA-F]{1,6}\\}|\\\\+x\\{(?!0{0,8}3[ad]\\})[0-9a-fA-F]{1,6}\\}|\\\\+x(?!3[ad])(?!25)[0-9a-fA-F]{2}|\\\\+(?!0?7[25])[0-7]{1,3}|\\\\+[tnrfvbea]|\\\\+c[A-Za-z]|\\\\+u(?!003[ad])(?!0025)(?!0{6}3[ad])[0-9a-fA-F]{4})';
+  '(?:[\\s\\x00-\\x1f\\x7f-\\x9f]|\\\\+u\\{(?!0{0,8}3[ad]\\})[0-9a-fA-F]{1,6}\\}|\\\\+x\\{(?!0{0,8}3[ad]\\})[0-9a-fA-F]{1,6}\\}|\\\\+x(?!3[ad])(?!25)[0-9a-fA-F]{2}|\\\\+(?!0?7[25])[0-7]{1,3}|\\\\+[tnrfvbea]|\\\\+c[A-Za-z]|\\\\+u(?!003[ad])(?!0025)(?!0{6}3[ad])[0-9a-fA-F]{4}|\\\\+N\\{U\\+(?!0*3[ad]\\})[0-9a-fA-F]{1,6}\\}|\\\\+N\\{[A-Za-z][A-Za-z -]{0,40}\\})';
 const AUTH_SCHEME_SEP_SRC = `(?:${AUTH_WS_TOKEN_SRC})+`;
 const AUTH_WS_OR_EMPTY_SRC = `(?:${AUTH_WS_TOKEN_SRC})*`;
 
@@ -80,9 +80,9 @@ const BEARER_UNQUOTED_TOKEN_RE = /[A-Za-z0-9._~+/=:-]+/y;
 // allows '@', so both userinfo fields stay linear and an embedded '@' in the
 // password closes at the last '@' before the host path/whitespace, not the first.
 const URL_USERINFO_RE =
-  /(?<![A-Za-z0-9+.-])(?!(?<=\\)[xu])([a-z][a-z0-9+.-]{0,31}(?:\\*:|\\+u003a|\\+U0{6}3a|\\+N\{U\+0*3a\}|\\+x3a|\\+0?72|%3a|\\+u\{0{0,8}3a\}|\\+x\{0{0,8}3a\}|&#0*58;?|&#x0*3a;?|&colon;?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\+u0025|\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\+u0025|\\+x25)*(?:3a|\s*:|\\+u003a|\\+x3a|\\+0?72|&#0*58;?|&#x0*3a;?|&colon;?))(?:\\*\/|\\+u002f)(?:\\*\/|\\+u002f))((?:\\.|[^:/\\\s])*)(?::((?:\\.|[^/\\\s])*))?@/gi;
+  /(?<![A-Za-z0-9+.-])(?!(?<=\\)(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}))([a-z][a-z0-9+.-]{0,31}(?:\\*:|\\+u003a|\\+U0{6}3a|\\+N\{U\+0*3a\}|\\+x3a|\\+0?72|%3a|\\+u\{0{0,8}3a\}|\\+x\{0{0,8}3a\}|&#0*58;?|&#x0*3a;?|&colon;?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\+u0025|\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\+u0025|\\+x25)*(?:3a|\s*:|\\+u003a|\\+x3a|\\+0?72|&#0*58;?|&#x0*3a;?|&colon;?))(?:\\*\/|\\+u002f)(?:\\*\/|\\+u002f))((?:\\.|[^:/\\\s])*)(?::((?:\\.|[^/\\\s])*))?@/gi;
 const AUTH_HEADER_QUOTED_PREFIX_RE = new RegExp(
-  `["']?(?:proxy-)?authorization["']?${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+x3[ad]|\\\\+0?7[25]|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))${AUTH_WS_OR_EMPTY_SRC}(?:(?:Bearer|Basic|Token|Digest)${AUTH_SCHEME_SEP_SRC})?`,
+  `["']?(?:proxy-)?authorization["']?${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:(?:${AUTH_WS_TOKEN_SRC})+(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))${AUTH_WS_OR_EMPTY_SRC}(?:(?:Bearer|Basic|Token|Digest)${AUTH_SCHEME_SEP_SRC})?`,
   'gi',
 );
 
@@ -170,7 +170,7 @@ function redactAuthorizationHeaderQuotedValue(line: string): string {
 // `proxy-authorization`): the literal `authorization` starts the match (fast
 // literal scan), and `_`/`-` before it is accepted as a prefixed-name
 // boundary; any prefix text stays outside the replaced span.
-const AUTH_HEADER_PREFIX_SRC = `(?:(?<![A-Za-z0-9])|(?<=[_-])|(?<=\\\\u002[27])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t))((?:proxy-)?authorization["']?${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+x3[ad]|\\\\+0?7[25]|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))${AUTH_WS_OR_EMPTY_SRC})`;
+const AUTH_HEADER_PREFIX_SRC = `(?:(?<![A-Za-z0-9])|(?<=[_-])|(?<=\\\\u002[27])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t))((?:proxy-)?authorization["']?${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:(?:${AUTH_WS_TOKEN_SRC})+(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))${AUTH_WS_OR_EMPTY_SRC})`;
 const DIGEST_AUTH_RE = new RegExp(
   `${AUTH_HEADER_PREFIX_SRC}Digest${AUTH_SCHEME_SEP_SRC}[^\\r\\n]*`,
   'gi',
@@ -192,7 +192,7 @@ const AUTH_HEADER_UNKNOWN_SCHEME_RE = new RegExp(
 // fail-closed by the Cookie pre-pass before this pattern runs.
 const COOKIE_PAIR = `(?:\\[REDACTED\\][A-Za-z0-9_][A-Za-z0-9_.-]*|[^\\s,;="'&}\\]]+=${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+=(?:[^\\s,;"']|,(?=[^\\s]))*|${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+(?=[\\s,;}\\]]|$)(?!\\s+[^\\s,;="'&}\\]]+\\s*=))`;
 const COOKIE_HEADER_UNQUOTED_RE = new RegExp(
-  `((?:(?<![A-Za-z0-9])|(?<=\\\\u002[27])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t))(?:set-)?cookie${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*:|\\\\+u003a|\\\\+U0{6}3a|\\\\+N\\{U\\+0*3a\\}|\\\\+x3a|\\\\+0?72|%3a|\\\\+u\\{0{0,8}3a\\}|\\\\+x\\{0{0,8}3a\\}|&#0*58;?|&#x0*3a;?|&colon;?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:3a|${AUTH_WS_OR_EMPTY_SRC}(?::|\\\\+u003a|\\\\+x3a|\\\\+0?72|&#0*58;?|&#x0*3a;?|&colon;?)))${AUTH_WS_OR_EMPTY_SRC})(?!\\[REDACTED\\](?![A-Za-z0-9_]))${COOKIE_PAIR}(?:[ \\t]*;+[ \\t]*${COOKIE_PAIR})*`,
+  `((?:(?<![A-Za-z0-9])|(?<=\\\\u002[27])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t))(?:set-)?cookie${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*:|\\\\+u003a|\\\\+U0{6}3a|\\\\+N\\{U\\+0*3a\\}|\\\\+x3a|\\\\+0?72|%3a|\\\\+u\\{0{0,8}3a\\}|\\\\+x\\{0{0,8}3a\\}|&#0*58;?|&#x0*3a;?|&colon;?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:(?:${AUTH_WS_TOKEN_SRC})+(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*)*(?:3a|${AUTH_WS_OR_EMPTY_SRC}(?::|\\\\+u003a|\\\\+U0{6}3a|\\\\+N\\{U\\+0*3a\\}|\\\\+x3a|\\\\+0?72|\\\\+u\\{0{0,8}3a\\}|\\\\+x\\{0{0,8}3a\\}|&#0*58;?|&#x0*3a;?|&colon;?)))${AUTH_WS_OR_EMPTY_SRC})(?!\\[REDACTED\\](?![A-Za-z0-9_]))${COOKIE_PAIR}(?:[ \\t]*;+[ \\t]*${COOKIE_PAIR})*`,
   'gi',
 );
 const SENSITIVE_KEY_ALT =
@@ -212,18 +212,18 @@ const SENSITIVE_KEY_ALT_FLEX = SENSITIVE_KEY_ALT.replace(
 // `password=\"v\"`). The escaped scanner reads this shape: this pattern marks
 // where a sensitive bare key ends right before an escaped quote token.
 const BARE_KEY_BEFORE_ESCAPED_VALUE_RE = new RegExp(
-  `(["']?(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)["']?(?:\\s|\\\\+c[A-Za-z])*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+x3[ad]|\\\\+0?7[25]|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))\\s*(?:(?:Bearer|Basic|Token|Digest)\\s+)?)(?=\\\\+["']|\\\\+u002[27])`,
+  `(["']?(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)["']?(?:\\s|\\\\+c[A-Za-z])*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:(?:${AUTH_WS_TOKEN_SRC})+(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))\\s*(?:(?:Bearer|Basic|Token|Digest)\\s+)?)(?=\\\\+["']|\\\\+u002[27])`,
   'gi',
 );
 const SENSITIVE_KV_QUOTED_RE = new RegExp(
-  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?(?:\\s|\\\\+c[A-Za-z])*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+x3[ad]|\\\\+0?7[25]|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))\\s*)${ESCAPED_QUOTED_VALUE}`,
+  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?(?:\\s|\\\\+c[A-Za-z])*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:(?:${AUTH_WS_TOKEN_SRC})+(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))\\s*)${ESCAPED_QUOTED_VALUE}`,
   'gi',
 );
 // Quoted keys (`"token":674829135`) reach the unquoted pass when their value is
 // not a string; the lookahead keeps an escaped-quoted value from being split
 // into its leading backslash.
 const SENSITIVE_KV_UNQUOTED_RE = new RegExp(
-  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?(?:\\s|\\\\+c[A-Za-z])*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+x3[ad]|\\\\+0?7[25]|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))\\s*)(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27])(?=\\S)`,
+  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?(?:\\s|\\\\+c[A-Za-z])*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:(?:${AUTH_WS_TOKEN_SRC})+(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))\\s*)(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27])(?=\\S)`,
   'gi',
 );
 // JSON-escaped pairs (`{\"password\":\"v\"}`, deeper `\\\"…\\\"`, `\u0022…`)
@@ -1096,6 +1096,7 @@ function findUnquotedCookieHeaderEnd(
       continue;
     }
     if (ch === ';') {
+      if (inKey && keyChars === 0) spacedKey = true;
       segmentHasEquals = false;
       afterEquals = false;
       inKey = true;
@@ -1234,9 +1235,13 @@ function hasMalformedQuotedCookieHeaderBody(
   if (content.startsWith('[REDACTED]')) {
     return /[;=]/.test(content.slice('[REDACTED]'.length));
   }
+  if (content.startsWith(';')) return true;
   for (const segment of content.split(';')) {
     const trimmed = segment.trim();
-    if (!trimmed) continue;
+    if (!trimmed) {
+      if (segment.length > 0) return true;
+      continue;
+    }
     if (trimmed.startsWith('[REDACTED]')) {
       if (trimmed.slice('[REDACTED]'.length).includes('=')) return true;
       continue;
@@ -1328,7 +1333,7 @@ function findLastCookieContinuationSemicolon(
 // `;`-separated pairs so later note/status fields and the message survive;
 // any unknown boundary conservatively redacts through end of line.
 const COOKIE_HEADER_PREFIX_RE = new RegExp(
-  `((?:(?<![A-Za-z0-9])|(?<=\\\\u002[27])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t))(?:set-)?cookie${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*:|\\\\+u003a|\\\\+U0{6}3a|\\\\+N\\{U\\+0*3a\\}|\\\\+x3a|\\\\+0?72|%3a|\\\\+u\\{0{0,8}3a\\}|\\\\+x\\{0{0,8}3a\\}|&#0*58;?|&#x0*3a;?|&colon;?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:3a|${AUTH_WS_OR_EMPTY_SRC}(?::|\\\\+u003a|\\\\+x3a|\\\\+0?72|&#0*58;?|&#x0*3a;?|&colon;?)))${AUTH_WS_OR_EMPTY_SRC})`,
+  `((?:(?<![A-Za-z0-9])|(?<=\\\\u002[27])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t))(?:set-)?cookie${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*:|\\\\+u003a|\\\\+U0{6}3a|\\\\+N\\{U\\+0*3a\\}|\\\\+x3a|\\\\+0?72|%3a|\\\\+u\\{0{0,8}3a\\}|\\\\+x\\{0{0,8}3a\\}|&#0*58;?|&#x0*3a;?|&colon;?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:(?:${AUTH_WS_TOKEN_SRC})+(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*)*(?:3a|${AUTH_WS_OR_EMPTY_SRC}(?::|\\\\+u003a|\\\\+U0{6}3a|\\\\+N\\{U\\+0*3a\\}|\\\\+x3a|\\\\+0?72|\\\\+u\\{0{0,8}3a\\}|\\\\+x\\{0{0,8}3a\\}|&#0*58;?|&#x0*3a;?|&colon;?)))${AUTH_WS_OR_EMPTY_SRC})`,
   'gi',
 );
 
@@ -1456,7 +1461,7 @@ function gluedChunkEnd(line: string, start: number): number {
 }
 
 const AUTH_HEADER_QUOTED_EXTRA_PREFIX_RE = new RegExp(
-  `(?:proxy-)?authorization(\\\\*["']|\\\\+u002[27])?${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+x3[ad]|\\\\+0?7[25]|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))${AUTH_WS_OR_EMPTY_SRC}(?:(?:Bearer|Basic|Token|Digest)${AUTH_SCHEME_SEP_SRC})?`,
+  `(?:proxy-)?authorization(\\\\*["']|\\\\+u002[27])?${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:(?:${AUTH_WS_TOKEN_SRC})+(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))${AUTH_WS_OR_EMPTY_SRC}(?:(?:Bearer|Basic|Token|Digest)${AUTH_SCHEME_SEP_SRC})?`,
   'i',
 );
 
@@ -2594,7 +2599,7 @@ function isSafeTailBoundary(
 }
 
 const SENSITIVE_SCHEME_VALUE_RE = new RegExp(
-  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?(?:\\s|\\\\+c[A-Za-z])*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+x3[ad]|\\\\+0?7[25]|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))\\s*)(?!(?:\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]))([A-Za-z][A-Za-z0-9!#$%&'*+.^_\`|~-]*)(\\s+)(?=\\S)`,
+  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?(?:\\s|\\\\+c[A-Za-z])*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:(?:${AUTH_WS_TOKEN_SRC})+(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))\\s*)(?!(?:\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]))([A-Za-z][A-Za-z0-9!#$%&'*+.^_\`|~-]*)(\\s+)(?=\\S)`,
   'gi',
 );
 const CLI_FLAG_BOUNDARY_SRC =
@@ -2609,11 +2614,11 @@ const CLI_SENSITIVE_QUOTED_FLAG_RE = new RegExp(
   'gi',
 );
 const MIXED_QUOTED_SENSITIVE_PREFIX_RE = new RegExp(
-  `(?:["']?${SENSITIVE_KEY_ALT_FLEX}(?:["']|\\\\+["'])?(?:\\s|\\\\+c[A-Za-z])*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+x3[ad]|\\\\+0?7[25]|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))\\s*|${CLI_FLAG_BOUNDARY_SRC}--(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)${CLI_FLAG_SEP_SRC})`,
+  `(?:["']?${SENSITIVE_KEY_ALT_FLEX}(?:["']|\\\\+["'])?(?:\\s|\\\\+c[A-Za-z])*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:(?:${AUTH_WS_TOKEN_SRC})+(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))\\s*|${CLI_FLAG_BOUNDARY_SRC}--(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)${CLI_FLAG_SEP_SRC})`,
   'gi',
 );
 const REDACTED_MARKER_PREFIX_RE = new RegExp(
-  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?(?:\\s|\\\\+c[A-Za-z])*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+x3[ad]|\\\\+0?7[25]|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))\\s*\\[REDACTED\\])`,
+  `(["']?(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)["']?(?:\\s|\\\\+c[A-Za-z])*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:(?:${AUTH_WS_TOKEN_SRC})+(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))\\s*\\[REDACTED\\])`,
   'gi',
 );
 const AUTH_SCHEME_NAME_RE =
@@ -2785,6 +2790,17 @@ function redactRedactedMarkerTails(line: string): string {
     }
     const prefix = match[1]!;
     const after = REDACTED_MARKER_PREFIX_RE.lastIndex;
+    if (
+      line[after] === '\\' &&
+      (line[after + 1] === '"' || line[after + 1] === "'")
+    ) {
+      match = REDACTED_MARKER_PREFIX_RE.exec(line);
+      continue;
+    }
+    if (line[after] === ' ' && /authorization/i.test(prefix)) {
+      match = REDACTED_MARKER_PREFIX_RE.exec(line);
+      continue;
+    }
     if (!isRedactedMarkerDelimiter(line[after])) {
       let end = after;
       while (!isRedactedMarkerDelimiter(line[end])) {
