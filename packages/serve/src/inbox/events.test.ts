@@ -70,7 +70,7 @@ describe('InboxEvents', () => {
       },
     };
     inbox.prs('a', 's', [base]);
-    const first = inbox.current(visible)[0]!;
+    const first = inbox.current(visible, inbox.highWater)[0]!;
     const firstFingerprint = inbox.fingerprintOf(first.id);
     inbox.prs('a', 's', [
       {
@@ -91,7 +91,7 @@ describe('InboxEvents', () => {
         },
       },
     ]);
-    const second = inbox.current(visible)[0]!;
+    const second = inbox.current(visible, inbox.highWater)[0]!;
     expect(second.version).not.toBe(first.version);
     expect(inbox.fingerprintOf(second.id)).not.toBe(firstFingerprint);
   });
@@ -126,7 +126,7 @@ describe('InboxEvents', () => {
         },
       },
     ]);
-    expect(inbox.current(visible)).toEqual([]);
+    expect(inbox.current(visible, inbox.highWater)).toEqual([]);
   });
 
   it('requires an observed completion edge, not cold idle, missing rows or reload', () => {
