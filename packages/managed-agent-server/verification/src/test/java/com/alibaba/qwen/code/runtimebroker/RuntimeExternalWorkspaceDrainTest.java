@@ -126,20 +126,55 @@ class RuntimeExternalWorkspaceDrainTest {
     void restartWithCommittedReceiptMakesNoWorkerCallsAndRetriesOnlyCleanup() {
         try (var fixture = new Fixture()) {
             fixture.acquireAndExecute();
+            var original = fixture.binding();
+            var committed = fixture.executions.findByIdempotencyKey("key");
+            assertEquals("success", committed.getExecutionStatus());
+            assertNotNull(committed.getResult());
+            assertCommittedExecution(fixture, original, committed);
+
             fixture.failCleanup = true;
             fixture.service.requestHarnessDrain("tenant", "harness");
             assertThrows(CompletionException.class, () -> fixture.drain());
             var receipt = fixture.binding().getDrainReceipt();
             assertNotNull(receipt);
+            assertTrue(receipt.matches(original));
+            assertEquals(1, fixture.events.stream().filter("cleanup"::equals).count());
+            assertCommittedExecution(fixture, original, committed);
+
+            int retryStart = fixture.events.size();
             fixture.service.close();
             fixture.service = fixture.newService();
-            fixture.events.clear();
             fixture.failCleanup = false;
             fixture.drain();
-            assertEquals(List.of("cleanup"), fixture.events);
+            assertEquals(List.of("cleanup"), fixture.events.subList(retryStart, fixture.events.size()));
+            assertEquals(1, fixture.events.stream().filter("execute"::equals).count());
+            assertEquals(1, fixture.events.stream().filter("stop"::equals).count());
             assertEquals(receipt, fixture.binding().getDrainReceipt());
             assertEquals(RuntimeBindingRecord.State.RELEASED, fixture.binding().getState());
+            assertEquals(RuntimeSessionRecord.State.RELEASED, fixture.sessions.findById(fixture.scope, "runtime").getState());
+            assertCommittedExecution(fixture, original, committed);
         }
+    }
+
+    private static void assertCommittedExecution(Fixture fixture, RuntimeBindingRecord original, ToolExecutionRecord committed) {
+        var binding = fixture.binding();
+        var session = fixture.sessions.findById(fixture.scope, "runtime");
+        var execution = fixture.executions.findByIdempotencyKey("key");
+        assertEquals(fixture.scope, binding.getRequest().getScope());
+        assertEquals(original.getGeneration(), binding.getGeneration());
+        assertEquals(fixture.scope, session.getSession().getScope());
+        assertEquals("harness", session.getSession().getHarnessSessionId());
+        assertEquals(original.getBindingId(), session.getBindingId());
+        assertEquals(original.getGeneration(), session.getRuntimeGeneration());
+        assertEquals(session.getBindingId(), execution.getBindingId());
+        assertEquals(session.getRuntimeGeneration(), execution.getRuntimeGeneration());
+        assertEquals("harness", execution.getHarnessSessionId());
+        assertEquals("runtime", execution.getRuntimeSessionId());
+        assertTrue(execution.isSettled());
+        assertEquals(committed.getExecutionCallId(), execution.getExecutionCallId());
+        assertEquals(committed.getReference(), execution.getReference());
+        assertEquals(committed.getExecutionStatus(), execution.getExecutionStatus());
+        assertEquals(committed.getResult(), execution.getResult());
     }
 
     @Test
