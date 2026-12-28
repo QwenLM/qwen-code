@@ -33,7 +33,21 @@ on:
         default: false
 
 concurrency:
-  group: '${{ github.workflow }}'
+  # Every real publish mutates the single Chrome Web Store item (upload then
+  # publish, strictly increasing version, review lock). Keep real publishes
+  # serialized while isolating skipped release events (per tag) and dry runs
+  # (per run) so unrelated releases cannot cancel a waiting publish.
+  group: >-
+    ${{
+      github.event_name == 'release' && (
+        github.repository != 'QwenLM/qwen-code' ||
+        vars.RELEASE_CHROME_SYNC_PUBLISH == 'false' ||
+        !startsWith(github.event.release.tag_name, 'v') ||
+        github.event.release.prerelease != false
+      ) && format('release-chrome-extension-skip-{0}', github.event.release.tag_name) ||
+      inputs.dry_run && format('release-chrome-extension-dry-{0}', github.run_id) ||
+      'release-chrome-extension-publish'
+    }}
   cancel-in-progress: false
 
 jobs:

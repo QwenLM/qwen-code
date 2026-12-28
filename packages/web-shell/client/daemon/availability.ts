@@ -42,6 +42,26 @@ export class DaemonUnavailableError extends ServiceUnavailableError {
   }
 }
 
+export function normalizeCapabilityFeatures(
+  raw: unknown,
+): string[] | undefined {
+  if (Array.isArray(raw)) {
+    return raw.every((feature) => typeof feature === 'string')
+      ? raw
+      : undefined;
+  }
+  if (typeof raw === 'object' && raw !== null) {
+    const entries = Object.entries(raw);
+    if (!entries.every(([, enabled]) => typeof enabled === 'boolean')) {
+      return undefined;
+    }
+    return entries
+      .filter(([, enabled]) => enabled === true)
+      .map(([feature]) => feature);
+  }
+  return undefined;
+}
+
 export function isDaemonUnavailableError(error: unknown): boolean {
   return error instanceof DaemonUnavailableError;
 }
@@ -579,18 +599,24 @@ export class DaemonAvailability implements ServiceAvailabilityController {
             }
             throw parseError;
           }
-          if (
-            !parsed ||
-            typeof parsed !== 'object' ||
-            !Array.isArray((parsed as { features?: unknown }).features)
-          ) {
+          const normalizedFeatures =
+            parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+              ? normalizeCapabilityFeatures(
+                  (parsed as { features?: unknown }).features,
+                )
+              : undefined;
+          if (!normalizedFeatures) {
             if (isCurrent()) {
               this.capabilitiesEtag = undefined;
               this.cachedCapabilities = undefined;
             }
             throw new Error('Invalid daemon capabilities');
           }
-          const valid = parsed as DaemonCapabilities;
+          const rawCaps = parsed as DaemonCapabilities;
+          const valid: DaemonCapabilities =
+            normalizedFeatures === rawCaps.features
+              ? rawCaps
+              : { ...rawCaps, features: normalizedFeatures };
           if (!isCurrent()) return undefined;
           const etag = response.headers?.get?.('etag')?.trim();
           if (etag) {

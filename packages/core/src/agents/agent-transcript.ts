@@ -1344,10 +1344,14 @@ export function attachJsonlTranscriptWriter(
         message: { role: 'user', parts: response.responseParts },
         toolCallResult: {
           callId: response.callId,
-          ...(sessionReadiness.has(response.callId) &&
-          response.responseParts.some(
-            (part) => part.functionResponse?.response?.['error'],
-          )
+          ...(response.ruleReminderDigest && {
+            ruleReminderDigest: response.ruleReminderDigest,
+          }),
+          ...(response.success === false ||
+          (sessionReadiness.has(response.callId) &&
+            response.responseParts.some(
+              (part) => part.functionResponse?.response?.['error'],
+            ))
             ? { status: 'error' as const }
             : {}),
           ...(response.durationMs !== undefined

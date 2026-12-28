@@ -25,6 +25,10 @@ appendFileSync(
 );
 process.stdout.write(
   `\x1b[38;2;197;37;83mSTATUS_COLOR_${phase}\x1b[0m\n` +
-    `STATUS_SECOND_${phase} in=${input.context_window.total_input_tokens} out=${input.context_window.total_output_tokens}\n` +
+    `STATUS_SECOND_${phase} in=${input.context_window.total_input_tokens} out=${input.context_window.total_output_tokens}` +
+    (input.model.reasoning_effort
+      ? ` effort=${input.model.reasoning_effort}`
+      : '') +
+    '\n' +
     'STATUS_MUST_CLIP\n',
 );

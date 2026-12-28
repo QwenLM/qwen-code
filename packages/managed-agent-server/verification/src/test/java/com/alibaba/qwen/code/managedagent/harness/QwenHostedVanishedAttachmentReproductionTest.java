@@ -213,7 +213,7 @@ class QwenHostedVanishedAttachmentReproductionTest {
         });
         connector.configureHolder("instance-a", client, null);
         var retry = new QwenHostedHarnessConnector.PoolCall("tenant-a", SESSION,
-                new HostedHarnessPlacement("instance-a", bootId, 2), "w".repeat(32), true);
+                new HostedHarnessPlacement("instance-a", bootId, 2), "w".repeat(32), null, true);
         var body = Map.<String, Object>of("kind", "submit_input");
         var refused = refusal(404, "hosted_session_not_found");
         when(client.runChannelOperation(fresh, body)).thenThrow(refused);
@@ -345,6 +345,70 @@ class QwenHostedVanishedAttachmentReproductionTest {
         } else {
             assertThat(management).isEmpty();
         }
+    }
+
+    @Test
+    void contextCompressionUsesPassiveLoadAndEvictsStaleAttachmentOnNotFound() {
+        HostedHarnessClient client = fixture("harnessClient");
+        when(client.capabilities().getFeatures()).thenReturn(List.of("context-compression/1"));
+        var stale = mock(HarnessSessionRef.class);
+        var fresh = mock(HarnessSessionRef.class);
+        var reloaded = mock(HarnessSessionRef.class);
+        String bootId = client.capabilities().getBootId();
+        when(stale.getHarnessBootId()).thenReturn(bootId);
+        when(fresh.getHarnessBootId()).thenReturn(bootId);
+        when(reloaded.getHarnessBootId()).thenReturn(bootId);
+        var loads = new AtomicInteger();
+        when(client.loadSession(any())).thenAnswer(call -> {
+            LoadHarnessSession load = call.getArgument(0);
+            assertThat(ReflectionTestUtils.getField(load, "passiveManagedRuntimeRecovery")).isEqualTo(true);
+            assertThat(ReflectionTestUtils.getField(load, "driveRuntimeRecovery")).isEqualTo(false);
+            int index = loads.getAndIncrement();
+            return index == 0 ? stale : index == 1 ? fresh : reloaded;
+        });
+        Map<String, Object> body = Map.of("operationId", "op-1", "expectedCompactionRevision", 0);
+        when(client.compressContext(stale, body)).thenThrow(refusal(404, "hosted_session_not_found"));
+        when(client.compressContext(fresh, body)).thenReturn(Map.of("operationId", "op-1", "status", "pending"));
+        when(client.readContextCompression(fresh, "op-1")).thenThrow(refusal(404, "hosted_session_not_found"));
+        when(client.readContextCompression(reloaded, "op-1"))
+                .thenReturn(Map.of("operationId", "op-1", "status", "running"));
+
+        QwenHostedHarnessConnector connector = fixture("connector", client);
+        var submission = connector.prepareContextCompression("tenant-a", SESSION, body);
+        assertThat(loads).hasValue(1);
+        assertThat(submission.submit()).containsEntry("status", "pending");
+        assertThat(loads).hasValue(2);
+        assertThat(connector.readContextCompression("tenant-a", SESSION, "op-1")).containsEntry("status", "running");
+        assertThat(loads).hasValue(3);
+        verify(client, times(3)).loadSession(any());
+    }
+
+    @Test
+    void pooledContextCompressionRetryPreservesSecondCodedNotFound() {
+        HostedHarnessClient client = fixture("harnessClient");
+        when(client.capabilities().getFeatures()).thenReturn(List.of("context-compression/1"));
+        String bootId = client.capabilities().getBootId();
+        var fresh = mock(HarnessSessionRef.class);
+        when(fresh.getHarnessBootId()).thenReturn(bootId);
+        when(client.loadSession(any())).thenAnswer(call -> {
+            LoadHarnessSession load = call.getArgument(0);
+            assertThat(ReflectionTestUtils.getField(load, "passiveManagedRuntimeRecovery")).isEqualTo(true);
+            assertThat(ReflectionTestUtils.getField(load, "driveRuntimeRecovery")).isEqualTo(false);
+            return fresh;
+        });
+        QwenHostedHarnessConnector connector = fixture("connector", client);
+        connector.configureHolder("instance-a", client, null);
+        var retry = new QwenHostedHarnessConnector.PoolCall("tenant-a", SESSION,
+                new HostedHarnessPlacement("instance-a", bootId, 2), "w".repeat(32), null, true);
+        Map<String, Object> body = Map.of("operationId", "op-1", "expectedCompactionRevision", 0);
+        var refused = refusal(404, "hosted_session_not_found");
+        when(client.compressContext(fresh, body)).thenThrow(refused);
+
+        var submission = connector.withPlacement(retry,
+                () -> connector.prepareContextCompression("tenant-a", SESSION, body));
+        assertThatThrownBy(() -> connector.withPlacement(retry, submission::submit)).isSameAs(refused);
+        verify(client).loadSession(any());
+        verify(client).compressContext(fresh, body);
     }
 
     private static DaemonHttpException refusal(int status, String code) {
