@@ -368,6 +368,7 @@ describe('cell details dialog typography, column context, and all-touch double-t
       'zh-TW': '當前欄位值 · Latency',
       ru: 'Значение текущего поля · Latency',
       ar: 'قيمة الحقل الحالية · Latency',
+      ja: '現在のフィールド値 · Latency',
     };
     for (const [locale, title] of Object.entries(expected) as Array<
       [WebShellLanguage, string]

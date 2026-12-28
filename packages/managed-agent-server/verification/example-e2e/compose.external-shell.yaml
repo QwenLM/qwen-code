@@ -1,0 +1,110 @@
+services:
+  example:
+    environment:
+      EXAMPLE_TOOL_PROFILE: 'hosted-workspace-external-shell/1'
+      EXAMPLE_MCP_ENABLED: 'false'
+      EXAMPLE_APPROVAL_MODE: 'default'
+      QWEN_MANAGED_AGENT_WORKSPACE_SHELL_ENABLED: 'false'
+      QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_SHELL_ENABLED: 'true'
+      QWEN_MANAGED_AGENT_DEFINITION_TOOL_PROFILES: 'hosted-workspace-external-shell/1'
+      QWEN_MANAGED_AGENT_TOOL_PUBLICATION_ENABLED: 'true'
+      QWEN_MANAGED_AGENT_TOOL_PUBLICATION_SERVICE_BASE_URL: 'http://example:4181'
+      QWEN_MANAGED_AGENT_TOOL_PUBLICATION_EXECUTION_BYTES: '16777216'
+      QWEN_MANAGED_AGENT_TOOL_PUBLICATION_SESSION_BYTES: '67108864'
+      QWEN_MANAGED_AGENT_TOOL_PUBLICATION_TENANT_BYTES: '268435456'
+      QWEN_MANAGED_AGENT_TOOL_PUBLICATION_ACTIVE_CAPTURES: '8'
+      QWEN_MANAGED_AGENT_TOOL_PUBLICATION_ENTRY_CONCURRENCY: '2'
+      QWEN_MANAGED_AGENT_TOOL_PUBLICATION_OPERATION_TIMEOUT: '60s'
+      QWEN_MANAGED_AGENT_TOOL_PUBLICATION_CLAIM_TIMEOUT: '30s'
+      QWEN_MANAGED_AGENT_TOOL_PUBLICATION_VERIFICATION_BYTES_PER_SECOND: '1048576'
+      QWEN_MANAGED_AGENT_TOOL_PUBLICATION_MAX_VERIFICATION_TIMEOUT: '120s'
+      QWEN_MANAGED_AGENT_RUNTIME_BROKER_PROVISIONER: 'external-workspace'
+      QWEN_MANAGED_AGENT_RUNTIME_BROKER_EXTERNAL_PROVIDER_URL: 'http://external-provider:43191'
+      QWEN_MANAGED_AGENT_RUNTIME_BROKER_EXTERNAL_PROVIDER_ID: 'example-provider'
+      QWEN_MANAGED_AGENT_RUNTIME_BROKER_EXTERNAL_PROVIDER_TOKEN: '${EXAMPLE_PROVIDER_TOKEN:-example-provider-token}'
+      QWEN_MANAGED_AGENT_RUNTIME_BROKER_WORKSPACE_CWD: '/var/lib/qwen-managed-agent/workspace'
+      QWEN_MANAGED_AGENT_RUNTIME_BROKER_WORKSPACE_ID: 'example-workspace'
+      QWEN_MANAGED_AGENT_RUNTIME_BROKER_WORKSPACE_MOUNTS: ''
+      QWEN_MANAGED_AGENT_RUNTIME_BROKER_BOUND_SESSION_ISOLATION_CLASS: 'session'
+      QWEN_MANAGED_AGENT_RUNTIME_BROKER_VERIFIED_WORKSPACE_RECOVERY_ENABLED: 'false'
+      QWEN_MANAGED_AGENT_RUNTIME_BROKER_OPERATOR_RECOVERY_ENABLED: 'false'
+      QWEN_MANAGED_AGENT_INTERNAL_SERVER_ADDRESS: '0.0.0.0'
+  harness:
+    environment:
+      QWEN_HOSTED_LIFECYCLE_V2_PROFILES: ''
+      QWEN_MANAGED_RUNTIME_BROKER_URL: 'http://127.0.0.1:4181'
+      QWEN_MANAGED_RUNTIME_BROKER_REQUIRE_TLS: 'false'
+  external-worker:
+    image: 'qwen-managed-agent-example:local'
+    environment:
+      EXAMPLE_PROVIDER_TOKEN: '${EXAMPLE_PROVIDER_TOKEN:-example-provider-token}'
+      EXAMPLE_PROVIDER_ID: 'example-provider'
+      EXAMPLE_STORAGE_PHYSICAL_ID: 'example-external-worker'
+      EXAMPLE_PROVIDER_HOST: 'external-worker'
+      EXAMPLE_PROVIDER_PORT: '43192'
+    user: '0:0'
+    entrypoint: ['/bin/sh', '-c']
+    command:
+      - 'chown node:node /var/lib/qwen-managed-agent/workspace /var/lib/qwen-managed-agent/bootstrap && chmod 0700 /var/lib/qwen-managed-agent/workspace /var/lib/qwen-managed-agent/bootstrap && exec runuser -u node -- node /app/external-worker.mjs'
+    healthcheck:
+      test:
+        ['CMD', 'curl', '--fail', '--silent', 'http://127.0.0.1:43192/health']
+      interval: '2s'
+      timeout: '2s'
+      retries: 20
+    volumes:
+      - 'external-storage:/var/lib/qwen-managed-agent/workspace'
+      - 'external-bootstrap:/var/lib/qwen-managed-agent/bootstrap'
+      - '${REPO_ROOT}/dist:/app/dist:ro'
+      - '${REPO_ROOT}/packages/managed-agent-server/verification/target/external-worker.mjs:/app/external-worker.mjs:ro'
+
+  external-worker-2:
+    image: 'qwen-managed-agent-example:local'
+    environment:
+      EXAMPLE_PROVIDER_TOKEN: '${EXAMPLE_PROVIDER_TOKEN:-example-provider-token}'
+      EXAMPLE_PROVIDER_ID: 'example-provider'
+      EXAMPLE_STORAGE_PHYSICAL_ID: 'example-external-worker'
+      EXAMPLE_PROVIDER_HOST: 'external-worker-2'
+      EXAMPLE_PROVIDER_PORT: '43192'
+    user: '0:0'
+    entrypoint: ['/bin/sh', '-c']
+    command:
+      - 'chown node:node /var/lib/qwen-managed-agent/workspace /var/lib/qwen-managed-agent/bootstrap && chmod 0700 /var/lib/qwen-managed-agent/workspace /var/lib/qwen-managed-agent/bootstrap && exec runuser -u node -- node /app/external-worker.mjs'
+    healthcheck:
+      test:
+        ['CMD', 'curl', '--fail', '--silent', 'http://127.0.0.1:43192/health']
+      interval: '2s'
+      timeout: '2s'
+      retries: 20
+    volumes:
+      - 'external-storage:/var/lib/qwen-managed-agent/workspace'
+      - 'external-bootstrap-2:/var/lib/qwen-managed-agent/bootstrap'
+      - '${REPO_ROOT}/dist:/app/dist:ro'
+      - '${REPO_ROOT}/packages/managed-agent-server/verification/target/external-worker.mjs:/app/external-worker.mjs:ro'
+
+  external-provider:
+    image: 'qwen-managed-agent-example:local'
+    environment:
+      EXAMPLE_PROVIDER_TARGETS: 'http://external-worker:43192,http://external-worker-2:43192'
+    entrypoint: ['/usr/local/bin/node']
+    command: ['/app/external-provider-proxy.mjs']
+    depends_on:
+      external-worker:
+        condition: 'service_healthy'
+      external-worker-2:
+        condition: 'service_healthy'
+    ports:
+      - '127.0.0.1:43191:43191'
+    healthcheck:
+      test:
+        ['CMD', 'curl', '--fail', '--silent', 'http://127.0.0.1:43191/health']
+      interval: '2s'
+      timeout: '2s'
+      retries: 20
+    volumes:
+      - '${REPO_ROOT}/packages/managed-agent-server/verification/target/external-provider-proxy.mjs:/app/external-provider-proxy.mjs:ro'
+
+volumes:
+  external-storage:
+  external-bootstrap:
+  external-bootstrap-2:

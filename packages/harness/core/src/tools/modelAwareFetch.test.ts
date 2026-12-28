@@ -35,6 +35,38 @@ describe('MCP transport fetch decorators', () => {
     return new Headers(init?.headers);
   }
 
+  it.each([429, 503])(
+    'returns refresh HTTP %i before the error body arrives',
+    async (status) => {
+      let finish!: () => void;
+      const body = new ReadableStream({
+        start(controller) {
+          finish = () => controller.close();
+        },
+      });
+      const response = new Response(body, { status });
+      fetchSpy.mockResolvedValueOnce(response);
+      const getAuthError = vi.fn();
+      const transportFetch = createMcpTransportFetch(
+        { url: 'https://example.test/mcp' },
+        getAuthError,
+      );
+      const received = vi.fn();
+      const pending = transportFetch('https://example.test/token', {
+        method: 'POST',
+        body: new URLSearchParams({ grant_type: 'refresh_token' }),
+      }).then(received);
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(received).toHaveBeenCalledWith(response);
+        expect(getAuthError).not.toHaveBeenCalled();
+      } finally {
+        finish();
+        await pending;
+      }
+    },
+  );
+
   it('applies registered decorators to every transport fetch', async () => {
     const dispose = registerMcpTransportFetchDecorator(
       (inner) => (url, init) => {

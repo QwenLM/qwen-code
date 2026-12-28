@@ -50,6 +50,7 @@ export const ACTIVITY_FORM_PROMPT = [
   '',
   CONTRACT_PREAMBLE,
   'Inputs: activity (select with values hiking, bowling, escape-room), date (text, YYYY-MM-DD), participants, budget (CNY per person), notes (textarea).',
+  'Button: submit (sends all five values to this conversation).',
   'Make the first nonblank line of the first reply after submission exactly Participants: <count>, using decimal digits for the submitted positive integer. Give the recommendation on the following lines.',
   'Base the advice on all five fields. Include the date as YYYY-MM-DD, express the budget as CNY <amount> per person, and quote the submitted notes as entered.',
 ].join('\n');

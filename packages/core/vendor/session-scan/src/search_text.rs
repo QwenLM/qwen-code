@@ -1500,6 +1500,7 @@ pub(crate) fn cmd_build_search_text(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn run_search_sessions_text(
         chats_dir: &Path,
         candidates: &[(String, f64, u64)],
@@ -1555,6 +1556,7 @@ mod tests {
         dir
     }
 
+    #[cfg(unix)]
     fn sid(n: usize) -> String {
         format!("{n:08x}-1111-4111-8111-111111111111")
     }
@@ -1687,6 +1689,8 @@ mod tests {
         assert!(deserialize(&extra).is_none());
     }
 
+    // The search-text cache and probe machinery is Unix-only in production.
+    #[cfg(unix)]
     #[test]
     fn deserialize_rejects_entries_that_escape_the_snapshot() {
         let mut p = sample_projection();
@@ -1869,6 +1873,8 @@ mod tests {
         );
     }
 
+    // The search-text cache and probe machinery is Unix-only in production.
+    #[cfg(unix)]
     #[test]
     fn classify_distinguishes_hit_append_truncate_boundary_and_inode_swap() {
         let dir = temp_dir("classify");
@@ -2003,6 +2009,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     fn kind_name(l: &Loaded) -> &'static str {
         match l {
             Loaded::Hit => "hit",
@@ -2011,6 +2018,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_projection_replaces_a_planted_symlink_without_touching_its_target() {
         let dir = temp_dir("symlink");
@@ -2018,10 +2026,7 @@ mod tests {
         fs::write(&target, b"original transcript").unwrap();
         let name = "11111111-1111-4111-8111-111111111111.jsonl";
         let entry = cache_path(&dir, name);
-        #[cfg(unix)]
         std::os::unix::fs::symlink(&target, &entry).unwrap();
-        #[cfg(not(unix))]
-        return;
         assert!(write_projection(&dir, name, &sample_projection()));
         assert_eq!(fs::read(&target).unwrap(), b"original transcript");
         assert!(fs::symlink_metadata(&entry).unwrap().file_type().is_file());
@@ -2111,6 +2116,8 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    // The search-text cache and probe machinery is Unix-only in production.
+    #[cfg(unix)]
     #[test]
     fn build_budget_skips_already_current_files_and_continues_on_next_run() {
         let dir = temp_dir("budget-resume");
@@ -2152,6 +2159,8 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    // The search-text cache and probe machinery is Unix-only in production.
+    #[cfg(unix)]
     #[test]
     fn build_reports_single_file_exceeding_budget_as_oversize_without_blocking_sibling() {
         let dir = temp_dir("budget-oversize");
@@ -2177,6 +2186,8 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    // The search-text cache and probe machinery is Unix-only in production.
+    #[cfg(unix)]
     #[test]
     fn unprojectable_transcript_writes_skip_marker_that_never_hides_matches() {
         let dir = temp_dir("skip-marker");
@@ -2239,6 +2250,8 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    // The search-text cache and probe machinery is Unix-only in production.
+    #[cfg(unix)]
     #[test]
     fn oversized_folded_projection_aborts_early_writes_skip_marker_and_still_matches() {
         let dir = temp_dir("oversize-proj");
@@ -2300,6 +2313,8 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    // The search-text cache and probe machinery is Unix-only in production.
+    #[cfg(unix)]
     #[test]
     fn raw_slots_are_assigned_in_strict_candidate_order_under_parallel_workers() {
         let dir = temp_dir("raw-slot-order");

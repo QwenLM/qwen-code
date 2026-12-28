@@ -555,6 +555,11 @@ function VirtualizedList<T>(
     }
 
     let anyItemChanged = false;
+    let anchorShrinkAdjustment: {
+      oldHeight: number;
+      newHeight: number;
+    } | null = null;
+    const curAnchor = scrollAnchorRef.current;
     const measureStart = renderStatic || overflowToBackbuffer ? 0 : startIndex;
     const measureEnd = renderStatic ? data.length - 1 : endIndex;
 
@@ -567,6 +572,18 @@ function VirtualizedList<T>(
       const key = keyExtractor(item, i);
       const prev = heightCache.current.get(key);
       if (h > 0 && prev !== h) {
+        if (
+          prev === undefined &&
+          !isStickingToBottomRef.current &&
+          i === curAnchor.index &&
+          curAnchor.offset !== SCROLL_TO_ITEM_END &&
+          curAnchor.offset > 0
+        ) {
+          const est = estimatedItemHeight(i);
+          if (h < est && curAnchor.offset >= h) {
+            anchorShrinkAdjustment = { oldHeight: est, newHeight: h };
+          }
+        }
         heightCache.current.set(key, h);
         anyItemChanged = true;
       } else if (
@@ -577,6 +594,30 @@ function VirtualizedList<T>(
         heightCache.current.set(key, 0);
         anyItemChanged = true;
       }
+    }
+
+    // When scrolling up into an unmeasured over-estimated item, measuring its
+    // true smaller height would push `offsets[anchor] + offset` past maxScroll
+    // and snap back to the bottom. Preserve distance from the item's bottom.
+    if (anchorShrinkAdjustment) {
+      const deltaFromBottom = Math.max(
+        0,
+        anchorShrinkAdjustment.oldHeight - curAnchor.offset,
+      );
+      let targetIdx = curAnchor.index;
+      let targetOffset = anchorShrinkAdjustment.newHeight - deltaFromBottom;
+      while (targetOffset < 0 && targetIdx > 0) {
+        targetIdx -= 1;
+        const prevItem = data[targetIdx];
+        const prevKey = prevItem ? keyExtractor(prevItem, targetIdx) : '';
+        const prevH =
+          heightCache.current.get(prevKey) ?? estimatedItemHeight(targetIdx);
+        targetOffset += prevH;
+      }
+      setScrollAnchor({
+        index: targetIdx,
+        offset: Math.max(0, targetOffset),
+      });
     }
 
     if (containerChanged || anyItemChanged) {

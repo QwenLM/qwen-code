@@ -228,7 +228,7 @@ describe('Session', () => {
         vi.mocked(mockClient.extMethod).mockImplementation(async (method) => {
           if (method === '_qwencode/start_turn')
             return new Promise(() => undefined);
-          return { messages: [], hasQueuedPrompt: false };
+          return { messages: [] };
         });
         vi.useFakeTimers();
         try {
@@ -293,7 +293,7 @@ describe('Session', () => {
           vi.mocked(mockClient.extMethod).mockImplementation(async (method) => {
             if (method === '_qwencode/start_turn')
               throw new Error('unavailable');
-            return { messages: [], hasQueuedPrompt: false };
+            return { messages: [] };
           });
           vi.useFakeTimers();
           try {
@@ -436,7 +436,7 @@ describe('Session', () => {
         vi.mocked(mockClient.extMethod).mockImplementation(async (method) => {
           if (method === '_qwencode/start_turn')
             throw { code: -32601, message: 'Method not found' };
-          return { messages: [], hasQueuedPrompt: false };
+          return { messages: [] };
         });
         notification()('worker complete', 'LEGACY_RESULT', {
           agentId: 'legacy-worker',
@@ -455,6 +455,31 @@ describe('Session', () => {
       });
 
       it.each([
+        {
+          kind: 'delayed shell',
+          notify: (sourceTurnId: string) => {
+            const emit =
+              mockBackgroundShellRegistry.setNotificationCallback.mock
+                .calls[0][0];
+            const clock = vi
+              .spyOn(Date, 'now')
+              .mockReturnValue(Date.now() - 70_000);
+            try {
+              emit(
+                'shell finished',
+                '<task-notification>\n</task-notification>',
+                {
+                  shellId: 'bg_late',
+                  status: 'completed',
+                  sourceTurnId,
+                },
+              );
+            } finally {
+              clock.mockRestore();
+            }
+          },
+          result: '<delivery-delay-ms>',
+        },
         {
           kind: 'monitor',
           notify: (sourceTurnId: string) =>
@@ -478,7 +503,7 @@ describe('Session', () => {
         },
       ])(
         'consumes a same-turn $kind result in the next tool continuation',
-        async ({ notify, result }) => {
+        async ({ notify, result, kind }) => {
           const execute = vi.fn(async (_signal?: AbortSignal) => {
             const sourceTurnId = core.promptIdContext.getStore();
             if (!sourceTurnId) throw new Error('missing prompt context');
@@ -573,11 +598,11 @@ describe('Session', () => {
           const [firstRequest, secondRequest] = vi.mocked(
             mockChat.sendMessageStream,
           ).mock.calls;
-          expect(
-            (firstRequest[1].message as Part[]).some(
-              (part) => part.text === result,
-            ),
-          ).toBe(false);
+          const expectedText =
+            kind === 'delayed shell' ? expect.stringContaining(result) : result;
+          expect(firstRequest[1].message).not.toContainEqual(
+            expect.objectContaining({ text: expectedText }),
+          );
           expect(secondRequest[1].message).toEqual(
             expect.arrayContaining([
               expect.objectContaining({
@@ -585,12 +610,14 @@ describe('Session', () => {
                   response: expect.objectContaining({ output: 'TOOL_RESULT' }),
                 }),
               }),
-              expect.objectContaining({ text: result }),
+              expect.objectContaining({ text: expectedText }),
             ]),
           );
           expect(
-            (secondRequest[1].message as Part[]).filter(
-              (part) => part.text === result,
+            (secondRequest[1].message as Part[]).filter((part) =>
+              kind === 'delayed shell'
+                ? part.text?.includes(result)
+                : part.text === result,
             ),
           ).toHaveLength(1);
         },
@@ -2714,50 +2741,6 @@ describe('Session', () => {
       ).toHaveBeenCalledExactlyOnceWith('worker-kept');
     });
 
-    it('preserves Todo Stop Guard lineage for a sent sub-session completion', async () => {
-      (
-        session as unknown as {
-          pendingPrompt: AbortController | null;
-        }
-      ).pendingPrompt = new AbortController();
-      vi.mocked(mockClient.extMethod).mockResolvedValueOnce({
-        sessionId: 'worker-related',
-      });
-      const spawn = vi.mocked(mockConfig.setSubSessionSpawner).mock
-        .calls[0]?.[0];
-      expect(spawn).toBeTypeOf('function');
-      await spawn?.({
-        prompt: 'finish the delegated work',
-        completion: 'sent',
-      });
-
-      await expect(
-        session.enqueueBackgroundNotification({
-          displayText: 'Worker completed.',
-          modelText: '<task-notification />',
-          taskId: 'worker-related',
-          status: 'completed',
-          kind: 'agent',
-        }),
-      ).resolves.toEqual({ accepted: true });
-
-      expect(
-        (
-          session as unknown as {
-            notificationQueue: Array<{
-              taskId: string;
-              continuesTodoStopGuardWorkChain: boolean;
-            }>;
-          }
-        ).notificationQueue,
-      ).toContainEqual(
-        expect.objectContaining({
-          taskId: 'worker-related',
-          continuesTodoStopGuardWorkChain: true,
-        }),
-      );
-    });
-
     it('forwards a target workspace and its YOLO requirement, surfacing the daemon refusal text', async () => {
       const spawn = vi.mocked(mockConfig.setSubSessionSpawner).mock
         .calls[0]?.[0];
@@ -3630,48 +3613,19 @@ describe('Session', () => {
       },
     );
 
-    it('links a follow-up completion by the task id the daemon reports', async () => {
-      (
-        session as unknown as {
-          pendingPrompt: AbortController | null;
-        }
-      ).pendingPrompt = new AbortController();
+    it('returns the task id the daemon reports for a follow-up', async () => {
       vi.mocked(mockClient.extMethod).mockResolvedValueOnce({
         sessionId: 'kid',
         taskId: 'kid:prompt-2',
       });
       const spawn = vi.mocked(mockConfig.setSubSessionSpawner).mock
         .calls[0]?.[0];
-      await spawn?.({
-        prompt: 'again',
-        completion: 'sent',
-        sessionId: 'kid',
-      });
+      await expect(
+        spawn?.({ prompt: 'again', completion: 'sent', sessionId: 'kid' }),
+      ).resolves.toMatchObject({ sessionId: 'kid', taskId: 'kid:prompt-2' });
       expect(mockClient.extMethod).toHaveBeenLastCalledWith(
         SERVE_CONTROL_EXT_METHODS.createSubSession,
         expect.objectContaining({ sessionId: 'kid' }),
-      );
-      await session.enqueueBackgroundNotification({
-        displayText: 'Sub-session completed.',
-        modelText: '<task-notification />',
-        taskId: 'kid:prompt-2',
-        status: 'completed',
-        kind: 'agent',
-      });
-      expect(
-        (
-          session as unknown as {
-            notificationQueue: Array<{
-              taskId: string;
-              continuesTodoStopGuardWorkChain: boolean;
-            }>;
-          }
-        ).notificationQueue,
-      ).toContainEqual(
-        expect.objectContaining({
-          taskId: 'kid:prompt-2',
-          continuesTodoStopGuardWorkChain: true,
-        }),
       );
     });
 

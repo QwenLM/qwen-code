@@ -41,6 +41,7 @@ describe('task-observability-messages catalog parity', () => {
       ['ZH_TW', realMessages.TASK_OBSERVABILITY_MESSAGES_ZH_TW],
       ['RU', realMessages.TASK_OBSERVABILITY_MESSAGES_RU],
       ['AR', realMessages.TASK_OBSERVABILITY_MESSAGES_AR],
+      ['JA', realMessages.TASK_OBSERVABILITY_MESSAGES_JA],
     ] as const;
 
     for (const [name, pack] of packs) {

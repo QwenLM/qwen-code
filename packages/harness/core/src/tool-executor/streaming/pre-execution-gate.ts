@@ -193,6 +193,14 @@ function decisionToPreExecutionOutcome(
       : { status: 'proceed' };
   }
 
+  if (classifierAbortedOf(decision)) {
+    return {
+      status: 'cancelled',
+      error: new Error('Classifier request aborted'),
+      toolDenialKind: 'cancelled',
+    };
+  }
+
   const reason = decision.reason ?? denialReasonOf(decision);
   const userFeedback = opts.userRejected
     ? decision.denialMessage?.trim() || undefined
@@ -228,6 +236,16 @@ function decisionToPreExecutionOutcome(
       : decisionReasonTypeOf(reason),
     decisionReason: message,
   };
+}
+
+function classifierAbortedOf(
+  decision: PermissionDecision<ToolPermissionReason>,
+): boolean {
+  const latest = decision.history.at(-1) ?? decision.toolCheck;
+  const extra = latest.extra as ToolPermissionExtra | undefined;
+  return (
+    decision.kind === 'deny' && extra?.autoClassifier?.outcome === 'aborted'
+  );
 }
 
 function denialReasonOf(
@@ -431,6 +449,7 @@ export function createToolPreExecutionGate(
         // emits. Reads config lazily so callers can wrap it in the telemetry
         // guard (telemetry must never break a decision).
         const makeCheckIdentity = () => ({
+          sessionId: toolUseContext?.sessionId,
           // task_id is the Agent Task/request-set identity, not the enclosing Session. Using
           // getSessionId() made every permission event from current clients fail the exact
           // session_id + task_id join used by Task-level observability.
@@ -687,8 +706,10 @@ export function createToolPreExecutionGate(
             ? config.permissionTelemetry.askMetrics.peek(request.callId)
             : undefined;
 
+        const classifierAborted = classifierAbortedOf(decision);
         if (
           decision.kind === 'deny' &&
+          !classifierAborted &&
           decision.decidedBy === 'ask' &&
           decision.settlement !== 'aborted' &&
           !askMetrics?.winnerParty
@@ -790,6 +811,7 @@ export function createToolPreExecutionGate(
         // outcome. Interrupted turns are cancellations, not denials.
         const permissionDeniedHookRetry =
           decision.kind === 'deny' &&
+          !classifierAborted &&
           decision.settlement !== 'aborted' &&
           !signal.aborted &&
           askMetrics?.winnerParty !== 'prompt' &&
@@ -809,13 +831,17 @@ export function createToolPreExecutionGate(
           // A refusal stays a denial even when the same action also aborts the
           // rest of the turn; only an abort that lands before any answer is a
           // cancellation.
-          aborted: signal.aborted && decision.settlement !== 'rejected',
+          aborted:
+            classifierAborted ||
+            decision.settlement === 'aborted' ||
+            (signal.aborted && decision.settlement !== 'rejected'),
           // Who answered is the one thing the component cannot say: a hook deny
           // reaches it as the same `rejected` a human No does. Each of the
           // host's racers records itself as the winner, so a rejection counts
           // as the user's only when the prompt won — one nobody can be
           // attributed to is not claimed as theirs.
           userRejected:
+            !classifierAborted &&
             decision.settlement === 'rejected' &&
             askMetrics?.winnerParty === 'prompt',
           modifiedArgs: settledInput ?? modifiedArgs,
@@ -969,6 +995,9 @@ function convertToolResultToCompletedToolCallImpl(
         callId: request.callId,
         responseParts: buildErrorResponsePart(request, {
           error: result.error.message,
+          ...(result.error.modelContent !== undefined && {
+            output: result.error.modelContent,
+          }),
         }),
         resultDisplay: resolveAgentResultDisplay(tool, result),
         error: new Error(result.error.message),

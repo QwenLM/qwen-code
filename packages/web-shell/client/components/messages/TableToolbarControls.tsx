@@ -309,11 +309,12 @@ export function TableHeaderSortLabel({
   const attachLabel = useCallback((node: HTMLElement | null) => {
     labelRef.current = node;
   }, []);
-  // react-markdown renders links through a component, so the parsed children
-  // never expose an `a` host tag. Decide from the committed DOM instead. The
-  // measurement is bound to the content it was taken from, so new content
-  // always starts on the span branch and no frame can nest interactive
-  // elements on a stale verdict.
+  // Text can mount as a button immediately. Rich headers may hide links
+  // behind Markdown components, so check their committed DOM on a span first.
+  const plainText =
+    typeof header.content === 'string' ||
+    (Array.isArray(header.content) &&
+      header.content.every((child) => typeof child === 'string'));
   const [measured, setMeasured] = useState<{
     content: ReactNode;
     interactive: boolean;
@@ -326,10 +327,13 @@ export function TableHeaderSortLabel({
     ? { textAlign: header.textAlign, flex: '1 1 auto' }
     : undefined;
   const sortable = header.text.trim().length > 0;
+  const inspect = sortable && !plainText;
+  const clearMeasurement = !inspect && measured !== null;
 
   useLayoutEffect(() => {
+    if (clearMeasurement) setMeasured(null);
     const label = labelRef.current;
-    if (!label || !sortable) return;
+    if (!label || !inspect) return;
     const found = label.querySelector(INTERACTIVE_DESCENDANT_SELECTOR) !== null;
     setMeasured((current) =>
       current !== null &&
@@ -338,7 +342,7 @@ export function TableHeaderSortLabel({
         ? current
         : { content: header.content, interactive: found },
     );
-  }, [header.content, sortable]);
+  }, [header.content, inspect, clearMeasurement]);
 
   if (!sortable) {
     return (
@@ -361,7 +365,7 @@ export function TableHeaderSortLabel({
     onSort();
   };
 
-  if (interactive !== false) {
+  if (!plainText && interactive !== false) {
     return (
       <span
         ref={attachLabel}

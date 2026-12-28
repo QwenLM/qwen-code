@@ -48,7 +48,7 @@ export interface WatchFleetTriageInput {
   prState?: string;
 }
 
-function normalizeLower(value: string | undefined): string {
+function normalizeLower(value: string | null | undefined): string {
   return value ? value.trim().toLowerCase() : '';
 }
 

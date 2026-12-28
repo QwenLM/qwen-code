@@ -20,6 +20,8 @@ const mockListModels = vi.fn();
 
 vi.mock('@qwen-code/core', () => ({
   getSupportedContextWindows: () => [],
+  isCustomProviderModel: (model: { source: string }) =>
+    model.source !== 'qoder',
   isDirectConnectionModel: (model: { source: string; connection?: unknown }) =>
     model.source === 'qoder' && model.connection !== undefined,
 }));
@@ -741,5 +743,57 @@ describe('buildSessionModelList', () => {
       isVl: true,
       maxInputTokens: 1_024_000,
     });
+  });
+
+  it('includes local Custom Provider models as source="user" without leaking credentials', async () => {
+    const config = makeConfig() as unknown as Parameters<
+      typeof buildSessionModelList
+    >[0];
+    const customModel = {
+      source: 'my-openai',
+      key: 'my-openai/gpt-5',
+      displayName: 'My GPT-5',
+      capabilities: {
+        tools: true,
+        vision: true,
+        reasoning: {
+          supported: true,
+          supportedEfforts: ['none', 'low', 'high'],
+        },
+        contextWindows: [{ tokens: 200_000 }],
+      },
+      limits: {
+        maxContextTokens: 200_000,
+      },
+      defaultModelConfig: {
+        context: { maxOutputTokens: 32_000 },
+      },
+      // Simulate accidental/extra credential-like properties that must never cross the wire.
+      apiKey: 'sk-custom-secret',
+      baseUrl: 'https://internal.local/v1',
+      headers: { Authorization: 'Bearer sk-custom-secret' },
+    } as unknown as QoderListedModel;
+    mockListModels.mockResolvedValueOnce([customModel]);
+
+    const list = await buildSessionModelList(config);
+
+    expect(list).toHaveLength(1);
+    expect(list[0]).toEqual(
+      expect.objectContaining({
+        value: 'my-openai/gpt-5',
+        modelId: 'my-openai/gpt-5',
+        displayName: 'My GPT-5',
+        source: 'user',
+        isEnabled: true,
+        isReasoning: true,
+        isVl: true,
+        efforts: ['low', 'high'],
+        supportsDisabled: true,
+        maxInputTokens: 200_000,
+        maxOutputTokens: 32_000,
+      }),
+    );
+    expect(JSON.stringify(list[0])).not.toContain('sk-custom-secret');
+    expect(JSON.stringify(list[0])).not.toContain('internal.local');
   });
 });

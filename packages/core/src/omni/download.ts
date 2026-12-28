@@ -143,6 +143,47 @@ function detectConfiguredProxy(
   }
 }
 
+export async function getMediaDownloadClient(detectProxy?: () => boolean) {
+  // Refuse outright on runtimes that cannot bind the connection. Bun accepts
+  // `dispatcher` and silently ignores it (its `fetch` is a native
+  // implementation, and it shims the `undici` module too, so neither the
+  // global nor undici's own `fetch` routes through the agent) — the request
+  // would resolve the name itself and connect wherever it landed, with the
+  // pinned lookup never called. Since this path uploads the fetched bytes to a
+  // third party, an unenforceable pin must be a refusal rather than a claim we
+  // cannot keep. The same runtime fact is merely a missed optimization for
+  // utils/apiPreconnect.ts, which skips non-Node runtimes for this reason.
+  const runtime = detectRuntime();
+  if (runtime !== 'node') {
+    throw new OmniDownloadError(
+      `URL media requires the Node runtime to verify the connection target ` +
+        `(refused for safety on ${runtime}): use a local file path instead of ` +
+        `a URL, or run under Node.`,
+    );
+  }
+
+  const undici = await loadUndici();
+
+  // Refuse outright behind a configured proxy, for the same reason as the
+  // Bun case above: the bare pinned Agent below dispatches DIRECTLY, so it
+  // would silently bypass the proxy config.ts installs process-wide (and any
+  // TLS-inspection policy riding on it) — while routing THROUGH the proxy
+  // would hand name resolution to the proxy's CONNECT handling, where the
+  // pinned `connect.lookup` never runs and the SSRF pin becomes
+  // unenforceable. Either way the promise cannot be kept, so refuse.
+  const proxied = detectProxy ? detectProxy() : detectConfiguredProxy(undici);
+  if (proxied) {
+    throw new OmniDownloadError(
+      `URL media fetching is not supported behind a proxy yet (refused): ` +
+        `the connection pinning that enforces SSRF protection cannot be ` +
+        `applied through a proxy. Download the file manually and use a ` +
+        `local path instead.`,
+    );
+  }
+
+  return undici;
+}
+
 /**
  * Stream a media URL into `downloads/<id>.part`.
  *
@@ -256,44 +297,7 @@ export async function downloadMediaUrl(params: {
     );
   }
 
-  // Refuse outright on runtimes that cannot bind the connection. Bun accepts
-  // `dispatcher` and silently ignores it (its `fetch` is a native
-  // implementation, and it shims the `undici` module too, so neither the
-  // global nor undici's own `fetch` routes through the agent) — the request
-  // would resolve the name itself and connect wherever it landed, with the
-  // pinned lookup never called. Since this path uploads the fetched bytes to a
-  // third party, an unenforceable pin must be a refusal rather than a claim we
-  // cannot keep. The same runtime fact is merely a missed optimization for
-  // utils/apiPreconnect.ts, which skips non-Node runtimes for this reason.
-  const runtime = detectRuntime();
-  if (runtime !== 'node') {
-    throw new OmniDownloadError(
-      `URL media requires the Node runtime to verify the connection target ` +
-        `(refused for safety on ${runtime}): use a local file path instead of ` +
-        `a URL, or run under Node.`,
-    );
-  }
-
-  const undici = await loadUndici();
-
-  // Refuse outright behind a configured proxy, for the same reason as the
-  // Bun case above: the bare pinned Agent below dispatches DIRECTLY, so it
-  // would silently bypass the proxy config.ts installs process-wide (and any
-  // TLS-inspection policy riding on it) — while routing THROUGH the proxy
-  // would hand name resolution to the proxy's CONNECT handling, where the
-  // pinned `connect.lookup` never runs and the SSRF pin becomes
-  // unenforceable. Either way the promise cannot be kept, so refuse.
-  const proxied = params.detectProxy
-    ? params.detectProxy()
-    : detectConfiguredProxy(undici);
-  if (proxied) {
-    throw new OmniDownloadError(
-      `URL media fetching is not supported behind a proxy yet (refused): ` +
-        `the connection pinning that enforces SSRF protection cannot be ` +
-        `applied through a proxy. Download the file manually and use a ` +
-        `local path instead.`,
-    );
-  }
+  const undici = await getMediaDownloadClient(params.detectProxy);
 
   // Local filesystem failures (ENOTDIR, EROFS, EACCES) must stay inside the
   // OmniDownloadError contract, and fs error text embeds the absolute

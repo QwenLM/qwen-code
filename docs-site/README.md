@@ -23,9 +23,10 @@ Prepare the public documentation content from the parent `docs` directory:
 npm run link
 ```
 
-This creates a `content` directory with copies of the public docs sections.
-Internal planning, design, and E2E notes remain outside the docs site content
-tree.
+Edit the source files in `docs/` at the repository root. The link command recreates `docs-site/content/` and excludes internal directories such as `docs/design/`.
+
+- The preview links to `docs/users/` and `docs/developers/`. You can edit files there without rerunning `npm run link`.
+- The preview copies `docs/index.md` and `docs/_meta.ts`. After editing either file, rerun `npm run link` from `docs-site/` to refresh the copies.
 
 ### Development
 

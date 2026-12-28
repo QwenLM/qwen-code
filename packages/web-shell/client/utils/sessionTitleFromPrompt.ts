@@ -1,5 +1,6 @@
 import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import { splitComposerTagContentByAnnotations } from './composerTag';
+import { parseReplyQuotesFromMessage } from './reply-quote';
 
 const MAX_PROMPT_TITLE_LENGTH = 40;
 const MIN_PROMPT_TITLE_LENGTH = 4;
@@ -96,21 +97,36 @@ export function titleFromPrompt(
     inputAnnotations,
   } = options;
 
-  let trimmed = text.trim();
+  const parsedQuotes = parseReplyQuotesFromMessage(text);
+  const effectiveText =
+    parsedQuotes.quotes.length > 0 ? parsedQuotes.body : text;
+  const effectiveAnnotations =
+    parsedQuotes.quotes.length > 0 && inputAnnotations?.length
+      ? inputAnnotations
+          .map((annotation) => ({
+            ...annotation,
+            start: annotation.start - parsedQuotes.bodyStartOffset,
+            end: annotation.end - parsedQuotes.bodyStartOffset,
+          }))
+          .filter(
+            (annotation) =>
+              annotation.start >= 0 &&
+              annotation.end <= parsedQuotes.body.length,
+          )
+      : inputAnnotations;
+
+  let trimmed = sourceText.trim();
   if (!trimmed) return undefined;
+  let strippedQuoteFence = false;
   if (stripQuoteFences) {
-    // Quote chips serialize the quoted fragment as a <quoted-message>…
-    // </quoted-message> pair at the front of the first prompt (optionally
-    // carrying attributes). The title is derived from the quoted text plus
-    // the typed question, so that leading pair drops out before whitespace
-    // normalization and the length cap; a literal mention of the tag later
-    // in the text is content, not a fence, and stays.
+    const before = trimmed.length;
     trimmed = trimmed
       .replace(
         /^<quoted-message\b[^>]*>\s*([\s\S]*?)\s*<\/quoted-message>\s*/,
         '$1 ',
       )
       .trim();
+    strippedQuoteFence = trimmed.length !== before;
   }
   if (foldC1Controls) {
     trimmed = trimmed.replace(C1_CONTROL_CHARS, ' ');
@@ -167,9 +183,20 @@ export function titleFromPrompt(
   if (!truncate && codePoints.length > maxTitleLength) return undefined;
   // `/verify-pr 15361` is already a title; `/review` alone is not.
   if (/^\/\S+$/.test(retained)) return undefined;
+  // Custom-tag check on one consistent (text, annotations) pair: after a
+  // stripped quote fence the original-text offsets no longer match the
+  // re-based text, so fall back to the untouched pair; otherwise check
+  // the quote-stripped body with its re-based annotations.
+  const tagCheckText = strippedQuoteFence ? text : sourceText;
+  const tagCheckAnnotations = strippedQuoteFence
+    ? inputAnnotations
+    : sourceAnnotations;
   if (
-    inputAnnotations?.length &&
-    splitComposerTagContentByAnnotations(text, inputAnnotations).some(
+    tagCheckAnnotations?.length &&
+    splitComposerTagContentByAnnotations(
+      tagCheckText,
+      tagCheckAnnotations,
+    ).some(
       (segment) =>
         segment.type === 'reference' &&
         !BUILTIN_COMPOSER_TAG_KINDS.has(segment.tag.kind),
