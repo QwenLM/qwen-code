@@ -3583,6 +3583,7 @@ function ManagedSessionsContent({
                   sessionActions(session, true)
                 }
                 onSessionsChange={setArchivedSummaries}
+                onFetchedSessions={recordGitPage}
                 onStatusChange={onArchivedSessionsStatusChange}
               />
             </ManagedSheetContext.Provider>

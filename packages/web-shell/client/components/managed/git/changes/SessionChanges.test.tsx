@@ -188,6 +188,20 @@ it('shows a generic error for malformed changes replies', async () => {
     { ...changes.data, snapshot: 'bad' },
     { ...changes.data, files: [{ path: 1, status: 'A' }] },
     { ...changes.data, files: [null] },
+    {
+      ...changes.data,
+      files: [
+        { path: 'dup', status: 'A' },
+        { path: 'dup', status: 'M' },
+      ],
+    },
+    {
+      ...changes.data,
+      files: [
+        { path: 'next', status: 'M' },
+        { path: 'renamed', oldPath: 'next', status: 'R' },
+      ],
+    },
   ];
   for (const [i, data] of badPayloads.entries()) {
     call.mockResolvedValueOnce({
@@ -233,6 +247,7 @@ it.each([
   { v: 1, patch: 'partial', truncated: true },
   { v: 1, patch: ' ' },
   { v: 1, patch: 'a\0b' },
+  { v: 1, patch: 'a\ud800b' },
 ])('refuses an invalid patch %j', async (data) => {
   const click = vi
     .spyOn(HTMLAnchorElement.prototype, 'click')
@@ -321,6 +336,27 @@ it('refuses an all-zero baseCommit from a direct caller', async () => {
   expect(host.querySelector('[role="alert"]')?.textContent).toContain(
     'Session changes unavailable',
   );
+});
+
+it('escapes zero-width and bidi mark characters in displayed paths', async () => {
+  call.mockResolvedValueOnce({
+    operation: 'changes',
+    data: {
+      ...result.data,
+      files: [
+        { path: 'a\u200fb', status: 'A' },
+        { path: 'b\u200bb', status: 'A' },
+      ],
+    },
+  });
+  await render();
+  const text = host.querySelector(
+    '[aria-label="Session changes"]',
+  )!.textContent!;
+  expect(text).not.toContain('a\u200fb');
+  expect(text).not.toContain('b\u200bb');
+  expect(text).toContain('a\\u200fb');
+  expect(text).toContain('b\\u200bb');
 });
 
 it('does not treat a 500 spoofing workspace_git_too_large as a size limit', async () => {

@@ -112,7 +112,10 @@ const baseTree: ManagedSessionWorktree = {
 } as ManagedSessionWorktree;
 
 it('keeps the Session changes panel and does not refetch status when unrelated tree metadata changes', async () => {
-  const { client, readWorkspaceGit } = await mount({}, baseTree);
+  const { client, readWorkspaceGit, inspectWorkspaceGit } = await mount(
+    {},
+    baseTree,
+  );
   const tab = [...portal.querySelectorAll('button')].find(
     (b) => b.textContent === 'Session changes',
   )!;
@@ -143,4 +146,5 @@ it('keeps the Session changes panel and does not refetch status when unrelated t
   });
   expect(portal.querySelector('[aria-label="Session changes"]')).not.toBeNull();
   expect(readWorkspaceGit.mock.calls.length).toBe(callsBefore);
+  expect(inspectWorkspaceGit).toHaveBeenCalledTimes(1);
 });
