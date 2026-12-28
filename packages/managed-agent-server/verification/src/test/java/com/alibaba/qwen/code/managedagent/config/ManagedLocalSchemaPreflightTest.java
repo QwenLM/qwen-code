@@ -21,6 +21,7 @@ import java.util.UUID;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.COMPATIBLE_NEXT;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.FOLLOWING_VERSION;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.NEXT_SQL;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.NEXT_VERSION;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.applyNewerWithFlywayOnly;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.history;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -77,19 +78,50 @@ class ManagedLocalSchemaPreflightTest {
     }
 
     @Test
+    void checksShippedChecksumsEvenWithCompatibleFutureHistory(@TempDir Path temp) throws Exception {
+        applyNewerWithFlywayOnly(source, temp, Map.of(COMPATIBLE_NEXT, NEXT_SQL));
+        assertThat(inspect()).isFalse();
+        new JdbcTemplate(source).update("UPDATE flyway_schema_history SET checksum = 42 WHERE version = '1'");
+        var before = history(source);
+        assertThat(inspect()).isTrue();
+        assertThat(history(source)).isEqualTo(before);
+        assertThat(output.toString(StandardCharsets.UTF_8).lines()).containsExactly(
+                "Migration checksum mismatch for migration version 1",
+                "QWEN_SCHEMA_BLOCKED:checksum:" + NEXT_VERSION + ":" + LATEST);
+    }
+
+    @Test
+    void blocksTheOnlyFutureMigrationWhenItFailed(@TempDir Path temp) throws Exception {
+        applyNewerWithFlywayOnly(source, temp, Map.of(COMPATIBLE_NEXT, NEXT_SQL));
+        new JdbcTemplate(source).update("UPDATE flyway_schema_history SET success = FALSE WHERE version = ?",
+                String.valueOf(NEXT_VERSION));
+        assertNewerBlocked(String.valueOf(NEXT_VERSION));
+    }
+
+    @Test
+    void reportsNormalizedSegmentedFutureVersion(@TempDir Path temp) throws Exception {
+        applyNewerWithFlywayOnly(source, temp, Map.of("V" + LATEST + "_1__add_turn_note.sql", NEXT_SQL));
+        assertNewerBlocked(LATEST + ".1");
+    }
+
+    @Test
     void permitsOnlyFullyCompatibleFutureHistory(@TempDir Path temp) throws Exception {
         applyNewerWithFlywayOnly(source, temp, Map.of(COMPATIBLE_NEXT, NEXT_SQL,
                 "V" + FOLLOWING_VERSION + "__compat_another.sql", "SELECT 1;"));
         assertThat(inspect()).isFalse();
         new JdbcTemplate(source).update("UPDATE flyway_schema_history SET description = 'private' WHERE version = ?",
                 String.valueOf(FOLLOWING_VERSION));
+        assertNewerBlocked(String.valueOf(FOLLOWING_VERSION));
+    }
+
+    private void assertNewerBlocked(String version) throws SQLException {
         var before = history(source);
         assertThat(inspect()).isTrue();
         assertThat(history(source)).isEqualTo(before);
         assertThat(output.toString(StandardCharsets.UTF_8).lines()).containsExactly(
-                "Database schema version " + FOLLOWING_VERSION + " is newer than or unsupported by this server"
+                "Database schema version " + version + " is newer than or unsupported by this server"
                         + " distribution (latest supported: " + LATEST + ")",
-                "QWEN_SCHEMA_BLOCKED:newer:" + FOLLOWING_VERSION + ":" + LATEST);
+                "QWEN_SCHEMA_BLOCKED:newer:" + version + ":" + LATEST);
     }
 
     @Test
@@ -104,6 +136,8 @@ class ManagedLocalSchemaPreflightTest {
         properties.setProperty("user", "user");
         properties.setProperty("password", "private");
         properties.setProperty("createDatabaseIfNotExist", "false");
+        properties.setProperty("connectTimeout", "5000");
+        properties.setProperty("socketTimeout", "5000");
         var connectionFailure = new SQLException("private");
         try (var driver = mockStatic(DriverManager.class)) {
             assertThat(ManagedLocalSchemaPreflight.blocked(env, err)).isFalse();
