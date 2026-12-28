@@ -67,6 +67,17 @@ class WorkspaceFileProcessTest {
     }
 
     @Test
+    void githubListChildUsesProvidedTimeout() {
+        var quick = HostCommandRunner.runGitHubList(List.of(nodePath(), "-e", "process.stdout.write('{}')"),
+                new byte[0], Duration.ofSeconds(5));
+        assertThat(quick.exitCode()).isZero();
+        long start = System.nanoTime();
+        assertThatThrownBy(() -> HostCommandRunner.runGitHubList(List.of(nodePath(), "-e", "setTimeout(() => {}, 5000)"),
+                new byte[0], Duration.ofMillis(300))).isInstanceOf(RuntimeBrokerException.class);
+        assertThat(Duration.ofNanos(System.nanoTime() - start).toMillis()).isLessThan(3_000L);
+    }
+
+    @Test
     void boundsLocalGitAndRejectsLegacyWorkers() throws Exception {
         Path entry = temp.resolve("git.mjs");
         var process = new WorkspaceFileProcess();
@@ -339,6 +350,38 @@ class WorkspaceFileProcessTest {
     }
 
     @Test
+    void previewRechecksItsOwnCapabilityBeforeDispatch() throws Exception {
+        String node = nodePath();
+        Path entry = temp.resolve("cli.js");
+        Files.createFile(temp.resolve("managed-workspace-github-identity.mjs"));
+        var process = new WorkspaceFileProcess();
+        var request = Map.<String, Object>of("github", Map.of("protocolVersion", 1, "operation", "preview"));
+        String script = """
+                if (process.argv.includes('--help')) {
+                  console.log(JSON.stringify({protocolVersion:1,capabilities:{workspaceGitHub:1,workspaceGitHubListIdentity:1}}));
+                } else {
+                  require('fs').readFileSync(0);
+                  console.log(JSON.stringify({protocolVersion:1,ok:true,result:{qwenVersion:'test',github:{protocolVersion:1,kind:'preview'}}}));
+                }
+                """;
+        Files.writeString(entry, script);
+        assertThat(process.supportsGitHubPreview(node, entry.toString())).isFalse();
+        Files.writeString(entry, script.replace("workspaceGitHub:1", "workspaceGitHubCiPreview:1"));
+        assertThat(process.supportsGitHubPreview(node, entry.toString())).isTrue();
+        assertThat(WorkspaceFileProcess.github(node, entry.toString(), request)).containsKey("github");
+        var list = Map.<String, Object>of("github", Map.of("protocolVersion", 1, "operation", "listVerified"));
+        assertThat(process.supportsGitHubListCache(node, entry.toString())).isFalse();
+        assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), list))
+                .isInstanceOf(RuntimeBrokerException.class);
+        Files.writeString(entry, script.replace("workspaceGitHub:1", "workspaceGitHubListCache:1"));
+        assertThat(process.supportsGitHubListCache(node, entry.toString())).isTrue();
+        assertThat(WorkspaceFileProcess.github(node, entry.toString(), list)).containsKey("github");
+        Files.writeString(entry, script);
+        assertThatThrownBy(() -> WorkspaceFileProcess.github(node, entry.toString(), request))
+                .isInstanceOf(RuntimeBrokerException.class);
+    }
+
+    @Test
     void conflictingGitCapabilitiesDoNotAuthorizeDispatch() {
         String help = """
                 {"protocolVersion":1,"capabilities":{"workspaceGit":0,"workspaceGit":1}}
@@ -450,6 +493,7 @@ class WorkspaceFileProcessTest {
     }
 
     @Test
+
     void listIdentityMapsRunnerFailureToLocalWorkspaceGithubUnavailable() throws Exception {
         String node = nodePath();
         Path entry = temp.resolve("cli.js");
@@ -474,6 +518,50 @@ class WorkspaceFileProcessTest {
                         assertThat(error.getStatusCode()).isEqualTo(409);
                         assertThat(error.isRetryable()).isFalse();
                     });
+        }
+    }
+
+    @Test
+    void onlyPreviewInheritsTokenModeNetworkSettingsAndNeitherInheritsCredentials() throws Exception {
+        var child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-cp", System.getProperty("java.class.path"), EnvironmentProbe.class.getName(), nodePath());
+        child.environment().keySet().removeIf(key -> !"PATH".equalsIgnoreCase(key)
+                && !"HOME".equalsIgnoreCase(key) && !"SystemRoot".equalsIgnoreCase(key));
+        for (String key : EnvironmentProbe.NETWORK) {
+            child.environment().put(key, "synthetic-" + key);
+        }
+        for (String key : EnvironmentProbe.EXCLUDED) {
+            child.environment().put(key, "synthetic");
+        }
+        var process = child.inheritIO().start();
+        assertThat(process.waitFor()).isZero();
+    }
+
+    public static class EnvironmentProbe {
+        static final List<String> NETWORK = java.io.File.separatorChar == '\\'
+                ? List.of("Ssl_Cert_File", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH",
+                        "HTTP_PROXY", "Https_Proxy", "NO_PROXY")
+                : List.of("SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH",
+                        "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy");
+        static final List<String> EXCLUDED = List.of("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_HOST",
+                "GH_CONFIG_DIR", "ALL_PROXY", "GIT_CONFIG_GLOBAL", "UNRELATED");
+
+        public static void main(String[] args) {
+            var command = List.of(args[0], "-p", "JSON.stringify(process.env)");
+            var preview = HostCommandRunner.runGitHubPreview(command, new byte[0]);
+            var identity = HostCommandRunner.runGitIdentity(command, new byte[0]);
+            assertThat(preview.exitCode()).isZero();
+            assertThat(identity.exitCode()).isZero();
+            var remote = JsonCodec.parseObject(preview.stdout(), "preview");
+            var local = JsonCodec.parseObject(identity.stdout(), "identity");
+            for (String key : NETWORK) {
+                assertThat(remote.get(key)).as(key).isEqualTo(System.getenv(key));
+                assertThat(local).doesNotContainKey(key);
+            }
+            for (String key : EXCLUDED) {
+                assertThat(remote).doesNotContainKey(key);
+                assertThat(local).doesNotContainKey(key);
+            }
         }
     }
 

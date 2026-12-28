@@ -3,7 +3,11 @@ package com.alibaba.qwen.code.managedagent.api;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitInspector;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.http.CacheControl;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -14,19 +18,35 @@ import java.util.Map;
 
 @RestController
 public class ManagedWorkspaceGitController {
+    private static final int INSPECT_LIMIT = 2 * 1024 * 1024;
     private final WorkspaceFileStore files;
+    private final WorkspaceGitInspector inspector;
+    private final ObjectMapper objectMapper;
 
-    public ManagedWorkspaceGitController(WorkspaceFileStore files) {
+    public ManagedWorkspaceGitController(WorkspaceFileStore files, WorkspaceGitInspector inspector, ObjectMapper objectMapper) {
         this.files = files;
+        this.inspector = inspector;
+        this.objectMapper = objectMapper;
     }
 
     @PostMapping("/api/agent/web-shell/v1/workspaces/git/inspect")
-    public ResponseEntity<Map<String, Object>> inspect(TenantContext tenant, @RequestBody Map<String, Object> request) {
+    public ResponseEntity<byte[]> inspect(TenantContext tenant, @RequestBody Map<String, Object> request) {
         String actor = tenant.requireActorId();
         if (request == null) {
             throw new ManagedAgentException(400, "invalid_request", "Invalid Git request.");
         }
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(files.inspect(tenant.tenantId(), actor, request));
+        Map<String, Object> result = inspector.inspect(tenant.tenantId(), actor, request);
+        byte[] body;
+        try {
+            body = objectMapper.writeValueAsBytes(result);
+        } catch (JsonProcessingException failure) {
+            throw new ManagedAgentException(503, "workspace_git_unavailable", "Session changes are unavailable.");
+        }
+        if (body.length > INSPECT_LIMIT) {
+            throw new ManagedAgentException(409, "workspace_git_too_large", "Session changes cannot be inspected.");
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .contentType(MediaType.APPLICATION_JSON).body(body);
     }
 
     @PostMapping("/api/agent/web-shell/v1/workspaces/git/read")
