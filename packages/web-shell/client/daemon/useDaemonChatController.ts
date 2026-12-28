@@ -5,6 +5,7 @@ import type {
   ChatStatusFacts,
   PendingApproval,
   PendingQuestion,
+  PlanApprovalSelection,
   SessionChatController,
 } from '../chat-core/contract.js';
 import type {
@@ -72,6 +73,7 @@ export interface DaemonChatControllerFromStateOptions {
   readonly submitPermission?: (
     requestId: string,
     optionId: string,
+    planSelection?: PlanApprovalSelection,
   ) => Promise<Admission>;
 }
 
@@ -321,12 +323,16 @@ function useDaemonChatControllerCore({
             return 'unknown';
           }
         },
-        async submitPermission(requestId, optionId) {
+        async submitPermission(requestId, optionId, planSelection) {
           answeredRef.current.add(requestId);
           try {
             const override = submitPermissionOverrideRef.current;
             if (override) {
-              const admission = await override(requestId, optionId);
+              const admission = await override(
+                requestId,
+                optionId,
+                planSelection,
+              );
               if (admission !== 'accepted') {
                 answeredRef.current.delete(requestId);
               }
@@ -355,6 +361,21 @@ function useDaemonChatControllerCore({
               ? await actionsRef.current.respondToPermission(requestId, {
                   outcome: { outcome: 'selected', optionId },
                   expectedPlanExecutionMode: planMode,
+                  ...(planSelection?.planExecutionMode &&
+                  planSelection.planExecutionMode !== planMode
+                    ? { planExecutionMode: planSelection.planExecutionMode }
+                    : {}),
+                  ...(optionId === 'execute_in_sub_session' &&
+                  planSelection?.subSessionModel
+                    ? { subSessionModel: planSelection.subSessionModel }
+                    : {}),
+                  ...(optionId === 'execute_in_sub_session' &&
+                  planSelection?.subSessionReasoningEffort !== undefined
+                    ? {
+                        subSessionReasoningEffort:
+                          planSelection.subSessionReasoningEffort,
+                      }
+                    : {}),
                 })
               : await actionsRef.current.submitPermission(requestId, optionId);
             if (!applied) answeredRef.current.delete(requestId);

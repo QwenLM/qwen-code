@@ -81,14 +81,14 @@ describe('standalone-update proxy environment support', () => {
   });
 
   it('omits dispatcher when no proxy environment variables are set', async () => {
-    mockFetch.mockResolvedValue(new Response('', { status: 404 }));
+    mockFetch.mockImplementation(async () => new Response('', { status: 404 }));
 
     await expect(
       performStandaloneUpdate(standaloneDir, '0.31.1'),
     ).rejects.toThrow('HTTP 404');
 
     expect(createdAgents).toHaveLength(0);
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
     const [, init] = mockFetch.mock.calls[0] as [
       string,
       Record<string, unknown>,
@@ -99,7 +99,7 @@ describe('standalone-update proxy environment support', () => {
   it('routes downloads through a normalized EnvHttpProxyAgent when HTTPS_PROXY and NO_PROXY are set', async () => {
     vi.stubEnv('HTTPS_PROXY', '127.0.0.1:7890');
     vi.stubEnv('NO_PROXY', 'localhost,127.0.0.1');
-    mockFetch.mockResolvedValue(new Response('', { status: 503 }));
+    mockFetch.mockImplementation(async () => new Response('', { status: 503 }));
 
     await expect(
       performStandaloneUpdate(standaloneDir, '0.31.1'),
@@ -117,18 +117,15 @@ describe('standalone-update proxy environment support', () => {
       headersTimeout: 0,
       bodyTimeout: 0,
     });
-    expect(mockFetch).toHaveBeenCalledTimes(2);
-    expect(mockFetch.mock.calls[0]?.[1]).toMatchObject({
-      dispatcher: createdAgents[0],
-    });
-    expect(mockFetch.mock.calls[1]?.[1]).toMatchObject({
-      dispatcher: createdAgents[0],
-    });
+    expect(mockFetch).toHaveBeenCalledTimes(4);
+    for (const [, init] of mockFetch.mock.calls) {
+      expect(init).toMatchObject({ dispatcher: createdAgents[0] });
+    }
   });
 
   it('falls back to HTTP_PROXY for HTTPS requests and closes the previous dispatcher on env change', async () => {
     vi.stubEnv('HTTP_PROXY', 'http://proxy-a.local:8080');
-    mockFetch.mockResolvedValue(new Response('', { status: 502 }));
+    mockFetch.mockImplementation(async () => new Response('', { status: 502 }));
 
     await expect(
       performStandaloneUpdate(standaloneDir, '0.31.1'),
@@ -170,14 +167,14 @@ describe('standalone-update proxy environment support', () => {
   it('downloads directly when NO_PROXY excludes the target, even for a SOCKS proxy', async () => {
     vi.stubEnv('HTTPS_PROXY', 'socks5://127.0.0.1:1080');
     vi.stubEnv('NO_PROXY', '*');
-    mockFetch.mockResolvedValue(new Response('', { status: 404 }));
+    mockFetch.mockImplementation(async () => new Response('', { status: 404 }));
 
     await expect(
       performStandaloneUpdate(standaloneDir, '0.31.1'),
     ).rejects.toThrow('HTTP 404');
 
     expect(createdAgents).toHaveLength(0);
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
     const [, init] = mockFetch.mock.calls[0] as [
       string,
       Record<string, unknown>,
@@ -188,7 +185,7 @@ describe('standalone-update proxy environment support', () => {
   it('ignores an unused SOCKS HTTP_PROXY when a valid HTTPS_PROXY is set', async () => {
     vi.stubEnv('HTTP_PROXY', 'socks5://127.0.0.1:1080');
     vi.stubEnv('HTTPS_PROXY', 'http://127.0.0.1:3128');
-    mockFetch.mockResolvedValue(new Response('', { status: 404 }));
+    mockFetch.mockImplementation(async () => new Response('', { status: 404 }));
 
     await expect(
       performStandaloneUpdate(standaloneDir, '0.31.1'),
@@ -211,7 +208,7 @@ describe('standalone-update proxy environment support', () => {
   it('closes the previous dispatcher when only NO_PROXY changes', async () => {
     vi.stubEnv('HTTPS_PROXY', '127.0.0.1:7890');
     vi.stubEnv('NO_PROXY', 'localhost');
-    mockFetch.mockResolvedValue(new Response('', { status: 503 }));
+    mockFetch.mockImplementation(async () => new Response('', { status: 503 }));
 
     await expect(
       performStandaloneUpdate(standaloneDir, '0.31.1'),
@@ -234,14 +231,14 @@ describe('standalone-update proxy environment support', () => {
   it('downloads directly when EnvHttpProxyAgent is unavailable', async () => {
     vi.stubEnv('HTTPS_PROXY', '127.0.0.1:7890');
     undiciShape.hasEnvHttpProxyAgent = false;
-    mockFetch.mockResolvedValue(new Response('', { status: 404 }));
+    mockFetch.mockImplementation(async () => new Response('', { status: 404 }));
 
     await expect(
       performStandaloneUpdate(standaloneDir, '0.31.1'),
     ).rejects.toThrow('HTTP 404');
 
     expect(createdAgents).toHaveLength(0);
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
     const [, init] = mockFetch.mock.calls[0] as [
       string,
       Record<string, unknown>,
