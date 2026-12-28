@@ -734,3 +734,101 @@ it('keeps selection on a shallow provider copy and republishes when the discover
   );
   expect(sidebarTarget).toEqual({ workspaceId: 'ws-a', cwdRelative: '.' });
 });
+
+it('does not loop when the caller constructs a fresh provider object on every render', async () => {
+  const baseP = makeDiscoveryProvider(
+    'inline-provider',
+    vi.fn().mockResolvedValue({ gitInspect: false }),
+  );
+  const { root } = setup();
+  let renders = 0;
+  let sidebarTarget: { workspaceId: string; cwdRelative: string } | undefined;
+  function InlineHost() {
+    renders++;
+    const inlineProvider = {
+      ...baseP,
+      gitDiscovery: baseP.gitDiscovery,
+    } as ManagedAgentProvider;
+    const git = useManagedGitDialog({
+      provider: inlineProvider,
+      interactive: true,
+    });
+    sidebarTarget = git.gitWorkspace;
+    return (
+      <WorkspaceBindingCreator
+        provider={inlineProvider}
+        clientId="client"
+        onCreated={vi.fn()}
+        onGitSelection={git.onGitSelection}
+      />
+    );
+  }
+  await act(async () =>
+    root.render(
+      <I18nProvider language="en">
+        <InlineHost />
+      </I18nProvider>,
+    ),
+  );
+  await act(async () => {
+    await new Promise((done) => setTimeout(done, 100));
+  });
+  expect(renders).toBeLessThan(12);
+  expect(sidebarTarget).toEqual({ workspaceId: 'ws-a', cwdRelative: '.' });
+});
+
+it('does not show provider A failed-restore Discard on provider B first layout or delete B record', async () => {
+  const keyA = 'qwen-managed-workspace-create:prov-a';
+  sessionStorage.setItem(
+    keyA,
+    JSON.stringify({ storage: 'indexeddb', pendingId: 'p-a-fail' }),
+  );
+  const keyB = 'qwen-managed-workspace-create:keycheck-b';
+  const recB = {
+    agentId: 'agent',
+    workspaceId: 'ws-a',
+    cwdRelative: 'dir-b',
+    input: [{ type: 'text', text: 'b' }],
+    clientId: 'client',
+    idempotencyKey: 'idem-kc-b',
+  };
+  sessionStorage.setItem(keyB, JSON.stringify(recB));
+  const db = createFakeIndexedDB({ failRequests: true });
+  vi.stubGlobal('indexedDB', db.factory);
+  const providerA = makeDiscoveryProvider('prov-a', vi.fn());
+  const providerB = makeDiscoveryProvider('keycheck-b', vi.fn());
+  const { root, container } = setup();
+  const sawDiscard: boolean[] = [];
+  function Probe({ p }: { p: ManagedAgentProvider }) {
+    useLayoutEffect(() => {
+      if (p.storageKey !== 'keycheck-b') return;
+      const discard = [...container.querySelectorAll('button')].find((b) =>
+        /discard/i.test(b.textContent || ''),
+      );
+      sawDiscard.push(Boolean(discard));
+      discard?.click();
+    }, [p]);
+    return (
+      <WorkspaceBindingCreator
+        provider={p}
+        clientId="client"
+        onCreated={vi.fn()}
+      />
+    );
+  }
+  const view = (p: ManagedAgentProvider) => (
+    <I18nProvider language="en">
+      <Probe p={p} />
+    </I18nProvider>
+  );
+  await act(async () => root.render(view(providerA)));
+  await vi.waitFor(() =>
+    expect(container.querySelector('[role=alert]')).not.toBeNull(),
+  );
+  await act(async () => root.render(view(providerB)));
+  await act(async () => {
+    await new Promise((done) => setTimeout(done, 20));
+  });
+  expect(sawDiscard).toEqual([false]);
+  expect(JSON.parse(sessionStorage.getItem(keyB) || 'null')).toEqual(recB);
+});
