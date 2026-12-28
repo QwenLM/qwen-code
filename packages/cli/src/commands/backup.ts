@@ -27,6 +27,7 @@ import { assertManagedLocalH2PathShape } from '@qwen-code/serve/managed-local-st
 import { openNoFollowRegularFileForRead } from '@qwen-code/serve/no-follow-open.js';
 import { resolvePersistedHistoryRuntimeBaseDir } from '@qwen-code/serve/session-runtime-base-dir.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
+import { diagnoseBackup } from './backup-doctor.js';
 import { restoreBackup, restoreAdvice } from './backup-restore.js';
 import { commandMetadata } from './command-metadata.js';
 
@@ -253,6 +254,7 @@ type Options = {
       managedDataDir?: string;
     }
   | { action: 'list'; from: string }
+  | { action: 'doctor'; from: string; restoreParent?: string }
   | {
       action: 'restore';
       from: string;
@@ -454,6 +456,15 @@ async function run(options: Options) {
         };
         break;
       }
+      case 'doctor':
+        step = 'check backup integrity';
+        result = await diagnoseBackup(
+          service,
+          oss ? undefined : path.join(target, 'qwen-code', repositoryId),
+          options.restoreParent,
+        );
+        if (!result.ok) process.exitCode = 1;
+        break;
       case 'list':
         step = 'list snapshots';
         result = await service.list((id) => {
@@ -574,6 +585,18 @@ export const backupCommand: CommandModule = {
         'List authenticated snapshots',
         (y) => common(y).option('from', location),
         (argv) => run({ ...argv, action: 'list' }),
+      )
+      .command(
+        'doctor',
+        'Verify visible snapshots read-only, not application restart',
+        (y) =>
+          common(y).option('from', location).option('restore-parent', {
+            type: 'string',
+            requiresArg: true,
+            describe:
+              'Check this absolute directory for restore staging hints (Linux only)',
+          }),
+        (argv) => run({ ...argv, action: 'doctor' }),
       )
       .command(
         'restore <id>',

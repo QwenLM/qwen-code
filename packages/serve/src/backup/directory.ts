@@ -325,6 +325,7 @@ export class DirectoryBackupStorage {
   async list(
     prefix: string,
     cursor?: string,
+    candidatesOnly = false,
   ): Promise<{ keys: string[]; nextCursor?: string }> {
     if (
       prefix !== 'snapshots/' ||
@@ -339,9 +340,11 @@ export class DirectoryBackupStorage {
       )
       .sort();
     const page = keys.slice(0, pageSize);
-    for (const key of page) {
-      if (!(await regularFile(path.join(this.root, key))))
-        throw new Error('Snapshot disappeared');
+    if (!candidatesOnly) {
+      for (const key of page) {
+        if (!(await regularFile(path.join(this.root, key))))
+          throw new Error('Snapshot disappeared');
+      }
     }
     return keys.length > pageSize
       ? { keys: page, nextCursor: page[pageSize - 1] }

@@ -13,6 +13,7 @@ export interface BackupStorage {
   list(
     prefix: string,
     cursor?: string,
+    candidatesOnly?: boolean,
   ): Promise<{
     keys: string[];
     nextCursor?: string;

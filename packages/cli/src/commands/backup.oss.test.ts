@@ -131,6 +131,37 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     return objects;
   }
 
+  it('checks OSS with GET only and redacts a failed listing', async () => {
+    mockOss();
+    await run('init', '--to', uri, ...flags());
+    await run('create', '--to', uri, ...flags());
+    const doctor = () => run('doctor', '--from', uri, ...flags());
+    const transport = vi.mocked(fetch);
+    transport.mockClear();
+    expect(await doctor()).toMatchObject({
+      ok: true,
+      verified: 1,
+      publication: 'unsupported-oss',
+    });
+    for (const [, init] of transport.mock.calls)
+      expect(init?.method ?? 'GET').toBe('GET');
+    const original = transport.getMockImplementation()!;
+    transport.mockImplementation((input, init) => {
+      if (String(input).includes('list-type'))
+        throw new Error(sts.securityToken);
+      return original(input, init);
+    });
+    const previous = process.exitCode;
+    try {
+      const result = await doctor();
+      expect(result).toMatchObject({ ok: false, integrity: 'incomplete' });
+      expect(JSON.stringify(result)).not.toContain(sts.securityToken);
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = previous;
+    }
+  });
+
   it('rejects bucket-root or trailing-slash OSS targets with a prefix remedy', async () => {
     for (const bad of [
       'oss://demo-bucket',
