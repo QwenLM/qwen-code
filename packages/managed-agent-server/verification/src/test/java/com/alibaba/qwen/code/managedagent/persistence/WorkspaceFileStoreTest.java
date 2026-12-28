@@ -187,6 +187,43 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
     }
 
     @Test
+    void discoveryOmitsInspectWhenBaseCommitIsNotAnObjectId() throws Exception {
+        var local = org.mockito.Mockito.mock(WorkspaceFileProcess.class);
+        files.configureLocalFiles(local);
+        session("base-oid");
+        var store = VerificationFixtures.configure(new JdbcSessionWorktreeStore(jdbc, registry, guard));
+        var location = store.source("tenant", "actor", new WorkspaceSelection(workspace, "src"));
+        var binding = location.resolved().binding();
+        Path repo = location.root().resolve("src");
+        SessionWorktreeStoreTest.git(repo, "init", "-b", "main");
+        SessionWorktreeStoreTest.git(repo, "commit", "--allow-empty", "-m", "base");
+        String id = UUID.randomUUID().toString().replace("-", "");
+        String cwd = SessionWorktreeGit.CONTAINER + "/" + id;
+        try (var git = new SessionWorktreeGit(new ChildWorktreeGit("git", java.time.Duration.ofSeconds(10)))) {
+            var source = git.source(location.root(), "src", null);
+            var plan = new Plan("tenant", workspace, binding.getWorkspaceGeneration(), binding.getStorageId(), "src",
+                    binding.getContextConfigRef(), binding.getContextRevision(), location.root().toString(),
+                    SessionWorktreeGit.identity(location.root()), source.repositoryRelative(), source.offset(),
+                    source.commonDirectory(), source.commonIdentity(), null, "0".repeat(40), id, cwd, cwd, "worktree-managed-" + id);
+            Files.createDirectories(Path.of(location.root().toString()).resolve(cwd));
+            jdbc.update("UPDATE ma_session SET cwd_relative = ? WHERE session_id = 'base-oid'", cwd);
+            new org.springframework.transaction.support.TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()))
+                    .executeWithoutResult(status -> store.admit("tenant", "actor", "base-oid", plan, location.resolved()));
+            var claim = store.claim(store.due().getFirst(), "owner", 120000);
+            assertThat(store.complete(claim, "owner", "READY", "{}", null)).isTrue();
+        }
+        var wtFiles = org.mockito.Mockito.mock(WorktreeFiles.class);
+        when(wtFiles.verify(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any())).thenReturn("ok");
+        when(wtFiles.currentBranch("ok")).thenReturn("main");
+        files.configureWorktreeFiles(wtFiles);
+        when(local.gitSupport(anyString(), anyString())).thenReturn(WorkspaceFileProcess.GitSupport.READ_AND_INSPECT);
+        var data = (Map<?, ?>) files.git("tenant", "actor", new WorkspaceFileStore.Locator("base-oid", null, null),
+                Map.of("operation", "capabilities")).get("data");
+        assertThat(data.get("gitRead")).isEqualTo(true);
+        assertThat(data.get("gitInspect")).isEqualTo(false);
+    }
+
+    @Test
     void inspectRejectsWorkspaceReaderWithoutWorkerDispatch() {
         var local = org.mockito.Mockito.mock(WorkspaceFileProcess.class);
         files.configureLocalFiles(local);
