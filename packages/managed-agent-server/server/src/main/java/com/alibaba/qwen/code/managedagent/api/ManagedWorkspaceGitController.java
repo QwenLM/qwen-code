@@ -19,6 +19,9 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -67,7 +70,11 @@ public class ManagedWorkspaceGitController {
             if (bytes.length > LIMIT) {
                 throw WorkspaceGitHttp.invalid();
             }
-            request = JSON.readValue(bytes, new TypeReference<>() { });
+            String text = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes)).toString();
+            request = JSON.readValue(text.startsWith("\uFEFF") ? text.substring(1) : text, new TypeReference<>() { });
         } catch (IOException error) {
             throw WorkspaceGitHttp.invalid();
         }

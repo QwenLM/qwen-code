@@ -14,6 +14,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,6 +27,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -230,8 +232,8 @@ class ManagedWorkspaceGitControllerTest {
         verifyNoInteractions(files, inspector);
     }
 
-    private ResultActions command(MockMvc disabled, String route, String json) throws Exception {
-        disabled.perform(post(BASE + route).requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
+    private ResultActions command(MockMvc noExecutor, String route, String json) throws Exception {
+        noExecutor.perform(post(BASE + route).requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
                 .contentType(MediaType.APPLICATION_JSON).content(json))
                 .andExpect(status().isConflict()).andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.error.code").value("workspace_git_unsupported"));
@@ -275,7 +277,7 @@ class ManagedWorkspaceGitControllerTest {
     }
 
     @Test
-    void acceptsRealWorkerShapesAndBoundsResults() throws Exception {
+    void acceptsCommandHandlerEnvelopesAndBoundsResults() throws Exception {
         Map<String, Object> refsData = mapper.readValue("""
                 {"v":1,"target":"%s","head":"%s","refsVersion":"%s",
                  "branches":[{"name":"main","oid":"%s","current":true,"occupied":false},
@@ -324,6 +326,36 @@ class ManagedWorkspaceGitControllerTest {
         var copy = new LinkedHashMap<>(data);
         copy.put(key, value);
         return copy;
+    }
+
+    @Test
+    void rejectsNonUtf8BodiesBeforeDispatchAndAcceptsUtf8Bom() throws Exception {
+        when(commands.handle(eq("t"), eq("a"), anyMap()))
+                .thenReturn(Map.of("operation", "stage", "data", Map.of("v", 1, "head", HEAD)));
+        byte[] stage = STAGE.getBytes(StandardCharsets.UTF_8);
+        byte[] malformed = concat("{\"operation\":\"preview\",\"sessionId\":\"s".getBytes(StandardCharsets.UTF_8),
+                new byte[] {(byte) 0xFF}, "\"}".getBytes(StandardCharsets.UTF_8));
+        for (byte[] body : List.of(concat(new byte[] {(byte) 0xFF, (byte) 0xFE}, STAGE.getBytes(StandardCharsets.UTF_16LE)),
+                concat(new byte[] {(byte) 0xFE, (byte) 0xFF}, STAGE.getBytes(StandardCharsets.UTF_16BE)), malformed)) {
+            mvc.perform(post(BASE + "mutate").requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
+                    .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.code").value("invalid_request"));
+        }
+        mvc.perform(post(BASE + "mutate").requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(concat(new byte[] {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF}, stage)))
+                .andExpect(status().isOk());
+        verify(commands, times(1)).handle(eq("t"), eq("a"), anyMap());
+        verifyNoInteractions(files, inspector);
+    }
+
+    private static byte[] concat(byte[]... arrays) {
+        var out = new ByteArrayOutputStream();
+        for (byte[] part : arrays) {
+            out.write(part, 0, part.length);
+        }
+        return out.toByteArray();
     }
 
     @Test
