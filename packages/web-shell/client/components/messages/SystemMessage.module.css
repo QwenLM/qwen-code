@@ -320,7 +320,10 @@
   background: color-mix(in srgb, var(--border) 72%, transparent);
 }
 
-.timelineDividerPending {
+/* Dim the hairlines only — an opacity on the divider itself drops the pending
+   label under WCAG AA contrast on the light theme. */
+.timelineDividerPending::before,
+.timelineDividerPending::after {
   opacity: 0.78;
 }
 
