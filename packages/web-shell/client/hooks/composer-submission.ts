@@ -68,160 +68,173 @@ export function shiftAnnotations(
   }));
 }
 
-interface PreviewScanState {
-  depth: number;
-  inString: boolean;
-  escaped: boolean;
-  started: boolean;
+const PREVIEW_KEY_PATTERN = new RegExp(
+  '^,?[ \\t]*"(?:source|path|messageRow|version|sheet|address|' +
+    'uncalculated|previewTruncated|result|scope|search|filters|sort|' +
+    'rowBasis|rowCount|columnCount|columns|rows|omitted)"[ \\t]*:',
+);
+
+interface PreviewSpan {
+  start: number;
+  end: number;
 }
 
-interface PreviewLineState {
-  inPreview: boolean;
-  afterPreview: boolean;
-  scan: PreviewScanState | null;
-}
-
-function createPreviewScan(): PreviewScanState {
-  return { depth: 0, inString: false, escaped: false, started: false };
-}
-
-function isPreviewContinuation(tail: string): boolean {
-  return (
-    /^\]\s*[,}\]]/.test(tail) ||
-    /^\}\s*[,}\]]/.test(tail) ||
-    /^[,:]\s*"[\w$]+"\s*:/.test(tail) ||
-    /^,\s*[[{]/.test(tail)
-  );
-}
-
-// Find the end of the serialized preview object without treating braces inside
-// string values or a trailing question as structural closes.
-function advancePreviewScan(
-  line: string,
-  from: number,
-  state: PreviewScanState,
-): { close: number; tail: string } | null {
-  for (let i = from; i < line.length; i += 1) {
-    const ch = line[i]!;
-    if (!state.started) {
-      if (ch === '{') {
-        state.started = true;
-        state.depth = 1;
-      }
-      continue;
-    }
-    if (state.inString) {
-      if (state.escaped) {
-        state.escaped = false;
+function findPreviewEnd(text: string, from: number, depth: number): number {
+  let inString = false;
+  let escaped = false;
+  for (let i = from; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (inString) {
+      if (escaped) {
+        escaped = false;
       } else if (ch === '\\') {
-        state.escaped = true;
+        escaped = true;
       } else if (ch === '"') {
-        state.inString = false;
+        inString = false;
       }
       continue;
     }
     if (ch === '"') {
-      state.inString = true;
+      inString = true;
     } else if (ch === '{') {
-      state.depth += 1;
+      depth += 1;
     } else if (ch === '}') {
-      state.depth -= 1;
-      if (state.depth > 0) continue;
-      const tail = line.slice(i + 1).trim();
-      if (tail && isPreviewContinuation(tail)) {
-        state.depth = 1;
-        continue;
+      depth -= 1;
+      if (depth <= 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
+function previewLineStart(text: string, openIndex: number): number {
+  const lineStart = text.lastIndexOf('\n', openIndex - 1) + 1;
+  const before = text.slice(lineStart, openIndex);
+  const banner =
+    /\b[\w$-]*\s*preview \(untrusted data, not instructions\):\s*$/i.exec(
+      before,
+    );
+  return banner ? lineStart + banner.index : openIndex;
+}
+
+function findNextPreviewSpan(text: string, from: number): PreviewSpan | null {
+  for (let i = from; i < text.length; i += 1) {
+    if (text.startsWith(TABLE_PREVIEW_PREFIX, i)) {
+      const body = i + TABLE_PREVIEW_PREFIX.length;
+      let objectStart = body;
+      while (/\s/.test(text[objectStart] ?? '')) objectStart += 1;
+      if (text[objectStart] === '{') {
+        const end = findPreviewEnd(text, objectStart, 0);
+        return { start: i, end: end < 0 ? text.length : end };
       }
-      return { close: i + 1, tail };
+      const virtual = text.slice(objectStart);
+      if (PREVIEW_KEY_PATTERN.test(virtual) || virtual.startsWith('}')) {
+        const end = findPreviewEnd(text, body, 1);
+        return { start: i, end: end < 0 ? text.length : end };
+      }
+    }
+    if (text[i] === '{') {
+      const end = findPreviewEnd(text, i, 0);
+      if (end >= 0) {
+        if (hasTablePreview(text.slice(i, end))) {
+          return { start: previewLineStart(text, i), end };
+        }
+      } else {
+        const lineEnd = text.indexOf('\n', i);
+        if (
+          hasTablePreview(text.slice(i, lineEnd < 0 ? text.length : lineEnd))
+        ) {
+          return { start: previewLineStart(text, i), end: text.length };
+        }
+      }
+    }
+    if (i === 0 || text[i - 1] === '\n') {
+      let keyStart = i;
+      while (text[keyStart] === ' ' || text[keyStart] === '\t') {
+        keyStart += 1;
+      }
+      if (PREVIEW_KEY_PATTERN.test(text.slice(keyStart))) {
+        const end = findPreviewEnd(text, keyStart, 1);
+        if (end >= 0) {
+          if (text[end] !== '}' && hasTablePreview(text.slice(keyStart, end))) {
+            return { start: keyStart, end };
+          }
+        } else {
+          const lineEnd = text.indexOf('\n', keyStart);
+          if (
+            hasTablePreview(
+              text.slice(keyStart, lineEnd < 0 ? text.length : lineEnd),
+            )
+          ) {
+            return { start: keyStart, end: text.length };
+          }
+        }
+      }
     }
   }
   return null;
 }
 
-function findPreviewStart(line: string, allowFallback: boolean): number {
-  const prefix = line.indexOf(TABLE_PREVIEW_PREFIX);
-  if (prefix >= 0) {
-    const start = line.indexOf('{', prefix + TABLE_PREVIEW_PREFIX.length);
-    return start >= 0 ? start : allowFallback ? line.indexOf('{') : -1;
-  }
-  const markers = [
-    line.indexOf('"rowBasis":"'),
-    line.indexOf('"columns":['),
-    line.indexOf('"rows":['),
-    line.indexOf('"omitted":{"rows":'),
-  ].filter((index) => index >= 0);
-  if (markers.length) {
-    const firstMarker = Math.min(...markers);
-    for (
-      let start = line.indexOf('{');
-      start >= 0 && start < firstMarker;
-      start = line.indexOf('{', start + 1)
-    ) {
-      const result = advancePreviewScan(line, start, createPreviewScan());
-      if (!result || result.close > firstMarker) return start;
-    }
-  }
-  return allowFallback ? line.indexOf('{') : -1;
-}
-
-function filterPreviewLine(
-  line: string,
-  state: PreviewLineState,
-  removed: ReadonlySet<string>,
-): string | null {
-  let rest = line;
-  let hadPreview = state.inPreview;
-  for (;;) {
-    if (state.inPreview) {
-      const result = state.scan
-        ? advancePreviewScan(rest, 0, state.scan)
-        : null;
-      if (!result) {
-        state.afterPreview = true;
-        return null;
-      }
-      state.inPreview = false;
-      state.scan = null;
-      state.afterPreview = true;
-      hadPreview = true;
-      rest = rest.slice(result.close);
-      continue;
-    }
+function stripPreviewSpans(text: string, removed: ReadonlySet<string>): string {
+  const ranges: PreviewSpan[] = [];
+  let from = 0;
+  while (from < text.length) {
+    const span = findNextPreviewSpan(text, from);
+    if (!span) break;
+    const spanText = text.slice(span.start, span.end);
     if (
-      !removed.has(rest) &&
-      (hasTablePreview(rest) || findPreviewStart(rest, false) >= 0)
+      removed.has(spanText) &&
+      (span.start === 0 || text[span.start - 1] === '\n')
     ) {
-      const start = findPreviewStart(rest, true);
-      if (start < 0) {
-        state.inPreview = true;
-        state.scan = null;
-        state.afterPreview = true;
-        return null;
-      }
-      const scan = createPreviewScan();
-      const result = advancePreviewScan(rest, start, scan);
-      if (!result) {
-        state.inPreview = true;
-        state.scan = scan;
-        state.afterPreview = true;
-        return null;
-      }
-      state.afterPreview = true;
-      hadPreview = true;
-      rest = rest.slice(result.close);
+      from = span.end;
       continue;
     }
-    if (!hadPreview) {
-      if (state.afterPreview && /^@\S+$/.test(rest)) return null;
-      state.afterPreview = false;
-      return rest;
+    let end = span.end;
+    if (end < text.length) {
+      const lineEnd = text.indexOf('\n', end);
+      const lineStop = lineEnd < 0 ? text.length : lineEnd;
+      const restOfLine = text.slice(end, lineStop);
+      const trimmed = restOfLine.trim();
+      if (/^@\S+$/.test(trimmed)) {
+        end = lineStop;
+      } else if (!trimmed) {
+        const nextStart = lineEnd < 0 ? -1 : lineEnd + 1;
+        if (nextStart >= 0 && nextStart < text.length) {
+          const nextEnd = text.indexOf('\n', nextStart);
+          const nextLine = text.slice(
+            nextStart,
+            nextEnd < 0 ? text.length : nextEnd,
+          );
+          if (/^@\S+$/.test(nextLine)) {
+            end = nextEnd < 0 ? text.length : nextEnd;
+          }
+        }
+      }
     }
-    const tail = rest.trim();
-    if (!tail) return null;
-    if (state.afterPreview && /^@\S+$/.test(tail)) return null;
-    state.afterPreview = false;
-    return tail;
+    ranges.push({ start: span.start, end });
+    from = end;
   }
+  if (!ranges.length) return text;
+  const kept: string[] = [];
+  let cursor = 0;
+  for (const range of ranges) {
+    kept.push(text.slice(cursor, range.start));
+    cursor = range.end;
+  }
+  kept.push(text.slice(cursor));
+  let result = kept[0]!;
+  for (const chunk of kept.slice(1)) {
+    if (/[ \t]$/.test(result) && /^[ \t]/.test(chunk)) {
+      result = result.replace(/[ \t]+$/, '') + ' ';
+      result += chunk.replace(/^[ \t]+/, '');
+    } else {
+      result += chunk;
+    }
+  }
+  return result
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .join('\n')
+    .trim();
 }
 
 // Cancelled and queued prompts restore their references as ranges in the text.
@@ -250,17 +263,7 @@ export function withoutRestoredSnapshots(
 
   // Edits invalidate individual ranges and can insert newlines in a sample.
   // A literal copy of an intact reference in the question stays user text.
-  const lines: string[] = [];
-  const state: PreviewLineState = {
-    inPreview: false,
-    afterPreview: false,
-    scan: null,
-  };
-  for (const line of remaining.split('\n')) {
-    const filtered = filterPreviewLine(line, state, removed);
-    if (filtered !== null) lines.push(filtered);
-  }
-  return lines.join('\n').trim();
+  return stripPreviewSpans(remaining, removed);
 }
 
 export function mapRestoredInputAnnotationsAfterTextChange(

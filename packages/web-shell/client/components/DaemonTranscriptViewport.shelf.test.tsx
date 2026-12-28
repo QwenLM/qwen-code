@@ -116,6 +116,11 @@ it('opens the collapsed result only in the requesting standalone viewport', asyn
     expect(list(first!).querySelector('code')?.textContent).toBe('select 1');
     expect(draftButton(first!)).toBeDefined();
     await render(true);
+    expect(sqlTab(panes()[0]!)).toBeDefined();
+    act(() => sqlTab(panes()[0]!)!.click());
+    expect(list(panes()[0]!).querySelector('code')?.textContent).toBe(
+      'select 1',
+    );
     expect(draftButton(panes()[0]!)).toBeUndefined();
     await render(false);
     expect(draftButton(panes()[0]!)).toBeDefined();
