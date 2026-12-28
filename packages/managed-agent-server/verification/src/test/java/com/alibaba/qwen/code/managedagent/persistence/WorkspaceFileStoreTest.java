@@ -280,6 +280,30 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
     }
 
     @Test
+    void discoveryRejectsReservedDirectoriesBeforeWorkerHelp() throws Exception {
+        var local = org.mockito.Mockito.mock(WorkspaceFileProcess.class);
+        files.configureLocalFiles(local);
+        when(local.gitSupport(anyString(), anyString())).thenReturn(WorkspaceFileProcess.GitSupport.READ);
+        Map<String, Object> query = Map.of("operation", "capabilities");
+        Path root = Path.of(guard.fileRoot(files.scope("tenant", "actor", workspace, ".").binding()).get("root"));
+        for (String cwd : List.of("src/.git", ".QWEN-child-workspaces", "src/.qwen-managed-data/nested")) {
+            Files.createDirectories(root.resolve(cwd));
+            var locator = new WorkspaceFileStore.Locator(null, workspace, cwd);
+            assertThatThrownBy(() -> files.git("tenant", "actor", locator, query))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(409);
+                        assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid");
+                    });
+        }
+        verifyNoInteractions(local, ssh);
+        Files.createDirectory(root.resolve("empty"));
+        for (String cwd : List.of(".", "empty")) {
+            var locator = new WorkspaceFileStore.Locator(null, workspace, cwd);
+            assertThat(files.git("tenant", "actor", locator, query)).containsEntry("operation", "capabilities");
+        }
+    }
+
+    @Test
     void discoveryRejectsWorkspaceRootReplacementDuringHelp() throws Exception {
         var local = org.mockito.Mockito.mock(WorkspaceFileProcess.class);
         files.configureLocalFiles(local);
