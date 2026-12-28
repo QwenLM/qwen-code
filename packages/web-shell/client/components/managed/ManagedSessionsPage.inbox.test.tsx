@@ -193,7 +193,7 @@ describe('ManagedSessionsPage inbox focus recovery', () => {
     return onSelect;
   }
 
-  async function openInboxAndClickAction() {
+  async function openInboxAndClickAction(actionId?: string) {
     const trigger = document.querySelector<HTMLButtonElement>(
       '[data-web-shell-pending-inbox]',
     );
@@ -203,7 +203,9 @@ describe('ManagedSessionsPage inbox focus recovery', () => {
       await flush();
     });
     const open = document.querySelector<HTMLButtonElement>(
-      '[data-web-shell-managed-pending-open="owner"]',
+      actionId
+        ? `[data-web-shell-managed-pending-item="${actionId}"] [data-web-shell-managed-pending-open="owner"]`
+        : '[data-web-shell-managed-pending-open="owner"]',
     );
     expect(open).not.toBeNull();
     await act(async () => {
@@ -213,13 +215,28 @@ describe('ManagedSessionsPage inbox focus recovery', () => {
   }
 
   it('focuses the current owner without reopening it or sending any decision', async () => {
+    const first = { ...action, sessionId: 'owner' };
+    const second = {
+      ...first,
+      actionId: 'edit-second',
+      functionCallId: 'call-2',
+      options: [{ id: 'allow-second', label: 'Allow second edit' }],
+    };
     const provider = makeProvider({
       getSession: async () => ownerSummary(),
-      listPending: async () => [action],
+      listPending: async () => [first, second],
     });
+    const selectedOption = () =>
+      document
+        .querySelector(
+          '[data-testid="managed-approval"] [data-web-shell-permission-option]',
+        )
+        ?.getAttribute('data-option-id');
     const onSelect = await renderWithHost(provider, 'owner');
+    expect(selectedOption()).toBe('allow');
     onSelect.mockClear();
-    await openInboxAndClickAction();
+    await openInboxAndClickAction(second.actionId);
+    expect(selectedOption()).toBe('allow-second');
     expect(onSelect).not.toHaveBeenCalled();
     expect(
       document.querySelector('[data-testid="managed-approval"]'),
