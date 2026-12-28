@@ -16,7 +16,6 @@ interface Attempt {
   version: string;
   fingerprint: string;
   expiresAt: number;
-  deadline: number;
   sequence: number;
   busy: boolean;
   completed: boolean;
@@ -52,10 +51,6 @@ function terminalKey(
     action.inputRevision,
     action.policyRevision,
   ]);
-}
-
-function monotonicNow() {
-  return globalThis.performance?.now() ?? Date.now();
 }
 
 function actionVersion(action: ManagedAgentPendingAction) {
@@ -266,17 +261,6 @@ export async function sendManagedResponse(
   const version = terminalKey(provider, action);
   recordExpiredDecisions(provider, [action]);
   if (expired.has(version)) return false;
-  const monotonic = monotonicNow();
-  for (const [id, entry] of scope) {
-    if (
-      !entry.busy &&
-      entry.expiresAt <= now &&
-      entry.deadline <= monotonic &&
-      entry.observers.size === 0
-    ) {
-      discardAttempt(scope, id, entry);
-    }
-  }
   const original = scope.get(key);
   const answerKey =
     action.kind === 'question' && typeof response !== 'string'
@@ -314,7 +298,6 @@ export async function sendManagedResponse(
         fingerprint,
         sequence: responseSequence,
         expiresAt: action.expiresAt,
-        deadline: monotonicNow() + (action.expiresAt - now),
         busy: true,
         completed: false,
         observers: new Map(),

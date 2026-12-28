@@ -489,6 +489,49 @@ describe('page-local managed responses', () => {
     ).toBe(false);
     expect(respond).toHaveBeenCalledTimes(2);
   });
+  it('keeps an unconfirmed reservation when cleanup precedes clock correction', async () => {
+    const base = Date.now();
+    const expiresAt = base + 60_000;
+    const fastClock = { ...action, actionId: 'fast-clock', expiresAt };
+    const { provider, respond } = fixture();
+    respond.mockImplementationOnce(async (_action, _response, options) => {
+      options.onAccepted?.({
+        sessionId: action.sessionId,
+        operationId: 'op-fast-clock',
+      });
+      throw new Error('timeout');
+    });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAt - 10);
+    const abort = new AbortController();
+    await expect(
+      sendManagedResponse(provider, fastClock, 'allow', {
+        ...command,
+        idempotencyKey: 'fast-clock:allow',
+        signal: abort.signal,
+        onSettlement: vi.fn(),
+      }),
+    ).rejects.toThrow('timeout');
+    abort.abort();
+    clock.mockReturnValue(expiresAt + 1000);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    respond.mockResolvedValueOnce(undefined);
+    expect(
+      await sendManagedResponse(
+        provider,
+        { ...action, actionId: 'other' },
+        'allow',
+        { ...command, idempotencyKey: 'other:allow' },
+      ),
+    ).toBe(true);
+    clock.mockRestore();
+    expect(
+      await sendManagedResponse(provider, fastClock, 'deny', {
+        ...command,
+        idempotencyKey: 'fast-clock:deny',
+      }),
+    ).toBe(false);
+    expect(respond).toHaveBeenCalledTimes(2);
+  });
   it('does not remove a newer revision placeholder when an expired attempt rejects late', async () => {
     const { provider, respond } = fixture();
     const old = Promise.withResolvers<void>();
