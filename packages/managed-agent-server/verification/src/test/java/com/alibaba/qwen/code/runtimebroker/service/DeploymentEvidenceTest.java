@@ -81,10 +81,15 @@ class DeploymentEvidenceTest {
 
     private RuntimeBrokerService service(RuntimeProvisioner provisioner, RuntimeScope scope,
             JdbcDataSource source) {
+        return service(provisioner, scope, source, "broker");
+    }
+
+    private RuntimeBrokerService service(RuntimeProvisioner provisioner, RuntimeScope scope,
+            JdbcDataSource source, String brokerOwnerId) {
         when(clock.instant()).thenReturn(START);
         return new RuntimeBrokerService(id -> completedFuture(scope), provisioner, transport,
                 new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32])),
-                new JdbcRuntimeSessionRepository(source), new JdbcToolExecutionRepository(source), "broker",
+                new JdbcRuntimeSessionRepository(source), new JdbcToolExecutionRepository(source), brokerOwnerId,
                 Duration.ofMinutes(1), Duration.ofMinutes(1), clock, () -> UUID.randomUUID().toString());
     }
 
@@ -389,11 +394,38 @@ class DeploymentEvidenceTest {
             var pending = broker.findBindingForHarnessSession("tenant", "harness").toCompletableFuture().join();
             assertEquals(RuntimeBindingRecord.State.PROVISIONING, pending.getState());
             assertEquals(1, pending.getGeneration());
+            assertNull(pending.getOperationOwner());
+            assertNull(pending.getOperationLeaseUntil());
             assertEquals(0, legacy.starts);
 
             when(clock.instant()).thenReturn(START);
             legacy.evidence.replace(3, VALID);
             var ready = broker.warm("harness").toCompletableFuture().join();
+            assertEquals(RuntimeBindingRecord.State.READY, ready.getState());
+            assertEquals(1, ready.getGeneration());
+            assertEquals(1, legacy.starts);
+        }
+    }
+
+    @Test
+    void nonDurableDenialReleasesClaimForAnotherBroker() {
+        var source = source();
+        var legacy = new Provider("static");
+        try (var first = service(legacy, new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                "sha256:" + "a".repeat(64), "session"), source, "broker-a")) {
+            legacy.evidence = first.requireDeploymentEvidence(TARGET);
+            legacy.evidence.replace(1, VALID);
+            when(clock.instant()).thenReturn(START, END);
+            denied(first.warm("harness"));
+            var pending = first.findBindingForHarnessSession("tenant", "harness").toCompletableFuture().join();
+            assertNull(pending.getOperationOwner());
+            assertNull(pending.getOperationLeaseUntil());
+        }
+        try (var second = service(legacy, new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                "sha256:" + "a".repeat(64), "session"), source, "broker-b")) {
+            legacy.evidence = second.requireDeploymentEvidence(TARGET);
+            legacy.evidence.replace(2, VALID);
+            var ready = second.warm("harness").toCompletableFuture().join();
             assertEquals(RuntimeBindingRecord.State.READY, ready.getState());
             assertEquals(1, ready.getGeneration());
             assertEquals(1, legacy.starts);
