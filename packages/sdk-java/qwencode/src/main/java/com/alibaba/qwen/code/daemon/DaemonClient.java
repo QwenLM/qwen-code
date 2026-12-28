@@ -144,7 +144,7 @@ public final class DaemonClient implements AutoCloseable {
         java.util.List<String> transports = JsonSupport.stringList(json,
                 "transports");
         return new DaemonCapabilities(version, mode,
-                JsonSupport.stringList(json, "features"), transports,
+                JsonSupport.featureList(json, "features"), transports,
                 JsonSupport.optionalString(json, "workspaceCwd"),
                 JsonSupport.optionalString(json, "qwenCodeVersion"), json);
     }
