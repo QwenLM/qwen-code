@@ -23,11 +23,8 @@ final class RuntimeMountOperations {
     private final RuntimeMountOperation.Store store;
     private final ScheduledExecutorService scheduler;
     private final Duration lease;
-    private final RuntimeBindingRegistry registry;
 
-    RuntimeMountOperations(RuntimeSessionRepository sessions, ScheduledExecutorService scheduler, Duration lease,
-            RuntimeBindingRegistry registry) {
-        this.registry = registry;
+    RuntimeMountOperations(RuntimeSessionRepository sessions, ScheduledExecutorService scheduler, Duration lease) {
         this.store = sessions.mountOperations();
         this.scheduler = scheduler;
         this.lease = lease.compareTo(Duration.ofSeconds(30)) < 0 ? Duration.ofSeconds(30) : lease;
@@ -50,10 +47,7 @@ final class RuntimeMountOperations {
                 store.finish(op, false);
                 throw error;
             }
-            return safeStage(() -> {
-                var evidence = mode == Mode.ACQUIRE ? registry.deploymentEvidence() : null;
-                return evidence == null ? work.apply(op) : evidence.handoff(() -> work.apply(op));
-            }).whenComplete((result, error) -> {
+            return safeStage(() -> work.apply(op)).whenComplete((result, error) -> {
                 renewal.cancel(false);
                 store.finish(op, mode == Mode.PARK && Boolean.TRUE.equals(result));
             });
