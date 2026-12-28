@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import path from 'node:path';
 import stripJsonComments from 'strip-json-comments';
 import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import type { Settings } from './settingsSchema.js';
 import {
   getGlobalQwenDirLite,
   getSystemDefaultsPath,
@@ -81,11 +82,16 @@ type SandboxSettingsInput = {
   tools?: { executionSandbox?: unknown; sandbox?: unknown };
 };
 
+type BareModeModelSettings = Pick<
+  NonNullable<Settings['model']>,
+  'catalogRefresh' | 'maxToolCallsPerTurn'
+>;
+
 type OperatorSettingsScope = SandboxSettingsInput & {
   /** Settings format version, used to date the legacy usage-statistics key. */
   $version?: unknown;
   privacy?: { usageStatisticsEnabled?: unknown };
-  model?: { catalogRefresh?: unknown };
+  model?: BareModeModelSettings;
   /** Pre-v2 location, migrated to `privacy.*` by a normal settings load. */
   usageStatisticsEnabled?: unknown;
 };
@@ -138,12 +144,12 @@ export function readOperatorSandboxSettings(): SandboxSettingsInput {
 /**
  * The operator settings bare mode keeps: sandbox confinement, the
  * usage-statistics choice so `--bare` cannot turn a privacy opt-out back on,
- * and the models.dev refresh choice.
+ * the models.dev refresh choice, and the per-turn tool-call cap.
  * Scopes resolve like a normal load (system over user over system defaults).
  */
 export function readBareModeOperatorSettings(): SandboxSettingsInput & {
   privacy?: { usageStatisticsEnabled: boolean };
-  model?: { catalogRefresh: boolean };
+  model?: BareModeModelSettings;
 } {
   const scopes = readOperatorSettingsScopes();
   const usageStatisticsEnabled = scopes.reduce<boolean | undefined>(
@@ -160,13 +166,19 @@ export function readBareModeOperatorSettings(): SandboxSettingsInput & {
     },
     undefined,
   );
+  const model: BareModeModelSettings = {};
   const catalogRefresh = selectOperatorCatalogRefresh(...scopes);
+  if (catalogRefresh !== undefined) model.catalogRefresh = catalogRefresh;
+  for (const scope of scopes) {
+    const cap = scope.model?.maxToolCallsPerTurn;
+    if (cap !== undefined) model.maxToolCallsPerTurn = cap;
+  }
   return {
     ...sandboxSettingsFromScopes(scopes),
     ...(usageStatisticsEnabled === undefined
       ? {}
       : { privacy: { usageStatisticsEnabled } }),
-    ...(catalogRefresh === undefined ? {} : { model: { catalogRefresh } }),
+    ...(Object.keys(model).length > 0 ? { model } : {}),
   };
 }
 
