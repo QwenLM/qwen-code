@@ -254,7 +254,9 @@ describe('QwenAcpServer session context, modes, and model adapter', () => {
   });
 
   it('accepts advertised daemon modes via setSessionMode and normalizes setSessionConfigOption responses', async () => {
-    const { server, live, manager, sessionUpdate } = setupQwenAcpServer();
+    const { server, live, manager, sessionUpdate } = setupQwenAcpServer({
+      parentCapability: 'secret',
+    });
     let mode = 'default';
     let plan = false;
     const config = {
@@ -341,7 +343,9 @@ describe('QwenAcpServer session context, modes, and model adapter', () => {
   });
 
   it('normalizes uppercase sessionId on loadSession and still translates modes when requireConfig fails', async () => {
-    const { server, live, manager } = setupQwenAcpServer();
+    const { server, live, manager } = setupQwenAcpServer({
+      parentCapability: 'secret',
+    });
     const config = createFakeConfig({ permissionMode: 'acceptEdits' });
     live.add(ID);
     manager['get'] = (id: string) =>
@@ -503,7 +507,7 @@ describe('QwenAcpServer session context, modes, and model adapter', () => {
     );
   });
 
-  it('wires updateMeta.setConfigReader so proxied connection normalizes super.setSessionMode updates to plan mode', async () => {
+  it('wires updateMeta.setConfigReader for daemon children so proxied connection normalizes super.setSessionMode updates to plan mode', async () => {
     const rawUpdates: SessionNotification[] = [];
     const rawConnection = {
       async sessionUpdate(notification: SessionNotification) {
@@ -536,7 +540,7 @@ describe('QwenAcpServer session context, modes, and model adapter', () => {
         managerReady: Promise.resolve(),
       } as unknown as AcpServerParams,
       {
-        parentCapability: undefined,
+        parentCapability: 'secret',
         toolGuardInstalled: false,
         updateMeta: tracker,
       },
@@ -589,6 +593,94 @@ describe('QwenAcpServer session context, modes, and model adapter', () => {
             ]),
           }),
         ],
+      });
+    } finally {
+      tracker.dispose();
+    }
+  });
+
+  it('preserves native Harness mode vocabulary (including dontAsk) for standalone ACP without parentCapability', async () => {
+    const rawUpdates: SessionNotification[] = [];
+    const rawConnection = {
+      async sessionUpdate(notification: SessionNotification) {
+        rawUpdates.push(notification);
+      },
+      async extNotification() {},
+    };
+    const { connection, tracker } = wrapConnectionWithUpdateMeta(
+      rawConnection as unknown as AgentSideConnection,
+    );
+    const config = createFakeConfig({
+      permissionMode: 'dontAsk',
+      planMode: false,
+    });
+    const manager = {
+      provideHost: vi.fn(),
+      subscribe: vi.fn(() => () => {}),
+      isLive: (id: string) => id === ID,
+      get: (id: string) =>
+        id === ID ? { requireConfig: () => config } : undefined,
+      requireSession: () => ({ requireConfig: () => config }),
+      close: vi.fn(async () => {}),
+      shutdown: vi.fn(async () => {}),
+    };
+    const server = new QwenAcpServer(
+      {
+        argv: {},
+        connection,
+        manager,
+        managerReady: Promise.resolve(),
+      } as unknown as AcpServerParams,
+      {
+        parentCapability: undefined,
+        toolGuardInstalled: false,
+        updateMeta: tracker,
+      },
+    );
+    createdQwenAcpServers.push(server);
+
+    const nativeModes = {
+      currentModeId: 'dontAsk',
+      availableModes: [
+        { id: 'default', name: 'Default' },
+        { id: 'acceptEdits', name: 'Accept Edits' },
+        { id: 'dontAsk', name: "Don't Ask" },
+      ],
+    };
+    vi.spyOn(AcpServer.prototype, 'loadSession').mockResolvedValue({
+      modes: nativeModes,
+    });
+    const superSetMode = vi
+      .spyOn(AcpServer.prototype, 'setSessionMode')
+      .mockResolvedValue({});
+
+    try {
+      const loaded = await server.loadSession({
+        sessionId: ID,
+        cwd: '/work/repo',
+        mcpServers: [],
+      } as LoadSessionRequest);
+      expect(loaded.modes).toEqual(nativeModes);
+
+      await server.setSessionMode({ sessionId: ID, modeId: 'dontAsk' });
+      expect(superSetMode).toHaveBeenCalledWith({
+        sessionId: ID,
+        modeId: 'dontAsk',
+      });
+
+      await connection.sessionUpdate({
+        sessionId: ID,
+        update: {
+          sessionUpdate: 'current_mode_update',
+          currentModeId: 'dontAsk',
+        },
+      });
+      expect(rawUpdates[0]).toEqual({
+        sessionId: ID,
+        update: {
+          sessionUpdate: 'current_mode_update',
+          currentModeId: 'dontAsk',
+        },
       });
     } finally {
       tracker.dispose();

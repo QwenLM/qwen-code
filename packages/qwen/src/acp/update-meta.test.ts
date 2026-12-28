@@ -709,8 +709,47 @@ describe('wrapConnectionWithUpdateMeta', () => {
     }
   });
 
-  it('normalizes outbound current_mode_update and config_option_update to daemon mode vocabulary', async () => {
+  it('leaves outbound mode updates untouched for standalone ACP (including dontAsk)', async () => {
     const { raw, connection, tracker } = setup();
+    tracker.setConfigReader(() => ({
+      getPermissionMode: () => 'dontAsk',
+      isPlanMode: () => false,
+    }));
+
+    const modeUpdate: SessionNotification = {
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'current_mode_update',
+        currentModeId: 'dontAsk',
+      },
+    };
+    const configUpdate: SessionNotification = {
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'config_option_update',
+        configOptions: [
+          {
+            type: 'select',
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode',
+            currentValue: 'dontAsk',
+            options: [{ value: 'dontAsk', name: "Don't Ask" }],
+          },
+        ],
+      },
+    };
+
+    await connection.sessionUpdate(modeUpdate);
+    await connection.sessionUpdate(configUpdate);
+
+    expect(raw.updates[0]).toBe(modeUpdate);
+    expect(raw.updates[1]).toBe(configUpdate);
+  });
+
+  it('normalizes outbound current_mode_update and config_option_update to daemon mode vocabulary when enabled', async () => {
+    const { raw, connection, tracker } = setup();
+    tracker.setDaemonModeVocabulary(true);
 
     // Without config reader, translates kernel mode ids directly.
     await connection.sessionUpdate({

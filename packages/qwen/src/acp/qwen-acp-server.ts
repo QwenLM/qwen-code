@@ -281,9 +281,12 @@ export class QwenAcpServer extends AcpServer {
       (sessionId) =>
         this.manager.get?.(sessionId)?.peekQueryRunner()?.getMessages() ?? [],
     );
-    options.updateMeta?.setConfigReader((sessionId) =>
-      this.getLiveSessionConfig(sessionId),
-    );
+    if (this.isDaemonChild()) {
+      options.updateMeta?.setDaemonModeVocabulary(true);
+      options.updateMeta?.setConfigReader((sessionId) =>
+        this.getLiveSessionConfig(sessionId),
+      );
+    }
     options.midTurn?.connect(params.connection, {
       isLive: (sessionId) => this.manager.isLive(sessionId),
       submit: async (sessionId, uuid, content) => {
@@ -845,6 +848,9 @@ export class QwenAcpServer extends AcpServer {
   override async setSessionMode(
     params: SetSessionModeRequest,
   ): Promise<SetSessionModeResponse> {
+    if (!this.isDaemonChild()) {
+      return super.setSessionMode(params);
+    }
     const config = this.getLiveSessionConfig(params.sessionId);
     if (!config) {
       return super.setSessionMode(params);
@@ -899,6 +905,9 @@ export class QwenAcpServer extends AcpServer {
   override async setSessionConfigOption(
     params: SetSessionConfigOptionRequest,
   ): Promise<SetSessionConfigOptionResponse> {
+    if (!this.isDaemonChild()) {
+      return super.setSessionConfigOption(params);
+    }
     if (params.configId === 'mode' && typeof params.value === 'string') {
       const config = this.getLiveSessionConfig(params.sessionId);
       if (config) {
@@ -1082,6 +1091,10 @@ export class QwenAcpServer extends AcpServer {
     }
   }
 
+  private isDaemonChild(): boolean {
+    return this.options.parentCapability !== undefined;
+  }
+
   private normalizeSessionStateResponse<
     T extends {
       modes?: SessionModeState | null;
@@ -1090,6 +1103,18 @@ export class QwenAcpServer extends AcpServer {
     },
   >(sessionId: string, response: T): T {
     const config = this.getLiveSessionConfig(sessionId);
+    const currentModel =
+      config?.getModel?.() || response.models?.currentModelId || '';
+    if (config && currentModel) {
+      this.reportedModels.set(normalizeSessionId(sessionId), currentModel);
+    }
+
+    // Standalone ACP clients use Harness's native mode vocabulary (including
+    // `dontAsk`); only daemon children translate to the daemon's five modes.
+    if (!this.isDaemonChild()) {
+      return response;
+    }
+
     if (!config) {
       const rawModeId =
         response.modes?.currentModeId ??
@@ -1112,12 +1137,6 @@ export class QwenAcpServer extends AcpServer {
     const modes = buildSessionModesData(config);
     const { mode, planExecutionMode } = describeApprovalMode(config);
     this.reportedModes.set(config, `${mode}:${planExecutionMode}`);
-
-    const currentModel =
-      config.getModel?.() || response.models?.currentModelId || '';
-    if (currentModel) {
-      this.reportedModels.set(normalizeSessionId(sessionId), currentModel);
-    }
 
     const configOptions = normalizeModeConfigOptions(
       response.configOptions,

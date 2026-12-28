@@ -134,11 +134,14 @@ export class UpdateMetaTracker {
   private readonly onRetryAttempt: (payload: { sessionId?: string }) => void;
   private readMessages?: ReadSessionMessages;
   private readConfig?: ReadSessionConfig;
+  private daemonModeVocabulary: boolean;
   private disposed = false;
 
   constructor(
     private readonly sendUpdate: (params: SessionNotification) => Promise<void>,
+    options: { daemonModeVocabulary?: boolean } = {},
   ) {
+    this.daemonModeVocabulary = options.daemonModeVocabulary === true;
     this.onRetryAttempt = (payload) => {
       if (typeof payload.sessionId !== 'string' || !payload.sessionId) return;
       this.stateFor(payload.sessionId).pendingApiRetries += 1;
@@ -157,6 +160,10 @@ export class UpdateMetaTracker {
 
   setConfigReader(reader: ReadSessionConfig): void {
     this.readConfig = reader;
+  }
+
+  setDaemonModeVocabulary(enabled: boolean): void {
+    this.daemonModeVocabulary = enabled;
   }
 
   observeOutboundUpdate(notification: SessionNotification): void {
@@ -204,6 +211,7 @@ export class UpdateMetaTracker {
     const update = notification.update;
 
     if (update.sessionUpdate === 'current_mode_update') {
+      if (!this.daemonModeVocabulary) return notification;
       const config = this.readConfig?.(notification.sessionId);
       const currentModeId = config
         ? describeApprovalMode(config).mode
@@ -219,6 +227,7 @@ export class UpdateMetaTracker {
     }
 
     if (update.sessionUpdate === 'config_option_update') {
+      if (!this.daemonModeVocabulary) return notification;
       const modeOption = update.configOptions.find(
         (option) => option.type === 'select' && option.id === 'mode',
       );
@@ -709,12 +718,16 @@ export class UpdateMetaTracker {
  * Wraps `AgentSideConnection` with a Proxy (its methods live on the prototype,
  * so object spreading would drop them) and returns the paired tracker.
  */
-export function wrapConnectionWithUpdateMeta(connection: AgentSideConnection): {
+export function wrapConnectionWithUpdateMeta(
+  connection: AgentSideConnection,
+  options: { daemonModeVocabulary?: boolean } = {},
+): {
   connection: AgentSideConnection;
   tracker: UpdateMetaTracker;
 } {
-  const tracker = new UpdateMetaTracker((notification) =>
-    connection.sessionUpdate(notification),
+  const tracker = new UpdateMetaTracker(
+    (notification) => connection.sessionUpdate(notification),
+    options,
   );
   const proxied = new Proxy(connection, {
     get(target, prop, _receiver) {

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import {
   RequestError,
   type SessionConfigOption,
@@ -13,7 +14,13 @@ import {
   formatReasoningEffortName,
   type AcpModelAdapter,
 } from '@qwen-code/cli/acp';
-import type { Config, Model } from '@qwen-code/core';
+import {
+  QWEN_SUBSCRIPTION_BASE_URL,
+  QWEN_SUBSCRIPTION_PROVIDER_ID,
+  type Config,
+  type Model,
+} from '@qwen-code/core';
+import { deriveProviders } from '../../legacy-providers.js';
 import { normalizeSessionId } from '../session-id.js';
 import { buildSessionModesData } from './session-approval-mode.js';
 import {
@@ -48,6 +55,8 @@ export type SessionContextConfig = Pick<
       | 'getEffectiveContextWindow'
       | 'getModelProviderManager'
       | 'getCustomProviderManager'
+      | 'getLoadedSettings'
+      | 'getSettings'
       | 'getWorkingDir'
       | 'getTargetDir'
     >
@@ -63,6 +72,70 @@ function positiveFinite(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
     ? value
     : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function computeChannelEndpointDigest(baseUrl: string): string | undefined {
+  const trimmed = baseUrl.trim();
+  if (!trimmed) return undefined;
+  const sanitized = sanitizeUrlCredentials(trimmed);
+  return `sha256:${createHash('sha256').update(sanitized).digest('hex')}`;
+}
+
+interface LegacyChannelIdentity {
+  envKey?: string;
+  baseUrl?: string;
+}
+
+function buildLegacyChannelIdentityLookup(
+  config: SessionContextConfig,
+): Map<string, LegacyChannelIdentity> {
+  const result = new Map<string, LegacyChannelIdentity>();
+  const loaded = config.getLoadedSettings?.();
+  const candidates = [
+    loaded?.merged,
+    (loaded as { user?: { originalSettings?: unknown } } | undefined)?.user
+      ?.originalSettings,
+    config.getSettings?.(),
+  ];
+  const root = candidates.find(
+    (candidate): candidate is Record<string, unknown> =>
+      isRecord(candidate) && isRecord(candidate['modelProviders']),
+  );
+  if (!root) return result;
+  const modelProviders = root['modelProviders'];
+  if (!isRecord(modelProviders)) return result;
+
+  for (const derived of deriveProviders(root)) {
+    if (!derived.bucketId) continue;
+    const bucket = modelProviders[derived.bucketId];
+    if (!Array.isArray(bucket)) continue;
+    for (const index of derived.indices) {
+      const entry = bucket[index];
+      if (!isRecord(entry) || typeof entry['id'] !== 'string') continue;
+      const id = entry['id'].trim();
+      if (!id) continue;
+      const key = `${derived.id}\0${id}`;
+      if (result.has(key)) continue;
+      const envKey =
+        typeof entry['envKey'] === 'string' && entry['envKey'].trim().length > 0
+          ? entry['envKey'].trim()
+          : undefined;
+      const baseUrl =
+        typeof entry['baseUrl'] === 'string' &&
+        entry['baseUrl'].trim().length > 0
+          ? entry['baseUrl'].trim()
+          : derived.setting.baseUrl;
+      result.set(key, {
+        ...(envKey ? { envKey } : {}),
+        ...(baseUrl ? { baseUrl } : {}),
+      });
+    }
+  }
+  return result;
 }
 
 function resolveModelContextLimit(
@@ -154,6 +227,7 @@ export async function buildSessionModelsData(
   const customById = new Map(
     customProviders.map((provider) => [provider.providerId, provider]),
   );
+  const legacyChannels = buildLegacyChannelIdentityLookup(config);
   const enabledModels = models.filter((model) => model.enabled !== false);
   const matched = findMatchingModel(enabledModels, rawCurrentModelId);
   const currentModelId =
@@ -171,9 +245,24 @@ export async function buildSessionModelsData(
       model.key || options.modelId,
       model.source,
     );
-    const baseUrl = custom?.baseUrl
-      ? sanitizeUrlCredentials(custom.baseUrl)
+    const legacyChannel = model.source
+      ? legacyChannels.get(`${model.source}\0${baseModelId}`)
       : undefined;
+    const effectiveBaseUrl =
+      custom?.baseUrl ||
+      legacyChannel?.baseUrl ||
+      (model.source === QWEN_SUBSCRIPTION_PROVIDER_ID
+        ? QWEN_SUBSCRIPTION_BASE_URL
+        : undefined);
+    const baseUrl = effectiveBaseUrl
+      ? sanitizeUrlCredentials(effectiveBaseUrl)
+      : undefined;
+    const channelBaseUrlDigest = baseUrl
+      ? computeChannelEndpointDigest(baseUrl)
+      : model.source === 'qwen-oauth'
+        ? computeChannelEndpointDigest('DYNAMIC_QWEN_OAUTH_BASE_URL')
+        : undefined;
+    const envKey = legacyChannel?.envKey;
     const contextLimit = resolveModelContextLimit(config, model);
     const configuredEffort =
       providerManager?.getModelConfig?.(model)?.reasoning?.effort;
@@ -197,6 +286,8 @@ export async function buildSessionModelsData(
         baseModelId,
         ...(model.capabilities?.vision ? { modalities: { image: true } } : {}),
         ...(baseUrl ? { baseUrl } : {}),
+        ...(channelBaseUrlDigest ? { channelBaseUrlDigest } : {}),
+        ...(envKey ? { envKey } : {}),
         isRuntime: options.isRuntime,
         ...(reasoningOption ? { configOptions: [reasoningOption] } : {}),
       },
