@@ -22096,6 +22096,18 @@ export function App({
       tryFireNewSessionRun,
     ],
   );
+  const runAutofixPrPromptManually = useCallback(
+    (prompt: string, sessionId: string | null, workspaceCwd?: string) =>
+      runTaskManually(
+        prompt,
+        sessionId,
+        workspaceCwd,
+        undefined,
+        undefined,
+        createSettingsGuardCancelError(),
+      ),
+    [runTaskManually],
+  );
   const startAutofixPrFromAction = useCallback(
     async (request: AutofixPrStartSessionRequest): Promise<void> => {
       try {
@@ -22126,11 +22138,11 @@ export function App({
     [reportError, reportScheduledTaskError, startAutofixPrInNewSession, t],
   );
   const startAutofixPrInSession = useCallback(
-    async (request: AutofixPrInSessionRequest): Promise<void> => {
+    async (request: AutofixPrInSessionRequest): Promise<boolean> => {
       try {
         if (request.keepView) {
           await startDetachedAutofixPrompt(workspace.client, request);
-          return;
+          return true;
         }
         await runTaskManually(
           request.prompt,
@@ -22140,10 +22152,11 @@ export function App({
           undefined,
           createSettingsGuardCancelError(),
         );
+        return true;
       } catch (error) {
         if (isSettingsGuardCancelError(error)) {
           if (request.propagateGuardCancel) throw error;
-          return;
+          return false;
         }
         // Only a deliberate drop of this attempt is silent. A refusal of the
         // click just made — notably "already dispatching" — starts nothing and
@@ -22151,13 +22164,14 @@ export function App({
         // discards, so this needs the abort-aware one.
         if (isScheduledTaskDrop(error)) {
           if (request.surfaceFailure) throw error;
-          return;
+          return false;
         }
         reportScheduledTaskError(
           error,
           request.failureFallback ?? t('autofixPrWatches.startFailed'),
         );
         if (request.surfaceFailure) throw error;
+        return false;
       }
     },
     [reportScheduledTaskError, runTaskManually, t, workspace.client],
@@ -31133,7 +31147,7 @@ export function App({
                         targetNonce={prLinkTargetNonce}
                         // Stopping runs the skill in the watch's own session,
                         // as a scheduled task's manual run does.
-                        onRunPrompt={runTaskManually}
+                        onRunPrompt={runAutofixPrPromptManually}
                         onStartWatch={
                           canStartAnyAutofixWatch
                             ? startAutofixPrInNewSession

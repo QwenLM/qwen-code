@@ -200,7 +200,9 @@ export interface AutofixPrContextValue {
   /** Start `/autofix-pr` (or `resume` / `stop`) in a dedicated session. */
   startInNewSession: (request: AutofixPrStartSessionRequest) => Promise<void>;
   /** Run `/autofix-pr` in an existing session, whose own checkout it fixes. */
-  startInSession: (request: AutofixPrInSessionRequest) => Promise<void>;
+  startInSession: (
+    request: AutofixPrInSessionRequest,
+  ) => Promise<boolean | void>;
   /** Open an active watch's owning Web Shell session, or the PR watches page. */
   openWatch: (entry: IndexedAutofixPrWatch) => Promise<void>;
   openPrLinks?: (url: string) => void;

@@ -183,13 +183,14 @@ export function AutofixPrActionButton({
         kind: 'resume',
         hint: t('autofixPr.action.resumeHint', { number: prNumber }),
         dispatch: async () => {
-          await ctx.startInSession({
+          const started = await ctx.startInSession({
             prompt: resolved.prompt,
             sessionId: targetSessionId,
             workspaceCwd: surfaceCwd,
             failureFallback: t('autofixPrWatches.resumeFailed'),
             surfaceFailure: true,
           });
+          if (started === false) return;
           if (prKey) ctx.markLocallyStarted?.(prKey);
           onStarted?.();
         },
@@ -210,13 +211,14 @@ export function AutofixPrActionButton({
                 fallbackPrompt: resolved.prompt,
               })
           : async () => {
-              await ctx.startInSession({
+              const started = await ctx.startInSession({
                 prompt: resolved.prompt,
                 sessionId: targetSessionId,
                 workspaceCwd: surfaceCwd,
                 failureFallback: t('autofixPrWatches.startFailed'),
                 surfaceFailure: true,
               });
+              if (started === false) return;
               onStarted?.();
             },
       };

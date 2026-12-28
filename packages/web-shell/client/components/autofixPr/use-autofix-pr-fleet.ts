@@ -51,7 +51,9 @@ export interface UseAutofixPrFleetOptions {
   workspaces?: ReadonlyArray<{ id: string; cwd: string; primary?: boolean }>;
   fallbackPrimaryCwd?: string;
   reloadWatches: (options?: AutofixPrWatchesReloadOptions) => Promise<void>;
-  fallbackStartInSession: (request: AutofixPrInSessionRequest) => Promise<void>;
+  fallbackStartInSession: (
+    request: AutofixPrInSessionRequest,
+  ) => Promise<boolean | void>;
   fallbackStartInNewSession: (
     request: AutofixPrStartSessionRequest,
   ) => Promise<void>;
@@ -352,6 +354,8 @@ export function useAutofixPrFleet({
         skipRefresh?: boolean;
         fromBatch?: boolean;
         preferences?: WatchFleetPreferences;
+        shouldContinue?: () => boolean;
+        onGuardCancel?: () => void;
       } = {},
     ): Promise<AutofixPrStartOutcome> => {
       if (pausedRef.current) {
@@ -467,16 +471,33 @@ export function useAutofixPrFleet({
         // concurrent clicks never preempt each other via pendingBoundRunRef).
         const degraded = Boolean(sessionId && workspaceSelector);
         if (sessionId) {
-          await enqueueLegacy(() =>
-            fallbackStartInSession({
-              prompt: request.fallbackPrompt,
-              sessionId,
-              workspaceCwd: request.workspaceCwd,
-              keepView: true,
-              surfaceFailure: true,
-              propagateGuardCancel: true,
-            }),
-          );
+          let skipped = false;
+          await enqueueLegacy(async () => {
+            if (options.shouldContinue && !options.shouldContinue()) {
+              skipped = true;
+              return;
+            }
+            try {
+              await fallbackStartInSession({
+                prompt: request.fallbackPrompt,
+                sessionId,
+                workspaceCwd: request.workspaceCwd,
+                keepView: true,
+                surfaceFailure: true,
+                propagateGuardCancel: true,
+              });
+            } catch (err) {
+              if (isSettingsGuardCancelError(err)) options.onGuardCancel?.();
+              throw err;
+            }
+          });
+          if (skipped) {
+            return {
+              ok: false,
+              transport: 'legacy_session',
+              cancelled: true,
+            };
+          }
           if (degraded && !options.suppressNotice && aliveRef.current) {
             setLastNotice({
               kind: 'single_degraded',
@@ -490,14 +511,31 @@ export function useAutofixPrFleet({
           };
         }
 
-        await enqueueLegacy(() =>
-          fallbackStartInNewSession({
-            prompt: request.fallbackPrompt,
-            workspaceCwd: request.workspaceCwd,
-            sessionTitle: request.sessionTitle,
-            surfaceFailure: true,
-          }),
-        );
+        let skippedNew = false;
+        await enqueueLegacy(async () => {
+          if (options.shouldContinue && !options.shouldContinue()) {
+            skippedNew = true;
+            return;
+          }
+          try {
+            await fallbackStartInNewSession({
+              prompt: request.fallbackPrompt,
+              workspaceCwd: request.workspaceCwd,
+              sessionTitle: request.sessionTitle,
+              surfaceFailure: true,
+            });
+          } catch (err) {
+            if (isSettingsGuardCancelError(err)) options.onGuardCancel?.();
+            throw err;
+          }
+        });
+        if (skippedNew) {
+          return {
+            ok: false,
+            transport: 'legacy_new_session',
+            cancelled: true,
+          };
+        }
         return {
           ok: true,
           transport: 'legacy_new_session',
@@ -590,6 +628,7 @@ export function useAutofixPrFleet({
       }
       try {
         const batchPreferences = preferencesRef.current;
+        let batchCancelled = false;
         const resultByTarget = new Map<
           AutofixPrDirectStartRequest,
           AutofixPrBatchStartItemResult | null
@@ -606,8 +645,13 @@ export function useAutofixPrFleet({
               skipRefresh: true,
               fromBatch: true,
               preferences: batchPreferences,
+              shouldContinue: () => !batchCancelled,
+              onGuardCancel: () => {
+                batchCancelled = true;
+              },
             });
             if (outcome.cancelled) {
+              batchCancelled = true;
               resultByTarget.set(target, null);
               return outcome;
             }

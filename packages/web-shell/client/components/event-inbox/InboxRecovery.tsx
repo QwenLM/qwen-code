@@ -201,13 +201,14 @@ export function InboxRecovery(props: Props) {
       resume ? 'autofixPrWatches.resumeFailed' : 'autofixPrWatches.stopFailed',
     );
     try {
-      await ctx.startInSession({
+      const started = await ctx.startInSession({
         sessionId: watch.session,
         workspaceCwd: cwd,
         prompt,
         failureFallback,
         surfaceFailure: true,
       });
+      if (started === false) return;
       await ctx.reload();
     } catch {
       setError(failureFallback);

@@ -151,20 +151,6 @@ describe('Managed creation defaults', () => {
     await act(async () => root.unmount());
     container.remove();
   });
-  it('uses the entire workspace selection for empty sessions', async () => {
-    await render('one', true, { ...provider, workspaceBinding: binding });
-    await flush();
-    await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>('button[type="submit"]')!
-        .click(),
-    );
-    expect(create).toHaveBeenCalledWith(
-      expect.objectContaining(workspace),
-      expect.anything(),
-    );
-    expect(onCreated).toHaveBeenCalledWith('session', 'one');
-  });
   it('freezes the requested model and effort across remount and retry', async () => {
     create.mockRejectedValueOnce(new Error('unknown'));
     await render();

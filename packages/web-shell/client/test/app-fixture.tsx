@@ -1545,7 +1545,7 @@ const {
           sessionId: string;
           workspaceCwd?: string;
           failureFallback?: string;
-        }) => Promise<void>;
+        }) => Promise<boolean | void>;
       } | null,
       latestPrWatchesProps: null as {
         onRunPrompt?: (
