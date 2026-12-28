@@ -187,6 +187,18 @@ export function detectLineEndings(
  * Otherwise return the path itself. Preserves the symlink itself while
  * allowing callers to write to the target.
  */
+export async function resolveSymlinkAsync(filePath: string): Promise<string> {
+  try {
+    const linkTarget = await fsPromises.readlink(filePath);
+    return isAbsolute(linkTarget)
+      ? linkTarget
+      : resolve(dirname(filePath), linkTarget);
+  } catch {
+    // ENOENT (doesn't exist) or EINVAL (not a symlink) — return as-is
+    return filePath;
+  }
+}
+
 export function resolveSymlink(filePath: string): string {
   try {
     const linkTarget = readlinkSync(filePath);
@@ -202,6 +214,21 @@ export function resolveSymlink(filePath: string): string {
 /**
  * Check if a path is a symlink and return both the original and resolved paths.
  */
+export async function resolveSymlinkWithInfoAsync(filePath: string): Promise<{
+  resolvedPath: string;
+  isSymlink: boolean;
+}> {
+  try {
+    const linkTarget = await fsPromises.readlink(filePath);
+    const resolvedPath = isAbsolute(linkTarget)
+      ? linkTarget
+      : resolve(dirname(filePath), linkTarget);
+    return { resolvedPath, isSymlink: true };
+  } catch {
+    return { resolvedPath: filePath, isSymlink: false };
+  }
+}
+
 export function resolveSymlinkWithInfo(filePath: string): {
   resolvedPath: string;
   isSymlink: boolean;
@@ -258,7 +285,7 @@ export function writeFileSyncAtomic(
   let stage: SyncAtomicWriteDiagnostic['stage'] = 'resolve-target';
   try {
     const targetPath = resolveSymlink(filePath);
-    const temporarySuffix = `.tmp.${process.pid}.${Date.now()}`;
+    const temporarySuffix = `.tmp.${process.pid}.${Date.now()}.${++atomicTempSeq}`;
     const tempPath = `${targetPath}${temporarySuffix}`;
     let targetMode: number | undefined;
     let targetExists = false;
@@ -298,20 +325,27 @@ export function writeFileSyncAtomic(
       stage = 'rename';
       renameSync(tempPath, targetPath);
     } catch (error) {
-      // 在清理临时文件和截断目标之前记录原始失败，便于追查退出期间的损坏。
-      report({
-        event: 'fallback',
-        stage,
-        errorCode: isNodeError(error) ? error.code : 'UNKNOWN',
-        temporarySuffix,
-        previousByteLength,
-        previousMtimeMs,
-      });
       try {
         unlinkSync(tempPath);
       } catch {
         // 保持既有临时文件清理语义。
       }
+      const allowDirectFallback =
+        isNodeError(error) &&
+        ((stage === 'rename' && RENAME_FALLBACK_ERRORS.has(error.code ?? '')) ||
+          (stage === 'write-temp' && targetExists && error.code === 'EACCES'));
+      if (!allowDirectFallback) {
+        throw error;
+      }
+      // 在截断目标之前记录原始失败，仅允许受限重命名/权限场景退回直写，避免 ENOSPC/EIO 清空原文件。
+      report({
+        event: 'fallback',
+        stage,
+        errorCode: error.code ?? 'UNKNOWN',
+        temporarySuffix,
+        previousByteLength,
+        previousMtimeMs,
+      });
       stage = 'write-direct';
       writeFileSync(targetPath, content, {
         encoding: options.encoding,
@@ -336,6 +370,17 @@ export function writeFileSyncAtomic(
 }
 
 const RENAME_FALLBACK_ERRORS = new Set(['EXDEV', 'EPERM', 'EEXIST', 'EBUSY']);
+const RENAME_TRANSIENT_RETRY_ERRORS = new Set(['EPERM', 'EBUSY']);
+const RENAME_RETRY_DELAYS_MS = [10, 25, 50] as const;
+let atomicTempSeq = 0;
+
+/**
+ * 判断 `rename` 失败是否属于允许退回直接覆盖写入的环境错误（如 Windows 透明加密
+ * 驱动或安全软件拦截 `.tmp -> 目标后缀` 重命名返回的 `EXDEV`/`EPERM`/`EBUSY`）。
+ */
+export function isAtomicRenameFallbackError(error: unknown): boolean {
+  return isNodeError(error) && RENAME_FALLBACK_ERRORS.has(error.code ?? '');
+}
 
 /**
  * Async variant of writeFileSyncAtomic.
@@ -347,16 +392,16 @@ export async function writeFileAtomic(
   content: string,
   options: {
     encoding: BufferEncoding;
-    beforeWrite?: () => void;
+    beforeWrite?: () => void | Promise<void>;
     mode?: number;
   } = {
     encoding: 'utf-8',
   },
 ): Promise<void> {
   // Resolve symlinks to write to the target while preserving the link
-  const targetPath = resolveSymlink(filePath);
+  const targetPath = await resolveSymlinkAsync(filePath);
 
-  const tempPath = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
+  const tempPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${++atomicTempSeq}`;
 
   // Get existing file permissions if the file already exists
   let targetMode: number | undefined;
@@ -385,9 +430,29 @@ export async function writeFileAtomic(
 
     phase = 'guard';
     // A guard failure must never be retried as an I/O fallback.
-    options.beforeWrite?.();
+    await options.beforeWrite?.();
     phase = 'rename';
-    await fsPromises.rename(tempPath, targetPath);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await fsPromises.rename(tempPath, targetPath);
+        break;
+      } catch (renameError) {
+        const retryDelayMs = RENAME_RETRY_DELAYS_MS[attempt];
+        if (
+          retryDelayMs === undefined ||
+          !isNodeError(renameError) ||
+          !RENAME_TRANSIENT_RETRY_ERRORS.has(renameError.code ?? '')
+        ) {
+          throw renameError;
+        }
+        // Windows 杀软或跨进程文件监听短暂占住读句柄时，先短退避重试原子 rename，
+        // 仅在持续失败（如透明加密驱动永久拦截重命名）时才退回非原子直写。
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+        phase = 'guard';
+        await options.beforeWrite?.();
+        phase = 'rename';
+      }
+    }
   } catch (error) {
     // Clean up temp file on error
     try {
@@ -404,7 +469,7 @@ export async function writeFileAtomic(
       )
     )
       throw error;
-    options.beforeWrite?.();
+    await options.beforeWrite?.();
     // Fallback to non-atomic write
     await fsPromises.writeFile(targetPath, content, {
       encoding: options.encoding,
@@ -432,7 +497,7 @@ export async function writeTextContent(
   content: string,
   encoding: BufferEncoding,
   endings: LineEndingType,
-  beforeWrite?: () => void,
+  beforeWrite?: () => void | Promise<void>,
 ): Promise<void> {
   let toWrite = content;
   if (endings === 'CRLF') {
@@ -467,6 +532,28 @@ export function readFileWithMetadata(filePath: string): {
   const raw = bytes.toString(encoding);
   // Detect line endings from the raw head before CRLF normalization erases
   // the distinction.
+  const lineEndings = detectLineEndingsForString(raw.slice(0, 4096));
+  return {
+    content: raw.replaceAll('\r\n', '\n'),
+    encoding,
+    lineEndings,
+    ...(notText && { notText }),
+  };
+}
+
+/** Async counterpart of readFileWithMetadata for daemon request paths. */
+export async function readFileWithMetadataAsync(filePath: string): Promise<{
+  content: string;
+  encoding: BufferEncoding;
+  lineEndings: LineEndingType;
+  notText?: NotTextReason;
+}> {
+  const { resolvedPath } = await resolveSymlinkWithInfoAsync(filePath);
+
+  const bytes = await fsPromises.readFile(resolvedPath);
+  const encoding = detectEncodingFromBytes(bytes.subarray(0, 4096));
+  const notText = detectNotText(bytes);
+  const raw = bytes.toString(encoding);
   const lineEndings = detectLineEndingsForString(raw.slice(0, 4096));
   return {
     content: raw.replaceAll('\r\n', '\n'),

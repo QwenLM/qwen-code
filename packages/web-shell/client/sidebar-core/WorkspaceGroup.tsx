@@ -61,6 +61,8 @@ export interface WorkspaceGroupProps {
   /** Replaces the standard empty paragraph (e.g. a large icon empty state). */
   emptyNode?: ReactNode;
   showMore?: ShowMoreButtonProps;
+  /** Optional footer slot rendered after `showMore` inside the session list. */
+  footer?: ReactNode;
   children?: ReactNode;
 }
 
@@ -97,6 +99,7 @@ export function WorkspaceGroup({
   emptyLabel,
   emptyNode,
   showMore,
+  footer,
   children,
 }: WorkspaceGroupProps) {
   const [internalExpanded, setInternalExpanded] = useState(() =>
@@ -178,6 +181,7 @@ export function WorkspaceGroup({
                 <div className={styles.empty}>{emptyLabel}</div>
               ) : null))}
           {showMore && <ShowMoreButton {...showMore} />}
+          {footer}
         </SessionList>
       )}
     </div>

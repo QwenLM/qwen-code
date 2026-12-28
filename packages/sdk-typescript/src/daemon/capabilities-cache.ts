@@ -13,6 +13,7 @@ export interface CapabilitiesCacheUpdate {
   capabilityFeatures: { features: Set<string>; expiresAt: number };
   sessionRestoreTimeoutMs: number | undefined;
   attachmentCapabilities: { chunked: boolean; expiresAt: number } | undefined;
+  trustedWorkspaceCwds: ReadonlySet<string> | undefined;
 }
 
 export interface CapabilitiesCacheState {
@@ -26,7 +27,15 @@ export interface CapabilitiesCacheState {
   attachmentCapabilitiesGeneration: number;
   capabilitiesGeneration: number;
   restoreBudgetGeneration: number;
+  trustedWorkspaceCwds?: ReadonlySet<string>;
   onFeaturesUpdated?: (features: ReadonlySet<string> | undefined) => void;
+}
+
+export function normalizeWorkspaceCwd(cwd: string): string {
+  const slashes = cwd.replace(/\\/g, '/');
+  if (slashes.length <= 1) return slashes;
+  if (/^[A-Za-z]:\/$/.test(slashes)) return slashes;
+  return slashes.replace(/\/+$/, '');
 }
 
 export function createCapabilitiesCacheState(): CapabilitiesCacheState {
@@ -38,6 +47,36 @@ export function createCapabilitiesCacheState(): CapabilitiesCacheState {
   };
 }
 
+export function normalizeCapabilityFeatures(
+  raw: unknown,
+): string[] | undefined {
+  if (Array.isArray(raw)) {
+    return raw.every((feature) => typeof feature === 'string')
+      ? raw
+      : undefined;
+  }
+  if (typeof raw === 'object' && raw !== null) {
+    const entries = Object.entries(raw);
+    if (!entries.every(([, enabled]) => typeof enabled === 'boolean')) {
+      return undefined;
+    }
+    return entries
+      .filter(([, enabled]) => enabled === true)
+      .map(([feature]) => feature);
+  }
+  return undefined;
+}
+
+export function normalizeDaemonCapabilities<T extends { features?: unknown }>(
+  raw: T,
+): T {
+  const normalized = normalizeCapabilityFeatures(raw.features);
+  if (!normalized || normalized === raw.features) {
+    return raw;
+  }
+  return { ...raw, features: normalized };
+}
+
 export function isSeedableDaemonCapabilities(
   value: unknown,
 ): value is DaemonCapabilities {
@@ -47,8 +86,7 @@ export function isSeedableDaemonCapabilities(
   const candidate = value as Record<string, unknown>;
   return (
     candidate['v'] === 1 &&
-    Array.isArray(candidate['features']) &&
-    candidate['features'].every((feature) => typeof feature === 'string')
+    normalizeCapabilityFeatures(candidate['features']) !== undefined
   );
 }
 
@@ -56,14 +94,23 @@ export function extractCapabilitiesCacheUpdate(
   capabilities: DaemonCapabilities,
   now = Date.now(),
 ): CapabilitiesCacheUpdate {
-  const features = Array.isArray(capabilities.features)
-    ? capabilities.features
-    : undefined;
-  const validFeatures =
-    features !== undefined &&
-    features.every((feature) => typeof feature === 'string');
+  const features = normalizeCapabilityFeatures(capabilities.features);
+  const validFeatures = features !== undefined;
   const restoreTimeoutMs = capabilities.limits?.sessionRestoreTimeoutMs;
   const expiresAt = now + CAPABILITY_PREFLIGHT_TTL_MS;
+  const workspaces = Array.isArray(capabilities.workspaces)
+    ? capabilities.workspaces
+    : undefined;
+  const trustedWorkspaceCwds = workspaces
+    ? new Set(
+        workspaces
+          .filter(
+            (workspace) =>
+              workspace?.trusted === true && typeof workspace.cwd === 'string',
+          )
+          .map((workspace) => normalizeWorkspaceCwd(workspace.cwd)),
+      )
+    : undefined;
   return {
     capabilityFeatures: { features: new Set(features ?? []), expiresAt },
     sessionRestoreTimeoutMs:
@@ -79,6 +126,7 @@ export function extractCapabilitiesCacheUpdate(
           expiresAt,
         }
       : undefined,
+    trustedWorkspaceCwds,
   };
 }
 
@@ -95,6 +143,7 @@ export function applyCapabilitiesCacheUpdate(
       ...update.capabilityFeatures,
       fromSnapshot: source === 'snapshot',
     };
+    state.trustedWorkspaceCwds = update.trustedWorkspaceCwds;
     state.onFeaturesUpdated?.(update.capabilityFeatures.features);
   }
   if (generation > state.restoreBudgetGeneration) {
@@ -135,17 +184,15 @@ export function parseAttachmentChunkCapability(body: unknown): {
   chunked: boolean;
   expiresAt: number;
 } {
-  if (
-    !body ||
-    typeof body !== 'object' ||
-    !('features' in body) ||
-    !Array.isArray(body.features) ||
-    !body.features.every((feature: unknown) => typeof feature === 'string')
-  ) {
+  const features =
+    body && typeof body === 'object' && 'features' in body
+      ? normalizeCapabilityFeatures((body as { features?: unknown }).features)
+      : undefined;
+  if (!features) {
     throw new Error('Invalid attachment capabilities response');
   }
   return {
-    chunked: body.features.includes('session_attachment_chunk_upload'),
+    chunked: features.includes('session_attachment_chunk_upload'),
     expiresAt: Date.now() + CAPABILITY_PREFLIGHT_TTL_MS,
   };
 }
@@ -154,6 +201,7 @@ export function resetCapabilitiesCache(state: CapabilitiesCacheState): void {
   state.restoreBudgetGeneration = ++state.capabilitiesGeneration;
   state.capabilitiesRequest = undefined;
   state.capabilityFeatures = undefined;
+  state.trustedWorkspaceCwds = undefined;
   state.onFeaturesUpdated?.(undefined);
   state.attachmentCapabilitiesGeneration += 1;
   state.attachmentCapabilitiesRequest = undefined;

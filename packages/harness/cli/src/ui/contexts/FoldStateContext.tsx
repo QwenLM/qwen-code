@@ -224,6 +224,44 @@ export const FoldStateProvider: React.FC<FoldStateProviderProps> = ({
   );
 };
 
+interface FoldLevelOverrideProps {
+  level?: FoldLevel;
+  children: React.ReactNode;
+}
+
+/**
+ * Unconditionally wraps children in `FoldStateContext.Provider` while
+ * optionally overriding the effective fold level. Keeping the provider
+ * permanently mounted prevents unmounting and remounting the entire
+ * conversation subtree (and AppHeader) when toggling detailed transcript mode.
+ */
+export const FoldLevelOverride: React.FC<FoldLevelOverrideProps> = ({
+  level,
+  children,
+}) => {
+  const parent = useFoldState();
+  const value = useMemo<FoldStateContextValue>(() => {
+    if (level === undefined) {
+      return parent;
+    }
+    const constrainHeight = level !== FoldLevel.FullyExpanded;
+    return {
+      ...parent,
+      globalFoldLevel: level,
+      getEffectiveFoldLevel: () => level,
+      constrainHeight,
+      isExpanded: (callId: string) =>
+        level === FoldLevel.FullyExpanded ? true : parent.isExpanded(callId),
+    };
+  }, [parent, level]);
+
+  return (
+    <FoldStateContext.Provider value={value}>
+      {children}
+    </FoldStateContext.Provider>
+  );
+};
+
 // ---------------------------------------------------------------------------
 // Hook
 // ---------------------------------------------------------------------------

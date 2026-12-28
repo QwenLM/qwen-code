@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type {
   DaemonPrWatchDiagnosticEntry,
   DaemonPrWatchDiagnosticsSnapshot,
@@ -12,6 +12,7 @@ import type {
 import {
   hasUnconfirmedWatchChecks,
   normalizeWatchDiagnosticKey,
+  refreshWatchesWithDiagnostics,
   summarizeWatchDiagnostics,
 } from './watch-diagnostics-model';
 
@@ -49,7 +50,7 @@ describe('summarizeWatchDiagnostics', () => {
       snapshot({
         watches: [
           entry({
-            eval: { checksPending: false, conflicting: false },
+            eval: { checksPending: false },
           }),
         ],
       }),
@@ -66,12 +67,11 @@ describe('summarizeWatchDiagnostics', () => {
         awaitingBaseline: 'checks',
         checksPending: true,
         checksAwaitedSince: '2026-12-18T00:40:00.000Z',
-        conflicting: false,
       },
     });
     const unconfirmedOnly = entry({
       key: 'github.com/owner/repo#43',
-      eval: { awaitingBaseline: 'checks', conflicting: false },
+      eval: { awaitingBaseline: 'checks' },
     });
     const view = summarizeWatchDiagnostics(
       snapshot({
@@ -103,12 +103,34 @@ describe('summarizeWatchDiagnostics', () => {
     expect(truncated.truncated).toBe(true);
     expect(hasUnconfirmedWatchChecks(entry())).toBe(false);
     expect(
-      hasUnconfirmedWatchChecks(
-        entry({ eval: { checksPending: true, conflicting: false } }),
-      ),
+      hasUnconfirmedWatchChecks(entry({ eval: { checksPending: true } })),
     ).toBe(true);
     expect(normalizeWatchDiagnosticKey('GitHub.com/Owner/Repo#42')).toBe(
       'github.com/owner/repo#42',
     );
+  });
+
+  it('reloads diagnostics explicitly only when the watch refresh signal will not change', async () => {
+    const reloadDiagnostics = vi.fn(async () => {});
+    const okRefresh = vi.fn(async () => ({ ok: true, error: null }));
+    const reload = vi.fn(async () => {});
+    await refreshWatchesWithDiagnostics(
+      { refresh: okRefresh, reload },
+      reloadDiagnostics,
+    );
+    expect(okRefresh).toHaveBeenCalledTimes(1);
+    expect(reloadDiagnostics).not.toHaveBeenCalled();
+
+    const failedRefresh = vi.fn(async () => ({ ok: false, error: 'offline' }));
+    await refreshWatchesWithDiagnostics(
+      { refresh: failedRefresh, reload },
+      reloadDiagnostics,
+    );
+    expect(failedRefresh).toHaveBeenCalledTimes(1);
+    expect(reloadDiagnostics).toHaveBeenCalledTimes(1);
+
+    await refreshWatchesWithDiagnostics({ reload }, reloadDiagnostics);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(reloadDiagnostics).toHaveBeenCalledTimes(2);
   });
 });

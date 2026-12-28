@@ -40,6 +40,8 @@ export type SessionActionSheetItemId =
   | 'autofixStart'
   | 'group'
   | 'move'
+  | 'transfer'
+  | 'bundle'
   | 'details'
   | 'archive'
   | 'unarchive'
@@ -337,28 +339,29 @@ export function SessionActionSheet({
       actionGroups={actionGroups}
       disabledReasonFallback={t('sidebar.actionBusy')}
       details={
-        showDetails &&
-        session && (
-          <SessionDetailsContent
-            session={session}
-            label={label}
-            time={time}
-            completedUnread={completedUnread}
-            statusLabel={statusLabel}
-            suppressStatusDot={suppressStatusDot}
-            workspaceLabel={workspaceLabel}
-            parentSession={parentSession}
-            childSessionCount={childSessionCount}
-            stack={stack}
-            readOnly={readOnly}
-            onRefreshPr={onRefreshPr}
-            prActions={prActions}
-            details={combinedDetails}
-            variant="sheet"
-            resetSignal={open}
-            onActionTriggered={() => onOpenChange(false)}
-          />
-        )
+        showDetails && session
+          ? (dismissForHandoff) => (
+              <SessionDetailsContent
+                session={session}
+                label={label}
+                time={time}
+                completedUnread={completedUnread}
+                statusLabel={statusLabel}
+                suppressStatusDot={suppressStatusDot}
+                workspaceLabel={workspaceLabel}
+                parentSession={parentSession}
+                childSessionCount={childSessionCount}
+                stack={stack}
+                readOnly={readOnly}
+                onRefreshPr={onRefreshPr}
+                prActions={prActions}
+                details={combinedDetails}
+                variant="sheet"
+                resetSignal={open}
+                onActionTriggered={dismissForHandoff}
+              />
+            )
+          : undefined
       }
       subpages={Object.keys(subpages).length > 0 ? subpages : undefined}
     />

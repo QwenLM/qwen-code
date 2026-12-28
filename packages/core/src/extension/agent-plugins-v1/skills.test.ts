@@ -96,6 +96,22 @@ describe('Agent Plugins v1 skills', () => {
     ).toThrow('allowed-tools');
   });
 
+  it('carries the declared MCP dependencies like the other SKILL.md parsers', () => {
+    const filePath = path.join(pluginRoot, 'skills', 'portable', 'SKILL.md');
+    const withDependencies =
+      '---\nname: portable\ndescription: Portable skill\nmcp:\n  - jira\n  - confluence\n---\nBody';
+
+    expect(
+      parseAgentPluginSkill(withDependencies, filePath).mcpServers,
+    ).toEqual(['jira', 'confluence']);
+    expect(
+      parseAgentPluginSkill(
+        '---\nname: portable\ndescription: Portable skill\n---\nBody',
+        filePath,
+      ).mcpServers,
+    ).toBeUndefined();
+  });
+
   it.runIf(process.platform !== 'win32')(
     'skips a skill whose manifest resolves outside the plugin',
     async () => {

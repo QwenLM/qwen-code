@@ -92,6 +92,8 @@ import {
   WorkflowAgentFailedError,
 } from './workflow-agent-failure.js';
 import { WriteFileTool } from '../../tools/write-file.js';
+import { ConditionalRulesRegistry } from '../../config/rulesDiscovery.js';
+import { createProductionDispatch } from './workflow-orchestrator.js';
 import { ToolNames } from '../../tools/tool-names.js';
 import { normalizeToolNameForProvider } from '../../utils/tool-name-utils.js';
 import { TurnToolCallCap } from '../../services/turn-tool-call-cap.js';
@@ -1153,6 +1155,34 @@ describe('subagent.ts', () => {
         expectRounds = trackRounds();
       });
       afterEach(() => expectRounds());
+
+      it('delivers a default workflow rule to the model after the parent consumed it', async ({
+        onTestFinished,
+      }) => {
+        const root = await mkdtemp(path.resolve('.workflow-rules-'));
+        onTestFinished(() => rm(root, { recursive: true, force: true }));
+        const args = { file_path: path.join(root, 'src/a.ts') };
+        const def = decl(ToolNames.READ_FILE, 'Read file');
+        const inv = invocation(args, 'Read', toolResult('file contents'));
+        const { config } = await setupReadTool(def, inv, 'Read', 'Read file');
+        vi.spyOn(config.storage, 'getProjectDir').mockReturnValue(root);
+        vi.mocked(
+          config.getToolRegistry().getFunctionDeclarations,
+        ).mockReturnValue([def]);
+        const rules = new ConditionalRulesRegistry(
+          [{ filePath: 'rule.md', paths: ['src/**'], content: 'Use cents' }],
+          root,
+        );
+        config.setConditionalRulesRegistry(rules);
+        expect(await rules.matchAndConsume(args.file_path)).toContain(
+          'Use cents',
+        );
+        respond([call(ToolNames.READ_FILE, args, 'read')], 'stop');
+        await createProductionDispatch(config)('Inspect the file', {});
+        const output = responseFor(sentParts(1), 'read')?.response?.['output'];
+        expect(output).toContain('file contents');
+        expect(output).toContain('Use cents');
+      });
 
       type Waiter = Parameters<AgentHeadless['setExternalMessageWaiter']>[0];
       // Idle-wait wiring: no queued inputs, `waiter` delivers wake-ups and
@@ -3595,21 +3625,16 @@ describe('subagent.ts', () => {
           ],
           terminateMode: AgentTerminateMode.GOAL,
         });
-        // Each round asks the agent's model under a prompt id of its own.
-        expect(
-          mockSendMessageStream.mock.calls.map(([model, , promptId]) => [
-            model,
-            promptId,
-          ]),
-        ).toEqual([
-          [
-            'qwen3-coder-plus',
-            expect.stringMatching(/#test-agent-[0-9a-f]+#0$/),
-          ],
-          [
-            'qwen3-coder-plus',
-            expect.stringMatching(/#test-agent-[0-9a-f]+#1$/),
-          ],
+        // Each round asks the agent's model under a prompt id of its own, in
+        // this session and for this agent.
+        const calls = mockSendMessageStream.mock.calls;
+        const agentId = /^test-session#(test-agent-[0-9a-f]{8})#0$/.exec(
+          String(calls[0]?.[2]),
+        )?.[1];
+        expect(agentId).toBeDefined();
+        expect(calls.map(([model, , promptId]) => [model, promptId])).toEqual([
+          ['qwen3-coder-plus', `test-session#${agentId}#0`],
+          ['qwen3-coder-plus', `test-session#${agentId}#1`],
         ]);
       });
 

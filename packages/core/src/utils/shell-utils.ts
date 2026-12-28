@@ -1012,6 +1012,19 @@ function restAfterOptionTerminator(rest: string): string | null {
   return takeLeadingToken(terminator.rest) ? terminator.rest : null;
 }
 
+const PLAIN_SHELL_SCRIPT =
+  /^\s*(?:\/(?:usr\/)?bin\/)?(?:ba)?sh\s+-l?c\s+(?:'([^']*)'|"([^"\\$`]*)")\s*$/;
+
+/**
+ * The script of a plain `bash -c '...'`, which can be checked like a command.
+ * Any other wrapper is returned as it is and asks: a variable, an option or
+ * another shell can change what the script reads, and more may follow it.
+ */
+export function unwrapPlainShell(command: string): string {
+  const match = PLAIN_SHELL_SCRIPT.exec(command);
+  return match?.[1] ?? match?.[2] ?? command;
+}
+
 export function stripShellWrapper(command: string): string {
   const trimmed = trimBashEdgeSeparators(command);
   let rest = trimmed;

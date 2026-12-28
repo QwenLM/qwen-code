@@ -20,14 +20,18 @@ const baseUrl = z
   .string()
   .url()
   .refine((value) => {
-    const url = new URL(value);
-    return (
-      ['https:', 'http:'].includes(url.protocol) &&
-      !url.username &&
-      !url.password &&
-      !url.search &&
-      !url.hash
-    );
+    try {
+      const url = new URL(value);
+      return (
+        ['https:', 'http:'].includes(url.protocol) &&
+        !url.username &&
+        !url.password &&
+        !url.search &&
+        !url.hash
+      );
+    } catch {
+      return false;
+    }
   }, 'must be an HTTP(S) API root without credentials, query or fragment');
 
 // Compatibility data shape; commercial parsing and defaults are supplied by the host.
@@ -49,10 +53,7 @@ export function parseJudgmentSettings(
   if (value === undefined) return undefined;
   const parsed = typeSafeJudgmentSettingsSchema.safeParse(value);
   if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    throw new Error(
-      `Invalid judgment configuration: ${issue.path.join('.')} ${issue.message}`,
-    );
+    throw new Error('Invalid judgment configuration');
   }
   return parsed.data;
 }

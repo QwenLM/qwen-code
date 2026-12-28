@@ -48,10 +48,9 @@ addFormatsFunc(ajv2020);
 // Canonical draft-2020-12 meta-schema URI (used by rmcp MCP servers)
 const DRAFT_2020_12_SCHEMA = 'https://json-schema.org/draft/2020-12/schema';
 
-export type SchemaValidationMode = 'coerce' | 'coerce-on-failure';
+export type SchemaValidationMode = 'coerce' | 'coerce-on-failure' | 'strict';
 
-// Create the extra validators only when an MCP tool needs them. Each instance
-// retains AJV's compiled-schema cache, just like the coercing validators.
+// Cache strict validators separately so coercing and non-coercing calls can share schemas.
 const nonCoercingValidators = new Map<Ajv, Ajv>();
 
 function getNonCoercingValidator(validator: Ajv): Ajv {
@@ -154,7 +153,9 @@ export class SchemaValidator {
     }
 
     const anySchema = schema as AnySchema;
-    const validator = getValidator(anySchema);
+    const baseValidator = getValidator(anySchema);
+    const validator =
+      mode === 'strict' ? getNonCoercingValidator(baseValidator) : baseValidator;
 
     // Try to compile and validate; skip validation if schema can't be compiled.
     // This handles schemas using JSON Schema versions AJV doesn't support

@@ -176,6 +176,7 @@ let cachedInterpreter: JsInterpreterCommand | undefined;
  * `bun/bin/bun` / `node/bin/node` location — must be an existing executable
  * regular file. Interpreted builds can fall back to process.execPath.
  * The AOT launcher cannot run a JS file and requires the bundled Bun.
+ * A single-file executable has no interpreter at all, so this throws there.
  *
  * The result is memoized per process: only the first call's `import.meta.url`
  * is used; later caller URLs are ignored. Current production callers share
@@ -186,8 +187,14 @@ export function getJsInterpreterCommand(
   importMetaUrl: string,
 ): JsInterpreterCommand {
   if (cachedInterpreter) return cachedInterpreter;
-  const packageRoot = path.dirname(resolveBundleDir(importMetaUrl));
   const compiled = isBunRuntime() && aotBundleDir() !== undefined;
+  // Given a script, a single-file executable takes its path for a prompt.
+  if (isCompiledBun() && !compiled) {
+    throw new Error(
+      'This feature is not supported in the single-file executable: it runs a JavaScript file and needs Node.js.',
+    );
+  }
+  const packageRoot = path.dirname(resolveBundleDir(importMetaUrl));
   const manifestPath = path.join(packageRoot, 'manifest.json');
   const manifest = parseStandaloneManifest(manifestPath);
   if (

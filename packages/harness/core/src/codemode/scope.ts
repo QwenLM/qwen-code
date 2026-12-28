@@ -316,7 +316,11 @@ export class ToolExecutionScope {
     try {
       const event = new ToolCallEvent(projected);
       event.metadata = { ...event.metadata, code_mode_script: true };
-      emitToolCallEvents(this.parent.agentLoopContext!.config, event);
+      emitToolCallEvents(
+        this.parent.agentLoopContext!.config,
+        event,
+        this.parent.sessionId,
+      );
     } catch (error) {
       runLogger.warn('[CodeMode] Child tool call telemetry failed', error);
     }

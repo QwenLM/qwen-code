@@ -7,6 +7,10 @@
 // 判定用的配置快照与两个操作：mergeSnapshot（叠盖单次覆盖）、configDiffers（逐字段
 // 按引用比较）。逐字段是为了：叠盖只钉住给了的字段；比较能识别「改的字段恰好被钉住」。
 
+import { realpath } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
+import { expandTilde } from '../../../utils/expandTilde.js';
+import { isFsTouchUnsafePath } from '../../../utils/pathShape.js';
 import type {
   PermissionMode,
   PermissionRules,
@@ -15,11 +19,54 @@ import type {
 } from './types/decision.js';
 import type { CheckPermissionOptions } from './types/options.js';
 
+type DirectoryTargets = ReadonlyMap<string, Promise<string | undefined>>;
+
+async function resolveDirectoryTarget(
+  dir: string,
+): Promise<string | undefined> {
+  const path = expandTilde(dir);
+  if (!isAbsolute(path) || isFsTouchUnsafePath(path)) return undefined;
+  try {
+    const target = await realpath(path);
+    return target !== path && !isFsTouchUnsafePath(target) ? target : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// A grant pins its destination until removal. Never mutate the map held by
+// an in-flight check or silently follow a retargeted workspace symlink.
+export function captureDirectoryTargets(
+  cwd: string,
+  additional: readonly string[],
+  previous?: DirectoryTargets,
+  live?: DirectoryTargets,
+): DirectoryTargets {
+  if (!additional.length && previous?.size === 1 && previous.has(cwd))
+    return previous;
+  const roots = new Set([cwd, ...additional]);
+  if (
+    previous?.size === roots.size &&
+    [...roots].every((dir) => previous.has(dir))
+  ) {
+    return previous;
+  }
+  const targets = new Map<string, Promise<string | undefined>>();
+  for (const dir of roots) {
+    targets.set(
+      dir,
+      previous?.get(dir) ?? live?.get(dir) ?? resolveDirectoryTarget(dir),
+    );
+  }
+  return targets;
+}
+
 export interface ConfigSnapshot {
   permissionMode: PermissionMode;
   rules: PermissionRules;
   cwd: string;
   additionalDirectories: string[];
+  directoryTargets: DirectoryTargets;
   toolCheckVersion: number;
   // 只来自单次调用覆盖，对象状态从不持有。
   preToolUseHookVerdict?: PreToolUseHookVerdict;
@@ -73,6 +120,7 @@ export function mergeRuleOverlay(
 export function mergeSnapshot<TReason>(
   live: ConfigSnapshot,
   override: CheckPermissionOptions<TReason> | undefined,
+  previous?: ConfigSnapshot,
 ): ConfigSnapshot {
   if (override === undefined) {
     return live;
@@ -83,6 +131,7 @@ export function mergeSnapshot<TReason>(
     rules: live.rules,
     cwd: live.cwd,
     additionalDirectories: live.additionalDirectories,
+    directoryTargets: live.directoryTargets,
     toolCheckVersion: live.toolCheckVersion,
     preToolUseHookVerdict: live.preToolUseHookVerdict,
   };
@@ -101,6 +150,20 @@ export function mergeSnapshot<TReason>(
   }
   if (override.additionalDirectories !== undefined) {
     merged.additionalDirectories = override.additionalDirectories;
+  }
+  // An override can outlive a worktree switch, or add a root for this call
+  // only. Keep its pinned targets on recheck without extending the session.
+  if (
+    previous ||
+    merged.cwd !== live.cwd ||
+    merged.additionalDirectories !== live.additionalDirectories
+  ) {
+    merged.directoryTargets = captureDirectoryTargets(
+      merged.cwd,
+      merged.additionalDirectories,
+      previous?.directoryTargets,
+      live.directoryTargets,
+    );
   }
   if (override.preToolUseHookVerdict !== undefined) {
     // 调用级裁决钉住整个调用，重跑携带同一份。

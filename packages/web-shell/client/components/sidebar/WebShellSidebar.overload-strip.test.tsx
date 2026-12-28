@@ -386,10 +386,18 @@ describe('WebShellSidebar overload strip', () => {
     // must be disabled, not only the first DOM match.
     const buttons = Array.from(
       container.querySelectorAll<HTMLButtonElement>(
-        'button[aria-label="New session"]',
+        'button[aria-label="New session"], button[aria-label^="New session: "]',
       ),
     );
     expect(buttons.length).toBeGreaterThanOrEqual(2);
+    expect(
+      buttons.some((btn) => btn.getAttribute('aria-label') === 'New session'),
+    ).toBe(true);
+    expect(
+      buttons.some((btn) =>
+        btn.getAttribute('aria-label')?.startsWith('New session: '),
+      ),
+    ).toBe(true);
     for (const btn of buttons) {
       expect(btn.disabled).toBe(true);
     }
@@ -542,6 +550,7 @@ describe('WebShellSidebar overload strip', () => {
     });
     await flushSidebar();
 
+    expect(home!.previousElementSibling).toBeNull();
     expect(
       document.querySelectorAll('[data-web-shell-overload-strip]'),
     ).toHaveLength(1);

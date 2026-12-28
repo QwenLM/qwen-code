@@ -32,7 +32,10 @@ export function getLazyMcpReminderAttachments(
   externalContext?: AttachmentExternalContext,
 ): McpLazyToolsDeltaAttachment[] {
   const manager = externalContext?.mcpClientManager;
-  const snapshot = manager?.getLazyMcpServerSnapshot?.() ?? null;
+  const registry =
+    externalContext?.toolRegistry ?? ctx.config?.getToolRegistry?.();
+  const latchScopeId = registry?.getLatchScopeId?.();
+  const snapshot = manager?.getLazyMcpServerSnapshot?.(latchScopeId) ?? null;
   if (snapshot === null) return [];
 
   const announced = ctx.announcedLazyMcpTools;
@@ -41,7 +44,6 @@ export function getLazyMcpReminderAttachments(
   const removed = [...announced].filter((name) => !current.has(name)).sort();
   if (added.length === 0 && removed.length === 0) return [];
 
-  const registry = externalContext?.toolRegistry ?? ctx.config?.getToolRegistry();
   const options = {
     codeMode: registry?.getCodeModeExposure?.() !== undefined,
   };
@@ -51,7 +53,9 @@ export function getLazyMcpReminderAttachments(
       ? buildLazyMcpDeltaText(snapshot, added, removed, {
           ...options,
           declaredNames: new Set(
-            removed.length > 0 ? manager?.getDeclaredMcpToolNames?.() : [],
+            removed.length > 0
+              ? manager?.getDeclaredMcpToolNames?.(latchScopeId)
+              : [],
           ),
         })
       : null;

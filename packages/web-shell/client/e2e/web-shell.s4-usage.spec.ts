@@ -101,7 +101,7 @@ test('Managed usage tab reuses the daemon panel with real per-model data @smoke'
   await expect(speed.getByRole('tooltip')).toContainText('Failed · 429');
 });
 
-test('aggregate fallback and unknown cache render unavailable, never zero @smoke', async ({
+test('aggregate fallback and unknown cache render unavailable, never zero', async ({
   page,
 }) => {
   await page.goto(`${FIXTURE}?view=sparse`);
@@ -120,7 +120,7 @@ test('aggregate fallback and unknown cache render unavailable, never zero @smoke
   ).toBeVisible();
 });
 
-test('a bucket that only partly reported cache claims no rate @smoke', async ({
+test('a bucket that only partly reported cache claims no rate', async ({
   page,
 }) => {
   await page.goto(`${FIXTURE}?view=partial`);
@@ -135,16 +135,14 @@ test('a bucket that only partly reported cache claims no rate @smoke', async ({
   await expect(tokens).not.toContainText('160K');
 });
 
-test('a foreign-session envelope renders unavailable @smoke', async ({
-  page,
-}) => {
+test('a foreign-session envelope renders unavailable', async ({ page }) => {
   await page.goto(`${FIXTURE}?view=foreign`);
   await expect(page.locator('[data-testid="token-usage-panel"]')).toHaveText(
     'Usage is unavailable for this session.',
   );
 });
 
-test('unsupported statistics render the unavailable state @smoke', async ({
+test('unsupported statistics render the unavailable state', async ({
   page,
 }) => {
   await page.goto(`${FIXTURE}?view=unavailable`);
@@ -153,7 +151,7 @@ test('unsupported statistics render the unavailable state @smoke', async ({
   );
 });
 
-test('a failed read surfaces a retryable error and recovers @smoke', async ({
+test('a failed read surfaces a retryable error and recovers', async ({
   page,
 }) => {
   await page.goto(`${FIXTURE}?view=error`);
@@ -163,7 +161,7 @@ test('a failed read surfaces a retryable error and recovers @smoke', async ({
   await expect(page.locator('[data-testid="token-usage-hero"]')).toBeVisible();
 });
 
-test('the shared right panel offers usage without tool results and opens it @smoke', async ({
+test('the shared right panel offers usage without tool results and opens it', async ({
   page,
 }) => {
   await page.goto(`${FIXTURE}?view=panel`);
@@ -184,7 +182,7 @@ test('the shared right panel offers usage without tool results and opens it @smo
   ).toBeVisible();
 });
 
-test('the add menu lists both contributions when both capabilities exist @smoke', async ({
+test('the add menu lists both contributions when both capabilities exist', async ({
   page,
 }) => {
   await page.goto(`${FIXTURE}?view=panel-both`);
@@ -200,7 +198,7 @@ test('the add menu lists both contributions when both capabilities exist @smoke'
   await expect(page.locator('[data-testid="token-usage-hero"]')).toBeVisible();
 });
 
-test('reads carry the tenant client id and poll at the Managed cadence @smoke', async ({
+test('reads carry the tenant client id and poll at the Managed cadence', async ({
   page,
 }) => {
   await page.goto(`${FIXTURE}?view=rich`);
