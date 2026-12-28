@@ -2304,9 +2304,11 @@ async function refreshPersistedCatalogFiles(
           // have changed, and a new session still needs its first-prompt label.
           if (titleReadFailed && !item.customTitle) {
             const prior = current.summaryById?.get(item.sessionId);
-            if (prior?.titleSource && prior.displayName) {
+            // Prompt sidecars carry no titleSource in a summary. Prefer a
+            // fresh prompt, but keep the old label for a headless transcript.
+            if (prior?.displayName && (prior.titleSource || !item.prompt)) {
               summary.displayName = prior.displayName;
-              summary.titleSource = prior.titleSource;
+              if (prior.titleSource) summary.titleSource = prior.titleSource;
             }
           }
           updates.set(fileId, {

@@ -38,7 +38,7 @@ function createCatalog() {
 
   // Force the Node scanner so the fs.open fault also reaches large catalogs.
   vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', '100');
-  const makeTranscript = (index: number) => {
+  const makeTranscript = (index: number, headless = false) => {
     const sessionId = `bbbbbbbb-cccc-4ddd-8eee-${String(index).padStart(12, '0')}`;
     const file = service.getSessionTranscriptPath(sessionId);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -48,8 +48,12 @@ function createCatalog() {
       parentUuid: null,
       cwd: workspaceCwd,
       timestamp: '2026-06-01T00:00:00.000Z',
-      type: 'user',
-      message: { role: 'user', parts: [{ text: 'Fallback' }] },
+      ...(headless
+        ? { type: 'system', subtype: 'ui_telemetry' }
+        : {
+            type: 'user',
+            message: { role: 'user', parts: [{ text: 'Fallback' }] },
+          }),
     };
     fs.writeFileSync(file, JSON.stringify(record) + '\n');
     const title = sessionTitleSidecarPath(path.dirname(file), sessionId);
@@ -157,6 +161,124 @@ it('only retries transient title failures and preserves cached titles without hi
     ]),
   });
 });
+
+it('keeps a cached title on invalid data and drops it after a real clear', async () => {
+  const { workspaceCwd, runtimeBaseDir, makeTranscript } = createCatalog();
+  const title = makeTranscript(0);
+  const lookup = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
+  await listWorkspaceSessionsForResponse(
+    undefined,
+    workspaceCwd,
+    { view: 'organized', size: 20 },
+    { runtimeBaseDir },
+  );
+  const refresh = lookup.mock.calls[0]![2]!.refreshFiles!;
+  const cached = await (await lookup.mock.results[0]!.value).promise;
+  const reload = () =>
+    refresh(
+      new Set([path.basename(title)]),
+      cached,
+      new AbortController().signal,
+    );
+  const valid = { version: 1, source: 'manual', displayName: 'Name' };
+  fs.unlinkSync(title);
+  fs.mkdirSync(title);
+  const preserved = {
+    sessions: [{ displayName: 'Title 0', titleSource: 'manual' }],
+  };
+  expect(await reload()).toMatchObject(preserved);
+  fs.rmdirSync(title);
+  for (const data of [
+    '{"',
+    JSON.stringify({ ...valid, version: 2 }),
+    JSON.stringify({ ...valid, source: 'other' }),
+    JSON.stringify({ ...valid, displayName: '📐'.repeat(257) }),
+  ]) {
+    fs.writeFileSync(title, data);
+    expect(await reload()).toMatchObject(preserved);
+  }
+  for (const data of ['', JSON.stringify({ ...valid, displayName: ' ' })]) {
+    fs.writeFileSync(title, data);
+    expect(await reload()).toMatchObject({
+      sessions: [{ displayName: 'Fallback' }],
+    });
+  }
+});
+
+it.each(['unchanged', 'prompt', 'custom_title'])(
+  'uses the freshest available label after a sidecar failure (%s)',
+  async (change) => {
+    const { workspaceCwd, runtimeBaseDir, service, makeTranscript } =
+      createCatalog();
+    const title = makeTranscript(0, true);
+    if (change !== 'custom_title') {
+      expect(writeSessionTitleSidecar(title, 'Cached prompt', 'prompt')).toBe(
+        true,
+      );
+    }
+    const lookup = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
+    const initial = await listWorkspaceSessionsForResponse(
+      undefined,
+      workspaceCwd,
+      { view: 'organized', size: 20 },
+      { runtimeBaseDir },
+    );
+    const refresh = lookup.mock.calls[0]![2]!.refreshFiles!;
+    const cached = await (await lookup.mock.results[0]!.value).promise;
+    const sessionId = initial.sessions[0]!.sessionId;
+    const file = service.getSessionTranscriptPath(sessionId);
+    if (change !== 'unchanged') {
+      fs.appendFileSync(
+        file,
+        JSON.stringify({
+          sessionId,
+          uuid: 'cccccccc-cccc-4ddd-8eee-000000000011',
+          parentUuid: sessionId,
+          cwd: workspaceCwd,
+          timestamp: '2026-06-02T00:00:00.000Z',
+          ...(change === 'custom_title'
+            ? {
+                type: 'system',
+                subtype: 'custom_title',
+                systemPayload: {
+                  customTitle: 'New title',
+                  titleSource: 'manual',
+                },
+              }
+            : {
+                type: 'user',
+                message: { role: 'user', parts: [{ text: 'New prompt' }] },
+              }),
+        }) + '\n',
+      );
+    }
+    const open = fs.promises.open.bind(fs.promises);
+    const failure = vi.fn(() =>
+      Object.assign(new Error('EIO'), { code: 'EIO' }),
+    );
+    vi.spyOn(fs.promises, 'open').mockImplementation(
+      async (target, ...args) => {
+        if (String(target) === title) throw failure();
+        return open(target, ...args);
+      },
+    );
+    const result = await refresh(
+      new Set([path.basename(file), path.basename(title)]),
+      cached,
+      new AbortController().signal,
+    );
+    expect(failure).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({
+      sessions: [
+        change === 'custom_title'
+          ? { displayName: 'New title', titleSource: 'manual' }
+          : {
+              displayName: change === 'prompt' ? 'New prompt' : 'Cached prompt',
+            },
+      ],
+    });
+  },
+);
 
 it.each([
   { count: 65, incremental: true },
