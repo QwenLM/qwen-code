@@ -90,6 +90,7 @@
 
 .inboxHeader {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -121,9 +122,9 @@
 
 .inboxHeaderActions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  flex-shrink: 0;
 }
 
 .controls {

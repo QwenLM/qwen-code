@@ -17,6 +17,32 @@ import {
 } from './permissionUtils.js';
 
 describe('permissionUtils', () => {
+  it.each(['allow_session_workspace', 'allow_session_directory'])(
+    'requires %s to be offered and confirms the tool only once',
+    (optionId) => {
+      const response = { outcome: { outcome: 'selected' as const, optionId } };
+      const details = {
+        type: 'info' as const,
+        title: 'Read',
+        prompt: 'Read?',
+        onConfirm: vi.fn(),
+      };
+      expect(() => resolvePermissionOutcome(response, [], details)).toThrow(
+        'unoffered option',
+      );
+      expect(
+        resolvePermissionOutcome(
+          response,
+          [{ optionId, kind: 'allow_always', name: 'Session' }],
+          details,
+        ),
+      ).toEqual({
+        outcome: ToolConfirmationOutcome.ProceedOnce,
+        grantSessionAccess: true,
+      });
+    },
+  );
+
   describe('toPermissionOptions', () => {
     it.each([
       { type: 'exec', command: 'git log $(date)', rootCommand: 'git' },
@@ -102,6 +128,40 @@ describe('permissionUtils', () => {
         optionId: ToolConfirmationOutcome.Cancel,
         name: 'No, keep planning (esc)',
       });
+    });
+
+    it('requires a daemon approval id for an offered plan sub-session', () => {
+      const details = {
+        type: 'plan' as const,
+        title: 'Approve?',
+        plan: 'Approved',
+        canExecuteInSubSession: true,
+        onConfirm: vi.fn(),
+      };
+      const options = toPermissionOptions(details);
+      const outcome = {
+        outcome: 'selected' as const,
+        optionId: 'execute_in_sub_session',
+      };
+      expect(options[1]).toMatchObject({
+        optionId: outcome.optionId,
+        kind: 'allow_once',
+      });
+      expect(() =>
+        resolvePermissionOutcome({ outcome }, options, details),
+      ).toThrow('Missing sub-session');
+      const response = { outcome, _meta: { planApprovalId: 'req' } };
+      expect(resolvePermissionOutcome(response, options, details)).toEqual({
+        outcome: ToolConfirmationOutcome.RestorePrevious,
+        planApprovalId: 'req',
+      });
+      const ordinary = toPermissionOptions({
+        ...details,
+        canExecuteInSubSession: false,
+      });
+      expect(() =>
+        resolvePermissionOutcome(response, ordinary, details),
+      ).toThrow('unoffered option');
     });
 
     it('defaults prePlanMode to "default" when not provided in plan options', () => {

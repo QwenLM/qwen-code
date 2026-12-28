@@ -201,6 +201,10 @@ import { InputFormat, OutputFormat } from '../output/types.js';
 import { PromptRegistry } from '../prompts/prompt-registry.js';
 import { ResourceRegistry } from '../resources/resource-registry.js';
 import { SkillManager } from '../skills/skill-manager.js';
+import {
+  collectConfigSkillSettingsWarnings,
+  ensureConfigSkillManagerInitialized,
+} from './skill-manager-init.js';
 import { clearCollectedSkillEntriesCache } from '../tools/skill-utils.js';
 import { maybeRunAutoSkillCurator } from '../skills/skill-curator.js';
 import {
@@ -991,12 +995,11 @@ export interface AgentsCollabSettings {
    * launches. For background launches the tighter of this cap and the global
    * `maxParallelAgents` binds; foreground launches are bounded by this cap
    * alone. Applies to top-level launches only — nested sub-agents, teammate
-   * fan-out, foreground interactive forks, external-executor subagents, and
-   * agents dispatched by a workflow script are not capped. Models not listed
-   * here fall back to the global limit for background launches and are
-   * uncapped for foreground launches — list a model here to bound its
-   * foreground fan-out. Useful when a model has a lower concurrency capacity
-   * than the rest.
+   * fan-out, external-executor subagents, and agents dispatched by a workflow
+   * script are not capped. Models not listed here fall back to the global
+   * limit for background launches and are uncapped for foreground launches —
+   * list a model here to bound its foreground fan-out. Useful when a model has
+   * a lower concurrency capacity than the rest.
    */
   maxParallelAgentsByModel?: Record<string, number>;
   /** Display mode for multi-agent sessions ('in-process' | 'tmux' | 'iterm2') */
@@ -2374,6 +2377,7 @@ export type DerivedConfigOverrides = Partial<
     | 'getEffectiveInputModalities'
     | 'isOmniEnabled'
     | 'getFileReadCache'
+    | 'getConditionalRulesRegistry'
     | 'getFileHistoryService'
     | 'getToolRegistry'
     | 'getPermissionManager'
@@ -2547,6 +2551,23 @@ export function deriveApprovalModeConfig(
   return { config: derived, cleanup: releaseAutoOverride };
 }
 
+/** Track delivery per agent, following registry replacements on /memory refresh. */
+export function createAgentRulesGetter(
+  base: Config,
+  matchRoot?: string,
+): Config['getConditionalRulesRegistry'] {
+  let source: ConditionalRulesRegistry | undefined;
+  let local: ConditionalRulesRegistry | undefined;
+  return () => {
+    const current = base.getConditionalRulesRegistry();
+    if (current !== source) {
+      source = current;
+      local = current && new ConditionalRulesRegistry(current, matchRoot);
+    }
+    return local;
+  };
+}
+
 /**
  * Derives the workspace and optional approval-mode state for one agent.
  */
@@ -2565,6 +2586,11 @@ export function deriveAgentConfig(
     getCwd: () => workingDirectory,
     getWorkingDir: () => workingDirectory,
     getProjectRoot: () => workingDirectory,
+    // A teammate started in the same subdirectory keeps the discovered Git root.
+    getConditionalRulesRegistry: createAgentRulesGetter(
+      base,
+      workingDirectory === base.getTargetDir() ? undefined : workingDirectory,
+    ),
     getPlanFilePath: options.getPlanFilePath,
     getPlanExecutionMode: () => base.getPlanExecutionMode?.(),
     // The in-process agent can dequeue another message as soon as a round ends.
@@ -2610,6 +2636,7 @@ export function deriveWorktreeConfig(
     getCwd: () => worktreePath,
     getWorkingDir: () => worktreePath,
     getProjectRoot: () => worktreePath,
+    getConditionalRulesRegistry: createAgentRulesGetter(base, worktreePath),
     ...(!options.inheritAgentToolSettlement && {
       requiresAgentToolSettlement: () => true,
     }),
@@ -2776,6 +2803,7 @@ export class Config {
   private fileReadCache: FileReadCache = new FileReadCache();
   private extensionManager!: ExtensionManager;
   private skillManager: SkillManager | null = null;
+  private skillManagerInitPromise: Promise<SkillManager | null> | null = null;
   private skipBuiltinTools = false;
   private bundledGeneratedUi: Readonly<BundledGeneratedUiConfig>;
   private prepareBundledGeneratedUi?: (
@@ -3311,7 +3339,7 @@ export class Config {
   // (first in this process); gates the global write in publishModelEnv so no
   // other instance updates it. Per-session publishing is not gated on it.
   private readonly ownsModelEnvSlot: boolean = false;
-  private readonly settingsWatcher?: { stopWatching(): void };
+  private settingsWatcher?: { stopWatching(): void };
   private readonly userSettingsPath: string;
 
   constructor(params: ConfigParameters) {
@@ -4400,44 +4428,7 @@ export class Config {
         await this.skillManager.startWatching();
       }
       this.debugLogger.debug('Skill manager initialized');
-      if (this.skillSettingsListsProvider) {
-        try {
-          const lists = this.skillSettingsListsProvider();
-          const skills = await this.skillManager.listSkills();
-          const extensionIdByName = new Map(
-            this.getExtensions().map((extension) => [
-              extension.name,
-              extension.id,
-            ]),
-          );
-          const defaultOffNames = new Set<string>();
-          for (const skill of skills) {
-            const extensionId = skill.extensionName
-              ? extensionIdByName.get(skill.extensionName)
-              : undefined;
-            if (skill.level !== 'extension' || !extensionId) continue;
-            const state = this.extensionManager.getExtensionSkillState(
-              extensionId,
-              authoredSkillName(skill),
-            );
-            if (state.defaultEnabled === false && !state.workspaceEnabled) {
-              defaultOffNames.add(skill.name.trim().toLowerCase());
-            }
-          }
-          this.warnings.push(
-            ...bareEnabledGrantWarnings(lists, skills, defaultOffNames),
-            ...bareDisablementBlocksQualifiedGrantWarnings(
-              lists,
-              this.getDisabledSkillNames(),
-              skills,
-            ),
-          );
-        } catch (error) {
-          this.debugLogger.warn(
-            `Skill settings migration warning skipped: ${getErrorMessage(error)}`,
-          );
-        }
-      }
+      await this.collectSkillSettingsWarnings(this.skillManager);
     } else {
       this.skillManager = null;
       this.debugLogger.debug('Skill manager skipped');
@@ -8764,9 +8755,9 @@ export class Config {
         this.debugLogger.error('Error stopping LSP client:', lspStopError);
       }
 
-      if (this.initialized) {
-        this.skillManager?.stopWatching();
+      this.skillManager?.stopWatching();
 
+      if (this.initialized) {
         if (this.toolRegistry) {
           await this.toolRegistry.stop();
         }
@@ -13889,6 +13880,60 @@ export class Config {
 
   getSkillManager(): SkillManager | null {
     return this.skillManager;
+  }
+
+  setSettingsWatcher(watcher: { stopWatching(): void }): void {
+    if (this.settingsWatcher && this.settingsWatcher !== watcher) {
+      this.settingsWatcher.stopWatching();
+    }
+    if (this.shutdownRequested) {
+      watcher.stopWatching();
+      this.settingsWatcher = undefined;
+      return;
+    }
+    this.settingsWatcher = watcher;
+  }
+
+  private collectSkillSettingsWarnings(manager: SkillManager): Promise<void> {
+    return collectConfigSkillSettingsWarnings({
+      manager,
+      skillSettingsListsProvider: this.skillSettingsListsProvider,
+      getExtensions: () => this.getExtensions(),
+      extensionManager: this.extensionManager,
+      warnings: this.warnings,
+      debugLogger: this.debugLogger,
+      collectGrantWarnings: (lists, skills, defaultOffNames) => [
+        ...bareEnabledGrantWarnings(lists, skills, defaultOffNames),
+        ...bareDisablementBlocksQualifiedGrantWarnings(
+          lists,
+          this.getDisabledSkillNames(),
+          skills,
+        ),
+      ],
+    });
+  }
+
+  ensureSkillManagerInitialized(): Promise<SkillManager | null> {
+    return ensureConfigSkillManagerInitialized({
+      config: this,
+      isUnavailable: () =>
+        this.shutdownRequested || Boolean(this.executionEnvironment),
+      isShutdownRequested: () => this.shutdownRequested,
+      refreshOnly:
+        Boolean(this.shellExecutionSandbox) ||
+        this.getBareMode() ||
+        this.isSafeMode(),
+      acquireSkillWatcher: this.workspaceSessionCache?.acquireSkillWatcher,
+      getCurrent: () => this.skillManager,
+      setCurrent: (manager) => {
+        this.skillManager = manager;
+      },
+      getInFlight: () => this.skillManagerInitPromise,
+      setInFlight: (promise) => {
+        this.skillManagerInitPromise = promise;
+      },
+      onInitialized: (manager) => this.collectSkillSettingsWarnings(manager),
+    });
   }
 
   /**
