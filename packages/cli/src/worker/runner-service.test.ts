@@ -230,6 +230,23 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     await assertRunnerDisconnected(config);
   });
 
+  it('follows systemd continuations and ignores commented runner commands on disconnect', async () => {
+    await manageRunnerService('enable', args);
+    const command = [
+      'ExecStart=/bin/qwen worker runner start \\',
+      '  # local config',
+      '  --config \\',
+      '  "/tmp/%%i-$$USER" --manager-config /tmp/manager.json',
+    ].join('\n');
+    await fs.writeFile(file, '[Service]\n' + command);
+    await expect(assertRunnerDisconnected(args[6])).rejects.toThrow(
+      'runner disable',
+    );
+    await assertRunnerDisconnected('/tmp/manager.json');
+    await fs.writeFile(file, '[Service]\n# ' + command);
+    await assertRunnerDisconnected(args[6]);
+  });
+
   it('stops a resumed service if restoring autostart fails', async () => {
     await manageRunnerService('enable', args);
     await manageRunnerService('drain');

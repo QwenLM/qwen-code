@@ -127,19 +127,26 @@ export async function assertRunnerDisconnected(
       return '';
     },
   );
-  const option = ` --config ${escapeSystemdArg(configPath)}`;
-  if (
-    text
-      .split('\n')
-      .some(
-        (line) =>
-          /^\s*ExecStart\s*=/.test(line) &&
-          (line.includes(`${option} `) || line.endsWith(option)),
-      )
-  ) {
-    throw new Error(
-      'Run "qwen worker runner disable" before disconnecting this worker. For a modified or linked unit, stop and remove it manually.',
-    );
+  // systemd joins continued lines with a space, skipping intervening comments.
+  const definition = text
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*[#;]/.test(line))
+    .join('\n')
+    .replace(/\\\n/g, ' ');
+  const expected = escapeSystemdArg(configPath);
+  for (const line of definition.split('\n')) {
+    if (!/^\s*ExecStart\s*=/.test(line)) continue;
+    for (const option of line.matchAll(/\s--config(?:\s+|=)/g)) {
+      const args = line.slice(option.index + option[0].length);
+      if (
+        args.startsWith(expected) &&
+        !/\S/.test(args.charAt(expected.length))
+      ) {
+        throw new Error(
+          'Run "qwen worker runner disable" before disconnecting this worker. For a modified or linked unit, stop and remove it manually.',
+        );
+      }
+    }
   }
 }
 
