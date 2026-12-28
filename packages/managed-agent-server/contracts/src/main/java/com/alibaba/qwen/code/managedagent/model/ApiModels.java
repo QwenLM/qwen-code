@@ -1247,9 +1247,33 @@ public final class ApiModels {
 
     public record ToolResultResponse(JsonNode result, ArtifactAccess access) { }
 
+    public static final int MAX_TOOL_DETAILS_BATCH_ITEMS = 20;
+
     public record WebShellToolDetails(JsonNode input, String inputStatus, String output, String error,
             boolean truncated, String resultStatus, boolean mediaOmitted,
             @JsonInclude(JsonInclude.Include.NON_NULL) WebShellShellResult shellResult) { }
+
+    public record WebShellToolDetailsBatchEntry(String status,
+            @JsonInclude(JsonInclude.Include.NON_NULL) WebShellToolDetails details) {
+        public static final String STATUS_AVAILABLE = "available";
+        public static final String STATUS_UNAVAILABLE = "unavailable";
+        public static final String STATUS_LIMIT_EXCEEDED = "limit_exceeded";
+
+        public static WebShellToolDetailsBatchEntry available(WebShellToolDetails details) {
+            return new WebShellToolDetailsBatchEntry(STATUS_AVAILABLE, details);
+        }
+
+        public static WebShellToolDetailsBatchEntry unavailable() {
+            return new WebShellToolDetailsBatchEntry(STATUS_UNAVAILABLE, null);
+        }
+
+        public static WebShellToolDetailsBatchEntry limitExceeded() {
+            return new WebShellToolDetailsBatchEntry(STATUS_LIMIT_EXCEEDED, null);
+        }
+    }
+
+    public record WebShellToolDetailsBatchResponse(
+            Map<String, WebShellToolDetailsBatchEntry> items) { }
 
     public record WebShellShellResult(String type, int version, String text, String output,
             String directory, Long exitCode, Long signal, Long pid, String error,
@@ -1259,6 +1283,17 @@ public final class ApiModels {
 
     public record WebShellToolResultRequest(@NotBlank String sessionId,
             @NotBlank String itemId) { }
+
+    public record WebShellToolDetailsBatchRequest(
+            @NotBlank @Size(max = 128) String sessionId,
+            @NotNull @Size(min = 1, max = MAX_TOOL_DETAILS_BATCH_ITEMS)
+            List<@NotBlank @Size(max = 128) String> itemIds) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException(
+                    "Unknown tool details batch request field: " + name);
+        }
+    }
 
     public record WebShellArtifactRequest(@NotBlank String sessionId,
             @NotBlank String artifactId) { }

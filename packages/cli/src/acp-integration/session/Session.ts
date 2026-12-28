@@ -423,6 +423,7 @@ import {
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import type { BridgeMcpAppToolCall } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type { SessionContinueResult } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { getCommandSubcommandNames } from '../../services/commandMetadata.js';
 import { cleanupReviewWorktreeLeases } from '../../services/review-worktree-lease.js';
@@ -11144,7 +11145,7 @@ export class Session implements SessionContext {
     if (typeof this.config.onChatRecordingFailure === 'function') {
       this.unsubscribeChatRecordingFailure = this.config.onChatRecordingFailure(
         (event) =>
-          this.client.extNotification(CHILD_NOTIFICATIONS.recordingDegraded, {
+          notifyDaemon(this.client, CHILD_NOTIFICATIONS.recordingDegraded, {
             v: 1,
             sessionId: event.sessionId,
             reason: 'write_failed',
@@ -14377,12 +14378,7 @@ export class Session implements SessionContext {
 
   async callMcpAppTool(
     callId: string,
-    request: {
-      serverName: string;
-      resourceUri: string;
-      name: string;
-      arguments: Record<string, unknown>;
-    },
+    request: BridgeMcpAppToolCall,
   ): Promise<McpAppToolResult> {
     assertUniqueMcpAppCall(this.mcpAppCalls, callId);
     const controller = new AbortController();
@@ -16429,6 +16425,7 @@ export class Session implements SessionContext {
               let output: RequestPermissionResponse & {
                 answers?: Record<string, string>;
                 expectedPlanExecutionMode?: string;
+                planExecutionMode?: string;
               };
               let outcome: ToolConfirmationOutcome;
               let answers: Record<string, string> | undefined;
@@ -16450,6 +16447,7 @@ export class Session implements SessionContext {
                   )) as RequestPermissionResponse & {
                     answers?: Record<string, string>;
                     expectedPlanExecutionMode?: string;
+                    planExecutionMode?: string;
                   });
                 const permissionRequestCancellation =
                   cancelBeforeExecutionIfAborted(toolName);
@@ -16540,6 +16538,11 @@ export class Session implements SessionContext {
                   ? {
                       expectedPlanExecutionMode:
                         output.expectedPlanExecutionMode,
+                    }
+                  : {}),
+                ...(output.planExecutionMode !== undefined
+                  ? {
+                      requestedPlanExecutionMode: output.planExecutionMode,
                     }
                   : {}),
               };
