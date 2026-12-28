@@ -2333,4 +2333,54 @@ describe('daemon log redaction escape boundaries', () => {
     expect(redacted).toContain('cookie%3a [REDACTED]');
     expect(redacted).toContain(String.raw`set-cookie\N{U+003A} [REDACTED]`);
   });
+
+  it('redacts round-86 HTML entity and multi-layer percent separators', () => {
+    const redacted = redactDaemonLogText(
+      [
+        String.raw`password&#61;htmlDecimalSecret status=200`,
+        String.raw`password&#x3D;htmlHexSecret status=200`,
+        String.raw`password&equals;htmlNamedSecret status=200`,
+        String.raw`password%253d doublePctSecret status=200`,
+        String.raw`password\u00253d escapedPctSecret status=200`,
+        String.raw`password\x253d hexPercentSecret status=200`,
+        String.raw`password&#58;htmlColonSecret status=200`,
+        String.raw`password&colon;namedColonSecret status=200`,
+        String.raw`password%25253d triplePctSecret status=200`,
+        String.raw`cookie&#58; a=1; b=htmlCookieSecret`,
+        String.raw`cookie&colon; a=1; b=namedCookieSecret`,
+        String.raw`cookie%253a a=1; b=doublePctCookieSecret`,
+        String.raw`set-cookie&#x3a; sid=x; cf_clearance=htmlHexCookieSecret; Path=/`,
+        String.raw`authorization&#58; Bearer htmlAuthSecret status=401`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'htmlDecimalSecret',
+      'htmlHexSecret',
+      'htmlNamedSecret',
+      'doublePctSecret',
+      'escapedPctSecret',
+      'hexPercentSecret',
+      'htmlColonSecret',
+      'namedColonSecret',
+      'triplePctSecret',
+      'htmlCookieSecret',
+      'namedCookieSecret',
+      'doublePctCookieSecret',
+      'htmlHexCookieSecret',
+      'htmlAuthSecret',
+    ]) {
+      expect(redacted).not.toContain(secret);
+    }
+    expect(redacted).toContain('password&#61;[REDACTED] status=200');
+    expect(redacted).toContain('password&#x3D;[REDACTED] status=200');
+    expect(redacted).toContain('password&equals;[REDACTED] status=200');
+    expect(redacted).toContain('password%253d [REDACTED] status=200');
+    expect(redacted).toContain(
+      String.raw`password\u00253d [REDACTED] status=200`,
+    );
+    expect(redacted).toContain(
+      String.raw`password\x253d [REDACTED] status=200`,
+    );
+    expect(redacted).toContain('password%25253d [REDACTED] status=200');
+  });
 });

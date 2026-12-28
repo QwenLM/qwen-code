@@ -781,6 +781,15 @@ describe('daemon log route redaction matrix', () => {
       String.raw`password\cK=routeResidueCtrlGapSecret status=200`,
       String.raw`cookie%3a a=1; b=routeResidueUrlCookieSecret`,
       String.raw`set-cookie\N{U+003A} sid=x; cf_clearance=routeResiduePerlCookieSecret; Path=/`,
+      String.raw`password&#61;routeHtmlDecimalSecret status=200`,
+      String.raw`password&#x3D;routeHtmlHexSecret status=200`,
+      String.raw`password&equals;routeHtmlNamedSecret status=200`,
+      String.raw`password%253d routeDoublePctSecret status=200`,
+      String.raw`password\u00253d routeEscPctSecret status=200`,
+      String.raw`password&#58; routeHtmlColonSecret status=200`,
+      String.raw`cookie&#58; a=1; b=routeHtmlCookieSecret`,
+      String.raw`cookie%253a a=1; b=routeDoublePctCookieSecret`,
+      String.raw`set-cookie&colon; sid=x; cf_clearance=routeNamedCookieSecret; Path=/`,
     ];
     await fs.writeFile(
       logPath,
@@ -879,6 +888,15 @@ describe('daemon log route redaction matrix', () => {
       'routeResidueCtrlGapSecret',
       'routeResidueUrlCookieSecret',
       'routeResiduePerlCookieSecret',
+      'routeHtmlDecimalSecret',
+      'routeHtmlHexSecret',
+      'routeHtmlNamedSecret',
+      'routeDoublePctSecret',
+      'routeEscPctSecret',
+      'routeHtmlColonSecret',
+      'routeHtmlCookieSecret',
+      'routeDoublePctCookieSecret',
+      'routeNamedCookieSecret',
       'dop_v1_' + '0123456789abcdef'.repeat(4),
     ]) {
       expect(combined).not.toContain(secret);
