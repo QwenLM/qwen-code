@@ -124,6 +124,12 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     runtimeToken: deps.runtimeToken,
     strictGate: deps.strictGate,
   };
+  const parseEventNumber = (raw: string) => {
+    const eventNumber = Number(raw);
+    return /^[1-9]\d*$/.test(raw) && Number.isSafeInteger(eventNumber)
+      ? eventNumber
+      : undefined;
+  };
   const shutdown = new AbortController();
   const closing = () => shutdown.signal.aborted || deps.isClosing();
   const trusted = (id: string) => {
@@ -261,7 +267,10 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     app.get(
       '/daemon/inbox/agent/events/:eventNumber/trace',
       gate,
-      (_req, res) => res.status(503).json({ error: 'Inbox trace unavailable' }),
+      (req, res) =>
+        parseEventNumber(req.params['eventNumber']) === undefined
+          ? res.status(400).json({ error: 'Invalid event number' })
+          : res.status(503).json({ error: 'Inbox trace unavailable' }),
     );
     mountUnavailableLearningRoutes(app, gate);
     return { stop: async () => {} };
@@ -342,9 +351,8 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     },
   });
   app.get('/daemon/inbox/agent/events/:eventNumber/trace', gate, (req, res) => {
-    const raw = req.params['eventNumber'];
-    const eventNumber = Number(raw);
-    if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(eventNumber))
+    const eventNumber = parseEventNumber(req.params['eventNumber']);
+    if (eventNumber === undefined)
       return res.status(400).json({ error: 'Invalid event number' });
     try {
       const event = inbox.lookup(eventNumber);

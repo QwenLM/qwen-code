@@ -166,6 +166,14 @@ it('traces only visible decisions, sessions, executions and episodes for the exa
     correlationKey: inboxEpisodeUndoCorrelationKey('a', 'missing-audit'),
     humanAction: 'undo',
   });
+  const excludedUndo = episodes.append({
+    ...sample,
+    caseId: undefined,
+    decisionId: undefined,
+    correlationKey: inboxEpisodeUndoCorrelationKey('a', 'orphan-audit'),
+    humanAction: 'undo',
+  });
+  expect(excludedUndo.episode?.id).toBeTruthy();
   const audit: InboxAuditEntry = {
     actionId: 'archive',
     executionId: 'exec',
@@ -232,6 +240,11 @@ it('traces only visible decisions, sessions, executions and episodes for the exa
     expect.arrayContaining([
       expect.objectContaining({ decisionId }),
       expect.objectContaining({ humanAction: 'undo' }),
+    ]),
+  );
+  expect(result.body.episodes).not.toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: excludedUndo.episode!.id }),
     ]),
   );
   expect(result.text).not.toContain('private');
@@ -323,12 +336,387 @@ it('keeps trace unavailable behind the agent gates when the case journal cannot 
     .set('Origin', 'https://example.invalid')
     .expect(401)
     .expect('Cache-Control', 'no-store');
+  for (const n of ['0', 'abc', '01']) {
+    await api
+      .get(`/daemon/inbox/agent/events/${n}/trace`)
+      .set('Authorization', 'Bearer test')
+      .expect(400)
+      .expect('Cache-Control', 'no-store')
+      .expect({ error: 'Invalid event number' });
+  }
   await api
     .get(path)
     .set('Authorization', 'Bearer test')
     .expect(503)
     .expect('Cache-Control', 'no-store')
     .expect({ error: 'Inbox trace unavailable' });
+});
+
+it('keeps recovered proposals exact when another decision and episodes exist on a later version', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'inbox-trace-reproposal-'));
+  vi.stubEnv('QWEN_HOME', home);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const settings = {
+    ...DEFAULT_INBOX_AGENT_SETTINGS,
+    workspaceIds: ['a'],
+    learning: { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: false },
+  };
+  writeFileSync(
+    join(home, 'settings.json'),
+    JSON.stringify({ serve: { inboxAgent: settings } }),
+  );
+  const auditFilePath = join(home, 'audit');
+  const store = createInboxCaseStore({
+    file: `${auditFilePath}.cases`,
+    visible: () => true,
+    settingsRevision: () => 1,
+    canRedirect: () => false,
+  });
+  const event = (version: string, eventNumber: number) => ({
+    eventNumber,
+    id: 'ci',
+    version,
+    workspaceId: 'a',
+    sessionId: 'source',
+    kind: 'pr_attention',
+    summary: 'CI',
+    occurredAt: 1,
+  });
+  const e1 = event('1', 1);
+  const e2 = event('2', 2);
+  const e3 = event('3', 3);
+  const signal = {
+    workspaceId: 'a',
+    source: { repository: 'github.com/org/repo', pr: 7 },
+    title: 'PR',
+    summary: 'CI',
+    event: { id: e1.id, version: e1.version },
+  };
+  const c = store.ingest(signal).case;
+  const p1 = store.propose(
+    c.id,
+    store.analyze(c.id, c.revision).revision,
+    {
+      action: 'resume_session',
+      targetSessionId: 's1',
+      settingsRevision: 1,
+      reason: 'fix',
+      expectedOutcome: 'green',
+    },
+    [],
+    'automatic',
+  );
+  const d1 = p1.decision!.id;
+  store.recoverRef('ci', '1', '2');
+  const retried = store.decide(c.id, {
+    revision: p1.revision,
+    choice: 'retry',
+  });
+  const p2 = store.propose(
+    c.id,
+    store.analyze(c.id, retried.revision).revision,
+    {
+      action: 'resume_session',
+      targetSessionId: 's2',
+      settingsRevision: 1,
+      reason: 'fix2',
+      expectedOutcome: 'green',
+    },
+    [],
+    'automatic',
+  );
+  const d2 = p2.decision!.id;
+  const { key } = store.reserve(c.id, p2.revision, d2);
+  store.acknowledge(c.id, key, {
+    id: 'ack2',
+    sessionId: 's2',
+    turnId: 't2',
+  });
+  store.ingest({ ...signal, event: { id: e3.id, version: e3.version } });
+  const episodes = createInboxEpisodeStore({
+    file: resolveInboxEpisodesFilePath(auditFilePath),
+    visible: () => true,
+    learning: () => ({ ...DEFAULT_INBOX_AGENT_LEARNING, enabled: true }),
+    now: Date.now,
+  });
+  const sample = {
+    source: 'live',
+    workspaceId: 'a',
+    correlationKey: c.correlationKey,
+    eventKind: 'pr_attention',
+    prSignals: [],
+    sessionOwnership: 'none',
+    hadActiveWatch: false,
+    humanAction: 'accept',
+    outcome: 'completed',
+    summary: 'private',
+    recordedAt: Date.now(),
+    caseId: c.id,
+  } as const;
+  episodes.append({ ...sample, decisionId: d1 });
+  episodes.append({ ...sample, decisionId: d2 });
+  const rt = {
+    workspaceId: 'a',
+    workspaceCwd: home,
+    trusted: true,
+    bridge: { listWorkspaceSessions: () => [] },
+    routeFileSystemFactory: { sshWorkspace: false },
+  };
+  const registry = {
+    primary: rt,
+    list: () => [rt],
+    getByWorkspaceId: () => rt,
+  } as unknown as WorkspaceRegistry;
+  const app = express();
+  const agent = startDaemonInboxAgent(app, {
+    auditFilePath,
+    adapters: {},
+    inbox: {
+      current: () => [e3],
+      subscribe: () => () => {},
+      lookup: (eventNumber) =>
+        [e1, e2, e3].find((item) => item.eventNumber === eventNumber),
+      prBinding: () => undefined,
+    },
+    registry,
+    executor: { listAudit: () => [] } as unknown as InboxAgentExecutor,
+    config: () => ({ env: {} }),
+    isClosing: () => false,
+    runtimeToken: 'test',
+    strictGate(_req, _res, next) {
+      next();
+    },
+  });
+  onTestFinished(agent.stop);
+  const api = request(await listenForInboxTest(app));
+  const trace = async (eventNumber: number) =>
+    (
+      await api
+        .get(`/daemon/inbox/agent/events/${eventNumber}/trace`)
+        .set('Authorization', 'Bearer test')
+        .expect(200)
+    ).body;
+  const first = await trace(e1.eventNumber);
+  expect(first.cases).toEqual([
+    {
+      caseId: c.id,
+      decisions: [
+        {
+          id: d1,
+          action: 'resume_session',
+          targetSessionId: 's1',
+        },
+      ],
+      history: expect.arrayContaining([
+        expect.objectContaining({
+          state: 'pending',
+          reason: 'retry',
+          decisionId: d1,
+        }),
+      ]),
+      executions: [],
+    },
+  ]);
+  expect(first.episodes).toEqual([
+    expect.objectContaining({
+      caseId: c.id,
+      decisionId: d1,
+    }),
+  ]);
+  expect(JSON.stringify(first)).not.toContain('private');
+  expect(JSON.stringify(first)).not.toContain(d2);
+  const second = await trace(e2.eventNumber);
+  expect(second.cases[0].decisions).toEqual([
+    {
+      id: d1,
+      action: 'resume_session',
+      targetSessionId: 's1',
+    },
+    { id: d2, action: 'resume_session', targetSessionId: 's2' },
+  ]);
+  expect(second.cases[0].executions).toEqual([
+    expect.objectContaining({ decisionId: d2, sessionId: 's2' }),
+  ]);
+  expect(second.episodes).toHaveLength(2);
+  const third = await trace(e3.eventNumber);
+  expect(third.cases[0].decisions).toEqual([]);
+  expect(third.episodes).toEqual([]);
+});
+
+it('shows the ready decision in automatic retry history after restart', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'inbox-trace-retry-'));
+  vi.stubEnv('QWEN_HOME', home);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const settings = {
+    ...DEFAULT_INBOX_AGENT_SETTINGS,
+    workspaceIds: ['a'],
+  };
+  writeFileSync(
+    join(home, 'settings.json'),
+    JSON.stringify({ serve: { inboxAgent: settings } }),
+  );
+  const auditFilePath = join(home, 'audit');
+  const event = {
+    eventNumber: 1,
+    id: 'ci',
+    version: '1',
+    workspaceId: 'a',
+    sessionId: 'source',
+    kind: 'pr_attention',
+    summary: 'CI',
+    occurredAt: 1,
+  };
+  const ref = { id: event.id, version: event.version };
+  const decisionId = 'd1';
+  writeFileSync(
+    `${auditFilePath}.cases`,
+    JSON.stringify([
+      {
+        case: {
+          id: 'case-retry',
+          correlationKey: 'corr',
+          workspaceId: 'a',
+          eventRefs: [ref],
+          policyIds: [],
+          state: 'ready',
+          title: 'PR',
+          summary: 'CI',
+          revision: 3,
+          attempts: 1,
+          createdAt: 1,
+          updatedAt: 2,
+          decision: {
+            id: decisionId,
+            caseRevision: 2,
+            action: 'resume_session',
+            targetSessionId: 'target',
+            settingsRevision: 0,
+            reason: 'fix',
+            expectedOutcome: 'green',
+          },
+        },
+        seen: [ref],
+        proposals: [
+          {
+            id: decisionId,
+            action: 'resume_session',
+            targetSessionId: 'target',
+            eventRefs: [ref],
+          },
+        ],
+        history: [
+          { at: 1, state: 'analyzing', reason: 'analysis' },
+          {
+            at: 2,
+            state: 'ready',
+            reason: 'automatic',
+            decisionId,
+          },
+        ],
+        feedback: [],
+        intents: [],
+        ready: { revision: 2, decisionId },
+        review: false,
+      },
+    ]),
+    { mode: 0o600 },
+  );
+  const rt = {
+    workspaceId: 'a',
+    workspaceCwd: home,
+    trusted: true,
+    bridge: { listWorkspaceSessions: () => [] },
+    routeFileSystemFactory: { sshWorkspace: false },
+  };
+  const registry = {
+    primary: rt,
+    list: () => [rt],
+    getByWorkspaceId: () => rt,
+  } as unknown as WorkspaceRegistry;
+  const app = express();
+  app.use(express.json());
+  const agent = startDaemonInboxAgent(app, {
+    auditFilePath,
+    adapters: { refresh: async () => true },
+    inbox: {
+      current: () => [event],
+      lookup: (eventNumber) => (eventNumber === 1 ? event : undefined),
+      prBinding: () => undefined,
+      subscribe: () => () => {},
+      durable: () => true,
+      fingerprint: () => undefined,
+      refs: () => [event],
+      closedIds: () => [],
+      resolvedPrAttention: () => new Map(),
+      restored: false,
+    },
+    registry,
+    executor: {
+      listAudit: () => [],
+      onUndo: () => () => {},
+    } as unknown as InboxAgentExecutor,
+    config: () => ({
+      modelProviders: {
+        openai: [
+          {
+            id: 'm',
+            baseUrl: 'https://example.invalid/v1',
+            envKey: 'LOCAL',
+          },
+        ],
+      },
+      env: { LOCAL: 'fixture' },
+    }),
+    isClosing: () => false,
+    runtimeToken: 'test',
+    strictGate(_req, _res, next) {
+      next();
+    },
+  });
+  onTestFinished(agent.stop);
+  const api = request(await listenForInboxTest(app));
+  const initial = await api
+    .get('/daemon/inbox/agent/settings')
+    .set('Authorization', 'Bearer test')
+    .expect(200);
+  expect(initial.body.modelServiceIds).toEqual(['m(openai)']);
+  const patched = await api
+    .patch('/daemon/inbox/agent/settings')
+    .set('Authorization', 'Bearer test')
+    .send({
+      revision: initial.body.revision,
+      settings: {
+        ...DEFAULT_INBOX_AGENT_SETTINGS,
+        mode: 'assist',
+        modelServiceId: initial.body.modelServiceIds[0],
+        workspaceIds: ['a'],
+      },
+    });
+  expect(patched.status).toBe(200);
+  await vi.waitFor(
+    async () => {
+      const res = await api
+        .get('/daemon/inbox/agent/events/1/trace')
+        .set('Authorization', 'Bearer test')
+        .expect(200);
+      expect(res.body.cases?.[0]?.history).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            state: 'pending',
+            reason: 'retry',
+            decisionId,
+          }),
+        ]),
+      );
+    },
+    { timeout: 5000 },
+  );
 });
 
 it('returns trace unavailable rather than omitting episodes when learning storage cannot load', async () => {

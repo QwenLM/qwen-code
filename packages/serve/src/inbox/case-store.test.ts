@@ -141,6 +141,94 @@ it('keeps unambiguous legacy decisions through reference recovery until a new ve
   }
 });
 
+it('keeps recovered proposal snapshots exact after a later proposal and a third version', () => {
+  const p1 = propose('resume_session', 'automatic');
+  store.recoverRef('ci', '1', '2');
+  const retried = store.decide(p1.id, {
+    revision: p1.revision,
+    choice: 'retry',
+  });
+  const analysis = store.analyze(p1.id, retried.revision);
+  const p2 = store.propose(
+    p1.id,
+    analysis.revision,
+    {
+      action: 'resume_session',
+      targetSessionId: 's2',
+      settingsRevision: 1,
+      reason: 'fix2',
+      expectedOutcome: 'green',
+    },
+    ['p'],
+    'automatic',
+  );
+  const d2 = p2.decision!.id;
+  const { key } = store.reserve(p1.id, p2.revision, d2);
+  store.acknowledge(p1.id, key, {
+    id: 'ack2',
+    sessionId: 's2',
+    turnId: 't2',
+  });
+  const assertExact = () => {
+    expect(open().trace('w', signal.event)).toEqual([
+      {
+        caseId: p1.id,
+        decisions: [
+          {
+            id: p1.decisionId,
+            action: 'resume_session',
+            targetSessionId: 's',
+          },
+        ],
+        history: expect.arrayContaining([
+          expect.objectContaining({
+            state: 'ready',
+            reason: 'automatic',
+            decisionId: p1.decisionId,
+          }),
+          expect.objectContaining({
+            state: 'pending',
+            reason: 'retry',
+            decisionId: p1.decisionId,
+          }),
+        ]),
+        executions: [],
+      },
+    ]);
+    expect(open().trace('w', changed.event)[0]?.decisions).toEqual([
+      {
+        id: p1.decisionId,
+        action: 'resume_session',
+        targetSessionId: 's',
+      },
+      { id: d2, action: 'resume_session', targetSessionId: 's2' },
+    ]);
+  };
+  assertExact();
+  const [row] = JSON.parse(readFileSync(file, 'utf8'));
+  expect(row.legacyRefs).toEqual([signal.event, changed.event]);
+  expect(row.proposals).toMatchObject([
+    { id: p1.decisionId, eventRefs: [signal.event, changed.event] },
+    { id: d2, eventRefs: [changed.event] },
+  ]);
+  store.ingest({ ...signal, event: { id: 'ci', version: '3' } });
+  assertExact();
+});
+
+it('records the retried decision id in automatic retry history after reopen', () => {
+  const p = propose('resume_session', 'automatic');
+  settings = 2;
+  const reopened = open();
+  const ready = reopened.get(p.id).case;
+  expect(ready.state).toBe('ready');
+  reopened.retry(p.id, ready.revision);
+  expect(reopened.trace('w', signal.event)[0]?.history.at(-1)).toMatchObject({
+    state: 'pending',
+    reason: 'retry',
+    decisionId: p.decisionId,
+  });
+});
+
 it('carries proposal event refs through same-event reference recovery', () => {
   const p = propose();
   store.recoverRef('ci', '1', '2');

@@ -665,8 +665,9 @@ export function createInboxCaseStore(deps: Dependencies) {
       return [...rows.values()].flatMap((row) => {
         const c = row.case;
         if (c.workspaceId !== workspaceId || !row.seen.some(matches)) return [];
+        const snapshots = row.proposals ?? [];
         const plans = new Map(
-          (row.proposals ?? [])
+          snapshots
             .filter((p) => p.eventRefs.some(matches))
             .map((p) => [p.id, p]),
         );
@@ -681,8 +682,12 @@ export function createInboxCaseStore(deps: Dependencies) {
               ),
             ));
         if (legacyUnambiguous) {
-          if (c.decision) ids.add(c.decision.id);
-          for (const h of row.history) if (h.decisionId) ids.add(h.decisionId);
+          const snapshotted = new Set(snapshots.map((p) => p.id));
+          if (c.decision && !snapshotted.has(c.decision.id))
+            ids.add(c.decision.id);
+          for (const h of row.history)
+            if (h.decisionId && !snapshotted.has(h.decisionId))
+              ids.add(h.decisionId);
         }
         const decisions = [...ids].map((id) => {
           const plan =
@@ -1187,11 +1192,12 @@ export function createInboxCaseStore(deps: Dependencies) {
         'awaiting_user',
         'ready',
       ]);
+      const d = row.case.decision;
       check(!unresolved(row));
       record(row, 'retry', 'pending');
       clearPlan(row);
       row.review = false;
-      return save(row, 'pending', 'retry');
+      return save(row, 'pending', 'retry', d?.id);
     },
     openEventIds() {
       const ids = new Set<string>();
