@@ -38,7 +38,12 @@ export async function runFleet(
   config,
   worker,
   signal,
-  { request = fetch, makeManager = createManager, wait = sleep } = {},
+  {
+    request = fetch,
+    makeManager = createManager,
+    wait = sleep,
+    statfs: diskStats = statfs,
+  } = {},
 ) {
   const url = reportUrl(worker);
   const { repo, poolId, labels, slots, stateDir } = config;
@@ -92,7 +97,7 @@ export async function runFleet(
       let enabled = false;
       let failure;
       try {
-        const { bavail, bsize } = await statfs(stateDir);
+        const { bavail, bsize } = await diskStats(stateDir);
         failure = 'transport or invalid response';
         deadline.throwIfAborted();
         const response = await request(url, {
