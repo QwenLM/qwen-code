@@ -185,6 +185,17 @@ export const RemoteComputeNodesCard = React.forwardRef<
   return <RemoteComputeNodesDaemonCard ref={ref} {...props} />;
 });
 
+function CardAlert({ children }: { children: string }) {
+  return (
+    <p
+      role="alert"
+      className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+    >
+      {children}
+    </p>
+  );
+}
+
 const RemoteComputeNodesDirectCard = React.forwardRef<
   HTMLDivElement,
   RemoteComputeNodesCardProps
@@ -430,7 +441,9 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   }, [refresh, refreshKey]);
 
   useEffect(() => {
-    if (fleetOnly && pollKey && !abortRef.current) void loadData();
+    if (fleetOnly && pollKey && supportedRef.current && !abortRef.current) {
+      void loadData();
+    }
   }, [fleetOnly, loadData, pollKey]);
 
   const handleConnected = useCallback(
@@ -446,11 +459,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
 
   const updateSingleNode = useCallback((updated: WorkerGatewayNode) => {
     setNodes((prev) =>
-      prev.map((item) =>
-        item.nodeId === updated.nodeId
-          ? { ...updated, fleet: updated.fleet ?? item.fleet }
-          : item,
-      ),
+      prev.map((item) => (item.nodeId === updated.nodeId ? updated : item)),
     );
     notifyPersonalWorkerCatalogRefresh();
   }, []);
@@ -621,7 +630,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                   : copy.enableRunner}
           </Button>
         </div>
-        {runnerError && <p role="alert">{runnerError}</p>}
+        {runnerError && <CardAlert>{runnerError}</CardAlert>}
         {runner && resources && (
           <>
             <p>{[runner.repo, runner.poolId, ...runner.labels].join(' · ')}</p>
@@ -659,7 +668,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           </Button>
         </CardHeader>
         <CardContent className="space-y-3">
-          {error && <p role="alert">{error}</p>}
+          {error && <CardAlert>{error}</CardAlert>}
           {hosts.map((node) => {
             const label =
               node.displayName === node.nodeId
@@ -729,14 +738,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         </CardHeader>
 
         <CardContent className="space-y-3 pt-0">
-          {error && (
-            <p
-              role="alert"
-              className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
-            >
-              {error}
-            </p>
-          )}
+          {error && <CardAlert>{error}</CardAlert>}
 
           {notice && (
             <p

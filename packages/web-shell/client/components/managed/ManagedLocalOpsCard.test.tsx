@@ -885,6 +885,46 @@ describe('ManagedLocalOpsCard', () => {
     }
   });
 
+  it('stops polling unsupported worker routes but still refreshes local status', async () => {
+    vi.useFakeTimers();
+    let nodes = 0;
+    let status = 0;
+    const request = async (path: string) => {
+      if (path === '/v1/personal-workers/nodes') {
+        nodes++;
+        if (nodes > 1)
+          return Response.json({
+            nodes: [{ nodeId: 'ci', fleet: { enabled: true } }],
+          });
+      }
+      if (path === '/managed/local/ops/status') {
+        status++;
+        return Response.json(makeStatus());
+      }
+      return new Response(null, { status: 404 });
+    };
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} standalone />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(status).toBe(2);
+    expect(nodes).toBe(1);
+    expect(container.textContent).not.toContain('GitHub Actions');
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-managed-local-ops-refresh]')!
+        .click(),
+    );
+    expect(nodes).toBe(2);
+    expect(container.textContent).toContain('Drain runner');
+  });
+
   it('clears the derived lease-takeover issue when the countdown expires while refresh is paused', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-15T00:00:20.000Z'));

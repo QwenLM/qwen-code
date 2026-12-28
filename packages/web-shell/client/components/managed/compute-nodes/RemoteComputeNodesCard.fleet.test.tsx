@@ -59,6 +59,83 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     expect(drain.disabled).toBe(false);
   });
 
+  it('keeps a slow background poll alive and leaves manual refresh usable', async () => {
+    const pending = Promise.withResolvers<Response>();
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const request: WorkerGatewayRequester = async (_path, init) => {
+      signals.push(init?.signal);
+      return signals.length === 2
+        ? pending.promise
+        : jsonResponse({
+            nodes: [makeWorkerNode({ fleet: { enabled: true } })],
+          });
+    };
+    const card = (pollKey: number) => (
+      <I18nProvider language="en">
+        <RemoteComputeNodesCard request={request} fleetOnly pollKey={pollKey} />
+      </I18nProvider>
+    );
+    const view = render(card(0));
+    await screen.findByRole('button', { name: 'Drain runner' });
+    await act(async () => view.rerender(card(1)));
+    expect(signals).toHaveLength(2);
+    expect(button('Refresh nodes')?.disabled).toBe(false);
+    await act(async () => view.rerender(card(2)));
+    expect(signals).toHaveLength(2);
+    expect(signals[1]?.aborted).toBe(false);
+    await act(async () => pending.resolve(jsonResponse({ nodes: [] })));
+    expect(button('Drain runner')).toBeUndefined();
+    await act(async () => view.rerender(card(3)));
+    await screen.findByRole('button', { name: 'Drain runner' });
+    expect(signals).toHaveLength(3);
+  });
+
+  it('styles a fleet load failure as an alert', async () => {
+    await renderCard(async () => jsonResponse({}, 502), true);
+    expect(
+      screen.getByRole('alert').classList.contains('text-destructive'),
+    ).toBe(true);
+  });
+
+  it('uses the latest probe result when a previously live report expires', async () => {
+    const node = makeWorkerNode();
+    const container = await renderCard(async (path) => {
+      if (path.endsWith('/probe')) return jsonResponse(node);
+      if (!path.endsWith('/nodes')) return jsonResponse({ workspaces: [] });
+      return jsonResponse({
+        nodes: [
+          {
+            ...node,
+            fleet: {
+              enabled: false,
+              revision: 'old',
+              report: {
+                resources: {
+                  cpuCount: 4,
+                  memoryBytes: 1024,
+                  freeDiskBytes: 1024,
+                  slots: 1,
+                },
+                runner: {
+                  repo: 'org/repo',
+                  poolId: 'linux-ci',
+                  labels: ['Linux'],
+                  state: 'running',
+                },
+              },
+            },
+          },
+        ],
+      });
+    });
+    expect(container.textContent).toContain('Reported: running');
+    expect(button('Enable runner')?.disabled).toBe(false);
+    await act(async () => button('Probe')!.click());
+    expect(container.textContent).not.toContain('Reported: running');
+    expect(container.textContent).not.toContain('linux-ci');
+    expect(button('Enable runner')).toBeUndefined();
+  });
+
   it('enables the reviewed runner independently of node presence and drains stale reports', async () => {
     const updates: unknown[] = [];
     let failRefresh = true;
@@ -164,6 +241,9 @@ describe('RemoteComputeNodesCard runner hosts', () => {
       host('b').getByRole('button', { name: 'Drain runner' }).click(),
     );
     expect(container.textContent).toContain('Try later');
+    expect(
+      screen.getByRole('alert').classList.contains('text-destructive'),
+    ).toBe(true);
     drained = true;
     await act(async () => pending.resolve(jsonResponse({ enabled: false })));
     expect(button('Draining…')).toBeUndefined();
