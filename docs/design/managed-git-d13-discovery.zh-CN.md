@@ -12,6 +12,8 @@ Worker 协商前后复用 WorkspaceFileStore 的 Git 作用域：Workspace 读�
 
 SSH Git 能力发现时，服务端在内部身份探测请求中设置 `readOnlyCwd: true`。所选目录必须可读且可进入。普通探测和存储根目录检查仍要求写权限。旧版 Worker 会忽略此标志，可能拒绝在只读子目录中发现能力。
 
+Worker 协商前，服务端用 `WorkspaceFileStore.validPath` 校验目标目录（Session 工作树取其相对于已验证工作树根的路径，Workspace 目标直接取 `cwdRelative`）。非 `.` 路径若包含 `.git`、`.qwen-child-workspaces`、`.qwen-managed-*` 等保留段（不区分大小写）、反斜杠、控制字符或长度超过 1024，将在不探测 Worker 的情况下返回 409 `workspace_git_scope_invalid`；这里只校验路径形态，不判断仓库是否存在。
+
 ## 集成与验收
 
 D13 基于组合 D8 与 D13 的 OpenAPI 重新生成 Web Shell 类型。工作树 ID 与修订必须成对出现且包含 Session ID；检查能力要求三者齐全。H 验证权限混排、探测中撤权、旧版与畸形 Worker、缺少 D8、普通会话、远程目标和工作树修订变化。只有匹配的正向结果可以启用菜单。确认契约小于 1 MiB 且既有读取不变。
