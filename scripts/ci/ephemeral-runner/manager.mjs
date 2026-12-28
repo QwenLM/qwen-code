@@ -421,7 +421,6 @@ export function createManager(config, dependencies = {}) {
     if (quota.resetAt !== undefined && quota.resetAt <= now) {
       quota.left = undefined;
       quota.resetAt = undefined;
-      quota.windowStartedAt = undefined;
       quota.generation = (quota.generation ?? 0) + 1;
     }
   }
@@ -449,9 +448,7 @@ export function createManager(config, dependencies = {}) {
       reset !== undefined &&
       rawResetAt > 0 &&
       rawResetAt <= now &&
-      quota.resetAt !== undefined &&
-      quota.windowStartedAt !== undefined &&
-      requestStartedAt < quota.windowStartedAt
+      requestStartedAt < rawResetAt
     )
       return;
     const retryDelayMs =
@@ -460,7 +457,7 @@ export function createManager(config, dependencies = {}) {
         : 0;
     if (limited || exhausted) {
       const deadline = Math.max(
-        exhausted ? resetAt : 0,
+        exhausted ? resetAt || quota.resetAt || 0 : 0,
         retryDelayMs ? now + retryDelayMs : 0,
       );
       quota.failures = (quota.failures ?? 0) + 1;
@@ -472,11 +469,10 @@ export function createManager(config, dependencies = {}) {
     } else if (status >= 200 && status < 300) quota.failures = 0;
     if (
       remaining !== undefined &&
-      (resetAt || (remaining > 0 && remaining <= reserve))
+      (remaining === 0 || resetAt || (remaining > 0 && remaining <= reserve))
     ) {
       // Concurrent responses can arrive out of order. Never refund spent calls.
       quota.left = Math.min(quota.left ?? Infinity, remaining);
-      if (quota.resetAt === undefined) quota.windowStartedAt = now;
       quota.resetAt = resetAt || quota.resetAt || now + 30000;
     }
     if (limited || remaining <= reserve)
@@ -562,6 +558,7 @@ export function createManager(config, dependencies = {}) {
         !/^[0-9a-f-]{36}$/.test(name.slice(prefix.length)) ||
         (state.runnerName !== undefined &&
           !validRunnerName(state.runnerName)) ||
+        (state.rejected !== undefined && state.rejected !== true) ||
         typeof state.uncertain !== 'boolean' ||
         (!state.uncertain &&
           (!Number.isSafeInteger(state.runnerId) || state.runnerId < 1)) ||
@@ -693,6 +690,9 @@ export function createManager(config, dependencies = {}) {
     const ids = new Set();
     let expected;
     for (let page = 1; page <= MAX_RUNNER_PAGES; page++) {
+      if (page > 1 && stopping && Date.now() >= stopAt)
+        throw new Error('Manager shutdown deadline elapsed');
+      await assertStillOwner();
       const { body, next } = await api([
         `/repos/${config.repo}/actions/runners?per_page=100&page=${page}`,
       ]);
@@ -716,7 +716,11 @@ export function createManager(config, dependencies = {}) {
         )
           throw new Error('Invalid GitHub runner list');
         ids.add(runner.id);
-        all.push(runner);
+        all.push({
+          id: runner.id,
+          name: runner.name,
+          status: runner.status,
+        });
       }
       if (all.length > total) throw new Error('Invalid GitHub runner list');
       if (!next) {
@@ -887,7 +891,7 @@ export function createManager(config, dependencies = {}) {
         throw new Error(
           'Ambiguous runner identity; manual reconciliation required',
         );
-      if (state.uncertain && !runners.length)
+      if (state.uncertain && !state.rejected && !runners.length)
         throw new Error(
           'JIT response was lost; runner not found, manual reconciliation required',
         );
@@ -1136,9 +1140,8 @@ export function createManager(config, dependencies = {}) {
         error.status < 500 &&
         error.status !== 408
       ) {
-        // A definitive rejection created no registration; drop the intent
-        // first so a quota-paused cleanup cannot strand it as uncertain.
-        await rm(slotPath(slot), { force: true });
+        state.rejected = true;
+        await save(slot, state);
         await cleanup(slot, { ...state, uncertain: false });
       } else {
         await cleanup(slot, state);

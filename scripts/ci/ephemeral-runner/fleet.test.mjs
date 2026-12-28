@@ -88,35 +88,40 @@ test('orphan cleanup leaves another pairing with the same pool name alone', asyn
   assert.deepEqual(a.networkIds(), []);
 });
 
-test('a displaced manager removes only its own pre-JIT record', async (t) => {
-  const f = await managerFixture(t);
-  const lock = join(f.config.stateDir, 'manager.lock');
-  const slot = join(f.config.stateDir, 'slot-1.json');
-  for (const replaced of [false, true]) {
-    const manager = createManager(f.config, {
-      ...f,
-      async rename(from, to) {
-        await rename(from, to);
-        await writeFile(lock, '99999999:foreign\n');
-        if (replaced) {
-          const state = JSON.parse(await readFile(slot, 'utf8'));
-          state.name = 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
-          await writeFile(slot, JSON.stringify(state));
-        }
-      },
-    });
-    await assert.rejects(manager.start(), /Manager lock ownership lost/);
-    assert.equal(await readFile(lock, 'utf8'), '99999999:foreign\n');
-    assert.equal(
-      (await readdir(f.config.stateDir)).includes('slot-1.json'),
-      replaced,
-    );
-    assert.ok(!f.calls.some((c) => c.args.includes('POST')));
-    await rm(lock);
-    if (!replaced)
-      await createManager(f.config, f).start({ cleanupOnly: true });
-  }
-});
+test(
+  'a displaced manager removes only its own pre-JIT record',
+  { timeout: 5000 },
+  async (t) => {
+    const f = await managerFixture(t);
+    const lock = join(f.config.stateDir, 'manager.lock');
+    const slot = join(f.config.stateDir, 'slot-1.json');
+    for (const replaced of [false, true]) {
+      const manager = createManager(f.config, {
+        ...f,
+        async rename(from, to) {
+          await rename(from, to);
+          await writeFile(lock, '99999999:foreign\n');
+          if (replaced) {
+            const state = JSON.parse(await readFile(slot, 'utf8'));
+            state.name =
+              'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
+            await writeFile(slot, JSON.stringify(state));
+          }
+        },
+      });
+      await assert.rejects(manager.start(), /Manager lock ownership lost/);
+      assert.equal(await readFile(lock, 'utf8'), '99999999:foreign\n');
+      assert.equal(
+        (await readdir(f.config.stateDir)).includes('slot-1.json'),
+        replaced,
+      );
+      assert.ok(!f.calls.some((c) => c.args.includes('POST')));
+      await rm(lock);
+      if (!replaced)
+        await createManager(f.config, f).start({ cleanupOnly: true });
+    }
+  },
+);
 
 test('a missing state directory reports a disk failure before contacting the gateway', async (t) => {
   const f = await managerFixture(t);

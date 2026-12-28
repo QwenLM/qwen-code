@@ -141,9 +141,13 @@ export async function runFleet(
         lease = setTimeout(drain, interval + timeout);
       }
       if (signal.aborted) break;
-      await wait(interval - (performance.now() - started), undefined, {
-        signal,
-      }).catch((error) => {
+      await wait(
+        Math.max(1, interval - (performance.now() - started)),
+        undefined,
+        {
+          signal,
+        },
+      ).catch((error) => {
         if (!signal.aborted) throw error;
       });
     }
