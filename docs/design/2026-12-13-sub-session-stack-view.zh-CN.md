@@ -34,7 +34,7 @@ worktree 隔离也有同样的缺口：某个子会话的 worktree 是从兄弟�
    改动之前写入的 sidecar。
 2. 在客户端用 daemon 已下发的数据推导堆叠关系，并可选消费后续档位新增的显式
    依赖字段。
-3. 以最小的信息密度代价展示关系：堆叠子行上一个紧凑的栈序标记、顶栏一个标记、
+3. 以最小的信息密度代价展示关系：堆叠行上一个紧凑的栈序标记、顶栏一个标记、
    详情面展示完整链。
 
 ## 非目标
@@ -133,37 +133,40 @@ ref 参数，客户端无法写入 ref —— 它们与 `issues` 一样只由 da
 被接受的边连通的会话构成一个分量。成员数 ≥ 2 的分量用 Kahn 算法按底 → 顶排序，
 同优先级时按页面自身顺序打破平局。结果把 session id 映射到
 `upstreamSessionIds`、`downstreamSessionIds`、`stackPosition`（1-based）、
-`stackSize` 与 `stackChain`。不属于任何栈的会话不出现在 map 中。
+`stackSize` 与 `stackChain`。同一条链共享顺序一致的 `stackMembers` 列表，
+详情链接直接使用推导栈时的会话行。不属于任何栈的会话不出现在 map 中。
 
 `useSessionTree` 每个会话页面只推导一次，并把 map 传给每个分组区块，因此链不会
 因为某个面只渲染子集而断裂。为此 `WorkspaceSection` 以 `stackPageSessions`
 传入**渲染行集合的超集**，同时仍只渲染搜索命中的行：搜索过滤前的页面（仍排除
 分区隐藏的会话）并上该分区渲染的内容搜索幽灵行。端点被过滤掉的边会被拒绝，
 若按可见行推导，成员会被重新编号、链会被截断，而聊天顶栏读到的仍是完整页面；
-只按页面推导又会漏掉与目录行交叉链上的幽灵行。树外的置顶行从页面与置顶行
-联合推导的同一份 map 取栈信息。
+只按页面推导又会漏掉与目录行交叉链上的幽灵行。主工作区的置顶行与主树共用同一份
+栈信息，其中包括主工作区首页之外的置顶会话。
 
 ### 客户端：克制的展示
 
 - **侧栏。** `buildSessionTree` 把每个父会话的堆叠子行按底 → 顶排序，其余子行
-  钉在页面给它的原始下标上。depth 保持 1。堆叠子行在树形 toggle 旁多一个
+  钉在原始下标上。子行深度仍为 1，根行保持活跃度顺序。桌面端两层堆叠行都显示一个
   非交互标记（`1/3`、`2/3`），位于行操作覆盖的 meta slot 之外，因此既不会在
-  hover 时消失，也不会撑宽侧栏。触屏下该标记落在次级 meta 行，并且**刻意不**
+  hover 时消失，也不会撑宽侧栏或增加缩进。触屏下该标记落在次级 meta 行，并且**刻意不**
   计入 `hasMobileSecondaryMeta`：仅有一个栈标记绝不能把单行手机行变成两行。
-  堆叠会话几乎都带 worktree 徽章，所以那一行本来就存在。
+  堆叠会话几乎都带 worktree 徽章，所以那一行本来就存在；没有次级行的触屏行不显示标记。
+  主树使用仅含主工作区会话的 `primaryStackSessions` 计算位置。置顶区只有
+  主工作区的置顶行显示徽标。其他工作区区块各自使用本工作区的会话树。
 - **会话顶栏。** `SessionStackHeaderEntry` 在标题之后（有父面包屑时在其之后）
   渲染紧凑的 `2/3` 标记。它自己持有目录订阅，因此页面刷新只重渲染这个标记，
-  而不是整个 app shell。点击打开上游会话。缓存页面按工作区过滤，所以上游必然
-  是当前工作区里的兄弟会话；唯一的导航门是父面包屑的信任规则。工作区不受信任、
-  或处于栈底（没有上游）时渲染只读标记。
+  而不是整个 app shell。没有上游（栈底）或工作区不受信任时标记只读；只有一个
+  上游时直接打开；多个上游弹出选择菜单，折叠空白后同名的项附短 ID。完整链仍在
+  详情中。
 - **详情卡、桌面对话框与移动端抽屉。** `SessionDetailsContent` 渲染完整链
   （`#101 ← #102 (当前) ← #103`），对工作区门允许的每个成员提供可点击跳转，
   并标出当前会话。三个挂载点都传入链路。与父会话行一致，跳转会关闭详情卡。
   每个成员的可访问名说明它会打开一个堆叠会话，可见文本仍是短标签。
 
 新增文案：`sidebar.sessionStackPosition`、`sidebar.sessionStackCurrent`、
-`sidebar.sessionStackMember`、`chatHeader.openStackUpstream`，覆盖 EN、zh-CN、
-zh-TW、RU、AR。
+`sidebar.sessionStackMember`、`chatHeader.openStackUpstream` 和
+`chatHeader.chooseStackUpstream`，覆盖 EN、zh-CN、zh-TW、JA、RU、AR。
 
 ## 设计决策
 
@@ -193,20 +196,19 @@ SDK：`daemon/session-pr-types.ts`、`daemon/session-pr.ts`。
 `SessionDetailsTooltip.tsx`、`SessionActionSheet.tsx`、
 `components/ChatContextHeader.tsx`、`ChatContextHeader.module.css`、
 `components/SessionStackHeaderEntry.tsx`（新增）、
-`session-catalog/session-catalog-store.ts`、`App.tsx`、五个 i18n 目录。
+`session-catalog/session-catalog-store.ts`、`session-catalog/session-catalog-listing.ts`、`App.tsx`、六个 i18n 目录。
 预算：`packages/web-templates/src/export-html/build.mjs` 重新标定实测的
 document-runtime 体积。
 
 ## 约束与风险
 
 - **导出渲染器预算。** 侧栏与顶栏组件不在 document 入口的可达图里，但目录文案
-  与目录缓存的工作区页面 peek 在。在本 PR 实际交付的集成树上，文档渲染器 JS
-  实测 **2,197,862 字节**，`MEASURED_DOCUMENT_RUNTIME_BYTES` 为 **2,197,696**，
-  告警线 **2,198,409**、上限 **2,199,409**——距告警线 547 字节，保留既有的
-  713 / 1,713 字节余量；在 CI 复测前不要采信该数字。
-- **TS 文件体积棘轮。** 集成树上 `App.tsx` 实测 **31351** 行，钉值 31354，
-  仅余 3 行。新逻辑放在 `session-stack.ts` 与 `SessionStackHeaderEntry.tsx`，
-  不落在被钉住的文件里。
+  与目录缓存的工作区页面 peek 在。合入最新 main 后本地实测文档渲染器 JS 为
+  **2,179,323 字节**（Node 24.18.1），低于 main 的 `MEASURED_DOCUMENT_RUNTIME_BYTES`
+  **2,180,518**、告警线 **2,181,231** 和上限 **2,182,231**，因此构建零告警，
+  保持 main 的 pin 不变。
+- **TS 文件体积棘轮。** 被钉住的文件净增行保持为 0 或最小。顶栏逻辑放在
+  `SessionStackHeaderEntry.tsx`，不落在 `App.tsx` 里。
 - **升级后的首轮 sweep。** 每个已绑定 PR 都会在首轮 sweep 获得 ref，因此
   `updated` 会多计一次重写（每绑定一次）。断言精确计数的既有用例改为预先写入
   列表会报的 ref，以继续度量它们自己的那次变化。
@@ -214,17 +216,26 @@ document-runtime 体积。
   会话 PR 的头分支正好叫那个名字，仍可能串链。另一种做法是向 daemon 索取默认
   分支，那是新字段与新调用，不在本档范围。该判定按短名进行，因此远端限定的
   主干拼写（`origin/main`、`origin/HEAD`）也一并排除。
-- **顶栏只读自己会话所在的那一页。** 一个缓存条目对应一次查询而非一个工作区：
-  归档区、带 cursor 的分页、`pageSize: 1` 的复用查询会并存于同一 cwd。peek 要求
-  该页包含当前会话，并优先更完整的页，因此无关或残缺的查询不会让标记消失或显示
-  错误位置。排序与组织视图的变体仍可参与，因为它们承载相同的行。
+- **单页一致缓存快照。** 读取方只读一个已缓存的活动列表页，绝不把多页拼成任何
+  单页都不存在的拓扑。候选页排除归档、游标、父会话、来源 ID、仅在线分片以及
+  未知的新选项。显式 `default` 列表优先，其次未限定来源（`sourceType` 未设）的
+  列表，再次更完整的页与无加载错误的页，同分按稳定的查询键决胜，刷新不会切换选页。
+  特定来源（`channel`/`side_task`）或特定分组（`pinned`）页处于最低层，仅当更高层
+  不含该会话时才兜底。只有
+  `'default'` 页把行过滤到默认来源；`sourceType` 未设的页保留所有来源，使非默认
+  来源会话锚点不丢失。更完整的默认列表遇到 503 时仍保留最近一次成功的结果。
+  自 `invalidateWorkspace` 后未重取的页以及实时合并失败的页永不
+  提供；后台轮询保留最近落地的行。不额外发请求。
+  仅在比较路径时做归一化。返回的会话行沿用查询的原始 cwd，让收件箱去重、
+  跳转和删除标记使用同一个工作区键。
 - **跳转失败会报错。** 标记用与父级面包屑相同的方式包装加载器，因此加载被拒时
-  会给出错误提示，而不是毫无可见反应。
+  会给出错误提示，而不是毫无可见反应；若失败为 `session_not_found` 的 404，还会
+  在会话目录里把该上游标记为已删除，不再提供这条死链。
 - **栈标记预留 hover 操作区宽度。** 它紧邻 meta 槽，因此没有 PR 徽章的纯栈行也
   必须预留，否则 hover 会把标记与标题向左推移。
-- **跨工作区堆叠对顶栏不可见。** 缓存页面按工作区过滤。同一仓库的两个 checkout
-  可以按 PR 分支持续堆叠，侧栏在自己的页面内能推导出来，但顶栏标记只看得到
-  自己的工作区。
+- **工作区身份。** 顶栏和树形徽标只使用本工作区的会话。侧栏详情仍可通过
+  PR 分支关联同一仓库的不同 checkout。此回退逻辑排除属于多个工作区的会话 ID，
+  并按工作区和 ID 建立索引。本地栈在自己的工作区内解析成员。
 - **ACP 重绑仍会丢掉这两个 ref（后续工作，不在本档范围）。**
   `packages/acp-bridge/src/bridgeTypes.ts` 的 `SessionPrInfo` 现在已命名这两个
   ref，但 `session-control-plane.ts` 的重新绑定按显式字段重建已绑定 PR，只从
@@ -250,7 +261,7 @@ document-runtime 体积。
 
 ## 验证计划
 
-- 单测：`session-stack.test.ts`（30 例：仓库作用域、主干排除、自环、空 ref、
+- 单测：`session-stack.test.ts`（仓库作用域、主干排除、自环、空 ref、
   最新 PR 选取、四种分支配对、显式依赖、畸形依赖、两会话与三会话环、菱形、
   兄弟排序与数组同一性）、`sessionTree.test.ts` 栈排序、
   `session-pr-service.test.ts` 分支 ref（投影、往返、按条目丢弃、拒绝写入、
@@ -261,7 +272,7 @@ document-runtime 体积。
   `ChatContextHeader.test.tsx` 插槽顺序、
   `SessionDetailsTooltip.lineage.test.tsx` 链与跳转、
   `SessionStackHeaderEntry.test.tsx` 导航门与目录刷新、
-  `i18n.test.ts` 目录 parity。
+  `i18n.stack.test.ts` 目录 parity。
 - 静态：`npm run build`、`npm run typecheck`、
   `node scripts/ts-file-size-ratchet.mjs`，以及对每个改动文件跑 prettier 与
   eslint。
@@ -272,10 +283,11 @@ document-runtime 体积。
 
 1. sweep 之后，已绑定 PR 的 `headRefName` 与 `baseRefName` 到达客户端；本次改动
    之前写入的 sidecar 仍能读取。
-2. 堆叠子行按底 → 顶渲染在 depth 1，带 `position/size` 标记；无关子行保持原
-   下标；没有栈就没有标记。
+2. 堆叠行显示 `position/size`（树内根行与子行，以及置顶区里的主工作区行）。
+   根行保持活跃度顺序，堆叠子行在深度 1 按底 → 顶排列，无关子行保持原下标。
+   其他工作区的同 ID 置顶行不能改变会话的栈位置或详情跳转目标。
 3. 没有其他次级 meta 的手机行保持单行。
-4. 顶栏显示栈序并可打开上游；工作区不受信任或处于栈底时显示只读标记。
+4. 顶栏直接打开单个上游，多个上游提供选择菜单，没有上游或工作区不受信任时只读。
 5. 详情卡、桌面对话框与移动端抽屉展示完整链，并可跳转到任何被允许的成员。
 6. 环形依赖输入既不挂死也不丢行。
 7. build、typecheck、棘轮、lint 与聚焦套件全部通过。
@@ -284,5 +296,3 @@ document-runtime 体积。
 
 - 主干排除是否应改为向 daemon 索取仓库默认分支，而不是写死 `main` 与 `master`？
   暂缓：需要新增一个下发字段。
-- P1 下发显式依赖后，顶栏标记是否应打开一个栈总览而不是单个上游？暂缓到
-  P1/P2 档。

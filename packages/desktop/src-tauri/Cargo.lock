@@ -2731,6 +2731,7 @@ version = "0.0.1"
 dependencies = [
  "command-group",
  "dunce",
+ "libc",
  "open",
  "rand",
  "serde",
@@ -2743,6 +2744,7 @@ dependencies = [
  "tauri-plugin-updater",
  "ureq",
  "url",
+ "winapi",
 ]
 
 [[package]]
