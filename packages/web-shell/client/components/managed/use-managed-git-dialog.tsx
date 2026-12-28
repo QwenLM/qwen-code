@@ -297,7 +297,7 @@ export function useManagedGitDialog({
         access.scope.worktreeRevision === tree.revision
       : tree.gitInspect === true) &&
     typeof tree.baseCommit === 'string' &&
-    /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tree.baseCommit) &&
+    /^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tree.baseCommit) &&
     tree.sessionId === session?.sessionId &&
     workspace &&
     (!workspace.state || workspace.state === 'ready') &&

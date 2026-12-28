@@ -405,7 +405,7 @@ export class JavaManagedAgentClient {
       request,
       signal,
     );
-    if (result.operation !== request.operation || result.data.v !== 1) {
+    if (result?.operation !== request.operation || result?.data?.v !== 1) {
       throw new Error('Invalid workspace Git inspection response');
     }
     return result;

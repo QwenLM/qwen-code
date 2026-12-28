@@ -102,6 +102,20 @@ export const MANAGED_LIFECYCLE_MESSAGES_JA = {
     '先に実行中のタスクを停止してから、もう一度お試しください。',
   'managed.lifecycle.storageUnavailable':
     'ブラウザのストレージが利用できません。操作を安全に保存できませんでした。',
+  'managed.gitChanges.title': 'セッション変更',
+  'managed.gitChanges.download': 'パッチをダウンロード',
+  'managed.gitChanges.preparing': 'パッチを準備中…',
+  'managed.gitChanges.summary': (v?: Record<string, string | number>) =>
+    `${v?.base} からの差分 · ${v?.count} 件のファイル`,
+  'managed.gitChanges.empty': '差分はありません',
+  'managed.gitChanges.tooLarge':
+    '結果が大きすぎます。変更を減らして更新してください。',
+  'managed.gitChanges.binary':
+    'バイナリ変更が含まれているためパッチをダウンロードできません。',
+  'managed.gitChanges.error':
+    'セッション変更を取得できませんでした。更新して再試行してください。',
+  'managed.gitChanges.exportError':
+    'パッチをダウンロードできませんでした。更新して再試行してください。',
 };
 
 export const MANAGED_LIFECYCLE_MESSAGES_ZH = {

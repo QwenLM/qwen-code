@@ -799,7 +799,7 @@ function ManagedSessionsContent({
   const [unfilteredSessions, setUnfilteredSessions] = useState<
     ManagedAgentSessionSummary[]
   >([]);
-  const { gitCatalog, setGitCatalog, recordGitPage } =
+  const { gitCatalog, recordGitPage, clearGitCatalog } =
     useManagedGitCatalog(provider);
   const [archivedSummaries, setArchivedSummaries] = useState<
     ManagedAgentSessionSummary[]
@@ -2031,6 +2031,12 @@ function ManagedSessionsContent({
       titleQuery: rawListQuery,
     };
     if (searchSuppressed) {
+      if (
+        prevListScope.current &&
+        (prevListScope.current.provider !== provider ||
+          prevListScope.current.clientId !== clientId)
+      )
+        clearGitCatalog();
       prevListScope.current = scope;
       setListLoading(false);
       return;
@@ -2052,7 +2058,7 @@ function ManagedSessionsContent({
       setSessions([]);
       if (catalogChanged) {
         setUnfilteredSessions([]);
-        setGitCatalog(new Map());
+        clearGitCatalog();
       }
       setSettledListQuery('');
       setSearchState(EMPTY_MANAGED_SEARCH_STATE);
@@ -2119,7 +2125,7 @@ function ManagedSessionsContent({
     gateway,
     provider,
     recordGitPage,
-    setGitCatalog,
+    clearGitCatalog,
     clientId,
     listRevision,
     archiveState,

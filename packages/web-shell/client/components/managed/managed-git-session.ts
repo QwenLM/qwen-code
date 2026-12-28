@@ -13,29 +13,40 @@ import type {
 export function useManagedGitCatalog(provider: ManagedAgentProvider) {
   // Sidebar reconciliation can replace a newer worktree revision with cached detail.
   const [gitCatalog, setGitCatalog] = useState(
-    () => new Map<string, ManagedAgentSessionSummary>(),
+    new Map<string, ManagedAgentSessionSummary>(),
   );
+  const clearGitCatalog = useCallback(() => setGitCatalog(new Map()), []);
   const recordGitPage = useCallback(
     (rows: ManagedAgentSessionSummary[]) => {
       if (
         !(provider.gitDiscovery ?? provider.workspaceGit)?.inspectWorkspaceGit
       )
         return;
-      setGitCatalog((previous) => {
-        const next = new Map(previous);
-        for (const row of rows) next.set(row.sessionId, row);
-        return next;
-      });
+      setGitCatalog((previous) => mergeManagedGitCatalog(previous, rows));
     },
     [provider],
   );
-  return { gitCatalog, setGitCatalog, recordGitPage };
+  return { gitCatalog, clearGitCatalog, recordGitPage };
+}
+
+export function mergeManagedGitCatalog(
+  previous: Map<string, ManagedAgentSessionSummary>,
+  rows: ManagedAgentSessionSummary[],
+) {
+  let next: Map<string, ManagedAgentSessionSummary> | undefined;
+  for (const row of rows) {
+    const prev = (next ?? previous).get(row.sessionId);
+    if (prev === row || (prev && prev.updatedAt > row.updatedAt)) continue;
+    next ??= new Map(previous);
+    next.set(row.sessionId, row);
+  }
+  return next ?? previous;
 }
 
 export function resolveManagedGitSession(
   target: ManagedAgentSessionSummary | undefined,
   listed: ManagedAgentSessionSummary | undefined,
-  discovery: boolean,
+  discovery = false,
 ) {
   if (!listed) return target;
   const tree = listed.worktree;
@@ -49,6 +60,8 @@ export function resolveManagedGitSession(
     tree.cwdRelative !== detail.cwdRelative ||
     tree.baseCommit !== detail.baseCommit ||
     tree.revision !== detail.revision ||
+    (!discovery && tree.gitInspect !== true) ||
+    tree.state !== 'ready' ||
     (discovery ? detail.gitInspect === false : detail.gitInspect !== true) ||
     detail.state !== 'ready' ||
     target.workspace?.workspaceId !== tree.workspaceId ||
