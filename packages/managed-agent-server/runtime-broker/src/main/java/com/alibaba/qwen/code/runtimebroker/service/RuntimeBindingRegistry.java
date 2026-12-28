@@ -59,6 +59,10 @@ final class RuntimeBindingRegistry {
         }
     }
 
+    DeploymentEvidence deploymentEvidence() {
+        return evidence;
+    }
+
     void checkDeployment() {
         DeploymentEvidence selected = evidence;
         if (selected != null) {

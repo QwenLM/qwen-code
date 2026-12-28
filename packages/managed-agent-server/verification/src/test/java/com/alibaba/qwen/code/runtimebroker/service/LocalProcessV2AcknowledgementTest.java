@@ -222,7 +222,7 @@ class LocalProcessV2AcknowledgementTest {
         verify(transport, never()).acknowledgeV2(any(), any(), any());
     }
 
-    private static RuntimeBindingRecord readyBinding(RuntimeBindingRepository bindings,
+    static RuntimeBindingRecord readyBinding(RuntimeBindingRepository bindings,
             RuntimeProvisionRequest request) {
         RuntimeBindingRecord created = bindings.findOrCreate(request);
         RuntimeBindingRecord claimed = bindings.claimOperation(
@@ -239,7 +239,7 @@ class LocalProcessV2AcknowledgementTest {
                 lease, new RuntimeResourceHandle("local-process", 1, Map.of("pid", 1)), now, now));
     }
 
-    private static void admitReadySession(RuntimeBindingRepository bindings,
+    static void admitReadySession(RuntimeBindingRepository bindings,
             RuntimeSessionRepository sessions, RuntimeBindingRecord binding,
             RuntimeSession rtSession) {
         RuntimeSessionRecord acquiring = bindings.admitSession(sessions, new RuntimeSessionRecord(
@@ -249,7 +249,7 @@ class LocalProcessV2AcknowledgementTest {
                 acquiring.withState(RuntimeSessionRecord.State.READY, Instant.now()));
     }
 
-    private static JdbcDataSource newH2(String prefix) {
+    static JdbcDataSource newH2(String prefix) {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:" + prefix + "-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");

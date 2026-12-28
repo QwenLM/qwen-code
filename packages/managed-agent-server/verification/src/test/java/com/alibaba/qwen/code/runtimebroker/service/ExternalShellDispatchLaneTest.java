@@ -228,6 +228,23 @@ class ExternalShellDispatchLaneTest {
         return (Map<String, Object>) envelope.get("capture");
     }
 
+    @Test
+    void withdrawalWhileOpeningChannelPreventsHandoff() {
+        var fixture = new Fixture();
+        var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
+        var evidence = new DeploymentEvidence(target, Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        evidence.replace(1, new DeploymentEvidence.Snapshot(target, Instant.MAX, Instant.MAX));
+        when(fixture.registry.deploymentEvidence()).thenReturn(evidence);
+        fixture.channel = new CompletableFuture<>();
+        fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, Fixture.PAYLOAD, fixture.grant);
+        assertEquals(List.of("begin"), fixture.events);
+        evidence.replace(2, null);
+        fixture.channel.complete("channel");
+        org.mockito.Mockito.verifyNoInteractions(fixture.transport);
+        assertEquals("not_started", fixture.settled.get().get("executionStatus"));
+        assertNull(fixture.unknown.get());
+    }
+
     /**
      * Drives one claimed dispatch over the external Shell lane. The producer and
      * the publication verifier are the real collaborators' contract, stubbed at
@@ -235,6 +252,8 @@ class ExternalShellDispatchLaneTest {
      * execute, move and settle, not the store's own SQL.
      */
     private static final class Fixture {
+        private final RuntimeBindingRegistry registry = mock(RuntimeBindingRegistry.class);
+        private CompletableFuture<String> channel = CompletableFuture.completedFuture("channel");
         private static final Duration LEASE = Duration.ofSeconds(60);
         private static final Map<String, Object> REFERENCE = Map.of(
                 "sessionId", "runtime", "promptId", "turn", "callId", "call",
@@ -289,7 +308,6 @@ class ExternalShellDispatchLaneTest {
         }
 
         private Fixture(RuntimeScope scope, String isolationKey) {
-            var registry = mock(RuntimeBindingRegistry.class);
             var bindings = mock(RuntimeBindingRepository.class);
             var sessions = mock(RuntimeSessionRepository.class);
             // The external placement names its registered storage as the
@@ -392,7 +410,7 @@ class ExternalShellDispatchLaneTest {
                             ? CompletableFuture.failedFuture(new RuntimeBrokerException(
                                     409, "external_shell_publication_unavailable",
                                     "Channel refused", false))
-                            : CompletableFuture.completedFuture("channel");
+                            : channel;
                 }
 
                 public CompletableFuture<Void> renew(RuntimeLease lease, RuntimeBindingRecord binding,

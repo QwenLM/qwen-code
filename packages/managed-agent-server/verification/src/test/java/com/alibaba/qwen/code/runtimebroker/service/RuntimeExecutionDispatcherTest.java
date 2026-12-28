@@ -659,12 +659,19 @@ class RuntimeExecutionDispatcherTest {
     // before the row reached EXECUTING, leaves a DISPATCHING row owned by this
     // broker. The next tick must re-drive it: completing the wait there would
     // report a call that never ran as successful.
-    @Test
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     @Timeout(15)
     @SuppressWarnings("unchecked")
-    void aClaimWhoseDispatchFailedRetryablyIsRedrivenInsteadOfCompleted()
+    void aClaimWhoseDispatchFailedRetryablyIsRedrivenInsteadOfCompleted(boolean withdraw)
             throws Exception {
         var registry = mock(RuntimeBindingRegistry.class);
+        var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
+        var evidence = new DeploymentEvidence(target, Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        evidence.replace(1, new DeploymentEvidence.Snapshot(target, Instant.MAX, Instant.MAX));
+        if (withdraw) {
+            when(registry.deploymentEvidence()).thenReturn(evidence);
+        }
         var bindings = mock(RuntimeBindingRepository.class);
         var sessions = mock(RuntimeSessionRepository.class);
         var executions = mock(ToolExecutionRepository.class);
@@ -753,10 +760,18 @@ class RuntimeExecutionDispatcherTest {
 
         // Tick 2 re-reads the claim this wait owns and drives it, instead of
         // treating "not PREPARED" as another attempt's success.
+        if (withdraw) {
+            evidence.replace(2, null);
+        }
         ticks.get(1).run();
         queued.get(1, TimeUnit.SECONDS);
-        verify(transport).execute(any(), any(), any(), eq(payload));
-        verify(state).settleExecution(executing, result);
+        if (withdraw) {
+            verifyNoInteractions(transport);
+            verify(state).settleExecution(eq(executing), argThat(r -> "not_started".equals(r.get("executionStatus"))));
+        } else {
+            verify(transport).execute(any(), any(), any(), eq(payload));
+            verify(state).settleExecution(executing, result);
+        }
         verify(state, never()).markUnknown(any());
     }
 

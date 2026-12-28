@@ -16,6 +16,7 @@ import com.alibaba.qwen.code.runtimebroker.protocol.ManagedContextProtocol;
 import com.alibaba.qwen.code.runtimebroker.provisioning.external.ExternalHttpRuntimeClient;
 import com.alibaba.qwen.code.runtimebroker.provisioning.external.ExternalWorkspaceProvisioner;
 import com.alibaba.qwen.code.runtimebroker.service.BrokerServiceTestAccess;
+import com.alibaba.qwen.code.runtimebroker.service.DeploymentEvidence;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.sun.net.httpserver.HttpServer;
@@ -1223,6 +1224,35 @@ class RuntimeExternalWorkspaceDrainTest {
     }
 
     @Test
+    void withdrawalAfterAuthorizationStillDrainsWithoutReplay() {
+        try (var fixture = new Fixture()) {
+            var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
+            var evidence = fixture.service.requireDeploymentEvidence(target);
+            evidence.replace(1, new DeploymentEvidence.Snapshot(target, Instant.MAX, Instant.MAX));
+            fixture.service.acquire("harness", "runtime", "bootstrap").toCompletableFuture().join();
+            String payload = "{\"toolName\":\"write_file\",\"input\":{\"file_path\":\"note.txt\",\"content\":\"saved\"}}";
+            var prepared = fixture.prepare(payload);
+            fixture.onLeaseCheck = () -> {
+                var current = fixture.executions.findByExecutionCallId(prepared.getExecutionCallId());
+                if (current.getState() == ToolExecutionRecord.State.EXECUTING) {
+                    evidence.replace(2, null);
+                }
+            };
+            fixture.events.clear();
+            fixture.service.startExecution("harness", "runtime", prepared.getExecutionCallId(), payload).toCompletableFuture().join();
+            var settled = fixture.executions.findByExecutionCallId(prepared.getExecutionCallId());
+            assertNotNull(settled.getAuthorizedDispatchGeneration());
+            assertEquals("not_started", settled.getExecutionStatus());
+            assertTrue(fixture.events.isEmpty());
+            assertTrue(fixture.service.release("harness", "runtime").toCompletableFuture().join());
+            fixture.service.requestHarnessDrain("tenant", "harness");
+            fixture.drain();
+            assertEquals(List.of("detach", "ack", "stop", "cleanup"), fixture.events);
+            assertEquals(RuntimeBindingRecord.State.RELEASED, fixture.binding().getState());
+        }
+    }
+
+    @Test
     void anAllowedPreparedExecutionStillBlocksReleaseAndDrain() {
         try (var fixture = new Fixture()) {
             fixture.service.acquire("harness", "runtime", "bootstrap").toCompletableFuture().join();
@@ -1422,7 +1452,12 @@ class RuntimeExternalWorkspaceDrainTest {
         private ExternalHttpRuntimeClient providerClient;
         private CompletableFuture<RuntimeDrainReceipt> pendingStop;
         private CompletableFuture<RuntimeLease> pendingProvision;
+        private Runnable onLeaseCheck = () -> { };
         private final RuntimeProvisioner provider = new RuntimeProvisioner() {
+            public boolean isUsable(RuntimeLease lease) {
+                onLeaseCheck.run();
+                return RuntimeProvisioner.super.isUsable(lease);
+            }
             public String kind() { return ExternalWorkspaceProvisioner.KIND; }
             public RuntimeProvisionRequest createRequest(RuntimeScope selected, String isolation) {
                 return new RuntimeProvisionRequest(selected, isolation, kind(), "workspace");
