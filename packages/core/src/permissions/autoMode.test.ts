@@ -34,6 +34,7 @@ import {
   setMemoryFilename,
 } from '../utils/memory-constants.js';
 import { ToolNames } from '../tools/tool-names.js';
+import { getShellConfiguration } from '../utils/shell-utils.js';
 import type { Config } from '../config/config.js';
 import type { PermissionCheckContext } from './types.js';
 
@@ -799,6 +800,72 @@ describe('evaluateAutoMode', () => {
     expect(decision.via).toBe('classifier');
     expect(classifyAction).toHaveBeenCalledOnce();
   });
+
+  it
+    .runIf(getShellConfiguration().shell === 'bash')
+    .each([ToolNames.SHELL, ToolNames.MONITOR])(
+    'keeps literal heredoc text out of AUTO safety decisions for %s',
+    async (toolName) => {
+      for (const operator of ['<<', '<<-']) {
+        for (const example of ['git reset --hard', 'git commit --amend']) {
+          const command = `cat -n${operator}'DOC'\nExample: ${example}\nDOC`;
+          const ctx = { toolName, command };
+          expect(
+            await evaluate(ctx, { toolParams: { command } }),
+          ).toMatchObject({ via: 'classifier' });
+          expect(classifyAction).toHaveBeenLastCalledWith(
+            expect.objectContaining({ toolParams: { command } }),
+          );
+          expect(await evaluate(ctx, { pmForcedAsk: true })).toEqual({
+            via: 'fallback',
+            reason: 'ask_rule',
+          });
+        }
+      }
+    },
+  );
+
+  it.each([ToolNames.SHELL, ToolNames.MONITOR])(
+    'asks when AUTO cannot tell whether matched text can execute for %s',
+    async (toolName) => {
+      for (const command of [
+        "cat -n<<'DOC' | head -2\nExample: git reset --hard\nDOC",
+        "sort -r<<'DOC'\nExample: git commit --amend\nDOC",
+        "cat -s<<'DOC' > notes.txt\nExample: git reset --hard\nDOC\nfixture-reader notes.txt",
+      ]) {
+        const decision = await evaluate({ toolName, command });
+        expect(decision).toMatchObject({
+          via: 'fallback',
+          reason: 'safety_check',
+          requiresHumanDecision: true,
+          message: expect.stringContaining('which parts of this shell command'),
+        });
+      }
+      expect(classifyAction).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([ToolNames.SHELL, ToolNames.MONITOR])(
+    'keeps deterministic checks for executable commands after a heredoc for %s',
+    async (toolName) => {
+      const document = "cat -n<<'DOC'\nExample\nDOC";
+      expect(
+        await evaluate({ toolName, command: `${document}\ngit reset --hard` }),
+      ).toMatchObject({ via: 'blocked:destructive-command' });
+      expect(
+        await evaluate({
+          toolName,
+          command: `${document}\ngit commit --amend`,
+        }),
+      ).toMatchObject({
+        via: 'fallback',
+        reason: 'safety_check',
+        requiresHumanDecision: true,
+        message: 'Rewriting a commit requires manual approval in AUTO mode.',
+      });
+      expect(classifyAction).not.toHaveBeenCalled();
+    },
+  );
 
   it('preserves deterministic destructive-command hard block and amend floor on executable heads', async () => {
     const resetDecision = await evaluate({

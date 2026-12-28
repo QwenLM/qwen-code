@@ -59,6 +59,7 @@ import {
   isProtectedExternalRead,
   hasExecutableGitAmend,
   hasProtectedShellWrite,
+  hasUncertainShellGuardMatch,
 } from './auto-shell-review.js';
 import { toolMatchesRuleToolName } from './rule-parser.js';
 import type { PermissionCheckContext } from './types.js';
@@ -857,6 +858,23 @@ export async function evaluateAutoMode(
         reason: 'safety_check',
         requiresHumanDecision: true,
         message: formatAutoModeMessage('safety_check'),
+      };
+    }
+    if (
+      collected.uncertainGuardInputs.length > 0 &&
+      hasUncertainShellGuardMatch(
+        collected.uncertainGuardInputs,
+        command,
+        input.ctx.cwd ?? input.config.getCwd(),
+        userPrompt,
+      )
+    ) {
+      return {
+        via: 'fallback',
+        reason: 'safety_check',
+        requiresHumanDecision: true,
+        message:
+          'AUTO could not verify which parts of this shell command execute.',
       };
     }
     if (input.pmForcedAsk) {

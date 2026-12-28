@@ -1380,10 +1380,11 @@ class ManagedApprovalChangeTest {
         assertThat(change("actor", "initial-yolo", "yolo", 0).approvalRevision()).isEqualTo(1);
         jdbc.update("UPDATE ma_session SET model_id='qwen-max', model_revision=3"
                 + " WHERE tenant_id=? AND session_id=?", tenant, session);
+        ManagedAgentStore modelStore = storeWithModel("qwen-max");
         for (int i = 1; i <= 2; i++) {
             int turnNumber = i;
             var input = List.<Map<String, Object>>of(Map.of("type", "text", "text", "turn-" + turnNumber));
-            var admitted = transaction().execute(status -> store.insertTurnCommand(tenant, "SUBMIT_TURN",
+            var admitted = transaction().execute(status -> modelStore.insertTurnCommand(tenant, "SUBMIT_TURN",
                     "settled-" + turnNumber, "digest-" + turnNumber, session, input,
                     SubmitHarnessTurn.computePayloadDigest(input)));
             jdbc.update("UPDATE ma_turn SET status='COMPLETED' WHERE tenant_id=? AND session_id=? AND turn_id=?",
@@ -1406,7 +1407,6 @@ class ManagedApprovalChangeTest {
         assertThat(sealedHead.get("wake_seal_revision")).isEqualTo(wakeStamped ? 1L : null);
         assertThat(jdbc.queryForObject("SELECT is_wake_pending FROM ma_session_head WHERE tenant_id=? AND session_id=?",
                 Integer.class, tenant, session)).isEqualTo(wakePending ? 1 : 0);
-        ManagedAgentStore modelStore = storeWithModel("qwen-max");
         assertCode(() -> transaction().execute(status -> modelStore.changeSessionModel(tenant, "actor", session,
                 "model-while-suspended", "digest-model", "qwen-max", 3, true)), "session_context_busy");
 
@@ -1446,7 +1446,7 @@ class ManagedApprovalChangeTest {
         assertThat(service.getWebShellSession(tenant, "actor", session).approvalMode()).isEqualTo("default");
 
         var nextInput = List.<Map<String, Object>>of(Map.of("type", "text", "text", "after-resume"));
-        var nextTurn = transaction().execute(status -> store.insertTurnCommand(tenant, "SUBMIT_TURN",
+        var nextTurn = transaction().execute(status -> modelStore.insertTurnCommand(tenant, "SUBMIT_TURN",
                 "after-resume", "digest-3", session, nextInput, SubmitHarnessTurn.computePayloadDigest(nextInput)));
         var turnRecord = store.findTurn(tenant, session, nextTurn.turnId()).orElseThrow();
         assertThat(store.findTurnApprovalSelection(tenant, session, turnRecord.promptId()))
