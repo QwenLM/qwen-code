@@ -245,6 +245,142 @@ posixIt(
   },
 );
 
+async function expectRejectedEdit(input: Input) {
+  const index = readFileSync(path('.git/index'));
+  await expect(plan(ctx(), { phase: 'prepare', input })).rejects.toMatchObject({
+    status: 409,
+  });
+  await expect(call(input)).rejects.toMatchObject({ status: 409 });
+  expect(readFileSync(path('.git/index'))).toEqual(index);
+}
+
+async function applyEdit(input: Input) {
+  const prepared = await plan(ctx(), { phase: 'prepare', input });
+  if (prepared.operation !== 'prepare') throw new Error();
+  await call(input);
+  expect(await plan(ctx(), { phase: 'actual', input })).toMatchObject({
+    data: { actual: prepared.data.intended },
+  });
+}
+
+posixIt.each(['stage', 'unstage'] as const)(
+  'rejects a partial %s that would evict an unselected file or child',
+  async (operation) => {
+    write('b', 'staged parent\n');
+    git('add', 'b');
+    rmSync(path('b'));
+    mkdirSync(path('b'));
+    write('b/child', 'staged child\n');
+    if (operation === 'unstage') {
+      git('add', '-A', '--', 'b');
+      write('b/child', 'later child\n');
+    }
+    const p = await preview();
+    await expectRejectedEdit({
+      ...p.guard,
+      operation,
+      files: p.select(operation === 'stage' ? 'b/child' : 'b'),
+    });
+    expect(git('show', operation === 'stage' ? ':b' : ':b/child')).toBe(
+      operation === 'stage' ? 'staged parent' : 'staged child',
+    );
+    await applyEdit({
+      ...p.guard,
+      operation,
+      files: p.select('b/child', 'b'),
+    });
+    expect(git('ls-files', 'b')).toBe(operation === 'stage' ? 'b/child' : 'b');
+    expect(git('show', ':a')).toBe('staged');
+  },
+  30000,
+);
+
+posixIt(
+  'distinguishes an intent-to-add placeholder from a staged empty file',
+  async () => {
+    write('empty', '');
+    const p = await preview();
+    const input = {
+      ...p.guard,
+      operation: 'stage' as const,
+      files: p.select('empty'),
+    };
+    const prepared = await plan(ctx(), { phase: 'prepare', input });
+    if (prepared.operation !== 'prepare') throw new Error();
+    git('add', '-N', 'empty');
+    const placeholder = await plan(ctx(), { phase: 'actual', input });
+    if (placeholder.operation !== 'actual') throw new Error();
+    expect(placeholder.data.actual.index).not.toBe(
+      prepared.data.intended.index,
+    );
+    expect(git('diff', '--cached', '--name-only', '--', 'empty')).toBe('');
+    const entries = git('ls-files', '-svz');
+    const next = await preview();
+    await applyEdit({ ...input, ...next.guard });
+    expect(git('ls-files', '-svz')).toBe(entries);
+    expect(git('diff', '--cached', '--name-only', '--', 'empty')).toBe('empty');
+    expect(await plan(ctx(), { phase: 'actual', input })).toMatchObject({
+      data: { actual: prepared.data.intended },
+    });
+  },
+  30000,
+);
+
+posixIt.each(['deleted', 'replaced'])(
+  'previews a %s symlink but refuses to restore it into the index',
+  async (change) => {
+    symlinkSync('a', path('link'));
+    git('add', 'link');
+    git('commit', '-qm', 'track link');
+    git('rm', 'link');
+    if (change === 'replaced') {
+      write('link', 'regular file\n');
+      git('add', 'link');
+    }
+    const p = await preview();
+    expect(p.data.stagedPatch).toContain('diff --git a/link b/link');
+    await expectRejectedEdit({
+      ...p.guard,
+      operation: 'unstage',
+      files: p.select('link'),
+    });
+  },
+);
+
+posixIt(
+  'keeps unrelated edits selectable when a file replaces a directory',
+  async () => {
+    mkdirSync(path('dir'));
+    write('dir/child', 'original\n');
+    git('add', 'dir/child');
+    git('commit', '-qm', 'directory');
+    rmSync(path('dir'), { recursive: true });
+    write('dir', 'replacement\n');
+    write('a', 'unrelated\n');
+    const p = await preview();
+    expect(p.data.files.map((row) => row.path).sort()).toEqual([
+      'a',
+      'dir',
+      'dir/child',
+    ]);
+    await applyEdit({ ...p.guard, operation: 'stage', files: p.select('a') });
+    expect(git('diff', '--cached', '--name-only')).toBe('a');
+    const next = await preview();
+    await expectRejectedEdit({
+      ...next.guard,
+      operation: 'stage',
+      files: next.select('dir'),
+    });
+    await applyEdit({
+      ...next.guard,
+      operation: 'stage',
+      files: next.select('dir', 'dir/child'),
+    });
+    expect(git('show', ':dir')).toBe('replacement');
+  },
+  30000,
+);
+
 posixIt(
   'R1-7 handles typechange worktree rows without staging symlinks into index',
   async () => {

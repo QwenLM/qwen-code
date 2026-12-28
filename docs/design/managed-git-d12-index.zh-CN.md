@@ -17,13 +17,14 @@
 
 `run(ctx, input)` 的 `ctx = {root, signal, gitExecutable?}`，返回 `{operation, data}`，其中 `data.v = 1`，且只返回 `preview`、`stage`、`unstage` 或 `commit`（绝不返回 `prepare` 或 `actual`）。
 
-`preview` 返回 `{v, head, previewId, files, stagedPatch, identity?}`。行为 `{path, version, staged, unstaged}`；`version` 对原始文件字节和 Git 逻辑模式（由可执行位得出 `100644` 或 `100755`）求哈希，因此非执行权限变化（如 `chmod 600`）不会造成假冲突。重命名两端分开保留（`--no-renames`）。intent-to-add（` A`）行作为未暂存项列出，可像普通文件一样暂存；`write-tree` 会忽略未暂存的 intent-to-add 条目，使其绝不会未经展示进入提交。`previewId` 绑定符号分支、HEAD、原始 `ls-files -svz` **字节**的哈希（索引比较与摘要一律使用 `Buffer` 相等性和 SHA-256，绝不使用解码后字符串，因此解码后同为 U+FFFD 的不同非法 UTF-8 路径字节不会互相碰撞）、全部白名单本地配置、本地身份建议、已暂存行（版本与标志）及完整暂存补丁。因此选择集之外的无关未跟踪或纯未暂存文件变化不会让 stage/unstage 确认失效，同时所选文件版本和索引项仍逐项单独校验。
+`preview` 返回 `{v, head, previewId, files, stagedPatch, identity?}`。每行包含 `{path, version, staged, unstaged}`；`version` 对原始文件字节和 Git 逻辑模式（由可执行位得出 `100644` 或 `100755`）求哈希，因此非执行权限变化（如 `chmod 600`）不会造成假冲突。重命名两端分开保留（`--no-renames`）。intent-to-add（` A`）行作为未暂存项列出，可像普通文件一样暂存；`write-tree` 会忽略未暂存的 intent-to-add 条目，使其绝不会未经展示进入提交。`previewId` 绑定符号分支、HEAD、下文所述的逻辑索引摘要、全部白名单本地配置、本地身份建议、已暂存行（版本与标志）及完整暂存补丁。因此选择集之外的无关未跟踪或纯未暂存文件变化不会让 stage/unstage 确认失效，同时所选文件版本和索引项仍逐项单独校验。
 
 所有变更在调用方租约下重算预览并要求 `expectedHead` 和 `previewId`：
 
 - `stage` 接收 1–256 个不重复的 `{path, version}`（重复或非法路径/版本返回 400 而非 409）。用 `hash-object -w --no-filters --stdin` 哈希**精确快照字节**——写入时不重新打开路径、不应用 clean 过滤器或 CRLF 转换（`.git/info/attributes` 或 `.gitattributes` 无法改变暂存 blob）——并在一次 `update-index --index-info` 事务写入模式、OID 和删除（模式 `0`、全零 OID）。`core.filemode=false`（含 `false`、`off`、`no`、`0` 或空值；无 `=` 的裸 `filemode` 为 `true`）时已有项保留原索引模式、新文件默认 `100644`，与 `git add` 一致。绝不修改工作文件，良性 git stderr 警告也不会把已完成的写入误报为 409。
-- `unstage` 用 `git restore --staged --source=<head>` 仅从钉住的 `expectedHead` 恢复所选索引项；不改工作文件字节，暂存补丁大到无法提交时也可用。
-- `commit` 接收 `identity`（`name`、`email`）、`message`（非空白，≤8192 字符）和 `commitTime`（整数 UTC 纪元秒）。预先校验姓名（400）拒绝 Git 会首尾剥离的字符集合（`"`、`'`、`,`、`.`、`:`、`;`、`<`、`>`、`\`、空白）。首尾 `.` 在所有平台保守拒绝，因为 Debian Git 2.39 会剥离它而 Apple Git 2.54 会保留——若放行 `.`，在 Git 2.39 上会在写入对象后才触发提交对象回读不一致。提交树从**私有临时索引副本**（`GIT_INDEX_FILE`）构建，副本经 `lstat` 后用 `O_NOFOLLOW` 句柄复制并校验大小 ≤64 MiB（绝不跟随运行中被换成符号链接的索引文件），在 `write-tree --ignore-cache-tree` 前后都验证该副本的 `ls-files -svz` 等于扫描时的 `index`（伪造的 `TREE` 缓存扩展无法替换未审阅的树），用 `commit-tree` 创建提交并回读校验 author/committer 身份。绝不提交实时工作树。移动分支前复查实时 `ls-files`、`symbolic-ref` 和 `HEAD` OID，再执行 `update-ref --no-deref <显式分支ref> <新值> <旧值>`（对显式 `refs/heads/...` 引用带 `--no-deref` 做 CAS，绝不传符号名 `HEAD`，也不会在分支 ref 被换成 symref 时解引用写到别的 ref）。提交不改动未暂存工作区修改、本地配置或 intent-to-add 占位项；同一 `commitTime` 在 `prepare` 和 `run` 中生成相同提交 OID。私有临时目录的 `finally` 清理（`rm`）为尽力而为，清理失败绝不掩盖已落盘写入或覆盖主错误。
+- `unstage` 用 `git ls-tree -rz` 读取 `expectedHead` 对应的树，仅恢复路径完全匹配的普通文件。树中没有对应文件时移除索引项。符号链接替换为普通文件并暂存后可以审阅，但恢复符号链接或 gitlink 会返回 409。超大补丁仍可取消暂存，工作区文件保持不变。
+- 两种操作都会在写入前检查选择范围。如果插入文件会移除未选中的父路径或子路径，`prepare` 和 `run` 均返回 409。选中所有受影响的路径后，引擎在一次 `update-index --index-info` 事务中先删除再添加。普通文件替换目录后，预览将已跟踪的子项视为缺失，仍会列出其他文件的变更。
+- `commit` 接收 `identity`（`name`、`email`）、`message`（非空白，≤8192 字符）和 `commitTime`（整数 UTC 纪元秒）。预先校验姓名（400）拒绝 Git 会首尾剥离的字符集合（`"`、`'`、`,`、`.`、`:`、`;`、`<`、`>`、`\`、空白）。首尾 `.` 在所有平台保守拒绝，因为 Debian Git 2.39 会剥离它而 Apple Git 2.54 会保留——若放行 `.`，在 Git 2.39 上会在写入对象后才触发提交对象回读不一致。提交树从**私有临时索引副本**（`GIT_INDEX_FILE`）构建，副本经 `lstat` 后用 `O_NOFOLLOW` 句柄复制并校验大小 ≤64 MiB（绝不跟随运行中被换成符号链接的索引文件），在 `write-tree --ignore-cache-tree` 前后都验证该副本的逻辑索引摘要与扫描时一致（伪造的 `TREE` 缓存扩展无法替换未审阅的树），用 `commit-tree` 创建提交并回读校验 author/committer 身份。绝不提交实时工作树。移动分支前复查实时索引摘要、`symbolic-ref` 和 `HEAD` OID，再执行 `update-ref --no-deref <显式分支ref> <新值> <旧值>`（对显式 `refs/heads/...` 引用带 `--no-deref` 做 CAS，绝不传符号名 `HEAD`，也不会在分支 ref 被换成 symref 时解引用写到别的 ref）。提交不改动未暂存工作区修改、本地配置或 intent-to-add 占位项；同一 `commitTime` 在 `prepare` 和 `run` 中生成相同提交 OID。私有临时目录的 `finally` 清理（`rm`）为尽力而为，清理失败绝不掩盖已落盘写入或覆盖主错误。
 
 ## 预计算与结算
 
@@ -33,12 +34,12 @@
 
 `Snapshot` 有六个字段：`head`（提交 OID）加五个 SHA-256 摘要：`symbolicRef`、`index`（逻辑条目而非索引 stat/缓存字节）、`files`（按字典序排序后的所选路径——与输入 `files` 顺序无关——commit 的选择集取自 `diff --cached expectedHead` 文件名）、`refs`（全部引用，分支值映射为快照 `head`）和 `config`（解析后的白名单配置）。调用方必须对全部六个字段比较 `actual` 与持久化的 `intended`：
 
-- 按协议设计，`files` 只覆盖**所选文件**（所选工作文件效果的结算契约）；非所选文件未暂存修改、未跟踪文件变化、`ORIG_HEAD`、reflog 和索引 stat 元数据不在 `files` 范围内，不能从 `actual === intended` 推断它们未变。索引摘要覆盖每个索引项的模式、OID 和 stage。
+- 按协议设计，`files` 只覆盖**所选文件**（所选工作文件效果的结算契约）；非所选文件未暂存修改、未跟踪文件变化、`ORIG_HEAD`、reflog 和索引 stat 元数据不在 `files` 范围内，不能从 `actual === intended` 推断它们未变。索引摘要合并两份以 NUL 分隔的原始清单的 SHA-256 摘要。`ls-files -svz` 绑定标签、模式、OID、stage 和路径字节。以空树为基准的 `diff --cached --ita-invisible-in-index --name-only -z` 列出实际会进入提交的路径。因此，即使 `ls-files -svz` 的输出完全相同，也能区分 intent-to-add 占位项和已暂存的空文件。两份清单在计算摘要前均不解码路径。
 - 若观测时仓库变成不支持状态（游离 HEAD、新 `index.lock`、非普通索引项），`actual` 抛 409 而不是返回残缺快照；集成层必须把任何拒绝或摘要不一致当作非成功/blocked，绝不能当作成功证明。仅凭 HEAD 永远不能证明结果。
 
 ## 上限、截止时间与错误状态
 
-上限：≤256 条变更/列出项，客户端提供路径 ≤1024 字符，工作文件快照总计 ≤16 MiB，**全仓库存类读取（`ls-files`、`for-each-ref`）的 `maxBuffer` 为 64 MiB**（保证像本仓库这样 2.9 万文件、`ls-files -svz` 约 3.36 MiB 的大检出也能预览），**补丁/变更流为 2 MiB**（含决定是否可提交的暂存 `diff`），单条 Git 命令 ≤5 秒，内部总截止 22 秒（在 Git 调用前后和文件哈希循环中检查；为外层 25 秒 / Java 30 秒强杀留出余量），并响应调用方 `signal` 的中止。
+上限：≤256 条变更/列出项，客户端提供路径 ≤1024 字符，工作文件快照总计 ≤16 MiB，**全仓库存类读取（`ls-files`、`ls-tree`、`for-each-ref` 和空树对比的路径清单）的 `maxBuffer` 为 64 MiB**（保证像本仓库这样 2.9 万文件、`ls-files -svz` 约 3.36 MiB 的大检出也能预览），**补丁/变更流为 2 MiB**（含决定是否可提交的暂存 `diff`），单条 Git 命令 ≤5 秒，内部总截止 22 秒（在 Git 调用前后和文件哈希循环中检查；为外层 25 秒 / Java 30 秒强杀留出余量），并响应调用方 `signal` 的中止。
 
 面向调用方的产品限制：仅当完整暂存差异是非空、非二进制、无 NUL 的有效 UTF-8 补丁且不超过 2 MiB 输出上限时才允许 `commit`。补丁文本超 2 MiB、含二进制内容或仅产生空文本补丁的暂存集仍可预览和 **unstage**，但**不能通过本引擎提交**——调用方必须显式告知这一点并引导用户拆小批次（先取消暂存部分暂存集，再提交剩余部分），绝不能退化为提交实时工作树。`stage` 本身可在 16 MiB 快照预算内暂存任意大小的所选整文件。
 
@@ -52,7 +53,7 @@
 
 ## 验收与后续工作
 
-验收在 POSIX/Linux 的一次性真实 Git 仓库进行（测试在 `win32` 跳过）：预演纯净性（索引字节、对象清单、引用和 reflog 不变）、`prepare` ↔ `run` ↔ `actual` 相等、过期确认、九类漂移矩阵、CRLF/`autocrlf` 与 `.git/info/attributes` 隔离、`core.filemode=false`、intent-to-add 共存、带 stderr 警告的写入、模拟 `write-tree` 期间索引投毒、分支切换后 `update-ref`、拆分索引与符号链接配置拒绝、超时/ENOENT/重复输入分类以及顺序无关快照。本地验证还包括 Linux 容器（`node:22-bookworm`，Git 2.39.5）矩阵和真实外部进程替换 `.git/index`、`.git/HEAD` 的竞争测试。
+验收在 POSIX/Linux 的一次性真实 Git 仓库进行（测试在 `win32` 跳过）：预演纯净性（索引字节、对象清单、引用和 reflog 不变）、`prepare` ↔ `run` ↔ `actual` 相等、过期确认、九类漂移矩阵、CRLF/`autocrlf` 与 `.git/info/attributes` 隔离、`core.filemode=false`、空文件和非空文件的 intent-to-add、文件和目录互换时的部分与完整选择、拒绝恢复符号链接、带 stderr 警告的写入、模拟 `write-tree` 期间索引投毒、分支切换后 `update-ref`、拆分索引与符号链接配置拒绝、超时/ENOENT/重复输入分类以及顺序无关快照。本地验证还包括 Linux 容器（`node:22-bookworm`，Git 2.39.5）矩阵和真实外部进程替换 `.git/index`、`.git/HEAD` 的竞争测试。
 
 后续接线 PR 负责：接入 `runCheckoutGit`/worker 键（`gitIndex`、`gitPlan`）、能力声明（`workspaceGitIndex`、`workspaceGitPlan`）、checkout lease 与 W3/W4 日志结算、普通目录范围执行（监督式索引变更拒绝 Session scope，或若走宿主侧调度则显式重定范围契约），以及接线 PR 自身的安全审阅。大小写不敏感文件系统上的纯大小写改名及仓库根路径含 `:` 按已知限制失败关闭（409）。
 

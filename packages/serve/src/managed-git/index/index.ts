@@ -215,7 +215,10 @@ async function worker(
         signal,
         timeout,
         maxBuffer:
-          args[0] === 'ls-files' || args[0] === 'for-each-ref'
+          args[0] === 'ls-files' ||
+          args[0] === 'ls-tree' ||
+          args[0] === 'for-each-ref' ||
+          (args[0] === 'diff' && args.includes('--ita-invisible-in-index'))
             ? 64 * 1024 * 1024
             : 2 * 1024 * 1024,
         encoding: 'buffer',
@@ -252,8 +255,6 @@ async function worker(
     if (signal.aborted || Date.now() > deadline) throw new IndexError(503);
     return Buffer.from(stdout);
   }
-  const indexGit = (extraEnv?: Record<string, string>) =>
-    runGitBuffer(['ls-files', '-svz'], undefined, extraEnv);
   async function executeGit(
     args: string[],
     input?: Buffer | string,
@@ -338,8 +339,39 @@ async function worker(
   const branch = (await git('symbolic-ref', '-q', 'HEAD')).trimEnd();
   check(branch.startsWith('refs/heads/'));
   const head = (await git('rev-parse', '--verify', 'HEAD^{commit}')).trimEnd();
-  const indexBuf = await indexGit();
-  const index = new TextDecoder('utf-8', { ignoreBOM: true }).decode(indexBuf);
+  const emptyTree = (
+    await executeGit(['hash-object', '-t', 'tree', '--stdin'], '')
+  ).trimEnd();
+  async function readIndex(extraEnv?: Record<string, string>) {
+    const entries = await runGitBuffer(
+      ['ls-files', '-svz'],
+      undefined,
+      extraEnv,
+    );
+    // ls-files gives an intent-to-add entry the same OID and tag as a staged
+    // empty blob. Only the latter appears in a cached diff against the empty tree.
+    const paths = await runGitBuffer(
+      [
+        'diff',
+        '--cached',
+        '--no-renames',
+        '--no-ext-diff',
+        '--no-textconv',
+        '--ita-invisible-in-index',
+        '--name-only',
+        '-z',
+        emptyTree,
+        '--',
+      ],
+      undefined,
+      extraEnv,
+    );
+    return { entries, digest: hash(hash(entries) + hash(paths)) };
+  }
+  const initial = await readIndex();
+  const index = new TextDecoder('utf-8', { ignoreBOM: true }).decode(
+    initial.entries,
+  );
   check(
     records(index).every((line) =>
       /^[HhSs] 100(?:644|755) [a-f0-9]+ 0\t/.test(line),
@@ -379,7 +411,7 @@ async function worker(
   );
   for (const line of [...status, ...untracked.map((path) => `?? ${path}`)]) {
     const path = line.slice(3);
-    check(/^(?:[ MAD][ MADT]|\?\?) /.test(line));
+    check(/^(?:[ MADT]{2}|\?\?) /.test(line));
     if (!pathSchema.safeParse(path).success) {
       check(
         !path
@@ -403,7 +435,10 @@ async function worker(
     rows.set(path, row);
   }
   const selected = new Set<string>();
-  if (planning && input.operation !== 'preview') {
+  if (
+    input.operation !== 'preview' &&
+    (planning || input.operation !== 'commit')
+  ) {
     const paths =
       input.operation === 'commit'
         ? records(
@@ -439,6 +474,7 @@ async function worker(
       const info = await stat(current);
       if (!info) break;
       if (i < parts.length - 1) {
+        if (info.isFile() && !untrackedPaths.has(row.path)) break;
         if (!info.isDirectory() || (await stat(join(current, '.git')))) {
           check(untrackedPaths.has(row.path));
           skippedRows.add(row.path);
@@ -488,7 +524,7 @@ async function worker(
         .split('\n')
         .map((line) => line.split('\0'))
     : [];
-  function snapshot(oid: string, entries: Buffer): Snapshot {
+  function snapshot(oid: string, index: string): Snapshot {
     check(
       refs.some(
         ([name, value, target]) => name === branch && value === head && !target,
@@ -497,7 +533,7 @@ async function worker(
     return {
       head: oid,
       symbolicRef: hash(branch),
-      index: hash(entries),
+      index,
       files: hash(
         JSON.stringify(
           [...selected].sort().map((path) => [path, rows.get(path)!.version]),
@@ -517,7 +553,7 @@ async function worker(
   if (planning === 'actual')
     return {
       operation: 'actual',
-      data: { v: 1, actual: snapshot(head, indexBuf) },
+      data: { v: 1, actual: snapshot(head, initial.digest) },
     };
   const diff = [
     'diff',
@@ -556,7 +592,7 @@ async function worker(
     JSON.stringify([
       branch,
       head,
-      hash(indexBuf),
+      initial.digest,
       config,
       user,
       files.filter((row) => row.staged),
@@ -588,7 +624,7 @@ async function worker(
     }
   }
   if (planning === 'prepare') {
-    const before = snapshot(head, indexBuf);
+    const before = snapshot(head, initial.digest);
     const objects = (
       await git('rev-parse', '--path-format=absolute', '--git-path', 'objects')
     ).trimEnd();
@@ -603,7 +639,7 @@ async function worker(
       isolation['GIT_OBJECT_DIRECTORY'] = privateObjects;
       isolation['GIT_ALTERNATE_OBJECT_DIRECTORIES'] = objects;
       const next = await apply(input);
-      const intended = snapshot(next, await indexGit());
+      const intended = snapshot(next, (await readIndex()).digest);
       check(
         input.operation === 'commit'
           ? next !== head
@@ -626,7 +662,7 @@ async function worker(
         const privateIndex = join(temp, 'index');
         await copyIndex(privateIndex);
         const privateEnv = { ...isolation, GIT_INDEX_FILE: privateIndex };
-        check((await indexGit(privateEnv)).equals(indexBuf));
+        check((await readIndex(privateEnv)).digest === initial.digest);
         const tree = (
           await executeGit(
             ['write-tree', '--ignore-cache-tree'],
@@ -649,11 +685,11 @@ async function worker(
         );
         check(
           actual === [name, email, name, email].join('\0') + '\n' &&
-            (await indexGit(privateEnv)).equals(indexBuf),
+            (await readIndex(privateEnv)).digest === initial.digest,
         );
         if (planning) return commit;
         check(
-          (await indexGit()).equals(indexBuf) &&
+          (await readIndex()).digest === initial.digest &&
             (await git('symbolic-ref', '-q', 'HEAD')) === `${branch}\n` &&
             (await git('rev-parse', 'HEAD')) === `${head}\n`,
         );
@@ -663,37 +699,61 @@ async function worker(
         await rm(temp, { recursive: true, force: true }).catch(() => {});
       }
     }
-    let indexInfo = '';
-    if (input.operation === 'stage') {
-      // Feed one index transaction from validated raw snapshots, never reopen paths.
-      for (const { path } of input.files) {
-        const snapshot = snapshots.get(path);
-        const oid = snapshot
-          ? (
-              await executeGit(
-                ['hash-object', '-w', '--no-filters', '--stdin'],
-                snapshot.bytes,
-              )
-            ).trimEnd()
-          : '0'.repeat(head.length);
-        indexInfo += `${snapshot?.mode ?? '0'} ${oid}\t${path}\0`;
+    const restored = new Map<string, { mode: string; oid: string }>();
+    if (input.operation === 'unstage') {
+      // A literal Git pathspec can still match a whole directory.
+      const tree = await git('ls-tree', '-rz', head, '--', ...selected);
+      for (const entry of records(tree)) {
+        const tab = entry.indexOf('\t');
+        const path = entry.slice(tab + 1);
+        if (!selected.has(path)) continue;
+        const [mode, type, oid] = entry.slice(0, tab).split(' ');
+        check(type === 'blob' && (mode === '100644' || mode === '100755'));
+        restored.set(path, { mode, oid });
       }
     }
+    const writes = input.operation === 'stage' ? snapshots : restored;
+    // update-index can implicitly evict a file or its descendants on replacement.
+    for (const path of selected) {
+      if (!writes.has(path) || indexModes.has(path)) continue;
+      for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1)) {
+        const parent = path.slice(0, i);
+        check(!indexModes.has(parent) || selected.has(parent));
+      }
+      const prefix = path + '/';
+      for (const existing of indexModes.keys()) {
+        if (existing.startsWith(prefix)) check(selected.has(existing));
+      }
+    }
+    let removals = '';
+    let additions = '';
+    for (const path of selected) {
+      const entry = writes.get(path);
+      if (!entry) {
+        removals += `0 ${'0'.repeat(head.length)}\t${path}\0`;
+        continue;
+      }
+      // Feed one index transaction from validated raw snapshots, never reopen paths.
+      const oid =
+        'oid' in entry
+          ? entry.oid
+          : (
+              await executeGit(
+                ['hash-object', '-w', '--no-filters', '--stdin'],
+                entry.bytes,
+              )
+            ).trimEnd();
+      additions += `${entry.mode} ${oid}\t${path}\0`;
+    }
     check(
-      (await indexGit()).equals(indexBuf) &&
+      (await readIndex()).digest === initial.digest &&
         (await git('symbolic-ref', '-q', 'HEAD')) === `${branch}\n` &&
         (await git('rev-parse', 'HEAD')) === `${head}\n`,
     );
-    if (input.operation === 'stage')
-      await executeGit(['update-index', '-z', '--index-info'], indexInfo);
-    else
-      await git(
-        'restore',
-        '--staged',
-        `--source=${head}`,
-        '--',
-        ...input.files.map((file) => file.path),
-      );
+    await executeGit(
+      ['update-index', '-z', '--index-info'],
+      removals + additions,
+    );
     return head;
   }
 }
