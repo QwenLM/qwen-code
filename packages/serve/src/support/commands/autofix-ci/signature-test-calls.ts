@@ -119,10 +119,18 @@ export function optionTextEffectiveSkip(
         /^\.\.\.\s*([A-Za-z_$][\w$]*)(?:\s+(?:as|satisfies)\s+[\s\S]+)?$/.exec(
           trimmed,
         );
-      const taint = spread?.[1] && resolve ? resolve(spread[1]) : null;
-      if (taint?.spreadTainted) {
+      if (spread?.[1] && resolve) {
+        const taint = resolve(spread[1]);
+        if (taint?.spreadTainted) {
+          skip = true;
+          added = segAdded || taint.spreadAdded;
+        }
+      } else if (
+        !spread?.[1] &&
+        /\b(?:skipIf|runIf|fixme|todo|skip)\b/.test(trimmed)
+      ) {
         skip = true;
-        added = segAdded || taint.spreadAdded;
+        added = segAdded;
       }
       continue;
     }
@@ -1952,7 +1960,7 @@ export function clearCallableSkipAliasState(
 
 const escapeAliasName = (name: string): string => name.replace(/\$/g, '\\$');
 const SKIP_ALIAS_KEY_RE =
-  /(?:^|[{,\s])(?:\[\s*)?['"`]?(skip|todo|skipIf|runIf|fixme)['"`]?\s*\]?\s*(?::\s*([A-Za-z_$][\w$]*))?/g;
+  /(?:^|[{,\s])(?:\[\s*)?['"`]?(skipIf|runIf|fixme|todo|skip)\b['"`]?\s*\]?\s*(?::\s*([A-Za-z_$][\w$]*))?/g;
 const DESTRUCTURE_ALIAS_RE =
   /\b(?:const|let|var)\s*\{([^{}]*)\}\s*=\s*\(*\s*(?:it|test|describe|suite|t|ctx|context|this)\b/g;
 const DIRECT_ALIAS_RE =

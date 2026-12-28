@@ -30,6 +30,7 @@ import { WebShellCustomizationProvider } from '../../customization';
 import { useI18n } from '../../i18n';
 import { McpAppVisibilityContext } from '../../mcpAppHostContext';
 import { workspaceLabelForCwd } from '../../utils/workspace';
+import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { ChatPane } from '../ChatPane';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { SessionPrBadge } from '../SessionPrBadge';
@@ -131,6 +132,7 @@ export function EventInboxSidePane({
   onTerminalArchived,
 }: EventInboxSidePaneProps) {
   const { t } = useI18n();
+  const openExternalLink = useExternalLinkOpener();
   const instanceId = useId();
   const [prSlot, setPrSlot] = useState<HTMLSpanElement | null>(null);
   const outerConnection = useConnection();
@@ -296,7 +298,12 @@ export function EventInboxSidePane({
           <div className={styles.fallbackActions}>
             {prHref ? (
               <Button size="sm" asChild>
-                <a href={prHref} target="_blank" rel="noopener noreferrer">
+                <a
+                  href={prHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(event) => openExternalLink(event, prHref)}
+                >
                   {t('eventInbox.side.draftPr', {
                     pr: item.ciGuardAlert.prNumber ?? '',
                   })}
@@ -305,7 +312,12 @@ export function EventInboxSidePane({
             ) : null}
             {runHref ? (
               <Button size="sm" variant="outline" asChild>
-                <a href={runHref} target="_blank" rel="noopener noreferrer">
+                <a
+                  href={runHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(event) => openExternalLink(event, runHref)}
+                >
                   {t('eventInbox.side.ciRun')}
                 </a>
               </Button>

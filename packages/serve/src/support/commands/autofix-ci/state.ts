@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -20,7 +21,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import {
@@ -29,6 +30,8 @@ import {
 } from '../review/lib/gh-hostname.js';
 import { isOwnerRepo } from '../review/lib/gh-owner-repo.js';
 import { gitOpt } from '../review/lib/git.js';
+import { isValidRefName } from '@qwen-code/qwen-code-core/utils/gitDirect.js';
+import { isValidRemoteName as isValidCoreRemoteName } from '@qwen-code/qwen-code-core/utils/git-remotes.js';
 import {
   getSystemDefaultsPath,
   getSystemSettingsPath,
@@ -71,48 +74,15 @@ export interface AutofixCiPaths {
   logPath: string;
 }
 
-const INVALID_GIT_REF_CHARS_RE = /[\s~^:?*[\\]/;
-const VALID_REMOTE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
-
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
-  }
-  return false;
-}
-
 /**
- * Validates a git branch name against git check-ref-format rules and rejects
- * leading dashes so the value can never be parsed as a CLI flag by `git`/`gh`.
+ * Validates a git branch name with the core refname validator while disallowing
+ * flag-like leading dashes and keeping the public 200-character limit.
  */
 export function isValidGitRefName(branch: string): boolean {
   const trimmed = branch.trim();
   if (!trimmed || trimmed.length > 200) return false;
-  if (
-    trimmed.startsWith('-') ||
-    trimmed.startsWith('/') ||
-    trimmed.endsWith('/')
-  ) {
-    return false;
-  }
-  if (trimmed.endsWith('.') || trimmed.endsWith('.lock')) return false;
-  if (
-    trimmed.includes('..') ||
-    trimmed.includes('@{') ||
-    trimmed.includes('//') ||
-    trimmed === '@'
-  ) {
-    return false;
-  }
-  if (hasControlChar(trimmed) || INVALID_GIT_REF_CHARS_RE.test(trimmed)) {
-    return false;
-  }
-  const segments = trimmed.split('/');
-  if (segments.some((s) => !s || s.startsWith('.') || s.endsWith('.lock'))) {
-    return false;
-  }
-  return true;
+  if (trimmed.startsWith('-')) return false;
+  return isValidRefName(trimmed);
 }
 
 export function assertValidGitRefName(branch: string): string {
@@ -127,7 +97,9 @@ export function assertValidGitRefName(branch: string): string {
 }
 
 export function isValidRemoteName(remote: string): boolean {
-  return VALID_REMOTE_NAME_RE.test(remote.trim());
+  const trimmed = remote.trim();
+  if (!trimmed || trimmed.length > 200) return false;
+  return isValidCoreRemoteName(trimmed);
 }
 
 export function assertValidRemoteName(remote: string): string {
@@ -249,10 +221,116 @@ export function worktreePathForSignature(
  * this so settings/state of a trusted linked worktree stay inside that
  * worktree and can never read or write the primary checkout's `.qwen/`.
  */
+function gitfilePointerPath(dotGit: string): string | null {
+  try {
+    const text = readFileSync(dotGit, 'utf8');
+    if (!text.startsWith('gitdir: ')) return null;
+    const pointer = text.slice('gitdir: '.length).replace(/[\r\n]+$/, '');
+    if (!pointer || pointer.includes('\0')) return null;
+    if (/[\r\n]/.test(pointer)) return null;
+    return pointer;
+  } catch {
+    return null;
+  }
+}
+
+function resolveRootFromGitDir(targetDir: string): {
+  root?: string;
+  problem?: string;
+} {
+  const dotGit = join(targetDir, '.git');
+  const st = lstatSync(dotGit, { throwIfNoEntry: false });
+  if (!st) return {};
+  if (st.isDirectory()) {
+    if (st.isSymbolicLink()) {
+      return { problem: `${dotGit} is a symlink, not a git directory` };
+    }
+    try {
+      const realGit = realpathSync.native(dotGit);
+      const realTarget = realpathSync.native(targetDir);
+      if (realGit !== join(realTarget, '.git')) {
+        return { problem: `${dotGit} is not this checkout's git directory` };
+      }
+      if (!existsSync(join(realGit, 'HEAD'))) {
+        return { problem: `${dotGit} is not a valid git directory` };
+      }
+    } catch (err) {
+      return {
+        problem: `${dotGit} cannot be resolved safely: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    return { root: realpathSync.native(targetDir) };
+  }
+  if (!st.isFile()) {
+    return { problem: `${dotGit} is neither a gitfile nor a git directory` };
+  }
+  if (st.isSymbolicLink()) {
+    return { problem: `${dotGit} is a symlink, not a gitfile` };
+  }
+  const pointer = gitfilePointerPath(dotGit);
+  if (!pointer) {
+    return { problem: `${dotGit} is not a gitfile git reads` };
+  }
+  let entry: string;
+  let worktreesDir: string;
+  let commonDir: string;
+  try {
+    entry = realpathSync.native(resolve(targetDir, pointer));
+    worktreesDir = dirname(entry);
+    if (basename(worktreesDir) !== 'worktrees') {
+      return {
+        problem: `${dotGit} points to ${pointer}, not a clone's worktree admin entry`,
+      };
+    }
+    commonDir = dirname(worktreesDir);
+    const mainWorktree = dirname(commonDir);
+    if (
+      basename(commonDir) !== '.git' ||
+      realpathSync.native(join(mainWorktree, '.git')) !==
+        realpathSync.native(commonDir)
+    ) {
+      return {
+        problem: `${dotGit} points to ${pointer}, whose common git dir is not a clone's`,
+      };
+    }
+    const backRaw = readFileSync(join(entry, 'gitdir'), 'utf8');
+    const back = backRaw.replace(/[\r\n]+$/, '');
+    if (
+      realpathSync.native(resolve(entry, back)) !== realpathSync.native(dotGit)
+    ) {
+      return {
+        problem: `${dotGit} does not match the admin entry's back-pointer`,
+      };
+    }
+  } catch {
+    return {
+      problem: `${dotGit} points to ${pointer}, which cannot be validated`,
+    };
+  }
+  return { root: realpathSync.native(targetDir) };
+}
+
 export function resolveWorkspaceRoot(cwd?: string): string {
   const target = cwd ? resolve(cwd) : process.cwd();
-  const top = gitOpt('-C', target, 'rev-parse', '--show-toplevel');
-  if (top) return realpathSync.native(top);
+  let current: string;
+  try {
+    current = realpathSync.native(target);
+  } catch {
+    throw new AutofixCiRefusal(
+      'not_git_repo',
+      `Directory is not inside a Git repository: ${target}`,
+    );
+  }
+  for (;;) {
+    const resolved = resolveRootFromGitDir(current);
+    if (resolved.problem) {
+      throw new AutofixCiRefusal('worktree_untrusted', resolved.problem);
+    }
+    if (resolved.root) return resolved.root;
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
   throw new AutofixCiRefusal(
     'not_git_repo',
     `Directory is not inside a Git repository: ${target}`,
@@ -344,17 +422,33 @@ export function parseSettingsJsonObject(
   }
 }
 
-function readOperatorCiGuardBlock(
-  settingsPath: string,
-): Record<string, unknown> | null {
-  const read = readTrustLayerRaw(settingsPath);
-  if (read.error || read.missing) return null;
-  const block = parseSettingsJsonObject(read.raw!)?.['ciGuard'];
-  if (!block || typeof block !== 'object' || Array.isArray(block)) {
-    return null;
-  }
-  return block as Record<string, unknown>;
+interface OperatorCiGuardLayer {
+  block: Record<string, unknown> | null;
+  error: boolean;
 }
+
+function readOperatorCiGuardLayer(settingsPath: string): OperatorCiGuardLayer {
+  const read = readTrustLayerRaw(settingsPath);
+  if (read.error) return { block: null, error: true };
+  if (read.missing) return { block: null, error: false };
+  const parsed = parseSettingsJsonObject(read.raw!);
+  if (!parsed) return { block: null, error: true };
+  const block = parsed['ciGuard'];
+  if (block === undefined) return { block: null, error: false };
+  if (!block || typeof block !== 'object' || Array.isArray(block)) {
+    return { block: null, error: true };
+  }
+  return { block: block as Record<string, unknown>, error: false };
+}
+
+const FAIL_CLOSED_OPERATOR_CI_GUARD: Record<string, unknown> = {
+  enabled: false,
+  mode: 'triage_only',
+  fixStrategy: 'fix_only',
+  maxOpenFixPrs: 1,
+  maxChangedFiles: 1,
+  maxNetLines: 1,
+};
 
 function readWorkspaceCiGuardBlock(
   root: string,
@@ -477,13 +571,16 @@ function isWorkspaceCiGuardConfigTrusted(root: string): boolean {
 
 export function isOperatorCiGuardEnabledLockedOff(): boolean {
   const qwenHome = expandQwenHome(process.env['QWEN_HOME']);
-  const defaultsBlock = readOperatorCiGuardBlock(getSystemDefaultsPath());
-  const userBlock = readOperatorCiGuardBlock(join(qwenHome, 'settings.json'));
-  const systemBlock = readOperatorCiGuardBlock(getSystemSettingsPath());
+  const layers = [
+    readOperatorCiGuardLayer(getSystemDefaultsPath()),
+    readOperatorCiGuardLayer(join(qwenHome, 'settings.json')),
+    readOperatorCiGuardLayer(getSystemSettingsPath()),
+  ];
+  if (layers.some((layer) => layer.error)) return true;
   const merged = {
-    ...(defaultsBlock ?? {}),
-    ...(userBlock ?? {}),
-    ...(systemBlock ?? {}),
+    ...(layers[0]?.block ?? {}),
+    ...(layers[1]?.block ?? {}),
+    ...(layers[2]?.block ?? {}),
   };
   return merged['enabled'] === false;
 }
@@ -506,15 +603,25 @@ export function loadCiGuardConfig(
   overrides: Partial<CiGuardConfig> = {},
 ): CiGuardConfig {
   const qwenHome = expandQwenHome(process.env['QWEN_HOME']);
-  const defaultsBlock = readOperatorCiGuardBlock(getSystemDefaultsPath());
-  const userBlock = readOperatorCiGuardBlock(join(qwenHome, 'settings.json'));
-  const systemBlock = readOperatorCiGuardBlock(getSystemSettingsPath());
+  const layers = [
+    readOperatorCiGuardLayer(getSystemDefaultsPath()),
+    readOperatorCiGuardLayer(join(qwenHome, 'settings.json')),
+    readOperatorCiGuardLayer(getSystemSettingsPath()),
+  ];
+  if (layers.some((layer) => layer.error)) {
+    layers.push({ block: FAIL_CLOSED_OPERATOR_CI_GUARD, error: false });
+  }
+  const defaultsBlock = layers[0]!.block;
+  const userBlock = layers[1]!.block;
+  const systemBlock = layers[2]!.block;
+  const failClosedBlock = layers[3]?.block ?? null;
   const operatorBlock: Record<string, unknown> | null =
-    defaultsBlock || userBlock || systemBlock
+    defaultsBlock || userBlock || systemBlock || failClosedBlock
       ? {
           ...(defaultsBlock ?? {}),
           ...(userBlock ?? {}),
           ...(systemBlock ?? {}),
+          ...(failClosedBlock ?? {}),
         }
       : null;
 
@@ -828,6 +935,17 @@ export function readCiState(statePath: string): AutofixCiState | null {
   };
 }
 
+export function ciStateIdentityMatches(
+  state: Pick<AutofixCiState, 'host' | 'owner' | 'repo'>,
+  identity: Pick<ResolvedGitHubRepo, 'host' | 'owner' | 'repo'>,
+): boolean {
+  return (
+    state.host.toLowerCase() === identity.host.toLowerCase() &&
+    state.owner.toLowerCase() === identity.owner.toLowerCase() &&
+    state.repo.toLowerCase() === identity.repo.toLowerCase()
+  );
+}
+
 export function readCiStateForRepo(
   statePath: string,
   identity: Pick<ResolvedGitHubRepo, 'host' | 'owner' | 'repo'>,
@@ -836,9 +954,7 @@ export function readCiStateForRepo(
   const state = readCiState(statePath);
   if (
     state &&
-    state.host === identity.host &&
-    state.owner === identity.owner &&
-    state.repo === identity.repo &&
+    ciStateIdentityMatches(state, identity) &&
     state.branch === branch
   ) {
     return state;
@@ -873,13 +989,7 @@ export function detectPersistedStateBranch(
       continue;
     }
     const state = readCiState(join(tmpDir, name));
-    if (
-      !state ||
-      state.host !== identity.host ||
-      state.owner !== identity.owner ||
-      state.repo !== identity.repo ||
-      !state.branch
-    ) {
+    if (!state || !ciStateIdentityMatches(state, identity) || !state.branch) {
       continue;
     }
     const ts = Math.max(
@@ -959,12 +1069,14 @@ export async function withCiGuardLock<T>(
   } satisfies CiLockToken);
   let acquired = false;
   for (let attempt = 0; attempt < 3; attempt++) {
+    let createdFd: number | null = null;
     try {
       const fd = openSync(
         paths.lockPath,
         constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | NO_FOLLOW,
         0o600,
       );
+      createdFd = fd;
       try {
         writeFileSync(fd, token);
       } finally {
@@ -973,6 +1085,13 @@ export async function withCiGuardLock<T>(
       acquired = true;
       break;
     } catch (err) {
+      if (createdFd !== null && !acquired) {
+        try {
+          unlinkSync(paths.lockPath);
+        } catch {
+          // Best-effort cleanup of a partially written lock.
+        }
+      }
       if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') throw err;
       let held = '';
       let mtimeMs = Date.now();

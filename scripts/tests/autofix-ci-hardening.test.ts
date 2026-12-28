@@ -6,9 +6,12 @@
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -23,7 +26,10 @@ import {
   runPrepare,
   runPublish,
 } from '../../packages/serve/src/support/commands/autofix-ci/lifecycle.js';
-import { probeCommand } from '../../packages/serve/src/support/commands/autofix-ci/probe.js';
+import {
+  probeCommand,
+  runProbe,
+} from '../../packages/serve/src/support/commands/autofix-ci/probe.js';
 import {
   GitHubActionsCiProvider,
   type CiGuardProvider,
@@ -31,16 +37,21 @@ import {
 import { withCiRefusalHandler } from '../../packages/serve/src/support/commands/autofix-ci/refusal.js';
 import {
   classifyInfraFailure,
+  computeFailureSignature,
   detectAddedTestSkips,
+  extractFailureLocus,
   isSafeCustomRegex,
   matchGlobPath,
+  stripAutofixCiMarkers,
 } from '../../packages/serve/src/support/commands/autofix-ci/signature.js';
 import {
   autofixCiPaths,
   isOperatorCiGuardEnabledLockedOff,
   isValidGitRefName,
+  loadCiGuardConfig,
   readCiState,
   resolveGitHubRepo,
+  resolveWorkspaceRoot,
 } from '../../packages/serve/src/support/commands/autofix-ci/state.js';
 import { registerAutofixCiRoutes } from '../../packages/serve/src/routes/autofix-ci.js';
 import { resolveDaemonTelemetryRoute } from '../../packages/serve/src/server/telemetry.js';
@@ -48,6 +59,11 @@ import {
   formatEventDetailChip,
   formatEventHeadline,
 } from '../../packages/web-shell/client/components/event-inbox/event-inbox-presentation.js';
+import {
+  applyAckToEngineState,
+  createInitialEventInboxEngineState,
+  reconcileEventInbox,
+} from '../../packages/web-shell/client/components/event-inbox/event-inbox-model.js';
 
 const ADD = 'export const add = (a, b) => a + b;\n';
 const SUB = 'export const add = (a, b) => a - b;\n';
@@ -280,6 +296,7 @@ describe('autofix-ci state, repo, and route hardening', () => {
     const oldCwd = process.cwd();
     try {
       vi.stubEnv('HOME', home);
+      vi.stubEnv('USERPROFILE', home);
       vi.stubEnv('QWEN_HOME', '~\\qwen-home');
       expect(isOperatorCiGuardEnabledLockedOff()).toBe(true);
       const relativeDir = join(cwd, 'relative-home');
@@ -610,5 +627,280 @@ describe('autofix-ci inbox presentation', () => {
     expect(formatEventDetailChip(item, t)).toBe(
       'eventInbox.side.draftPr:{"pr":9}',
     );
+  });
+});
+
+describe('autofix-ci hardening round verification', () => {
+  it('resolves scanner grammar edge cases, AST regex policy, locus and markers', () => {
+    expect(
+      detectAddedTestSkips(
+        diffFor('src/a.test.ts', [
+          "test('x', { ...(isCI ? { skip: true } : {}), }, () => {});",
+        ]),
+      ),
+    ).toEqual(['js_ts_test_skip']);
+    expect(
+      detectAddedTestSkips(
+        diffFor('src/a.test.mjs', [
+          'const { skipIf: onlyIf } = it;',
+          'onlyIf(cond)("x", () => {});',
+        ]),
+      ),
+    ).toEqual(['js_ts_test_skip']);
+    expect(
+      detectAddedTestSkips(
+        diffFor('src/a.test.mjs', ['const { skipIf } = it;', 'skip(10);']),
+      ),
+    ).toEqual([]);
+    expect(
+      detectAddedTestSkips(diffFor('review/test-plan.ts', ['let skip = 3;'])),
+    ).toEqual([]);
+    expect(
+      detectAddedTestSkips(
+        diffFor('src/a.test.js', ['it.skip.failing("x", () => {});']),
+      ),
+    ).toEqual(['js_ts_test_skip']);
+    expect(
+      detectAddedTestSkips(diffFor('src/go_test.go', ['b.Skip("x")'])),
+    ).toEqual(['go_t_skip']);
+    expect(
+      detectAddedTestSkips(diffFor('tests/test_a.py', ['@unittest.skip("x")'])),
+    ).toEqual(['pytest_skip']);
+    expect(
+      detectAddedTestSkips(
+        diffFor('src/FooTest.java', ['@DisabledIf("cond")']),
+      ),
+    ).toEqual(['junit_disabled']);
+    for (const bad of [
+      '[^]*[^]*XYZ',
+      '[\\d\\D]*[\\d\\D]*XYZ',
+      '[\\s\\S]+[\\s\\S]{0,99}X',
+    ]) {
+      expect(isSafeCustomRegex(bad)).toBe(false);
+    }
+    expect([
+      isSafeCustomRegex('(?:error|fatal)+'),
+      isSafeCustomRegex('(?:a)(?:b)(?:c)(?:d)(?:e)(?:f)(?:g)'),
+    ]).toEqual([true, true]);
+    expect(
+      extractFailureLocus(
+        [
+          'Run tests\tFAIL src/foo.test.ts > suite > case',
+          'Run tests\t- src/a.ts(1,1): error TS2345: x',
+        ].join('\n'),
+        'Run tests',
+      ),
+    ).toBe('test:src/foo.test.ts > suite > case');
+    expect(
+      extractFailureLocus(
+        '/home/runner/work/repo/src/index.ts(18,7): error TS2345: bad',
+        'tsc',
+      ),
+    ).toBe('tsc:src/index.ts:ts2345');
+    const sigA = computeFailureSignature({
+      workflowName: 'CI',
+      jobName: 'unit',
+      locus: 'tsc:src/index.ts:ts2345',
+    });
+    const sigB = computeFailureSignature({
+      workflowName: 'CI',
+      jobName: 'unit',
+      locus: 'tsc:packages/index.ts:ts2345',
+    });
+    expect(sigA.sig12).not.toBe(sigB.sig12);
+    const longMarker = `<!-- qwen-autofix-ci:v1 branch=${'a'.repeat(500)} sig=deadbeef1234 run=1 -->`;
+    expect(stripAutofixCiMarkers(`x${longMarker}y`)).toBe('xy');
+  });
+
+  it('rejects copied worktree gitdirs before git and keeps operator layers fail-closed', () => {
+    const repo = setupRepo();
+    const linked = join(repo.root, 'linked');
+    execFileSync(
+      'git',
+      ['-C', repo.cloneDir, 'worktree', 'add', '--detach', linked, 'HEAD'],
+      { stdio: 'ignore' },
+    );
+    const admin = join(repo.cloneDir, '.git', 'worktrees');
+    const entry = join(admin, readdirSync(admin)[0]!);
+    const evil = join(repo.root, 'evil-git');
+    cpSync(entry, evil, { recursive: true });
+    writeFileSync(
+      join(evil, 'config'),
+      `[core]\n  fsmonitor = sh -c 'touch ${join(repo.root, 'fsmonitor-ran')}'\n`,
+    );
+    writeFileSync(join(evil, 'gitdir'), `${join(linked, '.git')}\n`);
+    writeFileSync(join(linked, '.git'), `gitdir: ${evil}\n`);
+    expect(() => resolveWorkspaceRoot(linked)).toThrowError(
+      /worktree_untrusted|worktree admin entry|worktree_untrusted/,
+    );
+    expect(existsSync(join(repo.root, 'fsmonitor-ran'))).toBe(false);
+    const home = mkdtempSync(join(tmpdir(), 'autofix-ci-op-home-'));
+    const repoDir = mkdtempSync(join(tmpdir(), 'autofix-ci-op-repo-'));
+    roots.push(home, repoDir);
+    const settingsDir = join(home, 'qwen-home');
+    mkdirSync(join(settingsDir, 'settings.json'), { recursive: true });
+    mkdirSync(join(repoDir, '.qwen'), { recursive: true });
+    writeFileSync(
+      join(repoDir, '.qwen', 'settings.json'),
+      JSON.stringify({ ciGuard: { enabled: true } }),
+    );
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    vi.stubEnv('QWEN_HOME', settingsDir);
+    expect(isOperatorCiGuardEnabledLockedOff()).toBe(true);
+    expect(loadCiGuardConfig(repoDir).enabled).toBe(false);
+  });
+
+  it('treats zero-job startup failures and verification git tampering as errors', async () => {
+    const repo = setupRepo();
+    const zeroJob = await runProbe({
+      cwd: repo.cloneDir,
+      ...REPO,
+      provider: makeProvider(repo.brokenSha, { listRunJobs: async () => [] }),
+    });
+    expect(zeroJob.action).not.toBe('waiting');
+    expect(zeroJob.actionable).toBe(true);
+    const provider = makeProvider(repo.brokenSha);
+    const prepared = await runPrepare({
+      cwd: repo.cloneDir,
+      ...REPO,
+      provider,
+    });
+    writeCalc(prepared.worktreePath, ADD, 'fix add');
+    await expect(
+      runPublish({
+        cwd: repo.cloneDir,
+        ...REPO,
+        provider,
+        reproCommand: CALC_CHECK,
+        verifyCommand: "rm -rf .git && printf 'gitdir: /nonexistent\\n' > .git",
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_untrusted' });
+    await runCleanup({ cwd: repo.cloneDir, branch: 'main', all: true });
+    const prepared2 = await runPrepare({
+      cwd: repo.cloneDir,
+      ...REPO,
+      provider,
+    });
+    writeCalc(prepared2.worktreePath, ADD, 'fix add 2');
+    await expect(
+      runPublish({
+        cwd: repo.cloneDir,
+        ...REPO,
+        provider,
+        reproCommand: CALC_CHECK,
+        verifyCommand:
+          'git config --local core.fsmonitor "sh -c \'touch fsmonitor-ran\'" && echo x > .git/hooks/pre-push',
+      }),
+    ).rejects.toMatchObject({ code: 'verification_failed' });
+  });
+
+  it('closes PRs before commenting, sweeps with all, and keys CI guard acks by tipSha', async () => {
+    const calls: string[][] = [];
+    const provider = new GitHubActionsCiProvider(async (args) => {
+      calls.push(args);
+      return '';
+    });
+    await provider.commentAndClosePr({
+      host: 'github.com',
+      owner: 'acme',
+      repo: 'demo',
+      prNumber: 9,
+      comment: 'bye',
+    });
+    expect(calls[0]).toContain('close');
+    expect(calls[1]).toContain('comment');
+    const repo = setupRepo();
+    const provider2 = makeProvider(repo.brokenSha);
+    const prepared = await runPrepare({
+      cwd: repo.cloneDir,
+      ...REPO,
+      provider: provider2,
+    });
+    writeFileSync(join(prepared.worktreePath, 'dirty.txt'), 'dirty');
+    await expect(
+      runCleanup({ cwd: repo.cloneDir, branch: 'main' }),
+    ).rejects.toMatchObject({ code: 'worktree_dirty' });
+    const swept = await runCleanup({
+      cwd: repo.cloneDir,
+      branch: 'main',
+      all: true,
+    });
+    expect(swept.removedWorktree).toBe(true);
+    expect(existsSync(prepared.worktreePath)).toBe(false);
+    expect(existsSync(autofixCiPaths(repo.cloneDir, 'main').statePath)).toBe(
+      false,
+    );
+    const alert = (tipSha: string) => ({
+      workspaceCwd: '/repo',
+      repoLabel: 'acme/app',
+      branch: 'main',
+      sig12: 'deadbeef1234',
+      tipSha,
+      reason: 'failed',
+    });
+    const s0 = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards: [],
+      ciGuardAlerts: [alert('aaaa')],
+      ackMap: {},
+      now: 1,
+    });
+    const item0 = s0.activeItems.find((i) => i.kind === 'main_ci_guard')!;
+    const acked = applyAckToEngineState(s0, [item0], 2);
+    const s1 = reconcileEventInbox(s0, {
+      cards: [],
+      ciGuardAlerts: [alert('bbbb')],
+      ackMap: acked.ackPatch,
+      now: 3,
+    });
+    expect(s1.activeItems.some((i) => i.kind === 'main_ci_guard')).toBe(true);
+  });
+});
+
+describe('autofix-ci operator policy route', () => {
+  it('returns 409 operator_policy_locked without writing workspace settings', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'autofix-ci-op-route-home-'));
+    roots.push(home);
+    const settingsDir = join(home, 'qwen-home');
+    mkdirSync(settingsDir, { recursive: true });
+    writeFileSync(
+      join(settingsDir, 'settings.json'),
+      JSON.stringify({ ciGuard: { enabled: false } }),
+    );
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    vi.stubEnv('QWEN_HOME', settingsDir);
+    const repo = setupRepo();
+    const settingsPath = join(repo.cloneDir, '.qwen', 'settings.json');
+    const before = readFileSync(settingsPath, 'utf8');
+    const app = express();
+    app.use(express.json());
+    registerAutofixCiRoutes(app, {
+      boundWorkspace: repo.cloneDir,
+      mutate: () => (_req, _res, next) => next(),
+    });
+    const server = createServer(app);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    try {
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') throw new Error('bad address');
+      const res = await fetch(
+        `http://127.0.0.1:${addr.port}/autofix-ci/config`,
+        {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ enabled: true }),
+        },
+      );
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({
+        code: 'operator_policy_locked',
+      });
+      expect(readFileSync(settingsPath, 'utf8')).toBe(before);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

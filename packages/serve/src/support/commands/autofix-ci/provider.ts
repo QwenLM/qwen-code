@@ -45,7 +45,6 @@ export interface CiGuardProvider {
     repo: string;
     branch: string;
     perPage?: number;
-    headSha?: string;
   }): Promise<CiWorkflowRun[]>;
   listTipRuns?(repo: {
     host: string;
@@ -324,19 +323,7 @@ export class GitHubActionsCiProvider implements CiGuardProvider {
     repo: string;
     branch: string;
     perPage?: number;
-    headSha?: string;
   }): Promise<CiWorkflowRun[]> {
-    if (repo.headSha) {
-      return (
-        await this.listTipRuns({
-          host: repo.host,
-          owner: repo.owner,
-          repo: repo.repo,
-          branch: repo.branch,
-          headSha: repo.headSha,
-        })
-      ).runs;
-    }
     const perPage = Math.max(1, Math.min(100, repo.perPage ?? 30));
     const encodedBranch = encodeURIComponent(repo.branch);
     const out = await this.execGh(
@@ -697,6 +684,16 @@ export class GitHubActionsCiProvider implements CiGuardProvider {
     await this.execGh(
       [
         'pr',
+        'close',
+        String(input.prNumber),
+        '--repo',
+        `${input.owner}/${input.repo}`,
+      ],
+      { host: input.host, retry: false },
+    );
+    await this.execGh(
+      [
+        'pr',
         'comment',
         String(input.prNumber),
         '--repo',
@@ -705,16 +702,6 @@ export class GitHubActionsCiProvider implements CiGuardProvider {
         '-',
       ],
       { host: input.host, input: input.comment, retry: false },
-    );
-    await this.execGh(
-      [
-        'pr',
-        'close',
-        String(input.prNumber),
-        '--repo',
-        `${input.owner}/${input.repo}`,
-      ],
-      { host: input.host, retry: false },
     );
   }
 }

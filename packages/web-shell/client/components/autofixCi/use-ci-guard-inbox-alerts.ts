@@ -37,6 +37,7 @@ export function mapCiGuardStatusToAlert(
     repoLabel,
     branch: status.branch,
     sig12: status.lastProbe?.failure?.sig12 ?? openPr?.sig12,
+    tipSha: status.lastProbe?.tipSha ?? openPr?.baseSha,
     reason,
     runUrl: status.lastProbe?.failure?.runUrl,
     prNumber: openPr?.number,

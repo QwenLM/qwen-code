@@ -32,7 +32,6 @@ import { ToolDisplayNames, ToolNames } from './tool-names.js';
 import type {
   ToolCallConfirmationDetails,
   ToolConfirmationOutcome,
-  ToolExecuteConfirmationDetails,
   ToolInvocation,
   ToolResult,
 } from './tools.js';
@@ -239,13 +238,14 @@ class AutofixCiInvocation extends BaseToolInvocation<
     const command = this.virtualShellCommand();
     // Always omit persistent tool-wide rules so confirming a read-only helper
     // cannot persist a blanket `AutofixCi` allow rule covering mutating calls.
-    const details: ToolExecuteConfirmationDetails = {
+    const details: ToolCallConfirmationDetails = {
       type: 'exec',
       title: `Confirm autofix-ci ${this.params.command}`,
       command,
       rootCommand: 'qwen',
       hideAlwaysAllow: true,
       permissionRules: [],
+      onAutoConfirm: async () => {},
       onConfirm: async (outcome: ToolConfirmationOutcome) => {
         if (String(outcome).startsWith('proceed_')) {
           this.confirmed = true;
@@ -282,7 +282,7 @@ class AutofixCiInvocation extends BaseToolInvocation<
         buildPermissionCheckContext(ToolNames.SHELL, { command }, cwd),
       );
       if (decision !== 'allow') {
-        return `Publish verification command \`${command}\` was not confirmed: a saved ${ToolNames.AUTOFIX_CI} rule does not cover arbitrary shell commands. Confirm this call or add an explicit shell allow rule for it.`;
+        return `Publish verification command \`${command}\` was not approved: a saved ${ToolNames.AUTOFIX_CI} rule auto-approves autofix_ci but does not cover shell commands. Add an explicit shell allow rule for this command for ${ToolNames.AUTOFIX_CI} to run unattended (or remove the saved ${ToolNames.AUTOFIX_CI} rule so a human confirmation is required).`;
       }
     }
     return null;

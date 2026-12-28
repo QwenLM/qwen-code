@@ -203,7 +203,7 @@ function normalizeLocus(raw: string): string {
     .trim()
     .replace(/\\/g, '/')
     .replace(
-      /(^|[:>\s(])\/(?:home|Users|runner|workspace|github|tmp)\/[^\s:'"]*\//g,
+      /(^|[:>\s(])(?:\/home\/runner\/work\/[^/\s:'"]+|\/home\/[^/\s:'"]+\/[^/\s:'"]+|\/Users\/[^/\s:'"]+\/[^/\s:'"]+|\/workspace\/[^/\s:'"]+|\/github\/workspace\/[^/\s:'"]+|\/tmp\/[^/\s:'"]+)\//g,
       '$1',
     )
     .replace(/:\d+(?::\d+)?\b/g, '')
@@ -249,29 +249,16 @@ const LOCUS_EXTRACTORS: ReadonlyArray<(line: string) => string | null> = [
   },
   // TypeScript compiler: "src/file.ts(12,5): error TS2345: ..."
   (line) => {
-    const marker = ': error TS';
-    for (
-      let markerIdx = line.indexOf(marker);
-      markerIdx >= 0;
-      markerIdx = line.indexOf(marker, markerIdx + 1)
-    ) {
-      if (line[markerIdx - 1] !== ')') continue;
-      const digits = /^(\d+)/.exec(line.slice(markerIdx + marker.length));
-      if (!digits) continue;
-      const close = markerIdx - 1;
-      const open = line.lastIndexOf('(', close);
-      if (open < 0 || close - open > 64) continue;
-      if (!/^\d+,\d+$/.test(line.slice(open + 1, close))) continue;
-      let fileStart = open;
-      while (fileStart > 0 && !/[\s()]/.test(line[fileStart - 1]!)) {
-        fileStart--;
-      }
-      const file = line.slice(fileStart, open);
-      if (file && file.length <= 512 && /\.[cm]?tsx?$/.test(file)) {
-        return `tsc:${file}:TS${digits[1]}`;
-      }
+    const m =
+      /^\s*(?:(?:npm|yarn|pnpm) ERR!\s*)?(\S+)\((\d+),(\d+)\):\s*error TS(\d+)\b/.exec(
+        line,
+      );
+    if (!m) return null;
+    const file = m[1]!;
+    if (file.length > 512 || /^[>-]/.test(file) || !/\.[cm]?tsx?$/.test(file)) {
+      return null;
     }
-    return null;
+    return `tsc:${file}:TS${m[4]}`;
   },
 ];
 
@@ -309,14 +296,15 @@ export function extractFailureLocus(
     ];
   });
   const scan = (includeGhError: boolean): string | null => {
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const cleaned = lines[i]!;
-      for (const extract of LOCUS_EXTRACTORS) {
-        const hit = extract(cleaned);
+    for (const extract of LOCUS_EXTRACTORS) {
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const hit = extract(lines[i]!);
         if (hit) return hit;
       }
-      if (includeGhError) {
-        const hit = extractGhErrorLocus(cleaned);
+    }
+    if (includeGhError) {
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const hit = extractGhErrorLocus(lines[i]!);
         if (hit) return hit;
       }
     }
@@ -372,7 +360,7 @@ const MARKER_GLOBAL_RE =
   /<!--\s*qwen-autofix-ci:(v\d+)\s+branch=([^\s>]+)\s+sig=([0-9a-f]{8,16})(?:\s+run=(\d+))?(?:\s+wf=([^\s>]+))?(?:\s+wfid=(\d+))?\s*-->/gi;
 
 export function stripAutofixCiMarkers(text: string): string {
-  return text.replace(/<!--[^>\n]{0,300}qwen-autofix-ci[^>\n]{0,300}-->/gi, '');
+  return text.replace(/<!--[^>\n]*qwen-autofix-ci[^>\n]*-->/gi, '');
 }
 
 /**
@@ -503,7 +491,7 @@ export function matchGlobPath(filePath: string, pattern: string): boolean {
 const UNDER_TEST_DIR_RE = /(?:^|\/)(?:__tests__|tests?|specs?)\//i;
 const JS_TS_EXT_RE = /\.[cm]?[jt]sx?$/i;
 const JS_TS_TEST_FILE_RE =
-  /(?:^|\/)(?:test\.[cm]?[jt]sx?|test-[^/]+\.[cm]?[jt]sx?|[^/]+[-_]test\.[cm]?[jt]sx?|[^/]+\.(?:test|spec)\.[cm]?[jt]sx?)$/i;
+  /(?:^|\/)(?:test\.[cm]?[jt]sx?|[^/]+\.(?:test|spec)\.[cm]?[jt]sx?)$/i;
 const isJsTsTestFile = (file: string): boolean =>
   JS_TS_EXT_RE.test(file) &&
   (JS_TS_TEST_FILE_RE.test(file) || UNDER_TEST_DIR_RE.test(file));
@@ -820,7 +808,7 @@ const JS_SKIP_SHORTHAND_LINE_RE =
   /=\s*\{\s*(?:[^{},]*,\s*)*(?:skip|todo|skipIf|runIf|fixme)\s*(?=\s*[,}])/;
 
 const JS_SKIP_ALIAS_RE =
-  /(?:^|[;\s{(=!:,&?>)[\]}])(?:(?:const|let|var)\s*\{\s*(?:[^{}]*,\s*)?(?:skip|todo|skipIf|runIf|fixme)\b[^{}]*\}\s*(?::\s*[A-Za-z_$][\w$]*)?\s*=\s*\(?\s*(?:it|test|describe|suite|t|ctx|context|this)\b|(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|suite|t|ctx|context|this)(?:\s+(?:as|satisfies)\s+(?:\([^()\n]*\)|[^;()\n])+)?\s*\)*\s*!*\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\]))(?!\s*\(\s*[+-]?(?:\d|\.\d))/;
+  /(?:^|[;\s{(=!:,&?>)[\]}])(?:(?:const|let|var)\s*\{\s*(?:[^{}]*,\s*)?(?:skip|todo|fixme)\b[^{}]*\}\s*(?::\s*[A-Za-z_$][\w$]*)?\s*=\s*\(?\s*(?:it|test|describe|suite|t|ctx|context|this)\b|(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|suite|t|ctx|context|this)(?:\s+(?:as|satisfies)\s+(?:\([^()\n]*\)|[^;()\n])+)?\s*\)*\s*!*\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\]))(?!\s*\(\s*[+-]?(?:\d|\.\d))/;
 
 const JS_SKIP_ASSIGN_RE =
   /(?:^|[;\s{])(?:(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf|fixme)\b|(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf|fixme)['"`]?)\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!\{[^;{}]*\})(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|void\s+0\b|NaN\b|!\s*1|[+-]?(?:0(?:[xX]0[0_]*|[bB]0[0_]*|[oO]0[0_]*|[0_]*[0_])?(?:\.0[0_]*)?(?:[eE][+-]?0[0_]*)?n?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^&|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
@@ -1324,6 +1312,23 @@ function lineHasTruthyOptionProperty(line: string): boolean {
     JS_SKIP_OPTION_RE.test(line) ||
     (line.includes('[') && JS_SKIP_COMPUTED_OPTION_RE.test(line))
   );
+}
+
+function lineHasUnresolvedSpreadSkipOption(line: string): boolean {
+  const testCall =
+    /\b(?:it|test|describe|suite)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.exec(
+      line,
+    );
+  if (!testCall || !line.includes('...')) return false;
+  const brace = line.indexOf('{', testCall.index);
+  if (brace < 0) return false;
+  const close = findMatchingDelimiter(line, brace, '{', '}');
+  if (close <= brace) return false;
+  const body = line.slice(brace + 1, close);
+  return optionTextEffectiveSkip(
+    body,
+    Array.from(body, () => true),
+  ).skip;
 }
 
 const JS_OPTION_PROPERTY_LINE_START_RE =
@@ -2410,7 +2415,7 @@ type DestructureAliasState = {
 
 const DESTRUCTURE_DECL_OPEN_RE = /\b(?:const|let|var)\s*\{/;
 const DESTRUCTURE_SKIP_KEY_RE =
-  /(?:^|[{,\s])(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf|fixme)['"`]?\s*\]?\s*(?=[,}=:]|$)/;
+  /(?:^|[{,\s])(?:\[\s*)?['"`]?(?:skip|todo|fixme)['"`]?\s*\]?\s*(?=[,}=:]|$)/;
 const AWAIT_ALIAS_ROOT_RE =
   /^\s*(?:=\s*)?\(*\s*(?:it|test|describe|suite|t|ctx|context|this)\b/;
 const ALIAS_ASSIGN_TAIL_RE = /^\s*(?::[^=]*)?\s*=\s*(.*)$/;
@@ -2978,7 +2983,7 @@ const ADDED_SKIP_PATTERNS: ReadonlyArray<{
 }> = [
   {
     label: 'js_ts_test_skip',
-    re: /(?:^|[;\s{(=!:,&?>)[\]}])(?:it|test|describe|suite)\s*(?:\??\.\s*(?:concurrent|sequential|describe|each|for)(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?(?:\s*(?:\?\.)?\s*(?:\([^()]*(?:\([^()]*\)[^()]*)*\)|`[^`]*`))?)*\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf|fixme)(?:\s*\??\.\s*(?:each|for|concurrent|sequential)(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)*\s*(?:\?\.)?\s*(?:\(|`|<)|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\])/,
+    re: /(?:^|[;\s{(=!:,&?>)[\]}])(?:it|test|describe|suite)\s*(?:\??\.\s*(?:concurrent|sequential|describe|each|for)(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?(?:\s*(?:\?\.)?\s*(?:\([^()]*(?:\([^()]*\)[^()]*)*\)|`[^`]*`))?)*\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf|fixme)(?:\s*\??\.\s*(?:each|for|concurrent|sequential|failing)(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)*\s*(?:\?\.)?\s*(?:\(|`|<)|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\])/,
     matchesFile: isJsTsTestFile,
   },
   {
@@ -3008,14 +3013,14 @@ const ADDED_SKIP_PATTERNS: ReadonlyArray<{
   },
   {
     label: 'pytest_skip',
-    re: /(?:^|[;\s:])(?:@pytest\.mark\.skip(?:if)?\b|pytest\.skip\s*\()/,
+    re: /(?:^|[;\s:])(?:@pytest\.mark\.skip(?:if)?\b|@unittest\.skip(?:If|Unless)?\b|pytest\.skip\s*\()/,
     matchesFile: (file) =>
       /(?:^|\/)test_[^/]+\.py$|_test\.py$/i.test(file) ||
       (/\.py$/i.test(file) && UNDER_TEST_DIR_RE.test(file)),
   },
   {
     label: 'junit_disabled',
-    re: /(?:^|\s)@(?:Disabled|Ignore)\b/,
+    re: /(?:^|\s)@(?:Disabled|DisabledIf|Ignore)\b/,
     matchesFile: (file) =>
       /(?:Tests?|Spec)\.(?:java|kt|kts|scala)$/.test(file) ||
       /(?:^|\/)src\/test\//.test(file),
@@ -3027,7 +3032,7 @@ const ADDED_SKIP_PATTERNS: ReadonlyArray<{
   },
   {
     label: 'go_t_skip',
-    re: /\bt\.Skip(?:f|Now)?\s*\(/,
+    re: /\b(?:t|b)\.Skip(?:f|Now)?\s*\(/,
     matchesFile: (file) => /_test\.go$/.test(file),
   },
 ];
@@ -3433,6 +3438,8 @@ function detectJsTestSkipsInSource(
       optionFrameStack.length > 0
         ? optionFrameStack[optionFrameStack.length - 1]!
         : null;
+    const unresolvedSpreadSkip =
+      isAdded && lineHasUnresolvedSpreadSkipOption(sanitized);
     const lineSpread = spreadTaintFromBindings(
       maskedOptionLine,
       optionBindings,
@@ -3565,6 +3572,7 @@ function detectJsTestSkipsInSource(
         bareSkipLine ||
         shorthandExprLine ||
         bareOptionPropertyHit ||
+        unresolvedSpreadSkip ||
         callbackReceiverLineHit ||
         (shorthandMemberLine && !pendingParenObject) ||
         (prevTestRoot && PENDING_ROOT_SKIP_RE.test(sanitized)) ||
@@ -4301,6 +4309,8 @@ export function detectAddedTestSkips(
         optionFrameStack.length > 0
           ? optionFrameStack[optionFrameStack.length - 1]!
           : null;
+      const unresolvedSpreadSkip =
+        isAdded && lineHasUnresolvedSpreadSkipOption(sanitized);
       const lineSpread = spreadTaintFromBindings(
         maskedOptionLine,
         optionBindings,
@@ -4436,6 +4446,7 @@ export function detectAddedTestSkips(
           bareSkipLine ||
           shorthandExprLine ||
           bareOptionPropertyHit ||
+          unresolvedSpreadSkip ||
           callbackReceiverLineHit ||
           (shorthandMemberLine && !pendingParenObject) ||
           (prevTestRoot && PENDING_ROOT_SKIP_RE.test(sanitized)) ||

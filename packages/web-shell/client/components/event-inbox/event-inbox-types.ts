@@ -53,6 +53,7 @@ export interface EventInboxCiGuardAlert {
   repoLabel: string;
   branch: string;
   sig12?: string;
+  tipSha?: string;
   reason: string;
   runUrl?: string;
   prNumber?: number;

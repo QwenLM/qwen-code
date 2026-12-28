@@ -14,6 +14,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import type { DaemonWorkspaceActions } from '../../daemon/workspace/types';
 import { Button } from '../ui/button';
+import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 
 export interface MainCiGuardSectionProps {
   enabledCapability: boolean;
@@ -315,6 +316,7 @@ export function MainCiGuardSection({
   locale,
   onError,
 }: MainCiGuardSectionProps) {
+  const openExternalLink = useExternalLinkOpener();
   const copy = copyForLocale(locale);
   const [status, setStatus] = useState<DaemonAutofixCiStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -327,6 +329,8 @@ export function MainCiGuardSection({
   const requestEpochRef = useRef(0);
   const probeEpochRef = useRef(0);
   const saveEpochRef = useRef(0);
+  const savingRef = useRef(false);
+  const patchQueueRef = useRef<DaemonAutofixCiConfigPatch[]>([]);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -349,6 +353,8 @@ export function MainCiGuardSection({
     const epoch = requestEpochRef.current;
     setProbing(false);
     setSaving(false);
+    savingRef.current = false;
+    patchQueueRef.current = [];
     if (!canQuery || !actions.getAutofixCiStatus) return;
     let cancelled = false;
     setStatus(null);
@@ -376,31 +382,40 @@ export function MainCiGuardSection({
   if (!canQuery) return null;
 
   const handlePatch = async (patch: DaemonAutofixCiConfigPatch) => {
-    if (!actions.updateAutofixCiConfig || saving) return;
+    if (!actions.updateAutofixCiConfig) return;
+    patchQueueRef.current.push(patch);
+    if (savingRef.current) return;
     requestEpochRef.current += 1;
     saveEpochRef.current += 1;
     const epoch = requestEpochRef.current;
     const saveEpoch = saveEpochRef.current;
+    savingRef.current = true;
     setSaving(true);
+    let inFlight: DaemonAutofixCiConfigPatch | null = null;
     try {
-      const next = await actions.updateAutofixCiConfig(patch, workspaceId);
-      if (mountedRef.current && epoch === requestEpochRef.current) {
-        setStatus(next);
-        if (
-          patch.pollIntervalMinutes !== undefined &&
-          next.config.pollIntervalMinutes !== patch.pollIntervalMinutes
-        ) {
-          setIntervalResetNonce((n) => n + 1);
+      while (patchQueueRef.current.length > 0) {
+        inFlight = patchQueueRef.current.shift()!;
+        const next = await actions.updateAutofixCiConfig(inFlight, workspaceId);
+        if (mountedRef.current && epoch === requestEpochRef.current) {
+          setStatus(next);
+          if (
+            inFlight.pollIntervalMinutes !== undefined &&
+            next.config.pollIntervalMinutes !== inFlight.pollIntervalMinutes
+          ) {
+            setIntervalResetNonce((n) => n + 1);
+          }
         }
       }
     } catch (err) {
+      patchQueueRef.current = [];
       if (mountedRef.current && epoch === requestEpochRef.current) {
-        if (patch.pollIntervalMinutes !== undefined) {
+        if (inFlight?.pollIntervalMinutes !== undefined) {
           setIntervalResetNonce((n) => n + 1);
         }
         onError?.(err, copy.saveFailed);
       }
     } finally {
+      savingRef.current = false;
       if (mountedRef.current && saveEpoch === saveEpochRef.current) {
         setSaving(false);
       }
@@ -408,8 +423,7 @@ export function MainCiGuardSection({
   };
 
   const handleProbe = async () => {
-    if (!actions.probeAutofixCi || probing || saving || !status?.config.enabled)
-      return;
+    if (!actions.probeAutofixCi || probing || !status?.config.enabled) return;
     requestEpochRef.current += 1;
     probeEpochRef.current += 1;
     const epoch = requestEpochRef.current;
@@ -489,6 +503,7 @@ export function MainCiGuardSection({
               href={prHref}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={(event) => openExternalLink(event, prHref)}
               className="text-[11px] font-medium text-primary underline-offset-2 hover:underline"
             >
               {copy.draftPr} #{openPr.number}
@@ -504,7 +519,6 @@ export function MainCiGuardSection({
               role="switch"
               aria-checked={status.config.enabled}
               aria-label={`${copy.title}: ${status.config.enabled ? copy.disable : copy.enable}`}
-              disabled={saving}
               data-testid="main-ci-guard-toggle"
               className="h-7 px-2 text-xs"
               onClick={() =>
@@ -517,7 +531,7 @@ export function MainCiGuardSection({
               type="button"
               size="sm"
               variant="outline"
-              disabled={probing || saving || !status.config.enabled}
+              disabled={probing || !status.config.enabled}
               data-testid="main-ci-guard-probe"
               className="h-7 px-2 text-xs"
               onClick={() => void handleProbe()}
@@ -549,7 +563,6 @@ export function MainCiGuardSection({
             <select
               aria-label={copy.modeLabel}
               value={status.config.mode}
-              disabled={saving}
               className="h-7 rounded border border-border bg-background px-1.5 text-xs text-foreground"
               onChange={(e) =>
                 void handlePatch({
@@ -571,7 +584,6 @@ export function MainCiGuardSection({
             <select
               aria-label={copy.strategyLabel}
               value={status.config.fixStrategy}
-              disabled={saving}
               className="h-7 rounded border border-border bg-background px-1.5 text-xs text-foreground"
               onChange={(e) =>
                 void handlePatch({

@@ -953,10 +953,6 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // hooks) merged with main d8bf86d8b36e measure 2,182,267 injected JS bytes on
 // Node 26.12.1 (component CSS 2,039,021). Re-track with the same 713 / 1,713
 // margins.
-// Branch CI guard UI strings (event-inbox labels in the inlined EN/ZH-CN
-// catalogs, `autofix_ci` tool name, and bundled skill description) measure
-// 2,184,188 injected JS bytes on Node 26.12.1 (component CSS 2,045,558).
-// Re-track with the same 713 / 1,713 margins.
 // Mid-turn chart collapse exemption (#22330) merged with main 920db07830b6
 // measures 2,184,185 injected JS bytes on Node 24.24.0 (component CSS
 // 2,045,300); main alone measures 2,183,888, so the exemption adds 297. Its

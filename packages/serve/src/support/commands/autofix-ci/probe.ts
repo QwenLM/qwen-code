@@ -27,9 +27,11 @@ import {
 import {
   assertValidGitRefName,
   autofixCiPaths,
+  ciStateIdentityMatches,
   detectLocalDefaultBranch,
   detectPersistedStateBranch,
   loadCiGuardConfig,
+  readCiState,
   readCiStateForRepo,
   resolveGitHubRepo,
   resolveWorkspaceRoot,
@@ -683,6 +685,13 @@ export async function runProbe(
 
   return withCiGuardLock(paths, async () => {
     const checkedAt = new Date(now()).toISOString();
+    const rawExisting = readCiState(paths.statePath);
+    if (rawExisting && !ciStateIdentityMatches(rawExisting, repoInfo)) {
+      throw new AutofixCiRefusal(
+        'invalid_config',
+        `State file ${paths.statePath} belongs to ${rawExisting.host}/${rawExisting.owner}/${rawExisting.repo}; refusing to overwrite it for ${repoInfo.host}/${repoInfo.owner}/${repoInfo.repo}.`,
+      );
+    }
     const existingState: AutofixCiState = readCiStateForRepo(
       paths.statePath,
       repoInfo,
@@ -1059,8 +1068,8 @@ export async function runProbe(
       } catch (err) {
         if (err instanceof AutofixCiRefusal && err.code === 'no_failed_job') {
           firstNoFailedJob ??= {
-            action: 'waiting',
-            actionable: false,
+            action: 'fix',
+            actionable: true,
             host: repoInfo.host,
             owner: repoInfo.owner,
             repo: repoInfo.repo,

@@ -29,7 +29,12 @@ export interface LinearNfa {
 
 type AstNode =
   | { kind: 'empty' }
-  | { kind: 'pred'; test: (ch: string) => boolean }
+  | {
+      kind: 'pred';
+      test: (ch: string) => boolean;
+      literal?: string;
+      wildcard?: boolean;
+    }
   | { kind: 'anchor'; anchor: NfaAnchor }
   | { kind: 'seq'; items: AstNode[] }
   | { kind: 'alt'; branches: AstNode[] }
@@ -121,6 +126,98 @@ function escapeCharPred(
     nextPos,
     literal: ch,
   };
+}
+
+const MAX_CUSTOM_QUANTIFIERS = 6;
+
+function firstLiteralChar(node: AstNode): string | undefined {
+  switch (node.kind) {
+    case 'pred':
+      return node.literal;
+    case 'seq': {
+      for (const item of node.items) {
+        const ch = firstLiteralChar(item);
+        if (ch !== undefined) return ch;
+        if (!isNullableNode(item)) return undefined;
+      }
+      return undefined;
+    }
+    case 'alt': {
+      for (const branch of node.branches) {
+        const ch = firstLiteralChar(branch);
+        if (ch !== undefined) return ch;
+      }
+      return undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+function isNullableNode(node: AstNode): boolean {
+  switch (node.kind) {
+    case 'empty':
+      return true;
+    case 'seq':
+      return node.items.every(isNullableNode);
+    case 'alt':
+      return node.branches.some(isNullableNode);
+    case 'repeat':
+      return node.min === 0 || isNullableNode(node.body);
+    default:
+      return false;
+  }
+}
+
+function containsWildcard(node: AstNode): boolean {
+  switch (node.kind) {
+    case 'pred':
+      return node.wildcard === true;
+    case 'seq':
+      return node.items.some(containsWildcard);
+    case 'alt':
+      return node.branches.some(containsWildcard);
+    case 'repeat':
+      return containsWildcard(node.body);
+    default:
+      return false;
+  }
+}
+
+function hasUnsafeAst(ast: AstNode): boolean {
+  let quantifiers = 0;
+  let wildcardRepeats = 0;
+  const visit = (node: AstNode, insideRepeat: boolean): boolean => {
+    switch (node.kind) {
+      case 'seq':
+        return node.items.some((item) => visit(item, insideRepeat));
+      case 'alt': {
+        const firsts = node.branches
+          .map(firstLiteralChar)
+          .filter((ch): ch is string => ch !== undefined);
+        for (const branch of node.branches) {
+          if (visit(branch, insideRepeat)) return true;
+        }
+        if (
+          node.branches.length > 1 &&
+          (node.branches.some(isNullableNode) ||
+            new Set(firsts).size !== firsts.length)
+        ) {
+          return true;
+        }
+        return false;
+      }
+      case 'repeat': {
+        if (insideRepeat) return true;
+        if (++quantifiers > MAX_CUSTOM_QUANTIFIERS) return true;
+        if (containsWildcard(node.body) && ++wildcardRepeats > 1) return true;
+        return visit(node.body, true);
+      }
+      default:
+        return false;
+    }
+  };
+  return visit(ast, false);
 }
 
 function compileLinearNfa(pattern: string): LinearNfa | null {
@@ -226,21 +323,34 @@ function compileLinearNfa(pattern: string): LinearNfa | null {
     }
     const hasNonAsciiChars = nonAsciiChars.size > 0;
     const hasNonAsciiPreds = nonAsciiPreds.length > 0;
-    return {
-      kind: 'pred',
-      test: (c) => {
-        const code = c.charCodeAt(0);
-        if (code < 128) return ascii[code] === 1;
-        let matched = false;
-        if (hasNonAsciiChars && nonAsciiChars.has(ecmascriptCanonical(c))) {
-          matched = true;
-        }
-        if (!matched && hasNonAsciiPreds) {
-          matched = nonAsciiPreds.some((fn) => fn(c));
-        }
-        return negated ? !matched : matched;
-      },
+    const test = (c: string): boolean => {
+      const code = c.charCodeAt(0);
+      if (code < 128) return ascii[code] === 1;
+      let matched = false;
+      if (hasNonAsciiChars && nonAsciiChars.has(ecmascriptCanonical(c))) {
+        matched = true;
+      }
+      if (!matched && hasNonAsciiPreds) {
+        matched = nonAsciiPreds.some((fn) => fn(c));
+      }
+      return negated ? !matched : matched;
     };
+    const probes = [
+      '\n',
+      '\r',
+      ' ',
+      'a',
+      'A',
+      '0',
+      '_',
+      '!',
+      '\u0000',
+      '\u00a0',
+      '\u2028',
+      '\u{1f600}',
+    ];
+    const wildcard = probes.every((c) => test(c));
+    return { kind: 'pred', test, wildcard };
   };
 
   const parseAtom = (): AstNode | null => {
@@ -261,6 +371,7 @@ function compileLinearNfa(pattern: string): LinearNfa | null {
         kind: 'pred',
         test: (c) =>
           c !== '\n' && c !== '\r' && c !== '\u2028' && c !== '\u2029',
+        wildcard: true,
       };
     }
     if (ch === '[') return parseCharClass();
@@ -293,7 +404,11 @@ function compileLinearNfa(pattern: string): LinearNfa | null {
     if (ch === '*' || ch === '+' || ch === '?') return null;
     i++;
     const canon = ecmascriptCanonical(ch);
-    return { kind: 'pred', test: (c) => ecmascriptCanonical(c) === canon };
+    return {
+      kind: 'pred',
+      test: (c) => ecmascriptCanonical(c) === canon,
+      literal: ch,
+    };
   };
 
   const parseQuant = (): AstNode | null => {
@@ -362,6 +477,7 @@ function compileLinearNfa(pattern: string): LinearNfa | null {
 
   const ast = parseAlt();
   if (!ast || i !== pattern.length) return null;
+  if (hasUnsafeAst(ast)) return null;
 
   // Build Thompson NFA from AST with strict state cap so runtime is O(states * len).
   const states: NfaState[] = [];
@@ -498,132 +614,9 @@ export function testLinearNfa(
   return false;
 }
 
-function hasUnsafeBacktrackingConstructs(trimmed: string): boolean {
-  // Reject nested quantifiers (e.g. `(a+)+`, `(a|aa)+`, `(a?a?)+`),
-  // adjacent quantifiers, and repeated `.*` / `[\s\S]*` wildcards.
-  const groupStack: Array<{ hasQuantifierOrAlt: boolean }> = [];
-  let inCharClass = false;
-  let wildcardStars = 0;
-  let prevToken: 'none' | 'lparen' | 'quantifier' | 'wildcard' | 'other' =
-    'none';
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i]!;
-    if (ch === '\\') {
-      if (i + 1 >= trimmed.length) return true;
-      i++;
-      prevToken = 'other';
-      continue;
-    }
-    if (inCharClass) {
-      if (ch === ']') {
-        inCharClass = false;
-        prevToken = 'other';
-      }
-      continue;
-    }
-    if (ch === '[') {
-      if (trimmed.slice(i, i + 6) === '[\\s\\S]') {
-        i += 5;
-        prevToken = 'wildcard';
-        continue;
-      }
-      inCharClass = true;
-      prevToken = 'other';
-      continue;
-    }
-    if (ch === '.') {
-      prevToken = 'wildcard';
-      continue;
-    }
-    if (ch === '(') {
-      groupStack.push({ hasQuantifierOrAlt: false });
-      prevToken = 'lparen';
-      continue;
-    }
-    if (ch === ')') {
-      const closed = groupStack.pop();
-      if (!closed) return true;
-      const next = trimmed[i + 1];
-      const repeating = next === '+' || next === '*' || next === '{';
-      const optional = next === '?';
-      if (repeating && closed.hasQuantifierOrAlt) return true;
-      if (
-        groupStack.length > 0 &&
-        (closed.hasQuantifierOrAlt || repeating || optional)
-      ) {
-        groupStack[groupStack.length - 1]!.hasQuantifierOrAlt = true;
-      }
-      prevToken = 'other';
-      continue;
-    }
-    if (ch === '?') {
-      if (prevToken === 'lparen') {
-        if (trimmed[i + 1] !== ':') return true;
-        i++;
-        prevToken = 'other';
-        continue;
-      }
-      const next = trimmed[i + 1];
-      if (next === '+' || next === '*' || next === '{') return true;
-      if (groupStack.length > 0) {
-        groupStack[groupStack.length - 1]!.hasQuantifierOrAlt = true;
-      }
-      prevToken = 'quantifier';
-      continue;
-    }
-    if (ch === '|') {
-      if (groupStack.length > 0) {
-        groupStack[groupStack.length - 1]!.hasQuantifierOrAlt = true;
-      }
-      prevToken = 'other';
-      continue;
-    }
-    if (ch === '+' || ch === '*' || ch === '{') {
-      const next = trimmed[i + 1];
-      if (
-        (ch === '+' || ch === '*') &&
-        (next === '+' || next === '*' || next === '{')
-      ) {
-        return true;
-      }
-      if (
-        prevToken === 'wildcard' &&
-        (ch === '*' || ch === '+' || /^\{\d+,\}/.test(trimmed.slice(i)))
-      ) {
-        wildcardStars++;
-        if (wildcardStars > 2) return true;
-        if (
-          trimmed.slice(i + 1).startsWith('.*') ||
-          trimmed.slice(i + 1).startsWith('[\\s\\S]*')
-        ) {
-          return true;
-        }
-      }
-      if (ch === '{') {
-        const brace = /^\{(\d+)(,(\d*))?\}/.exec(trimmed.slice(i));
-        if (brace) i += brace[0].length - 1;
-      }
-      if (groupStack.length > 0) {
-        groupStack[groupStack.length - 1]!.hasQuantifierOrAlt = true;
-      }
-      prevToken = 'quantifier';
-      continue;
-    }
-    prevToken = 'other';
-  }
-  return inCharClass || groupStack.length !== 0;
-}
-
 export function compileValidatedCustomRegex(pattern: string): LinearNfa | null {
   const trimmed = pattern.trim();
   if (!trimmed || trimmed.length > MAX_CUSTOM_PATTERN_LENGTH) return null;
-  if (hasUnsafeBacktrackingConstructs(trimmed)) return null;
-  // Reject patterns that are pure repeated `.*` / `[\s\S]*` / `.{0,}`, or
-  // trivial exponential shapes like `a{0,9}`×N, `a?`×N, or `(a|a)`×N.
-  if (/(?:(?:\.|\[\\s\\S\])(?:\*|\+|\{\d+,\})){2,}/.test(trimmed)) return null;
-  if ((trimmed.match(/\{\d+,\d*\}/g)?.length ?? 0) > 6) return null;
-  if ((trimmed.match(/\?/g)?.length ?? 0) > 6) return null;
-  if ((trimmed.match(/\|/g)?.length ?? 0) > 12) return null;
   try {
     new RegExp(trimmed, 'i');
   } catch {

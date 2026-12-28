@@ -1048,7 +1048,10 @@ export function EventInboxPanel({
     if (activeTab === 'resolved') return [];
     return binding === 'all'
       ? visibleItems
-      : visibleItems.filter((item) => matchesEventInboxFilter(item, 'pr'));
+      : visibleItems.filter(
+          (item) =>
+            item.card !== undefined && matchesEventInboxFilter(item, 'pr'),
+        );
   }, [activeTab, binding, visibleItems]);
   const ackableVisible = batchItems.filter((item) => item.ackable);
   const handleAckVisible = () => acknowledgeItems(ackableVisible, true);
@@ -1530,9 +1533,7 @@ export function EventInboxPanel({
                       }}
                     >
                       {formatEventHeadline(item, t)} ·{' '}
-                      {item.card?.label ??
-                        item.daemonIssue?.message ??
-                        item.ciGuardAlert?.reason}
+                      {item.card?.label ?? item.daemonIssue?.message}
                     </button>
                   ))}
                   {prAlerts.map((entry) => (
@@ -1998,7 +1999,9 @@ export function EventInboxPanel({
                         <span className={styles.cardSessionTitle}>
                           {card
                             ? card.label
-                            : (item.daemonIssue?.message ?? item.entityKey)}
+                            : (item.daemonIssue?.message ??
+                              item.ciGuardAlert?.reason ??
+                              item.entityKey)}
                         </span>
                         {card && (
                           <InboxParent
