@@ -16,6 +16,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 
@@ -243,7 +244,8 @@ class WorkspaceUserShellServiceTest {
                 .satisfies(error -> {
                     ManagedAgentException managed = (ManagedAgentException) error;
                     assertThat(managed.getStatus()).isEqualTo(409);
-                    assertThat(managed.getCode()).isEqualTo("workspace_unavailable");
+                    assertThat(managed.getCode())
+                            .isEqualTo(WorkspaceUserShellService.CODE_WORKSPACE_UNAVAILABLE);
                 });
 
         verify(broker).abandonTerminalHold(eq("session-a"), anyString(), eq("terminal-attach:term-1:process"));
@@ -289,12 +291,134 @@ class WorkspaceUserShellServiceTest {
                 .satisfies(error -> {
                     ManagedAgentException managed = (ManagedAgentException) error;
                     assertThat(managed.getStatus()).isEqualTo(409);
-                    assertThat(managed.getCode()).isEqualTo("workspace_unavailable");
+                    assertThat(managed.getCode())
+                            .isEqualTo(WorkspaceUserShellService.CODE_OUTCOME_UNKNOWN);
                 });
 
         verify(broker).stopBackgroundProcess("tenant", "session-a", "terminal-attach:term-1");
         verify(broker, never()).abandonTerminalHold(anyString(), anyString(), anyString());
         verify(broker, never()).release(anyString(), anyString(), eq(false), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"oversized_200", "invalid_200", "io_error", "interrupted"})
+    void ambiguousPostDispatchBodyAndTransportFailuresReturnOutcomeUnknown(String failureKind) throws Exception {
+        ObjectMapper json = new ObjectMapper();
+        RuntimeBindingRecord binding = binding(URI.create("http://127.0.0.1:43190"));
+        ToolExecutionRecord hold = terminalHold(ToolExecutionRecord.State.PREPARED);
+
+        RuntimeBrokerOperations broker = mock(RuntimeBrokerOperations.class);
+        when(broker.admitTerminalHold(eq("session-a"), anyString()))
+                .thenReturn(CompletableFuture.completedFuture(new TerminalHoldAdmission(hold, true)));
+        when(broker.stopBackgroundProcess(eq("tenant"), eq("session-a"), eq("terminal-attach:term-1")))
+                .thenReturn(CompletableFuture.completedFuture(hold));
+
+        ManagedAgentService sessions = mock(ManagedAgentService.class);
+        when(sessions.requireIdleForUserShell(eq("tenant"), eq("session-a"), anyString()))
+                .thenReturn(".");
+
+        WorkspaceTerminalRelayService terminal = mock(WorkspaceTerminalRelayService.class);
+        when(terminal.admitUserShell(eq("tenant"), eq("actor"), eq("session-a"))).thenReturn(binding);
+
+        HttpClient http = mock(HttpClient.class);
+        switch (failureKind) {
+            case "oversized_200" -> {
+                HttpResponse<InputStream> response = rawResponse(200, new byte[LIMIT + 1]);
+                when(http.send(any(HttpRequest.class),
+                        ArgumentMatchers.<HttpResponse.BodyHandler<InputStream>>any()))
+                        .thenReturn(response);
+            }
+            case "invalid_200" -> {
+                HttpResponse<InputStream> response = errorResponse(200, "{\"protocolVersion\":1}");
+                when(http.send(any(HttpRequest.class),
+                        ArgumentMatchers.<HttpResponse.BodyHandler<InputStream>>any()))
+                        .thenReturn(response);
+            }
+            case "io_error" -> when(http.send(any(HttpRequest.class),
+                    ArgumentMatchers.<HttpResponse.BodyHandler<InputStream>>any()))
+                    .thenThrow(new IOException("connection reset"));
+            case "interrupted" -> when(http.send(any(HttpRequest.class),
+                    ArgumentMatchers.<HttpResponse.BodyHandler<InputStream>>any()))
+                    .thenThrow(new InterruptedException("interrupted"));
+            default -> throw new IllegalArgumentException(failureKind);
+        }
+
+        WorkspaceUserShellService service =
+                new WorkspaceUserShellService(sessions, broker, terminal, json, http);
+
+        try {
+            assertThatThrownBy(() -> service.execute("tenant", "actor", "session-a", "pwd"))
+                    .isInstanceOf(ManagedAgentException.class)
+                    .satisfies(error -> {
+                        ManagedAgentException managed = (ManagedAgentException) error;
+                        assertThat(managed.getStatus()).isEqualTo(409);
+                        assertThat(managed.getCode())
+                                .isEqualTo(WorkspaceUserShellService.CODE_OUTCOME_UNKNOWN);
+                    });
+            if ("interrupted".equals(failureKind)) {
+                assertThat(Thread.currentThread().isInterrupted()).isTrue();
+            }
+        } finally {
+            Thread.interrupted();
+        }
+
+        verify(broker).stopBackgroundProcess("tenant", "session-a", "terminal-attach:term-1");
+        verify(broker, never()).abandonTerminalHold(anyString(), anyString(), anyString());
+        verify(broker, never()).release(anyString(), anyString(), eq(false), any());
+    }
+
+    @Test
+    void preDispatchHoldReservationAndBindingDriftReturnWorkspaceUnavailable() throws Exception {
+        ObjectMapper json = new ObjectMapper();
+        RuntimeBindingRecord binding = binding(URI.create("http://127.0.0.1:43190"));
+        RuntimeBindingRecord drifted = binding(URI.create("http://127.0.0.1:43191"), 2);
+        ToolExecutionRecord hold = terminalHold(ToolExecutionRecord.State.PREPARED);
+        ToolExecutionRecord abandoned = terminalHold(ToolExecutionRecord.State.ABANDONED);
+
+        RuntimeBrokerOperations broker = mock(RuntimeBrokerOperations.class);
+        when(broker.admitTerminalHold(eq("session-a"), anyString()))
+                .thenReturn(CompletableFuture.completedFuture(new TerminalHoldAdmission(hold, false)))
+                .thenReturn(CompletableFuture.completedFuture(new TerminalHoldAdmission(hold, true)));
+        when(broker.abandonTerminalHold(eq("session-a"), anyString(), eq("terminal-attach:term-1:process")))
+                .thenReturn(CompletableFuture.completedFuture(abandoned));
+        when(broker.release("session-a", "terminal-term-1", false, null))
+                .thenReturn(CompletableFuture.completedFuture(true));
+
+        ManagedAgentService sessions = mock(ManagedAgentService.class);
+        when(sessions.requireIdleForUserShell(eq("tenant"), eq("session-a"), anyString()))
+                .thenReturn(".");
+
+        WorkspaceTerminalRelayService terminal = mock(WorkspaceTerminalRelayService.class);
+        when(terminal.admitUserShell(eq("tenant"), eq("actor"), eq("session-a")))
+                .thenReturn(binding, binding, drifted);
+
+        HttpClient http = mock(HttpClient.class);
+        WorkspaceUserShellService service =
+                new WorkspaceUserShellService(sessions, broker, terminal, json, http);
+
+        assertThatThrownBy(() -> service.execute("tenant", "actor", "session-a", "pwd"))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> {
+                    ManagedAgentException managed = (ManagedAgentException) error;
+                    assertThat(managed.getStatus()).isEqualTo(409);
+                    assertThat(managed.getCode())
+                            .isEqualTo(WorkspaceUserShellService.CODE_WORKSPACE_UNAVAILABLE);
+                });
+
+        assertThatThrownBy(() -> service.execute("tenant", "actor", "session-a", "pwd"))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> {
+                    ManagedAgentException managed = (ManagedAgentException) error;
+                    assertThat(managed.getStatus()).isEqualTo(409);
+                    assertThat(managed.getCode())
+                            .isEqualTo(WorkspaceUserShellService.CODE_WORKSPACE_UNAVAILABLE);
+                });
+
+        verify(http, never()).send(any(HttpRequest.class),
+                ArgumentMatchers.<HttpResponse.BodyHandler<InputStream>>any());
+        verify(broker).abandonTerminalHold(eq("session-a"), anyString(), eq("terminal-attach:term-1:process"));
+        verify(broker).release("session-a", "terminal-term-1", false, null);
+        verify(broker, never()).stopBackgroundProcess(anyString(), anyString(), anyString());
     }
 
     private static ToolExecutionRecord terminalHold(ToolExecutionRecord.State state) {
@@ -311,9 +435,14 @@ class WorkspaceUserShellServiceTest {
 
     @SuppressWarnings("unchecked")
     private static HttpResponse<InputStream> errorResponse(int statusCode, String body) {
+        return rawResponse(statusCode, body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static HttpResponse<InputStream> rawResponse(int statusCode, byte[] body) {
         HttpResponse<InputStream> response = mock(HttpResponse.class);
         when(response.statusCode()).thenReturn(statusCode);
-        when(response.body()).thenReturn(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+        when(response.body()).thenReturn(new ByteArrayInputStream(body));
         return response;
     }
 
@@ -336,11 +465,15 @@ class WorkspaceUserShellServiceTest {
     }
 
     private static RuntimeBindingRecord binding(URI endpoint) {
+        return binding(endpoint, 1);
+    }
+
+    private static RuntimeBindingRecord binding(URI endpoint, long generation) {
         RuntimeScope scope = new RuntimeScope("tenant", "workspace", "1",
                 "/workspace", "capability", "session");
         RuntimeProvisionRequest request = new RuntimeProvisionRequest(scope, "iso", "static", null);
         RuntimeLease lease = new RuntimeLease("runtime-1", endpoint, "token", "lease-1", 7);
-        return new RuntimeBindingRecord("binding-1", request, 1,
+        return new RuntimeBindingRecord("binding-1", request, generation,
                 RuntimeBindingRecord.State.READY, lease, false, null, null, 0, 1,
                 Instant.now(), Instant.now());
     }
