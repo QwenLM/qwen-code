@@ -51,14 +51,14 @@ public final class WorkspaceGitFence {
                             Integer.class, tenant, binding.getWorkspaceId(), storage, binding.getWorkspaceGeneration()).size() != 1) {
                 throw busy();
             }
-            var alias = LocalStorageOwners.alias(jdbc, tenant, storage, true);
-            if (alias == null || !physicalId.equals(alias.get("physical_id"))
-                    || !"REGISTERED".equals(alias.get("registration_state")) || alias.get("fence_operation_id") != null
-                    || !guard.enabled() || !physicalId.equals(LocalStorageOwners.key(jdbc, tenant, storage))) {
-                throw busy();
-            }
             if (jdbc.queryForList("SELECT 1 FROM ma_storage WHERE physical_id = ? LIMIT 2 FOR UPDATE",
                     Integer.class, identity(physicalId)).size() != 1) {
+                throw busy();
+            }
+            var alias = LocalStorageOwners.alias(jdbc, tenant, storage, false);
+            if (alias == null || !physicalId.equals(alias.get("physical_id"))
+                    || !"REGISTERED".equals(alias.get("registration_state")) || alias.get("fence_operation_id") != null
+                    || !guard.enabled()) {
                 throw busy();
             }
             if (jdbc.update("UPDATE ma_storage_owner SET holder_id = ?, maintenance_id = ?, maintenance_generation = ?"
