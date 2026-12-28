@@ -88,6 +88,21 @@ class ManagedWorkspaceGitControllerTest {
     }
 
     @Test
+    void commandAdmissionCountsUtf8BytesBeforeDispatch() throws Exception {
+        var disabled = http(files, inspector, mapper);
+        for (var entry : Map.of("inspect", PREVIEW, "mutate", STAGE, "clone", CLONE.replace("\"n\"", "\"项目\"")).entrySet()) {
+            String body = entry.getValue();
+            String exact = body + " ".repeat(2097152 - body.getBytes(StandardCharsets.UTF_8).length);
+            disabled.perform(post(BASE + entry.getKey()).contentType(MediaType.APPLICATION_JSON).content(exact)
+                    .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a")))
+                    .andExpect(status().isConflict()).andExpect(header().string("Cache-Control", "no-store"))
+                    .andExpect(jsonPath("$.error.code").value("workspace_git_unsupported"));
+            send(entry.getKey(), exact + " ", 400).andExpect(jsonPath("$.error.code").value("invalid_request"));
+        }
+        verifyNoInteractions(commands, files, inspector);
+    }
+
+    @Test
     void inspectLimitsTheSerializedHttpBytesWithoutTruncatingContent() throws Exception {
         var files = mock(WorkspaceFileStore.class);
         var inspector = mock(WorkspaceGitInspector.class);
@@ -193,23 +208,32 @@ class ManagedWorkspaceGitControllerTest {
                 default -> Map.of("v", 1, "head", HEAD);
             });
         });
-        send("inspect", PREVIEW, 200).andExpect(jsonPath("$.data.target").value(HASH));
-        send("inspect", PREVIEW.replace("preview", "refs"), 200);
-        send("mutate", STAGE, 200).andExpect(jsonPath("$.operation").value("stage"))
+        var disabled = http(files, inspector, mapper);
+        command(disabled, "inspect", PREVIEW).andExpect(jsonPath("$.data.target").value(HASH));
+        command(disabled, "inspect", PREVIEW.replace("preview", "refs"));
+        command(disabled, "mutate", STAGE).andExpect(jsonPath("$.operation").value("stage"))
                 .andExpect(header().string(RequestIdFilter.HEADER, "r"));
-        send("mutate", STAGE.replace("stage", "unstage"), 200);
-        send("mutate", "{" + COMMON + "\"operation\":\"commit\",\"previewId\":\"" + HASH
-                + "\",\"identity\":{\"name\":\"A\",\"email\":\"a@b\"},\"message\":\"msg\"}", 200);
+        command(disabled, "mutate", STAGE.replace("stage", "unstage"));
+        command(disabled, "mutate", "{" + COMMON + "\"operation\":\"commit\",\"previewId\":\"" + HASH
+                + "\",\"identity\":{\"name\":\"A\",\"email\":\"a@b\"},\"message\":\"msg\"}");
         for (String op : List.of("createBranch", "switchBranch", "addRemote", "setRemote", "removeRemote")) {
             String url = op.equals("addRemote") || op.equals("setRemote") ? ",\"url\":\"https://github.com/a/b\"" : "";
-            send("mutate", "{" + COMMON + "\"operation\":\"" + op + "\",\"name\":\"topic\",\"refsVersion\":\"" + HASH + "\"" + url + "}", 200);
+            command(disabled, "mutate", "{" + COMMON + "\"operation\":\"" + op + "\",\"name\":\"topic\",\"refsVersion\":\"" + HASH + "\"" + url + "}");
         }
-        send("clone", CLONE, 200).andExpect(jsonPath("$.data.jobId").value(JOB))
+        command(disabled, "clone", CLONE).andExpect(jsonPath("$.data.jobId").value(JOB))
                 .andExpect(header().string(RequestIdFilter.HEADER, "r"));
         for (String op : List.of("cloneStatus", "cloneRetry", "cloneCancel")) {
-            send("clone", "{\"operation\":\"" + op + "\",\"jobId\":\"" + JOB + "\"" + (op.equals("cloneStatus") ? "}" : ",\"requestId\":\"r\"}"), 200);
+            command(disabled, "clone", "{\"operation\":\"" + op + "\",\"jobId\":\"" + JOB + "\"" + (op.equals("cloneStatus") ? "}" : ",\"requestId\":\"r\"}"));
         }
-        verifyNoInteractions(files);
+        verifyNoInteractions(files, inspector);
+    }
+
+    private ResultActions command(MockMvc disabled, String route, String json) throws Exception {
+        disabled.perform(post(BASE + route).requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
+                .contentType(MediaType.APPLICATION_JSON).content(json))
+                .andExpect(status().isConflict()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.error.code").value("workspace_git_unsupported"));
+        return send(route, json, 200);
     }
 
     @Test
