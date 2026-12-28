@@ -21,6 +21,12 @@ import {
   questionInput,
   statsOf,
 } from './hosted-harness-session-suspension.test-helper.js';
+import {
+  BOOT_ID_2,
+  replacementApp,
+  replacementHeaders,
+  storeFor,
+} from './hosted-harness-session-takeover.test-helper.js';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { Part } from '@google/genai';
@@ -332,6 +338,18 @@ describe('per-Session ask_user_question opt-out', () => {
       ),
     ).toEqual([]);
 
+    // Mirror conflict check: enabled Session B (omitted flag) refuses cold load with false.
+    const conflictBCold = await headers(
+      supertest(server).post(`/session/${SESSION_B}/load`),
+    )
+      .send({
+        managedSessionStore: store(),
+        toolProfile: 'hosted-workspace-files/1',
+        askUserQuestionEnabled: false,
+      })
+      .expect(409);
+    expect(conflictBCold.body.code).toBe('hosted_tool_profile_conflict');
+
     // Reattach B after idle suspension: still advertises and runs ask_user_question.
     const reloadedB = await headers(
       supertest(server).post(`/session/${SESSION_B}/load`),
@@ -342,6 +360,18 @@ describe('per-Session ask_user_question opt-out', () => {
       })
       .expect(200);
     const reloadedClientB = reloadedB.body.clientId as string;
+
+    // Resident conflict check on already-attached enabled Session B also refuses false.
+    const conflictBResident = await headers(
+      supertest(server).post(`/session/${SESSION_B}/load`),
+    )
+      .send({
+        managedSessionStore: store(),
+        toolProfile: 'hosted-workspace-files/1',
+        askUserQuestionEnabled: false,
+      })
+      .expect(409);
+    expect(conflictBResident.body.code).toBe('hosted_tool_profile_conflict');
     const promptB2 = randomUUID();
     await trackPrompt(server, SESSION_B, reloadedClientB, promptB2, 'turn 2');
     let questionActionId2 = '';
@@ -720,6 +750,161 @@ describe('per-Session ask_user_question opt-out', () => {
     );
     expect(hookExecutions).toEqual([]);
     expect(HostedWorkspaceBroker.prototype.execute).not.toHaveBeenCalled();
+    expect(
+      (await readJournal(SESSION_ID)).filter(
+        (event) => event.kind === 'action.changed',
+      ),
+    ).toEqual([]);
+  });
+
+  it('preserves ask_user_question opt-out across a runtime takeover (/managed-runtime/continue)', async () => {
+    mockApprovalTurn();
+    const execute = vi
+      .spyOn(HostedWorkspaceBroker.prototype, 'execute')
+      .mockImplementation((_id, _payload, signal) =>
+        signal?.aborted
+          ? Promise.reject(new Error('aborted'))
+          : new Promise((_, reject) =>
+              signal?.addEventListener(
+                'abort',
+                () => reject(new Error('aborted')),
+                { once: true },
+              ),
+            ),
+      );
+    const server = await app(true);
+    const clientId = await createSession(server, SESSION_ID, {
+      approvalMode: 'yolo',
+      askUserQuestionEnabled: false,
+    });
+    const writeCall = {
+      name: 'write_file',
+      callId: 'takeover-write-1',
+      args: { file_path: 'report.md', content: 'draft' },
+      isClientInitiated: false,
+      prompt_id: PROMPT_ID,
+    };
+    state.model.mockImplementationOnce(
+      async ({ toolTurn, signal }) =>
+        toolTurn!.execute(
+          [writeCall],
+          [
+            {
+              functionCall: {
+                id: writeCall.callId,
+                name: writeCall.name,
+                args: writeCall.args,
+              },
+            },
+          ],
+          'test-model',
+          signal,
+        ) as never,
+    );
+    await sendPrompt(server, SESSION_ID, clientId, PROMPT_ID, 'write report');
+    await vi.waitFor(() => expect(execute).toHaveBeenCalled(), {
+      timeout: 5000,
+    });
+    await headers(supertest(server).post(`/session/${SESSION_ID}/cancel`))
+      .set('X-Qwen-Client-Id', clientId)
+      .expect(204);
+    await vi.waitFor(
+      async () => {
+        const status = await headers(
+          supertest(server).get(`/session/${SESSION_ID}/status`),
+        )
+          .set('X-Qwen-Client-Id', clientId)
+          .expect(200);
+        expect(status.body).toMatchObject({
+          hasActivePrompt: false,
+          recoveryBlocked: true,
+        });
+      },
+      { timeout: 5000 },
+    );
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`)).expect(
+      204,
+    );
+
+    execute.mockResolvedValue({
+      executionStatus: 'success',
+      responseParts: [{ text: 'written' }],
+    });
+    const replacement = await replacementApp();
+    const loaded = await replacementHeaders(
+      supertest(replacement).post(`/session/${SESSION_ID}/load`),
+    )
+      .send({
+        managedSessionStore: storeFor(BOOT_ID_2),
+        toolProfile: 'hosted-workspace-files/1',
+        driveRuntimeRecovery: true,
+      })
+      .expect(200);
+    const recoveryMeta = loaded.body._meta?.[
+      'qwen.daemon.managedRuntimeRecovery'
+    ] as { checkpointId: string; activationId: string };
+    expect(recoveryMeta?.checkpointId).toBeDefined();
+    expect(recoveryMeta?.activationId).toBeDefined();
+
+    let takeoverDeclared: string[] = [];
+    let takeoverRefusal: Part[] = [];
+    state.model.mockImplementationOnce(async ({ toolTurn, signal }) => {
+      takeoverDeclared = (await toolTurn!.declarations(signal)).map(
+        (tool) => tool.name!,
+      );
+      const qCall = {
+        name: 'ask_user_question',
+        callId: 'takeover-q-1',
+        args: questionInput('Ask after takeover?'),
+        isClientInitiated: false,
+        prompt_id: PROMPT_ID,
+      };
+      takeoverRefusal = await toolTurn!.execute(
+        [qCall],
+        [
+          {
+            functionCall: {
+              id: qCall.callId,
+              name: qCall.name,
+              args: qCall.args,
+            },
+          },
+        ],
+        'test-model',
+        signal,
+      );
+      return { text: 'continued', model: 'test-model' };
+    });
+
+    await replacementHeaders(
+      supertest(replacement).post(
+        `/session/${SESSION_ID}/managed-runtime/continue`,
+      ),
+    )
+      .set('X-Qwen-Client-Id', loaded.body.clientId as string)
+      .send({
+        promptId: PROMPT_ID,
+        checkpointId: recoveryMeta.checkpointId,
+        activationId: recoveryMeta.activationId,
+      })
+      .expect(200);
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await readJournal(SESSION_ID)).some(
+            (event) =>
+              event.kind === 'turn.settled' &&
+              event.payload['turnId'] === PROMPT_ID &&
+              event.payload['outcome'] === 'completed',
+          ),
+        ).toBe(true),
+      { timeout: 5000 },
+    );
+    expect(takeoverDeclared).toContain('read_file');
+    expect(takeoverDeclared).not.toContain('ask_user_question');
+    expect(JSON.stringify(takeoverRefusal)).toContain(
+      'ask_user_question is disabled',
+    );
     expect(
       (await readJournal(SESSION_ID)).filter(
         (event) => event.kind === 'action.changed',

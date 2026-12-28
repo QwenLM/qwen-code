@@ -75,6 +75,9 @@ Hosted Harness 已通过 `questionsAdmitted()` 控制 `ask_user_question` 的工
 
 ## 约束与风险
 
+- 由于 `V14__session_ask_user_question_enabled.sql` 刻意不带 `compat_` 前缀，该迁移
+  一旦执行，本改动之前发布的服务端版本在启动时会拒绝加载该 V14 catalog；跨本版本
+  回滚需要恢复升级前的 catalog 备份，并应在发布说明中注明。
 - 不支持 `ask-user-question-control/1` 的旧版 Harness 不能承接禁用问答的 Session；
   Harness 池调度和 SDK 能力校验会在附着前 fail-closed 拒绝。
 - `packages/managed-agent-server` 中校验最新 schema 版本的测试需要从 `13` 同步更新为

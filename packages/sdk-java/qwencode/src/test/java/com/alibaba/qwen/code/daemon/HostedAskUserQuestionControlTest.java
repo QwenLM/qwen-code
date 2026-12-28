@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -93,6 +94,8 @@ class HostedAskUserQuestionControlTest {
             assertThrows(DaemonProtocolException.class, () -> oldClient.createSession(createDisabled));
             assertThrows(DaemonProtocolException.class, () -> oldClient.loadSession(loadDisabled));
             assertThrows(DaemonProtocolException.class, () -> oldClient.loadSessionBody(loadDisabled));
+            assertNull(lastCreateBody.get());
+            assertNull(lastLoadBody.get());
         }
 
         features.set("[\"ask-user-question-control/1\"]");

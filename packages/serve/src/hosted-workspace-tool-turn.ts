@@ -2867,7 +2867,7 @@ export class HostedWorkspaceToolTurn {
 
   planModeInstructions(): string {
     return this.planning
-      ? hostedPublicPlanRefusal(this.questionsAdmitted())
+      ? hostedPublicPlanRefusal(this.askUserQuestionEnabled)
       : '';
   }
 
@@ -4791,7 +4791,7 @@ export class HostedWorkspaceToolTurn {
           !(this.memory && HOSTED_MEMORY_READS.has(call.name))
         ) {
           validationError = denied(
-            hostedPublicPlanRefusal(this.questionsAdmitted()),
+            hostedPublicPlanRefusal(this.askUserQuestionEnabled),
           );
           input = { ...call.args };
         } else if (call.name === 'ask_user_question') {
@@ -7180,7 +7180,7 @@ export class HostedWorkspaceToolTurn {
         (await hostedPublicPlanActive(this.session, this.promptId))
       )
         throw new HostedToolRecoveryRequiredError(
-          hostedPublicPlanRefusal(this.questionsAdmitted()),
+          hostedPublicPlanRefusal(this.askUserQuestionEnabled),
         );
       state.acceptedMemoryInputId ??= this.memoryInputId(
         messageId,

@@ -92,6 +92,11 @@ this Session. Continue without asking structured user questions.`) without
 
 ## Constraints and Risks
 
+- Because `V14__session_ask_user_question_enabled.sql` is deliberately unmarked
+  (no `compat_` prefix), once it is applied any server build released prior to
+  this change refuses the V14 catalog at startup; rolling back across this
+  release requires restoring a pre-upgrade catalog backup and must be noted in
+  release notes.
 - Older Harnesses lacking `ask-user-question-control/1` cannot serve disabled
   Sessions; pool placement and SDK capability checks fail closed before
   attachment.

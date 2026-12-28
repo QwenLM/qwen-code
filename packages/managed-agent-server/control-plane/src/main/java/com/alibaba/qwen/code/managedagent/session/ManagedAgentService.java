@@ -672,13 +672,6 @@ public class ManagedAgentService implements UserMessagePolicy {
      * even while the daemon's capability probe is failing, so this 409 check
      * runs after the replay lookup.
      */
-    private void requireAskUserQuestionControl(Boolean askUserQuestionEnabled) {
-        if (Boolean.FALSE.equals(askUserQuestionEnabled) && !harness.supportsAskUserQuestionControl()) {
-            throw new ManagedAgentException(409, "unsupported_feature",
-                    "Disabling ask_user_question is unavailable on the current Hosted Harness.");
-        }
-    }
-
     private void requireToolProfileAvailability(String profile) {
         if (profile == null) {
             return;
@@ -686,6 +679,13 @@ public class ManagedAgentService implements UserMessagePolicy {
         if ((!externalFilesConfiguration && !externalWorkspaceEnabled) || !harness.supportsLifecycle(profile)) {
             throw new ManagedAgentException(409, "unsupported_feature",
                     "The requested Hosted Workspace tool profile is unavailable.");
+        }
+    }
+
+    private void requireAskUserQuestionControl(Boolean askUserQuestionEnabled) {
+        if (Boolean.FALSE.equals(askUserQuestionEnabled) && !harness.supportsAskUserQuestionControl()) {
+            throw new ManagedAgentException(409, "unsupported_feature",
+                    "Disabling ask_user_question is unavailable on the current Hosted Harness.");
         }
     }
 

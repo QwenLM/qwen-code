@@ -122,6 +122,25 @@ class ManagedSessionAskUserQuestionControlTest {
         assertThat(jdbc.queryForObject("SELECT is_ask_user_question_enabled FROM ma_session WHERE tenant_id=? AND session_id=?",
                 Boolean.class, tenant, pubOmitted)).isTrue();
 
+        // Omitted replay returns the same Session; adding explicit true changes the digest and conflicts.
+        String pubOmittedReplay = json.readTree(mvc.perform(post("/v1/agents/sessions")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor)
+                        .header("Idempotency-Key", "pub-omitted")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"agent_id\":\"qwen-code\",\"workspace\":{\"workspace_id\":\"ws\",\"cwd_relative\":\".\"}}"))
+                .andExpect(status().isAccepted())
+                .andReturn().getResponse().getContentAsString()).path("id").asText();
+        assertThat(pubOmittedReplay).isEqualTo(pubOmitted);
+        mvc.perform(post("/v1/agents/sessions")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor)
+                        .header("Idempotency-Key", "pub-omitted")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"agent_id\":\"qwen-code\",\"workspace\":{\"workspace_id\":\"ws\",\"cwd_relative\":\".\"},"
+                                + "\"ask_user_question_enabled\":true}"))
+                .andExpect(status().isConflict());
+
         // Idempotency conflict if key is reused with different ask_user_question_enabled.
         mvc.perform(post("/v1/agents/sessions")
                         .header(TenantContextFilter.HEADER, tenant)
@@ -132,41 +151,67 @@ class ManagedSessionAskUserQuestionControlTest {
                                 + "\"ask_user_question_enabled\":true}"))
                 .andExpect(status().isConflict());
 
-        // Web Shell API: disabled with initial input, plus unbound disabled.
+        // Web Shell API: workspace-bound disabled, plus unbound disabled with initial input.
+        String wsDisabledBody = "{\"idempotencyKey\":\"ws-disabled\",\"agentId\":\"qwen-code\","
+                + "\"workspace\":{\"workspaceId\":\"ws\",\"cwdRelative\":\".\"},"
+                + "\"askUserQuestionEnabled\":false}";
         String wsDisabled = json.readTree(mvc.perform(post("/api/agent/web-shell/v1/sessions/create")
                         .header(TenantContextFilter.HEADER, tenant)
                         .principal(actor)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"idempotencyKey\":\"ws-disabled\",\"agentId\":\"qwen-code\","
-                                + "\"workspace\":{\"workspaceId\":\"ws\",\"cwdRelative\":\".\"},"
-                                + "\"askUserQuestionEnabled\":false}"))
+                        .content(wsDisabledBody))
                 .andExpect(status().isAccepted())
                 .andReturn().getResponse().getContentAsString()).path("sessionId").asText();
         assertThat(jdbc.queryForObject("SELECT is_ask_user_question_enabled FROM ma_session WHERE tenant_id=? AND session_id=?",
                 Boolean.class, tenant, wsDisabled)).isFalse();
 
-        String unboundDisabled = json.readTree(mvc.perform(post("/api/agent/web-shell/v1/sessions/create")
+        String unboundDisabledBody = "{\"idempotencyKey\":\"unbound-disabled\",\"agentId\":\"qwen-code\","
+                + "\"input\":[{\"type\":\"input_text\",\"text\":\"generate unattended report\"}],"
+                + "\"askUserQuestionEnabled\":false}";
+        var unboundDisabledNode = json.readTree(mvc.perform(post("/api/agent/web-shell/v1/sessions/create")
                         .header(TenantContextFilter.HEADER, tenant)
                         .principal(actor)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"idempotencyKey\":\"unbound-disabled\",\"agentId\":\"qwen-code\","
-                                + "\"askUserQuestionEnabled\":false}"))
+                        .content(unboundDisabledBody))
                 .andExpect(status().isAccepted())
-                .andReturn().getResponse().getContentAsString()).path("sessionId").asText();
+                .andReturn().getResponse().getContentAsString());
+        String unboundDisabled = unboundDisabledNode.path("sessionId").asText();
+        String unboundDisabledTurn = unboundDisabledNode.path("turnId").asText();
+        assertThat(unboundDisabledTurn).isNotBlank();
         assertThat(jdbc.queryForObject("SELECT is_ask_user_question_enabled FROM ma_session WHERE tenant_id=? AND session_id=?",
                 Boolean.class, tenant, unboundDisabled)).isFalse();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id=? AND session_id=? AND turn_id=?",
+                Integer.class, tenant, unboundDisabled, unboundDisabledTurn)).isEqualTo(1);
 
-        // Capability gate: older Harness refuses new askUserQuestionEnabled=false,
-        // still allows replay of existing disabled key, and still allows true/omitted.
-        when(mockHarness.supportsAskUserQuestionControl()).thenReturn(false);
+        // Unbound idempotency conflict if key is reused with different askUserQuestionEnabled.
         mvc.perform(post("/api/agent/web-shell/v1/sessions/create")
                         .header(TenantContextFilter.HEADER, tenant)
                         .principal(actor)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"idempotencyKey\":\"ws-disabled\",\"agentId\":\"qwen-code\","
-                                + "\"workspace\":{\"workspaceId\":\"ws\",\"cwdRelative\":\".\"},"
-                                + "\"askUserQuestionEnabled\":false}"))
-                .andExpect(status().isAccepted());
+                        .content("{\"idempotencyKey\":\"unbound-disabled\",\"agentId\":\"qwen-code\","
+                                + "\"input\":[{\"type\":\"input_text\",\"text\":\"generate unattended report\"}],"
+                                + "\"askUserQuestionEnabled\":true}"))
+                .andExpect(status().isConflict());
+
+        // Capability gate: older Harness refuses new askUserQuestionEnabled=false,
+        // still allows replay of existing disabled workspace and unbound keys, and still allows true/omitted.
+        when(mockHarness.supportsAskUserQuestionControl()).thenReturn(false);
+        String wsDisabledReplay = json.readTree(mvc.perform(post("/api/agent/web-shell/v1/sessions/create")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(wsDisabledBody))
+                .andExpect(status().isAccepted())
+                .andReturn().getResponse().getContentAsString()).path("sessionId").asText();
+        assertThat(wsDisabledReplay).isEqualTo(wsDisabled);
+        String unboundDisabledReplay = json.readTree(mvc.perform(post("/api/agent/web-shell/v1/sessions/create")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(unboundDisabledBody))
+                .andExpect(status().isAccepted())
+                .andReturn().getResponse().getContentAsString()).path("sessionId").asText();
+        assertThat(unboundDisabledReplay).isEqualTo(unboundDisabled);
         mvc.perform(post("/api/agent/web-shell/v1/sessions/create")
                         .header(TenantContextFilter.HEADER, tenant)
                         .principal(actor)
@@ -198,10 +243,14 @@ class ManagedSessionAskUserQuestionControlTest {
                 new SdkHarnessRules());
         var tx = new TransactionTemplate(manager);
 
-        String disabledParent = tx.execute(status -> service.createWorkspaceSession(tenant, "actor",
+        var disabledParentAdmission = tx.execute(status -> service.createWorkspaceSession(tenant, "actor",
                 "parent-disabled", "qwen-code", null, null, null, List.of(new InputBlock("input_text", "hi")),
                 new WorkspaceSelection("ws", "."), null, null, null, null, null, null, null, null, null, null, null,
-                false)).sessionId();
+                false));
+        String disabledParent = disabledParentAdmission.sessionId();
+        assertThat(disabledParentAdmission.turnId()).isNotBlank();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id=? AND session_id=? AND turn_id=?",
+                Integer.class, tenant, disabledParent, disabledParentAdmission.turnId())).isEqualTo(1);
         String enabledParent = tx.execute(status -> service.createWorkspaceSession(tenant, "actor",
                 "parent-enabled", "qwen-code", null, null, null, List.of(),
                 new WorkspaceSelection("ws", "."))).sessionId();
