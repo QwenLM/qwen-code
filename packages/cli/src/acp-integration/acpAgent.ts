@@ -11666,7 +11666,12 @@ class QwenAgent implements Agent {
               ?.getConfig()
               .getChatRecordingService()
               ?.flush();
-            return { v: 1, sessionId, events: [], hasMore: false };
+            return childResult(SERVE_STATUS_EXT_METHODS.sessionTranscript, {
+              v: 1,
+              sessionId,
+              events: [],
+              hasMore: false,
+            });
           }
           const readTranscriptPage = async (settings: LoadedSettings) => {
             if (rawDirection === 'backward') {
@@ -11708,14 +11713,12 @@ class QwenAgent implements Agent {
                 encodeSessionTranscriptCursor(state, cwd),
               logger: debugLogger,
             });
-            return {
+            return childResult(SERVE_STATUS_EXT_METHODS.sessionTranscript, {
               v: 1,
               sessionId,
-              events: replay.updates.map((update) => ({
-                v: 1,
-                type: 'session_update',
-                data: update,
-              })),
+              events: replay.updates.map(
+                (data) => ({ v: 1, type: 'session_update', data }) as const,
+              ),
               ...(replay.nextCursor !== undefined
                 ? { nextCursor: replay.nextCursor }
                 : {}),
@@ -11731,7 +11734,7 @@ class QwenAgent implements Agent {
               ...(page.hasOlder !== undefined
                 ? { hasOlder: page.hasOlder }
                 : {}),
-            } as Record<string, unknown>;
+            });
           };
           return await this.runWithPinnedRuntimeBaseDirForRequest(
             cwd,
@@ -11807,13 +11810,7 @@ class QwenAgent implements Agent {
         }
       }
       case SERVE_STATUS_EXT_METHODS.sessionTurnIndex: {
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId)) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
+        const sessionId = sessionIdOf(params, SESSION_ID_RE);
         const rawSnapshot = params['snapshot'];
         if (
           rawSnapshot !== undefined &&
@@ -11858,16 +11855,19 @@ class QwenAgent implements Agent {
                 .getChatRecordingService()
                 ?.flush();
             }
-            return (await new SessionTranscriptReader(cwd).readTurnIndexPage(
-              sessionId,
-              {
-                ...(typeof rawSnapshot === 'string'
-                  ? { snapshot: rawSnapshot }
-                  : {}),
-                ...(typeof rawStart === 'number' ? { start: rawStart } : {}),
-                ...(typeof rawLimit === 'number' ? { limit: rawLimit } : {}),
-              },
-            )) as unknown as Record<string, unknown>;
+            return childResult(
+              SERVE_STATUS_EXT_METHODS.sessionTurnIndex,
+              await new SessionTranscriptReader(cwd).readTurnIndexPage(
+                sessionId,
+                {
+                  ...(typeof rawSnapshot === 'string'
+                    ? { snapshot: rawSnapshot }
+                    : {}),
+                  ...(typeof rawStart === 'number' ? { start: rawStart } : {}),
+                  ...(typeof rawLimit === 'number' ? { limit: rawLimit } : {}),
+                },
+              ),
+            );
           };
           return await this.runWithPinnedRuntimeBaseDirForRequest(
             cwd,
@@ -11949,24 +11949,16 @@ class QwenAgent implements Agent {
           throw new RequestError(-32602, 'History recording is unavailable', {
             errorKind: 'session_message_deletion_unsupported',
           });
-        return await this.runExclusiveHistoryMutation(
-          sessionId,
-          async () =>
-            (await recording.getMessageGroups()) as unknown as Record<
-              string,
-              unknown
-            >,
+        return await this.runExclusiveHistoryMutation(sessionId, async () =>
+          childResult(
+            SERVE_STATUS_EXT_METHODS.sessionMessageGroups,
+            await recording.getMessageGroups(),
+          ),
         );
       }
       case SERVE_STATUS_EXT_METHODS.sessionRewindSnapshots: {
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId)) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
-        const session = this.sessions.get(sessionId as string);
+        const sessionId = sessionIdOf(params, SESSION_ID_RE);
+        const session = this.sessions.get(sessionId);
         if (!session) {
           throw RequestError.invalidParams(
             undefined,
@@ -11975,7 +11967,7 @@ class QwenAgent implements Agent {
         }
         const fhs = session.getConfig().getFileHistoryService();
         const snapshots = fhs.getSnapshots();
-        const prefix = (sessionId as string) + '########';
+        const prefix = sessionId + '########';
         const results = await Promise.all(
           snapshots
             .map((s, idx) => ({ s, idx }))
@@ -12003,7 +11995,9 @@ class QwenAgent implements Agent {
               };
             }),
         );
-        return { snapshots: results } as unknown as Record<string, unknown>;
+        return childResult(SERVE_STATUS_EXT_METHODS.sessionRewindSnapshots, {
+          snapshots: results,
+        });
       }
       case SERVE_STATUS_EXT_METHODS.workspaceHooks:
         return this.buildWorkspaceHooksStatus(
@@ -16033,7 +16027,10 @@ class QwenAgent implements Agent {
           });
         return await this.runExclusiveHistoryMutation(sessionId, async () => {
           try {
-            return await session.deleteMessageGroups({ snapshot, groupIds });
+            return childResult(
+              SERVE_CONTROL_EXT_METHODS.sessionMessagesDelete,
+              await session.deleteMessageGroups({ snapshot, groupIds }),
+            );
           } catch (error) {
             if (
               error instanceof Error &&
@@ -16059,13 +16056,7 @@ class QwenAgent implements Agent {
       }
       case 'rewindSession':
       case SERVE_CONTROL_EXT_METHODS.sessionRewind: {
-        const sessionId = params['sessionId'] as string;
-        if (!sessionId || !SESSION_ID_RE.test(sessionId)) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
+        const sessionId = sessionIdOf(params, SESSION_ID_RE);
         const session = this.sessions.get(sessionId);
         if (!session) {
           throw RequestError.invalidParams(
@@ -16244,7 +16235,7 @@ class QwenAgent implements Agent {
               );
             }
 
-            return {
+            const result = {
               success: true,
               historyBeforeRewind,
               ...rewindResult,
@@ -16255,19 +16246,14 @@ class QwenAgent implements Agent {
                 ? { artifactSnapshotUnavailable }
                 : {}),
             };
+            return childResult(SERVE_CONTROL_EXT_METHODS.sessionRewind, result);
           } finally {
             releaseHistoryMutation();
           }
         });
       }
       case SESSION_LOAD_UPDATES_METHOD: {
-        const sessionId = params['sessionId'] as string;
-        if (!sessionId || !SESSION_ID_RE.test(sessionId)) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
+        const sessionId = sessionIdOf(params, SESSION_ID_RE);
 
         const liveSession = this.sessions.get(sessionId);
         const turnIdleBeforeRead = liveSession?.isTurnIdle() ?? true;
@@ -16301,7 +16287,7 @@ class QwenAgent implements Agent {
           );
         }
         if (!sessionData?.conversation) {
-          return { updates: [] };
+          return childResult(SESSION_LOAD_UPDATES_METHOD, { updates: [] });
         }
 
         const replay = await collectHistoryReplayUpdates({
@@ -16323,7 +16309,7 @@ class QwenAgent implements Agent {
           ),
         });
 
-        return {
+        return childResult(SESSION_LOAD_UPDATES_METHOD, {
           updates: replay.updates,
           startTime: sessionData.conversation.startTime,
           lastUpdated: sessionData.conversation.lastUpdated,
@@ -16332,7 +16318,7 @@ class QwenAgent implements Agent {
           ...(replay.replayError !== undefined
             ? { partial: true, replayError: replay.replayError }
             : {}),
-        };
+        });
       }
       case 'restoreSessionHistory': {
         const sessionId = params['sessionId'] as string;
@@ -16375,13 +16361,7 @@ class QwenAgent implements Agent {
       case SERVE_CONTROL_EXT_METHODS.sessionBranch:
       case SERVE_CONTROL_EXT_METHODS.sessionSideTask: {
         const isSideTask = method === SERVE_CONTROL_EXT_METHODS.sessionSideTask;
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId)) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
+        const sessionId = sessionIdOf(params, SESSION_ID_RE);
         const name = params['name'];
         const atRecordId = params['atRecordId'];
         const targetSessionId = params['targetSessionId'];
@@ -16480,7 +16460,11 @@ class QwenAgent implements Agent {
                   } else {
                     await fork();
                   }
-                  return { newSessionId, title, displayName: title };
+                  return childResult(SERVE_CONTROL_EXT_METHODS.sessionBranch, {
+                    newSessionId,
+                    title,
+                    displayName: title,
+                  });
                 } finally {
                   releaseHistoryMutation();
                 }

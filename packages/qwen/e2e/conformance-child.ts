@@ -53,6 +53,10 @@ const child: ChildUnderTest = {
   },
   toolCalls: {
     readFile: (input) => ({ name: 'Read', input: { file_path: input.path } }),
+    createFile: ({ path: file_path, content }) => ({
+      name: 'Write',
+      input: { file_path, content },
+    }),
   },
   unsupported: {
     capabilities: {
@@ -75,6 +79,9 @@ const child: ChildUnderTest = {
       [SERVE_STATUS_EXT_METHODS.sessionLspStatus]: NOT_YET,
       [SERVE_STATUS_EXT_METHODS.workspacePreflight]: NOT_YET,
       [PERMISSIONS_SET_RULES_METHOD]: NOT_YET,
+      [SERVE_STATUS_EXT_METHODS.sessionMessageGroups]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionMessagesDelete]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionBranch]: NOT_YET,
     },
     childToDaemonRequests: {
       [MID_TURN_GOAL_HANDOFF_METHOD]: NOT_YET,
@@ -86,6 +93,7 @@ const child: ChildUnderTest = {
       [CHILD_NOTIFICATIONS.endTurn]: NOT_YET,
       [CHILD_NOTIFICATIONS.promptSuggestion]: NOT_YET,
       [CHILD_NOTIFICATIONS.recency]: NOT_YET,
+      [CHILD_NOTIFICATIONS.recordingDegraded]: NOT_YET,
       [CHILD_NOTIFICATIONS.terminalSequence]: NOT_YET,
       [RETRY_STATUS_NOTIFICATION_METHOD]: NOT_YET,
       [MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD]: NOT_YET,

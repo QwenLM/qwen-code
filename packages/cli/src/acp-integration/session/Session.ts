@@ -11160,7 +11160,7 @@ export class Session implements SessionContext {
     if (typeof this.config.onChatRecordingFailure === 'function') {
       this.unsubscribeChatRecordingFailure = this.config.onChatRecordingFailure(
         (event) =>
-          this.client.extNotification(CHILD_NOTIFICATIONS.recordingDegraded, {
+          notifyDaemon(this.client, CHILD_NOTIFICATIONS.recordingDegraded, {
             v: 1,
             sessionId: event.sessionId,
             reason: 'write_failed',
