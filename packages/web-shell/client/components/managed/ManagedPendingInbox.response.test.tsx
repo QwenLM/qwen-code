@@ -913,14 +913,14 @@ it('hides the form while retrying a failed target read', async () => {
 it('expires an open detail by timer and clears the timer on unmount', async () => {
   const { open } = setup();
   vi.useFakeTimers({ now: Date.now() });
+  const expectedDelay = action.expiresAt - Date.now() + 1;
   const set = vi.spyOn(globalThis, 'setTimeout');
   const clear = vi.spyOn(globalThis, 'clearTimeout');
   try {
     await open();
     expect(button('Yes, allow once')).toBeTruthy();
     const index = set.mock.calls.findIndex(
-      ([, delay]) =>
-        typeof delay === 'number' && delay > 590000 && delay <= 610000,
+      ([, delay]) => delay === expectedDelay,
     );
     expect(index).toBeGreaterThanOrEqual(0);
     const timerId = set.mock.results[index]?.value;
