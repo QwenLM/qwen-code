@@ -76,6 +76,14 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
       expect(git(cwd, 'status', '--porcelain')).toBe('');
     },
   );
+  it('treats a valueless worktree.useRelativePaths key as configured', async () => {
+    await fs.mkdir(path.join(root, '.qwen/worktrees'), { recursive: true });
+    await fs.appendFile(
+      path.join(root, '.git/config'),
+      '\n[worktree]\n\tuseRelativePaths\n',
+    );
+    expect(await planLazyCheckout(root, base)).toBe('git-config');
+  });
   it('reports deferred and eager creation decisions', async () => {
     const service = new GitWorktreeService(root);
     const deferred = await service.createUserWorktree('deferred', base, {

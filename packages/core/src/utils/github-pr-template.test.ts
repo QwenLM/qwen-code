@@ -189,7 +189,6 @@ describe('readGitHubPullRequestTemplate', () => {
       writer.kill('SIGKILL');
     }
   });
-
   it('reads from the opened file descriptor even if the path is swapped to a symlink post-open', async () => {
     const base = mkTmp();
     const dir = mkRepo(base);
@@ -208,7 +207,6 @@ describe('readGitHubPullRequestTemplate', () => {
       '## Original Descriptor Content',
     );
   });
-
   it('returns the read template even when fh.close rejects', async () => {
     const base = mkTmp();
     const dir = mkRepo(base);
@@ -226,7 +224,6 @@ describe('readGitHubPullRequestTemplate', () => {
     };
     expect(await readGitHubPullRequestTemplate(dir)).toBe('## Resilient Close');
   });
-
   it('rejects an intermediate directory swapped to a symlink before open', async () => {
     const base = mkTmp();
     const dir = mkRepo(base);
@@ -255,7 +252,6 @@ describe('readGitHubPullRequestTemplate', () => {
 
     expect(await readGitHubPullRequestTemplate(dir)).toBe('## Root Fallback');
   });
-
   it('does not block on a FIFO template with no writer', async () => {
     if (process.platform === 'win32') return;
     const base = mkTmp();
@@ -285,7 +281,6 @@ describe('readGitHubPullRequestTemplate', () => {
       unblockWriter?.kill('SIGKILL');
     }
   });
-
   it('skips a regular path whose fstat reports it is not a regular file', async () => {
     const base = mkTmp();
     const dir = mkRepo(base);
@@ -307,7 +302,6 @@ describe('readGitHubPullRequestTemplate', () => {
 
     expect(await readGitHubPullRequestTemplate(dir)).toBe('## Fallback');
   });
-
   it('falls back to HEAD for a deferred template in a lazy worktree', async () => {
     const repo = mkTmp();
     childProcess.execFileSync('git', ['init', '-q'], { cwd: repo });
@@ -348,7 +342,7 @@ describe('readGitHubPullRequestTemplate', () => {
       ['update-index', '--skip-worktree', '.github/pull_request_template.md'],
       { cwd: worktree },
     );
-    fs.rmSync(path.join(worktree, '.github', 'pull_request_template.md'));
+    fs.rmSync(path.join(worktree, '.github'), { recursive: true });
     expect(await readGitHubPullRequestTemplate(worktree)).toBe('## Committed');
     childProcess.execFileSync(
       'git',
@@ -357,7 +351,6 @@ describe('readGitHubPullRequestTemplate', () => {
     );
     expect(await readGitHubPullRequestTemplate(worktree)).toBeNull();
   });
-
   it('truncates an oversized deferred template in a lazy worktree HEAD fallback', async () => {
     const repo = mkTmp();
     childProcess.execFileSync('git', ['init', '-q'], { cwd: repo });
@@ -404,7 +397,6 @@ describe('readGitHubPullRequestTemplate', () => {
     const result = await readGitHubPullRequestTemplate(worktree);
     expect(result).toBe(template.slice(0, GITHUB_PR_TEMPLATE_MAX_BYTES));
   });
-
   it('skips a committed symlink template in a lazy worktree HEAD fallback', async () => {
     const repo = mkTmp();
     childProcess.execFileSync('git', ['init', '-q'], { cwd: repo });

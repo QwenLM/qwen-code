@@ -196,7 +196,7 @@ export async function planLazyCheckout(
       '--get',
       relativePaths,
     ])
-      .then((value) => value.trim().length > 0)
+      .then(() => true)
       .catch((error) => {
         const code = (error as { code?: unknown })?.code;
         if (code === 1 || code === '1') return false;

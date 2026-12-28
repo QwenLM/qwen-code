@@ -3467,6 +3467,7 @@ export class McpClientManager {
     const pool = this.pool;
     const budget = pool?.getBudget();
     let reservedStandaloneSlot = false;
+    let reservedPoolSlot = false;
     if (pool && budget) {
       if (budget.getMode() === 'warn' && !pool.tryMakeRoomFor(name)) {
         // Over the budget in warn mode: a soft refusal, nothing is spawned.
@@ -3481,6 +3482,7 @@ export class McpClientManager {
         if (held === 'refused') {
           throw new McpBudgetWouldExceedError(name);
         }
+        reservedPoolSlot = held === 'reserved';
       }
     } else if (this.budgetMode !== 'off') {
       // Standalone mode: use manager-level budget
@@ -3522,6 +3524,9 @@ export class McpClientManager {
         } catch (error) {
           if (reservedStandaloneSlot) {
             this.releaseSlotName(name);
+          }
+          if (reservedPoolSlot) {
+            budget?.drop(name, this);
           }
           throw error;
         }
