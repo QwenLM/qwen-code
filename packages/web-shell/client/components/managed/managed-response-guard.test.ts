@@ -404,6 +404,49 @@ describe('page-local managed responses', () => {
       now.mockRestore();
     }
   });
+  it('keeps an unmounted unconfirmed reservation across a temporary clock roll-forward', async () => {
+    const expiresAt = Date.now() + 60_000;
+    const unconfirmed = { ...action, actionId: 'rollback', expiresAt };
+    const { provider, respond } = fixture();
+    respond.mockImplementationOnce(async (_action, _response, options) => {
+      options.onAccepted?.({
+        sessionId: action.sessionId,
+        operationId: 'op-rollback',
+      });
+      throw new Error('timeout');
+    });
+    const abort = new AbortController();
+    await expect(
+      sendManagedResponse(provider, unconfirmed, 'allow', {
+        ...command,
+        idempotencyKey: 'rollback:allow',
+        signal: abort.signal,
+        onSettlement: vi.fn(),
+      }),
+    ).rejects.toThrow('timeout');
+    abort.abort();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(expiresAt + 1);
+    try {
+      respond.mockResolvedValueOnce(undefined);
+      expect(
+        await sendManagedResponse(
+          provider,
+          { ...action, actionId: 'other' },
+          'allow',
+          { ...command, idempotencyKey: 'other:allow' },
+        ),
+      ).toBe(true);
+    } finally {
+      now.mockRestore();
+    }
+    expect(
+      await sendManagedResponse(provider, unconfirmed, 'deny', {
+        ...command,
+        idempotencyKey: 'rollback:deny',
+      }),
+    ).toBe(false);
+    expect(respond).toHaveBeenCalledTimes(2);
+  });
   it('does not remove a newer revision placeholder when an expired attempt rejects late', async () => {
     const { provider, respond } = fixture();
     const old = Promise.withResolvers<void>();
