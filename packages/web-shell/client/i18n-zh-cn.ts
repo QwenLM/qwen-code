@@ -453,6 +453,11 @@ export const ZH: Messages = {
   'managed.result.emptyStream': '空输出（0 字节）',
   'managed.result.close': '关闭输出',
   'managed.result.refresh': '刷新输出',
+  'managed.result.catalog.itemId': '条目 ID',
+  'managed.result.catalog.turnId': '轮次 ID',
+  'managed.result.catalog.reasonCode': '原因代码',
+  'managed.result.catalog.stdoutArtifact': '含 stdout 产物',
+  'managed.result.catalog.noStdoutArtifact': '无 stdout 产物',
   'managed.phase.created': '已创建',
   'managed.creationSkillsFromSettings':
     '技能页面中已启用的 Skills 会用于新建 Managed 会话。已有会话保留创建时的 Skills。',

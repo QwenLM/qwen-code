@@ -11,7 +11,7 @@ import {
   PlusIcon,
   ShrinkIcon,
 } from 'lucide-react';
-import { Fragment, useId, useRef, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useRef, type ReactNode } from 'react';
 import { languageDirection, useI18n } from '../../i18n';
 import { measureSessionTitleScroll } from '../sidebar/sessionTitleScroll';
 import {
@@ -103,6 +103,8 @@ export interface RightPanelShellProps {
    */
   tabpanelAccessibility?: boolean;
   onClose: () => void;
+  /** Monotonic token that focuses and reveals the active tab after an open. */
+  focusActiveTabRequest?: number;
   /** Optional resize separator rendered at the panel's inline start edge. */
   resizeHandle?: ReactNode;
   children?: ReactNode;
@@ -145,6 +147,7 @@ export function RightPanelShell({
   onToggleFullscreen,
   tabpanelAccessibility = false,
   onClose,
+  focusActiveTabRequest,
   resizeHandle,
   children,
 }: RightPanelShellProps) {
@@ -157,6 +160,24 @@ export function RightPanelShell({
   );
   const activeTab = tabs[activeIndex];
   const showAddMenu = Boolean(activeTab) && menuEntries.length > 0;
+  const focusRequestRef = useRef(focusActiveTabRequest);
+  useEffect(() => {
+    if (
+      focusActiveTabRequest === undefined ||
+      focusRequestRef.current === focusActiveTabRequest
+    ) {
+      return;
+    }
+    focusRequestRef.current = focusActiveTabRequest;
+    const tab = tabRefs.current[activeIndex];
+    if (!tab) return;
+    tab.focus({ preventScroll: true });
+    // Reveal the close button alongside the focused tab.
+    tab.parentElement?.scrollIntoView?.({
+      block: 'nearest',
+      inline: 'nearest',
+    });
+  }, [activeIndex, focusActiveTabRequest]);
   const panelId = tabpanelAccessibility ? `${idPrefix}-panel` : undefined;
   const activeTabDomId =
     tabpanelAccessibility && activeTab
