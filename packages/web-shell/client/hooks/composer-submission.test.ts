@@ -272,11 +272,42 @@ it('keeps a question quoting rowBasis after stripping a restored preview', () =>
 it.each([
   'Why does {"rows":[[1]]} show nothing?',
   'Is {"columns":[{"name":"n"}]} the right shape?',
+  'Is {"omitted":{"rows":0},"a":1} wrong?\n\nask',
+  '{"omitted":{"rows":0}}',
+  'Is [{"nested":{"omitted":{"rows":0}}}] valid?',
+  'Is {"rowBasis":"worksheet","rows":[]} valid?',
 ])('keeps a question quoting a JSON snippet: %s', (question) => {
   const preview = previewTag().serialized!;
-  expect(withoutRestoredSnapshots(`${preview}\n\n${question}`, [])).toBe(
-    question,
-  );
+  for (const known of [[], [preview]]) {
+    expect(withoutRestoredSnapshots(question, [], known)).toBe(question);
+    expect(
+      withoutRestoredSnapshots(`${preview}\n\n${question}`, [], known),
+    ).toBe(question);
+  }
+});
+
+it('still strips nested previews and sample rows with omitted counts', () => {
+  const bare = previewTag().serialized!.slice(TABLE_PREVIEW_PREFIX.length);
+  const nested = withoutRestoredSnapshots(`{"data":${bare}} ask`, []);
+  expect(nested).not.toContain('sample');
+  expect(nested).toContain('ask');
+  const start = bare.indexOf('"rows":[');
+  expect(start).toBeGreaterThan(0);
+  const rows = '{' + bare.slice(start);
+  expect(withoutRestoredSnapshots(rows + ' ask', [])).toBe('ask');
+});
+
+it('strips truncated samples containing braces inside cells after remount', () => {
+  for (const value of ['sample{x}', 'sample{"a":1}', 'sample{']) {
+    const preview = previewTag(value).serialized!;
+    for (const start of ['{"row":2', 'sample']) {
+      const cut = preview.indexOf(start);
+      expect(cut).toBeGreaterThan(0);
+      expect(
+        withoutRestoredSnapshots('Check Q3\n' + preview.slice(cut), []),
+      ).toBe('Check Q3');
+    }
+  }
 });
 
 it('keeps an unclosed JSON snippet and the next line', () => {

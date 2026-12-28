@@ -301,6 +301,7 @@ describe('useComposerCore cross-device input history sync', () => {
       .slice(TABLE_PREVIEW_PREFIX.length)
       .replaceAll('":', '": ');
     const cell = preview.slice(preview.indexOf('CONFIDENTIAL-alpha'));
+    const example = 'Is {"omitted":{"rows":0},"a":1} wrong?';
     const basis = preview.slice(
       preview.indexOf('"rowBasis"'),
       preview.indexOf(',"rowCount"'),
@@ -344,6 +345,13 @@ describe('useComposerCore cross-device input history sync', () => {
         ['space-edited fragment', fragment, false],
         ['row suffix', row, false],
         ['row suffix after remount', row, true],
+        ['complete JSON example', example, false, '', `${example}\n\ncompare`],
+        ['JSON above a sample after remount', cell, true, example],
+        [
+          'braces inside a cell after remount',
+          cell.replace('alpha', 'alpha{x}'),
+          true,
+        ],
         ['cell suffix', cell, false],
         ['split omitted key', cell.replace('omitted', 'omi\ntted'), true],
         ['extra quote in a cell', preview.replace('alpha', 'al"pha'), false],

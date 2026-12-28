@@ -174,22 +174,42 @@ function previewLineStart(text: string, openIndex: number): number {
   return banner ? lineStart + banner.index : openIndex;
 }
 
-function isPreviewRecord(record: Record<string, unknown>): boolean {
+function isPreviewRecord(
+  record: Record<string, unknown>,
+  fragment: boolean,
+): boolean {
+  const dimensions = 'rowCount' in record && 'columnCount' in record;
+  if (dimensions && 'source' in record) return true;
+  if (
+    !('omitted' in record) &&
+    !('rowBasis' in record && ('columns' in record || 'rows' in record))
+  ) {
+    return false;
+  }
+  // A complete example can quote the metadata without containing a sample.
   return (
-    ('rowBasis' in record && ('columns' in record || 'rows' in record)) ||
-    'omitted' in record ||
-    ('source' in record && 'rowCount' in record && 'columnCount' in record)
+    fragment ||
+    dimensions ||
+    (Array.isArray(record['rows']) &&
+      record['rows'].some(
+        (row: unknown) =>
+          !!row &&
+          typeof row === 'object' &&
+          'values' in row &&
+          Array.isArray(row.values),
+      ))
   );
 }
 
-function parsePreviewJson(json: string): PreviewParseResult {
+function parsePreviewJson(json: string, fragment = false): PreviewParseResult {
   try {
     const parsed: unknown = JSON.parse(json.replace(/[\r\n\t]/g, ''));
     const valid =
       !!parsed && typeof parsed === 'object' && !Array.isArray(parsed);
     return {
       valid,
-      preview: valid && isPreviewRecord(parsed as Record<string, unknown>),
+      preview:
+        valid && isPreviewRecord(parsed as Record<string, unknown>, fragment),
     };
   } catch {
     return { valid: false, preview: false };
@@ -199,7 +219,7 @@ function parsePreviewJson(json: string): PreviewParseResult {
 function parsePreviewFragment(fragment: string): PreviewParseResult {
   const body = fragment.trimStart().replace(/^,\s*/, '');
   if (!body.startsWith('"')) return { valid: false, preview: false };
-  return parsePreviewJson(`{${body}`);
+  return parsePreviewJson(`{${body}`, true);
 }
 
 function collectMarkerPositions(text: string) {
@@ -417,6 +437,7 @@ function findNextPreviewSpan(
   edited: ReadonlyMap<number, number>,
   known: readonly string[],
 ): PreviewSpan | null {
+  let objectEnd = from;
   for (let i = from; i < text.length; i += 1) {
     const matchedEnd = edited.get(i);
     if (matchedEnd !== undefined) return { start: i, end: matchedEnd };
@@ -463,7 +484,8 @@ function findNextPreviewSpan(
         return { start: i, end: end < 0 ? text.length : blockEnd };
       }
     }
-    if (text[i] !== '{' && !isJsonKeyAt(text, i)) continue;
+    // Nested objects can be previews, but their keys are not orphaned fragments.
+    if (text[i] !== '{' && (i < objectEnd || !isJsonKeyAt(text, i))) continue;
     const limit = Math.min(text.length, i + MAX_PREVIEW_SPAN);
     const lookahead = Math.min(limit, i + MARKER_LOOKAHEAD);
     if (!hasMarkerWithin(markers, i, lookahead)) {
@@ -485,11 +507,16 @@ function findNextPreviewSpan(
           end,
         };
       }
-      if (parsed.valid) continue;
+      if (parsed.valid) {
+        objectEnd = Math.max(objectEnd, end);
+        continue;
+      }
     }
-    if (!canFailClosed) continue;
+    if (!canFailClosed || i < objectEnd) continue;
     const blockEnd = unclosedPreviewBlockEnd(text, i, limit);
     const span = text.slice(i, blockEnd);
+    // A literal brace in a clipped cell must not consume the trailing metadata.
+    if (braces && !/^\{\s*"\s*\w/.test(span)) continue;
     if (hasPreviewBannerBetween(text, i, blockEnd, edited)) continue;
 
     // A cut just after the rows array still has a parseable preview body.
