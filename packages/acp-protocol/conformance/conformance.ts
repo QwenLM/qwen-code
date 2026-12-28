@@ -150,9 +150,9 @@ export const conformance = {
   },
 
   /** A request the child sends. */
-  childToDaemonRequest(method: MethodName, body: Case): void {
+  childToDaemonRequest(method: MethodName, body: Case, label?: string): void {
     define(
-      `child -> daemon request ${method}`,
+      `child -> daemon request ${method}${label ? ` (${label})` : ''}`,
       child.unsupported.childToDaemonRequests?.[method],
       isNeverSent('request', method),
       body,

@@ -476,32 +476,28 @@ conformance.childToDaemonRequest(
   },
 );
 
-// One Goal turn. Its start and its end have to name the same turn, so the case
-// of each also needs the other.
-for (const [method, other] of [
-  [START_TURN_METHOD, CHILD_NOTIFICATIONS.endTurn],
-  [CHILD_NOTIFICATIONS.endTurn, START_TURN_METHOD],
-] as const) {
-  conformance.childToDaemonNotification(method, async ({ daemon }) => {
+// One Goal turn. Its start request and its end notification have to name the
+// same turn, so the case of each also needs the other.
+conformance.childToDaemonRequest(
+  START_TURN_METHOD,
+  async ({ daemon }) => {
     const sessionId = await daemon.newSession();
     await startGoal(daemon, sessionId, 'Say ok');
 
-    const target = await daemon.nextMessage(
-      'notification',
-      method,
-      of(sessionId),
+    const start = await daemon.nextMessage(
+      'request',
+      START_TURN_METHOD,
+      (params) => of(sessionId)(params) && params['source'] === 'goal',
     );
-    const { turnId } = target.params;
-    const paired = await daemon.nextMessage(
+    const { turnId } = start.params;
+    const end = await daemon.nextMessage(
       'notification',
-      other,
+      CHILD_NOTIFICATIONS.endTurn,
       (params) => of(sessionId)(params) && params['turnId'] === turnId,
     );
     await daemon.cancel(sessionId);
 
     expect(turnId).toMatch(/^.{1,256}$/);
-    const [start, end] =
-      method === START_TURN_METHOD ? [target, paired] : [paired, target];
     expect(start.params['source']).toBe('goal');
     expect(end.params).toMatchObject({
       source: 'goal',
@@ -512,8 +508,45 @@ for (const [method, other] of [
       start.sequence,
       'turn start must arrive before turn end',
     ).toBeLessThan(end.sequence);
-  });
-}
+  },
+  'goal',
+);
+
+conformance.childToDaemonNotification(
+  CHILD_NOTIFICATIONS.endTurn,
+  async ({ daemon }) => {
+    const sessionId = await daemon.newSession();
+    await startGoal(daemon, sessionId, 'Say ok');
+
+    const end = await daemon.nextMessage(
+      'notification',
+      CHILD_NOTIFICATIONS.endTurn,
+      of(sessionId),
+    );
+    const { turnId } = end.params;
+    const start = await daemon.nextMessage(
+      'request',
+      START_TURN_METHOD,
+      (params) =>
+        of(sessionId)(params) &&
+        params['source'] === 'goal' &&
+        params['turnId'] === turnId,
+    );
+    await daemon.cancel(sessionId);
+
+    expect(turnId).toMatch(/^.{1,256}$/);
+    expect(start.params['source']).toBe('goal');
+    expect(end.params).toMatchObject({
+      source: 'goal',
+      reason: 'end_turn',
+      promptId: expect.stringMatching(/./),
+    });
+    expect(
+      start.sequence,
+      'turn start must arrive before turn end',
+    ).toBeLessThan(end.sequence);
+  },
+);
 
 conformance.childToDaemonNotification(
   CHILD_NOTIFICATIONS.lastUserPrompt,

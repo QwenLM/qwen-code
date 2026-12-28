@@ -8,9 +8,11 @@ import type {
   AgentSideConnection,
   ClientCapabilities,
 } from '@agentclientprotocol/sdk';
+import type { GoalTurnStart } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { START_TURN_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 import { GOAL_TURN_FENCE_TIMEOUT_META_KEY } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { notifyDaemon, requestDaemon } from '../child-protocol.js';
 
 const debugLogger = createDebugLogger('SESSION');
 // Default bridge fence is 11 s; wait 2 s past it before falling back.
@@ -42,13 +44,13 @@ export async function emitGoalStartTurn(
   formatError: (error: unknown) => string,
   clientCapabilities?: ClientCapabilities,
 ): Promise<void> {
-  const params = { sessionId, source: 'goal', turnId };
+  const params: GoalTurnStart = { sessionId, source: 'goal', turnId };
   const timeoutMs = goalStartTurnTimeoutMs(clientCapabilities);
   const timedOut = Symbol('goal-start-turn-timeout');
   let timer: NodeJS.Timeout | undefined;
   try {
     const result: unknown = await Promise.race([
-      client.extMethod(START_TURN_METHOD, params),
+      requestDaemon(client, START_TURN_METHOD, params),
       new Promise<typeof timedOut>((resolve) => {
         timer = setTimeout(() => resolve(timedOut), timeoutMs);
         timer.unref?.();
@@ -70,7 +72,7 @@ export async function emitGoalStartTurn(
   }
   // Legacy bridges reject the request form; the notification also keeps the Goal alive if the fence bound expires.
   try {
-    await client.extNotification(START_TURN_METHOD, params);
+    await notifyDaemon(client, START_TURN_METHOD, params);
   } catch (error) {
     debugLogger.debug(
       `Goal start-turn extNotification dropped: ${formatError(error)}`,

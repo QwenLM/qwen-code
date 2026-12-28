@@ -17,6 +17,7 @@ const program = String.raw`
   const { startTurn, endTurn, goalControl, requestedSessionId, reversed } =
     JSON.parse(process.argv[1]);
   let pendingEnd;
+  let pendingGoalEnd;
 
   function send(...messages) {
     const lines = messages.map((message) =>
@@ -33,12 +34,17 @@ const program = String.raw`
       send({ id, result: { sessionId: params._meta[requestedSessionId] } });
     } else if (method === goalControl) {
       const turn = { sessionId: params.sessionId, turnId: 'goal-turn', source: 'goal' };
-      const start = { method: startTurn, params: turn };
+      const start = { id: 'goal-admit', method: startTurn, params: turn };
       const end = {
         method: endTurn,
         params: { ...turn, reason: 'end_turn', promptId: 'goal-prompt' },
       };
-      send(...(reversed ? [end, start] : [start, end]), { id, result: {} });
+      if (reversed) {
+        send(end, start, { id, result: {} });
+      } else {
+        pendingGoalEnd = end;
+        send(start, { id, result: {} });
+      }
     } else if (method === 'session/prompt') {
       const turn = {
         sessionId: params.sessionId,
@@ -61,6 +67,9 @@ const program = String.raw`
     } else if (id === 'admit' && result?.accepted && pendingEnd) {
       send(pendingEnd);
       pendingEnd = undefined;
+    } else if (id === 'goal-admit' && result?.accepted && pendingGoalEnd) {
+      send(pendingGoalEnd);
+      pendingGoalEnd = undefined;
     }
   });
 `;

@@ -107,7 +107,7 @@ const TIMEOUT_MS = 120_000;
 
 const turnOrderCases = [
   `child -> daemon request ${START_TURN_METHOD}`,
-  `child -> daemon notification ${START_TURN_METHOD}`,
+  `child -> daemon request ${START_TURN_METHOD} (goal)`,
   `child -> daemon notification ${CHILD_NOTIFICATIONS.endTurn}`,
 ];
 
@@ -125,7 +125,7 @@ it.each([
         ),
         TURN_ORDER_FIXTURE: order,
       },
-      `^(?:${turnOrderCases.join('|')})$`,
+      `^(?:${turnOrderCases.map((title) => title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})$`,
     );
 
     for (const title of turnOrderCases) {

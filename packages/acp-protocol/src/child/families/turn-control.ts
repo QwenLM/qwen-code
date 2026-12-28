@@ -72,11 +72,12 @@ export interface TurnControlRequests {
 /** What the child asks of the daemon. */
 export interface TurnControlRequestsToDaemon {
   /**
-   * Asks to start a turn for a finished background task. The child keeps the
-   * task's result and asks again later when it is refused.
+   * Asks to start a turn for a finished background task, or to admit a Goal
+   * turn before its first model call. The child keeps the task's result and
+   * asks again later when it is refused; a Goal has the notification fallback.
    */
   [START_TURN_METHOD]: {
-    params: BackgroundTurnStartParams;
+    params: BackgroundTurnStartParams | GoalTurnStart;
     result: BackgroundTurnStartResult;
   };
   [PUBLISH_VIDEO_ARTIFACT_METHOD]: {

@@ -241,14 +241,20 @@ it('types exactly the methods listed as typed', () => {
   >().not.toEqualTypeOf<Notifications>();
 });
 
-it('keeps the two uses of start_turn apart', () => {
+it('keeps goal and background start_turn apart', () => {
   type StartTurn = typeof methods.START_TURN_METHOD;
   type Request = ParamsOf<ChildToDaemonRequests, StartTurn>;
   type Notification = ParamsOf<ChildToDaemonNotifications, StartTurn>;
-  expectTypeOf<Request['source']>().toEqualTypeOf<'background_notification'>();
+  type BackgroundRequest = Extract<
+    Request,
+    { source: 'background_notification' }
+  >;
+  expectTypeOf<Request['source']>().toEqualTypeOf<
+    'background_notification' | 'goal'
+  >();
   expectTypeOf<Notification['source']>().toEqualTypeOf<'goal'>();
-  expectTypeOf<Request>().not.toExtend<Notification>();
-  expectTypeOf<Notification>().not.toExtend<Request>();
+  expectTypeOf<BackgroundRequest>().not.toExtend<Notification>();
+  expectTypeOf<Notification>().not.toExtend<BackgroundRequest>();
   expectTypeOf<ResultOf<ChildToDaemonRequests, StartTurn>>().toEqualTypeOf<{
     accepted: boolean;
   }>();
