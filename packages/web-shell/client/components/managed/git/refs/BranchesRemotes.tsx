@@ -20,6 +20,7 @@ import {
   AlertDialogFooter,
 } from '@/components/ui/alert-dialog';
 import { sanitizeControlChars } from '@/components/messages/toolFormatting';
+import { useI18n } from '@/i18n';
 
 export type Locator =
   | { sessionId: string }
@@ -89,6 +90,7 @@ function Panel({
   switchDisabled,
   unavailable,
 }: Props) {
+  const { t } = useI18n();
   const [retry, setRetry] = useState<Exclude<Request, { operation: 'refs' }>>();
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [busy, setBusy] = useState(true);
@@ -102,6 +104,21 @@ function Panel({
   const pending = useRef<AbortController | null>(null);
   const refresh = useRef<HTMLButtonElement>(null);
   const confirmed = useRef(false);
+
+  const focusRefreshIfUnclaimed = () => {
+    const button = refresh.current;
+    if (!button || !button.isConnected || button.closest('[hidden]')) return;
+    const root = button.getRootNode();
+    const active =
+      root instanceof Document || root instanceof ShadowRoot
+        ? root.activeElement
+        : null;
+    if (
+      isFocusUnclaimed(root) ||
+      (active !== null && active === button.closest('[role="dialog"]'))
+    )
+      button.focus();
+  };
 
   async function load(change?: Change) {
     if (pending.current) return;
@@ -244,7 +261,7 @@ function Panel({
               disabled={disabled}
               aria-label={
                 change.operation === 'switchBranch'
-                  ? `Switch to ${change.name}`
+                  ? `${t('managed.gitRefs.switchTo')} ${change.name}`
                   : undefined
               }
             >
@@ -261,27 +278,13 @@ function Panel({
           onCloseAutoFocus={(event) => {
             if (!currentOperations.current.includes(change.operation)) {
               event.preventDefault();
-              const button = refresh.current;
-              if (
-                button &&
-                button.isConnected &&
-                !button.closest('[hidden]') &&
-                isFocusUnclaimed(button.getRootNode())
-              )
-                button.focus();
+              focusRefreshIfUnclaimed();
             }
             if (confirmed.current) {
               confirmed.current = false;
               if (currentOperations.current.includes(change.operation)) {
                 event.preventDefault();
-                const button = refresh.current;
-                if (
-                  button &&
-                  button.isConnected &&
-                  !button.closest('[hidden]') &&
-                  isFocusUnclaimed(button.getRootNode())
-                )
-                  button.focus();
+                focusRefreshIfUnclaimed();
               }
             }
           }}
@@ -292,7 +295,7 @@ function Panel({
             {'url' in change && ` → ${sanitizeControlChars(change.url)}`}
           </AlertDialogDescription>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{t('managed.gitCancel')}</AlertDialogCancel>
             <AlertDialogAction
               disabled={disabled || busy}
               onClick={() => {
@@ -300,7 +303,7 @@ function Panel({
                 void load(change);
               }}
             >
-              Confirm
+              {t('managed.gitConfirm')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -309,12 +312,12 @@ function Panel({
   }
   return (
     <section
-      aria-label="Branches and remotes"
+      aria-label={t('managed.gitRefs')}
       aria-busy={busy}
       className="grid min-w-0 gap-3 text-sm text-foreground"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-medium">Branches</h3>
+        <h3 className="font-medium">{t('managed.gitRefs.branches')}</h3>
         <Button
           type="button"
           variant="outline"
@@ -322,15 +325,11 @@ function Panel({
           aria-disabled={busy}
           onClick={() => void load()}
         >
-          Refresh
+          {t('common.refresh')}
         </Button>
       </div>
-      {busy && <p role="status">Updating…</p>}
-      {failed && (
-        <p role="alert">
-          Could not verify repository state. Refresh before continuing.
-        </p>
-      )}
+      {busy && <p role="status">{t('managed.gitRefs.updating')}</p>}
+      {failed && <p role="alert">{t('managed.gitRefs.verifyFailed')}</p>}
       {failed && retry && gitOperations.includes(retry.operation) && (
         <Button
           onClick={() => {
@@ -338,14 +337,12 @@ function Panel({
             void load(retry);
           }}
         >
-          Retry request
+          {t('managed.gitRetry')}
         </Button>
       )}
       {snapshot && !unavailable && (
         <fieldset disabled={busy || !writable} className="grid min-w-0 gap-3">
-          {!writable && (
-            <p>Branch changes unavailable without an attached HEAD.</p>
-          )}
+          {!writable && <p>{t('managed.gitRefs.noAttachedHead')}</p>}
           {snapshot.branches.map((b) => (
             <div
               key={b.name}
@@ -358,16 +355,16 @@ function Panel({
                 </span>
                 <p className="tabular-nums text-muted-foreground">
                   {b.upstream
-                    ? `${sanitizeControlChars(b.upstream)} · Ahead ${b.ahead ?? '—'} · Behind ${b.behind ?? '—'}`
-                    : 'No upstream'}
+                    ? `${sanitizeControlChars(b.upstream)} · ${t('managed.gitRefs.ahead')} ${b.ahead ?? '—'} · ${t('managed.gitRefs.behind')} ${b.behind ?? '—'}`
+                    : t('managed.gitRefs.noUpstream')}
                 </p>
               </div>
               {b.current
-                ? 'Current'
+                ? t('managed.gitRefs.current')
                 : b.occupied
-                  ? 'In use'
+                  ? t('managed.gitRefs.inUse')
                   : confirmChange(
-                      'Switch',
+                      t('managed.gitRefs.switch'),
                       { operation: 'switchBranch', name: b.name },
                       switchDisabled || 'sessionId' in locator,
                     )}
@@ -376,20 +373,22 @@ function Panel({
           {gitOperations.includes('createBranch') && (
             <div className="flex flex-wrap gap-2">
               <Input
-                aria-label="New branch"
-                placeholder="Branch name"
+                aria-label={t('managed.gitRefs.newBranchAria')}
+                placeholder={t('managed.gitRefs.branchNamePlaceholder')}
                 className="flex-auto basis-40"
                 value={branch}
                 onChange={(e) => setBranch(e.target.value)}
               />
-              {confirmChange('Create branch', {
+              {confirmChange(t('managed.gitRefs.createBranch'), {
                 operation: 'createBranch',
                 name: branch,
               })}
             </div>
           )}
-          <h3 className="border-t pt-3 font-medium">Remotes</h3>
-          {!snapshot.remotes.length && <p>No remotes</p>}
+          <h3 className="border-t pt-3 font-medium">
+            {t('managed.gitRefs.remotes')}
+          </h3>
+          {!snapshot.remotes.length && <p>{t('managed.gitRefs.noRemotes')}</p>}
           {snapshot.remotes.map((r) => (
             <div
               key={r.name}
@@ -398,10 +397,12 @@ function Panel({
               <div className="min-w-0 break-all">
                 <strong>{sanitizeControlChars(r.name)}</strong>
                 <p className="text-muted-foreground">
-                  {r.url ? sanitizeControlChars(r.url) : 'URL hidden'}
+                  {r.url
+                    ? sanitizeControlChars(r.url)
+                    : t('managed.gitRefs.urlHidden')}
                 </p>
               </div>
-              {confirmChange('Remove remote', {
+              {confirmChange(t('managed.gitRefs.removeRemote'), {
                 operation: 'removeRemote',
                 name: r.name,
               })}
@@ -411,19 +412,21 @@ function Panel({
             gitOperations.includes('setRemote')) && (
             <>
               <Input
-                aria-label="Remote name"
-                placeholder="New or existing remote name"
+                aria-label={t('managed.gitRefs.remoteName')}
+                placeholder={t('managed.gitRefs.remoteNamePlaceholder')}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />
               <Input
-                aria-label="GitHub URL"
+                aria-label={t('managed.gitRefs.githubUrl')}
                 placeholder="https://github.com/owner/repo"
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
               />
               {confirmChange(
-                existing ? 'Update remote' : 'Add remote',
+                existing
+                  ? t('managed.gitRefs.updateRemote')
+                  : t('managed.gitRefs.addRemote'),
                 { operation: existing ? 'setRemote' : 'addRemote', name, url },
                 !/^https:\/\/github\.com\/(?![^/]*--)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/.test(
                   url,

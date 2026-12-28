@@ -15,6 +15,7 @@ import {
   type Result,
   type Locator,
 } from './CommitChanges';
+import { I18nProvider, type WebShellLanguage } from '@/i18n';
 
 const data = {
   v: 1 as const,
@@ -46,14 +47,17 @@ afterEach(() => {
 async function render(
   locator: Locator = session,
   gitOperations = ['preview', 'stage', 'unstage', 'commit'],
+  language: WebShellLanguage = 'en',
 ) {
   await act(async () =>
     root.render(
-      <CommitChanges
-        gitOperations={gitOperations}
-        call={call}
-        locator={locator}
-      />,
+      <I18nProvider language={language}>
+        <CommitChanges
+          gitOperations={gitOperations}
+          call={call}
+          locator={locator}
+        />
+      </I18nProvider>,
     ),
   );
 }
@@ -277,6 +281,24 @@ it('does not offer deterministic 409 retries and recovers through Refresh', asyn
   expect(container.querySelector('[role=alert]')).not.toBeNull();
   await click(button('Refresh'));
   expect(button('Stage')).toBeDefined();
+});
+
+it('renders zh-CN labels, actions and commit form strings', async () => {
+  await render(session, undefined, 'zh-CN');
+  const section = container.querySelector('section');
+  expect(section?.getAttribute('aria-label')).toBe('暂存与提交面板');
+  for (const text of [
+    '变更',
+    '暂存',
+    '提交暂存变更',
+    '作者与提交者姓名',
+    '我确认全部暂存变更',
+  ]) {
+    expect(section?.textContent).toContain(text);
+  }
+  expect(
+    container.querySelector('button[aria-label="暂存 mixed"]'),
+  ).not.toBeNull();
 });
 
 it('preserves an uncertain write retry when a manual Refresh fails with 409', async () => {

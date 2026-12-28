@@ -484,6 +484,130 @@ describe('Managed workspace Git', () => {
       expect(document.activeElement?.textContent).toBe('Changes'),
     );
   });
+  it('does not re-expose a stale Index panel when status fails after detached HEAD', async () => {
+    let currentStatus = { ...status };
+    let failStatus = false;
+    let statusCalls = 0;
+    fetch.mockImplementation(async (_, init) => {
+      const operation = JSON.parse(String(init?.body)).operation;
+      if (operation === 'status') {
+        statusCalls++;
+        if (failStatus) throw new Error('status down');
+        return response({ operation, data: currentStatus });
+      }
+      if (operation === 'diff') return response({ operation, data: diff });
+      if (operation === 'preview')
+        return Response.json({
+          operation,
+          data: {
+            v: 1,
+            head: 'a'.repeat(40),
+            target: 't',
+            previewId: 'p',
+            files: [{ path: 'a', version: 'v', staged: false, unstaged: true }],
+            stagedPatch: '',
+          },
+        });
+      return Response.json({
+        operation,
+        data: {
+          v: 1,
+          head: 'a'.repeat(40),
+          target: 't',
+          refsVersion: 'r',
+          branches: [],
+          remotes: [],
+        },
+      });
+    });
+    await render(workspace, ['preview', 'stage', 'refs']);
+    await click('Stage and commit');
+    await vi.waitFor(() => expect(button('Stage a')).toBeDefined());
+    currentStatus = { ...status, detached: true };
+    await act(async () => {
+      Array.from(
+        portal.querySelectorAll<HTMLButtonElement>(
+          'section[aria-label="Commit changes"] button',
+        ),
+      )
+        .find((b) => b.textContent === 'Refresh')!
+        .click();
+    });
+    await vi.waitFor(() => expect(button('Stage and commit')).toBeUndefined());
+    await click('Branches and remotes');
+    const before = statusCalls;
+    failStatus = true;
+    await act(async () => {
+      Array.from(
+        portal.querySelectorAll<HTMLButtonElement>(
+          'section[aria-label="Branches and remotes"] button',
+        ),
+      )
+        .find((b) => b.textContent === 'Refresh')!
+        .click();
+    });
+    await vi.waitFor(() => expect(statusCalls).toBeGreaterThan(before));
+    await vi.waitFor(() =>
+      expect(button('Branches and remotes')).toBeDefined(),
+    );
+    expect(button('Stage and commit')).toBeUndefined();
+    failStatus = false;
+    currentStatus = { ...status };
+    await act(async () => {
+      Array.from(
+        portal.querySelectorAll<HTMLButtonElement>(
+          'section[aria-label="Branches and remotes"] button',
+        ),
+      )
+        .find((b) => b.textContent === 'Refresh')!
+        .click();
+    });
+    await vi.waitFor(() => expect(button('Stage and commit')).toBeDefined());
+  });
+
+  it('restores Refresh focus after a fast confirm when activeElement is the dialog container', async () => {
+    fetch.mockImplementation(async (_, init) => {
+      const body = JSON.parse(String(init?.body));
+      const operation = body.operation;
+      if (operation === 'status') return response({ operation, data: status });
+      if (operation === 'diff') return response({ operation, data: diff });
+      if (operation === 'refs')
+        return Response.json({
+          operation,
+          data: {
+            v: 1,
+            head: 'a'.repeat(40),
+            target: 't',
+            refsVersion: 'r',
+            branches: [
+              {
+                name: 'main',
+                oid: 'a'.repeat(40),
+                current: true,
+                occupied: false,
+              },
+            ],
+            remotes: [{ name: 'origin' }],
+          },
+        });
+      return Response.json({ operation, data: { v: 1, head: 'a'.repeat(40) } });
+    });
+    await render(workspace, ['refs', 'removeRemote']);
+    await click('Branches and remotes');
+    await click('Remove remote');
+    await act(async () => {
+      Array.from(portal.querySelectorAll<HTMLButtonElement>('button'))
+        .find((b) => b.textContent === 'Confirm')!
+        .click();
+      await Promise.resolve();
+      portal.querySelector<HTMLElement>('[role="dialog"]')!.focus();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    await vi.waitFor(() =>
+      expect(document.activeElement?.textContent).toBe('Refresh'),
+    );
+  });
+
   it('revokes only the refs panel on refs 403 and preserves an index retry', async () => {
     fetch.mockImplementation(async (_, init) => {
       const operation = JSON.parse(String(init?.body)).operation;

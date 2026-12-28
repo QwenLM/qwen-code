@@ -235,8 +235,18 @@ function Repository({
   }>();
   const [statusRetry, setStatusRetry] = useState(0);
   const [statusLoading, setStatusLoading] = useState(false);
+  const lastDetachedRef = useRef<
+    { read: ReadGit; detached: boolean } | undefined
+  >(undefined);
   const canIndex =
-    indexGranted && !(snapshot?.read === read && snapshot.status?.detached);
+    indexGranted &&
+    !(snapshot?.read === read && snapshot.status?.detached) &&
+    !(
+      snapshot?.read === read &&
+      !snapshot.status &&
+      lastDetachedRef.current?.read === read &&
+      lastDetachedRef.current.detached
+    );
   const canRefs = refsAllowed.includes('refs');
   const activePanel =
     (panel === 'changes' && !inspect) ||
@@ -310,6 +320,10 @@ function Repository({
         if (result.operation !== 'status') {
           setSnapshot({ read });
         } else {
+          lastDetachedRef.current = {
+            read,
+            detached: result.data.detached,
+          };
           setSnapshot({ read, revision: statusRetry, status: result.data });
         }
       })

@@ -9,6 +9,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BranchesRemotes, type Request, type Result } from './BranchesRemotes';
+import { I18nProvider, type WebShellLanguage } from '@/i18n';
 
 const locator = { workspaceId: 'workspace', cwdRelative: 'repo' };
 const head = 'a'.repeat(40);
@@ -90,14 +91,17 @@ const render = async (
     'setRemote',
     'removeRemote',
   ],
+  language: WebShellLanguage = 'en',
 ) =>
   act(async () =>
     root.render(
-      <BranchesRemotes
-        gitOperations={gitOperations}
-        locator={target}
-        call={call}
-      />,
+      <I18nProvider language={language}>
+        <BranchesRemotes
+          gitOperations={gitOperations}
+          locator={target}
+          call={call}
+        />
+      </I18nProvider>,
     ),
   );
 it('shows known and unknown counters and guards writes with the current locator and snapshot', async () => {
@@ -175,18 +179,20 @@ it('aborts and discards stale reads on target change and blocks session switches
   await render();
   await act(async () =>
     root.render(
-      <BranchesRemotes
-        gitOperations={[
-          'refs',
-          'createBranch',
-          'switchBranch',
-          'addRemote',
-          'setRemote',
-          'removeRemote',
-        ]}
-        locator={{ sessionId: 's' }}
-        call={call}
-      />,
+      <I18nProvider language="en">
+        <BranchesRemotes
+          gitOperations={[
+            'refs',
+            'createBranch',
+            'switchBranch',
+            'addRemote',
+            'setRemote',
+            'removeRemote',
+          ]}
+          locator={{ sessionId: 's' }}
+          call={call}
+        />
+      </I18nProvider>,
     ),
   );
   expect(call.mock.calls[0][1].aborted).toBe(true);
@@ -299,8 +305,8 @@ it('sanitizes branch and confirmation text and suppresses deterministic retries'
       branches: [
         {
           ...data.branches[0],
-          name: 'feat/\u202eevil',
-          upstream: 'origin/\u202eup',
+          name: 'feat/\u202e\u200e\u061cevil',
+          upstream: 'origin/\u202e\u200fup',
         },
         data.branches[1],
       ],
@@ -308,6 +314,12 @@ it('sanitizes branch and confirmation text and suppresses deterministic retries'
   });
   await render(locator, ['refs', 'createBranch']);
   expect(container.textContent).not.toContain('\u202e');
+  expect(container.textContent).not.toContain('\u200e');
+  expect(container.textContent).not.toContain('\u200f');
+  expect(container.textContent).not.toContain('\u061c');
+  expect(container.textContent).toContain('\\u200e');
+  expect(container.textContent).toContain('\\u200f');
+  expect(container.textContent).toContain('\\u061c');
   expect(container.textContent).toContain('\\u202e');
   await fill('New branch', 'topic');
   await click('Create branch');
@@ -334,6 +346,20 @@ it('keeps branch form state when an unrelated switch grant is removed', async ()
       ?.value,
   ).toBe('keep-me');
   expect(call.mock.calls).toHaveLength(calls);
+});
+
+it('renders zh-CN labels, controls and accessible names in the refs panel', async () => {
+  await render(locator, undefined, 'zh-CN');
+  const section = container.querySelector('section');
+  expect(section?.getAttribute('aria-label')).toBe('分支与远端');
+  for (const label of ['分支', '远端', '创建分支', '移除远端', '刷新']) {
+    expect(section?.textContent).toContain(label);
+  }
+  expect(container.querySelector('[aria-label="新分支"]')).not.toBeNull();
+  const createButton = Array.from(container.querySelectorAll('button')).find(
+    (b) => b.textContent === '创建分支',
+  );
+  await act(async () => createButton!.click());
 });
 
 function buttonIfPresent(text: string) {

@@ -11,6 +11,7 @@ import { sanitizeControlChars } from '../../../messages/toolFormatting';
 import { Button } from '../../../ui/button';
 import { Input } from '../../../ui/input';
 import { Textarea } from '../../../ui/textarea';
+import { useI18n } from '@/i18n';
 
 export type Locator =
   | { sessionId: string }
@@ -63,6 +64,7 @@ export function CommitChanges(props: Props) {
 }
 
 function Checkout({ locator, call, gitOperations, unavailable }: Props) {
+  const { t } = useI18n();
   const [retry, setRetry] =
     useState<Exclude<Request, { operation: 'preview' }>>();
   const [preview, setPreview] = useState<Preview>();
@@ -174,12 +176,15 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
     preview?.files.some((file) => file.staged) && !!preview.stagedPatch.trim();
   return (
     <section
-      aria-label="Commit changes"
+      aria-label={t('managed.gitIndex.commitAria')}
       aria-busy={busy}
       className="flex min-w-0 flex-col gap-3 text-sm"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <strong>Changes {preview && `· ${preview.files.length}`}</strong>
+        <strong>
+          {t('managed.gitIndex.changes')}{' '}
+          {preview && `· ${preview.files.length}`}
+        </strong>
         <Button
           type="button"
           variant="outline"
@@ -187,15 +192,11 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
           aria-disabled={busy}
           onClick={() => void load()}
         >
-          Refresh
+          {t('common.refresh')}
         </Button>
       </div>
-      {busy && <span role="status">Updating changes…</span>}
-      {failed && (
-        <span role="alert">
-          Could not verify changes. Refresh to check the current state.
-        </span>
-      )}
+      {busy && <span role="status">{t('managed.gitIndex.updating')}</span>}
+      {failed && <span role="alert">{t('managed.gitIndex.verifyFailed')}</span>}
       {failed && retry && gitOperations.includes(retry.operation) && (
         <Button
           onClick={() => {
@@ -203,12 +204,12 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
             void load(retry);
           }}
         >
-          Retry request
+          {t('managed.gitRetry')}
         </Button>
       )}
       {preview && !unavailable && (
         <>
-          {!preview.files.length && <p>No changes.</p>}
+          {!preview.files.length && <p>{t('managed.gitIndex.empty')}</p>}
           {preview.files.map(({ path, version, staged, unstaged }) => (
             <div key={path} className="flex flex-wrap items-center gap-2">
               <bdi className="min-w-0 flex-1 basis-40 whitespace-pre-wrap break-all">
@@ -222,13 +223,15 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
                       type="button"
                       key={operation}
                       variant="outline"
-                      aria-label={`${operation === 'stage' ? 'Stage' : 'Unstage'} ${escapeLiteralPath(path)}`}
+                      aria-label={`${operation === 'stage' ? t('managed.gitIndex.stage') : t('managed.gitIndex.unstage')} ${escapeLiteralPath(path)}`}
                       onClick={() => {
                         refresh.current?.focus();
                         void load({ operation, files: [{ path, version }] });
                       }}
                     >
-                      {operation === 'stage' ? 'Stage' : 'Unstage'}
+                      {operation === 'stage'
+                        ? t('managed.gitIndex.stage')
+                        : t('managed.gitIndex.unstage')}
                     </Button>
                   ),
               )}
@@ -238,10 +241,11 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
             preview.files.some((file) => file.staged) && (
               <>
                 <strong>
-                  All staged changes · {preview.head.slice(0, 12)}
+                  {t('managed.gitIndex.allStaged')} ·{' '}
+                  {preview.head.slice(0, 12)}
                 </strong>
                 {!canCommit ? (
-                  <p>Commit unavailable: complete text preview required.</p>
+                  <p>{t('managed.gitIndex.previewRequired')}</p>
                 ) : (
                   <>
                     <pre
@@ -251,7 +255,7 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
                       {sanitizeControlChars(preview.stagedPatch)}
                     </pre>
                     <label>
-                      Author and committer name
+                      {t('managed.gitIndex.authorName')}
                       <Input
                         value={name}
                         maxLength={128}
@@ -265,7 +269,7 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
                       />
                     </label>
                     <label>
-                      Email for this commit
+                      {t('managed.gitIndex.email')}
                       <Input
                         type="email"
                         value={email}
@@ -280,7 +284,7 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
                       />
                     </label>
                     <label>
-                      Commit message
+                      {t('managed.gitIndex.message')}
                       <Textarea
                         value={message}
                         maxLength={8192}
@@ -296,7 +300,7 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
                         checked={confirmed}
                         onChange={(event) => setConfirmed(event.target.checked)}
                       />{' '}
-                      I confirm all staged changes and this one-time identity.
+                      {t('managed.gitIndex.confirm')}
                     </label>
                     <Button
                       type="button"
@@ -325,7 +329,7 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
                         });
                       }}
                     >
-                      Commit staged changes
+                      {t('managed.gitIndex.commitButton')}
                     </Button>
                   </>
                 )}
