@@ -20,9 +20,11 @@ const statusReload = vi.fn(async () => undefined);
 const summaryFixture = makeDaemonStatusReport({ detail: 'summary' });
 const fullFixture = makeDaemonStatusReport({ detail: 'full' });
 
+let baseUrl = 'http://localhost:4170';
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => ({
-    baseUrl: 'http://localhost:4170',
+    baseUrl,
+    token: 'wiring-test-token',
     status: 'connected',
   }),
   useWorkspaceActions: () => ({
@@ -136,7 +138,7 @@ function makeOpsStatus(): ManagedLocalOpsStatusResponse {
 }
 
 const createFetchMock = () =>
-  vi.fn(async (input: RequestInfo | URL) => {
+  vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith('/managed/local/ops/status')) {
       return new Response(JSON.stringify(makeOpsStatus()), {
@@ -156,6 +158,7 @@ describe('DaemonStatusDialog managed-local ops wiring', () => {
   let fetchMock: ReturnType<typeof createFetchMock>;
 
   beforeEach(() => {
+    baseUrl = 'http://localhost:4170';
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -195,6 +198,174 @@ describe('DaemonStatusDialog managed-local ops wiring', () => {
       );
     });
   };
+
+  const auditToggle = () =>
+    Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Access log',
+    );
+  const click = async (button: HTMLElement) =>
+    act(async () => {
+      button.click();
+    });
+
+  it.each([false, true])(
+    'loads access records on demand from the active daemon (managed: %s)',
+    async (managed) => {
+      await renderDialog(managed);
+      expect(
+        fetchMock.mock.calls.some(([url]) =>
+          String(url).endsWith('/daemon/audit'),
+        ),
+      ).toBe(false);
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 403 }));
+      await click(auditToggle()!);
+      const [url, init] = fetchMock.mock.calls.at(-1)!;
+      expect(String(url)).toBe(`${baseUrl}/daemon/audit`);
+      expect(new Headers(init?.headers).get('Authorization')).toBe(
+        'Bearer wiring-test-token',
+      );
+      expect(container.textContent).toContain('do not have permission');
+      const refresh = Array.from(
+        auditToggle()!.closest('section')!.querySelectorAll('button'),
+      ).find((b) => b.textContent === 'Refresh')!;
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 500 }));
+      await click(refresh);
+      expect(container.textContent).toContain('Could not load the access log');
+      fetchMock.mockResolvedValueOnce(
+        Response.json({ records: [], droppedRecords: 0 }),
+      );
+      await click(refresh);
+      expect(container.textContent).toContain('No results');
+    },
+  );
+
+  it('summarizes requests without WS closes and includes active-only IPs and alerts', async () => {
+    await renderDialog(false);
+    const timestamp = '2026-12-15T00:00:00Z';
+    const sourceIp = '192.0.2.3';
+    const connection = {
+      sourceIp,
+      remote: true,
+      startedAt: timestamp,
+      transport: 'sse',
+    };
+    const record = {
+      sourceIp,
+      timestamp,
+      method: 'GET',
+      route: '/acp',
+      transport: 'websocket',
+      remote: true,
+      durationMs: 1,
+    };
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        droppedRecords: 0,
+        active: [
+          connection,
+          { ...connection, transport: 'websocket' },
+          { ...connection, sourceIp: '127.0.0.1', remote: false },
+        ],
+        alerts: [{ kind: 'auth_failures', sourceIp, timestamp }],
+        records: [
+          { ...record, outcome: 'closed', timestamp: '2026-12-16T00:00:00Z' },
+          { ...record, outcome: 'closed', sourceIp: '192.0.2.4' },
+          { ...record, outcome: 'rejected', auth: 'rejected' },
+          { ...record, outcome: 'opened', timestamp: '2026-12-14T00:00:00Z' },
+        ],
+      }),
+    );
+    await click(auditToggle()!);
+    const panel = auditToggle()!.closest('section')!;
+    expect(panel.textContent).toContain('5+ auth failures in 60 seconds');
+    expect(panel.textContent).toContain(
+      'Remote IPs online: 1 · SSE: 2 · WS: 1',
+    );
+    const rows = Array.from(panel.querySelectorAll('tbody tr'), (row) =>
+      Array.from(row.children, (cell) => cell.textContent),
+    );
+    expect(rows).toEqual([
+      [
+        sourceIp,
+        '1',
+        '1',
+        new Date('2026-12-14T00:00:00Z').toLocaleString('en'),
+        new Date('2026-12-16T00:00:00Z').toLocaleString('en'),
+        '2',
+        '1',
+      ],
+      ['127.0.0.1', '1', '0', '—', '—', '0', '0'],
+      [
+        '192.0.2.4',
+        '0',
+        '0',
+        new Date(timestamp).toLocaleString('en'),
+        new Date(timestamp).toLocaleString('en'),
+        '0',
+        '0',
+      ],
+    ]);
+  });
+
+  it('pages and filters the snapshot locally, clearing it on daemon changes', async () => {
+    await renderDialog(false);
+    const records = Array.from({ length: 11 }, (_, i) => ({
+      timestamp: '2026-12-15T00:00:00Z',
+      sourceIp: `192.0.2.${i}`,
+      method: 'GET',
+      route: `/route-${i}`,
+      status: 403,
+      auth: i === 1 ? 'rejected' : 'accepted',
+      transport: 'http',
+      outcome: 'complete',
+      durationMs: 2,
+      remote: i !== 0,
+    }));
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ records, droppedRecords: 3 }),
+    );
+    await click(auditToggle()!);
+    const panel = auditToggle()!.closest('section')!;
+    expect(panel.textContent).toContain('Dropped records: 3');
+    expect(panel.textContent).not.toContain('/route-10');
+    await click(
+      Array.from(panel.querySelectorAll('button')).find(
+        (b) => b.textContent === 'Next page',
+      )!,
+    );
+    expect(panel.textContent).toContain('/route-10');
+    const [remote, rejected] =
+      panel.querySelectorAll<HTMLElement>('[role="checkbox"]');
+    await click(remote!);
+    expect(panel.textContent).not.toContain('/route-0');
+    expect(panel.querySelectorAll('li')).toHaveLength(10);
+    await click(rejected!);
+    expect(panel.querySelectorAll('li')).toHaveLength(1);
+    expect(panel.textContent).toContain('/route-1');
+    const input = panel.querySelector('input[type="search"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, '192.0.2.10');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(panel.textContent).toContain('No results');
+    await click(rejected!);
+    expect(panel.textContent).toContain('/route-10');
+    expect(
+      fetchMock.mock.calls.filter(([url]) =>
+        String(url).endsWith('/daemon/audit'),
+      ),
+    ).toHaveLength(1);
+    baseUrl = 'http://127.0.0.1:4180';
+    await renderDialog(false);
+    expect(auditToggle()!.getAttribute('aria-expanded')).toBe('false');
+    expect(container.textContent).not.toContain('/route-10');
+    baseUrl = 'https://external.example';
+    await renderDialog(false);
+    expect(auditToggle()).toBeUndefined();
+  });
 
   const statusCalls = () =>
     fetchMock.mock.calls.filter(([input]) =>

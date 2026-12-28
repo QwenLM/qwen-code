@@ -7,6 +7,7 @@
 import { request as httpRequest } from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
+import type { WsAudit } from './server/ws-audit.js';
 import express from 'express';
 import type { Application, ErrorRequestHandler } from 'express';
 import { isLoopbackAddress } from './loopback-binds.js';
@@ -140,6 +141,7 @@ function forwardManagedWebSocketUpgrade(
   head: Buffer,
   tracked: Set<Duplex>,
   upstreamPath: string | undefined,
+  audit?: WsAudit,
 ): void {
   // Track both ends (including the in-flight upgrade) so gateway shutdown can
   // destroy them; closeAllConnections() does not reach upgraded sockets.
@@ -178,6 +180,10 @@ function forwardManagedWebSocketUpgrade(
       if (typeof value === 'string') lines.push(`${name}: ${value}`);
     }
     socket.write(lines.join('\r\n') + '\r\n\r\n');
+    if (audit) {
+      audit.auth = 'managed-ticket';
+      audit.opened();
+    }
     if (upstreamHead.length > 0) socket.write(upstreamHead);
     if (head.length > 0) upstreamSocket.write(head);
     upstreamSocket.on('error', () => socket.destroy());
@@ -192,6 +198,11 @@ function forwardManagedWebSocketUpgrade(
     upstreamSocket.once('close', () => socket.destroy());
   });
   upstream.on('response', (res) => {
+    if (audit) {
+      if (res.statusCode === 401 || res.statusCode === 403)
+        audit.auth = 'rejected';
+      audit.reject(res.statusCode ?? 502);
+    }
     socket.write(
       `HTTP/1.1 ${res.statusCode ?? 502} ${res.statusMessage ?? ''}\r\n` +
         'Connection: close\r\n\r\n',
@@ -199,7 +210,10 @@ function forwardManagedWebSocketUpgrade(
     res.destroy();
     socket.destroy();
   });
-  upstream.on('error', () => socket.destroy());
+  upstream.on('error', () => {
+    audit?.error();
+    socket.destroy();
+  });
   socket.on('error', () => upstream.destroy());
   // Shutdown destroys the tracked browser socket, which emits 'close' (not
   // 'error'); tear down the in-flight upstream request too, or it survives
@@ -214,8 +228,17 @@ export function forwardManagedTerminalUpgrade(
   socket: Duplex,
   head: Buffer,
   tracked: Set<Duplex>,
+  audit?: WsAudit,
 ): void {
-  forwardManagedWebSocketUpgrade(java, req, socket, head, tracked, req.url);
+  forwardManagedWebSocketUpgrade(
+    java,
+    req,
+    socket,
+    head,
+    tracked,
+    req.url,
+    audit,
+  );
 }
 
 export function forwardManagedAcpUpgrade(
@@ -224,8 +247,17 @@ export function forwardManagedAcpUpgrade(
   socket: Duplex,
   head: Buffer,
   tracked: Set<Duplex>,
+  audit?: WsAudit,
 ): void {
-  forwardManagedWebSocketUpgrade(java, req, socket, head, tracked, '/acp');
+  forwardManagedWebSocketUpgrade(
+    java,
+    req,
+    socket,
+    head,
+    tracked,
+    '/acp',
+    audit,
+  );
 }
 
 const RESPONSE_HEADERS = [

@@ -126,9 +126,11 @@ const MockInnerSessionContext = createContext<{
   status: 'connected' | 'disconnected';
 }>({ sessionId: undefined, status: 'disconnected' });
 
+let baseUrl = 'https://external.example';
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: () => mocks.outerConnection,
   useWorkspace: () => ({
+    baseUrl,
     capabilities: mocks.outerConnection.capabilities,
     client: mockClient,
   }),
@@ -292,6 +294,7 @@ describe('EventInboxPanel', () => {
 
   beforeEach(() => {
     window.localStorage.clear();
+    baseUrl = 'https://external.example';
     mocks.scopedSessions = [];
     mocks.otherSessions = [];
     mocks.standaloneSessions = [];
@@ -400,6 +403,43 @@ describe('EventInboxPanel', () => {
       expect(screen.getByTestId('event-inbox-card')).toBeTruthy();
     },
   );
+
+  it('loads only local alerts outside the inbox and hides unavailable snapshots', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(
+      Response.json({
+        alerts: [
+          {
+            kind: 'new_remote',
+            sourceIp: '192.0.2.42',
+            timestamp: '2026-12-15T00:00:00Z',
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const view = () => (
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>
+    );
+    const { rerender } = render(view());
+    expect(fetch).not.toHaveBeenCalled();
+    baseUrl = 'http://localhost:4170';
+    rerender(view());
+    expect(await screen.findByText('192.0.2.42')).toBeTruthy();
+    expect(screen.queryByTestId('event-inbox-card')).toBeNull();
+    expect(JSON.stringify(window.localStorage)).not.toContain('192.0.2.42');
+    for (const status of [403, 503]) {
+      fetch.mockResolvedValueOnce(new Response(null, { status }));
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('event-inbox-refresh'));
+      });
+      expect(screen.queryByText('192.0.2.42')).toBeNull();
+    }
+    expect(fetch.mock.calls.map(([url]) => String(url))).toEqual(
+      Array(3).fill(`${baseUrl}/daemon/audit?alerts=1`),
+    );
+  });
 
   it('refuses a newly queued session after the archive confirmation opens', async () => {
     mocks.scopedSessions = [makeSession({ hasTurnError: true })];
@@ -1314,9 +1354,7 @@ describe('EventInboxPanel', () => {
     let clearedDuringRequest = false;
     mocks.archiveSessionsData.mockImplementationOnce(async () => {
       mocks.outerConnection.sessionId = undefined;
-      await act(async () => {
-        rerender(ui());
-      });
+      rerender(ui());
       clearedDuringRequest = true;
       return {
         archived: ['live-current'],

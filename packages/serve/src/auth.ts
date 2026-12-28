@@ -12,6 +12,7 @@ import {
 } from './local-control/credentials.js';
 import { listenerIdentityOf } from './local-control/listener-identity.js';
 import { ACCESS_LOG_REJECT_LOCAL } from './server/access-log.js';
+import { markAccessAuditAuth } from './server/access-audit.js';
 import {
   isCookieCsrfRequestAllowed,
   setRequestOAuthSession,
@@ -602,6 +603,7 @@ export function bearerAuth(
     // `local-control/credentials.ts` for the scoping table.
     const listener = listenerIdentityOf(req);
     if (credentials.isOpen(listener)) {
+      markAccessAuditAuth(res, 'open-loopback');
       next();
       return;
     }
@@ -615,6 +617,7 @@ export function bearerAuth(
         credentials.recordAuthRejection?.(listener);
       }
     };
+    markAccessAuditAuth(res, 'rejected');
     const header = req.headers.authorization;
     if (!header) {
       const browserSession = credentials.verifyBrowserSession?.(
@@ -638,6 +641,7 @@ export function bearerAuth(
         return;
       }
       setRequestOAuthSession(req, browserSession);
+      markAccessAuditAuth(res, 'oauth-cookie');
       const unregisterSessionConnection =
         credentials.registerBrowserSessionConnection?.(
           browserSession.id,
@@ -721,6 +725,7 @@ export function bearerAuth(
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
+    markAccessAuditAuth(res, 'bearer');
     (req as Request & { [AUTHENTICATED_REQUEST]?: true })[
       AUTHENTICATED_REQUEST
     ] = true;
