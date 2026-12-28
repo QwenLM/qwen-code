@@ -3549,6 +3549,32 @@ describe('Transformation Utilities', () => {
       expect(result.transformedLine).toBe('[Image ...d-31b92566.png]');
       expect(result.transformedLine).not.toContain(']"');
     });
+
+    it('runs in linear time on long lines with thousands of @ tokens and image paths', () => {
+      const atSpamNoImg = '@token'.repeat(5000);
+      const start1 = performance.now();
+      expect(calculateTransformationsForLine(atSpamNoImg)).toEqual([]);
+      expect(performance.now() - start1).toBeLessThan(2000);
+
+      // Space-separated @ tokens without quotes before a trailing image path
+      const atSpamThenImg = `${'@token '.repeat(10_000)}@pic.png`;
+      const start2 = performance.now();
+      const t2 = calculateTransformationsForLine(atSpamThenImg);
+      expect(t2).toHaveLength(1);
+      expect(t2[0]?.logicalText).toBe('@pic.png');
+      expect(performance.now() - start2).toBeLessThan(2000);
+
+      // 100KB prefix with surrogate-pair emoji + 300 image tokens (was ~16.7s)
+      const longLine = `${'🚀'.repeat(20_000)}${'a'.repeat(60_000)} ${'@img.png '.repeat(300)}`;
+      const start3 = performance.now();
+      const t3 = calculateTransformationsForLine(longLine);
+      const res3 = calculateTransformedLine(longLine, 0, [-1, -1], t3);
+      const elapsed3 = performance.now() - start3;
+      expect(t3).toHaveLength(300);
+      expect(t3[0]?.logStart).toBe(20_000 + 60_000 + 1);
+      expect(res3.transformedLine).toContain('[Image img.png]');
+      expect(elapsed3).toBeLessThan(2000);
+    });
   });
 
   describe('getTransformUnderCursor', () => {

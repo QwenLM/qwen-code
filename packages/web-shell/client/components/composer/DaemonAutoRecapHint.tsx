@@ -25,10 +25,17 @@ export function DaemonAutoRecapHint({
   const copy = followupRecapMessages[language];
   const key = followupKey(props.recap);
   const list = suggestions.length > 0;
-  const cue = list ? copy.list : inline?.trim() ? copy.inline : null;
-  const duplicate = list
-    ? suggestions.some((text) => followupKey(text) === key)
-    : inline && followupKey(inline) === key;
+  const inlineKey = inline?.trim() ? followupKey(inline) : null;
+  const inlineMatch = inlineKey !== null && inlineKey === key;
+  const listMatch = suggestions.some((text) => followupKey(text) === key);
+  const cue = inlineMatch
+    ? copy.inline
+    : list
+      ? copy.list
+      : inlineKey
+        ? copy.inline
+        : null;
+  const duplicate = inlineMatch || listMatch;
   if (cue && duplicate) {
     return (
       <div

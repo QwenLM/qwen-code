@@ -11,7 +11,6 @@
  * JSX so the interaction parity is unit-testable without a renderer.
  */
 
-import { t } from '../../i18n/index.js';
 import { isSlashCommand } from '../utils/commandUtils.js';
 import { isUserTextContent } from '../utils/historyMapping.js';
 import { getStartupContextLength } from '@qwen-code/qwen-code-core/core/environmentContext.js';
@@ -106,64 +105,11 @@ export function rewindScrollWindow(
   };
 }
 
-/** Structural parity of core DiffStats (the fields RewindSelector reads). */
-export interface RewindDiffStats {
-  filesChanged: string[];
-  insertions: number;
-  deletions: number;
-}
-
-export interface RestoreOptionItem {
-  key: 'both' | 'conversation' | 'code' | 'cancel';
-  label: string;
-  detail?: string;
-}
-
-/** Parity of RewindSelector.getRestoreOptions. */
-export function buildRestoreOptions(
-  diffStats: RewindDiffStats | undefined,
-): RestoreOptionItem[] {
-  const hasChanges = !!diffStats && diffStats.filesChanged.length > 0;
-  const options: RestoreOptionItem[] = [];
-
-  if (hasChanges) {
-    const fileCount = diffStats!.filesChanged.length;
-    const detail = t(
-      fileCount === 1
-        ? '(+{{insertions}} -{{deletions}} in {{count}} file)'
-        : '(+{{insertions}} -{{deletions}} in {{count}} files)',
-      {
-        insertions: String(diffStats!.insertions),
-        deletions: String(diffStats!.deletions),
-        count: String(fileCount),
-      },
-    );
-    options.push({
-      key: 'both',
-      label: t('Restore code and conversation'),
-      detail,
-    });
-  }
-
-  options.push({
-    key: 'conversation',
-    label: t('Restore conversation only'),
-  });
-
-  if (hasChanges) {
-    options.push({
-      key: 'code',
-      label: t('Restore code only'),
-    });
-  }
-
-  options.push({
-    key: 'cancel',
-    label: t('Never mind'),
-  });
-
-  return options;
-}
+export type { DiffStats as RewindDiffStats } from '@qwen-code/qwen-code-core';
+export {
+  buildRestoreOptions,
+  type RestoreOptionItem,
+} from '../utils/rewind-options.js';
 
 export type RewindPhase = 'pick' | 'restore-options' | 'confirm' | 'restoring';
 

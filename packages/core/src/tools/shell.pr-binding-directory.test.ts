@@ -18,16 +18,9 @@
  * workspace root whose own branch has no PR.
  */
 
-import {
-  describe,
-  it,
-  expect,
-  beforeEach,
-  afterEach,
-  beforeAll,
-  vi,
-} from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -139,10 +132,10 @@ describe.skipIf(process.platform === 'win32')(
     // The polling helpers below give up at 10s; keep every test's budget above
     // that on ALL lanes (the package default is 15s, 60s on ecs-qwen) so a
     // missed completion edge surfaces as the helper's diagnostic, not a bare
-    // vitest timeout or a vacuous pass.
-    beforeAll(() => {
-      vi.setConfig({ testTimeout: 30_000 });
-    });
+    // vitest timeout or a vacuous pass. Vitest reads each test's timeout when
+    // it registers, so this belongs in the describe body, not a `beforeAll`.
+    const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
+    vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
 
     beforeEach(() => {
       tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pr-bind-')));

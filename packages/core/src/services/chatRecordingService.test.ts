@@ -238,6 +238,7 @@ describe('ChatRecordingService', () => {
       getProjectRoot: returns('/test/project/root'),
       getCliVersion: returns('1.0.0'),
       storage: {
+        getRuntimeBaseDir: returns('/test/project/root/.gemini'),
         getProjectTempDir: returns('/test/project/root/.gemini/tmp/hash'),
         getProjectDir: returns(
           '/test/project/root/.gemini/projects/test-project',
@@ -3235,6 +3236,19 @@ describe('ChatRecordingService', () => {
 
       await recordModelFresh(svc);
       expect(jsonl.writeLine).not.toHaveBeenCalled();
+    });
+
+    it('records effort-only changes and clears without changing the model', async () => {
+      await recordModel();
+      for (const reasoningEffort of ['max', 'none'] as const) {
+        const payload = { ...modelPayload(), reasoningEffort };
+        await recordModelFresh(svc, payload);
+        expect(written().systemPayload).toEqual(payload);
+        await recordModelFresh(svc, payload);
+        expect(jsonl.writeLine).not.toHaveBeenCalled();
+      }
+      await recordModelFresh(svc);
+      expect(written().systemPayload).toEqual(modelPayload());
     });
 
     it('writes a new record when the model changes', async () => {

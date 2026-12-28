@@ -14,6 +14,7 @@ import {
   withDiscoverySlot,
 } from './usage-discovery-slots.js';
 import {
+  _resetWorktreeTranscriptIndexCacheForTest,
   canonicalizeWorktreePersistedRecords,
   findSessionTranscriptPathSync,
   indexArchivedTranscriptPaths,
@@ -28,6 +29,7 @@ import type { SessionMetrics } from '../telemetry/uiTelemetry.js';
 import type { UiEvent } from '../telemetry/uiTelemetry.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { createHistoryScanProgressTracker } from './usage-dashboard-progress.js';
 import {
   isUnverifiableIdentityError,
   openNoFollow,
@@ -38,10 +40,17 @@ import {
 } from '../utils/sessionStorageUtils.js';
 import { isLifecycleUiTelemetryEvent } from '../utils/transcript-records.js';
 import {
-  hasSessionTelemetrySidecar,
-  probeSessionTelemetrySidecar,
-  sessionTelemetrySidecarPathForTranscript,
-} from './session-telemetry-sidecar.js';
+  createPassSidecarTracker,
+  probeSidecarPathAsync,
+  readTranscriptSidecarLines,
+  replayEntrySidecarMatches,
+  resetSidecarDirIndexCache,
+  resolveStableSidecarCacheState,
+  sidecarStampChanged,
+  UNCACHEABLE_SIDECAR_PROBE,
+  type SidecarObservation,
+  type SidecarProbeResult,
+} from './usage-history-sidecar.js';
 import {
   buildTranscriptSummaryFromRustData,
   computeExcludedRequestIdsKey,
@@ -70,6 +79,18 @@ import {
   appendUsageRecordsLockedSync,
   pruneZombieSummaryCacheEntries,
 } from './usage-record-incremental-cache.js';
+import {
+  hasAuthoritativeLegacyCoverageInUsageHistoryAsync,
+  isTranscriptAlreadyCovered,
+  isTranscriptCoveredInUsageHistoryAsync,
+  isTranscriptCoveredInUsageHistorySync,
+} from './usage-coverage-index.js';
+import {
+  hasValidRequestIds,
+  preferEqualTimestampRecord,
+  rebuildCoversRun,
+} from './usage-history-dedup.js';
+import { readTranscriptHeaderIdentityForSalvage } from './usage-salvage-prefetch.js';
 
 const debugLogger = createDebugLogger('USAGE_HISTORY');
 
@@ -531,27 +552,30 @@ function extractLastTopLevelTimestamp(line: string): string | undefined {
  * small, or extracted as raw text (last top-level match, glued-line aware)
  * when it is large — with a per-line fallback for a corrupt trailing line.
  */
+interface TranscriptProjectScopeArgs {
+  beforeMsBySession?: ReadonlyMap<string, number>;
+  afterMsBySession?: ReadonlyMap<string, number>;
+  knownRequestIdsBySession?: ReadonlyMap<string, ReadonlySet<string>>;
+  callerBeforeMs?: number;
+  callerProjectRoot?: string;
+  futureOwnedRequestIdsBySession?: ReadonlyMap<string, ReadonlySet<string>>;
+  futureOwnedRequestIdsKey?: string;
+  futureOwnedRequestKeysBySession?: ReadonlyMap<string, string>;
+  futureWindowsBySession?: ReadonlyMap<
+    string,
+    ReadonlyArray<{ start: number; end: number }>
+  >;
+  expectedSupplementalKey?: string;
+  rejectedSupplemental?: boolean;
+  sidecarObservation?: SidecarObservation;
+}
+
 async function summarizeTranscriptFile(
   filePath: string,
   beforeMs?: number,
   afterMs?: number,
   excludedRequestIds?: ReadonlySet<string>,
-  projectScope?: {
-    beforeMsBySession?: ReadonlyMap<string, number>;
-    afterMsBySession?: ReadonlyMap<string, number>;
-    knownRequestIdsBySession?: ReadonlyMap<string, ReadonlySet<string>>;
-    callerBeforeMs?: number;
-    callerProjectRoot?: string;
-    futureOwnedRequestIdsBySession?: ReadonlyMap<string, ReadonlySet<string>>;
-    futureOwnedRequestIdsKey?: string;
-    futureOwnedRequestKeysBySession?: ReadonlyMap<string, string>;
-    futureWindowsBySession?: ReadonlyMap<
-      string,
-      ReadonlyArray<{ start: number; end: number }>
-    >;
-    expectedSupplementalKey?: string;
-    rejectedSupplemental?: boolean;
-  },
+  projectScope?: TranscriptProjectScopeArgs,
 ): Promise<TranscriptSummary> {
   const telemetry = new UiTelemetryService();
   const supplementalRequests = new Map<
@@ -625,34 +649,16 @@ async function summarizeTranscriptFile(
       for await (const rawLine of rl) {
         yield { rawLine, sidecar: false };
       }
-      let sideHandle: Awaited<ReturnType<typeof openNoFollow>> | undefined;
-      let sideStream: fs.ReadStream | undefined;
-      let sideRl: readline.Interface | undefined;
-      try {
-        sideHandle = await openNoFollow(
-          sessionTelemetrySidecarPathForTranscript(filePath),
-          { nonBlocking: true },
-        );
-        if (!(await sideHandle.stat()).isFile()) return;
-        sideStream = sideHandle.createReadStream({ autoClose: false });
-        sideRl = readline.createInterface({
-          input: sideStream,
-          crlfDelay: Infinity,
-        });
-        for await (const rawLine of sideRl) {
-          yield { rawLine, sidecar: true };
-        }
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'ELOOP') {
-          debugLogger.debug(
-            `summarizeTranscriptFile: cannot read telemetry sidecar ${sessionTelemetrySidecarPathForTranscript(filePath)}: ${error}`,
-          );
-        }
-      } finally {
-        sideRl?.close();
-        sideStream?.destroy();
-        await sideHandle?.close().catch(() => undefined);
+      const onObservation = projectScope
+        ? (obs: SidecarObservation) => {
+            projectScope.sidecarObservation = obs;
+          }
+        : undefined;
+      for await (const rawLine of readTranscriptSidecarLines(
+        filePath,
+        onObservation,
+      )) {
+        yield { rawLine, sidecar: true };
       }
     }
     try {
@@ -1060,44 +1066,49 @@ async function summarizeTranscriptFile(
   };
 }
 
-/**
- * A run can replace a transcript only when its window covers the entire
- * transcript. Ordinary cumulative records retain their legacy authority.
- */
-function isTranscriptAlreadyCovered(
-  existing: UsageSummaryRecord,
-  rebuilt: UsageSummaryRecord,
-): boolean {
-  if (
-    existing.sessionId !== rebuilt.sessionId ||
-    existing.project !== rebuilt.project
-  )
-    return false;
-  if (existing.runScoped !== true && existing.transcriptRebuild !== true)
-    return true;
-  return (
-    existing.startTime <= rebuilt.startTime &&
-    existing.timestamp >= rebuilt.timestamp
-  );
-}
-
 export async function prepareUsageBeforeTranscriptDeletion(
   transcriptPath: string,
 ): Promise<PreparedUsageBeforeTranscriptDeletion | null> {
   try {
+    const usagePath = getUsageHistoryPath();
+    const header = await readTranscriptHeaderIdentityForSalvage(
+      transcriptPath,
+      retainTranscriptRows,
+    );
+    if (header.kind === 'skip') return null;
+    let prefetchStamp: string | undefined;
+    let streamingFallback = false;
+    if (header.kind === 'header') {
+      try {
+        const legacyCheck =
+          await hasAuthoritativeLegacyCoverageInUsageHistoryAsync(
+            usagePath,
+            header.sessionId,
+            header.project,
+          );
+        if (legacyCheck.covered) {
+          return null;
+        }
+        prefetchStamp = legacyCheck.verifiedStamp;
+        streamingFallback = legacyCheck.indeterminate === true;
+      } catch (e) {
+        debugLogger.debug(
+          `prepareUsageBeforeTranscriptDeletion: legacy prefetch check failed: ${e}`,
+        );
+      }
+    }
+
     const summarized = await summarizeTranscriptFile(transcriptPath);
     const rebuilt = summarized?.record;
     if (!rebuilt) return null;
-
-    const usagePath = getUsageHistoryPath();
     try {
-      if (fs.existsSync(usagePath)) {
-        const existing = await jsonl.read<UsageSummaryRecord>(usagePath);
-        if (
-          existing.some((record) => isTranscriptAlreadyCovered(record, rebuilt))
-        ) {
-          return null;
-        }
+      if (
+        await isTranscriptCoveredInUsageHistoryAsync(usagePath, rebuilt, {
+          verifiedStamp: prefetchStamp,
+          streamingFallback,
+        })
+      ) {
+        return null;
       }
     } catch (e) {
       // Unreadable history: write anyway — the read side dedupes by
@@ -1118,25 +1129,10 @@ export function commitUsageBeforeTranscriptDeletion(
   prepared: PreparedUsageBeforeTranscriptDeletion,
 ): boolean {
   try {
-    if (fs.existsSync(prepared.usagePath)) {
-      const alreadyPersisted = fs
-        .readFileSync(prepared.usagePath, 'utf8')
-        .split(/\r?\n/)
-        .some((line) => {
-          const trimmed = line.trim();
-          return (
-            trimmed.length > 0 &&
-            jsonl
-              .parseLineTolerant<UsageSummaryRecord>(
-                trimmed,
-                prepared.usagePath,
-              )
-              .some((record) =>
-                isTranscriptAlreadyCovered(record, prepared.record),
-              )
-          );
-        });
-      if (alreadyPersisted) return false;
+    if (
+      isTranscriptCoveredInUsageHistorySync(prepared.usagePath, prepared.record)
+    ) {
+      return false;
     }
     appendUsageRecordsLockedSync(prepared.usagePath, [prepared.record]);
     return true;
@@ -1233,7 +1229,17 @@ function replayRunStartTime(record: UsageSummaryRecord): number | undefined {
 // The API id is removed before replay reduction; retain its ownership privately.
 const futureOwnedReplayRecords = new WeakSet<UsageSummaryRecord>();
 
+export interface UsageHistoryScanProgress {
+  phase: 'discovering' | 'scanning';
+  scannedFiles: number;
+  totalFiles?: number;
+  cachedFiles?: number;
+  skippedFiles?: number;
+}
+
 interface RebuildFromSessionJsonlOptions {
+  /** Optional scan progress callback invoked across discovery and file scans. */
+  onProgress?: (progress: UsageHistoryScanProgress) => void;
   /** Owning root for projects/chats; defaults to the global Qwen directory. */
   qwenHomeDir?: string;
   /** Durable records already loaded by the caller, shared read-only. */
@@ -1333,6 +1339,7 @@ interface ReplayCacheEntry {
   nativeMtimeNanos?: number;
   dev?: string;
   ino?: string;
+  sidecarStamp?: UsageFileStamp;
   executionIdsOmitted?: boolean;
   hasRequestExecutionIds?: boolean;
   projectKey?: string;
@@ -1558,7 +1565,8 @@ function replayEntryFingerprintChanged(
     prev.futureOwnedRequestIdsKey !== next.futureOwnedRequestIdsKey ||
     prev.rawRustData?.prefixFingerprint !==
       next.rawRustData?.prefixFingerprint ||
-    prev.rawRustData?.floatInputAbs !== next.rawRustData?.floatInputAbs
+    prev.rawRustData?.floatInputAbs !== next.rawRustData?.floatInputAbs ||
+    sidecarStampChanged(prev.sidecarStamp, next.sidecarStamp)
   );
 }
 
@@ -1771,6 +1779,8 @@ export function _resetReplayCacheForTest(): void {
   replayCachesByRoot.clear();
   lastPersistedSnapshotByRoot.clear();
   replayHydrationsByRoot.clear();
+  resetSidecarDirIndexCache();
+  _resetWorktreeTranscriptIndexCacheForTest();
   resetPersistedUsageHistoryCacheForTesting();
 }
 
@@ -1817,7 +1827,11 @@ async function rebuildFromSessionJsonl(
     omitUnneededExecutionIds = false,
     requiredExecutionIdSessions,
     persistCacheInBackground = false,
+    onProgress,
   } = options;
+  const progressTracker = onProgress
+    ? createHistoryScanProgressTracker(onProgress)
+    : undefined;
   const excludedRequestIdsKeyBySession = new Map<string, string>();
   const getExcludedRequestIdsKey = (
     projectKey: string | undefined,
@@ -2146,26 +2160,7 @@ async function rebuildFromSessionJsonl(
   };
 
   const discoveredExistingPaths = new Set<string>();
-  // Scoped to a single synchronous segment: cleared after every await so
-  // sidecars created mid-pass are never hidden by a pre-await memo.
-  const sidecarProbeByPath = new Map<
-    string,
-    { exists: boolean; mtimeMs: number | undefined }
-  >();
-  const probeSidecarInPass = (
-    filePath: string,
-  ): { exists: boolean; mtimeMs: number | undefined } => {
-    let cached = sidecarProbeByPath.get(filePath);
-    if (cached === undefined) {
-      cached = probeSessionTelemetrySidecar(filePath);
-      sidecarProbeByPath.set(filePath, cached);
-    }
-    return cached;
-  };
-  const hasSidecarInPass = (filePath: string): boolean =>
-    probeSidecarInPass(filePath).exists;
-  const getSidecarMtimeInPass = (filePath: string): number | undefined =>
-    probeSidecarInPass(filePath).mtimeMs;
+  const sidecars = createPassSidecarTracker();
   const failedDiscoveryDirs = new Set<string>();
   let usedNativeDiscovery = false;
   if (
@@ -2180,6 +2175,7 @@ async function rebuildFromSessionJsonl(
     const cachedFingerprints = new Map<string, RustUsageCachedFingerprint>();
     const incrementalBases = new Map<string, RustUsageIncrementalBase>();
     const nativeAfterMsByPath = new Map<string, number>();
+    const sidecarDeferredSessionIds = new Set<string>();
     for (const [p, val] of afterMsByExpectedPath) {
       if (val !== null) nativeAfterMsByPath.set(p, val);
     }
@@ -2194,9 +2190,14 @@ async function rebuildFromSessionJsonl(
       }
     }
     if (rootCache) {
+      await sidecars.prefetch(rootCache.keys(), sidecarDeferredSessionIds);
       for (const [filePath, entry] of rootCache) {
-        if (hasSidecarInPass(filePath)) continue;
         const sessionId = path.basename(filePath, '.jsonl');
+        if (sidecars.has(filePath)) {
+          sidecarDeferredSessionIds.add(sessionId);
+          continue;
+        }
+        if (entry.sidecarStamp !== undefined) continue;
         if (hardBoundedSessionIds.has(sessionId)) continue;
         const authorizedKeys = coveredTranscriptPathsBySession
           .get(sessionId)
@@ -2296,6 +2297,13 @@ async function rebuildFromSessionJsonl(
       }
     }
 
+    const nativeDeferredSessions =
+      hardBoundedSessionIds.size > 0 || sidecarDeferredSessionIds.size > 0
+        ? new Set<string>([
+            ...hardBoundedSessionIds,
+            ...sidecarDeferredSessionIds,
+          ])
+        : undefined;
     const nativeDiscovery = await discoverAndSummarizeUsageWithRust({
       projectsDir,
       sinceMs,
@@ -2305,8 +2313,7 @@ async function rebuildFromSessionJsonl(
       keepExecutionIdSessions: omitExecutionIds
         ? keepExecutionIdSessions
         : undefined,
-      deferredSessions:
-        hardBoundedSessionIds.size > 0 ? hardBoundedSessionIds : undefined,
+      deferredSessions: nativeDeferredSessions,
       exemptPaths: supplementalTranscriptPaths?.size
         ? new Set(supplementalTranscriptPaths.keys())
         : undefined,
@@ -2316,9 +2323,14 @@ async function rebuildFromSessionJsonl(
         cachedFingerprints.size > 0 ? cachedFingerprints : undefined,
       incrementalBases:
         incrementalBases.size > 0 ? incrementalBases : undefined,
+      onProgress: progressTracker
+        ? (p) => progressTracker.onNativeDiscovery(p)
+        : undefined,
     });
-    sidecarProbeByPath.clear();
-    if (nativeDiscovery !== null) {
+    sidecars.clear();
+    if (nativeDiscovery === null) {
+      progressTracker?.resetAfterNativeFallback();
+    } else {
       usedNativeDiscovery = true;
       precomputedRustOutcomes = new Map();
       for (const dirErr of nativeDiscovery.dirErrors) {
@@ -2378,13 +2390,11 @@ async function rebuildFromSessionJsonl(
           },
         });
         if (entry.kind === 'scanned') {
-          if (!hasSidecarInPass(meta.path)) {
-            precomputedRustOutcomes.set(meta.path, entry.outcome);
-            rustSentAfterMsByPath.set(
-              meta.path,
-              nativeAfterMsByPath.get(meta.path),
-            );
-          }
+          precomputedRustOutcomes.set(meta.path, entry.outcome);
+          rustSentAfterMsByPath.set(
+            meta.path,
+            nativeAfterMsByPath.get(meta.path),
+          );
         }
       }
     }
@@ -2568,7 +2578,21 @@ async function rebuildFromSessionJsonl(
       ? selectedSessionIds
       : undefined,
   );
-  sidecarProbeByPath.clear();
+  sidecars.clear();
+  await sidecars.prefetch(candidates.map((c) => c.filePath));
+  const nativeSidecarRescanPaths = new Set<string>();
+  const nativeSidecarCountedPaths = new Set<string>();
+  if (precomputedRustOutcomes) {
+    for (const [filePath, outcome] of [...precomputedRustOutcomes]) {
+      if (sidecars.has(filePath)) {
+        precomputedRustOutcomes.delete(filePath);
+        nativeSidecarRescanPaths.add(filePath);
+        if (outcome.status !== 'fallback') {
+          nativeSidecarCountedPaths.add(filePath);
+        }
+      }
+    }
+  }
 
   if (omitExecutionIds) {
     for (const [sid, paths] of pathsBySessionId) {
@@ -2609,7 +2633,7 @@ async function rebuildFromSessionJsonl(
       if (
         authorizedKey !== undefined &&
         cached?.projectKey === authorizedKey &&
-        !hasSidecarInPass(filePath) &&
+        replayEntrySidecarMatches(cached, sidecars.probe(filePath)) &&
         replayEntryStampMatches(cached, stats) &&
         cached.beforeMs === undefined &&
         cached.afterMs === undefined &&
@@ -2632,7 +2656,7 @@ async function rebuildFromSessionJsonl(
     }
     // An explicitly requested run may need an older boundary supplement;
     // unrelated unrecorded transcripts still honor the trailing window.
-    const sidecarMtimeMs = getSidecarMtimeInPass(filePath);
+    const sidecarMtimeMs = sidecars.getMtime(filePath);
     const effectiveMtimeMs =
       sidecarMtimeMs !== undefined
         ? Math.max(stats.mtimeMs, sidecarMtimeMs)
@@ -2659,6 +2683,7 @@ async function rebuildFromSessionJsonl(
     stats: CandidateFileStats,
     usedSupplementalExemption: boolean,
     cached: ReplayCacheEntry | undefined,
+    sidecarProbe: SidecarProbeResult,
     projectKey: string | undefined,
     beforeMs: number | undefined,
     afterMs: number | undefined,
@@ -2667,7 +2692,7 @@ async function rebuildFromSessionJsonl(
   ): boolean =>
     Boolean(
       cached &&
-        !hasSidecarInPass(filePath) &&
+        replayEntrySidecarMatches(cached, sidecarProbe) &&
         (cached.summarized !== undefined || cached.rawRustData !== undefined) &&
         cached.projectKey === projectKey &&
         replayEntryStampMatches(cached, stats) &&
@@ -2720,6 +2745,8 @@ async function rebuildFromSessionJsonl(
 
   let rustOutcomes: Map<string, RustUsageFileOutcome> | null =
     precomputedRustOutcomes;
+  let batchBaseScanned = 0;
+  let rustBatchResolved = 0;
   // Discovery learns about duplicate paths after building the manifest. A
   // previously forced ID set may now need omission (or vice versa).
   {
@@ -2730,13 +2757,22 @@ async function rebuildFromSessionJsonl(
       keepExecutionIds?: boolean;
       incrementalBase?: RustUsageIncrementalBase;
     }> = [];
+    let nonPrecomputedCount = 0;
+    let batchCacheHits = 0;
+    let nativeSidecarRescanCount = 0;
     for (const {
       filePath,
       stats,
       usedSupplementalExemption,
     } of replayCandidates) {
       if (precomputedRustOutcomes?.has(filePath)) continue;
-      if (hasSidecarInPass(filePath)) continue;
+      nonPrecomputedCount += 1;
+      if (sidecars.has(filePath)) {
+        if (nativeSidecarRescanPaths.has(filePath)) {
+          nativeSidecarRescanCount += 1;
+        }
+        continue;
+      }
       const sessionId = path.basename(filePath, '.jsonl');
       if (hardBoundedSessionIds.has(sessionId)) continue;
       const expectedSupplementalKey = usedSupplementalExemption
@@ -2784,13 +2820,17 @@ async function rebuildFromSessionJsonl(
         keepExecutionIdSessions.has(sessionId) ||
         (cachedSessionId !== undefined &&
           keepExecutionIdSessions.has(cachedSessionId));
-      if (beforeMs !== undefined) continue;
+      // Cache hits are classified before the beforeMs skip: isReplayCacheHit
+      // already validates beforeMs bounds, and the JS replay reuses the cached
+      // summary for those files, so they belong in `cached` rather than being
+      // counted as newly scanned.
       if (
         isReplayCacheHit(
           filePath,
           stats,
           usedSupplementalExemption,
           cached,
+          sidecars.probe(filePath),
           projectKey,
           beforeMs,
           afterMs,
@@ -2798,8 +2838,10 @@ async function rebuildFromSessionJsonl(
           requireExecutionIds,
         )
       ) {
+        batchCacheHits += 1;
         continue;
       }
+      if (beforeMs !== undefined) continue;
       let candidateAfterMs: number | undefined;
       if (afterMs !== undefined) {
         if (!Number.isSafeInteger(afterMs)) continue;
@@ -2846,12 +2888,39 @@ async function rebuildFromSessionJsonl(
       });
       rustSentAfterMsByPath.set(filePath, candidateAfterMs);
     }
+    if (progressTracker) {
+      batchBaseScanned = progressTracker.beginScanBatch({
+        usedNativeDiscovery,
+        cacheHits: batchCacheHits,
+        needScan: Math.max(
+          0,
+          nonPrecomputedCount - batchCacheHits - nativeSidecarRescanCount,
+        ),
+        skipped: Math.max(0, candidates.length - replayCandidates.length),
+      });
+    }
     if (rustBatchCandidates.length) {
       const batch = await summarizeUsageTranscriptsWithRust(
         rustBatchCandidates,
-        { omitExecutionIds, completingDiscovery: usedNativeDiscovery },
+        {
+          omitExecutionIds,
+          completingDiscovery: usedNativeDiscovery,
+          onProgress: progressTracker
+            ? ({ scannedFiles }) =>
+                progressTracker.onRustBatchProgress(
+                  batchBaseScanned,
+                  scannedFiles,
+                )
+            : undefined,
+        },
       );
-      sidecarProbeByPath.clear();
+      sidecars.clear();
+      await sidecars.prefetch(replayCandidates.map((c) => c.filePath));
+      if (batch) {
+        for (const outcome of batch.values()) {
+          if (outcome.status !== 'fallback') rustBatchResolved += 1;
+        }
+      }
       if (rustOutcomes && batch) {
         for (const [key, outcome] of batch) rustOutcomes.set(key, outcome);
       } else {
@@ -2877,6 +2946,8 @@ async function rebuildFromSessionJsonl(
         let entryIno: string | undefined;
         let entryNativeMtimeSecs: number | undefined = stats.nativeMtimeSecs;
         let entryNativeMtimeNanos: number | undefined = stats.nativeMtimeNanos;
+        let entrySidecarStamp: UsageFileStamp | undefined;
+        let canWriteCache = false;
         const statsId = statsDevIno(stats);
         entryDev = statsId.dev;
         entryIno = statsId.ino;
@@ -2887,6 +2958,7 @@ async function rebuildFromSessionJsonl(
           ? coveredProjectKeysBySession.get(sessionId)
           : undefined;
         const cached = cachedReplayFile(filePath, authorizedKeys);
+        const workerProbe = await sidecars.revalidate(filePath, !!cached);
         const { projectKey, projectRoot: cachedProjectRoot } =
           canonicalizeCachedProjectKey(cached?.projectKey, filePath);
         const scopedBeforeMs = projectKey
@@ -2923,6 +2995,7 @@ async function rebuildFromSessionJsonl(
             stats,
             usedSupplementalExemption,
             cached,
+            workerProbe,
             projectKey,
             beforeMs,
             afterMs,
@@ -2956,6 +3029,8 @@ async function rebuildFromSessionJsonl(
             entryNativeMtimeSecs ?? cached!.nativeMtimeSecs;
           entryNativeMtimeNanos =
             entryNativeMtimeNanos ?? cached!.nativeMtimeNanos;
+          entrySidecarStamp = cached!.sidecarStamp;
+          canWriteCache = true;
         } else {
           const candidateRustOutcome = rustOutcomes?.get(filePath);
           if (candidateRustOutcome?.status === 'skip') {
@@ -2964,7 +3039,7 @@ async function rebuildFromSessionJsonl(
           const rustOutcome =
             candidateRustOutcome !== undefined &&
             candidateRustOutcome.status !== 'fallback' &&
-            !hasSidecarInPass(filePath)
+            !(await sidecars.revalidate(filePath, true)).exists
               ? candidateRustOutcome
               : undefined;
           let handledByRust = false;
@@ -3060,7 +3135,10 @@ async function rebuildFromSessionJsonl(
                   } catch {
                     // Keep the discovery observation; the fingerprint is stripped.
                   } finally {
-                    sidecarProbeByPath.clear();
+                    sidecars.set(
+                      filePath,
+                      await probeSidecarPathAsync(filePath),
+                    );
                   }
                 }
                 const sanitized = sanitizeRawRustDataForStats(data, entryStats);
@@ -3078,8 +3156,11 @@ async function rebuildFromSessionJsonl(
               }
             }
           }
-          if (!handledByRust) {
-            const scopeArgs = {
+          if (handledByRust) {
+            canWriteCache = !sidecars.has(filePath);
+          } else {
+            const preSidecar = sidecars.probe(filePath);
+            const scopeArgs: TranscriptProjectScopeArgs = {
               beforeMsBySession,
               afterMsBySession,
               knownRequestIdsBySession,
@@ -3093,6 +3174,7 @@ async function rebuildFromSessionJsonl(
                 : undefined,
               rejectedSupplemental: false,
             };
+            let postSidecar: SidecarProbeResult = UNCACHEABLE_SIDECAR_PROBE;
             try {
               summarized = await summarizeTranscriptFile(
                 filePath,
@@ -3102,12 +3184,26 @@ async function rebuildFromSessionJsonl(
                 scopeArgs,
               );
             } finally {
-              sidecarProbeByPath.clear();
+              postSidecar = await probeSidecarPathAsync(filePath);
+              sidecars.set(filePath, postSidecar);
+              if (!nativeSidecarCountedPaths.has(filePath)) {
+                progressTracker?.onJsFileScanned(
+                  batchBaseScanned,
+                  rustBatchResolved,
+                );
+              }
             }
             rejectedSupplemental = scopeArgs.rejectedSupplemental === true;
+            const sidecarCacheState = resolveStableSidecarCacheState(
+              preSidecar,
+              scopeArgs.sidecarObservation,
+              postSidecar,
+            );
+            canWriteCache = sidecarCacheState.canCache;
+            entrySidecarStamp = sidecarCacheState.sidecarStamp;
           }
         }
-        if (nextCache && !rejectedSupplemental && !hasSidecarInPass(filePath)) {
+        if (nextCache && !rejectedSupplemental && canWriteCache) {
           nextCache.set(filePath, {
             mtimeMs: entryStats.mtimeMs,
             ctime: entryStats.nativeCtimeNs,
@@ -3122,6 +3218,7 @@ async function rebuildFromSessionJsonl(
             ...(entryDev !== undefined && entryIno !== undefined
               ? { dev: entryDev, ino: entryIno }
               : {}),
+            ...(entrySidecarStamp ? { sidecarStamp: entrySidecarStamp } : {}),
             ...(entryOmittedExecutionIds
               ? {
                   executionIdsOmitted: true,
@@ -3193,7 +3290,8 @@ async function rebuildFromSessionJsonl(
       }
       try {
         const sessionId = path.basename(filePath, '.jsonl');
-        const scopeArgs = {
+        const preSidecar = await probeSidecarPathAsync(filePath);
+        const scopeArgs: TranscriptProjectScopeArgs = {
           beforeMsBySession,
           afterMsBySession,
           knownRequestIdsBySession,
@@ -3214,16 +3312,20 @@ async function rebuildFromSessionJsonl(
           undefined,
           scopeArgs,
         );
+        const postSidecar = await probeSidecarPathAsync(filePath);
+        sidecars.set(filePath, postSidecar);
+        const hydratedSidecar = resolveStableSidecarCacheState(
+          preSidecar,
+          scopeArgs.sidecarObservation,
+          postSidecar,
+        );
         summarizedByPath.set(
           filePath,
           nextCache ? cloneSummaryForCaller(hydrated) : hydrated,
         );
         omittedPaths.delete(filePath);
         if (nextCache) {
-          if (
-            scopeArgs.rejectedSupplemental ||
-            hasSessionTelemetrySidecar(filePath)
-          ) {
+          if (scopeArgs.rejectedSupplemental || !hydratedSidecar.canCache) {
             nextCache.delete(filePath);
           } else {
             const hydratedId = statsDevIno(stats);
@@ -3240,6 +3342,9 @@ async function rebuildFromSessionJsonl(
                 : {}),
               ...(hydratedId.dev !== undefined && hydratedId.ino !== undefined
                 ? { dev: hydratedId.dev, ino: hydratedId.ino }
+                : {}),
+              ...(hydratedSidecar.sidecarStamp
+                ? { sidecarStamp: hydratedSidecar.sidecarStamp }
                 : {}),
               projectKey: hydrated?.projectKey,
               beforeMs: hydrated?.beforeMs,
@@ -3483,70 +3588,44 @@ function withCoveredRunSkills(
   };
 }
 
-// Model execution identity does not prove best-effort tool/file telemetry survived.
-function toolsAndFilesCoverRun(
-  rebuilt: UsageSummaryRecord,
-  run: UsageSummaryRecord,
-): boolean {
-  if (
-    !rebuilt.tools?.byName ||
-    !run.tools?.byName ||
-    !rebuilt.files ||
-    !run.files
-  ) {
-    return false;
-  }
-  return (
-    rebuilt.tools.totalCalls >= run.tools.totalCalls &&
-    rebuilt.tools.totalSuccess >= run.tools.totalSuccess &&
-    rebuilt.tools.totalFail >= run.tools.totalFail &&
-    Object.entries(run.tools.byName).every(([name, counters]) => {
-      const full = rebuilt.tools.byName[name];
-      return (
-        full &&
-        full.count >= counters.count &&
-        full.success >= counters.success &&
-        full.fail >= counters.fail
-      );
-    }) &&
-    rebuilt.files.linesAdded >= run.files.linesAdded &&
-    rebuilt.files.linesRemoved >= run.files.linesRemoved
-  );
-}
-
-function rebuildCoversRun(
-  rebuilt: UsageSummaryRecord,
-  run: UsageSummaryRecord,
-  allowLaterStart = false,
-): boolean {
-  // Exit/persist is a separate clock from the last transcript event.
-  if (!allowLaterStart && rebuilt.startTime > run.startTime) return false;
-  if (run.requestExecutionIds && rebuilt.requestExecutionIds) {
-    const rebuiltIds = new Set(rebuilt.requestExecutionIds);
-    if (!run.requestExecutionIds.every((id) => rebuiltIds.has(id))) {
-      return false;
+function matchSnapshotToRuns(
+  snapshot: UsageSummaryRecord,
+  runs: UsageSummaryRecord[],
+) {
+  const compatibleRuns: UsageSummaryRecord[] = [];
+  const coveredRuns: UsageSummaryRecord[] = [];
+  for (const run of runs) {
+    if (run.requestExecutionIds && snapshot.requestExecutionIds) {
+      if (rebuildCoversRun(snapshot, run)) {
+        coveredRuns.push(run);
+      } else if (requestIdsOverlap(snapshot, run) === false) {
+        compatibleRuns.push(run);
+      } else if (
+        requestIdsPartiallyOverlap(snapshot, run) &&
+        snapshot.requestExecutionIds.length > run.requestExecutionIds.length &&
+        rebuildCoversRun(snapshot, run, true)
+      ) {
+        coveredRuns.push(run);
+      } else {
+        return undefined;
+      }
+    } else if (
+      run.timestamp === snapshot.timestamp &&
+      run.startTime === snapshot.startTime
+    ) {
+      return undefined;
+    } else if (
+      run.timestamp <= snapshot.startTime ||
+      snapshot.timestamp <= run.startTime
+    ) {
+      compatibleRuns.push(run);
+    } else if (rebuildCoversRun(snapshot, run)) {
+      coveredRuns.push(run);
+    } else {
+      return undefined;
     }
   }
-  if (!!run.requestExecutionIds !== !!rebuilt.requestExecutionIds) return false;
-  const fields = [
-    'requests',
-    'errors',
-    'inputTokens',
-    'outputTokens',
-    'cachedTokens',
-    'thoughtsTokens',
-    'totalTokens',
-  ] as const;
-  if (!run.models || !rebuilt.models) return false;
-  return (
-    Object.entries(run.models).every(([model, counters]) => {
-      const full = rebuilt.models[model];
-      return (
-        full &&
-        fields.every((field) => (full[field] ?? 0) >= (counters[field] ?? 0))
-      );
-    }) && toolsAndFilesCoverRun(rebuilt, run)
-  );
+  return { snapshot, compatibleRuns, coveredRuns };
 }
 
 export function dedupBySessionId(
@@ -3571,24 +3650,26 @@ export function dedupBySessionId(
       const last = group[group.length - 1]!;
       const newestRebuild = rebuilt.length
         ? rebuilt.reduce((latest, record) =>
-            record.timestamp > latest.timestamp ? record : latest,
+            record.timestamp > latest.timestamp ||
+            (record.timestamp === latest.timestamp &&
+              preferEqualTimestampRecord(record, latest))
+              ? record
+              : latest,
           )
         : undefined;
       // Replay can emit a whole snapshot beside its own bounded tail.
-      const validRequestIds = (ids: readonly string[] | undefined) =>
-        Array.isArray(ids) &&
-        ids.length > 0 &&
-        ids.every((id) => typeof id === 'string' && id.length > 0) &&
-        new Set(ids).size === ids.length;
       const coversSupplement =
         newestRebuild !== undefined &&
         last.transcriptSupplement === true &&
-        validRequestIds(last.requestExecutionIds) &&
-        validRequestIds(newestRebuild.requestExecutionIds) &&
+        hasValidRequestIds(last.requestExecutionIds) &&
+        hasValidRequestIds(newestRebuild.requestExecutionIds) &&
         rebuildCoversRun(newestRebuild, last, true);
       if (
         newestRebuild &&
-        (newestRebuild.timestamp > last.timestamp || coversSupplement)
+        (newestRebuild.timestamp > last.timestamp ||
+          coversSupplement ||
+          (newestRebuild.timestamp === last.timestamp &&
+            preferEqualTimestampRecord(newestRebuild, last)))
       ) {
         out.push(newestRebuild);
       } else {
@@ -3630,54 +3711,34 @@ export function dedupBySessionId(
           identifiedConsumptionKey(record) !== undefined,
       ),
     ];
-    const latestRebuild = coveringSnapshots.length
+    const preferred = coveringSnapshots.length
       ? coveringSnapshots.reduce((latest, record) =>
-          record.timestamp > latest.timestamp ? record : latest,
+          record.timestamp > latest.timestamp ||
+          (record.timestamp === latest.timestamp &&
+            preferEqualTimestampRecord(record, latest))
+            ? record
+            : latest,
         )
       : undefined;
-    if (latestRebuild) {
-      const compatibleRuns: UsageSummaryRecord[] = [];
-      const coveredRuns: UsageSummaryRecord[] = [];
-      let canKeepRebuild = true;
-      for (const run of kept) {
-        if (run.requestExecutionIds && latestRebuild.requestExecutionIds) {
-          if (rebuildCoversRun(latestRebuild, run)) {
-            coveredRuns.push(run);
-          } else if (requestIdsOverlap(latestRebuild, run) === false) {
-            compatibleRuns.push(run);
-          } else if (
-            requestIdsPartiallyOverlap(latestRebuild, run) &&
-            (latestRebuild.requestExecutionIds?.length ?? 0) >
-              (run.requestExecutionIds?.length ?? 0) &&
-            rebuildCoversRun(latestRebuild, run, true)
+    if (preferred) {
+      let match = matchSnapshotToRuns(preferred, kept);
+      // A fuller replay can overlap a run without its tools. A tied
+      // snapshot may still account for the independent requests.
+      if (!match && preferred.transcriptRebuild) {
+        for (const candidate of rebuilt) {
+          if (
+            candidate === preferred ||
+            candidate.timestamp !== preferred.timestamp ||
+            (match && !preferEqualTimestampRecord(candidate, match.snapshot))
           ) {
-            coveredRuns.push(run);
-          } else {
-            canKeepRebuild = false;
-            break;
+            continue;
           }
-          continue;
-        }
-        if (
-          run.timestamp === latestRebuild.timestamp &&
-          run.startTime === latestRebuild.startTime
-        ) {
-          canKeepRebuild = false;
-          break;
-        }
-        if (
-          run.timestamp <= latestRebuild.startTime ||
-          latestRebuild.timestamp <= run.startTime
-        ) {
-          compatibleRuns.push(run);
-        } else if (!rebuildCoversRun(latestRebuild, run)) {
-          canKeepRebuild = false;
-          break;
-        } else {
-          coveredRuns.push(run);
+          const retried = matchSnapshotToRuns(candidate, kept);
+          if (retried) match = retried;
         }
       }
-      if (canKeepRebuild) {
+      if (match) {
+        const { snapshot: latestRebuild, coveredRuns } = match;
         if (coveredRuns.length === 0) {
           out.push(latestRebuild);
         } else {
@@ -3711,18 +3772,16 @@ export function dedupBySessionId(
           }
           out.push({ ...latestRebuild, skills });
         }
+        out.push(...match.compatibleRuns);
+      } else {
+        if (
+          preferred.runScoped !== true &&
+          preferred.transcriptRebuild !== true
+        ) {
+          out.push(preferred);
+        }
+        out.push(...kept);
       }
-      out.push(
-        ...(canKeepRebuild
-          ? compatibleRuns
-          : [
-              ...(latestRebuild.runScoped !== true &&
-              latestRebuild.transcriptRebuild !== true
-                ? [latestRebuild]
-                : []),
-              ...kept,
-            ]),
-      );
     } else {
       out.push(...kept);
     }
@@ -4502,6 +4561,8 @@ export async function loadUsageHistoryWithLive(options?: {
    * disk serialization on the response critical path.
    */
   persistCacheInBackground?: boolean;
+  /** Optional progress callback invoked across discovery and file scans. */
+  onProgress?: (progress: UsageHistoryScanProgress) => void;
 }): Promise<UsageSummaryRecord[]> {
   const now = options?.readAt ?? Date.now();
   const rawPersisted = options?.persistedRecords
@@ -4584,6 +4645,7 @@ export async function loadUsageHistoryWithLive(options?: {
     omitUnneededExecutionIds: options?.omitUnneededExecutionIds,
     requiredExecutionIdSessions: options?.requiredExecutionIdSessions,
     persistCacheInBackground: options?.persistCacheInBackground,
+    onProgress: options?.onProgress,
   });
 
   // Provenance and window checks preserve disjoint runs per project/session.

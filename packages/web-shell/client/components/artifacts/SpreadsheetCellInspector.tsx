@@ -11,6 +11,9 @@ import {
   warnClipboardWriteFailure,
   writeClipboardText,
 } from '../../utils/clipboard';
+import { TableSelectionAction } from '../table-selection/TableSelectionAction';
+import { DelimitedSelectionBar } from '../table-selection/SelectionBar';
+import type { TableSelection } from '../table-selection/selection';
 import { Button } from '../ui/button';
 import {
   Dialog,
@@ -32,9 +35,11 @@ const COPY_CONFIRMED_MS = 1500;
 
 export function SpreadsheetCellInspector({
   cell,
+  selection,
   onClear,
 }: {
   cell?: InspectedSpreadsheetCell;
+  selection?: TableSelection;
   onClear?: () => void;
 }) {
   const { t } = useI18n();
@@ -376,6 +381,13 @@ export function SpreadsheetCellInspector({
           </Dialog>
         </>
       )}
+      {selection && <TableSelectionAction selection={selection} />}
+      {selection &&
+        (selection.source === 'CSV' || selection.source === 'TSV') &&
+        !selection.filtered &&
+        selection.rowCount * selection.columns.length > 1 && (
+          <DelimitedSelectionBar selection={selection} />
+        )}
     </div>
   );
 }

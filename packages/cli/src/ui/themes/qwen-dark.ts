@@ -44,6 +44,9 @@ export const QwenDark: Theme = new Theme(
     'hljs-literal': {
       color: qwenDarkColors.AccentPurple,
     },
+    'hljs-number': {
+      color: qwenDarkColors.AccentPurple,
+    },
     'hljs-symbol': {
       color: qwenDarkColors.AccentCyan,
     },

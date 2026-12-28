@@ -74,10 +74,6 @@ vi.mock('../daemon/session/DaemonSessionProvider', () => ({
   useDaemonHistoryNavigationStore: () => observed.store,
   useOptionalDaemonHistoryNavigationStore: () => observed.store,
 }));
-vi.mock('../i18n', () => {
-  const t = (key: string) => key;
-  return { useI18n: () => ({ t }) };
-});
 vi.mock('../hooks/useAssistantFeedback', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('../hooks/useAssistantFeedback')>();

@@ -583,6 +583,14 @@ export class ConversationHandler implements EventHandler {
       thought_count: telemetry.thoughtCount,
       loop_detected: telemetry.loopDetected,
       retry_count: telemetry.retryCount,
+      output_limit_hit_count: telemetry.outputLimitHitCount,
+      output_limit_skip_reason: telemetry.outputLimitSkipReason,
+      output_limit_recovery_attempt_count:
+        telemetry.outputLimitRecoveryAttemptCount,
+      output_limit_recovery_success_count:
+        telemetry.outputLimitRecoverySuccessCount,
+      output_limit_escalation_attempt_count:
+        telemetry.outputLimitEscalationAttemptCount,
       hit_max_turns: terminal.reason === 'max_turns',
       compaction_count: telemetry.compactionCount,
       approval_count: telemetry.approvalCount,

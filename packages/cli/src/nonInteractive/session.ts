@@ -586,6 +586,7 @@ class Session {
         controlService: this.controlService ?? undefined,
         captureMonitorNotifications: false,
         captureMonitorRegistrations: false,
+        sessionTurn: true,
         recoverableCancellation: true,
       });
     } catch (error) {
@@ -688,6 +689,7 @@ class Session {
         continueInterrupted: true,
         captureMonitorNotifications: false,
         captureMonitorRegistrations: false,
+        sessionTurn: true,
         recoverableCancellation: true,
         onResultEmitted: () => {
           resultAlreadyEmitted = true;
@@ -762,6 +764,7 @@ class Session {
           notificationDisplayText: combinedDisplayText,
           captureMonitorNotifications: false,
           captureMonitorRegistrations: false,
+          sessionTurn: true,
           recoverableCancellation: true,
         },
       );

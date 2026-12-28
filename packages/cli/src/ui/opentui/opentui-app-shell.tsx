@@ -34,6 +34,7 @@ import type { RestoreToolResponseBinding } from '../utils/restore-tool-response.
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -42,6 +43,7 @@ import {
   type RefObject,
 } from 'react';
 import type { Config, Logger } from '@qwen-code/qwen-code-core';
+import { createCliVideoHost } from '../hooks/video-task-host.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { runOutsideAgentContext } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
@@ -59,7 +61,7 @@ import { useGitBranchName } from '../hooks/useGitBranchName.js';
 import { useStatusLineState } from '../hooks/useStatusLine.js';
 import type { StatusLinePresetConfig } from '../statusLinePresets.js';
 import { useStatusLinePreviewHeight } from '../hooks/use-status-line-preview-height.js';
-import { useSubscriptionCommandVisibility } from '../hooks/use-subscription-command-visibility.js';
+import { usePresentedCommands } from '../hooks/use-presented-commands.js';
 import { isNarrowWidth } from '../utils/isNarrowWidth.js';
 import {
   MessageType,
@@ -190,10 +192,10 @@ export interface OpenTuiAppProps {
 
   // --- seams owned by the renderer / entry layer ---------------------------
   /** Renders the transcript + status line (needs the real OpenTUI renderer). */
-  renderMain?: (shell?: {
-    owner: ForegroundShellOwner | null;
-    focused: boolean;
-  }) => ReactNode;
+  renderMain?: (
+    shell?: { owner: ForegroundShellOwner | null; focused: boolean },
+    awaitingCallId?: string,
+  ) => ReactNode;
   /** Current live prompts; the shell combines persisted input history. */
   userMessages?: readonly string[];
   historyItems?: readonly LiveHistoryItem[];
@@ -275,12 +277,12 @@ export interface OpenTuiAppProps {
   /** Mid-turn queued prompts (queue rows + badge + Esc pop-back). */
   messageQueue?: readonly string[];
   onPopQueue?: () => OpenTuiInputSubmission | null;
-  /**
-   * Scheduler calls parked in `awaiting_approval`. The shell renders the
-   * first one as a modal dialog; settlement flows through the call's own
-   * `onConfirm` and is reported back via {@link onToolCallSettled}.
-   */
+  /** Main-session calls that are waiting for approval. */
   waitingToolCalls?: readonly WaitingCallInfo[];
+  /** The agent request that is ready to display. */
+  agentToolCall?: WaitingCallInfo;
+  onAgentToolCallVisible?: (call: WaitingCallInfo | null) => void;
+  onForegroundShellFocusChange?: (focused: boolean) => void;
   foregroundShellControl?: Pick<
     OpenTuiLiveTurn,
     | 'foregroundShell'
@@ -354,6 +356,8 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
     messageQueue,
     onPopQueue,
     waitingToolCalls,
+    onAgentToolCallVisible,
+    onForegroundShellFocusChange,
     onToolCallSettled,
     onRenderError,
     promptSuggestion,
@@ -371,10 +375,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
   const [commandList, setCommandList] = useState<readonly SlashCommand[]>(
     commands ?? [],
   );
-  const presentedCommands = useSubscriptionCommandVisibility(
-    commandList,
-    config,
-  );
+  const presentedCommands = usePresentedCommands(commandList, config);
 
   const notify = useCallback((text: string) => setNoticeText(text), []);
 
@@ -418,6 +419,19 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
     },
     [onTranscriptEvent],
   );
+  useEffect(
+    () =>
+      config.getVideoTaskManager?.().setHost(
+        createCliVideoHost(config, (recordedVideoTaskId, message) => {
+          addInfoItem({ type: MessageType.INFO, text: message });
+          onSubmitPrompt?.(message, undefined, {
+            invocationEchoed: true,
+            recordedVideoTaskId,
+          });
+        }),
+      ),
+    [config, addInfoItem, onSubmitPrompt],
+  );
   const adoptApprovalMode = useCallback(
     (next: ApprovalMode) => {
       setCurrentApprovalMode(next);
@@ -432,9 +446,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
       ) {
         emitAutoModeEntryNotices({ config, settings, addItem: addInfoItem });
       }
-      // ink's handleApprovalModeChange pairs the switch with releasing what is
-      // already parked: entering an auto-approving mode confirms those calls
-      // instead of leaving a dialog up over a mode that would not have asked.
+      // Release waiting main-session calls that the new mode auto-approves.
       for (const call of selectAutoApprovals(next, waitingToolCalls ?? [])) {
         void call.confirmationDetails
           .onConfirm(ToolConfirmationOutcome.ProceedOnce)
@@ -765,8 +777,6 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
     [],
   );
 
-  const activeToolCall = waitingToolCalls?.[0] ?? null;
-
   // ink drives the gated-server approval queue from a renderer-agnostic hook at
   // app level; without it a `.mcp.json` checked into the project is never
   // offered here and its servers stay silently disconnected.
@@ -774,13 +784,50 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
   const hooksApproval = useProjectHooksApproval(config, settings, (notice) =>
     onTranscriptEvent?.(notice),
   );
+  const activeMcpApproval = mcpApproval.isMcpApprovalDialogOpen
+    ? mcpApproval.currentMcpApproval
+    : null;
+  const activeHooksApproval = hooksApproval.isProjectHooksApprovalDialogOpen
+    ? hooksApproval.pendingProjectHooks
+    : null;
+  const mainToolCall = waitingToolCalls?.[0];
+  const shellControl = props.foregroundShellControl;
+  const foregroundShell = shellControl?.foregroundShell;
+  const [shellFocus, setShellFocus] = useState<ForegroundShellOwner | null>(
+    null,
+  );
+  const shellBlocked = Boolean(
+    dialog ||
+      activeModal ||
+      mainToolCall ||
+      mcpApproval.isMcpApprovalDialogOpen ||
+      hooksApproval.isProjectHooksApprovalDialogOpen ||
+      shellModeActive,
+  );
+  const shellFocused =
+    !shellBlocked &&
+    !!foregroundShell &&
+    shellFocus?.callId === foregroundShell.callId &&
+    shellFocus.pid === foregroundShell.pid &&
+    shellFocus.turn === foregroundShell.turn;
+  useEffect(() => {
+    if (!shellFocused) setShellFocus(null);
+  }, [shellFocused]);
+  // Keep a PTY's input when focus and an agent request arrive in one render.
+  const visibleAgentToolCall =
+    shellFocused || activeMcpApproval || activeHooksApproval
+      ? null
+      : (props.agentToolCall ?? null);
+  const activeToolCall = visibleAgentToolCall ?? mainToolCall ?? null;
+  useLayoutEffect(() => {
+    onForegroundShellFocusChange?.(shellFocused);
+  }, [onForegroundShellFocusChange, shellFocused]);
+  useLayoutEffect(() => {
+    onAgentToolCallVisible?.(visibleAgentToolCall);
+  }, [onAgentToolCallVisible, visibleAgentToolCall]);
 
   const confirmationReplacesComposer = Boolean(
-    activeModal ||
-      activeToolCall ||
-      (mcpApproval.isMcpApprovalDialogOpen && mcpApproval.currentMcpApproval) ||
-      (hooksApproval.isProjectHooksApprovalDialogOpen &&
-        hooksApproval.pendingProjectHooks),
+    activeModal || activeToolCall || activeMcpApproval || activeHooksApproval,
   );
   const confirmationReplacesComposerRef = useRef(confirmationReplacesComposer);
   useEffect(() => {
@@ -798,30 +845,6 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
     terminalHeight,
     STATIC_EXTRA_HEIGHT + statusLinePreviewHeight.reservedRows,
   );
-
-  const shellControl = props.foregroundShellControl;
-  const foregroundShell = shellControl?.foregroundShell;
-  const [shellFocus, setShellFocus] = useState<ForegroundShellOwner | null>(
-    null,
-  );
-  const shellBlocked = Boolean(
-    dialog ||
-      activeModal ||
-      activeToolCall ||
-      mcpApproval.isMcpApprovalDialogOpen ||
-      hooksApproval.isProjectHooksApprovalDialogOpen ||
-      shellModeActive,
-  );
-  const shellFocused =
-    !shellBlocked &&
-    !!foregroundShell &&
-    shellFocus?.callId === foregroundShell.callId &&
-    shellFocus.pid === foregroundShell.pid &&
-    shellFocus.turn === foregroundShell.turn;
-  useEffect(() => {
-    if (!shellFocused) setShellFocus(null);
-  }, [shellFocused]);
-
   const controlsRef = useRef<BoxRenderable | null>(null);
   const historyScrollRef = useRef<ScrollBoxRenderable | null>(null);
   const [controlsHeight, setControlsHeight] = useState(0);
@@ -854,7 +877,12 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
   }, [shellCallId, shellPid, shellTurn, resizeShell, shellColumns, shellRows]);
 
   const handleShellKey = (key: KeyEvent): boolean => {
-    if (key.eventType === 'release' || shellBlocked || !shellControl)
+    if (
+      key.eventType === 'release' ||
+      shellBlocked ||
+      visibleAgentToolCall ||
+      !shellControl
+    )
       return false;
     if (
       matchesCommand(Command.PROMOTE_SHELL_TO_BACKGROUND, key) &&
@@ -1170,7 +1198,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
     currentModel,
     branchName,
     activeWorktree,
-    streamingState: props.waitingToolCalls?.length
+    streamingState: activeToolCall
       ? StreamingState.WaitingForConfirmation
       : streaming
         ? StreamingState.Responding
@@ -1879,12 +1907,10 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
           focusable={false}
         >
           <OpenTuiBanner config={config} settings={settings} />
-          {renderMain
-            ? renderMain({
-                owner: foregroundShell ?? null,
-                focused: shellFocused,
-              })
-            : null}
+          {renderMain?.(
+            { owner: foregroundShell ?? null, focused: shellFocused },
+            activeToolCall?.callId,
+          )}
           {!dialog &&
           !activeModal &&
           !activeToolCall &&
@@ -1904,10 +1930,8 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
             dialog ||
             activeModal ||
             activeToolCall ||
-            (mcpApproval.isMcpApprovalDialogOpen &&
-              mcpApproval.currentMcpApproval) ||
-            (hooksApproval.isProjectHooksApprovalDialogOpen &&
-              hooksApproval.pendingProjectHooks)
+            activeMcpApproval ||
+            activeHooksApproval
               ? 'screen-reader-dialog'
               : 'screen-reader-composer'
           }
@@ -1922,22 +1946,20 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
             statusLinePreviewHeight.measure(height, dialogRegionHeight);
           }}
         >
-          {mcpApproval.isMcpApprovalDialogOpen &&
-          mcpApproval.currentMcpApproval ? (
+          {activeMcpApproval ? (
             // ink ranks the gated-server approval above both the shell and the
             // tool confirmation, so it takes the slot outright.
             <OpenTuiMcpApprovalDialog
-              key={`mcp-${mcpApproval.currentMcpApproval.name}`}
-              server={mcpApproval.currentMcpApproval}
+              key={`mcp-${activeMcpApproval.name}`}
+              server={activeMcpApproval}
               pendingServers={mcpApproval.pendingMcpApprovals}
               remaining={mcpApproval.mcpApprovalRemaining}
               onSelect={mcpApproval.handleMcpApprovalSelect}
             />
-          ) : hooksApproval.isProjectHooksApprovalDialogOpen &&
-            hooksApproval.pendingProjectHooks ? (
+          ) : activeHooksApproval ? (
             <OpenTuiProjectHooksApprovalDialog
               key="project-hooks-approval"
-              lines={hooksApproval.pendingProjectHooks.lines}
+              lines={activeHooksApproval.lines}
               availableTerminalHeight={dialogRegionHeight}
               onSelect={hooksApproval.handleProjectHooksApprovalSelect}
             />

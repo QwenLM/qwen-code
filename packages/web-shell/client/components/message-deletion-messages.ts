@@ -39,6 +39,39 @@ export const MESSAGE_DELETION_MESSAGES_EN: Record<
   'messageDelete.reloadFailed':
     'Messages were deleted, but history could not be reloaded. Reload the session to refresh the remaining messages.',
 };
+export const MESSAGE_DELETION_MESSAGES_JA: Record<
+  string,
+  string | ((vars?: Record<string, string | number>) => string)
+> = {
+  'messageDelete.commandFailed': 'コマンドが失敗しました。',
+  'messageDelete.entry': 'メッセージを削除',
+  'messageDelete.selected': (vars) =>
+    `${`${vars?.['count'] ?? 0} グループ`} 選択中`,
+  'messageDelete.delete': '選択項目を削除',
+  'messageDelete.confirm': '完全に削除',
+  'messageDelete.confirmTitle': (vars) =>
+    `削除 ${`${vars?.['count'] ?? 0} メッセージグループ`}?`,
+  'messageDelete.confirmDescription':
+    '選択した元のメッセージを履歴から完全に削除します。既存の要約、コマンドの実行結果、プロジェクトファイルは保持されます。すでに要約に含まれている情報は、今後の返信に影響する可能性があります。',
+  'messageDelete.selectGroup': 'メッセージグループを選択',
+  'messageDelete.processing': '処理中…',
+  'messageDelete.failed':
+    'メッセージを削除できません。再読み込みしてもう一度お試しください。',
+  'messageDelete.unsupported':
+    'このセッションでは保存されたメッセージの削除はサポートされていません。',
+  'messageDelete.conflict':
+    'セッション履歴が変更されました。削除する前にメッセージを選択し直してください。',
+  'messageDelete.reopenRequired':
+    'メッセージは削除されました。別のメッセージを送信する前に、このセッションを開き直してください。',
+  'messageDelete.busy':
+    'セッションはターンを処理中です。完了してから再試行してください。',
+  'messageDelete.invalidHistory':
+    'この履歴には、選択したメッセージを安全に削除するために必要な信頼できる識別情報がありません。',
+  'messageDelete.unavailable':
+    'このメッセージを保存された履歴と安全に照合できません。再読み込みしてもう一度お試しください。',
+  'messageDelete.reloadFailed':
+    'メッセージは削除されましたが、履歴を再読み込みできませんでした。セッションを再読み込みして、残りのメッセージを更新してください。',
+};
 
 export const MESSAGE_DELETION_MESSAGES_ZH: Record<
   string,

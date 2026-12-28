@@ -268,7 +268,7 @@ export function extractRecentImages(
  * tool screenshot-overflow auto-compact trigger, whose concern
  * is screenshot accumulation from tool results, not occasional pastes.
  */
-export function countToolResponseImages(history: Content[]): number {
+export function countToolResponseImages(history: readonly Content[]): number {
   let count = 0;
   for (const content of history) {
     for (const part of content.parts ?? []) {

@@ -236,8 +236,16 @@ validation must not be cited as extraction, quality, or token-savings
 acceptance.
 
 Short Latin keywords require token boundaries, so `ai` does not match
-`explain`. Han, Hiragana, Katakana, and Hangul use a shared CJK tokenizer. Body
-text is a low-weight fallback and cannot override clear metadata matches.
+`explain`. Han, Hiragana, Katakana, and Hangul use a shared CJK tokenizer. For
+non-CJK tokens, body text is a low-weight fallback and cannot override clear
+metadata matches. In structured mode, CJK bigrams are intentionally excluded
+from recall body scoring as noise suppression, because overlapping two-character
+bigrams collide frequently in body text and can flood lexical candidates or
+outscore metadata matches; legacy mode retains CJK body scoring, while
+structured sessions keep recent-slot coverage in the selector pool and
+explicit-keyword CJK body fallback through `search_memory`. Re-enabling CJK
+bigram body scoring in structured recall changes the candidate pool for every
+CJK query and requires a paired evaluation before changing the default.
 
 The selector is an asynchronous side query and does not remove the
 deterministic fast entry point. An aborted, timed-out, or invalid selector

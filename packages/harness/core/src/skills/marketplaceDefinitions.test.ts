@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { CONFIG_DIR } from '../utils/paths.js';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -76,7 +77,7 @@ describe(
         roots.push(root);
         await mkdir(join(
           root,
-          '.qoder'
+          CONFIG_DIR
         ));
         await mkdir(
           join(
@@ -93,7 +94,7 @@ describe(
         await writeFile(
           join(
             root,
-            '.qoder',
+            CONFIG_DIR,
             'marketplace.json'
           ),
           JSON.stringify({ ...market, schemaVersion: 1 }),
@@ -139,7 +140,7 @@ describe(
         expect(manager.getSkill('demo:audit')?.plugin).toEqual(market);
         await rm(join(
           root,
-          '.qoder',
+          CONFIG_DIR,
           'marketplace.json'
         ));
         await manager.discoverSkills({ plugins: [plugin], emitToFeed: false });
@@ -158,12 +159,12 @@ describe(
         roots.push(root);
         await mkdir(join(
           root,
-          '.qoder'
+          CONFIG_DIR
         ));
         await writeFile(
           join(
             root,
-            '.qoder',
+            CONFIG_DIR,
             'marketplace.json'
           ),
           JSON.stringify(market),

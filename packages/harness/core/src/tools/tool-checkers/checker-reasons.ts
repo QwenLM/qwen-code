@@ -114,6 +114,8 @@ export interface ToolPermissionReason {
  * which branch allowed the call.
  */
 export interface ToolPermissionExtra {
+  /** Hook approval remains required after an independent safety review. */
+  preToolUseHookAsk?: true;
   /** False when approval may cover this call but must not create an allow rule. */
   persistable?: boolean;
   /** Allowed by a user rule or a PreToolUse hook, not by the checker's own analysis. */
@@ -136,8 +138,13 @@ export interface ToolPermissionExtra {
       | 'preset';
     ruleId?: string;
   };
-  /** Per-check classifier route, carried with the result through rechecks. */
-  autoClassifier?: AutoModeClassifierTelemetry;
+  /** Cancellation may precede route selection; never infer an unknown route. */
+  autoClassifier?:
+    | AutoModeClassifierTelemetry
+    | (Omit<AutoModeClassifierTelemetry, 'route' | 'outcome'> & {
+        route?: AutoModeClassifierTelemetry['route'];
+        outcome: 'aborted';
+      });
   /** Host analysis of this invocation only; never derived from model input. */
   acceptEditsEligible?: boolean;
   denialReason?: ToolPermissionReason;
@@ -233,7 +240,10 @@ export function suggestAllow(rule: PermissionRuleValue): PermissionUpdate {
 export type PathPermissionContext = Pick<
   ToolCheckContext<ToolPermissionReason>,
   'rules' | 'additionalDirectories' | 'internalPaths' | 'toolName'
-> & { readonly globalRules?: PermissionPolicySnapshot['rules'] };
+> & {
+  readonly globalRules?: PermissionPolicySnapshot['rules'];
+  readonly workspaceAliases?: ReadonlyMap<string, string>;
+};
 
 /**
  * Offer to always allow reads under `dirPath`. Returns undefined for the

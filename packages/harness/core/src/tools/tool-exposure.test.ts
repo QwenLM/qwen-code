@@ -61,6 +61,50 @@ describe('resolveExposure', () => {
       resolveExposure(subject, { patterns, mcpViaCodeMode, ...agents[agent] }),
     ).toBe(expected);
   });
+
+  it('demotes late pinned MCP tools absent from declaredMcpTools while keeping latched ones declared', () => {
+    const declaredMcpTools = new Set(['mcp__docs__ready']);
+    const readyPinned = tool('mcp__docs__ready', { ...mcp, pinned: true });
+    const latePinned = tool('mcp__docs__late', { ...mcp, pinned: true });
+    const modelOnlyLate = tool('mcp__docs__prompt', {
+      ...mcp,
+      pinned: true,
+      modelOnly: true,
+    });
+
+    expect(
+      resolveExposure(readyPinned, {
+        patterns: [],
+        mcpViaCodeMode: true,
+        declaredMcpTools,
+        ...agents.on,
+      }),
+    ).toBe('declared');
+    expect(
+      resolveExposure(latePinned, {
+        patterns: [],
+        mcpViaCodeMode: true,
+        declaredMcpTools,
+        ...agents.on,
+      }),
+    ).toBe('deferred');
+    expect(
+      resolveExposure(latePinned, {
+        patterns: [],
+        mcpViaCodeMode: false,
+        declaredMcpTools,
+        ...agents.meta,
+      }),
+    ).toBe('meta');
+    expect(
+      resolveExposure(modelOnlyLate, {
+        patterns: [],
+        mcpViaCodeMode: true,
+        declaredMcpTools,
+        ...agents.on,
+      }),
+    ).toBe('declared');
+  });
 });
 
 describe('resolveMcpRegistration', () => {

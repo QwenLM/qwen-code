@@ -67,6 +67,24 @@ describe('frozen table shadow direction', () => {
   });
 });
 
+describe('keyboard scroll padding', () => {
+  it('keeps focused cells clear of the sticky header and action column', () => {
+    expect(declarations('.scroller')).toMatchObject({
+      '--action-column-width': '40px',
+      'scroll-padding-block-start':
+        'calc(40px * var(--web-shell-font-scale, 1))',
+    });
+    expect(
+      tidy(declarations('.scroller')['scroll-padding-inline-start']!),
+    ).toBe(
+      'calc( var(--action-column-width) + var(--frozen-column-width, 0px) )',
+    );
+    expect(declarations('.headerCell').height).toBe(
+      'calc(40px * var(--web-shell-font-scale, 1))',
+    );
+  });
+});
+
 describe('scroll-edge shadow contracts', () => {
   it('declares the fullscreen square-corner reset after the RTL radius rules', () => {
     // Both selectors are (0,2,0) in RTL fullscreen, so only source order can
@@ -102,22 +120,34 @@ describe('scroll-edge shadow contracts', () => {
   });
 
   it('never hides a focused search field when the narrow container collapses it', () => {
-    const hiding: string[] = [];
+    const rules: Array<{ selector: string; display?: string }> = [];
     css.walkRules((rule) => {
-      const hidesField = rule.selectors.some((s) =>
+      const targetsField = rule.selectors.some((s) =>
         tidy(s).endsWith('.tableSearchField'),
       );
-      const setsDisplayNone = rule.nodes.some(
-        (n) => n.type === 'decl' && n.prop === 'display' && n.value === 'none',
+      if (!targetsField) return;
+      const displayDecl = rule.nodes.find(
+        (n) => n.type === 'decl' && n.prop === 'display',
       );
-      if (hidesField && setsDisplayNone) hiding.push(tidy(rule.selector));
+      if (displayDecl?.type === 'decl') {
+        rules.push({
+          selector: tidy(rule.selector),
+          display: displayDecl.value,
+        });
+      }
     });
-    expect(hiding.length).toBeGreaterThan(0);
-    for (const selector of hiding) {
-      // Hiding must be gated on the field not holding focus, otherwise the
-      // browser drops focus to <body> mid-typing.
-      expect(selector).toContain(':has(.tableSearchField:focus-within)');
-    }
+    const hidingIdx = rules.findIndex((r) => r.display === 'none');
+    expect(hidingIdx).toBeGreaterThanOrEqual(0);
+    // Avoid `:not(:has(...))` while still restoring visibility when focused via
+    // a later, higher-specificity positive `:has(.tableSearchField:focus-within)`.
+    expect(rules[hidingIdx]!.selector).not.toContain(':not(:has(');
+    const restoreIdx = rules.findIndex(
+      (r, index) =>
+        index > hidingIdx &&
+        r.display === 'inline-flex' &&
+        r.selector.includes(':has(.tableSearchField:focus-within)'),
+    );
+    expect(restoreIdx).toBeGreaterThan(hidingIdx);
   });
 
   it('lets the clear-all pill shrink so the row summary keeps its width', () => {

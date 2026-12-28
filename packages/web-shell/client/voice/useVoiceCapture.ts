@@ -175,15 +175,20 @@ export function useVoiceCapture({
         // Best-effort browser resource cleanup.
       }
     }
-    resources.stream?.getTracks().forEach((track) => track.stop());
-    if (resources.context && resources.context.state !== 'closed') {
-      void resources.context.close().catch(() => {});
+    const { context, stream } = resources;
+    resources.context = undefined;
+    if (context) context.onstatechange = null;
+    stream?.getTracks().forEach((track) => {
+      track.onended = null;
+      track.stop();
+    });
+    if (context && context.state !== 'closed') {
+      void context.close().catch(() => {});
     }
     resources.processor = undefined;
     resources.source = undefined;
     resources.sink = undefined;
     resources.stream = undefined;
-    resources.context = undefined;
   }, []);
 
   const cleanup = useCallback(() => {
@@ -307,7 +312,7 @@ export function useVoiceCapture({
   );
 
   const targetIdentity = target
-    ? JSON.stringify([target.ownerKey, target.streamPath])
+    ? JSON.stringify([target.ownerKey, target.streamPath, sessionId])
     : undefined;
   const previousTargetIdentityRef = useRef(targetIdentity);
   useLayoutEffect(() => {
@@ -405,10 +410,41 @@ export function useVoiceCapture({
     let started = false;
     let serverResponded = false;
 
+    // A normal stop keeps the socket snapshot alive for the final transcript,
+    // but queued audio callbacks must expire as soon as we release the mic.
+    const ownsAudio = () =>
+      snapshotIsCurrent(snapshot) && resourcesRef.current.context === context;
+    const interrupted = () => {
+      if (ownsAudio()) {
+        fail(
+          'Recording interrupted. Check your microphone and retry.',
+          snapshot,
+        );
+      }
+    };
+    let tracks: MediaStreamTrack[] = [];
+    const trackEnded = () =>
+      tracks.some((track) => track.readyState === 'ended');
+    const checkAudio = () => {
+      if (!ownsAudio()) return false;
+      if (context.state === 'running' && !trackEnded()) return true;
+      interrupted();
+      return false;
+    };
+    context.onstatechange = () => {
+      if (
+        context.state === 'closed' ||
+        (audioReadyRef.current && context.state !== 'running')
+      ) {
+        interrupted();
+      }
+    };
+
     const completeConnectionIfReady = () => {
       if (!wsOpen || !audioReadyRef.current || !snapshotIsCurrent(snapshot)) {
         return;
       }
+      if (!stopWhenConnectedRef.current && !checkAudio()) return;
       clearTranscribeTimeout();
       if (!started) {
         try {
@@ -530,10 +566,13 @@ export function useVoiceCapture({
           })
           .then(
             (stream) => {
-              if (!snapshotIsCurrent(snapshot)) {
+              if (!ownsAudio()) {
                 stream.getTracks().forEach((track) => track.stop());
               } else {
                 resourcesRef.current.stream = stream;
+                tracks = stream.getTracks();
+                for (const track of tracks) track.onended = interrupted;
+                if (trackEnded()) interrupted();
               }
               return stream;
             },
@@ -542,25 +581,15 @@ export function useVoiceCapture({
             },
           );
         const [stream] = await Promise.all([streamPromise, contextReady]);
-        if (
-          !snapshotIsCurrent(snapshot) ||
-          resourcesRef.current.context !== context
-        ) {
-          return;
-        }
+        if (!ownsAudio()) return;
 
         availability?.assertAvailable();
         // iOS Safari can interrupt or suspend the context while getUserMedia
         // switches AVAudioSession to PlayAndRecord.
         if (context.state !== 'running') {
           await resumeAudioContextAfterMic(context);
-          if (
-            !snapshotIsCurrent(snapshot) ||
-            resourcesRef.current.context !== context
-          ) {
-            return;
-          }
         }
+        if (!checkAudio()) return;
 
         const source = context.createMediaStreamSource(stream);
         const processor = context.createScriptProcessor(FRAME_SIZE, 1, 1);
@@ -573,7 +602,7 @@ export function useVoiceCapture({
         resourcesRef.current.sink = sink;
 
         processor.onaudioprocess = (event: AudioProcessingEvent) => {
-          if (!snapshotIsCurrent(snapshot)) return;
+          if (!checkAudio()) return;
           const { pcm, level } = floatToPcm16(
             event.inputBuffer.getChannelData(0),
           );
@@ -665,9 +694,7 @@ export function useVoiceCapture({
     flushRef.current = pending;
     // A deferred stop while connecting clears the start timeout once audio is
     // ready, so a flush needs its own bound. Route the expiry through fail()
-    // like the regular transcribe timeout: the send proceeds without the
-    // dictation, but the user sees why instead of a silent abort that also
-    // clears the error.
+    // so the user sees the timeout and the empty result cancels the send.
     pending.timeout = setTimeout(() => {
       const snapshot = snapshotRef.current;
       if (snapshot) fail('Transcription timed out.', snapshot);

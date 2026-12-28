@@ -1228,7 +1228,7 @@ export function recordMemoryExtractMetrics(
   config: Config,
   durationMs: number,
   attrs: {
-    trigger: 'auto' | 'manual';
+    trigger: 'auto' | 'manual' | 'flush';
     status: 'completed' | 'skipped' | 'failed';
     patches_count: number;
   },

@@ -25,6 +25,7 @@ import {
 import { ToolErrorType } from './tool-error.js';
 import { type FileDiff } from './tools.js';
 import type { Config } from '../config/config.js';
+import { FileHistoryManager } from '../file-history/file-history.js';
 import {
   initializeShellSession,
   runWithShellSession,
@@ -40,6 +41,7 @@ import os from 'node:os';
 import { StandardFileSystemService } from '../services/fileSystemService.js';
 import { WorkspaceContext } from '../utils/workspaceContext.js';
 import { ReadFileTool } from './read-file.js';
+import { EditTool } from './edit.js';
 import { recordShellFileReads } from './shell.js';
 import * as fileWriteUtils from '../utils/fileWriteUtils.js';
 import { executeToolWithHooks } from '../core/coreToolHookTriggers.js';
@@ -128,9 +130,10 @@ describe('WriteFileTool', () => {
     fs.mkdirSync(child);
     fs.mkdirSync(path.join(child, 'directory'));
     runWithShellSession(mockConfig, () => setCwd(child));
-    expect(
-      tool.validateToolParams({ file_path: 'directory', content: 'x' }),
-    ).toContain('Path is a directory');
+    const directoryResult = await tool
+      .build({ file_path: 'directory', content: 'x' })
+      .execute(new AbortController().signal);
+    expect(directoryResult.llmContent).toContain('Path is a directory');
     const invocation = tool.build({
       file_path: 'note.txt',
       content: 'child content',
@@ -502,6 +505,7 @@ describe('WriteFileTool', () => {
       ) as Message[];
       const restored = createAttachmentContext(rootDir);
       if (mode !== 'resume') {
+        restored.fileReadState.load(live.fileReadState.dump());
         const { applyPostCompact } = await import(
           '../compression-v2/apply-post-compact.js'
         );
@@ -1036,14 +1040,16 @@ describe('WriteFileTool', () => {
       expect(() => tool.build(params)).not.toThrow();
     });
 
-    it('should throw an error if path is a directory', () => {
+    it('reports an error if path is a directory', async () => {
       const dirAsFilePath = path.join(rootDir, 'a_directory');
       fs.mkdirSync(dirAsFilePath);
       const params = {
         file_path: dirAsFilePath,
         content: 'hello',
       };
-      expect(() => tool.build(params)).toThrow(
+      const invocation = tool.build(params);
+      const result = await invocation.execute(new AbortController().signal);
+      expect(result.llmContent).toContain(
         `Path is a directory, not a file: ${dirAsFilePath}`,
       );
     });
@@ -1189,6 +1195,45 @@ describe('WriteFileTool', () => {
   describe('execute', () => {
     const abortSignal = new AbortController().signal;
 
+    it.each([false, true])(
+      'rewinds a same-turn Write, Edit and Delete (user replacement=%s)',
+      async (userReplacedFile) => {
+        const file = path.join(rootDir, 'old.ts');
+        const fileHistory = new FileHistoryManager({
+          cwd: rootDir,
+          sessionId: 'write-then-delete',
+          checkpointRoot: path.join(rootDir, '.checkpoints'),
+          recordSnapshotDurably: async () => {},
+        });
+        await fileHistory.makeSnapshot('m1');
+        const ctx = { signal: abortSignal, messageId: 'm1', fileHistory };
+        const result = await tool
+          .build({ file_path: file, content: 'version = 1' })
+          .executeWithContext!(ctx);
+        expect(result.error).toBeUndefined();
+
+        const beforeEdit = userReplacedFile ? 'user replacement' : 'version = 1';
+        if (userReplacedFile) {
+          const replacement = path.join(rootDir, 'replacement.ts');
+          fs.writeFileSync(replacement, beforeEdit);
+          fs.renameSync(replacement, file);
+          seedFileStateCache(file, beforeEdit);
+        }
+        const edit = await new EditTool(mockConfig)
+          .build({ file_path: file, old_string: beforeEdit, new_string: 'version = 2' })
+          .executeWithContext!(ctx);
+        expect(edit.error).toBeUndefined();
+
+        await fileHistory.deleteWithCheckpoint(file, 'm1', () => {});
+        expect(await fileHistory.rewindDetailed('m1')).toEqual({
+          filesChanged: userReplacedFile ? [file] : [],
+          failedFiles: [],
+        });
+        expect(fs.existsSync(file)).toBe(userReplacedFile);
+        if (userReplacedFile) expect(fs.readFileSync(file, 'utf8')).toBe('version = 2');
+      },
+    );
+
     it('should write a new file with a relative path', async () => {
       const relativePath = 'execute_relative_new_file.txt';
       const filePath = path.join(rootDir, relativePath);
@@ -1211,11 +1256,10 @@ describe('WriteFileTool', () => {
       fs.writeFileSync(filePath, 'original', { mode: 0o000 });
       seedFileStateCache(filePath, 'original');
 
-      vi.spyOn(fileWriteUtils, 'readFileWithMetadata').mockImplementationOnce(
-        () => {
-          throw new Error('Simulated read error for execute');
-        },
-      );
+      vi.spyOn(
+        fileWriteUtils,
+        'readFileWithMetadataAsync',
+      ).mockRejectedValueOnce(new Error('Simulated read error for execute'));
 
       const invocation = tool.build(params);
       const result = await invocation.execute(abortSignal);
@@ -1945,10 +1989,10 @@ describe('WriteFileTool', () => {
       const previous = fileReadState.get(file)!;
       fs.utimesSync(file, new Date(), new Date(previous.timestamp + 2000));
       const spy = vi
-        .spyOn(fileWriteUtils, 'readFileWithMetadata')
-        .mockImplementationOnce(() => {
-          throw Object.assign(new Error('read denied'), { code: 'EACCES' });
-        });
+        .spyOn(fileWriteUtils, 'readFileWithMetadataAsync')
+        .mockRejectedValueOnce(
+          Object.assign(new Error('read denied'), { code: 'EACCES' }),
+        );
       try {
         const result = await tool
           .build({ file_path: file, content: 'replacement' })
@@ -2006,6 +2050,7 @@ describe('WriteFileTool', () => {
         signal,
         messageId: 'history',
         fileHistory: {
+          recordFileWrite: vi.fn(),
           trackEdit: async () => {
             fs.utimesSync(
               file,

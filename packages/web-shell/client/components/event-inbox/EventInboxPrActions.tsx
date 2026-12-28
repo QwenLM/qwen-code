@@ -11,9 +11,12 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import {
   useSession,
+  useSettings,
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
+import { buildPrConflictResolutionPrompt } from '@qwen-code/qwen-code-core/utils/pr-conflict-prompt.js';
 import { useI18n } from '../../i18n';
+import type { WebShellLanguage } from '../../i18n-language';
 import {
   findWatchForPr,
   normalizePrUrlKey,
@@ -23,6 +26,15 @@ import {
   isAutofixWatchStateReady,
   useAutofixPrOptional,
 } from '../autofixPr/AutofixPrContext';
+import {
+  buildConflictPromptDetails,
+  DEFAULT_CONFLICT_PREFLIGHT_TIMEOUT_MS,
+  probePrConflictPreflight,
+  type PrConflictPreflightData,
+  type PrConflictPreflightRequest,
+} from '../status-actions/pr-conflict-preflight';
+import { resolvePrPromptLanguage } from '../status-actions/pr-prompt-language';
+import { createWorkspaceConflictPreflightFetcher } from '../status-actions/pr-suggestion-runtime';
 import { SessionPrHeaderStatusView } from '../SessionPrHeaderStatus';
 import {
   openableSessionPrs,
@@ -43,6 +55,15 @@ import {
 } from '../ui/alert-dialog';
 import { Button } from '../ui/button';
 import { formatPrSignalLabel } from './event-inbox-presentation';
+import {
+  buildInboxPrPlaybookPrompt,
+  dispatchInboxPrPlaybook,
+  INBOX_PR_PLAYBOOKS,
+  normalizeInboxPrModelOptions,
+  recommendInboxPrPlaybook,
+  type InboxPrPlaybookId,
+  type SetSessionModelTransient,
+} from './event-inbox-pr-playbooks';
 import type { EventInboxItem } from './event-inbox-types';
 
 const noop = () => {};
@@ -107,22 +128,85 @@ export function EventInboxPrActions({
   narrow,
   prOwner,
   onPrChange,
+  onHandled,
 }: InboxPrProps & {
   card: SessionCard;
   item: EventInboxItem;
   narrow: boolean;
+  onHandled?: (item: EventInboxItem, meta?: { headSha?: string }) => void;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const { connection, actions, promptStatus } = useSession();
   const workspace = useWorkspace();
   const watch = useAutofixPrOptional();
+  const summary = card.prSummary;
+  const recommendedPlaybook = recommendInboxPrPlaybook(summary?.kind);
   const target = inboxPrTarget(card, prOwner);
   const pr = target?.pr;
+  const settingsState = useSettings({
+    workspaceCwd: card.workspaceCwd || undefined,
+    autoLoad: Boolean(pr && card.workspaceCwd),
+    enabled: Boolean(pr && card.workspaceCwd),
+  });
+  const promptLanguage = resolvePrPromptLanguage({
+    uiLanguage: language,
+    settings: settingsState.status,
+  });
   const [pending, setPending] = useState(false);
   const sending = useRef(false);
   const [error, setError] = useState<string>();
+  const [playbookId, setPlaybookId] =
+    useState<InboxPrPlaybookId>(recommendedPlaybook);
+  const [selectedModel, setSelectedModel] = useState('');
   const [, setNow] = useState(0);
   const observedAt = pr?.activity?.observedAt;
+  const prUrl = pr?.url;
+  const headSha = pr?.activity?.headSha;
+  const watchEntry =
+    pr && watch ? findWatchForPr(watch.watchIndex, pr.url) : undefined;
+  const headRefName = pr?.headRefName ?? watchEntry?.watch.headRefName;
+  const baseRefName = pr?.baseRefName;
+  const targetKey = JSON.stringify([
+    card.sessionId,
+    card.workspaceCwd,
+    prUrl ?? '',
+    headSha ?? '',
+    pr?.state ?? '',
+    pr?.activity?.mergeable ?? '',
+    summary?.kind ?? '',
+    baseRefName ?? '',
+    headRefName ?? '',
+  ]);
+  const activeTargetRef = useRef(targetKey);
+  activeTargetRef.current = targetKey;
+  const mountedRef = useRef(true);
+  const freshRef = useRef<() => boolean>(() => false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    setPlaybookId(recommendedPlaybook);
+    setPending(false);
+    setError(undefined);
+  }, [card.sessionId, prUrl, headSha, recommendedPlaybook]);
+  useEffect(() => {
+    setPending(false);
+    setError(undefined);
+  }, [targetKey]);
+  const directProbeRef = useRef<AbortController | undefined>(undefined);
+  useEffect(
+    () => () => {
+      directProbeRef.current?.abort();
+      directProbeRef.current = undefined;
+    },
+    [targetKey],
+  );
+  useEffect(() => {
+    setSelectedModel('');
+  }, [card.sessionId, prUrl, headSha]);
   useEffect(() => {
     const delay = Date.parse(observedAt ?? '') + statusLifetime - Date.now();
     if (!(delay > 0 && delay <= statusLifetime)) return;
@@ -179,7 +263,6 @@ export function EventInboxPrActions({
         : undefined,
     [prOwner, card.sessionId, card.workspaceCwd, pr],
   );
-  const summary = card.prSummary;
   const available = Boolean(
     target?.owned &&
       bindings &&
@@ -207,9 +290,139 @@ export function EventInboxPrActions({
         : undefined,
     [available, refresh, pr, t],
   );
+  const modelOptions = useMemo(
+    () =>
+      normalizeInboxPrModelOptions(
+        connection.models?.map((m) => ({
+          id: m.id,
+          label: m.label || m.id,
+        })),
+      ),
+    [connection.models],
+  );
+  const setSessionModel = useMemo<SetSessionModelTransient | undefined>(() => {
+    if (!available || typeof workspace.client?.setSessionModel !== 'function') {
+      return undefined;
+    }
+    return (modelServiceId, options) =>
+      workspace.client.setSessionModel(
+        card.sessionId,
+        modelServiceId,
+        connection.clientId,
+        options,
+      );
+  }, [available, workspace.client, card.sessionId, connection.clientId]);
+  const preflightKey = pr
+    ? JSON.stringify([
+        card.workspaceCwd,
+        card.sessionId,
+        pr.url,
+        pr.activity?.headSha ?? '',
+        baseRefName ?? '',
+      ])
+    : '';
+  const preflightRequest = pr
+    ? {
+        workspaceCwd: card.workspaceCwd,
+        sessionId: card.sessionId,
+        prNumber: pr.number,
+        prUrl: pr.url,
+        ...(baseRefName ? { baseRef: baseRefName } : {}),
+        ...(headRefName ? { headRefName } : {}),
+        ...(pr.activity?.headSha ? { headSha: pr.activity.headSha } : {}),
+      }
+    : undefined;
+  const preflightKeyRef = useRef('');
+  preflightKeyRef.current = preflightKey;
+  const preflightRequestRef = useRef<PrConflictPreflightRequest | undefined>(
+    undefined,
+  );
+  preflightRequestRef.current = preflightRequest;
+  const preflightClientRef = useRef(workspace.client);
+  preflightClientRef.current = workspace.client;
+  const conflictPreflightFetcher = useMemo(
+    () => createWorkspaceConflictPreflightFetcher(preflightClientRef),
+    [],
+  );
+  const conflictProbeActive = Boolean(
+    preflightKey &&
+      (summary?.kind === 'conflict' || playbookId === 'fix_conflicts'),
+  );
+  const [conflictPreflight, setConflictPreflight] = useState<
+    { key: string; data: PrConflictPreflightData } | undefined
+  >();
+  const [preflightRetryVersion, setPreflightRetryVersion] = useState(0);
+  const preflightProbeRef = useRef<
+    | {
+        key: string;
+        promise: Promise<PrConflictPreflightData | null> | null;
+      }
+    | undefined
+  >(undefined);
+  useEffect(() => {
+    if (!conflictProbeActive || !preflightKey) return;
+    if (conflictPreflight?.key === preflightKey) return;
+    if (preflightProbeRef.current?.key === preflightKey) return;
+    const request = preflightRequestRef.current;
+    if (!request) return;
+    const controller = new AbortController();
+    const key = preflightKey;
+    const probeToken: {
+      key: string;
+      promise: Promise<PrConflictPreflightData | null> | null;
+    } = { key, promise: null };
+    const promise = probePrConflictPreflight(conflictPreflightFetcher, {
+      ...request,
+      signal: controller.signal,
+    }).then((data) => {
+      if (preflightProbeRef.current === probeToken) {
+        preflightProbeRef.current = undefined;
+      }
+      if (!controller.signal.aborted && data) {
+        setConflictPreflight((previous) =>
+          previous?.key === key ? previous : { key, data },
+        );
+      }
+      return data;
+    });
+    probeToken.promise = promise;
+    preflightProbeRef.current = probeToken;
+    return () => {
+      controller.abort();
+      if (preflightProbeRef.current === probeToken) {
+        preflightProbeRef.current = undefined;
+      }
+    };
+  }, [
+    conflictProbeActive,
+    conflictPreflight?.key,
+    conflictPreflightFetcher,
+    preflightKey,
+    preflightRetryVersion,
+  ]);
+  useEffect(() => {
+    if (!conflictProbeActive || !preflightKey) return;
+    if (conflictPreflight?.key === preflightKey) return;
+    if (preflightProbeRef.current?.key === preflightKey) return;
+    setPreflightRetryVersion((version) => version + 1);
+  }, [observedAt, conflictProbeActive, preflightKey, conflictPreflight?.key]);
   if (!target || !pr || !session) return null;
   const fresh = () =>
     inboxPrFresh(pr, Date.now(), summary?.kind === 'unresolvedThreads');
+  freshRef.current = fresh;
+  const abortStaleSend = (expectedKey: string): boolean => {
+    if (!mountedRef.current) return true;
+    if (activeTargetRef.current !== expectedKey) return true;
+    if (!freshRef.current()) {
+      setError(
+        t('eventInbox.side.actionFailed', {
+          error: t('eventInbox.agent.status.skipped_stale'),
+        }),
+      );
+      return true;
+    }
+    return false;
+  };
   const writable =
     available &&
     fresh() &&
@@ -232,32 +445,190 @@ export function EventInboxPrActions({
       !watch.fleet?.pendingPrKeys.has(key) &&
       !watch.fleet?.admittedPrKeys.has(key) &&
       !watch.fleet?.queuedPrKeys.has(key));
-  const prompt =
+  const canFixAttention =
     writable &&
     unwatched &&
     item.kind === 'pr_attention' &&
-    summary?.needsAction
-      ? t('eventInbox.fixPrompt', {
-          pr: pr.url,
-          name: formatPrSignalLabel(summary.kind, t, summary.count),
-        })
-      : undefined;
+    Boolean(summary?.needsAction);
+  const signalLabel = summary
+    ? formatPrSignalLabel(summary.kind, t, summary.count)
+    : '';
+  const resolvePreflightForPrompt = async (
+    expectedTargetKey: string,
+  ): Promise<PrConflictPreflightData | null> => {
+    if (!conflictProbeActive || !preflightKeyRef.current) return null;
+    const currentKey = preflightKeyRef.current;
+    if (conflictPreflight?.key === currentKey) return conflictPreflight.data;
+    const pending = preflightProbeRef.current;
+    if (pending?.key === currentKey && pending.promise) {
+      const data = await pending.promise;
+      if (preflightKeyRef.current !== currentKey) return null;
+      if (data) return data;
+    }
+    if (
+      preflightKeyRef.current !== currentKey ||
+      !mountedRef.current ||
+      activeTargetRef.current !== expectedTargetKey
+    ) {
+      return null;
+    }
+    const request = preflightRequestRef.current;
+    if (!request) return null;
+    const probeKey = currentKey;
+    const controller = new AbortController();
+    directProbeRef.current?.abort();
+    directProbeRef.current = controller;
+    let data: PrConflictPreflightData | null;
+    try {
+      data = await probePrConflictPreflight(conflictPreflightFetcher, {
+        ...request,
+        signal: controller.signal,
+      });
+    } finally {
+      if (directProbeRef.current === controller) {
+        directProbeRef.current = undefined;
+      }
+    }
+    if (preflightKeyRef.current !== probeKey) return null;
+    if (
+      data &&
+      mountedRef.current &&
+      activeTargetRef.current === expectedTargetKey
+    ) {
+      setConflictPreflight((previous) =>
+        previous?.key === probeKey ? previous : { key: probeKey, data },
+      );
+    }
+    return data;
+  };
+  const resolvePromptLanguageForSend = async (): Promise<WebShellLanguage> => {
+    if (settingsState.status !== undefined) return promptLanguage;
+    if (typeof settingsState.reloadWithOutcome === 'function') {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const outcome = await Promise.race([
+          settingsState.reloadWithOutcome().catch(() => undefined),
+          new Promise<undefined>((resolve) => {
+            timer = setTimeout(
+              () => resolve(undefined),
+              DEFAULT_CONFLICT_PREFLIGHT_TIMEOUT_MS,
+            );
+          }),
+        ]);
+        if (outcome?.data) {
+          return resolvePrPromptLanguage({
+            uiLanguage: language,
+            settings: outcome.data,
+          });
+        }
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    }
+    return promptLanguage;
+  };
+  const buildConflictPrompt = (
+    preflight?: PrConflictPreflightData | null,
+    languageOverride: WebShellLanguage = promptLanguage,
+  ) => {
+    const details = buildConflictPromptDetails(
+      { headRefName, baseRefName },
+      preflight,
+    );
+    return buildPrConflictResolutionPrompt(
+      { number: pr.number, url: pr.url, ...details },
+      languageOverride,
+    );
+  };
+  const activeConflictPreflight =
+    conflictPreflight?.key === preflightKey ? conflictPreflight.data : null;
+  const conflictPrompt = buildConflictPrompt(activeConflictPreflight);
+  const prompt = canFixAttention
+    ? summary?.kind === 'conflict'
+      ? conflictPrompt
+      : t('eventInbox.fixPrompt', { pr: pr.url, name: signalLabel })
+    : undefined;
+  const playbookPrompt = canFixAttention
+    ? playbookId === 'fix_conflicts'
+      ? conflictPrompt
+      : buildInboxPrPlaybookPrompt(
+          playbookId,
+          { prUrl: pr.url, signalLabel },
+          t,
+        )
+    : undefined;
+  const sendPrompt = (text: string) =>
+    actions.sendPrompt(text, {
+      onAdmitted: () => onHandled?.(item, { headSha }),
+    });
   const send = async () => {
     if (!prompt || sending.current || !fresh()) return;
+    const expectedKey = activeTargetRef.current;
     sending.current = true;
     setPending(true);
     setError(undefined);
     try {
-      await actions.sendPrompt(prompt);
+      let promptText = prompt;
+      if (summary?.kind === 'conflict') {
+        const [preflight, effectiveLanguage] = await Promise.all([
+          resolvePreflightForPrompt(expectedKey),
+          resolvePromptLanguageForSend(),
+        ]);
+        if (abortStaleSend(expectedKey)) return;
+        promptText = buildConflictPrompt(preflight, effectiveLanguage);
+      }
+      await sendPrompt(promptText);
     } catch (e) {
-      setError(
-        t('eventInbox.side.actionFailed', {
-          error: e instanceof Error ? e.message : String(e),
-        }),
-      );
+      if (mountedRef.current && activeTargetRef.current === expectedKey) {
+        setError(
+          t('eventInbox.side.actionFailed', {
+            error: e instanceof Error ? e.message : String(e),
+          }),
+        );
+      }
     } finally {
       sending.current = false;
-      setPending(false);
+      if (mountedRef.current && activeTargetRef.current === expectedKey) {
+        setPending(false);
+      }
+    }
+  };
+  const sendPlaybook = async () => {
+    if (!playbookPrompt || sending.current || !fresh()) return;
+    const expectedKey = activeTargetRef.current;
+    sending.current = true;
+    setPending(true);
+    setError(undefined);
+    try {
+      let promptText = playbookPrompt;
+      if (playbookId === 'fix_conflicts') {
+        const [preflight, effectiveLanguage] = await Promise.all([
+          resolvePreflightForPrompt(expectedKey),
+          resolvePromptLanguageForSend(),
+        ]);
+        if (abortStaleSend(expectedKey)) return;
+        promptText = buildConflictPrompt(preflight, effectiveLanguage);
+      }
+      if (abortStaleSend(expectedKey)) return;
+      const result = await dispatchInboxPrPlaybook({
+        prompt: promptText,
+        modelServiceId: selectedModel || undefined,
+        currentModelId: connection.currentModel,
+        setSessionModel,
+        sendPrompt,
+      });
+      if (
+        !result.ok &&
+        mountedRef.current &&
+        activeTargetRef.current === expectedKey
+      ) {
+        setError(t('eventInbox.side.actionFailed', { error: result.error }));
+      }
+    } finally {
+      sending.current = false;
+      if (mountedRef.current && activeTargetRef.current === expectedKey) {
+        setPending(false);
+      }
     }
   };
   return (
@@ -284,7 +655,7 @@ export function EventInboxPrActions({
               {t('eventInbox.fix')}
             </Button>
           </AlertDialogTrigger>
-          <AlertDialogContent>
+          <AlertDialogContent className="bg-background shadow-lg">
             <AlertDialogTitle>
               {card.label} · #{pr.number}
             </AlertDialogTitle>
@@ -296,6 +667,85 @@ export function EventInboxPrActions({
               <AlertDialogAction
                 data-testid="event-inbox-pr-send"
                 onClick={() => void send()}
+              >
+                {t('editor.send')}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+      {playbookPrompt && (
+        <AlertDialog key={`playbook:${pr.url}:${pr.activity?.headSha}`}>
+          <AlertDialogTrigger asChild>
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              data-testid="event-inbox-pr-triple-fix"
+            >
+              {t('eventInbox.playbook.trigger')}
+            </Button>
+          </AlertDialogTrigger>
+          <AlertDialogContent className="bg-background shadow-lg">
+            <AlertDialogTitle>
+              {card.label} · #{pr.number}
+            </AlertDialogTitle>
+            <div className="flex min-w-0 flex-col gap-2 text-xs">
+              <label className="flex min-w-0 flex-col gap-1">
+                <span className="font-medium text-foreground">
+                  {t('eventInbox.playbook.selectLabel')}
+                </span>
+                <select
+                  value={playbookId}
+                  onChange={(event) =>
+                    setPlaybookId(event.target.value as InboxPrPlaybookId)
+                  }
+                  className="min-w-0 rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+                  data-testid="event-inbox-pr-playbook-select"
+                >
+                  {INBOX_PR_PLAYBOOKS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {t(preset.labelKey)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {modelOptions.length > 0 ? (
+                <label className="flex min-w-0 flex-col gap-1">
+                  <span className="font-medium text-foreground">
+                    {t('eventInbox.playbook.modelLabel')}
+                  </span>
+                  <select
+                    value={selectedModel}
+                    onChange={(event) => setSelectedModel(event.target.value)}
+                    className="min-w-0 rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+                    data-testid="event-inbox-pr-model-select"
+                  >
+                    <option value="">
+                      {t('eventInbox.playbook.keepSessionModel')}
+                    </option>
+                    {modelOptions.map((option) => (
+                      <option key={option.id} value={option.id}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="text-muted-foreground">
+                    {t('eventInbox.playbook.transientHint')}
+                  </span>
+                </label>
+              ) : null}
+            </div>
+            <AlertDialogDescription className="[overflow-wrap:anywhere]">
+              {playbookPrompt}
+            </AlertDialogDescription>
+            <AlertDialogFooter>
+              <AlertDialogCancel>
+                {t('sidebar.sessionPrActionCancel')}
+              </AlertDialogCancel>
+              <AlertDialogAction
+                data-testid="event-inbox-pr-playbook-send"
+                onClick={() => void sendPlaybook()}
               >
                 {t('editor.send')}
               </AlertDialogAction>

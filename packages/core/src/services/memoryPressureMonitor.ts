@@ -8,6 +8,7 @@ import * as os from 'node:os';
 import { readFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { getHeapSizeLimit } from '../utils/heap-size-limit.js';
+import { isBunRuntime } from '../utils/runtime-info.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getErrorMessage } from '../utils/errors.js';
 import type { Config } from '../config/config.js';
@@ -174,7 +175,7 @@ export interface MemoryPressureConfig {
   criticalRatio: number;
   /** Minimum ms between consecutive cleanups. Default 5000. */
   cleanupCooldownMs: number;
-  /** Allow global.gc() in aggressive cleanup. Requires --expose-gc. */
+  /** Allow explicit GC (global.gc() on Node with --expose-gc, or Bun.gc(true) on Bun) in aggressive cleanup. */
   enableExplicitGC: boolean;
 }
 
@@ -692,11 +693,22 @@ export class MemoryPressureMonitor extends EventEmitter {
         break;
       }
       case 'trigger_gc': {
+        const bun = (globalThis as { Bun?: { gc?: (force?: boolean) => void } })
+          .Bun;
         if (typeof global.gc === 'function') {
           const before = process.memoryUsage().rss;
           global.gc();
           const after = process.memoryUsage().rss;
           debugLogger.debug(`global.gc() freed ${before - after} bytes`);
+        } else if (isBunRuntime() && typeof bun?.gc === 'function') {
+          const before = process.memoryUsage().rss;
+          bun.gc(true);
+          const after = process.memoryUsage().rss;
+          debugLogger.debug(`Bun.gc(true) freed ${before - after} bytes`);
+        } else if (isBunRuntime()) {
+          debugLogger.warn(
+            'trigger_gc requested but neither global.gc nor Bun.gc is available',
+          );
         } else {
           debugLogger.warn(
             'trigger_gc requested but global.gc is not available; ' +

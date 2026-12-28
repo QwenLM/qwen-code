@@ -6,8 +6,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getEventListeners } from 'node:events';
-import { TurnBoundaryCompactionEngine } from './compactionEngine.js';
-import { hasAvailableSkillDetailBodies } from './available-commands-retention.js';
+import { TurnBoundaryCompactionEngine } from './replay/compactionEngine.js';
+import { hasAvailableSkillDetailBodies } from './session/available-commands-retention.js';
 import {
   DEFAULT_MAX_QUEUED_BYTES,
   EventBus,

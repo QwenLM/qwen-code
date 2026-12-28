@@ -788,14 +788,18 @@ export type RootAgentToolOwnerResolver = (
   | { promptId?: string; callId?: string; legacyLaunchId?: string }
   | undefined;
 
+export function rootAgentLaunchCallId(meta: AgentMeta): string | undefined {
+  if (typeof meta.toolUseId === 'string' && meta.toolUseId) {
+    return meta.toolUseId;
+  }
+  return meta.workflowOwner
+    ? /^workflow-agent-[a-f0-9]{16}-(.+)$/.exec(meta.agentId)?.[1]
+    : undefined;
+}
+
 function legacyRootAgentLaunch(meta: AgentMeta) {
   // Older Workflow sidecars kept the launch call only in the agent ID.
-  const callId =
-    typeof meta.toolUseId === 'string'
-      ? meta.toolUseId
-      : meta.workflowOwner
-        ? /^workflow-agent-[a-f0-9]{16}-(.+)$/.exec(meta.agentId)?.[1]
-        : undefined;
+  const callId = rootAgentLaunchCallId(meta);
   if (!callId) return undefined;
   const legacyLaunchId =
     // Workflow sidecars record child dispatch time, not root launch time.
@@ -1344,10 +1348,14 @@ export function attachJsonlTranscriptWriter(
         message: { role: 'user', parts: response.responseParts },
         toolCallResult: {
           callId: response.callId,
-          ...(sessionReadiness.has(response.callId) &&
-          response.responseParts.some(
-            (part) => part.functionResponse?.response?.['error'],
-          )
+          ...(response.ruleReminderDigest && {
+            ruleReminderDigest: response.ruleReminderDigest,
+          }),
+          ...(response.success === false ||
+          (sessionReadiness.has(response.callId) &&
+            response.responseParts.some(
+              (part) => part.functionResponse?.response?.['error'],
+            ))
             ? { status: 'error' as const }
             : {}),
           ...(response.durationMs !== undefined
