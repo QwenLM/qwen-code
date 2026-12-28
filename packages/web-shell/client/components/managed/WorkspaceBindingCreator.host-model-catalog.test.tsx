@@ -7,6 +7,7 @@ import type { ComponentProps } from 'react';
 import type { EditorHandle } from '../../hooks/useComposerCore';
 import { I18nProvider } from '../../i18n';
 import { WebShellCustomizationProvider } from '../../customization';
+import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
 
@@ -48,6 +49,77 @@ const workspace = {
   canCreateSession: true,
 };
 
+function makeProvider(overrides?: {
+  modelPresets?: NonNullable<
+    ManagedAgentProvider['workspaceBinding']
+  >['modelPresets'];
+  getSessionOptions?: NonNullable<
+    ManagedAgentProvider['workspaceBinding']
+  >['getSessionOptions'];
+  createSession?: NonNullable<
+    ManagedAgentProvider['workspaceBinding']
+  >['createSession'];
+  getSession?: ManagedAgentProvider['getSession'];
+}): ManagedAgentProvider {
+  return {
+    storageKey: 'host:scope:qwen-code:workspace-v1',
+    canCancel: false,
+    workspaceBinding: {
+      agentId: 'qwen-code',
+      modelPresets: overrides?.modelPresets ?? [],
+      list: vi.fn().mockResolvedValue({
+        data: [workspace],
+        defaultWorkspace: workspace,
+        supported: true,
+        supportsApprovalModeSelection: true,
+      }),
+      get: vi.fn().mockResolvedValue(workspace),
+      getSessionOptions:
+        overrides?.getSessionOptions ??
+        vi.fn().mockResolvedValue({
+          approvalMode: 'default',
+          availableApprovalModes: ['default', 'yolo'],
+          modelSelectionSupported: true,
+          models: [
+            {
+              modelId: 'model-a-128k',
+              label: 'Model A (128K)',
+              contextWindowSize: 128_000,
+            },
+            {
+              modelId: 'model-b-32k',
+              label: 'Model B (32K)',
+              contextWindowSize: 32_768,
+            },
+          ],
+        }),
+      createEmpty: vi.fn(),
+      createSession:
+        overrides?.createSession ??
+        vi.fn().mockResolvedValue({ sessionId: 'session-1' }),
+    },
+    listSessions: vi.fn(),
+    getSession:
+      overrides?.getSession ??
+      vi.fn().mockResolvedValue({
+        sessionId: 'session-1',
+        agentId: 'qwen-code',
+        approvalMode: 'default',
+        initialApprovalMode: 'default',
+        modelSelection: { modelId: 'model-b-32k', revision: 1 },
+        workspace: { workspaceId: 'ws-a', cwdRelative: '.' },
+      }),
+    getTranscript: vi.fn(),
+    createSession: vi.fn(),
+    submitPrompt: vi.fn(),
+    cancel: vi.fn(),
+    queryCancelOperation: vi.fn(),
+    async *subscribeEvents() {
+      yield* [];
+    },
+  };
+}
+
 describe('WorkspaceBindingCreator dynamic host model catalog', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -67,66 +139,13 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
   });
 
   async function flush() {
-    for (let i = 0; i < 8; i++) await Promise.resolve();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
   }
 
-  it('populates availableModels from session-options/query catalog when boot modelPresets is empty', async () => {
-    const createSession = vi.fn().mockResolvedValue({ sessionId: 'session-1' });
-    const getSession = vi.fn().mockResolvedValue({
-      sessionId: 'session-1',
-      agentId: 'qwen-code',
-      approvalMode: 'default',
-      initialApprovalMode: 'default',
-      modelSelection: { modelId: 'model-b-32k', revision: 1 },
-      workspace: { workspaceId: 'ws-a', cwdRelative: '.' },
-    });
-    const getSessionOptions = vi.fn().mockResolvedValue({
-      approvalMode: 'default',
-      availableApprovalModes: ['default', 'yolo'],
-      modelSelectionSupported: true,
-      models: [
-        {
-          modelId: 'model-a-128k',
-          label: 'Model A (128K)',
-          contextWindowSize: 128_000,
-        },
-        {
-          modelId: 'model-b-32k',
-          label: 'Model B (32K)',
-          contextWindowSize: 32_768,
-        },
-      ],
-    });
-    const onCreated = vi.fn();
-    const provider: ManagedAgentProvider = {
-      storageKey: 'host:scope:qwen-code:workspace-v1',
-      canCancel: false,
-      workspaceBinding: {
-        agentId: 'qwen-code',
-        modelPresets: [],
-        list: vi.fn().mockResolvedValue({
-          data: [workspace],
-          defaultWorkspace: workspace,
-          supported: true,
-          supportsApprovalModeSelection: true,
-        }),
-        get: vi.fn().mockResolvedValue(workspace),
-        getSessionOptions,
-        createEmpty: vi.fn(),
-        createSession,
-      },
-      listSessions: vi.fn(),
-      getSession,
-      getTranscript: vi.fn(),
-      createSession: vi.fn(),
-      submitPrompt: vi.fn(),
-      cancel: vi.fn(),
-      queryCancelOperation: vi.fn(),
-      async *subscribeEvents() {
-        yield* [];
-      },
-    };
-
+  async function renderCreator(
+    provider: ManagedAgentProvider,
+    onCreated = vi.fn(),
+  ) {
     await act(async () => {
       root.render(
         <I18nProvider language="en">
@@ -142,6 +161,13 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
       await flush();
     });
     await act(flush);
+    return onCreated;
+  }
+
+  it('populates availableModels from session-options/query catalog when boot modelPresets is empty', async () => {
+    const createSession = vi.fn().mockResolvedValue({ sessionId: 'session-1' });
+    const provider = makeProvider({ createSession });
+    const onCreated = await renderCreator(provider);
 
     expect(editorMocks.props?.availableModels).toEqual([
       expect.objectContaining({ id: 'qwen-code' }),
@@ -168,5 +194,185 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
       expect.any(Object),
     );
     expect(onCreated).toHaveBeenCalledWith('session-1', 'ws-a');
+  });
+
+  it('reconciles selectedModel when live catalog replaces a withdrawn boot modelPreset', async () => {
+    const createSession = vi.fn().mockResolvedValue({ sessionId: 'session-1' });
+    const getSession = vi.fn().mockResolvedValue({
+      sessionId: 'session-1',
+      agentId: 'qwen-code',
+      approvalMode: 'default',
+      initialApprovalMode: 'default',
+      modelSelection: { modelId: 'model-a-128k', revision: 1 },
+      workspace: { workspaceId: 'ws-a', cwdRelative: '.' },
+    });
+    const provider = makeProvider({
+      modelPresets: [
+        { agentId: 'qwen-code', modelId: 'boot-only', label: 'Boot Only' },
+      ],
+      createSession,
+      getSession,
+    });
+    const onCreated = await renderCreator(provider);
+
+    expect(editorMocks.props?.currentModel).toBe('model-a-128k');
+    await act(async () => {
+      await editorMocks.props!.onSubmit!('Submit after reconcile');
+      await flush();
+    });
+    await act(flush);
+
+    expect(createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: 'qwen-code',
+        modelId: 'model-a-128k',
+      }),
+      expect.any(Object),
+    );
+    expect(onCreated).toHaveBeenCalledWith('session-1', 'ws-a');
+  });
+
+  it('deduplicates colliding catalog modelIds against server default and other-agent presets', async () => {
+    const createSession = vi.fn().mockResolvedValue({ sessionId: 'session-2' });
+    const getSession = vi.fn().mockResolvedValue({
+      sessionId: 'session-2',
+      agentId: 'other-agent',
+      approvalMode: 'default',
+      initialApprovalMode: 'default',
+      modelSelection: { modelId: 'shared-id', revision: 1 },
+      workspace: { workspaceId: 'ws-a', cwdRelative: '.' },
+    });
+    const provider = makeProvider({
+      modelPresets: [
+        { agentId: 'qwen-code', label: 'Default' },
+        { agentId: 'other-agent', modelId: 'shared-id', label: 'Other Agent' },
+      ],
+      getSessionOptions: vi.fn().mockResolvedValue({
+        approvalMode: 'default',
+        availableApprovalModes: ['default'],
+        modelSelectionSupported: true,
+        models: [
+          { modelId: 'qwen-code', label: 'Colliding Default' },
+          { modelId: 'shared-id', label: 'Colliding Other' },
+          { modelId: 'model-c', label: 'Model C' },
+        ],
+      }),
+      createSession,
+      getSession,
+    });
+    await renderCreator(provider);
+
+    const ids = editorMocks.props!.availableModels!.map((m) => m.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toEqual(['qwen-code', 'model-c', 'shared-id']);
+
+    await act(async () => {
+      editorMocks.props!.onSelectModel!('shared-id');
+      await flush();
+    });
+    await act(async () => {
+      await editorMocks.props!.onSubmit!('Use other agent');
+      await flush();
+    });
+    await act(flush);
+
+    expect(createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: 'other-agent',
+        modelId: 'shared-id',
+      }),
+      expect.any(Object),
+    );
+  });
+
+  it('refreshes options when creation fails with 400 unsupported_model and discovers catalog when starting on another agent', async () => {
+    const getSessionOptions = vi
+      .fn()
+      .mockResolvedValueOnce({
+        approvalMode: 'default',
+        availableApprovalModes: ['default'],
+        modelSelectionSupported: true,
+        models: [
+          { modelId: 'model-a', label: 'Model A' },
+          { modelId: 'model-stale', label: 'Model Stale' },
+        ],
+      })
+      .mockResolvedValueOnce({
+        approvalMode: 'default',
+        availableApprovalModes: ['default'],
+        modelSelectionSupported: true,
+        models: [{ modelId: 'model-a', label: 'Model A' }],
+      });
+    const createSession = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new JavaManagedAgentHttpError(
+          400,
+          'unsupported_model',
+          'Model removed',
+        ),
+      );
+    const provider = makeProvider({ getSessionOptions, createSession });
+    await renderCreator(provider);
+
+    await act(async () => {
+      editorMocks.props!.onSelectModel!('model-stale');
+      await flush();
+    });
+    await act(async () => {
+      await editorMocks.props!.onSubmit!('Run stale');
+      await flush();
+    });
+    await act(flush);
+
+    expect(getSessionOptions).toHaveBeenCalledTimes(2);
+    expect(editorMocks.props?.availableModels?.map((m) => m.id)).toEqual([
+      'qwen-code',
+      'model-a',
+    ]);
+
+    // Clean unmount + render with initial preset on another agent.
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    const otherAgentOptions = vi
+      .fn()
+      .mockImplementation(async (agent: string) => ({
+        approvalMode: 'default',
+        availableApprovalModes: ['default'],
+        modelSelectionSupported: agent === 'qwen-code',
+        models:
+          agent === 'qwen-code'
+            ? [{ modelId: 'model-live', label: 'Live Catalog' }]
+            : [],
+      }));
+    await renderCreator(
+      makeProvider({
+        modelPresets: [{ agentId: 'agent-a', label: 'Agent A' }],
+        getSessionOptions: otherAgentOptions,
+      }),
+    );
+    expect(otherAgentOptions).toHaveBeenCalledWith(
+      'qwen-code',
+      expect.any(Object),
+    );
+    expect(editorMocks.props?.availableModels?.map((m) => m.id)).toContain(
+      'model-live',
+    );
+  });
+
+  it('rejects malformed options.models with duplicate modelIds or blank labels', async () => {
+    const provider = makeProvider({
+      getSessionOptions: vi.fn().mockResolvedValue({
+        approvalMode: 'default',
+        availableApprovalModes: ['default'],
+        modelSelectionSupported: true,
+        models: [
+          { modelId: 'dup', label: 'One' },
+          { modelId: 'dup', label: 'Two' },
+        ],
+      }),
+    });
+    await renderCreator(provider);
+    expect(container.textContent).toContain('unsupported approval modes');
   });
 });

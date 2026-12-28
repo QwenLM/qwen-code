@@ -34,17 +34,17 @@ Managed Agent 当前为 Hosted 执行提供两条模型配置路径：创建会�
   - **权威源与静态目录回退**：当租户在 `ma_model_catalog` 中无记录时，`ManagedModelCatalogStore` 回退返回服务端静态 `qwen.managed-agent.model-catalog`；一旦存在动态记录，即以该记录作为该租户唯一权威目录（发布 `models: []` 即撤回所有可选模型而不回退静态配置；删除该动态记录则恢复静态配置回退）。
 - **内部宿主管理路由（`ManagedModelCatalogController` 与 `TenantContextFilter`）**：
   - 在 `/internal/managed-model-catalog/v1/catalog` 挂载 `GET`、`PUT` 与 `DELETE`，响应均带 `Cache-Control: no-store`，并纳入 `TenantContextFilter` 统一校验 `X-Qwen-Tenant-Id`。
-  - 要求携带 `X-Qwen-Tenant-Id` 与常量时间比对的 `Authorization: Bearer <runtime-broker.token>`，且请求必须来自本机回环监听端口或显式配置的独立隔离内部端口 `qwen.managed-agent.internal-server.port`；来自公共监听端口的非回环请求或未鉴权请求一律返回 `403 operator_credential_required`。
+  - 要求携带 `X-Qwen-Tenant-Id` 与回环运维凭据（`OperatorCredential.require`：常量时间比对 `Authorization: Bearer <runtime-broker.token>`，且请求必须来自回环 `qwen.managed-agent.internal-server.port` 或回环主监听端口）；非回环或未鉴权请求一律返回 `403 operator_credential_required`。
   - `PUT` 接收 `{ expectedRevision, models }`：首次创建动态版本 `1` 时 `expectedRevision` 为 `null`（或 `0`），后续更新需匹配当前 `revision` 并递增至 `revision + 1`（当前版本内容完全一致的重试按幂等重放返回；过期修订返回 `409 model_catalog_conflict`）。`DELETE` 接收可选 `expectedRevision` 并移除该租户的动态目录覆盖。
 
 ### 2. 准入校验与不可变每轮快照
 
 - **授权过滤与下线拒绝**：
-  - 在目录读取（`session-options/query`、`session-models/query`、ACP `configOptions`）与选型校验（`sessions/create`、`session-models/change`）中，叠加既有 Workspace RBAC（`READER` 可读，`OPERATOR`/`OWNER` 可选）与目录条目的 `allowedActorIds` 过滤。
+  - 在目录读取（`session-options/query`、`session-models/query`、ACP `configOptions` 及 `webShellSessions` 的 `modelChange` 能力位）与选型校验（`sessions/create`、`session-models/change`）中，叠加既有 Workspace RBAC（`READER` 可读，`OPERATOR`/`OWNER` 可选）、目录条目的 `allowedActorIds` 过滤以及 `harness.supportsHostModelCatalog()` 过滤（对旧版 Harness 隐藏需要 `host-model-catalog/1` 的选项）。
   - 创建会话与切换模型时，未发布、已下线或当前 Actor 未获授权的模型显式返回 `400 unsupported_model`。
-  - 在已选定目录模型（`ma_session.model_id != null`）的会话上提交新 Turn（`AgentSessionCommands.insertTurnCommand`）或手动压缩（`AgentExecutionOperations`）时，在会话行锁内结合当前提交 Actor 重新核对实时目录：
+  - 在已选定目录模型（`ma_session.model_id != null`）的会话上提交新 Turn（`AgentSessionCommands.insertTurnCommand`）或手动 `context_compression` 操作（`AgentExecutionOperations`）时，在会话行锁内结合当前提交 Actor 重新核对实时目录：
     - 若此前选定的模型已被宿主从目录移除或提交者无权使用，显式拒绝新准入并返回 `409 model_unavailable`，绝不静默回退到部署默认模型；
-    - 校验通过时，将该目录项最新的 `contextWindowSize`、标准 `reasoningEfforts` 与 `is_host_catalog_model` 标志原子快照写入新 `ma_turn` 行（手动压缩同步写入 `ma_operation.request_json`）。
+    - 校验通过时，将该目录项最新的 `contextWindowSize`、标准 `reasoningEfforts` 与 `is_host_catalog_model` 标志原子快照写入新 `ma_turn` 行（手动压缩 `context_compression` 同步写入 `ma_operation.request_json`）。
 - **Turn 快照表结构（`V14__dynamic_model_catalog.sql`）**：
   - 为 `ma_session` 与 `ma_turn` 新增可空列 `model_context_window BIGINT UNSIGNED`、可空列 `model_reasoning_efforts VARCHAR(64)` 以及 `is_host_catalog_model TINYINT UNSIGNED NOT NULL DEFAULT 0`，并附带 `CHECK` 约束保证仅在 `model_id IS NOT NULL` 时非空/置位。
   - 已准入的 Turn 在执行、重试和故障恢复中严格读取冻结在 `ma_turn` 与 `managed-admission` 中的快照；后续 `session-models/change` 或宿主刷新目录均不会改变已准入 Turn。
@@ -74,7 +74,7 @@ Managed Agent 当前为 Hosted 执行提供两条模型配置路径：创建会�
 - 执行 `session-models/change` 时，`AgentSessionPolicies` 继续调用 `ManagedModelDiagnosticProjection.clearLegacyModelContext` 与 `invalidateModelContext`（将 `hosted_context_usage` 投影行的 `settled_at` 置为 `NULL`）：
   - `sessions/get` 中的 `modelSelection` 立即反映下一次将使用的模型，而 `modelContext` 置空（`null`），直至新模型上的主请求成功提交；
   - `session-context-usage/query` 返回 `stale: true`（`staleReasons: ["context_changed"]`），同时保留 `context.model`、`context.turnId`、`context.inputTokens` 与 `context.contextWindowSize` 明确归属于切换前模型的那一轮观测——绝不将模型 A 的 token 计数重标为模型 B。
-- 在 `resolveHostedResumeTokenCounts`（`hosted-turn-token-counts.ts`）中，当 `llmPreparedProviderPin` 变化时丢弃驻留 token 锚点；若日志尾部为 `chat_compression` 记录且当前模型与产生该压缩记录的模型不一致，不将其计数作为非估算权威值复用，确保切换模型后按历史内容重新估算并准确触发新窗口压缩门禁。
+- 在 `resolveHostedResumeTokenCounts`（`hosted-turn-token-counts.ts`）中，当 `llmPreparedProviderPin` 变化时丢弃驻留 token 锚点；若日志尾部为 `chat_compression` 记录且记录模型与当前模型不一致，将其计数标记为估算（`isEstimated: true`），确保切换模型后按历史内容重新估算并准确触发新窗口压缩门禁。
 - 主模型请求成功提交（`output_committed`）后，`captureManagedContext` 与 `ManagedSessionDiagnostics` 写入实际的 `prepared.request.model` 与有效 `contextWindowSize`，推进 `hosted_context_usage`（`settled_at = occurredAt`），使 `sessions/get.modelContext` 与 `session-context-usage/query.context` 在观测模型、窗口大小、token 用量、压缩阈值与所属 Turn 上完全一致。
 
 ## 设计决策与依据

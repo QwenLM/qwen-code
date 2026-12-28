@@ -188,12 +188,12 @@ class HostedDynamicModelCatalogProcessIT {
         assertThat(usageBeforeBTurn.at("/context/model").asText()).isEqualTo("model-a-128k");
         assertThat(usageBeforeBTurn.at("/context/contextWindowSize").asLong()).isEqualTo(128_000L);
 
-        // Run a Turn on unlisted model-b-32k: verify outbound HTTP model + reasoning_effort and synchronized 32K context views.
+        // Run a Turn on unlisted model-b-32k: verify outbound HTTP model + reasoning effort and synchronized 32K context views.
         String s1Turn2 = submitTurn(session1, "s1-t2", "MARKER_S1_B1");
         awaitTurnCompleted(session1, s1Turn2);
         JsonNode reqB1 = requestForMarker("MARKER_S1_B1");
         assertThat(reqB1.path("model").asText()).isEqualTo("model-b-32k");
-        assertThat(reqB1.path("reasoning_effort").asText()).isEqualTo("medium");
+        assertThat(reqB1.at("/reasoning/effort").asText()).isEqualTo("medium");
 
         JsonNode afterB1 = getSessionSummary(session1);
         assertThat(afterB1.at("/modelContext/modelId").asText()).isEqualTo("model-b-32k");
@@ -214,13 +214,14 @@ class HostedDynamicModelCatalogProcessIT {
         awaitTurnCompleted(session1, s1Turn3);
         JsonNode reqA2 = requestForMarker("MARKER_S1_A2");
         assertThat(reqA2.path("model").asText()).isEqualTo("model-a-128k");
+        assertThat(reqA2.has("reasoning")).isFalse();
         assertThat(reqA2.has("reasoning_effort")).isFalse();
         assertThat(getSessionSummary(session1).at("/modelContext/contextWindowSize").asLong()).isEqualTo(128_000L);
         assertThat(getContextUsage(session1).at("/context/contextWindowSize").asLong()).isEqualTo(128_000L);
 
         // Scenario 3a (Resident Session): ~40K token history (below 128K threshold, above 32K threshold).
-        String residentSession = buildFortyThousandTokenSession("res");
         int beforeExtraOnA = compactionRequestCount();
+        String residentSession = buildFortyThousandTokenSession("res");
         String stayOnATurn = submitTurn(residentSession, "res-stay-a", "MARKER_RES_STAY_A");
         awaitTurnCompleted(residentSession, stayOnATurn);
         assertThat(compactionRequestCount()).as("128K model must not auto-compact ~40K history")
@@ -236,6 +237,7 @@ class HostedDynamicModelCatalogProcessIT {
         awaitTurnCompleted(residentSession, residentBTurn);
         assertThat(compactionRequestCount()).as("32K model must pre-send auto-compact ~40K history in resident Session")
                 .isGreaterThan(beforeResidentB);
+        assertThat(lastCompactionRequest().path("model").asText()).isEqualTo("model-b-32k");
         JsonNode residentBReq = requestForMarker("MARKER_RES_COMPACT_B");
         assertThat(residentBReq.path("model").asText()).isEqualTo("model-b-32k");
         assertThat(residentBReq.path("messages").toString()).contains("<state_snapshot>");
@@ -256,6 +258,7 @@ class HostedDynamicModelCatalogProcessIT {
         awaitTurnCompleted(reattachSession, reattachBTurn);
         assertThat(compactionRequestCount()).as("32K model must pre-send auto-compact ~40K history after Harness reattachment")
                 .isGreaterThan(beforeReattachB);
+        assertThat(lastCompactionRequest().path("model").asText()).isEqualTo("model-b-32k");
         JsonNode reattachBReq = requestForMarker("MARKER_REATTACH_COMPACT_B");
         assertThat(reattachBReq.path("model").asText()).isEqualTo("model-b-32k");
         assertThat(reattachBReq.path("messages").toString()).contains("<state_snapshot>");
@@ -295,6 +298,13 @@ class HostedDynamicModelCatalogProcessIT {
         return (int) modelRequests.stream()
                 .filter(body -> body.path("messages").toString().contains(COMPACTION_DIRECTIVE))
                 .count();
+    }
+
+    private JsonNode lastCompactionRequest() {
+        return modelRequests.stream()
+                .filter(body -> body.path("messages").toString().contains(COMPACTION_DIRECTIVE))
+                .reduce((first, second) -> second)
+                .orElseThrow(() -> new AssertionError("No compaction request captured"));
     }
 
     private JsonNode putCatalog(Long expectedRevision, List<Map<String, Object>> models) throws Exception {

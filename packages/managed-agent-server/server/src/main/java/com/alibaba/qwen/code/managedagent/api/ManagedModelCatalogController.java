@@ -5,7 +5,6 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedModelCatalogStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedModelCatalogStore.CatalogEntry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedModelCatalogStore.CatalogSnapshot;
-import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -21,8 +20,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.List;
 
 /**
@@ -53,13 +50,13 @@ public final class ManagedModelCatalogController {
 
     @GetMapping
     public ResponseEntity<CatalogSnapshot> getCatalog(HttpServletRequest request) {
-        requireCatalogOperator(request, properties, server);
+        OperatorCredential.require(request, properties, server);
         return noStore(store.getCatalog(tenant(request)));
     }
 
     @PutMapping(consumes = "application/json")
     public ResponseEntity<CatalogSnapshot> putCatalog(HttpServletRequest request) throws IOException {
-        requireCatalogOperator(request, properties, server);
+        OperatorCredential.require(request, properties, server);
         byte[] bytes = request.getInputStream().readNBytes(BODY_LIMIT + 1);
         if (bytes.length > BODY_LIMIT) {
             throw new ManagedAgentException(413, "model_catalog_too_large",
@@ -80,32 +77,8 @@ public final class ManagedModelCatalogController {
     @DeleteMapping
     public ResponseEntity<CatalogSnapshot> deleteCatalog(HttpServletRequest request,
             @RequestParam(name = "expectedRevision", required = false) Long expectedRevision) {
-        requireCatalogOperator(request, properties, server);
+        OperatorCredential.require(request, properties, server);
         return noStore(store.deleteCatalog(tenant(request), expectedRevision));
-    }
-
-    private static void requireCatalogOperator(HttpServletRequest request,
-            ManagedAgentProperties properties, ServerProperties server) {
-        var internal = properties.getInternalServer();
-        boolean allowedListener = internal.getPort() > 0
-                ? request.getLocalPort() == internal.getPort()
-                        && (!loopback(internal.getAddress())
-                                || (loopback(request.getLocalAddr()) && loopback(request.getRemoteAddr())))
-                : server.getAddress() != null && server.getAddress().isLoopbackAddress()
-                        && loopback(request.getLocalAddr()) && loopback(request.getRemoteAddr());
-        String token = properties.getRuntimeBroker().getToken();
-        String authorization = request.getHeader("Authorization");
-        if (!allowedListener || token == null || token.isBlank()
-                || authorization == null || authorization.length() > 4096
-                || !MessageDigest.isEqual(("Bearer " + token).getBytes(StandardCharsets.UTF_8),
-                        authorization.getBytes(StandardCharsets.UTF_8))) {
-            throw new RuntimeBrokerException(403, "operator_credential_required",
-                    "Operator operations require an internal operator credential.", false);
-        }
-    }
-
-    private static boolean loopback(String address) {
-        return "127.0.0.1".equals(address) || "::1".equals(address) || "0:0:0:0:0:0:0:1".equals(address);
     }
 
     private static String tenant(HttpServletRequest request) {

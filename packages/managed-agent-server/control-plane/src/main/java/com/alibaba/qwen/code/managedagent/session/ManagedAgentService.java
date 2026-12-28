@@ -488,7 +488,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         requireModelActor(actorId);
         var options = store.workspaceSessionOptions(tenantId, agentId);
         List<WebShellModelOption> catalog = "qwen-code".equals(agentId)
-                ? store.modelOptions(tenantId, actorId) : List.of();
+                ? store.modelOptions(tenantId, actorId, harness.supportsHostModelCatalog()) : List.of();
         if (externalFilesConfiguration && !externalExecutionConfiguration) {
             boolean modelSelection = "qwen-code".equals(agentId)
                     && (workspaces.externalFilesAvailable() || workspaces.externalShellAvailable())
@@ -522,7 +522,8 @@ public class ManagedAgentService implements UserMessagePolicy {
             String sessionId) {
         requireModelActor(actorId);
         SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
-        List<WebShellModelOption> catalog = store.modelOptions(tenantId, actorId);
+        List<WebShellModelOption> catalog = store.modelOptions(
+                tenantId, actorId, harness.supportsHostModelCatalog());
         boolean supported = session.modelConfigDigest() == null && session.workspace() != null && store.workspaceFilesEnabled()
                 && !catalog.isEmpty() && harness.supportsModelSelection();
         return new WebShellSessionModels(catalog,
@@ -2126,7 +2127,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         Map<String, WebShellModelContext> modelContexts = store.findModelContexts(tenantId, boundIds);
         Map<String, List<WebShellSessionPr>> sessionPrs = sessionPrStore == null
                 ? Map.of() : sessionPrStore.findSessionPrs(tenantId, ids);
-        boolean modelSelectionSupported = !store.modelOptions(tenantId, actorId).isEmpty() && harness.supportsModelSelection();
+        boolean modelSelectionSupported = !boundIds.isEmpty() && harness.supportsModelSelection()
+                && !store.modelOptions(tenantId, actorId, harness.supportsHostModelCatalog()).isEmpty();
         // Deliberately Harness-bound: the advertisement reports whether the
         // journal copy can stay in sync, not whether the SQL rename can succeed
         // (it succeeds offline too). Do not relax this to always-true.

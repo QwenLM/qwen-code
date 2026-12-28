@@ -420,6 +420,11 @@ final class AgentSessionQueries {
         return modelCatalog.visibleOptions(tenantId, actorId);
     }
 
+    List<WebShellModelOption> modelOptions(
+            String tenantId, String actorId, boolean hostModelCatalogSupported) {
+        return modelCatalog.visibleOptions(tenantId, actorId, hostModelCatalogSupported);
+    }
+
     void putCompressionModelSelection(Map<String, Object> request,
             String tenantId, String actorId, String sessionId) {
         modelCatalog.putCompressionModelSelection(request, tenantId, actorId, sessionId);

@@ -537,13 +537,22 @@ export function WorkspaceBindingCreator({
   const [cwdDraft, setCwdDraft] = useState<string>();
   const cwdEdited = useRef(Boolean(handoff?.cwdRelative));
   const modelPresets = binding.modelPresets ?? [];
+  const otherAgentPresets = modelPresets.filter(
+    (item) => item.agentId !== binding.agentId,
+  );
+  const includeDefaultPreset =
+    modelPresets.length === 0 ||
+    modelPresets.some(
+      (item) => item.agentId === binding.agentId && !item.modelId,
+    );
+  const reservedPresetKeys = new Set<string>([
+    ...(includeDefaultPreset ? [binding.agentId] : []),
+    ...otherAgentPresets.map((item) => item.modelId ?? item.agentId),
+  ]);
   const effectivePresets: readonly ManagedModelPreset[] =
     catalogModels.length > 0
       ? [
-          ...(modelPresets.length === 0 ||
-          modelPresets.some(
-            (item) => item.agentId === binding.agentId && !item.modelId,
-          )
+          ...(includeDefaultPreset
             ? [
                 {
                   agentId: binding.agentId,
@@ -555,12 +564,14 @@ export function WorkspaceBindingCreator({
                 },
               ]
             : []),
-          ...catalogModels.map((item) => ({
-            agentId: binding.agentId,
-            modelId: item.modelId,
-            label: item.label,
-          })),
-          ...modelPresets.filter((item) => item.agentId !== binding.agentId),
+          ...catalogModels
+            .filter((item) => !reservedPresetKeys.has(item.modelId))
+            .map((item) => ({
+              agentId: binding.agentId,
+              modelId: item.modelId,
+              label: item.label,
+            })),
+          ...otherAgentPresets,
         ]
       : modelPresets;
   const availableModels: readonly ManagedModelPreset[] =
@@ -580,6 +591,30 @@ export function WorkspaceBindingCreator({
   const selectedPreset = availableModels.find(
     (item) => (item.modelId ?? item.agentId) === selectedModel,
   );
+  const fallbackPreset =
+    availableModels.find(
+      (item) => item.agentId === binding.agentId && !item.modelId,
+    ) ??
+    availableModels.find((item) => item.agentId === binding.agentId) ??
+    availableModels[0]!;
+  const fallbackModelValue = fallbackPreset.modelId ?? fallbackPreset.agentId;
+  useEffect(() => {
+    if (
+      !selectedPreset &&
+      !(
+        handoff?.agentId === binding.agentId &&
+        selectedModel === binding.agentId
+      )
+    ) {
+      setSelectedModel(fallbackModelValue);
+    }
+  }, [
+    selectedPreset,
+    handoff?.agentId,
+    binding.agentId,
+    selectedModel,
+    fallbackModelValue,
+  ]);
   const agentId = selectedPreset?.agentId ?? binding.agentId;
   const modelId = selectedPreset?.modelId;
 
@@ -1184,6 +1219,53 @@ export function WorkspaceBindingCreator({
     t,
   ]);
 
+  useEffect(() => {
+    if (
+      !supportsApprovalModeSelection ||
+      agentId === binding.agentId ||
+      !binding.getSessionOptions
+    )
+      return;
+    const abort = new AbortController();
+    void (async () => {
+      try {
+        const options = await binding.getSessionOptions!(binding.agentId, {
+          clientId,
+          signal: abort.signal,
+        });
+        if (abort.signal.aborted) return;
+        if (
+          options.models !== undefined &&
+          (!Array.isArray(options.models) ||
+            options.models.some(
+              (item) =>
+                typeof item?.modelId !== 'string' ||
+                !item.modelId.trim() ||
+                typeof item.label !== 'string' ||
+                !item.label.trim(),
+            ) ||
+            new Set(options.models.map((item) => item.modelId)).size !==
+              options.models.length)
+        )
+          return;
+        setCatalogModels(
+          options.modelSelectionSupported && options.models?.length
+            ? options.models
+            : [],
+        );
+      } catch {
+        /* Non-blocking catalog discovery when viewing another agent preset. */
+      }
+    })();
+    return () => abort.abort();
+  }, [
+    binding,
+    clientId,
+    agentId,
+    supportsApprovalModeSelection,
+    optionsRevision,
+  ]);
+
   const currentOptions =
     sessionOptions?.agentId === agentId ? sessionOptions : undefined;
   const supportedSkillsSource = currentOptions?.skillsSupported
@@ -1508,7 +1590,10 @@ export function WorkspaceBindingCreator({
       ) {
         await updatePending(undefined);
         if (abort.signal.aborted) return;
-        if (failure.code === 'unsupported_approval_mode')
+        if (
+          failure.code === 'unsupported_approval_mode' ||
+          failure.code === 'unsupported_model'
+        )
           setOptionsRevision((value) => value + 1);
         if (failure.code === 'invalid_cwd') setPathError(message(failure));
         else setError(message(failure));

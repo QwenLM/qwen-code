@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent;
 
+import com.alibaba.qwen.code.managedagent.api.ManagedModelCatalogController;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
@@ -9,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnModelSelection;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
@@ -16,13 +18,16 @@ import com.alibaba.qwen.code.managedagent.persistence.ManagedModelCatalogStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedModelCatalogStore.CatalogEntry;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.autoconfigure.web.ServerProperties;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -177,8 +182,11 @@ class ManagedDynamicModelCatalogTest {
                 new WorkspaceSelection("ws", "."), null, null, null, "model-alice-32k")),
                 "unsupported_model");
 
-        // Older Harness lacking host-model-catalog/1 refuses dynamic catalog selection.
+        // Older Harness lacking host-model-catalog/1 hides dynamic options and refuses dynamic catalog selection.
         when(harness.supportsHostModelCatalog()).thenReturn(false);
+        var oldOptions = service.queryWebShellSessionOptions(tenant, "alice", "qwen-code");
+        assertThat(oldOptions.modelSelectionSupported()).isFalse();
+        assertThat(oldOptions.models()).isEmpty();
         assertCode(() -> transaction().execute(status -> service.createWorkspaceSession(
                 tenant, "alice", "alice-old-harness", "qwen-code", null, null, null, List.of(),
                 new WorkspaceSelection("ws", "."), null, null, null, "model-alice-32k")),
@@ -193,9 +201,13 @@ class ManagedDynamicModelCatalogTest {
                 null, null, null, null, null, null, "medium"));
         String sessionId = created.sessionId();
         var turn1 = store.findTurn(tenant, sessionId, created.turnId()).orElseThrow();
-        assertThat(store.findTurnModelSnapshot(tenant, sessionId, turn1.promptId()))
-                .isEqualTo(new TurnModelSelection("model-alice-32k", 1, "medium", 32_768L,
-                        List.of("low", "medium"), true));
+        var expectedInitial = new TurnModelSelection("model-alice-32k", 1, "medium", 32_768L,
+                List.of("low", "medium"), true);
+        assertThat(store.findTurnModelSnapshot(tenant, sessionId, turn1.promptId())).isEqualTo(expectedInitial);
+        assertThat(store.findSessionModelSnapshot(tenant, sessionId)).isEqualTo(expectedInitial);
+        when(harness.supportsHostModelCatalog()).thenReturn(false);
+        assertThat(service.queryWebShellSessionModels(tenant, "alice", sessionId).supported()).isFalse();
+        when(harness.supportsHostModelCatalog()).thenReturn(true);
 
         // Bob cannot run a Turn on the Session while Alice-only model is selected.
         jdbc.update("UPDATE ma_turn SET status = 'COMPLETED' WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
@@ -238,6 +250,25 @@ class ManagedDynamicModelCatalogTest {
         assertThat(transaction().execute(status -> service.changeWebShellSessionModel(
                 tenant, "alice", sessionId, "switch-to-a", "model-a-128k", 1L, "high"))
                 .modelSelection()).isEqualTo(new WebShellModelSelection("model-a-128k", 2L, "high"));
+        assertThat(store.findSessionModelSnapshot(tenant, sessionId))
+                .isEqualTo(new TurnModelSelection("model-a-128k", 2, "high", 128_000L,
+                        List.of("low", "high"), true));
+
+        // Republishing without the selected reasoning effort ("high") blocks new Turns and compression with 409 model_unavailable.
+        catalogStore.putCatalog(tenant, 3L, List.of(
+                new CatalogEntry("model-a-128k", "Model A", 128_000L, List.of("low"), null)));
+        assertCode(() -> transaction().execute(status -> store.insertTurnCommand(
+                tenant, "SUBMIT_TURN", "alice-effort-removed", "sha256:" + "4".repeat(64), sessionId,
+                List.of(Map.of("type", "text", "text", "effort-removed")), "sha256:" + "4".repeat(64), "alice")),
+                "model_unavailable");
+        assertCode(() -> transaction().execute(status -> store.beginContextCompression(
+                tenant, sessionId, "alice", "actor-digest", "compress-effort-removed", "req-digest", 0L, true)),
+                "model_unavailable");
+
+        // Restore "high" effort and verify compression request carries full host-catalog snapshot.
+        catalogStore.putCatalog(tenant, 4L, List.of(
+                new CatalogEntry("model-a-128k", "Model A", 128_000L, List.of("low", "high"), null),
+                new CatalogEntry("static-fallback", "Dynamic Static", 32_768L, null, null)));
         var compressed = transaction().execute(status -> store.beginContextCompression(
                 tenant, sessionId, "alice", "actor-digest", "compress-ok", "req-digest", 0L, true));
         assertThat(store.contextCompressionRequest(tenant, sessionId, compressed.operation().operationId()))
@@ -248,6 +279,117 @@ class ManagedDynamicModelCatalogTest {
                         "contextWindowSize", 128_000,
                         "reasoningEfforts", List.of("low", "high"),
                         "hostCatalog", true));
+
+        // Deleting dynamic catalog flips a static-counterpart session back to hostCatalog=false & static window,
+        // while a dynamic-only selection fails closed with 409 model_unavailable.
+        var staticCounterpart = transaction().execute(status -> service.createWorkspaceSession(
+                tenant, "alice", "alice-static-counterpart", "qwen-code", null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), null, null, null, "static-fallback"));
+        assertThat(store.findSessionModelSnapshot(tenant, staticCounterpart.sessionId()).hostCatalog()).isTrue();
+        catalogStore.deleteCatalog(tenant, null);
+        var postResetTurn = transaction().execute(status -> store.insertTurnCommand(
+                tenant, "SUBMIT_TURN", "alice-post-reset", "sha256:" + "5".repeat(64), staticCounterpart.sessionId(),
+                List.of(Map.of("type", "text", "text", "post-reset")), "sha256:" + "5".repeat(64), "alice"));
+        var postResetSnapshot = store.findTurnModelSnapshot(tenant, staticCounterpart.sessionId(),
+                store.findTurn(tenant, staticCounterpart.sessionId(), postResetTurn.turnId()).orElseThrow().promptId());
+        assertThat(postResetSnapshot).isEqualTo(new TurnModelSelection(
+                "static-fallback", 1, null, 65_536L, null, false));
+        assertThat(store.findSessionModelSnapshot(tenant, staticCounterpart.sessionId()).hostCatalog()).isFalse();
+    }
+
+    @Test
+    void validatesCatalogPayloadBoundsIsolatesTenantsAndSessionsAndEnforcesLoopbackInternalListener() throws Exception {
+        // Negative validation cases -> 400 invalid_model_catalog and 413 model_catalog_too_large.
+        for (Map<String, Object> badBody : List.of(
+                Map.<String, Object>of("models", List.of(
+                        Map.of("modelId", "dup", "label", "A"),
+                        Map.of("modelId", "dup", "label", "B"))),
+                Map.<String, Object>of("models", List.of(
+                        Map.of("modelId", "bad-win", "contextWindowSize", 0))),
+                Map.<String, Object>of("models", List.of(
+                        Map.of("modelId", "bad-effort", "reasoningEfforts", List.of("low", "low")))),
+                Map.<String, Object>of("models", List.of(
+                        Map.of("modelId", "bad-actor", "allowedActorIds", List.of("alice", "alice")))),
+                Map.<String, Object>of("models", List.of(
+                        Map.of("modelId", "bad\nid", "label", "Ctrl"))),
+                Map.<String, Object>of("models", List.of(), "unknownField", true))) {
+            assertThat(catalogJson("PUT", "/internal/managed-model-catalog/v1/catalog", badBody, 400)
+                    .at("/error/code").asText()).isEqualTo("invalid_model_catalog");
+        }
+        String oversized = "{\"models\":[{\"modelId\":\"big\",\"label\":\"" + "a".repeat(260 * 1024) + "\"}]}";
+        HttpResponse<String> tooLarge = http.send(
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/internal/managed-model-catalog/v1/catalog"))
+                        .header("X-Qwen-Tenant-Id", tenant)
+                        .header("Authorization", "Bearer " + OPERATOR_TOKEN)
+                        .header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString(oversized))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(tooLarge.statusCode()).isEqualTo(413);
+        assertThat(json.readTree(tooLarge.body()).at("/error/code").asText()).isEqualTo("model_catalog_too_large");
+
+        // Internal-server port enforces loopback via OperatorCredential.require (R1-17).
+        var internalProps = new ManagedAgentProperties();
+        internalProps.getRuntimeBroker().setToken(OPERATOR_TOKEN);
+        internalProps.getInternalServer().setPort(18081);
+        internalProps.getInternalServer().setAddress("127.0.0.1");
+        var controller = new ManagedModelCatalogController(catalogStore, internalProps, new ServerProperties());
+        var remoteReq = mock(HttpServletRequest.class);
+        when(remoteReq.getLocalPort()).thenReturn(18081);
+        when(remoteReq.getLocalAddr()).thenReturn("127.0.0.1");
+        when(remoteReq.getRemoteAddr()).thenReturn("10.0.0.5");
+        when(remoteReq.getHeader("Authorization")).thenReturn("Bearer " + OPERATOR_TOKEN);
+        when(remoteReq.getHeader("X-Qwen-Tenant-Id")).thenReturn(tenant);
+        assertThatThrownBy(() -> controller.getCatalog(remoteReq))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(403);
+                    assertThat(error.getCode()).isEqualTo("operator_credential_required");
+                });
+
+        // Multi-tenant isolation & multi-Session isolation (R1-24).
+        String tenantB = UUID.randomUUID().toString();
+        catalogStore.putCatalog(tenant, null, List.of(
+                new CatalogEntry("tenant-a-128k", "A 128K", 128_000L, null, null),
+                new CatalogEntry("tenant-a-32k", "A 32K", 32_768L, null, null)));
+        assertThat(catalogStore.getCatalog(tenantB).source()).isEqualTo("static");
+        assertThat(service.queryWebShellSessionOptions(tenantB, "alice", "qwen-code").models())
+                .extracting(WebShellModelOption::modelId)
+                .containsExactly("static-fallback");
+
+        var s1 = transaction().execute(status -> service.createWorkspaceSession(
+                tenant, "alice", "iso-s1", "qwen-code", null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), null, null, null, "tenant-a-128k"));
+        var s2 = transaction().execute(status -> service.createWorkspaceSession(
+                tenant, "alice", "iso-s2", "qwen-code", null, null, null,
+                List.of(new InputBlock("input_text", "s2-turn")),
+                new WorkspaceSelection("ws", "."), null, null, null, "tenant-a-128k"));
+        var s2Turn = store.findTurn(tenant, s2.sessionId(), s2.turnId()).orElseThrow();
+        transaction().execute(status -> service.changeWebShellSessionModel(
+                tenant, "alice", s1.sessionId(), "iso-s1-switch", "tenant-a-32k", 1L, null));
+        assertThat(store.findSessionModelSnapshot(tenant, s1.sessionId()).modelId()).isEqualTo("tenant-a-32k");
+        assertThat(store.findSessionModelSnapshot(tenant, s2.sessionId()).modelId()).isEqualTo("tenant-a-128k");
+        assertThat(store.findTurnModelSnapshot(tenant, s2.sessionId(), s2Turn.promptId()).contextWindowSize())
+                .isEqualTo(128_000L);
+
+        // Depth-1 public child inherits host-catalog window/efforts/flag when sharing the parent's model without origin (R1-8).
+        jdbc.update("UPDATE ma_session SET public_child_agents_version = 1 WHERE tenant_id = ? AND session_id = ?",
+                tenant, s2.sessionId());
+        var hostChildSnapshot = json.readTree("""
+                {"version":1,"sourcePromptId":"src-1","approvalMode":"default","approvalRevision":0,
+                 "modelId":"tenant-a-128k","modelRevision":1,"skillsRef":null,
+                 "modelRoute":{"authType":"openai",
+                   "endpointDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                   "providerPin":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}
+                """);
+        var childAdmitted = transaction().execute(status -> store.insertPublicChildSessionCommand(
+                tenant, s2.sessionId(), "child-host-cat", "child-host-cat-digest", "child",
+                List.of(Map.of("type", "text", "text", "hello child")), "child-payload",
+                new SessionLineage(s2.sessionId(), s2.sessionId(), "run-child-1", 1), hostChildSnapshot));
+        var childTurn = store.findTurn(tenant, childAdmitted.sessionId(), childAdmitted.turnId()).orElseThrow();
+        var childModel = store.findTurnModelSnapshot(tenant, childAdmitted.sessionId(), childTurn.promptId());
+        assertThat(childModel.modelId()).isEqualTo("tenant-a-128k");
+        assertThat(childModel.contextWindowSize()).isEqualTo(128_000L);
+        assertThat(childModel.hostCatalog()).isTrue();
     }
 
     private JsonNode catalogJson(String method, String path, Object body, int expectedStatus) throws Exception {

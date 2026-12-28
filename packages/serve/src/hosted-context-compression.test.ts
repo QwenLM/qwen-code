@@ -29,9 +29,10 @@ import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed
 import { enableManagedSessionDiagnostics } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-diagnostics.js';
 import { startModelInvocationObservation } from '@qwen-code/qwen-code-core/telemetry/model-observation.js';
 
+let mockedSettingsMerged: Record<string, unknown> = {};
 vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({
-    merged: {},
+    merged: mockedSettingsMerged,
     getSystemHooks: () => undefined,
     getUserHooks: () => undefined,
     getProjectHooks: () => undefined,
@@ -84,6 +85,7 @@ const candidate: ChatCompressionCandidate = {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  mockedSettingsMerged = {};
   busy = false;
   pendingHooks = false;
   onCompactionCommitted = vi.fn();
@@ -308,6 +310,100 @@ describe('Hosted context compression', () => {
       vi.mocked(loadCliConfig).mock.calls[0]?.[9]?.modelConfiguration,
     ).toEqual(modelConfiguration);
     expect(config.switchModel).not.toHaveBeenCalled();
+  });
+
+  it('applies host-catalog context window across refreshAuth and gates catalog reasoningEfforts in compression', async () => {
+    mockedSettingsMerged = {
+      security: { auth: { selectedType: AuthType.USE_OPENAI } },
+      modelProviders: {
+        openai: [{ id: 'configured-a', baseUrl: 'https://gateway.example/v1' }],
+      },
+    };
+    const activeConfig: {
+      model: string;
+      authType: AuthType;
+      contextWindowSize?: number;
+      reasoning?: { effort?: string };
+    } = {
+      model: 'configured-a',
+      authType: AuthType.USE_OPENAI,
+      contextWindowSize: 131_072,
+    };
+    const configSources: Record<string, { kind: string; detail?: string }> = {
+      contextWindowSize: { kind: 'computed', detail: 'tokenLimit' },
+    };
+    const catalogConfig = {
+      ...config,
+      getAllConfiguredModels: () => [
+        { id: 'configured-a', authType: AuthType.USE_OPENAI },
+      ],
+      getContentGeneratorConfig: () => activeConfig,
+      getContentGeneratorConfigSources: () => configSources,
+      getResolvedModelConfig: () => undefined,
+      getReasoningEffort: () => activeConfig.reasoning?.effort,
+      setReasoningEffort: (effort: string | undefined) => {
+        activeConfig.reasoning = effort ? { effort } : undefined;
+      },
+      refreshAuth: vi.fn(async () => {
+        // Simulate refreshAuth resetting contextWindowSize back to default.
+        activeConfig.contextWindowSize = 131_072;
+      }),
+    };
+    // Reasoning effort outside catalog's declared reasoningEfforts fails closed at admission without leaving a barrier.
+    const rejectedShutdown = vi.fn();
+    const rejectedConfig = {
+      ...catalogConfig,
+      shutdown: rejectedShutdown,
+      getContentGeneratorConfig: () => ({
+        model: 'configured-a',
+        authType: AuthType.USE_OPENAI,
+      }),
+    };
+    vi.mocked(loadCliConfig)
+      .mockResolvedValueOnce(rejectedConfig as never)
+      .mockResolvedValueOnce(catalogConfig as never)
+      .mockResolvedValueOnce(catalogConfig as never);
+    compression = new HostedContextCompression({
+      session,
+      cwd: root,
+      instructions: async () => '',
+      busy: () => false,
+      hasPendingHooks: () => false,
+    });
+    engine();
+    const badRequest = {
+      ...intent(),
+      operationId: 'op-bad-effort',
+      modelSelection: {
+        modelId: 'configured-a',
+        revision: 1,
+        reasoningEffort: 'low' as const,
+        hostCatalog: true,
+      },
+    };
+    await expect(compression.admit(badRequest)).rejects.toMatchObject({
+      code: 'context_compression_configuration_unavailable',
+    });
+    expect(rejectedShutdown).toHaveBeenCalledTimes(1);
+
+    const request = {
+      ...intent(),
+      modelSelection: {
+        modelId: 'configured-a',
+        revision: 1,
+        contextWindowSize: 32_768,
+        reasoningEffort: 'high' as const,
+        reasoningEfforts: ['low' as const, 'high' as const],
+        hostCatalog: true,
+      },
+    };
+    await compression.admit(request);
+    await compression.wait();
+    expect(compression.status(request.operationId)).toMatchObject({
+      status: 'completed',
+    });
+    expect(activeConfig.contextWindowSize).toBe(32_768);
+    expect(activeConfig.reasoning).toEqual({ effort: 'high' });
   });
 
   it.each(

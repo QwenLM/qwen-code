@@ -93,9 +93,9 @@ export function resolveHostedResumeTokenCounts(
         promptTokenCount: payload.info.newTokenCount,
         outputTokenCount: 0,
         isEstimated:
-          tailRecord.model === undefined ||
-          (contentGeneratorConfig?.model !== undefined &&
-            tailRecord.model !== contentGeneratorConfig.model)
+          tailRecord.model !== undefined &&
+          contentGeneratorConfig?.model !== undefined &&
+          tailRecord.model !== contentGeneratorConfig.model
             ? true
             : (payload.info.newTokenCountIsEstimated ?? true),
       };
@@ -105,6 +105,7 @@ export function resolveHostedResumeTokenCounts(
 
   if (tailRecord.type === 'assistant') {
     if (
+      tailRecord.model !== undefined &&
       contentGeneratorConfig?.model !== undefined &&
       tailRecord.model !== contentGeneratorConfig.model
     ) {

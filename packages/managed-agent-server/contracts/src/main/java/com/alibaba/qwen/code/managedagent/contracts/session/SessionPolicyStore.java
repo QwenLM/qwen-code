@@ -36,6 +36,11 @@ public interface SessionPolicyStore {
         return modelOptions();
     }
 
+    public default List<WebShellModelOption> modelOptions(
+            String tenantId, String actorId, boolean hostModelCatalogSupported) {
+        return modelOptions(tenantId, actorId);
+    }
+
     public default Map<String, WebShellModelSelection> findModelSelections(
             String tenantId, List<String> sessionIds) { return Map.of(); }
 

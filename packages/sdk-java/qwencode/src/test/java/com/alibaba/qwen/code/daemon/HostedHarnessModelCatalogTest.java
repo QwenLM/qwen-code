@@ -133,23 +133,46 @@ class HostedHarnessModelCatalogTest {
     @Test
     void refusesHostModelCatalogMetadataWhenHarnessLacksCapability() {
         capabilitiesBody.set(capabilitiesJson(List.of("model-selection/1", "context-compression/1")));
+        server.createContext("/session/" + SESSION_ID + "/prompt", exchange -> {
+            sendJson(exchange, 500, "{\"error\":\"prompt endpoint must not be called\"}", true);
+            throw new AssertionError("Prompt endpoint must not be reached without host-model-catalog/1");
+        });
+        server.createContext("/session/" + SESSION_ID + "/context/compress", exchange -> {
+            sendJson(exchange, 500, "{\"error\":\"compress endpoint must not be called\"}", true);
+            throw new AssertionError("Compress endpoint must not be reached without host-model-catalog/1");
+        });
         Map<String, Object> block = Map.of("type", "text", "text", "hello");
         String digest = SubmitHarnessTurn.computePayloadDigest(List.of(block));
         try (HostedHarnessClient client = newClient()) {
             HarnessSessionRef session = client.createSession(
                     CreateHarnessSession.builder().harnessSessionId(SESSION_ID).build());
-            SubmitHarnessTurn turn = SubmitHarnessTurn.builder()
-                    .session(session)
-                    .promptId(PROMPT_ID)
-                    .addContent(block)
-                    .payloadDigest(digest)
-                    .modelSelection("qwen-dynamic-32k", 1, null, 32_768L, null, true)
-                    .build();
-            assertThrows(DaemonException.class, () -> client.submitTurn(turn));
-            assertThrows(DaemonProtocolException.class, () -> client.compressContext(session, Map.of(
-                    "operationId", "op_cat",
-                    "expectedCompactionRevision", 0,
-                    "modelSelection", Map.of("modelId", "qwen-dynamic-32k", "revision", 1, "hostCatalog", true))));
+            for (SubmitHarnessTurn turn : List.of(
+                    SubmitHarnessTurn.builder().session(session).promptId(PROMPT_ID).addContent(block)
+                            .payloadDigest(digest)
+                            .modelSelection("qwen-dynamic-32k", 1, null, 32_768L, null, true).build(),
+                    SubmitHarnessTurn.builder().session(session).promptId(PROMPT_ID).addContent(block)
+                            .payloadDigest(digest)
+                            .modelSelection("qwen-window-only", 1, null, 32_768L, null, false).build(),
+                    SubmitHarnessTurn.builder().session(session).promptId(PROMPT_ID).addContent(block)
+                            .payloadDigest(digest)
+                            .modelSelection("qwen-efforts-only", 1, null, null, List.of("low", "high"), false)
+                            .build())) {
+                DaemonException error = assertThrows(DaemonException.class, () -> client.submitTurn(turn));
+                assertFalse(error instanceof DaemonHttpException);
+                assertTrue(error.getMessage().contains("host model catalog"));
+            }
+            for (Map<String, Object> selection : List.of(
+                    Map.<String, Object>of("modelId", "qwen-dynamic-32k", "revision", 1, "hostCatalog", true),
+                    Map.<String, Object>of("modelId", "qwen-window-only", "revision", 1, "contextWindowSize", 32_768L),
+                    Map.<String, Object>of("modelId", "qwen-efforts-only", "revision", 1,
+                            "reasoningEfforts", List.of("low", "high")))) {
+                DaemonProtocolException error = assertThrows(DaemonProtocolException.class, () ->
+                        client.compressContext(session, Map.of(
+                                "operationId", "op_cat",
+                                "expectedCompactionRevision", 0,
+                                "modelSelection", selection)));
+                assertTrue(error.getMessage().contains("host model catalog"));
+            }
         }
     }
 

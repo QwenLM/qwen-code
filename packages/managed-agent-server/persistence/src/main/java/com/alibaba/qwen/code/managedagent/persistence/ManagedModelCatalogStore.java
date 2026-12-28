@@ -155,46 +155,48 @@ public class ManagedModelCatalogStore {
     }
 
     List<WebShellModelOption> visibleOptions(String tenantId, String actorId) {
+        return visibleOptions(tenantId, actorId, true);
+    }
+
+    List<WebShellModelOption> visibleOptions(
+            String tenantId, String actorId, boolean hostModelCatalogSupported) {
         if (StringUtils.isBlank(tenantId)) {
-            return staticOptions();
+            return staticEntries.stream()
+                    .filter(entry -> hostModelCatalogSupported || entry.contextWindowSize() == null)
+                    .map(CatalogEntry::toWebShellOption)
+                    .toList();
         }
         DynamicRow dynamic = findDynamicRow(tenantId);
-        List<CatalogEntry> source = dynamic != null ? dynamic.entries() : staticEntries;
-        return source.stream()
-                .filter(entry -> entry.allowsActor(actorId))
+        if (dynamic != null) {
+            if (!hostModelCatalogSupported) {
+                return List.of();
+            }
+            return dynamic.entries().stream()
+                    .filter(entry -> entry.allowsActor(actorId))
+                    .map(CatalogEntry::toWebShellOption)
+                    .toList();
+        }
+        return staticEntries.stream()
+                .filter(entry -> entry.allowsActor(actorId)
+                        && (hostModelCatalogSupported || entry.contextWindowSize() == null))
                 .map(CatalogEntry::toWebShellOption)
                 .toList();
     }
 
     ResolvedSelection resolveInitialSelection(SessionCreationCommand command, boolean workspaceFilesEnabled) {
-        SessionModelConfig modelConfig = command.modelConfig();
         String modelId = command.modelId();
-        String reasoningEffort = command.reasoningEffort();
-        if (modelConfig != null && (modelId != null || reasoningEffort != null)) {
-            throw new ManagedAgentException(400, "invalid_model_config",
-                    "Choose either a model ID or a complete configuration.");
-        }
-        if (reasoningEffort != null && modelId == null) {
-            throw new ManagedAgentException(400, "invalid_reasoning_effort",
-                    "Reasoning effort requires selecting a catalog model.");
-        }
-        if (reasoningEffort != null && !SessionModelConfig.isValidReasoningEffort(reasoningEffort)) {
-            throw new ManagedAgentException(400, "invalid_reasoning_effort", "Invalid reasoning effort.");
-        }
+        DynamicRow dynamic = modelId != null ? findDynamicRow(command.tenantId()) : null;
+        List<WebShellModelOption> visible = modelId == null ? List.of()
+                : (dynamic != null ? dynamic.entries() : staticEntries).stream()
+                        .filter(entry -> entry.allowsActor(command.actorId()))
+                        .map(CatalogEntry::toWebShellOption)
+                        .toList();
+        ManagedSessionModelConfigs.validateInitialSelection(visible, workspaceFilesEnabled,
+                command.agentId(), command.modelConfig(), modelId,
+                command.reasoningEffort(), command.reasoningEffortSupported());
         if (modelId == null) {
             return null;
         }
-        if (!"qwen-code".equals(command.agentId()) || !workspaceFilesEnabled) {
-            throw new ManagedAgentException(400, "unsupported_model",
-                    "The model is not published for this Agent.");
-        }
-        DynamicRow dynamic = findDynamicRow(command.tenantId());
-        List<WebShellModelOption> visible = (dynamic != null ? dynamic.entries() : staticEntries).stream()
-                .filter(entry -> entry.allowsActor(command.actorId()))
-                .map(CatalogEntry::toWebShellOption)
-                .toList();
-        ManagedSessionModelConfigs.validateInitialSelection(visible, workspaceFilesEnabled,
-                command.agentId(), modelConfig, modelId, reasoningEffort, command.reasoningEffortSupported());
         WebShellModelOption matched = visible.stream()
                 .filter(opt -> opt.modelId().equals(modelId))
                 .findFirst()

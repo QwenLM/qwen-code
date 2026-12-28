@@ -237,19 +237,16 @@ export interface HostedHarnessTextDeltas {
   retract(): Promise<void>;
 }
 
-/**
- * Applies a Session's AgentDefinition model pin to a fresh per-turn config:
- * exactly one configured, non-runtime model must match, and it is switched
- * to with cached credentials. A pin that does not resolve fails the Turn
- * (the config is shut down first) instead of falling back to the default.
- * Every Turn lane a pinned Session runs — text and workflow alike — goes
- * through here.
- */
 const HOST_CATALOG_GATEWAY_AUTH_TYPES = new Set<AuthType>([
   AuthType.USE_OPENAI,
   AuthType.USE_OPENAI_RESPONSES,
   AuthType.USE_ANTHROPIC,
   AuthType.USE_GEMINI,
+]);
+
+const HOST_CATALOG_ACCOUNT_AUTH_TYPES = new Set<AuthType>([
+  AuthType.QWEN_OAUTH,
+  AuthType.QWEN_SUBSCRIPTION,
 ]);
 
 function inferUnambiguousEnvAuthType(
@@ -332,6 +329,7 @@ function tryResolveHostedDeploymentGateway(
     topGen.contextWindowSize > 0
       ? topGen.contextWindowSize
       : undefined;
+  const effectiveTimeout = resolved.generationConfig.timeout ?? topGen?.timeout;
   return {
     authType,
     apiKey: resolved.apiKey,
@@ -339,9 +337,21 @@ function tryResolveHostedDeploymentGateway(
     ...(resolved.generationConfig.proxy
       ? { proxy: resolved.generationConfig.proxy }
       : {}),
-    ...(topGen?.timeout !== undefined ? { timeout: topGen.timeout } : {}),
+    ...(effectiveTimeout !== undefined ? { timeout: effectiveTimeout } : {}),
+    ...(topGen?.streamIdleTimeoutMs !== undefined
+      ? { streamIdleTimeoutMs: topGen.streamIdleTimeoutMs }
+      : {}),
     ...(topGen?.maxRetries !== undefined
       ? { maxRetries: topGen.maxRetries }
+      : {}),
+    ...(topGen?.retryInitialDelayMs !== undefined
+      ? { retryInitialDelayMs: topGen.retryInitialDelayMs }
+      : {}),
+    ...(topGen?.retryMaxDelayMs !== undefined
+      ? { retryMaxDelayMs: topGen.retryMaxDelayMs }
+      : {}),
+    ...(topGen?.retryErrorCodes !== undefined
+      ? { retryErrorCodes: topGen.retryErrorCodes }
       : {}),
     ...(topGen?.customHeaders ? { customHeaders: topGen.customHeaders } : {}),
     ...(topGen?.samplingParams
@@ -353,6 +363,33 @@ function tryResolveHostedDeploymentGateway(
       : {}),
     ...(topGen?.enableCacheControl !== undefined
       ? { enableCacheControl: topGen.enableCacheControl }
+      : {}),
+    ...(topGen?.enableRequestMetadata !== undefined
+      ? { enableRequestMetadata: topGen.enableRequestMetadata }
+      : {}),
+    ...(topGen?.forceGlobalCacheScope !== undefined
+      ? { forceGlobalCacheScope: topGen.forceGlobalCacheScope }
+      : {}),
+    ...(topGen?.cacheRetention !== undefined
+      ? { cacheRetention: topGen.cacheRetention }
+      : {}),
+    ...(topGen?.cacheRetentionByBlock !== undefined
+      ? { cacheRetentionByBlock: topGen.cacheRetentionByBlock }
+      : {}),
+    ...(topGen?.thinkingMandatory !== undefined
+      ? { thinkingMandatory: topGen.thinkingMandatory }
+      : {}),
+    ...(topGen?.modalities !== undefined
+      ? { modalities: topGen.modalities }
+      : {}),
+    ...(topGen?.imageDetail !== undefined
+      ? { imageDetail: topGen.imageDetail }
+      : {}),
+    ...(topGen?.splitToolMedia !== undefined
+      ? { splitToolMedia: topGen.splitToolMedia }
+      : {}),
+    ...(topGen?.toolResultContentFormat !== undefined
+      ? { toolResultContentFormat: topGen.toolResultContentFormat }
       : {}),
     ...(topWindow !== undefined ? { contextWindowSize: topWindow } : {}),
     ...(resolved.generationConfig.enableOpenAILogging !== undefined
@@ -381,7 +418,9 @@ export function resolveHostedCatalogModelConfiguration(
   const configured = new ModelsConfig({
     modelProvidersConfig: settings.modelProviders,
     providerProtocolConfig: settings.providerProtocol,
-  }).getAllConfiguredModels();
+  })
+    .getAllConfiguredModels()
+    .filter((entry) => !HOST_CATALOG_ACCOUNT_AUTH_TYPES.has(entry.authType));
   if (modelSelection?.hostCatalog) {
     if (isManagedLocalDisambiguatedModelId(modelSelection.modelId)) {
       throw new HostedModelUnavailableError();
@@ -427,7 +466,21 @@ export function resolveHostedCatalogModelConfiguration(
         .update(gateway.baseUrl ?? '')
         .digest('hex') === publicChildRoute.route.endpointDigest
     ) {
-      return { ...gateway, model: publicChildRoute.modelId };
+      const effectiveWindow =
+        modelSelection?.contextWindowSize !== undefined &&
+        gateway.contextWindowSize !== undefined
+          ? Math.min(
+              modelSelection.contextWindowSize,
+              gateway.contextWindowSize,
+            )
+          : (modelSelection?.contextWindowSize ?? gateway.contextWindowSize);
+      return {
+        ...gateway,
+        model: publicChildRoute.modelId,
+        ...(effectiveWindow !== undefined
+          ? { contextWindowSize: effectiveWindow }
+          : {}),
+      };
     }
   }
   return undefined;
@@ -440,7 +493,9 @@ export function prepareHostedCatalogContextWindow(
   if (catalogContextWindowSize === undefined) return undefined;
   const sources = config.getContentGeneratorConfigSources?.();
   const source = sources?.['contextWindowSize'];
-  const current = config.getContentGeneratorConfig?.()?.contextWindowSize;
+  const current =
+    config.getContentGeneratorConfig?.()?.contextWindowSize ??
+    config.getModelsConfig?.()?.getGenerationConfig?.()?.contextWindowSize;
   const explicitLimit =
     typeof current === 'number' &&
     current > 0 &&
@@ -475,6 +530,14 @@ export function applyHostedCatalogContextWindow(
   }
 }
 
+/**
+ * Applies a Session's AgentDefinition model pin to a fresh per-turn config:
+ * exactly one configured, non-runtime model must match, and it is switched
+ * to with cached credentials. A pin that does not resolve fails the Turn
+ * (the config is shut down first) instead of falling back to the default.
+ * Every Turn lane a pinned Session runs — text and workflow alike — goes
+ * through here.
+ */
 export async function applyHostedModelPin(
   config: Awaited<ReturnType<typeof loadCliConfig>>,
   model: HostedAgentDefinition['model'] | undefined,
@@ -859,12 +922,13 @@ export async function runHostedHarnessTextTurn(input: {
       input.publicChildModelRoute.origin ?? input.publicChildModelRoute,
     );
   else if (!effectiveModelConfig) await applyHostedModelPin(config, model);
-  const effectiveCatalogWindow = !effectiveModelConfig
-    ? prepareHostedCatalogContextWindow(
-        config,
-        input.modelSelection?.contextWindowSize,
-      )
-    : undefined;
+  const effectiveCatalogWindow =
+    !effectiveModelConfig && !input.publicChildModelRoute?.origin
+      ? prepareHostedCatalogContextWindow(
+          config,
+          input.modelSelection?.contextWindowSize,
+        )
+      : undefined;
   const requestedReasoningEffort = sessionModelConfig
     ? sessionModelConfig.reasoning
       ? sessionModelConfig.reasoning.effort
@@ -1078,7 +1142,15 @@ async function runPreparedHostedHarnessTextTurn(
       if (model) throw new HostedModelUnavailableError(cause);
       throw cause;
     }
-    applyHostedCatalogContextWindow(config, effectiveCatalogWindow);
+    if (
+      effectiveCatalogWindow !== undefined &&
+      !input.publicChildModelRoute?.origin &&
+      (!input.publicChildModelRoute ||
+        llmPreparedProviderPin(config.getContentGeneratorConfig()) !==
+          input.publicChildModelRoute.providerPin)
+    ) {
+      applyHostedCatalogContextWindow(config, effectiveCatalogWindow);
+    }
     markHostedTurn('authReady');
     const catalogSelection = input.modelConfig
       ? undefined

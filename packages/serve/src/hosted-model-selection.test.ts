@@ -171,8 +171,21 @@ describe('Hosted Turn model selection', () => {
     expect(() => applyHostedReasoningEffort(config, 'xhigh', parsed)).toThrow(
       HostedReasoningEffortUnsupportedError,
     );
+    const nonQwenGeneration: ContentGeneratorConfig = {
+      model: 'unlisted-dynamic-model',
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://proxy.example/v1',
+    };
+    const nonQwenConfig = {
+      getContentGeneratorConfig: () => nonQwenGeneration,
+      getResolvedModelConfig: () => undefined,
+      setReasoningEffort: (tier: 'low') =>
+        setGeneratorReasoningEffort(nonQwenGeneration, tier),
+      getReasoningEffort: () =>
+        nonQwenGeneration.reasoning && nonQwenGeneration.reasoning.effort,
+    } as unknown as Config;
     expect(() =>
-      applyHostedReasoningEffort(config, 'low', { hostCatalog: true }),
+      applyHostedReasoningEffort(nonQwenConfig, 'low', { hostCatalog: true }),
     ).toThrow(HostedReasoningEffortUnsupportedError);
   });
 });
