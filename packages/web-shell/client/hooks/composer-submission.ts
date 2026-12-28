@@ -200,6 +200,46 @@ function hasEnoughPreviewFields(span: string): boolean {
   return (keys?.length ?? 0) >= 4;
 }
 
+function hasBareProseWords(span: string): boolean {
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < span.length; i += 1) {
+    const ch = span[i]!;
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (!/\p{L}/u.test(ch)) continue;
+    if (span.startsWith('true', i)) {
+      i += 3;
+      continue;
+    }
+    if (span.startsWith('false', i)) {
+      i += 4;
+      continue;
+    }
+    if (span.startsWith('null', i)) {
+      i += 3;
+      continue;
+    }
+    if ((ch === 'e' || ch === 'E') && /\d/.test(span[i - 1] ?? '')) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 function unclosedPreviewBlockEnd(
   text: string,
   start: number,
@@ -332,7 +372,8 @@ function findNextPreviewSpan(
       if (
         hasTablePreview(span) &&
         !hasPreviewBannerBetween(text, i, blockEnd) &&
-        (isLineLeading(text, i) || hasStructuredPreviewFields(span))
+        (hasStructuredPreviewFields(span) ||
+          (isLineLeading(text, i) && !hasBareProseWords(span)))
       ) {
         return { start: previewLineStart(text, i), end: blockEnd };
       }

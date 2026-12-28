@@ -186,6 +186,8 @@ it('keeps prose quoting preview markers without braces', () => {
 it.each([
   'Why does "rowBasis":"worksheet" and "columns":[] matter?',
   'Why does "rowBasis":"worksheet" and "columns":[] matter}',
+  '"rowBasis":"worksheet" and "columns":[] matter?',
+  '"rowBasis":"worksheet" and "columns":[] matter}',
 ])('keeps marker-only prose: %s', (question) => {
   expect(withoutRestoredSnapshots(`${question}\n\nask`, [])).toBe(
     `${question}\n\nask`,
