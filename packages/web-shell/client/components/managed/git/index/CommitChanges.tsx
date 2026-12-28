@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { randomUUID } from '@/utils/random-uuid';
 import { escapeLiteralPath } from '../../managed-workspace-git';
+import { sanitizeControlChars } from '../../../messages/toolFormatting';
 import { Button } from '../../../ui/button';
 import { Input } from '../../../ui/input';
 import { Textarea } from '../../../ui/textarea';
@@ -52,12 +53,7 @@ type Props = {
 
 export function CommitChanges(props: Props) {
   if (!props.gitOperations.includes('preview')) return null;
-  return (
-    <Checkout
-      key={JSON.stringify([props.locator, props.gitOperations])}
-      {...props}
-    />
-  );
+  return <Checkout key={JSON.stringify(props.locator)} {...props} />;
 }
 
 function Checkout({ locator, call, gitOperations, unavailable }: Props) {
@@ -115,7 +111,9 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
         reply.operation !== 'preview' ||
         reply.data.v !== 1 ||
         !reply.data.target ||
+        typeof reply.data.target !== 'string' ||
         !reply.data.previewId ||
+        typeof reply.data.previewId !== 'string' ||
         typeof reply.data.head !== 'string' ||
         !reply.data.head ||
         typeof reply.data.stagedPatch !== 'string' ||
@@ -141,8 +139,17 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
         setMessage('');
         lastTarget.current = reply.data.target;
       }
-    } catch {
-      if (!signal.aborted) setFailed(true);
+    } catch (error) {
+      if (!signal.aborted) {
+        setFailed(true);
+        if (
+          error &&
+          typeof error === 'object' &&
+          'status' in error &&
+          (error.status === 400 || error.status === 409)
+        )
+          setRetry(undefined);
+      }
     } finally {
       if (!signal.aborted) pending.current = null;
     }
@@ -182,7 +189,7 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
           Could not verify changes. Refresh to check the current state.
         </span>
       )}
-      {failed && retry && (
+      {failed && retry && gitOperations.includes(retry.operation) && (
         <Button
           onClick={() => {
             refresh.current?.focus();
@@ -234,7 +241,7 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
                       tabIndex={0}
                       className="max-h-64 overflow-auto rounded-lg bg-muted p-3 text-xs"
                     >
-                      {preview.stagedPatch}
+                      {sanitizeControlChars(preview.stagedPatch)}
                     </pre>
                     <label>
                       Author and committer name
@@ -296,6 +303,7 @@ function Checkout({ locator, call, gitOperations, unavailable }: Props) {
                         name !== name.trim() ||
                         name.startsWith('.') ||
                         name.endsWith('.') ||
+                        /["'.,:;<>\\]/.test(name[0] + name.at(-1)) ||
                         !/^[^<>\p{Cc}\p{Cs}\p{Bidi_Control}]+$/u.test(name) ||
                         !/^[a-z0-9_+%-]+(?:\.[a-z0-9_+%-]+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)*$/i.test(
                           email,

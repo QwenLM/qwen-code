@@ -172,10 +172,9 @@ function Repository({
           .filter((op) => op === 'refs' || client.mutateWorkspaceGit)
           .sort()
       : [];
-  const canIndex =
+  const indexGranted =
     allowed.includes('preview') &&
     ['stage', 'unstage', 'commit'].some((op) => allowed.includes(op));
-  const canRefs = allowed.includes('refs');
   async function call(request: ControlRequest, signal: AbortSignal) {
     if (
       signal.aborted ||
@@ -185,8 +184,9 @@ function Repository({
       throw new Error('Unavailable');
     try {
       if (request.operation === 'preview' || request.operation === 'refs') {
-        setStatusRetry((n) => n + 1);
-        return await client.previewWorkspaceGit(request, signal);
+        const result = await client.previewWorkspaceGit(request, signal);
+        if (!signal.aborted) setStatusRetry((n) => n + 1);
+        return result;
       }
       if (!client.mutateWorkspaceGit) throw new Error('Unavailable');
       return await client.mutateWorkspaceGit(request, signal);
@@ -208,6 +208,17 @@ function Repository({
     inspectTree.sessionId === target.sessionId
       ? client.inspectWorkspaceGit?.bind(client)
       : undefined;
+  const [snapshot, setSnapshot] = useState<{
+    read: ReadGit;
+    revision?: number;
+    status?: Extract<Result, { operation: 'status' }>['data'];
+    notRepo?: boolean;
+  }>();
+  const [statusRetry, setStatusRetry] = useState(0);
+  const [statusLoading, setStatusLoading] = useState(false);
+  const canIndex =
+    indexGranted && !(snapshot?.read === read && snapshot.status?.detached);
+  const canRefs = allowed.includes('refs');
   const activePanel =
     (panel === 'changes' && !inspect) ||
     (panel === 'index' && !canIndex) ||
@@ -221,14 +232,6 @@ function Repository({
   useEffect(() => {
     if (activePanel !== panel) setPanel(activePanel);
   }, [panel, activePanel]);
-  const [snapshot, setSnapshot] = useState<{
-    read: ReadGit;
-    revision?: number;
-    status?: Extract<Result, { operation: 'status' }>['data'];
-    notRepo?: boolean;
-  }>();
-  const [statusRetry, setStatusRetry] = useState(0);
-  const [statusLoading, setStatusLoading] = useState(false);
   const focusResultOnCommit = useRef(false);
   const retryButtonRef = useRef<HTMLButtonElement>(null);
   const statusResultRef = useRef<HTMLDivElement>(null);

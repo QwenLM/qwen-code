@@ -214,6 +214,30 @@ describe('Managed workspace Git', () => {
     ).toBeNull();
     expect(button('Branches and remotes')).toBeUndefined();
   });
+  it('withholds commit controls when status reports a detached HEAD', async () => {
+    fetch.mockImplementation(async (_, init) => {
+      const operation = JSON.parse(String(init?.body)).operation;
+      if (operation === 'status')
+        return response({
+          operation,
+          data: { ...status, detached: true },
+        });
+      if (operation === 'diff') return response({ operation, data: diff });
+      return response({
+        operation,
+        data: {
+          v: 1,
+          head: 'a'.repeat(40),
+          target: 't',
+          previewId: 'p',
+          files: [],
+          stagedPatch: '',
+        },
+      });
+    });
+    await render(workspace, ['preview', 'stage']);
+    expect(button('Stage and commit')).toBeUndefined();
+  });
   it.each([
     ['rejected', 'stage'],
     ['malformed', 'stage'],
@@ -300,11 +324,10 @@ describe('Managed workspace Git', () => {
       expect(button('Retry request')).toBeDefined();
       expect(button('History')).toBeUndefined();
       if (failure === 'unborn') {
-        fetch
-          .mockRejectedValueOnce(new Error())
-          .mockRejectedValueOnce(new Error());
+        fetch.mockRejectedValueOnce(new Error());
         await click('Refresh');
         expect(button('Retry request')).toBeDefined();
+        fetch.mockRejectedValueOnce(new Error());
       }
       const retryIndex = fetch.mock.calls.length;
       await click('Retry request');
@@ -323,7 +346,16 @@ describe('Managed workspace Git', () => {
         .mockResolvedValueOnce(response({ operation: 'diff', data: diff }));
       await render({ ...workspace, cwdRelative: 'other' }, grants);
       expect(button('Retry request')).toBeUndefined();
-      expect(fetch).toHaveBeenCalledTimes(retryIndex + 3);
+      const after = fetch.mock.calls
+        .slice(retryIndex)
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(after[0]).toEqual(original);
+      expect(after.filter((body) => body.operation === operation)).toHaveLength(
+        1,
+      );
+      expect(
+        after.filter((body) => body.operation === 'status').at(-1),
+      ).toMatchObject({ cwdRelative: 'other' });
     },
   );
   function requests() {

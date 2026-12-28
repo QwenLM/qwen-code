@@ -37,11 +37,14 @@ afterEach(() => {
   container.remove();
   vi.unstubAllGlobals();
 });
-async function render(locator: Locator = session) {
+async function render(
+  locator: Locator = session,
+  gitOperations = ['preview', 'stage', 'unstage', 'commit'],
+) {
   await act(async () =>
     root.render(
       <CommitChanges
-        gitOperations={['preview', 'stage', 'unstage', 'commit']}
+        gitOperations={gitOperations}
         call={call}
         locator={locator}
       />,
@@ -80,6 +83,9 @@ it.each(['Stage', 'Unstage'])(
 );
 it.each([
   ['.A', 'a@b'],
+  ['Alice,', 'a@b'],
+  ['Alice;', 'a@b'],
+  ['"Alice', 'a@b'],
   ['A<', 'a@b'],
   ['A\u202e', 'a@b'],
   ['A', 'a..b@c'],
@@ -253,4 +259,56 @@ it('does not replay an uncertain write or show raw diagnostics', async () => {
     'stage',
     'preview',
   ]);
+});
+
+it('does not offer deterministic 409 retries and recovers through Refresh', async () => {
+  await render();
+  call.mockRejectedValueOnce(
+    Object.assign(new Error('stale'), { status: 409 }),
+  );
+  await click(button('Stage'));
+  expect(button('Retry request')).toBeUndefined();
+  expect(container.querySelector('[role=alert]')).not.toBeNull();
+  await click(button('Refresh'));
+  expect(button('Stage')).toBeDefined();
+});
+
+it('keeps an in-flight stage and draft when unrelated stage permission is removed', async () => {
+  await render(session, ['preview', 'stage', 'commit']);
+  const pending = Promise.withResolvers<Result>();
+  call.mockReturnValueOnce(pending.promise);
+  const textarea = container.querySelector('textarea');
+  if (!textarea) throw new Error(container.innerHTML);
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )!.set!.call(textarea, 'draft');
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click(button('Stage'));
+  const signal = call.mock.calls[1]?.[1] as AbortSignal;
+  await render(session, ['preview', 'commit']);
+  expect(signal.aborted).toBe(false);
+  await act(async () =>
+    pending.resolve({ operation: 'stage', data: { v: 1, head: data.head } }),
+  );
+  expect(container.querySelector('textarea')?.value).toBe('draft');
+});
+
+it('hides an ungranted retry and sanitizes bidi and control characters in staged text', async () => {
+  call.mockResolvedValueOnce({
+    operation: 'preview',
+    data: { ...data, stagedPatch: '\u202eevil\u001b\n' },
+  });
+  await render();
+  const text = container.querySelector('pre')?.textContent ?? '';
+  expect(text).not.toContain('\u202e');
+  expect(text).not.toContain('\u001b');
+  expect(text).toContain('\\u202e');
+  call.mockRejectedValueOnce(new Error('unknown'));
+  await click(button('Stage'));
+  expect(button('Retry request')).toBeDefined();
+  await render(session, ['preview']);
+  expect(button('Retry request')).toBeUndefined();
 });

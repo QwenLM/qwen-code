@@ -13,6 +13,7 @@ import {
   AlertDialogCancel,
   AlertDialogFooter,
 } from '@/components/ui/alert-dialog';
+import { sanitizeControlChars } from '@/components/messages/toolFormatting';
 
 export type Locator =
   | { sessionId: string }
@@ -60,12 +61,7 @@ type Props = {
 
 export function BranchesRemotes(props: Props) {
   if (!props.gitOperations.includes('refs')) return null;
-  return (
-    <Panel
-      key={JSON.stringify([props.locator, props.gitOperations])}
-      {...props}
-    />
-  );
+  return <Panel key={JSON.stringify(props.locator)} {...props} />;
 }
 
 function validBranch(name: string) {
@@ -140,8 +136,11 @@ function Panel({
         reply.operation !== 'refs' ||
         reply.data.v !== 1 ||
         !reply.data.target ||
+        typeof reply.data.target !== 'string' ||
         !reply.data.refsVersion ||
+        typeof reply.data.refsVersion !== 'string' ||
         !reply.data.head ||
+        typeof reply.data.head !== 'string' ||
         !Array.isArray(reply.data.branches) ||
         !Array.isArray(reply.data.remotes) ||
         reply.data.branches.some(
@@ -166,9 +165,16 @@ function Panel({
         setUrl('');
       }
       setSnapshot(reply.data);
-    } catch {
+    } catch (error) {
       if (!signal.aborted) {
         setFailed(true);
+        if (
+          error &&
+          typeof error === 'object' &&
+          'status' in error &&
+          (error.status === 400 || error.status === 409)
+        )
+          setRetry(undefined);
         setSnapshot(undefined);
       }
     } finally {
@@ -225,7 +231,7 @@ function Panel({
         >
           <AlertDialogTitle>{label}?</AlertDialogTitle>
           <AlertDialogDescription className="break-all">
-            {change.name}
+            {sanitizeControlChars(change.name)}
             {'url' in change && ` → ${change.url}`}
           </AlertDialogDescription>
           <AlertDialogFooter>
@@ -268,7 +274,7 @@ function Panel({
           Could not verify repository state. Refresh before continuing.
         </p>
       )}
-      {failed && retry && (
+      {failed && retry && gitOperations.includes(retry.operation) && (
         <Button
           onClick={() => {
             refresh.current?.focus();
@@ -289,13 +295,13 @@ function Panel({
               className="flex flex-wrap items-center justify-between gap-2"
             >
               <div className="min-w-0 break-all">
-                <strong>{b.name}</strong>{' '}
+                <strong>{sanitizeControlChars(b.name)}</strong>{' '}
                 <span className="text-muted-foreground">
                   {b.oid.slice(0, 8)}
                 </span>
                 <p className="tabular-nums text-muted-foreground">
                   {b.upstream
-                    ? `${b.upstream} · Ahead ${b.ahead ?? '—'} · Behind ${b.behind ?? '—'}`
+                    ? `${sanitizeControlChars(b.upstream)} · Ahead ${b.ahead ?? '—'} · Behind ${b.behind ?? '—'}`
                     : 'No upstream'}
                 </p>
               </div>

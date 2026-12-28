@@ -74,18 +74,21 @@ async function fill(label: string, value: string) {
     el.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
-const render = async (target = locator) =>
+const render = async (
+  target = locator,
+  gitOperations = [
+    'refs',
+    'createBranch',
+    'switchBranch',
+    'addRemote',
+    'setRemote',
+    'removeRemote',
+  ],
+) =>
   act(async () =>
     root.render(
       <BranchesRemotes
-        gitOperations={[
-          'refs',
-          'createBranch',
-          'switchBranch',
-          'addRemote',
-          'setRemote',
-          'removeRemote',
-        ]}
+        gitOperations={gitOperations}
         locator={target}
         call={call}
       />,
@@ -281,3 +284,54 @@ it('discards stale guards on failure without exposing diagnostics or replaying w
   await click('Refresh');
   expect(call.mock.calls[2][0].operation).toBe('refs');
 });
+
+it('sanitizes branch and confirmation text and suppresses deterministic retries', async () => {
+  call.mockResolvedValueOnce({
+    operation: 'refs',
+    data: {
+      ...data,
+      branches: [
+        {
+          ...data.branches[0],
+          name: 'feat/\u202eevil',
+          upstream: 'origin/\u202eup',
+        },
+        data.branches[1],
+      ],
+    },
+  });
+  await render(locator, ['refs', 'createBranch']);
+  expect(container.textContent).not.toContain('\u202e');
+  expect(container.textContent).toContain('\\u202e');
+  await fill('New branch', 'topic');
+  await click('Create branch');
+  expect(document.querySelector('[role=alertdialog]')?.textContent).toContain(
+    'topic',
+  );
+  await click('Cancel');
+  call.mockRejectedValueOnce(
+    Object.assign(new Error('bad request'), { status: 400 }),
+  );
+  await render(locator, ['refs', 'createBranch']);
+  await click('Create branch');
+  await click('Confirm');
+  expect(buttonIfPresent('Retry request')).toBeUndefined();
+});
+
+it('keeps branch form state when an unrelated switch grant is removed', async () => {
+  await render();
+  await fill('New branch', 'keep-me');
+  const calls = call.mock.calls.length;
+  await render(locator, ['refs', 'createBranch']);
+  expect(
+    container.querySelector<HTMLInputElement>('[aria-label="New branch"]')
+      ?.value,
+  ).toBe('keep-me');
+  expect(call.mock.calls).toHaveLength(calls);
+});
+
+function buttonIfPresent(text: string) {
+  return Array.from(document.querySelectorAll('button')).find(
+    (b) => b.textContent === text,
+  );
+}
