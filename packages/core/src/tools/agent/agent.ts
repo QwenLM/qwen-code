@@ -4156,7 +4156,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             returnDisplay: this.currentDisplay!,
           };
         }
-        const { cleanup: cleanupJsonl } = attachJsonlTranscriptWriter(
+        const jsonlWriter = attachJsonlTranscriptWriter(
           bgEventEmitter,
           jsonlPath,
           transcriptAttachOptions,
@@ -4363,7 +4363,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           cleanupTimeoutTracking();
           cleanupApprovalBridge?.();
           cleanupOwnedMonitorNotifications();
-          cleanupJsonl?.();
+          jsonlWriter.cleanup();
           void agentConfig
             .getToolRegistry()
             .stop()
@@ -4551,6 +4551,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
                   hookOpts.agentId,
                   finalText + wtSuffix + externalSuffix,
                   completionStats,
+                  { transcriptFailed: jsonlWriter.failed },
                 );
               } else if (
                 terminateMode === AgentTerminateMode.CANCELLED ||
@@ -4565,6 +4566,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
                   hookOpts.agentId,
                   finalText + wtSuffix + externalSuffix,
                   completionStats,
+                  { transcriptFailed: jsonlWriter.failed },
                 );
                 persistBackgroundCancellation(
                   metaPath,

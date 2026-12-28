@@ -5,6 +5,9 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import {
   ContextState,
   type AgentHeadless,
@@ -143,6 +146,13 @@ describe('how the tool finalizes a cancelled background agent', () => {
   let registry: Registry;
   let createAgentHeadless: ReturnType<typeof vi.fn>;
   let tool: AgentTool;
+  let tempRoot: string;
+  let projectDir: string;
+
+  /** Points the agent's transcript at a directory the process can write. */
+  const withWritableTranscript = () => {
+    projectDir = path.join(tempRoot, 'project');
+  };
 
   /** Launches `definition` in the background and waits until it is running. */
   const launch = async (agent: AgentHeadless) => {
@@ -167,6 +177,12 @@ describe('how the tool finalizes a cancelled background agent', () => {
 
   beforeEach(async () => {
     vi.useFakeTimers();
+    // The project directory is a regular file by default, so the agent's
+    // transcript cannot be opened whoever runs the suite; a case that needs
+    // a transcript that takes its records calls `withWritableTranscript`.
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-tool-transcript-'));
+    fs.writeFileSync(path.join(tempRoot, 'blocked'), 'not a directory');
+    projectDir = path.join(tempRoot, 'blocked');
     registry = makeRegistry();
     createAgentHeadless = vi.fn();
     const subagentManager = {
@@ -230,7 +246,7 @@ describe('how the tool finalizes a cancelled background agent', () => {
       getToolRegistry: vi.fn().mockReturnValue(stubToolRegistry),
       createToolRegistry: vi.fn().mockResolvedValue(stubToolRegistry),
       storage: {
-        getProjectDir: vi.fn().mockReturnValue('/test/project/.qwen'),
+        getProjectDir: () => projectDir,
       },
     } as unknown as Config;
     const values = new Map<string, unknown>();
@@ -248,6 +264,7 @@ describe('how the tool finalizes a cancelled background agent', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    fs.rmSync(tempRoot, { recursive: true, force: true });
   });
 
   it('marks the text of an agent that threw after its cancellation landed as an error', async () => {
@@ -270,6 +287,7 @@ describe('how the tool finalizes a cancelled background agent', () => {
   });
 
   it('leaves the text of a clean cancellation unmarked', async () => {
+    withWritableTranscript();
     const agent = mockHeadless(AgentTerminateMode.CANCELLED, 'Stopped midway');
     const run = holdExecute(agent);
     const { execution, registered } = await launch(agent);
@@ -282,9 +300,28 @@ describe('how the tool finalizes a cancelled background agent', () => {
       registered.agentId,
       'Stopped midway',
       stats,
+      { transcriptFailed: false },
     );
     expect(registry.fail).not.toHaveBeenCalled();
     expect(registry.complete).not.toHaveBeenCalled();
+  });
+
+  it('tells the registry that the transcript took its records when the agent completes', async () => {
+    withWritableTranscript();
+    const agent = mockHeadless(AgentTerminateMode.GOAL, 'All done');
+    const run = holdExecute(agent);
+    const { execution, registered } = await launch(agent);
+    run.finish();
+    await execution;
+    await vi.runAllTimersAsync();
+
+    expect(registry.complete).toHaveBeenCalledExactlyOnceWith(
+      registered.agentId,
+      'All done',
+      stats,
+      { transcriptFailed: false },
+    );
+    expect(registry.finalizeCancelled).not.toHaveBeenCalled();
   });
 
   it('reports an agent that threw without a cancellation as failed', async () => {
@@ -302,5 +339,38 @@ describe('how the tool finalizes a cancelled background agent', () => {
     );
     expect(registry.finalizeCancelled).not.toHaveBeenCalled();
     expect(registered.abortController.signal.aborted).toBe(false);
+  });
+
+  it('tells the registry that no transcript could be opened when the agent completes', async () => {
+    const agent = mockHeadless(AgentTerminateMode.GOAL, 'All done');
+    const run = holdExecute(agent);
+    const { execution, registered } = await launch(agent);
+    run.finish();
+    await execution;
+    await vi.runAllTimersAsync();
+
+    expect(registry.complete).toHaveBeenCalledExactlyOnceWith(
+      registered.agentId,
+      'All done',
+      stats,
+      { transcriptFailed: true },
+    );
+  });
+
+  it('tells the registry that no transcript could be opened for a clean cancellation', async () => {
+    const agent = mockHeadless(AgentTerminateMode.CANCELLED, 'Stopped midway');
+    const run = holdExecute(agent);
+    const { execution, registered } = await launch(agent);
+    registered.abortController.abort();
+    run.finish();
+    await execution;
+    await vi.runAllTimersAsync();
+
+    expect(registry.finalizeCancelled).toHaveBeenCalledExactlyOnceWith(
+      registered.agentId,
+      'Stopped midway',
+      stats,
+      { transcriptFailed: true },
+    );
   });
 });

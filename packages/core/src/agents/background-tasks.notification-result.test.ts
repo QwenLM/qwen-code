@@ -229,6 +229,55 @@ describe('the result a task notification carries', () => {
     expect(resultText(callback).startsWith(MARKER)).toBe(true);
   });
 
+  // A record that failed to reach the transcript leaves the file without the
+  // answer, so the notification cannot send the model to it for the start.
+  it('keeps the start and the end of a longer result, naming no transcript, when a record failed to reach it', () => {
+    const callback = notify();
+    const result = `START ${'a'.repeat(20_000)}${'m'.repeat(20_000)}${'b'.repeat(20_000)} end`;
+
+    registry.complete('bg-1', result, undefined, { transcriptFailed: true });
+
+    const carried = resultText(callback);
+    expect(carried).not.toContain('The full output is in');
+    expect(carried.startsWith('START aaaa')).toBe(true);
+    expect(carried.endsWith('bbbb end')).toBe(true);
+    expect(carried).toContain('\n...[truncated]...\n');
+    // The middle is what gives way.
+    expect(carried).not.toContain('am');
+    expect(carried.length).toBe(BUDGET);
+    // The registry still holds the whole result.
+    expect(registry.get('bg-1')!.result).toBe(result);
+  });
+
+  it('keeps the start and the end of a longer partial result of a cancelled agent the same way', () => {
+    const callback = notify();
+
+    registry.finalizeCancelled(
+      'bg-1',
+      `START ${'x'.repeat(40_000)} end`,
+      undefined,
+      {
+        transcriptFailed: true,
+      },
+    );
+
+    const carried = resultText(callback);
+    expect(carried).not.toContain('The full output is in');
+    expect(carried.startsWith('START xxxx')).toBe(true);
+    expect(carried.endsWith('xxxx end')).toBe(true);
+    expect(carried.length).toBe(BUDGET);
+  });
+
+  it('names the transcript as before when every record reached it', () => {
+    const callback = notify();
+
+    registry.complete('bg-1', 'x'.repeat(40_000), undefined, {
+      transcriptFailed: false,
+    });
+
+    expect(resultText(callback).startsWith(MARKER)).toBe(true);
+  });
+
   it('carries a longer result whole when the agent has no output file', () => {
     const callback = notify('');
     const result = 'x'.repeat(40_000);

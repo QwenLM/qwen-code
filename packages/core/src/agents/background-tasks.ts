@@ -211,12 +211,18 @@ export function buildBackgroundEntryLabel(
  * budget, otherwise its end after a line naming the transcript that holds
  * the whole text — the shape the foreground path gives an oversized result.
  * Without a transcript path nothing is cut, since nothing else would hold
- * the dropped start.
+ * the dropped start; with a transcript a record failed to reach, the start
+ * and the end are kept instead, since the file cannot be counted on.
  */
-function notificationResultXml(text: string, outputFile: string): string {
+function notificationResultXml(
+  text: string,
+  outputFile: string,
+  transcriptFailed: boolean,
+): string {
   const whole = escapeXmlWithinBudget(text, AGENT_TOOL_MAX_OUTPUT_CHARS);
   if (!whole.truncated) return whole.text;
   if (!outputFile) return escapeXml(text);
+  if (transcriptFailed) return startAndEnd(text, AGENT_TOOL_MAX_OUTPUT_CHARS);
   const marker = escapeXml(buildTranscriptMarker(outputFile));
   const tail = escapeXmlTailWithinBudget(
     text,
@@ -227,8 +233,19 @@ function notificationResultXml(text: string, outputFile: string): string {
 
 const ERROR_RESULT_PREFIX = 'Error: ';
 
-/** Sits between the kept start and end of a long error, inside the budget. */
-const ERROR_TRUNCATION_SEPARATOR = '\n...[truncated]...\n';
+/** Sits between the kept start and end of a long text, inside the budget. */
+const TRUNCATION_SEPARATOR = '\n...[truncated]...\n';
+
+/**
+ * The start and the end of a text too long for `budget`, in the 1 : 4 split
+ * the repository's other model-facing truncators use.
+ */
+function startAndEnd(text: string, budget: number): string {
+  const room = budget - TRUNCATION_SEPARATOR.length;
+  const head = escapeXmlWithinBudget(text, Math.floor(room / 5)).text;
+  const tail = escapeXmlTailWithinBudget(text, room - head.length).text;
+  return head + TRUNCATION_SEPARATOR + tail;
+}
 
 /**
  * An error as its `<result>` element carries it, prefix included in the
@@ -242,10 +259,7 @@ function notificationErrorXml(text: string): string {
   const budget = AGENT_TOOL_MAX_OUTPUT_CHARS - ERROR_RESULT_PREFIX.length;
   const whole = escapeXmlWithinBudget(text, budget);
   if (!whole.truncated) return ERROR_RESULT_PREFIX + whole.text;
-  const room = budget - ERROR_TRUNCATION_SEPARATOR.length;
-  const head = escapeXmlWithinBudget(text, Math.floor(room / 5)).text;
-  const tail = escapeXmlTailWithinBudget(text, room - head.length).text;
-  return ERROR_RESULT_PREFIX + head + ERROR_TRUNCATION_SEPARATOR + tail;
+  return ERROR_RESULT_PREFIX + startAndEnd(text, budget);
 }
 
 // Subagent-produced strings (description, result, error) can contain `<`,
@@ -414,6 +428,12 @@ export interface AgentTask extends TaskBase {
    * notification keeps the start of it instead of pointing at a transcript.
    */
   resultIsError?: boolean;
+  /**
+   * True when a record of the run failed to reach the agent's transcript, so
+   * the file cannot be counted on for the start a long result drops: the
+   * task notification then keeps the start and the end instead of naming it.
+   */
+  transcriptFailed?: boolean;
   /**
    * Present when the task cannot accept input or be continued, including
    * one-shot executors and paused tasks blocked from recovery.
@@ -1080,6 +1100,7 @@ export class BackgroundTaskRegistry {
     agentId: string,
     result: string,
     stats?: AgentCompletionStats,
+    options?: { transcriptFailed?: boolean },
   ): void {
     const entry = this.agents.get(agentId);
     if (!entry) return;
@@ -1095,6 +1116,7 @@ export class BackgroundTaskRegistry {
     entry.endTime = Date.now();
     entry.result = result;
     entry.stats = stats;
+    entry.transcriptFailed = options?.transcriptFailed === true;
     this.releaseFinishingWaiters(agentId, true);
     debugLogger.info(`Background agent completed: ${agentId}`);
 
@@ -1252,12 +1274,13 @@ export class BackgroundTaskRegistry {
   // stats so the parent model still sees whatever work the agent had
   // captured before the abort landed, instead of a bare "cancelled" line.
   // `options.error` marks the text as an error the agent threw while the
-  // abort landed, which no transcript holds.
+  // abort landed, which no transcript holds; `options.transcriptFailed` that
+  // a record of the run failed to reach the transcript.
   finalizeCancelled(
     agentId: string,
     partialResult: string,
     stats?: AgentCompletionStats,
-    options?: { error?: boolean },
+    options?: { error?: boolean; transcriptFailed?: boolean },
   ): void {
     const entry = this.agents.get(agentId);
     if (!entry) return;
@@ -1270,6 +1293,7 @@ export class BackgroundTaskRegistry {
       entry.result = partialResult;
       if (options?.error) entry.resultIsError = true;
     }
+    entry.transcriptFailed = options?.transcriptFailed === true;
     entry.stats = stats;
     this.releaseFinishingWaiters(agentId, true);
     this.rejectPendingApprovals(entry);
@@ -2179,7 +2203,7 @@ export class BackgroundTaskRegistry {
       xmlParts.push(
         entry.resultIsError
           ? `<result>${notificationErrorXml(entry.result)}</result>`
-          : `<result>${notificationResultXml(entry.result, entry.outputFile)}</result>`,
+          : `<result>${notificationResultXml(entry.result, entry.outputFile, entry.transcriptFailed === true)}</result>`,
       );
     }
     if (entry.error) {

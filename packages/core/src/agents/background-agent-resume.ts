@@ -30,6 +30,7 @@ import {
   getAgentMetaTerminalSummary,
   attachJsonlTranscriptWriter,
   type AgentMeta,
+  type AttachJsonlTranscriptResult,
 } from './agent-transcript.js';
 import type { ChatRecord } from '../services/chatRecordingService.js';
 import { buildOrderedUuidChain } from '../utils/conversation-chain.js';
@@ -940,6 +941,7 @@ export class BackgroundAgentResumeService {
 
     let cleanupOwnedMonitorNotifications: (() => void) | undefined;
     let cleanupJsonl: (() => void) | undefined;
+    let jsonlWriter: AttachJsonlTranscriptResult | undefined;
     let agentConfig: Config | undefined;
     let restoreParentPM: (() => void) | undefined;
     let subagentDispose: (() => Promise<void>) | undefined;
@@ -1178,11 +1180,12 @@ export class BackgroundAgentResumeService {
           appendToExisting: true,
           initialParentUuid: recovery.lastStableUuid,
         });
-      cleanupJsonl = attachJsonlTranscriptWriter(
+      jsonlWriter = attachJsonlTranscriptWriter(
         bgEventEmitter,
         jsonlPath,
         transcriptAttachOptions,
-      ).cleanup;
+      );
+      cleanupJsonl = jsonlWriter.cleanup;
 
       const nextResumeCount = (meta.resumeCount ?? 0) + 1;
       patchAgentMeta(metaPath, {
@@ -1445,9 +1448,13 @@ export class BackgroundAgentResumeService {
                     )
                   : {}),
               });
-              registry.complete(meta.agentId, finalText, stats);
+              registry.complete(meta.agentId, finalText, stats, {
+                transcriptFailed: jsonlWriter?.failed,
+              });
             } else if (terminateMode === AgentTerminateMode.CANCELLED) {
-              registry.finalizeCancelled(meta.agentId, finalText, stats);
+              registry.finalizeCancelled(meta.agentId, finalText, stats, {
+                transcriptFailed: jsonlWriter?.failed,
+              });
               persistBackgroundCancellation(
                 metaPath,
                 registry.get(meta.agentId)?.persistedCancellationStatus ??

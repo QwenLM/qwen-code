@@ -1100,6 +1100,11 @@ export function buildAgentTranscriptAttach(
 export interface AttachJsonlTranscriptResult {
   /** Removes the event listeners and closes the file handle. Idempotent. */
   cleanup: () => void;
+  /**
+   * True once a record could not be written: the transcript cannot be counted
+   * on to hold everything the agent produced.
+   */
+  readonly failed: boolean;
 }
 
 /**
@@ -1132,6 +1137,7 @@ export function attachJsonlTranscriptWriter(
   let pendingStreamBytes = 0;
   let streamFlushTimer: NodeJS.Timeout | null = null;
   let openFailed = false;
+  let failed = false;
   // Latch streaming off only on a PERMANENT refusal (planted symlink, foreign
   // or unverifiable entry — coded ELOOP/EUNVERIFIABLE). A transient removal
   // failure (EPERM/EACCES/EBUSY/…) just warns; the first flush then opens
@@ -1150,6 +1156,7 @@ export function attachJsonlTranscriptWriter(
     } catch (error) {
       debugLogger.warn(`Failed to open JSONL transcript ${jsonlPath}:`, error);
       openFailed = true;
+      failed = true;
       return false;
     }
   };
@@ -1176,6 +1183,7 @@ export function attachJsonlTranscriptWriter(
       lastUuid = record.uuid;
     } catch (error) {
       debugLogger.warn(`Failed to append JSONL record to ${jsonlPath}:`, error);
+      failed = true;
     }
   };
 
@@ -1458,5 +1466,10 @@ export function attachJsonlTranscriptWriter(
     removeSafeStaleStreamFile(streamPath);
   };
 
-  return { cleanup };
+  return {
+    cleanup,
+    get failed() {
+      return failed;
+    },
+  };
 }
