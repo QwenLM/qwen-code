@@ -178,13 +178,28 @@ describe('Code Mode text pages', () => {
           codeModeTextBudget: CODE_MODE_MAX_OUTPUT_CHARS - 512,
         }),
       );
+    for (const limit of [3, 4]) {
+      expect(await page(0, limit)).toMatchObject({
+        llmContent: 'unsaved\na\nb',
+        isTruncated: false,
+        originalLineCount: 3,
+        originalLineCountExact: true,
+      });
+    }
     expect(await page(1, 1)).toMatchObject({
+      isTruncated: true,
+      originalLineCountExact: false,
       codeModeData: { fields: { rawText: 'a' } },
       nextLineOffset: 2,
     });
     for (const limit of [2, 4]) {
       const last = await page(1, limit);
       expect(last.codeModeData).toEqual({ fields: { rawText: 'a\nb' } });
+      expect(last).toMatchObject({
+        isTruncated: true,
+        originalLineCount: 3,
+        originalLineCountExact: true,
+      });
       expect(last.nextLineOffset).toBeUndefined();
     }
   });

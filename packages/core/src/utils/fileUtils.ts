@@ -1739,7 +1739,9 @@ export async function processSingleFileContent(
           _meta?.originalLineCountExact === false
             ? false
             : hasOriginalLineCount ||
-              (!lookAhead && stats.size < TEXT_RANGE_FAST_PATH_MAX_SIZE);
+              (lookAhead
+                ? !hasMoreLines && !_meta?.truncatedByBytes
+                : stats.size < TEXT_RANGE_FAST_PATH_MAX_SIZE);
         const configCharLimit = config.getTruncateToolOutputThreshold();
 
         // Apply character limit truncation
