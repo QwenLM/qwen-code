@@ -60,6 +60,67 @@ function fixture(cleanup = async () => {}) {
   return { shutdown, requests, events, managers, run };
 }
 
+test('counts only observed runner processes and forgets exited containers', async (t) => {
+  const f = await managerFixture(t);
+  const calls = [];
+  for (const [output, kind] of [
+    [null, 'unknown'],
+    ['1 sh Runner.Worker', 'unknown'],
+    ['1 Runner.Listener', 'idle'],
+    ['1 Runner.Listener\n2 Runner.Worker', 'busy'],
+    [undefined, 'unknown'],
+  ]) {
+    f.calls.length = 0;
+    const exit = Promise.withResolvers();
+    const ready = Promise.withResolvers();
+    const manager = createManager(f.config, {
+      observeSlots: output !== undefined,
+      async command(program, args, options) {
+        if (args[0] === 'wait') {
+          if (output === undefined) ready.resolve();
+          return exit.promise;
+        }
+        if (args[0] === 'top') {
+          ready.resolve();
+          if (!output) throw new Error('unavailable');
+          return output;
+        }
+        return f.command(program, args, options);
+      },
+    });
+    const cycle = manager.cycle(1);
+    await ready.promise;
+    await new Promise((resolve) => setImmediate(resolve));
+    const usage = manager.slotUsage();
+    manager.stop();
+    const draining = manager.slotUsage();
+    exit.resolve('0');
+    await cycle;
+    assert.equal(usage[kind], 1);
+    assert.equal(draining.draining, 1);
+    assert.equal(draining[kind], 1);
+    assert.equal(manager.slotUsage().unknown, 1);
+    calls.push(f.calls.filter((c) => c.program === 'gh').length);
+  }
+  assert.equal(new Set(calls).size, 1);
+});
+
+test('reports failed slots during backoff', async (t) => {
+  const f = await managerFixture(t);
+  f.setJitStatus(429);
+  let usage;
+  const manager = createManager(f.config, {
+    ...f,
+    observeSlots: true,
+    async sleep() {
+      usage = manager.slotUsage();
+      manager.stop();
+    },
+  });
+  await manager.start();
+  assert.equal(usage.failed, 1);
+});
+
 test('locked cleanup only touches local leftovers and retries failed shutdown cleanup', async (t) => {
   const f = await managerFixture(t);
   f.setRunner({ id: 99, name: 'ecs-qwen-trial-01' });
@@ -142,6 +203,19 @@ test('reports only local capacity and selectors; no overlapping restart during d
     state: 'stopped',
   });
   assert.equal(body.resources.slots, 2);
+  assert.ok(body.resources.diskBytes >= body.resources.freeDiskBytes);
+  assert.equal(body.resources.cpuUsagePercent, undefined);
+  if (body.resources.availableMemoryBytes !== undefined)
+    assert.equal(
+      body.resources.availableMemoryBytes + body.resources.usedMemoryBytes,
+      body.resources.memoryBytes,
+    );
+  const samples = f.requests.map(
+    ({ body }) => JSON.parse(body).resources.slotUsage,
+  );
+  assert.equal(samples[0].idle, 2);
+  assert.equal(samples[2].unknown, 2);
+  assert.equal(samples[4].draining, 2);
   assert.ok(
     body.resources.cpuCount > 0 &&
       body.resources.memoryBytes > 0 &&
@@ -270,6 +344,7 @@ test(
     t.mock.method(Date, 'now', () => now);
     const times = [];
     const states = [];
+    const samples = [];
     const paused = Promise.withResolvers();
     const stopped = Promise.withResolvers();
     const resumed = Promise.withResolvers();
@@ -277,6 +352,7 @@ test(
     let generation = 0;
     await runFleet(f.config, worker, shutdown.signal, {
       makeManager(config, dependencies) {
+        assert.equal(dependencies.observeSlots, true);
         const index = ++generation;
         const manager = createManager(config, {
           ...dependencies,
@@ -309,6 +385,7 @@ test(
         });
         return {
           start: manager.start,
+          slotUsage: manager.slotUsage,
           stop() {
             manager.stop();
             stopped.resolve();
@@ -316,7 +393,9 @@ test(
         };
       },
       async request(url, options) {
-        states.push(JSON.parse(options.body).runner.state);
+        const { runner, resources } = JSON.parse(options.body);
+        states.push(runner.state);
+        samples.push(resources.slotUsage);
         if (states.length === 2) throw new Error('offline');
         return Response.json({ enabled: true });
       },
@@ -330,6 +409,8 @@ test(
       },
     });
     assert.deepEqual(times, [1000000, 1515000]);
+    assert.equal(samples[1].failed, 1);
+    assert.equal(samples[2].draining, 1);
     assert.deepEqual(states.slice(0, 3), ['stopped', 'running', 'draining']);
     assert.equal(states.at(-1), 'stopped');
     assert.deepEqual(f.runnerList(), []);

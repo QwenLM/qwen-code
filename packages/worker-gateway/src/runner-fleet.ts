@@ -14,6 +14,17 @@ interface WorkerResources {
   memoryBytes: number;
   freeDiskBytes: number;
   slots: number;
+  cpuUsagePercent?: number;
+  availableMemoryBytes?: number;
+  usedMemoryBytes?: number;
+  diskBytes?: number;
+  slotUsage?: {
+    busy: number;
+    idle: number;
+    failed: number;
+    unknown: number;
+    draining: number;
+  };
 }
 
 function parseReport(body: Record<string, unknown>) {
@@ -50,8 +61,59 @@ function parseReport(body: Record<string, unknown>) {
     );
   }
   const { cpuCount, memoryBytes, freeDiskBytes, slots } = r;
+  const {
+    cpuUsagePercent,
+    usedMemoryBytes,
+    availableMemoryBytes,
+    diskBytes,
+    slotUsage: usage,
+  } = r;
+  if (
+    (cpuUsagePercent !== undefined &&
+      (!Number.isFinite(cpuUsagePercent) ||
+        cpuUsagePercent < 0 ||
+        cpuUsagePercent > 100)) ||
+    (diskBytes !== undefined &&
+      (!integer(diskBytes) || diskBytes < freeDiskBytes)) ||
+    (usedMemoryBytes !== undefined &&
+      (!integer(usedMemoryBytes, 0) || usedMemoryBytes > memoryBytes)) ||
+    (availableMemoryBytes !== undefined &&
+      (!integer(availableMemoryBytes, 0) ||
+        availableMemoryBytes > memoryBytes)) ||
+    (usedMemoryBytes !== undefined &&
+      availableMemoryBytes !== undefined &&
+      usedMemoryBytes + availableMemoryBytes !== memoryBytes) ||
+    (usage !== undefined &&
+      (!usage ||
+        !integer(usage.busy, 0) ||
+        !integer(usage.idle, 0) ||
+        !integer(usage.failed, 0) ||
+        !integer(usage.unknown, 0) ||
+        usage.busy + usage.idle + usage.failed + usage.unknown !== slots ||
+        usage.draining !== (state === 'draining' ? slots : 0) ||
+        (state === 'stopped' && usage.idle !== slots)))
+  )
+    throw new GatewayError(
+      400,
+      'invalid_runner_report',
+      'Invalid resource measurements.',
+    );
+  const resources: WorkerResources = {
+    cpuCount,
+    memoryBytes,
+    freeDiskBytes,
+    slots,
+    cpuUsagePercent,
+    usedMemoryBytes,
+    availableMemoryBytes,
+    diskBytes,
+  };
+  if (usage) {
+    const { busy, idle, failed, unknown, draining } = usage;
+    resources.slotUsage = { busy, idle, failed, unknown, draining };
+  }
   return {
-    resources: { cpuCount, memoryBytes, freeDiskBytes, slots },
+    resources,
     runner: { repo, poolId, labels: labels as string[], state },
   };
 }
@@ -120,7 +182,12 @@ export class RunnerFleet {
     const current = this.#current(node);
     const enabled = !!this.store.runnerGrant(node.tenantId, node.nodeId);
     if (!current) return enabled ? { enabled } : undefined;
-    return { enabled, revision: current.revision, report: current.report };
+    return {
+      enabled,
+      revision: current.revision,
+      report: current.report,
+      remainingMs: Math.max(0, current.expiresAt - this.now()),
+    };
   }
 
   update(node: AuthenticatedWorkerNode, body: Record<string, unknown>) {

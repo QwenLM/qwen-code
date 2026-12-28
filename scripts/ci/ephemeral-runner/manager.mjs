@@ -363,19 +363,59 @@ export function createManager(config, dependencies = {}) {
   // sleep short once stop() sets the stopping flag. The flag alone bounds
   // the overshoot to one 1 s slice; a stopAt term here would also make the
   // loop skip every slice when shutdownGraceSeconds is 0.
-  const interruptibleWait = async (ms) => {
+  const interruptibleWait = async (slot, ms) => {
+    observations.set(slot, { kind: 'failed', until: Infinity });
     let remaining = ms;
     while (!stopping && remaining > 0) {
       const chunk = Math.min(1000, remaining);
       await wait(chunk);
       remaining -= chunk;
     }
+    observations.delete(slot);
   };
   // Draining is a shutdown-only cost, so a five-second poll per slot is
   // cheap. Two consecutive idle observations keep a runner that is about to
   // receive a queued job from being killed in the gap between the check and
   // the stop.
   const drainPollMs = 5000;
+  const observations = new Map();
+  function slotUsage() {
+    const counts = {
+      busy: 0,
+      idle: 0,
+      failed: 0,
+      unknown: config.slots,
+      draining: stopping ? config.slots : 0,
+    };
+    if (!lostOwnership) {
+      for (const sample of observations.values()) {
+        if (!sample.kind || performance.now() >= sample.until) continue;
+        counts[sample.kind]++;
+        counts.unknown--;
+      }
+    }
+    return counts;
+  }
+
+  async function observeSlot(slot, id, signal) {
+    const sample = { until: performance.now() + 12_000 };
+    observations.set(slot, sample);
+    try {
+      const names = (
+        await run('docker', ['top', id, '-eo', 'pid,comm'], {
+          timeout: 2000,
+          signal,
+        })
+      )
+        .split('\n')
+        .map((line) => line.trim().match(/^\d+\s+(\S+)$/)?.[1]);
+      if (names.includes('Runner.Worker')) sample.kind = 'busy';
+      else if (names.includes('Runner.Listener')) sample.kind = 'idle';
+    } catch {
+      // Process visibility is advisory and must never delay shutdown or renewal.
+    }
+  }
+
   const containerHasWorker = async (id) => {
     try {
       return /\bRunner\.Worker\b/.test(await run('docker', ['top', id]));
@@ -1244,9 +1284,18 @@ export function createManager(config, dependencies = {}) {
           );
         let watching = remoteSsh ? null : watch();
         let nextStateCheck = 0;
+        let nextObservation = 0;
         try {
           while (Date.now() < stopAt) {
             await assertStillOwner();
+            if (
+              dependencies.observeSlots &&
+              !remoteSsh &&
+              Date.now() >= nextObservation
+            ) {
+              nextObservation = Date.now() + 5000;
+              void observeSlot(slot, id, controller.signal);
+            }
             if (remoteSsh) {
               if (Date.now() >= nextStateCheck) {
                 nextStateCheck = Date.now() + remotePollMs;
@@ -1354,6 +1403,7 @@ export function createManager(config, dependencies = {}) {
             }
           }
         } finally {
+          observations.delete(slot);
           controller.abort();
         }
         if (
@@ -1595,7 +1645,7 @@ export function createManager(config, dependencies = {}) {
               stallAlerted = false;
               if (result?.earlyExit && !stopping) {
                 log(`slot ${slot}: backing off 60 s before replenishing`);
-                await interruptibleWait(60000);
+                await interruptibleWait(slot, 60000);
               }
             } catch (error) {
               // Ownership loss is fatal, not a retryable slot failure: let it
@@ -1628,7 +1678,7 @@ export function createManager(config, dependencies = {}) {
                 log(
                   `slot ${slot}: ${error.message}; retrying in ${Math.round(delay / 1000)}s without replenishing`,
                 );
-              await interruptibleWait(delay);
+              await interruptibleWait(slot, delay);
             }
           }
         }),
@@ -1652,7 +1702,7 @@ export function createManager(config, dependencies = {}) {
       Date.now() + drainMs + config.shutdownGraceSeconds * 1000,
     );
   }
-  return { start, stop, cycle, cleanup };
+  return { start, stop, cycle, cleanup, slotUsage };
 }
 
 if (

@@ -6,7 +6,7 @@
  */
 
 import { act, cleanup, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../../i18n';
 import { RemoteComputeNodesCard } from './RemoteComputeNodesCard';
 import { jsonResponse, makeWorkerNode } from './personal-worker-test-fixtures';
@@ -104,6 +104,91 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     expect(container.textContent).toContain('Reported: draining');
     expect(button('Enable runner')?.disabled).toBe(false);
     expect(container.textContent).toContain('Alpha Workstation');
+  });
+
+  it('weights fresh hosts, pauses hidden polling and expires reports even on failure', async () => {
+    const host = (
+      nodeId: string,
+      cpuCount: number,
+      cpuUsagePercent: number,
+      remainingMs: number,
+    ) => ({
+      nodeId,
+      fleet: {
+        enabled: nodeId === 'a',
+        revision: 'rev',
+        remainingMs,
+        report: {
+          runner: {
+            repo: 'a/b',
+            poolId: nodeId,
+            labels: ['test'],
+            state: 'running',
+          },
+          resources: {
+            cpuCount,
+            cpuUsagePercent,
+            memoryBytes: 2 ** 30,
+            usedMemoryBytes: 2 ** 29,
+            availableMemoryBytes: 2 ** 29,
+            freeDiskBytes: 0,
+            diskBytes: 2 ** 31,
+            slots: 2,
+            slotUsage: { busy: 1, idle: 1, failed: 0, unknown: 0, draining: 0 },
+          },
+        },
+      },
+    });
+    const nodes = [
+      host('a', 1, 0, 12000),
+      host('b', 3, 100, 25000),
+      { ...host('c', 1, 50, 30000), status: 'REVOKED' },
+    ];
+    const request = vi.fn(async () => jsonResponse({ nodes }));
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    try {
+      await act(async () => {
+        render(
+          <I18nProvider language="en">
+            <RemoteComputeNodesCard request={request} fleetOnly />
+          </I18nProvider>,
+        );
+      });
+      expect(screen.getByText(/Current reports: 2\/2/)).toBeTruthy();
+      expect(
+        screen.getByText(/CPU usage: 75% · RAM used: 1.0 GiB/),
+      ).toBeTruthy();
+      expect(screen.getByText(/Busy: 2 · Idle: 2/)).toBeTruthy();
+      request.mockImplementation(async () => jsonResponse({}, 502));
+      await act(() => vi.advanceTimersByTimeAsync(10000));
+      expect(request).toHaveBeenCalledTimes(2);
+      hidden.mockReturnValue(true);
+      await act(() => vi.advanceTimersByTimeAsync(11000));
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(screen.getByText(/Current reports: 1\/2/)).toBeTruthy();
+      expect(button('Drain runner')?.disabled).toBe(false);
+      hidden.mockReturnValue(false);
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(request).toHaveBeenCalledTimes(3);
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      expect(screen.getByText(/Current reports: 0\/2/)).toBeTruthy();
+      expect(button('Enable runner')?.disabled).toBe(true);
+      const late = Promise.withResolvers<Response>();
+      request.mockImplementationOnce(() => late.promise);
+      await act(() => vi.advanceTimersByTimeAsync(4000));
+      await act(() => vi.advanceTimersByTimeAsync(26000));
+      expect(request).toHaveBeenCalledTimes(4);
+      await act(async () => late.resolve(jsonResponse({ nodes })));
+      expect(screen.getByText(/Current reports: 0\/2/)).toBeTruthy();
+      expect(button('Enable runner')?.disabled).toBe(true);
+    } finally {
+      cleanup();
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it('keeps pending actions and failures independent across runner hosts', async () => {

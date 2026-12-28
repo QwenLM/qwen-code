@@ -45,6 +45,7 @@ import {
   type WorkerGatewayNode,
   type WorkerGatewayRequester,
 } from './worker-gateway-client';
+import { FleetResources } from './FleetResources';
 import { WorkerPairingDialog } from './WorkerPairingDialog';
 import { WorkerWorkspaceBindDialog } from './WorkerWorkspaceBindDialog';
 import { notifyPersonalWorkerCatalogRefresh } from './personal-worker-workspace-meta';
@@ -123,6 +124,15 @@ function renderEffectiveExecutionBadge(
     >
       {label}
     </Badge>
+  );
+}
+
+function expireReports(nodes: readonly WorkerGatewayNode[], started: number) {
+  const age = Date.now() - started;
+  return nodes.map((node) =>
+    node.fleet?.report && (node.fleet.remainingMs ?? 30_000) <= age
+      ? { ...node, fleet: { enabled: node.fleet.enabled } }
+      : node,
   );
 }
 
@@ -330,73 +340,87 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   const supportedRef = useRef(supported);
   supportedRef.current = supported;
 
-  const loadData = useCallback(async () => {
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setLoading(true);
-    setError(null);
-    try {
-      const nodeResult = await client.listNodes({ signal: controller.signal });
-      if (controller.signal.aborted) return;
-      if (!nodeResult.supported) {
-        setSupported(false);
-        setNodes([]);
-        setWorkspaces([]);
-        setExternalShellEnabled(null);
-        return;
+  const [sampleStart, setSampleStart] = useState(0);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const loadData = useCallback(
+    async (background = false) => {
+      const started = Date.now();
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      if (!background) {
+        setLoading(true);
+        setError(null);
       }
-      setSupported(true);
-      setNodes(nodeResult.nodes);
-      if (fleetOnly) return;
-
-      // Optional diagnostics can take longer than workspace discovery. Keep the
-      // previous policy visible until the new one resolves so an unchanged
-      // policy does not flicker the badge to unknown on reload.
-      void client.getOpsPolicy?.().then(
-        (policy) => {
-          if (!controller.signal.aborted) {
-            setExternalShellEnabled(policy?.externalShellEnabled ?? null);
-          }
-        },
-        (error) => {
-          // Expected failures resolve to null inside getOpsPolicy; anything
-          // reaching here is unexpected and worth surfacing.
-          console.warn('Failed to load worker gateway ops policy', error);
-        },
-      );
-      const result = await client
-        .listWorkspaces(controller.signal)
-        .catch(() => null);
-      if (!controller.signal.aborted && result?.supported) {
-        setWorkspaces(result.workspaces);
-      }
-    } catch (failure) {
-      if (controller.signal.aborted) return;
-      if (isWorkerGatewayClientError(failure) && failure.isUnsupported) {
-        setSupported(false);
-        setNodes([]);
-        return;
-      }
-      const knownGatewayError =
-        isWorkerGatewayClientError(failure) &&
-        failure.code !== 'network_error' &&
-        !failure.code.startsWith('http_');
-      if (
-        fleetOnly ||
-        alwaysVisible ||
-        supportedRef.current === true ||
-        knownGatewayError
-      ) {
+      try {
+        const nodeResult = await client.listNodes({
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (!nodeResult.supported) {
+          setSupported(false);
+          setNodes([]);
+          setWorkspaces([]);
+          setExternalShellEnabled(null);
+          return;
+        }
         setSupported(true);
-        setError(formatWorkerGatewayError(failure, copy, copy.loadFailed));
-      } else {
-        setSupported(false);
+        setSampleStart(started);
+        setRefreshError(null);
+        setNodes(expireReports(nodeResult.nodes, started));
+        if (fleetOnly || background) return;
+
+        // Optional diagnostics can take longer than workspace discovery. Keep the
+        // previous policy visible until the new one resolves so an unchanged
+        // policy does not flicker the badge to unknown on reload.
+        void client.getOpsPolicy?.().then(
+          (policy) => {
+            if (!controller.signal.aborted) {
+              setExternalShellEnabled(policy?.externalShellEnabled ?? null);
+            }
+          },
+          (error) => {
+            // Expected failures resolve to null inside getOpsPolicy; anything
+            // reaching here is unexpected and worth surfacing.
+            console.warn('Failed to load worker gateway ops policy', error);
+          },
+        );
+        const result = await client
+          .listWorkspaces(controller.signal)
+          .catch(() => null);
+        if (!controller.signal.aborted && result?.supported) {
+          setWorkspaces(result.workspaces);
+        }
+      } catch (failure) {
+        if (controller.signal.aborted) return;
+        if (isWorkerGatewayClientError(failure) && failure.isUnsupported) {
+          setSupported(false);
+          setNodes([]);
+          return;
+        }
+        const knownGatewayError =
+          isWorkerGatewayClientError(failure) &&
+          failure.code !== 'network_error' &&
+          !failure.code.startsWith('http_');
+        if (
+          fleetOnly ||
+          alwaysVisible ||
+          supportedRef.current === true ||
+          knownGatewayError
+        ) {
+          setSupported(true);
+          setRefreshError(
+            formatWorkerGatewayError(failure, copy, copy.loadFailed),
+          );
+        } else {
+          setSupported(false);
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
       }
-    } finally {
-      if (!controller.signal.aborted) setLoading(false);
-    }
-  }, [client, copy, alwaysVisible, fleetOnly]);
+    },
+    [client, copy, alwaysVisible, fleetOnly],
+  );
 
   const refresh = useCallback(() => {
     setRunnerActions(
@@ -409,6 +433,53 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     refresh();
     return () => abortRef.current?.abort();
   }, [refresh, refreshKey]);
+
+  const paused =
+    loading ||
+    !!busyAction ||
+    [...runnerActions.values()].some((action) => action.pending);
+  useEffect(() => {
+    if (paused || supported !== true) return;
+    let polling = false;
+    let active: AbortController | null = null;
+    const poll = () => {
+      if (document.hidden || polling) return;
+      polling = true;
+      void loadData(true).finally(() => {
+        polling = false;
+      });
+      active = abortRef.current;
+    };
+    const timer = window.setInterval(poll, 10_000);
+    document.addEventListener('visibilitychange', poll);
+    return () => {
+      active?.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', poll);
+    };
+  }, [paused, supported, loadData]);
+
+  useEffect(() => {
+    const remaining = nodes.flatMap(({ fleet }) =>
+      fleet?.report ? [fleet.remainingMs ?? 30_000] : [],
+    );
+    if (!remaining.length) return;
+    const next = Math.min(...remaining);
+    const expire = () => {
+      setNodes((current) =>
+        current === nodes ? expireReports(current, sampleStart) : current,
+      );
+    };
+    const timer = window.setTimeout(
+      expire,
+      Math.max(0, sampleStart + next - Date.now()),
+    );
+    document.addEventListener('visibilitychange', expire);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', expire);
+    };
+  }, [nodes, sampleStart]);
 
   const handleConnected = useCallback(
     (node: WorkerGatewayNode) => {
@@ -602,25 +673,22 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         {runner && resources && (
           <>
             <p>{[runner.repo, runner.poolId, ...runner.labels].join(' · ')}</p>
-            <p className="tabular-nums">
-              {copy.runnerCapacity(
-                resources.cpuCount,
-                formatCapacityBytes(resources.memoryBytes) ?? '—',
-                formatCapacityBytes(resources.freeDiskBytes) ?? '—',
-                resources.slots,
-              )}
-            </p>
+            <FleetResources hosts={[node]} />
           </>
         )}
       </div>
     );
   }
 
+  const hosts = nodes.filter((node) => node.fleet && node.status !== 'REVOKED');
+  const summary = (
+    <>
+      {refreshError && <p role="alert">{refreshError}</p>}
+      {hosts.length > 0 && <FleetResources hosts={hosts} summary />}
+    </>
+  );
   if (fleetOnly) {
-    const hosts = nodes.filter(
-      (node) => node.fleet && node.status !== 'REVOKED',
-    );
-    if (!hosts.length && !error && !loading) return null;
+    if (!hosts.length && !error && !refreshError && !loading) return null;
     return (
       <Card ref={ref} size="sm">
         <CardHeader className="flex items-center justify-between">
@@ -637,6 +705,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         </CardHeader>
         <CardContent className="space-y-3">
           {error && <p role="alert">{error}</p>}
+          {summary}
           {hosts.map((node) => (
             <div key={node.nodeId}>
               <p className="text-sm break-all">
@@ -721,6 +790,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
             </p>
           )}
 
+          {summary}
           {loading && nodes.length === 0 ? (
             <p className="text-xs text-muted-foreground">{copy.loading}</p>
           ) : nodes.length === 0 ? (
@@ -790,7 +860,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                         <p className="break-all text-xs text-muted-foreground">
                           {copy.allowedRootsLabel(node.allowedRoots)}
                         </p>
-                      ) : (
+                      ) : !isRevoked && node.fleet?.report ? null : (
                         <p className="text-xs text-muted-foreground">
                           {copy.noCapacityReported}
                         </p>

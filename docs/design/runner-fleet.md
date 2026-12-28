@@ -13,6 +13,12 @@ Personal Workers bind workspaces to nodes. CI needs replaceable capacity, not re
 - R5: reuse Web Shell compute nodes and the serve management proxy. Distinguish desired and reported state; do not change workspace admission.
 - R6: a manually dispatched Linux smoke job uses a dedicated label. No PR checkout or secrets. Real registration requires operator approval and a restricted runner group.
 
+## R9.1–R9.3: observing capacity
+
+Static limits cannot explain utilization. `fleet.mjs` adds optional host CPU busy percent between samples (unknown initially), memory used and available (Linux MemAvailable), and total bytes on the state filesystem to `resources`. `manager.mjs` observes local process names only: Runner.Worker means busy, Runner.Listener alone means locally idle, not schedulable. No GitHub queue or assignment claim. Provisioning, unreadable probes and cleanup are unknown; retry backoff is failed. After verified stop all slots are idle. `slotUsage` partitions configured slots into busy, idle, failed and unknown; draining overlaps these counts during shutdown. No job data, quota UI, additional GitHub calls or distribution files.
+
+`runner-fleet.ts` validates optional measurements without changing owner checks or policy. The compute nodes card and managed-only view refresh node lists every 10 seconds while visible. Use remaining Gateway TTL (30 seconds for old servers) to expire reports even on refresh failure. Sum current non-revoked reports only; weight CPU by count and mark incomplete measurements unknown. Verify mixed generations, stable revisions, delayed responses, drain access after expiry and narrow layouts with isolated fixtures. Coordinate manager retry-loop edits with R7.3.
+
 ## Operational constraints
 
 Within one Gateway database the first enable permanently pairs one node with one repository/pool ID. Drain and revocation do not release this identity: a disconnected manager may still be cleaning up. Use a new ID and a new pairing for replacements. Never clone a device configuration. Reports expire after 30 seconds; enabling requires the current revision. Token rotation, changes to labels, repository, pool or slots invalidate approval. A manager reporting `running` is not proof of an idle GitHub runner.

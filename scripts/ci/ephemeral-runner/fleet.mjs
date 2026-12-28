@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { mkdir, readFile, statfs } from 'node:fs/promises';
-import { availableParallelism, totalmem } from 'node:os';
+import { availableParallelism, cpus, totalmem } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { createManager } from './manager.mjs';
@@ -45,8 +45,9 @@ export async function runFleet(
   if (config.dockerHost !== undefined)
     throw new Error('Fleet requires local Docker');
   const quota = {};
-  const newManager = () => makeManager(config, { quota });
+  const newManager = () => makeManager(config, { quota, observeSlots: true });
   let manager = newManager();
+  let previousCpu;
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   if (signal.aborted) return;
   let state = 'draining';
@@ -81,7 +82,42 @@ export async function runFleet(
       let enabled = false;
       let status;
       try {
-        const { bavail, bsize } = await statfs(stateDir);
+        const [{ bavail, bsize, blocks }, memory] = await Promise.all([
+          statfs(stateDir),
+          readFile('/proc/meminfo', 'utf8').catch(() => ''),
+        ]);
+        const memoryBytes = totalmem();
+        const available =
+          Number(memory.match(/^MemAvailable:\s+(\d+) kB/m)?.[1]) * 1024;
+        const diskBytes = blocks * bsize;
+        const processors = cpus();
+        const cpu = { count: processors.length, total: 0, idle: 0 };
+        for (const { times } of processors) {
+          cpu.total +=
+            times.user + times.nice + times.sys + times.idle + times.irq;
+          cpu.idle += times.idle;
+        }
+        const elapsed = cpu.total - previousCpu?.total;
+        const idle = cpu.idle - previousCpu?.idle;
+        const cpuUsagePercent =
+          previousCpu?.count === cpu.count &&
+          elapsed > 0 &&
+          idle >= 0 &&
+          idle <= elapsed
+            ? Math.round(1000 * (1 - idle / elapsed)) / 10
+            : undefined;
+        previousCpu = cpu;
+        const slotUsage =
+          reported === 'stopped'
+            ? { busy: 0, idle: slots, failed: 0, unknown: 0, draining: 0 }
+            : {
+                busy: 0,
+                idle: 0,
+                failed: 0,
+                unknown: slots,
+                ...manager.slotUsage?.(),
+                draining: reported === 'draining' ? slots : 0,
+              };
         deadline.throwIfAborted();
         const response = await request(url, {
           method: 'POST',
@@ -94,7 +130,16 @@ export async function runFleet(
           body: JSON.stringify({
             resources: {
               cpuCount: availableParallelism(),
-              memoryBytes: totalmem(),
+              cpuUsagePercent,
+              memoryBytes,
+              ...(available <= memoryBytes && {
+                availableMemoryBytes: available,
+                usedMemoryBytes: memoryBytes - available,
+              }),
+              ...(Number.isSafeInteger(diskBytes) &&
+                diskBytes > 0 &&
+                diskBytes >= bavail * bsize && { diskBytes }),
+              slotUsage,
               freeDiskBytes: bavail * bsize,
               slots,
             },

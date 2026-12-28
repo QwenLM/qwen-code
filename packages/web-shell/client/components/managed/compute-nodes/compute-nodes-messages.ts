@@ -32,6 +32,21 @@ export interface ComputeNodesMessages {
   drainingAction: string;
   runnerDesired: (enabled: boolean) => string;
   runnerReported: Record<'running' | 'stopped' | 'draining' | 'stale', string>;
+  fleetSummary: (current: number, total: number) => string;
+  fleetUsage: (
+    cpu: string,
+    used: string,
+    available: string,
+    disk: string,
+  ) => string;
+  slotCounts: (
+    busy: number | string,
+    idle: number | string,
+    failed: number | string,
+    unknown: number,
+    draining: number | string,
+  ) => string;
+  idleHint: string;
   runnerCapacity: (
     cpu: number,
     ram: string,
@@ -206,6 +221,13 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   },
   runnerCapacity: (cpu, ram, disk, slots) =>
     `${cpu} CPU · ${ram} RAM · ${disk} free disk · Slots: ${slots}`,
+  fleetSummary: (current, total) =>
+    `Fleet totals · Current reports: ${current}/${total}`,
+  fleetUsage: (cpu, used, available, disk) =>
+    `CPU usage: ${cpu} · RAM used: ${used} · Available: ${available} · Disk total: ${disk}`,
+  slotCounts: (busy, idle, failed, unknown, draining) =>
+    `Busy: ${busy} · Idle: ${idle} · Failed: ${failed} · Unknown: ${unknown} · Draining (overlapping): ${draining}`,
+  idleHint: 'Idle slots may not be schedulable. — means unknown.',
   enableRunner: 'Enable runner',
   drainRunner: 'Drain runner',
   enable: 'Enable',
@@ -402,6 +424,12 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   },
   runnerCapacity: (cpu, ram, disk, slots) =>
     `${cpu} 核 CPU · ${ram} 内存 · ${disk} 可用磁盘 · ${slots} 个槽位`,
+  fleetSummary: (current, total) => `资源汇总 · 有效报告：${current}/${total}`,
+  fleetUsage: (cpu, used, available, disk) =>
+    `CPU 使用率：${cpu} · 已用内存：${used} · 可用内存：${available} · 磁盘总量：${disk}`,
+  slotCounts: (busy, idle, failed, unknown, draining) =>
+    `占用 ${busy} · 空闲 ${idle} · 异常 ${failed} · 未知 ${unknown} · 排空中（含前述槽位）${draining}`,
+  idleHint: '空闲不代表可调度。— 表示未知。',
   enableRunner: '启用 Runner',
   drainRunner: '排空 Runner',
   enable: '启用',

@@ -36,8 +36,20 @@ export interface WorkerGatewayNode {
   readonly fleet?: {
     enabled: boolean;
     revision?: string;
+    remainingMs?: number;
     report?: {
       resources: {
+        cpuUsagePercent?: number;
+        availableMemoryBytes?: number;
+        usedMemoryBytes?: number;
+        diskBytes?: number;
+        slotUsage?: {
+          busy: number;
+          idle: number;
+          failed: number;
+          unknown: number;
+          draining: number;
+        };
         cpuCount: number;
         memoryBytes: number;
         freeDiskBytes: number;
@@ -439,6 +451,58 @@ function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
     !Number.isFinite(resources.slots)
   ) {
     return fleet.enabled ? { enabled: true } : undefined;
+  }
+  const { remainingMs } = fleet;
+  if (
+    remainingMs !== undefined &&
+    (!Number.isFinite(remainingMs) || remainingMs <= 0 || remainingMs > 30_000)
+  )
+    return { enabled: fleet.enabled };
+  const {
+    slotUsage: usage,
+    slots,
+    cpuUsagePercent,
+    usedMemoryBytes,
+    availableMemoryBytes,
+    diskBytes,
+  } = resources;
+  if (
+    usage !== undefined &&
+    (!usage ||
+      ![usage.busy, usage.idle, usage.failed, usage.unknown].every(
+        (n) => Number.isSafeInteger(n) && n >= 0,
+      ) ||
+      usage.busy + usage.idle + usage.failed + usage.unknown !== slots ||
+      usage.draining !== (runner.state === 'draining' ? slots : 0) ||
+      (runner.state === 'stopped' && usage.idle !== slots))
+  )
+    delete resources.slotUsage;
+  if (
+    cpuUsagePercent !== undefined &&
+    (!Number.isFinite(cpuUsagePercent) ||
+      cpuUsagePercent < 0 ||
+      cpuUsagePercent > 100)
+  )
+    delete resources.cpuUsagePercent;
+  if (
+    diskBytes !== undefined &&
+    (!Number.isSafeInteger(diskBytes) ||
+      diskBytes < resources.freeDiskBytes ||
+      diskBytes <= 0)
+  )
+    delete resources.diskBytes;
+  if (
+    [usedMemoryBytes, availableMemoryBytes].some(
+      (n) =>
+        n !== undefined &&
+        (!Number.isSafeInteger(n) || n < 0 || n > resources.memoryBytes),
+    ) ||
+    (usedMemoryBytes !== undefined &&
+      availableMemoryBytes !== undefined &&
+      usedMemoryBytes + availableMemoryBytes !== resources.memoryBytes)
+  ) {
+    delete resources.usedMemoryBytes;
+    delete resources.availableMemoryBytes;
   }
   return fleet;
 }

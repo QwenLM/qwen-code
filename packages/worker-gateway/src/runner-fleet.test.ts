@@ -88,6 +88,38 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect((await reportRunner({ labels })).status).toBe(200);
     expect((await a.report(body)).json).toEqual({ enabled: false });
     const node = await a.read();
+    const resources = {
+      ...body.resources,
+      cpuUsagePercent: 42.5,
+      usedMemoryBytes: 8192,
+      availableMemoryBytes: 0,
+      diskBytes: 2048,
+      slotUsage: { busy: 1, idle: 0, failed: 0, unknown: 1, draining: 2 },
+    };
+    const sample = { resources, runner: { ...body.runner, state: 'draining' } };
+    for (const invalid of [
+      { cpuUsagePercent: 101 },
+      { diskBytes: 100 },
+      { availableMemoryBytes: 2 },
+      { usedMemoryBytes: -1 },
+      { slotUsage: null },
+      { slotUsage: { ...resources.slotUsage, idle: 1 } },
+      { slotUsage: { ...resources.slotUsage, draining: 0 } },
+    ]) {
+      expect(
+        (await a.report({ ...sample, resources: { ...resources, ...invalid } }))
+          .status,
+      ).toBe(400);
+    }
+    expect((await a.report(sample)).status).toBe(200);
+    now += 2500;
+    expect(await a.read()).toMatchObject({
+      fleet: {
+        revision: node.fleet?.revision,
+        remainingMs: 27500,
+        report: sample,
+      },
+    });
     expect(node).toMatchObject({
       online: false,
       fleet: { enabled: false, report: body },
