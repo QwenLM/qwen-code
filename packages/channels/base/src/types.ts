@@ -435,6 +435,7 @@ export interface ChannelOutputSegmentContext {
   sourceLabel?: string;
   messageId?: string;
   partial?: boolean;
+  toolCallCapReached?: true;
 }
 
 export type ChannelOutputSegmentEndReason =

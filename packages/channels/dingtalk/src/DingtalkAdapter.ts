@@ -3201,7 +3201,7 @@ export class DingtalkChannel extends ChannelBase {
       : undefined;
     if (segment) this.fileProjectors.delete(segment.runId);
     const outgoingText = await this.prepareReplyOutput(chatId, text, streamed);
-    if (segment && this.interactionPresenter) {
+    if (segment && this.interactionPresenter && !segment.toolCallCapReached) {
       if (
         await this.interactionPresenter.closeOutput(
           segment.segmentId,

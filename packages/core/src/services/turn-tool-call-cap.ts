@@ -29,10 +29,10 @@ export class TurnToolCallCap {
 
   constructor(private readonly config: Config) {}
 
-  reset(promptId: string): void {
+  reset(promptId: string, initialCount = 0): void {
     this.promptId = promptId;
-    this.total = 0;
-    this.committed = 0;
+    this.total = initialCount;
+    this.committed = initialCount;
     this.stop = undefined;
   }
 

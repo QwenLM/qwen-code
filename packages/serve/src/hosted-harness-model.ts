@@ -47,6 +47,7 @@ import {
   type RuntimeContentGeneratorView,
 } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
+import { TurnToolCallCap } from '@qwen-code/qwen-code-core/services/turn-tool-call-cap.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import { getActiveInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
 import {
@@ -68,6 +69,11 @@ import {
   filterHostedTurnHistory,
   normalizeHostedTurnRecords,
 } from './hosted-turn-history.js';
+import {
+  consumedHostedToolCalls,
+  countPreparedHostedToolCall,
+  HostedLoopDetectedError,
+} from './hosted-turn-tool-call-cap.js';
 import { buildSessionHistoryFromConversation } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import { loadCliConfig, type CliArgs } from './support/config/config.js';
 import type { HostedMemorySession } from './hosted-memory-session.js';
@@ -468,6 +474,7 @@ export async function runHostedHarnessTextTurn(input: {
   initialRound?: number;
   maxRounds?: number;
   resumeModel?: HostedModelRequest;
+  committedMessageSequence?: (uuid: string) => number | undefined;
   prepareModel?: (
     prepared: LlmPreparedRequest,
     round: number,
@@ -1345,6 +1352,29 @@ async function runPreparedHostedHarnessTextTurn(
         input.promptId,
         latestGuidance?.uuid,
       )) ?? new Set<string>();
+    const recoveryStopContinuations =
+      input.committedMessageSequence && latestGuidance
+        ? ((await input.hooks?.getStopContinuationOccurrences(
+            input.promptId,
+          )) ?? stopContinuations)
+        : stopContinuations;
+    const toolCallCap = new TurnToolCallCap(config);
+    toolCallCap.reset(
+      input.promptId,
+      input.resumeModel || input.resumeFromToolResults
+        ? consumedHostedToolCalls(input.history, input.promptId, {
+            throughSequence: input.resumeModel?.throughSequence,
+            messageSequence: input.committedMessageSequence,
+            stopBoundary: input.committedMessageSequence
+              ? (sequence) =>
+                  input.hooks?.getStopContinuationBoundary(
+                    recoveryStopContinuations,
+                    sequence,
+                  )
+              : undefined,
+          })
+        : 0,
+    );
     let guidanceRequest = false;
     const drainUserMessages = async (
       includeRequest: boolean,
@@ -1397,6 +1427,7 @@ async function runPreparedHostedHarnessTextTurn(
       }
       request = additions.at(-1)!.parts!;
       guidanceRequest = true;
+      toolCallCap.reset(input.promptId);
       return true;
     };
     const maxRounds = resolveHostedMaxRounds(
@@ -1582,6 +1613,7 @@ async function runPreparedHostedHarnessTextTurn(
             guidanceRequest || (round === 0 && !pendingToolResults)
               ? SendMessageType.UserQuery
               : SendMessageType.ToolResult,
+          toolCallCap,
           // Published deltas cannot be un-glued after the fact: a cut that
           // already delivered content replays the request, and the RETRY
           // handling below retracts the orphaned prefix (#13319).
@@ -1601,6 +1633,8 @@ async function runPreparedHostedHarnessTextTurn(
         // (durable-feed retraction, usage, model-scope attempts) stay here in
         // onModelEvent. The outer loop keeps its cap, hooks and tool turn.
         const recovery = preparedRecovery;
+        const preparedCallIds = new Set<string>();
+        let loopFailure: HostedLoopDetectedError | undefined;
         const source: ModelRoundSource | typeof client = recovery
           ? {
               sendRound: (_round, signal) => {
@@ -1625,6 +1659,14 @@ async function runPreparedHostedHarnessTextTurn(
           input.signal,
           {
             onModelEvent: async (event) => {
+              if (recovery) {
+                loopFailure = countPreparedHostedToolCall(
+                  toolCallCap,
+                  preparedCallIds,
+                  event,
+                );
+                if (loopFailure) return 'loop_detected';
+              }
               if (event.type !== LlmEventType.ChatCompressed)
                 finishHostedTurnTiming('firstEvent');
               if (event.type === LlmEventType.Content) {
@@ -1705,6 +1747,8 @@ async function runPreparedHostedHarnessTextTurn(
               } else if (event.type === LlmEventType.MaxSessionTurns) {
                 modelFailure = false;
                 throw new HostedModelRoundLimitError();
+              } else if (event.type === LlmEventType.LoopDetected) {
+                loopFailure = new HostedLoopDetectedError(event.value);
               } else if (
                 event.type !== LlmEventType.ChatCompressed &&
                 event.type !== LlmEventType.Citation
@@ -1714,9 +1758,11 @@ async function runPreparedHostedHarnessTextTurn(
                   'Hosted Harness model returned an unsupported continuation.',
                 );
               }
+              return undefined;
             },
           },
         );
+        if (loopFailure) throw loopFailure;
         calls = result.calls;
         preparedRecovery = undefined;
         guidanceRequest = false;
@@ -1746,6 +1792,15 @@ async function runPreparedHostedHarnessTextTurn(
         }
       } catch (cause) {
         if (
+          cause instanceof HostedLoopDetectedError &&
+          pendingToolResults &&
+          input.toolTurn &&
+          !input.signal.aborted
+        ) {
+          await input.toolTurn.consumeResults();
+          pendingToolResults = false;
+        }
+        if (
           modelFailure &&
           !input.signal.aborted &&
           !(cause instanceof HostedHookRecoveryRequiredError) &&
@@ -1755,7 +1810,10 @@ async function runPreparedHostedHarnessTextTurn(
             HookEventName.StopFailure,
             `${modelOccurrence}:model-failure`,
             {
-              error: 'unknown',
+              error:
+                cause instanceof HostedLoopDetectedError
+                  ? cause.code
+                  : 'unknown',
               error_details:
                 cause instanceof Error ? cause.message : String(cause),
               last_assistant_message: text,
@@ -1794,6 +1852,7 @@ async function runPreparedHostedHarnessTextTurn(
           if (stopContinuations.size < stopHookBlockingCap) {
             await textDeltas?.retract();
             request = [{ text: continuation }];
+            toolCallCap.reset(input.promptId);
             continue;
           }
           writeStderrLineSafe(

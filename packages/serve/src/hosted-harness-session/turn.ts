@@ -112,6 +112,10 @@ import {
   normalizeHostedTurnRecords,
 } from '../hosted-turn-history.js';
 import type { HostedTurnTokenCounts } from '../hosted-turn-token-counts.js';
+import {
+  HostedLoopDetectedError,
+  type HostedLoopStop,
+} from '../hosted-turn-tool-call-cap.js';
 import { readHostedQuestionDecision } from '../hosted-user-question.js';
 import { isHostedWakeContinuationId } from '../hosted-wake-continuation.js';
 import {
@@ -1188,6 +1192,7 @@ export async function executeHostedTurn(
         } else onResumeReady?.();
         let state: 'completed' | 'cancelled' | 'error' = 'completed';
         let stopReason = 'end_turn';
+        let loopStop: HostedLoopStop | undefined;
         const resumeTokenCounts = session.lastTurnTokenCounts;
         session.lastTurnTokenCounts = undefined;
         let finalTokenCounts: HostedTurnTokenCounts | undefined;
@@ -1346,6 +1351,12 @@ export async function executeHostedTurn(
                     ? { maxRounds: session.extensionAgentMaxTurns }
                     : {}),
                   ...(resumeModel ? { resumeModel } : {}),
+                  ...(resumed
+                    ? {
+                        committedMessageSequence: (id: string) =>
+                          authority.committedEvent(`message:${id}`)?.sequence,
+                      }
+                    : {}),
                   prepareModel: async (
                     prepared,
                     round,
@@ -1438,6 +1449,13 @@ export async function executeHostedTurn(
             stopReason = cause.code;
           if (
             stopReason === 'error' &&
+            cause instanceof HostedLoopDetectedError
+          ) {
+            stopReason = cause.code;
+            loopStop = cause.detail;
+          }
+          if (
+            stopReason === 'error' &&
             cause instanceof WorkflowStartCancelledError
           ) {
             // A registry-side cancel while the workflow start is held
@@ -1470,7 +1488,13 @@ export async function executeHostedTurn(
         if (toolTurn?.runtimeHeld) session.heldRuntimeTurns.add(promptId);
         turnResult = record(session, sessionId, 'system', null, {
           subtype: 'turn_result',
-          systemPayload: { promptId, state, stopReason, endedAt: Date.now() },
+          systemPayload: {
+            promptId,
+            state,
+            stopReason,
+            endedAt: Date.now(),
+            ...(loopStop ? { loopStop } : {}),
+          },
         });
         onTurnResult?.(turnResult);
         await forceFlushTraces(500).catch(() => undefined);

@@ -82,6 +82,11 @@ import type {
   ToolCallEvent,
 } from './ChannelAgentBridge.js';
 import {
+  ChannelToolCallCapError,
+  prepareChannelPromptDelivery,
+  type ChannelPromptDelivery,
+} from './channel-tool-call-cap.js';
+import {
   BACKGROUND_WORKFLOW_APPROVAL_META_KEY,
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
   ChannelPromptCancelledError,
@@ -1753,6 +1758,15 @@ export abstract class ChannelBase {
     );
   }
 
+  private promptFailurePhase(
+    deliveryStarted: boolean | undefined,
+    error: unknown,
+  ) {
+    return deliveryStarted && !(error instanceof ChannelToolCallCapError)
+      ? 'delivery'
+      : 'agent';
+  }
+
   private emitTaskCancellation(
     active: ActivePrompt,
     sessionId: string,
@@ -2624,7 +2638,7 @@ export abstract class ChannelBase {
       promptBridge.on('responseBoundary', onResponseBoundary);
 
       try {
-        const response = await this.runLoopBridgePrompt(
+        const { text: response, cap } = await this.runLoopBridgePrompt(
           promptBridge,
           sessionId,
           promptToSend,
@@ -2666,6 +2680,7 @@ export abstract class ChannelBase {
             );
           }
         }
+        if (cap) throw cap;
         // /clear can evict mid-delivery and emit its own terminal event; never
         // follow a cancelled event with completed for the same prompt.
         if (!promptState.cancellationEmitted) {
@@ -2696,7 +2711,7 @@ export abstract class ChannelBase {
             ...this.lifecycleBase(job.target.chatId, sessionId, job.id),
             type: 'failed',
             error: this.lifecycleError(err),
-            phase: promptState.deliveryStarted ? 'delivery' : 'agent',
+            phase: this.promptFailurePhase(promptState.deliveryStarted, err),
           });
         } else if (
           promptState.cancelled &&
@@ -2925,7 +2940,7 @@ export abstract class ChannelBase {
       promptBridge.on('textChunk', onChunk);
 
       try {
-        const response = await this.runLoopBridgePrompt(
+        const { text: response, cap } = await this.runLoopBridgePrompt(
           promptBridge,
           sessionId,
           promptToSend,
@@ -2955,6 +2970,7 @@ export abstract class ChannelBase {
             );
           }
         }
+        if (cap) throw cap;
         if (!promptState.cancellationEmitted) {
           this.emitTaskLifecycle({
             ...this.lifecycleBase(target.chatId, sessionId, taskId),
@@ -2979,7 +2995,7 @@ export abstract class ChannelBase {
             ...this.lifecycleBase(target.chatId, sessionId, taskId),
             type: 'failed',
             error: this.lifecycleError(err),
-            phase: promptState.deliveryStarted ? 'delivery' : 'agent',
+            phase: this.promptFailurePhase(promptState.deliveryStarted, err),
           });
         } else if (
           promptState.cancelled &&
@@ -3039,11 +3055,13 @@ export abstract class ChannelBase {
     workflowOrigin: SessionTarget,
     jobId: string,
     timeoutMs: number | undefined,
-  ): Promise<string> {
-    const prompt = promptBridge.prompt(sessionId, promptText, {
-      displayText: sanitizeDisplayText(promptText),
-      workflowOrigin,
-    });
+  ): Promise<ChannelPromptDelivery> {
+    const prompt = prepareChannelPromptDelivery(
+      promptBridge.prompt(sessionId, promptText, {
+        displayText: sanitizeDisplayText(promptText),
+        workflowOrigin,
+      }),
+    );
     prompt.catch(() => {});
     if (timeoutMs === undefined) {
       return prompt;
@@ -8274,7 +8292,7 @@ export abstract class ChannelBase {
             isGroup: envelope.isGroup,
             messageRoute: envelope.messageRoute,
           };
-          let response = await promptBridge.prompt(sessionId, promptToSend, {
+          const reply = promptBridge.prompt(sessionId, promptToSend, {
             workflowOrigin: {
               ...workflowTarget,
               userInitiated: true,
@@ -8297,6 +8315,8 @@ export abstract class ChannelBase {
             // controls that can reorder or hide rendered text are neutralized.
             displayText: sanitizeDisplayText(promptToSend),
           });
+          const delivery = await prepareChannelPromptDelivery(reply);
+          let response = delivery.text;
 
           await this.settleCancelRequested(promptState);
           if (!promptState.cancelled) {
@@ -8312,7 +8332,10 @@ export abstract class ChannelBase {
           }
           if (!promptState.cancelled && response) {
             const segment = this.ensureOutputSegment(sessionId, promptState);
-            if (segment && taskResultPartial) segment.partial = true;
+            if (segment && delivery.cap) segment.toolCallCapReached = true;
+            if (segment && (taskResultPartial || delivery.cap?.partialText)) {
+              segment.partial = true;
+            }
             await this.onResponseComplete(
               envelope.chatId,
               response,
@@ -8355,6 +8378,7 @@ export abstract class ChannelBase {
             await this.settleCancelRequested(promptState);
           }
           if (!promptState.cancelled && !promptState.cancellationEmitted) {
+            if (delivery.cap) throw delivery.cap;
             const segment = this.closeOutputSegment(sessionId, promptState);
             void this.notifyOutputSegmentEnd(
               envelope.chatId,
@@ -8405,7 +8429,7 @@ export abstract class ChannelBase {
               ),
               type: 'failed',
               error: this.lifecycleError(err),
-              phase: promptState.deliveryStarted ? 'delivery' : 'agent',
+              phase: this.promptFailurePhase(promptState.deliveryStarted, err),
             });
           } else {
             const channel = sanitizeLogText(this.name, 64);
@@ -8415,7 +8439,11 @@ export abstract class ChannelBase {
               `[${channel}] turn ${safeMessageId} threw after cancellation for session ${safeSessionId}: ${this.lifecycleError(err)}\n`,
             );
           }
-          if (promptState.cancelled || runtimeCancelled) {
+          if (
+            promptState.cancelled ||
+            runtimeCancelled ||
+            err instanceof ChannelToolCallCapError
+          ) {
             return;
           }
           if (sourceLabel) {
