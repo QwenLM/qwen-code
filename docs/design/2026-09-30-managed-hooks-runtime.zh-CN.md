@@ -200,8 +200,10 @@ Worker 时设置 `QWEN_MANAGED_HOOK_ALLOW_PRIVATE_NETWORK=true`，它对应 CLI 
 `security.allowPrivateNetworkHooks`。开关对该 Worker 上的所有 HTTP Hook 生效，
 包括 Workspace operator 发布的扩展包中的 Hook，因此它们能访问哪些地址由 Worker 的
 网络策略决定。`169.254.169.254`、`100.100.100.200` 和已知的元数据主机名始终拒绝。
-其他元数据地址（例如 AWS 的 `169.254.170.2`）在开关放开的地址范围内，必须由网络策略
-拦截。Worker 不加载设置文件，所以开关是环境变量。
+其他元数据地址（例如 AWS 的 `169.254.170.2` 和 `fd00:ec2::254`）在开关放开的地址
+范围内，必须由网络策略拦截。不在拒绝范围内的地址（例如 Oracle Cloud 的
+`192.0.0.192`）即使不打开开关也要由网络策略拦截。Worker 不加载设置文件，所以开关是
+环境变量。
 SSH Worker 启动时会清除所有 `QWEN_MANAGED_*` 变量，开关在那里不生效。
 执行器在派发前构造失败时，按保存的失败策略结算；
 发送后丢失响应保持 unknown，不自动重试。Managed HTTP Hook 已派发后，用户取消

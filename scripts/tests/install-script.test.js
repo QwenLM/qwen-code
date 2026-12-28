@@ -3586,6 +3586,34 @@ describe('standalone release packaging', () => {
     expect(ossWorkflow).toContain(
       '(cd "${hosted_tmp_dir}/global" && sha256sum -c SHA256SUMS)',
     );
+    // Isolated bun-aot-preview-v* releases sync strictly as non-stable
+    // prereleases with an allowlisted Bun AOT archive verifier, leaving
+    // hosted installation assets and latest/VERSION untouched.
+    const parsedOss = parse(ossWorkflow);
+    expect(parsedOss.jobs.prepare.if).toContain(
+      "startsWith(github.event.release.tag_name, 'bun-aot-preview-v')",
+    );
+    expect(parsedOss.jobs.sync.if).toContain(
+      "startsWith(github.event.release.tag_name, 'bun-aot-preview-v')",
+    );
+    const aotVerifyStep = parsedOss.jobs.prepare.steps.find(
+      (step) => step.name === 'Verify Downloaded Bun AOT Preview Assets',
+    );
+    expect(aotVerifyStep?.if).toBe(
+      "${{ steps.meta.outputs.is_bun_aot_preview == 'true' }}",
+    );
+    expect(aotVerifyStep?.run).toContain(
+      'qwen-code-linux-x64-bun-aot-preview.tar.gz',
+    );
+    expect(aotVerifyStep?.run).toContain(
+      'qwen-code-linux-arm64-bun-aot-preview.tar.gz',
+    );
+    expect(aotVerifyStep?.run).toContain(
+      'qwen-code-darwin-arm64-bun-aot-preview.tar.gz',
+    );
+    expect(aotVerifyStep?.run).toContain(
+      'sha256sum --check --strict SHA256SUMS',
+    );
   });
 
   itOnUnix(

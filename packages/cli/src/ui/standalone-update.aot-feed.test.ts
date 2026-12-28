@@ -50,7 +50,11 @@ describe('standalone-update Bun AOT preview feed isolation', () => {
     return manifest;
   }
 
-  it('downloads AOT preview updates only from isolated GitHub bun-aot-preview tags without touching OSS', async () => {
+  const ossBase =
+    'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/releases/qwen-code';
+  const ghBase = 'https://github.com/QwenLM/qwen-code/releases/download';
+
+  it('tries isolated OSS bun-aot-preview tags first and falls back to GitHub without touching stable v* paths', async () => {
     const original = writeAotManifest('0.30.8');
     mockFetch.mockImplementation(async () => new Response('', { status: 404 }));
 
@@ -59,17 +63,18 @@ describe('standalone-update Bun AOT preview feed isolation', () => {
         releaseTag: 'bun-aot-preview-v0.30.9-r2',
       }),
     ).rejects.toThrow(
-      `Failed to download ${aotFilename} from GitHub: HTTP 404`,
+      `Failed to download ${aotFilename}: OSS (HTTP 404 ), GitHub (HTTP 404 )`,
     );
     expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
-      `https://github.com/QwenLM/qwen-code/releases/download/bun-aot-preview-v0.30.9-r2/${aotFilename}`,
+      `${ossBase}/bun-aot-preview-v0.30.9-r2/${aotFilename}`,
+      `${ghBase}/bun-aot-preview-v0.30.9-r2/${aotFilename}`,
     ]);
     expect(
       fs.readFileSync(path.join(standaloneDir, 'manifest.json'), 'utf8'),
     ).toBe(original);
   });
 
-  it('uses isolated bun-aot-preview tags in prepareStandaloneUpdate too', async () => {
+  it('uses isolated bun-aot-preview OSS-then-GitHub tags in prepareStandaloneUpdate too', async () => {
     const original = writeAotManifest('0.30.8');
     mockFetch.mockImplementation(async () => new Response('', { status: 404 }));
 
@@ -78,10 +83,11 @@ describe('standalone-update Bun AOT preview feed isolation', () => {
         releaseTag: 'bun-aot-preview-v0.30.9-r2',
       }),
     ).rejects.toThrow(
-      `Failed to download ${aotFilename} from GitHub: HTTP 404`,
+      `Failed to download ${aotFilename}: OSS (HTTP 404 ), GitHub (HTTP 404 )`,
     );
     expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
-      `https://github.com/QwenLM/qwen-code/releases/download/bun-aot-preview-v0.30.9-r2/${aotFilename}`,
+      `${ossBase}/bun-aot-preview-v0.30.9-r2/${aotFilename}`,
+      `${ghBase}/bun-aot-preview-v0.30.9-r2/${aotFilename}`,
     ]);
     expect(
       fs.readFileSync(path.join(standaloneDir, 'manifest.json'), 'utf8'),
