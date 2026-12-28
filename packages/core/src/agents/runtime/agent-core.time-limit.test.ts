@@ -59,13 +59,20 @@ interface RoundHooks {
   onUsage?: (event: AgentUsageEvent) => void;
   onRoundText?: () => void;
   onStreamText?: () => void;
+  onRoundStart?: () => void;
   tools?: MockTool[];
 }
 
 async function runWithTimeLimit(
   chat: LlmChat,
   maxTimeMinutes: number,
-  { onUsage, onRoundText, onStreamText, tools = [] }: RoundHooks = {},
+  {
+    onUsage,
+    onRoundText,
+    onStreamText,
+    onRoundStart,
+    tools = [],
+  }: RoundHooks = {},
 ) {
   const config = makeFakeConfig({ approvalMode: ApprovalMode.YOLO });
   const registry = new ToolRegistry(config);
@@ -91,6 +98,9 @@ async function runWithTimeLimit(
   });
   emitter.on(AgentEventType.STREAM_TEXT, () => {
     onStreamText?.();
+  });
+  emitter.on(AgentEventType.ROUND_START, () => {
+    onRoundStart?.();
   });
 
   const run = core.runReasoningLoop(
@@ -225,6 +235,85 @@ describe('AgentCore usage of a round that outlived the time limit', () => {
         totalTokens: 150,
       });
       expect(usageEvents).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps an answer that arrived in time accepted when a stream listener delays a later chunk', async () => {
+    vi.useFakeTimers();
+    try {
+      // The text arrives 10 ms before the limit and its usage in a chunk of
+      // its own 9 ms later. The stream listener takes 2 ms of the clock, so
+      // the second chunk is read 1 ms past the limit: that is the listener's
+      // doing, not the provider's.
+      const { core, usageEvents, result } = await runWithTimeLimit(
+        chatAnswering(59_990, 59_999),
+        1,
+        { onStreamText: () => vi.setSystemTime(Date.now() + 2) },
+      );
+
+      expect(result.terminateMode).toBeNull();
+      expect(result.text).toBe('Done.');
+      expect(core.getExecutionSummary()).toMatchObject({
+        inputTokens: 100,
+        outputTokens: 50,
+        totalTokens: 150,
+      });
+      expect(usageEvents).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps an answer that arrived in time accepted when a round-start listener delays its chunk', async () => {
+    vi.useFakeTimers();
+    try {
+      // The round-start listener takes 2 ms of the clock before the single
+      // chunk, which lands 1 ms before the limit, is read.
+      const { result } = await runWithTimeLimit(
+        chatAnswering(59_999, 59_999),
+        1,
+        {
+          onRoundStart: () => vi.setSystemTime(Date.now() + 2),
+        },
+      );
+
+      expect(result.terminateMode).toBeNull();
+      expect(result.text).toBe('Done.');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still ends with TIMEOUT when a later chunk lands past the limit behind a stream listener', async () => {
+    vi.useFakeTimers();
+    try {
+      // The same listener, but the usage truly arrives 10 s past the limit:
+      // taking the listener's time off does not reach that far.
+      const { result } = await runWithTimeLimit(
+        chatAnswering(59_990, 70_000),
+        1,
+        { onStreamText: () => vi.setSystemTime(Date.now() + 2) },
+      );
+
+      expect(result.terminateMode).toBe(AgentTerminateMode.TIMEOUT);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ends with TIMEOUT for a round that lands exactly on the limit', async () => {
+    vi.useFakeTimers();
+    try {
+      // The limit is inclusive: a round whose last chunk lands on it has used
+      // all of its time.
+      const { result } = await runWithTimeLimit(
+        chatAnswering(60_000, 60_000),
+        1,
+      );
+
+      expect(result.terminateMode).toBe(AgentTerminateMode.TIMEOUT);
     } finally {
       vi.useRealTimers();
     }

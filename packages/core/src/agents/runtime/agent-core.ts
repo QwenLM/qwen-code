@@ -1699,22 +1699,36 @@ export class AgentCore {
         | GenerateContentResponseUsageMetadata
         | undefined,
       responseId: undefined as string | undefined,
-      // When the round's last chunk landed, read before its listeners ran.
+      // When the round's last chunk landed: read before its own listeners
+      // ran and less the time earlier listeners took, so what they did to
+      // the clock cannot end the run (#22503).
       arrivedAt: undefined as number | undefined,
       finishReason: undefined as FinishReason | undefined,
       wasOutputTruncated: false,
       stopped: false,
       timedOut: false,
     };
+    // Wall-clock time the round's synchronous listeners have taken. It comes
+    // off each chunk's arrival: a listener that holds the clock for 2 ms has
+    // the next chunk read 2 ms late, and the limit asks when the round
+    // landed, not when the listeners gave it back (#22503).
+    let listenerMs = 0;
+    const emitCounted = (emit: () => void) => {
+      const startedAt = Date.now();
+      emit();
+      listenerMs += Date.now() - startedAt;
+    };
     const emitText = (text: string, thought: boolean) =>
-      this.eventEmitter?.emit(AgentEventType.STREAM_TEXT, {
-        subagentId: this.subagentId,
-        runId,
-        round,
-        text,
-        thought,
-        timestamp: Date.now(),
-      });
+      emitCounted(() =>
+        this.eventEmitter?.emit(AgentEventType.STREAM_TEXT, {
+          subagentId: this.subagentId,
+          runId,
+          round,
+          text,
+          thought,
+          timestamp: Date.now(),
+        }),
+      );
     const turnRound = turnModelRound(
       params.chat,
       this.modelConfig.model ||
@@ -1727,16 +1741,17 @@ export class AgentCore {
         },
         // A failed request ends the run.
         throwErrors: true,
-        onStreamReady: () => {
-          this.eventEmitter?.emit(AgentEventType.ROUND_START, {
-            subagentId: this.subagentId,
-            round,
-            promptId,
-            timestamp: Date.now(),
-          });
-        },
+        onStreamReady: () =>
+          emitCounted(() =>
+            this.eventEmitter?.emit(AgentEventType.ROUND_START, {
+              subagentId: this.subagentId,
+              round,
+              promptId,
+              timestamp: Date.now(),
+            }),
+          ),
         onChunk: ({ text, thoughtText, responseId, usageMetadata }) => {
-          model.arrivedAt = Date.now();
+          model.arrivedAt = Date.now() - listenerMs;
           if (responseId) model.responseId = responseId;
           if (usageMetadata) model.usageMetadata = usageMetadata;
           // A loop stop on Thought can close the stream before Content.
@@ -1773,6 +1788,7 @@ export class AgentCore {
       model.usageMetadata = undefined;
       model.responseId = undefined;
       model.arrivedAt = undefined;
+      listenerMs = 0;
       model.finishReason = undefined;
       model.wasOutputTruncated = false;
     };
