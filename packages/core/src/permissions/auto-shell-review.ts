@@ -20,6 +20,7 @@ import { ToolNames } from '../tools/tool-names.js';
 import {
   evaluateStatementSafety,
   hasShellExpansion,
+  misreadsCommand,
   parseShellCommand,
 } from '../utils/shellAstParser.js';
 import { normalizeMonitorCommand } from '../utils/shell-utils.js';
@@ -617,7 +618,8 @@ export async function collectShellCommandHeads(
   let tree: Parser.Tree | undefined;
   try {
     tree = await parseShellCommand(command);
-    state.parseFailed = tree.rootNode.hasError;
+    state.parseFailed =
+      tree.rootNode.hasError || misreadsCommand(tree.rootNode, command);
     if (state.parseFailed) state.legacyGuardInputs.push(command);
     walkAstForCommands(
       tree.rootNode,

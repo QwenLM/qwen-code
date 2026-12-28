@@ -1870,6 +1870,9 @@ export default {
   'Background agent needs approval': "L'agent en segon pla necessita aprovació",
   'Approve or deny the request above': 'Aprova o denega la sol·licitud de dalt',
   'from nested agent': "de l'agent imbricat",
+  'Requested by {{agent}}': 'Sol·licitat per {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" necessita la teva aprovació. Envia o esborra el text per respondre.',
   Running: 'En execució',
   Pausing: 'Pausant',
   Paused: 'En pausa',
