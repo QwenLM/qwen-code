@@ -71,6 +71,7 @@ import { mergeDecodedText } from '../stream-text-merging.js';
 import { setToolCallPreparations } from '../tool-call-preparation.js';
 import { InvalidStreamError } from '../invalid-stream-error.js';
 import { parseToolCallArguments } from '../tool-call-arguments.js';
+import { markToolCallArgumentsComplete } from '../incomplete-tool-call-args.js';
 import { classifyRetryError } from '../../utils/retryErrorClassification.js';
 import {
   retryContext,
@@ -1626,14 +1627,14 @@ export class AnthropicContentGenerator implements ContentGenerator {
                 hasNonObjectToolCall = true;
               }
             } else {
+              const functionCall = {
+                id: blockState.id,
+                name: blockState.name,
+                args: parseResult.value,
+              };
+              markToolCallArgumentsComplete([{ functionCall }]);
               const chunk = this.buildLlmChunk(
-                {
-                  functionCall: {
-                    id: blockState.id,
-                    name: blockState.name,
-                    args: parseResult.value,
-                  },
-                },
+                { functionCall },
                 messageId,
                 model,
                 undefined,

@@ -17,6 +17,7 @@ import type {
   HttpOptions,
 } from '@google/genai';
 import { GoogleGenAI } from '@google/genai';
+import { markToolCallArgumentsComplete } from '../incomplete-tool-call-args.js';
 import type {
   ContentGenerator,
   ContentGeneratorConfig,
@@ -465,6 +466,27 @@ function installIsolatedTransport(
   return true;
 }
 
+function markNativeFunctionCallArgumentsComplete(
+  response: GenerateContentResponse | undefined,
+): void {
+  for (const candidate of response?.candidates ?? []) {
+    for (const part of candidate.content?.parts ?? []) {
+      const functionCall = part.functionCall;
+      if (
+        !functionCall ||
+        functionCall.willContinue === true ||
+        (functionCall.partialArgs?.length ?? 0) > 0 ||
+        typeof functionCall.args !== 'object' ||
+        functionCall.args === null ||
+        Array.isArray(functionCall.args)
+      ) {
+        continue;
+      }
+      markToolCallArgumentsComplete([part]);
+    }
+  }
+}
+
 interface ObserveStreamOptions {
   idleMs: number;
   maxLifetimeMs: number;
@@ -504,6 +526,7 @@ function observeLlmStream(
         throw error;
       }
       if (!result.done) {
+        markNativeFunctionCallArgumentsComplete(result.value);
         reportLlmChunk(telemetryAttempt, result.value);
       } else {
         options.abortRequest();
@@ -995,6 +1018,7 @@ export class LlmContentGenerator implements ContentGenerator {
         };
         const telemetryAttempt = reportLlmRequest(finalRequest);
         const response = await this.models.generateContent(finalRequest);
+        markNativeFunctionCallArgumentsComplete(response);
         reportLlmResponse(telemetryAttempt, response);
         return response;
       },
