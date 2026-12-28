@@ -15,6 +15,7 @@ import {
   resolveConfigPathLite,
 } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { writeStderrLine } from './support/utils/stdioHelpers.js';
+import { accessAuditPathForDaemonLog } from './server/audit-sink.js';
 
 export type DaemonLogLevel = 'INFO' | 'WARN' | 'ERROR';
 export type DaemonLogMode = 'stable' | 'fallback' | 'stderr-only';
@@ -358,7 +359,7 @@ export function resolveDaemonLogBaseDir(
   return nodePath.join(getRuntimeBaseDir(runtimeOutputDir, cwd), 'debug');
 }
 
-function isOptedOut(): boolean {
+export function isDaemonLogFileOptedOut(): boolean {
   const raw = process.env['QWEN_DAEMON_LOG_FILE'];
   if (!raw) return false;
   return ['0', 'false', 'off', 'no'].includes(raw.trim().toLowerCase());
@@ -744,6 +745,41 @@ async function fallbackActivityMtime(
   }
 }
 
+async function removeFallbackAuditDirectory(
+  fs: DaemonLoggerFs,
+  runsDir: string,
+  name: string,
+  mutationAllowed: () => boolean,
+): Promise<void> {
+  const auditPath = accessAuditPathForDaemonLog(
+    nodePath.join(runsDir, name, 'daemon.log'),
+  );
+  if (!auditPath) return;
+  const auditDir = nodePath.dirname(auditPath);
+  const auditRoot = nodePath.dirname(auditDir);
+  try {
+    const rootStat = await fs.lstat(auditRoot);
+    if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return;
+  } catch (error) {
+    if (isErrno(error, 'ENOENT')) return;
+    throw error;
+  }
+  if (!mutationAllowed()) {
+    throw new Error('Fallback cleanup lease was compromised');
+  }
+  try {
+    const dirStat = await fs.lstat(auditDir);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return;
+  } catch (error) {
+    if (isErrno(error, 'ENOENT')) return;
+    throw error;
+  }
+  if (!mutationAllowed()) {
+    throw new Error('Fallback cleanup lease was compromised');
+  }
+  await fs.rm(auditDir, { recursive: true, force: true });
+}
+
 async function cleanupFallbackFamilies(input: {
   fs: DaemonLoggerFs;
   acquireLock: AcquireLock;
@@ -821,6 +857,12 @@ async function cleanupFallbackFamilies(input: {
         recursive: true,
         force: true,
       });
+      await removeFallbackAuditDirectory(
+        input.fs,
+        input.runsDir,
+        entry.name,
+        mutationAllowed,
+      );
     }
     const remaining = [...live, ...(retainedInactive ? [retainedInactive] : [])]
       .filter((name, index, all) => all.indexOf(name) === index)
@@ -975,6 +1017,12 @@ async function removeFailedFallbackBestEffort(input: {
     await input.fs
       .rm(input.family.familyDir, { recursive: true, force: true })
       .catch(() => {});
+    await removeFallbackAuditDirectory(
+      input.fs,
+      runsDir,
+      nodePath.basename(input.family.familyDir),
+      () => !maintenance.compromised && !input.family.lease.compromised,
+    ).catch(() => {});
   } finally {
     await maintenance.release().catch(() => {});
   }
@@ -1584,7 +1632,7 @@ export async function initDaemonLogger(
     }
   };
 
-  if (isOptedOut()) {
+  if (isDaemonLogFileOptedOut()) {
     return createStderrOnlyLogger({
       runId,
       identity,
