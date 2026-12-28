@@ -90,6 +90,7 @@ public interface ManagedAgentSettings {
         public String getModelId();
         public String getLabel();
         public default List<String> getReasoningEfforts() { return List.of(); }
+        public default Long getContextWindowSize() { return null; }
     }
     public interface Harness {
         public Duration getApprovalTimeout();

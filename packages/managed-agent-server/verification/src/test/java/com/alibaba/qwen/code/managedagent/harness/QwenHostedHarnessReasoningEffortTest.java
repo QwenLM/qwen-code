@@ -7,8 +7,10 @@ import com.alibaba.qwen.code.daemon.PromptReceipt;
 import com.alibaba.qwen.code.daemon.SubmitHarnessTurn;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnModelSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
@@ -25,6 +27,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -54,10 +57,19 @@ class QwenHostedHarnessReasoningEffortTest {
         var plain = sessionRecord(null, false);
         when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(plain);
         when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(plain));
-        when(sessions.findModelSelections(TENANT, List.of(SESSION_ID)))
-                .thenReturn(Map.of(SESSION_ID, new WebShellModelSelection("gpt-5.4", 1, null)));
+        when(sessions.findSessionModelSnapshot(TENANT, SESSION_ID))
+                .thenReturn(new TurnModelSelection("gpt-5.4", 1, null, null, null, false));
         when(sessions.findActiveTurns(TENANT, List.of(SESSION_ID))).thenReturn(Map.of());
         assertThat(connector.serves(TENANT, SESSION_ID, null)).isTrue();
+
+        // Unselected workspace Session skips activeTurn/turnSnapshot reads when attachments are supported (R1-33).
+        var attachmentsConnector = connector(sessions, List.of(
+                "model-selection/1", "session-model-config/1", "input-attachments/1", "shell-environment/1"));
+        when(sessions.findSessionModelSnapshot(TENANT, SESSION_ID)).thenReturn(null);
+        clearInvocations(sessions);
+        assertThat(attachmentsConnector.serves(TENANT, SESSION_ID, null)).isTrue();
+        verify(sessions, never()).findActiveTurns(any(), any());
+        verify(sessions, never()).findTurnModelSnapshot(any(), any(), any());
 
         var withConfigEffort = sessionRecord("sha256:" + "a".repeat(64), true);
         when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(withConfigEffort);
@@ -66,21 +78,26 @@ class QwenHostedHarnessReasoningEffortTest {
 
         when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(plain);
         when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(plain));
-        when(sessions.findModelSelections(TENANT, List.of(SESSION_ID)))
-                .thenReturn(Map.of(SESSION_ID, new WebShellModelSelection("gpt-5.4", 2, "high")));
+        when(sessions.findSessionModelSnapshot(TENANT, SESSION_ID))
+                .thenReturn(new TurnModelSelection("gpt-5.4", 2, "high", null, null, false));
         assertThat(connector.serves(TENANT, SESSION_ID, null)).isFalse();
 
-        when(sessions.findModelSelections(TENANT, List.of(SESSION_ID)))
-                .thenReturn(Map.of(SESSION_ID, new WebShellModelSelection("qwen3.5-plus", 3, null)));
+        when(sessions.findSessionModelSnapshot(TENANT, SESSION_ID))
+                .thenReturn(new TurnModelSelection("qwen3.5-plus", 3, null, null, null, false));
         var activeTurn = mock(TurnSummary.class);
         when(activeTurn.turnId()).thenReturn("turn-1");
         var activeRecord = mock(TurnRecord.class);
         when(activeRecord.promptId()).thenReturn(PROMPT_ID);
         when(sessions.findActiveTurns(TENANT, List.of(SESSION_ID))).thenReturn(Map.of(SESSION_ID, activeTurn));
         when(sessions.findTurn(TENANT, SESSION_ID, "turn-1")).thenReturn(Optional.of(activeRecord));
-        when(sessions.findTurnModelSelection(TENANT, SESSION_ID, PROMPT_ID))
-                .thenReturn(new WebShellModelSelection("gpt-5.4", 2, "high"));
+        when(sessions.findTurnModelSnapshot(TENANT, SESSION_ID, PROMPT_ID))
+                .thenReturn(new TurnModelSelection("gpt-5.4", 2, "high", null, null, false));
         assertThat(connector.serves(TENANT, SESSION_ID, null)).isFalse();
+
+        // Attachment-capable connector still lazily reads active Turn when Session snapshot is non-null (R2-22).
+        clearInvocations(sessions);
+        assertThat(attachmentsConnector.serves(TENANT, SESSION_ID, null)).isFalse();
+        verify(sessions).findActiveTurns(TENANT, List.of(SESSION_ID));
     }
 
     @Test
@@ -88,8 +105,13 @@ class QwenHostedHarnessReasoningEffortTest {
         var sessions = mock(AgentStateStore.class);
         when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(sessionRecord(null, false));
         when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(sessionRecord(null, false)));
+        var turnModel = new TurnModelSelection("gpt-5.4", 2, "xhigh", null, List.of("low", "xhigh"), false);
+        when(sessions.findTurnModelSnapshot(TENANT, SESSION_ID, PROMPT_ID))
+                .thenReturn(turnModel);
         when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID))
-                .thenReturn(new TurnSelection(new WebShellModelSelection("gpt-5.4", 2, "xhigh"), null));
+                .thenReturn(new TurnSelection(turnModel, null));
+        when(sessions.findTurnModelSelection(TENANT, SESSION_ID, PROMPT_ID))
+                .thenReturn(new WebShellModelSelection("gpt-5.4", 2, "xhigh"));
         when(sessions.findTurnApprovalSelection(TENANT, SESSION_ID, PROMPT_ID)).thenReturn(null);
 
         var oldClient = client(List.of("model-selection/1", "context-compression/1"));
@@ -103,6 +125,15 @@ class QwenHostedHarnessReasoningEffortTest {
                 "operationId", "op-1", "expectedCompactionRevision", 0,
                 "modelSelection", Map.of("modelId", "gpt-5.4", "revision", 2, "reasoningEffort", "high"))))
                 .hasMessageContaining("reasoning effort");
+        when(sessions.findSessionModelSnapshot(TENANT, SESSION_ID))
+                .thenReturn(new TurnModelSelection("gpt-5.4", 2, "high", null, null, false));
+        assertThatThrownBy(() -> oldConnector.prepareContextCompression(TENANT, SESSION_ID, Map.of(
+                "operationId", "op-session-effort", "expectedCompactionRevision", 0)))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("unsupported_feature");
+                });
+        when(sessions.findSessionModelSnapshot(TENANT, SESSION_ID)).thenReturn(null);
 
         var newClient = client(List.of("model-selection/1", "reasoning-effort/1"));
         var plainNoWorkspace = sessionRecord(null, false, null);
@@ -125,6 +156,95 @@ class QwenHostedHarnessReasoningEffortTest {
         assertThat(body).isNotNull();
         assertThat(body.get("modelSelection"))
                 .isEqualTo(Map.of("modelId", "gpt-5.4", "revision", 2L, "reasoningEffort", "xhigh"));
+        verify(sessions, never()).findTurnModelSelection(any(), any(), any());
+    }
+
+    @Test
+    void submitAndServesRequireHostModelCatalogFeatureWhenCatalogMetadataIsPresent() {
+        var sessions = mock(AgentStateStore.class);
+        var plain = sessionRecord(null, false);
+        when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(plain);
+        when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(plain));
+        when(sessions.findSessionModelSnapshot(TENANT, SESSION_ID))
+                .thenReturn(new TurnModelSelection("qwen-dynamic-32k", 1, null, 32_768L, List.of("low", "high"), true));
+        var dynamicTurnModel = new TurnModelSelection(
+                "qwen-dynamic-32k", 1, "high", 32_768L, List.of("low", "high"), true);
+        when(sessions.findTurnModelSnapshot(TENANT, SESSION_ID, PROMPT_ID))
+                .thenReturn(dynamicTurnModel);
+        when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID))
+                .thenReturn(new TurnSelection(dynamicTurnModel, null));
+        when(sessions.findTurnApprovalSelection(TENANT, SESSION_ID, PROMPT_ID)).thenReturn(null);
+
+        var oldConnector = connector(sessions, List.of("model-selection/1", "reasoning-effort/1", "context-compression/1"));
+        assertThat(oldConnector.supportsHostModelCatalog()).isFalse();
+        assertThat(oldConnector.serves(TENANT, SESSION_ID, null)).isFalse();
+        // R1-27: prepareContextCompression on a host-catalog session fails closed with 409 ManagedAgentException, not bare IllegalStateException.
+        assertThatThrownBy(() -> oldConnector.prepareContextCompression(TENANT, SESSION_ID, Map.of(
+                "operationId", "op-session", "expectedCompactionRevision", 0)))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("unsupported_feature");
+                });
+
+        // R1-12: Re-stub findSessionModelSnapshot to catalog-free so active-Turn, doSubmit, and compression body guards are independently pinned.
+        when(sessions.findSessionModelSnapshot(TENANT, SESSION_ID))
+                .thenReturn(new TurnModelSelection("qwen-static", 2, null, null, null, false));
+        var activeTurn = mock(TurnSummary.class);
+        when(activeTurn.turnId()).thenReturn("turn-1");
+        var activeRecord = mock(TurnRecord.class);
+        when(activeRecord.promptId()).thenReturn(PROMPT_ID);
+        when(sessions.findActiveTurns(TENANT, List.of(SESSION_ID))).thenReturn(Map.of(SESSION_ID, activeTurn));
+        when(sessions.findTurn(TENANT, SESSION_ID, "turn-1")).thenReturn(Optional.of(activeRecord));
+        assertThat(oldConnector.serves(TENANT, SESSION_ID, null)).isFalse();
+
+        when(sessions.findActiveTurns(TENANT, List.of(SESSION_ID))).thenReturn(Map.of());
+        assertThatThrownBy(() -> oldConnector.submit(TENANT, SESSION_ID, PROMPT_ID, CONTENT, DIGEST, "turn-1", () -> true))
+                .hasMessageContaining("host model catalog");
+        assertThatThrownBy(() -> oldConnector.prepareContextCompression(TENANT, SESSION_ID, Map.of(
+                "operationId", "op-1", "expectedCompactionRevision", 0,
+                "modelSelection", Map.of("modelId", "qwen-dynamic-32k", "revision", 1,
+                        "contextWindowSize", 32_768L, "hostCatalog", true))))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("unsupported_feature");
+                    assertThat(error.getMessage()).contains("host model catalog");
+                });
+        assertThatThrownBy(() -> oldConnector.prepareContextCompression(TENANT, SESSION_ID, Map.of(
+                "operationId", "op-efforts-only", "expectedCompactionRevision", 0,
+                "modelSelection", Map.of("modelId", "qwen-dynamic-32k", "revision", 1,
+                        "reasoningEfforts", List.of("low")))))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("unsupported_feature");
+                });
+
+        var newClient = client(List.of("model-selection/1", "reasoning-effort/1", "host-model-catalog/1"));
+        var noWorkspace = sessionRecord(null, false, null);
+        when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(noWorkspace);
+        when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(noWorkspace));
+        var ref = mock(HarnessSessionRef.class);
+        when(ref.getHarnessSessionId()).thenReturn(SESSION_ID);
+        when(ref.getHarnessClientId()).thenReturn("client-1");
+        when(ref.getHarnessBootId()).thenReturn(BOOT_ID);
+        when(newClient.createSession(any())).thenReturn(ref);
+        when(newClient.loadSession(any())).thenReturn(ref);
+        when(newClient.submitTurn(any())).thenReturn(mock(PromptReceipt.class));
+
+        var newConnector = new QwenHostedHarnessConnector(properties(), sessions, mock(JdbcWorkspaceExecutionStore.class));
+        ReflectionTestUtils.setField(newConnector, "client", newClient);
+        assertThat(newConnector.supportsHostModelCatalog()).isTrue();
+        newConnector.submit(TENANT, SESSION_ID, PROMPT_ID, CONTENT, DIGEST, "turn-1", () -> true);
+        var captor = ArgumentCaptor.forClass(SubmitHarnessTurn.class);
+        verify(newClient).submitTurn(captor.capture());
+        Map<String, Object> body = ReflectionTestUtils.invokeMethod(captor.getValue(), "toJson");
+        assertThat(body).isNotNull();
+        assertThat(body.get("modelSelection")).isEqualTo(Map.of(
+                "modelId", "qwen-dynamic-32k",
+                "revision", 1L,
+                "reasoningEffort", "high",
+                "contextWindowSize", 32_768L,
+                "reasoningEfforts", List.of("low", "high"),
+                "hostCatalog", true));
     }
 
     private static QwenHostedHarnessConnector connector(AgentStateStore sessions, List<String> features) {

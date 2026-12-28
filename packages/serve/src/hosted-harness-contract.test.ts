@@ -61,6 +61,7 @@ describe('Hosted Harness private contract', () => {
         'model-selection/1',
         'session-model-config/1',
         'reasoning-effort/1',
+        'host-model-catalog/1',
         'shell-environment/1',
         'side-query/1',
         'session-memory/1',

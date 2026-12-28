@@ -141,6 +141,6 @@ class QwenHostedHarnessShellEnvironmentTest {
         return new SessionRecord(
                 TENANT, SESSION_ID, "qwen-code", null, null, "ACTIVE", null, null,
                 0L, 0L, 0L, 0L, 0L, null, 0L, null, "default", null, null, 0,
-                null, null, false, null, null, false, true, shellEnvironment);
+                null, null, false, null, null, false, true, false, shellEnvironment);
     }
 }

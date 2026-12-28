@@ -1,4 +1,4 @@
--- Managed Agent schema V16: host-supplied environment of Shell children, per Session and frozen per Turn.
+-- Managed Agent schema V17: host-supplied environment of Shell children, per Session and frozen per Turn.
 -- Not marked compatible: an older server would admit Turns and drop their values without any sign.
 
 ALTER TABLE ma_session

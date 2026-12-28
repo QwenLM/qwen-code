@@ -820,6 +820,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsHostModelCatalog() {
+        return feature(HarnessFeature.HOST_MODEL_CATALOG);
+    }
+
+    @Override
     public boolean supportsModelConfiguration() {
         return feature(HarnessFeature.MODEL_CONFIGURATION);
     }

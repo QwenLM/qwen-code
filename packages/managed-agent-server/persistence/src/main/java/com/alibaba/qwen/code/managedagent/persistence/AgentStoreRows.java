@@ -97,7 +97,7 @@ final class AgentStoreRows {
                                 new StreamCounters(
                                         result.getLong("list_last_sequence"),
                                         result.getLong("list_floor_sequence"),
-                                        optionalLong(result, "list_last_activity")));
+                                        optionalLong(result, "list_last_activity")), false);
         this.turnSummaryMapper = (result, row) ->
                         new TurnSummary(
                                 result.getString("session_id"),
@@ -204,7 +204,12 @@ final class AgentStoreRows {
 
     final RowMapper<SessionRecord> sessionListMapper;
 
-    SessionRecord readSession(ResultSet result, StreamCounters counters) throws SQLException {
+    private SessionRecord readSession(ResultSet result, StreamCounters counters) throws SQLException {
+        return readSession(result, counters, result.getString("parent_session_id") == null
+                && !result.getBoolean("is_plan_enabled") && !result.wasNull());
+    }
+
+    private SessionRecord readSession(ResultSet result, StreamCounters counters, boolean confirmedNonPlanRoot) throws SQLException {
         return new SessionRecord(
                 result.getString("tenant_id"),
                 result.getString("session_id"),
@@ -228,7 +233,7 @@ final class AgentStoreRows {
                 result.getString("model_config_digest"), result.getString("memory_store_id"), result.getBoolean("owner_only"),
                 result.getString("preview"), counters.lastActivity(),
                 result.getBoolean("is_model_config_reasoning"),
-                result.getBoolean("is_ask_user_question_enabled"),
+                result.getBoolean("is_ask_user_question_enabled"), confirmedNonPlanRoot,
                 result.getLong("shell_environment_revision") > 0);
     }
 

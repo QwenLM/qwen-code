@@ -38,12 +38,12 @@ final class AgentSessionQueries {
     private final AgentStoreRows storeRows;
     private final WorktreeFiles worktreeFiles;
     private final JdbcTemplate jdbc;
-    private final List<WebShellModelOption> modelCatalog;
+    private final ManagedModelCatalogStore modelCatalog;
 
     AgentSessionQueries(AgentStoreRows storeRows,
             WorktreeFiles worktreeFiles,
             JdbcTemplate jdbc,
-            List<WebShellModelOption> modelCatalog) {
+            ManagedModelCatalogStore modelCatalog) {
         this.storeRows = storeRows;
         this.worktreeFiles = worktreeFiles;
         this.jdbc = jdbc;
@@ -415,7 +415,21 @@ final class AgentSessionQueries {
         return JdbcManagedExtensionRecordStore.findModelContexts(jdbc, tenantId, sessionIds);
     }
 
-    List<WebShellModelOption> modelOptions() { return modelCatalog; }
+    List<WebShellModelOption> modelOptions() { return modelCatalog.staticOptions(); }
+
+    List<WebShellModelOption> modelOptions(String tenantId, String actorId) {
+        return modelCatalog.visibleOptions(tenantId, actorId);
+    }
+
+    List<WebShellModelOption> modelOptions(
+            String tenantId, String actorId, boolean hostModelCatalogSupported) {
+        return modelCatalog.visibleOptions(tenantId, actorId, hostModelCatalogSupported);
+    }
+
+    void putCompressionModelSelection(Map<String, Object> request,
+            String tenantId, String actorId, String sessionId) {
+        modelCatalog.putCompressionModelSelection(request, tenantId, actorId, sessionId);
+    }
 
     Map<String, WebShellModelSelection> findModelSelections(String tenantId,
             List<String> sessionIds) {
@@ -439,20 +453,54 @@ final class AgentSessionQueries {
 
     WebShellModelSelection findTurnModelSelection(String tenantId, String sessionId,
             String promptId) {
+        var snapshot = findTurnModelSnapshot(tenantId, sessionId, promptId);
+        return snapshot == null ? null
+                : new WebShellModelSelection(snapshot.modelId(), snapshot.revision(), snapshot.reasoningEffort());
+    }
+
+    StoreModels.TurnModelSelection findTurnModelSnapshot(String tenantId, String sessionId,
+            String promptId) {
         return findTurnSelection(tenantId, sessionId, promptId).model();
     }
 
     TurnSelection findTurnSelection(String tenantId, String sessionId, String promptId) {
-        var rows = jdbc.query("SELECT model_id, model_revision, reasoning_effort, shell_environment_json FROM ma_turn"
-                + " WHERE tenant_id = ? AND session_id = ? AND prompt_id = ?", (row, index) -> new TurnSelection(
-                        row.getString("model_id") == null ? null : new WebShellModelSelection(row.getString("model_id"),
-                                row.getLong("model_revision"), row.getString("reasoning_effort")),
-                        storeRows.readShellEnvironment(row.getString("shell_environment_json"))),
+        var rows = jdbc.query("SELECT model_id, model_revision, reasoning_effort, model_context_window,"
+                + " model_reasoning_efforts, is_host_catalog_model, shell_environment_json FROM ma_turn"
+                + " WHERE tenant_id = ? AND session_id = ? AND prompt_id = ?", (row, index) -> {
+                    String modelId = row.getString("model_id");
+                    StoreModels.TurnModelSelection model = null;
+                    if (modelId != null) {
+                        long window = row.getLong("model_context_window");
+                        Long contextWindow = row.wasNull() ? null : window;
+                        model = new StoreModels.TurnModelSelection(modelId, row.getLong("model_revision"),
+                                row.getString("reasoning_effort"), contextWindow,
+                                ManagedModelCatalogStore.decodeReasoningEfforts(
+                                        row.getString("model_reasoning_efforts")),
+                                row.getInt("is_host_catalog_model") != 0);
+                    }
+                    return new TurnSelection(model,
+                            storeRows.readShellEnvironment(row.getString("shell_environment_json")));
+                },
                 tenantId, sessionId, promptId);
         if (rows.size() != 1) {
             throw new ManagedAgentException(409, "turn_not_found", "The model snapshot Turn was not found");
         }
         return rows.getFirst();
+    }
+
+    StoreModels.TurnModelSelection findSessionModelSnapshot(String tenantId, String sessionId) {
+        var rows = jdbc.query("SELECT model_id, model_revision, reasoning_effort, model_context_window,"
+                + " model_reasoning_efforts, is_host_catalog_model FROM ma_session WHERE tenant_id = ?"
+                + " AND session_id = ? AND session_kind = 'PUBLIC' AND workspace_id IS NOT NULL AND model_id IS NOT NULL",
+                (row, index) -> {
+                    long window = row.getLong("model_context_window");
+                    Long contextWindow = row.wasNull() ? null : window;
+                    return new StoreModels.TurnModelSelection(row.getString("model_id"),
+                            row.getLong("model_revision"), row.getString("reasoning_effort"), contextWindow,
+                            ManagedModelCatalogStore.decodeReasoningEfforts(row.getString("model_reasoning_efforts")),
+                            row.getInt("is_host_catalog_model") != 0);
+                }, tenantId, sessionId);
+        return rows.isEmpty() ? null : rows.getFirst();
     }
 
     Map<String, WebShellApprovalSelection> findApprovalSelections(String tenantId,

@@ -151,7 +151,7 @@ Turn 覆盖仅在提供时才计入请求摘要，因此现有幂等键的摘要
 
 ### 4. 存储与 Turn 绑定
 
-迁移 `V16__managed_shell_environment.sql` 新增：
+迁移 `V17__managed_shell_environment.sql` 新增：
 
 - `ma_session.shell_environment_json`（null 表示从未使用）和
   `ma_session.shell_environment_revision`；
@@ -237,7 +237,7 @@ Worker 从工具参数中移除该字段，进行检查，并用 `AsyncLocalStor
 
 ## 约束与风险
 
-- schema 检查会拒绝回滚到没有 V16 的服务器。可以改为清空该设置来关闭功能。
+- schema 检查会拒绝回滚到没有 V17 的服务器。可以改为清空该设置来关闭功能。
 - 启用该设置后，每次 Turn 受理增加一次读取，存在值时再增加一次更新。每个唤醒 Turn
   增加一次请求和一条回执。
 - 如果唤醒 Turn 在设置为空时启动，而在运维方填写设置之后才恢复，它从恢复时起使用

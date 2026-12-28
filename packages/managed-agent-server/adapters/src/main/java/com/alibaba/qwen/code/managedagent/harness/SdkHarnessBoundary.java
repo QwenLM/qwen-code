@@ -104,6 +104,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsHostModelCatalog() {
+        return call(delegate::supportsHostModelCatalog);
+    }
+
+    @Override
     public boolean supportsModelConfiguration() {
         return call(delegate::supportsModelConfiguration);
     }

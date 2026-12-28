@@ -70,6 +70,7 @@ class SessionCreationCommandContractTest {
         assertThat(command.reasoningEffort()).isNull();
         assertThat(command.reasoningEffortSupported()).isFalse();
         assertThat(command.askUserQuestionEnabled()).isTrue();
+        assertThat(command.hostModelCatalogSupported()).isFalse();
         assertThat(command.shellEnvironment()).isNull();
         assertThat(SessionCreationCommand.builder().memoryStoreId("memory-store").build().memoryStoreId())
                 .isEqualTo("memory-store");
@@ -82,12 +83,14 @@ class SessionCreationCommandContractTest {
                 .isTrue();
         assertThat(SessionCreationCommand.builder().askUserQuestionEnabled(false).build().askUserQuestionEnabled())
                 .isFalse();
+        assertThat(SessionCreationCommand.builder().hostModelCatalogSupported(true).build().hostModelCatalogSupported())
+                .isTrue();
         assertThat(SessionCreationCommand.builder().shellEnvironment(Map.of("A", "1")).build().shellEnvironment())
                 .containsExactly(Map.entry("A", "1"));
         var extensionSelection = new ExtensionPackages.Selection() { };
         assertThat(SessionCreationCommand.builder().extensionSelection(extensionSelection).build().extensionSelection())
                 .isSameAs(extensionSelection);
-        assertThat(SessionCreationCommand.class.getRecordComponents()).hasSize(30);
+        assertThat(SessionCreationCommand.class.getRecordComponents()).hasSize(31);
     }
 
     @Test

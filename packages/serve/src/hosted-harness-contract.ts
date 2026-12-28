@@ -126,6 +126,7 @@ export function createHostedHarnessContract(
       'model-selection/1',
       'session-model-config/1',
       'reasoning-effort/1',
+      'host-model-catalog/1',
       MANAGED_SHELL_ENVIRONMENT_FEATURE,
       'side-query/1',
       'session-memory/1',

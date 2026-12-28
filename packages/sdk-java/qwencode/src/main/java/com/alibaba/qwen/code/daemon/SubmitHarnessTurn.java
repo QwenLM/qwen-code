@@ -6,9 +6,11 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /** Caller-owned prompt admission request for a Hosted Harness session. */
@@ -214,17 +216,49 @@ public final class SubmitHarnessTurn {
             return this;
         }
 
+        private static final List<String> VALID_REASONING_EFFORTS =
+                List.of("low", "medium", "high", "xhigh", "max");
+        private static final long MAX_SAFE_INTEGER = 9_007_199_254_740_991L;
+
         public Builder modelSelection(String modelId, long revision) {
             return modelSelection(modelId, revision, null);
         }
 
         public Builder modelSelection(String modelId, long revision, String reasoningEffort) {
+            return modelSelection(modelId, revision, reasoningEffort, null, null, false);
+        }
+
+        public Builder modelSelection(
+                String modelId,
+                long revision,
+                String reasoningEffort,
+                Long contextWindowSize,
+                List<String> reasoningEfforts,
+                boolean hostCatalog) {
             if (modelId == null || modelId.isBlank()
                     || modelId.getBytes(StandardCharsets.UTF_8).length > 512
                     || modelId.chars().anyMatch(Character::isISOControl)
-                    || revision < 1 || revision > 9_007_199_254_740_991L
-                    || (reasoningEffort != null
-                            && !List.of("low", "medium", "high", "xhigh", "max").contains(reasoningEffort))) {
+                    || revision < 1 || revision > MAX_SAFE_INTEGER
+                    || (reasoningEffort != null && !VALID_REASONING_EFFORTS.contains(reasoningEffort))
+                    || (contextWindowSize != null
+                            && (contextWindowSize < 1L || contextWindowSize > MAX_SAFE_INTEGER))) {
+                throw new IllegalArgumentException("Invalid Hosted model selection");
+            }
+            List<String> normalizedEfforts = null;
+            if (reasoningEfforts != null && !reasoningEfforts.isEmpty()) {
+                Set<String> seen = new HashSet<>();
+                List<String> copy = new ArrayList<>(reasoningEfforts.size());
+                for (String tier : reasoningEfforts) {
+                    if (tier == null || !VALID_REASONING_EFFORTS.contains(tier) || !seen.add(tier)) {
+                        throw new IllegalArgumentException("Invalid Hosted model selection");
+                    }
+                    copy.add(tier);
+                }
+                if (reasoningEffort != null && !seen.contains(reasoningEffort)) {
+                    throw new IllegalArgumentException("Invalid Hosted model selection");
+                }
+                normalizedEfforts = Collections.unmodifiableList(copy);
+            } else if (hostCatalog && reasoningEffort != null) {
                 throw new IllegalArgumentException("Invalid Hosted model selection");
             }
             Map<String, Object> fields = new LinkedHashMap<>();
@@ -232,6 +266,15 @@ public final class SubmitHarnessTurn {
             fields.put("revision", revision);
             if (reasoningEffort != null) {
                 fields.put("reasoningEffort", reasoningEffort);
+            }
+            if (contextWindowSize != null) {
+                fields.put("contextWindowSize", contextWindowSize);
+            }
+            if (normalizedEfforts != null) {
+                fields.put("reasoningEfforts", normalizedEfforts);
+            }
+            if (hostCatalog) {
+                fields.put("hostCatalog", true);
             }
             modelSelection = Collections.unmodifiableMap(fields);
             return this;

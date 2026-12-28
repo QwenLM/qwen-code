@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnModelSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSelection;
 import com.fasterxml.jackson.databind.JsonNode;
 
@@ -32,6 +33,15 @@ public interface SessionPolicyStore {
 
     public default List<WebShellModelOption> modelOptions() { return List.of(); }
 
+    public default List<WebShellModelOption> modelOptions(String tenantId, String actorId) {
+        return modelOptions();
+    }
+
+    public default List<WebShellModelOption> modelOptions(
+            String tenantId, String actorId, boolean hostModelCatalogSupported) {
+        return modelOptions(tenantId, actorId);
+    }
+
     public default Map<String, WebShellModelSelection> findModelSelections(
             String tenantId, List<String> sessionIds) { return Map.of(); }
 
@@ -48,6 +58,14 @@ public interface SessionPolicyStore {
             throw new UnsupportedOperationException("Reasoning effort selection is unavailable");
         }
         return changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision, supported);
+    }
+
+    public default WebShellModelChangeResult changeSessionModel(String tenantId, String actorId,
+            String sessionId, String key, String digest, String modelId, long expectedRevision,
+            boolean supported, String reasoningEffort, boolean reasoningEffortSupported,
+            boolean hostModelCatalogSupported) {
+        return changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision,
+                supported, reasoningEffort, reasoningEffortSupported);
     }
 
     public default Map<String, WebShellApprovalSelection> findApprovalSelections(
@@ -141,7 +159,20 @@ public interface SessionPolicyStore {
             String promptId) { return null; }
 
     public default TurnSelection findTurnSelection(String tenantId, String sessionId, String promptId) {
-        return new TurnSelection(findTurnModelSelection(tenantId, sessionId, promptId), null);
+        return new TurnSelection(findTurnModelSnapshot(tenantId, sessionId, promptId), null);
+    }
+
+    public default TurnModelSelection findTurnModelSnapshot(String tenantId, String sessionId,
+            String promptId) {
+        WebShellModelSelection selection = findTurnModelSelection(tenantId, sessionId, promptId);
+        return selection == null ? null : new TurnModelSelection(
+                selection.modelId(), selection.revision(), selection.reasoningEffort(), null, null, false);
+    }
+
+    public default TurnModelSelection findSessionModelSnapshot(String tenantId, String sessionId) {
+        WebShellModelSelection selection = findModelSelections(tenantId, List.of(sessionId)).get(sessionId);
+        return selection == null || selection.modelId() == null ? null : new TurnModelSelection(
+                selection.modelId(), selection.revision(), selection.reasoningEffort(), null, null, false);
     }
 
     public default WebShellApprovalChangeResult changeSessionApproval(String tenantId, String actorId,
