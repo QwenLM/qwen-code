@@ -988,13 +988,13 @@ describe('Hosted real-process gates', () => {
   });
 
   it.each([
-    // Step ceilings today (253 + 20 + 50 + 20): Verify, the Broker fault
+    // Step ceilings today (254 + 20 + 50 + 20): Verify, the Broker fault
     // gates, admission and O4. The failover arms moved to their own job.
-    // The MySQL job's ceiling carries 17 minutes of setup allowance, above
+    // The MySQL job's ceiling carries 16 minutes of setup allowance, above
     // the 13-minute floor: a Verify that timed out used to skip admission,
     // and now that path too can fill all four ceilings, so a slow setup
     // must still leave the O4 gates time to run.
-    ['hosted-harness-mysql', 343, 360, 17],
+    ['hosted-harness-mysql', 344, 360, 16],
     // Thirty deterministic E2E arms at 10 each plus the
     // before-first-attempt arm at 5 plus the capped
     // rewritten-command cgroup delegation at 10 plus the PR-watch
@@ -1410,15 +1410,15 @@ describe('Hosted real-process gates', () => {
       // held-Runtime backfill cell in HostedMonitorRunFaultGatesIT adds 60 s
       // (2x its ~30 s Linux budget covering Spring restart and the 10 s
       // writer-lease lapse), moving the fork to 14492 and the step to
-      // 252 minutes; HostedShellEnvironmentProcessIT adds 47 s (2x its measured
-      // 23.5 s on Linux JDK 21), moving the fork to 14539 and the step to
-      // 253 minutes.
+      // 252 minutes; HostedShellEnvironmentProcessIT adds 115 s (2x its
+      // measured 57.5 s on Linux JDK 21 + MySQL 8.4.4), moving the fork to
+      // 14607 and the step to 254 minutes.
       // The
       // relational check above tolerates anything up to step*60, so the value
       // is pinned literally here — an unnoticed raise has no other red to land
       // on.
       if (profile === 'hosted-harness-mysql') {
-        expect(forkSeconds).toBe(14539);
+        expect(forkSeconds).toBe(14607);
       }
     },
   );
@@ -1897,14 +1897,15 @@ describe('Hosted real-process gates', () => {
   // held-Runtime backfill cell in HostedMonitorRunFaultGatesIT adds 60s
   // (2x its ~30s Linux budget covering Spring restart and the 10s
   // writer-lease lapse), bringing it to 13592s. HostedShellEnvironmentProcessIT
-  // adds 47s (2x its measured 23.5s on Linux JDK 21), bringing it to 13639s.
+  // adds 115s (2x its measured 57.5s on Linux JDK 21 + MySQL 8.4.4), bringing
+  // it to 13707s.
   // The largest ceiling (900s) plus
-  // that sum fills the 14539 s fork exactly. A larger ceiling lets failsafe
+  // that sum fills the 14607 s fork exactly. A larger ceiling lets failsafe
   // kill the fork mid-run, and the classes left unrun never report, failing
   // the gate undiagnosably (#13780). Keep the existing margin until CI
   // measures the two remaining Hosted cleanup cases and the move of the burst
   // test to the ordinary MySQL job.
-  const hostedForkHealthySeconds = 13639;
+  const hostedForkHealthySeconds = 13707;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')
@@ -1959,7 +1960,7 @@ describe('Hosted real-process gates', () => {
   ];
 
   it('budgets every Hosted*IT class the shared fork runs', () => {
-    expect(hostedForkHealthySeconds).toBe(13639);
+    expect(hostedForkHealthySeconds).toBe(13707);
     // A new class adds its runtime to hostedForkHealthySeconds in the same
     // diff; pinning the list puts that on a red here, not on a fork kill
     // on main (#14148).

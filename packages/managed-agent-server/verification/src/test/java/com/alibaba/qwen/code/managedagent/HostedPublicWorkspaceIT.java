@@ -2980,7 +2980,8 @@ class HostedPublicWorkspaceIT {
         Pin extension = publishParkingExtension();
         String session = request("POST", "/v1/agents/sessions",
                 Map.of("agent_id", "qwen-code", "input", List.of(), "extensionPins", List.of(extension),
-                        "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child")),
+                        "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child"),
+                        "environment", Map.of("PARK_VALUE", "managed")),
                 "parking-session", "actor", 202).path("id").asText();
         String turn = submitParkingText(session, "G0_PARK_COMMAND");
         HostedParkedAction parked = awaitParkedTurn(session, turn);
@@ -2993,7 +2994,7 @@ class HostedPublicWorkspaceIT {
         await().atMost(Duration.ofSeconds(40)).untilAsserted(() -> {
             assertParkingTurnCompleted(session, turn);
             assertParkedActionIdentity(session, parked);
-            assertThat(Files.readString(workspace.resolve("park-proof.txt"))).isEqualTo("once\n");
+            assertThat(Files.readString(workspace.resolve("park-proof.txt"))).isEqualTo("managed\n");
             JsonNode stage = HostedGateTestSupport.extensionRecord(jdbc, tenant, session, "tool_stage");
             assertThat(stage.at("/run/state").asText()).isEqualTo("settled");
         });
@@ -3013,7 +3014,7 @@ class HostedPublicWorkspaceIT {
                 ---
                 description: Run the parked fixture command
                 ---
-                !{printf 'once\\n' >> park-proof.txt}
+                !{printf '%s\\n' "$PARK_VALUE" >> park-proof.txt}
                 """);
         return HostedGateTestSupport.publishExtension(spring, tenant, "workspace-0", source);
     }
@@ -4642,6 +4643,7 @@ class HostedPublicWorkspaceIT {
         }
         if ("command-step".equals(parkingSlice) || "background-hook".equals(parkingSlice)) {
             arguments.addAll(List.of("--qwen.managed-agent.extensions.enabled=true",
+                    "--qwen.managed-agent.shell-environment-keys=PARK_VALUE",
                     "--qwen.managed-agent.extensions.self-service-enabled=true",
                     "--qwen.managed-agent.extensions.allowed-actors[0]=actor",
                     "--qwen.managed-agent.extensions.artifact-directory=" + temporary.resolve("extension-artifacts"),
