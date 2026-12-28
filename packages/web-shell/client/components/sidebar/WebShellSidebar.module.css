@@ -1360,12 +1360,8 @@ button.livePendingSession:hover {
   }
 }
 
-/* Parent rows keep the exact 30px leading text axis shared with workspace
-   folder names (8px padding + 16px folder icon + 6px gap) because their
-   expand/collapse toggle lives inline after the title. Only depth-1 child rows
-   indent further, with an ::after vertical guide rail aligned to the parent
-   title's leading edge and a shifted status slot. */
-.sessionRow.sessionTreeRow[data-session-tree-depth='1'] {
+/* Touch, detailed and selection rows keep the inline disclosure. */
+.sessionTreeRow:not(.compactTreeRow) {
   padding-inline-start: 44px;
   color: color-mix(in srgb, var(--sidebar-foreground) 68%, transparent);
 }
@@ -1376,10 +1372,7 @@ button.livePendingSession:hover {
   color: var(--sidebar-foreground);
 }
 
-/* Paint the guide rail through ::after so .currentSession::before keeps
-   exclusive ownership of the 2px primary active-session bar on selected
-   child rows. */
-.sessionRow.sessionTreeRow[data-session-tree-depth='1']::after {
+.sessionTreeRow::after {
   content: '';
   position: absolute;
   inset-inline-start: 31px;
@@ -1389,11 +1382,11 @@ button.livePendingSession:hover {
   pointer-events: none;
 }
 
-.sessionRow.sessionTreeRow[data-session-tree-depth='1'][data-session-tree-last-child='true']::after {
+.sessionTreeRow[data-session-tree-last-child='true']::after {
   inset-block-end: 6px;
 }
 
-.sessionRow.sessionTreeRow[data-session-tree-depth='1'] .sessionStatusSlot {
+.sessionTreeRow:not(.compactTreeRow) .sessionStatusSlot {
   inset-inline-start: 32px;
   width: 12px;
 }
@@ -1436,6 +1429,104 @@ button.livePendingSession:hover {
 .sessionTreeToggle:focus-visible {
   outline: 2px solid var(--sidebar-ring, currentColor);
   outline-offset: 1px;
+}
+
+.sessionTreeChevron {
+  display: inline-flex;
+}
+
+/* The count stays in flow. Position its chevron against the row so both
+   targets expand the tree without taking space from the title. */
+.compactTreeRow .sessionTreeToggle {
+  position: static;
+}
+
+.compactTreeRow .sessionTreeToggle:not([data-child-status]) {
+  min-width: 24px;
+  padding-inline: 0;
+  border-color: transparent;
+  background: transparent;
+  font-size: var(--web-shell-text-xs, 12px);
+}
+
+.compactTreeRow .sessionTreeChevron {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 4px;
+  width: 26px;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted-foreground);
+}
+
+.compactTreeRow .sessionTreeChevron svg {
+  width: 14px;
+  height: 14px;
+}
+
+.compactTreeRow .sessionText,
+.compactTreeRow .renameForm {
+  order: -1;
+}
+
+/* Keep the full-width label for the existing hover and focus scroll. */
+.compactTreeRow:not(:hover, :focus-within) .sessionText {
+  text-overflow: ellipsis;
+  mask-image: none;
+}
+
+.compactTreeRow:not(:hover, :focus-within) .sessionTextInner {
+  display: inline;
+}
+
+.compactTreeRow .sessionStatusSlot {
+  position: static;
+  transform: none;
+  flex: none;
+}
+
+.compactTreeRow .sessionStatusSlot:empty {
+  display: none;
+}
+
+/* 24px gutter + 6px padding keeps the shared 30px title edge. The
+   connector stays outside the row's hover and selection background. */
+.compactTreeRow.sessionTreeRow {
+  margin-inline-start: 24px;
+  padding-inline-start: 6px;
+  padding-block: 1px;
+  border-radius: 6px;
+}
+
+.compactTreeRow.sessionTreeRow .sessionText {
+  font-size: var(--web-shell-text-xs, 12px);
+}
+
+.compactTreeRow.sessionTreeRow.runningSession {
+  color: var(--sidebar-foreground);
+  font-weight: 500;
+}
+
+.compactTreeRow.sessionTreeRow::after,
+.compactTreeRow.sessionTreeRow::before {
+  inset-inline-start: -10px;
+}
+
+.compactTreeRow.sessionTreeRow[data-session-tree-last-child='true']::after {
+  inset-block-end: calc(50% + 6px);
+}
+
+.compactTreeRow.sessionTreeRow::before {
+  content: '';
+  position: absolute;
+  inset-block-end: 50%;
+  width: 9px;
+  height: 6px;
+  border-inline-start: 1px solid;
+  border-block-end: 1px solid;
+  border-color: color-mix(in srgb, var(--sidebar-foreground) 16%, transparent);
+  border-end-start-radius: 6px;
+  pointer-events: none;
 }
 
 .sessionTreeToggle[data-child-status='approval'] {
@@ -1611,7 +1702,7 @@ button.livePendingSession:hover {
 }
 
 /* Active-row marker on the leading edge, mirroring editor list conventions. */
-.currentSession::before {
+.currentSession:not(.compactTreeRow.sessionTreeRow)::before {
   content: '';
   position: absolute;
   top: 50%;

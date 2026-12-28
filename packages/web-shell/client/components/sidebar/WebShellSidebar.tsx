@@ -7512,6 +7512,11 @@ export function WebShellSidebar({
               ? styles.detailedRow
               : isMobileTwoLineRow && styles.sessionRowTwoLine,
             tree && tree.depth > 0 && styles.sessionTreeRow,
+            tree &&
+              (tree.depth > 0 || tree.childCount > 0) &&
+              !useActionSheet &&
+              !detailed &&
+              styles.compactTreeRow,
             session.isPinned && styles.pinnedSession,
             busy && styles.busySession,
           )}
