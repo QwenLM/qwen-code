@@ -2153,6 +2153,7 @@ describe('daemon log redaction escape boundaries', () => {
       [
         String.raw`authorization\x3a Negotiate hdrHexUnknownSecret status=401`,
         String.raw`authorization\u{003a} Negotiate hdrBraceUnknownSecret status=401`,
+        String.raw`authorization\x{3a} Negotiate hdrBraceHexUnknownSecret status=401`,
         String.raw`authorization\072 Negotiate hdrOctalUnknownSecret status=401`,
         String.raw`cookie\x3a a=1; b=cookieHexSecret`,
         String.raw`set-cookie\x3a sid=x; cf_clearance=setCookieHexSecret; Path=/`,
@@ -2166,6 +2167,7 @@ describe('daemon log redaction escape boundaries', () => {
     for (const secret of [
       'hdrHexUnknownSecret',
       'hdrBraceUnknownSecret',
+      'hdrBraceHexUnknownSecret',
       'hdrOctalUnknownSecret',
       'cookieHexSecret',
       'setCookieHexSecret',
@@ -2178,6 +2180,7 @@ describe('daemon log redaction escape boundaries', () => {
       expect(entered).not.toContain(secret);
     }
     expect(entered).toContain(String.raw`authorization\x3a [REDACTED]`);
+    expect(entered).toContain(String.raw`authorization\x{3a} [REDACTED]`);
     expect(entered).toContain(String.raw`cookie\x3a [REDACTED]`);
     expect(entered).toContain(
       String.raw`{\"authorization\":\"[REDACTED]\",\"x\":\"[REDACTED]\"}`,
