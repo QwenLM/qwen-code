@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, type ExecFileException, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import {
   link,
   lstat,
@@ -76,7 +77,10 @@ function exactObject(
   return (
     (proto === Object.prototype || proto === null) &&
     Reflect.ownKeys(value).length === keys.length &&
-    keys.every((key) => Object.hasOwn(value, key))
+    keys.every((key) => {
+      const field = Object.getOwnPropertyDescriptor(value, key);
+      return field?.enumerable && 'value' in field;
+    })
   );
 }
 
@@ -94,19 +98,16 @@ function validBranchName(name: string) {
   );
 }
 
-function validate(input: Input) {
-  requireState(
-    input &&
-      typeof input === 'object' &&
-      !Array.isArray(input) &&
-      Object.hasOwn(input, 'operation'),
-    400,
-  );
-  if (input.operation === 'refs') {
+function validate(input: unknown) {
+  requireState(input && typeof input === 'object', 400);
+  const operation: unknown = Object.getOwnPropertyDescriptor(
+    input,
+    'operation',
+  )?.value;
+  if (operation === 'refs') {
     requireState(exactObject(input, ['operation']), 400);
     return;
   }
-  const { operation, name, expectedHead, refsVersion } = input;
   const url = operation === 'addRemote' || operation === 'setRemote';
   const branch = operation === 'createBranch' || operation === 'switchBranch';
   requireState(
@@ -116,14 +117,19 @@ function validate(input: Input) {
         url
           ? ['operation', 'name', 'expectedHead', 'refsVersion', 'url']
           : ['operation', 'name', 'expectedHead', 'refsVersion'],
-      ) &&
-      typeof expectedHead === 'string' &&
+      ),
+    400,
+  );
+  const { name, expectedHead, refsVersion } = input;
+  requireState(
+    typeof expectedHead === 'string' &&
       oid.test(expectedHead) &&
       typeof refsVersion === 'string' &&
       /^[a-f0-9]{64}$/.test(refsVersion) &&
       typeof name === 'string' &&
       (branch ? validBranchName(name) : remoteName.test(name)) &&
-      (!url || (typeof input.url === 'string' && safeUrl.test(input.url))),
+      (!url ||
+        (typeof input['url'] === 'string' && safeUrl.test(input['url']))),
     400,
   );
 }
@@ -181,43 +187,77 @@ async function worker(
     400,
   );
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
+  const gitArgs = [
+    '--no-optional-locks',
+    '--no-replace-objects',
+    '-c',
+    `core.hooksPath=${devNull}`,
+    '-c',
+    'core.fsmonitor=false',
+    '-c',
+    'maintenance.auto=false',
+    '-c',
+    'gc.auto=0',
+  ];
+  const gitOptions = {
+    cwd: root,
+    windowsHide: true,
+    signal: deadline,
+    env: {
+      PATH: process.env['PATH'],
+      SYSTEMROOT: process.env['SYSTEMROOT'],
+      LC_ALL: 'C',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_ATTR_NOSYSTEM: '1',
+      GIT_CEILING_DIRECTORIES: join(root, '..'),
+      GIT_CONFIG_GLOBAL: devNull,
+      GIT_ALLOW_PROTOCOL: '',
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_NO_LAZY_FETCH: '1',
+    },
+  };
   async function git(...args: string[]) {
-    const { stdout } = await exec(
-      'git',
-      [
-        '--no-optional-locks',
-        '--no-replace-objects',
-        '-c',
-        `core.hooksPath=${devNull}`,
-        '-c',
-        'core.fsmonitor=false',
-        '-c',
-        'maintenance.auto=false',
-        '-c',
-        'gc.auto=0',
-        ...args,
-      ],
-      {
-        cwd: root,
-        windowsHide: true,
-        signal: deadline,
-        maxBuffer: 64 * 1024 * 1024,
-        env: {
-          PATH: process.env['PATH'],
-          SYSTEMROOT: process.env['SYSTEMROOT'],
-          LC_ALL: 'C',
-          GIT_CONFIG_NOSYSTEM: '1',
-          GIT_ATTR_NOSYSTEM: '1',
-          GIT_CEILING_DIRECTORIES: join(root, '..'),
-          GIT_CONFIG_GLOBAL: devNull,
-          GIT_ALLOW_PROTOCOL: '',
-          GIT_TERMINAL_PROMPT: '0',
-          GIT_NO_LAZY_FETCH: '1',
-        },
-      },
-    );
+    const { stdout } = await exec('git', [...gitArgs, ...args], {
+      ...gitOptions,
+      maxBuffer: 64 * 1024 * 1024,
+    });
     requireState(!stdout.includes('\uFFFD'));
     return stdout.replace(/\n$/, '');
+  }
+
+  async function scanListing(args: string[], reject?: RegExp) {
+    const child = spawn('git', [...gitArgs, ...args], {
+      ...gitOptions,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const digest = createHash('sha256');
+    let partial = '';
+    let valid = true;
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('error', () => {
+      valid = false;
+    });
+    child.stdout.on('data', (chunk: string) => {
+      if (chunk.includes('\uFFFD')) valid = false;
+      digest.update(chunk);
+      if (!reject) return;
+      const entries = (partial + chunk).split('\0');
+      partial = entries.pop()!;
+      if (entries.some((entry) => reject.test(entry))) valid = false;
+    });
+    const [code] = await once(child, 'close');
+    requireState(code === 0 && valid && !partial);
+    return digest.digest('hex');
+  }
+
+  function symbolicHead() {
+    // Revision parsing is ambiguous when another ref is also named HEAD.
+    return git('symbolic-ref', '--quiet', 'HEAD').catch(
+      (error: ExecFileException) => {
+        if (error.code === 1) return 'HEAD';
+        throw error;
+      },
+    );
   }
 
   try {
@@ -275,7 +315,9 @@ async function worker(
       const isRemoteUrl = key.startsWith('remote.') && key.endsWith('.url');
       requireState(
         !(isRemoteUrl && settings.has(key)) &&
-          !/^(include(if)?\.|url\.|filter\.|credential\.|submodule\.|core\.(worktree|attributesfile|excludesfile|sparsecheckout|fsmonitor|hookspath)|extensions\.(worktreeconfig|partialclone))/.test(
+          (input.operation === 'refs' ||
+            !/^(filter|credential|submodule)\./.test(key)) &&
+          !/^(include(if)?\.|url\.|core\.(worktree|attributesfile|excludesfile|sparsecheckout|fsmonitor|hookspath)|extensions\.(worktreeconfig|partialclone))/.test(
             key,
           ),
       );
@@ -372,10 +414,8 @@ async function worker(
     const before: Evidence | undefined = phase
       ? {
           head,
-          symbolicRef: hash(
-            await git('rev-parse', '--symbolic-full-name', 'HEAD'),
-          ),
-          index: hash(await git('ls-files', '-svz')),
+          symbolicRef: hash(await symbolicHead()),
+          index: await scanListing(['ls-files', '-svz']),
           files: hash('[]'),
           refs: digestRefs(allRefs),
           config: hash(original),
@@ -455,28 +495,6 @@ async function worker(
         requireState(
           (settings.get('extensions.refstorage') ?? 'files') === 'files',
         );
-        const listed = new Set(allRefs.map((line) => line.split('\0')[0]));
-        for (const base of dir === common ? [common] : [common, dir]) {
-          if (!(await exists(join(base, 'refs')))) continue;
-          const pending = ['refs'];
-          while (pending.length) {
-            const parent = pending.pop()!;
-            for await (const entry of await opendir(join(base, parent))) {
-              deadline.throwIfAborted();
-              const path = `${parent}/${entry.name}`;
-              if (entry.isDirectory()) {
-                const mainPrivateDir =
-                  base === common &&
-                  dir !== common &&
-                  parent === 'refs' &&
-                  (entry.name === 'worktree' ||
-                    entry.name === 'bisect' ||
-                    entry.name === 'rewritten');
-                if (!mainPrivateDir) pending.push(path);
-              } else requireState(entry.isFile() && listed.has(path));
-            }
-          }
-        }
         const ref = `refs/heads/${name}`;
         requireState(
           rows.length < 1000 &&
@@ -489,6 +507,53 @@ async function worker(
         );
         const projectedRefs = digestRefs([...allRefs, `${ref}\0${head}\0`]);
         await recheck();
+        const listed = new Set(allRefs.map((line) => line.split('\0')[0]));
+        const bases = [common];
+        const linked = join(common, 'worktrees');
+        if (await exists(linked)) {
+          for await (const entry of await opendir(linked)) {
+            requireState(!entry.isSymbolicLink());
+            if (entry.isDirectory()) bases.push(join(linked, entry.name));
+          }
+        }
+        for (const base of bases) {
+          const refsDir = await exists(join(base, 'refs'));
+          if (!refsDir) continue;
+          requireState(refsDir.isDirectory());
+          let privateRefs: Set<string> | undefined;
+          const pending = ['refs'];
+          while (pending.length) {
+            const parent = pending.pop()!;
+            for await (const entry of await opendir(join(base, parent))) {
+              deadline.throwIfAborted();
+              const path = `${parent}/${entry.name}`;
+              if (entry.isDirectory()) {
+                pending.push(path);
+                continue;
+              }
+              requireState(entry.isFile());
+              if (
+                base !== dir &&
+                /^refs\/(worktree|bisect|rewritten)\//.test(path)
+              ) {
+                // Only the owning worktree can enumerate its private refs.
+                privateRefs ??= new Set(
+                  (
+                    await git(
+                      `--git-dir=${base}`,
+                      'for-each-ref',
+                      '--format=%(refname)',
+                      'refs/worktree',
+                      'refs/bisect',
+                      'refs/rewritten',
+                    )
+                  ).split('\n'),
+                );
+                requireState(privateRefs.has(path));
+              } else requireState(listed.has(path));
+            }
+          }
+        }
         await checkBranchPaths();
         if (before) {
           const intended = {
@@ -506,12 +571,8 @@ async function worker(
         );
       } else {
         requireState(target && !target.current && !target.occupied);
-        requireState(
-          !/^(?:[a-z]|S) |^H 160000 /m.test(
-            await git('ls-files', '-v', '--stage'),
-          ),
-        );
-        requireState(!/^160000 /m.test(await git('ls-tree', '-r', target.oid)));
+        await scanListing(['ls-files', '-svz'], /^(?:[a-z]|S) |^H 160000 /);
+        await scanListing(['ls-tree', '-rz', target.oid], /^160000 /);
         requireState(
           !(await git(
             'status',
@@ -553,6 +614,7 @@ async function worker(
               );
             }),
         );
+        const refNames = allRefs.map((line) => line.split('\0')[0]);
         for (const spec of entries
           .filter((entry) => entry.startsWith(`remote.${name}.fetch\n`))
           .map((entry) => entry.slice(`remote.${name}.fetch\n`.length))) {
@@ -566,8 +628,12 @@ async function worker(
             dst.startsWith('refs/') && star === dst.lastIndexOf('*'),
           );
           requireState(
-            !rows.some(([ref]) =>
-              star === -1 ? ref === dst : ref.startsWith(dst.slice(0, star)),
+            !refNames.some((ref) =>
+              star === -1
+                ? ref === dst
+                : ref.length >= dst.length - 1 &&
+                  ref.startsWith(dst.slice(0, star)) &&
+                  ref.endsWith(dst.slice(star + 1)),
             ),
           );
         }

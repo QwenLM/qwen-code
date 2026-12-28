@@ -5,6 +5,7 @@
  */
 
 import { type ChildProcess, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 import {
   existsSync,
@@ -37,6 +38,7 @@ function git(...args: string[]) {
     {
       cwd: root,
       encoding: 'utf8',
+      maxBuffer: 2 * 1024 * 1024,
       env: {
         HOME: home,
         PATH: process.env['PATH'],
@@ -123,6 +125,17 @@ it('refuses a branch that would resolve an unlisted symbolic tag', async () => {
     plan(ctx(), { phase: 'prepare', input: fresh }),
   ).resolves.toMatchObject({ operation: 'prepare' });
 });
+it('detects tag drift in a refs listing larger than 1 MiB', async () => {
+  const head = git('rev-parse', 'HEAD');
+  const tags = Array.from(
+    { length: 20000 },
+    (_, i) => `${head} refs/tags/v${String(i).padStart(5, '0')}\n`,
+  );
+  writeFileSync(join(root, '.git/packed-refs'), tags.join(''));
+  const first = await guard();
+  git('tag', 'last');
+  expect((await guard()).refsVersion).not.toBe(first.refsVersion);
+});
 it('rejects a branch that would overflow the post-write evidence', async () => {
   const head = git('rev-parse', 'HEAD');
   const tag = (i: number) =>
@@ -192,6 +205,37 @@ it('binds sibling occupation and refuses an occupied branch', async () => {
   await expect(
     run(ctx(), { operation: 'createBranch', name: 'stale', ...old }),
   ).rejects.toMatchObject({ status: 409 });
+  await expect(
+    run(ctx(), {
+      operation: 'switchBranch',
+      name: 'topic',
+      ...(await guard()),
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  expect(git('branch', '--show-current')).toBe('main');
+});
+it.each(['--assume-unchanged', '--skip-worktree'])(
+  'refuses to switch with %s index entries',
+  async (flag) => {
+    git('branch', 'topic');
+    git('update-index', flag, 'tracked');
+    await expect(
+      run(ctx(), {
+        operation: 'switchBranch',
+        name: 'topic',
+        ...(await guard()),
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(git('branch', '--show-current')).toBe('main');
+  },
+);
+it('refuses to switch to a tree containing a gitlink', async () => {
+  const head = git('rev-parse', 'HEAD');
+  git('update-index', '--add', '--cacheinfo', `160000,${head},module`);
+  const tip = git('commit-tree', git('write-tree'), '-m', 'gitlink');
+  git('branch', 'topic', tip);
+  git('reset', '-q', 'HEAD', '--', 'module');
+  expect(git('status', '--porcelain')).toBe('');
   await expect(
     run(ctx(), {
       operation: 'switchBranch',
@@ -283,32 +327,38 @@ it.each(['addRemote', 'setRemote', 'removeRemote'] as const)(
     expect(existsSync(join(root, '.git/config.lock'))).toBe(false);
   },
 );
-it('rejects comment drift during the final branch recheck', async () => {
-  const input = {
-    operation: 'createBranch' as const,
-    name: 'drift',
-    ...(await guard()),
-  };
-  const file = join(root, '.git/config');
-  const changed = readFileSync(file, 'utf8') + '# concurrent\n';
-  const processes = channel('child_process');
-  function inject(message: unknown) {
-    const { process } = message as { process: ChildProcess };
-    process.once('exit', () => {
-      if (process.spawnargs.slice(-2).join(' ') === 'rev-parse HEAD') {
-        writeFileSync(file, changed);
-      }
-    });
-  }
-  processes.subscribe(inject);
-  try {
-    await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
-  } finally {
-    processes.unsubscribe(inject);
-  }
-  expect(readFileSync(file, 'utf8')).toBe(changed);
-  expect(git('branch', '--list', 'drift')).toBe('');
-});
+it.each(['comment', 'symref'])(
+  'rejects %s drift during the final branch recheck',
+  async (kind) => {
+    const input = {
+      operation: 'createBranch' as const,
+      name: 'drift',
+      ...(await guard()),
+    };
+    const file = join(root, '.git/config');
+    const changed = readFileSync(file, 'utf8') + '# concurrent\n';
+    const processes = channel('child_process');
+    function inject(message: unknown) {
+      const { process } = message as { process: ChildProcess };
+      process.once('exit', () => {
+        if (process.spawnargs.slice(-2).join(' ') === 'rev-parse HEAD') {
+          if (kind === 'comment') writeFileSync(file, changed);
+          else git('symbolic-ref', 'refs/tags/alias', 'refs/heads/drift');
+        }
+      });
+    }
+    processes.subscribe(inject);
+    try {
+      await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
+    } finally {
+      processes.unsubscribe(inject);
+    }
+    if (kind === 'comment') expect(readFileSync(file, 'utf8')).toBe(changed);
+    else
+      expect(git('symbolic-ref', 'refs/tags/alias')).toBe('refs/heads/drift');
+    expect(git('branch', '--list', 'drift')).toBe('');
+  },
+);
 it('rejects byte-only config drift between planning and execution', async () => {
   const input = {
     operation: 'addRemote' as const,
@@ -466,6 +516,25 @@ it('rejects non-plain envelopes and inherited or non-enumerable keys with 400', 
   const hidden = { ...input };
   Object.defineProperty(hidden, 'extra', { value: 1 });
   await expect(run(ctx(), hidden)).rejects.toMatchObject({ status: 400 });
+  const hiddenName = { ...input };
+  Object.defineProperty(hiddenName, 'name', { enumerable: false });
+  await expect(run(ctx(), hiddenName)).rejects.toMatchObject({ status: 400 });
+  for (const key of ['operation', 'name']) {
+    const accessor = { ...input };
+    Object.defineProperty(accessor, key, {
+      get() {
+        throw new Error('read before validation');
+      },
+    });
+    await expect(run(ctx(), accessor)).rejects.toMatchObject({ status: 400 });
+  }
+  const envelope = {
+    input,
+    get phase() {
+      return 'prepare';
+    },
+  };
+  await expect(plan(ctx(), envelope)).rejects.toMatchObject({ status: 400 });
   expect(git('branch', '--list', 'proto-test', 'inherited')).toBe('');
   expect(git('remote')).toBe('');
 });
@@ -495,6 +564,24 @@ it('rejects invalid refname semantics with 400 before guard or phase checks', as
       { status: 400 },
     );
   }
+});
+it('distinguishes branches at the same tip even with an ambiguous HEAD ref', async () => {
+  git('branch', 'sibling');
+  git('update-ref', 'refs/tags/HEAD', 'HEAD');
+  const input: Input = {
+    operation: 'createBranch',
+    name: 'new',
+    ...(await guard()),
+  };
+  const prepared = await plan(ctx(), { phase: 'prepare', input });
+  if (prepared.operation !== 'prepare') throw new Error();
+  git('switch', '-q', 'sibling');
+  const observed = await plan(ctx(), { phase: 'actual', input });
+  if (observed.operation !== 'actual') throw new Error();
+  expect(observed.data.actual.head).toBe(prepared.data.before.head);
+  expect(observed.data.actual.symbolicRef).not.toBe(
+    prepared.data.before.symbolicRef,
+  );
 });
 it('observes detached HEAD in actual while keeping writes on an attached branch', async () => {
   const input: Input = {
@@ -544,8 +631,18 @@ it('rejects unlisted dangling symrefs in a linked worktree private refs dir', as
     plan(wtCtx(), { phase: 'prepare', input }),
   ).rejects.toMatchObject({ status: 409 });
   await expect(run(wtCtx(), input)).rejects.toMatchObject({ status: 409 });
+  await expect(
+    run(ctx(), { ...input, ...(await guard()) }),
+  ).rejects.toMatchObject({ status: 409 });
   git('-C', wt, 'symbolic-ref', '--delete', 'refs/worktree/dangle');
   git('-C', wt, 'symbolic-ref', '--delete', 'refs/bisect/dangle');
+  git('symbolic-ref', 'refs/worktree/dangle', 'refs/heads/newbr');
+  await expect(
+    plan(wtCtx(), { phase: 'prepare', input }),
+  ).rejects.toMatchObject({ status: 409 });
+  await expect(run(wtCtx(), input)).rejects.toMatchObject({ status: 409 });
+  expect(git('branch', '--list', input.name)).toBe('');
+  git('symbolic-ref', '--delete', 'refs/worktree/dangle');
   git('update-ref', 'refs/worktree/main-only', 'HEAD');
   git('update-ref', 'refs/bisect/main-bisect', 'HEAD');
   git('-C', wt, 'update-ref', 'refs/bisect/wt-live', 'HEAD');
@@ -562,6 +659,21 @@ it('rejects unlisted dangling symrefs in a linked worktree private refs dir', as
   const actual = await plan(wtCtx(), { phase: 'actual', input: freshInput });
   if (actual.operation !== 'actual') throw new Error();
   expect(actual.data.actual).toEqual(prepared.data.intended);
+});
+it('lists refs with local filter, submodule and credential settings while refusing writes', async () => {
+  git('config', 'submodule.example.active', 'true');
+  git('config', 'filter.lfs.required', 'false');
+  git('config', 'credential.useHttpPath', 'true');
+  expect((await inspect()).branches[0].name).toBe('main');
+  await expect(
+    run(ctx(), {
+      operation: 'createBranch',
+      name: 'topic',
+      ...(await guard()),
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  git('config', 'include.path', 'other.config');
+  await expect(inspect()).rejects.toMatchObject({ status: 409 });
 });
 it('preserves extra remote settings and narrowed fetch refspecs', async () => {
   git('remote', 'add', 'origin', url);
@@ -806,35 +918,29 @@ it('refuses removeRemote when custom fetch destinations have tracking refs', asy
     git('rev-parse', 'HEAD'),
   );
   git('update-ref', '-d', 'refs/remotes/cache/main');
+  git(
+    'config',
+    '--add',
+    'remote.origin.fetch',
+    '+refs/heads/*:refs/cache/*/tip',
+  );
+  git('update-ref', 'refs/cache/main/tip', 'HEAD');
+  await expect(
+    run(ctx(), { ...input, ...(await guard()) }),
+  ).rejects.toMatchObject({ status: 409 });
+  git('update-ref', '-d', 'refs/cache/main/tip');
+  git('update-ref', 'refs/cache/main/other', 'HEAD');
   await run(ctx(), { ...input, ...(await guard()) });
   expect(git('remote')).toBe('');
 });
 it('handles repositories with large file indexes over 1 MiB', async () => {
   const dir = join(root, 'many-files');
   mkdirSync(dir);
-  const files: string[] = [];
-  for (let i = 0; i < 7500; i++) {
-    const name = `file-${String(i).padStart(5, '0')}-${'x'.repeat(120)}`;
-    writeFileSync(join(dir, name), '');
-    files.push(`many-files/${name}`);
-  }
-  const list = Buffer.from(files.join('\0') + '\0');
-  const { execFileSync } = await import('node:child_process');
-  execFileSync(
-    'git',
-    ['add', '--pathspec-from-file=-', '--pathspec-file-nul'],
-    {
-      cwd: root,
-      input: list,
-      env: { HOME: home, PATH: process.env['PATH'], GIT_CONFIG_NOSYSTEM: '1' },
-    },
-  );
+  for (let i = 0; i < 4500; i++)
+    writeFileSync(join(dir, `${'a'.repeat(185)}-${i}`), '');
+  git('add', 'many-files');
   git('commit', '-qm', 'many files');
-  const indexBytes = execFileSync('git', ['ls-files', '-svz'], {
-    cwd: root,
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-  });
+  const indexBytes = git('ls-files', '-svz');
   expect(Buffer.byteLength(indexBytes)).toBeGreaterThan(1024 * 1024);
   const input: Input = {
     operation: 'addRemote',
@@ -844,6 +950,9 @@ it('handles repositories with large file indexes over 1 MiB', async () => {
   };
   const prepared = await plan(ctx(), { phase: 'prepare', input });
   if (prepared.operation !== 'prepare') throw new Error();
+  expect(prepared.data.before.index).toBe(
+    createHash('sha256').update(indexBytes).digest('hex'),
+  );
   await run(ctx(), input);
   const actual = await plan(ctx(), { phase: 'actual', input });
   if (actual.operation !== 'actual') throw new Error();
