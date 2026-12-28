@@ -80,16 +80,22 @@ describe('sub-session-fleet-model', () => {
         lostContact: true,
       }),
     ).toBe('unknown');
-    expect(
-      summarizeSubSessionFleet(
-        buildSubSessionFleetEntries([
-          makeTask('reconnecting', {
-            status: 'running',
-            trackingStatus: 'lost-contact',
-          }),
-        ]),
-      ),
-    ).toMatchObject({ running: 1, shouldShowFleetChip: true });
+    const reconnectingOnly = summarizeSubSessionFleet(
+      buildSubSessionFleetEntries([
+        makeTask('reconnecting', {
+          status: 'running',
+          trackingStatus: 'lost-contact',
+        }),
+      ]),
+    );
+    expect(reconnectingOnly).toMatchObject({
+      running: 1,
+      reconnecting: 1,
+      shouldShowFleetChip: true,
+    });
+    expect(fleetStatusNotes(reconnectingOnly, (key) => key)).toBe(
+      'subSessionFleet.reconnecting 1',
+    );
     expect(
       summarizeSubSessionFleet(
         buildSubSessionFleetEntries([
@@ -100,7 +106,7 @@ describe('sub-session-fleet-model', () => {
           }),
         ]),
       ),
-    ).toMatchObject({ waiting: 1, shouldShowFleetChip: true });
+    ).toMatchObject({ waiting: 1, reconnecting: 1, shouldShowFleetChip: true });
     expect(
       summarizeSubSessionFleet(
         buildSubSessionFleetEntries([
@@ -200,6 +206,7 @@ describe('sub-session-fleet-model', () => {
       cancelled: 1,
       inProgress: 3,
       attention: 2,
+      reconnecting: 0,
       shouldShowFleetChip: true,
     });
 

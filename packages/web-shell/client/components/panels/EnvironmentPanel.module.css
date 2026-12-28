@@ -562,3 +562,19 @@ button.row:disabled {
 .sourceTitle:hover {
   background: transparent;
 }
+
+.fleetFilterChip {
+  min-height: 20px;
+}
+
+.fleetFilterReset {
+  display: inline-flex;
+  align-items: center;
+}
+
+@media (pointer: coarse) {
+  .fleetFilterChip,
+  .fleetFilterReset {
+    min-height: 44px;
+  }
+}

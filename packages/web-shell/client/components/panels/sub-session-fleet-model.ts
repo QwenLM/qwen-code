@@ -54,6 +54,7 @@ export interface SubSessionFleetSummary {
   cancelled: number;
   inProgress: number;
   attention: number;
+  reconnecting: number;
   shouldShowFleetChip: boolean;
 }
 
@@ -65,6 +66,8 @@ export function fleetStatusNotes(
     summary.interrupted &&
       `${t('restartRecovery.interrupted')} ${summary.interrupted}`,
     summary.unknown && `${t('subSessionFleet.unknown')} ${summary.unknown}`,
+    summary.reconnecting &&
+      `${t('subSessionFleet.reconnecting')} ${summary.reconnecting}`,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -194,6 +197,7 @@ export function summarizeSubSessionFleet(
     cancelled,
     inProgress,
     attention,
+    reconnecting,
     shouldShowFleetChip:
       (total >= 2 && inProgress > 0) ||
       failed + interrupted + unknown > 0 ||

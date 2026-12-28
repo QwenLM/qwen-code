@@ -198,6 +198,8 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     )!;
     expect(chip).not.toBeNull();
     expect(chip.hasAttribute('data-warning')).toBe(true);
+    expect(chip.textContent).toContain('Reconnecting 1');
+    expect(chip.getAttribute('title')).toContain('Reconnecting 1');
     act(() => chip.click());
     const row = container.querySelector(
       `[data-testid="composer-task-row"][data-session-id="${waiting.sessionId}"]`,
@@ -336,9 +338,12 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
   it('keeps the reconnecting row reachable after all other issues are acknowledged', () => {
     const task = makeSubSession({ trackingStatus: 'lost-contact' });
     renderChips({ tasks: [task], fleet: { subSessions: [task] } });
-    act(() =>
-      container.querySelector<HTMLButtonElement>('button[data-fleet]')!.click(),
-    );
+    const chip =
+      container.querySelector<HTMLButtonElement>('button[data-fleet]')!;
+    expect(chip.hasAttribute('data-warning')).toBe(true);
+    expect(chip.textContent).toContain('Reconnecting 1');
+    expect(chip.getAttribute('title')).toContain('Reconnecting 1');
+    act(() => chip.click());
     expect(container.textContent).toContain('reconnecting to task stream');
   });
 

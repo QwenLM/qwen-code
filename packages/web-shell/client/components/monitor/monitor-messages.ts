@@ -110,6 +110,7 @@ export const MONITOR_MESSAGES_EN: Messages = {
   'subSessionFleet.ackAll': 'Acknowledge all issues',
   'subSessionFleet.history': 'Acknowledged issues',
   'subSessionFleet.unknown': 'Status unknown',
+  'subSessionFleet.reconnecting': 'Reconnecting',
   'subSessionFleet.chip.running': (v) =>
     num(v, 'running') === 1
       ? `1 sub-session (${num(v, 'completed')}/${num(v, 'total')})`
@@ -229,6 +230,7 @@ export const MONITOR_MESSAGES_JA: Messages = {
   'subSessionFleet.ackAll': 'すべて確認',
   'subSessionFleet.history': '確認済みの問題',
   'subSessionFleet.unknown': 'ステータス不明',
+  'subSessionFleet.reconnecting': '再接続中',
   'subSessionFleet.chip.running': (v) =>
     num(v, 'running') === 1
       ? `1 件のサブセッション (${num(v, 'completed')}/${num(v, 'total')})`
@@ -343,6 +345,7 @@ export const MONITOR_MESSAGES_ZH: Messages = {
   'subSessionFleet.ackAll': '全部确认',
   'subSessionFleet.history': '历史异常（已确认）',
   'subSessionFleet.unknown': '状态未知',
+  'subSessionFleet.reconnecting': '重连中',
   'subSessionFleet.chip.running': (v) =>
     `${num(v, 'running')} 个子会话 (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.chip.runningFailed': (v) =>
@@ -448,6 +451,7 @@ export const MONITOR_MESSAGES_ZH_TW: Messages = {
   'subSessionFleet.ackAll': '全部確認',
   'subSessionFleet.history': '歷史異常（已確認）',
   'subSessionFleet.unknown': '狀態未知',
+  'subSessionFleet.reconnecting': '重連中',
   'subSessionFleet.chip.running': (v) =>
     `${num(v, 'running')} 個子工作階段 (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.chip.runningFailed': (v) =>
@@ -553,6 +557,7 @@ export const MONITOR_MESSAGES_RU: Messages = {
   'subSessionFleet.ackAll': 'Подтвердить все',
   'subSessionFleet.history': 'Подтверждённые проблемы',
   'subSessionFleet.unknown': 'Статус неизвестен',
+  'subSessionFleet.reconnecting': 'Переподключение',
   'subSessionFleet.chip.running': (v) =>
     `Подсессии: ${num(v, 'running')} (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.chip.runningFailed': (v) =>
@@ -658,6 +663,7 @@ export const MONITOR_MESSAGES_AR: Messages = {
   'subSessionFleet.ackAll': 'تأكيد الكل',
   'subSessionFleet.history': 'المشكلات المؤكدة',
   'subSessionFleet.unknown': 'الحالة غير معروفة',
+  'subSessionFleet.reconnecting': 'إعادة الاتصال',
   'subSessionFleet.chip.running': (v) =>
     `جلسات فرعية: ${num(v, 'running')} (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.chip.runningFailed': (v) =>

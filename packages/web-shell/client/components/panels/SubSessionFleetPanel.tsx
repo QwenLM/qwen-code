@@ -271,7 +271,7 @@ export function SubSessionFleetPanel({
                   type="button"
                   aria-pressed={active}
                   data-testid={`sub-session-fleet-filter-${chip.id}`}
-                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium tabular-nums transition-colors ${
+                  className={`${styles.fleetFilterChip} inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium tabular-nums transition-colors ${
                     active
                       ? 'border-primary bg-primary text-primary-foreground'
                       : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground'
@@ -295,7 +295,7 @@ export function SubSessionFleetPanel({
           {filter !== 'all' && (
             <button
               type="button"
-              className="text-xs font-medium text-primary hover:underline"
+              className={`${styles.fleetFilterReset} text-xs font-medium text-primary hover:underline`}
               onClick={() => selectFilter('all')}
             >
               {t('subSessionFleet.filterReset')}
