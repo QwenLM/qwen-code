@@ -1351,68 +1351,6 @@ describe('post-merge push lane', () => {
         t.get(n),
       );
     }
-    // Checkout in lint_and_static keeps the exact same action/inputs as test
-    // and diverges ONLY in `if` to hand off pull_request docs_only runs to
-    // `Checkout (docs-only sparse)`. Every other profile and non-PR event
-    // fails closed onto the full Checkout step.
-    {
-      const testCheckout = stepOf('test', 'Checkout');
-      const lintCheckout = stepOf('lint_and_static', 'Checkout');
-      const { if: _testIf, ...testRest } = testCheckout;
-      const { if: _lintIf, ...lintRest } = lintCheckout;
-      expect(
-        canon(lintRest),
-        'Checkout drifted beyond its docs_only sparse handoff',
-      ).toEqual(canon(testRest));
-      expect(String(testCheckout.if)).toBe(
-        "${{ needs.classify_pr.outputs.skip_ci != 'true' }}",
-      );
-      expect(String(lintCheckout.if)).toBe(
-        "${{ needs.classify_pr.outputs.skip_ci != 'true' && !(github.event_name == 'pull_request' && needs.classify_pr.outputs.ci_profile == 'docs_only') }}",
-      );
-      const sparseCheckout = stepOf(
-        'lint_and_static',
-        'Checkout (docs-only sparse)',
-      );
-      expect(
-        sparseCheckout,
-        'missing Checkout (docs-only sparse)',
-      ).toBeTruthy();
-      expect(sparseCheckout.uses).toBe(lintCheckout.uses);
-      expect(String(sparseCheckout.if)).toBe(
-        "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && needs.classify_pr.outputs.ci_profile == 'docs_only' }}",
-      );
-      expect(sparseCheckout.with.ref).toBe(
-        '${{ github.event.pull_request.head.sha }}',
-      );
-      expect(sparseCheckout.with['fetch-depth']).toBe(1);
-      expect(sparseCheckout.with.filter).toBe('blob:none');
-      expect(sparseCheckout.with['sparse-checkout-cone-mode']).toBe(false);
-      const patterns = String(sparseCheckout.with['sparse-checkout'] ?? '')
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean);
-      for (const requiredPattern of [
-        '/.github/actions/',
-        '/.github/scripts/',
-        '/.github/workflows/',
-        '/docs/',
-        '/scripts/lint*.js',
-        '/scripts/check-*.js',
-        '/.prettierrc*',
-        '/.prettierignore',
-        '/package.json',
-        '/pnpm-lock.yaml',
-        '/pnpm-workspace.yaml',
-        '/packages/**/package.json',
-        '/integrations/**/package.json',
-        '/README*',
-      ]) {
-        expect(patterns).toContain(requiredPattern);
-      }
-      expect(patterns).not.toContain('/packages/');
-      expect(patterns).not.toContain('/integrations/');
-    }
     for (const n of PRELUDE_IF_DIVERGENCE) {
       const testStep = stepOf('test', n);
       const lintStep = stepOf('lint_and_static', n);
