@@ -25,7 +25,9 @@ final class ManagedGitHubPrPreviewCache {
     record EpochTicket(WorkspaceBucket workspaceBucket, BucketKey actorBucket,
             long rotationEpoch, long workspaceEpoch, long actorEpoch) { }
 
-    record ObservedRepo(String repositoryId, String repositoryName, PreviewScope scope) { }
+    record ObservedRepo(String repositoryId, String repositoryName, PreviewScope scope, String scopeActor) { }
+
+    record LookupResult(SummaryEntry entry, EpochTicket ticket) { }
 
     record LocalScopeKey(
             String tenant,
@@ -187,6 +189,23 @@ final class ManagedGitHubPrPreviewCache {
         bumpWorkspaceRotationEpoch(tenant, workspaceId);
     }
 
+    synchronized EpochTicket noteCredentialRotationAndRefresh(EpochTicket ticket) {
+        if (ticket == null) {
+            return null;
+        }
+        boolean alreadyFenced = !isEpochUnchanged(ticket);
+        bumpWorkspaceRotationEpoch(ticket.workspaceBucket().tenant(), ticket.workspaceBucket().workspaceId());
+        if (alreadyFenced) {
+            return ticket;
+        }
+        return new EpochTicket(
+                ticket.workspaceBucket(),
+                ticket.actorBucket(),
+                workspaceRotationEpochs.getOrDefault(ticket.workspaceBucket(), 0L),
+                workspaceEpochs.getOrDefault(ticket.workspaceBucket(), 0L),
+                ticket.actorEpoch());
+    }
+
     synchronized boolean hasFreshCandidate(String tenant, String actor, String workspaceId,
             String cwdRelative, long nowNanos) {
         pruneExpired(nowNanos);
@@ -213,29 +232,40 @@ final class ManagedGitHubPrPreviewCache {
                 continue;
             }
             if (scope.actor().equals(actor)) {
-                return new ObservedRepo(entry.repositoryId(), entry.repositoryName(), entry.scope());
+                return new ObservedRepo(entry.repositoryId(), entry.repositoryName(), entry.scope(), scope.actor());
             }
             if (fallback == null) {
-                fallback = new ObservedRepo(entry.repositoryId(), entry.repositoryName(), entry.scope());
+                fallback = new ObservedRepo(entry.repositoryId(), entry.repositoryName(), entry.scope(), scope.actor());
             }
         }
         return fallback;
     }
 
-    synchronized SummaryEntry lookupFresh(LocalScopeKey localScope, long generation, long nowNanos) {
+    synchronized LookupResult lookupFresh(LocalScopeKey localScope, long generation,
+            EpochTicket ticket, long nowNanos) {
         pruneExpired(nowNanos);
-        evictMismatchedScopes(localScope, generation);
+        boolean alreadyFencedBeforeEvict = ticket != null && !isEpochUnchanged(ticket);
+        boolean credentialChanged = evictMismatchedScopes(localScope, generation);
+        EpochTicket effectiveTicket = ticket;
+        if (ticket != null && !alreadyFencedBeforeEvict && credentialChanged) {
+            effectiveTicket = new EpochTicket(
+                    ticket.workspaceBucket(),
+                    ticket.actorBucket(),
+                    workspaceRotationEpochs.getOrDefault(ticket.workspaceBucket(), 0L),
+                    workspaceEpochs.getOrDefault(ticket.workspaceBucket(), 0L),
+                    ticket.actorEpoch());
+        }
         SummaryKey key = byLocalScope.get(localScope);
         if (key == null) {
-            return null;
+            return new LookupResult(null, effectiveTicket);
         }
         SummaryEntry entry = entries.get(key);
         if (entry == null || entry.expiresNanos() - nowNanos <= 0) {
             evictKey(key);
             byLocalScope.remove(localScope, key);
-            return null;
+            return new LookupResult(null, effectiveTicket);
         }
-        return entry;
+        return new LookupResult(entry, effectiveTicket);
     }
 
     synchronized boolean hasNewerConflictingEntry(LocalScopeKey localScope, String repositoryId,
@@ -504,7 +534,7 @@ final class ManagedGitHubPrPreviewCache {
                 || !existing.repositoryName().equals(repositoryName);
     }
 
-    private void evictMismatchedScopes(LocalScopeKey current, long generation) {
+    private boolean evictMismatchedScopes(LocalScopeKey current, long generation) {
         List<SummaryKey> stale = null;
         boolean credentialChanged = false;
         for (SummaryEntry entry : entries.values()) {
@@ -537,6 +567,7 @@ final class ManagedGitHubPrPreviewCache {
         if (credentialChanged) {
             bumpWorkspaceRotationEpoch(current.tenant(), current.workspaceId());
         }
+        return credentialChanged;
     }
 
     private void bumpWorkspaceRotationEpoch(String tenant, String workspaceId) {
