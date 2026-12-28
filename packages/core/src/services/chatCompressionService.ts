@@ -838,6 +838,8 @@ export class ChatCompressionService {
                 // which already includes the chat's previous output tokens.
                 0,
                 slimmingConfig.imageTokenEstimate,
+                false,
+                contentGeneratorConfig.authType,
               )
             : originalTokenCount;
       if (effectiveTokens < auto) {
@@ -1055,6 +1057,8 @@ export class ChatCompressionService {
     const pendingToolResultTokenCount = estimateContentTokens(
       visiblePendingHistory,
       slimmingConfig.imageTokenEstimate,
+      undefined,
+      contentGeneratorConfig.authType,
     );
 
     // Lazy: the cold fallback input is slimmed on demand. The original
@@ -1063,6 +1067,7 @@ export class ChatCompressionService {
     // afterwards.
     let coldToolCallsFolded = Boolean(opts.repetitiveToolCalls);
     let stripThoughtSignatures = false;
+    let coldAuthType: AuthType | undefined = contentGeneratorConfig.authType;
     const slimColdInput = (capText: boolean) =>
       slimCompactionInput(sideQueryHistory, undefined, {
         ...(capText
@@ -1070,6 +1075,7 @@ export class ChatCompressionService {
           : {}),
         stripUnsignedThoughts: true,
         stripThoughtSignatures,
+        ...(coldAuthType !== undefined ? { targetAuthType: coldAuthType } : {}),
         foldCompletedToolCalls: coldToolCallsFolded,
       });
     let coldInput: ReturnType<typeof slimCompactionInput> | undefined;
@@ -1100,6 +1106,8 @@ export class ChatCompressionService {
         estimateContentTokens(
           getColdInput().slimmedHistory,
           slimmingConfig.imageTokenEstimate,
+          undefined,
+          coldAuthType,
         ) + Math.ceil(systemInstruction.length / CHARS_PER_TOKEN));
     // Window of a distinct compaction model this guard keeps for the
     // side-query (issue #7960). Left unset when the side-query runs on the
@@ -1134,6 +1142,15 @@ export class ChatCompressionService {
             ? sameId.find((m) => m.registryBaseUrl === compactionEndpoint)
             : undefined) ?? sameId[0];
         const window = entry?.contextWindowSize;
+        const candidateAuthType =
+          entry?.authType ??
+          resolved.authType ??
+          contentGeneratorConfig.authType;
+        if (candidateAuthType !== coldAuthType) {
+          coldAuthType = candidateAuthType;
+          coldInput = undefined;
+          cachedColdInputEstimate = undefined;
+        }
         // Include the system prompt and the output reserve: providers check
         // prompt + max_tokens <= window, so all three terms count.
         const slimmedTokenEstimate =
@@ -1168,6 +1185,11 @@ export class ChatCompressionService {
     const compactionAuthType = sideQueryOnMainRoute
       ? contentGeneratorConfig.authType
       : (compactionModelIdentity?.authType ?? contentGeneratorConfig.authType);
+    if (compactionAuthType !== coldAuthType) {
+      coldAuthType = compactionAuthType;
+      coldInput = undefined;
+      cachedColdInputEstimate = undefined;
+    }
     let compactionRetryErrorCodes = contentGeneratorConfig.retryErrorCodes;
     if (!sideQueryOnMainRoute && compactionAuthType) {
       compactionRetryErrorCodes =
@@ -1228,8 +1250,12 @@ export class ChatCompressionService {
       Math.ceil(systemInstruction.length / CHARS_PER_TOKEN) +
       Math.ceil(COMPRESSION_REQUEST_DIRECTIVE.length / CHARS_PER_TOKEN);
     const estimateColdRequest = (history: Content[]) =>
-      estimateContentTokens(history, slimmingConfig.imageTokenEstimate) +
-      fixedColdTokens;
+      estimateContentTokens(
+        history,
+        slimmingConfig.imageTokenEstimate,
+        undefined,
+        compactionAuthType,
+      ) + fixedColdTokens;
     // Clamp the output budget to the receiving model's remaining window so
     // `prompt + max_tokens <= window` holds even on small-window
     // deployments (issue #7960). A retry carries the budget it was sized with.
@@ -1609,6 +1635,7 @@ export class ChatCompressionService {
       ) {
         stripThoughtSignatures = true;
         coldInput = undefined;
+        cachedColdInputEstimate = undefined;
       }
       const slim = getColdInput();
       if (
@@ -2221,6 +2248,8 @@ export class ChatCompressionService {
         const estimatedNewVisibleTokenCount = estimateContentTokens(
           retry?.history ?? extraHistory,
           slimmingConfig.imageTokenEstimate,
+          undefined,
+          contentGeneratorConfig.authType,
         );
         if (
           estimatedOriginalVisibleTokenCount > 0 &&

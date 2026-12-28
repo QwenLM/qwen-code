@@ -4,14 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Content } from '@google/genai';
+import type { Content, GenerateContentResponse } from '@google/genai';
 import { getStartupContextLength } from './environmentContext.js';
 import { clampOutputTokensToWindow } from './tokenLimits.js';
 import { CompressionStatus, type ChatCompressionInfo } from './turn.js';
 import {
   CONSERVATIVE_NEW_CONTENT_SAFETY_FACTOR,
   estimateContentTokens,
+  estimatePromptTokens,
 } from '../services/tokenEstimation.js';
+import type { AuthType } from '../utils/auth-type.js';
 import type { ContextLengthExceededInfo } from '../utils/contextLengthError.js';
 import {
   authorizedMemoryCatalog,
@@ -179,4 +181,67 @@ export function reactiveRetryBudget(
     window,
     ...(repetitiveToolCalls && { maxOutputTokens: outputCeiling }),
   };
+}
+
+export function hasReportedPromptUsage(
+  chunk: GenerateContentResponse,
+): boolean {
+  const promptTokens = chunk.usageMetadata?.promptTokenCount;
+  return (
+    typeof promptTokens === 'number' &&
+    Number.isFinite(promptTokens) &&
+    promptTokens > 0
+  );
+}
+
+export function computeRecoveryPromptEstimate(options: {
+  recoveryUserContent: Content;
+  lastResponseReportedUsage: boolean;
+  lastPromptTokenCount: number;
+  lastOutputTokenCount: number;
+  imageTokenEstimate: number;
+  authType?: AuthType;
+  getRecoveryContents: () => Content[];
+}): number {
+  const {
+    recoveryUserContent,
+    lastResponseReportedUsage,
+    lastPromptTokenCount,
+    lastOutputTokenCount,
+    imageTokenEstimate,
+    authType,
+    getRecoveryContents,
+  } = options;
+  const countBased =
+    lastPromptTokenCount > 0
+      ? estimatePromptTokens(
+          [],
+          recoveryUserContent,
+          lastPromptTokenCount,
+          lastOutputTokenCount,
+          imageTokenEstimate,
+          true,
+          authType,
+        )
+      : 0;
+  // When the immediately preceding truncated response reported fresh
+  // authoritative prompt + output usage, trust it directly instead of letting a
+  // local history walk (which can over-bill opaque signatures not tokenized at
+  // chars/4) crush max_tokens down to 1. Fall back to max(countBased, walk)
+  // whenever usage was omitted or lacked output tokens.
+  if (
+    lastResponseReportedUsage &&
+    lastPromptTokenCount > 0 &&
+    lastOutputTokenCount > 0
+  ) {
+    return countBased;
+  }
+  const walkEstimate =
+    estimateContentTokens(
+      getRecoveryContents(),
+      imageTokenEstimate,
+      undefined,
+      authType,
+    ) + ESTIMATE_CLAMP_OVERHEAD_PAD;
+  return Math.max(countBased, walkEstimate);
 }

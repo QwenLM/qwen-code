@@ -1,0 +1,375 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Content, GenerateContentParameters } from '@google/genai';
+import { LlmChat, StreamEventType } from './llm-chat.js';
+import { AuthType, type ContentGenerator } from './contentGenerator.js';
+import type { Config } from '../config/config.js';
+import { CompressionStatus } from './turn.js';
+import {
+  content,
+  modelChunk,
+  modelText,
+  streamOf,
+  userText,
+} from '../test-utils/model-fixtures.js';
+
+vi.mock('../telemetry/loggers.js');
+vi.mock('../services/sleepInhibitor.js', () => ({
+  acquireSleepInhibitor: () => ({ release: () => {} }),
+}));
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+const WINDOW = 65_536;
+
+function makeSignedAnthropicHistory(
+  turns: number,
+  signatureCharsPerTurn: number,
+): Content[] {
+  const history: Content[] = [];
+  for (let i = 0; i < turns; i++) {
+    history.push(userText(`turn ${i}`));
+    history.push(
+      content(
+        'model',
+        {
+          text: '',
+          thought: true,
+          thoughtSignature: `gAAAAAB${'x'.repeat(signatureCharsPerTurn)}`,
+        },
+        { text: `reply ${i}` },
+      ),
+    );
+  }
+  return history;
+}
+
+function makeChatConfig(opts: {
+  model: string;
+  authType: AuthType;
+  baseUrl?: string;
+  contextWindowSize?: number;
+  generateContentStream: ContentGenerator['generateContentStream'];
+  generateText?: ReturnType<typeof vi.fn>;
+}): {
+  config: Config;
+  setRoute: (route: {
+    model: string;
+    authType: AuthType;
+    baseUrl?: string;
+  }) => void;
+} {
+  let current = {
+    model: opts.model,
+    authType: opts.authType,
+    baseUrl: opts.baseUrl ?? 'https://proxy.example.org',
+    contextWindowSize: opts.contextWindowSize ?? WINDOW,
+  };
+  const generateText =
+    opts.generateText ??
+    vi.fn(async () => ({
+      text: '<state_snapshot><overall_goal>summary</overall_goal></state_snapshot>',
+      usage: { promptTokenCount: 1_000, candidatesTokenCount: 200 },
+    }));
+
+  const config = {
+    getSessionId: () => 'thought-signature-budget-session',
+    getTelemetryLogPromptsEnabled: () => false,
+    getUsageStatisticsEnabled: () => false,
+    getDebugMode: () => false,
+    getDebugLogger: () => ({ warn: vi.fn(), debug: vi.fn(), info: vi.fn() }),
+    getContentGeneratorConfig: () => ({ ...current }),
+    getModel: () => current.model,
+    getCurrentAuthType: () => current.authType,
+    getModelRouteIdentity: () =>
+      `${current.authType}:${current.model}:${current.baseUrl}`,
+    getModelFallbacks: () => [],
+    isModelAvailabilityTrackingEnabled: () => false,
+    getChatCompression: () => undefined,
+    getAutoCompactThreshold: () => undefined,
+    getAllConfiguredModels: () => [],
+    getApprovalMode: () => 'default',
+    getTargetDir: () => '/tmp/test-workspace',
+    getProjectRoot: () => '/tmp/test-workspace',
+    getCliVersion: () => '0.0.0-test',
+    storage: { getProjectTempDir: () => '/tmp' },
+    getContentGenerator: () =>
+      ({
+        generateContentStream: opts.generateContentStream,
+      }) as unknown as ContentGenerator,
+    getBaseLlmClient: () => ({ generateText }),
+    getEffectiveInputModalities: () => ({ image: true }),
+    getHookSystem: () => ({
+      firePreCompactEvent: vi.fn().mockResolvedValue(undefined),
+      firePostCompactEvent: vi.fn().mockResolvedValue(undefined),
+    }),
+    getToolRegistry: () => ({
+      getTool: () => undefined,
+      getAllToolNames: () => [],
+    }),
+    getClearContextOnIdle: () => ({
+      toolResultsThresholdMinutes: 30,
+      toolResultsNumToKeep: 1,
+    }),
+    getFileReadCache: () => ({
+      clear: vi.fn(),
+      markAllReadsEvictedFromHistory: vi.fn(),
+    }),
+    getRestoreAskUserQuestion: () => false,
+    getExecutionEnvironment: () => ({ invalidateReadCache: vi.fn() }),
+    getTruncateToolOutputThreshold: () => 1_000_000,
+    getTruncateToolOutputLines: () => 1_000,
+    getOutputFormat: () => 'text',
+  } as unknown as Config;
+
+  return {
+    config,
+    setRoute: (route) => {
+      current = {
+        ...current,
+        ...route,
+      };
+    },
+  };
+}
+
+describe('LlmChat thoughtSignature wire-aware budgeting', () => {
+  it('does not trigger hard-rescue failure or clamp maxOutputTokens to 1 when switching from Anthropic to OpenAI with large thoughtSignatures', async () => {
+    const capturedRequests: GenerateContentParameters[] = [];
+    const generateContentStream = vi.fn(
+      async (req: GenerateContentParameters) => {
+        capturedRequests.push(req);
+        return streamOf(
+          modelChunk([{ text: 'ok after route switch' }], 'STOP', {
+            promptTokenCount: 2_500,
+            candidatesTokenCount: 30,
+            totalTokenCount: 2_530,
+          }),
+        );
+      },
+    );
+    const generateText = vi.fn();
+    const { config, setRoute } = makeChatConfig({
+      model: 'gpt-6.3-astra',
+      authType: AuthType.USE_ANTHROPIC,
+      baseUrl: 'https://anthropic.example.org',
+      generateContentStream,
+      generateText,
+    });
+
+    const chat = new LlmChat(config, {}, []);
+    // 10 * 40,000 = 400,000 signature chars (~100K tokens > 65,536 window)
+    // while actual conversation text is < 200 tokens.
+    chat.setHistory(makeSignedAnthropicHistory(10, 40_000));
+    chat.setLastPromptTokenCount(20_000);
+
+    // Switch same model id to OpenAI Chat Completions route, resetting
+    // lastPromptTokenCount to 0 on the new route.
+    setRoute({
+      model: 'gpt-6.3-astra',
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://openai.example.org/v1',
+    });
+
+    const events = [];
+    for await (const event of await chat.sendMessageStream(
+      'gpt-6.3-astra',
+      { message: '下一步' },
+      'switch-anthropic-to-openai',
+    )) {
+      events.push(event);
+    }
+
+    expect(generateText).not.toHaveBeenCalled();
+    expect(capturedRequests).toHaveLength(1);
+    expect(capturedRequests[0]!.config?.maxOutputTokens).toBeGreaterThan(
+      10_000,
+    );
+    expect(
+      events.some(
+        (e) =>
+          e.type === StreamEventType.CHUNK &&
+          e.value.candidates?.[0]?.content?.parts?.[0]?.text ===
+            'ok after route switch',
+      ),
+    ).toBe(true);
+  });
+
+  it('trusts fresh authoritative provider usage during MAX_TOKENS recovery instead of clamping maxOutputTokens to 1 on Anthropic thoughtSignatures', async () => {
+    const capturedMaxOutputs: Array<number | undefined> = [];
+    let callCount = 0;
+    const generateContentStream = vi.fn(
+      async (req: GenerateContentParameters) => {
+        capturedMaxOutputs.push(req.config?.maxOutputTokens);
+        callCount++;
+        if (callCount === 1) {
+          return streamOf(
+            modelChunk([{ text: 'first half ' }], 'MAX_TOKENS', {
+              promptTokenCount: 20_000,
+              candidatesTokenCount: 4_000,
+              totalTokenCount: 24_000,
+            }),
+          );
+        }
+        return streamOf(
+          modelChunk([{ text: 'second half' }], 'STOP', {
+            promptTokenCount: 24_100,
+            candidatesTokenCount: 500,
+            totalTokenCount: 24_600,
+          }),
+        );
+      },
+    );
+    const { config } = makeChatConfig({
+      model: 'claude-sonnet-4-6',
+      authType: AuthType.USE_ANTHROPIC,
+      generateContentStream,
+    });
+
+    const chat = new LlmChat(config, {}, []);
+    // Local char/4 estimate of these Anthropic signatures alone is ~100K > 65,536,
+    // while the Anthropic backend reports authoritative promptTokenCount = 20,000.
+    chat.setHistory(makeSignedAnthropicHistory(10, 40_000));
+    chat.setLastPromptTokenCount(20_000);
+
+    const retryEvents: Array<{ isContinuation?: boolean }> = [];
+    for await (const event of await chat.sendMessageStream(
+      'claude-sonnet-4-6',
+      {
+        message: 'continue',
+        // Match the window-clamped ceiling so escalation is a no-op and call 2
+        // enters the MAX_TOKENS recovery continuation loop directly.
+        config: { maxOutputTokens: 64_000 },
+      },
+      'anthropic-max-tokens-recovery',
+    )) {
+      if (event.type === StreamEventType.RETRY) {
+        retryEvents.push({ isContinuation: event.isContinuation });
+      }
+    }
+
+    expect(retryEvents).toEqual([{ isContinuation: true }]);
+    expect(capturedMaxOutputs).toHaveLength(2);
+    // Call 1: clampOutputTokensToWindow(64_000, 65_536, ~20_003) ≈ 35_533.
+    expect(capturedMaxOutputs[0]!).toBeGreaterThan(30_000);
+    // Call 2 (recovery): must use the fresh 24K usage count (~31K remaining
+    // after safety margin), NOT the ~120K signature walk that would clamp to 1.
+    expect(capturedMaxOutputs[1]!).toBeGreaterThan(30_000);
+  });
+
+  it('still re-clamps from wire-aware walk during MAX_TOKENS recovery when an intermediate response omits usage metadata', async () => {
+    const capturedMaxOutputs: Array<number | undefined> = [];
+    let callCount = 0;
+    const generateContentStream = vi.fn(
+      async (req: GenerateContentParameters) => {
+        capturedMaxOutputs.push(req.config?.maxOutputTokens);
+        callCount++;
+        if (callCount === 1) {
+          return streamOf(
+            modelChunk([{ text: 'a'.repeat(40_000) }], 'MAX_TOKENS', {
+              promptTokenCount: 5_000,
+              candidatesTokenCount: 10_000,
+              totalTokenCount: 15_000,
+            }),
+          );
+        }
+        if (callCount === 2) {
+          // Omit usageMetadata on the first recovery iteration while appending
+          // another ~20K visible tokens so the next recovery walk must catch
+          // the real growth.
+          return streamOf(
+            modelChunk([{ text: 'b'.repeat(80_000) }], 'MAX_TOKENS'),
+          );
+        }
+        return streamOf(
+          modelChunk([{ text: 'done' }], 'STOP', {
+            promptTokenCount: 36_000,
+            candidatesTokenCount: 10,
+            totalTokenCount: 36_010,
+          }),
+        );
+      },
+    );
+    const { config } = makeChatConfig({
+      model: 'gpt-6.3-astra',
+      authType: AuthType.USE_OPENAI,
+      generateContentStream,
+    });
+
+    const chat = new LlmChat(config, {}, []);
+    // Include huge unsent Anthropic signatures that must NOT be billed on OpenAI,
+    // so recovery clamps to the real visible partial growth (~30K + 20K pad)
+    // instead of crashing straight to 1.
+    chat.setHistory(makeSignedAnthropicHistory(10, 40_000));
+    chat.setLastPromptTokenCount(5_000);
+
+    const retryEvents: Array<{ isContinuation?: boolean }> = [];
+    for await (const event of await chat.sendMessageStream(
+      'gpt-6.3-astra',
+      {
+        message: 'go',
+        config: { maxOutputTokens: 64_000 },
+      },
+      'openai-recovery-without-usage',
+    )) {
+      if (event.type === StreamEventType.RETRY) {
+        retryEvents.push({ isContinuation: event.isContinuation });
+      }
+    }
+
+    expect(retryEvents).toEqual([
+      { isContinuation: true },
+      { isContinuation: true },
+    ]);
+    expect(capturedMaxOutputs).toHaveLength(3);
+    // Call 1: window 65_536 - prompt 5_000 - margin 10_000 ≈ 50_535.
+    expect(capturedMaxOutputs[0]!).toBeGreaterThan(45_000);
+    // Call 2 (recovery 1): fresh 15K usage -> remaining ≈ 40_500.
+    expect(capturedMaxOutputs[1]!).toBeGreaterThan(35_000);
+    expect(capturedMaxOutputs[1]!).toBeLessThan(capturedMaxOutputs[0]!);
+    // Call 3 (recovery 2): call 2 omitted usage, so the walk ran: visible
+    // history (~30K) + 20K pad leaves ~5.5K after the 10K clamp margin — well
+    // above 1, and genuinely smaller than call 2's cap.
+    expect(capturedMaxOutputs[2]!).toBeGreaterThan(1_000);
+    expect(capturedMaxOutputs[2]!).toBeLessThan(15_000);
+  });
+
+  it('does not subtract unsent Anthropic thoughtSignatures from lastPromptTokenCount in compressFast on OpenAI', () => {
+    const { config } = makeChatConfig({
+      model: 'gpt-6.3-astra',
+      authType: AuthType.USE_OPENAI,
+      generateContentStream: vi.fn(),
+    });
+    const chat = new LlmChat(config, {}, []);
+    chat.setHistory([
+      userText('q'),
+      content(
+        'model',
+        {
+          text: 'short thought',
+          thought: true,
+          thoughtSignature: 'gAAAAAB' + 's'.repeat(100_000),
+        },
+        { text: 'answer' },
+      ),
+      userText('q2'),
+      modelText('answer2'),
+    ]);
+    chat.setLastPromptTokenCount(10_000);
+
+    const { info } = chat.compressFast();
+
+    expect(info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    // Only the short thought text (~4 tokens) was removed, NOT 25,000 tokens
+    // of unsent signature, so adjusted token count stays close to 10,000.
+    expect(info.newTokenCount).toBeGreaterThan(9_900);
+    expect(info.newTokenCount).toBeLessThan(10_000);
+  });
+});

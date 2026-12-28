@@ -15,6 +15,12 @@ import { AuthType, type ContentGenerator } from '../core/contentGenerator.js';
 import { CompressionStatus } from '../core/turn.js';
 import { LlmChat } from '../core/llm-chat.js';
 import { ChatCompressionService } from './chatCompressionService.js';
+import {
+  DEFAULT_IMAGE_TOKEN_ESTIMATE,
+  estimatePartChars,
+  isThoughtSignatureSentOnWire,
+  slimCompactionInput,
+} from './compactionInputSlimming.js';
 import { estimateContentTokens } from './tokenEstimation.js';
 import {
   content,
@@ -97,6 +103,7 @@ function fakeConfig(
 }
 
 interface SentRequest {
+  model: string;
   contents: Content[];
   promptTokens: number;
 }
@@ -119,7 +126,11 @@ function mockSideQuery(config: Config): SentRequest[] {
       estimateContentTokens(contents) +
       Math.ceil(signatureChars / 4) +
       Math.ceil(systemText.length / 4);
-    sent.push({ contents: structuredClone(contents), promptTokens });
+    sent.push({
+      model: opts.model,
+      contents: structuredClone(contents),
+      promptTokens,
+    });
     return {
       text: '<state_snapshot><overall_goal>port parser</overall_goal></state_snapshot>',
       usage: {
@@ -298,5 +309,226 @@ describe('cold compression signature routing', () => {
       CompressionStatus.COMPRESSION_FAILED_INPUT_TOO_LARGE,
     );
     expect(sent).toHaveLength(0);
+  });
+
+  it('excludes unsent thought signatures when compacting on OpenAI Chat Completions and Responses routes', async () => {
+    const largeSignature = 'gAAAAAB' + 's'.repeat(WINDOW * 4);
+    for (const authType of [
+      AuthType.USE_OPENAI,
+      AuthType.QWEN_OAUTH,
+      AuthType.QWEN_SUBSCRIPTION,
+      AuthType.USE_OPENAI_RESPONSES,
+    ]) {
+      const config = fakeConfig({
+        model: 'gpt-6.3-astra',
+        authType,
+        baseUrl: 'https://proxy.example.org/v1',
+      });
+      const sent = mockSideQuery(config);
+      const history = historyWithThoughtSignature(largeSignature);
+      const before = structuredClone(history);
+
+      const result = await compress(config, history, 12_000);
+
+      expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+      expect(sent).toHaveLength(1);
+      expect(signatureChars(sent[0]!.contents)).toBe(0);
+      expect(JSON.stringify(sent[0]!.contents)).not.toContain('old reasoning');
+      expect(history).toEqual(before);
+    }
+  });
+
+  it('keeps functionCall signatures for OpenAI Chat Completions but drops them for Anthropic and Responses', () => {
+    const fnPart = {
+      ...fnCall('read_file', { path: 'x.ts' }, 'call-1'),
+      thoughtSignature: 'g'.repeat(40_000),
+    };
+    const opaqueThoughtPart = {
+      text: '',
+      thought: true as const,
+      thoughtSignature: 'gAAAAAB' + 'a'.repeat(40_000),
+    };
+    const textlessThoughtPart = {
+      thought: true as const,
+      thoughtSignature: 'gAAAAAB' + 'b'.repeat(40_000),
+    };
+    const responsesEncryptedPart = {
+      text: '',
+      thought: true as const,
+      thoughtSignature: JSON.stringify({
+        id: 'rs_1',
+        encrypted_content: 'e'.repeat(40_000),
+      }),
+    };
+    const responsesPlaintextPart = {
+      text: 'plain reasoning',
+      thought: true as const,
+      thoughtSignature: JSON.stringify({
+        id: 'rs_2',
+        plaintext: true,
+      }),
+    };
+
+    // Unknown route stays conservative (#9455).
+    expect(isThoughtSignatureSentOnWire(opaqueThoughtPart)).toBe(true);
+    expect(
+      estimatePartChars(opaqueThoughtPart, DEFAULT_IMAGE_TOKEN_ESTIMATE),
+    ).toBeGreaterThan(40_000);
+
+    // OpenAI Chat Completions: thought signatures are never sent; functionCall signatures are forwarded (#16270).
+    for (const authType of [
+      AuthType.USE_OPENAI,
+      AuthType.QWEN_OAUTH,
+      AuthType.QWEN_SUBSCRIPTION,
+    ]) {
+      expect(isThoughtSignatureSentOnWire(opaqueThoughtPart, authType)).toBe(
+        false,
+      );
+      expect(isThoughtSignatureSentOnWire(textlessThoughtPart, authType)).toBe(
+        false,
+      );
+      expect(isThoughtSignatureSentOnWire(fnPart, authType)).toBe(true);
+      expect(
+        estimatePartChars(
+          opaqueThoughtPart,
+          DEFAULT_IMAGE_TOKEN_ESTIMATE,
+          undefined,
+          authType,
+        ),
+      ).toBe(0);
+      expect(
+        estimatePartChars(
+          textlessThoughtPart,
+          DEFAULT_IMAGE_TOKEN_ESTIMATE,
+          undefined,
+          authType,
+        ),
+      ).toBe(0);
+      expect(
+        estimatePartChars(
+          fnPart,
+          DEFAULT_IMAGE_TOKEN_ESTIMATE,
+          undefined,
+          authType,
+        ),
+      ).toBeGreaterThan(40_000);
+    }
+
+    // OpenAI Responses API: only encrypted Responses reasoning payloads are sent.
+    expect(
+      isThoughtSignatureSentOnWire(
+        opaqueThoughtPart,
+        AuthType.USE_OPENAI_RESPONSES,
+      ),
+    ).toBe(false);
+    expect(
+      isThoughtSignatureSentOnWire(fnPart, AuthType.USE_OPENAI_RESPONSES),
+    ).toBe(false);
+    expect(
+      isThoughtSignatureSentOnWire(
+        responsesEncryptedPart,
+        AuthType.USE_OPENAI_RESPONSES,
+      ),
+    ).toBe(true);
+    expect(
+      isThoughtSignatureSentOnWire(
+        responsesPlaintextPart,
+        AuthType.USE_OPENAI_RESPONSES,
+      ),
+    ).toBe(false);
+    expect(
+      estimatePartChars(
+        fnPart,
+        DEFAULT_IMAGE_TOKEN_ESTIMATE,
+        undefined,
+        AuthType.USE_OPENAI_RESPONSES,
+      ),
+    ).toBeLessThan(200);
+
+    // Anthropic Messages: native thought signatures are sent; functionCall and Responses payloads are dropped.
+    expect(
+      isThoughtSignatureSentOnWire(opaqueThoughtPart, AuthType.USE_ANTHROPIC),
+    ).toBe(true);
+    expect(isThoughtSignatureSentOnWire(fnPart, AuthType.USE_ANTHROPIC)).toBe(
+      false,
+    );
+    expect(
+      isThoughtSignatureSentOnWire(
+        responsesEncryptedPart,
+        AuthType.USE_ANTHROPIC,
+      ),
+    ).toBe(false);
+    expect(
+      estimatePartChars(
+        fnPart,
+        DEFAULT_IMAGE_TOKEN_ESTIMATE,
+        undefined,
+        AuthType.USE_ANTHROPIC,
+      ),
+    ).toBeLessThan(200);
+
+    // Gemini / Vertex: native thought & functionCall signatures are sent; Responses payloads are stripped.
+    for (const authType of [AuthType.USE_GEMINI, AuthType.USE_VERTEX_AI]) {
+      expect(isThoughtSignatureSentOnWire(opaqueThoughtPart, authType)).toBe(
+        true,
+      );
+      expect(isThoughtSignatureSentOnWire(fnPart, authType)).toBe(true);
+      expect(
+        isThoughtSignatureSentOnWire(responsesEncryptedPart, authType),
+      ).toBe(false);
+    }
+
+    // slimCompactionInput preserves OpenAI functionCall signatures while stripping unsent thought signatures.
+    const slimmedOpenAI = slimCompactionInput(
+      [content('model', opaqueThoughtPart, fnPart)],
+      undefined,
+      {
+        stripUnsignedThoughts: true,
+        targetAuthType: AuthType.USE_OPENAI,
+      },
+    );
+    expect(slimmedOpenAI.stats.thoughtSignaturesStripped).toBe(1);
+    expect(slimmedOpenAI.stats.thoughtsStripped).toBe(1);
+    expect(slimmedOpenAI.slimmedHistory[0]!.parts).toHaveLength(1);
+    expect(slimmedOpenAI.slimmedHistory[0]!.parts![0]!.thoughtSignature).toBe(
+      fnPart.thoughtSignature,
+    );
+  });
+
+  it('sizes a distinct OpenAI compactionModel window guard without billing Anthropic thought signatures', async () => {
+    const config = fakeConfig({
+      model: 'claude-sonnet-4-6',
+      authType: AuthType.USE_ANTHROPIC,
+      baseUrl: 'https://anthropic.example.org',
+    });
+    const warn = vi.fn();
+    (config as unknown as Record<string, unknown>)['getDebugLogger'] = () => ({
+      warn,
+      debug: vi.fn(),
+    });
+    (config as unknown as Record<string, unknown>)['getCompactionModel'] = () =>
+      'openai:gpt-compact';
+    vi.mocked(config.getAllConfiguredModels).mockReturnValue([
+      {
+        id: 'gpt-compact',
+        label: 'gpt-compact',
+        authType: AuthType.USE_OPENAI,
+        contextWindowSize: WINDOW,
+      } as never,
+    ]);
+    const sent = mockSideQuery(config);
+    const history = historyWithThoughtSignature(
+      'gAAAAAB' + 's'.repeat(WINDOW * 4),
+    );
+
+    const result = await compress(config, history, 12_000);
+
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.model).toBe('openai:gpt-compact');
+    expect(signatureChars(sent[0]!.contents)).toBe(0);
+    expect(warn).not.toHaveBeenCalledWith(
+      expect.stringContaining('is too small for the current payload'),
+    );
   });
 });

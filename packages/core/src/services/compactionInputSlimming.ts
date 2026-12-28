@@ -20,6 +20,11 @@ import {
   USER_PROMPT_SUBMIT_CONTEXT_OPEN,
 } from '../utils/transcript-records.js';
 import { parseImageDimensions } from '../utils/image-dimensions.js';
+import { AuthType } from '../utils/auth-type.js';
+import {
+  isResponsesReasoningSignature,
+  parseResponsesReasoningSignature,
+} from '../utils/thoughtUtils.js';
 
 /**
  * Prepares `historyToCompress` for the side-query summary model by
@@ -223,6 +228,48 @@ function resolveBoolean(
 }
 
 /**
+ * Whether `part.thoughtSignature` is actually transmitted on the wire for
+ * `authType`. Matches each protocol converter's outgoing replay rules so
+ * cross-route token estimation and cold-compaction slimming never bill or
+ * preserve opaque signatures that the target wire format drops.
+ */
+export function isThoughtSignatureSentOnWire(
+  part: Part,
+  authType?: AuthType,
+): boolean {
+  if (
+    typeof part.thoughtSignature !== 'string' ||
+    part.thoughtSignature.length === 0
+  ) {
+    return false;
+  }
+  switch (authType) {
+    case undefined:
+      return true;
+    case AuthType.USE_OPENAI:
+    case AuthType.QWEN_OAUTH:
+    case AuthType.QWEN_SUBSCRIPTION:
+      // OpenAI Chat Completions only forwards thoughtSignature on functionCall
+      // parts (Gemini-via-OpenAI replay, #16270); thought parts drop it.
+      return Boolean(part.functionCall);
+    case AuthType.USE_OPENAI_RESPONSES: {
+      if (!part.thought) return false;
+      const parsed = parseResponsesReasoningSignature(part.thoughtSignature);
+      return Boolean(parsed && 'encrypted_content' in parsed);
+    }
+    case AuthType.USE_ANTHROPIC:
+      return Boolean(
+        part.thought && !isResponsesReasoningSignature(part.thoughtSignature),
+      );
+    case AuthType.USE_GEMINI:
+    case AuthType.USE_VERTEX_AI:
+      return !isResponsesReasoningSignature(part.thoughtSignature);
+    default:
+      return true;
+  }
+}
+
+/**
  * Approximate char count for a single `Part`, used by
  * `estimateContentChars` and by the slimming module's own budget
  * accounting. Binary parts never bill their base64 length, which would
@@ -238,6 +285,7 @@ export function estimatePartChars(
   part: Part,
   imageTokenEstimate: number,
   imageTokenFloor?: number,
+  authType?: AuthType,
 ): number {
   if (part.inlineData || part.fileData) {
     let tokens = estimateInlineImageTokens(part, imageTokenEstimate);
@@ -253,10 +301,12 @@ export function estimatePartChars(
     return tokens * TOKEN_TO_CHAR_RATIO;
   }
   if (typeof part.text === 'string') {
-    // A thought's signature is replayed beside its text, so it takes room in
-    // the request too (#9455). Other parts reach `JSON.stringify` below,
-    // which already counts it.
-    return part.text.length + (part.thoughtSignature?.length ?? 0);
+    // A thought's signature is replayed beside its text when the target wire
+    // protocol forwards it, so count it only when sent on the wire (#9455).
+    const sigChars = isThoughtSignatureSentOnWire(part, authType)
+      ? (part.thoughtSignature?.length ?? 0)
+      : 0;
+    return part.text.length + sigChars;
   }
   // Tool results in qwen-code carry media on `functionResponse.parts`
   // (an extension to the @google/genai schema; see
@@ -275,12 +325,28 @@ export function estimatePartChars(
     const nested = getFunctionResponseParts(part);
     if (nested) {
       for (const inner of nested) {
-        total += estimatePartChars(inner, imageTokenEstimate, imageTokenFloor);
+        total += estimatePartChars(
+          inner,
+          imageTokenEstimate,
+          imageTokenFloor,
+          authType,
+        );
       }
     }
     // Add a small fixed floor for the wrapper metadata (id, name) so a
     // pure media-only response isn't reported as just the image budget.
     return total + 64;
+  }
+  if (
+    typeof part.thoughtSignature === 'string' &&
+    part.thoughtSignature.length > 0 &&
+    !isThoughtSignatureSentOnWire(part, authType)
+  ) {
+    if (part.thought === true && !part.functionCall) {
+      return 0;
+    }
+    const { thoughtSignature: _omitted, ...withoutSignature } = part;
+    return JSON.stringify(withoutSignature).length;
   }
   return JSON.stringify(part ?? {}).length;
 }
@@ -468,11 +534,17 @@ export function estimateContentChars(
   content: Content,
   imageTokenEstimate: number,
   imageTokenFloor?: number,
+  authType?: AuthType,
 ): number {
   if (!content.parts) return 0;
   let total = 0;
   for (const part of content.parts) {
-    total += estimatePartChars(part, imageTokenEstimate, imageTokenFloor);
+    total += estimatePartChars(
+      part,
+      imageTokenEstimate,
+      imageTokenFloor,
+      authType,
+    );
   }
   return total;
 }
@@ -508,6 +580,13 @@ export interface SlimOptions {
   stripUnsignedThoughts?: boolean;
   /** Only for summary routes that discard assistant reasoning and signatures. */
   stripThoughtSignatures?: boolean;
+  /**
+   * When set, strip `thoughtSignature` values that the target protocol drops
+   * on the wire (see `isThoughtSignatureSentOnWire`), allowing cold-compaction
+   * slimming to discard cross-route signatures and the resulting unsigned
+   * thought parts without mutating the original history.
+   */
+  targetAuthType?: AuthType;
   /**
    * When true, locally fold completed `functionCall`/`functionResponse` pairs
    * into plain text in the working copy before summarization (#20673).
@@ -555,9 +634,11 @@ export function slimCompactionInput(
     for (const source of content.parts) {
       let part = source;
       if (
-        options?.stripThoughtSignatures &&
         content.role === 'model' &&
-        source.thoughtSignature
+        source.thoughtSignature &&
+        (options?.stripThoughtSignatures ||
+          (options?.targetAuthType !== undefined &&
+            !isThoughtSignatureSentOnWire(source, options.targetAuthType)))
       ) {
         part = { ...source };
         delete part.thoughtSignature;
