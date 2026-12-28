@@ -379,7 +379,7 @@ export type ManagedExportPage = components['schemas']['WebShellExportPage'];
 export type ManagedExportItem = components['schemas']['WebShellItem'];
 
 export type ManagedSessionWorktree =
-  components['schemas']['WebShellSessionWorktree'];
+  components['schemas']['WebShellSessionWorktree'] & { gitInspect?: boolean };
 export type ManagedSessionWorktreeOptions =
   components['schemas']['WebShellSessionWorktreeOptions'];
 

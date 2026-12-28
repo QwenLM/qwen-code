@@ -829,13 +829,10 @@ ${entry.content}
   }
 
   /**
-   * WebFetch always requires confirmation: it is an egress operation, not a
-   * read. A GET discloses its full path and query to a third party, so a
-   * model-produced URL (e.g. under prompt injection) is an exfiltration
-   * channel regardless of how "trusted" the host is — there is no curated
-   * host list this tool can safely auto-allow on the user's behalf. The
-   * permission flow consults this default only when no user rule matches, so
-   * a user who wants a no-prompt host can still add their own allow rule.
+   * WebFetch defaults to asking because a GET discloses its full path and
+   * query to a third party. Even a trusted host can receive data through
+   * a URL produced by a model under prompt injection.
+   * The shared permission flow handles Plan with Full Access and user rules.
    * (In AUTO mode, WebFetch is excluded from the safe-tool allowlist and
    * instead judged by the exfiltration-aware classifier.)
    */

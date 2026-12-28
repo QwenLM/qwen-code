@@ -107,6 +107,16 @@ import type {
   TurnSkillLeaseResult,
 } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import type {
+  BridgeSessionTranscriptPageRequest,
+  BridgeSessionTurnIndexPage,
+  BridgeSessionTurnIndexPageRequest,
+  DeleteMessageGroupsRequest,
+  DeleteMessageGroupsResponse,
+  MessageGroupsSnapshot,
+  RewindSnapshotInfo,
+  SessionTranscriptPage,
+} from '@qwen-code/acp-protocol/child/families/history.js';
+import type {
   DaemonToChildRequests,
   ParamsOf,
   ResultOf,
@@ -144,13 +154,17 @@ export {
   PROMPT_CANCEL_METHOD,
   TURN_SKILL_LEASE_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
-export interface RewindSnapshotInfo {
-  promptId: string;
-  daemonPromptId?: string;
-  turnIndex: number;
-  timestamp: string;
-  diffStats: { filesChanged: number; insertions: number; deletions: number };
-}
+
+export type {
+  BridgeSessionTranscriptPageRequest,
+  BridgeSessionTurnIndexEntry,
+  BridgeSessionTurnIndexPage,
+  BridgeSessionTurnIndexPageRequest,
+  DeleteMessageGroupsRequest,
+  DeleteMessageGroupsResponse,
+  MessageGroupsSnapshot,
+  RewindSnapshotInfo,
+} from '@qwen-code/acp-protocol/child/families/history.js';
 
 export type BridgePromptContentBlock =
   | ContentBlock
@@ -350,26 +364,6 @@ function requireManagedSessionStoreString(
 }
 
 export type { ManagedToolV2Client } from '@qwen-code/qwen-code-core';
-
-export interface MessageGroupsSnapshot {
-  snapshot: string;
-  groups: Array<{
-    id: string;
-    promptId?: string;
-    promptIds?: string[];
-    recordIds: string[];
-  }>;
-}
-
-export interface DeleteMessageGroupsRequest {
-  snapshot: string;
-  groupIds: string[];
-}
-
-export interface DeleteMessageGroupsResponse {
-  deletedGroupIds: string[];
-  deletedPromptIds: string[];
-}
 
 export interface RewindRequest {
   promptId: string;
@@ -892,63 +886,9 @@ export interface BridgeRestoredSession extends BridgeSession {
   replayDegraded?: boolean;
 }
 
-export interface BridgeSessionTranscriptPageRequest {
-  sessionId: string;
-  cursor?: string;
-  atRecordId?: string;
-  snapshot?: string;
-  beforeRecordId?: string;
-  /** Internal newest-page read used to refresh an attached session's UI. */
-  direction?: 'backward';
-  limit?: number;
-  /**
-   * Flush the child recorder without reading or replaying transcript records.
-   * Older children that do not recognize `flushOnly` ignore it and honor
-   * `limit`/`direction`.
-   */
-  flushOnly?: boolean;
-}
-
-export interface BridgeSessionTranscriptPage {
-  v: 1;
-  sessionId: string;
+export interface BridgeSessionTranscriptPage
+  extends Omit<SessionTranscriptPage, 'events'> {
   events: BridgeEvent[];
-  nextCursor?: string;
-  hasMore: boolean;
-  startTime?: string;
-  lastUpdated?: string;
-  partial?: true;
-  replayError?: string;
-  targetRecordId?: string;
-  hasOlder?: boolean;
-}
-
-export interface BridgeSessionTurnIndexPageRequest {
-  sessionId: string;
-  snapshot?: string;
-  start?: number;
-  limit?: number;
-}
-
-export interface BridgeSessionTurnIndexEntry {
-  ordinal: number;
-  turnId: string;
-  kind: 'prompt' | 'realtime' | 'scheduled';
-  promptId?: string;
-  timestamp?: string;
-  label: string;
-  detail?: string;
-}
-
-export interface BridgeSessionTurnIndexPage {
-  v: 1;
-  sessionId: string;
-  snapshot: string;
-  totalTurns: number;
-  start: number;
-  turns: BridgeSessionTurnIndexEntry[];
-  startTime?: string;
-  lastUpdated?: string;
 }
 
 export interface BridgeBranchSessionRequest {
@@ -3828,6 +3768,9 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * workspace runtime control when it is absent.
    */
   getWorkspaceRuntimeLifecycleSnapshot?(): BridgeWorkspaceRuntimeLifecycleSnapshot;
+
+  /** Live OS PID of the workspace-control ACP child, when running. */
+  getWorkspaceControlPid?(): number | undefined;
 
   getRuntimeStopSnapshot?(): BridgeRuntimeStopSnapshot;
   /** Captured cleanup completion; may outlive a failed stop response. */
