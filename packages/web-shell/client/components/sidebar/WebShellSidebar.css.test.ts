@@ -462,6 +462,16 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     const rootMore = declsOf('.showAllSessions');
     expect(rootMore.get('--more-indent')).toBe('30px');
     expect(rootMore.get('margin-inline-start')).toBe('var(--more-indent)');
+    expect(
+      declsOf('.showAllSessions[data-web-shell-child-preview]').get(
+        '--more-indent',
+      ),
+    ).toBe('30px');
+    expect(
+      declsOf(
+        ':where(.sessionTreeRow:not(.compactTreeRow)) + .showAllSessions[data-web-shell-child-preview]',
+      ).get('--more-indent'),
+    ).toBe('44px');
     expect(sidebarCss).toMatch(
       /\.sessionStatusSlot\s*\{[^}]*inset-inline-start:\s*8px;[^}]*width:\s*16px;/,
     );
