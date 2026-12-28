@@ -170,4 +170,64 @@ describe('ToolResultDisplay', () => {
     expect(output).not.toContain('src/a.ts');
     unmount();
   });
+
+  it('bounds huge generic JSON object payloads without rendering tens of thousands of lines', async () => {
+    const hugeObj = {
+      items: Array.from({ length: 5000 }, (_, i) => ({
+        id: i,
+        payload: `value-${i}`,
+      })),
+    };
+
+    const { lastFrame, waitUntilReady, unmount } = await renderWithProviders(
+      <ToolResultDisplay
+        resultDisplay={hugeObj}
+        terminalWidth={80}
+        availableTerminalHeight={20}
+        maxLines={10}
+      />,
+      {
+        config: makeFakeConfig({ useAlternateBuffer: false }),
+        settings: createMockSettings({ ui: { useAlternateBuffer: false } }),
+        uiState: { constrainHeight: true },
+      },
+    );
+    await waitUntilReady();
+    const output = lastFrame() ?? '';
+
+    expect(output.length).toBeGreaterThan(0);
+    expect(output).not.toContain('value-4999');
+    unmount();
+  });
+
+  it('caps large FileDiff rendering in constrained main screen mode', async () => {
+    const body = Array.from(
+      { length: 2000 },
+      (_, i) => `+const v${i} = ${i};`,
+    ).join('\n');
+    const hugeDiff = `diff --git a/big.ts b/big.ts\n--- /dev/null\n+++ b/big.ts\n@@ -0,0 +1,2000 @@\n${body}\n`;
+
+    const { lastFrame, waitUntilReady, unmount } = await renderWithProviders(
+      <ToolResultDisplay
+        resultDisplay={{
+          fileDiff: hugeDiff,
+          fileName: 'big.ts',
+          isNewFile: true,
+        }}
+        terminalWidth={80}
+        availableTerminalHeight={20}
+        maxLines={10}
+      />,
+      {
+        config: makeFakeConfig({ useAlternateBuffer: false }),
+        settings: createMockSettings({ ui: { useAlternateBuffer: false } }),
+        uiState: { constrainHeight: true },
+      },
+    );
+    await waitUntilReady();
+    const output = lastFrame() ?? '';
+    expect(output).toContain('const v0 = 0;');
+    expect(output).not.toContain('const v1999 = 1999;');
+    unmount();
+  });
 });

@@ -16,7 +16,12 @@ import type {
   DaemonTranscriptState,
   DaemonUiEvent,
 } from '@qwen-code/sdk/daemon';
-import { extractManagedPhase, hasManagedPhaseMeta } from './managed-phase-meta';
+import {
+  extractManagedPhase,
+  extractManagedToolPhase,
+  hasManagedPhaseMeta,
+  hasManagedToolPhaseMeta,
+} from './managed-phase-meta';
 import type { TrajectoryEntry } from './types';
 
 /**
@@ -82,7 +87,10 @@ export function projectTrajectoryWindow(
   // of events but only a handful of frames.
   let pending: DaemonUiEvent[] = [];
   const meters: Array<{
-    entry: Extract<TrajectoryEntry, { kind: 'timing' | 'usage' | 'turnPhase' }>;
+    entry: Extract<
+      TrajectoryEntry,
+      { kind: 'timing' | 'usage' | 'turnPhase' | 'toolPhase' }
+    >;
     afterBlockCount: number;
   }> = [];
 
@@ -119,7 +127,33 @@ export function projectTrajectoryWindow(
           entry: {
             kind: 'turnPhase',
             ...(phase.turnId !== undefined ? { turnId: phase.turnId } : {}),
-            phaseTimings: phase.phaseTimings,
+            ...(phase.phaseTimings !== undefined
+              ? { phaseTimings: phase.phaseTimings }
+              : {}),
+            ...(phase.traceId !== undefined ? { traceId: phase.traceId } : {}),
+          },
+          afterBlockCount: state.blocks.length,
+        });
+      }
+      continue;
+    }
+    if (update && hasManagedToolPhaseMeta(update)) {
+      const toolPhase = extractManagedToolPhase(update);
+      if (toolPhase) {
+        flush();
+        meters.push({
+          entry: {
+            kind: 'toolPhase',
+            callId: toolPhase.callId,
+            ...(toolPhase.toolName !== undefined
+              ? { toolName: toolPhase.toolName }
+              : {}),
+            ...(toolPhase.phaseBreakdown !== undefined
+              ? { phaseBreakdown: toolPhase.phaseBreakdown }
+              : {}),
+            ...(toolPhase.traceId !== undefined
+              ? { traceId: toolPhase.traceId }
+              : {}),
           },
           afterBlockCount: state.blocks.length,
         });

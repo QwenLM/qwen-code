@@ -30,6 +30,7 @@ import {
   PENDING_PROMPT_ADDED_EVENT,
   PENDING_PROMPT_STARTED_EVENT,
   PENDING_PROMPT_COMPLETED_EVENT,
+  WORKSPACE_REGISTRATION_CHANGED_EVENT,
 } from '@qwen-code/acp-bridge/daemonEventTypes';
 export {
   MID_TURN_MESSAGE_INJECTED_EVENT,
@@ -37,6 +38,7 @@ export {
   PENDING_PROMPT_ADDED_EVENT,
   PENDING_PROMPT_STARTED_EVENT,
   PENDING_PROMPT_COMPLETED_EVENT,
+  WORKSPACE_REGISTRATION_CHANGED_EVENT,
 };
 
 export const DAEMON_KNOWN_EVENT_TYPE_VALUES = [
@@ -58,6 +60,7 @@ export const DAEMON_KNOWN_EVENT_TYPE_VALUES = [
   PENDING_PROMPT_ADDED_EVENT,
   PENDING_PROMPT_STARTED_EVENT,
   PENDING_PROMPT_COMPLETED_EVENT,
+  WORKSPACE_REGISTRATION_CHANGED_EVENT,
   'client_evicted',
   'slow_client_warning',
   'stream_error',
@@ -1098,6 +1101,10 @@ export type DaemonMidTurnMessagesReorderedEvent = DaemonEventEnvelope<
   typeof MID_TURN_MESSAGES_REORDERED_EVENT,
   { sessionId: string }
 >;
+export type DaemonWorkspaceRegistrationChangedEvent = DaemonEventEnvelope<
+  typeof WORKSPACE_REGISTRATION_CHANGED_EVENT,
+  { sessionId: string }
+> & { id: number; promptId: string; originatorClientId: string };
 export interface DaemonPendingPromptAddedData {
   sessionId: string;
   promptId: string;
@@ -1301,6 +1308,7 @@ export type DaemonSessionEvent =
   | DaemonSubSessionTaskChangedEvent
   | DaemonMidTurnMessageInjectedEvent
   | DaemonMidTurnMessagesReorderedEvent
+  | DaemonWorkspaceRegistrationChangedEvent
   | DaemonPendingPromptEvent
   | DaemonChannelDeliveryResultEvent
   | DaemonSessionBranchedEvent;
@@ -1818,6 +1826,16 @@ export function asKnownDaemonEvent(
     case MID_TURN_MESSAGES_REORDERED_EVENT:
       return isRecord(event.data) && isNonEmptyString(event.data['sessionId'])
         ? (event as DaemonMidTurnMessagesReorderedEvent)
+        : undefined;
+    case WORKSPACE_REGISTRATION_CHANGED_EVENT:
+      return event.id !== undefined &&
+        Number.isSafeInteger(event.id) &&
+        event.id > 0 &&
+        isNonEmptyString(event.promptId) &&
+        isNonEmptyString(event.originatorClientId) &&
+        isRecord(event.data) &&
+        isNonEmptyString(event.data['sessionId'])
+        ? (event as DaemonWorkspaceRegistrationChangedEvent)
         : undefined;
     case PENDING_PROMPT_ADDED_EVENT:
       return isPendingPromptAddedData(event.data)
@@ -2421,6 +2439,7 @@ export function reduceDaemonSessionEvent(
     case 'sub_session_task_changed':
     case MID_TURN_MESSAGE_INJECTED_EVENT:
     case MID_TURN_MESSAGES_REORDERED_EVENT:
+    case WORKSPACE_REGISTRATION_CHANGED_EVENT:
     case PENDING_PROMPT_ADDED_EVENT:
     case PENDING_PROMPT_STARTED_EVENT:
     case PENDING_PROMPT_COMPLETED_EVENT:

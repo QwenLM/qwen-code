@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Managed Agent Platform Fleet Ops</title>
+    <link rel="stylesheet" href="/internal/managed-ops/v1/ui/styles.css" />
+  </head>
+  <body>
+    <div class="ops-shell" id="opsApp">
+      <header class="ops-banner" role="banner">
+        <div class="ops-banner-left">
+          <span class="ops-pill ops-pill-purple">INTERNAL OPS SURFACE</span>
+          <h1 class="ops-title" id="appTitle">平台集群运维台 · Fleet Ops</h1>
+        </div>
+        <div class="ops-banner-right">
+          <span class="ops-meta" id="capturedAtLabel">--</span>
+          <button type="button" class="ops-btn" id="authToggleBtn">
+            凭据配置
+          </button>
+          <button
+            type="button"
+            class="ops-btn"
+            id="autoRefreshBtn"
+            aria-pressed="true"
+          >
+            自动刷新 20s
+          </button>
+          <button type="button" class="ops-btn ops-btn-primary" id="refreshBtn">
+            立即刷新
+          </button>
+          <button type="button" class="ops-btn" id="langToggleBtn">EN</button>
+          <button type="button" class="ops-btn" id="themeToggleBtn">
+            浅色
+          </button>
+        </div>
+      </header>
+
+      <section
+        class="ops-card ops-auth-panel"
+        id="authPanel"
+        hidden
+        aria-label="Operator credentials"
+      >
+        <div class="ops-card-head">
+          <span class="ops-card-title" id="authPanelTitle"
+            >运维凭据（仅存当前页面内存，绝不写入本地存储）</span
+          >
+          <span class="ops-note" id="authPanelHint"
+            >若内网代理已自动注入 Authorization 请求头，此处可留空。</span
+          >
+        </div>
+        <div class="ops-auth-grid">
+          <label class="ops-field">
+            <span id="tokenLabel">Operator Bearer Token</span>
+            <input
+              type="password"
+              id="tokenInput"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Bearer token (optional behind auth proxy)"
+            />
+          </label>
+          <label class="ops-field">
+            <span id="operatorIdLabel">Operator ID (X-Qwen-Operator-Id)</span>
+            <input
+              type="text"
+              id="operatorIdInput"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="e.g. sre-oncall"
+            />
+          </label>
+          <div class="ops-auth-actions">
+            <button
+              type="button"
+              class="ops-btn ops-btn-primary"
+              id="applyAuthBtn"
+            >
+              应用并刷新
+            </button>
+            <button type="button" class="ops-btn" id="clearAuthBtn">
+              清空内存凭据
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <div class="ops-error-banner" id="errorBanner" role="alert" hidden></div>
+
+      <nav
+        class="ops-tabs"
+        role="tablist"
+        aria-label="Ops Domains"
+        id="opsTabs"
+      >
+        <button
+          type="button"
+          class="ops-tab active"
+          role="tab"
+          aria-selected="true"
+          data-tab="cluster"
+          id="tabCluster"
+        >
+          集群总览
+        </button>
+        <button
+          type="button"
+          class="ops-tab"
+          role="tab"
+          aria-selected="false"
+          data-tab="harness"
+          id="tabHarness"
+        >
+          Harness 池
+        </button>
+        <button
+          type="button"
+          class="ops-tab"
+          role="tab"
+          aria-selected="false"
+          data-tab="recovery"
+          id="tabRecovery"
+        >
+          恢复收件箱
+        </button>
+        <button
+          type="button"
+          class="ops-tab"
+          role="tab"
+          aria-selected="false"
+          data-tab="tenants"
+          id="tabTenants"
+        >
+          Noisy Neighbor Top-N
+        </button>
+        <button
+          type="button"
+          class="ops-tab"
+          role="tab"
+          aria-selected="false"
+          data-tab="queues"
+          id="tabQueues"
+        >
+          队列与审计日志
+        </button>
+      </nav>
+
+      <main class="ops-main" id="opsMain" aria-live="polite"></main>
+    </div>
+
+    <div class="ops-toast" id="opsToast" role="status" aria-live="polite"></div>
+    <script src="/internal/managed-ops/v1/ui/app.js" defer></script>
+  </body>
+</html>

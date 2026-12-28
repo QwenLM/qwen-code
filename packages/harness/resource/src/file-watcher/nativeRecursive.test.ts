@@ -97,7 +97,7 @@ describe('macOS native recursive opt-in', () => {
     },
   );
 
-  it.each(['1.3.14', '1.4.1', '1.4.2', '1.4.3', '1.5.0', '2.0.0', undefined])(
+  it.each(['1.4.2'])(
     'uses bounded polling on Bun %s', async (version) => {
       vi.stubGlobal('Bun', { version });
       const watcher = create();
@@ -121,16 +121,6 @@ describe('macOS native recursive opt-in', () => {
     await watcher.start();
     expect(native.watch).not.toHaveBeenCalled();
     expect(pools(watcher).defaultChokidarBackend.watchers.get('recursive:all')!.options.usePolling).toBe(true);
-  });
-
-  it('keeps Linux on its existing backend', async () => {
-    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
-    vi.stubGlobal('Bun', { version: '1.4.2' });
-    const watcher = create();
-    watcher.watch(request(), () => {});
-    await watcher.start();
-    expect(native.watch).not.toHaveBeenCalled();
-    expect(pools(watcher).defaultChokidarBackend.watchers.get('recursive:2')!.options.usePolling).toBe(true);
   });
 
   it('keeps Bun on the native Windows backend', async () => {

@@ -11,11 +11,15 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
 final class ManagedReceipts {
+    private static final int SESSION_BATCH = 500;
     record Receipt(String tenantId, String scopeId, String idempotencyKey,
             String requestDigest, String sessionId, String turnId, String state,
             String sessionStatusBefore, byte[] actorKey, Boolean workspaceBound, long createdAt,
@@ -306,12 +310,30 @@ final class ManagedReceipts {
 
     static Set<String> externalPackageChildAdmissions(
             JdbcTemplate jdbc, String tenant, String firstSession, String secondSession) {
-        return Set.copyOf(jdbc.queryForList(
-                "SELECT DISTINCT session_id FROM ma_request_receipt"
-                        + " WHERE namespace='SESSION_CREATE_ACTOR' AND tenant_id=? AND session_id IN (?, ?)"
-                        + " AND state='COMPLETED' AND operation=?",
-                String.class, tenant, firstSession, secondSession,
-                SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION));
+        return externalPackageChildAdmissions(jdbc, tenant, List.of(firstSession, secondSession));
+    }
+
+    static Set<String> externalPackageChildAdmissions(
+            JdbcTemplate jdbc, String tenant, Collection<String> sessions) {
+        if (sessions.isEmpty()) {
+            return Set.of();
+        }
+        List<String> unique = sessions.stream().distinct().toList();
+        Set<String> admitted = new HashSet<>();
+        for (int from = 0; from < unique.size(); from += SESSION_BATCH) {
+            List<String> batch = unique.subList(from, Math.min(unique.size(), from + SESSION_BATCH));
+            List<Object> arguments = new ArrayList<>(batch.size() + 2);
+            arguments.add(tenant);
+            arguments.addAll(batch);
+            arguments.add(SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION);
+            admitted.addAll(jdbc.queryForList(
+                    "SELECT DISTINCT session_id FROM ma_request_receipt"
+                            + " WHERE namespace='SESSION_CREATE_ACTOR' AND tenant_id=? AND session_id IN ("
+                            + AgentStoreRows.placeholders(batch.size())
+                            + ") AND state='COMPLETED' AND operation=?",
+                    String.class, arguments.toArray()));
+        }
+        return Set.copyOf(admitted);
     }
 
     static void insertCreation(

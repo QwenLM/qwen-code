@@ -4,6 +4,8 @@ import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
 import { formatArtifactSize } from '../artifacts/artifactUtils';
 import { ToolCallDetail } from '../artifacts/tool-call-detail';
+import { DataResultCard } from '../messages/DataResultCard';
+import { parseDataResult } from '../messages/data-result';
 import { sanitizeControlChars } from '../messages/toolFormatting';
 import { Button } from '../ui/button';
 import {
@@ -15,10 +17,11 @@ import {
 } from '../ui/dialog';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { ManagedToolResultSummary } from './ManagedToolResultSummary';
+import { approvedDataPreview } from './managed-data-result';
 import type {
   ManagedArtifact,
   ManagedArtifactResponse,
-  ManagedToolResult,
+  ManagedToolResultResponse,
   ManagedToolResultReader,
 } from './managed-tool-result-types';
 
@@ -86,7 +89,8 @@ export function ManagedToolResultContent({
   onClose?: () => void;
 }) {
   const { t } = useI18n();
-  const [result, setResult] = useState<ManagedToolResult>();
+  const [response, setResponse] = useState<ManagedToolResultResponse>();
+  const result = response?.result;
   const [artifacts, setArtifacts] = useState<ManagedArtifact[]>([]);
   const [selectedId, setSelectedId] = useState<string>();
   const [nextCursor, setNextCursor] = useState<string>();
@@ -94,29 +98,37 @@ export function ManagedToolResultContent({
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>();
-  const [owner, setOwner] = useState({ reader, sessionId, itemId });
+  const [owner, setOwner] = useState({
+    reader,
+    sessionId,
+    clientId,
+    itemId,
+    revision,
+  });
   const ownsContent =
     owner.reader === reader &&
     owner.sessionId === sessionId &&
+    owner.clientId === clientId &&
+    owner.revision === revision &&
     owner.itemId === itemId;
 
   useEffect(() => {
     const abort = new AbortController();
     const options = { clientId, signal: abort.signal };
-    setOwner({ reader, sessionId, itemId });
+    setOwner({ reader, sessionId, clientId, itemId, revision });
     setLoading(true);
     setError(undefined);
-    setResult(undefined);
+    setResponse(undefined);
     setArtifacts([]);
     setSelectedId(undefined);
     setNextCursor(undefined);
     void (async () => {
       if (itemId) {
-        const response = await reader.getResult(sessionId, itemId, options);
+        const detail = await reader.getResult(sessionId, itemId, options);
         if (abort.signal.aborted) return;
-        setResult(response.result);
-        setArtifacts(response.result.artifacts);
-        setSelectedId(response.result.artifacts[0]?.id);
+        setResponse(detail);
+        setArtifacts(detail.result.artifacts);
+        setSelectedId(detail.result.artifacts[0]?.id);
       } else {
         const page = await reader.listArtifacts(sessionId, {
           ...options,
@@ -239,6 +251,11 @@ export function ManagedToolResultContent({
           artifact={selected}
           reader={reader}
           clientId={clientId}
+          approvedPreview={
+            clientId
+              ? approvedDataPreview(response, selected, sessionId, itemId)
+              : undefined
+          }
         />
       )}
     </>
@@ -254,10 +271,12 @@ export function ManagedArtifactContent({
   artifact,
   reader,
   clientId,
+  approvedPreview,
 }: {
   artifact: ManagedArtifact;
   reader: ManagedToolResultReader;
   clientId: string;
+  approvedPreview?: string;
 }) {
   const { t } = useI18n();
   const [metadata, setMetadata] = useState<ManagedArtifactResponse>();
@@ -430,6 +449,31 @@ export function ManagedArtifactContent({
       }),
     );
   }, [page, offset, artifact.byte_length]);
+  const dataResult = useMemo(() => {
+    const current = metadata?.artifact;
+    if (
+      !approvedPreview ||
+      !page ||
+      offset !== 0 ||
+      metadata?.access.can_read_content !== true ||
+      current?.availability !== 'available' ||
+      current.id !== artifact.id ||
+      current.session_id !== artifact.session_id ||
+      current.result_id !== artifact.result_id ||
+      current.stream_role !== 'stdout' ||
+      current.byte_length !== artifact.byte_length ||
+      page.bytes.byteLength !== artifact.byte_length
+    )
+      return undefined;
+    // Projection sanitization can remove bytes without marking a preview clipped.
+    const bytes = new TextEncoder().encode(approvedPreview);
+    if (
+      bytes.length !== page.bytes.length ||
+      !bytes.every((byte, i) => byte === page.bytes[i])
+    )
+      return undefined;
+    return parseDataResult(approvedPreview);
+  }, [approvedPreview, artifact, metadata, offset, page]);
   const copyPage = async () => {
     // Per-invocation token: a newer copy on the same page must invalidate an
     // older in-flight attempt, so its late rejection cannot paint over the
@@ -465,14 +509,18 @@ export function ManagedArtifactContent({
               total: artifact.byte_length,
             })}
           </p>
-          <pre
-            className="max-h-[45vh] overflow-auto whitespace-pre-wrap break-all rounded border p-3"
-            data-managed-output-bytes={page.bytes.byteLength}
-          >
-            {artifact.byte_length === 0
-              ? t('managed.result.emptyStream')
-              : text}
-          </pre>
+          {dataResult && approvedPreview ? (
+            <DataResultCard result={dataResult} original={approvedPreview} />
+          ) : (
+            <pre
+              className="max-h-[45vh] overflow-auto whitespace-pre-wrap break-all rounded border p-3"
+              data-managed-output-bytes={page.bytes.byteLength}
+            >
+              {artifact.byte_length === 0
+                ? t('managed.result.emptyStream')
+                : text}
+            </pre>
+          )}
         </>
       )}
       {canRead && (

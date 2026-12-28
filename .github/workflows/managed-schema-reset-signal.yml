@@ -1,0 +1,56 @@
+name: 'Managed Schema Reset Signal'
+
+# Re-evaluates the required `Lint & Static` managed-schema immutability gate on
+# the same head SHA whenever a maintainer adds or removes the
+# `breaking-managed-schema-reset` label, without adding `labeled`/`unlabeled`
+# triggers to `ci.yml` (which would cancel in-flight CI runs or overwrite
+# required checks with `skipped` on unrelated labels).
+#
+# Fork `pull_request` runs hold a read-only token, so this workflow only
+# records the PR number and label action in its run-name with zero permissions
+# and no checkout; `managed-schema-reset-recheck.yml` picks it up via
+# `workflow_run` on the default branch with `actions: write`.
+
+# Deliberately omits `paths:` so large PRs (>300 changed files, where GitHub's
+# path filter stops evaluating) cannot bypass revocation of
+# `breaking-managed-schema-reset`. Unrelated labels skip at job `if:` with zero
+# runner allocation, and `scripts/recheck-managed-schema-reset.js` filters by
+# changed files (failing closed on API truncation).
+on:
+  pull_request:
+    branches:
+      - 'main'
+      - 'release/**'
+      - 'omni-experiment'
+    types:
+      - 'labeled'
+      - 'unlabeled'
+
+run-name: 'managed-schema-reset: PR #${{ github.event.pull_request.number }} (${{ github.event.action }})'
+
+permissions: {}
+
+defaults:
+  run:
+    shell: 'bash'
+
+concurrency:
+  group: >-
+    ${{ github.event.label.name == 'breaking-managed-schema-reset' && format('managed-schema-reset-signal-pr-{0}', github.event.pull_request.number) || format('managed-schema-reset-signal-ignore-{0}', github.run_id) }}
+  cancel-in-progress: true
+
+jobs:
+  signal:
+    name: 'Signal managed-schema reset label change'
+    if: >-
+      ${{ github.repository == 'QwenLM/qwen-code'
+      && github.event.pull_request.state == 'open'
+      && github.event.label.name == 'breaking-managed-schema-reset' }}
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 5
+    steps:
+      - name: 'Record label change'
+        env:
+          PR_NUMBER: '${{ github.event.pull_request.number }}'
+          ACTION: '${{ github.event.action }}'
+        run: 'echo "Signaled breaking-managed-schema-reset ${ACTION} on PR #${PR_NUMBER}"'

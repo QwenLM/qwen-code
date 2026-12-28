@@ -5,7 +5,6 @@
  */
 
 import { Box, Text, useIsScreenReaderEnabled } from 'ink';
-import { getDialogSurfaceColor } from '../utils/theme-background.js';
 import { IdeIntegrationNudge } from '../IdeIntegrationNudge.js';
 import { CommandFormatMigrationNudge } from '../CommandFormatMigrationNudge.js';
 import { FolderTrustDialog } from './FolderTrustDialog.js';
@@ -31,6 +30,7 @@ import { ArenaSelectDialog } from './arena/ArenaSelectDialog.js';
 import { ArenaStopDialog } from './arena/ArenaStopDialog.js';
 import { ArenaStatusDialog } from './arena/ArenaStatusDialog.js';
 import { ApprovalModeDialog } from './ApprovalModeDialog.js';
+import { getEffortDisplay } from '../commands/effort-utils.js';
 import { EffortDialog } from './EffortDialog.js';
 import { OutputStyleDialog } from './OutputStyleDialog.js';
 import { theme } from '../semantic-colors.js';
@@ -54,6 +54,7 @@ import { HooksManagementDialog } from './hooks/HooksManagementDialog.js';
 import { StatsDialog } from './StatsDialog.js';
 import { SessionPicker } from './SessionPicker.js';
 import { RewindSelector } from './RewindSelector.js';
+import { ArtifactsDialog } from './ArtifactsDialog.js';
 import { DiffDialog } from './DiffDialog.js';
 import { MemoryDialog } from './MemoryDialog.js';
 import { SkillReviewDialog } from './SkillReviewDialog.js';
@@ -65,9 +66,8 @@ import { getDialogMaxHeight } from '../utils/layoutUtils.js';
 import { STATUS_LINE_COMPOSER_ROWS } from '../status-line-model.js';
 import { isStatusLineDialogActive } from '../status-line-dialog-active.js';
 import {
-  getReasoningEffortsForConfig,
+  getConfiguredModelReasoning,
   getThinkingStrengthForConfig,
-  getReasoningEffortForDisplay,
 } from '../../acp-integration/model-configuration.js';
 
 interface DialogManagerProps {
@@ -306,6 +306,7 @@ export const DialogManager = ({
         isVisionModelMode={uiState.isVisionModelMode}
         isCompactionModelMode={uiState.isCompactionModelMode}
         isImageModelMode={uiState.isImageModelMode}
+        isVideoModelMode={uiState.isVideoModelMode}
         persistScope={uiState.modelDialogPersistScope}
         availableTerminalHeight={listDialogHeight}
       />
@@ -392,8 +393,8 @@ export const DialogManager = ({
     return (
       <Box flexDirection="column">
         <EffortDialog
-          currentEffort={getReasoningEffortForDisplay(config)}
-          efforts={getReasoningEffortsForConfig(config)}
+          {...getEffortDisplay(config)}
+          reasoning={getConfiguredModelReasoning(config)}
           thinkingStrength={getThinkingStrengthForConfig(config)}
           onSelect={uiActions.handleEffortSelect}
         />
@@ -511,7 +512,7 @@ export const DialogManager = ({
     return (
       <Box
         flexDirection="column"
-        backgroundColor={screenReader ? undefined : getDialogSurfaceColor()}
+        backgroundColor={screenReader ? undefined : theme.background.surface}
       >
         <PermissionsDialog
           onExit={uiActions.closePermissionsDialog}
@@ -615,6 +616,17 @@ export const DialogManager = ({
         onCancel={uiActions.closeRewindSelector}
         fileCheckpointingEnabled={config.getFileCheckpointingEnabled()}
         fileHistoryService={config.getFileHistoryService()}
+      />
+    );
+  }
+
+  if (uiState.isArtifactsDialogOpen) {
+    return (
+      <ArtifactsDialog
+        config={config}
+        width={mainAreaWidth}
+        height={listDialogHeight}
+        onClose={uiActions.closeArtifactsDialog}
       />
     );
   }

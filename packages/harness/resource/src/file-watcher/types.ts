@@ -5,6 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { FileWatcherDiagnostics } from './watchDiagnostics.js';
+
 /** Deletion is `unlink`; native signal mode coalesces all operations into `change`. */
 export type FileChangeOperation = 'add' | 'change' | 'unlink';
 
@@ -82,4 +84,5 @@ export interface FileWatcher {
   watch(request: WatchRequest, listener: FileChangeListener): () => void;
   start(): Promise<void>;
   stop(): Promise<void>;
+  getDiagnostics?(): FileWatcherDiagnostics;
 }

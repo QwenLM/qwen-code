@@ -13,7 +13,7 @@ import {
   formatAutofixPrToolView,
 } from './autofix-pr-tool-messages';
 
-const LANGUAGES = ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const;
+const LANGUAGES = ['en', 'zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const;
 type Language = (typeof LANGUAGES)[number];
 type Result = NonNullable<AutofixPrToolView['result']>;
 type RoundAction = Extract<Result, { kind: 'round-action' }>;

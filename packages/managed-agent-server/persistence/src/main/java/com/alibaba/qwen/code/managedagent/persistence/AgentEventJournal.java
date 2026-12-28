@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.event.CommittedEventPublisher;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity.Identity;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
@@ -72,7 +73,10 @@ final class AgentEventJournal {
 
     List<EventRecord> findEvents(String tenantId, String sessionId,
             long afterSequence, int limit) {
-        storeRows.requireSession(tenantId, sessionId);
+        long lastSequence = requirePublicSessionStreamLastSequence(tenantId, sessionId);
+        if (afterSequence >= lastSequence) {
+            return List.of();
+        }
         return jdbc.query(
                 "SELECT " + ManagedSchemaProjection.PUBLIC_EVENT.columns() + " FROM ma_public_event WHERE stream_kind = 'SESSION' AND stream_id = ''"
                     + " AND tenant_id = ? AND session_id = ? AND sequence_id > ? ORDER BY"
@@ -82,6 +86,29 @@ final class AgentEventJournal {
                 sessionId,
                 afterSequence,
                 limit);
+    }
+
+    private long requirePublicSessionStreamLastSequence(String tenantId, String sessionId) {
+        List<Long> rows = jdbc.query(
+                "SELECT es.last_sequence, es.replay_floor_sequence FROM ma_session s"
+                        + " LEFT JOIN ma_event_stream es ON es.tenant_id = s.tenant_id"
+                        + " AND es.session_id = s.session_id AND es.stream_kind = 'SESSION'"
+                        + " AND es.stream_id = ''"
+                        + " WHERE s.session_kind = 'PUBLIC' AND s.tenant_id = ? AND s.session_id = ?",
+                (result, row) -> {
+                    if (result.getObject("last_sequence") == null
+                            || result.getObject("replay_floor_sequence") == null) {
+                        throw new IllegalStateException("Session stream is unavailable.");
+                    }
+                    return result.getLong("last_sequence");
+                },
+                tenantId,
+                sessionId);
+        if (rows.isEmpty()) {
+            throw new ManagedAgentException(404, "session_not_found",
+                    "The Session was not found.");
+        }
+        return rows.getFirst();
     }
 
     /** Bounds one tail read's parameter list; larger requests are split. */

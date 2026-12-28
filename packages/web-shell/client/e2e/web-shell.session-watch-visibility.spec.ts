@@ -1,3 +1,4 @@
+import { openPrDetailsByHover } from './utils/prDetailsHover';
 import { expect, type Locator, test } from '@playwright/test';
 import {
   createWebShellDaemonScenario,
@@ -194,7 +195,7 @@ for (const mobile of [false, true]) {
       );
       await expect(summary.locator(`${marker} svg`)).toBeVisible();
       await expect(summary).toHaveAccessibleName(/Human 2/);
-      await expect(summary).toHaveAccessibleName(/CI/i);
+      await expect(summary).toHaveAccessibleName(/Checks failing/i);
       if (mobile) await expectCompactWatch(summary);
       for (const target of [
         summary,
@@ -241,16 +242,31 @@ for (const mobile of [false, true]) {
       ).toHaveText('2');
       if (mobile) {
         await badge.tap();
+        const sheet = page.locator('[data-web-shell-session-action-sheet]');
+        await expect(sheet).toContainText(/Watching/i);
+        // Escape only reaches the drawer after the sheet has closed and handed
+        // focus back to its trigger; while focus is still inside the closing
+        // sheet the drawer keeps the key.
+        await expect
+          .poll(() =>
+            sheet.evaluate((el) => el.contains(document.activeElement)),
+          )
+          .toBe(true);
+        await page.keyboard.press('Escape');
+        await expect(sheet).toHaveCount(0);
+        await page.keyboard.press('Escape');
         await expect(
-          page.locator('[data-web-shell-session-action-sheet]'),
-        ).toContainText(/Watching/i);
-        await page.keyboard.press('Escape');
-        await page.keyboard.press('Escape');
+          page.getByRole('dialog', { name: 'Workspace sidebar' }),
+        ).toHaveCount(0);
       } else {
         await badge.hover();
         await expect(page.getByRole('tooltip')).toContainText('Watching');
       }
-      await summary.click();
+      if (mobile) {
+        await summary.click();
+      } else {
+        await openPrDetailsByHover(page, summary);
+      }
       await expect(summary).toHaveAttribute('aria-expanded', 'true');
     });
   });
@@ -328,7 +344,7 @@ test.describe('narrow touch sidebar watch action sheet', () => {
   ];
 
   for (const variant of variants) {
-    test(`reveals ${variant.status} status after tapping the compact badge @smoke`, async ({
+    test(`reveals ${variant.status} status after tapping the compact badge`, async ({
       page,
       baseURL,
     }) => {
@@ -477,7 +493,7 @@ test.describe('narrow touch multi-state and locale fit', () => {
       failRefresh: true,
     },
   ]) {
-    test(`keeps ${variant.name} compact header readable without overflow @smoke`, async ({
+    test(`keeps ${variant.name} compact header readable without overflow`, async ({
       page,
       baseURL,
     }) => {

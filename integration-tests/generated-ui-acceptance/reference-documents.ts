@@ -145,14 +145,15 @@ render();
 export const activityFormDocument: GeneratedUiDocument = {
   title: 'Team activity planner',
   summary:
-    'Choose an activity, date, number of participants and budget. Nothing is booked; use the continue action to send the current values back to the conversation.',
+    'Choose an activity, date, number of participants and budget. Nothing is booked; the button sends the current values to the conversation.',
   html:
     '<label for="activity">Activity</label><select id="activity"><option value="hiking">Hiking</option><option value="bowling">Bowling</option><option value="escape-room">Escape room</option></select>' +
     '<label for="date">Date (YYYY-MM-DD)</label><input id="date" type="text" value="2026-11-20" maxlength="10">' +
     '<label for="participants">Participants</label><input id="participants" type="number" min="1" max="50" value="8">' +
     '<label for="budget">Budget per person (CNY)</label><input id="budget" type="number" min="0" value="150">' +
     '<label for="notes">Notes</label><textarea id="notes" maxlength="200"></textarea>' +
-    '<p>Estimated total: <output id="estimate"></output></p>',
+    '<p>Estimated total: <output id="estimate"></output></p>' +
+    '<button id="submit">Send the plan</button>',
   css: '',
   javascript: `
 function render(){
@@ -160,6 +161,9 @@ function render(){
   ui.text('estimate', Number.isFinite(people*budget)?'CNY '+(people*budget).toFixed(2):'—');
 }
 ['activity','date','participants','budget','notes'].forEach(function(id){ui.on(id,'input',render);ui.on(id,'change',render);});
+ui.on('submit','click',function(){
+  ui.send(['activity','date','participants','budget','notes'].map(function(id){return id+': '+ui.input(id).value;}).join('\\n'));
+});
 render();
 `,
 };

@@ -29,6 +29,7 @@ function makeTree(files) {
   temporaryDirectories.push(root);
   const all = {
     'packages/cli/package.json': JSON.stringify({ name: '@qwen-code/cli-x' }),
+    'packages/serve/package.json': '{}',
     ...files,
   };
   for (const [path, content] of Object.entries(all)) {
@@ -47,22 +48,22 @@ const sitesOf = (crossings) =>
   );
 
 describe('collectCrossings', () => {
-  it('collects every kind of reference from serve into the rest of the CLI', () => {
+  it('collects every kind of reference from serve into the CLI', () => {
     const root = makeTree({
       'packages/cli/src/config/config.ts': '',
       'packages/cli/src/utils/a.ts': '',
       'packages/cli/src/utils/b.tsx': '',
       'packages/cli/src/utils/dir/index.ts': '',
-      'packages/cli/src/serve/x.ts': [
-        "import { loadCliConfig } from '../config/config.js';",
-        "import type { A } from '../utils/a.js';",
-        "export { B } from '../utils/b.js';",
-        "const dir = await import('../utils/dir');",
-        "type T = import('../utils/a.js').A;",
+      'packages/serve/src/x.ts': [
+        "import { loadCliConfig } from '../../cli/src/config/config.js';",
+        "import type { A } from '../../cli/src/utils/a.js';",
+        "export { B } from '../../cli/src/utils/b.js';",
+        "const dir = await import('../../cli/src/utils/dir');",
+        "type T = import('../../cli/src/utils/a.js').A;",
       ].join('\n'),
-      'packages/cli/src/serve/nested/x.test.ts': [
-        "vi.mock('../../config/config.js');",
-        "const actual = await vi.importActual('../../utils/a.js');",
+      'packages/serve/src/nested/x.test.ts': [
+        "vi.mock('../../../cli/src/config/config.js');",
+        "const actual = await vi.importActual('../../../cli/src/utils/a.js');",
         "import { cli } from '@qwen-code/cli-x/export';",
       ].join('\n'),
     });
@@ -73,22 +74,20 @@ describe('collectCrossings', () => {
     expect(scanned).toBe(2);
     expect(sitesOf(crossings)).toEqual({
       'packages/cli/src/config/config.ts': [
-        'packages/cli/src/serve/nested/x.test.ts:1 vi.mock',
-        'packages/cli/src/serve/x.ts:1 import',
+        'packages/serve/src/nested/x.test.ts:1 vi.mock',
+        'packages/serve/src/x.ts:1 import',
       ],
       'packages/cli/src/utils/a.ts': [
-        'packages/cli/src/serve/nested/x.test.ts:2 vi.importActual',
-        'packages/cli/src/serve/x.ts:2 import',
-        'packages/cli/src/serve/x.ts:5 import-type',
+        'packages/serve/src/nested/x.test.ts:2 vi.importActual',
+        'packages/serve/src/x.ts:2 import',
+        'packages/serve/src/x.ts:5 import-type',
       ],
-      'packages/cli/src/utils/b.tsx': [
-        'packages/cli/src/serve/x.ts:3 export-from',
-      ],
+      'packages/cli/src/utils/b.tsx': ['packages/serve/src/x.ts:3 export-from'],
       'packages/cli/src/utils/dir/index.ts': [
-        'packages/cli/src/serve/x.ts:4 dynamic-import',
+        'packages/serve/src/x.ts:4 dynamic-import',
       ],
       '@qwen-code/cli-x/export': [
-        'packages/cli/src/serve/nested/x.test.ts:3 import',
+        'packages/serve/src/nested/x.test.ts:3 import',
       ],
     });
   });
@@ -96,10 +95,10 @@ describe('collectCrossings', () => {
   it('ignores imports within serve, into other packages and of other packages', () => {
     const root = makeTree({
       'packages/core/src/z.ts': '',
-      'packages/cli/src/serve/y.ts': '',
-      'packages/cli/src/serve/x.ts': [
+      'packages/serve/src/y.ts': '',
+      'packages/serve/src/x.ts': [
         "import { y } from './y.js';",
-        "import { z } from '../../../core/src/z.js';",
+        "import { z } from '../../core/src/z.js';",
         "import { Config } from '@qwen-code/qwen-code-core';",
         "import yargs from 'yargs';",
       ].join('\n'),
@@ -113,7 +112,8 @@ describe('collectCrossings', () => {
 
   it('keeps a specifier that resolves to no file, as written', () => {
     const root = makeTree({
-      'packages/cli/src/serve/x.ts': "import { gone } from '../gone.js';",
+      'packages/serve/src/x.ts':
+        "import { gone } from '../../cli/src/gone.js';",
     });
 
     expect([...collectCrossings(root).crossings.keys()]).toEqual([
@@ -121,27 +121,20 @@ describe('collectCrossings', () => {
     ]);
   });
 
-  it('scans packages/serve once it exists, where any import of the CLI crosses', () => {
+  it('does not scan the install and build output of the serve package', () => {
     const root = makeTree({
-      'packages/cli/src/serve/x.ts': '',
       'packages/cli/src/utils/a.ts': '',
-      'packages/serve/src/y.ts': [
-        "import { a } from '../../cli/src/utils/a.js';",
-        "import { x } from '../../cli/src/serve/x.js';",
-      ].join('\n'),
       'packages/serve/node_modules/dep/index.js':
         "import { a } from '../../../cli/src/utils/a.js';",
       'packages/serve/dist/y.js':
         "import { a } from '../../cli/src/utils/a.js';",
     });
 
-    const { crossings, errors } = collectCrossings(root);
+    const { crossings, scanned, errors } = collectCrossings(root);
 
     expect(errors).toEqual([]);
-    expect(sitesOf(crossings)).toEqual({
-      'packages/cli/src/utils/a.ts': ['packages/serve/src/y.ts:1 import'],
-      'packages/cli/src/serve/x.ts': ['packages/serve/src/y.ts:2 import'],
-    });
+    expect(scanned).toBe(0);
+    expect(crossings.size).toBe(0);
   });
 
   it('fails on a build directory inside the scanned sources', () => {
@@ -156,12 +149,26 @@ describe('collectCrossings', () => {
     ]);
   });
 
-  it('fails when the serve directory is missing', () => {
-    const root = makeTree({});
+  it('fails on a source file in the directory the daemon left', () => {
+    const root = makeTree({
+      // Imports nothing from the CLI, so nothing else here would notice it.
+      'packages/cli/src/serve/routes/late.ts':
+        "import { a } from '@qwen-code/serve/a.js';",
+      'packages/cli/src/serve/junit.xml': '',
+    });
 
-    expect(collectCrossings(root).errors).toEqual([
-      'packages/cli/src/serve not found',
-    ]);
+    const { errors } = collectCrossings(root);
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('packages/cli/src/serve/routes/late.ts');
+    expect(errors[0]).toContain('scripts/codemod/move-serve.mjs');
+  });
+
+  it('fails when the serve package is missing', () => {
+    const root = makeTree({});
+    rmSync(join(root, 'packages/serve'), { recursive: true });
+
+    expect(collectCrossings(root).errors).toEqual(['packages/serve not found']);
   });
 });
 
@@ -386,7 +393,8 @@ describe('runCheck', () => {
     makeTree({
       'packages/cli/src/utils/a.ts': '',
       'packages/cli/src/utils/b.ts': '',
-      'packages/cli/src/serve/x.ts': "import { a } from '../utils/a.js';",
+      'packages/serve/src/x.ts':
+        "import { a } from '../../cli/src/utils/a.js';",
       'scripts/serve-boundary-allowlist.json': JSON.stringify({ modules }),
     });
   const run = (root) => {
@@ -415,7 +423,7 @@ describe('runCheck', () => {
 
     expect(code).toBe(1);
     expect(output).toContain('packages/cli/src/utils/a.ts\n');
-    expect(output).toContain('packages/cli/src/serve/x.ts:1  import');
+    expect(output).toContain('packages/serve/src/x.ts:1  import');
   });
 
   it('fails on a stale entry and says to delete it', () => {
@@ -431,7 +439,8 @@ describe('runCheck', () => {
   it('fails when the allowlist has no module list', () => {
     const root = makeTree({
       'packages/cli/src/utils/a.ts': '',
-      'packages/cli/src/serve/x.ts': "import { a } from '../utils/a.js';",
+      'packages/serve/src/x.ts':
+        "import { a } from '../../cli/src/utils/a.js';",
       'scripts/serve-boundary-allowlist.json': '{}',
     });
 
@@ -442,7 +451,7 @@ describe('runCheck', () => {
   });
 
   it('fails when the allowlist cannot be read', () => {
-    const root = makeTree({ 'packages/cli/src/serve/x.ts': '' });
+    const root = makeTree({ 'packages/serve/src/x.ts': '' });
 
     const { code, output } = run(root);
 
@@ -454,7 +463,6 @@ describe('runCheck', () => {
 
   const movedTree = (oldContent, test) =>
     makeTree({
-      'packages/cli/src/serve/x.ts': '',
       'packages/serve/src/support/runtime/a.ts': '',
       'packages/cli/src/runtime/a.ts': oldContent,
       'packages/cli/src/runtime/a.test.ts': test,

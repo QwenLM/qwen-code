@@ -11,6 +11,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, forwardRef, useContext, useImperativeHandle } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { DAEMON_APPROVAL_MODES } from '../test/sidebarHarness';
+import {
+  mockComposerPointerDevice,
+  restoreComposerPointerDevice,
+} from '../test/composerHarness';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './composer/daemon-composer-integrations';
 import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
 import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
@@ -25,7 +29,10 @@ import {
 import type { ContextUsageControls } from '../hooks/useContextUsageControls';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
 import { formatDateTime } from '../utils/formatDateTime';
-import { useDaemonFollowupSuggestion as useRealFollowup } from '../daemon/useDaemonFollowupSuggestion.js';
+import {
+  SUGGESTION_DELAY_MS,
+  useDaemonFollowupSuggestion as useRealFollowup,
+} from '../daemon/useDaemonFollowupSuggestion.js';
 import type { DaemonPromptSettledEvent } from '../daemon/session/types.js';
 import {
   clearSidechannelFollowupSuggestion,
@@ -764,6 +771,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root?.unmount());
+  vi.useRealTimers();
   clearSidechannelFollowupSuggestion();
   container?.remove();
   root = null;
@@ -1723,6 +1731,35 @@ describe('ChatPane', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it('rejects a changed Goal after budget-resume confirmation', async () => {
+    const snapshot = (goalId: string) => ({
+      v: 2,
+      activity: 'idle',
+      goal: {
+        goalId,
+        revision: 2,
+        objective: goalId,
+        status: 'usage_limited',
+        limitKind: 'token_budget',
+      },
+    });
+    const onError = vi.fn();
+    connectionState.goalState = snapshot('goal-a');
+    getGoal.mockResolvedValueOnce({ snapshot: snapshot('goal-b') });
+    render({ onError });
+    const resume = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="goal-status-strip"] button[aria-label="Authorize and resume"]',
+    );
+    act(() => resume!.click());
+    act(() => {
+      document
+        .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-action"]')!
+        .click();
+    });
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
+    expect(controlGoal).not.toHaveBeenCalled();
+  });
+
   it('releases Goal control busy state after a same-session reattach', async () => {
     const current = {
       v: 2 as const,
@@ -1764,22 +1801,51 @@ describe('ChatPane', () => {
     ).toBe(false);
   });
 
-  it('reports an edit failure after the edited Goal disappears', async () => {
-    const current = {
-      v: 2 as const,
-      activity: 'running' as const,
-      goal: {
-        goalId: 'goal-1',
-        revision: 5,
-        objective: 'ship it',
-        status: 'active' as const,
-        evidenceCursor: { recordId: 'record-1' },
-        turnCount: 1,
-        activeTimeMs: 10,
-        createdAt: 1,
-        updatedAt: 1,
-      },
+  const activeGoalSnapshot = {
+    v: 2 as const,
+    activity: 'running' as const,
+    goal: {
+      goalId: 'goal-1',
+      revision: 5,
+      objective: 'ship it',
+      status: 'active' as const,
+      evidenceCursor: { recordId: 'record-1' },
+      turnCount: 1,
+      activeTimeMs: 10,
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  };
+
+  it('hides goal controls when goalReadOnly is true and blocks controlGoal if getGoal returns readOnly', async () => {
+    connectionState = {
+      ...connectionState,
+      goalState: activeGoalSnapshot,
+      goalReadOnly: true,
     };
+    render();
+    expect(
+      container?.querySelector('button[aria-label="Pause goal"]'),
+    ).toBeNull();
+    await act(async () => latestOnSubmit?.('/review staged'));
+    expect(sendPrompt).toHaveBeenCalledTimes(1);
+    connectionState = { ...connectionState, goalReadOnly: false };
+    getGoal.mockResolvedValueOnce({
+      snapshot: activeGoalSnapshot,
+      readOnly: true,
+    });
+    rerender();
+    await act(async () => {
+      container!
+        .querySelector<HTMLButtonElement>('button[aria-label="Pause goal"]')!
+        .click();
+    });
+    expect(getGoal).toHaveBeenCalledTimes(1);
+    expect(controlGoal).not.toHaveBeenCalled();
+  });
+
+  it('reports an edit failure after the edited Goal disappears', async () => {
+    const current = activeGoalSnapshot;
     const pendingGoal = deferred<{
       snapshot: { v: 2; activity: 'idle'; goal: null };
     }>();
@@ -3585,7 +3651,7 @@ describe('ChatPane', () => {
         await latestChatEditorProps.onSelectReasoningEffort('medium');
       });
       expect(setReasoningEffort).toHaveBeenCalledWith('medium', {
-        persistIfUnset: !standalone,
+        persistModelPreference: !standalone,
       });
     },
   );
@@ -3753,25 +3819,23 @@ describe('ChatPane', () => {
     expect(testid('pane-followup')?.textContent).toBe('next idea');
   });
 
+  const chips = () =>
+    Array.from(
+      container!.querySelectorAll<HTMLButtonElement>(
+        '[data-web-shell-followup-chip]',
+      ),
+    );
+  const chipTexts = () => chips().map((chip) => chip.textContent);
+
   it('fills the pane draft once for a live suggestion without sending', async () => {
+    vi.useFakeTimers();
     renderRealFollowup = true;
     renderRealChatEditor = true;
     const sessionId: string = connectionState.sessionId;
     const promptId = 'admitted-turn';
     messagesState = [
-      {
-        id: 'answer',
-        role: 'assistant',
-        content: 'Ready',
-        promptId,
-      },
+      { id: 'answer', role: 'assistant', content: 'Ready', promptId },
     ];
-    const chips = () =>
-      Array.from(
-        container!.querySelectorAll<HTMLButtonElement>(
-          '[data-web-shell-followup-chip]',
-        ),
-      );
     const settlement: DaemonPromptSettledEvent = {
       sessionId,
       promptId,
@@ -3799,13 +3863,19 @@ describe('ChatPane', () => {
         ],
       });
     act(pushRanked);
-    expect(chips().map((chip) => chip.textContent)).toEqual([
+    expect(chipTexts()).toEqual([
       'Show totals',
       'Cafe\u0301   details',
       'Compare costs',
     ]);
+    act(() => void vi.advanceTimersByTime(SUGGESTION_DELAY_MS));
+    expect(chipTexts()).toEqual(['Cafe\u0301   details', 'Compare costs']);
+    expect(latestChatEditorProps.followupState).toMatchObject({
+      suggestion: 'Show totals',
+      isVisible: true,
+    });
     await act(async () => {
-      const chosen = chips()[2];
+      const chosen = chips()[1];
       chosen.click();
       chosen.click();
     });
@@ -3817,14 +3887,18 @@ describe('ChatPane', () => {
     expect(chips()).toHaveLength(0);
   });
 
-  it('syncs follow-up disabled state with ChatEditor onSubmitBlockedChange', () => {
+  function renderFollowups(
+    promptId: string,
+    suggestions = ['Show totals', 'Compare costs'],
+    options?: { readOnly: boolean },
+  ) {
+    vi.useFakeTimers();
     renderRealFollowup = true;
     const sessionId: string = connectionState.sessionId;
-    const promptId = 'blocked-turn';
     messagesState = [
       { id: 'answer', role: 'assistant', content: 'Ready', promptId },
     ];
-    render();
+    render(options);
     act(() =>
       settleFollowup?.({
         sessionId,
@@ -3837,16 +3911,16 @@ describe('ChatPane', () => {
       publishSidechannelFollowupSuggestion({
         sessionId,
         daemonPromptId: promptId,
-        suggestions: ['Show totals', 'Compare costs'],
+        suggestions,
       }),
     );
-    const chips = () =>
-      Array.from(
-        container!.querySelectorAll<HTMLButtonElement>(
-          '[data-web-shell-followup-chip]',
-        ),
-      );
-    expect(chips()).toHaveLength(2);
+    act(() => void vi.advanceTimersByTime(SUGGESTION_DELAY_MS));
+  }
+
+  it('syncs follow-up disabled state with ChatEditor onSubmitBlockedChange', () => {
+    renderFollowups('blocked-turn');
+    expect(chips()).toHaveLength(1);
+    expect(chips()[0]?.textContent).toBe('Compare costs');
     expect(chips().every((chip) => !chip.disabled)).toBe(true);
 
     act(() => latestChatEditorProps.onSubmitBlockedChange?.(true));
@@ -3860,32 +3934,37 @@ describe('ChatPane', () => {
     expect(chips()).toHaveLength(0);
     pendingPermission = null;
     rerender();
-    expect(chips()).toHaveLength(2);
+    expect(chips()).toHaveLength(1);
+    expect(chips()[0]?.textContent).toBe('Compare costs');
+  });
+
+  it('keeps the first follow-up in the list when the draft does not match it', () => {
+    renderFollowups('mismatch-turn', [
+      'Show totals',
+      'Compare costs',
+      'Open diff',
+    ]);
+    expect(chipTexts()).toEqual(['Compare costs', 'Open diff']);
+    act(() => latestChatEditorProps.onInputTextChange('zzz'));
+    expect(chipTexts()).toEqual(['Show totals', 'Compare costs', 'Open diff']);
+    act(() => latestChatEditorProps.onInputTextChange('Show'));
+    expect(chipTexts()).toEqual(['Compare costs', 'Open diff']);
+  });
+
+  it('passes the full multi-option array on touch without a multi ghost', () => {
+    mockComposerPointerDevice(true);
+    try {
+      renderFollowups('touch-turn');
+      expect(chipTexts()).toEqual(['Show totals', 'Compare costs']);
+      expect(latestChatEditorProps.followupState?.isVisible).toBe(false);
+      expect(latestChatEditorProps.followupState?.suggestion).toBe(null);
+    } finally {
+      restoreComposerPointerDevice();
+    }
   });
 
   it('hides follow-up suggestions in readOnly panes', () => {
-    renderRealFollowup = true;
-    const sessionId: string = connectionState.sessionId;
-    const promptId = 'ro-turn';
-    messagesState = [
-      { id: 'answer', role: 'assistant', content: 'Ready', promptId },
-    ];
-    render({ readOnly: true });
-    act(() =>
-      settleFollowup?.({
-        sessionId,
-        promptId,
-        outcome: 'completed',
-        stopReason: 'end_turn',
-      }),
-    );
-    act(() =>
-      publishSidechannelFollowupSuggestion({
-        sessionId,
-        daemonPromptId: promptId,
-        suggestions: ['Show totals', 'Compare costs'],
-      }),
-    );
+    renderFollowups('ro-turn', undefined, { readOnly: true });
     expect(
       container!.querySelector('[data-web-shell-followup-chips]'),
     ).toBeNull();
@@ -4248,6 +4327,36 @@ describe('ChatPane', () => {
       latestToolApprovalProps!.onConfirm('plan-approval', 'restore_previous'),
     );
     expect(submitPermission).toHaveBeenCalledOnce();
+  });
+
+  it('opens a dispatched plan in the active pane workspace', async () => {
+    connectionState.currentMode = 'plan';
+    connectionState.planExecutionMode = 'default';
+    const id = 'execute_in_sub_session';
+    pendingPermission = {
+      id: 'req',
+      toolCallId: 'call',
+      toolName: 'exit_plan_mode',
+      toolKind: 'switch_mode',
+      options: [{ id, kind: 'allow_once' }],
+      content: [],
+    };
+    const open = vi.fn();
+    const props = { isActive: true, onOpenSessionInChat: open };
+    render(props);
+    await act(async () => latestToolApprovalProps!.onConfirm('req', id));
+    expect(open).not.toHaveBeenCalled();
+    pendingPermission = null;
+    const rawOutput = {
+      type: 'plan_summary',
+      planApprovalId: 'req',
+      childSessionId: 'child',
+    };
+    blocksState = [
+      { kind: 'tool', toolCallId: 'call', status: 'completed', rawOutput },
+    ];
+    rerender(props);
+    expect(open).toHaveBeenCalledExactlyOnceWith('child', '/w');
   });
 
   it('holds plan handoff until authoritative mode exit, blocking permission and Plan changes', async () => {
@@ -4785,6 +4894,10 @@ describe('ChatPane continuation errors', () => {
       Object.assign(daemonActions, { continueSession: continueAction });
       try {
         render({ onError });
+        expect(latestChatEditorProps.continueAction).toMatchObject({
+          label: 'Continue execution',
+          pending: false,
+        });
         expect(
           testid('session-recovery-banner')?.querySelector(
             '[aria-label="Switch model and continue"]',
@@ -4795,12 +4908,14 @@ describe('ChatPane continuation errors', () => {
         );
         expect(button).toBeTruthy();
         act(() => {
-          button!.click();
+          latestChatEditorProps.continueAction.onClick();
+          expect(continueRequest).toHaveBeenCalledOnce();
           button!.click();
         });
         rerender({ onError });
         expect(continueRequest).toHaveBeenCalledOnce();
         expect(connectionState.context.recovery.canContinue).toBe(false);
+        expect(latestChatEditorProps.continueAction).toBeUndefined();
         expect(
           testid('session-recovery-banner')?.querySelector('button'),
         ).toBeFalsy();
@@ -4864,6 +4979,28 @@ describe('ChatPane continuation errors', () => {
     expect(
       document.querySelector('[aria-label="Switch model and continue"]'),
     ).toBeNull();
+  });
+
+  it('withholds composer Play for approvals, active prompts and read-only panes', () => {
+    connectionState.context = {
+      v: 1,
+      sessionId: 'sess-1',
+      workspaceCwd: '/w',
+      state: {},
+      recovery: { kind: 'interrupted_prompt', canContinue: true },
+    };
+    render({ onError: vi.fn() });
+    expect(latestChatEditorProps.continueAction).toBeDefined();
+    pendingPermission = { id: 'perm-1', toolName: 'write_file', rawInput: {} };
+    rerender({ onError: vi.fn() });
+    expect(latestChatEditorProps?.continueAction).toBeUndefined();
+    pendingPermission = null;
+    sessionHasActivePromptValue = true;
+    rerender();
+    expect(latestChatEditorProps.continueAction).toBeUndefined();
+    sessionHasActivePromptValue = false;
+    rerender({ readOnly: true, onError: vi.fn() });
+    expect(container!.querySelector('[data-web-shell-composer]')).toBeNull();
   });
 });
 
@@ -6178,6 +6315,8 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
             '/autofix-pr https://github.com/o/r/pull/77 --in-place --watch',
           sessionId: 'pane-sess-1',
           workspaceCwd: '/work/second',
+          failureFallback: 'Could not start /autofix-pr',
+          surfaceFailure: true,
         });
         expect(startInNewSession).not.toHaveBeenCalled();
 

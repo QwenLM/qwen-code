@@ -388,29 +388,7 @@ process.exit(n < 2 ? 1 : 0);
       readFileSync('.github/workflows/release.yml', 'utf8'),
     );
     const publishSteps = releaseYml.jobs.publish.steps;
-    const renderer = releaseYml.jobs.publish_renderer;
-    expect(renderer['runs-on']).toContain('ecs-qwen-release-host');
-    expect(renderer.if).toContain(
-      "vars.ECS_RELEASE_HOST_RUNNER_ENABLED == 'true'",
-    );
-    expect(renderer.if).toContain(
-      "needs.prepare.outputs.is_dry_run == 'false'",
-    );
-    expect(renderer.environment.name).toBe('production-release');
-    // 30 minutes has to cover both the 1800s STS session and the ~26-minute
-    // worst upload path (download, probes, three retries, verification).
-    expect(renderer['timeout-minutes']).toBe(30);
-    expect(renderer.permissions).toEqual({
-      contents: 'read',
-      actions: 'read',
-      'id-token': 'write',
-    });
-    expect(
-      renderer.steps.find((s) => s.name === 'Download export renderer').with[
-        'artifact-ids'
-      ],
-    ).toBe('${{ needs.build_release.outputs.renderer_id }}');
-    expect(releaseYml.jobs.publish.needs).toContain('publish_renderer');
+    expect(releaseYml.jobs.publish_renderer).toBeUndefined();
     expect(releaseYml.jobs.publish['runs-on']).toBe('ubuntu-latest');
     const authIdx = publishSteps.findIndex(
       (step) =>
@@ -427,14 +405,6 @@ process.exit(n < 2 ? 1 : 0);
     );
     expect(authIdx).toBeGreaterThan(-1);
     expect(uploadIdx).toBe(authIdx + 1);
-    expect(renderer.steps.slice(-2)).toEqual([
-      publishSteps[authIdx],
-      publishSteps[uploadIdx],
-    ]);
-    expect(publishSteps[authIdx].if).toContain(
-      "needs.build_release.result == 'skipped'",
-    );
-    expect(publishSteps[npmPublishIdx - 1].run).toContain('--verify-only');
     expect(npmPublishIdx).toBeGreaterThan(uploadIdx);
     expect(ghReleaseIdx).toBeGreaterThan(npmPublishIdx);
     expect(publishSteps[authIdx].if).toContain(
@@ -458,7 +428,7 @@ process.exit(n < 2 ? 1 : 0);
     expect(verifyStep.run).toContain('https://unpkg.com/');
   });
 
-  it('gates each renderer step per job and pins the widened budgets', () => {
+  it('gates the renderer upload step and pins the widened budgets', () => {
     const releaseYml = parse(
       readFileSync('.github/workflows/release.yml', 'utf8'),
     );
@@ -475,81 +445,19 @@ process.exit(n < 2 ? 1 : 0);
         step.name === 'Authenticate to Aliyun via OIDC for export renderer',
     );
     expect(authStep.with['role-session-expiration']).toBe('1800');
-    expect(releaseYml.jobs.build_release.outputs.renderer_id).toBe(
-      '${{ steps.renderer.outputs.artifact-id }}',
-    );
-
-    const stageStep = releaseYml.jobs.build_release.steps.find(
-      (step) => step.name === 'Stage export renderer',
-    );
-    // The handoff output above resolves this step id, so renaming the step
-    // empties renderer_id and silently skips the ECS publisher.
-    expect(stageStep.id).toBe('renderer');
-    const uploadStep = releaseYml.jobs.publish_renderer.steps.find(
+    const uploadStep = releaseYml.jobs.publish.steps.find(
       (step) => step.name === 'Publish export renderer to Aliyun OSS',
     );
-    const reverifyStep = releaseYml.jobs.publish.steps.find(
-      (step) => step.name === 'Verify export renderer before npm',
-    );
-    const enabled = (
-      step,
-      { job, build = 'success', dryRun = 'false', hasPublisher = true },
-    ) =>
-      new Function(
-        'needs',
-        'github',
-        'hashFiles',
-        `return (${step.if.slice(3, -2)});`,
-      )(
-        {
-          prepare: { outputs: { is_dry_run: dryRun } },
-          build_release: { result: build },
-        },
-        { job },
+    const enabled = (step, { dryRun = 'false', hasPublisher = true }) =>
+      new Function('needs', 'hashFiles', `return (${step.if.slice(3, -2)});`)(
+        { prepare: { outputs: { is_dry_run: dryRun } } },
         () => (hasPublisher ? 'present' : ''),
       );
 
-    // One anchored condition serves both jobs: the ECS job always uploads,
-    // while the hosted job uploads only when the switch left build_release
-    // skipped and stays out of the way after a handoff.
-    expect(enabled(uploadStep, { job: 'publish_renderer' })).toBe(true);
-    expect(enabled(uploadStep, { job: 'publish' })).toBe(false);
-    expect(enabled(uploadStep, { job: 'publish', build: 'skipped' })).toBe(
-      true,
-    );
-    expect(enabled(reverifyStep, { job: 'publish' })).toBe(true);
-    expect(enabled(reverifyStep, { job: 'publish', build: 'skipped' })).toBe(
-      false,
-    );
-    expect(enabled(stageStep, { job: 'build_release' })).toBe(true);
-    expect(enabled(stageStep, { job: 'build_release', dryRun: 'true' })).toBe(
-      false,
-    );
-    // A legacy ref without the publisher and a dry run must both skip every
-    // publication path, in either job.
-    expect(
-      enabled(stageStep, { job: 'build_release', hasPublisher: false }),
-    ).toBe(false);
-    expect(
-      enabled(uploadStep, {
-        job: 'publish',
-        build: 'skipped',
-        hasPublisher: false,
-      }),
-    ).toBe(false);
-    expect(enabled(reverifyStep, { job: 'publish', hasPublisher: false })).toBe(
-      false,
-    );
-    expect(
-      enabled(uploadStep, {
-        job: 'publish',
-        build: 'skipped',
-        dryRun: 'true',
-      }),
-    ).toBe(false);
-    expect(enabled(reverifyStep, { job: 'publish', dryRun: 'true' })).toBe(
-      false,
-    );
+    expect(enabled(uploadStep, {})).toBe(true);
+    // A legacy ref without the publisher and a dry run must both skip publication.
+    expect(enabled(uploadStep, { hasPublisher: false })).toBe(false);
+    expect(enabled(uploadStep, { dryRun: 'true' })).toBe(false);
   });
 });
 
