@@ -151,13 +151,7 @@ function systemdArguments(command: string): string[] {
   for (const [token] of (command + ' ').matchAll(tokens)) {
     if (!quote && /^\s/.test(token)) {
       if (word.length) {
-        args.push(
-          Buffer.concat(word)
-            .toString()
-            .replace(/%%|\$\$|%h|\$\{HOME\}/g, (token) =>
-              token === '%%' || token === '$$' ? token[0] : os.homedir(),
-            ),
-        );
+        args.push(Buffer.concat(word).toString());
         word = [];
       }
     } else if (token === quote) {
@@ -183,12 +177,33 @@ function systemdArguments(command: string): string[] {
   return args;
 }
 
-function runnerConfigPaths(args: string[]): string[] {
+function runnerConfigPaths(command: string, definition: string): string[] {
+  const args = systemdArguments(command);
+  const refuseAmbiguousConfig = () => {
+    throw new Error(
+      `Cannot determine the pairing used by ${unit}. Stop and remove the modified service before disconnecting.`,
+    );
+  };
   const paths: string[] = [];
   for (const [index, arg] of args.entries()) {
     const value =
       arg === '--config' ? args[index + 1] : /^--config=(.*)$/.exec(arg)?.[1];
-    if (value?.trim()) paths.push(value.trim());
+    if (!value?.trim()) continue;
+    // Only resolve known literals. The service's environment and working
+    // directory can differ from the disconnecting shell's.
+    const config = value
+      .trim()
+      .replace(/%%|\$\$|%h|\$\{HOME\}|%[a-zA-Z]|\$(?=[{a-zA-Z_])/g, (token) => {
+        if (token === '%%' || token === '$$') return token[0];
+        if (token === '%h' || token === '${HOME}') return os.homedir();
+        return refuseAmbiguousConfig();
+      });
+    if (
+      !path.isAbsolute(config) &&
+      /^\s*WorkingDirectory\s*=/m.test(definition)
+    )
+      refuseAmbiguousConfig();
+    paths.push(config);
   }
   // An edited unit may omit --config. The user manager defaults to the
   // user's home and does not inherit overrides from the disconnecting shell.
@@ -199,6 +214,13 @@ function runnerConfigPaths(args: string[]): string[] {
         arg === 'worker' && args[i + 1] === 'runner' && args[i + 2] === 'start',
     )
   ) {
+    if (
+      args.some((arg) => /^\$[A-Za-z_]\w*$/.test(arg)) ||
+      /^\s*(?:EnvironmentFile\s*=|Environment\s*=.*QWEN_PERSONAL_WORKER_CONFIG=)/m.test(
+        definition,
+      )
+    )
+      refuseAmbiguousConfig();
     paths.push(defaultPersonalWorkerConfigPath(undefined, {}));
   }
   return paths;
@@ -208,12 +230,14 @@ export async function assertRunnerDisconnected(
   configPath: string,
 ): Promise<void> {
   if (process.platform !== 'linux') return;
-  const text = await readOwned(unitPath(), 'inspect').catch(
+  const file = unitPath();
+  const text = await readOwned(file, 'inspect').catch(
     (error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT' && error.code !== 'ELOOP') throw error;
       return '';
     },
   );
+  if (!text) return;
   // systemd joins continued lines with a space, skipping intervening comments.
   const definition = text
     .split(/\r?\n/)
@@ -223,7 +247,7 @@ export async function assertRunnerDisconnected(
   for (const line of definition.split('\n')) {
     const command = /^\s*ExecStart\s*=(.*)$/.exec(line)?.[1];
     if (!command) continue;
-    for (const value of runnerConfigPaths(systemdArguments(command))) {
+    for (const value of runnerConfigPaths(command, definition)) {
       const absolute = path.isAbsolute(value)
         ? value
         : `${os.homedir()}/${value}`;
@@ -236,6 +260,25 @@ export async function assertRunnerDisconnected(
         );
       }
     }
+  }
+
+  // A drop-in can replace ExecStart entirely. Check the on-disk unit even
+  // when the user manager is offline or has not reloaded its overrides yet.
+  const local = await fs
+    .readdir(`${file}.d`)
+    .catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return [];
+    });
+  if (
+    local.some((name) => name.endsWith('.conf')) ||
+    /^DropInPaths=.+/m.test(
+      await systemctl('show', '--property=DropInPaths', unit).catch(() => ''),
+    )
+  ) {
+    throw new Error(
+      `A systemd drop-in can override the pairing used by ${unit}. Stop the service and remove its overrides before disconnecting.`,
+    );
   }
 }
 

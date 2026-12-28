@@ -316,12 +316,58 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
       await expect(assertRunnerDisconnected(args[6])).rejects.toThrow(
         'runner disable',
       );
-      await assertRunnerDisconnected('/tmp/other.json');
       expect(run).not.toHaveBeenCalled();
+      await assertRunnerDisconnected('/tmp/other.json');
+      expect(run.mock.calls.map((call) => call[2])).toEqual(['show']);
     } finally {
       getuid.mockRestore();
     }
   });
+
+  it('preserves a pairing selected by a local drop-in even without a user bus', async () => {
+    await manageRunnerService('enable', args);
+    failures.push('show');
+    const override = `${file}.d/10-config.conf`;
+    await fs.mkdir(`${file}.d`);
+    const config = '/tmp/second.json';
+    const contents = `[Service]\nExecStart=\nExecStart=/bin/qwen worker runner start --config ${config}\n`;
+    await fs.writeFile(override, contents);
+    await expect(assertRunnerDisconnected(config)).rejects.toThrow(/drop-in/);
+    expect(await fs.readFile(override, 'utf8')).toBe(contents);
+    await fs.rename(override, `${override}.bak`);
+    await assertRunnerDisconnected(config);
+  });
+
+  it('refuses disconnect if systemd reports an override outside the user directory', async () => {
+    await manageRunnerService('enable', args);
+    properties['DropInPaths'] =
+      '/etc/systemd/user/qwen-worker-runner.service.d/custom.conf';
+    await expect(assertRunnerDisconnected('/tmp/second.json')).rejects.toThrow(
+      /drop-in/,
+    );
+  });
+
+  it.each([
+    ['Environment=PAIR=/tmp/second.json', '--config $PAIR'],
+    ['Environment="FLAGS=--config /tmp/second.json"', '$FLAGS'],
+    ['EnvironmentFile=/tmp/runner.env', '--config=${PAIR}'],
+    ['WorkingDirectory=/tmp', '--config second.json'],
+    ['Environment=QWEN_PERSONAL_WORKER_CONFIG=/tmp/second.json', ''],
+    ['EnvironmentFile=/tmp/runner.env', ''],
+    ['', '--config %t/second.json'],
+  ])(
+    'preserves pairings for runtime-dependent settings %s %s',
+    async (setting, option) => {
+      await manageRunnerService('enable', args);
+      await fs.writeFile(
+        file,
+        `[Service]\n${setting}\nExecStart=/bin/qwen worker runner start --manager-config /tmp/manager.json ${option}\n`,
+      );
+      await expect(
+        assertRunnerDisconnected('/tmp/second.json'),
+      ).rejects.toThrow(/cannot determine/i);
+    },
+  );
 
   it('recognizes a symlink to the same pairing in an edited unit', async () => {
     await manageRunnerService('enable', args);

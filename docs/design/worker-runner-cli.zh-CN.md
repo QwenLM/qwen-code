@@ -26,6 +26,8 @@ qwen worker runner disable
 
 本机启用后，在本地服务状态中批准上报的配置。已有 Gateway 授权可能立即恢复执行。下线设备时先在 Web Shell 排空并确认清理，再卸载本地服务，最后断开配对。前台管理器需自行停止。使用 `journalctl --user -u qwen-worker-runner.service` 排查问题。
 
+如果 systemd 覆盖文件修改了 Runner 服务，或 CLI 无法从服务文件确定配对路径，`worker disconnect` 也可能阻止断开其他配对。请先停止 Runner，移除覆盖文件或手工修改的服务单元后重试。
+
 ## 验收与限制
 
 验证前台上报、无效输入、终止清理、安装及回滚、重启后的排空与恢复、卸载和打包。确认个人服务未变，参数和单元中无凭证。无待定 API 决策；不涉及 macOS、Windows、独立编译二进制或原地编辑管理器配置。

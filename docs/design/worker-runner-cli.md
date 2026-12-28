@@ -26,6 +26,8 @@ qwen worker runner disable
 
 After enabling locally, approve the reported configuration in Local service status. A previous Gateway grant can resume immediately. To retire a machine, first drain in Web Shell, confirm cleanup, then disable the local unit before disconnecting. Stop foreground managers yourself. For diagnostics use `journalctl --user -u qwen-worker-runner.service`.
 
+If a systemd drop-in overrides the runner service or the CLI cannot determine its pairing from the unit, `worker disconnect` can also block other pairings. Stop the runner and remove the override or the manually edited unit before retrying.
+
 ## Acceptance and limits
 
 Check foreground reports, invalid inputs, interrupted cleanup, install and rollback, drain/resume across restart, removal and packaging. Verify no personal service changes and no secrets in argv or unit. No open API decisions; macOS, Windows, compiled standalone binaries and editing manager configuration in-place are out of scope.
