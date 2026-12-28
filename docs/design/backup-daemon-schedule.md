@@ -29,6 +29,8 @@ Only an explicit `qwen serve --backup-config /private/schedule.json` enables sch
 
 Use canonical absolute paths. Configuration and raw 32-byte key must be owner-only regular files without links outside startup workspaces, data roots and repositories. Requires POSIX `geteuid`. Read strict JSON once (64 KiB maximum); reject invalid structure at startup. Skip duplicate IDs and invalid schedule metadata with a warning. IDs appear in logs; use non-sensitive labels.
 
+At startup, identify skipped schedules by one-based position and fixed reason, never by rejected values. For configuration, key and STS reads, require ancestors owned by the current user or root; group/other write access requires the sticky bit. Match the file identity before and after opening. Retain only fixed diagnostic categories as error causes.
+
 ## OSS targets
 
 Append a target with a distinct `id`, `type: "oss"` and the same common fields. Replace `directory` with `region` (e.g. `cn-hangzhou`), `bucket`, `prefix` and `credentialsFile`. At startup require a CLI-addressable `oss://bucket/prefix`: the prefix must be 1–906 ASCII bytes with nonempty `/`-separated segments matching `[a-zA-Z0-9_-][a-zA-Z0-9_.-]*`. This leaves 117 bytes for the longest block suffix within the 1,023-byte object name limit. Use a separate private JSON file under the same path and permission rules as `keyFile`, containing nonempty `accessKeyId`, `accessKeySecret` and `securityToken` strings. Rotate it externally; every run rereads it. Inline credentials and `endpoint` are rejected. Only `https://<bucket>.oss-<region>.aliyuncs.com` is used, without redirects.

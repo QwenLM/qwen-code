@@ -76,6 +76,17 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  it('distinguishes repeated key flags from invalid key length before transport', async () => {
+    await expect(
+      run('list', '--from', uri, ...flags(), '--key-file', key),
+    ).rejects.toThrow(/^Backup failed to validate --key-file\.$/);
+    await fs.writeFile(key, Buffer.alloc(31));
+    await expect(run('list', '--from', uri, ...flags())).rejects.toThrow(
+      /^Backup failed to validate recovery key length \(expected 32 bytes\)\.$/,
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   async function fileHandlePrototype() {
     const probe = await fs.open(file, 'r');
     const prototype = Object.getPrototypeOf(probe) as {

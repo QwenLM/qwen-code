@@ -29,6 +29,8 @@
 
 使用规范绝对路径。配置与 32 字节原始密钥必须是当前用户独占、无链接的普通文件，位于启动工作区、数据根和仓库之外。依赖 POSIX `geteuid`。启动时只读一次严格 JSON（最多 64 KiB），结构无效则拒绝启动。重复 ID 和调度元数据无效的目标会跳过并告警。ID 会写入日志，请勿使用敏感信息。
 
+启动时按从 1 开始的序号和固定原因提示跳过的调度，不输出被拒绝的值。读取配置、密钥或 STS 凭据时，祖先目录须归当前用户或 root 所有，组或其他用户可写时须有 sticky 位。核对打开前后的文件身份。错误原因仅保留固定诊断类别。
+
 ## OSS 目标
 
 在数组中追加目标，使用独立 `id`、`type: "oss"` 和相同的公共字段。将 `directory` 换成 `region`（如 `cn-hangzhou`）、`bucket`、`prefix` 和 `credentialsFile`。启动时要求 CLI 可寻址的 `oss://bucket/prefix`：前缀须为 1–906 个 ASCII 字节，以 `/` 分隔，每段非空且匹配 `[a-zA-Z0-9_-][a-zA-Z0-9_.-]*`。这样在对象名 1,023 字节的限制内可为最长块后缀预留 117 字节。使用独立私有 JSON 文件，路径和权限规则与 `keyFile` 相同，包含非空字符串 `accessKeyId`、`accessKeySecret` 和 `securityToken`。外部负责轮换，每轮重新读取。拒绝内联凭据和 `endpoint`，仅使用 `https://<bucket>.oss-<region>.aliyuncs.com`，禁止重定向。

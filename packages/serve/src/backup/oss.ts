@@ -132,6 +132,17 @@ function hmac(key: string | Buffer, value: string) {
   return createHmac('sha256', key).update(value).digest();
 }
 
+function repositoryRoot(prefix: string, repositoryId: string) {
+  return `${prefix ? `${prefix}/` : ''}qwen-code/${repositoryId}/`;
+}
+
+const sampleId = '0'.repeat(32);
+export const MAX_OSS_PREFIX_BYTES =
+  1023 -
+  Buffer.byteLength(
+    `/${repositoryRoot('', sampleId)}objects/${sampleId}/${sampleId}`,
+  );
+
 /**
  * Requires a private, never-versioned bucket with stable configuration and
  * scoped STS permissions (including GetBucketVersioning, never DeleteObject).
@@ -151,6 +162,7 @@ export class OssBackupStorage implements BackupStorage {
       !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket) ||
       !/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(region) ||
       !/^[a-f0-9]{32}$/.test(repositoryId) ||
+      Buffer.byteLength(prefix) > MAX_OSS_PREFIX_BYTES ||
       (prefix &&
         prefix
           .split('/')
@@ -190,7 +202,7 @@ export class OssBackupStorage implements BackupStorage {
     this.region = region;
     this.bucket = bucket;
     this.origin = origin;
-    this.root = `${prefix ? `${prefix}/` : ''}qwen-code/${repositoryId}/`;
+    this.root = repositoryRoot(prefix, repositoryId);
     this.transport = transport;
   }
 

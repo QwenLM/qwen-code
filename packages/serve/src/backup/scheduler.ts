@@ -13,6 +13,11 @@ export interface BackupJob {
 }
 
 export type BackupWarning =
+  | 'Invalid id'
+  | 'Invalid type'
+  | 'Invalid name'
+  | 'Invalid intervalMinutes'
+  | 'Duplicate id (all matching schedules disabled)'
   | 'Possible backup source loss'
   | 'Backup failed'
   | 'Backup cancelled'
@@ -40,22 +45,35 @@ export class BackupScheduler {
   ) {
     this.#onWarning = onWarning;
     const seen = new Set<string>();
-    for (const job of jobs) {
+    for (const [index, job] of jobs.entries()) {
       const { id, name, intervalMinutes } = job;
+      const position = `#${index + 1}`;
+      if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+        this.#warn(position, 'Invalid id');
+        continue;
+      }
+      if (job.type !== 'directory' && job.type !== 'oss') {
+        this.#warn(position, 'Invalid type');
+        continue;
+      }
       if (
-        typeof id !== 'string' ||
-        !/^[a-zA-Z0-9_-]{1,64}$/.test(id) ||
-        (job.type !== 'directory' && job.type !== 'oss') ||
         typeof name !== 'string' ||
         !/^[\p{L}\p{N} _-]{1,80}$/u.test(name) ||
-        !name.trim() ||
+        !name.trim()
+      ) {
+        this.#warn(position, 'Invalid name');
+        continue;
+      }
+      if (
         !Number.isInteger(intervalMinutes) ||
         intervalMinutes < 1 ||
         intervalMinutes * 60_000 > 0x7fffffff
       ) {
+        this.#warn(position, 'Invalid intervalMinutes');
         continue;
       }
       if (seen.has(id)) {
+        this.#warn(position, 'Duplicate id (all matching schedules disabled)');
         this.#states.delete(id);
         continue;
       }

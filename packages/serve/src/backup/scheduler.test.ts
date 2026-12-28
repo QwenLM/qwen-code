@@ -160,6 +160,27 @@ it('isolates failures, preserves last success and retries on the next tick', asy
   await scheduler.close();
 });
 
+it('identifies disabled schedules by position and reason without logging input', async () => {
+  const warn = vi.fn();
+  new BackupScheduler(
+    [
+      { ...job, id: '/secret' },
+      { ...job, name: 'bad!' },
+      { ...job, intervalMinutes: 0.5 },
+      job,
+      job,
+    ],
+    warn,
+  );
+  await Promise.resolve();
+  expect(warn.mock.calls).toEqual([
+    ['#1', 'Invalid id'],
+    ['#2', 'Invalid name'],
+    ['#3', 'Invalid intervalMinutes'],
+    ['#5', 'Duplicate id (all matching schedules disabled)'],
+  ]);
+});
+
 it('rejects duplicate ids, paths in public metadata and unsafe timer delays', () => {
   const healthy = { ...job, id: 'b' };
   const mixed = new BackupScheduler([job, healthy, job, job]);

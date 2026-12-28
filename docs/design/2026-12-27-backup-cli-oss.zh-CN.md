@@ -8,6 +8,8 @@
 
 ## 契约
 
+解析路径前拒绝重复的 `--key-file`。密钥长度校验与私有文件读取分阶段报告。恢复时仍可能读取远端块，因此仍只报告阶段。适配器与 CLI 共用按最长块对象名推导的前缀字节上限。
+
 仅 OSS 必须提供 `--oss-region cn-hangzhou`（或其他地域 ID）和 `--oss-credentials-file`。只传路径，不传秘密。使用包含 `accessKeyId`、`accessKeySecret` 和 `securityToken` 的私有 JSON 文件绝对路径，与 32 字节的 `--key-file` 分离，均置于数据根之外。OSS 要求 POSIX 属主及私有权限；两次运行之间可替换过期 STS 凭据。OSS 失败只报告阶段，避免泄露文件内容或传输错误。固定阶段名分别标识缺失、为空或重复的 `--oss-region`、缺失、为空或重复的 `--oss-credentials-file`、凭据与密钥文件重合以及超过 906 字节的前缀。`--managed-data-dir` 参数错误使用阶段 `validate --managed-data-dir`。`oss://bucket/prefix` 的前缀须非空且不以斜杠结尾；桶根、非法 `oss://` 或带尾斜杠目标在进入按阶段脱敏之前以不含目标值的固定前缀提示失败。
 
 复用存储适配器校验位置、使用标准阿里云 HTTPS 端点、V4 签名、限长读取和条件写入。不允许覆盖端点。使用从未启用版本控制的私有桶，写入前须有查询版本控制的权限。保留既有加密格式和目录行为。

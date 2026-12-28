@@ -57,6 +57,19 @@ describe.skipIf(!process.geteuid)('private owner schedules', () => {
     await rm(base, { recursive: true, force: true });
   });
 
+  it('rechecks private ancestors for config and lazy key reads without exposing paths', async () => {
+    const [disk] = await loadOwnerBackupTargets(file, []);
+    await chmod(base, 0o770);
+    for (const read of [
+      () => loadOwnerBackupTargets(file, []),
+      () => disk.loadRecoveryKey(),
+    ]) {
+      await expect(read()).rejects.toMatchObject({
+        cause: { message: 'Unsafe private directory' },
+      });
+    }
+  });
+
   it('follows the user memory root but excludes private files and repositories there', async () => {
     const memory = join(base, 'external');
     const link = join(home, 'memories');
@@ -273,6 +286,11 @@ describe.skipIf(!process.geteuid)('private owner schedules', () => {
       if (oss.type !== 'oss') throw new Error();
       if (dir === base) {
         await expect(oss.loadCredentials()).resolves.toEqual(credentials);
+        await chmod(base, 0o770);
+        await expect(oss.loadCredentials()).rejects.toMatchObject({
+          cause: { message: 'Unsafe private directory' },
+        });
+        await chmod(base, 0o700);
         await chmod(credentialsFile, 0o644);
         await expect(oss.loadCredentials()).rejects.toThrow(
           /^Cannot read private backup STS credentials$/,

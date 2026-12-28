@@ -31,6 +31,12 @@ const page = (fields: string) =>
 afterEach(() => vi.useRealTimers());
 
 describe('OssBackupStorage', () => {
+  it('reserves room for a complete block name', () => {
+    expect(
+      () => new OssBackupStorage({ ...options, prefix: 'a'.repeat(907) }),
+    ).toThrow('Invalid OSS backup location');
+  });
+
   it('signs STS, the payload checksum and the atomic write condition with OSS V4', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-01-02T03:04:05Z'));

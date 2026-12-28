@@ -9,7 +9,10 @@ import { lstat, open, realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type { Argv, CommandModule } from 'yargs';
 import { z } from 'zod';
-import { OssBackupStorage } from '@qwen-code/serve/backup/oss.js';
+import {
+  MAX_OSS_PREFIX_BYTES,
+  OssBackupStorage,
+} from '@qwen-code/serve/backup/oss.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   getMemoryBaseDir,
@@ -109,28 +112,37 @@ async function outsideRoots(file: string, roots: string[]) {
   }
 }
 
-async function privateFile(file: string, roots: string[], oss = false) {
+async function privateFile(
+  file: string,
+  roots: string[],
+  requireOwnership = false,
+) {
   await outsideRoots(file, roots);
   const opened = await openNoFollowRegularFileForRead(file);
   if (!opened.ok)
-    throw new Error(`Key file failed no-follow open (${opened.kind}): ${file}`);
+    throw new Error(
+      `Private file failed no-follow open (${opened.kind}): ${file}`,
+    );
   const { handle, stat } = opened;
   let bytes: Buffer | undefined;
   let closed = false;
   try {
     if (stat.nlink !== 1)
       throw new Error(
-        `Key file must have exactly one link (nlink=${stat.nlink}): ${file}`,
+        `Private file must have exactly one link (nlink=${stat.nlink}): ${file}`,
       );
     if (stat.size > 65536)
       throw new Error(
-        `Key file exceeds 65536 bytes (${stat.size} bytes): ${file}`,
+        `Private file exceeds 65536 bytes (${stat.size} bytes): ${file}`,
       );
     if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)
       throw new Error(
-        `Key file must not grant group or other permissions (mode ${(stat.mode & 0o777).toString(8)}): ${file}`,
+        `Private file must not grant group or other permissions (mode ${(stat.mode & 0o777).toString(8)}): ${file}`,
       );
-    if (oss && (!process.geteuid || stat.uid !== process.geteuid()))
+    if (
+      requireOwnership &&
+      (!process.geteuid || stat.uid !== process.geteuid())
+    )
       throw new Error();
     bytes = Buffer.alloc(stat.size + 1);
     let offset = 0;
@@ -335,6 +347,10 @@ async function run(options: Options) {
       protectedRoots.push(managed);
       excluded.push(managed);
     }
+    if (typeof keyFile !== 'string' || !keyFile) {
+      step = 'validate --key-file';
+      throw new Error('Pass --key-file once with a path');
+    }
     let remote: OssBackupStorage | undefined;
     if (oss) {
       if (typeof ossRegion !== 'string' || !ossRegion.trim()) {
@@ -352,10 +368,8 @@ async function run(options: Options) {
         step = 'validate OSS credential and key file separation';
         throw new Error();
       }
-      const root = `${oss[2] ? `${oss[2]}/` : ''}qwen-code/${repositoryId}/`;
-      const blockObjectName = `${root}objects/${'0'.repeat(32)}/${'0'.repeat(32)}`;
-      if (Buffer.byteLength(blockObjectName) > 1023) {
-        step = 'validate OSS prefix length (max 906 bytes)';
+      if (Buffer.byteLength(oss[2]) > MAX_OSS_PREFIX_BYTES) {
+        step = `validate OSS prefix length (max ${MAX_OSS_PREFIX_BYTES} bytes)`;
         throw new Error();
       }
       step =
@@ -387,6 +401,7 @@ async function run(options: Options) {
       : await privateFile(keyFile, excluded, !!oss);
     let service: BackupService;
     try {
+      if (oss) step = 'validate recovery key length (expected 32 bytes)';
       if (key.length !== 32)
         throw new Error(
           `Recovery key must be exactly 32 bytes (got ${key.length} bytes)`,
