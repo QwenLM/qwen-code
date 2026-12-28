@@ -13,23 +13,33 @@ import {
   renderApp,
   testState,
 } from './test/app-fixture';
+const clickPlugins = async (container: HTMLElement) => {
+  await act(async () => {
+    container
+      .querySelector<HTMLButtonElement>('[data-testid="open-plugins"]')
+      ?.click();
+    await Promise.resolve();
+  });
+  await flush();
+};
+const setAutofixCapabilities = () => {
+  mockWorkspace.capabilities = {
+    ...mockWorkspace.capabilities,
+    workspaceCwd: '/tmp/project',
+    features: ['autofix_pr_watches'],
+    workspaces: [
+      { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+    ],
+  };
+};
 describe('App Plugins sidebar navigation', () => {
   it('restarts the Plugins manager when the sidebar Plugins entry is clicked again', async () => {
     const { container } = renderApp();
     await flush();
-    const clickPlugins = async () => {
-      await act(async () => {
-        container
-          .querySelector<HTMLButtonElement>('[data-testid="open-plugins"]')
-          ?.click();
-        await Promise.resolve();
-      });
-      await flush();
-    };
-    await clickPlugins();
+    await clickPlugins(container);
     expect(testState.latestPluginManagerProps?.initialTab).toBe('extensions');
     expect(testState.latestPluginManagerProps?.navigationRequest).toBe(1);
-    await clickPlugins();
+    await clickPlugins(container);
     expect(testState.latestPluginManagerProps?.initialTab).toBe('extensions');
     expect(testState.latestPluginManagerProps?.navigationRequest).toBe(2);
   });
@@ -41,30 +51,17 @@ describe('App Plugins sidebar navigation', () => {
     try {
       const { container } = renderApp();
       await flush();
-      const clickPlugins = async () => {
-        await act(async () => {
-          container
-            .querySelector<HTMLButtonElement>('[data-testid="open-plugins"]')
-            ?.click();
-          await Promise.resolve();
-        });
-        await flush();
-      };
-      await clickPlugins();
+      await clickPlugins(container);
       expect(testState.latestPluginManagerProps).toBeNull();
       expect(guarded).toHaveLength(1);
-      await act(async () => {
-        continueGuardedNavigation(guarded[0]!);
-      });
+      await act(async () => continueGuardedNavigation(guarded[0]!));
       await flush();
       expect(testState.latestPluginManagerProps?.initialTab).toBe('extensions');
       expect(testState.latestPluginManagerProps?.navigationRequest).toBe(1);
-      await clickPlugins();
+      await clickPlugins(container);
       expect(testState.latestPluginManagerProps?.navigationRequest).toBe(1);
       expect(guarded).toHaveLength(2);
-      await act(async () => {
-        continueGuardedNavigation(guarded[1]!);
-      });
+      await act(async () => continueGuardedNavigation(guarded[1]!));
       await flush();
       expect(testState.latestPluginManagerProps?.navigationRequest).toBe(2);
     } finally {
@@ -103,9 +100,7 @@ describe('App Plugins sidebar navigation', () => {
       expect(guarded).toHaveLength(2);
       expect(panel()).not.toBeNull();
       unregister();
-      await act(async () => {
-        continueGuardedNavigation(guarded[1]!);
-      });
+      await act(async () => continueGuardedNavigation(guarded[1]!));
       await flush();
       expect(panel()).toBeNull();
     } finally {
@@ -113,14 +108,7 @@ describe('App Plugins sidebar navigation', () => {
     }
   });
   it('keeps the session unchanged while the guard holds an Autofix watch open', async () => {
-    mockWorkspace.capabilities = {
-      ...mockWorkspace.capabilities,
-      workspaceCwd: '/tmp/project',
-      features: ['autofix_pr_watches'],
-      workspaces: [
-        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
-      ],
-    };
+    setAutofixCapabilities();
     mockWorkspaceActions.listScheduledTasks.mockResolvedValue([
       {
         id: 'task-1',
@@ -158,9 +146,7 @@ describe('App Plugins sidebar navigation', () => {
         () => 'done',
         (error) => error,
       );
-      await act(async () => {
-        await Promise.resolve();
-      });
+      await flush();
       expect(guarded).toHaveLength(1);
       expect(mockWorkspaceActions.listScheduledTasks).not.toHaveBeenCalled();
       expect(mockSessionActions.loadSession).not.toHaveBeenCalled();
@@ -170,6 +156,29 @@ describe('App Plugins sidebar navigation', () => {
       });
       expect(mockWorkspaceActions.listScheduledTasks).toHaveBeenCalled();
       await expect(pending).resolves.toBe('done');
+    } finally {
+      unregister();
+    }
+  });
+  it('stays silent when the guard cancels starting autofix in a new session', async () => {
+    setAutofixCapabilities();
+    const toasts: Array<[string, string]> = [];
+    renderApp({ onToast: (tone, message) => toasts.push([tone, message]) });
+    await flush();
+    const startInNewSession = testState.autofixCtx?.startInNewSession;
+    const unregister = registerUnsavedNavigationGuard((_proceed, cancel) => {
+      cancel();
+    });
+    try {
+      await act(async () => {
+        await startInNewSession!({
+          prompt: '/autofix-pr https://github.com/o/r/pull/42 --once',
+          workspaceCwd: '/tmp/project',
+          sessionTitle: 'Autofix PR #42',
+        });
+      });
+      await flush();
+      expect(toasts).toEqual([]);
     } finally {
       unregister();
     }

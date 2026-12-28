@@ -603,13 +603,68 @@ async function assertOpenedFileWithinRoot(
   relativePath: string,
   fallbackPath: string,
 ): Promise<void> {
-  if (!FD_ANCHOR_SUPPORTED) return;
-  const openedPath = await openedPathForHandle(handle, fallbackPath);
-  if (!isWithinRoot(rootRealPath, openedPath)) {
+  const stats = await handle.stat();
+  let openedPath: string | undefined;
+  if (FD_ANCHOR_SUPPORTED) {
+    openedPath = await openedPathForHandle(handle, fallbackPath);
+  } else {
+    const visibleStats = await fs.lstat(fallbackPath).catch(() => undefined);
+    openedPath = await fs.realpath(fallbackPath).catch(() => undefined);
+    if (
+      !visibleStats ||
+      visibleStats.dev !== stats.dev ||
+      visibleStats.ino !== stats.ino
+    ) {
+      fileError(
+        'unsafe_skill_path',
+        `Skill file changed during operation: ${relativePath}`,
+      );
+    }
+  }
+  if (!openedPath || !isWithinRoot(rootRealPath, openedPath)) {
     fileError(
       'unsafe_skill_path',
       `Skill file path escapes skill directory: ${relativePath}`,
     );
+  }
+}
+
+async function assertVisiblePathWithinRoot(
+  rootRealPath: string,
+  filePath: string,
+  relativePath: string,
+): Promise<void> {
+  const visiblePath = await fs.realpath(filePath).catch(() => undefined);
+  if (!visiblePath || !isWithinRoot(rootRealPath, visiblePath)) {
+    fileError(
+      'unsafe_skill_path',
+      `Skill file path escapes skill directory: ${relativePath}`,
+    );
+  }
+}
+
+async function discardFileHandle(
+  handle: FileHandle | undefined,
+  filePath: string,
+): Promise<void> {
+  if (!handle) return;
+  const stats = await handle.stat().catch(() => undefined);
+  await handle.close().catch(() => undefined);
+  await removeFileIfIdentityMatches(filePath, stats);
+}
+
+async function removeFileIfIdentityMatches(
+  filePath: string,
+  stats: Stats | undefined,
+): Promise<void> {
+  if (!stats) return;
+  const visibleStats = await fs.lstat(filePath).catch(() => undefined);
+  if (
+    visibleStats &&
+    visibleStats.dev === stats.dev &&
+    visibleStats.ino === stats.ino
+  ) {
+    await fs.unlink(filePath).catch(() => undefined);
   }
 }
 
@@ -790,7 +845,7 @@ async function openExistingLeafAtParent(
       rootRealPath,
       handle,
       relativePath,
-      path.join(rootRealPath, ...relativePath.split('/')),
+      leafPath,
     );
     return { handle, stats, leafPath };
   } catch (error) {
@@ -1169,6 +1224,7 @@ export async function writeWorkspaceSkillFile(
         `${TEMP_EDIT_PREFIX}${process.pid}-${randomUUID().slice(0, 8)}.tmp`,
       );
       let tempHandle: FileHandle | undefined;
+      let tempStats: Stats | undefined;
       try {
         assertGenerationOpen?.();
         tempHandle = await fs.open(
@@ -1179,23 +1235,36 @@ export async function writeWorkspaceSkillFile(
             (fsConstants.O_NOFOLLOW ?? 0),
           existingStats.mode & 0o777,
         );
+        await assertOpenedFileWithinRoot(
+          root.realRoot,
+          tempHandle,
+          normalizedPath,
+          tempPath,
+        );
         await tempHandle.chmod(existingStats.mode & 0o777);
         await tempHandle.writeFile(contentBuffer);
         await tempHandle.sync();
+        tempStats = await tempHandle.stat();
         await tempHandle.close();
         tempHandle = undefined;
         assertGenerationOpen?.();
+        await assertDirectoryWithinRoot(root.realRoot, parent);
+        await assertVisiblePathWithinRoot(
+          root.realRoot,
+          tempPath,
+          normalizedPath,
+        );
         await fs.rename(tempPath, leafPath);
       } catch (error) {
         if (tempHandle) {
-          await tempHandle.close().catch(() => undefined);
+          await discardFileHandle(tempHandle, tempPath);
+        } else {
+          await removeFileIfIdentityMatches(tempPath, tempStats);
         }
-        await fs.unlink(tempPath).catch(() => undefined);
         throw error;
       }
     } else {
       let handle: FileHandle | undefined;
-      let createdFile = false;
       try {
         try {
           handle = await fs.open(
@@ -1206,7 +1275,6 @@ export async function writeWorkspaceSkillFile(
               (fsConstants.O_NOFOLLOW ?? 0),
             0o666,
           );
-          createdFile = true;
         } catch (error) {
           const code = (error as NodeJS.ErrnoException).code;
           if (code === 'EEXIST') {
@@ -1236,15 +1304,12 @@ export async function writeWorkspaceSkillFile(
           root.realRoot,
           handle,
           normalizedPath,
-          targetPath,
+          leafPath,
         );
         assertGenerationOpen?.();
         await handle.writeFile(contentBuffer);
       } catch (error) {
-        if (handle) await handle.close().catch(() => undefined);
-        if (createdFile) {
-          await fs.unlink(leafPath).catch(() => undefined);
-        }
+        if (handle) await discardFileHandle(handle, leafPath);
         throw error;
       }
       if (handle) await handle.close().catch(() => undefined);
@@ -1309,6 +1374,12 @@ export async function deleteWorkspaceSkillFile(
     );
     try {
       assertGenerationOpen?.();
+      await assertDirectoryWithinRoot(root.realRoot, parent);
+      await assertVisiblePathWithinRoot(
+        root.realRoot,
+        leafPath,
+        normalizedPath,
+      );
       await fs.unlink(leafPath);
     } finally {
       await handle.close().catch(() => undefined);

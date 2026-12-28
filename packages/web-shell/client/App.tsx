@@ -57,7 +57,10 @@ import {
   useGuardedCreateSession,
   useNavigateToPlugins,
 } from './app-guarded-navigation';
-import { runNavigationWithGuard } from './unsaved-navigation-guard';
+import {
+  runNavigationWithGuard,
+  runNavigationWithGuardAsync,
+} from './unsaved-navigation-guard';
 import {
   isCoarsePointerDevice,
   useIsTouchComposer,
@@ -21732,11 +21735,13 @@ export function App({
         );
       }
       const prevTitleBeforeCreate = pendingManualTitleRef.current;
-      const createPromise = createNewSession(
-        { kind: 'workspace', cwd: targetCwd },
-        request.sessionTitle
-          ? { carryManualTitle: request.sessionTitle }
-          : undefined,
+      const createPromise = runNavigationWithGuardAsync(() =>
+        createNewSessionInner(
+          { kind: 'workspace', cwd: targetCwd },
+          request.sessionTitle
+            ? { carryManualTitle: request.sessionTitle }
+            : undefined,
+        ),
       );
       // Capture the exact object identity that `createNewSession` synchronously
       // installed before its first `await`, so an overlapping run can neither
@@ -21777,7 +21782,7 @@ export function App({
       }
     },
     [
-      createNewSession,
+      createNewSessionInner,
       disarmCarriedAutofixTitle,
       onSessionIdChange,
       resolveAutofixWorkspaceCwd,

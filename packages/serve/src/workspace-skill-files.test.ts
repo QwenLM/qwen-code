@@ -503,8 +503,7 @@ describe('workspace-skill-files', () => {
         .catch(() => undefined),
     ).toBeUndefined();
   });
-  it('keeps read, write, and delete inside the skill when a directory is swapped for a symlink mid-flight', async () => {
-    if (process.platform !== 'linux') return;
+  it('keeps read, write, create, and delete inside the skill when a directory is swapped for a symlink mid-flight', async () => {
     const workspace = await makeTempDir('qwen-skill-race-');
     const outside = await makeTempDir('qwen-skill-race-outside-');
     const created = await createWorkspaceSkill(workspace, {
@@ -530,7 +529,11 @@ describe('workspace-skill-files', () => {
     const realOpen = fs.open.bind(fs);
     let swapOnOpen = false;
     vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
-      if (swapOnOpen && typeof file === 'string' && file.endsWith('/sub')) {
+      if (
+        swapOnOpen &&
+        typeof file === 'string' &&
+        (file.endsWith('/sub') || file.includes('/sub/'))
+      ) {
         swapOnOpen = false;
         await fs.rename(subDir, swappedDir);
         await fs.symlink(outside, subDir);
@@ -541,17 +544,9 @@ describe('workspace-skill-files', () => {
       await fs.unlink(subDir);
       await fs.rename(swappedDir, subDir);
     };
-    try {
-      swapOnOpen = true;
-      await expect(
-        readWorkspaceSkillFile(workspace, descriptor, 'sub/notes.md'),
-      ).rejects.toMatchObject({ code: 'unsafe_skill_path' });
-      expect(await fs.readFile(path.join(outside, 'notes.md'), 'utf8')).toBe(
-        'outside secret',
-      );
-      await restoreSub();
-      swapOnOpen = true;
-      await expect(
+    const operations: Array<() => Promise<unknown>> = [
+      () => readWorkspaceSkillFile(workspace, descriptor, 'sub/notes.md'),
+      () =>
         writeWorkspaceSkillFile(
           workspace,
           descriptor,
@@ -559,22 +554,34 @@ describe('workspace-skill-files', () => {
           'sub/notes.md',
           'new inside',
         ),
-      ).rejects.toMatchObject({ code: 'unsafe_skill_path' });
-      expect(await fs.readdir(outside)).toEqual(['notes.md']);
-      await restoreSub();
-      swapOnOpen = true;
-      await expect(
+      () =>
+        writeWorkspaceSkillFile(
+          workspace,
+          descriptor,
+          'workspace',
+          'sub/new.md',
+          'escaped bytes',
+        ),
+      () =>
         deleteWorkspaceSkillFile(
           workspace,
           descriptor,
           'workspace',
           'sub/notes.md',
         ),
-      ).rejects.toMatchObject({ code: 'unsafe_skill_path' });
-      expect(await fs.readFile(path.join(outside, 'notes.md'), 'utf8')).toBe(
-        'outside secret',
-      );
-      await restoreSub();
+    ];
+    try {
+      for (const operation of operations) {
+        swapOnOpen = true;
+        await expect(operation()).rejects.toMatchObject({
+          code: 'unsafe_skill_path',
+        });
+        expect(await fs.readFile(path.join(outside, 'notes.md'), 'utf8')).toBe(
+          'outside secret',
+        );
+        expect(await fs.readdir(outside)).toEqual(['notes.md']);
+        await restoreSub();
+      }
     } finally {
       vi.restoreAllMocks();
       await fs.rm(subDir, { force: true }).catch(() => undefined);
