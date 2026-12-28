@@ -13281,7 +13281,7 @@ export function createSessionControlPlane(
           ) {
             unansweredRestorePrompts.delete(activePrompt);
           }
-          return true;
+          return outcome.resolvedOptionId === optionId;
         case 'recorded': // consensus-policy intermediate vote
           return true;
         case 'already_resolved':

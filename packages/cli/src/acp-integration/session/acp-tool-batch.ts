@@ -461,6 +461,7 @@ export async function runAcpToolBatch(
     let grantSessionAccess = false;
     let resolvedAnswers: Record<string, string> | undefined;
     let expectedPlanExecutionMode: string | undefined;
+    let planApprovalId: string | undefined;
     let responseMeta: Record<string, unknown> | null | undefined;
     try {
       const elicitationResult =
@@ -494,6 +495,7 @@ export async function runAcpToolBatch(
         ({
           outcome,
           answers: resolvedAnswers,
+          planApprovalId,
           grantSessionAccess = false,
         } = resolvePermissionOutcome(output, offeredOptions, details));
         if (grantSessionAccess) {
@@ -572,6 +574,7 @@ export async function runAcpToolBatch(
     state.todoPlanApproval = todoPlanApproval;
     const payload: ToolConfirmationPayload = {
       answers: resolvedAnswers,
+      ...(planApprovalId ? { planApprovalId } : {}),
       ...(request.name === CREATE_PROJECT_TOOL_NAME
         ? { hostResult: responseMeta?.[DESKTOP_PROJECT_RESULT_META_KEY] }
         : {}),

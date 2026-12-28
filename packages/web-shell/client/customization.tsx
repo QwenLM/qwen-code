@@ -613,6 +613,8 @@ export interface WebShellComposerTagOptions {
 }
 
 export interface WebShellComposerTextOptions {
+  /** Keep this draft out of background session suggestions until cleared. */
+  suppressSessionSuggestion?: boolean;
   mode?: 'append' | 'replace';
   /**
    * Insertion target when `mode` is not `'replace'`. Defaults to `'cursor'`
@@ -630,6 +632,28 @@ export interface WebShellComposerInput {
   submit?: boolean;
   forceSlash?: boolean;
   preserveDraft?: boolean;
+}
+
+export interface WebShellAssetReference {
+  type: 'table' | 'column' | 'dataset' | 'metric';
+  assetId: string;
+  displayName: string;
+  qualifiedName?: string;
+  revision?: string;
+}
+
+export interface WebShellAssetProvider {
+  provider: string;
+  label: string;
+  /** Opt in only for Managed sessions that accept untrusted reference text. */
+  managedText?: boolean;
+  search(params: {
+    query: string;
+    signal: AbortSignal;
+    sessionId?: string;
+    workspaceId?: string;
+    workspaceCwd?: string;
+  }): Promise<readonly WebShellAssetReference[]>;
 }
 
 export interface WebShellAtItem {
@@ -972,6 +996,7 @@ export interface WebShellCustomization {
    */
   builtinAtProviders?: WebShellBuiltinAtProvidersConfig;
   atProviders?: readonly WebShellAtProvider[];
+  assetProvider?: WebShellAssetProvider;
   renderComposerTag?: ComposerTagRenderer;
   renderComposerTagTooltip?: ComposerTagRenderer;
   onComposerTagClick?: ComposerTagClickHandler;

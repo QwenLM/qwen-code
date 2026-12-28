@@ -95,6 +95,14 @@ const labels: Record<string, [string, string, string, string, string, string]> =
       '新規セッション/日',
     ],
     pause: ['Pause', '暂停', '暫停', 'Приостановить', 'إيقاف مؤقت', '一時停止'],
+    modelUnavailable: [
+      'Model unavailable. Resumes when restored',
+      '模型暂不可用，恢复后将继续运行',
+      '模型暫時無法使用，恢復後將繼續執行',
+      'Модель недоступна. Работа возобновится после восстановления',
+      'النموذج غير متاح. سيستأنف التشغيل عند عودته',
+      'モデルが利用できません。復旧後に再開します',
+    ],
     failed: [
       'Request failed. Refresh to check the current state.',
       '请求失败，请刷新核对当前状态。',

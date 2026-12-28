@@ -358,6 +358,15 @@ public class ManagedAgentService implements UserMessagePolicy {
             String idempotencyKey, String agentId, String agentRevision,
             String title, Map<String, Object> metadata, List<InputBlock> blocks,
             SessionModelConfig modelConfig, String memoryStoreId) {
+        return createSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
+                metadata, blocks, modelConfig, memoryStoreId, null);
+    }
+
+    public CommandAdmission createSession(String tenantId, String actorId,
+            String idempotencyKey, String agentId, String agentRevision,
+            String title, Map<String, Object> metadata, List<InputBlock> blocks,
+            SessionModelConfig modelConfig, String memoryStoreId,
+            Boolean askUserQuestionEnabled) {
         validateIdempotencyKey(idempotencyKey);
         validateMemoryBinding(actorId, memoryStoreId);
         var recorded = store.findCommand(tenantId, CREATE, idempotencyKey).orElse(null);
@@ -379,6 +388,9 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (memoryStoreId != null) {
             semantic.put("memoryStoreId", memoryStoreId);
         }
+        if (askUserQuestionEnabled != null) {
+            semantic.put("askUserQuestionEnabled", askUserQuestionEnabled);
+        }
         String requestDigest = digests.digest(semantic);
         // Replay before the harness gate: re-serving an already-recorded
         // command admits nothing new and must not 503 during a harness
@@ -388,6 +400,7 @@ public class ManagedAgentService implements UserMessagePolicy {
             dispatch(tenantId, replay);
             return response(replay);
         }
+        requireAskUserQuestionControl(askUserQuestionEnabled);
         requireMemoryConfiguration(memoryStoreId);
         requireModelConfiguration(modelConfig);
         if (!input.isEmpty()) {
@@ -395,12 +408,16 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
         String payloadDigest = input.isEmpty() ? null
                 : harnessRules.payloadDigest(input);
+        boolean questionsEnabled = !Boolean.FALSE.equals(askUserQuestionEnabled);
         Admission admission;
         for (int attempt = 1; ; attempt++) {
             try {
-                admission = memoryStoreId != null ? store.insertSessionCommand(tenantId, actorId, CREATE,
+                admission = !questionsEnabled ? store.insertSessionCommand(tenantId, actorId, CREATE,
                         idempotencyKey, requestDigest, agentId, agentRevision, effectiveTitle, input, payloadDigest,
-                        modelConfig, memoryStoreId)
+                        modelConfig, memoryStoreId, false)
+                        : memoryStoreId != null ? store.insertSessionCommand(tenantId, actorId, CREATE,
+                                idempotencyKey, requestDigest, agentId, agentRevision, effectiveTitle, input, payloadDigest,
+                                modelConfig, memoryStoreId)
                         : modelConfig == null ? store.insertSessionCommand(tenantId, actorId, CREATE,
                                 idempotencyKey, requestDigest, agentId, agentRevision, effectiveTitle, input, payloadDigest)
                         : store.insertSessionCommand(tenantId, actorId, CREATE,
@@ -665,6 +682,13 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
     }
 
+    private void requireAskUserQuestionControl(Boolean askUserQuestionEnabled) {
+        if (Boolean.FALSE.equals(askUserQuestionEnabled) && !harness.supportsAskUserQuestionControl()) {
+            throw new ManagedAgentException(409, "unsupported_feature",
+                    "Disabling ask_user_question is unavailable on the current Hosted Harness.");
+        }
+    }
+
     public CommandAdmission createWorkspaceSession(String tenantId,
             String actorId, String idempotencyKey, String agentId,
             String agentRevision, String title, Map<String, Object> metadata,
@@ -784,6 +808,19 @@ public class ManagedAgentService implements UserMessagePolicy {
             List<ManagedExtensionPackages.Pin> extensionPins,
             SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
             String memoryStoreId, String requestedToolProfile, String sessionId, String reasoningEffort) {
+        return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
+                metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins,
+                worktree, modelConfig, memoryStoreId, requestedToolProfile, sessionId, reasoningEffort, null);
+    }
+
+    public CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
+            String agentId, String agentRevision, String title, Map<String, Object> metadata,
+            List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
+            List<Map<String, Object>> skills, String modelId,
+            List<ManagedExtensionPackages.Pin> extensionPins,
+            SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
+            String memoryStoreId, String requestedToolProfile, String sessionId, String reasoningEffort,
+            Boolean askUserQuestionEnabled) {
         validateIdempotencyKey(idempotencyKey);
         if (sessionId != null && !SESSION_ID.matcher(sessionId).matches()) {
             throw new ManagedAgentException(400, "invalid_session_id",
@@ -852,6 +889,9 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (sessionId != null) {
             semantic.put("sessionId", sessionId);
         }
+        if (askUserQuestionEnabled != null) {
+            semantic.put("askUserQuestionEnabled", askUserQuestionEnabled);
+        }
         String requestDigest = digests.digest(semantic);
         String payloadDigest = input.isEmpty() ? null
                 : harnessRules.payloadDigest(input);
@@ -863,11 +903,14 @@ public class ManagedAgentService implements UserMessagePolicy {
             dispatch(tenantId, recorded.get(), true);
             return response(recorded.get());
         }
+        requireAskUserQuestionControl(askUserQuestionEnabled);
         requireToolProfileAvailability(requestedToolProfile);
         requireMemoryConfiguration(memoryStoreId);
         requireModelConfiguration(modelConfig);
         if (externalFilesConfiguration && !workspaces.externalFilesAvailable() && !externalExecutionConfiguration
-                && !((!"qwen-code".equals(agentId) || WorkspaceToolProfiles.EXTERNAL_SHELL.equals(requestedToolProfile))
+                && !((!"qwen-code".equals(agentId)
+                        || requestedToolProfile == null
+                        || WorkspaceToolProfiles.EXTERNAL_SHELL.equals(requestedToolProfile))
                         && workspaces.externalShellAvailable())) {
             throw new ManagedAgentException(409, "workspace_unavailable", "External Workspace creation is unavailable.");
         }
@@ -999,6 +1042,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     .memoryStoreId(memoryStoreId)
                     .requestedToolProfile(requestedToolProfile)
                     .sessionId(sessionId)
+                    .askUserQuestionEnabled(!Boolean.FALSE.equals(askUserQuestionEnabled))
                     .build();
             admission = store.insertWorkspaceSessionCommand(creationCommand);
         } catch (DuplicateKeyException error) {
