@@ -118,13 +118,19 @@ export function registerWorkspaceQualifiedGitRoutes(
       res.status(400).json({ error: 'invalid_paths', code: 'invalid_paths' });
       return;
     }
+    let prefix = '';
     const cwd = await resolveSessionManagedGitCwdForRoute(
       req,
       res,
       runtime,
       route,
       deps.sendBridgeError,
-      { materialize: false },
+      {
+        materialize: false,
+        onDeferredSubdirectory: (relative) => {
+          prefix = `${relative}/`;
+        },
+      },
     );
     if (cwd === undefined || res.destroyed) return;
     const abort = new AbortController();
@@ -136,13 +142,20 @@ export function registerWorkspaceQualifiedGitRoutes(
       runtime.generationGuard?.assertOpen();
       const ignoredPaths = await getGitIgnoredPaths(
         cwd,
-        paths,
+        prefix ? paths.map((entry) => prefix + entry) : paths,
         runtime.env.effectiveEnv ??
           (runtime.env.mode === 'parent-process' ? deps.daemonEnv : {}),
         abort.signal,
       );
       runtime.generationGuard?.assertOpen();
-      if (!res.destroyed) res.json({ v: 1, ignoredPaths });
+      if (!res.destroyed) {
+        res.json({
+          v: 1,
+          ignoredPaths: prefix
+            ? ignoredPaths.map((entry) => entry.slice(prefix.length))
+            : ignoredPaths,
+        });
+      }
     } catch (error) {
       if (!res.destroyed && !sendGenerationClosedError(res, error)) {
         res.status(503).json({

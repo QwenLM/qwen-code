@@ -21,35 +21,42 @@ export async function canonicalizeAllowedRoot(root: string): Promise<string> {
   return (await canonicalizeLazyWorktreePath(resolved)) ?? resolved;
 }
 
-export async function materializeLazyCdTarget(
-  _currentDir: string,
+export async function statMissingLazyCdTarget(
   targetPath: string,
   allowedRoots?: unknown,
-): Promise<boolean> {
-  const resolvedTarget = path.resolve(targetPath);
-  const canonicalTarget =
-    (await canonicalizeLazyWorktreePath(resolvedTarget)) ?? resolvedTarget;
+): Promise<Stats | undefined> {
+  const canonicalTarget = await canonicalizeLazyWorktreePath(
+    path.resolve(targetPath),
+  );
+  if (!canonicalTarget) return undefined;
+  const lazyRoot = findLazyWorktreeRoot(canonicalTarget);
+  if (!lazyRoot) return undefined;
   if (Array.isArray(allowedRoots) && allowedRoots.length > 0) {
     const roots = allowedRoots.filter(
       (root): root is string => typeof root === 'string',
     );
-    if (roots.length === 0) return false;
+    if (roots.length === 0) return undefined;
     const canonicalRoots = await Promise.all(
       roots.map(canonicalizeAllowedRoot),
     );
     if (!canonicalRoots.some((root) => isSubpath(root, canonicalTarget))) {
-      return false;
+      return undefined;
     }
   }
-  const lazyRoot = findLazyWorktreeRoot(canonicalTarget);
-  if (!lazyRoot) return false;
-  if (!(await isLazyWorktree(lazyRoot))) return false;
-  const { hasDeferredLazyPath, materializeLazyWorktree } = await import(
-    '@qwen-code/qwen-code-core/services/lazy-worktree.js'
-  );
-  if (!(await hasDeferredLazyPath(lazyRoot, canonicalTarget))) return false;
-  await materializeLazyWorktree(lazyRoot);
-  return true;
+  if (await isLazyWorktree(lazyRoot)) {
+    const { hasDeferredLazyPath, materializeLazyWorktree } = await import(
+      '@qwen-code/qwen-code-core/services/lazy-worktree.js'
+    );
+    if (await hasDeferredLazyPath(lazyRoot, canonicalTarget)) {
+      await materializeLazyWorktree(lazyRoot);
+    }
+  }
+  // A concurrent checkout may have cleared either the marker or the index
+  // flags since the caller's first stat.
+  return fs.stat(targetPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined;
+    throw error;
+  });
 }
 
 export async function isTrustedLazyCdTarget(
@@ -126,7 +133,7 @@ export async function resolveAddedDirectoryTarget(
 
 export async function statSessionCdTarget(
   targetPath: string,
-  currentDir: string,
+  _currentDir: string,
   allowedRoots: unknown,
   allowMaterialize: boolean,
 ): Promise<Stats | undefined> {
@@ -135,16 +142,6 @@ export async function statSessionCdTarget(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !allowMaterialize)
       return undefined;
-    if (
-      !(await materializeLazyCdTarget(currentDir, targetPath, allowedRoots))
-    ) {
-      return undefined;
-    }
-    return await fs
-      .stat(targetPath)
-      .catch((statError: NodeJS.ErrnoException) => {
-        if (statError?.code === 'ENOENT') return undefined;
-        throw statError;
-      });
+    return statMissingLazyCdTarget(targetPath, allowedRoots);
   }
 }

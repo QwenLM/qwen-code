@@ -7,6 +7,9 @@ import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SESSION_INITIAL_CWD_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
+import { resolveInitialSessionWorkingDir } from './initial-cwd.js';
 const materializeLazyWorktreeMock = vi.hoisted(() => vi.fn());
 const hasDeferredLazyPathMock = vi.hoisted(() =>
   vi.fn().mockResolvedValue(true),
@@ -54,12 +57,52 @@ afterEach(async () => {
   }
 });
 describe('lazy cd symlink aliases', () => {
+  it.each(['cd', 'initialCwd'])(
+    'rechecks the directory when another request finishes checkout during %s',
+    async (operation) => {
+      const { workspace, lazyRoot, deferredDir } = await fixture('race');
+      await fs.mkdir(lazyRoot, { recursive: true });
+      await lazyMarker(workspace, 'lazy');
+      materializeLazyWorktreeMock.mockReset();
+      hasDeferredLazyPathMock.mockReset().mockImplementationOnce(async () => {
+        await fs.mkdir(deferredDir);
+        return false;
+      });
+      if (operation === 'cd') {
+        const stats = await statSessionCdTarget(
+          deferredDir,
+          lazyRoot,
+          [workspace],
+          true,
+        );
+        expect(stats?.isDirectory()).toBe(true);
+      } else {
+        await expect(
+          resolveInitialSessionWorkingDir({
+            meta: {
+              [SESSION_INITIAL_CWD_META_KEY]: {
+                path: deferredDir,
+                allowedRoots: [workspace],
+              },
+            },
+            workspaceCwd: workspace,
+            settings: { merged: {} } as LoadedSettings,
+            trustedManagedParent: true,
+            provisionalStandalone: false,
+            agentHostReadOnly: false,
+          }),
+        ).resolves.toBe(deferredDir);
+      }
+      expect(materializeLazyWorktreeMock).not.toHaveBeenCalled();
+    },
+  );
   it('materializes a deferred directory reached through a symlink alias', async () => {
     const { workspace, lazyRoot, deferredDir } = await fixture('alias');
     await fs.mkdir(lazyRoot, { recursive: true });
     await lazyMarker(workspace, 'lazy');
     const alias = path.join(workspace, 'alias-src');
     await fs.symlink(path.join('.qwen', 'worktrees', 'lazy', 'src'), alias);
+    hasDeferredLazyPathMock.mockReset().mockResolvedValue(true);
     materializeLazyWorktreeMock.mockImplementationOnce(async () => {
       await fs.mkdir(deferredDir, { recursive: true });
       await fs.writeFile(path.join(deferredDir, 'a'), 'x');

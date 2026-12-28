@@ -567,6 +567,31 @@ describe('workspace Git ignore query', () => {
     expect(response.headers['retry-after']).toBe('1');
   });
 
+  it('keeps ignore paths relative to a deferred cwd when querying from the root', async () => {
+    await fs.writeFile(
+      path.join(repo, '.gitignore'),
+      '/src/lib/drop.log\n/keep.log\n',
+    );
+    vi.spyOn(
+      routeRuntime,
+      'resolveSessionManagedGitCwdForRoute',
+    ).mockImplementationOnce(
+      async (_req, _res, _runtime, _route, _send, options) => {
+        if (typeof options === 'object') {
+          options.onDeferredSubdirectory?.('src/lib');
+        }
+        return repo;
+      },
+    );
+    const { app } = mount();
+    const response = await request(app)
+      .post('/workspaces/selected/git/check-ignore')
+      .query({ cwd: path.join(repo, 'src/lib') })
+      .send({ paths: ['drop.log', 'keep.log'] });
+    expect(response.status).toBe(200);
+    expect(response.body.ignoredPaths).toEqual(['drop.log']);
+  });
+
   it('validates the requested cwd instead of falling back to the primary', async () => {
     const { app } = mount();
     expect(

@@ -8,7 +8,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
 import {
-  materializeLazyCdTarget,
+  statMissingLazyCdTarget,
   untrustedDeferredLazyCdTarget,
 } from './acp-agent-lazy-cd.js';
 import type {
@@ -131,13 +131,8 @@ export async function resolveInitialSessionWorkingDir(options: {
         );
       }
     }
-    let materialized = false;
     try {
-      materialized = await materializeLazyCdTarget(
-        targetPath,
-        targetPath,
-        allowedRoots,
-      );
+      stats = await statMissingLazyCdTarget(targetPath, allowedRoots);
     } catch (error) {
       throw new RequestError(
         -32603,
@@ -149,9 +144,6 @@ export async function resolveInitialSessionWorkingDir(options: {
           path: targetPath,
         },
       );
-    }
-    if (materialized) {
-      stats = await fs.stat(targetPath).catch(() => undefined);
     }
     if (!stats) {
       throw new RequestError(-32002, `Directory not found: ${targetPath}`, {

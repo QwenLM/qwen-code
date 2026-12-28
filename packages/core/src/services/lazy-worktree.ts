@@ -788,6 +788,7 @@ async function recoverLazyInitialization(
 export async function hasDeferredLazyPath(
   root: string,
   targetPath: string,
+  options?: { directoryOnly?: boolean },
 ): Promise<boolean> {
   const relative = path.relative(root, path.resolve(targetPath));
   if (
@@ -797,19 +798,15 @@ export async function hasDeferredLazyPath(
     path.isAbsolute(relative)
   )
     return false;
+  const gitPath = relative.split(path.sep).join('/');
   const listing = await runGit(
     root,
-    [
-      'ls-files',
-      '-v',
-      '-z',
-      '--',
-      `:(literal)${relative.split(path.sep).join('/')}`,
-    ],
+    ['ls-files', '-v', '-z', '--', `:(literal)${gitPath}`],
     undefined,
     16 * 1024 * 1024,
   );
-  return listing.split('\0').some((entry) => entry.startsWith('S '));
+  const prefix = options?.directoryOnly ? `S ${gitPath}/` : 'S ';
+  return listing.split('\0').some((entry) => entry.startsWith(prefix));
 }
 
 export async function matchesLazyIndex(cwd: string, listing: string) {
