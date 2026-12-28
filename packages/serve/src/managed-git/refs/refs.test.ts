@@ -175,7 +175,7 @@ it('refuses direct remote writes when refs evidence exceeds 1 MiB', async () => 
   expect(await inspect()).toMatchObject({ head });
   const common = { name: 'origin', ...(await guard()) };
   const inputs: Input[] = [
-    { operation: 'addRemote', url: url + '1', ...common },
+    { operation: 'addRemote', url: url + '1', ...common, name: 'second' },
     { operation: 'setRemote', url: url + '2', ...common },
     { operation: 'removeRemote', ...common },
   ];
@@ -693,9 +693,17 @@ it('rejects unlisted dangling symrefs in a linked worktree private refs dir', as
   if (actual.operation !== 'actual') throw new Error();
   expect(actual.data.actual).toEqual(prepared.data.intended);
 });
-it('returns 400 instead of leaking errors from Proxy input traps', async () => {
+it('rejects Proxy requests and envelopes before invoking their traps', async () => {
+  const input: Input = {
+    operation: 'createBranch',
+    name: 'topic',
+    ...(await guard()),
+  };
+  const envelope = { phase: 'prepare', input };
+  let calls = 0;
   const boom = () => {
-    throw Object.assign(new Error('proxy trap'), { status: 502 });
+    calls++;
+    throw new Error('proxy trap');
   };
   for (const trap of [
     'getPrototypeOf',
@@ -703,14 +711,37 @@ it('returns 400 instead of leaking errors from Proxy input traps', async () => {
     'getOwnPropertyDescriptor',
     'get',
   ]) {
-    const proxy = new Proxy({}, { [trap]: boom } as ProxyHandler<object>);
-    await expect(run(ctx(), proxy as Input)).rejects.toMatchObject({
-      status: 400,
-    });
+    const handler = { [trap]: boom };
+    const proxy = new Proxy(input, handler);
     await expect(
-      plan(ctx(), proxy as Record<string, unknown>),
+      run(ctx(), new Proxy({ operation: 'refs' } as const, handler)),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      plan(ctx(), { ...envelope, input: proxy }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      plan(ctx(), new Proxy(envelope, handler)),
     ).rejects.toMatchObject({ status: 400 });
   }
+  expect(calls).toBe(0);
+});
+it('keeps prepare read-only if the caller reuses the request', async () => {
+  git('branch', 'topic');
+  const input = {
+    operation: 'createBranch',
+    name: 'topic',
+    ...(await guard()),
+  };
+  const pending = plan(ctx(), { phase: 'prepare', input });
+  input.operation = 'switchBranch';
+  await expect(pending).rejects.toMatchObject({ status: 409 });
+  expect(git('branch', '--show-current')).toBe('main');
+});
+it('refuses to report incomplete remotes from worktree-specific config', async () => {
+  git('config', 'extensions.worktreeConfig', 'true');
+  git('config', '--worktree', 'remote.origin.url', url);
+  expect(git('remote', 'get-url', 'origin')).toBe(url);
+  await expect(inspect()).rejects.toMatchObject({ status: 409 });
 });
 it('lists refs with local filter, submodule and credential settings while refusing writes', async () => {
   git('config', 'submodule.example.active', 'true');

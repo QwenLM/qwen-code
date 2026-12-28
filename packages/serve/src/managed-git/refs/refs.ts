@@ -23,6 +23,7 @@ import {
 import { devNull, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
+import { isProxy } from 'node:util/types';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
 export type Context = { root: string; signal: AbortSignal };
@@ -68,25 +69,26 @@ function requireState(ok: unknown, status = 409): asserts ok {
     );
 }
 
-function exactObject(
-  value: unknown,
-  keys: string[],
-): value is Record<string, unknown> {
-  try {
-    if (!value || typeof value !== 'object' || Array.isArray(value))
-      return false;
-    const proto = Object.getPrototypeOf(value);
-    return (
-      (proto === Object.prototype || proto === null) &&
-      Reflect.ownKeys(value).length === keys.length &&
-      keys.every((key) => {
-        const field = Object.getOwnPropertyDescriptor(value, key);
-        return field?.enumerable && 'value' in field;
-      })
-    );
-  } catch {
+function plainObject(value: unknown): value is Record<string, unknown> {
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    isProxy(value) ||
+    Array.isArray(value)
+  )
     return false;
-  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function exactFields(value: object, keys: string[]) {
+  return (
+    Reflect.ownKeys(value).length === keys.length &&
+    keys.every((key) => {
+      const field = Object.getOwnPropertyDescriptor(value, key);
+      return field?.enumerable && 'value' in field;
+    })
+  );
 }
 
 function validBranchName(name: string) {
@@ -103,52 +105,40 @@ function validBranchName(name: string) {
   );
 }
 
-function invalidInputError() {
-  return Object.assign(new Error('Invalid refs request'), { status: 400 });
-}
-
 function validate(input: unknown) {
-  try {
-    requireState(input && typeof input === 'object', 400);
-    const operation: unknown = Object.getOwnPropertyDescriptor(
-      input,
-      'operation',
-    )?.value;
-    if (operation === 'refs') {
-      requireState(exactObject(input, ['operation']), 400);
-      return;
-    }
-    const url = operation === 'addRemote' || operation === 'setRemote';
-    const branch = operation === 'createBranch' || operation === 'switchBranch';
-    requireState(
-      (branch || url || operation === 'removeRemote') &&
-        exactObject(
-          input,
-          url
-            ? ['operation', 'name', 'expectedHead', 'refsVersion', 'url']
-            : ['operation', 'name', 'expectedHead', 'refsVersion'],
-        ),
-      400,
-    );
-    const { name, expectedHead, refsVersion } = input as Record<
-      string,
-      unknown
-    >;
-    requireState(
-      typeof expectedHead === 'string' &&
-        oid.test(expectedHead) &&
-        typeof refsVersion === 'string' &&
-        /^[a-f0-9]{64}$/.test(refsVersion) &&
-        typeof name === 'string' &&
-        (branch ? validBranchName(name) : remoteName.test(name)) &&
-        (!url ||
-          (typeof (input as Record<string, unknown>)['url'] === 'string' &&
-            safeUrl.test((input as Record<string, unknown>)['url'] as string))),
-      400,
-    );
-  } catch {
-    throw invalidInputError();
+  requireState(plainObject(input), 400);
+  const operation: unknown = Object.getOwnPropertyDescriptor(
+    input,
+    'operation',
+  )?.value;
+  if (operation === 'refs') {
+    requireState(exactFields(input, ['operation']), 400);
+    return;
   }
+  const url = operation === 'addRemote' || operation === 'setRemote';
+  const branch = operation === 'createBranch' || operation === 'switchBranch';
+  requireState(
+    (branch || url || operation === 'removeRemote') &&
+      exactFields(
+        input,
+        url
+          ? ['operation', 'name', 'expectedHead', 'refsVersion', 'url']
+          : ['operation', 'name', 'expectedHead', 'refsVersion'],
+      ),
+    400,
+  );
+  const { name, expectedHead, refsVersion } = input;
+  requireState(
+    typeof expectedHead === 'string' &&
+      oid.test(expectedHead) &&
+      typeof refsVersion === 'string' &&
+      /^[a-f0-9]{64}$/.test(refsVersion) &&
+      typeof name === 'string' &&
+      (branch ? validBranchName(name) : remoteName.test(name)) &&
+      (!url ||
+        (typeof input['url'] === 'string' && safeUrl.test(input['url']))),
+    400,
+  );
 }
 
 async function exists(path: string) {
@@ -172,18 +162,10 @@ type Plan =
   | { operation: 'actual'; data: { v: 1; actual: Evidence } };
 
 export async function plan(ctx: Context, raw: Record<string, unknown>) {
-  let phase: 'prepare' | 'actual';
-  let input: Input;
-  try {
-    requireState(exactObject(raw, ['phase', 'input']), 400);
-    const rawPhase = raw['phase'];
-    requireState(rawPhase === 'prepare' || rawPhase === 'actual', 400);
-    phase = rawPhase;
-    input = raw['input'] as Input;
-  } catch {
-    throw invalidInputError();
-  }
-  const result = await worker(ctx, input, phase);
+  requireState(plainObject(raw) && exactFields(raw, ['phase', 'input']), 400);
+  const phase = raw['phase'];
+  requireState(phase === 'prepare' || phase === 'actual', 400);
+  const result = await worker(ctx, raw['input'] as Input, phase);
   requireState(result.operation === phase);
   return result;
 }
@@ -196,9 +178,17 @@ export async function run(ctx: Context, input: Input): Promise<Output> {
 
 async function worker(
   { root, signal }: Context,
-  input: Input,
+  raw: Input,
   phase?: Plan['operation'],
 ): Promise<Output | Plan> {
+  validate(raw);
+  // Callers may reuse the request while Git commands are in flight.
+  const input = { ...raw };
+  requireState(
+    !phase ||
+      (input.operation !== 'refs' && input.operation !== 'switchBranch'),
+    400,
+  );
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
   const gitArgs = [
     '--no-optional-locks',
@@ -274,12 +264,6 @@ async function worker(
   }
 
   try {
-    validate(input);
-    requireState(
-      !phase ||
-        (input.operation !== 'refs' && input.operation !== 'switchBranch'),
-      400,
-    );
     const dot = await exists(join(root, '.git'));
     requireState(
       dot && !dot.isSymbolicLink() && (dot.isFile() || dot.isDirectory()),
@@ -335,8 +319,9 @@ async function worker(
       requireState(
         !(isRemoteUrl && settings.has(key)) &&
           !/^include(if)?\./.test(key) &&
+          key !== 'extensions.worktreeconfig' &&
           (input.operation === 'refs' ||
-            !/^(url\.|filter\.|credential\.|submodule\.|core\.(worktree|attributesfile|excludesfile|sparsecheckout|fsmonitor|hookspath)|extensions\.(worktreeconfig|partialclone))/.test(
+            !/^(url\.|filter\.|credential\.|submodule\.|core\.(worktree|attributesfile|excludesfile|sparsecheckout|fsmonitor|hookspath)|extensions\.partialclone)/.test(
               key,
             )),
       );
