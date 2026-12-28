@@ -22,6 +22,10 @@ const MAX_SLOTS = 64;
 const sleep = (ms) =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 
+// GitHub's primary window resets hourly; ignore implausible future deadlines.
+const MAX_RATE_LIMIT_WAIT_MS = 2 * 60 * 60 * 1000;
+const MAX_RUNNER_PAGES = 1000;
+
 function githubResponse(output) {
   const head = /^HTTP\/[\d.]+ (\d{3})[^\n]*\n((?:[^\r\n]+\r?\n)*)\r?\n/.exec(
     output,
@@ -37,11 +41,17 @@ function githubResponse(output) {
     const value = headers.get(key);
     if (/^\d{1,12}$/.test(value)) return Number(value);
   };
+  let retry = number('retry-after');
+  if (retry === undefined) {
+    const date = Date.parse(headers.get('retry-after') ?? '');
+    if (Number.isFinite(date))
+      retry = Math.max(0, Math.ceil((date - Date.now()) / 1000));
+  }
   return {
     status: Number(head[1]),
     remaining: number('x-ratelimit-remaining'),
     reset: number('x-ratelimit-reset'),
-    retry: number('retry-after'),
+    retry,
     next: /rel="next"/.test(headers.get('link')),
     body: output.slice(head[0].length),
   };
@@ -398,25 +408,50 @@ export function createManager(config, dependencies = {}) {
   let listing;
 
   function expireWindow(now) {
-    if (quota.resetAt <= now) {
+    if (quota.resetAt !== undefined && quota.resetAt <= now) {
       quota.left = undefined;
       quota.resetAt = undefined;
+      quota.windowStartedAt = undefined;
+      quota.generation = (quota.generation ?? 0) + 1;
     }
   }
 
-  function observe(response) {
+  function observe(
+    response,
+    requestGeneration = quota.generation ?? 0,
+    requestStartedAt = Date.now(),
+  ) {
     const { status, remaining, reset, retry, limitMessage } = response;
     const now = Date.now();
+    expireWindow(now);
+    if (requestGeneration !== (quota.generation ?? 0)) return;
     const limited =
       status === 429 ||
       (status === 403 &&
         (remaining === 0 || retry !== undefined || limitMessage));
     const exhausted = remaining === 0;
-    const resetAt = reset * 1000 > now ? reset * 1000 : 0;
+    const rawResetAt = reset * 1000;
+    const resetAt =
+      rawResetAt > now && rawResetAt - now <= MAX_RATE_LIMIT_WAIT_MS
+        ? rawResetAt
+        : 0;
+    if (
+      reset !== undefined &&
+      rawResetAt > 0 &&
+      rawResetAt <= now &&
+      quota.resetAt !== undefined &&
+      quota.windowStartedAt !== undefined &&
+      requestStartedAt < quota.windowStartedAt
+    )
+      return;
+    const retryDelayMs =
+      retry !== undefined && retry * 1000 <= MAX_RATE_LIMIT_WAIT_MS
+        ? retry * 1000
+        : 0;
     if (limited || exhausted) {
       const deadline = Math.max(
         exhausted ? resetAt : 0,
-        retry ? now + retry * 1000 : 0,
+        retryDelayMs ? now + retryDelayMs : 0,
       );
       quota.failures = (quota.failures ?? 0) + 1;
       quota.until = Math.max(
@@ -425,13 +460,13 @@ export function createManager(config, dependencies = {}) {
       );
       response.retryAt = quota.until;
     } else if (status >= 200 && status < 300) quota.failures = 0;
-    expireWindow(now);
     if (
       remaining !== undefined &&
       (resetAt || (remaining > 0 && remaining <= reserve))
     ) {
       // Concurrent responses can arrive out of order. Never refund spent calls.
       quota.left = Math.min(quota.left ?? Infinity, remaining);
+      if (quota.resetAt === undefined) quota.windowStartedAt = now;
       quota.resetAt = resetAt || quota.resetAt || now + 30000;
     }
     if (limited || remaining <= reserve)
@@ -450,6 +485,8 @@ export function createManager(config, dependencies = {}) {
     if (retryAt > now)
       throw Object.assign(new Error('GitHub budget paused'), { retryAt });
     if (quota.left !== undefined) quota.left--;
+    const requestGeneration = quota.generation ?? 0;
+    const requestStartedAt = Date.now();
     const mutation = args.includes('-X');
     if (mutation) listing = undefined;
     try {
@@ -462,10 +499,10 @@ export function createManager(config, dependencies = {}) {
         },
       );
       const response = githubResponse(output);
-      observe(response);
+      observe(response, requestGeneration, requestStartedAt);
       return response;
     } catch (error) {
-      observe(error);
+      observe(error, requestGeneration, requestStartedAt);
       throw error;
     } finally {
       if (mutation) listing = undefined;
@@ -644,12 +681,21 @@ export function createManager(config, dependencies = {}) {
   async function scanRunners() {
     const all = [];
     const ids = new Set();
-    for (let page = 1; ; page++) {
+    let expected;
+    for (let page = 1; page <= MAX_RUNNER_PAGES; page++) {
       const { body, next } = await api([
         `/repos/${config.repo}/actions/runners?per_page=100&page=${page}`,
       ]);
       const { runners, total_count: total } = parseJson(body) ?? {};
-      if (!Array.isArray(runners) || (next && !runners.length))
+      if (
+        !Array.isArray(runners) ||
+        !Number.isSafeInteger(total) ||
+        total < 0 ||
+        (next && !runners.length)
+      )
+        throw new Error('Invalid GitHub runner list');
+      expected ??= total;
+      if (total !== expected || all.length > total)
         throw new Error('Invalid GitHub runner list');
       for (const runner of runners) {
         if (
@@ -662,12 +708,14 @@ export function createManager(config, dependencies = {}) {
         ids.add(runner.id);
         all.push(runner);
       }
+      if (all.length > total) throw new Error('Invalid GitHub runner list');
       if (!next) {
-        if (total !== undefined && total !== all.length)
+        if (total !== all.length)
           throw new Error('Incomplete GitHub runner list');
         return all;
       }
     }
+    throw new Error('Invalid GitHub runner list');
   }
 
   function listRunners() {
@@ -1076,6 +1124,9 @@ export function createManager(config, dependencies = {}) {
         error.status < 500 &&
         error.status !== 408
       ) {
+        // A definitive rejection created no registration; drop the intent
+        // first so a quota-paused cleanup cannot strand it as uncertain.
+        await rm(slotPath(slot), { force: true });
         await cleanup(slot, { ...state, uncertain: false });
       } else {
         await cleanup(slot, state);
@@ -1614,10 +1665,14 @@ export function createManager(config, dependencies = {}) {
               // still escalates instead of restarting from the base delay.
               consecutiveFailures += 1;
               const retryAt = error.retryAt ?? error.cause?.retryAt;
+              const rateLimited =
+                error.status === 429 ||
+                error.limitMessage ||
+                error.remaining === 0;
               const delay =
                 retryAt > Date.now()
                   ? retryAt - Date.now()
-                  : backoffDelay(consecutiveFailures, error.status === 429);
+                  : backoffDelay(consecutiveFailures, rateLimited);
               if (!stallAlerted && Date.now() - stalledSince >= stallAlertMs) {
                 stallAlerted = true;
                 log(

@@ -384,7 +384,10 @@ test('rejects same-name runner with a different ID without deleting it', async (
   const command = (program, args, options) => {
     if (program === 'gh' && args.some((arg) => arg.includes('?per_page=')))
       return Promise.resolve(
-        JSON.stringify({ runners: [{ name: state.runnerName, id: 43 }] }),
+        JSON.stringify({
+          runners: [{ name: state.runnerName, id: 43 }],
+          total_count: 1,
+        }),
       );
     return f.command(program, args, options);
   };
@@ -423,7 +426,7 @@ test('reconciles a legacy identity on a later page before registering its replac
       assert.ok(args.includes('--include'));
       if (args.at(-1).endsWith('&page=1'))
         return Promise.resolve(
-          'HTTP/2 200 OK\nLink: <https://example.invalid>; rel="next"\n\n{"runners":[{"id":1,"name":"foreign"}]}',
+          'HTTP/2 200 OK\nLink: <https://example.invalid>; rel="next"\n\n{"runners":[{"id":1,"name":"foreign"}],"total_count":2}',
         );
       assert.ok(args.at(-1).endsWith('&page=2'));
       return Promise.resolve(
@@ -2543,11 +2546,18 @@ test('a permission-only JIT 403 neither probes the list nor freezes other slots'
   f.setJitStatus(403);
   f.setListStatus(500);
   const manager = createManager({ ...f.config, slots: 2 }, f);
-  for (const slot of [1, 2])
+  for (const slot of [1, 2]) {
     await assert.rejects(
       manager.cycle(slot),
       (error) => error.status === 403 && !error.retryAt,
     );
+    await assert.rejects(
+      readFile(join(f.config.stateDir, `slot-${slot}.json`)),
+      {
+        code: 'ENOENT',
+      },
+    );
+  }
   assert.equal(f.calls.filter((c) => c.program === 'gh').length, 2);
 });
 
