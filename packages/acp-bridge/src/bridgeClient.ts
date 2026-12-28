@@ -61,6 +61,7 @@ import {
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import type * as mcp from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type {
   BackgroundTurnStartResult,
   MidTurnInputWaitResult,
@@ -2638,7 +2639,7 @@ export class BridgeClient implements Client {
    */
   private async handleClientMcpMessage(
     params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<mcp.ClientMcpMessageResult> {
     if (!this.clientMcpSender) {
       throw RequestError.methodNotFound(
         SERVE_CONTROL_EXT_METHODS.clientMcpMessage,
@@ -2693,11 +2694,8 @@ export class BridgeClient implements Client {
         `[demux] session=${sessionId} type=client_mcp_message action=forwarded_without_session reason=session_registration_pending`,
       );
     }
-    const response = await send(
-      payload,
-      typeof sessionId === 'string' && ownsSession ? { sessionId } : undefined,
-    );
-    return { payload: response as Record<string, unknown> };
+    const reply = await send(payload, ownsSession ? { sessionId } : undefined);
+    return { payload: reply as object };
   }
 
   /**
@@ -3954,7 +3952,7 @@ export class BridgeClient implements Client {
     if (method !== CHILD_NOTIFICATIONS.mcpBudgetEvent) return;
     const sessionId = params['sessionId'];
     if (typeof sessionId !== 'string') return;
-    const kind = params['kind'];
+    const kind = params['kind'] as mcp.McpBudgetEvent['kind'];
     let type: string;
     if (kind === 'budget_warning') {
       type = 'mcp_budget_warning';

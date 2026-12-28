@@ -9,13 +9,18 @@ import {
   AgentEventType,
   type AgentApprovalRequestEvent,
   type AgentEventEmitter,
+  type AgentToolOutputUpdateEvent,
 } from '../../agents/runtime/agent-events.js';
 import type { AgentHeadless } from '../../agents/runtime/agent-headless.js';
 import { AgentTerminateMode } from '../../agents/runtime/agent-types.js';
 import { SubagentManager } from '../../subagents/subagent-manager.js';
 import { makeFakeConfig } from '../../test-utils/config.js';
 import { ToolRegistry } from '../tool-registry.js';
-import { ToolConfirmationOutcome, type AgentResultDisplay } from '../tools.js';
+import {
+  ToolConfirmationOutcome,
+  type AgentResultDisplay,
+  type ToolCallConfirmationDetails,
+} from '../tools.js';
 import { AgentTool } from './agent.js';
 
 describe('approvals of one parallel batch in a foreground subagent', () => {
@@ -48,6 +53,32 @@ describe('approvals of one parallel batch in a foreground subagent', () => {
     });
   const resolve = (callId: string) =>
     emitter.emit(AgentEventType.TOOL_APPROVAL_RESOLVED, event(callId));
+  const nestedOutput = (
+    output: Partial<AgentResultDisplay> = {},
+    parentCallId = 'agent',
+  ) =>
+    emitter.emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
+      ...event(parentCallId),
+      outputChunk: {
+        type: 'task_execution',
+        subagentName: 'nested',
+        ...output,
+      },
+    } as AgentToolOutputUpdateEvent);
+  const nestedPrompt = (
+    title: string,
+    callId = title,
+    onConfirm = vi.fn(),
+  ) => ({
+    pendingConfirmation: {
+      type: 'exec',
+      title,
+      command: 'preview',
+      rootCommand: 'preview',
+      onConfirm,
+    } satisfies ToolCallConfirmationDetails,
+    pendingConfirmationCallId: callId,
+  });
   const answer = (outcome = ToolConfirmationOutcome.ProceedOnce) =>
     display.pendingConfirmation!.onConfirm(outcome);
   /** An answer that the scheduler takes only when `settle` is called. */
@@ -119,10 +150,12 @@ describe('approvals of one parallel batch in a foreground subagent', () => {
     for (const callId of ['a', 'b']) {
       expect(display.pendingConfirmation?.title).toBe(callId);
       expect(display.pendingConfirmationCallId).toBe(callId);
+      expect(display.pendingConfirmationKey).toEqual(expect.any(String));
       await settle(callId);
     }
     expect(display.pendingConfirmation).toBeUndefined();
     expect(display.pendingConfirmationCallId).toBeUndefined();
+    expect(display.pendingConfirmationKey).toBeUndefined();
     for (const respond of responds) {
       expect(respond).toHaveBeenCalledTimes(answers);
     }
@@ -194,5 +227,68 @@ describe('approvals of one parallel batch in a foreground subagent', () => {
     );
     expect(display.pendingConfirmation?.title).toBe('b');
     expect(respondB).not.toHaveBeenCalled();
+  });
+
+  it('shows the prompts of an agent that this one started', async () => {
+    emitter.emit(AgentEventType.TOOL_CALL, {
+      ...event('agent'),
+      args: {},
+      description: 'nested',
+    });
+    ask('a');
+    const first = nestedPrompt('n1');
+    nestedOutput(first);
+    expect(display).toMatchObject({
+      pendingConfirmationCallId: 'a',
+      pendingConfirmationAgent: undefined,
+    });
+    await answer();
+    expect(display).toMatchObject({
+      ...first,
+      pendingConfirmationAgent: 'nested',
+    });
+
+    nestedOutput();
+    nestedOutput({
+      ...nestedPrompt('n2'),
+      pendingConfirmationAgent: 'deeper',
+      pendingConfirmationKey: 'deep-request',
+    });
+    expect(display).toMatchObject({
+      pendingConfirmationCallId: 'n2',
+      pendingConfirmationAgent: 'deeper',
+      pendingConfirmationKey: 'deep-request',
+    });
+    finish('agent');
+    expect(shown).toEqual(['a', undefined, 'n1', undefined, 'n2', undefined]);
+  });
+
+  it('keeps approvals with the same call ID separate across nested agents', async () => {
+    const firstResponse = vi.fn(async () => {
+      nestedOutput({}, 'first-agent');
+    });
+    const secondResponse = vi.fn(async () => {
+      nestedOutput({}, 'second-agent');
+    });
+    const first = nestedPrompt('first', 'shared-call', firstResponse);
+    nestedOutput(first, 'first-agent');
+    const firstKey = display.pendingConfirmationKey;
+    nestedOutput(
+      nestedPrompt('second', 'shared-call', secondResponse),
+      'second-agent',
+    );
+    nestedOutput(first, 'first-agent');
+    expect(display.pendingConfirmationKey).toBe(firstKey);
+
+    await answer(ToolConfirmationOutcome.Cancel);
+    expect(firstResponse).toHaveBeenCalledOnce();
+    expect(secondResponse).not.toHaveBeenCalled();
+    expect(display.pendingConfirmationCallId).toBe('shared-call');
+    expect(display.pendingConfirmationKey).toEqual(expect.any(String));
+    expect(display.pendingConfirmationKey).not.toBe(firstKey);
+
+    await answer(ToolConfirmationOutcome.Cancel);
+    expect(secondResponse).toHaveBeenCalledOnce();
+    expect(display.pendingConfirmationKey).toBeUndefined();
   });
 });
