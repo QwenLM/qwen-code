@@ -39,6 +39,38 @@ export function resolveReasoningEffortFromConfigOptions(
   return undefined;
 }
 
+/**
+ * The models / config options the agent last advertised for a session. These
+ * used to live only on `restoreState`, which an ACP load/resume response is the
+ * sole source of, so a freshly spawned session had no previous value for the
+ * Thinking Effort divider and no labels for `model_switched`.
+ */
+export interface AdvertisedSessionState {
+  advertisedModels?: unknown;
+  advertisedConfigOptions?: unknown;
+}
+
+export function rememberAdvertisedSessionState(
+  entry: AdvertisedSessionState & {
+    restoreState?: { configOptions?: unknown } | undefined;
+  },
+  snapshot: { models?: unknown; configOptions?: unknown } | null | undefined,
+): void {
+  if (!snapshot) return;
+  if (snapshot.models) entry.advertisedModels = snapshot.models;
+  if (!snapshot.configOptions) return;
+  entry.advertisedConfigOptions = snapshot.configOptions;
+  if (entry.restoreState) {
+    entry.restoreState.configOptions = snapshot.configOptions;
+  }
+}
+
+export function resolveAdvertisedReasoningEffort(
+  entry: AdvertisedSessionState,
+): string | undefined {
+  return resolveReasoningEffortFromConfigOptions(entry.advertisedConfigOptions);
+}
+
 export function buildModelSwitchedEventData(options: {
   sessionId: string;
   modelId: string;

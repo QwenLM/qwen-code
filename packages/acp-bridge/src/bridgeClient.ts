@@ -54,6 +54,7 @@ import {
   publishReasoningSelectionPersistedFromUpdate,
   type ReasoningSelectionPersistedHandler,
 } from './bridgeClient-reasoning-persistence.js';
+import { rememberAdvertisedSessionState } from './session/session-timeline-events.js';
 import {
   CHILD_NOTIFICATIONS,
   MOD_LOG_NOTIFICATION,
@@ -1427,11 +1428,8 @@ export class BridgeClient implements Client {
     const events =
       entry?.events ?? this.resolvePendingRestoreEvents(params.sessionId);
     if (!events) return;
-    if (
-      entry?.restoreState &&
-      params.update.sessionUpdate === 'config_option_update'
-    ) {
-      entry.restoreState.configOptions = params.update.configOptions;
+    if (entry && params.update.sessionUpdate === 'config_option_update') {
+      rememberAdvertisedSessionState(entry, params.update);
     }
     const update = params.update;
     if (

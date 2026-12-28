@@ -8,7 +8,9 @@ import { SessionService } from '@qwen-code/qwen-code-core/services/sessionServic
 import {
   buildModelSwitchedEventData,
   publishReasoningEffortUpdateEvent,
-  resolveReasoningEffortFromConfigOptions,
+  rememberAdvertisedSessionState,
+  resolveAdvertisedReasoningEffort,
+  type AdvertisedSessionState,
 } from './session-timeline-events.js';
 import { privateThreads } from './private-restricted-thread.js';
 import { hydrateRestoredTitle } from './session-title-hydration.js';
@@ -846,7 +848,7 @@ interface ChannelInfo {
   userLanguageDelivery?: Promise<void>;
 }
 
-interface SessionEntry {
+interface SessionEntry extends AdvertisedSessionState {
   mcpAppCalls?: Map<string, { clientId: string; cancel: () => void }>;
   sessionId: string;
   workspaceCwd: string;
@@ -7520,7 +7522,7 @@ export function createSessionControlPlane(
         sessionId: entry.sessionId,
         modelId,
         previousModelId,
-        modelsState: entry.restoreState?.models,
+        modelsState: entry.advertisedModels,
         reconciled: opts?.reconciled,
         subscriptionSignedOut,
       }),
@@ -7636,6 +7638,9 @@ export function createSessionControlPlane(
         );
         return;
       }
+
+      // A model switch can move the effective effort: refresh the cache.
+      rememberAdvertisedSessionState(entry, status?.state);
 
       if (target === 'model') {
         const actual = (
@@ -8179,6 +8184,7 @@ export function createSessionControlPlane(
       entry.generatedUiReceiptKnown = true;
       entry.generatedUi = generatedUi;
     }
+    rememberAdvertisedSessionState(entry, resp);
     Object.assign(entry, extractAutomaticMemoryMeta(resp._meta));
     const model = resp.models?.currentModelId;
     if (typeof model === 'string' && model.length > 0) {
@@ -16232,11 +16238,7 @@ export function createSessionControlPlane(
         normalized.configId === 'reasoning_effort';
       const work = entry.modelChangeQueue.then(async () => {
         assertCurrentOwner();
-        const previousReasoningEffort = isReasoningEffortChange
-          ? resolveReasoningEffortFromConfigOptions(
-              entry.restoreState?.configOptions,
-            )
-          : undefined;
+        const previousReasoningEffort = resolveAdvertisedReasoningEffort(entry);
         if (isModelChange) entry.modelRoundtripInFlight = true;
         try {
           const response = await statusCache.withInvalidation(
@@ -16253,9 +16255,7 @@ export function createSessionControlPlane(
               ),
           );
           assertCurrentOwner();
-          if (entry.restoreState) {
-            entry.restoreState.configOptions = response.configOptions;
-          }
+          rememberAdvertisedSessionState(entry, response);
           if (isModelChange) {
             const currentModel = modelIdFromConfigOptionResponse(response);
             if (currentModel) {
