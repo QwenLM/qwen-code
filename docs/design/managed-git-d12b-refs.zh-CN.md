@@ -8,7 +8,7 @@
 
 ## 条件与证据
 
-`run` 读取本地分支、占用、分叉计数及脱敏的远端信息。每次变更绑定 `expectedHead` 与 `refsVersion`，涵盖标签等其他非分支引用、工作树和配置原始字节。非法请求返回 400，状态不可用或过期返回 409，并用 `createDebugLogger` 记录底层失败原因。请求必须是普通原型或 null 原型的对象，且只能包含预期的自有可枚举数据属性。读取字段前拒绝访问器属性。分支名限定为安全 refname 字符集，并前置到 `validate` 检查 Git refname 语法规则，无论预演阶段或版本是否过期均统一返回 400。
+`run` 读取本地分支、占用、分叉计数及脱敏的远端信息。每次变更绑定 `expectedHead` 与 `refsVersion`，涵盖标签等其他非分支引用、工作树和配置原始字节。非法请求返回 400，状态不可用或过期返回 409，并用 `createDebugLogger` 记录底层失败原因。请求必须是普通原型或 null 原型的对象，且只能包含预期的自有可枚举数据属性。读取字段前拒绝访问器属性。输入检查时抛错的 Proxy 陷阱也会被捕获并按 400 返回。分支名限定为安全 refname 字符集，并前置到 `validate` 检查 Git refname 语法规则，无论预演阶段或版本是否过期均统一返回 400。
 
 `plan` 支持 `createBranch`、`addRemote`、`setRemote` 和 `removeRemote`。`prepare` 仅预测排序后引用摘要或配置摘要的变化，并要求 HEAD 处于附加分支。`actual` 在原版本已过期或 HEAD 已 detach 后仍独立观察 HEAD、符号分支（`symbolicRef` 哈希自 `symbolic-ref --quiet HEAD`，detached 时为 `HEAD`，同名标签不会干扰分支识别）、索引、空的选中文件集、引用和配置。`prepare` 和 `actual` 用于计算证据的引用列表上限为 1 MiB。当引用证据列表超过该上限时，`prepare` 和直接执行的 `run` 都会在写入前拒绝所有支持预演的变更操作（`createBranch` 检查预测后的列表）；只读 `refs` 在 64 MiB 缓冲列表上限内仍正常可用。流式读取索引和文件树。需要缓冲的 Git 命令输出上限为 64 MiB，配置文件上限仍为 1 MiB。证据比对不等于事务：若非合作进程恰在写入瞬间并发改动 HEAD、引用或工作树，已提交写入可能被报为 409 或随后出现漂移，调用方必须隔离并发写入，不能把 409 当作无副作用的证明。
 
@@ -18,7 +18,7 @@
 
 - 创建分支要求 files 存储。复检后扫描共享引用以及主工作树和每个关联工作树的松散引用。由所属工作树分别枚举 `refs/worktree/`、`refs/bisect/` 和 `refs/rewritten/`，拒绝未枚举的松散文件，包括可能因创建分支而生效的悬空符号引用。也检查 `refs/worktree` 等裸根文件。保留工作树未出生分支的占用，仅在目标不存在时从 HEAD 创建，不切换、不解引用。
 - 编辑配置私有副本，精确核对配置项，仅持有自己的 `config.lock` 且原始字节不变时发布。接受远端 `url`/`fetch` 键（允许多值 `fetch` refspec 并原样保留；每个 `remote.<name>.url` 必须唯一）以及 `tagopt`、`prune` 等常见的单段 `remote.<name>.<key>` 配置和收窄的单分支 fetch refspec（包括浅单分支克隆），`setRemote` 原样保留这些键。候选副本通过排序后 `key\nvalue` 条目多重集精确相等来核对。`company.com` 这类含点远端名可在 `refs` 中读取；远端写操作仅接受严格的 `remoteName`（不含点），否则返回 400。`removeRemote` 仅删除指定名称的子节（删除 `origin` 不影响含点前缀兄弟 `origin.dev`），拒绝存在依赖分支、`branch.*.remote`/`pushremote`/`remote.pushdefault` 引用或被配置的 fetch 目标映射命中的跟踪引用（无法求值的映射也返回 409）。支持顶层 `remote.pushDefault` 配置。拒绝无变化的替换。写入仅接受通过校验的 GitHub HTTPS URL，绝不连接远端。子进程通过宿主 `PATH`（Windows 加 `SYSTEMROOT`）解析 Git，列入 `process-env-guard` 白名单并设置 `windowsHide`。
-- 只读查询允许本地 `filter.*`、`credential.*` 和 `submodule.*` 配置，写入仍拒绝这些配置。所有操作均拒绝外部配置引用，因为本地配置证据无法覆盖被包含的文件。
+- 只读查询拒绝外部配置引用（以及重复 `remote.<name>.url` 和格式错误的 `remote.*` 子节）；本地 `filter.*`、`credential.*`、`submodule.*` 和 URL/core 路径配置不影响只读检查。写入操作拒绝这些本地配置前缀。
 
 ## 验收
 

@@ -72,16 +72,21 @@ function exactObject(
   value: unknown,
   keys: string[],
 ): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return (
-    (proto === Object.prototype || proto === null) &&
-    Reflect.ownKeys(value).length === keys.length &&
-    keys.every((key) => {
-      const field = Object.getOwnPropertyDescriptor(value, key);
-      return field?.enumerable && 'value' in field;
-    })
-  );
+  try {
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+      return false;
+    const proto = Object.getPrototypeOf(value);
+    return (
+      (proto === Object.prototype || proto === null) &&
+      Reflect.ownKeys(value).length === keys.length &&
+      keys.every((key) => {
+        const field = Object.getOwnPropertyDescriptor(value, key);
+        return field?.enumerable && 'value' in field;
+      })
+    );
+  } catch {
+    return false;
+  }
 }
 
 function validBranchName(name: string) {
@@ -98,40 +103,52 @@ function validBranchName(name: string) {
   );
 }
 
+function invalidInputError() {
+  return Object.assign(new Error('Invalid refs request'), { status: 400 });
+}
+
 function validate(input: unknown) {
-  requireState(input && typeof input === 'object', 400);
-  const operation: unknown = Object.getOwnPropertyDescriptor(
-    input,
-    'operation',
-  )?.value;
-  if (operation === 'refs') {
-    requireState(exactObject(input, ['operation']), 400);
-    return;
+  try {
+    requireState(input && typeof input === 'object', 400);
+    const operation: unknown = Object.getOwnPropertyDescriptor(
+      input,
+      'operation',
+    )?.value;
+    if (operation === 'refs') {
+      requireState(exactObject(input, ['operation']), 400);
+      return;
+    }
+    const url = operation === 'addRemote' || operation === 'setRemote';
+    const branch = operation === 'createBranch' || operation === 'switchBranch';
+    requireState(
+      (branch || url || operation === 'removeRemote') &&
+        exactObject(
+          input,
+          url
+            ? ['operation', 'name', 'expectedHead', 'refsVersion', 'url']
+            : ['operation', 'name', 'expectedHead', 'refsVersion'],
+        ),
+      400,
+    );
+    const { name, expectedHead, refsVersion } = input as Record<
+      string,
+      unknown
+    >;
+    requireState(
+      typeof expectedHead === 'string' &&
+        oid.test(expectedHead) &&
+        typeof refsVersion === 'string' &&
+        /^[a-f0-9]{64}$/.test(refsVersion) &&
+        typeof name === 'string' &&
+        (branch ? validBranchName(name) : remoteName.test(name)) &&
+        (!url ||
+          (typeof (input as Record<string, unknown>)['url'] === 'string' &&
+            safeUrl.test((input as Record<string, unknown>)['url'] as string))),
+      400,
+    );
+  } catch {
+    throw invalidInputError();
   }
-  const url = operation === 'addRemote' || operation === 'setRemote';
-  const branch = operation === 'createBranch' || operation === 'switchBranch';
-  requireState(
-    (branch || url || operation === 'removeRemote') &&
-      exactObject(
-        input,
-        url
-          ? ['operation', 'name', 'expectedHead', 'refsVersion', 'url']
-          : ['operation', 'name', 'expectedHead', 'refsVersion'],
-      ),
-    400,
-  );
-  const { name, expectedHead, refsVersion } = input;
-  requireState(
-    typeof expectedHead === 'string' &&
-      oid.test(expectedHead) &&
-      typeof refsVersion === 'string' &&
-      /^[a-f0-9]{64}$/.test(refsVersion) &&
-      typeof name === 'string' &&
-      (branch ? validBranchName(name) : remoteName.test(name)) &&
-      (!url ||
-        (typeof input['url'] === 'string' && safeUrl.test(input['url']))),
-    400,
-  );
 }
 
 async function exists(path: string) {
@@ -155,17 +172,19 @@ type Plan =
   | { operation: 'actual'; data: { v: 1; actual: Evidence } };
 
 export async function plan(ctx: Context, raw: Record<string, unknown>) {
-  requireState(
-    exactObject(raw, ['phase', 'input']) &&
-      (raw['phase'] === 'prepare' || raw['phase'] === 'actual'),
-    400,
-  );
-  const result = await worker(
-    ctx,
-    raw['input'] as Input,
-    raw['phase'] as 'prepare' | 'actual',
-  );
-  requireState(result.operation === raw['phase']);
+  let phase: 'prepare' | 'actual';
+  let input: Input;
+  try {
+    requireState(exactObject(raw, ['phase', 'input']), 400);
+    const rawPhase = raw['phase'];
+    requireState(rawPhase === 'prepare' || rawPhase === 'actual', 400);
+    phase = rawPhase;
+    input = raw['input'] as Input;
+  } catch {
+    throw invalidInputError();
+  }
+  const result = await worker(ctx, input, phase);
+  requireState(result.operation === phase);
   return result;
 }
 
@@ -180,12 +199,6 @@ async function worker(
   input: Input,
   phase?: Plan['operation'],
 ): Promise<Output | Plan> {
-  validate(input);
-  requireState(
-    !phase ||
-      (input.operation !== 'refs' && input.operation !== 'switchBranch'),
-    400,
-  );
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
   const gitArgs = [
     '--no-optional-locks',
@@ -261,6 +274,12 @@ async function worker(
   }
 
   try {
+    validate(input);
+    requireState(
+      !phase ||
+        (input.operation !== 'refs' && input.operation !== 'switchBranch'),
+      400,
+    );
     const dot = await exists(join(root, '.git'));
     requireState(
       dot && !dot.isSymbolicLink() && (dot.isFile() || dot.isDirectory()),
@@ -315,11 +334,11 @@ async function worker(
       const isRemoteUrl = key.startsWith('remote.') && key.endsWith('.url');
       requireState(
         !(isRemoteUrl && settings.has(key)) &&
+          !/^include(if)?\./.test(key) &&
           (input.operation === 'refs' ||
-            !/^(filter|credential|submodule)\./.test(key)) &&
-          !/^(include(if)?\.|url\.|core\.(worktree|attributesfile|excludesfile|sparsecheckout|fsmonitor|hookspath)|extensions\.(worktreeconfig|partialclone))/.test(
-            key,
-          ),
+            !/^(url\.|filter\.|credential\.|submodule\.|core\.(worktree|attributesfile|excludesfile|sparsecheckout|fsmonitor|hookspath)|extensions\.(worktreeconfig|partialclone))/.test(
+              key,
+            )),
       );
       settings.set(key, value);
       if (!key.startsWith('remote.')) continue;
@@ -411,15 +430,14 @@ async function worker(
       requireState(Buffer.byteLength(lines.join('\n')) + 1 <= 1024 * 1024);
       return hash(JSON.stringify(lines.sort()));
     };
-    const refsEvidenceDigest =
-      operation === 'switchBranch' ? '' : digestRefs(allRefs);
+    if (operation !== 'switchBranch') digestRefs(allRefs);
     const before: Evidence | undefined = phase
       ? {
           head,
           symbolicRef: hash(await symbolicHead()),
           index: await scanListing(['ls-files', '-svz']),
           files: hash('[]'),
-          refs: refsEvidenceDigest,
+          refs: digestRefs(allRefs),
           config: hash(original),
         }
       : undefined;

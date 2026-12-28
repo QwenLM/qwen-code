@@ -693,10 +693,31 @@ it('rejects unlisted dangling symrefs in a linked worktree private refs dir', as
   if (actual.operation !== 'actual') throw new Error();
   expect(actual.data.actual).toEqual(prepared.data.intended);
 });
+it('returns 400 instead of leaking errors from Proxy input traps', async () => {
+  const boom = () => {
+    throw Object.assign(new Error('proxy trap'), { status: 502 });
+  };
+  for (const trap of [
+    'getPrototypeOf',
+    'ownKeys',
+    'getOwnPropertyDescriptor',
+    'get',
+  ]) {
+    const proxy = new Proxy({}, { [trap]: boom } as ProxyHandler<object>);
+    await expect(run(ctx(), proxy as Input)).rejects.toMatchObject({
+      status: 400,
+    });
+    await expect(
+      plan(ctx(), proxy as Record<string, unknown>),
+    ).rejects.toMatchObject({ status: 400 });
+  }
+});
 it('lists refs with local filter, submodule and credential settings while refusing writes', async () => {
   git('config', 'submodule.example.active', 'true');
   git('config', 'filter.lfs.required', 'false');
   git('config', 'credential.useHttpPath', 'true');
+  git('config', 'url.https://github.com/.insteadOf', 'git@github.com:');
+  git('config', 'core.excludesFile', '/dev/null');
   expect((await inspect()).branches[0].name).toBe('main');
   await expect(
     run(ctx(), {
