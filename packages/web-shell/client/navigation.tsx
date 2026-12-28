@@ -379,7 +379,7 @@ export function WebShellNavigationBoundary({
         state: window.history.state as unknown,
       };
     };
-    const handlePopState = () => {
+    const handlePopState = (event: PopStateEvent) => {
       if (replayingHistory.current) {
         replayingHistory.current = false;
         applyPopState();
@@ -387,7 +387,9 @@ export function WebShellNavigationBoundary({
       }
       const previous = lastLocationRef.current;
       let replayByTraversal = false;
+      let proceeded = false;
       const proceed = () => {
+        proceeded = true;
         if (!replayByTraversal) {
           applyPopState();
           return;
@@ -396,14 +398,16 @@ export function WebShellNavigationBoundary({
         window.history.back();
       };
       const intercepted = runNavigationWithGuard(proceed);
-      if (intercepted && previous) {
+      if (intercepted && !proceeded && previous) {
+        event.stopImmediatePropagation();
         replayByTraversal = true;
         window.history.pushState(previous.state, '', previous.href);
         lastLocationRef.current = previous;
       }
     };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    window.addEventListener('popstate', handlePopState, { capture: true });
+    return () =>
+      window.removeEventListener('popstate', handlePopState, { capture: true });
   }, [basePath, commit, enabled, readReturnTarget, resolveMovedRoute]);
 
   const handleSessionChange = useCallback<

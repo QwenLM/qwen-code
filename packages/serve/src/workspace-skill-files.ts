@@ -380,7 +380,7 @@ async function resolveSkillRoot(
     const parentDir = path.dirname(skillDir);
     if (
       allowedBaseDirs.includes(parentDir) &&
-      path.basename(skillDir) === skill.name
+      path.basename(skillDir).toLowerCase() === skill.name.toLowerCase()
     ) {
       const ancestor =
         scope === 'workspace' ? workspaceCwd : path.dirname(parentDir);
@@ -1153,22 +1153,45 @@ export async function writeWorkspaceSkillFile(
     await assertDirectoryWithinRoot(root.realRoot, parent);
     const leafPath = anchoredEntryPath(parent, leafName);
     if (existingStats) {
-      const { handle } = await openExistingLeafAtParent(
+      const existing = await openExistingLeafAtParent(
         root.realRoot,
         parent,
         normalizedPath,
         leafName,
         existingStats,
         {
-          flags: fsConstants.O_RDWR | (fsConstants.O_NOFOLLOW ?? 0),
+          flags: fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0),
         },
       );
+      await existing.handle.close().catch(() => undefined);
+      const tempPath = anchoredEntryPath(
+        parent,
+        `${TEMP_EDIT_PREFIX}${process.pid}-${randomUUID().slice(0, 8)}.tmp`,
+      );
+      let tempHandle: FileHandle | undefined;
       try {
         assertGenerationOpen?.();
-        await handle.truncate(0);
-        await handle.writeFile(contentBuffer);
-      } finally {
-        await handle.close().catch(() => undefined);
+        tempHandle = await fs.open(
+          tempPath,
+          fsConstants.O_WRONLY |
+            fsConstants.O_CREAT |
+            fsConstants.O_EXCL |
+            (fsConstants.O_NOFOLLOW ?? 0),
+          existingStats.mode & 0o777,
+        );
+        await tempHandle.chmod(existingStats.mode & 0o777);
+        await tempHandle.writeFile(contentBuffer);
+        await tempHandle.sync();
+        await tempHandle.close();
+        tempHandle = undefined;
+        assertGenerationOpen?.();
+        await fs.rename(tempPath, leafPath);
+      } catch (error) {
+        if (tempHandle) {
+          await tempHandle.close().catch(() => undefined);
+        }
+        await fs.unlink(tempPath).catch(() => undefined);
+        throw error;
       }
     } else {
       let handle: FileHandle | undefined;

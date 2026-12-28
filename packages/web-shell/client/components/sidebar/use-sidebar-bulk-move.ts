@@ -371,6 +371,7 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
       let movedCount = 0;
       const failed = new Set<DaemonSessionSummary>();
       let firstError: string | undefined;
+      let cancelled = false;
       const recordMovedGroup = (
         sourceCwd: string | undefined,
         movedIds: readonly string[],
@@ -482,6 +483,7 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
             }
           } catch (err) {
             if (err instanceof DOMException && err.name === 'AbortError') {
+              cancelled = true;
               break;
             }
             failed.add(session);
@@ -524,6 +526,22 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
           ),
           root,
         );
+      }
+      if (cancelled) {
+        setSelectedSessions((previous) => {
+          const next = new Map(previous);
+          for (const identity of movedIdentities) next.delete(identity);
+          return next;
+        });
+        const remainingSessions = snapshot.sessions.filter(
+          (session) => !movedIdentities.has(getIdentityForSession(session)),
+        );
+        setCandidate(
+          remainingSessions.length > 0
+            ? { ...snapshot, sessions: remainingSessions }
+            : null,
+        );
+        return;
       }
       if (failed.size > 0) {
         setSelectedSessions((previous) => {

@@ -13,7 +13,6 @@ import {
   renderApp,
   testState,
 } from './test/app-fixture';
-
 describe('App Plugins sidebar navigation', () => {
   it('restarts the Plugins manager when the sidebar Plugins entry is clicked again', async () => {
     const { container } = renderApp();
@@ -27,16 +26,13 @@ describe('App Plugins sidebar navigation', () => {
       });
       await flush();
     };
-
     await clickPlugins();
     expect(testState.latestPluginManagerProps?.initialTab).toBe('extensions');
     expect(testState.latestPluginManagerProps?.navigationRequest).toBe(1);
-
     await clickPlugins();
     expect(testState.latestPluginManagerProps?.initialTab).toBe('extensions');
     expect(testState.latestPluginManagerProps?.navigationRequest).toBe(2);
   });
-
   it('defers Plugins navigation reset until an unsaved navigation guard confirms', async () => {
     const guarded: Array<() => void> = [];
     const unregister = registerUnsavedNavigationGuard((proceed) => {
@@ -54,22 +50,18 @@ describe('App Plugins sidebar navigation', () => {
         });
         await flush();
       };
-
       await clickPlugins();
       expect(testState.latestPluginManagerProps).toBeNull();
       expect(guarded).toHaveLength(1);
-
       await act(async () => {
         continueGuardedNavigation(guarded[0]!);
       });
       await flush();
       expect(testState.latestPluginManagerProps?.initialTab).toBe('extensions');
       expect(testState.latestPluginManagerProps?.navigationRequest).toBe(1);
-
       await clickPlugins();
       expect(testState.latestPluginManagerProps?.navigationRequest).toBe(1);
       expect(guarded).toHaveLength(2);
-
       await act(async () => {
         continueGuardedNavigation(guarded[1]!);
       });
@@ -79,7 +71,6 @@ describe('App Plugins sidebar navigation', () => {
       unregister();
     }
   });
-
   it('guards Escape and sidebar Home exits while an unsaved guard is active', async () => {
     const { container } = renderApp();
     await flush();
@@ -121,7 +112,6 @@ describe('App Plugins sidebar navigation', () => {
       unregister();
     }
   });
-
   it('keeps the session unchanged while the guard holds an Autofix watch open', async () => {
     mockWorkspace.capabilities = {
       ...mockWorkspace.capabilities,

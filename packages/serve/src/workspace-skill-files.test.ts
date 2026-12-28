@@ -939,4 +939,70 @@ describe('workspace-skill-files', () => {
       ),
     ).rejects.toMatchObject({ code: 'workspace_generation_closed' });
   });
+  it('keeps the original file when an update write fails', async () => {
+    const workspace = await makeTempDir('qwen-skill-atomic-');
+    const created = await createWorkspaceSkill(workspace, {
+      name: 'atomic-skill',
+      description: 'Atomic write',
+      scope: 'workspace',
+    });
+    const skillDir = path.dirname(created.installedPath!);
+    const notesPath = path.join(skillDir, 'notes.md');
+    await fs.writeFile(notesPath, 'original bytes', 'utf8');
+    const descriptor = {
+      name: 'atomic-skill',
+      level: 'project' as const,
+      installedPath: created.installedPath,
+    };
+    const renameSpy = vi
+      .spyOn(fs, 'rename')
+      .mockRejectedValueOnce(
+        Object.assign(new Error('no space left'), { code: 'ENOSPC' }),
+      );
+    try {
+      await expect(
+        writeWorkspaceSkillFile(
+          workspace,
+          descriptor,
+          'workspace',
+          'notes.md',
+          'replacement bytes',
+        ),
+      ).rejects.toThrow('no space left');
+      expect(await fs.readFile(notesPath, 'utf8')).toBe('original bytes');
+      const names = await fs.readdir(skillDir);
+      expect(names.some((name) => name.startsWith('.qwen-edit-'))).toBe(false);
+    } finally {
+      renameSpy.mockRestore();
+    }
+  });
+  it('treats a case-insensitive skill directory name as writable', async () => {
+    const workspace = await makeTempDir('qwen-skill-case-');
+    const skillDir = path.join(workspace, '.qwen', 'skills', 'Case-Skill');
+    await fs.mkdir(skillDir, { recursive: true });
+    const manifestPath = path.join(skillDir, 'SKILL.md');
+    await fs.writeFile(
+      manifestPath,
+      '---\nname: case-skill\ndescription: Case\n---\n\nBody\n',
+      'utf8',
+    );
+    const descriptor = {
+      name: 'case-skill',
+      level: 'project' as const,
+      installedPath: manifestPath,
+    };
+    const listed = await listWorkspaceSkillFiles(workspace, descriptor);
+    expect(listed.writable).toBe(true);
+    const written = await writeWorkspaceSkillFile(
+      workspace,
+      descriptor,
+      'workspace',
+      'extra.md',
+      'hello',
+    );
+    expect(written).toMatchObject({ path: 'extra.md', created: true });
+    expect(await fs.readFile(path.join(skillDir, 'extra.md'), 'utf8')).toBe(
+      'hello',
+    );
+  });
 });

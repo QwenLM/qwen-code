@@ -3,12 +3,10 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import * as realMessages from './skill-editor-messages';
 import * as stubMessages from './skill-editor-messages.transcript-stub';
-
 describe('skill-editor-messages contract', () => {
   it('defines matching keys across all 6 languages', () => {
     const enKeys = Object.keys(realMessages.SKILL_EDITOR_MESSAGES_EN).sort();
@@ -23,7 +21,6 @@ describe('skill-editor-messages contract', () => {
       expect(Object.keys(catalog).sort()).toEqual(enKeys);
     }
   });
-
   it('matches transcript-stub exports and registers in vite.lib.config.ts', () => {
     expect(Object.keys(stubMessages).sort()).toEqual(
       Object.keys(realMessages).sort(),

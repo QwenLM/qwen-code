@@ -728,6 +728,54 @@ describe('WebShellSidebar move session', () => {
     });
   });
 
+  it('keeps the bulk dialog open when the guard cancels the move', async () => {
+    connection.sessionId = 's1';
+    active.sessions = [
+      { ...makeSession('s1', 'First'), workspaceCwd: '/tmp/project' },
+      { ...makeSession('s2', 'Second'), workspaceCwd: '/tmp/project' },
+    ];
+    renderSidebar({}, 's1');
+    await flushSidebar();
+    const unregister = registerUnsavedNavigationGuard((_proceed, cancel) => {
+      cancel();
+    });
+    try {
+      act(() =>
+        click(
+          container.querySelector<HTMLButtonElement>(
+            'button[aria-label="Select sessions"]',
+          )!,
+        ),
+      );
+      await flushSidebar();
+      const checkboxes = [
+        ...container.querySelectorAll<HTMLElement>('[role="checkbox"]'),
+      ];
+      act(() => {
+        click(checkboxes[0]!);
+        click(checkboxes[1]!);
+      });
+      await flushSidebar();
+      act(() =>
+        click(
+          container.querySelector<HTMLButtonElement>(
+            '[data-web-shell-sidebar-bulk-move]',
+          )!,
+        ),
+      );
+      await flushSidebar();
+      const target = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+      ).find((button) => button.textContent?.includes('/tmp/other'))!;
+      await act(async () => click(target));
+      await flushSidebar();
+      expect(workspace.client.moveSession).not.toHaveBeenCalled();
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    } finally {
+      unregister();
+    }
+  });
+
   it('moves the parent group even when the child is selected first', async () => {
     active.sessions = [
       {

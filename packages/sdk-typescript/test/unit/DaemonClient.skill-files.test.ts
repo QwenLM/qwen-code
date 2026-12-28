@@ -3,16 +3,12 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AcpHttpTransport } from '../../src/daemon/AcpHttpTransport.js';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
 import { createDaemonSkillFilesClient } from '../../src/daemon/skill-files.js';
-
 afterEach(() => vi.restoreAllMocks());
-
 const baseUrl = 'https://daemon.example/api';
-
 function setup() {
   const restFetch = vi.fn<typeof fetch>();
   const transport = new AcpHttpTransport(baseUrl, 'tok', restFetch);
@@ -23,7 +19,6 @@ function setup() {
   });
   return { client, restFetch };
 }
-
 describe('DaemonClient.workspaceConfigSkillFiles', () => {
   it.each([
     {
@@ -44,7 +39,6 @@ describe('DaemonClient.workspaceConfigSkillFiles', () => {
     async ({ prefix, scope, getClient }) => {
       const { client, restFetch } = setup();
       const filesClient = getClient(client);
-
       restFetch.mockResolvedValueOnce(
         Response.json({
           skillName: 'my-skill',
@@ -58,7 +52,6 @@ describe('DaemonClient.workspaceConfigSkillFiles', () => {
       expect(restFetch.mock.calls[0]?.[0]).toBe(
         `${baseUrl}${prefix}/my-skill/files?level=project`,
       );
-
       restFetch.mockResolvedValueOnce(
         Response.json({
           skillName: 'my-skill',
@@ -72,7 +65,6 @@ describe('DaemonClient.workspaceConfigSkillFiles', () => {
       expect(restFetch.mock.calls[1]?.[0]).toBe(
         `${baseUrl}${prefix}/my-skill/file?path=scripts%2Frun.sh`,
       );
-
       restFetch.mockResolvedValueOnce(
         Response.json({ skillName: 'new-skill', scope }),
       );
@@ -83,7 +75,6 @@ describe('DaemonClient.workspaceConfigSkillFiles', () => {
       });
       expect(restFetch.mock.calls[2]?.[0]).toBe(`${baseUrl}${prefix}/create`);
       expect(restFetch.mock.calls[2]?.[1]?.method).toBe('POST');
-
       restFetch.mockResolvedValueOnce(
         Response.json({
           skillName: 'my-skill',
@@ -112,7 +103,6 @@ describe('DaemonClient.workspaceConfigSkillFiles', () => {
         content: 'updated',
         createOnly: true,
       });
-
       restFetch.mockResolvedValueOnce(
         Response.json({
           skillName: 'my-skill',
@@ -126,7 +116,6 @@ describe('DaemonClient.workspaceConfigSkillFiles', () => {
         `${baseUrl}${prefix}/my-skill/file?scope=${scope}&path=notes.md`,
       );
       expect(restFetch.mock.calls[4]?.[1]?.method).toBe('DELETE');
-
       restFetch.mockResolvedValueOnce(
         Response.json({
           skillName: 'my-skill',
@@ -151,14 +140,12 @@ describe('DaemonClient.workspaceConfigSkillFiles', () => {
       expect(restFetch.mock.calls[5]?.[1]?.method).toBe('POST');
     },
   );
-
   it('uses a 130s timeout for source refresh and honors caller overrides', async () => {
     const request = vi.fn().mockResolvedValue({});
     const filesClient = createDaemonSkillFilesClient(
       request,
       '/workspace/config/skills',
     );
-
     await filesClient.refreshFromSource('my-skill', 'global');
     expect(request).toHaveBeenLastCalledWith(
       '/workspace/config/skills/my-skill/refresh-source',
@@ -170,7 +157,6 @@ describe('DaemonClient.workspaceConfigSkillFiles', () => {
         timeoutMs: 130_000,
       },
     );
-
     await filesClient.refreshFromSource('my-skill', 'global', {
       timeoutMs: 5_000,
     });

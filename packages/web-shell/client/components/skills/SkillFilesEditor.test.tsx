@@ -51,9 +51,7 @@ beforeEach(() => {
   root = createRoot(container);
 });
 afterEach(async () => {
-  await act(async () => {
-    root.unmount();
-  });
+  await act(async () => root.unmount());
   container.remove();
   vi.restoreAllMocks();
 });
@@ -183,18 +181,12 @@ describe('SkillFilesEditor', () => {
     const guideBtn = container.querySelector<HTMLButtonElement>(
       '[data-skill-file-path="references/guide.md"]',
     )!;
-    await act(async () => {
-      guideBtn.click();
-    });
+    await act(async () => guideBtn.click());
     expect(document.body.textContent).toContain('Discard unsaved changes?');
-    await act(async () => {
-      findButton('Keep editing')!.click();
-    });
+    await act(async () => findButton('Keep editing')!.click());
     expect(readFile).toHaveBeenCalledTimes(1);
     // Save SKILL.md
-    await act(async () => {
-      findButton('Save', container)!.click();
-    });
+    await act(async () => findButton('Save', container)!.click());
     await flush();
     expect(writeFile).toHaveBeenCalledWith('demo-skill', {
       scope: 'workspace',
@@ -204,25 +196,15 @@ describe('SkillFilesEditor', () => {
     expect(onManifestSaved).toHaveBeenCalledTimes(1);
     expect(onDirtyChange).toHaveBeenLastCalledWith(false);
     // Create a new companion file (invalid path rejected first)
-    await act(async () => {
-      findButton('New file', container)!.click();
-    });
+    await act(async () => findButton('New file', container)!.click());
     const newInput = container.querySelector<HTMLInputElement>(
       'input[aria-label="New file"]',
     )!;
-    await act(async () => {
-      setInputValue(newInput, '../escape.md');
-    });
-    await act(async () => {
-      findButton('Add', container)!.click();
-    });
+    await act(async () => setInputValue(newInput, '../escape.md'));
+    await act(async () => findButton('Add', container)!.click());
     expect(container.textContent).toContain('relative file path');
-    await act(async () => {
-      setInputValue(newInput, 'scripts/run.sh');
-    });
-    await act(async () => {
-      findButton('Add', container)!.click();
-    });
+    await act(async () => setInputValue(newInput, 'scripts/run.sh'));
+    await act(async () => findButton('Add', container)!.click());
     await flush();
     expect(writeFile).toHaveBeenLastCalledWith('demo-skill', {
       scope: 'workspace',
@@ -234,16 +216,12 @@ describe('SkillFilesEditor', () => {
     const deleteGuideBtn = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Delete file: references/guide.md"]',
     )!;
-    await act(async () => {
-      deleteGuideBtn.click();
-    });
+    await act(async () => deleteGuideBtn.click());
     expect(document.body.textContent).toContain('Delete file?');
     const confirmDelete = Array.from(document.body.querySelectorAll('button'))
       .filter((btn) => btn.textContent?.trim() === 'Delete file')
       .at(-1)!;
-    await act(async () => {
-      confirmDelete.click();
-    });
+    await act(async () => confirmDelete.click());
     await flush();
     expect(deleteFile).toHaveBeenCalledWith(
       'demo-skill',
@@ -302,9 +280,7 @@ describe('SkillFilesEditor', () => {
     const discard = Array.from(document.body.querySelectorAll('button'))
       .filter((button) => button.textContent?.trim() === 'Discard changes')
       .at(-1)!;
-    await act(async () => {
-      discard.click();
-    });
+    await act(async () => discard.click());
     await flush();
     expect(
       container.querySelector<HTMLTextAreaElement>(
@@ -352,9 +328,7 @@ describe('SkillFilesEditor', () => {
       created: true,
     } satisfies DaemonSkillFileWriteResult);
     await renderEditor({ listFiles, readFile, writeFile });
-    await act(async () => {
-      findButton('New file', container)!.click();
-    });
+    await act(async () => findButton('New file', container)!.click());
     const pathInput = container.querySelector<HTMLInputElement>(
       'input[aria-label="New file"]',
     )!;
@@ -367,17 +341,13 @@ describe('SkillFilesEditor', () => {
         'edited before creating\n',
       );
     });
-    await act(async () => {
-      findButton('Add', container)!.click();
-    });
+    await act(async () => findButton('Add', container)!.click());
     expect(document.body.textContent).toContain('Discard unsaved changes?');
     expect(writeFile).not.toHaveBeenCalled();
     const discard = Array.from(document.body.querySelectorAll('button'))
       .filter((button) => button.textContent?.trim() === 'Discard changes')
       .at(-1)!;
-    await act(async () => {
-      discard.click();
-    });
+    await act(async () => discard.click());
     await flush();
     expect(writeFile).toHaveBeenCalledWith('demo-skill', {
       scope: 'workspace',
@@ -420,9 +390,7 @@ describe('SkillFilesEditor', () => {
       }),
       writeFile,
     });
-    await act(async () => {
-      findButton('New file', container)!.click();
-    });
+    await act(async () => findButton('New file', container)!.click());
     await act(async () => {
       setInputValue(
         container.querySelector<HTMLInputElement>(
@@ -431,9 +399,7 @@ describe('SkillFilesEditor', () => {
         'notes.md',
       );
     });
-    await act(async () => {
-      findButton('Add', container)!.click();
-    });
+    await act(async () => findButton('Add', container)!.click());
     await flush();
     expect(writeFile).toHaveBeenCalledWith('demo-skill', {
       scope: 'workspace',
@@ -459,9 +425,7 @@ describe('SkillFilesEditor', () => {
     );
     const onSourceLoaded = vi.fn();
     await renderEditor({ listFiles, readFile: vi.fn(), onSourceLoaded });
-    await act(async () => {
-      root.unmount();
-    });
+    await act(async () => root.unmount());
     root = createRoot(container);
     await act(async () => {
       resolveList({
@@ -508,18 +472,12 @@ describe('SkillCreateDialog & SkillRefreshDialog', () => {
     expect(inputs[0]!.getAttribute('maxlength')).toBe('256');
     expect(inputs[1]!.getAttribute('maxlength')).toBe('1024');
     const submit = findButton('Create skill')!;
-    await act(async () => {
-      submit.click();
-    });
+    await act(async () => submit.click());
     expect(document.body.textContent).toContain('Enter the skill name.');
     const body = document.body.querySelector('textarea')!;
-    await act(async () => {
-      setInputValue(body, 'Instructions');
-    });
+    await act(async () => setInputValue(body, 'Instructions'));
     expect(document.body.textContent).not.toContain('Enter the skill name.');
-    await act(async () => {
-      submit.click();
-    });
+    await act(async () => submit.click());
     expect(document.body.textContent).toContain('Enter the skill name.');
     await act(async () => {
       setInputValue(inputs[0]!, 'a'.repeat(300));
@@ -553,14 +511,10 @@ describe('SkillCreateDialog & SkillRefreshDialog', () => {
       body: 'Instructions',
       scope: 'workspace',
     });
-    await act(async () => {
-      submit.click();
-    });
+    await act(async () => submit.click());
     await flush();
     expect(document.body.textContent).toContain('1 to 1024');
-    await act(async () => {
-      submit.click();
-    });
+    await act(async () => submit.click());
     await flush();
     expect(onCreate).toHaveBeenCalledTimes(3);
     expect(onOpenChange).toHaveBeenCalledWith(false);
@@ -602,9 +556,7 @@ describe('SkillCreateDialog & SkillRefreshDialog', () => {
       );
     });
     expect(document.body.textContent).toContain('unsaved edits');
-    await act(async () => {
-      findButton('Refresh now')!.click();
-    });
+    await act(async () => findButton('Refresh now')!.click());
     await flush();
     expect(onRefresh).toHaveBeenCalledTimes(1);
     expect(document.body.textContent).toContain(

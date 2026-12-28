@@ -145,9 +145,7 @@ beforeEach(() => {
   skillsState.current.refreshFromSource.mockReset();
 });
 afterEach(async () => {
-  await act(async () => {
-    root.unmount();
-  });
+  await act(async () => root.unmount());
   container.remove();
 });
 describe('SkillsManagerPage inline editor, create, and refresh integration', () => {
@@ -186,9 +184,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     await flush();
     expect(findButton('Refresh from source', container)).toBeUndefined();
     // Return to list cleanly and open gh-skill -> Refresh from source shown
-    await act(async () => {
-      findButton('Skills', container)!.click();
-    });
+    await act(async () => findButton('Skills', container)!.click());
     await act(async () => {
       container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
     });
@@ -201,16 +197,12 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     await act(async () => {
       setInputValue(editor, `${editor.value}\nunsaved change`);
     });
-    await act(async () => {
-      findButton('Skills', container)!.click();
-    });
+    await act(async () => findButton('Skills', container)!.click());
     expect(document.body.textContent).toContain('Discard unsaved changes?');
     expect(
       container.querySelector('[data-testid="skill-file-editor-textarea"]'),
     ).not.toBeNull();
-    await act(async () => {
-      findButton('Discard changes')!.click();
-    });
+    await act(async () => findButton('Discard changes')!.click());
     expect(
       container.querySelector('[data-testid="skill-file-editor-textarea"]'),
     ).toBeNull();
@@ -222,9 +214,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       installedPath: '/home/demo/.qwen/skills/gh-skill/SKILL.md',
     });
     await renderPage();
-    await act(async () => {
-      findButton('New skill', container)!.click();
-    });
+    await act(async () => findButton('New skill', container)!.click());
     await act(async () => {
       setInputValue(
         document.body.querySelector<HTMLInputElement>(
@@ -239,9 +229,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
         'Shadowed global copy',
       );
     });
-    await act(async () => {
-      findButton('Create skill')!.click();
-    });
+    await act(async () => findButton('Create skill')!.click());
     await flush();
     expect(document.body.textContent).toContain(
       'hidden by a higher-priority skill',
@@ -290,18 +278,12 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     await act(async () => {
       setInputValue(editor, `${editor.value}\nunsaved change`);
     });
-    await act(async () => {
-      findButton('Reference skill', container)!.click();
-    });
+    await act(async () => findButton('Reference skill', container)!.click());
     expect(document.body.textContent).toContain('Discard unsaved changes?');
     expect(onUseSkill).not.toHaveBeenCalled();
-    await act(async () => {
-      findButton('Discard changes')!.click();
-    });
+    await act(async () => findButton('Discard changes')!.click());
     expect(onUseSkill).toHaveBeenCalledWith('gh-skill');
-    await act(async () => {
-      root.unmount();
-    });
+    await act(async () => root.unmount());
     root = createRoot(container);
     workspaceState.current.capabilities.workspaces = [
       {
@@ -348,14 +330,10 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       setInputValue(editor, `${editor.value}\nunsaved sidebar navigation`);
     });
     const proceed = vi.fn();
-    await act(async () => {
-      expect(runNavigationWithGuard(proceed)).toBe(true);
-    });
+    await act(async () => expect(runNavigationWithGuard(proceed)).toBe(true));
     expect(proceed).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain('Discard unsaved changes?');
-    await act(async () => {
-      findButton('Discard changes')!.click();
-    });
+    await act(async () => findButton('Discard changes')!.click());
     expect(proceed).toHaveBeenCalledTimes(1);
   });
   const mockSkillFiles = (source?: Record<string, unknown>) => {
@@ -398,9 +376,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       );
     });
     expect(document.body.textContent).toContain('Discard unsaved changes?');
-    await act(async () => {
-      findButton('Keep editing')!.click();
-    });
+    await act(async () => findButton('Keep editing')!.click());
     expect(await pending).toMatchObject({ name: 'AbortError' });
     expect(editor.value).toContain('unsaved async change');
   });
@@ -420,9 +396,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
         }),
     );
     await renderAndOpenSkill();
-    await act(async () => {
-      findButton('New file', container)!.click();
-    });
+    await act(async () => findButton('New file', container)!.click());
     await act(async () => {
       setInputValue(
         container.querySelector<HTMLInputElement>(
@@ -434,9 +408,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     });
     expect(skillsState.current.writeFile).toHaveBeenCalled();
     const proceed = vi.fn();
-    await act(async () => {
-      expect(runNavigationWithGuard(proceed)).toBe(false);
-    });
+    await act(async () => expect(runNavigationWithGuard(proceed)).toBe(false));
     expect(proceed).toHaveBeenCalledOnce();
     expect(document.body.textContent).not.toContain('Discard unsaved changes?');
     await act(async () => {
@@ -500,9 +472,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       setInputValue(reopened, `${reopened.value}\nunsaved again`);
     });
     const proceed = vi.fn();
-    await act(async () => {
-      expect(runNavigationWithGuard(proceed)).toBe(true);
-    });
+    await act(async () => expect(runNavigationWithGuard(proceed)).toBe(true));
     expect(document.body.textContent).toContain('Discard unsaved changes?');
     await act(async () => findButton('Discard changes')!.click());
     expect(proceed).toHaveBeenCalledOnce();

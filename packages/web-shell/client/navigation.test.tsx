@@ -208,10 +208,12 @@ describe('navigation ownership', () => {
     expect(target.sessionId).toBe('a');
   });
   it('guards browser history popstate navigation while an unsaved guard is active', async () => {
+    const popWaiters: Array<() => void> = [];
+    const testPopListener = () =>
+      popWaiters.splice(0).forEach((resolve) => resolve());
+    window.addEventListener('popstate', testPopListener, true);
     const traverseBack = async () => {
-      const seen = new Promise<void>((resolve) => {
-        window.addEventListener('popstate', () => resolve(), { once: true });
-      });
+      const seen = new Promise<void>((resolve) => popWaiters.push(resolve));
       window.history.back();
       await seen;
       await Promise.resolve();
@@ -222,6 +224,9 @@ describe('navigation ownership', () => {
       '',
       '/agentic-code/session/p',
     );
+    const bubbled: string[] = [];
+    const appListener = () => bubbled.push(window.location.pathname);
+    window.addEventListener('popstate', appListener);
     render();
     expect(window.location.pathname).toBe('/agentic-code/session/p');
     act(() => controller!.openPage('plugins'));
@@ -238,6 +243,7 @@ describe('navigation ownership', () => {
       expect(window.location.pathname).toBe('/agentic-code/plugins');
       expect(controller!.route.page).toBe('plugins');
       expect(guarded).toHaveLength(1);
+      expect(bubbled).toEqual([]);
 
       await act(async () => {
         const replayed = new Promise<void>((resolve) => {
@@ -257,6 +263,8 @@ describe('navigation ownership', () => {
       expect(window.location.pathname).toBe('/agentic-code/goals');
     } finally {
       unregister();
+      window.removeEventListener('popstate', testPopListener, true);
+      window.removeEventListener('popstate', appListener);
     }
   });
 
