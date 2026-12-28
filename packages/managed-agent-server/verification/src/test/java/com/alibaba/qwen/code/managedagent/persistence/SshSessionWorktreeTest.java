@@ -252,6 +252,24 @@ class SshSessionWorktreeTest {
     }
 
     @Test
+    void discoveryAllowsOnlyOrdinaryDirectoriesInsideTheVerifiedWorktree() {
+        var fileStore = readySessionFiles();
+        var locator = new WorkspaceFileStore.Locator(SESSION_ID, null, null);
+        String root = fileStore.scope(TENANT, ACTOR, locator).binding().getCwdRelative();
+        Map<String, Object> query = Map.of("operation", "capabilities");
+        String update = "UPDATE ma_session SET cwd_relative = ? WHERE tenant_id = ? AND session_id = ?";
+        jdbc.update(update, root + "/src/.Git/objects", TENANT, SESSION_ID);
+        assertThatThrownBy(() -> fileStore.git(TENANT, ACTOR, locator, query))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid"));
+        assertThat(connections.discoveryProbed).isFalse();
+        jdbc.update(update, root + "/src", TENANT, SESSION_ID);
+        var data = (Map<?, ?>) fileStore.git(TENANT, ACTOR, locator, query).get("data");
+        assertThat(data.get("cwdRelative")).isEqualTo(root + "/src");
+        assertThat(data.get("gitRead")).isEqualTo(true);
+    }
+
+    @Test
     void discoveryChecksThePinnedRemoteAndNeverOffersInspect() {
         var fileStore = readySessionFiles();
         var locator = new WorkspaceFileStore.Locator(SESSION_ID, null, null);

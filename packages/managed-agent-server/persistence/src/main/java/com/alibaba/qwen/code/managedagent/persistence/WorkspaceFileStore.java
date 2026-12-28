@@ -159,7 +159,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         return value instanceof String token && token.matches("[1-9][0-9]{0,3}\\.[a-f0-9]{64}");
     }
 
-    private static boolean validPath(String path) {
+    static boolean validPath(String path) {
         return path != null && path.length() <= 1024 && !path.contains("\\")
                 && path.codePoints().noneMatch(value -> Character.isISOControl(value) || value >= 0xd800 && value <= 0xdfff)
                 && Arrays.stream(path.split("/", -1)).noneMatch(part -> {
