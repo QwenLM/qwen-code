@@ -6,8 +6,10 @@
 
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -44,9 +46,12 @@ import {
   deriveLocalFilesDaemonCommand,
   getLocalFilesDotClass,
   getLocalFilesTooltip,
+  localFilesStatusKey,
   type LocalFilesPanelProps,
 } from './LocalFilesPanel';
 import { cn } from '@/lib/utils';
+import { LocalFilesComposer } from './LocalFilesComposer';
+import { LocalFilesBrowser } from './LocalFilesBrowser';
 
 export {
   LOCAL_FILES_DAEMON_COMMAND,
@@ -274,7 +279,13 @@ export function LocalFilesControl({
   const actions = useWorkspaceActions();
   const sessionActions = useActions();
   const { sessionId, workspaceCwd, displayName } = useConnection();
+  const composer = useContext(LocalFilesComposer);
   const [open, setOpen] = useState(false);
+  const [chipOpen, setChipOpen] = useState(false);
+  const [browserOpen, setBrowserOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const chipRef = useRef<HTMLButtonElement>(null);
+  const browserOpener = useRef<HTMLButtonElement | null>(null);
   // Own the toast dispatch scope: ownership must not be inferred from focus,
   // which can sit in a co-mounted shell or nowhere at all.
   const toastScope = useWebShellPortalRoot();
@@ -320,7 +331,7 @@ export function LocalFilesControl({
     [actions, client, workspaceSelector],
   );
 
-  const { status, connect, disconnect } = useLocalFilesBridge({
+  const { status, connect, disconnect, localFilesApi } = useLocalFilesBridge({
     sessionId,
     baseUrl,
     token,
@@ -355,6 +366,25 @@ export function LocalFilesControl({
     },
     [t, toastScope],
   );
+  const handleCopyPath = useCallback(
+    (path: string) => {
+      void writeClipboardText(path).then(
+        () =>
+          requestToast(
+            'success',
+            t('localFiles.browser.pathCopied'),
+            toastScope,
+          ),
+        () =>
+          requestToast(
+            'error',
+            t('localFiles.browser.pathCopyFailed'),
+            toastScope,
+          ),
+      );
+    },
+    [t, toastScope],
+  );
 
   // Concrete SSH tunnel for the insecure-context blocker, when the daemon URL
   // is absolute. A relative base (same-origin) yields no command.
@@ -374,6 +404,22 @@ export function LocalFilesControl({
   );
 
   const dotClass = getLocalFilesDotClass(status);
+  const chipDotClass =
+    dotClass ??
+    (status.phase === 'needs-session' ? 'bg-muted-foreground' : null);
+  const chipSlot = composer?.slot;
+  useEffect(() => {
+    setChipOpen(false);
+    setBrowserOpen(false);
+  }, [chipSlot, sessionId, workspaceCwd, status.rootName]);
+  useEffect(() => {
+    if (!localFilesApi) setBrowserOpen(false);
+  }, [localFilesApi]);
+  const registerLocalFilesApi = composer?.registerLocalFilesApi;
+  useLayoutEffect(() => {
+    registerLocalFilesApi?.(localFilesApi);
+    return () => registerLocalFilesApi?.(null);
+  }, [registerLocalFilesApi, localFilesApi]);
   const mobile = useMemo(() => isMobilePlatform(), []);
   // The state is colour + a native tooltip, both invisible to assistive tech.
   // Expose it as a description (the accessible name stays the stable trigger
@@ -381,114 +427,249 @@ export function LocalFilesControl({
   const stateDescription = getLocalFilesTooltip(status, t, mobile);
   const stateDescriptionId = useId();
 
-  const control = (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          className={cn('relative', triggerClassName)}
-          aria-label={t('localFiles.trigger')}
-          aria-describedby={stateDescriptionId}
-          title={stateDescription}
-        >
-          <FolderOpenIcon
-            size={16}
-            strokeWidth={1.2}
-            aria-hidden="true"
-            className="shrink-0"
-          />
-          {menuItem ? (
-            <span data-web-shell-more-label>{t('localFiles.trigger')}</span>
-          ) : null}
-          <span id={stateDescriptionId} className="sr-only">
-            {stateDescription}
-          </span>
-          {menuItem ? (
-            dotClass || showChevron ? (
-              <span
-                aria-hidden="true"
-                className="ms-auto inline-flex shrink-0 items-center gap-1.5"
-              >
-                {dotClass ? (
-                  <span
-                    data-web-shell-local-files-dot
-                    className={cn('h-2 w-2 rounded-full', dotClass)}
-                  />
-                ) : null}
-                {showChevron ? (
-                  <ChevronRightIcon
-                    size={14}
-                    strokeWidth={1.5}
-                    className="text-muted-foreground rtl:rotate-180"
-                  />
-                ) : null}
-              </span>
-            ) : null
-          ) : dotClass ? (
+  const trigger = (
+    <PopoverTrigger asChild>
+      <button
+        ref={triggerRef}
+        type="button"
+        className={cn('relative', triggerClassName)}
+        aria-label={t('localFiles.trigger')}
+        aria-describedby={stateDescriptionId}
+        title={stateDescription}
+      >
+        <FolderOpenIcon
+          size={16}
+          strokeWidth={1.2}
+          aria-hidden="true"
+          className="shrink-0"
+        />
+        {menuItem ? (
+          <span data-web-shell-more-label>{t('localFiles.trigger')}</span>
+        ) : null}
+        <span id={stateDescriptionId} className="sr-only">
+          {stateDescription}
+        </span>
+        {menuItem ? (
+          dotClass || showChevron ? (
             <span
               aria-hidden="true"
-              className={cn(
-                'absolute end-1 bottom-1 h-1.5 w-1.5 rounded-full',
-                dotClass,
-              )}
-            />
-          ) : null}
-        </button>
-      </PopoverTrigger>
+              className="ms-auto inline-flex shrink-0 items-center gap-1.5"
+            >
+              {dotClass ? (
+                <span
+                  data-web-shell-local-files-dot
+                  className={cn('h-2 w-2 rounded-full', dotClass)}
+                />
+              ) : null}
+              {showChevron ? (
+                <ChevronRightIcon
+                  size={14}
+                  strokeWidth={1.5}
+                  className="text-muted-foreground rtl:rotate-180"
+                />
+              ) : null}
+            </span>
+          ) : null
+        ) : dotClass ? (
+          <span
+            aria-hidden="true"
+            className={cn(
+              'absolute end-1 bottom-1 h-1.5 w-1.5 rounded-full',
+              dotClass,
+            )}
+          />
+        ) : null}
+      </button>
+    </PopoverTrigger>
+  );
+  const panel = (
+    <LocalFilesPanel
+      onInsertPrompt={
+        composer?.slot && sessionId
+          ? (text) => {
+              setOpen(false);
+              setChipOpen(false);
+              composer.insert(text);
+            }
+          : undefined
+      }
+      onOpenBrowser={
+        localFilesApi
+          ? () => {
+              browserOpener.current = chipOpen
+                ? chipRef.current
+                : triggerRef.current;
+              setOpen(false);
+              setChipOpen(false);
+              setBrowserOpen(true);
+            }
+          : undefined
+      }
+      status={status}
+      mobile={mobile}
+      onConnect={() => void connect()}
+      onDisconnect={disconnect}
+      onOpenInNewTab={() => {
+        // The picker cannot run in a cross-origin frame, but it can in the
+        // top-level document this one is framed inside.
+        window.open(window.location.href, '_blank', 'noopener');
+      }}
+      onChangeDirectory={() => {
+        void connect({ forcePicker: true }).then((result) => {
+          // A failed re-pick keeps the running bridge connected, but the
+          // click must not be silent (R1-5).
+          if (result?.kind === 'repick-failed') {
+            requestToast(
+              'error',
+              t('localFiles.changeDirectoryFailed'),
+              toastScope,
+            );
+          } else if (result?.kind === 'change-deferred') {
+            // The grant is saved but the live bridge keeps serving the old
+            // directory until the workspace verdict settles; say so.
+            requestToast(
+              'info',
+              t('localFiles.changeDirectoryDeferred'),
+              toastScope,
+            );
+          }
+        });
+      }}
+      sessionName={displayName || sessionId}
+      onNewSession={() => {
+        // newSession reports its own failures through the notice system.
+        void sessionActions.newSession().catch(() => {});
+      }}
+      onCopyCommand={handleCopyCommand}
+      tunnelCommand={tunnelCommand}
+      tunnelLocalPort={tunnelLocalPort}
+      daemonCommand={daemonCommand}
+    />
+  );
+  const browser =
+    browserOpen && localFilesApi ? (
+      <LocalFilesBrowser
+        key={localFilesApi.grantId}
+        rootName={localFilesApi.rootName}
+        listDirectory={localFilesApi.listDirectory}
+        readFile={localFilesApi.readFile}
+        onCopyPath={handleCopyPath}
+        onReferenceFile={
+          composer?.slot && sessionId
+            ? (path) => {
+                composer.referenceLocalFile(localFilesApi, path);
+                setBrowserOpen(false);
+              }
+            : undefined
+        }
+        onClose={() => {
+          setBrowserOpen(false);
+          const opener = browserOpener.current;
+          requestAnimationFrame(() => {
+            if (opener?.isConnected) opener.focus();
+            else composer?.focus();
+          });
+        }}
+        title={t('localFiles.browser.title')}
+        description={t('localFiles.browser.description')}
+        formatLines={(count) => t('localFiles.browser.lines', { count })}
+        labels={{
+          search: t('localFiles.browser.search'),
+          close: t('localFiles.browser.close'),
+          copyPath: t('localFiles.browser.copyPath'),
+          reference: t('localFiles.browser.reference'),
+          selectFile: t('localFiles.browser.selectFile'),
+          loading: t('localFiles.browser.loading'),
+          empty: t('localFiles.browser.empty'),
+          noMatches: t('localFiles.browser.noMatches'),
+          retry: t('localFiles.browser.retry'),
+          emptyDirectory: t('localFiles.browser.emptyDirectory'),
+          truncated: t('localFiles.browser.truncated'),
+          previewLoading: t('localFiles.browser.previewLoading'),
+          previewTruncated: t('localFiles.browser.previewTruncated'),
+          emptyFile: t('localFiles.browser.emptyFile'),
+          expand: t('localFiles.browser.expand'),
+          collapse: t('localFiles.browser.collapse'),
+        }}
+      />
+    ) : null;
+  const panelClass =
+    'w-80 max-w-[calc(100vw-2rem)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto';
+  const control = (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) setChipOpen(false);
+      }}
+    >
+      {trigger}
       <PopoverContent
         side={showChevron ? (isRtl ? 'left' : 'right') : undefined}
         align="end"
         sideOffset={showChevron ? 14 : undefined}
-        className="w-80"
+        className={panelClass}
         data-web-shell-local-files-panel
       >
-        <LocalFilesPanel
-          status={status}
-          mobile={mobile}
-          onConnect={() => void connect()}
-          onDisconnect={disconnect}
-          onOpenInNewTab={() => {
-            // The picker cannot run in a cross-origin frame, but it can in the
-            // top-level document this one is framed inside.
-            window.open(window.location.href, '_blank', 'noopener');
-          }}
-          onChangeDirectory={() => {
-            void connect({ forcePicker: true }).then((result) => {
-              // A failed re-pick keeps the running bridge connected, but the
-              // click must not be silent (R1-5).
-              if (result?.kind === 'repick-failed') {
-                requestToast(
-                  'error',
-                  t('localFiles.changeDirectoryFailed'),
-                  toastScope,
-                );
-              } else if (result?.kind === 'change-deferred') {
-                // The grant is saved but the live bridge keeps serving the old
-                // directory until the workspace verdict settles; say so.
-                requestToast(
-                  'info',
-                  t('localFiles.changeDirectoryDeferred'),
-                  toastScope,
-                );
-              }
-            });
-          }}
-          sessionName={displayName}
-          onNewSession={() => {
-            // newSession reports its own failures through the notice system.
-            void sessionActions.newSession().catch(() => {});
-          }}
-          onCopyCommand={handleCopyCommand}
-          tunnelCommand={tunnelCommand}
-          tunnelLocalPort={tunnelLocalPort}
-          daemonCommand={daemonCommand}
-        />
+        {panel}
       </PopoverContent>
     </Popover>
   );
-  return portalContainer === undefined
-    ? control
-    : portalContainer
-      ? createPortal(control, portalContainer)
-      : null;
+  return (
+    <>
+      {browser}
+      {portalContainer === undefined
+        ? control
+        : portalContainer
+          ? createPortal(control, portalContainer)
+          : null}
+      {composer?.slot &&
+        status.rootName &&
+        chipDotClass &&
+        createPortal(
+          <Popover
+            open={chipOpen}
+            onOpenChange={(next) => {
+              setChipOpen(next);
+              if (next) setOpen(false);
+            }}
+          >
+            <PopoverTrigger asChild>
+              <button
+                ref={chipRef}
+                type="button"
+                data-web-shell-local-files-chip
+                title={stateDescription}
+                className="flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <FolderOpenIcon size={14} aria-hidden className="shrink-0" />
+                <bdi className="truncate font-medium">{status.rootName}</bdi>
+                <span aria-hidden className="shrink-0 text-muted-foreground">
+                  ·
+                </span>
+                <span className="shrink-0 text-muted-foreground">
+                  {t('localFiles.device')}
+                </span>
+                <span
+                  aria-hidden
+                  className={cn('size-1.5 shrink-0 rounded-full', chipDotClass)}
+                />
+                <span className="shrink-0 text-muted-foreground">
+                  {t(localFilesStatusKey(status, mobile))}
+                </span>
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              side="top"
+              align="start"
+              className={panelClass}
+              data-web-shell-local-files-panel
+            >
+              {panel}
+            </PopoverContent>
+          </Popover>,
+          composer.slot,
+        )}
+    </>
+  );
 }

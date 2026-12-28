@@ -8,6 +8,7 @@ import type { Content } from '@google/genai';
 import type { Config } from '../config/config.js';
 import { runSideQuery } from '../utils/sideQuery.js';
 import {
+  MAX_MEMORY_DESCRIPTION_CHARS,
   sanitizeAutoMemoryPromptField,
   type ScannedAutoMemoryDocument,
 } from './scan.js';
@@ -64,7 +65,10 @@ function formatMemoryManifest(docs: ScannedAutoMemoryDocument[]): {
   for (const doc of docs) {
     const tag = `[${doc.type}] `;
     const ts = new Date(doc.mtimeMs).toISOString();
-    const description = sanitizeAutoMemoryPromptField(doc.description, 512);
+    const description = sanitizeAutoMemoryPromptField(
+      doc.description,
+      MAX_MEMORY_DESCRIPTION_CHARS,
+    );
     const keywords = doc.keywords
       .slice(0, 3)
       .map((keyword) => sanitizeAutoMemoryPromptField(keyword, 64))
