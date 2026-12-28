@@ -22,6 +22,10 @@ import {
   type ManagedSessionSkillGrantAuthorization,
 } from './managed-skill-activation.js';
 import type { ManagedExtensionPin } from './managed-extension-package.js';
+import {
+  parseManagedShellEnvironment,
+  type ManagedShellEnvironment,
+} from './managed-shell-environment.js';
 import { getInternalTracePropagationHeaders } from '../telemetry/trace-context.js';
 
 import { randomBytes } from 'node:crypto';
@@ -365,6 +369,10 @@ export interface HttpManagedSessionStores {
   supportsSuspensionPlacementRelease(): boolean;
   /** Whether a sealed writer may hand a running Turn to another Harness. */
   supportsStepHandOver(): boolean;
+  /** The Shell environment of a Turn this Harness started itself. */
+  shellEnvironment(
+    inputId: string,
+  ): Promise<ManagedShellEnvironment | undefined>;
   /** Whether events:ingest accepts anchored ephemeral text deltas. */
   supportsEphemeralTextDeltas(): boolean;
   readonly journalStore: ManagedSessionJournalStore;
@@ -605,6 +613,7 @@ export function createHttpManagedSessionStores(
     supportsSuspensionPlacementRelease: () =>
       client.supportsSuspensionPlacementRelease(),
     supportsStepHandOver: () => client.supportsStepHandOver(),
+    shellEnvironment: (inputId) => client.shellEnvironment(inputId),
     supportsEphemeralTextDeltas: () => client.supportsEphemeralTextDeltas(),
     journalStore: new HttpManagedSessionJournalStore(client),
     resourceStore: resources,
@@ -1793,6 +1802,20 @@ class ManagedSessionStoreHttpClient {
       revision: selection['revision'],
       ...(permissionRules ? { permissionRules } : {}),
     };
+  }
+
+  async shellEnvironment(
+    inputId: string,
+  ): Promise<ManagedShellEnvironment | undefined> {
+    if (!this.grant?.shellEnvironment) return undefined;
+    await this.assertWritable();
+    const value = await this.json('/shell-environment:query', 'POST', {
+      workspaceId: this.sessionKey.workspaceId,
+      writerId: this.writerId,
+      writerGeneration: this.grant.writerGeneration,
+      inputId,
+    });
+    return value === null ? undefined : parseManagedShellEnvironment(value);
   }
 
   async skillGrants(
@@ -4317,6 +4340,7 @@ class ManagedSessionStoreHttpClient {
         wakeActionParking: renewed.wakeActionParking,
         suspensionPlacementRelease: renewed.suspensionPlacementRelease,
         stepHandOver: renewed.stepHandOver,
+        shellEnvironment: renewed.shellEnvironment,
         ephemeralTextDeltas: renewed.ephemeralTextDeltas,
         recoveryImages: renewed.recoveryImages,
         bootLease: renewed.bootLease,

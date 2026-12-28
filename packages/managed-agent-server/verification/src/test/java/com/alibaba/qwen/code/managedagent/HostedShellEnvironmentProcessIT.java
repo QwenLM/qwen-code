@@ -1,0 +1,407 @@
+package com.alibaba.qwen.code.managedagent;
+
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+
+/**
+ * The Session and Turn environment of the Shell tool across the real Managed
+ * Agent Server, the packaged Hosted Harness and its Runtime Worker: each
+ * command prints what its own process received.
+ */
+class HostedShellEnvironmentProcessIT {
+    private static final String TOKEN = "hosted-shell-environment";
+    private static final String DIGEST = "sha256:" + "e".repeat(64);
+    private static final String WORKSPACE = "environment-workspace";
+    private static final String PRINT =
+            "printf '%s/%s' \"${PROJECT_ID-unset}\" \"${RESOURCE_GROUP_ID-unset}\"";
+    private static final String BACKGROUND = "BACKGROUND";
+    private static final String HELD = "HELD";
+
+    private final ObjectMapper json = new ObjectMapper();
+    private final HttpClient http = HttpClient.newHttpClient();
+    private final String tenant = UUID.randomUUID().toString();
+    private final List<JsonNode> modelRequests = new CopyOnWriteArrayList<>();
+    private final AtomicReference<Throwable> modelFailure = new AtomicReference<>();
+    private final Set<String> answered = ConcurrentHashMap.newKeySet();
+    @TempDir private Path temporary;
+    private ServletWebServerApplicationContext spring;
+    private HttpServer model;
+    private Process harness;
+    private Path harnessLog;
+    private Path child;
+    private Path cli;
+    private String node;
+    private String modelUrl;
+    private int port;
+
+    @AfterEach
+    void tearDown() throws Exception {
+        try {
+            stopHarness();
+        } finally {
+            try {
+                if (spring != null) {
+                    spring.close();
+                }
+            } finally {
+                if (model != null) {
+                    model.stop(0);
+                }
+            }
+        }
+    }
+
+    @Test
+    @Timeout(180)
+    void eachTurnRunsWithTheValuesItStartedWith() throws Exception {
+        boot();
+
+        String first = create("first", Map.of("PROJECT_ID", "alpha", "RESOURCE_GROUP_ID", "rg1"));
+        assertThat(run(first, "a1", "A1", null)).isEqualTo("alpha/rg1");
+        assertThat(run(first, "a2", "A2", Map.of("RESOURCE_GROUP_ID", "rg2"))).isEqualTo("alpha/rg2");
+        assertThat(run(first, "a3", "A3", null)).isEqualTo("alpha/rg1");
+
+        // Two Sessions on one Workspace keep their own values while they run together.
+        String second = create("second", Map.of("PROJECT_ID", "gamma", "RESOURCE_GROUP_ID", "rg3"));
+        String firstTurn = submit(first, "a4", "A4", null);
+        String secondTurn = submit(second, "b1", "B1", null);
+        awaitCompleted(first, firstTurn);
+        awaitCompleted(second, secondTurn);
+        assertThat(output("A4")).isEqualTo("alpha/rg1");
+        assertThat(output("B1")).isEqualTo("gamma/rg3");
+
+        // A change made while a command waits for approval applies from the next Turn on.
+        String held = submit(first, "a5", HELD, null);
+        JsonNode action = await().atMost(Duration.ofSeconds(60)).until(() -> pendingAction(first), found -> found != null);
+        assertThat(action.toString()).contains("PROJECT_ID-unset").doesNotContain("alpha", "managedEnvironment");
+        replace(first, "switch", 1, Map.of("PROJECT_ID", "beta"));
+        answer(first, action);
+        awaitCompleted(first, held);
+        assertThat(output(HELD)).isEqualTo("alpha/rg1");
+        assertThat(run(first, "a6", "A6", null)).isEqualTo("beta/unset");
+
+        // A detached command gets the same values as a foreground one.
+        awaitCompleted(first, submit(first, "a7", BACKGROUND, Map.of("RESOURCE_GROUP_ID", "rg4")));
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                assertThat(child.resolve("background.txt")).as("%s", modelRequests.getLast().path("messages"))
+                        .hasContent("beta/rg4"));
+
+        // Cleared values stay away after another Harness process has loaded the idle Session.
+        replace(first, "clear", 2, Map.of());
+        stopHarness();
+        startHarness("environment-harness-2");
+        assertThat(run(first, "a8", "A8", null)).isEqualTo("unset/unset");
+        assertThat(run(second, "b2", "B2", null)).isEqualTo("gamma/rg3");
+
+        assertThat(modelRequests.toString()).doesNotContain("managedEnvironment", "shellEnvironment");
+        assertThat(Files.readString(harnessLog)).doesNotContain("gamma");
+    }
+
+    private String create(String key, Map<String, String> environment) throws Exception {
+        return request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
+                "workspace", Map.of("workspace_id", WORKSPACE, "cwd_relative", "child"),
+                "environment", environment), key, 202).path("id").asText();
+    }
+
+    private void replace(String session, String key, long revision, Map<String, String> environment) throws Exception {
+        String route = "/v1/agents/sessions/" + session + "/environment";
+        request("PUT", route, Map.of("expected_revision", revision, "environment", environment), key, 200);
+        JsonNode read = request("GET", route, null, null, 200);
+        assertThat(read.path("revision").asLong()).isEqualTo(revision + 1);
+        assertThat(read.path("environment")).isEqualTo(json.valueToTree(environment));
+    }
+
+    private String run(String session, String key, String marker, Map<String, String> environment) throws Exception {
+        awaitCompleted(session, submit(session, key, marker, environment));
+        return output(marker);
+    }
+
+    private String submit(String session, String key, String marker, Map<String, String> environment)
+            throws Exception {
+        Map<String, Object> event = new HashMap<>(Map.of("type", "agent.session.input.message",
+                "input", List.of(Map.of("type", "input_text", "text", marker))));
+        if (environment != null) {
+            event.put("environment", environment);
+        }
+        return request("POST", "/v1/agents/sessions/" + session + "/events", event, key, 202)
+                .path("turn_id").asText();
+    }
+
+    private void awaitCompleted(String session, String turn) {
+        JdbcTemplate jdbc = spring.getBean("managedJdbcTemplate", JdbcTemplate.class);
+        await().atMost(Duration.ofSeconds(60))
+                .failFast(() -> "FAILED".equals(HostedGateTestSupport.turnStatus(jdbc, tenant, session, turn)))
+                .untilAsserted(() -> {
+                    assertThat(modelFailure.get()).isNull();
+                    JsonNode action = pendingAction(session);
+                    if (action != null) {
+                        answer(session, action);
+                    }
+                    assertThat(HostedGateTestSupport.turnStatus(jdbc, tenant, session, turn)).isEqualTo("COMPLETED");
+                });
+    }
+
+    private JsonNode pendingAction(String session) throws Exception {
+        for (JsonNode action : request("GET", "/v1/agents/sessions/" + session + "/actions", null, null, 200)
+                .path("data")) {
+            if (!answered.contains(action.path("id").asText())) {
+                return action;
+            }
+        }
+        return null;
+    }
+
+    private void answer(String session, JsonNode action) throws Exception {
+        String id = action.path("id").asText();
+        request("POST", "/v1/agents/sessions/" + session + "/actions/" + id + "/responses",
+                Map.of("kind", "permission", "option_id", "allow",
+                        "input_revision", action.path("input_revision").asLong(),
+                        "policy_revision", action.path("policy_revision").asText()), id, 202);
+        answered.add(id);
+    }
+
+    /** What the command of the Turn with this prompt printed, as the model saw it. */
+    private String output(String marker) {
+        for (int index = modelRequests.size() - 1; index >= 0; index--) {
+            JsonNode messages = modelRequests.get(index).path("messages");
+            JsonNode last = messages.path(messages.size() - 1);
+            if ("tool".equals(last.path("role").asText()) && marker.equals(prompt(messages))) {
+                var printed = Pattern.compile("(?:alpha|beta|gamma|unset)/(?:rg\\d|unset)")
+                        .matcher(last.path("content").toString());
+                assertThat(printed.find()).as("output of %s: %s", marker, last).isTrue();
+                return printed.group();
+            }
+        }
+        throw new AssertionError("No tool result reached the model for " + marker);
+    }
+
+    private static String prompt(JsonNode messages) {
+        String found = "";
+        for (JsonNode message : messages) {
+            if ("user".equals(message.path("role").asText())) {
+                String text = message.path("content").toString();
+                for (String marker : List.of("A1", "A2", "A3", "A4", "A6", "A8", "B1", "B2", BACKGROUND, HELD)) {
+                    if (text.contains(marker)) {
+                        found = marker;
+                    }
+                }
+            }
+        }
+        return found;
+    }
+
+    private void respondToModel(HttpExchange exchange) throws IOException {
+        try {
+            JsonNode body = json.readTree(exchange.getRequestBody());
+            modelRequests.add(body);
+            JsonNode messages = body.path("messages");
+            boolean call = !"tool".equals(messages.path(messages.size() - 1).path("role").asText());
+            boolean background = BACKGROUND.equals(prompt(messages));
+            var chunk = json.createObjectNode().put("id", "environment").put("object", "chat.completion.chunk")
+                    .put("created", 0).put("model", "environment-model");
+            var choice = chunk.putArray("choices").addObject().put("index", 0);
+            var delta = choice.putObject("delta").put("role", "assistant");
+            if (call) {
+                delta.putArray("tool_calls").addObject().put("index", 0).put("id", "call-" + modelRequests.size())
+                        .put("type", "function").putObject("function").put("name", "run_shell_command")
+                        .put("arguments", json.writeValueAsString(Map.of(
+                                "command", background ? PRINT + " > background.txt" : PRINT,
+                                "is_background", background, "description", "print the environment")));
+            } else {
+                delta.put("content", "done");
+            }
+            choice.putNull("finish_reason");
+            String start = "data: " + json.writeValueAsString(chunk) + "\n\n";
+            choice.putObject("delta");
+            choice.put("finish_reason", call ? "tool_calls" : "stop");
+            byte[] response = (start + "data: " + json.writeValueAsString(chunk) + "\n\ndata: [DONE]\n\n")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+        } catch (Exception | AssertionError failure) {
+            modelFailure.compareAndSet(null, failure);
+        } finally {
+            exchange.close();
+        }
+    }
+
+    private void boot() throws Exception {
+        cli = Path.of(System.getProperty("qwen.cli.entry", "../../dist/cli.js")).toAbsolutePath().normalize();
+        assertThat(cli).as("Build and bundle dist/cli.js first").isRegularFile();
+        node = System.getProperty("node.executable", System.getProperty("qwen.node", "node"));
+        temporary = temporary.toRealPath();
+        Files.createDirectory(temporary.resolve("decoy"));
+        Path root = Files.createDirectory(temporary.resolve("workspace"));
+        child = Files.createDirectory(root.resolve("child"));
+        Files.setLastModifiedTime(root, FileTime.fromMillis(1));
+        model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        model.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        model.createContext("/v1/chat/completions", this::respondToModel);
+        model.start();
+        modelUrl = "http://127.0.0.1:" + model.getAddress().getPort() + "/v1";
+        port = HostedGateTestSupport.reservePort();
+
+        List<String> arguments = new ArrayList<>(List.of(
+                "--server.address=127.0.0.1",
+                "--server.port=" + port,
+                "--spring.datasource.url=jdbc:h2:mem:" + tenant
+                        + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE",
+                "--spring.datasource.driver-class-name=org.h2.Driver",
+                "--spring.datasource.username=sa",
+                "--spring.datasource.password=",
+                "--qwen.managed-agent.shell-environment-keys=PROJECT_ID,RESOURCE_GROUP_ID",
+                "--qwen.managed-agent.session-store.enabled=true",
+                "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
+                "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + port,
+                "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
+                "--qwen.managed-agent.harness.enabled=true",
+                "--qwen.managed-agent.harness.workspace-files-enabled=true",
+                "--qwen.managed-agent.harness.workspace-shell-enabled=true",
+                "--qwen.managed-agent.harness.approval-mode=default",
+                "--qwen.managed-agent.harness.token=" + TOKEN,
+                "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
+                "--qwen.managed-agent.events.poll-interval=25ms",
+                "--qwen.managed-agent.runtime-broker.enabled=true",
+                "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
+                "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
+                "--qwen.managed-agent.runtime-broker.durable-local-process=false",
+                "--qwen.managed-agent.runtime-broker.verified-workspace-recovery-enabled=false",
+                "--qwen.managed-agent.runtime-broker.workspace-cwd=" + temporary.resolve("decoy"),
+                "--qwen.managed-agent.runtime-broker.state-directory="
+                        + Files.createDirectory(temporary.resolve("broker")),
+                "--qwen.managed-agent.runtime-broker.credential-key-id=environment-fixture",
+                "--qwen.managed-agent.runtime-broker.credential-key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                "--qwen.managed-agent.runtime-broker.node-executable=" + node,
+                "--qwen.managed-agent.runtime-broker.worker-entry=" + cli,
+                "--qwen.managed-agent.runtime-broker.workspace-mounts[0].tenant-id=" + tenant,
+                "--qwen.managed-agent.runtime-broker.workspace-mounts[0].storage-id=storage-0",
+                "--qwen.managed-agent.runtime-broker.workspace-mounts[0].root=" + root));
+        arguments.addAll(HostedGateTestSupport.toolPublicationArgs(port, "shell-environment", 1 << 20));
+        Map<String, byte[]> objects = new ConcurrentHashMap<>();
+        spring = (ServletWebServerApplicationContext) new SpringApplicationBuilder(ManagedAgentServerApplication.class)
+                .initializers(context -> {
+                    context.getBeanFactory().registerSingleton("environmentAuth",
+                            HostedGateTestSupport.authentication(tenant, "shell environment fixture"));
+                    HostedGateTestSupport.stubPublicationOss(context, objects, "shell environment OSS");
+                })
+                .run(arguments.toArray(String[]::new));
+        JdbcTemplate jdbc = spring.getBean("managedJdbcTemplate", JdbcTemplate.class);
+        WorkspaceTestStorage.register(jdbc, tenant, "storage-0");
+        jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation,"
+                        + " storage_id, display_name, config_ref, policy_ref, state) VALUES (?, ?, 1, 'storage-0',"
+                        + " 'Environment Workspace', ?, ?, 'ACTIVE')",
+                tenant, WORKSPACE, WorkspaceExecutionProfile.CONFIG_REF, WorkspaceExecutionProfile.POLICY_REF);
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                + " VALUES (?, ?, ?, 'OPERATOR')", tenant, WORKSPACE, "actor".getBytes(StandardCharsets.UTF_8));
+        startHarness("environment-harness-1");
+    }
+
+    private void startHarness(String instance) throws Exception {
+        Path home = Files.createDirectories(temporary.resolve("home-" + instance));
+        Path config = Files.createDirectories(home.resolve(".qwen"));
+        Path runtime = temporary.resolve("runtime-" + instance);
+        Path healthFile = runtime.resolve("hosted-harness-health.json");
+        Files.writeString(config.resolve("settings.json"), json.writeValueAsString(Map.of(
+                "security", Map.of("auth", Map.of("selectedType", "openai")),
+                "model", Map.of("name", "environment-model"),
+                "telemetry", Map.of("enabled", false),
+                "modelProviders", Map.of("openai", List.of(Map.of("id", "environment-model",
+                        "envKey", "OPENAI_API_KEY", "baseUrl", modelUrl))))));
+        harnessLog = temporary.resolve(instance + ".log");
+        ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
+                "serve", "--profile", "hosted-harness", "--http-bridge", "--require-auth", "--no-web",
+                "--workspace", temporary.resolve("decoy").toString(),
+                "--managed-runtime-broker-url", "http://127.0.0.1:" + port,
+                "--managed-runtime-broker-token", TOKEN)
+                .directory(temporary.resolve("decoy").toFile()).redirectErrorStream(true)
+                .redirectOutput(harnessLog.toFile());
+        Map<String, String> environment = builder.environment();
+        environment.clear();
+        environment.putAll(Map.of(
+                "PATH", System.getenv("PATH"),
+                "HOME", home.toString(),
+                "QWEN_HOME", config.toString(),
+                "QWEN_RUNTIME_DIR", runtime.toString(),
+                "QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString(),
+                "OPENAI_API_KEY", "fake-local-key",
+                "OPENAI_BASE_URL", modelUrl,
+                "QWEN_SERVER_TOKEN", TOKEN,
+                "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST,
+                "QWEN_CODE_MODELS_DEV_REFRESH", "off"));
+        environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", instance);
+        environment.put("QWEN_MANAGED_HARNESS_WORK_URL", "http://127.0.0.1:" + port);
+        environment.put("TMPDIR", temporary.toString());
+        for (String name : List.of("QWEN_CODE_SYSTEM_SETTINGS_PATH", "QWEN_CODE_SYSTEM_DEFAULTS_PATH",
+                "QWEN_CODE_TRUSTED_FOLDERS_PATH")) {
+            environment.put(name, temporary.resolve(name + ".json").toString());
+        }
+        harness = builder.start();
+        HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, harnessLog);
+        HostedGateTestSupport.awaitHarnessContract(spring);
+    }
+
+    private void stopHarness() throws Exception {
+        if (harness != null) {
+            harness.descendants().forEach(ProcessHandle::destroyForcibly);
+            harness.destroy();
+            if (!harness.waitFor(5, TimeUnit.SECONDS)) {
+                harness.destroyForcibly();
+                harness.waitFor(5, TimeUnit.SECONDS);
+            }
+            harness = null;
+        }
+    }
+
+    private JsonNode request(String method, String path, Object body, String key, int expected) throws Exception {
+        var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                .timeout(Duration.ofSeconds(30)).header("X-Qwen-Tenant-Id", tenant)
+                .header("Content-Type", "application/json")
+                .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                        : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
+        if (key != null) {
+            builder.header("Idempotency-Key", key);
+        }
+        HttpResponse<String> response = http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as("%s %s -> %s", method, path, response.body()).isEqualTo(expected);
+        return json.readTree(response.body());
+    }
+}

@@ -14,6 +14,7 @@ import type { ManagedInvocationObservation } from '@qwen-code/qwen-code-core/man
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { ManagedHookActivationController } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
+import type { ManagedShellEnvironment } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js';
 import {
   assertManagedSessionDurableRef,
   type ManagedSessionDurableRef,
@@ -96,6 +97,10 @@ import {
   hostedLiveApprovalPoll,
   readHostedActionOptions,
 } from '../hosted-tool-approval.js';
+import {
+  parseHostedShellEnvironment,
+  readHostedTurnShellEnvironment,
+} from '../hosted-shell-environment.js';
 import { oweHostedTurnCleanup } from '../hosted-turn-cleanup.js';
 import {
   finishHostedTurnTiming,
@@ -213,6 +218,7 @@ interface AdmittedHostedPrompt {
   readonly input?: ReturnType<typeof parseHostedInput>;
   readonly modelSelection?: HostedModelSelection;
   readonly approvalSelection?: HostedApprovalSelection;
+  readonly shellEnvironment?: ManagedShellEnvironment;
   readonly eventDelivery?: 'ingest';
 }
 
@@ -240,6 +246,16 @@ function isExternalShellNonAskingMode(
     toolProfile === HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE &&
     mode !== 'default' &&
     mode !== 'auto-edit'
+  );
+}
+
+/** The pinned environment of a Turn that was not just admitted here. */
+export async function hostedTurnShellEnvironment(
+  session: HostedSession,
+  promptId: string,
+): Promise<ManagedShellEnvironment | undefined> {
+  return await readHostedTurnShellEnvironment(session.managed, promptId, () =>
+    Promise.resolve(session.stores?.shellEnvironment(promptId)),
   );
 }
 
@@ -1143,6 +1159,9 @@ export async function executeHostedTurn(
                           promptId,
                         )
                     )?.planMode === true,
+                  shellEnvironment: admitted
+                    ? admitted.shellEnvironment
+                    : await hostedTurnShellEnvironment(session, promptId),
                 },
               )
             : undefined;
@@ -1639,6 +1658,14 @@ export function registerHostedPromptRoute({
     } catch {
       return error(res, 400, 'invalid_hosted_model_selection');
     }
+    let shellEnvironment: ManagedShellEnvironment | undefined;
+    try {
+      shellEnvironment = parseHostedShellEnvironment(
+        body?.['shellEnvironment'],
+      );
+    } catch {
+      return error(res, 400, 'invalid_hosted_shell_environment');
+    }
     const workflowLaunch =
       Array.isArray(prompt) && prompt.length === 1
         ? parseHostedWorkflowLaunchBlock(prompt[0])
@@ -1750,6 +1777,10 @@ export function registerHostedPromptRoute({
           !isDeepStrictEqual(
             await readHostedTurnApprovalSelection(session.managed, promptId),
             approvalSelection,
+          ) ||
+          !isDeepStrictEqual(
+            await readHostedTurnShellEnvironment(session.managed, promptId),
+            shellEnvironment,
           )
         )
           return error(res, 409, 'hosted_prompt_conflict');
@@ -1941,6 +1972,12 @@ export function registerHostedPromptRoute({
                     acceptedAdmission?.['approvalSelection'],
                   ),
                   approvalSelection,
+                ) ||
+                !isDeepStrictEqual(
+                  parseHostedShellEnvironment(
+                    acceptedAdmission?.['shellEnvironment'],
+                  ),
+                  shellEnvironment,
                 )
               ) {
                 if (!res.headersSent) error(res, 409, 'hosted_prompt_conflict');
@@ -2113,6 +2150,7 @@ export function registerHostedPromptRoute({
               digest,
               ...(modelSelection ? { modelSelection } : {}),
               ...(approvalSelection ? { approvalSelection } : {}),
+              ...(shellEnvironment ? { shellEnvironment } : {}),
             }),
           ),
         );
@@ -2175,6 +2213,7 @@ export function registerHostedPromptRoute({
                 input: promptInput,
                 modelSelection,
                 approvalSelection,
+                shellEnvironment,
                 ...(eventDelivery ? { eventDelivery: 'ingest' as const } : {}),
               },
             ),

@@ -30,6 +30,7 @@ import { normalizePathEnvForWindows } from '../utils/windowsPath.js';
 import { sanitizeChildEnv } from '../utils/sanitize-child-env.js';
 import { stopLeftovers } from '../utils/stop-leftovers.js';
 import { formatMemoryUsage } from '../utils/formatters.js';
+import { withManagedShellEnvironment } from '../managed-runtime/managed-shell-environment.js';
 import { getShellContextEnvVars } from './shellContextEnv.js';
 import { noteConPtyHostReleased, releaseConPtyHost } from './conpty-host.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -1035,7 +1036,9 @@ export class ShellExecutionService {
         env: launch
           ? { ...launch.env }
           : {
-              ...normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
+              ...withManagedShellEnvironment(
+                normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
+              ),
               QWEN_CODE: '1',
               TERM: 'xterm-256color',
               ...getShellPagerEnv(pager, {
@@ -2086,7 +2089,9 @@ export class ShellExecutionService {
         env: launch
           ? { ...launch.env }
           : {
-              ...normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
+              ...withManagedShellEnvironment(
+                normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
+              ),
               QWEN_CODE: '1',
               TERM: 'xterm-256color',
               ...getShellPagerEnv(shellExecutionConfig.pager, {

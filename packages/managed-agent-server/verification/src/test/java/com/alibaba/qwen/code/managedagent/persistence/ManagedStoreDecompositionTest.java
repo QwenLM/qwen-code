@@ -166,6 +166,7 @@ class ManagedStoreDecompositionTest {
                 findTurnPhaseDiagnosticsByPromptIds/3:-
                 requireSession/2:- readBinding/1:- insertSessionCommand/9::REQUIRED:DEFAULT:false
                 actionParkingMetrics/0:-
+                insertTurnCommand/9::REQUIRED:DEFAULT:false findTurnSelection/3:- shellEnvironments/0:-
                 """);
         assertEntries(JdbcManagedSessionStore.class, """
                 authorizeLifecycle/5::REQUIRED:DEFAULT:false skipContended/2:- lockBounded/1:-
@@ -219,7 +220,8 @@ class ManagedStoreDecompositionTest {
                     AgentSessionQueries.class, AgentEventJournal.class, AgentMessageProjection.class,
                     AgentTurnExecution.class, AgentTurnHandOff.class, AgentStoreRows.class,
                     AgentSessionPolicies.class, AgentLifecycleOperations.class, AgentExecutionOperations.class,
-                    AgentTurnPhaseTimings.class, AgentSessionContentSearch.class);
+                    AgentTurnPhaseTimings.class, AgentSessionContentSearch.class,
+                    JdbcShellEnvironmentStore.class);
         }
         assertThat(entryPopulation(readArm)).containsExactlyInAnyOrderElementsOf(List.of(
                 "replayCommand/4:-", "findCommand/3:-", "hasExternalPackageChildAdmission/2:-",
@@ -249,7 +251,8 @@ class ManagedStoreDecompositionTest {
                 "turnPhaseTimings/0:-", "storeRows/0:-", "renewTurn/5:-", "releaseTurnLease/4:-",
                 "markSubmissionAttempted/4:-", "findTurnPhaseDiagnostics/3:-",
                 "listTurnPhaseDiagnostics/2:-", "listTurnPhaseDiagnosticsPage/4:-",
-                "findTurnPhaseDiagnosticsByTurnIds/3:-", "findTurnPhaseDiagnosticsByPromptIds/3:-"));
+                "findTurnPhaseDiagnosticsByTurnIds/3:-", "findTurnPhaseDiagnosticsByPromptIds/3:-",
+                "findTurnSelection/3:-", "shellEnvironments/0:-"));
     }
 
     private static List<String> entryPopulation(Class<?> type) {

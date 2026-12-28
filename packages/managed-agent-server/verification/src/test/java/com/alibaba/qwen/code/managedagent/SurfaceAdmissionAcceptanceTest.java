@@ -615,6 +615,7 @@ public class SurfaceAdmissionAcceptanceTest {
                     expectAdmitted(entry, OPERATOR);
                     expectAdmitted(entry, OWNER_RANK);
                 } else if (entry.capabilities().contains(Capability.SESSION_MODEL_CHANGE)
+                        || entry.capabilities().contains(Capability.SESSION_ENVIRONMENT_REPLACE)
                         || entry.capabilities().contains(Capability.SESSION_CONTEXT_COMPRESSION)) {
                     expect(entry, OPERATOR, 409, "unsupported_feature");
                     expect(entry, OWNER_RANK, 409, "unsupported_feature");
@@ -626,6 +627,7 @@ public class SurfaceAdmissionAcceptanceTest {
                 // declared identity and visibility rules.
                 boolean actorRequired = entry.capabilities().contains(Capability.MCP_MANAGEMENT)
                         || entry.capabilities().contains(Capability.SESSION_MODEL_CHANGE)
+                        || entry.capabilities().contains(Capability.SESSION_ENVIRONMENT_REPLACE)
                         || entry.capabilities().contains(Capability.SESSION_CONTEXT_COMPRESSION)
                         || entry.capabilities().contains(Capability.USER_MESSAGE_QUERY)
                         || entry.capabilities().contains(Capability.SESSION_RUNTIME_RETRY)
@@ -2147,6 +2149,7 @@ public class SurfaceAdmissionAcceptanceTest {
             case SESSION_RENAME -> publicSurface ? "{\"title\":\"probe\"}"
                     : "{\"sessionId\":\"" + session + "\",\"title\":\"probe\","
                             + "\"idempotencyKey\":\"" + nextKey() + "\"}";
+            case SESSION_ENVIRONMENT_REPLACE -> "{\"expected_revision\":0,\"environment\":{}}";
             case SESSION_TERMINAL_TICKET -> "{\"sessionId\":\"" + session
                     + "\",\"terminalId\":\"terminal-probe\"}";
             case SESSION_USER_SHELL -> "{\"sessionId\":\"" + session

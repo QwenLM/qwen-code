@@ -49,6 +49,18 @@ class SubmitHarnessTurnTest {
     }
 
     @Test
+    void carriesTheShellEnvironmentWithRemovalsAndOmitsItWithoutOne() {
+        assertEquals(false, turn().build().toJson().containsKey("shellEnvironment"));
+        assertEquals(false, turn().shellEnvironment(null).build().toJson().containsKey("shellEnvironment"));
+        var environment = new java.util.HashMap<String, String>();
+        environment.put("RESOURCE_GROUP_ID", null);
+        environment.put("PROJECT_ID", "alpha");
+        var wire = turn().shellEnvironment(environment).build().toJson().get("shellEnvironment");
+        environment.put("PROJECT_ID", "changed");
+        assertEquals("{\"PROJECT_ID\":\"alpha\",\"RESOURCE_GROUP_ID\":null}", JsonSupport.encode(wire));
+    }
+
+    @Test
     void requestsEventIngestOnlyWhenAsked() {
         assertEquals(false, turn().build().toJson().containsKey("eventDelivery"));
         assertEquals(Map.of("mode", "ingest", "turnId", "turn-1"),

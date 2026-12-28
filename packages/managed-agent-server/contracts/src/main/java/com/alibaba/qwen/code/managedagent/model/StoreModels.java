@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.model;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -28,7 +29,7 @@ public final class StoreModels {
             String approvalMode, String toolProfile,
             String agentDefinitionDigest, int publicChildAgentsVersion, String modelConfigDigest,
             String memoryStoreId, boolean ownerOnly, String preview, Long lastActivity,
-            boolean modelConfigReasoningEffort, boolean askUserQuestionEnabled) {
+            boolean modelConfigReasoningEffort, boolean askUserQuestionEnabled, boolean shellEnvironment) {
         public SessionRecord(String tenantId, String sessionId,
                 String agentId, String agentRevision, String title,
                 String status, String harnessBootId, String harnessEventEpoch,
@@ -43,7 +44,7 @@ public final class StoreModels {
                     harnessEventEpoch, harnessLastEventId, lastSequence, replayFloorSequence,
                     createdAt, updatedAt, deletedAt, version, workspace, approvalMode, toolProfile,
                     agentDefinitionDigest, publicChildAgentsVersion, modelConfigDigest, memoryStoreId,
-                    ownerOnly, preview, lastActivity, modelConfigReasoningEffort, true);
+                    ownerOnly, preview, lastActivity, modelConfigReasoningEffort, true, false);
         }
         public SessionRecord(String tenantId, String sessionId,
                 String agentId, String agentRevision, String title,
@@ -122,7 +123,8 @@ public final class StoreModels {
                     replayFloorSequence, createdAt, updatedAt, deletedAt,
                     version, workspace, approvalMode, toolProfile,
                     agentDefinitionDigest, publicChildAgentsVersion, modelConfigDigest, memoryStoreId, ownerOnly,
-                    preview, lastActivity, modelConfigReasoningEffort, askUserQuestionEnabled);
+                    preview, lastActivity, modelConfigReasoningEffort, askUserQuestionEnabled,
+                    shellEnvironment);
         }
     }
 
@@ -176,6 +178,10 @@ public final class StoreModels {
         }
     }
 
+    /** The model and the Shell environment frozen for a Turn; null for each that the Turn does not have. */
+    public record TurnSelection(WebShellModelSelection model, Map<String, String> shellEnvironment) {
+    }
+
     /** A Turn and whether its dispatch lease was live by database time when it was read. */
     public record LeasedTurn(TurnRecord turn, boolean leaseLive) {
     }
@@ -225,9 +231,15 @@ public final class StoreModels {
     /**
      * H4b: a child Session's ancestry (V54). v1 children run at depth 1;
      * the tree root for a first-level child is the parent Session itself.
+     * At creation it also hands over the Shell environment of the parent's
+     * Turn; a lineage read back never has one.
      */
     public record SessionLineage(String parentSessionId, String rootSessionId,
-            String parentChildRunId, int depth) {
+            String parentChildRunId, int depth, Map<String, String> shellEnvironment) {
+        public SessionLineage(String parentSessionId, String rootSessionId,
+                String parentChildRunId, int depth) {
+            this(parentSessionId, rootSessionId, parentChildRunId, depth, null);
+        }
     }
 
     public enum SessionMutationKind {

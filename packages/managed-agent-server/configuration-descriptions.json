@@ -941,6 +941,10 @@
       "zh": "Session worktree 任务两次运行之间的间隔；每次运行继续未完成的单 Session Git worktree 步骤，并使 worktree 未能准备好的 Session 的初始 Turn 失败。接受 `1s` 这类时长；不带单位的数字按毫秒计。",
       "type": "duration"
     },
+    "qwen.managed-agent.shell-environment-keys": {
+      "en": "Names of the environment variables that a host may set for the Shell children of a Session or of one Turn, as a comma-separated list; empty turns the feature off. At most 32 names. The server refuses to start when a name is owned by the runtime or the shell (such as `PATH` or `QWEN_*`), controls a loader or an interpreter (such as `LD_*` or `NODE_OPTIONS`), or looks like a credential. Values are stored unencrypted and any command can print them, so never use this for secrets. Requires the Harness capability `shell-environment/1`; upgrade external Workers first. See the [Shell environment design](../design/2026-12-27-managed-shell-environment.md).",
+      "zh": "允许宿主为 Session 或单个 Turn 的 Shell 子进程设置的环境变量名，以逗号分隔；为空时关闭该功能。最多 32 个。变量名若由运行时或 shell 拥有（如 `PATH`、`QWEN_*`）、可控制加载器或解释器（如 `LD_*`、`NODE_OPTIONS`），或形似凭据，服务端拒绝启动。变量值不加密存储，且任何命令都能打印，请勿用于密钥。要求 Harness 能力 `shell-environment/1`；请先升级外部 Worker。参见 [Shell 环境变量设计](../design/2026-12-27-managed-shell-environment.zh-CN.md)。"
+    },
     "qwen.managed-agent.side-queries-enabled": {
       "en": "Enables new actor-private BTW and recap generation for ACTIVE Sessions with explicit model_config, execution authority, the Session Store and a Harness advertising side-query/1. Defaults off. Disabling admission preserves authorized result reads and accepted work. Catalog/default-model Sessions are unsupported in this version.",
       "zh": "为具备显式 model_config、执行权限、Session Store 以及声明 side-query/1 的 Harness 的 ACTIVE Session 开启新的 actor 私有 BTW 与 recap 生成。默认关闭。关闭新请求受理后仍保留已授权结果读取和已受理任务。此版本不支持模型目录或默认模型 Session。"

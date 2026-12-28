@@ -104,6 +104,7 @@ import { answerRecoveredTurnCommittedCalls } from './turn-cancellation.js';
 import {
   ensureMemberPlanMode,
   hostedApprovalForTurn,
+  hostedTurnShellEnvironment,
   waitAtStepBoundary,
 } from './turn.js';
 import {
@@ -577,6 +578,10 @@ export function registerHostedTakeoverRoutes({
                 commands: session.commands,
                 memberPlanMode: await ensureMemberPlanMode(session),
                 publicPlanMode: approvalSelection?.planMode === true,
+                shellEnvironment: await hostedTurnShellEnvironment(
+                  session,
+                  promptId,
+                ),
               },
             );
             if (session.skills)

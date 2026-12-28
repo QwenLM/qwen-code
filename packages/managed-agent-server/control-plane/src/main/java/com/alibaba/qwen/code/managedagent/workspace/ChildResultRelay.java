@@ -598,7 +598,12 @@ public class ChildResultRelay {
                     return;
                 }
                 try {
-                    admission = envelope.has("publicLaunch")
+                    JsonNode environment = envelope.get("shellEnvironment");
+                    admission = environment != null
+                            ? sessions.createChildSession(pending.tenantId(), pending.parentSessionId(),
+                                    pending.childRunId(), description, prompt, isolated,
+                                    envelope.get("publicLaunch"), environment)
+                            : envelope.has("publicLaunch")
                             ? sessions.createPublicChildSession(pending.tenantId(), pending.parentSessionId(),
                                     pending.childRunId(), description, prompt, envelope.required("publicLaunch"))
                             : sessions.createChildSession(pending.tenantId(), pending.parentSessionId(),

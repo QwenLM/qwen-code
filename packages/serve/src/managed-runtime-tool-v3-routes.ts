@@ -32,6 +32,7 @@ import {
   type ManagedToolReference,
   type ToolResultAcknowledgement,
 } from './managed-runtime-tool-executor.js';
+import { admitsShellEnvironmentMarker } from './managed-runtime-tool-routes.js';
 
 function closed(
   value: unknown,
@@ -214,12 +215,11 @@ export function registerManagedRuntimeToolV3Routes(
     authorizeManagedRuntime(identity),
     managedRuntimeJsonBody(routes['execute'].requestBodyLimitBytes),
     async (req: Request, res: Response) => {
-      const parsed = body(req.body, [
-        'reference',
-        'toolName',
-        'input',
-        'capture',
-      ]);
+      const parsed = body(
+        req.body,
+        ['reference', 'toolName', 'input', 'capture', 'shellEnvironment'],
+        ['shellEnvironment'],
+      );
       const ref = reference(parsed?.['reference']);
       const cap = capture(parsed?.['capture']);
       const input = parsed?.['input'];
@@ -231,7 +231,8 @@ export function registerManagedRuntimeToolV3Routes(
           parsed['toolName'] !== 'monitor') ||
         !input ||
         typeof input !== 'object' ||
-        Array.isArray(input)
+        Array.isArray(input) ||
+        !admitsShellEnvironmentMarker(parsed)
       )
         return invalid(res);
       try {

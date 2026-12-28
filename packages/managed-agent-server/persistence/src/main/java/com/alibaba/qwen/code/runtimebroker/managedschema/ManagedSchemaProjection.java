@@ -151,7 +151,8 @@ public enum ManagedSchemaProjection {
                     + "selected_approval_mode, approval_revision, is_plan_enabled, permission_rules_json, public_child_agents_version, external_package_child_proof_json, harness_instance_id, "
                     + "harness_owner_boot_id, harness_placement_epoch, harness_placement_state, "
                     + "harness_claim_requested_at, harness_claim_reserved_until, is_harness_pull_held, "
-                    + "reasoning_effort, is_model_config_reasoning, is_ask_user_question_enabled"),
+                    + "reasoning_effort, is_model_config_reasoning, is_ask_user_question_enabled, "
+                    + "shell_environment_json, shell_environment_revision"),
     SESSION_HEAD(
             "tenant_id, workspace_id, session_id, has_activity_diagnostics, state, writer_generation, "
                     + "writer_id, writer_lease_until, writer_boot_epoch, lease_token_hash, journal_revision, "
@@ -210,7 +211,8 @@ public enum ManagedSchemaProjection {
                     + "completed_at, version, retry_count, consecutive_failures, "
                     + "budget_exempt_failures, retry_after, model_id, model_revision, "
                     + "approval_mode, approval_revision, is_plan_enabled, permission_rules_json, "
-                    + "traceparent, tracestate, phase_timings_json, reasoning_effort");
+                    + "traceparent, tracestate, phase_timings_json, reasoning_effort, "
+                    + "shell_environment_json");
 
     private final String columns;
 

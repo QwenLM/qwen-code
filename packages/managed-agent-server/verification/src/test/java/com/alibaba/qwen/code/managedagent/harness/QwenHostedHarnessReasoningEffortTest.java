@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -87,8 +88,8 @@ class QwenHostedHarnessReasoningEffortTest {
         var sessions = mock(AgentStateStore.class);
         when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(sessionRecord(null, false));
         when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(sessionRecord(null, false)));
-        when(sessions.findTurnModelSelection(TENANT, SESSION_ID, PROMPT_ID))
-                .thenReturn(new WebShellModelSelection("gpt-5.4", 2, "xhigh"));
+        when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID))
+                .thenReturn(new TurnSelection(new WebShellModelSelection("gpt-5.4", 2, "xhigh"), null));
         when(sessions.findTurnApprovalSelection(TENANT, SESSION_ID, PROMPT_ID)).thenReturn(null);
 
         var oldClient = client(List.of("model-selection/1", "context-compression/1"));

@@ -364,6 +364,18 @@ class ChildResultRelayTest {
     }
 
     @Test
+    void passesTheShellEnvironmentOfTheLaunchToTheChild() throws Exception {
+        String environment = "{\"PROJECT_ID\":\"alpha\",\"RESOURCE_GROUP_ID\":null}";
+        when(store.readResource(TENANT, PARENT, "resource-input")).thenReturn(
+                "{\"description\":\"audit the diff\",\"prompt\":\"review\",\"shellEnvironment\":" + environment + "}");
+        when(sessions.createChildSession(TENANT, PARENT, RUN, "audit the diff", "review", false, null,
+                new com.fasterxml.jackson.databind.ObjectMapper().readTree(environment)))
+                .thenReturn(new CommandAdmission(CHILD, null, "accepted", false));
+        relay.scan();
+        assertThat(row.get().childSessionId()).isEqualTo(CHILD);
+    }
+
+    @Test
     void drivesAChildFromCreationToDelivery() {
         when(sessions.createChildSession(TENANT, PARENT, RUN,
                 "audit the diff", "review", false)).thenReturn(

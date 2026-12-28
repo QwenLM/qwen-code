@@ -56,6 +56,7 @@ import {
   type PublicChildLaunchSnapshot,
   type WorkflowLaunchEnvelope,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
+import type { ManagedShellEnvironment } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js';
 import {
   MANAGED_SESSION_MESSAGE_RUNTIME_LIMITS,
   isUndeliveredMessage,
@@ -128,6 +129,7 @@ export interface HostedChildAgentStore {
 
 export interface ChildAgentLaunchParams {
   readonly publicLaunch?: PublicChildLaunchSnapshot;
+  readonly shellEnvironment?: ManagedShellEnvironment;
   readonly childRunId: string;
   readonly ownerScopeId: string;
   readonly rootSessionId: string;
@@ -1282,6 +1284,9 @@ export class HostedChildAgentSession {
       prompt: params.prompt,
       definition: params.definition,
       ...(params.publicLaunch ? { publicLaunch: params.publicLaunch } : {}),
+      ...(params.shellEnvironment
+        ? { shellEnvironment: params.shellEnvironment }
+        : {}),
     };
     const replay = await this.admitLaunch(params, {
       bytes: () => encodeChildLaunchEnvelope(envelope),

@@ -801,6 +801,7 @@ describe('Hosted Harness no-tool session', () => {
   it('defers a future loop wakeup and delivers it once due', async () => {
     const loopTurnId = 'loop:wakeup-compaction';
     await prewriteLoopWakeupInput(Date.now() + 600);
+    state.shellEnvironments.set(loopTurnId, { PROJECT_ID: 'alpha' });
     mockBrokerBroker();
     state.model.mockReset();
     state.model.mockResolvedValue({ text: 'stub reply', model: 'stub-model' });
@@ -838,7 +839,9 @@ describe('Hosted Harness no-tool session', () => {
       },
       { timeout: settleTimeoutMs(), interval: 50 },
     );
-    expect(state.model).toHaveBeenCalled();
+    expect(state.model.mock.calls[0]![0].toolTurn).toMatchObject({
+      shellEnvironment: { PROJECT_ID: 'alpha' },
+    });
     await headers(supertest(server).delete(`/session/${SESSION_ID}`));
   });
 

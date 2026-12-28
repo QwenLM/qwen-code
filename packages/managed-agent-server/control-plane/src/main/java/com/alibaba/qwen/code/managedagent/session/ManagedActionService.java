@@ -16,6 +16,7 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore.Action;
 import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore.PackageChildGrant;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
+import com.alibaba.qwen.code.runtimebroker.ManagedShellEnvironment;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -461,7 +462,8 @@ public class ManagedActionService {
                 if (mcp) {
                     return null;
                 }
-                text = wrapper.toString();
+                // Host variables are not part of what the person approves, and their values stay private.
+                text = ((ObjectNode) wrapper).without(ManagedShellEnvironment.FIELD).toString();
             } else {
                 if (wrapper.size() != 3
                         || !session.equals(wrapper.path("harnessSessionId").asText())
@@ -484,6 +486,10 @@ public class ManagedActionService {
                         return null;
                     }
                     text = preview.toString();
+                } else if (payload.get("input").has(ManagedShellEnvironment.FIELD)) {
+                    ObjectNode visible = payload.deepCopy();
+                    ((ObjectNode) visible.get("input")).remove(ManagedShellEnvironment.FIELD);
+                    text = visible.toString();
                 }
             }
             byte[] bytes = text.getBytes(StandardCharsets.UTF_8);

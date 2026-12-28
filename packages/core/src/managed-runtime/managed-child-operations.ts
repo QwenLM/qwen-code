@@ -18,6 +18,10 @@ import {
   type DefinitionPin,
 } from './managed-extension-record.js';
 import {
+  parseManagedShellEnvironment,
+  type ManagedShellEnvironment,
+} from './managed-shell-environment.js';
+import {
   parseManagedExtensionPin,
   type ManagedExtensionPin,
 } from './managed-extension-package.js';
@@ -306,6 +310,8 @@ export interface ChildLaunchEnvelope {
   readonly prompt: string;
   readonly definition: DefinitionPin;
   readonly publicLaunch?: PublicChildLaunchSnapshot;
+  /** The Shell environment of the Turn that launched the child. */
+  readonly shellEnvironment?: ManagedShellEnvironment;
 }
 
 function parsePublicChildLaunch(value: unknown): PublicChildLaunchSnapshot {
@@ -396,6 +402,9 @@ export function encodeChildLaunchEnvelope(
         : {
             publicLaunch: parsePublicChildLaunch(envelope.publicLaunch),
           }),
+      ...(envelope.shellEnvironment === undefined
+        ? {}
+        : { shellEnvironment: envelope.shellEnvironment }),
     }),
     'utf8',
   );
@@ -425,11 +434,10 @@ export function decodeChildLaunchEnvelope(bytes: Buffer): ChildLaunchEnvelope {
     );
   }
   const record = value as Record<string, unknown>;
-  const keys = Object.keys(record).sort();
-  if (
-    keys.join(',') !== 'definition,description,prompt' &&
-    keys.join(',') !== 'definition,description,prompt,publicLaunch'
-  ) {
+  const keys = Object.keys(record)
+    .filter((key) => key !== 'publicLaunch' && key !== 'shellEnvironment')
+    .sort();
+  if (keys.join(',') !== 'definition,description,prompt') {
     throw new ManagedSessionRecordError(
       'Child launch envelope must have exactly description, prompt and definition.',
     );
@@ -465,6 +473,13 @@ export function decodeChildLaunchEnvelope(bytes: Buffer): ChildLaunchEnvelope {
       ? {}
       : {
           publicLaunch: parsePublicChildLaunch(record['publicLaunch']),
+        }),
+    ...(record['shellEnvironment'] === undefined
+      ? {}
+      : {
+          shellEnvironment: parseManagedShellEnvironment(
+            record['shellEnvironment'],
+          ),
         }),
   });
 }

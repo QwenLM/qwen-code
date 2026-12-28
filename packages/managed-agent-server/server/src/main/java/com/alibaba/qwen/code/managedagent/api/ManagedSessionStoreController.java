@@ -27,6 +27,7 @@ import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionResourceObjects;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcShellEnvironmentStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedNativeJournalSnapshots;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedRecoveryImages;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSessionModelConfigs;
@@ -85,6 +86,8 @@ public class ManagedSessionStoreController {
     @Autowired
     private HarnessEventIngest eventIngest;
     @Autowired
+    private JdbcShellEnvironmentStore shellEnvironments;
+    @Autowired
     private ManagedRecoveryImages recoveryImages;
     @Autowired(required = false)
     private ManagedSkillGrantAuthorizer skillGrantAuthorizer;
@@ -117,6 +120,12 @@ public class ManagedSessionStoreController {
     }
 
     public record QueueClaim(String workspaceId, String writerId, long writerGeneration, String promptId, boolean initialOnly) { }
+
+    public record ShellEnvironmentQuery(
+            @NotBlank @Size(max = 512) String workspaceId,
+            @NotBlank @Size(max = 128) String writerId,
+            @Min(1) @Max(ManagedSessionStoreModels.MAX_SAFE_COUNTER) long writerGeneration,
+            @NotBlank @Size(max = 256) String inputId) { }
 
     public record SkillGrantsQuery(
             @NotBlank @Size(max = 512) String workspaceId,
@@ -186,6 +195,18 @@ public class ManagedSessionStoreController {
             @Valid @RequestBody ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
         var selected = store.approvalSelection(tenant.tenantId(), sessionId, writerToken, request);
         return selected == null ? NullNode.getInstance() : selected;
+    }
+
+    /** The Shell environment of a Turn that the Harness starts itself; the first answer per input is kept. */
+    @PostMapping("/shell-environment:query")
+    public Object shellEnvironment(TenantContext tenant, @PathVariable String sessionId,
+            @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
+            @Valid @RequestBody ShellEnvironmentQuery request) {
+        var environment = shellEnvironments.bindWake(tenant.tenantId(), sessionId, request.inputId(),
+                () -> store.authorizeOrdinary(tenant.tenantId(), sessionId, writerToken,
+                        new ManagedSessionStoreModels.AuthorizeLifecycleRequest(
+                                request.workspaceId(), request.writerId(), request.writerGeneration())));
+        return environment == null ? NullNode.getInstance() : environment;
     }
 
     @PostMapping("/skill-grants:query")
@@ -272,6 +293,8 @@ public class ManagedSessionStoreController {
                 ? advertised.withWakeDispatch().withSuspensionPlacementRelease().withStepHandOver()
                 : advertised;
         advertised = runtimeObservation ? advertised.withRuntimeObservation() : advertised;
+        advertised = shellEnvironments != null && shellEnvironments.enabled()
+                ? advertised.withShellEnvironment() : advertised;
         ManagedAgentProperties.ActionParking parking = properties.getActionParking();
         Duration idleDelay = parking.getIdleDelay();
         return parking.isEnabled()

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.177.0",
+    "version": "1.178.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -6812,6 +6812,66 @@
               }
             }
           }
+        }
+      }
+    },
+    "/v1/agents/sessions/{sessionId}/environment": {
+      "parameters": [{ "$ref": "#/components/parameters/SessionId" }],
+      "get": {
+        "tags": ["Public Sessions"],
+        "operationId": "getSessionEnvironment",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Read the environment variables that the host supplies to the Shell children of this Session. Requires read access to the Session. A Session that never had any answers revision 0 and an empty environment.",
+        "responses": {
+          "200": {
+            "description": "Current values and revision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicShellEnvironment"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "put": {
+        "tags": ["Public Sessions"],
+        "operationId": "replaceSessionEnvironment",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Replace the whole environment that the host supplies to the Shell children of this Session. A variable left out is cleared. Turns that were already admitted keep the values of their admission. A stale expected_revision returns 409 shell_environment_revision_conflict. A name outside qwen.managed-agent.shell-environment-keys returns 400 shell_environment_key_not_allowed. Child Sessions, Sessions without a Shell tool profile and an unsupported Hosted Harness return 409 unsupported_feature. No Session event is written.",
+        "parameters": [{ "$ref": "#/components/parameters/IdempotencyKey" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateShellEnvironmentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved values and revision; a replay of the same key returns the original result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicShellEnvironment"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" }
         }
       }
     },
@@ -13705,6 +13765,10 @@
             "maxLength": 128,
             "description": "Optional immutable binding to the authenticated user's personal MemoryStore. Omission disables long-term memory. Bound Sessions require owner access as well as existing Workspace grants; creation idempotency includes this field."
           },
+          "environment": {
+            "$ref": "#/components/schemas/ShellEnvironment",
+            "description": "Optional environment for the Shell children of every Turn of this Session. Requires a bound Workspace with a Shell tool profile and, in the Hosted Harness, shell-environment/1. An empty object is the same as omission. Creation idempotency includes this field."
+          },
           "tool_profile": {
             "type": "string",
             "maxLength": 128,
@@ -13742,6 +13806,9 @@
           "type": {
             "const": "agent.session.input.message"
           },
+          "environment": {
+            "$ref": "#/components/schemas/ShellEnvironmentOverride"
+          },
           "input": {
             "description": "Text has a 4,000,000-character aggregate budget and per-block 1,000,000-character cap, counted in code points. Hosted also enforces its 64 KiB durable-record limit for text-only inputs and a 32 MiB prepared-snapshot ceiling. A complete canonical input containing file/image attachments must fit within 8 MiB and requires input-attachments/1.",
             "type": "array",
@@ -13766,6 +13833,55 @@
             "minLength": 1,
             "maxLength": 64
           }
+        }
+      },
+      "ShellEnvironment": {
+        "type": "object",
+        "description": "Environment variables that the host supplies to Shell children (foreground, background, Monitor and extension Shell commands). At most 32 variables; the names and values of the variables that are set may take 8,192 UTF-8 bytes together, one value 1,024 bytes. Names must be listed in qwen.managed-agent.shell-environment-keys. Values are plain host context, not credentials: the model can read them through the Shell.",
+        "maxProperties": 32,
+        "propertyNames": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+        },
+        "additionalProperties": { "type": "string", "maxLength": 1024 }
+      },
+      "ShellEnvironmentOverride": {
+        "type": "object",
+        "description": "Changes to the Session's Shell environment for one Turn only: a string sets a variable, null removes it, a variable left out keeps the Session value. An empty object changes nothing. The merged result is frozen when the Turn is admitted.",
+        "maxProperties": 32,
+        "propertyNames": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+        },
+        "additionalProperties": {
+          "type": ["string", "null"],
+          "maxLength": 1024
+        }
+      },
+      "PublicShellEnvironment": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["object", "session_id", "revision", "environment"],
+        "properties": {
+          "object": { "const": "agent.session.environment" },
+          "session_id": { "type": "string" },
+          "revision": { "type": "integer", "format": "int64", "minimum": 0 },
+          "environment": { "$ref": "#/components/schemas/ShellEnvironment" }
+        }
+      },
+      "UpdateShellEnvironmentRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["expected_revision", "environment"],
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "environment": { "$ref": "#/components/schemas/ShellEnvironment" }
         }
       },
       "UpdateSessionRequest": {

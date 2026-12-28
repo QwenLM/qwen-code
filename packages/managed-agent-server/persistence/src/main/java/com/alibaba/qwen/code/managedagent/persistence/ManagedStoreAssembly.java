@@ -45,6 +45,7 @@ final class ManagedStoreAssembly {
     private final AgentTurnPhaseTimings turnPhaseTimings;
     private final AgentActionParking actionParking;
     private final AgentExecutionOperations executionOperations;
+    private final JdbcShellEnvironmentStore shellEnvironments;
 
     ManagedStoreAssembly(JdbcTemplate jdbc, ObjectMapper objectMapper,
             Clock clock, CommittedEventPublisher eventPublisher,
@@ -104,6 +105,7 @@ final class ManagedStoreAssembly {
         this.turnExecution = new AgentTurnExecution(eventJournal, messageProjection, sessionCommands, storeRows, jdbc, objectMapper, clock, journalPacks,
                 properties.getDispatch().getLeaseDuration(), defaultTx);
         this.turnHandOff = new AgentTurnHandOff(turnExecution, eventJournal, storeRows, jdbc, clock);
+        this.shellEnvironments = new JdbcShellEnvironmentStore(jdbc, objectMapper, clock, workspaces, properties);
         boolean phaseTimingsPersistenceEnabled = properties.getDiagnostics() == null
                 || properties.getDiagnostics().isPhaseTimingsPersistenceEnabled();
         this.turnPhaseTimings = new AgentTurnPhaseTimings(jdbc, phaseTimingsPersistenceEnabled);
@@ -169,6 +171,10 @@ final class ManagedStoreAssembly {
 
     AgentExecutionOperations executionOperations() {
         return executionOperations;
+    }
+
+    JdbcShellEnvironmentStore shellEnvironments() {
+        return shellEnvironments;
     }
 
     JdbcTemplate jdbc() {

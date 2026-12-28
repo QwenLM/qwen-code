@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -438,10 +439,15 @@ final class AgentSessionQueries {
 
     WebShellModelSelection findTurnModelSelection(String tenantId, String sessionId,
             String promptId) {
-        var rows = jdbc.query("SELECT model_id, model_revision, reasoning_effort FROM ma_turn WHERE tenant_id = ?"
-                + " AND session_id = ? AND prompt_id = ?", (row, index) -> row.getString("model_id") == null
-                        ? null : new WebShellModelSelection(row.getString("model_id"),
+        return findTurnSelection(tenantId, sessionId, promptId).model();
+    }
+
+    TurnSelection findTurnSelection(String tenantId, String sessionId, String promptId) {
+        var rows = jdbc.query("SELECT model_id, model_revision, reasoning_effort, shell_environment_json FROM ma_turn"
+                + " WHERE tenant_id = ? AND session_id = ? AND prompt_id = ?", (row, index) -> new TurnSelection(
+                        row.getString("model_id") == null ? null : new WebShellModelSelection(row.getString("model_id"),
                                 row.getLong("model_revision"), row.getString("reasoning_effort")),
+                        storeRows.readShellEnvironment(row.getString("shell_environment_json"))),
                 tenantId, sessionId, promptId);
         if (rows.size() != 1) {
             throw new ManagedAgentException(409, "turn_not_found", "The model snapshot Turn was not found");

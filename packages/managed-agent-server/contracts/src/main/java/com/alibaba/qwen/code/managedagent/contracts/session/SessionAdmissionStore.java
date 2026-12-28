@@ -192,6 +192,18 @@ public interface SessionAdmissionStore {
                 requestDigest, sessionId, input, payloadDigest);
     }
 
+    /** {@code shellEnvironment} overrides the Session's Shell environment for this Turn; null overrides nothing. */
+    public default Admission insertTurnCommand(String tenantId, String operation,
+            String idempotencyKey, String requestDigest, String sessionId,
+            List<Map<String, Object>> input, String payloadDigest,
+            String actorId, Map<String, String> shellEnvironment) {
+        if (shellEnvironment != null) {
+            throw new UnsupportedOperationException("Shell environment variables are unavailable");
+        }
+        return insertTurnCommand(tenantId, operation, idempotencyKey,
+                requestDigest, sessionId, input, payloadDigest, actorId);
+    }
+
     public Admission insertCancelCommand(String tenantId, String operation,
             String idempotencyKey, String requestDigest, String sessionId,
             String turnId);

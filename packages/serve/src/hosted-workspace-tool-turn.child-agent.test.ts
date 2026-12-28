@@ -169,6 +169,7 @@ function createTurn(
     | 'hooks'
     | 'clientFiles'
     | 'processChildMember'
+    | 'shellEnvironment'
   > = {},
   externalPackageChildren = false,
 ): HostedWorkspaceToolTurn {

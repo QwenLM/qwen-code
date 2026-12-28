@@ -37,7 +37,7 @@ public record SessionCreationCommand(
         SessionWorktreeStore.Plan worktree, SessionModelConfig modelConfig, String memoryStoreId,
         String requestedToolProfile, String sessionId,
         String reasoningEffort, boolean reasoningEffortSupported,
-        boolean askUserQuestionEnabled) {
+        boolean askUserQuestionEnabled, Map<String, String> shellEnvironment) {
     public SessionCreationCommand(
             String tenantId, String actorId, String idempotencyKey,
             String requestDigest, String agentId, String requestedRevision,
@@ -57,7 +57,7 @@ public record SessionCreationCommand(
                 requestedPlanMode, planModeSupported, skills, publicChildrenSupported,
                 sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                 extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
-                requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported, true);
+                requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported, true, null);
     }
     public SessionCreationCommand(
             String tenantId, String actorId, String idempotencyKey,
@@ -114,6 +114,7 @@ public record SessionCreationCommand(
         private String reasoningEffort;
         private boolean reasoningEffortSupported;
         private boolean askUserQuestionEnabled = true;
+        private Map<String, String> shellEnvironment;
 
         public Builder tenantId(String value) {
             this.tenantId = value;
@@ -266,6 +267,12 @@ public record SessionCreationCommand(
             return this;
         }
 
+        /** The initial Shell environment; unset means that the Session does not use the feature. */
+        public Builder shellEnvironment(Map<String, String> value) {
+            this.shellEnvironment = value;
+            return this;
+        }
+
         public SessionCreationCommand build() {
             return new SessionCreationCommand(tenantId, actorId, idempotencyKey,
                     requestDigest, agentId, requestedRevision, title, input,
@@ -274,7 +281,7 @@ public record SessionCreationCommand(
                     skills, publicChildrenSupported, sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                     extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
                     requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported,
-                    askUserQuestionEnabled);
+                    askUserQuestionEnabled, shellEnvironment);
         }
     }
 }

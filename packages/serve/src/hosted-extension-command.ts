@@ -12,6 +12,7 @@ import {
   type ManagedToolStage,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-stage-record.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import { withoutHostedShellEnvironment } from './hosted-shell-environment.js';
 import type { HostedCommand } from './hosted-skill-catalog.js';
 import type { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 import { extractInjections } from './support/services/prompt-processors/injectionParser.js';
@@ -243,7 +244,7 @@ export async function expandHostedExtensionCommand(options: {
     await options.completed(
       toolStageId,
       injection.toolName,
-      actualInput,
+      withoutHostedShellEnvironment(actualInput),
       result,
     );
     if (result['executionStatus'] !== 'success')
