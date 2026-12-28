@@ -14,7 +14,7 @@ A session idle check cannot exclude later dispatch on a reused binding. Linked c
 
 ## Reverse admission and failure
 
-Turn, migration, child, binding, session, mount and nonterminal tool paths check the same owner under lock. Preserve terminal replay and ordinary maintenance. Resolve older bindings without storage through the workspace. Before MCP definitions, extension, session and recovery transport, recheck binding and lease and commit a distinct `CONTROL_DISPATCH` row in `ma_operation_work`. Release only that request on completion, including errors. Never hold SQL over transport. An abandoned registration blocks writes until reconciled; elapsed time is not proof of completion.
+Turn, migration, child, binding, session, mount and nonterminal tool paths check the same owner under lock. Preserve terminal replay and ordinary maintenance. Resolve older bindings without storage through the workspace. Before MCP definitions, extension, session and recovery transport, recheck binding and lease and commit a distinct `CONTROL_DISPATCH` row in `ma_operation_work`. Release only that request on success or if dispatch throws synchronously. An asynchronous failure, timeout or cancellation does not prove the Worker stopped. Retain the registration and reject Git acquisition even after the client stops waiting. Never hold SQL over transport. An abandoned registration blocks writes until reconciled; elapsed time is not proof of completion.
 
 ## Acceptance (pending)
 
