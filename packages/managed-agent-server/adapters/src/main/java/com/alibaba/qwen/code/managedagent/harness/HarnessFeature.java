@@ -23,6 +23,7 @@ enum HarnessFeature {
     HOST_MODEL_CATALOG("host-model-catalog/1", MODEL_SELECTION),
     PERSONAL_MEMORY("session-memory/1", null),
     USER_MESSAGE_QUEUE("user-message-queue/1", null),
+    USER_MESSAGE_SEND_NOW("user-message-send-now/1", USER_MESSAGE_QUEUE),
     CONTEXT_COMPRESSION("context-compression/1", null),
     INPUT_ATTACHMENTS("input-attachments/1", null),
     SESSION_SKILLS("session-skills/2", null),

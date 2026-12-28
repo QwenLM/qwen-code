@@ -835,6 +835,17 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsUserMessageSendNow() {
+        return feature(HarnessFeature.USER_MESSAGE_SEND_NOW);
+    }
+
+    @Override
+    public boolean sendUserMessagesNow(String tenant, String session) {
+        return observe(tenant, session, Boolean.FALSE,
+                leaf -> leaf.sendUserMessagesNow(tenant, session));
+    }
+
+    @Override
     public boolean supportsSideQueries() {
         return feature(HarnessFeature.SIDE_QUERY);
     }

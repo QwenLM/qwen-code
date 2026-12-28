@@ -65,6 +65,12 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsUserMessageQueue() { return false; }
 
+    public default boolean supportsUserMessageSendNow() { return false; }
+
+    public default boolean sendUserMessagesNow(String tenantId, String sessionId) {
+        return false;
+    }
+
     public default boolean supportsContextCompression() { return false; }
 
     public default boolean supportsSideQueries() { return false; }

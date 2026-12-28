@@ -8,6 +8,8 @@ import java.util.Map;
 
 public interface UserMessagePolicy {
     public boolean supportsUserMessageQueue();
+    public default boolean supportsUserMessageSendNow() { return false; }
+    public default boolean requestUserMessageSendNow(String tenantId, String sessionId) { return false; }
     public SessionRecord authorizeUserMessageActor(String tenantId, String actorId, String sessionId);
     public SessionRecord authorizeUserMessageRead(String tenantId, String actorId, String sessionId);
     public SessionRecord authorizeUserMessages(String tenantId, String actorId, String sessionId);

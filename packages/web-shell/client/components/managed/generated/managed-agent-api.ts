@@ -4020,10 +4020,10 @@ export interface components {
             }[];
             turnId?: string | null;
         };
-        /** @description submit queues input; edit only changes queued input. withdraw removes queued input or explicitly discards recovery_blocked input without replaying it. Unknown delivery may already have reached the original Turn: discarding does not undo it, preserves late durable receipts and keeps the queue paused until resume. In-flight claimed input remains immutable. Commands replay the actor-scoped recorded result before checking new-work availability. */
+        /** @description submit queues input; edit only changes queued input. withdraw removes queued input or explicitly discards recovery_blocked input without replaying it. send_now asks an active Turn to interrupt an open model stream and consume queued messages immediately instead of waiting for the next safe model boundary. Unknown delivery may already have reached the original Turn: discarding does not undo it, preserves late durable receipts and keeps the queue paused until resume. In-flight claimed input remains immutable. Commands replay the actor-scoped recorded result before checking new-work availability. */
         UserMessageCommand: {
             /** @enum {string} */
-            action: "submit" | "edit" | "withdraw" | "resume";
+            action: "submit" | "edit" | "withdraw" | "resume" | "send_now";
             messageId?: string;
             expectedRevision?: number;
             input?: components["schemas"]["InputBlock"][];

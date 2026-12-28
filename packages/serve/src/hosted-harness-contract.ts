@@ -130,6 +130,7 @@ export function createHostedHarnessContract(
       'session-memory/1',
       'context-compression/1',
       'user-message-queue/1',
+      'user-message-send-now/1',
       'public-child-agents/1',
       'external-workspace-package-children/1',
       'approval-selection/1',

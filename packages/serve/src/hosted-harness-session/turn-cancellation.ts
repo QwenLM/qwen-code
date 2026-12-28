@@ -834,6 +834,17 @@ export function registerHostedCancellationRoutes(
     }
     res.sendStatus(204);
   });
+  app.post('/session/:id/user-messages:send-now', (req, res) => {
+    const unattached = req.get('X-Qwen-Client-Id') === undefined;
+    const session = identity(req, sessions, unattached);
+    if (!session) return error(res, 404, 'hosted_session_not_found');
+    const active = session.active;
+    const requested =
+      active !== undefined &&
+      active.nonAbortable === undefined &&
+      active.sendQueuedUserMessagesNow?.() === true;
+    res.status(200).json({ sessionId: req.params['id'], requested });
+  });
   app.post('/session/:id/actions/:requestId/resolve', (req, res) => {
     const session = identity(req, sessions);
     if (!session) return error(res, 404, 'hosted_session_not_found');
