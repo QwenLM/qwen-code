@@ -7,8 +7,14 @@
 import { describe, expect, it } from 'vitest';
 import type OpenAI from 'openai';
 import { FinishReason } from '../genai-compat.js';
-import { toolCallArgumentsWereIncomplete } from '../incomplete-tool-call-args.js';
-import { OpenAIContentConverter } from './converter.js';
+import {
+  toolCallArgumentsWereComplete,
+  toolCallArgumentsWereIncomplete,
+} from '../incomplete-tool-call-args.js';
+import {
+  OpenAIContentConverter,
+  convertOpenAIResponseToLlm,
+} from './converter.js';
 import { StreamingToolCallParser } from './streamingToolCallParser.js';
 import type { RequestContext } from './types.js';
 
@@ -128,6 +134,83 @@ describe('truncated tool-call per-call markers', () => {
     );
     expect(complete?.args).toEqual({});
     expect(toolCallArgumentsWereIncomplete(complete!)).toBe(false);
+  });
+
+  it('does not mark complete-but-repairable arguments as incomplete', () => {
+    const result = streamToolCalls(
+      [
+        {
+          index: 0,
+          id: 'call_write',
+          name: 'write_file',
+          arguments: '{"file_path":"/tmp/a.ts","content":"x",}',
+        },
+      ],
+      'tool_calls',
+    );
+    const call = result.functionCalls?.find(
+      (candidate) => candidate.id === 'call_write',
+    );
+    expect(call).toBeDefined();
+    expect(call?.args).toEqual({ file_path: '/tmp/a.ts', content: 'x' });
+    expect(toolCallArgumentsWereIncomplete(call!)).toBe(false);
+  });
+
+  it('marks a strictly parsed empty structured_output payload complete under truncation', () => {
+    const result = streamToolCalls(
+      [
+        {
+          index: 0,
+          id: 'call_structured_empty',
+          name: 'structured_output',
+          arguments: '{}',
+        },
+      ],
+      'length',
+    );
+    const call = result.functionCalls?.find(
+      (candidate) => candidate.id === 'call_structured_empty',
+    );
+    expect(call).toBeDefined();
+    expect(call?.args).toEqual({});
+    expect(toolCallArgumentsWereIncomplete(call!)).toBe(false);
+    expect(toolCallArgumentsWereComplete(call!)).toBe(true);
+  });
+
+  it('marks a strictly parsed non-streaming empty structured_output payload complete', () => {
+    const result = convertOpenAIResponseToLlm(
+      {
+        id: 'chatcmpl-1',
+        object: 'chat.completion',
+        created: 0,
+        model: 'test-model',
+        choices: [
+          {
+            index: 0,
+            finish_reason: 'length',
+            logprobs: null,
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'call_structured_empty',
+                  type: 'function',
+                  function: { name: 'structured_output', arguments: '{}' },
+                },
+              ],
+            },
+          },
+        ],
+      } as unknown as OpenAI.Chat.ChatCompletion,
+      { model: 'test-model', modalities: {}, startTime: 0 },
+    );
+    const call = result.functionCalls?.find(
+      (candidate) => candidate.id === 'call_structured_empty',
+    );
+    expect(call?.args).toEqual({});
+    expect(toolCallArgumentsWereComplete(call!)).toBe(true);
   });
 
   it('marks only the unterminated call when usage disproves a token cut', () => {

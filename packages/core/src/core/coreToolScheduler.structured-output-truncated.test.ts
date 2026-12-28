@@ -290,6 +290,21 @@ describe('CoreToolScheduler truncated structured_output protection', () => {
     );
   });
 
+  it('accepts a complete empty structured_output payload when arguments were observed complete', async () => {
+    const tool = new SyntheticOutputTool({
+      type: 'object',
+      properties: { summary: { type: 'string' } },
+    });
+    const completedCall = await completeTruncationCall(
+      tool,
+      {},
+      'prompt-id-structured-empty-complete',
+      true,
+      { hadCompleteArguments: true },
+    );
+    expect(completedCall.status).toBe('success');
+  });
+
   it('allows a complete structured_output call when no truncation was flagged', async () => {
     const completedCall = await completeTruncationCall(
       structuredOutputTool(),

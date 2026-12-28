@@ -88,7 +88,10 @@ import {
   type ToolCall,
   type WaitingToolCall,
 } from '../../core/coreToolScheduler.js';
-import { markToolCallArgumentsIncomplete } from '../../core/incomplete-tool-call-args.js';
+import {
+  markToolCallArgumentsComplete,
+  markToolCallArgumentsIncomplete,
+} from '../../core/incomplete-tool-call-args.js';
 import { ToolConfirmationOutcome } from '../../tools/tools.js';
 import { runAgentLoop } from '../../core/agent-loop.js';
 import { TurnToolCallCap } from '../../services/turn-tool-call-cap.js';
@@ -2071,8 +2074,8 @@ describe('AgentCore approval response deduplication', () => {
   });
 });
 
-describe('AgentCore tool step incomplete-argument marker', () => {
-  it('forwards hadIncompleteArguments when the turn was not token-truncated', async () => {
+describe('AgentCore tool step argument-completeness markers', () => {
+  it('forwards hadIncompleteArguments and hadCompleteArguments when the turn was not token-truncated', async () => {
     const config = {
       getMaxToolCallsPerTurn: () => Number.POSITIVE_INFINITY,
       getToolRegistry: vi.fn().mockReturnValue({ getTool: vi.fn() }),
@@ -2107,6 +2110,12 @@ describe('AgentCore tool step incomplete-argument marker', () => {
       name: 'write_file',
       args: { file_path: 'b.txt', content: 'complete' },
     };
+    const completeFunctionCall = {
+      id: 'call-complete',
+      name: 'structured_output',
+      args: {},
+    };
+    markToolCallArgumentsComplete([{ functionCall: completeFunctionCall }]);
 
     const scheduleSpy = vi
       .spyOn(CoreToolScheduler.prototype, 'schedule')
@@ -2118,10 +2127,13 @@ describe('AgentCore tool step incomplete-argument marker', () => {
     // has no approval prompt between the response and the write (#12970).
     const processing = runToolStep(
       core,
-      [functionCall, cleanFunctionCall],
+      [functionCall, cleanFunctionCall, completeFunctionCall],
       abortController,
       'prompt-incomplete',
-      [{ name: 'write_file' } as FunctionDeclaration],
+      [
+        { name: 'write_file' } as FunctionDeclaration,
+        { name: 'structured_output' } as FunctionDeclaration,
+      ],
     );
     try {
       await vi.waitFor(() => expect(scheduleSpy).toHaveBeenCalledOnce());
@@ -2138,10 +2150,19 @@ describe('AgentCore tool step incomplete-argument marker', () => {
           name: 'write_file',
           wasOutputTruncated: false,
         }),
+        expect.objectContaining({
+          callId: 'call-complete',
+          name: 'structured_output',
+          wasOutputTruncated: false,
+          hadCompleteArguments: true,
+        }),
       ]);
       expect(Array.isArray(scheduledRequests)).toBe(true);
       expect((scheduledRequests as unknown[])[1]).not.toHaveProperty(
         'hadIncompleteArguments',
+      );
+      expect((scheduledRequests as unknown[])[1]).not.toHaveProperty(
+        'hadCompleteArguments',
       );
     } finally {
       abortController.abort();

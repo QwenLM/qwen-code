@@ -21,7 +21,11 @@ import { GenerateContentResponse, FinishReason } from '../genai-compat.js';
 import type OpenAI from 'openai';
 import { safeJsonParse } from '../../utils/safeJsonParse.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
-import { markToolCallArgumentsIncomplete } from '../incomplete-tool-call-args.js';
+import {
+  markToolCallArgumentsComplete,
+  markToolCallArgumentsIncomplete,
+} from '../incomplete-tool-call-args.js';
+import { parseToolCallArguments } from '../tool-call-arguments.js';
 import { createOpenAIReasoningThoughtPart } from '../../utils/thoughtUtils.js';
 import {
   normalizeMediaMimeType,
@@ -1725,13 +1729,20 @@ export function convertOpenAIResponseToLlm(
             }
           }
           const thoughtSignature = readThoughtSignature(toolCall);
+          const functionCall = {
+            id: toolCall.id,
+            name: toolCall.function.name,
+            args,
+          };
+          if (
+            toolCall.function.arguments &&
+            parseToolCallArguments(toolCall.function.arguments).ok
+          ) {
+            markToolCallArgumentsComplete([{ functionCall }]);
+          }
 
           parts.push({
-            functionCall: {
-              id: toolCall.id,
-              name: toolCall.function.name,
-              args,
-            },
+            functionCall,
             ...(thoughtSignature !== undefined ? { thoughtSignature } : {}),
           });
         }
@@ -2322,8 +2333,10 @@ export function convertOpenAIChunkToLlm(
             name: toolCall.name,
             args: toolCall.args,
           };
-          // Record per-call incompleteness so a complete sibling in the same
-          // truncated or repaired response keeps its own clean verdict.
+          // Record per-call completeness so a complete sibling in the same
+          // truncated or repaired response keeps its own clean verdict, and
+          // an observed empty object is distinguishable from an empty buffer
+          // cut off by MAX_TOKENS.
           if (
             toolCallParser.areToolCallArgumentsIncomplete(
               toolCall.index,
@@ -2331,6 +2344,10 @@ export function convertOpenAIChunkToLlm(
             )
           ) {
             markToolCallArgumentsIncomplete([{ functionCall }]);
+          } else if (
+            parseToolCallArguments(toolCallParser.getBuffer(toolCall.index)).ok
+          ) {
+            markToolCallArgumentsComplete([{ functionCall }]);
           }
           parts.push({
             functionCall,

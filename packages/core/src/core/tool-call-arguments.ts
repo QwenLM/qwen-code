@@ -22,3 +22,25 @@ export function parseToolCallArguments(
     return { ok: false, reason: 'MALFORMED_JSON' };
   }
 }
+
+/**
+ * True when the argument text ended inside a JSON structure (unclosed bracket
+ * or string), as opposed to complete-but-repairable text such as a trailing
+ * comma. Mirrors the streaming parser's structural tracking.
+ */
+export function hasUnterminatedJsonStructure(json: string): boolean {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (const char of json) {
+    if (!inString) {
+      if (char === '{' || char === '[') depth++;
+      else if (char === '}' || char === ']') depth--;
+    }
+    if (char === '"' && !escaped) {
+      inString = !inString;
+    }
+    escaped = char === '\\' && !escaped;
+  }
+  return depth > 0 || inString;
+}

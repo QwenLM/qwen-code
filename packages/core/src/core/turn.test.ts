@@ -32,7 +32,10 @@ import { reportError } from '../utils/errorReporting.js';
 import type { LlmChat } from './llm-chat.js';
 import { StreamEventType, type LlmPreparedRequest } from './llm-chat.js';
 import { normalizeModelToolCallIds } from './toolCallIdUtils.js';
-import { markToolCallArgumentsIncomplete } from './incomplete-tool-call-args.js';
+import {
+  markToolCallArgumentsComplete,
+  markToolCallArgumentsIncomplete,
+} from './incomplete-tool-call-args.js';
 import { setToolCallPreparations } from './tool-call-preparation.js';
 import { createOpenAIReasoningThoughtPart } from '../utils/thoughtUtils.js';
 import {
@@ -1698,6 +1701,52 @@ describe('Turn', () => {
       expect(turn.pendingToolCalls[1]).not.toHaveProperty(
         'hadIncompleteArguments',
       );
+    });
+
+    it('should set hadCompleteArguments on marked complete calls alongside truncation', async () => {
+      const completeCall = {
+        name: 'structured_output',
+        args: {},
+      };
+      markToolCallArgumentsComplete([{ functionCall: completeCall }]);
+      const mockResponseStream = (async function* () {
+        yield {
+          type: StreamEventType.CHUNK,
+          value: {
+            functionCalls: [completeCall],
+          } as unknown as GenerateContentResponse,
+        };
+        yield {
+          type: StreamEventType.CHUNK,
+          value: {
+            candidates: [
+              {
+                finishReason: 'MAX_TOKENS',
+                content: { parts: [] },
+              },
+            ],
+          } as unknown as GenerateContentResponse,
+        };
+      })();
+      mockSendMessageStream.mockResolvedValue(mockResponseStream);
+
+      const events = [];
+      for await (const event of turn.run(
+        'test-model',
+        [{ text: 'Test prompt' }],
+        new AbortController().signal,
+      )) {
+        events.push(event);
+      }
+
+      const toolCallEvent = events.find(
+        (event): event is ServerLlmToolCallRequestEvent =>
+          event.type === LlmEventType.ToolCallRequest,
+      );
+      expect(toolCallEvent?.value.hadCompleteArguments).toBe(true);
+      expect(toolCallEvent?.value.wasOutputTruncated).toBe(true);
+      expect(turn.pendingToolCalls[0]?.hadCompleteArguments).toBe(true);
+      expect(turn.pendingToolCalls[0]?.wasOutputTruncated).toBe(true);
     });
 
     it('should NOT set hadIncompleteArguments on unmarked tool calls', async () => {

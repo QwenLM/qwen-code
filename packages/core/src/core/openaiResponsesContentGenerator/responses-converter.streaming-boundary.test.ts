@@ -10,7 +10,10 @@ import {
   convertResponsesEventToGemini,
 } from './responses-converter.js';
 import { isFunctionCallStreamingReady } from '../streaming-tool-call-boundary.js';
-import { toolCallArgumentsWereIncomplete } from '../incomplete-tool-call-args.js';
+import {
+  toolCallArgumentsWereComplete,
+  toolCallArgumentsWereIncomplete,
+} from '../incomplete-tool-call-args.js';
 import { normalizeModelToolCallIds } from '../toolCallIdUtils.js';
 import { LlmEventType, Turn } from '../turn.js';
 import { StreamEventType, type LlmChat } from '../llm-chat.js';
@@ -58,6 +61,82 @@ describe('streaming tool dispatch boundary marker on response.output_item.done',
     );
     const normFc = normalized[0]?.functionCall;
     expect(isFunctionCallStreamingReady(normFc)).toBe(true);
+    expect(toolCallArgumentsWereComplete(normFc!)).toBe(true);
+  });
+
+  it('does not mark structurally complete but repairable arguments incomplete', () => {
+    const state = new ResponsesStreamState();
+    convertResponsesEventToGemini(
+      {
+        event: 'response.output_item.added',
+        data: {
+          output_index: 0,
+          item: {
+            type: 'function_call',
+            id: 'fc_1',
+            call_id: 'call_1',
+            name: 'write_file',
+          },
+        },
+      },
+      'gpt-5',
+      state,
+    );
+    convertResponsesEventToGemini(
+      {
+        event: 'response.function_call_arguments.delta',
+        data: {
+          output_index: 0,
+          delta: '{"file_path":"/tmp/a.ts","content":"x",}',
+        },
+      },
+      'gpt-5',
+      state,
+    );
+    const resp = convertResponsesEventToGemini(
+      {
+        event: 'response.output_item.done',
+        data: {
+          output_index: 0,
+          item: {
+            type: 'function_call',
+            id: 'fc_1',
+            call_id: 'call_1',
+            name: 'write_file',
+          },
+        },
+      },
+      'gpt-5',
+      state,
+    );
+    const fc = resp?.candidates?.[0]?.content?.parts?.[0]?.functionCall;
+    expect(fc?.args).toEqual({ file_path: '/tmp/a.ts', content: 'x' });
+    expect(toolCallArgumentsWereIncomplete(fc!)).toBe(false);
+  });
+
+  it('marks strictly parsed empty structured_output arguments complete', () => {
+    const state = new ResponsesStreamState();
+    const resp = convertResponsesEventToGemini(
+      {
+        event: 'response.output_item.done',
+        data: {
+          output_index: 0,
+          item: {
+            type: 'function_call',
+            id: 'fc_1',
+            call_id: 'call_1',
+            name: 'structured_output',
+            arguments: '{}',
+          },
+        },
+      },
+      'gpt-5',
+      state,
+    );
+    const fc = resp?.candidates?.[0]?.content?.parts?.[0]?.functionCall;
+    expect(fc?.args).toEqual({});
+    expect(toolCallArgumentsWereIncomplete(fc!)).toBe(false);
+    expect(toolCallArgumentsWereComplete(fc!)).toBe(true);
   });
 
   it('leaves malformed/repaired, non-object, empty-argument, and custom_tool_call items off streaming dispatch', () => {
@@ -75,7 +154,7 @@ describe('streaming tool dispatch boundary marker on response.output_item.done',
       },
       {
         label: 'non-object JSON array collapsed to {}',
-        incomplete: true,
+        incomplete: false,
         item: {
           type: 'function_call',
           id: 'fc_arr',

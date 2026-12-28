@@ -35,7 +35,11 @@ export const INCOMPLETE_ARGS_STRUCTURED_OUTPUT_REJECTION =
 export function getStructuredOutputRejection(
   request: Pick<
     ToolCallRequestInfo,
-    'name' | 'wasOutputTruncated' | 'hadIncompleteArguments' | 'args'
+    | 'name'
+    | 'wasOutputTruncated'
+    | 'hadIncompleteArguments'
+    | 'hadCompleteArguments'
+    | 'args'
   >,
 ): StructuredOutputRejection | undefined {
   if (canonicalToolName(request.name) !== ToolNames.STRUCTURED_OUTPUT) {
@@ -47,7 +51,10 @@ export function getStructuredOutputRejection(
     args === null ||
     args === undefined ||
     (typeof args === 'object' && Object.keys(args).length === 0);
-  if (request.hadIncompleteArguments !== true && !(truncated && emptyArgs)) {
+  const incomplete =
+    request.hadIncompleteArguments === true ||
+    (truncated && emptyArgs && request.hadCompleteArguments !== true);
+  if (!incomplete) {
     return undefined;
   }
   return {

@@ -453,10 +453,10 @@ export class StreamingToolCallParser {
   }
 
   /**
-   * True when this call's buffered arguments did not arrive as a complete
-   * JSON object (cut short at stream end or repaired into shape). An empty
-   * buffer is normally a legal no-argument call, but for structured_output
-   * under a truncated response it means the payload never started.
+   * True when this call's buffered arguments arrived structurally incomplete
+   * (unclosed brackets or string), or when a structured_output payload never
+   * started under truncation. Complete-but-repairable payloads such as a
+   * trailing comma are repaired on completion and stay eligible to execute.
    */
   areToolCallArgumentsIncomplete(
     index: number,
@@ -471,7 +471,9 @@ export class StreamingToolCallParser {
         canonicalToolName(name) === ToolNames.STRUCTURED_OUTPUT
       );
     }
-    return !parseToolCallArguments(buffer).ok;
+    const depth = this.depths.get(index) ?? 0;
+    const inString = this.inStrings.get(index) === true;
+    return depth > 0 || inString;
   }
 
   /**
