@@ -7,6 +7,24 @@
 // Traducciones en español para Qwen Code CLI
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    'En modo automático, leer fuera del espacio de trabajo requiere aprobación manual.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    'En modo automático, escribir fuera del espacio de trabajo requiere aprobación manual.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    'En modo automático, ejecutar comandos fuera del espacio de trabajo requiere aprobación manual.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    'En modo automático, reescribir un commit requiere aprobación manual.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    'El modo automático ya bloqueó esta misma acción. Revísala manualmente.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    'El modo automático alcanzó el límite de rechazos consecutivos para esta acción{{detail}}. Revísala manualmente.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    'El modo automático alcanzó el límite de rechazos de la sesión{{detail}}. Revisa la acción manualmente.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    'El modo automático no pudo clasificar varias acciones consecutivas. Revisa esta acción manualmente.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    'El modo automático no pudo clasificar esta acción{{detail}}. Revísala manualmente. Para continuar sin el clasificador, se recomienda cambiar al modo predeterminado.',
   'Media upload failed. No video generation request was sent.':
     'No se pudo subir el archivo multimedia. No se envió ninguna solicitud de generación de vídeo.',
   'Video submission timed out.':
@@ -427,6 +445,7 @@ export default {
   'toolDisplayName.ConvertImage': 'Convertir imagen',
   'toolDisplayName.TranscribeAudio': 'Transcribir audio',
   'toolDisplayName.RecallMediaMemory': 'Recuperar memoria multimedia',
+  'toolDisplayName.GetContextRemaining': 'Consultar contexto restante',
   '[fixed-only: runs via media policies, not the model]':
     '[solo fijo: se ejecuta mediante políticas de medios, no el modelo]',
   '↑ to manage attachments': '↑ para gestionar adjuntos',
@@ -2342,6 +2361,9 @@ export default {
   'Approve or deny the request above':
     'Aprueba o deniega la solicitud de arriba',
   'from nested agent': 'de un agente anidado',
+  'Requested by {{agent}}': 'Solicitado por {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" necesita tu aprobación. Envía o borra tu entrada para responder.',
   Running: 'En ejecución',
   Pausing: 'Pausando',
   Paused: 'En pausa',

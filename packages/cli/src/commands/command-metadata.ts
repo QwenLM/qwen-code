@@ -11,6 +11,11 @@ export const commandMetadata = {
     command: 'mcp',
     describe: 'Manage MCP servers',
   },
+  backup: {
+    command: 'backup',
+    describe:
+      'Back up and restore Qwen data in a directory (no OSS or Managed)',
+  },
   memory: {
     command: 'memory',
     describe: 'Preview and import external memories',

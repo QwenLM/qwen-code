@@ -1184,7 +1184,6 @@ describe('assertVersionUnreleased', () => {
       '@qwen-code/native-darwin-arm64',
       '@qwen-code/native-darwin-x64',
       '@qwen-code/native-win32-x64',
-      '@qwen-code/external-context-mem0',
       '@qwen-code/audio-capture',
       '@qwen-code/channel-base',
       '@qwen-code/channel-dingtalk',

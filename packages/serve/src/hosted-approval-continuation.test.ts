@@ -990,6 +990,7 @@ it.each(
               saved!.plan.calls[0].requestDigest,
               saved!.plan.calls[0].publicationId,
               promptId,
+              expect.any(AbortSignal),
             );
           }
         }

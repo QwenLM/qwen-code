@@ -31,12 +31,17 @@ import {
   advertisedMaxSessions,
 } from '../server/serve-features.js';
 import {
+  formatStandbyCapabilitiesFeatures,
+  PR1_STANDBY_CAPABILITY_FLAGS,
+} from '../standby-capabilities.js';
+import {
   CAPABILITIES_SCHEMA_VERSION,
   type CapabilitiesEnvelope,
   type HostedHarnessCapabilities,
   type ServeOptions,
 } from '../types.js';
 import { MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES } from '../workspace-route-runtime.js';
+import { isGeneratedUiRuntimeEnvironmentAllowed } from '../support/config/generated-ui-settings.js';
 import {
   canSearchSessionReferences,
   type WorkspaceRegistry,
@@ -54,6 +59,10 @@ interface RegisterCapabilitiesRoutesDeps {
     req: import('express').Request,
     runtime: WorkspaceRuntime,
   ) => boolean;
+  localCodex?: (
+    req: import('express').Request,
+    runtime: WorkspaceRuntime,
+  ) => boolean;
   maxSessionsPerWorkspace: ServeOptions['maxSessions'];
   maxRegisteredWorkspaces: number;
   maxChannelControlWorkspaces?: number;
@@ -62,10 +71,14 @@ interface RegisterCapabilitiesRoutesDeps {
   sessionRestoreTimeoutMs: number;
   languageCodes: string[];
   daemonEnv: Readonly<NodeJS.ProcessEnv>;
+  generatedUiRoutesMounted?: boolean;
   agentCollaborationEnabledFor?: ((workspaceCwd: string) => boolean) & {
     forPass?: () => (workspaceCwd: string) => boolean;
   };
   hostedHarness?: HostedHarnessCapabilities;
+  executionSandboxEnabled?: boolean;
+  standbyOnly?: boolean;
+  isStandbyBoundWorkspace?: (workspaceCwd: string) => boolean;
 }
 
 function workflowsEnabledForRuntime(
@@ -142,13 +155,51 @@ export function registerCapabilitiesRoutes(
       const activeRuntime =
         entry.state === 'active' ? entry.current?.runtime : undefined;
       const trusted = activeRuntime?.trusted === true;
+      const ssh = entry.current?.runtime.routeFileSystemFactory.sshWorkspace;
+      const workspaceGeneration = activeRuntime?.generationGuard?.id;
+      const kind =
+        entry.current?.runtime.provenance === 'live-conversation'
+          ? ('live' as const)
+          : undefined;
+      const generatedUiEnvironment = activeRuntime
+        ? (activeRuntime.env.effectiveEnv ??
+          (activeRuntime.env.mode === 'parent-process'
+            ? deps.daemonEnv
+            : undefined))
+        : undefined;
+      const generatedUiAvailable = Boolean(
+        deps.generatedUiRoutesMounted !== false &&
+          activeRuntime &&
+          trusted &&
+          !entry.internal &&
+          !ssh &&
+          (!activeRuntime.provenance ||
+            activeRuntime.provenance === 'existing') &&
+          isGeneratedUiRuntimeEnvironmentAllowed(
+            generatedUiEnvironment,
+            activeRuntime.env.envFileReadFailed,
+          ),
+      );
       return {
         entry,
-        ssh: entry.current?.runtime.routeFileSystemFactory.sshWorkspace,
+        ssh,
         trusted,
+        active: activeRuntime !== undefined,
+        generatedUiAvailable,
         codexDiagnostics:
           activeRuntime && deps.codexDiagnostics?.(req, activeRuntime),
-        workspaceGeneration: activeRuntime?.generationGuard?.id,
+        localCodex: activeRuntime && deps.localCodex?.(req, activeRuntime),
+        workspaceGeneration,
+        scopedFiles: Boolean(
+          trusted &&
+            !deps.hostedHarness &&
+            !deps.executionSandboxEnabled &&
+            features.includes('workspace_file_write') &&
+            activeRuntime?.generationGuard?.id &&
+            activeRuntime.provenance !== 'live-conversation' &&
+            activeRuntime.routeFileSystemFactory.forFileScope &&
+            !activeRuntime.routeFileSystemFactory.sshWorkspace,
+        ),
         crossWorkspaceSessionReferences: canSearchSessionReferences(entry),
         agentCollaborationEnabled: agentCollaborationFeature
           ? trusted &&
@@ -158,10 +209,10 @@ export function registerCapabilitiesRoutes(
           activeRuntime,
           deps.daemonEnv,
         ),
-        kind:
-          entry.current?.runtime.provenance === 'live-conversation'
-            ? ('live' as const)
-            : undefined,
+        kind,
+        removable:
+          entry.removable &&
+          deps.isStandbyBoundWorkspace?.(entry.workspaceCwd) !== true,
       };
     });
 
@@ -187,10 +238,12 @@ export function registerCapabilitiesRoutes(
       checkFirstTask = firstTaskAvailable;
     }
 
+    const standbyOnly = deps.standbyOnly === true;
     const cacheKey = JSON.stringify([
       firstTaskAvailable,
       deps.workspaceRegistry.revision ?? null,
       features,
+      standbyOnly,
       permissionPolicy ?? null,
       shell,
       workspaceSnapshots.map((snapshot) => [
@@ -200,12 +253,16 @@ export function registerCapabilitiesRoutes(
         snapshot.entry.displayName ?? null,
         snapshot.entry.primary,
         snapshot.trusted,
+        snapshot.active,
+        snapshot.generatedUiAvailable,
         snapshot.codexDiagnostics,
+        snapshot.localCodex,
         snapshot.workspaceGeneration ?? null,
+        snapshot.scopedFiles,
         snapshot.crossWorkspaceSessionReferences,
         snapshot.agentCollaborationEnabled ?? null,
         snapshot.workflowsEnabled,
-        runtimeRemoval ? snapshot.entry.removable : null,
+        runtimeRemoval ? snapshot.removable : null,
         snapshot.entry.startup === true,
         snapshot.kind ?? null,
       ]),
@@ -222,7 +279,12 @@ export function registerCapabilitiesRoutes(
           : {}),
         shell,
         mode: deps.mode,
-        features,
+        features: standbyOnly
+          ? formatStandbyCapabilitiesFeatures(
+              features,
+              PR1_STANDBY_CAPABILITY_FLAGS,
+            )
+          : features,
         sessionLiveStatePollIntervalMs,
         sessionCloseRequireIdle: true,
         modelServices: [],
@@ -289,9 +351,13 @@ export function registerCapabilitiesRoutes(
             : {}),
           primary: snapshot.entry.primary,
           trusted: snapshot.trusted,
+          ...(snapshot.active && !snapshot.generatedUiAvailable
+            ? { generatedUiAvailable: false }
+            : {}),
           ...(snapshot.workspaceGeneration
             ? { workspaceGeneration: snapshot.workspaceGeneration }
             : {}),
+          ...(snapshot.scopedFiles ? { scopedFiles: true } : {}),
           ...(snapshot.crossWorkspaceSessionReferences
             ? { crossWorkspaceSessionReferences: true }
             : {}),
@@ -299,8 +365,9 @@ export function registerCapabilitiesRoutes(
             ? { agentCollaborationEnabled: snapshot.agentCollaborationEnabled }
             : {}),
           ...(snapshot.codexDiagnostics ? { codexDiagnostics: true } : {}),
+          ...(snapshot.localCodex ? { localCodex: true } : {}),
           workflowsEnabled: snapshot.workflowsEnabled,
-          ...(runtimeRemoval ? { removable: snapshot.entry.removable } : {}),
+          ...(runtimeRemoval ? { removable: snapshot.removable } : {}),
           ...(snapshot.entry.startup ? { startup: true } : {}),
           ...(snapshot.kind ? { kind: snapshot.kind } : {}),
         })),

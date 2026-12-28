@@ -199,7 +199,14 @@ describe('session transfer receiver', () => {
       includeArtifacts: false,
       status: 'succeeded',
     });
+    expect(body).not.toHaveProperty('moveVerificationVersion');
     expect((await send().expect(200)).body).toEqual(body);
+    expect(
+      (await status().query({ verifyMove: '1' }).expect(200)).body,
+    ).toEqual({
+      ...body,
+      moveVerificationVersion: 1,
+    });
     const conflict = await send({ includeArtifacts: true }).expect(409);
     expect(conflict.body.code).toBe('operation_conflict');
     expect((await check().expect(409)).body.code).toBe('session_id_conflict');

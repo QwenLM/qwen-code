@@ -42,10 +42,8 @@ import {
   sendActionError,
 } from './session-pr-actions-route.js';
 import { applyReadHeaders } from './workspace-file-read.js';
-import {
-  envFingerprintForGh,
-  repoSelectorHostProblem,
-} from './workspace-github-pr-discussion.js';
+import { repoSelectorHostProblem } from './workspace-github-pr-discussion.js';
+import { envFingerprintForGh } from './workspace-github-prs.js';
 
 const debugLogger = createDebugLogger('GITHUB_PR_FILE_DIFF');
 

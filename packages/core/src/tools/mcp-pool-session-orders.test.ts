@@ -27,6 +27,7 @@ import {
   resourcesOf,
   runningProcesses,
   settle,
+  settlePool,
   stdio,
   toolsOf,
   world,
@@ -36,7 +37,11 @@ import {
   McpBudgetWouldExceedError,
   McpServerSpawnFailedError,
 } from './mcp-client-manager.js';
-import { removeMCPServerStatus } from './mcp-status.js';
+import {
+  addMCPStatusChangeListener,
+  removeMCPServerStatus,
+  removeMCPStatusChangeListener,
+} from './mcp-status.js';
 
 vi.mock('@modelcontextprotocol/client', async (importOriginal) =>
   (await import('../test-utils/mcp-fake-sdk.js')).fakeClientModule(
@@ -127,6 +132,44 @@ describe('a connection attempt that finishes after the session moved on', () => 
     await expect(added).rejects.toBeInstanceOf(McpServerSpawnFailedError);
   });
 
+  it.each([
+    // Shared: kept for a session that wants it back, and counted.
+    { configFor: stdio, left: 'a counted stdio', count: 1 },
+    { configFor: http, left: 'no HTTP', count: 0 },
+  ])(
+    'leaves $left connection when it is given up while it reports connected',
+    async ({ configFor, count }) => {
+      const { budget, pool, open } = world({ cap: 1, drainDelayMs: 60_000 });
+      const a = open('a');
+      let gaveUp = false;
+      const giveUp = (name: string, status: MCPServerStatus | undefined) => {
+        // The client reports its handshake first, the entry the discovery.
+        const ready = entriesOf(pool)[0]?.status === MCPServerStatus.CONNECTED;
+        if (gaveUp || !ready || status !== MCPServerStatus.CONNECTED) return;
+        gaveUp = true;
+        void a.registry.disconnectServer(name);
+      };
+      addMCPStatusChangeListener(giveUp);
+      try {
+        const added = a.manager.addRuntimeMcpServer(
+          'srv',
+          configFor('one'),
+          'client',
+        );
+        await expect(added).rejects.toBeInstanceOf(McpServerSpawnFailedError);
+      } finally {
+        removeMCPStatusChangeListener(giveUp);
+      }
+      await settle();
+
+      expect(gaveUp).toBe(true);
+      expect(toolsOf(a)).toEqual([]);
+      expect(openTargets()).toHaveLength(count);
+      expect(entriesOf(pool)).toHaveLength(count);
+      expect(budget.getReservedSlots()).toHaveLength(count);
+    },
+  );
+
   it('leaves the tools of the server that replaced it', async () => {
     const { budget, open } = world();
     const a = open('a');
@@ -147,6 +190,9 @@ describe('a connection attempt that finishes after the session moved on', () => 
     expect(budget.getReservedSlots()).toEqual(['srv']);
     expect(a.manager.getServerStatus('srv')).toBe(MCPServerStatus.CONNECTED);
     await expect(first).rejects.toBeInstanceOf(McpServerSpawnFailedError);
+    await expect(first).rejects.toThrow(
+      "the request was replaced by a newer one for MCP server 'srv'",
+    );
   });
 
   it('does not undo the server that replaced it when it fails', async () => {
@@ -159,6 +205,9 @@ describe('a connection attempt that finishes after the session moved on', () => 
     await add(a, 'two');
     slow.fail();
     await expect(first).rejects.toBeInstanceOf(McpServerSpawnFailedError);
+    await expect(first).rejects.toThrow(
+      "the request was replaced by a newer one for MCP server 'srv'",
+    );
     await settle();
 
     expect(toolsOf(a)).toEqual(['two_v0']);
@@ -285,7 +334,7 @@ describe('a connection attempt that finishes after the session moved on', () => 
     ]);
     await remove(a);
     connect.open();
-    await settle();
+    await settlePool(pool);
 
     expect(fake.connects).toEqual(['one']);
     expect(openTargets()).toEqual([]);
@@ -293,7 +342,7 @@ describe('a connection attempt that finishes after the session moved on', () => 
   });
 
   it('stops a local server at once, and lets a remote one finish connecting so that its session can be ended', async () => {
-    const { open } = world();
+    const { pool, open } = world();
     const a = open('a');
     const local = holdConnect('one');
     const remote = holdConnect('two');
@@ -306,7 +355,7 @@ describe('a connection attempt that finishes after the session moved on', () => 
     await settle();
     local.open();
     remote.open();
-    await settle();
+    await settlePool(pool);
 
     // The process was killed while it started; the remote handshake went
     // through and was then closed properly.

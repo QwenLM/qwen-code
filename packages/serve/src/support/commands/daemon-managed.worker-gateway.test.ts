@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as runtimeInfo from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import {
   chmod,
   mkdir,
@@ -14,9 +15,10 @@ import {
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedLocalOpsStatusResponse } from '@qwen-code/sdk/daemon';
 import type { DaemonDiscoveryRecord } from '../../daemon-discovery.js';
+import { resolveDefaultManagedWorkerGatewayEntry } from '../../managed-local-worker-gateway.js';
 import { runDaemonRestart, type DaemonRestartDeps } from './daemon.js';
 import {
   buildManagedLocalRestartPlan,
@@ -27,6 +29,12 @@ import {
   validateManagedLocalRestartDatabase,
   validateManagedStartOptions,
 } from './daemon-managed.js';
+
+const { probe } = vi.hoisted(() => ({ probe: vi.fn(() => ({ status: 0 })) }));
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:child_process')>()),
+  spawnSync: probe,
+}));
 
 const VALID_PROVIDER_TOKEN = 'provider-token-valid-1234567890';
 
@@ -39,6 +47,8 @@ async function makeTempDir(prefix: string): Promise<string> {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
+  probe.mockReset();
   for (const dir of tempDirs.splice(0)) {
     await rm(dir, { recursive: true, force: true });
   }
@@ -126,9 +136,16 @@ describe('daemon-managed worker-gateway wiring', () => {
         QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'https://gw.example.test',
         QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN: 'tiny',
       });
+      expect(
+        buildManagedLocalWorkerGatewayChildEnv({
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+        }),
+      ).toEqual({
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+      });
     });
 
-    it('rejects invalid URLs, booleans, ports, port collisions, and missing spawn entry', () => {
+    it('rejects invalid URLs, booleans, ports, port collisions, and missing spawn entry files', () => {
       expect(() =>
         buildManagedLocalWorkerGatewayChildEnv({
           QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'ftp://gw.example.com',
@@ -137,8 +154,10 @@ describe('daemon-managed worker-gateway wiring', () => {
       expect(() =>
         buildManagedLocalWorkerGatewayChildEnv({
           QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY:
+            '/definitely/missing/worker-gateway-cli.js',
         }),
-      ).toThrow(/Spawn mode requires entryPath/);
+      ).toThrow(/entry file does not exist/);
 
       const invalidEnvs: NodeJS.ProcessEnv[] = [
         { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'maybe' },
@@ -187,6 +206,73 @@ describe('daemon-managed worker-gateway wiring', () => {
     });
   });
 
+  describe('gateway interpreter without SQLite', () => {
+    const command = path.resolve('standalone/node/bin/node');
+    const env = { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true' };
+
+    beforeEach(() => {
+      vi.spyOn(runtimeInfo, 'getJsInterpreterCommand').mockReturnValue({
+        command,
+        runtime: 'node',
+      });
+      probe.mockReturnValue({ status: 1 });
+    });
+
+    it('refuses to stop the daemon for the default gateway', async () => {
+      const record = makeManagedRecord();
+      const plan = buildManagedLocalRestartPlan(
+        record,
+        {},
+        command,
+        ['cli.js'],
+        env,
+      );
+      expect(plan.error).toMatch(/node:sqlite.*22\.13/);
+      expect(probe).toHaveBeenCalledWith(
+        command,
+        expect.arrayContaining([expect.stringContaining('node:sqlite')]),
+        expect.objectContaining({ env: {} }),
+      );
+      const run = vi.fn(() => ({ status: 0 }));
+      vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      await expect(
+        runDaemonRestart(record, plan, {
+          run,
+          entries: () => [],
+          hostedBy: () => false,
+          validateWorkspaces: async () => undefined,
+          rejectsToken: async () => false,
+        }),
+      ).resolves.toBe(1);
+      expect(run).not.toHaveBeenCalled();
+    });
+
+    it('checks an explicit official entry even on a wildcard binding with a token', () => {
+      const entry = resolveDefaultManagedWorkerGatewayEntry();
+      expect(entry).toBeDefined();
+      expect(() =>
+        buildManagedLocalWorkerGatewayChildEnv({
+          ...env,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: entry,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_HOST: '0.0.0.0',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN: 'explicit-token',
+        }),
+      ).toThrow(/node:sqlite.*22\.13/);
+    });
+
+    it('skips the SQLite check for disabled, custom and external gateways', () => {
+      for (const overrides of [
+        { QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath },
+        { QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'https://gw.example.test' },
+        { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'false' },
+      ]) {
+        const input = { ...env, ...overrides };
+        expect(buildManagedLocalWorkerGatewayChildEnv(input)).toEqual(input);
+      }
+      expect(probe).not.toHaveBeenCalled();
+    });
+  });
+
   describe('buildManagedLocalRestartPlan & runDaemonRestart', () => {
     it('fails invalid gateway configs before stopping or starting the daemon', async () => {
       const record = makeManagedRecord();
@@ -198,7 +284,6 @@ describe('daemon-managed worker-gateway wiring', () => {
       const existingDb = path.join(dbRoot, 'existing.db');
       await writeFile(existingDb, '');
       const invalidEnvs: NodeJS.ProcessEnv[] = [
-        { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true' },
         { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'maybe' },
         {
           QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',

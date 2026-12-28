@@ -21,6 +21,13 @@ const VARS: Record<string, string | number> = {
   passing: 5,
   failing: 2,
   pending: 1,
+  cachedSha: '1111111',
+  headSha: '2222222',
+  stops: 3,
+  files: 7,
+  current: 1,
+  total: 3,
+  title: 'Core schema',
 };
 const evalEntry = (
   e: string | ((v?: Record<string, string | number>) => string),

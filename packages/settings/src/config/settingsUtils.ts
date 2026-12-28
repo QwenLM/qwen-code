@@ -317,6 +317,7 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
   // A repository must not opt the daemon into background session archiving.
   { section: 'serve', key: 'inboxAutopilot' },
   { section: 'serve', key: 'inboxAgent' },
+  { section: 'serve', key: 'inboxHttpModelBaseUrls' },
   // A repository must not opt the daemon into unattended restart auto-continuation.
   { section: 'serve', key: 'restartRecovery' },
   { section: 'ui', key: 'allowedApprovalModes' },

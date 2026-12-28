@@ -939,6 +939,17 @@ class ManagedActionsTest {
         }
         ActionJournal journal =
                 action(tenant, session, System.currentTimeMillis(), 9007199254740991L);
+        if (shell) {
+            String query = "/api/agent/web-shell/v1/sessions/query";
+            JsonNode owner = read(auth(post(query), tenant, "owner").contentType(MediaType.APPLICATION_JSON).content("{}"));
+            assertThat(owner.at("/data/0/sessionId").asText()).isEqualTo(session);
+            assertThat(owner.at("/data/0/pendingApproval").booleanValue()).isTrue();
+            assertThat(owner.at("/data/0/pendingQuestion").asText()).isEqualTo("false");
+            assertThat(owner.toString()).doesNotContain(journal.id, "options_json", "call-actions");
+            JsonNode other = read(auth(post(query), tenant, "other").contentType(MediaType.APPLICATION_JSON).content("{}"));
+            assertThat(other.at("/data/0/sessionId").asText()).isEqualTo(session);
+            assertThat(other.toString()).doesNotContain("pendingApproval", "pendingQuestion", journal.id);
+        }
         AtomicInteger delivered = new AtomicInteger();
         responses.put(
                 journal.id,
@@ -1534,6 +1545,95 @@ class ManagedActionsTest {
                 String.class, tenant, session))
                 .as("creator recorded for a WebShell hosted create")
                 .isEqualTo("owner");
+    }
+
+    @Test
+    void requestedActionProjectsTerminalResponseFailureCodeOnBothSurfaces() throws Exception {
+        String tenant = tenant();
+        String session = session(tenant);
+        long now = System.currentTimeMillis();
+        ActionJournal journal = action(tenant, session, now, now + 600_000);
+        String key = "delivery-failure-projection";
+
+        JsonNode admitted = readAccepted(
+                auth(post("/api/agent/web-shell/v1/actions/respond"), tenant, "owner")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(webResponse(session, journal.id, key, "allow")));
+        String operationId = admitted.path("operationId").asText();
+
+        String publicListPath = "/v1/agents/sessions/" + session + "/actions";
+        String webQueryBody = "{\"sessionId\":\"" + session + "\"}";
+        String webGetBody = "{\"sessionId\":\"" + session + "\",\"actionId\":\"" + journal.id + "\"}";
+
+        // Settling (PENDING) responses omit the terminal failure field on both surfaces.
+        assertThat(read(get(publicListPath).header(TenantContextFilter.HEADER, tenant))
+                .at("/data/0").has("response_failure_code")).isFalse();
+        assertThat(read(get(path(session, journal.id)).header(TenantContextFilter.HEADER, tenant))
+                .has("response_failure_code")).isFalse();
+        assertThat(read(post("/api/agent/web-shell/v1/actions/query")
+                .header(TenantContextFilter.HEADER, tenant)
+                .contentType(MediaType.APPLICATION_JSON).content(webQueryBody))
+                .at("/data/0").has("responseFailureCode")).isFalse();
+        assertThat(read(post("/api/agent/web-shell/v1/actions/get")
+                .header(TenantContextFilter.HEADER, tenant)
+                .contentType(MediaType.APPLICATION_JSON).content(webGetBody))
+                .has("responseFailureCode")).isFalse();
+
+        // Terminal delivery failure surfaces on both public and WebShell read routes.
+        jdbc.update("UPDATE ma_operation SET state = 'FAILED', phase = 'SETTLED',"
+                        + " delivery_state = 'CONFIRMED', admission_stage = 'JAVA_DURABLE',"
+                        + " receipt_id = 'rcpt-failed', failure_code = 'action_response_delivery_failed',"
+                        + " completed_at = ? WHERE tenant_id = ? AND session_id = ? AND operation_id = ?",
+                now, tenant, session, operationId);
+
+        assertThat(read(get(publicListPath).header(TenantContextFilter.HEADER, tenant))
+                .at("/data/0/response_failure_code").asText())
+                .isEqualTo("action_response_delivery_failed");
+        assertThat(read(get(path(session, journal.id)).header(TenantContextFilter.HEADER, tenant))
+                .path("response_failure_code").asText())
+                .isEqualTo("action_response_delivery_failed");
+        assertThat(read(post("/api/agent/web-shell/v1/actions/query")
+                .header(TenantContextFilter.HEADER, tenant)
+                .contentType(MediaType.APPLICATION_JSON).content(webQueryBody))
+                .at("/data/0/responseFailureCode").asText())
+                .isEqualTo("action_response_delivery_failed");
+        assertThat(read(post("/api/agent/web-shell/v1/actions/get")
+                .header(TenantContextFilter.HEADER, tenant)
+                .contentType(MediaType.APPLICATION_JSON).content(webGetBody))
+                .path("responseFailureCode").asText())
+                .isEqualTo("action_response_delivery_failed");
+
+        // Re-admitting the same response clears the failure code while settling.
+        readAccepted(
+                auth(post("/api/agent/web-shell/v1/actions/respond"), tenant, "owner")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(webResponse(session, journal.id, key, "allow")));
+        assertThat(read(get(publicListPath).header(TenantContextFilter.HEADER, tenant))
+                .at("/data/0").has("response_failure_code")).isFalse();
+        assertThat(read(post("/api/agent/web-shell/v1/actions/query")
+                .header(TenantContextFilter.HEADER, tenant)
+                .contentType(MediaType.APPLICATION_JSON).content(webQueryBody))
+                .at("/data/0").has("responseFailureCode")).isFalse();
+
+        // Decision expiry surfaces while requested and disappears once the Action ends.
+        jdbc.update("UPDATE ma_operation SET state = 'FAILED', phase = 'SETTLED',"
+                        + " delivery_state = 'CONFIRMED', admission_stage = 'JAVA_DURABLE',"
+                        + " receipt_id = 'rcpt-expired', failure_code = 'action_response_decision_expired',"
+                        + " completed_at = ? WHERE tenant_id = ? AND session_id = ? AND operation_id = ?",
+                now, tenant, session, operationId);
+        assertThat(read(post("/api/agent/web-shell/v1/actions/query")
+                .header(TenantContextFilter.HEADER, tenant)
+                .contentType(MediaType.APPLICATION_JSON).content(webQueryBody))
+                .at("/data/0/responseFailureCode").asText())
+                .isEqualTo("action_response_decision_expired");
+
+        journal.change("expired", null);
+        assertThat(read(get(path(session, journal.id)).header(TenantContextFilter.HEADER, tenant))
+                .has("response_failure_code")).isFalse();
+        assertThat(read(post("/api/agent/web-shell/v1/actions/get")
+                .header(TenantContextFilter.HEADER, tenant)
+                .contentType(MediaType.APPLICATION_JSON).content(webGetBody))
+                .has("responseFailureCode")).isFalse();
     }
 
     private String hostedSession(String tenant, String actor)

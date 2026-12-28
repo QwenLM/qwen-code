@@ -604,6 +604,46 @@ describe('evaluateAutoMode', () => {
     expect(classifyAction).not.toHaveBeenCalled();
   });
 
+  it('keeps every external boundary when session access resolves false', async () => {
+    const access = { hasSessionAccess: vi.fn(async () => false) };
+    const shell = { toolName: ToolNames.SHELL, cwd: '/other' };
+    for (const [ctx, reason] of [
+      [onFile(ToolNames.READ_FILE, '/other/a'), 'external_read'],
+      [onFile(ToolNames.WRITE_FILE, '/other/a'), 'external_write'],
+      [shell, 'external_directory'],
+      [{ ...shell, command: 'npm test' }, 'external_directory'],
+    ] as const) {
+      expect(await evaluate(ctx, access)).toEqual({ via: 'fallback', reason });
+    }
+    expect(access.hasSessionAccess).toHaveBeenCalledTimes(4);
+    expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it('only lifts the external boundary for a session grant', async () => {
+    const access = { hasSessionAccess: vi.fn(async () => true) };
+    const read = onFile(ToolNames.READ_FILE, '/other/notes.md');
+    expect(
+      await evaluate(read, { ...access, pmForcedAsk: true }),
+    ).toMatchObject({ reason: 'ask_rule' });
+    expect(access.hasSessionAccess).not.toHaveBeenCalled();
+    for (const ctx of [read, onFile(ToolNames.WRITE_FILE, '/other/notes.md')]) {
+      expect((await evaluate(ctx, access)).via).toBe('fast-path:non-shell');
+    }
+    expect(
+      (await evaluate(onFile(ToolNames.WRITE_FILE, '/other/QWEN.md'), access))
+        .via,
+    ).toBe('classifier');
+    expect(
+      (
+        await evaluate(
+          { toolName: ToolNames.SHELL, command: 'npm test', cwd: '/other' },
+          access,
+        )
+      ).via,
+    ).toBe('classifier');
+    expect(access.hasSessionAccess).toHaveBeenLastCalledWith('/other');
+  });
+
   it('continues routing send_message, cron_create, and MCP tools through the classifier', async () => {
     for (const ctx of [
       { toolName: ToolNames.SEND_MESSAGE },
@@ -870,6 +910,7 @@ describe('applyAutoModeDecision', () => {
     expect(capped.result).toMatchObject({
       kind: 'fallback',
       reason: 'consecutive_block',
+      detail: 'git reset --hard',
       requiresHumanDecision: true,
     });
   });
@@ -882,6 +923,7 @@ describe('applyAutoModeDecision', () => {
     expect(result.kind).toBe('fallback');
     if (result.kind === 'fallback') {
       expect(result.reason).toBe('classifier_unavailable');
+      expect(result.detail).toBe('timeout');
       expect(result.message).toContain('timeout');
     }
   });
@@ -945,7 +987,7 @@ describe('applyAutoModeDecision', () => {
       },
       'Unavailable',
     );
-    expect(decorated.autoModeFallback).toEqual({
+    expect(decorated.autoModeFallback).toStrictEqual({
       reason: 'classifier_unavailable',
       message: 'Unavailable',
     });
@@ -962,7 +1004,9 @@ describe('applyAutoModeDecision', () => {
       },
       'consecutive_block',
       'Fallback',
+      'protected write',
     );
+    expect(askUserDecorated.autoModeFallback?.detail).toBe('protected write');
     expect('hideAlwaysAllow' in askUserDecorated).toBe(false);
   });
 

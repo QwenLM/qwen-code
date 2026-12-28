@@ -64,6 +64,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsAskUserQuestionControl() {
+        return call(delegate::supportsAskUserQuestionControl);
+    }
+
+    @Override
     public boolean supportsLiveApprovalSelection() {
         return call(delegate::supportsLiveApprovalSelection);
     }
@@ -457,6 +462,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public RecoveryStatus inspectRecovery(String tenantId, String sessionId, String promptId) {
         return call(() -> delegate.inspectRecovery(tenantId, sessionId, promptId));
+    }
+
+    @Override
+    public RecoveryStatus confirmRecovery(String tenantId, String sessionId, String promptId) {
+        return call(() -> delegate.confirmRecovery(tenantId, sessionId, promptId));
     }
 
     @Override

@@ -90,6 +90,8 @@ Out of scope:
   optional `degradedComponents?: readonly ('agents' | 'mcp' | 'hooks')[]`. The
   field is omitted when empty. Nonempty lists contain unique entries in
   canonical order `['agents', 'mcp', 'hooks']`.
+  [Extension workflows](2026-12-25-managed-extension-workflows.md) later added
+  `workflows` at the end of this order.
 - `prepare()` drops the whole-package throw. `preparedView()` derives the field
   per package: without `stage`, a package with non-empty
   `contributions.mcpServers` degrades `mcp`, and non-empty `contributions.hooks`

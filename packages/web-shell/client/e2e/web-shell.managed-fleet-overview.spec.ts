@@ -24,6 +24,7 @@ const QUESTION_SESSION_ID = 'ms-fleet-question';
 async function installFusionFleetScenario(page: Page, testInfo: TestInfo) {
   const baseURL = String(testInfo.project.use.baseURL);
   let githubPrRequests = 0;
+  const actionBatchRequests: Array<Array<Record<string, unknown>>> = [];
 
   const scenario = createWebShellDaemonScenario({
     workspaceCwd: WORKSPACE_CWD,
@@ -146,6 +147,7 @@ async function installFusionFleetScenario(page: Page, testInfo: TestInfo) {
         tasks: true,
         artifacts: false,
         actions: true,
+        actionQueryBatch: true,
         childAgents: true,
         diagnostics: true,
         workspaceTurns: true,
@@ -176,6 +178,7 @@ async function installFusionFleetScenario(page: Page, testInfo: TestInfo) {
         tasks: true,
         artifacts: false,
         actions: true,
+        actionQueryBatch: true,
         childAgents: true,
         diagnostics: true,
         workspaceTurns: true,
@@ -206,6 +209,7 @@ async function installFusionFleetScenario(page: Page, testInfo: TestInfo) {
         tasks: true,
         artifacts: false,
         actions: true,
+        actionQueryBatch: true,
         diagnostics: false,
         workspaceTurns: true,
       },
@@ -219,6 +223,7 @@ async function installFusionFleetScenario(page: Page, testInfo: TestInfo) {
         kind: 'permission',
         state: 'requested',
         sessionId: 'ms-child-agent-42',
+        source: { kind: 'tool_call', id: 'fc-shell-1' },
         turnId: 'turn-approval-1',
         functionCallId: 'fc-shell-1',
         toolName: 'run_shell_command',
@@ -246,6 +251,7 @@ async function installFusionFleetScenario(page: Page, testInfo: TestInfo) {
         kind: 'question',
         state: 'requested',
         sessionId: QUESTION_SESSION_ID,
+        source: { kind: 'tool_call', id: 'fc-q-1' },
         turnId: 'turn-q-1',
         functionCallId: 'fc-q-1',
         toolName: 'ask_user_question',
@@ -345,9 +351,24 @@ async function installFusionFleetScenario(page: Page, testInfo: TestInfo) {
         ],
       });
     }
+    if (path === '/actions/query-batch') {
+      const targets = Array.isArray(body['targets'])
+        ? (body['targets'] as Array<Record<string, unknown>>)
+        : [];
+      actionBatchRequests.push(targets);
+      return respond({
+        results: targets.map((target) => {
+          const sid = String(target['sessionId'] ?? '');
+          return {
+            sessionId: sid,
+            page: { data: pendingBySession[sid] ?? [], hasMore: false },
+          };
+        }),
+      });
+    }
     if (path === '/actions/query') {
       const sid = String(body['sessionId'] ?? '');
-      return respond({ data: pendingBySession[sid] ?? [] });
+      return respond({ data: pendingBySession[sid] ?? [], hasMore: false });
     }
     if (path === '/tasks/query') {
       const sid = String(body['sessionId'] ?? '');
@@ -507,21 +528,53 @@ async function installFusionFleetScenario(page: Page, testInfo: TestInfo) {
 
   return {
     getGithubPrRequests: () => githubPrRequests,
+    getActionBatchRequests: () =>
+      actionBatchRequests.map((targets) => [...targets]),
     getUnmatchedManagedPaths: () => [...unmatchedManagedPaths],
   };
 }
 
-test('unifies Local and Managed fleet in Session Overview and routes pending approvals directly to Managed chat @smoke', async ({
+test('unifies Local and Managed fleet in Session Overview and routes pending approvals directly to Managed chat', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 860 });
-  const { getGithubPrRequests, getUnmatchedManagedPaths } =
-    await installFusionFleetScenario(page, testInfo);
+  const {
+    getGithubPrRequests,
+    getActionBatchRequests,
+    getUnmatchedManagedPaths,
+  } = await installFusionFleetScenario(page, testInfo);
 
   const panel = page.locator('[data-web-shell-session-panel]');
   await expect(
     panel.locator('[data-web-shell-fleet-provider-tabs]'),
   ).toBeVisible();
+  await expect
+    .poll(() =>
+      getActionBatchRequests().some(
+        (targets) =>
+          targets
+            .map((target) => String(target['sessionId'] ?? ''))
+            .sort()
+            .join(',') ===
+          [APPROVAL_SESSION_ID, QUESTION_SESSION_ID, WORKER_SESSION_ID]
+            .sort()
+            .join(','),
+      ),
+    )
+    .toBe(true);
+  const fleetBatch = getActionBatchRequests().find(
+    (targets) =>
+      targets
+        .map((target) => String(target['sessionId'] ?? ''))
+        .sort()
+        .join(',') ===
+      [APPROVAL_SESSION_ID, QUESTION_SESSION_ID, WORKER_SESSION_ID]
+        .sort()
+        .join(','),
+  );
+  expect(
+    fleetBatch?.find((target) => target['sessionId'] === APPROVAL_SESSION_ID),
+  ).toMatchObject({ includeChildren: true });
 
   // Provider tabs show combined totals: Local 2, Managed 3, All 5, Managed attention 2
   await expect(

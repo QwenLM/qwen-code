@@ -7,6 +7,7 @@
 import { EventEmitter } from 'node:events';
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { getErrorMessage } from '../utils/errors.js';
 import {
   addMCPStatusChangeListener,
   MCPServerStatus,
@@ -17,7 +18,11 @@ import {
   updateMCPServerStatus,
 } from './mcp-client.js';
 import type { DiscoveredMCPTool } from './mcp-tool.js';
-import { redactMcpServerError } from './mcp-status.js';
+import {
+  recordMCPServerLastError,
+  redactMcpServerError,
+} from './mcp-status.js';
+import { isAuthError } from './mcp-retry.js';
 import {
   connectionIdOf,
   mcpTransportOf,
@@ -49,7 +54,7 @@ export interface PoolEntryOptions {
    * acquire/release flap. Defense against thrashing clients. Default 5min.
    */
   maxIdleMs: number;
-  /** Reconnect attempt cap before transitioning to `failed`. Default 3 for stdio/ws, 5 for http/sse. */
+  /** How often a lost connection is tried again. Default 3 for stdio, no limit for remote transports. */
   maxReconnectAttempts: number;
   /** Reconnect delay strategy. */
   reconnectStrategy:
@@ -72,21 +77,14 @@ export function defaultPoolEntryOptions(
   // timeout). Pre-fix websocket got remote-style discovery timing
   // (5s) but local-style reconnect timing (3 attempts, fixed 5s
   // delay).
-  // NOTE: `maxReconnectAttempts` and `reconnectStrategy` are
-  // currently unconsumed by any pool code path (pool mode has no
-  // health monitor — see `mcp-client-manager.ts:1383-1386`); the
-  // classification alignment is forward-looking for when the
-  // health monitor lands. Keeping the field populated rather than
-  // removing it because the design doc declares both as part of
-  // the entry-options contract.
   const isRemote =
     transport === 'http' || transport === 'sse' || transport === 'websocket';
   return {
     drainDelayMs: 30_000,
     maxIdleMs: 5 * 60_000,
-    maxReconnectAttempts: isRemote ? 5 : 3,
+    maxReconnectAttempts: isRemote ? Infinity : 3,
     reconnectStrategy: isRemote
-      ? { kind: 'exponential', baseMs: 1_000, capMs: 16_000 }
+      ? { kind: 'exponential', baseMs: 1_000, capMs: 30_000 }
       : { kind: 'fixed', delayMs: 5_000 },
   };
 }
@@ -127,6 +125,32 @@ export interface PooledConnection {
   off(event: 'event', listener: (e: PoolEvent) => void): this;
   /** Release this session's reference; pool starts drain when refs=0. */
   release(): void;
+}
+
+/**
+ * The connection a tool call is sent on: an entry between two connects. An
+ * entry keeps its SDK client when it reconnects, so a call that fails late
+ * has to know which connection it used, or it would end the newer one.
+ */
+export class McpCallConnection {
+  constructor(readonly entry: PoolEntry) {}
+
+  get transportId(): ConnectionId {
+    return this.entry.transportId;
+  }
+
+  get transportKind(): McpTransportKind {
+    return this.entry.transportKind;
+  }
+
+  /** It is down or closed, or the entry has a newer one. */
+  get lost(): boolean {
+    return (
+      this.entry.isTerminated() ||
+      this.entry.connection !== this ||
+      this.entry.client.getStatus() !== MCPServerStatus.CONNECTED
+    );
+  }
 }
 
 /**
@@ -172,6 +196,8 @@ interface SweepResult {
  */
 export class PoolEntry {
   catalogFailure?: { error: unknown };
+  /** What calls are sent on now; replaced as soon as a restart connects. */
+  connection = new McpCallConnection(this);
   private localStatus: MCPServerStatus = MCPServerStatus.CONNECTING;
   private state: PoolEntryState = 'spawning';
   private _generation = 0;
@@ -310,12 +336,9 @@ export class PoolEntry {
       // fast-path (`mcp-transport-pool.ts:226-249`), `existing.attach`
       // only rejected on closed/failed, so it attached to the zombie
       // entry, replayed the stale snapshot, and the new session's
-      // tool calls all failed on the dead transport. Pool mode has
-      // no health monitor (`mcp-client-manager.ts:1383-1386`) so
-      // there was no auto-recovery — operator had to manually
-      // `POST /workspace/mcp/<name>/restart`. Now: emit `failed`
+      // tool calls all failed on the dead transport. Now: emit `failed`
       // synchronously so each session's binding lets go of the dead
-      // lease, AND set `state='failed'` so the
+      // lease and waits for a new connection, AND set `state='failed'` so the
       // next fast-path `acquire` short-circuits to a fresh spawn via
       // `attach`'s state guard. `localStatus = DISCONNECTED` was
       // already set above; mirrors the sync ordering invariant.
@@ -360,9 +383,7 @@ export class PoolEntry {
         //   - `pool.entries.get(id)` STILL returned this entry →
         //     next acquire fast-path hit `existing.attach()` which
         //     rejects on terminal state → "Cannot attach to PoolEntry
-        //     in state failed" surfaced to caller, no self-heal. Pool
-        //     mode has no health monitor, so the only recovery path
-        //     was operator-triggered `/restart`. With `onClosed`
+        //     in state failed" surfaced to caller, no self-heal. With `onClosed`
         //     wired below, the pool drops the entry from `entries`
         //     and the next acquire falls through to a fresh spawn.
         if (this.maxIdleTimer) {
@@ -401,6 +422,8 @@ export class PoolEntry {
         // Preserves the literal `"silent transport drop"` substring so
         // any operator log-grep tooling that targets the pre-fix marker
         // keeps matching post-fix.
+        // An established transport can report a refusal for one request.
+        // A fresh connection attempt decides whether access was refused.
         const upstreamError = this.client.getLastTransportError();
         this.emit({
           kind: 'failed',
@@ -511,6 +534,9 @@ export class PoolEntry {
       handleStatusChange(status);
     };
     addMCPStatusChangeListener(this.statusChangeListener);
+    // While it connects, the pool writes the status of the name: the client
+    // does not know of another connection that works.
+    this.client.muteStatus?.(true);
     // An idle client still needs to notify the pool when its transport dies.
     this.unsubscribeTransportStatus = this.client.onTransportStatusChange?.(
       (status) => {
@@ -525,6 +551,10 @@ export class PoolEntry {
 
   get currentState(): PoolEntryState {
     return this.state;
+  }
+
+  get restarting(): boolean {
+    return this.restartInProgress;
   }
 
   private retired = false;
@@ -617,8 +647,19 @@ export class PoolEntry {
     this.resourcesSnapshot = initialResources;
     this.state = 'active';
     this.localStatus = MCPServerStatus.CONNECTED;
+    this.client.muteStatus?.(false);
     this.updateGlobalStatus();
     this.client.onToolsListChanged((tools) => this.applyListedTools(tools));
+  }
+
+  /** Keep why connecting failed, which the muted client does not record. */
+  recordError(error: unknown): void {
+    if (this.speaksForName) {
+      recordMCPServerLastError(
+        this.serverName,
+        getErrorMessage(this.client.getLastTransportError() ?? error),
+      );
+    }
   }
 
   /** A new listing after the server reported a change to its tools. */
@@ -669,7 +710,7 @@ export class PoolEntry {
     if (this.state === 'draining') this.state = 'active';
     if (this.idle) {
       this.idle = false;
-      this.client.muteStatus?.(false);
+      this.client.muteStatus?.(this.restarting);
       this.updateGlobalStatus();
     }
     return lease;
@@ -1030,6 +1071,10 @@ export class PoolEntry {
     }
     const oldGen = this._generation;
     this._generation += 1;
+    this.client.muteStatus?.(true);
+    this.localStatus = MCPServerStatus.CONNECTING;
+    this.suppressNextStatusEcho = this.speaksForName;
+    this.updateGlobalStatus();
     this.emit({
       kind: 'disconnected',
       serverName: this.serverName,
@@ -1074,6 +1119,7 @@ export class PoolEntry {
       snap = await runWithTimeout(
         (async () => {
           await this.client.connect();
+          this.connection = new McpCallConnection(this);
           // pool
           // restart path opts out of applyConfigFilters; per-session
           // SessionMcpView is the authoritative filter (mirrors the
@@ -1099,6 +1145,7 @@ export class PoolEntry {
       // targets the NEW transport's pid (the OLD transport was
       // already disconnected pre-attempt). Best-effort; per-pid
       // failures tolerated by sigtermPids inside the helper.
+      this.recordError(err);
       await this.sweepAndDisconnect('restart_failed');
       this.state = 'failed';
       this.localStatus = MCPServerStatus.DISCONNECTED;
@@ -1114,6 +1161,7 @@ export class PoolEntry {
           this.serverName,
           err instanceof Error ? err.message : String(err),
         ),
+        ...(isAuthError(err) ? { authRefused: true } : {}),
       });
       // Detach all subscribers since the entry is terminal — they'll
       // get the `failed` event above and remove this server's tools
@@ -1226,6 +1274,7 @@ export class PoolEntry {
       }
     }
     this.localStatus = MCPServerStatus.CONNECTED;
+    this.client.muteStatus?.(!this.speaksForName);
     this.suppressNextStatusEcho = true;
     this.updateGlobalStatus();
     this.client.onToolsListChanged((tools) => this.applyListedTools(tools));

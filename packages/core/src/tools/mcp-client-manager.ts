@@ -15,6 +15,7 @@ import {
   addMCPStatusChangeListener,
   attemptAutomaticMcpOAuth,
   getMCPServerStatus,
+  hasNetworkTransport,
   populateMcpServerCommand,
   probeMcpServerForOAuth,
   removeMCPServerStatus,
@@ -32,6 +33,7 @@ import {
   createBundledGeneratedUiTool,
   type McpDirectClient,
 } from './mcp-tool.js';
+import type { McpCallConnection } from './mcp-pool-entry.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -66,6 +68,7 @@ import {
 import { listDescendantPids, sigtermPids } from './pid-descendants.js';
 import { mcpSessionMetadataKey } from './mcp-session-config.js';
 import { runWithTimeout } from './mcp-discovery-timeout.js';
+import { isAuthError } from './mcp-retry.js';
 import { warnOnUnmatchedEagerToolEntries } from '../permissions/eager-allowlist-coverage.js';
 import { warnOnUnmatchedDisabledToolEntries } from '../permissions/disabled-tools-coverage.js';
 
@@ -604,6 +607,7 @@ export class McpClientManager {
           resources: this.cliConfig.getResourceRegistry(),
         }),
         () => this.eventEmitter?.emit('mcp-client-update', this.clients),
+        (name) => this.reconnectPooled(name),
       );
     }
 
@@ -724,11 +728,46 @@ export class McpClientManager {
    * configuration says for the name again: the server the add had shadowed.
    */
   private restoreConfigured(name: string): void {
-    this.restorePooledConnection(name).catch((error) => {
+    this.restorePooledConnection(name).catch(async (error) => {
       debugLogger.error(
         `Restoring MCP server '${name}' after a failed add failed: ${redactMcpServerError(name, getErrorMessage(error))}`,
       );
+      const config = this.getEffectiveMcpServers()[name];
+      if (config) await this.reconnectIfDown(name, config, error);
     });
+  }
+
+  /**
+   * Connecting a server through the pool failed. Has the pool try again when
+   * it may only be down: a remote server that nobody has to sign in to first.
+   * A command that does not start is usually wrong or missing.
+   */
+  private async reconnectIfDown(
+    name: string,
+    config: MCPServerConfig,
+    error: unknown,
+  ): Promise<void> {
+    if (hasNetworkTransport(config) && !isAuthError(error)) {
+      this.pooled?.reconnectLater(name, connectionIdOf(name, config));
+    }
+    // Record the OAuth requirement for mediated login. This probe does not
+    // use the connection's stored token, so its response cannot stop retries.
+    await probeMcpServerForOAuth(name, config);
+  }
+
+  /** The pool connects a server again that the session waits for. */
+  private async reconnectPooled(name: string): Promise<void> {
+    await this.restorePooledConnection(name);
+    // The model may have been told that the tools are gone. Not awaited: the
+    // next attempt for this connection would have to wait for it.
+    this.cliConfig
+      .getLlmClient()
+      ?.setTools()
+      .catch((error) => {
+        debugLogger.error(
+          `Updating the model's tools after '${name}' reconnected failed: ${getErrorMessage(error)}`,
+        );
+      });
   }
 
   /**
@@ -1931,10 +1970,7 @@ export class McpClientManager {
               );
               return;
             }
-            // The shared pool is injected by the ACP daemon, where opening
-            // a local browser is invalid. Record the OAuth requirement so a
-            // mediated client can authenticate, but do not auto-retry here.
-            await probeMcpServerForOAuth(name, config);
+            await this.reconnectIfDown(name, config, result.error);
             debugLogger.error(
               `Pool acquire failed for ${name}: ${redactMcpServerError(name, getErrorMessage(result.error))}`,
             );
@@ -1986,24 +2022,78 @@ export class McpClientManager {
     warnOnUnmatchedDisabledToolEntries(cliConfig);
   }
 
-  // A restart only republishes the catalog to sessions still subscribed to
-  // the entry. Reacquire a missing connection without discovering unrelated
-  // servers.
-  async restorePooledConnection(name: string): Promise<void> {
-    const pooled = this.pooled;
-    if (!pooled || pooled.get(name) || this.clients.has(name)) return;
+  /** What this session should reach through the pool under `name` now. */
+  private wantedPoolServer(name: string): MCPServerConfig | undefined {
     const config = this.cliConfig;
     if (
+      !this.pooled ||
+      this.clients.has(name) ||
       config.isTrustedFolder?.() === false ||
       config.isMcpServerDisabled(name) ||
       config.isMcpServerPendingApproval?.(name) ||
       this.isLazyBundledGeneratedUi(name, config)
     )
-      return;
+      return undefined;
     const server = this.getEffectiveMcpServers()[name];
-    if (!server || isSdkMcpServerConfig(server)) return;
+    return server && !isSdkMcpServerConfig(server) ? server : undefined;
+  }
+
+  // A restart only republishes the catalog to sessions still subscribed to
+  // the entry. Reacquire a missing connection without discovering unrelated
+  // servers.
+  async restorePooledConnection(name: string): Promise<void> {
+    const pooled = this.pooled;
+    if (!pooled || pooled.get(name)) return;
+    const server = this.wantedPoolServer(name);
+    if (!server) return;
     const result = await pooled.bind(name, server).outcome;
     if (result.status === 'failed') throw result.error;
+    // Nothing cancels an attempt when the folder stops being trusted.
+    if (result.status === 'connected' && !this.wantedPoolServer(name)) {
+      pooled.unbind(name);
+    }
+  }
+
+  /** Whether a call that is not on a pool connection may act on `name`. */
+  reachesThroughPool(name: string): boolean {
+    return this.wantedPoolServer(name) !== undefined;
+  }
+
+  /**
+   * Gives the session a working connection to `name` after a call failed on
+   * `failed`: reconnects it unless that has happened since, or acquires the
+   * server again when the pool has dropped it. Returns false, and touches
+   * nothing, when the session no longer wants the server that call went to;
+   * the call must then not be repeated either.
+   */
+  async repairPooledConnection(
+    name: string,
+    failed: McpCallConnection,
+  ): Promise<boolean> {
+    const { pool, pooled } = this;
+    if (!pool || !pooled) return false;
+    const wanted = () => {
+      const server = this.wantedPoolServer(name);
+      return server && connectionIdOf(name, server) === failed.transportId
+        ? server
+        : undefined;
+    };
+    const server = wanted();
+    if (!server) return false;
+    const result = await pooled.bind(name, server).outcome;
+    if (result.status !== 'connected') return false;
+    if (
+      result.connection.client === failed.entry.client &&
+      !(await pool.reconnect(failed))
+    )
+      return false;
+    // The configuration may have changed in the meantime. Binding the held
+    // connection again applies the current filters and trust at once, before
+    // the caller looks for the tool to repeat the call with.
+    const current = wanted();
+    if (!current || !pooled.get(name)) return false;
+    pooled.bind(name, current);
+    return true;
   }
 
   /**

@@ -301,9 +301,16 @@ export interface DaemonUiToolUpdateEvent extends DaemonUiEventBase {
   /**
    * Set when the event only carries a late-arriving tool name (a metadata
    * lifecycle frame). Reducers may name an existing block by `toolCallId`
-   * but must not create a block from it.
+   * (scoped to the matching main/subagent side) or park the name without
+   * creating a block. Activity and terminal renderers should ignore it.
    */
   nameOnly?: boolean;
+  /**
+   * Sub-agent instance id carried by `_meta.toolLifecycle.subagentId` (or
+   * explicit metadata). Disambiguates colliding `toolCallId` values between
+   * main-session and sub-agent tool calls.
+   */
+  subagentId?: string;
   /** Server-measured call timing; absent in older recordings. */
   startedAt?: number;
   durationMs?: number;
@@ -341,8 +348,11 @@ export interface DaemonUiToolUpdateEvent extends DaemonUiEventBase {
    */
   subagentType?: string;
   /**
-   * The agent that produced this tool call, when it was not the session's
-   * root agent. Same shape and source as `DaemonUiTextEvent.agent`.
+   * The agent associated with this tool call. Normally names the non-root
+   * agent that produced the call; on replayed Agent tool results it instead
+   * carries the spawned child subagent's identity reconstructed from
+   * `task_execution` metadata so the reducer can backfill the Agent tool
+   * block. Same shape and source as `DaemonUiTextEvent.agent`.
    */
   agent?: DaemonAgentIdentity;
   details?: string;
@@ -1207,9 +1217,15 @@ export interface DaemonToolTranscriptBlock extends DaemonTranscriptBlockBase {
    */
   subagentType?: string;
   /**
-   * The agent that produced this block, when it was not the session's root
-   * agent. Carried through from the event so renderers can attribute a block
-   * by path without walking `parentToolCallId` chains.
+   * Sub-agent instance id when carried by lifecycle or tool metadata.
+   */
+  subagentId?: string;
+  /**
+   * The agent associated with this block. Normally names the non-root agent
+   * that produced the tool call; on a replayed Agent tool card it carries the
+   * spawned child subagent's identity backfilled from the closing
+   * `task_execution` result. Carried through from the event so renderers can
+   * attribute a block by path without walking `parentToolCallId` chains.
    */
   agent?: DaemonAgentIdentity;
   /**
@@ -1383,9 +1399,11 @@ export interface DaemonTranscriptState
   blockIndexById: Readonly<Record<string, number>>;
   toolBlockByCallId: Record<string, string>;
   /**
-   * Late tool name keyed by call id, for lifecycle frames that arrive before
-   * the block they name (mid-run attach). The create path consumes its entry;
-   * the oldest entry is evicted past `MAX_PENDING_TOOL_NAMES`. #16301
+   * Late tool name keyed by JSON-encoded `[subagentId ?? null, callId]` for
+   * lifecycle frames that arrive before the block they name (mid-run attach).
+   * Tuple keys isolate subagent vs main-session call ids and avoid numeric-key
+   * reordering in `Object.keys`. The create path consumes its entry once; the
+   * oldest entry is evicted past `MAX_PENDING_TOOL_NAMES`. #16301
    */
   pendingToolNameByCallId: Record<string, string>;
   trimmedToolNotificationByCallId: Record<string, true>;

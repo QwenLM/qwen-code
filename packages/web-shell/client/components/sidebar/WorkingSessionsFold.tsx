@@ -60,6 +60,7 @@ export interface WorkingSessionsFoldProps {
   /** Optional controlled preview slice count for callers tracking rendered rows. */
   visibleCount?: number;
   onVisibleCountChange?: (visibleCount: number) => void;
+  focusedRootIndex?: number;
   limitSessions?: boolean;
   renderChildren?: (visibleCount: number) => ReactNode;
   children?: ReactNode;
@@ -74,6 +75,7 @@ export function WorkingSessionsFold({
   onToggle: controlledOnToggle,
   visibleCount: controlledVisibleCount,
   onVisibleCountChange,
+  focusedRootIndex = -1,
   limitSessions = true,
   renderChildren,
   children,
@@ -104,8 +106,12 @@ export function WorkingSessionsFold({
 
   const items = Children.toArray(children);
   const total = itemCount ?? items.length;
+  const effectiveVisibleCount = Math.max(
+    visibleCount,
+    focusedRootIndex >= 0 ? focusedRootIndex + 1 : 0,
+  );
   const previewLimited =
-    limitSessions && !forceExpanded && total > visibleCount;
+    limitSessions && !forceExpanded && total > effectiveVisibleCount;
   const label = t('sidebar.workingSection');
   const handleToggle = () => {
     if (forceExpanded) return;
@@ -113,7 +119,7 @@ export function WorkingSessionsFold({
     else internal.toggle();
   };
   const handleShowMore = () => {
-    const next = visibleCount + SIDEBAR_SESSION_EXPAND_STEP;
+    const next = effectiveVisibleCount + SIDEBAR_SESSION_EXPAND_STEP;
     if (controlledVisibleCount === undefined) {
       setInternalVisibleCount(next);
     }
@@ -153,9 +159,9 @@ export function WorkingSessionsFold({
       {effectiveExpanded && (
         <SessionList className={styles.sessionGroupList}>
           {renderChildren
-            ? renderChildren(previewLimited ? visibleCount : total)
+            ? renderChildren(previewLimited ? effectiveVisibleCount : total)
             : previewLimited
-              ? items.slice(0, visibleCount)
+              ? items.slice(0, effectiveVisibleCount)
               : items}
           {previewLimited && (
             <button
@@ -166,7 +172,7 @@ export function WorkingSessionsFold({
               {t('sidebar.showMoreSessions', {
                 count: Math.min(
                   SIDEBAR_SESSION_EXPAND_STEP,
-                  total - visibleCount,
+                  total - effectiveVisibleCount,
                 ),
               })}
             </button>

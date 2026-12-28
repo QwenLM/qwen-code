@@ -284,6 +284,13 @@ const CLAUDE_OPUS_EXTENDED = /^claude-opus-(?:4-(?:6|7|8)|5)/;
 const QWEN4_OUTPUT_EXTENDED = /^qwen4-max/;
 
 /**
+ * GPT-5 through GPT-9 and the `gpt-daybreak` models, shared by the input and
+ * output tables. Single digits only, so Azure's legacy `gpt-35-turbo` keeps
+ * the GPT fallback.
+ */
+const GPT_5_PLUS = /^gpt-(?:[5-9]|daybreak)/;
+
+/**
  * qwen4-max non-thinking output cap: with thinking disabled the gateway rejects
  * max_tokens above 131,072 (400 range error), while thinking mode allows the
  * full 262,144. The pipeline clamps the final disable shape to this value.
@@ -307,7 +314,7 @@ const PATTERNS: PatternEntry[] = [
   // -------------------
   // OpenAI
   // -------------------
-  [/^gpt-5/, LIMITS['272k']], // GPT-5.x: 272K input (400K total - 128K output)
+  [GPT_5_PLUS, LIMITS['272k']], // GPT-5.x and later: 272K input (400K total - 128K output)
   [/^gpt-/, LIMITS['128k']], // GPT fallback (4o, 4.1, etc.): 128K
   [/^o\d/, LIMITS['200k']], // o-series (o3, o4-mini, etc.): 200K
 
@@ -413,7 +420,7 @@ const OUTPUT_PATTERNS: Array<[RegExp, TokenCount]> = [
   [/^(?!gemini-[34].*-image(?:-|$))gemini-/, LIMITS['8k']], // Gemini fallback (1.5, 2.0): 8K
 
   // OpenAI
-  [/^gpt-5/, LIMITS['128k']], // GPT-5.x: 128K
+  [GPT_5_PLUS, LIMITS['128k']], // GPT-5.x and later: 128K
   [/^gpt-/, LIMITS['16k']], // GPT fallback: 16K
   [/^o\d/, LIMITS['128k']], // o-series: 128K
 

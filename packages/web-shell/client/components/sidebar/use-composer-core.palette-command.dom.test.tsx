@@ -14,6 +14,7 @@ import {
   unmountComposerMount,
 } from '../../test/composerHarness';
 import type { UseComposerCoreReturn } from '../../hooks/useComposerCore';
+import { createReplyQuote } from '../../utils/reply-quote';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -226,5 +227,45 @@ describe('composer palette slash-command entry points', () => {
     expect(metadata?.shellMode).not.toBe(true);
     expect(core().getText()).toBe('my draft');
     expect(core().pastedFiles).toHaveLength(1);
+  });
+
+  it('ignores an empty forceSlash submit when the draft only holds reply quotes', async () => {
+    const { onSubmit, core } = await mount();
+    const quote = createReplyQuote({
+      messageId: 'assistant-palette-empty',
+      text: 'Quote without body',
+    })!;
+    act(() => {
+      core().handle.addReplyQuote?.(quote);
+    });
+    act(() => {
+      core().submit({ forceSlash: true, preserveDraft: true });
+    });
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(core().handle.getReplyQuotes?.()).toEqual([quote]);
+  });
+
+  it('skips draft quotes when force-executing a palette slash command', async () => {
+    const { onSubmit, core } = await mount();
+    const quote = createReplyQuote({
+      messageId: 'assistant-palette-quote',
+      text: 'Unsent palette quote',
+    })!;
+    act(() => {
+      core().handle.addReplyQuote?.(quote);
+      core().setText('unsent body');
+    });
+    act(() => {
+      core().submit({
+        text: '/help',
+        forceSlash: true,
+        preserveDraft: true,
+      });
+    });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0]![0]).toBe('/help');
+    expect(onSubmit.mock.calls[0]![0]).not.toContain('qwen-quote://');
+    expect(core().handle.getReplyQuotes?.()).toEqual([quote]);
+    expect(core().getText()).toBe('unsent body');
   });
 });

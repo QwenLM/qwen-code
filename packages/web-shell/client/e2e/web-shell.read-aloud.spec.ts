@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { openSidebarSettings } from './utils/sidebar';
 import { join } from 'node:path';
 import { expect, test, type Page } from './utils/test';
 import {
@@ -96,7 +97,7 @@ async function installMockSpeech(page: Page, voices: MockVoiceSeed[]) {
   }, voices);
 }
 
-test('reads assistant messages aloud with a local voice and toggles stop @smoke', async ({
+test('reads assistant messages aloud with a local voice and toggles stop', async ({
   page,
 }, testInfo) => {
   await installMockSpeech(page, [
@@ -192,7 +193,7 @@ test('reads assistant messages aloud with a local voice and toggles stop @smoke'
   ).toBeGreaterThan(0);
 });
 
-test('fails closed when local-only is enabled without local voices, and lets Settings opt in @smoke', async ({
+test('fails closed when local-only is enabled without local voices, and lets Settings opt in', async ({
   page,
 }, testInfo) => {
   await installMockSpeech(page, [
@@ -249,7 +250,7 @@ test('fails closed when local-only is enabled without local voices, and lets Set
   expect(await page.evaluate(() => window.__readAloudCalls)).toEqual([]);
 
   // Open Settings -> UI -> Read aloud and toggle off Local / offline voices only.
-  await page.getByRole('button', { name: 'Settings' }).click();
+  await openSidebarSettings(page);
   const localOnlySwitch = page.getByRole('switch', {
     name: 'Local / offline voices only',
   });

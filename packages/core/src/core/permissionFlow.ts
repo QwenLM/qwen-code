@@ -25,12 +25,20 @@ import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {
+  canUsePlanFullAccess,
+  getPlanExecutionPolicy,
+} from './plan-execution-policy.js';
+import {
   buildPermissionCheckContext,
   evaluatePermissionRules,
 } from './permission-helpers.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
 import { canReadWithoutApproval } from '../tools/file-read-permission.js';
-import { parseRule, SHELL_TOOL_NAMES } from '../permissions/rule-parser.js';
+import {
+  parseRule,
+  SHELL_TOOL_NAMES,
+  toolMatchesRuleToolName,
+} from '../permissions/rule-parser.js';
 import type {
   PermissionCheckContext,
   PermissionDecision,
@@ -132,11 +140,7 @@ export function getToolApprovalMode(
     mode === ApprovalMode.PLAN &&
     (toolName === ToolNames.SHELL || toolName === ToolNames.MONITOR)
   ) {
-    return (
-      config.getPlanExecutionMode?.() ??
-      config.getPrePlanMode?.() ??
-      ApprovalMode.DEFAULT
-    );
+    return getPlanExecutionPolicy(config);
   }
   return mode;
 }
@@ -187,6 +191,16 @@ export async function evaluatePermissionFlow(
   // ── L3: Tool's default permission ───────────────────────────────────
   const defaultPermission = await invocation.getDefaultPermission(signal);
 
+  // Skill checks its own contents before granting a text-only load.
+  // Using YOLO at confirmation time would also skip an explicit ask rule.
+  const allowPlanRead =
+    defaultPermission === 'ask' &&
+    !invocation.mcpIdentity &&
+    (toolMatchesRuleToolName(ToolNames.READ_FILE, toolName) ||
+      toolName === ToolNames.WEB_SEARCH ||
+      toolName === ToolNames.WEB_FETCH) &&
+    canUsePlanFullAccess(config, toolName);
+
   // ── L4: PermissionManager override ──────────────────────────────────
   const pm = config.getPermissionManager?.();
   const pmCtx = buildPermissionCheckContext(
@@ -201,7 +215,11 @@ export async function evaluatePermissionFlow(
     finalPermission: ruled,
     pmForcedAsk,
     pmExplicitAllow,
-  } = await evaluatePermissionRules(pm, defaultPermission, pmCtx);
+  } = await evaluatePermissionRules(
+    pm,
+    allowPlanRead ? 'allow' : defaultPermission,
+    pmCtx,
+  );
   // The manager answers `deny` for a write inside a command, for callers that
   // cannot ask a hook. Here a hook still can approve it.
   const isUnattendedCommandWrite =

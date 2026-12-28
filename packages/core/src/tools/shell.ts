@@ -61,6 +61,7 @@ import {
   extractGhPrCreateInvocations,
   mayRunGhPrCreate,
   snapshotGhPrCreateHeads,
+  type CreatedSessionPr,
   type GhPrCreateInvocation,
 } from './shell-pr-binding.js';
 import { findGitRoot } from '../utils/gitUtils.js';
@@ -147,6 +148,10 @@ export const SHELL_RECORD_ARTIFACT_REMINDER =
  */
 export const SHELL_PR_BINDING_DIRECTORY_NOTICE =
   'PR auto-binding fell back to the launch directory: this command\'s directory change is not statically resolvable. Set the shell tool\'s "directory" parameter to the repository you create the PR in, or register the PR on the session after creating it.';
+
+/** A managed capture must be whole, so nothing may hold the output open. */
+export const SHELL_LEFTOVERS_STOPPED_NOTICE =
+  'This command exited while a background process that it started still had its stdout or stderr open. The processes left in its process group were stopped. Redirect the output of a background process, for example: server > server.log 2>&1 &';
 
 function getShellOutputThreshold(config: Config): number {
   return config.isTruncateToolOutputThresholdExplicit()
@@ -3515,7 +3520,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
     ) => void,
     canPromoteForegroundShell?: () => boolean,
     rawCapture?: ShellRawCaptureSink,
-    options: { originalCommand?: string | null; legacyCommandEcho?: true } = {},
+    options: {
+      originalCommand?: string | null;
+      legacyCommandEcho?: true;
+      onSessionPrCreated?: (pr: CreatedSessionPr) => Promise<void> | void;
+    } = {},
   ): Promise<ToolResult> {
     const strippedCommand = stripShellWrapper(this.params.command);
 
@@ -4152,7 +4161,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
       result.aborted &&
       getShellAbortReasonKind(combinedSignal.reason) === 'background';
     if ((!result.aborted || wasPromoteRefused) && result.exitCode === 0) {
-      this.bindGhPrCreate(
+      const bindPromise = this.bindGhPrCreate(
         result.output,
         attributionDir,
         preRunPrSnapshot,
@@ -4161,7 +4170,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
         preRunGhEnv,
         ghPrCreateInvocations,
         preRunHeadSnapshots,
+        options.onSessionPrCreated,
       );
+      if (options.onSessionPrCreated) {
+        await bindPromise;
+      }
     }
 
     const abortReasonName = getAbortReasonName(combinedSignal);
@@ -4382,6 +4395,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         ? SHELL_PR_BINDING_DIRECTORY_NOTICE
         : null;
     const appendedMetadata = [
+      result.leftoversStopped ? SHELL_LEFTOVERS_STOPPED_NOTICE : null,
       longRunHint,
       attributionWarning,
       prBindingDirectoryNotice,
@@ -4710,15 +4724,17 @@ export class ShellToolInvocation extends BaseToolInvocation<
     ghCreateEnv: Readonly<Record<string, string | undefined>> | undefined,
     invocations: readonly GhPrCreateInvocation[],
     preRunHeadSnapshots: ReadonlyMap<string, HeadPullRequestsSnapshot>,
-  ): void {
-    if (this.config.getShellExecutionSandbox?.()) return;
-    void (async () => {
+    onSessionPrCreated?: (pr: CreatedSessionPr) => Promise<void> | void,
+  ): Promise<void> {
+    if (this.config.getShellExecutionSandbox?.()) return Promise.resolve();
+    return (async () => {
       try {
         await bindGhPrCreateOutcomes({
           output,
           cwd,
           sessionId: this.config.getSessionId(),
           sessionService: this.config.getSessionService(),
+          onPrCreated: onSessionPrCreated,
           preRunPrSnapshot,
           preRunBranch,
           preRunRepoKeys,
