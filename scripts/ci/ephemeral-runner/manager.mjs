@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { hash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import {
@@ -243,6 +243,16 @@ export function backoffDelay(failures, isRateLimited) {
 
 export function createManager(config, dependencies = {}) {
   validate(config);
+  // GitHub's offline runner sweep sees a repository, not Gateway tenants.
+  // Scope both registration names and Docker labels to this pairing.
+  if (dependencies.fleetNodeId) {
+    const key = JSON.stringify([
+      dependencies.fleetNodeId,
+      config.repo.toLowerCase(),
+      config.poolId.toLowerCase(),
+    ]);
+    config = { ...config, poolId: `fleet-${hash('sha256', key).slice(0, 32)}` };
+  }
   const runnerName = (slot) =>
     `ecs-qwen-${config.poolId}-${String(slot).padStart(2, '0')}`;
   // The GitHub registration name must be unique per registration. Reusing the
@@ -517,7 +527,7 @@ export function createManager(config, dependencies = {}) {
     const path = slotPath(slot);
     const temp = `${path}.${randomUUID()}.tmp`;
     await writeFile(temp, JSON.stringify(state), { mode: 0o600 });
-    await rename(temp, path);
+    await (dependencies.rename ?? rename)(temp, path);
   }
 
   async function load(slot) {
@@ -1086,12 +1096,14 @@ export function createManager(config, dependencies = {}) {
       uncertain: true,
     };
     await save(slot, state);
-    await assertStillOwner();
-    if (stopping) {
-      // No JIT request was sent; don't leave an uncertain registration.
-      await rm(slotPath(slot), { force: true });
-      return;
+    try {
+      await assertStillOwner();
+    } finally {
+      // No JIT request was sent. Never unlink a successor's slot record.
+      if (stopping && (await load(slot))?.name === state.name)
+        await rm(slotPath(slot), { force: true });
     }
+    if (stopping) return;
     let result;
     try {
       result = parseJson(

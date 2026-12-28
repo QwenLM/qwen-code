@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { readdir } from 'node:fs/promises';
+import { readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { runFleet } from './fleet.mjs';
 import { createManager } from './manager.mjs';
@@ -28,8 +29,9 @@ function fixture(cleanup = async () => {}) {
   const managers = [];
   const run = (responses, wait = async () => {}) =>
     runFleet(config, worker, shutdown.signal, {
-      makeManager(localConfig) {
+      makeManager(localConfig, { fleetNodeId }) {
         assert.equal(localConfig, config);
+        assert.equal(fleetNodeId, worker.nodeId);
         const { promise, resolve } = Promise.withResolvers();
         return {
           start(options) {
@@ -59,6 +61,78 @@ function fixture(cleanup = async () => {}) {
     });
   return { shutdown, requests, events, managers, run };
 }
+
+test('orphan cleanup leaves another pairing with the same pool name alone', async (t) => {
+  const a = await managerFixture(t);
+  const b = await managerFixture(t);
+  for (const [host, fleetNodeId] of [
+    [a, 'a'],
+    [b, 'b'],
+  ]) {
+    host.setFailRemove(true);
+    const manager = createManager(host.config, { ...host, fleetNodeId });
+    await assert.rejects(manager.cycle(1), /docker unavailable/);
+  }
+  const [other] = b.runnerList();
+  a.setRunner({ ...a.runnerList()[0], status: 'offline' });
+  a.setExtraRunners([{ ...other, id: 99 }]);
+  await rm(join(a.config.stateDir, 'slot-1.json'));
+  a.setFailRemove(false);
+  await createManager(a.config, { ...a, fleetNodeId: 'a' }).start({
+    cleanupOnly: true,
+  });
+  assert.deepEqual(
+    a.runnerList().map((r) => r.id),
+    [99],
+  );
+  assert.deepEqual(a.networkIds(), []);
+});
+
+test('a displaced manager removes only its own pre-JIT record', async (t) => {
+  const f = await managerFixture(t);
+  const lock = join(f.config.stateDir, 'manager.lock');
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  for (const replaced of [false, true]) {
+    const manager = createManager(f.config, {
+      ...f,
+      async rename(from, to) {
+        await rename(from, to);
+        await writeFile(lock, '99999999:foreign\n');
+        if (replaced) {
+          const state = JSON.parse(await readFile(slot, 'utf8'));
+          state.name = 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
+          await writeFile(slot, JSON.stringify(state));
+        }
+      },
+    });
+    await assert.rejects(manager.start(), /Manager lock ownership lost/);
+    assert.equal(await readFile(lock, 'utf8'), '99999999:foreign\n');
+    assert.equal(
+      (await readdir(f.config.stateDir)).includes('slot-1.json'),
+      replaced,
+    );
+    assert.ok(!f.calls.some((c) => c.args.includes('POST')));
+    await rm(lock);
+    if (!replaced)
+      await createManager(f.config, f).start({ cleanupOnly: true });
+  }
+});
+
+test('a missing state directory reports a disk failure before contacting the gateway', async (t) => {
+  const f = await managerFixture(t);
+  const shutdown = new AbortController();
+  const log = t.mock.method(console, 'error', () => {});
+  const request = t.mock.fn();
+  await runFleet(f.config, worker, shutdown.signal, {
+    makeManager: () => ({
+      start: () => rm(f.config.stateDir, { recursive: true }),
+    }),
+    request,
+    wait: async () => shutdown.abort(),
+  });
+  assert.equal(request.mock.callCount(), 0);
+  assert.match(log.mock.calls[0].arguments[0], /disk check failed.*ENOENT/);
+});
 
 test('locked cleanup only touches local leftovers and retries failed shutdown cleanup', async (t) => {
   const f = await managerFixture(t);
@@ -184,13 +258,17 @@ for (const [reason, reply] of [
   });
 }
 
-test('a stalled report cannot extend the running manager lease', async (t) => {
+test('a successful report renews the lease but a stalled one cannot extend it', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture();
   const pending = Promise.withResolvers();
   const started = Promise.withResolvers();
   const done = f.run([
     true,
+    () => {
+      t.mock.timers.tick(10_000);
+      return Response.json({ enabled: true });
+    },
     () => {
       started.resolve();
       return pending.promise;

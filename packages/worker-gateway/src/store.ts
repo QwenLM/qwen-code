@@ -211,7 +211,8 @@ CREATE TABLE IF NOT EXISTS runner_grants (
   tenant_id TEXT NOT NULL,
   node_id TEXT NOT NULL,
   policy TEXT,
-  pool_key TEXT PRIMARY KEY,
+  pool_key TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, pool_key),
   UNIQUE (tenant_id, node_id),
   FOREIGN KEY (tenant_id, node_id) REFERENCES worker_nodes ON DELETE CASCADE
 );
@@ -454,8 +455,8 @@ export class SqliteGatewayStore implements GatewayStore {
       this.#db
         .prepare(
           `INSERT INTO runner_grants (tenant_id,node_id,policy,pool_key)
-        VALUES (?,?,?,?) ON CONFLICT(pool_key) DO UPDATE SET policy=excluded.policy
-        WHERE tenant_id=excluded.tenant_id AND node_id=excluded.node_id
+        VALUES (?,?,?,?) ON CONFLICT(tenant_id,pool_key) DO UPDATE SET policy=excluded.policy
+        WHERE node_id=excluded.node_id
         ON CONFLICT(tenant_id,node_id) DO NOTHING`,
         )
         .run(tenant, node, grant.policy, grant.poolKey).changes === 1

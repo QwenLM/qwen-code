@@ -26,8 +26,8 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
   try {
     const owner = actorHeaders('tenant', 'alice', 'management');
     const base = () => gateway.publicUrl + '/v1/personal-workers';
-    const enroll = async () => {
-      const issued = await postJson(base() + '/enrollment-tokens', {}, owner);
+    const enroll = async (headers = owner) => {
+      const issued = await postJson(base() + '/enrollment-tokens', {}, headers);
       const { json, status } = await postJson(
         gateway.publicUrl + '/v1/worker/v1/enroll',
         { enrollmentToken: issued.json['enrollmentToken'] },
@@ -41,7 +41,7 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
             Authorization: `Bearer ${json['deviceToken']}`,
           }),
         read: async () =>
-          (await fetch(url(), { headers: owner })).json() as Promise<{
+          (await fetch(url(), { headers })).json() as Promise<{
             fleet?: { revision: string };
           }>,
       };
@@ -107,6 +107,23 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     ).toBe(404);
     expect((await update(enable)).json).toEqual({ enabled: true });
     expect((await a.report(body)).json).toEqual({ enabled: true });
+    const secondOwner = actorHeaders('other', 'alice', 'management');
+    const second = await enroll(secondOwner);
+    expect((await second.report(body)).json).toEqual({ enabled: false });
+    const list = await fetch(base() + '/nodes', { headers: secondOwner });
+    expect(await list.json()).toMatchObject({
+      nodes: [{ fleet: { enabled: false, report: body } }],
+    });
+    const grant = {
+      enabled: true,
+      revision: (await second.read()).fleet?.revision,
+    };
+    expect(
+      await postJson(second.url() + '/runner', grant, secondOwner),
+    ).toMatchObject({
+      status: 200,
+      json: { enabled: true },
+    });
     expect(
       (
         await b.report({
@@ -184,6 +201,21 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       ).status,
     ).toBe(200);
     expect((await postJson(a.url() + '/revoke', {}, owner)).status).toBe(200);
+    expect(await update(enable)).toMatchObject({
+      status: 409,
+      json: { error: { code: 'worker_revoked' } },
+    });
+    expect((await second.report(body)).json).toEqual({ enabled: true });
+    await second.report(other);
+    expect(
+      (
+        await postJson(
+          second.url() + '/runner',
+          { enabled: true, revision: (await second.read()).fleet?.revision },
+          secondOwner,
+        )
+      ).status,
+    ).toBe(409);
     expect((await takeover()).status).toBe(409);
     expect((await a.report(body)).status).toBe(401);
   } finally {

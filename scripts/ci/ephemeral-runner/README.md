@@ -423,9 +423,16 @@ resources still cannot be verified clean. Restart after changing either
 configuration or rotating the device token. After a label or slot change or
 token rotation, refresh **Local service status** and enable the host again.
 Recovery also cleans up slots above a reduced limit before starting new ones.
-Within a gateway database, the first enable permanently pairs a node with
+Within a gateway tenant, the first enable permanently pairs a node with
 one repository and pool ID. Drain and revocation keep this binding. To replace
 a node or switch pools, use a new pairing and a new pool ID.
+
+Different tenants can use the same repository and pool ID. The dashboard
+shows the configured ID. In fleet mode the manager uses a stable
+`fleet-<32 hex digits>` pool name derived from the paired node ID, repository
+and pool ID for GitHub registrations, Docker labels and logs. This keeps
+orphan cleanup scoped to the pairing. Finish cleanup with the previous
+manager before changing pairings or switching from standalone to fleet mode.
 
 ## Install and operate
 
