@@ -277,6 +277,12 @@ export interface BridgeTelemetry {
  * strictly-required field. See per-field JSDoc for caller contract.
  */
 export interface BridgeOptions {
+  /**
+   * Opt in to foreground output discovery under <directory>/<sessionId>/.
+   * Use a single lowercase folder name and isolate writers per session.
+   * The host directs scripts to this folder. No folders are created.
+   */
+  artifactDiscovery?: { enabled: boolean; directory: string };
   /** Captured owner runtime for saved webpage bytes and references. */
   artifactSnapshotRuntimeBaseDir?: string;
   /**

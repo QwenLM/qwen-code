@@ -668,6 +668,19 @@ export class SessionArtifactStore {
     return { artifactId: id, changes: result.changes };
   }
 
+  // A write tool can explicitly opt out of creating a new artifact. Capture
+  // those decisions only for the lifetime of an opted-in foreground scan.
+  private discoveryExclusions?: Set<string>;
+
+  trackDiscoveryExclusions(): () => void {
+    const excluded = new Set<string>();
+    this.discoveryExclusions = excluded;
+    return () => {
+      if (this.discoveryExclusions === excluded)
+        this.discoveryExclusions = undefined;
+    };
+  }
+
   async upsertMany(
     inputs: SessionArtifactInput[],
     options: {
@@ -676,6 +689,7 @@ export class SessionArtifactStore {
       persistenceStrict?: boolean;
       trustedPublisher?: boolean;
       fromReplay?: boolean;
+      discovery?: () => boolean;
     } = {},
   ): Promise<SessionArtifactMutationResult> {
     return this.enqueue(async () => {
@@ -691,7 +705,11 @@ export class SessionArtifactStore {
             this.logUnmatchedWorkspaceDrop(input.workspacePath);
             continue;
           }
-          const expanded = await this.expandWorkspaceDirectoryInput(input);
+          // A discovered file may have become a directory since the scan.
+          // Never expand it into unobserved children.
+          const expanded = options.discovery
+            ? { inputs: [input], warning: undefined }
+            : await this.expandWorkspaceDirectoryInput(input);
           for (const item of expanded.inputs) {
             try {
               const normalized = await this.normalizeInput(
@@ -714,6 +732,20 @@ export class SessionArtifactStore {
                   (previous?.toolName === 'video_gen' &&
                     previous.persistedAt &&
                     previous.status === 'available')
+                )
+                  continue;
+              }
+              if (options.discovery) {
+                const prior = this.artifacts.get(normalized.id);
+                if (
+                  normalized.status !== 'available' ||
+                  this.discoveryExclusions?.has(normalized.id) ||
+                  this.tombstonedIds.has(normalized.id) ||
+                  prior?.turnId === normalized.turnId ||
+                  prior?.turnAttributions?.some(
+                    (link) => link.turnId === normalized.turnId,
+                  ) ||
+                  this.findPublishedWorkspaceTarget(normalized)
                 )
                   continue;
               }
@@ -759,6 +791,8 @@ export class SessionArtifactStore {
         await this.reclaimSnapshotFiles(rollbackArtifacts);
       };
       try {
+        if (options.discovery && !options.discovery())
+          return { v: 1, sessionId: this.sessionId, changes: [] };
         const coalescedResults = coalesceByIdentity(normalizedResults);
         const snapshotLinkedWorkspacePaths = new Set<string>();
         for (const item of coalescedResults) {
@@ -1207,6 +1241,7 @@ export class SessionArtifactStore {
       this.sessionId,
       buildIdentityKey({ workspacePath }),
     );
+    if (updateOnly) this.discoveryExclusions?.add(id);
     if (!updateOnly && !this.tombstonedIds.has(id)) {
       return false;
     }
@@ -2460,7 +2495,9 @@ export class SessionArtifactStore {
             options.workspaceExpected,
             {
               hashContent: options.hashWorkspaceContent !== false,
-              rejectSymlinks: input.toolName === 'video_gen',
+              rejectSymlinks:
+                input.toolName === 'video_gen' ||
+                input.toolName === 'output_discovery',
             },
           )
       : undefined;
@@ -2711,7 +2748,9 @@ export class SessionArtifactStore {
         },
         {
           hashContent: true,
-          rejectSymlinks: artifact.toolName === 'video_gen',
+          rejectSymlinks:
+            artifact.toolName === 'video_gen' ||
+            artifact.toolName === 'output_discovery',
         },
       );
       const contentChanged = isWorkspaceContentChanged(artifact, status);
