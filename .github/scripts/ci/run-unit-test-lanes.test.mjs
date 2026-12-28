@@ -161,6 +161,28 @@ test('generated UI server changes select the test that launches the built server
   }
 });
 
+test('Core selection follows path-launched workers and both relay backends', () => {
+  const core = 'packages/core';
+  const graph = buildImportGraph(repoRoot, { workspaces: [core] });
+  for (const [source, expected] of [
+    [
+      'utils/filesearch/fzfWorker.ts',
+      'utils/filesearch/fzfWorkerHandle.test.ts',
+    ],
+    ['utils/filesearch/fzfWorker.ts', 'utils/filesearch/fileSearch.test.ts'],
+    ['code-mode/host.ts', 'code-mode/code-mode.test.ts'],
+    ['code-mode/binding-names.ts', 'code-mode/code-mode.test.ts'],
+    ['sandbox/bwrap-status.ts', 'sandbox/bwrap-relay.test.ts'],
+    ['sandbox/landlock-status.ts', 'sandbox/bwrap-relay.test.ts'],
+  ]) {
+    const changed = `${core}/src/${source}`;
+    const result = selectAffectedTests([changed], repoRoot, { graph });
+    const selection = result.workspaces[core];
+    assert.equal(selection.mode, 'selected', source);
+    assert.ok(selection.files.includes(`${core}/src/${expected}`), source);
+  }
+});
+
 test('resolveAffectedWorkspacesForShard fails closed on path traversal or wrong workspace prefix', () => {
   const data = {
     mode: 'scoped',

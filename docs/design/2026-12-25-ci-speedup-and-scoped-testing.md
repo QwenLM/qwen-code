@@ -71,13 +71,15 @@ PR changes a single package or a few unit tests:
     ordinary JS/TS files in `packages/core/src/`, the trusted classifier sends
     every workspace with `test:ci` to the reverse-import selector. This includes
     consumers without a manifest dependency, so these runs bypass the
-    manifest-based pass cache. The managed event envelope source scan,
-    standalone runtime checks and no-AK integration stay enabled. Root exports,
+    manifest-based pass cache. Selection also follows the path-based launches
+    of the fuzzy search worker, Code Mode host and both sandbox relays.
+    These links affect test selection only. The cycle check uses module imports.
+    The managed event envelope source scan, standalone runtime checks and
+    no-AK integration stay enabled. Root exports,
     declarations, assets, deletions, renames, mixed production changes and
     indirect dependencies on Core retain full suites. An unmapped Core source
-    or a selector error also
-    runs all suites. Setup dependencies, large runtime cycles and selections
-    above 65% retain the existing workspace fallbacks.
+    or a selector error also runs all suites. Setup dependencies, large runtime
+    cycles and selections above 65% retain the existing workspace fallbacks.
   - `skip_unit_tests` & `skip_no_ak_integration`: Dedicated lightweight scopes
     handle `integration-tests/**`-only PRs (`skip_unit_tests: true`,
     `run_ci_meta_tests: true`, keeping `test_build` + `integration_no_ak` +
@@ -164,6 +166,8 @@ PR changes a single package or a few unit tests:
 
 - A covered Core leaf schedules each matching Core and downstream test once
   across three shards. Adding an unmapped source to that PR runs all suites.
+- Changes to either relay's status parser include the shared Linux relay test.
+  Changes to worker or host code reach tests through the launcher.
 - Unit tests cover `pr-test-scope.mjs`, `select-scripts-tests.mjs`, and the
   tightened `classify-web-shell-smoke.mjs` rules (including fail-closed cases).
 - CI workflow contract tests (`ci-platform-lanes.test.js`,

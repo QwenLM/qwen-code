@@ -1519,6 +1519,15 @@ export function buildImportGraph(root = process.cwd(), options = {}) {
   const forwardEdges = new Map();
   const reverseEdges = new Map();
 
+  const addReverseEdge = (from, to) => {
+    let consumers = reverseEdges.get(to);
+    if (!consumers) {
+      consumers = new Set();
+      reverseEdges.set(to, consumers);
+    }
+    consumers.add(from);
+  };
+
   const addEdge = (from, to) => {
     if (from === to) return;
     let fwd = forwardEdges.get(from);
@@ -1527,13 +1536,7 @@ export function buildImportGraph(root = process.cwd(), options = {}) {
       forwardEdges.set(from, fwd);
     }
     fwd.add(to);
-
-    let rev = reverseEdges.get(to);
-    if (!rev) {
-      rev = new Set();
-      reverseEdges.set(to, rev);
-    }
-    rev.add(from);
+    addReverseEdge(from, to);
 
     // Also record cross-workspace dependency observed directly from imports
     // (catches Vitest alias edges even when omitted from package.json),
@@ -1562,6 +1565,22 @@ export function buildImportGraph(root = process.cwd(), options = {}) {
         addEdge(filePath, target);
       }
     }
+  }
+
+  // These entry points are launched by path. Follow their consumers during
+  // selection without turning process boundaries into module import cycles.
+  for (const [launcher, entry] of [
+    ['utils/filesearch/fzfWorkerHandle.ts', 'fzfWorker.ts'],
+    ['code-mode/host-client.ts', 'host.ts'],
+    ['sandbox/bwrap-execution.ts', 'bwrap-relay.ts'],
+    ['sandbox/private-root-bwrap.ts', 'bwrap-relay.ts'],
+    ['sandbox/landlock-execution.ts', 'landlock-relay.ts'],
+    ['sandbox/bwrap-relay.test.ts', 'bwrap-relay.ts'],
+    ['sandbox/bwrap-relay.test.ts', 'landlock-relay.ts'],
+  ]) {
+    const from = `packages/core/src/${launcher}`;
+    const to = posix.join(posix.dirname(from), entry);
+    if (allFiles.has(from) && allFiles.has(to)) addReverseEdge(from, to);
   }
 
   // The integration test spawns both built servers, so neither entry point
