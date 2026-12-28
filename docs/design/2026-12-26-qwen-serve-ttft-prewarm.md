@@ -2,7 +2,7 @@
 
 [English](2026-12-26-qwen-serve-ttft-prewarm.md) | [简体中文](2026-12-26-qwen-serve-ttft-prewarm.zh-CN.md)
 
-**Status**: Proposed (PR-1 in progress; Tracking Issue [#22491](https://github.com/QwenLM/qwen-code/issues/22491))  
+**Status**: Proposed (PR-1 & PR-2 in progress; Tracking Issue [#22491](https://github.com/QwenLM/qwen-code/issues/22491))  
 **Date**: 2026-12-26
 
 ## Problem Statement
@@ -66,7 +66,7 @@ In containerized `qwen serve` deployments (2 vCPU / 4 GiB memory, loading multip
 ### PR-2: L1 Precompiled Extension Catalog & `POST /qwen/control/compiled-index/reload`
 
 - Add read-only `SharedCompiledExtensionCatalog` (`packages/core/src/extension/compiled-extension-catalog.ts`) parsing schema v1 `compiled-index.current.json` (handling relative symlinks, `realpath` root containment, `null` `staticToolSchemas`, and hydrating full MCP/hook configs from `casPath`).
-- Add verified primary-listener Bearer-authenticated `POST /qwen/control/compiled-index/reload` (ownership: **process-global**) that validates before atomic pointer swap, stores the active index path for parked standby bind payloads, fans out reload notification to live ACP children via `SERVE_CONTROL_EXT_METHODS` without restarting ACP, and returns `200 { accepted: true }`.
+- Add verified primary-listener Bearer-authenticated `POST /qwen/control/compiled-index/reload` (ownership: **process-global**) that validates before atomic pointer swap, stores the active index path for parked standby bind payloads, fans out reload notification to live ACP children via `SERVE_CONTROL_EXT_METHODS` without restarting ACP (rolling back notified children on failure), and returns `200 { accepted: true, rev }`.
 - Hydrate `ExtensionManager`, `SkillManager`, hooks, and static MCP metadata from the L1 catalog into `workspaceSessionCache` when extension pins match; set `features.compiledExtensionIndexV1 = true` in `--standby-only`.
 
 ### PR-3: Fast `POST /session` & Non-Worktree `workingDir`/`initialCwd`

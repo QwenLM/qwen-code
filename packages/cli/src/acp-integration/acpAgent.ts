@@ -384,6 +384,10 @@ import {
   type AcpStandbyBootstrapOptions,
 } from './standby/bootstrap-watchers.js';
 import {
+  prepareStandbyCache,
+  reloadCompiledIndex,
+} from './standby/compiled-index-control.js';
+import {
   buildSessionHooksStatus,
   buildWorkspaceHooksStatus,
   serializeHookConfig,
@@ -3277,6 +3281,7 @@ export async function runAcpAgent(
   const bootstrapClientMcpSender: SendSdkMcpMessage = (serverName, message) =>
     deliverClientMcpMessage(acpConnection, serverName, message);
 
+  const standbyCache = prepareStandbyCache(config, settings, options);
   beginAcpBootstrapConfigProfiling();
   try {
     await config.initialize({
@@ -3287,6 +3292,7 @@ export async function runAcpAgent(
       // redundant subprocess leaks (W119).
       skipMcpDiscovery: true,
       disableBundledGeneratedUi: true,
+      workspaceSessionCache: standbyCache,
       ...(options?.standbyOnlyLightweightBootstrap
         ? { skipSkillManager: true, lenientToolWarmup: true }
         : {}),
@@ -3418,6 +3424,7 @@ export async function runAcpAgent(
         options?.managedRuntimeEnvironment,
         bootstrapEmittedWarnings,
         options?.standbyOnlyLightweightBootstrap === true,
+        standbyCache,
       );
       return agentInstance;
     }, stream);
@@ -4212,7 +4219,6 @@ class QwenAgent implements Agent {
   private generatedUiReloadRevision = 0;
   private hooksReloadRevision = 0;
   private modelPreferencesReloadRevision = 0;
-  private readonly workspaceSessionCache = new AcpWorkspaceSessionCache();
   private readonly generatedUiReloads = new WeakMap<
     Session,
     { enabled: boolean; completion: Promise<boolean> }
@@ -5893,6 +5899,7 @@ class QwenAgent implements Agent {
     private readonly managedRuntimeEnvironment?: ConfigParameters['managedRuntimeEnvironment'],
     bootstrapEmittedWarnings?: Set<string>,
     private readonly standbyOnlyLightweightBootstrap = false,
+    private readonly workspaceSessionCache = new AcpWorkspaceSessionCache(),
   ) {
     this.workspaceSettings = settings;
     if (bootstrapEmittedWarnings) {
@@ -12043,6 +12050,13 @@ class QwenAgent implements Agent {
           this.sessions,
           cwd,
           this.initializingHookConfigs,
+        );
+      case SERVE_CONTROL_EXT_METHODS.compiledIndexReload:
+        return reloadCompiledIndex(
+          this.workspaceSessionCache,
+          this.config,
+          this.settings,
+          params,
         );
       case SERVE_STATUS_EXT_METHODS.sessionHooks: {
         const sessionId = params['sessionId'];
