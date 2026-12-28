@@ -10,7 +10,9 @@ import { isNonRetryableClientError } from './managed-request-error';
 import {
   currentResponseSequence,
   filterPendingResponses,
+  responseEnded,
   sendManagedResponse,
+  subscribeEndedResponses,
 } from './managed-response-guard';
 import type { ManagedQuestionDraft } from './managed-question-response';
 import {
@@ -182,6 +184,21 @@ export function useManagedActions(
     owner?: typeof owner;
     actions: ManagedAgentPendingAction[];
   }>({ actions: [] });
+  useEffect(
+    () =>
+      subscribeEndedResponses(provider, () => {
+        setPending((current) => {
+          if (current.owner !== owner) return current;
+          const actions = current.actions.filter(
+            (action) => !responseEnded(provider, action),
+          );
+          return actions.length === current.actions.length
+            ? current
+            : { owner, actions };
+        });
+      }),
+    [owner, provider],
+  );
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   const [loadError, setLoadError] = useState<unknown>();
   const [answerErrors, setAnswerErrors] = useState<
@@ -672,12 +689,16 @@ export function useManagedActions(
           },
         );
         if (!sent) {
-          if (isPending())
+          if (isPending() && !responseEnded(credentials.provider, target)) {
+            setAnswerErrors((current) =>
+              new Map(current).set(key, new Error('Managed response blocked')),
+            );
             setAnswered((current) => {
               const next = new Set(current);
               next.delete(key);
               return next;
             });
+          }
           return 'skipped';
         }
         // The send already completed; even if a concurrent re-list dropped the

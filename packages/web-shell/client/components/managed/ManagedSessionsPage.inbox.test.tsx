@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import type {
   ManagedAgentPendingAction,
+  ManagedAgentPendingPermissionAction,
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
 } from './managed-agent-provider';
@@ -46,7 +47,7 @@ vi.mock('../ChatEditor', async () => {
 import { ManagedSessionsPage } from './ManagedSessionsPage';
 import { ManagedGatewayContext } from './ManagedStandaloneSidebar';
 
-const action: ManagedAgentPendingAction = {
+const action: ManagedAgentPendingPermissionAction = {
   kind: 'permission',
   actionId: 'edit-inbox',
   sessionId: 'session-1',
@@ -193,7 +194,7 @@ describe('ManagedSessionsPage inbox focus recovery', () => {
     return onSelect;
   }
 
-  async function openInboxAndClickAction(actionId?: string) {
+  async function openInbox() {
     const trigger = document.querySelector<HTMLButtonElement>(
       '[data-web-shell-pending-inbox]',
     );
@@ -202,6 +203,10 @@ describe('ManagedSessionsPage inbox focus recovery', () => {
       trigger!.click();
       await flush();
     });
+  }
+
+  async function openInboxAndClickAction(actionId?: string) {
+    await openInbox();
     const open = document.querySelector<HTMLButtonElement>(
       actionId
         ? `[data-web-shell-managed-pending-item="${actionId}"] [data-web-shell-managed-pending-open="owner"]`
@@ -213,6 +218,129 @@ describe('ManagedSessionsPage inbox focus recovery', () => {
       await flush();
     });
   }
+
+  it('retires a visible approval when Inbox learns it expired without waiting for a session refresh', async () => {
+    const current = { ...action, sessionId: 'owner' };
+    const provider = makeProvider({
+      getSession: async () => ownerSummary(),
+      listPending: async () => [current],
+    });
+    await renderWithHost(provider, 'owner');
+    const card = () =>
+      container.querySelector('[data-testid="managed-approval"]');
+    const editor = () =>
+      container.querySelector('[data-testid="mock-chat-editor"]')!;
+    expect(card()).not.toBeNull();
+    expect(editor().closest('[class*="composerHidden"]')).not.toBeNull();
+    vi.mocked(provider.actions!.listPending).mockResolvedValueOnce([
+      { ...current, responseFailureCode: 'action_response_decision_expired' },
+    ]);
+    await openInbox();
+    expect(card()).toBeNull();
+    expect(editor().closest('[class*="composerHidden"]')).toBeNull();
+    expect(provider.actions!.respond).not.toHaveBeenCalled();
+  });
+
+  it('allows the original view to retry after another view confirms failed delivery', async () => {
+    const current = { ...action, sessionId: 'owner' };
+    const provider = makeProvider({
+      getSession: async () => ownerSummary(),
+      listPending: async () => [current],
+    });
+    const op = { sessionId: 'owner', operationId: 'op-1' };
+    const respond = vi.mocked(provider.actions!.respond);
+    respond
+      .mockImplementationOnce(async (_, __, command) => {
+        command.onAccepted?.(op);
+        throw new Error('timeout');
+      })
+      .mockImplementationOnce(async (_, __, command) => {
+        command.onAccepted?.(op);
+        command.onSettlement?.({ ...op, status: 'completed' });
+      });
+    const actions = provider.actions!;
+    const confirm = vi.fn<NonNullable<typeof actions.confirmResponse>>(
+      async (_, __, command) => {
+        command.onAccepted?.(op);
+        command.onSettlement?.({ ...op, status: 'failed' });
+        throw Object.assign(new Error('delivery'), {
+          code: 'action_response_delivery_failed',
+        });
+      },
+    );
+    actions.confirmResponse = confirm;
+    const show = (second: boolean) =>
+      act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            {['A', ...(second ? ['B'] : [])].map((id) => (
+              <ManagedSessionsPage
+                key={id}
+                sessionId="owner"
+                onSelectSession={vi.fn()}
+                managedAgentProvider={provider}
+              />
+            ))}
+          </I18nProvider>,
+        );
+        await flush();
+      });
+    const allow = (index: number) =>
+      act(async () => {
+        const buttons = container.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="managed-approval"] [data-option-id="allow"]',
+        );
+        expect(buttons[index]!.disabled).toBe(false);
+        buttons[index]!.click();
+        await flush();
+      });
+    await show(false);
+    await allow(0);
+    await show(true);
+    await allow(1);
+    expect(confirm).toHaveBeenCalledWith('owner', 'op-1', expect.anything());
+    expect(respond).toHaveBeenCalledTimes(1);
+    await show(false);
+    expect(provider.getSession).toHaveBeenCalledTimes(2);
+    await allow(0);
+    expect(respond.mock.calls.map(([, , cmd]) => cmd.idempotencyKey)).toEqual([
+      'edit-inbox:allow',
+      'edit-inbox:allow',
+    ]);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(
+      container.querySelector('[data-testid="managed-approval"]'),
+    ).toBeNull();
+  });
+
+  it('explains a conflicting decision on remount without submitting it', async () => {
+    const current = {
+      ...action,
+      sessionId: 'owner',
+      options: [...action.options, { id: 'deny', label: 'Reject' }],
+    };
+    const provider = makeProvider({
+      getSession: async () => ownerSummary(),
+      listPending: async () => [current],
+    });
+    vi.mocked(provider.actions!.respond).mockRejectedValue(new Error('lost'));
+    const choose = (option: string) =>
+      act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(`[data-option-id="${option}"]`)!
+          .click();
+        await flush();
+      });
+    await renderWithHost(provider, 'owner');
+    await choose('allow');
+    await renderWithHost(provider, 'owner');
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await choose('deny');
+    expect(provider.actions!.respond).toHaveBeenCalledTimes(1);
+    expect(
+      container.querySelector('[role="alert"]')?.textContent ?? '',
+    ).toContain('Retry the same option');
+  });
 
   it('focuses the current owner without reopening it or sending any decision', async () => {
     const first = { ...action, sessionId: 'owner' };

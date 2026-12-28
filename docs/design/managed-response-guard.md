@@ -16,6 +16,10 @@ The Java provider binds reservations to the server and `productScope`. Without a
 
 An `action_response_decision_expired` result or list row (including the read-only Inbox and Fleet) ends that revision even when the local clock disagrees. A later stale list cannot revive it. A fresh delivery failure may restore the card, not replace the decision. Reads started before or during a newer submission cannot use an older failure to reopen it, even across mounts. A known unconfirmed operation is queried first.
 
+An open session removes an ended card as soon as another view observes its terminal state, even without polling. When a different view confirms an operation, each still-mounted controller that observed admission receives its settlement once. A delivery failure therefore releases the original controller’s pending operation for an explicit identical retry. A blocked change of decision shows the existing retry notice.
+
 ## Acceptance
 
 Exercise overlapping mounts, switching back, timeouts before and after admission, canonical question ordering, refusal, expiry and terminal results with mock transports. Run focused Web Shell tests, build, typecheck, bundle and managed-host build. Compare isolated Chromium at 1280 and 390 pixels against D3b: no second write on conflict or known operation. No live approvals.
+
+Verify the composer returns when Inbox observes expiry, the original view can retry after another view confirms delivery failure, and unmounted controllers receive no further settlement.

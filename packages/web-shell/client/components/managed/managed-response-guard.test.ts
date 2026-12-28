@@ -336,6 +336,43 @@ describe('page-local managed responses', () => {
       expect(respond).toHaveBeenCalledTimes(1);
     },
   );
+  it('notifies each mounted controller once after repeated timeouts', async () => {
+    const { provider, respond, confirmResponse } = fixture();
+    const op = { sessionId: 's', operationId: 'op' };
+    const result = { ...op, status: 'completed' as const };
+    respond.mockImplementation(async (_, __, opts) => {
+      opts.onAccepted?.(op);
+      throw new Error('timeout');
+    });
+    confirmResponse.mockImplementation(async (_, __, opts) => {
+      opts.onAccepted?.(op);
+      throw new Error('timeout');
+    });
+    const first = {
+      ...command,
+      signal: new AbortController().signal,
+      onSettlement: vi.fn(),
+    };
+    const abort = new AbortController();
+    const other = { ...command, signal: abort.signal, onSettlement: vi.fn() };
+    for (const options of [first, first, other]) {
+      await expect(
+        sendManagedResponse(provider, action, 'allow', options),
+      ).rejects.toThrow('timeout');
+    }
+    abort.abort();
+    confirmResponse.mockImplementationOnce(async (_, __, opts) => {
+      opts.onAccepted?.(op);
+      opts.onSettlement?.(result);
+    });
+    expect(await sendManagedResponse(provider, action, 'allow', command)).toBe(
+      true,
+    );
+    expect(first.onSettlement).toHaveBeenCalledExactlyOnceWith(result);
+    expect(other.onSettlement).not.toHaveBeenCalled();
+    expect(respond).toHaveBeenCalledTimes(1);
+  });
+
   it('never falls back to a write after admission or a failed query', async () => {
     const { provider, respond, confirmResponse } = fixture();
     const send = () => sendManagedResponse(provider, action, 'allow', command);

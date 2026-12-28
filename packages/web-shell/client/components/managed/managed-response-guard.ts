@@ -2,6 +2,7 @@ import type {
   ManagedAgentActionResponse,
   ManagedAgentCommandOptions,
   ManagedAgentOperationObserver,
+  ManagedAgentOperationSettlement,
   ManagedAgentPendingAction,
   ManagedAgentProvider,
 } from './managed-agent-provider';
@@ -17,16 +18,22 @@ interface Attempt {
   busy: boolean;
   completed: boolean;
   operationId?: string;
+  observers: Map<
+    AbortSignal,
+    (result?: ManagedAgentOperationSettlement) => void
+  >;
 }
 
 interface Reservations {
   attempts: Map<string, Attempt>;
   expired: Set<string>;
+  listeners: Set<() => void>;
 }
 const attempts = new WeakMap<ManagedAgentProvider, Reservations>();
 const scopedAttempts: Reservations = {
   attempts: new Map(),
   expired: new Set(),
+  listeners: new Set(),
 };
 let responseSequence = 0;
 export function currentResponseSequence() {
@@ -48,10 +55,51 @@ function reservations(provider: ManagedAgentProvider) {
   if (provider.actions?.responseScope) return scopedAttempts;
   let entries = attempts.get(provider);
   if (!entries) {
-    entries = { attempts: new Map(), expired: new Set() };
+    entries = { attempts: new Map(), expired: new Set(), listeners: new Set() };
     attempts.set(provider, entries);
   }
   return entries;
+}
+
+// Only a controller that saw admission needs to hear a later confirmation.
+function watchUnsettledResponse(
+  { observers }: Attempt,
+  {
+    signal,
+    onSettlement,
+  }: ManagedAgentCommandOptions & ManagedAgentOperationObserver,
+) {
+  if (!signal || signal.aborted || !onSettlement || observers.has(signal))
+    return;
+  const forget = () => observers.delete(signal);
+  signal.addEventListener('abort', forget, { once: true });
+  observers.set(signal, (result) => {
+    signal.removeEventListener('abort', forget);
+    if (result) onSettlement(result);
+  });
+}
+
+export function subscribeEndedResponses(
+  provider: ManagedAgentProvider,
+  listener: () => void,
+) {
+  const { listeners } = reservations(provider);
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function responseEnded(
+  provider: ManagedAgentProvider,
+  action: ManagedAgentPendingAction,
+) {
+  const { attempts, expired } = reservations(provider);
+  const entry = attempts.get(target(provider, action));
+  return (
+    expired.has(terminalKey(provider, action)) ||
+    (entry?.completed === true && entry.expiresAt === action.expiresAt)
+  );
 }
 
 function target(
@@ -86,8 +134,12 @@ export function recordExpiredDecisions(
     keys.push(terminalKey(provider, action));
   }
   if (!keys.length) return;
-  const { expired } = reservations(provider);
+  const { expired, listeners } = reservations(provider);
+  const before = expired.size;
   for (const key of keys) expired.add(key);
+  if (expired.size !== before) {
+    for (const listener of listeners) listener();
+  }
 }
 
 export function filterPendingResponses(
@@ -99,12 +151,11 @@ export function filterPendingResponses(
   ) => ManagedAgentPendingAction | undefined = () => undefined,
 ) {
   recordExpiredDecisions(provider, actions);
-  const { attempts, expired } = reservations(provider);
+  const { attempts } = reservations(provider);
   const visible: ManagedAgentPendingAction[] = [];
   for (const action of actions) {
-    if (expired.has(terminalKey(provider, action))) continue;
+    if (responseEnded(provider, action)) continue;
     const entry = attempts.get(target(provider, action));
-    if (entry?.completed && entry.expiresAt === action.expiresAt) continue;
     // Ignore stale evidence without dropping a current draft or reviving a hidden row.
     if (
       action.responseFailureCode === 'action_response_delivery_failed' &&
@@ -156,13 +207,15 @@ export async function sendManagedResponse(
   )
     return false;
   const key = target(provider, action);
-  const { attempts: scope, expired } = reservations(provider);
+  const { attempts: scope, expired, listeners } = reservations(provider);
   const version = terminalKey(provider, action);
-  if (action.responseFailureCode === 'action_response_decision_expired')
-    expired.add(version);
+  recordExpiredDecisions(provider, [action]);
   if (expired.has(version)) return false;
   for (const [id, entry] of scope) {
-    if (!entry.busy && entry.expiresAt <= now) scope.delete(id);
+    if (!entry.busy && entry.expiresAt <= now) {
+      for (const release of entry.observers.values()) release();
+      scope.delete(id);
+    }
   }
   const original = scope.get(key);
   const answerKey =
@@ -201,11 +254,13 @@ export async function sendManagedResponse(
         expiresAt: action.expiresAt,
         busy: true,
         completed: false,
+        observers: new Map(),
       };
   const operationId = attempt.operationId;
   if (operationId && !reader.confirmResponse) return false;
   attempt.busy = true;
   scope.set(key, attempt);
+  let admitted = false;
   let settled = false;
   const observer: ManagedAgentOperationObserver = {
     onAccepted(admission) {
@@ -217,6 +272,7 @@ export async function sendManagedResponse(
       )
         throw new Error('Managed response identity mismatch');
       attempt.operationId = admission.operationId;
+      admitted = true;
       command.onAccepted?.(admission);
     },
     onSettlement(result) {
@@ -232,6 +288,12 @@ export async function sendManagedResponse(
         result.status === 'failed' ||
         result.status === 'cancelled';
       attempt.completed = result.status === 'completed';
+      if (settled) {
+        for (const [signal, notify] of attempt.observers) {
+          notify(signal === command.signal ? undefined : result);
+        }
+        attempt.observers.clear();
+      }
       command.onSettlement?.(result);
     },
   };
@@ -274,5 +336,10 @@ export async function sendManagedResponse(
   } finally {
     attempt.sequence = ++responseSequence;
     attempt.busy = false;
+    if (attempt.completed || expired.has(version)) {
+      for (const listener of listeners) listener();
+    } else if (admitted && !settled) {
+      watchUnsettledResponse(attempt, command);
+    }
   }
 }
