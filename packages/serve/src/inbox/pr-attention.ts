@@ -61,7 +61,13 @@ export function derivePrAttention(
   function incomplete(kind: Reason['kind']) {
     const last = old(kind);
     if (last?.state === 'action') reasons.push(last);
-    else record(kind, 'unknown', 'incomplete');
+    else if (
+      kind === 'review' &&
+      prior?.headSha === headSha &&
+      (last?.state === 'waiting' || last?.evidence === 'recheck_requested')
+    ) {
+      record(kind, 'unknown', 'recheck_requested');
+    } else record(kind, 'unknown', 'incomplete');
   }
 
   const lastReview = old('review');
@@ -89,6 +95,7 @@ export function derivePrAttention(
       sample?.rerequestedAt &&
       sample.rerequestedAt <= Date.parse(observedAt) &&
       (lastReview.state === 'waiting' ||
+        lastReview.evidence === 'recheck_requested' ||
         sample.rerequestedAt > Date.parse(prior!.observedAt));
     if (!sample?.requestKey && lastReview) {
       incomplete('review');

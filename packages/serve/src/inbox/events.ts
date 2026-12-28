@@ -527,7 +527,11 @@ export class InboxEvents {
           this.clearResolvedPrAttention(id);
           this.put(id, 'pr_ready_to_merge', a.headSha, fields);
         } else {
-          if (fresh || this.rows.get(id)?.kind === 'pr_ready_to_merge') {
+          if (
+            fresh ||
+            awaitingReview ||
+            previous?.kind === 'pr_ready_to_merge'
+          ) {
             if (previous?.kind === 'pr_attention') {
               this.markResolvedPrAttention(id, previous.version);
             }

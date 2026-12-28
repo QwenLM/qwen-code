@@ -147,10 +147,16 @@ it('keeps waiting across fingerprint skips and a full reread, not a new head or 
     });
     previous = { ...state, inboxAttention: summary };
   }
+  const failed = derivePrAttention(previous, previous, interval);
+  expect(failed?.reasons[0]?.state).toBe('unknown');
+  const recovered = { ...previous, inboxAttention: failed };
   expect(
-    derivePrAttention(previous, previous, interval, undefined, undefined, false)
-      ?.reasons[0]?.state,
-  ).toBe('unknown');
+    derivePrAttention(recovered, previous, interval, request)?.reasons[0]
+      ?.state,
+  ).toBe('waiting');
+  expect(
+    derivePrAttention(recovered, previous, interval, review)?.reasons[0]?.state,
+  ).not.toBe('waiting');
   const at = new Date(
     Date.parse(previous.observedAt!) + interval,
   ).toISOString();

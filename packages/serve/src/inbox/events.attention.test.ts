@@ -48,6 +48,43 @@ describe('InboxEvents PR attention', () => {
     expect(inbox.fingerprintOf(second.id)).not.toBe(firstFingerprint);
   });
 
+  it('retires a failed check after a detail-only recovery with revalidated review evidence', () => {
+    const inbox = new InboxEvents();
+    const activity = {
+      headSha: snapshot.headSha,
+      observedAt,
+      commentsObservedAt: observedAt,
+      reviewDecision: 'changes_requested' as const,
+    };
+    inbox.prs('a', 's', [
+      { ...pr, activity: { ...activity, checks: 'failing' } },
+    ]);
+    expect(inbox.current(visible, inbox.highWater)).toHaveLength(1);
+    inbox.prs('a', 's', [
+      {
+        ...pr,
+        activity: {
+          ...activity,
+          observedAt: '2026-12-01T01:05:00Z',
+          checks: 'passing',
+          inboxAttention: {
+            ...snapshot,
+            validUntil: new Date(Date.now() + 60000).toISOString(),
+            reasons: [
+              {
+                kind: 'review',
+                key: 'r1',
+                state: 'waiting',
+                evidence: 'rerequested',
+              },
+            ],
+          },
+        },
+      },
+    ]);
+    expect(inbox.current(visible, inbox.highWater)).toEqual([]);
+  });
+
   it.each([
     ['valid', true, 'head-a', 0],
     ['expired', true, 'head-a', 1],
