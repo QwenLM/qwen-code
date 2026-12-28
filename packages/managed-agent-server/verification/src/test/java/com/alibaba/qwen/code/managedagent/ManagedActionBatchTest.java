@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.session.ManagedActionService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -190,6 +191,45 @@ class ManagedActionBatchTest {
         jdbc.update("UPDATE ma_session_record SET decision_receipt_id='receipt-fixture'"
                 + " WHERE tenant_id=? AND session_id=? AND action_id=?", TENANT, receiptRoot, receipt.id);
         assertInboxEligibility(receiptRoot, receipt.id, false);
+    }
+
+    @Test
+    void inboxEligibilityRejectsInvalidWriteAndQuestionShapes() throws Exception {
+        for (Map<String, Object> input : List.<Map<String, Object>>of(
+                Map.<String, Object>of("file_path", "notes.md", "content", "hello", "extra", 1),
+                Map.<String, Object>of("file_path", "   ", "content", "hello"),
+                Map.<String, Object>of("file_path", "notes.md", "content", 42))) {
+            String root = eligibleRoot();
+            ActionJournal journal = writeWithInput(root, input);
+            assertInboxEligibility(root, journal.id, false);
+        }
+
+        String policyRoot = eligibleRoot();
+        ActionJournal policy = completeWrite(policyRoot, 100, 9_007_199_254_740_991L);
+        policy.options.put("policyRevision", "hosted-tool-approval/2");
+        rewriteOptions(policyRoot, policy);
+        assertInboxEligibility(policyRoot, policy.id, false);
+
+        String orderRoot = eligibleRoot();
+        ActionJournal order = completeWrite(orderRoot, 100, 9_007_199_254_740_991L);
+        ArrayNode choices = (ArrayNode) order.options.get("options");
+        JsonNode first = choices.get(0);
+        choices.set(0, choices.get(1));
+        choices.set(1, first);
+        rewriteOptions(orderRoot, order);
+        assertInboxEligibility(orderRoot, order.id, false);
+
+        String singleRoot = eligibleRoot();
+        ActionJournal single = completeWrite(singleRoot, 100, 9_007_199_254_740_991L);
+        ((ArrayNode) single.options.get("options")).remove(1);
+        rewriteOptions(singleRoot, single);
+        assertInboxEligibility(singleRoot, single.id, false);
+
+        String questionsRoot = eligibleRoot();
+        ActionJournal badQuestions = completeQuestion(questionsRoot);
+        ((ObjectNode) ((ArrayNode) badQuestions.options.get("questions")).get(0)).putArray("options");
+        rewriteOptions(questionsRoot, badQuestions);
+        assertInboxEligibility(questionsRoot, badQuestions.id, false);
     }
 
     @Test
@@ -416,6 +456,14 @@ class ManagedActionBatchTest {
     private ActionJournal completeWrite(String session, long created, long expiry) throws Exception {
         var journal = new ActionJournal(journals, TENANT, session, created, expiry);
         var input = Map.of("file_path", "notes.md", "content", "hello");
+        journal.withInput(json.writeValueAsBytes(Map.of("harnessSessionId", session, "runtimeSessionId", "runtime",
+                "payloadJson", json.writeValueAsString(Map.of("toolName", "write_file", "input", input)))));
+        journal.change("requested", null);
+        return journal;
+    }
+
+    private ActionJournal writeWithInput(String session, Map<String, Object> input) throws Exception {
+        var journal = new ActionJournal(journals, TENANT, session, 100, 9_007_199_254_740_991L);
         journal.withInput(json.writeValueAsBytes(Map.of("harnessSessionId", session, "runtimeSessionId", "runtime",
                 "payloadJson", json.writeValueAsString(Map.of("toolName", "write_file", "input", input)))));
         journal.change("requested", null);
