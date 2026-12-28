@@ -42,7 +42,11 @@ vi.mock('./sandbox-backends.js', async (importOriginal) => {
 import { isolateOperatorReviewSettings } from './test-utils.js';
 import { runBuildTest } from '../build-test.js';
 import { runTestDelta } from '../test-delta.js';
-import { runControlMutant, testEfficacyCommand } from '../test-efficacy.js';
+import {
+  PROBE_REPORTER,
+  runControlMutant,
+  testEfficacyCommand,
+} from '../test-efficacy.js';
 import { closeGuestSessionSync } from './guest-exec-bridge.js';
 
 const SESSION_GUEST_AGENT_SCRIPT = `
@@ -270,6 +274,9 @@ function createOfflineInstallableFixture(wt: string): void {
     `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
+if (!process.argv.includes(${JSON.stringify(PROBE_REPORTER)})) {
+  throw new Error('missing or malformed probe reporter');
+}
 const files = process.argv.slice(2).filter((a) => a.includes('.test.'));
 const results = files.map((f) => {
   let failed = false;

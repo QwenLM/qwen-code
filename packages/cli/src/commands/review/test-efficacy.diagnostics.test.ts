@@ -66,7 +66,8 @@ const files = process.argv.slice(2).filter((arg) => arg.endsWith('.test.ts'));
 process.stdout.write(JSON.stringify({
   testResults: files.map((name) => ({
     name: path.resolve(name),
-    assertionResults: name === 'src/empty.test.ts' ? [] : [{
+    assertionResults: name === 'src/empty.test.ts' ? [] :
+      name === 'src/ok.test.ts' ? [{ status: 'passed' }] : [{
       status: 'failed',
       meta: { qwenBodyAssertion: false },
       failureMessages: ['TypeError: setup failed\nprivate stack'],
@@ -77,7 +78,7 @@ process.exitCode = 1;
 `,
       );
       const probes = emptyPeer
-        ? ['src/empty.test.ts', 'src/x.test.ts']
+        ? ['src/x.test.ts', 'src/ok.test.ts', 'src/empty.test.ts']
         : ['src/x.test.ts'];
       const hunk = runOneHunkProbe(
         repo,
@@ -100,7 +101,11 @@ process.exitCode = 1;
         expect(result.detail).toContain(
           'without a confirmed assertion failure',
         );
+        expect(result.detail).not.toContain('src/ok.test.ts');
         if (emptyPeer) {
+          expect(result.detail.indexOf('src/empty.test.ts')).toBeLessThan(
+            result.detail.indexOf('src/x.test.ts'),
+          );
           expect(result.detail).toContain(
             'src/empty.test.ts: it collected no tests',
           );

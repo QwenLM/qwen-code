@@ -16,6 +16,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
+  classifyMutantRun,
   classifyProbeRun,
   findVitestBin,
   PROBE_REPORTER,
@@ -74,6 +75,48 @@ const cases = [
     name: 'cleanup assertion',
     file: 'cleanup.test.js',
     body: "import { beforeEach, it, expect } from 'vitest'; beforeEach(()=>()=>expect(1).toBe(2)); it('passes',()=>{});",
+    verdict: 'inconclusive',
+  },
+  {
+    name: 'async cleanup',
+    file: 'async-cleanup.test.js',
+    body: "import { beforeEach, it, expect } from 'vitest'; beforeEach(()=>async()=>{await Promise.resolve(); expect(1).toBe(2)}); it('passes',()=>{});",
+    verdict: 'inconclusive',
+  },
+  {
+    name: 'stackless cleanup',
+    file: 'stackless-cleanup.test.js',
+    body: "import { beforeEach, it, expect } from 'vitest'; Error.stackTraceLimit=0; beforeEach(()=>()=>expect(1).toBe(2)); it('passes',()=>{});",
+    verdict: 'inconclusive',
+  },
+  {
+    name: 'stackless onTestFinished',
+    file: 'finished.test.js',
+    body: "import { it, expect } from 'vitest'; Error.stackTraceLimit=0; it('passes',({onTestFinished})=>onTestFinished(()=>expect(1).toBe(2)));",
+    verdict: 'inconclusive',
+  },
+  {
+    name: 'stackless body after setup',
+    file: 'stackless-body.test.js',
+    body: "import { beforeEach, it, expect } from 'vitest'; Error.stackTraceLimit=0; beforeEach(()=>{}); it('fails',()=>expect(1).toBe(2));",
+    verdict: 'gated',
+  },
+  {
+    name: 'custom matcher',
+    file: 'custom.test.js',
+    body: "import { it, expect } from 'vitest'; expect.extend({ toBeTwo: () => ({ pass:false, message:()=> 'not two' }) }); it('fails',()=>expect(1).toBeTwo());",
+    verdict: 'gated',
+  },
+  {
+    name: 'same message from plain Error',
+    file: 'plain.test.js',
+    body: "import { it } from 'vitest'; it('throws',()=>{throw new Error('not two')});",
+    verdict: 'inconclusive',
+  },
+  {
+    name: 'previous attempt failed in cleanup',
+    file: 'retry.test.js',
+    body: "import { beforeEach, it, expect } from 'vitest'; let attempt=0; beforeEach(()=>()=>{if(!attempt++) expect(1).toBe(2)}); it('retry',{retry:1},()=>{if(attempt) throw new Error('runtime')});",
     verdict: 'inconclusive',
   },
   {
@@ -176,6 +219,11 @@ describe('classifyProbeRun with real Vitest reporter output', () => {
     const actual = classifyProbeRun(exitCode, stdout, [file]);
     expect(actual).toHaveLength(1);
     expect(actual[0].verdict).toBe(verdict);
+    expect(classifyMutantRun(actual)).toBe(
+      { inert: 'survived', gated: 'killed', inconclusive: 'inconclusive' }[
+        verdict
+      ],
+    );
   });
 });
 
