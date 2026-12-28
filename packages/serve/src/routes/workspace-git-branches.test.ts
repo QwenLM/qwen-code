@@ -200,21 +200,27 @@ describe('workspace Git branch routes', () => {
 });
 
 describe('redactKnownPaths', () => {
-  it('redacts a Windows path that git prints with forward slashes', () => {
+  it.each([
+    ['C:/Users/Jane Doe/repo/.git/config', '<workspace>/.git/config'],
+    ['C:\\Users\\Jane Doe\\repo\\.git\\config', '<workspace>\\.git\\config'],
+  ])('redacts a Windows path printed as %s', (printed, redacted) => {
     expect(
       redactKnownPaths(
-        'could not lock config file C:/Users/Jane Doe/repo/.git/config',
+        `could not lock config file ${printed}`,
         ['C:\\Users\\Jane Doe\\repo'],
         [],
         '\\',
       ),
-    ).toBe('could not lock config file <workspace>/.git/config');
+    ).toBe(`could not lock config file ${redacted}`);
   });
 
-  it('redacts a truncated Windows gitdir up to the end of its token', () => {
+  it.each([
+    'C:/srv/main/.git/worktrees/linked',
+    'C:\\srv\\main\\.git\\worktrees\\linked',
+  ])('redacts a truncated Windows gitdir printed as %s', (printed) => {
     expect(
       redactKnownPaths(
-        'not a git repository: C:/srv/main/.git/worktrees/linked (null)',
+        `not a git repository: ${printed} (null)`,
         [],
         ['C:\\srv\\main'],
         '\\',
@@ -355,8 +361,10 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
     const worktree = path.join(dir, '.qwen', 'worktrees', 'linked');
     fs.mkdirSync(path.dirname(worktree), { recursive: true });
     git(dir, 'worktree', 'add', '-q', '-b', 'linked', worktree);
-    // A remote start point makes git write the tracking config, and the wedged
-    // lock makes it echo the main .git path without quotes.
+    // A remote start point makes git write the tracking config (pinned, a host
+    // config can turn it off), and the wedged lock makes it echo the main .git
+    // path without quotes.
+    git(dir, 'config', 'branch.autoSetupMerge', 'true');
     fs.writeFileSync(path.join(dir, '.git', 'config.lock'), '');
 
     const response = await request(appWithWorkspace(worktree))
