@@ -11,6 +11,8 @@ import type { DaemonClient } from '@qwen-code/sdk/daemon';
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import { getDaemonToken } from '../../../config/daemon';
 import { createDaemonRestRequest } from '../../../daemon/rest-request.js';
+import { withActionTimeout } from '../../../utils/action-timeout';
+import { composeSignals } from '../../../utils/compose-signals';
 import { Badge } from '../../ui/badge';
 import { Button } from '../../ui/button';
 import {
@@ -321,10 +323,18 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState<{
-    nodeId: string;
-    kind: 'probe' | 'drain' | 'enable' | 'remove';
-  } | null>(null);
+  type NodeAction = 'probe' | 'drain' | 'enable' | 'remove';
+  const [busyActions, setBusyActions] = useState(
+    () => new Map<string, NodeAction>(),
+  );
+  function markAction(nodeId: string, kind?: NodeAction) {
+    setBusyActions((prev) => {
+      const next = new Map(prev);
+      if (kind) next.set(nodeId, kind);
+      else next.delete(nodeId);
+      return next;
+    });
+  }
   const [runnerActions, setRunnerActions] = useState(
     () => new Map<string, { pending?: 'enable' | 'drain'; error?: string }>(),
   );
@@ -350,46 +360,58 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   supportedRef.current = supported;
   const mutationVersionRef = useRef(0);
   const reportExpiriesRef = useRef(new Map<string, number>());
-  const getReportDeadline = useCallback((node: WorkerGatewayNode) => {
-    const expiries = reportExpiriesRef.current;
-    let deadline = expiries.get(node.nodeId);
-    if (deadline === undefined) {
-      deadline = Date.now() + (node.fleet?.remainingMs ?? 30_000);
-      expiries.set(node.nodeId, deadline);
-    }
-    return deadline;
-  }, []);
   const pruneExpiredReports = useCallback(
     (list: readonly WorkerGatewayNode[]) => {
       const now = Date.now();
-      return list.map((node) => {
-        if (!node.fleet?.report) return node;
+      let updated: WorkerGatewayNode[] | undefined;
+      list.forEach((node, index) => {
+        if (!node.fleet?.report) return;
         const deadline = reportExpiriesRef.current.get(node.nodeId);
-        if (deadline !== undefined && deadline > now) return node;
-        return { ...node, fleet: { enabled: node.fleet.enabled } };
+        if (deadline !== undefined && deadline > now) return;
+        updated ??= [...list];
+        updated[index] = { ...node, fleet: { enabled: node.fleet.enabled } };
       });
+      return updated ?? list;
     },
     [],
   );
 
-  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const timedRequest = useCallback(
+    async <T,>(
+      request: (signal: AbortSignal) => Promise<T>,
+      parent?: AbortSignal,
+    ) => {
+      const deadline = new AbortController();
+      const signal = parent
+        ? composeSignals([parent, deadline.signal])
+        : deadline.signal;
+      try {
+        return await withActionTimeout(request(signal), copy.errNetwork);
+      } catch (failure) {
+        deadline.abort();
+        throw failure;
+      }
+    },
+    [copy.errNetwork],
+  );
+
   const loadData = useCallback(
-    async (background = false) => {
+    async (background?: AbortController) => {
       const started = Date.now();
       const mutationVersion = mutationVersionRef.current;
-      abortRef.current?.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
+      const controller = background ?? new AbortController();
       if (!background) {
+        abortRef.current?.abort();
+        abortRef.current = controller;
         setLoading(true);
         setError(null);
         setLoadError(null);
-        setRefreshError(null);
       }
       try {
-        const nodeResult = await client.listNodes({
-          signal: controller.signal,
-        });
+        const nodeResult = await timedRequest(
+          (signal) => client.listNodes({ signal }),
+          controller.signal,
+        );
         if (
           controller.signal.aborted ||
           mutationVersionRef.current !== mutationVersion
@@ -397,7 +419,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           return;
         if (!nodeResult.supported) {
           if (background) {
-            setRefreshError(copy.loadFailed);
+            setLoadError(copy.loadFailed);
             return;
           }
           setSupported(false);
@@ -419,7 +441,6 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         }
         reportExpiriesRef.current = expiries;
         setLoadError(null);
-        setRefreshError(null);
         setNodes(pruneExpiredReports(nodeResult.nodes));
         if (fleetOnly || background) return;
 
@@ -438,9 +459,10 @@ const RemoteComputeNodesCardBody = React.forwardRef<
             console.warn('Failed to load worker gateway ops policy', error);
           },
         );
-        const result = await client
-          .listWorkspaces(controller.signal)
-          .catch(() => null);
+        const result = await timedRequest(
+          (signal) => client.listWorkspaces(signal),
+          controller.signal,
+        ).catch(() => null);
         if (!controller.signal.aborted && result?.supported) {
           setWorkspaces(result.workspaces);
         }
@@ -455,11 +477,11 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           copy,
           copy.loadFailed,
         );
+        if (background) {
+          setLoadError(formatted);
+          return;
+        }
         if (isWorkerGatewayClientError(failure) && failure.isUnsupported) {
-          if (background) {
-            setRefreshError(formatted);
-            return;
-          }
           setSupported(false);
           setNodes([]);
           reportExpiriesRef.current = new Map();
@@ -469,9 +491,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           isWorkerGatewayClientError(failure) &&
           failure.code !== 'network_error' &&
           !failure.code.startsWith('http_');
-        if (background) {
-          setRefreshError(formatted);
-        } else if (
+        if (
           fleetOnly ||
           alwaysVisible ||
           supportedRef.current === true ||
@@ -483,10 +503,10 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           setSupported(false);
         }
       } finally {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!background && !controller.signal.aborted) setLoading(false);
       }
     },
-    [client, copy, alwaysVisible, fleetOnly, pruneExpiredReports],
+    [client, copy, alwaysVisible, fleetOnly, pruneExpiredReports, timedRequest],
   );
 
   const refresh = useCallback(() => {
@@ -501,23 +521,29 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     return () => abortRef.current?.abort();
   }, [refresh, refreshKey]);
 
+  const resumePending = useRef(false);
   const paused =
-    pollingPaused ||
     loading ||
-    !!busyAction ||
+    busyActions.size > 0 ||
     [...runnerActions.values()].some((action) => action.pending);
   useEffect(() => {
+    if (pollingPaused) {
+      resumePending.current = true;
+      return;
+    }
     if (paused || supported !== true) return;
-    let polling = false;
     let active: AbortController | null = null;
     const poll = () => {
-      if (document.hidden || polling) return;
-      polling = true;
-      void loadData(true).finally(() => {
-        polling = false;
+      if (document.hidden || active) return;
+      active = new AbortController();
+      void loadData(active).finally(() => {
+        active = null;
       });
-      active = abortRef.current;
     };
+    if (resumePending.current) {
+      resumePending.current = false;
+      poll();
+    }
     const timer = window.setInterval(poll, 10_000);
     document.addEventListener('visibilitychange', poll);
     return () => {
@@ -525,13 +551,13 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', poll);
     };
-  }, [paused, supported, loadData]);
+  }, [pollingPaused, paused, supported, loadData]);
 
   useEffect(() => {
     let next = Infinity;
     for (const node of nodes) {
       if (node.fleet?.report) {
-        next = Math.min(next, getReportDeadline(node));
+        next = Math.min(next, reportExpiriesRef.current.get(node.nodeId) ?? 0);
       }
     }
     if (!Number.isFinite(next)) return;
@@ -544,7 +570,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', expire);
     };
-  }, [nodes, getReportDeadline, pruneExpiredReports]);
+  }, [nodes, pruneExpiredReports]);
 
   const handleConnected = useCallback(
     (node: WorkerGatewayNode) => {
@@ -583,11 +609,13 @@ const RemoteComputeNodesCardBody = React.forwardRef<
 
   const handleProbe = async (nodeId: string) => {
     const started = Date.now();
-    setBusyAction({ nodeId, kind: 'probe' });
+    markAction(nodeId, 'probe');
     setError(null);
     setNotice(null);
     try {
-      const updated = await client.probeNode(nodeId);
+      const updated = await timedRequest((signal) =>
+        client.probeNode(nodeId, signal),
+      );
       mutationVersionRef.current += 1;
       updateSingleNode(updated, started);
     } catch (failure) {
@@ -597,7 +625,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         setError(formatWorkerGatewayError(failure, copy));
       }
     } finally {
-      setBusyAction(null);
+      markAction(nodeId);
     }
   };
 
@@ -605,13 +633,15 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     const started = Date.now();
     const isDraining = node.draining === true;
     const actionKind = isDraining ? 'enable' : 'drain';
-    setBusyAction({ nodeId: node.nodeId, kind: actionKind });
+    markAction(node.nodeId, actionKind);
     setError(null);
     setNotice(null);
     try {
-      const updated = isDraining
-        ? await client.enableNode(node.nodeId)
-        : await client.drainNode(node.nodeId);
+      const updated = await timedRequest((signal) =>
+        isDraining
+          ? client.enableNode(node.nodeId, signal)
+          : client.drainNode(node.nodeId, signal),
+      );
       mutationVersionRef.current += 1;
       updateSingleNode(updated, started);
     } catch (failure) {
@@ -623,12 +653,18 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         setError(formatWorkerGatewayError(failure, copy));
       }
     } finally {
-      setBusyAction(null);
+      markAction(node.nodeId);
     }
   };
 
   const handleToggleRunner = async ({ nodeId, fleet }: WorkerGatewayNode) => {
     if (!fleet) return;
+    const change = fleet.enabled
+      ? ({ enabled: false } as const)
+      : fleet.report && fleet.revision
+        ? ({ enabled: true, revision: fleet.revision } as const)
+        : null;
+    if (!change) return;
     setRunnerActions((prev) =>
       new Map(prev).set(nodeId, {
         pending: fleet.enabled ? 'drain' : 'enable',
@@ -638,18 +674,9 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     setNotice(null);
     let actionError: string | undefined;
     try {
-      let result;
-      if (fleet.enabled) {
-        result = await client.setRunnerEnabled(nodeId, { enabled: false });
-      } else if (fleet.report && fleet.revision) {
-        result = await client.setRunnerEnabled(nodeId, {
-          enabled: true,
-          revision: fleet.revision,
-        });
-      } else {
-        return;
-      }
-      const { enabled } = result;
+      const { enabled } = await timedRequest((signal) =>
+        client.setRunnerEnabled(nodeId, change, signal),
+      );
       mutationVersionRef.current += 1;
       setNodes((prev) =>
         prev.map((node) =>
@@ -672,11 +699,11 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   };
 
   const handleRemove = async (nodeId: string) => {
-    setBusyAction({ nodeId, kind: 'remove' });
+    markAction(nodeId, 'remove');
     setError(null);
     setNotice(null);
     try {
-      await client.removeNode(nodeId);
+      await timedRequest((signal) => client.removeNode(nodeId, signal));
       mutationVersionRef.current += 1;
       reportExpiriesRef.current.delete(nodeId);
       setNodes((prev) => prev.filter((item) => item.nodeId !== nodeId));
@@ -685,7 +712,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     } catch (failure) {
       setError(formatWorkerGatewayError(failure, copy));
     } finally {
-      setBusyAction(null);
+      markAction(nodeId);
     }
   };
 
@@ -740,7 +767,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
             variant="outline"
             disabled={
               !!pending ||
-              busyAction?.nodeId === node.nodeId ||
+              busyActions.has(node.nodeId) ||
               (!fleet.enabled && (!runner || !fleet.revision))
             }
             onClick={() => void handleToggleRunner(node)}
@@ -754,7 +781,11 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                   : copy.enableRunner}
           </Button>
         </div>
-        {runnerError && <p role="alert">{runnerError}</p>}
+        {runnerError && (
+          <p role="alert" className={ALERT_CLASS}>
+            {runnerError}
+          </p>
+        )}
         {runner && resources && (
           <>
             <p>{[runner.repo, runner.poolId, ...runner.labels].join(' · ')}</p>
@@ -766,50 +797,42 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   }
 
   const hosts = nodes.filter((node) => node.fleet && node.status !== 'REVOKED');
-  const summary = (
-    <>
-      {refreshError && (
-        <p role="alert" className={ALERT_CLASS}>
-          {refreshError}
-        </p>
-      )}
-      {hosts.length > 0 && <FleetResources hosts={hosts} summary />}
-    </>
-  );
+  const summary = hosts.length > 0 && <FleetResources hosts={hosts} summary />;
   if (fleetOnly) {
-    if (!hosts.length && !error && !loadError && !refreshError && !loading)
-      return null;
+    if (!hosts.length && !error && !loadError && !loading) return null;
     return (
-      <Card ref={ref} size="sm">
-        <CardHeader className="flex items-center justify-between">
-          <CardTitle>GitHub Actions</CardTitle>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={loading}
-            onClick={refresh}
-          >
-            {loading ? copy.refreshing : copy.refresh}
-          </Button>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {(error || loadError) && (
-            <p role="alert" className={ALERT_CLASS}>
-              {error ?? loadError}
-            </p>
-          )}
-          {summary}
-          {hosts.map((node) => (
-            <div key={node.nodeId}>
-              <p className="text-sm break-all">
-                {node.displayName} · {node.nodeId}
+      <div ref={ref}>
+        <Card size="sm">
+          <CardHeader className="flex items-center justify-between">
+            <CardTitle>GitHub Actions</CardTitle>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={loading}
+              onClick={refresh}
+            >
+              {loading ? copy.refreshing : copy.refresh}
+            </Button>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {(error || loadError) && (
+              <p role="alert" className={ALERT_CLASS}>
+                {error ?? loadError}
               </p>
-              {renderFleet(node)}
-            </div>
-          ))}
-        </CardContent>
-      </Card>
+            )}
+            {summary}
+            {hosts.map((node) => (
+              <div key={node.nodeId}>
+                <p className="text-sm break-all">
+                  {node.displayName} · {node.nodeId}
+                </p>
+                {renderFleet(node)}
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      </div>
     );
   }
 
@@ -890,8 +913,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
             <div className="divide-y divide-border rounded-md border border-border">
               {nodes.map((node) => {
                 const state = resolveNodeDisplayState(node);
-                const action =
-                  busyAction?.nodeId === node.nodeId ? busyAction.kind : null;
+                const action = busyActions.get(node.nodeId);
                 const isBusy =
                   !!action || !!runnerActions.get(node.nodeId)?.pending;
                 const isRevoked = state === 'REVOKED';

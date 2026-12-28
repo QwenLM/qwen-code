@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { managerFixture } from './manager-test-fixture.mjs';
@@ -78,6 +78,48 @@ test('Retry-After applies across slots without waiting on an unexhausted reset',
   assert.equal(times[1], 1075000);
 });
 
+test('an unlink failure preserves the JIT rejection and retry deadline', async (t) => {
+  const f = await managerFixture(t);
+  clock(t);
+  const manager = createManager(f.config, {
+    async command(program, args, options) {
+      if (program === 'gh' && args.includes('POST')) {
+        const intent = join(f.config.stateDir, 'slot-1.json');
+        await rm(intent);
+        await mkdir(intent);
+        throw Object.assign(new Error('limited'), { status: 429, retry: 60 });
+      }
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1), { status: 429, retryAt: 1_060_000 });
+});
+
+test('403 with only a secondary limit message pauses other requests', async (t) => {
+  const f = await managerFixture(t);
+  clock(t);
+  await writeFile(
+    join(f.config.stateDir, 'gh'),
+    `#!/bin/sh
+printf 'HTTP/2 403 Forbidden\\n\\n{"message":"You have exceeded a secondary rate limit"}'
+exit 1
+`,
+    { mode: 0o755 },
+  );
+  const manager = createManager(f.config, {
+    command: (program, args, options) =>
+      program === 'gh'
+        ? command('gh', args, { env: { PATH: f.config.stateDir } })
+        : f.command(program, args, options),
+  });
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.status, 403);
+    assert.ok(error.retryAt >= Date.now() + 15_000);
+    return true;
+  });
+  await assert.rejects(manager.cycle(1), /budget paused/);
+});
+
 function response(remaining, reset, body) {
   return `HTTP/2 200 OK\nX-RateLimit-Remaining: ${remaining}\nX-RateLimit-Reset: ${reset}\n\n${body}`;
 }
@@ -124,8 +166,8 @@ test('exhaustion retains the slot for cleanup before recovery', async (t) => {
   assert.deepEqual(f.runnerList(), []);
 });
 
-for (const rollover of [false, true])
-  test(`reserve admits cleanup; reset during DELETE: ${rollover}`, async (t) => {
+for (const elapsed of [0, 50_000, 100_000])
+  test(`reserve admits cleanup; new window after ${elapsed}ms`, async (t) => {
     const f = await managerFixture(t);
     const advance = clock(t);
     const manager = createManager(f.config, {
@@ -133,8 +175,8 @@ for (const rollover of [false, true])
         const result = await f.command(program, args, options);
         if (args.includes('POST'))
           return response(2, Date.now() / 1000 + 100, result);
-        if (rollover && args.includes('DELETE')) {
-          advance(100000);
+        if (elapsed && args.includes('DELETE')) {
+          advance(elapsed);
           return response(500, Date.now() / 1000 + 3600, result);
         }
         return result;
@@ -142,7 +184,7 @@ for (const rollover of [false, true])
     });
     await manager.cycle(1);
     assert.deepEqual(f.runnerList(), []);
-    if (!rollover) {
+    if (!elapsed) {
       await assert.rejects(manager.cycle(1), /budget paused/);
       assert.equal(f.calls.filter((c) => c.program === 'gh').length, 3);
       advance(100000);
@@ -153,6 +195,8 @@ for (const rollover of [false, true])
 for (const [remaining, reset] of [
   [1, 1005],
   [0, 1005],
+  [1, 1050],
+  [0, 1050],
   [10, 1100],
 ])
   test(`delayed JIT cannot revive an expired window or refund calls (remaining=${remaining}, reset=${reset})`, async (t) => {

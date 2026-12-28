@@ -484,6 +484,7 @@ export function createManager(config, dependencies = {}) {
       rawResetAt > now && rawResetAt - now <= MAX_RATE_LIMIT_WAIT_MS
         ? rawResetAt
         : 0;
+    if (resetAt && resetAt < quota.resetAt) return;
     if (
       reset !== undefined &&
       rawResetAt > 0 &&
@@ -511,8 +512,11 @@ export function createManager(config, dependencies = {}) {
       remaining !== undefined &&
       (remaining === 0 || resetAt || (remaining > 0 && remaining <= reserve))
     ) {
-      // Concurrent responses can arrive out of order. Never refund spent calls.
-      quota.left = Math.min(quota.left ?? Infinity, remaining);
+      // Clamp concurrent responses only within the same budget window.
+      quota.left =
+        resetAt > quota.resetAt
+          ? remaining
+          : Math.min(quota.left ?? Infinity, remaining);
       quota.resetAt = resetAt || quota.resetAt || now + 30000;
     }
     if (limited || remaining <= reserve)
@@ -1174,7 +1178,13 @@ export function createManager(config, dependencies = {}) {
         error.status === 429 ||
         (!error.status && error.retryAt)
       ) {
-        await rm(slotPath(slot), { force: true });
+        try {
+          await rm(slotPath(slot), { force: true });
+        } catch (cleanupError) {
+          log(
+            `slot ${slot}: failed to remove JIT intent (${cleanupError.code})`,
+          );
+        }
       } else if (
         error.status >= 400 &&
         error.status < 500 &&

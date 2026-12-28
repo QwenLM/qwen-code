@@ -183,7 +183,7 @@ const { StandaloneContext } = await import('../../config/standalone');
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
-function mount(): void {
+function mount(managedLocalOpsEnabled = false): void {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -191,7 +191,7 @@ function mount(): void {
     root!.render(
       <StandaloneContext.Provider value>
         <I18nProvider language="en">
-          <DaemonStatusDialog />
+          <DaemonStatusDialog managedLocalOpsEnabled={managedLocalOpsEnabled} />
         </I18nProvider>
       </StandaloneContext.Provider>,
     );
@@ -211,6 +211,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.useRealTimers();
   if (root) {
     act(() => root!.unmount());
@@ -223,7 +224,17 @@ afterEach(() => {
 describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
   it('pauses and resumes 5s auto-refresh while keeping manual refresh working', async () => {
     vi.useFakeTimers();
-    mount();
+    let nodes = 0;
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.endsWith('/v1/personal-workers/nodes')) {
+        nodes++;
+        return Response.json({ nodes: [] });
+      }
+      return new Response(null, { status: 404 });
+    });
+    mount(true);
+    await act(async () => {});
+    expect(nodes).toBe(1);
     const pauseBtn = container!.querySelector<HTMLButtonElement>(
       '[data-daemon-toggle-auto-refresh]',
     );
@@ -251,14 +262,16 @@ describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
     });
     expect(summaryReload).not.toHaveBeenCalled();
     expect(fullReload).not.toHaveBeenCalled();
+    expect(nodes).toBe(1);
 
     // Manual Refresh still reloads both summary and full while paused.
     const refreshButton = Array.from(
       container!.querySelectorAll('button'),
     ).find((el) => el.textContent === 'Refresh');
-    act(() => {
+    await act(async () => {
       refreshButton!.click();
     });
+    expect(nodes).toBe(2);
     expect(summaryReload).toHaveBeenCalledTimes(1);
     expect(fullReload).toHaveBeenCalledTimes(1);
     summaryReload.mockClear();
@@ -272,6 +285,7 @@ describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
     });
     expect(pauseBtn!.textContent).toBe('Pause refresh');
     expect(pauseBtn!.getAttribute('aria-pressed')).toBe('false');
+    expect(nodes).toBe(3);
     expect(
       container!.querySelector('[data-daemon-auto-refresh-paused]'),
     ).toBeNull();

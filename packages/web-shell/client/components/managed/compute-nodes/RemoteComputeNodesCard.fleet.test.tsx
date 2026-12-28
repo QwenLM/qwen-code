@@ -6,13 +6,22 @@
  */
 
 import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { createRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../../i18n';
 import { RemoteComputeNodesCard } from './RemoteComputeNodesCard';
-import { jsonResponse, makeWorkerNode } from './personal-worker-test-fixtures';
+import {
+  jsonResponse,
+  makePersonalWorkspace,
+  makeWorkerNode,
+} from './personal-worker-test-fixtures';
 import type { WorkerGatewayRequester } from './worker-gateway-client';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 async function renderCard(request: WorkerGatewayRequester, fleetOnly = false) {
   const { container } = render(
@@ -31,15 +40,23 @@ function button(name: string) {
 describe('RemoteComputeNodesCard runner hosts', () => {
   it('shows the first load and hides the card when there are no hosts', async () => {
     const pending = Promise.withResolvers<Response>();
+    const ref = createRef<HTMLDivElement>();
     render(
       <I18nProvider language="en">
-        <RemoteComputeNodesCard request={() => pending.promise} fleetOnly />
+        <RemoteComputeNodesCard
+          ref={ref}
+          request={() => pending.promise}
+          fleetOnly
+        />
       </I18nProvider>,
     );
-    expect(screen.getByText('GitHub Actions')).toBeTruthy();
+    expect(ref.current?.contains(screen.getByText('GitHub Actions'))).toBe(
+      true,
+    );
     expect(button('Refreshing…')?.disabled).toBe(true);
     await act(async () => pending.resolve(jsonResponse({ nodes: [] })));
     expect(screen.queryByText('GitHub Actions')).toBeNull();
+    expect(ref.current).toBeNull();
   });
 
   it('blocks node actions while a runner change is pending', async () => {
@@ -247,6 +264,7 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     expect(button('Drain runner')?.disabled).toBe(false);
     await act(async () => button('Drain runner')!.click());
     expect(container.textContent).toContain('Try later');
+    expect(screen.getByRole('alert').className).toContain('text-destructive');
     drained = true;
     await act(async () => pending.resolve(jsonResponse({ enabled: false })));
     expect(button('Draining…')).toBeUndefined();
@@ -287,6 +305,171 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     },
   });
 
+  it('shows unknown measurements for a mixed fleet without inventing zeros', async () => {
+    const legacy = fleetHost('legacy', 30_000);
+    const { resources } = legacy.fleet.report;
+    const current = fleetHost('new', 30_000);
+    current.fleet.report.resources.slotUsage.idle = 0;
+    current.fleet.report.resources.slotUsage.unknown = 1;
+    const nodes = [
+      current,
+      {
+        ...legacy,
+        fleet: {
+          ...legacy.fleet,
+          report: {
+            ...legacy.fleet.report,
+            resources: {
+              cpuCount: resources.cpuCount,
+              slots: resources.slots,
+              memoryBytes: resources.memoryBytes,
+              freeDiskBytes: 0,
+            },
+          },
+        },
+      },
+    ];
+    await renderCard(async () => jsonResponse({ nodes }), true);
+    expect(screen.getByText(/Current reports: 2\/2/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        /Busy: — · Idle: — · Failed: — · Unknown: 3 · Draining \(overlapping\): —/,
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getAllByText(
+        /CPU usage: — · RAM used: — · Available: — · Disk total: —/,
+      ),
+    ).toHaveLength(2);
+  });
+
+  async function renderTimed(
+    request: WorkerGatewayRequester,
+    fleetOnly = true,
+    pollingPaused = false,
+  ) {
+    vi.useFakeTimers();
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <RemoteComputeNodesCard
+            request={request}
+            fleetOnly={fleetOnly}
+            pollingPaused={pollingPaused}
+          />
+        </I18nProvider>,
+      );
+    });
+  }
+
+  it('expires legacy TTL on visibility change even with timers and polling paused', async () => {
+    const node = fleetHost('a', 1000);
+    const request = vi.fn(async () =>
+      jsonResponse({
+        nodes: [
+          {
+            ...node,
+            fleet: { ...node.fleet, remainingMs: undefined },
+          },
+        ],
+      }),
+    );
+    await renderTimed(request, true, true);
+    expect(screen.getAllByText(/CPU usage: 50%/)).toHaveLength(1);
+    expect(screen.getByText(/Idle slots may not be schedulable/)).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(29_999));
+    expect(button('Enable runner')?.disabled).toBe(false);
+    vi.setSystemTime(Date.now() + 1);
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Current reports: 0\/1/)).toBeTruthy();
+    expect(button('Enable runner')?.disabled).toBe(true);
+  });
+
+  it('applies slow execution policy to nodes and workspaces after a poll', async () => {
+    const policy = Promise.withResolvers<Response>();
+    let lists = 0;
+    await renderTimed(async (path) => {
+      if (path.endsWith('/status')) return policy.promise;
+      if (path.endsWith('/workspaces'))
+        return jsonResponse({ workspaces: [makePersonalWorkspace()] });
+      lists++;
+      return jsonResponse({
+        nodes: [makeWorkerNode({ capabilities: ['fg-shell/1'] })],
+      });
+    }, false);
+    await act(() => vi.advanceTimersByTimeAsync(11_000));
+    expect(lists).toBe(2);
+    await act(async () =>
+      policy.resolve(
+        jsonResponse({
+          workerGateway: { enabled: true, externalShellEnabled: false },
+        }),
+      ),
+    );
+    expect(screen.getAllByText('Files only')).toHaveLength(2);
+  });
+
+  it('recovers from a stalled background poll after reports expire', async () => {
+    let stalled: AbortSignal | null | undefined;
+    let calls = 0;
+    await renderTimed(async (_, init) => {
+      if (++calls === 2) {
+        stalled = init?.signal;
+        return new Promise(() => {});
+      }
+      return jsonResponse({ nodes: [fleetHost('a', 30_000)] });
+    });
+    await act(() => vi.advanceTimersByTimeAsync(40_000));
+    expect(stalled?.aborted).toBe(true);
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.getByText(/Current reports: 0\/1/)).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(calls).toBe(3);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText(/Current reports: 1\/1/)).toBeTruthy();
+  });
+
+  it.each(['Probe', 'Enable runner'])(
+    'bounds %s and pauses automatic requests while pending',
+    async (action) => {
+      let lists = 0;
+      let pending: AbortSignal | null | undefined;
+      await renderTimed(async (path, init) => {
+        if (init?.method === 'POST') {
+          pending = init.signal;
+          return new Promise(() => {});
+        }
+        if (!path.endsWith('/nodes')) return jsonResponse({ workspaces: [] });
+        lists++;
+        return jsonResponse({ nodes: [fleetHost('a', 30_000)] });
+      }, false);
+      await act(async () => button(action)!.click());
+      expect(button('Probe')?.disabled ?? button('Probing…')?.disabled).toBe(
+        true,
+      );
+      if (action === 'Probe')
+        expect(button('Enable runner')?.disabled).toBe(true);
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      expect(lists).toBe(1);
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(pending?.aborted).toBe(true);
+      expect(screen.getByRole('alert')).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(lists).toBe(2);
+      expect(button('Enable runner')?.disabled).toBe(false);
+    },
+  );
+
+  it('shows only one alert when the initial request and retry both fail', async () => {
+    await renderTimed(async () => jsonResponse({}, 503));
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+  });
+
   it('stops background polling when paused by its parent and resumes on request', async () => {
     const request = vi.fn(async () =>
       jsonResponse({ nodes: [fleetHost('a', 30_000)] }),
@@ -316,8 +499,9 @@ describe('RemoteComputeNodesCard runner hosts', () => {
           </I18nProvider>,
         );
       });
-      await act(() => vi.advanceTimersByTimeAsync(10_000));
       expect(request).toHaveBeenCalledTimes(2);
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(request).toHaveBeenCalledTimes(3);
     } finally {
       cleanup();
       hidden.mockRestore();
@@ -611,6 +795,7 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     const enableA = Promise.withResolvers<Response>();
     const enableB = Promise.withResolvers<Response>();
     const freshList = Promise.withResolvers<Response>();
+    let superseded: AbortSignal | null | undefined;
     let listCalls = 0;
     const host = (nodeId: string, cpuUsagePercent = 50) => {
       const node = fleetHost(nodeId, 30_000, false);
@@ -638,6 +823,7 @@ describe('RemoteComputeNodesCard runner hosts', () => {
           return jsonResponse({ nodes: [host('a'), host('b')] });
         }
         if (listCalls === 2) {
+          superseded = init?.signal;
           return new Promise<Response>((_, reject) => {
             const abort = () => reject(new Error('aborted'));
             if (init?.signal?.aborted) abort();
@@ -680,6 +866,7 @@ describe('RemoteComputeNodesCard runner hosts', () => {
       enableB.resolve(jsonResponse({ enabled: true }));
     });
     expect(listCalls).toBe(3);
+    expect(superseded?.aborted).toBe(true);
     await act(async () => {
       freshList.resolve(
         jsonResponse({

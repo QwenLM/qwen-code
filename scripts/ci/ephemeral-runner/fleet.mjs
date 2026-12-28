@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { mkdir, readFile, statfs } from 'node:fs/promises';
-import { availableParallelism, cpus, totalmem } from 'node:os';
+import os from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { createManager } from './manager.mjs';
@@ -91,11 +91,11 @@ export async function runFleet(
           statfs(stateDir),
           readFile('/proc/meminfo', 'utf8').catch(() => ''),
         ]);
-        const memoryBytes = totalmem();
+        const memoryBytes = os.totalmem();
         const available =
           Number(memory.match(/^MemAvailable:\s+(\d+) kB/m)?.[1]) * 1024;
         const diskBytes = blocks * bsize;
-        const processors = cpus();
+        const processors = os.cpus();
         const cpu = { count: processors.length, total: 0, idle: 0 };
         for (const { times } of processors) {
           cpu.total +=
@@ -135,7 +135,7 @@ export async function runFleet(
           signal: deadline,
           body: JSON.stringify({
             resources: {
-              cpuCount: availableParallelism(),
+              cpuCount: cpu.count || os.availableParallelism(),
               cpuUsagePercent,
               memoryBytes,
               ...(available <= memoryBytes && {
@@ -209,6 +209,15 @@ export async function runFleet(
   }
 }
 
+async function readConfig(path) {
+  const contents = await readFile(path, 'utf8');
+  try {
+    return JSON.parse(contents);
+  } catch {
+    throw new Error(`Invalid JSON in ${path}`);
+  }
+}
+
 if (
   process.argv[1] &&
   realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
@@ -225,16 +234,17 @@ if (
       process.exitCode = 1;
     } else {
       await runFleet(
-        JSON.parse(await readFile(process.argv[2], 'utf8')),
-        JSON.parse(await readFile(process.argv[3], 'utf8')),
+        await readConfig(process.argv[2]),
+        await readConfig(process.argv[3]),
         shutdown.signal,
       );
     }
-  } catch {
+  } catch (error) {
     console.error(
       shutdown.signal.aborted
-        ? 'fleet: shutdown cleanup failed; check remaining runner resources'
-        : 'fleet: startup failed; check manager and paired worker configuration',
+        ? 'fleet: shutdown cleanup failed:'
+        : 'fleet: startup failed:',
+      error.message,
     );
     process.exitCode = 1;
   }

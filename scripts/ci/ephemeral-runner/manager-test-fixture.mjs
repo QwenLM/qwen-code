@@ -28,6 +28,8 @@ export async function managerFixture(t) {
   const networks = new Map();
   let runner;
   let counter = 0;
+  let networkId = 0;
+  let containerId = 0;
   let foreignCounter = 0;
   let failRemove = false;
   let failNetworkRemove = false;
@@ -135,7 +137,7 @@ export async function managerFixture(t) {
     }
     if (args[0] === 'network' && args[1] === 'create') {
       if (failNetworkCreate) throw new Error('network creation failed');
-      const id = `network-${counter}`;
+      const id = `network-${++networkId}`;
       networks.set(id, { labels: labelsFromArgs(args) });
       return id;
     }
@@ -152,9 +154,10 @@ export async function managerFixture(t) {
     }
     if (args[0] === 'info') return `${dir}\n`;
     if (args[0] === 'create') {
+      containerId++;
       const id = options.env?.DOCKER_HOST?.startsWith('ssh://')
-        ? counter.toString(16).padStart(64, '0')
-        : `container-${counter}`;
+        ? containerId.toString(16).padStart(64, '0')
+        : `container-${containerId}`;
       containers.set(id, { labels: labelsFromArgs(args) });
       return id;
     }

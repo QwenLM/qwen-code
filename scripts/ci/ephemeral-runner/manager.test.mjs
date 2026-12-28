@@ -2375,38 +2375,44 @@ test('drain retires the registration before removing the container', async (t) =
   );
 });
 
-test('a rate-limited retirement backs off instead of polling every five seconds', async (t) => {
-  const { f, clock } = await drainHarness(t);
-  f.config.drainTimeoutSeconds = 600;
-  f.setRejectFirstDelete(429);
-  const deleteTimes = [];
-  let manager;
-  const command = (program, args, options) => {
-    if (program === 'docker' && args[0] === 'start') manager.stop();
-    if (program === 'docker' && args[0] === 'wait')
-      return new Promise(() => {});
-    if (program === 'docker' && args[0] === 'top') return '';
-    if (program === 'gh' && args.includes('DELETE'))
-      deleteTimes.push(clock.now);
-    return f.command(program, args, options);
-  };
-  manager = createManager(f.config, {
-    command,
-    sleep: async (ms) => {
-      clock.now += ms;
-    },
+for (const [status, retry, expectedGap] of [
+  [403, undefined, 10_000],
+  [429, 60, 65_000],
+  [429, undefined, 20_000],
+])
+  test(`retirement retry after HTTP ${status}, Retry-After ${retry}`, async (t) => {
+    const { f, clock } = await drainHarness(t);
+    f.config.drainTimeoutSeconds = 600;
+    t.mock.method(Math, 'random', () => 0);
+    const deleteTimes = [];
+    let manager;
+    const command = (program, args, options) => {
+      if (program === 'docker' && args[0] === 'start') manager.stop();
+      if (program === 'docker' && args[0] === 'wait')
+        return new Promise(() => {});
+      if (program === 'docker' && args[0] === 'top') return '';
+      if (program === 'gh' && args.includes('DELETE')) {
+        deleteTimes.push(clock.now);
+        if (deleteTimes.length === 1)
+          throw Object.assign(new Error('refused'), { status, retry });
+      }
+      return f.command(program, args, options);
+    };
+    manager = createManager(f.config, {
+      command,
+      sleep: async (ms) => {
+        clock.now += ms;
+      },
+    });
+    await manager.start();
+    assert.equal(
+      deleteTimes.length,
+      2,
+      'the gate is retried after the refusal',
+    );
+    // Add a second idle observation five seconds after the next allowed poll.
+    assert.equal(deleteTimes[1] - deleteTimes[0], expectedGap);
   });
-  await manager.start();
-  assert.equal(deleteTimes.length, 2, 'the gate is retried after the refusal');
-  // The 429 pushes the next drain decision onto the rate-limit ladder
-  // (15-30 s), plus the fresh two-poll idle window, so it cannot come back at
-  // the five-second poll cadence.
-  const gap = deleteTimes[1] - deleteTimes[0];
-  assert.ok(
-    gap >= 20_000,
-    `a rate-limited retirement must back off, but retried after ${gap}ms`,
-  );
-});
 
 test('drain lets an assigned job exit before stopping the runner', async (t) => {
   const { f, clock } = await drainHarness(t);

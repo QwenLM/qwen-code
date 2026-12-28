@@ -445,17 +445,24 @@ function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
     !runner.labels.every((label) => typeof label === 'string') ||
     !['running', 'draining', 'stopped'].includes(runner.state) ||
     !resources ||
-    !Number.isFinite(resources.cpuCount) ||
-    !Number.isFinite(resources.memoryBytes) ||
-    !Number.isFinite(resources.freeDiskBytes) ||
-    !Number.isFinite(resources.slots)
+    !Number.isSafeInteger(resources.cpuCount) ||
+    resources.cpuCount < 1 ||
+    !Number.isSafeInteger(resources.memoryBytes) ||
+    resources.memoryBytes < 1 ||
+    !Number.isSafeInteger(resources.freeDiskBytes) ||
+    resources.freeDiskBytes < 0 ||
+    !Number.isSafeInteger(resources.slots) ||
+    resources.slots < 1 ||
+    resources.slots > 64
   ) {
     return fleet.enabled ? { enabled: true } : undefined;
   }
   const { remainingMs } = fleet;
   if (
     remainingMs !== undefined &&
-    (!Number.isFinite(remainingMs) || remainingMs <= 0 || remainingMs > 30_000)
+    (!Number.isSafeInteger(remainingMs) ||
+      remainingMs <= 0 ||
+      remainingMs > 30_000)
   )
     return { enabled: fleet.enabled };
   const {

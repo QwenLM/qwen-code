@@ -472,6 +472,28 @@ describe('ManagedLocalOpsCard', () => {
     ).toBeNull();
   });
 
+  it('keeps a standalone runner reachable if ops status is unsupported', async () => {
+    const request = vi.fn(async (path: string) =>
+      path === '/v1/personal-workers/nodes'
+        ? Response.json({ nodes: [{ nodeId: 'ci', fleet: { enabled: true } }] })
+        : new Response(null, { status: 404 }),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} standalone />
+        </I18nProvider>,
+      );
+    });
+    expect(request.mock.calls.map(([path]) => path)).toContain(
+      '/managed/local/ops/status',
+    );
+    expect(
+      container.querySelector('[data-managed-local-ops="true"]'),
+    ).toBeNull();
+    expect(container.textContent).toContain('Drain runner');
+  });
+
   it('renders localized Simplified Chinese copy cleanly', async () => {
     const request = vi.fn(
       async () =>
@@ -841,17 +863,17 @@ describe('ManagedLocalOpsCard', () => {
         pauseBtn.click();
       });
       expect(fetchCalls).toBe(4);
-      expect(nodeReads).toBe(2);
+      expect(nodeReads).toBe(3);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
       expect(fetchCalls).toBe(5);
-      expect(nodeReads).toBe(2);
+      expect(nodeReads).toBe(3);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
       expect(fetchCalls).toBe(6);
-      expect(nodeReads).toBe(3);
+      expect(nodeReads).toBe(4);
     } finally {
       if (originalHidden) {
         Object.defineProperty(document, 'hidden', originalHidden);

@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import measurements from '../../../../../../scripts/tests/fixtures/runner-resources.json' with { type: 'json' };
 import {
   COMPUTE_NODES_MESSAGES_EN,
   COMPUTE_NODES_MESSAGES_ZH,
@@ -368,6 +369,50 @@ describe('worker-gateway-client', () => {
       'POST /v1/personal-workers/placement:preview',
       'DELETE /v1/personal-workers/nodes/node%2F1',
     ]);
+  });
+
+  it('discards invalid capacity and TTL but strips only the invalid measurements', async () => {
+    const read = async (resources: object, remainingMs = 30_000) => {
+      const fleet = {
+        enabled: true,
+        revision: 'r1',
+        remainingMs,
+        report: {
+          runner: {
+            repo: 'org/repo',
+            poolId: 'ci',
+            labels: ['x64'],
+            state: 'draining',
+          },
+          resources,
+        },
+      };
+      const client = createWorkerGatewayClient({
+        request: async () => jsonResponse({ nodes: [{ nodeId: 'ci', fleet }] }),
+      });
+      return (await client.listNodes()).nodes[0].fleet;
+    };
+    const { valid } = measurements;
+    expect((await read(valid))?.report?.resources).toEqual(valid);
+    for (const ttl of [0, 0.5, 30_001, NaN]) {
+      expect(await read(valid, ttl)).toEqual({ enabled: true });
+    }
+    for (const invalid of measurements.invalidCapacity) {
+      expect(await read({ ...valid, ...invalid })).toEqual({ enabled: true });
+    }
+    for (const invalid of measurements.invalidMeasurements) {
+      const expected: Record<string, unknown> = { ...valid };
+      for (const key of Object.keys(invalid)) {
+        delete expected[key];
+        if (key.endsWith('MemoryBytes')) {
+          delete expected['availableMemoryBytes'];
+          delete expected['usedMemoryBytes'];
+        }
+      }
+      const fleet = await read({ ...valid, ...invalid });
+      expect(fleet?.report?.resources).toEqual(expected);
+      expect(fleet?.enabled).toBe(true);
+    }
   });
 
   it('keeps drain available but discards reports missing runner labels', async () => {

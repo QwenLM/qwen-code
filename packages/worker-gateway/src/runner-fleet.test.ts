@@ -8,6 +8,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import measurements from "@qwen-code/qwen-code/scripts/tests/fixtures/runner-resources.json" with { type: 'json' };
 import { createWorkerGateway } from './gateway-server.js';
 import { actorHeaders, postJson } from './test-helpers.js';
 
@@ -67,10 +68,24 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       (await postJson(gateway.publicUrl + '/v1/worker/v1/runner-report', body))
         .status,
     ).toBe(401);
-    expect(
-      (await a.report({ ...body, resources: { ...body.resources, slots: 65 } }))
-        .status,
-    ).toBe(400);
+    const malformed = await fetch(
+      gateway.publicUrl + '/v1/worker/v1/runner-report',
+      {
+        method: 'POST',
+        body: '{',
+      },
+    );
+    expect(malformed.status).toBe(401);
+    for (const invalid of measurements.invalidCapacity) {
+      expect(
+        (
+          await a.report({
+            ...body,
+            resources: { ...body.resources, ...invalid },
+          })
+        ).status,
+      ).toBe(400);
+    }
     const labels = Array.from({ length: 100 }, (_, i) => `label-${i}`);
     const reportRunner = (runner: Record<string, unknown>) =>
       a.report({ ...body, runner: { ...body.runner, ...runner } });
@@ -88,24 +103,23 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect((await reportRunner({ labels })).status).toBe(200);
     expect((await a.report(body)).json).toEqual({ enabled: false });
     const node = await a.read();
-    const resources = {
-      ...body.resources,
-      cpuUsagePercent: 42.5,
-      usedMemoryBytes: 8192,
-      availableMemoryBytes: 0,
-      diskBytes: 2048,
-      slotUsage: { busy: 1, idle: 0, failed: 0, unknown: 1, draining: 2 },
-    };
+    const resources = measurements.valid;
     const sample = { resources, runner: { ...body.runner, state: 'draining' } };
-    for (const invalid of [
-      { cpuUsagePercent: 101 },
-      { diskBytes: 100 },
-      { availableMemoryBytes: 2 },
-      { usedMemoryBytes: -1 },
-      { slotUsage: null },
-      { slotUsage: { ...resources.slotUsage, idle: 1 } },
-      { slotUsage: { ...resources.slotUsage, draining: 0 } },
-    ]) {
+    for (const state of ['running', 'stopped']) {
+      const draining = state === 'running' ? 2 : 0;
+      expect(
+        (
+          await a.report({
+            runner: { ...body.runner, state },
+            resources: {
+              ...resources,
+              slotUsage: { ...resources.slotUsage, draining },
+            },
+          })
+        ).status,
+      ).toBe(400);
+    }
+    for (const invalid of measurements.invalidMeasurements) {
       expect(
         (await a.report({ ...sample, resources: { ...resources, ...invalid } }))
           .status,

@@ -403,6 +403,15 @@ set -a; . /etc/qwen-ephemeral-runner/credentials.env; set +a
 node scripts/ci/ephemeral-runner/fleet.mjs /etc/qwen-ephemeral-runner/config.json "$HOME/.qwen/personal-worker.json"
 ```
 
+This foreground command does not survive a logout or reboot. For continuous
+operation, copy the supplied unit to `qwen-runner-fleet.service`, install
+both scripts in its working directory and replace its `ExecStart` with
+`/usr/bin/env node /opt/qwen-ephemeral-runner/fleet.mjs /etc/qwen-ephemeral-runner/config.json /absolute/path/to/personal-worker.json`.
+Use the paired account and its actual paths. Keep `KillMode=mixed` and set
+`TimeoutStopSec` above `drainTimeoutSeconds + shutdownGraceSeconds` with
+time for final cleanup. Run `systemctl daemon-reload` and enable only the
+fleet unit with `systemctl enable --now qwen-runner-fleet.service`.
+
 At startup and after shutdown of a manager, fleet takes the manager lock
 and reconciles only slots with local state files, containers or networks.
 This runs even when disabled, without provisioning runners. Failed cleanup

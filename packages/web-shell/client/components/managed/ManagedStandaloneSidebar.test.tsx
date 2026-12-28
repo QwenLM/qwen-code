@@ -947,7 +947,9 @@ it('suppresses multi-tenant Service Status launcher when ManagedLocalOpsContext 
       .click(),
   );
   expect(nodeReads).toBe(3);
+  expect(dialog?.textContent).toContain('GitHub Actions');
   expect(dialog?.textContent).toContain('Drain runner');
+  expect(dialog?.querySelector('[data-remote-compute-nodes]')).toBeNull();
   expect(
     dialog?.querySelector('[data-testid="worker-toggle-drain"]'),
   ).toBeNull();

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import os, { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runFleet } from './fleet.mjs';
@@ -252,6 +253,32 @@ test('recovery cleans every old slot after shrinking without replenishing', asyn
   assert.ok(!files.some((s) => s.startsWith('slot-')));
 });
 
+test('weights CPU by sampled processors and resets the baseline on hotplug', async (t) => {
+  const cpu = (user, idle) => ({
+    times: { user, idle, nice: 0, sys: 0, irq: 0 },
+  });
+  const samples = [
+    [cpu(100, 0), cpu(100, 0)],
+    [cpu(125, 75), cpu(150, 50)],
+    [cpu(200, 100)],
+  ];
+  t.mock.method(os, 'cpus', () => samples.shift());
+  t.mock.method(os, 'availableParallelism', () => 1);
+  const f = fixture();
+  await f.run([false, false, false]);
+  assert.deepEqual(
+    f.requests.map(({ body }) => {
+      const { cpuCount, cpuUsagePercent } = JSON.parse(body).resources;
+      return [cpuCount, cpuUsagePercent];
+    }),
+    [
+      [2, undefined],
+      [2, 37.5],
+      [1, undefined],
+    ],
+  );
+});
+
 test('reports only local capacity and selectors; no overlapping restart during drain', async () => {
   const f = fixture();
   await f.run([
@@ -320,12 +347,6 @@ test('reports only local capacity and selectors; no overlapping restart during d
 for (const [reason, reply] of [
   ['rejection', () => Response.json({ enabled: true }, { status: 403 })],
   ['malformed response', 'true'],
-  [
-    'timeout',
-    () => {
-      throw new DOMException('timeout', 'TimeoutError');
-    },
-  ],
 ]) {
   test(`${reason} drains before retry; shutdown waits for cleanup`, async () => {
     const f = fixture();
@@ -336,6 +357,38 @@ for (const [reason, reply] of [
     assert.deepEqual(f.events, ['start', 'stop']);
   });
 }
+
+test('the report deadline interrupts a hung renewal and drains', async (t) => {
+  const f = fixture();
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', (ms) => {
+    assert.equal(ms, 5000);
+    return f.requests.length === 1
+      ? deadline.signal
+      : new AbortController().signal;
+  });
+  const stalled = Promise.withResolvers();
+  const done = f.run(
+    [
+      true,
+      () =>
+        new Promise((_, reject) => {
+          const { signal } = f.requests[1];
+          signal.addEventListener('abort', () => reject(signal.reason));
+          stalled.resolve();
+        }),
+      false,
+    ],
+    async () => {
+      if (f.requests.length === 3) f.managers[0]();
+    },
+  );
+  await stalled.promise;
+  deadline.abort();
+  await done;
+  assert.deepEqual(f.events, ['start', 'stop']);
+  assert.equal(JSON.parse(f.requests[2].body).runner.state, 'draining');
+});
 
 test('a successful report renews the lease but a stalled one cannot extend it', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -362,6 +415,17 @@ test('a successful report renews the lease but a stalled one cannot extend it', 
   pending.resolve(Response.json({ enabled: true }));
   await done;
   assert.deepEqual(f.events, ['start', 'stop']);
+});
+
+test('shutdown while stopped discards a late grant without starting a manager', async () => {
+  const f = fixture();
+  await f.run([
+    () => {
+      f.shutdown.abort();
+      return Response.json({ enabled: true });
+    },
+  ]);
+  assert.deepEqual(f.events, []);
 });
 
 test('signal interrupts a report and discards a late grant', async () => {
@@ -499,6 +563,20 @@ test(
     assert.deepEqual(f.runnerList(), []);
   },
 );
+
+test('startup identifies malformed config without printing its contents', async (t) => {
+  const f = await managerFixture(t);
+  const file = join(f.config.stateDir, 'worker.json');
+  await writeFile(file, '{"deviceToken": "secret-token",}');
+  const result = spawnSync(process.execPath, ['fleet.mjs', file, file], {
+    cwd: import.meta.dirname,
+    env: { GH_TOKEN: 'fixture' },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Invalid JSON in .*worker.json/);
+  assert.doesNotMatch(result.stderr, /secret-token|deviceToken/);
+});
 
 test('fleet refuses remote Docker before recovery', async () => {
   await assert.rejects(
