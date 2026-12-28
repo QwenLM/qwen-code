@@ -1121,6 +1121,70 @@ describe('captureSessionApprovalModeGuard with allowIdleEviction', () => {
     }
   });
 
+  it('invalidates prior guards immediately when resume specifies an approvalMode override', async () => {
+    const modeSwitchGate = deferred<void>();
+    const modeSwitchEntered = deferred<void>();
+    const bridge = makeBridge({
+      maxDetachedRetainedSessions: 0,
+      sessionPromptSettledCloseGraceMs: 0,
+      channelFactory: async () =>
+        makeChannel({
+          initializeImpl: () => ({
+            protocolVersion: 1,
+            agentCapabilities: { loadSession: true },
+          }),
+          newSessionImpl: () => ({
+            sessionId: 'resume-mode-override',
+            modes: makeModes(ApprovalMode.YOLO),
+          }),
+          resumeSessionImpl: () => ({
+            modes: makeModes(ApprovalMode.YOLO),
+          }),
+          extMethodImpl: async (method) => {
+            if (method === SERVE_CONTROL_EXT_METHODS.sessionApprovalMode) {
+              modeSwitchEntered.resolve();
+              await modeSwitchGate.promise;
+              return { previous: 'yolo', current: 'default' };
+            }
+            return { closed: true };
+          },
+        }).channel,
+    });
+    try {
+      const caller = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const guard = bridge.captureSessionApprovalModeGuard(caller.sessionId, {
+        allowIdleEviction: true,
+      });
+      await bridge.detachClient(caller.sessionId, caller.clientId);
+      expect(bridge.sessionCount).toBe(0);
+      expect(guard).not.toThrow();
+
+      const resuming = bridge.resumeSession({
+        sessionId: caller.sessionId,
+        workspaceCwd: WS_A,
+        approvalMode: ApprovalMode.DEFAULT,
+      });
+      // Probe at the earliest instant the restored entry re-enters byId.
+      let sawEntryBeforeSwitch = false;
+      for (let i = 0; i < 50; i++) {
+        await Promise.resolve();
+        if (bridge.sessionCount === 1) {
+          sawEntryBeforeSwitch = true;
+          expect(guard).toThrow(MODE_CHANGED);
+          break;
+        }
+      }
+      expect(sawEntryBeforeSwitch).toBe(true);
+      modeSwitchGate.resolve();
+      await resuming;
+      await modeSwitchEntered.promise;
+      expect(guard).toThrow(MODE_CHANGED);
+    } finally {
+      modeSwitchGate.resolve();
+      await bridge.shutdown();
+    }
+  });
+
   it('requires the original live entry on the first observed check after reload', async () => {
     const bridge = makeBridge({
       maxDetachedRetainedSessions: 0,
@@ -1208,6 +1272,12 @@ describe('captureSessionApprovalModeGuard with allowIdleEviction', () => {
         ]);
         vi.useRealTimers();
         expect(guard).toThrow(MODE_CHANGED);
+        const fresh = () =>
+          bridge.captureSessionApprovalModeGuard(sessionId, {
+            allowIdleEviction: true,
+          });
+        if (failureMode === 'reject') expect(fresh).not.toThrow();
+        else expect(fresh).toThrow(MODE_CHANGED);
       } finally {
         vi.useRealTimers();
         await bridge.shutdown();

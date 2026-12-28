@@ -2282,9 +2282,11 @@ export type WorkspaceCommandResult<M extends string> =
     : unknown;
 
 /**
- * Delegation approval guard. Pass `observed` exactly once to validate the first
- * context read; later dispatch-time calls omit `observed` and skip the
- * live-entry and publish-generation checks.
+ * Delegation approval guard. `allowIdleEviction` guards accept `observed` to
+ * validate the first context read exactly once (a second `observed` call
+ * throws) and skip entry/generation checks when `observed` is omitted. Default
+ * guards ignore `observed` and always require the same live entry and unchanged
+ * publication and reload generations.
  */
 export type SessionApprovalModeGuard = (observed?: {
   mode: ApprovalMode;

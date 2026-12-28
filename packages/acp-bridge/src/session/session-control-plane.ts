@@ -9986,6 +9986,8 @@ export function createSessionControlPlane(
         entry.restoreHistoryAnchorRecordId = replayAnchorRecordId;
       }
       seedSnapshotCaches(entry, publicState);
+      if (req.approvalMode && req.approvalMode !== entry.currentApprovalMode)
+        approvalModeGuards.recordAbortedRoundtrip(entry.sessionId);
       const deferArtifactWorkspace = isReservedStandaloneSessionSourceType(
         entry.sourceType,
       );
