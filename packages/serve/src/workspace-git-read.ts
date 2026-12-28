@@ -183,6 +183,8 @@ export function execGit(
         return;
       }
       // A descendant can hold stdout open even after Git has exited.
+      // Keep group kill after leader exit for surviving descendants; pgid reuse
+      // is only possible once the group is empty, before close fires.
       if (detached && child.pid) {
         try {
           process.kill(-child.pid, 'SIGKILL');

@@ -13,7 +13,14 @@ import {
   writeFileSync,
   promises as fs,
 } from 'node:fs';
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdtemp,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -214,6 +221,63 @@ describe.skipIf(process.platform === 'win32')(
       await rm(attrs);
       await writeFile(info, '*.txt text eol=crlf\n');
       expect((await changes()).files).toEqual([]);
+
+      const settled = await changes();
+      await writeFile(info, '*.txt text\n');
+      const infoOnly = await changes();
+      expect(infoOnly.files).toEqual([]);
+      expect(infoOnly.snapshot).not.toBe(settled.snapshot);
+      await expect(patch(settled.snapshot)).rejects.toBeInstanceOf(
+        StaleSnapshot,
+      );
+    });
+
+    it('refuses attribute files under symlinked ancestors and symlinked info directories', async () => {
+      const { root, baseCommit } = (() => {
+        const repo = path.join(temp, 'p1-repo');
+        const g = (...a: string[]) =>
+          execFileSync('git', a, { cwd: repo, encoding: 'utf8' }).trim();
+        mkdirSync(path.join(repo, 'sub'), { recursive: true });
+        execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+        writeFileSync(path.join(repo, '.gitignore'), 'sub\n');
+        writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+        writeFileSync(path.join(repo, 'sub', 'x'), 'x base\n');
+        g('add', '.gitignore', 'a.txt');
+        g('add', '-f', 'sub/x');
+        g('-c', 'user.name=t', '-c', 'user.email=t@e', 'commit', '-qm', 'base');
+        return { root: repo, baseCommit: g('rev-parse', 'HEAD') };
+      })();
+      const wt = path.join(temp, 'p1-wt');
+      execFileSync('git', ['worktree', 'add', '-q', '--detach', wt], {
+        cwd: root,
+      });
+      const ext = path.join(temp, 'external');
+      mkdirSync(ext);
+      await writeFile(path.join(ext, '.gitattributes'), 'x binary\n');
+      await rm(path.join(wt, 'sub', 'x'));
+      execFileSync('git', ['rm', '--cached', 'sub/x'], { cwd: wt });
+      await rm(path.join(wt, 'sub'), { recursive: true });
+      await writeFile(path.join(wt, '.gitignore'), 'sub\n');
+      await symlink(ext, path.join(wt, 'sub'));
+      const ctx = {
+        root: wt,
+        baseCommit,
+        scopeVersion: 'a'.repeat(64),
+        signal: new AbortController().signal,
+      };
+      await expect(run(ctx, { operation: 'changes' })).rejects.toMatchObject({
+        status: 409,
+      });
+
+      const infoTarget = path.join(temp, 'external-info');
+      mkdirSync(infoTarget);
+      await writeFile(path.join(infoTarget, 'attributes'), '*.txt -diff\n');
+      const gitInfo = path.join(root, '.git', 'info');
+      await rename(gitInfo, path.join(root, '.git', 'info-backup'));
+      await symlink(infoTarget, gitInfo);
+      await expect(run(ctx, { operation: 'changes' })).rejects.toMatchObject({
+        status: 409,
+      });
     });
 
     it('uses SHA-256 for clean, edited and deletion-only worktrees', async () => {

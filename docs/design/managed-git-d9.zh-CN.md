@@ -10,7 +10,7 @@ changes 引擎尚无 bootstrap 入口。仅在 Worker 帮助中增加 `workspace
 
 `managed-runtime-bootstrap.ts` 仅在不带 SSH 身份或标记的 `local-files` 独占 probe 中接受 `inspect`。未知顶层或 `localRootIdentity` 字段以及格式错误的 `sessionFileScope` 返回 `invalid_request`；运行期身份不符和缺失绑定返回 `workspace_git_scope_invalid`。`managed-workspace-git.ts` 要求 protocolVersion 为 1，`baseCommit` 为非全零的 40/64 位小写十六进制，`scopeVersion` 为 64 位小写十六进制。仅 `patch` 要求且接受 64 位小写十六进制 `snapshot`。
 
-inspect 在引擎执行前和执行成功后复核目录锚点（dev、inode、birthtime）和私有检出元数据（`HEAD`、index、config、指针），共享 22 秒截止时间。不哈希共享 `objects`、`refs` 和兄弟工作树的时间戳，因为 Git 读取自身就会刷新对象 mtime；内容与 HEAD 一致性由引擎前后的快照比对约束。`target.verify()` 只在引擎成功时执行，事后复核错误不会覆盖原始失败。
+inspect 在引擎执行前和执行成功后复核目录锚点（dev、inode、birthtime）和私有检出元数据（`HEAD`、index、config、指针），共享 22 秒截止时间。不哈希共享 `objects`、`refs` 和兄弟工作树的时间戳，因为 Git 读取自身就会刷新对象 mtime；内容与 HEAD 一致性由引擎前后的快照比对约束。`target.verify()` 只在引擎成功时执行，事后复核错误不会覆盖原始失败。非 mtime 目录锚点的威胁模型残余风险：若本地行为者能把共享祖先目录改名移走并放回替换目录，且替换同时跨越两次引擎采集与事后复核窗口，结果可能描述替换后的树；刻意省略共享祖先目录 mtime 是为了避免正常会话文件写入导致有效读取误失败，当前 Session 绑定新鲜度仍由调用方契约保证。属性文件仅在完整 realpath 等于其在 worktree 下的路径（父目录无符号链接）时读取；公共 git 目录下的 `info` 与 `info/attributes` 也必须是真实非链接项，并计入采集字节预算。
 
 ## 快照与进程边界
 

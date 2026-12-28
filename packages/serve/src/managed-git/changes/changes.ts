@@ -247,6 +247,13 @@ async function inspect(
         error.cause === 'output_limit'
       )
         throw new PatchTooLarge();
+      if (
+        error instanceof Error &&
+        typeof error.cause === 'string' &&
+        'code' in error &&
+        error.code === 'workspace_git_unavailable'
+      )
+        error.message = `git ${args[0]} failed (${error.cause})`;
       throw error;
     }
   }
@@ -294,7 +301,15 @@ async function inspect(
       root,
       Math.min(Date.now() + 10000, deadline ?? Number.POSITIVE_INFINITY),
       signal,
-    );
+    ).catch((error: unknown) => {
+      if (
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 'workspace_git_unavailable'
+      )
+        error.message = `git preflight failed (${String(error.cause ?? 'config')})`;
+      throw error;
+    });
     signal.throwIfAborted();
     const sourceIndex = join(temp, `source-index-${captureSeq}`);
     await copyIndex(checkedDir, sourceIndex, signal);
@@ -499,13 +514,20 @@ async function inspect(
       const rel = dirRel ? `${dirRel}/.gitattributes` : '.gitattributes';
       if (!visible(rel) || materialize.has(rel)) continue;
       safe(rel);
-      const st = await statIfPresent(join(root, rel));
+      const attrPath = join(root, rel);
+      const st = await statIfPresent(attrPath);
       if (!st) continue;
-      if (!st.isFile() || st.nlink !== 1) unavailable();
       remaining -= st.size;
-      if (remaining < 0) unavailable();
+      if (
+        !st.isFile() ||
+        st.nlink !== 1 ||
+        remaining < 0 ||
+        (await realpath(attrPath)).normalize('NFC') !==
+          attrPath.normalize('NFC')
+      )
+        unavailable();
       materialize.set(rel, {
-        bytes: await readVerified(join(root, rel), st),
+        bytes: await readVerified(attrPath, st),
         mode: st.mode & 0o100 ? '100755' : '100644',
       });
     }
@@ -522,14 +544,21 @@ async function inspect(
       });
     }
 
-    const infoAttrPath = join(commonDir, 'info', 'attributes');
+    const infoDir = join(commonDir, 'info');
+    const infoAttrPath = join(infoDir, 'attributes');
     const infoAttrStat = await statIfPresent(infoAttrPath);
     let infoAttrBytes: Buffer | undefined;
     if (infoAttrStat) {
+      const infoDirStat = await statIfPresent(infoDir);
+      remaining -= infoAttrStat.size;
       if (
+        !infoDirStat?.isDirectory() ||
+        (await realpath(infoDir)) !== infoDir ||
         !infoAttrStat.isFile() ||
         infoAttrStat.nlink !== 1 ||
-        infoAttrStat.size > limit
+        remaining < 0 ||
+        (await realpath(infoAttrPath)).normalize('NFC') !==
+          infoAttrPath.normalize('NFC')
       )
         unavailable();
       infoAttrBytes = await readVerified(infoAttrPath, infoAttrStat);
