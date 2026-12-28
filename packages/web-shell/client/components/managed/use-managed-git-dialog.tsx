@@ -378,7 +378,7 @@ export function useManagedGitDialog({
           (row) =>
             row.state === 'active' &&
             row.workspaceId === target.workspaceId &&
-            (row.defaultCwdRelative ?? '.') === target.cwdRelative,
+            sameRelativeCwd(row.defaultCwdRelative ?? '.', target.cwdRelative),
         )?.gitOperations
       : worktree?.gitOperations;
   const dialog =

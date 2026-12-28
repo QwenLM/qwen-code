@@ -279,7 +279,6 @@ describe('Managed workspace Git', () => {
         .find((b) => b.textContent === 'Refresh')
         ?.click();
     });
-    await click('Stage and commit').catch(() => {});
     await vi.waitFor(() => expect(statusCalls).toBeGreaterThanOrEqual(2));
     expect(button('Stage and commit')).toBeDefined();
     const before = statusCalls;
@@ -436,6 +435,55 @@ describe('Managed workspace Git', () => {
     expect(button('Retry request').closest('[hidden]')).toBeNull();
   });
 
+  it('restores focus to the diff tab when a hidden write panel drops focus to body', async () => {
+    fetch.mockImplementation(async (_, init) => {
+      const operation = JSON.parse(String(init?.body)).operation;
+      if (operation === 'status') return response({ operation, data: status });
+      if (operation === 'diff') return response({ operation, data: diff });
+      return Response.json({
+        operation,
+        data: {
+          v: 1,
+          head: 'a'.repeat(40),
+          target: 't',
+          previewId: 'p',
+          files: [{ path: 'a', version: 'v', staged: false, unstaged: true }],
+          stagedPatch: '',
+        },
+      });
+    });
+    await render(workspace, ['preview', 'stage']);
+    await click('Stage and commit');
+    await vi.waitFor(() =>
+      expect(
+        portal.querySelector('button[aria-label="Stage a"]'),
+      ).not.toBeNull(),
+    );
+    await act(async () =>
+      portal
+        .querySelector<HTMLButtonElement>('button[aria-label="Stage a"]')!
+        .focus(),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedWorkspaceGitDialog
+              client={client}
+              locator={workspace}
+              gitOperations={['preview']}
+              onClose={onClose}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+      document.activeElement?.blur();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await vi.waitFor(() =>
+      expect(document.activeElement?.textContent).toBe('Changes'),
+    );
+  });
   it('revokes only the refs panel on refs 403 and preserves an index retry', async () => {
     fetch.mockImplementation(async (_, init) => {
       const operation = JSON.parse(String(init?.body)).operation;

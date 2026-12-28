@@ -198,7 +198,10 @@ it('routes explicit controls only to the ready session and withdraws them on den
       }),
     );
   await click('Stage and commit');
-  expect(JSON.parse(String(fetch.mock.calls[3][1]?.body))).toEqual({
+  const previewCalls = fetch.mock.calls
+    .map(([, init]) => JSON.parse(String(init?.body)))
+    .filter((body) => body.operation === 'preview');
+  expect(previewCalls.at(-1)).toEqual({
     operation: 'preview',
     sessionId: 's1',
   });

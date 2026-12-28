@@ -266,7 +266,7 @@ function Repository({
     host.addEventListener('focusin', record, true);
     return () => host.removeEventListener('focusin', record, true);
   }, [snapshot]);
-  useLayoutEffect(() => {
+  useEffect(() => {
     const dropped =
       (prevTabs.current.inspectAvailable && !inspectAvailable) ||
       (prevTabs.current.canIndex && !canIndex) ||
@@ -289,7 +289,11 @@ function Repository({
         root instanceof Document || root instanceof ShadowRoot
           ? root.activeElement
           : null;
-      if (active === dialog || (active !== null && dialog.contains(active)))
+      if (
+        isFocusUnclaimed(root) ||
+        active === dialog ||
+        (active !== null && dialog.contains(active))
+      )
         button.focus();
     });
   }, [inspectAvailable, canIndex, canRefs]);

@@ -253,11 +253,21 @@ function Panel({
           </AlertDialogTrigger>
         )}
         <AlertDialogContent
+          className="z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+2)]"
+          overlayProps={{
+            className:
+              'z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+1)]',
+          }}
           onCloseAutoFocus={(event) => {
             if (!currentOperations.current.includes(change.operation)) {
               event.preventDefault();
               const button = refresh.current;
-              if (button && isFocusUnclaimed(button.getRootNode()))
+              if (
+                button &&
+                button.isConnected &&
+                !button.closest('[hidden]') &&
+                isFocusUnclaimed(button.getRootNode())
+              )
                 button.focus();
             }
             if (confirmed.current) {
@@ -265,7 +275,12 @@ function Panel({
               if (currentOperations.current.includes(change.operation)) {
                 event.preventDefault();
                 const button = refresh.current;
-                if (button && isFocusUnclaimed(button.getRootNode()))
+                if (
+                  button &&
+                  button.isConnected &&
+                  !button.closest('[hidden]') &&
+                  isFocusUnclaimed(button.getRootNode())
+                )
                   button.focus();
               }
             }
