@@ -901,6 +901,8 @@ interface WebShellSidebarProps {
    * registration is unavailable; locked workspaces hide the action separately.
    */
   onOpenAddWorkspace?: () => void;
+  /** Opens the Managed Agent new-workspace dialog. */
+  onOpenNewWorkspace?: () => void;
   workspaces?: DaemonWorkspaceCapability[];
   lockedWorkspaceCwd?: string;
   lockedWorkspace?: WebShellSidebarLockedWorkspace;
@@ -1135,6 +1137,7 @@ export function WebShellSidebar({
   onOpenGitWorktrees,
   onOpenPrConsole,
   onOpenAddWorkspace,
+  onOpenNewWorkspace,
   workspaces: providedWorkspaces,
   lockedWorkspaceCwd,
   lockedWorkspace: lockedWorkspaceOptions,
@@ -10705,16 +10708,31 @@ export function WebShellSidebar({
                       renderSearchToggle(styles.projectsHeaderAction)}
                     {!channelView &&
                       !lockedWorkspaceCwd &&
-                      onOpenAddWorkspace && (
+                      (onOpenNewWorkspace || onOpenAddWorkspace) && (
                         <button
-                          className={styles.projectsHeaderAction}
+                          className={
+                            onOpenNewWorkspace
+                              ? styles.addWorkspaceButton
+                              : styles.projectsHeaderAction
+                          }
                           type="button"
-                          title={t('sidebar.addWorkspace')}
+                          title={t(
+                            onOpenNewWorkspace
+                              ? 'sidebar.newWorkspace'
+                              : 'sidebar.addWorkspace',
+                          )}
                           data-add-workspace-trigger="true"
-                          aria-label={t('sidebar.addWorkspace')}
-                          onClick={onOpenAddWorkspace}
+                          aria-label={t(
+                            onOpenNewWorkspace
+                              ? 'sidebar.newWorkspace'
+                              : 'sidebar.addWorkspace',
+                          )}
+                          onClick={onOpenNewWorkspace ?? onOpenAddWorkspace}
                         >
                           <PlusIcon />
+                          {onOpenNewWorkspace && (
+                            <span>{t('sidebar.newWorkspace')}</span>
+                          )}
                         </button>
                       )}
                   </div>

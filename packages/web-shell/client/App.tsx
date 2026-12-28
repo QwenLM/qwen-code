@@ -30024,8 +30024,14 @@ export function App({
                   onOpenAddWorkspace={
                     dynamicWorkspaceRegistrationSupported ||
                     hasRemoteWorkspaceLocation ||
-                    Boolean(managedAgentProvider?.workspaceBinding?.createWorkspace)
+                    (managedMode && !managedAgentProvider?.workspaceBinding?.createWorkspace)
                       ? handleOpenExistingWorkspace
+                      : undefined
+                  }
+                  onOpenNewWorkspace={
+                    managedMode &&
+                    Boolean(managedAgentProvider?.workspaceBinding?.createWorkspace)
+                      ? handleOpenManagedWorkspace
                       : undefined
                   }
                   workspaces={workspaces}

@@ -375,6 +375,7 @@ function renderSidebar(
         };
     onNewWorktreeSession?: (cwd?: string) => void;
     onOpenAddWorkspace?: () => void;
+    onOpenNewWorkspace?: () => void;
     onOpenWorkspacesOverview?: () => void;
     footer?: Parameters<typeof WebShellSidebar>[0]['footer'];
     onNewSession?: (workspaceCwd?: string) => boolean;
@@ -444,6 +445,7 @@ function renderSidebar(
           selectedWorkspaceCwd={overrides.selectedWorkspaceCwd}
           onSelectWorkspace={overrides.onSelectWorkspace}
           onOpenAddWorkspace={overrides.onOpenAddWorkspace}
+          onOpenNewWorkspace={overrides.onOpenNewWorkspace}
           onOpenWorkspacesOverview={overrides.onOpenWorkspacesOverview}
           footer={overrides.footer}
           onOpenWorkspaceManagement={overrides.onOpenWorkspaceManagement}
@@ -1425,6 +1427,20 @@ describe('WebShellSidebar workspace removal', () => {
     act(() => click(addButton!));
 
     expect(onOpenAddWorkspace).toHaveBeenCalledOnce();
+  });
+
+  it('delegates New workspace to the App-owned dialog with a visible label', () => {
+    const onOpenNewWorkspace = vi.fn();
+    renderSidebar({ onOpenNewWorkspace });
+
+    const newButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="New workspace"]',
+    );
+    expect(newButton).not.toBeNull();
+    expect(newButton?.textContent).toContain('New workspace');
+    act(() => click(newButton!));
+
+    expect(onOpenNewWorkspace).toHaveBeenCalledOnce();
   });
 
   it('scopes pinned and archived sessions to a locked secondary workspace', async () => {
