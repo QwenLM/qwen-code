@@ -346,6 +346,17 @@ describe('useComposerCore cross-device input history sync', () => {
         ['row suffix after remount', row, true],
         ['cell suffix', cell, false],
         ['split omitted key', cell.replace('omitted', 'omi\ntted'), true],
+        ['extra quote in a cell', preview.replace('alpha', 'al"pha'), false],
+        [
+          'missing quote after remount',
+          preview.replace('alpha"', 'alpha'),
+          true,
+        ],
+        [
+          'truncated spaced rows after remount',
+          spaced.slice(0, spaced.indexOf(',"omitted"')),
+          true,
+        ],
         ['split key after remount', splitKey + '}', true],
         ['short values tail after remount', '"values":["Bob",27]}]}', true],
         ['trailing comma', cell.slice(2), false, 'Compare these two,'],
@@ -360,6 +371,8 @@ describe('useComposerCore cross-device input history sync', () => {
           'fragment requiring the remembered preview',
           `note ${basis},"rows":[1 hm`,
           false,
+          '',
+          'note\n\ncompare',
         ],
         ['space-edited fragment after remount', fragment, true],
         ['spaced JSON after remount', spaced, true],
@@ -375,7 +388,13 @@ describe('useComposerCore cross-device input history sync', () => {
         ],
       ] as const)(
         `keeps only the question on ${action} for %s`,
-        async (_, snapshot, remount, precedingQuestion = '') => {
+        async (
+          _,
+          snapshot,
+          remount,
+          precedingQuestion = '',
+          expected = precedingQuestion || 'compare',
+        ) => {
           const onSubmit = vi.fn();
           const recordInputHistory = vi.fn().mockResolvedValue(undefined);
           let revision = 0;
@@ -392,9 +411,8 @@ describe('useComposerCore cross-device input history sync', () => {
             client: makeFakeClient(),
           };
           await mount({ onSubmit });
-          const question = precedingQuestion || 'compare';
           const edited = precedingQuestion
-            ? `${question}\n${snapshot}`
+            ? `${precedingQuestion}\n${snapshot}`
             : `${snapshot}\n\ncompare`;
           act(() => {
             latest!.handle.setText(original);
@@ -418,11 +436,11 @@ describe('useComposerCore cross-device input history sync', () => {
           } else {
             act(() => latest!.handle.saveCurrentDraftToHistory());
             expect(recordInputHistory).toHaveBeenCalledExactlyOnceWith(
-              expect.objectContaining({ kind: 'prompt', entry: question }),
+              expect.objectContaining({ kind: 'prompt', entry: expected }),
             );
           }
           await act(async () => latest!.searchState.openHistorySearch());
-          expect(latest!.searchState.searchMatches).toEqual([question]);
+          expect(latest!.searchState.searchMatches).toEqual([expected]);
         },
       );
     }

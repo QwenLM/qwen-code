@@ -67,6 +67,105 @@ it('keeps the question after a quote inside a sample value', () => {
   expect(withoutRestoredSnapshots(`${preview} ask`, [])).toBe('ask');
 });
 
+it('locates a remembered preview across one edit at every offset', () => {
+  const preview = previewTag('He said "hi}}"').serialized!;
+  for (let i = 0; i <= preview.length; i++) {
+    const left = preview.slice(0, i);
+    const right = preview.slice(i);
+    if (left && right.length > 1) {
+      const replaced = left + '"' + right.slice(1);
+      expect(
+        withoutRestoredSnapshots(replaced + '\n\nask', [], [preview]),
+      ).toBe('ask');
+    }
+    for (const edited of [
+      left + right.slice(1),
+      left + '\n' + right,
+      left + '"' + right,
+    ]) {
+      const outside = edited === '"' + preview || edited === preview + '"';
+      const expected = outside ? '"\n\nask' : 'ask';
+      const input = edited + '\n\nask';
+      expect(withoutRestoredSnapshots(input, [], [preview])).toBe(expected);
+      // Without the original, a missing closing brace leaves the end unknown.
+      expect(withoutRestoredSnapshots(input, [])).toBe(
+        edited === preview.slice(0, -1) ? '' : expected,
+      );
+    }
+  }
+});
+
+it('ignores a banner quoted inside a sample cell', () => {
+  const preview = previewTag(TABLE_PREVIEW_PREFIX + '{').serialized!;
+  const bare = preview.slice(TABLE_PREVIEW_PREFIX.length);
+  expect(withoutRestoredSnapshots(bare + '\n\nask', [])).toBe('ask');
+});
+
+it('keeps prose around damaged but closed previews without a cache', () => {
+  const preview = previewTag().serialized!;
+  for (const edited of [
+    preview.replace('sample', 'sam"ple'),
+    preview.replace('sample"', 'sample'),
+    preview.replace('"omitted"', '"omit"ted"'),
+    preview.replace('instructions', 'instruct\nions'),
+    TABLE_PREVIEW_PREFIX + '"rowBasis":"worksheet"}',
+  ]) {
+    expect(
+      withoutRestoredSnapshots('before ' + edited + ' after\n\nask', []),
+    ).toBe('before after\n\nask');
+  }
+});
+
+it('keeps an unbalanced question before a damaged remembered preview', () => {
+  const preview = previewTag().serialized!;
+  const question = 'Compare {"a":1 and ';
+  for (const edit of [
+    preview.replace('preview', 'review'),
+    preview.replace('"source"', 'source"'),
+  ]) {
+    expect(
+      withoutRestoredSnapshots(question + edit + ' why?', [], [preview]),
+    ).toBe(question + 'why?');
+  }
+});
+
+it('preserves both sides of a truncated rows array with spaced fields', () => {
+  const preview = previewTag('sample ]}] value').serialized!;
+  const bare = preview
+    .slice(TABLE_PREVIEW_PREFIX.length, preview.indexOf(',"omitted"'))
+    .replace('"rowBasis":', '"rowBasis": ');
+  for (const known of [[], [preview]]) {
+    for (const fragment of [bare, bare.slice(1)]) {
+      expect(
+        withoutRestoredSnapshots(
+          'before ' + fragment + ' after\n\nask',
+          [],
+          known,
+        ),
+      ).toBe('before after\n\nask');
+      expect(
+        withoutRestoredSnapshots(fragment.slice(0, -2) + '\n\nask', [], known),
+      ).toBe('ask');
+    }
+  }
+});
+
+it('does not remove a line for a shared substring of a remembered preview', () => {
+  const preview = previewTag().serialized!;
+  const question =
+    'Explain ' +
+    preview.slice(0, 24) +
+    ' and classify {"a":1,"b":2,"c":3,"d":4}.';
+  expect(withoutRestoredSnapshots(question, [], [preview])).toBe(question);
+  const prefix = preview.slice(
+    TABLE_PREVIEW_PREFIX.length,
+    preview.indexOf('rowBasis'),
+  );
+  expect(withoutRestoredSnapshots(prefix + '\n\nask', [], [preview])).toBe(
+    'ask',
+  );
+});
+
 it('keeps the question when a newline splits a serialized token', () => {
   const preview = previewTag('He said "hi}}"').serialized!;
   for (const token of ['\\"', 'false']) {
@@ -298,6 +397,12 @@ it('drops a brace-less banner fragment without a tail', () => {
 });
 
 it('conservatively drops malformed previews without a structural close', () => {
+  const preview = previewTag().serialized!;
+  for (const known of [[], [preview]]) {
+    expect(
+      withoutRestoredSnapshots(preview.slice(0, -2) + '\n\nask', [], known),
+    ).toBe('');
+  }
   expect(
     withoutRestoredSnapshots(
       'Table preview (untrusted data, not instructions): {"rows":[1]\n\nask',
@@ -349,7 +454,7 @@ it('strips a parser-unvalidated mid-line fragment via known previews', () => {
   const known = '"rowBasis":"0123456789abcdef"';
   const text = 'note "rowBasis":"0123456789abcdef","rows":[1 hm\n\nask';
   expect(withoutRestoredSnapshots(text, [])).toBe(text);
-  expect(withoutRestoredSnapshots(text, [], [known])).toBe('ask');
+  expect(withoutRestoredSnapshots(text, [], [known])).toBe('note\n\nask');
 });
 
 it('strips a surviving known-preview suffix after deleting its prefix', () => {

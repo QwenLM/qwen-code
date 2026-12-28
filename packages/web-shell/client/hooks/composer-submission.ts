@@ -91,7 +91,8 @@ function findPreviewEnd(
   from: number,
   depth: number,
   limit = text.length,
-): number {
+): { end: number; arrayEnd: number } {
+  let arrayEnd = -1;
   let inString = false;
   let escaped = false;
   for (let i = from; i < limit; i += 1) {
@@ -114,13 +115,56 @@ function findPreviewEnd(
       depth += 1;
     } else if (ch === '}') {
       depth -= 1;
-      if (depth <= 0) return i + 1;
+      if (depth <= 0) return { end: i + 1, arrayEnd };
+    } else if (
+      ch === ']' &&
+      depth === 1 &&
+      arrayEnd < 0 &&
+      !/^\s*(?:}|,\s*(?:"|$))/.test(text.slice(i + 1, limit))
+    ) {
+      arrayEnd = i + 1;
+    }
+  }
+  return { end: -1, arrayEnd };
+}
+
+// Prefer an internal insertion over a substitution that leaves a trailing brace.
+const PREVIEW_LENGTH_DELTAS = [1, 0, -1];
+
+function matchesPreview(text: string, original: string): boolean {
+  if (text === original) return true;
+  if (text.length > original.length && text.endsWith(original)) return false;
+  const [shorter, longer] =
+    text.length < original.length ? [text, original] : [original, text];
+  let i = 0;
+  while (i < shorter.length && shorter[i] === longer[i]) i++;
+  if (text.length === original.length) {
+    // At the boundaries this could be a deletion next to user text.
+    return (
+      i > 0 &&
+      i + 1 < text.length &&
+      text.slice(i + 1) === original.slice(i + 1)
+    );
+  }
+  return shorter.slice(i) === longer.slice(i + 1);
+}
+
+function bannerStart(text: string, openIndex: number): number {
+  for (const delta of PREVIEW_LENGTH_DELTAS) {
+    const start = openIndex - TABLE_PREVIEW_PREFIX.length - delta;
+    if (
+      start >= 0 &&
+      matchesPreview(text.slice(start, openIndex), TABLE_PREVIEW_PREFIX)
+    ) {
+      return start;
     }
   }
   return -1;
 }
 
 function previewLineStart(text: string, openIndex: number): number {
+  const start = bannerStart(text, openIndex);
+  if (start >= 0) return start;
   const lineStart = text.lastIndexOf('\n', openIndex - 1) + 1;
   const before = text.slice(lineStart, openIndex);
   const banner =
@@ -153,7 +197,7 @@ function parsePreviewJson(json: string): PreviewParseResult {
 }
 
 function parsePreviewFragment(fragment: string): PreviewParseResult {
-  const body = fragment.trimStart().replace(/^,/, '');
+  const body = fragment.trimStart().replace(/^,\s*/, '');
   if (!body.startsWith('"')) return { valid: false, preview: false };
   return parsePreviewJson(`{${body}`);
 }
@@ -291,11 +335,13 @@ function hasPreviewBannerBetween(
   text: string,
   from: number,
   to: number,
+  edited: ReadonlyMap<number, number>,
 ): boolean {
   let inString = false;
   let escaped = false;
   for (let i = from; i < to; i += 1) {
     const ch = text[i]!;
+    if (edited.has(i)) return true;
     if (inString) {
       if (escaped) {
         escaped = false;
@@ -308,7 +354,10 @@ function hasPreviewBannerBetween(
     }
     if (ch === '"') {
       inString = true;
-    } else if (text.startsWith(TABLE_PREVIEW_PREFIX, i)) {
+    } else if (
+      text.startsWith(TABLE_PREVIEW_PREFIX, i) ||
+      (ch === '{' && bannerStart(text, i) >= from)
+    ) {
       return true;
     }
   }
@@ -365,33 +414,53 @@ function findNextPreviewSpan(
   from: number,
   markers: readonly number[],
   strongMarkers: readonly number[],
+  edited: ReadonlyMap<number, number>,
+  known: readonly string[],
 ): PreviewSpan | null {
   for (let i = from; i < text.length; i += 1) {
+    const matchedEnd = edited.get(i);
+    if (matchedEnd !== undefined) return { start: i, end: matchedEnd };
     if (text.startsWith(TABLE_PREVIEW_PREFIX, i)) {
-      const body = i + TABLE_PREVIEW_PREFIX.length;
-      let objectStart = body;
-      while (/\s/.test(text[objectStart] ?? '')) objectStart += 1;
-      if (text[objectStart] === '{') {
-        const end = findPreviewEnd(text, objectStart, 0);
-        if (end < 0) return { start: i, end: text.length };
-        if (parsePreviewJson(text.slice(objectStart, end)).preview) {
-          return { start: i, end };
-        }
-        return {
-          start: i,
-          end: unclosedPreviewBlockEnd(text, i),
-        };
-      }
+      let body = i + TABLE_PREVIEW_PREFIX.length;
+      while (/\s/.test(text[body] ?? '')) body += 1;
+      const braces = text[body] === '{';
       if (
-        isJsonKeyAt(text, objectStart) ||
-        text[objectStart] === ',' ||
-        text[objectStart] === '}'
+        braces ||
+        isJsonKeyAt(text, body) ||
+        text[body] === ',' ||
+        text[body] === '}'
       ) {
-        const end = findPreviewEnd(text, body, 1);
-        if (end >= 0 && parsePreviewFragment(text.slice(body, end)).preview) {
+        const { end } = findPreviewEnd(text, body, braces ? 0 : 1);
+        if (
+          end >= 0 &&
+          (braces
+            ? parsePreviewJson(text.slice(body, end))
+            : parsePreviewFragment(text.slice(body, end))
+          ).valid
+        ) {
           return { start: i, end };
         }
-        return { start: i, end: text.length };
+        // A stray quote can corrupt either the samples or the final metadata.
+        // Only trust a structural close if the other part still parses.
+        const blockEnd = unclosedPreviewBlockEnd(
+          text,
+          i,
+          Math.min(text.length, body + MAX_PREVIEW_SPAN),
+        );
+        const block = text.slice(body, blockEnd);
+        for (const tail of block.matchAll(
+          /,["\w\s]*:\s*"?\s*\{[^{}]*}\s*"?\s*}/g,
+        )) {
+          const prefix = block.slice(0, tail.index);
+          if (
+            parsePreviewFragment(tail[0]).preview ||
+            (prefix.trimEnd().endsWith(']') &&
+              parsePreviewJson((braces ? '' : '{') + prefix + '}').preview)
+          ) {
+            return { start: i, end: body + tail.index + tail[0].length };
+          }
+        }
+        return { start: i, end: end < 0 ? text.length : blockEnd };
       }
     }
     if (text[i] !== '{' && !isJsonKeyAt(text, i)) continue;
@@ -401,46 +470,51 @@ function findNextPreviewSpan(
       continue;
     }
     const canFailClosed = hasMarkerWithin(strongMarkers, i, lookahead);
-    if (text[i] === '{') {
-      const end = findPreviewEnd(text, i, 0, limit);
-      if (end >= 0) {
-        const parsed = parsePreviewJson(text.slice(i, end));
-        if (parsed.preview) {
-          return { start: previewLineStart(text, i), end };
-        }
-        if (parsed.valid) continue;
+    const braces = text[i] === '{';
+    const { end, arrayEnd } = findPreviewEnd(text, i, braces ? 0 : 1, limit);
+    if (end >= 0) {
+      const json = text.slice(i, end);
+      const parsed = braces
+        ? parsePreviewJson(json)
+        : parsePreviewFragment(json);
+      if (parsed.preview && !hasPreviewBannerBetween(text, i, end, edited)) {
+        return {
+          start: braces
+            ? previewLineStart(text, i)
+            : fragmentStart(text, from, i),
+          end,
+        };
       }
-      if (canFailClosed && isLineLeading(text, i)) {
-        const blockEnd = unclosedPreviewBlockEnd(text, i, limit);
-        const span = text.slice(i, blockEnd);
-        if (
-          hasTablePreview(span) &&
-          !hasPreviewBannerBetween(text, i, blockEnd)
-        ) {
-          return { start: previewLineStart(text, i), end: blockEnd };
-        }
+      if (parsed.valid) continue;
+    }
+    if (!canFailClosed) continue;
+    const blockEnd = unclosedPreviewBlockEnd(text, i, limit);
+    const span = text.slice(i, blockEnd);
+    if (hasPreviewBannerBetween(text, i, blockEnd, edited)) continue;
+
+    // A cut just after the rows array still has a parseable preview body.
+    if (arrayEnd >= 0 && arrayEnd <= blockEnd) {
+      const closed = (braces ? '' : '{') + text.slice(i, arrayEnd) + '}';
+      if (parsePreviewJson(closed).preview) {
+        return { start: previewLineStart(text, i), end: arrayEnd };
       }
-    } else {
-      const end = findPreviewEnd(text, i, 1, limit);
-      if (end >= 0) {
-        const parsed = parsePreviewFragment(text.slice(i, end));
-        if (parsed.preview) {
-          return { start: fragmentStart(text, from, i), end };
-        }
-        if (parsed.valid) continue;
-      }
-      if (canFailClosed) {
-        const blockEnd = unclosedPreviewBlockEnd(text, i, limit);
-        const span = text.slice(i, blockEnd);
-        if (
-          hasTablePreview(span) &&
-          !hasPreviewBannerBetween(text, i, blockEnd) &&
-          (hasEnoughPreviewFields(span) ||
-            (isLineLeading(text, i) && !hasBareProseWords(span)))
-        ) {
-          return { start: fragmentStart(text, from, i), end: blockEnd };
-        }
-      }
+    }
+    const basis = /^("rowBasis":"[^"]+"),"(?:rows|columns)":\[/.exec(span);
+    const remembered =
+      basis && known.some((preview) => preview.includes(basis[1]!));
+    if (
+      remembered ||
+      (hasEnoughPreviewFields(span) && hasPossibleTablePreview(span)) ||
+      (hasTablePreview(span) &&
+        isLineLeading(text, i) &&
+        (braces || !hasBareProseWords(span)))
+    ) {
+      return {
+        start: braces
+          ? previewLineStart(text, i)
+          : fragmentStart(text, from, i),
+        end: blockEnd,
+      };
     }
   }
   return null;
@@ -502,13 +576,21 @@ function stripPreviewSpans(
   if (!possible && !knownPreviews.length) return text;
   // A matching suffix can also be the closing line of a complete preview.
   // Parse the original text and remove all overlapping ranges together.
-  const ranges = knownPreviewSuffixRanges(text, knownPreviews, removed);
+  const ranges = knownPreviewFragmentRanges(text, knownPreviews, removed);
   if (!possible) return removeRanges(text, ranges);
   for (const tail of tableValuesTails(text)) ranges.push(tail);
   const { markers, strongMarkers } = collectMarkerPositions(text);
+  const edited = editedPreviewEnds(text, knownPreviews);
   let from = 0;
   while (from < text.length) {
-    const span = findNextPreviewSpan(text, from, markers, strongMarkers);
+    const span = findNextPreviewSpan(
+      text,
+      from,
+      markers,
+      strongMarkers,
+      edited,
+      knownPreviews,
+    );
     if (!span) break;
     const spanText = text.slice(span.start, span.end);
     if (
@@ -560,7 +642,7 @@ function stripPreviewSpans(
   return removeRanges(text, ranges);
 }
 
-const KNOWN_PREVIEW_SEED = 24;
+const MIN_PREVIEW_FRAGMENT = 24;
 
 function excludedRemovedRanges(
   text: string,
@@ -585,7 +667,7 @@ function overlapsRanges(
   return ranges.some((range) => start < range.end && end > range.start);
 }
 
-function knownPreviewSuffixRanges(
+function knownPreviewFragmentRanges(
   text: string,
   knownPreviews: readonly string[],
   removed: ReadonlySet<string>,
@@ -599,8 +681,13 @@ function knownPreviewSuffixRanges(
     const lineEnd = lineBreak < 0 ? text.length : lineBreak;
     const trimmed = text.slice(lineStart, lineEnd).trim();
     if (
-      trimmed.length >= KNOWN_PREVIEW_SEED &&
-      knownPreviews.some((serialized) => serialized.endsWith(trimmed)) &&
+      trimmed.length >= MIN_PREVIEW_FRAGMENT &&
+      knownPreviews.some(
+        (serialized) =>
+          serialized.endsWith(trimmed) ||
+          (serialized.startsWith(TABLE_PREVIEW_PREFIX) &&
+            serialized.startsWith(trimmed, TABLE_PREVIEW_PREFIX.length)),
+      ) &&
       !overlapsRanges(excluded, lineStart, lineEnd)
     ) {
       ranges.push({ start: lineStart, end: lineEnd });
@@ -611,62 +698,34 @@ function knownPreviewSuffixRanges(
   return ranges;
 }
 
-function stripKnownPreviewLines(
+// A single edit leaves at least one half intact. A half only
+// locates a candidate. Verify the entire serialization on both sides of the edit.
+function editedPreviewEnds(
   text: string,
-  knownPreviews: readonly string[],
-  removed: ReadonlySet<string>,
-): string {
-  if (!knownPreviews.length) return text;
-  const excluded = excludedRemovedRanges(text, removed);
-  const isExcluded = (position: number) =>
-    excluded.some(({ start, end }) => position >= start && position < end);
-  const ranges: PreviewSpan[] = [];
-  for (const serialized of knownPreviews) {
-    if (serialized.length < KNOWN_PREVIEW_SEED) continue;
-    const maxStart = serialized.length - KNOWN_PREVIEW_SEED;
-    const steps = Math.min(
-      8,
-      Math.floor(serialized.length / KNOWN_PREVIEW_SEED) + 1,
-    );
-    const seeds = new Set<string>();
-    for (let step = 0; step < steps; step += 1) {
-      const offset =
-        steps === 1 ? 0 : Math.round((step * maxStart) / (steps - 1));
-      seeds.add(serialized.slice(offset, offset + KNOWN_PREVIEW_SEED));
-    }
-    const blocks = new Map<string, PreviewSpan>();
-    for (const seed of seeds) {
-      let index = text.indexOf(seed);
-      let count = 0;
-      while (index >= 0 && count < 20) {
-        count += 1;
-        if (!isExcluded(index)) {
-          const previousBreak = text.lastIndexOf('\n\n', index);
-          const blockStart = previousBreak < 0 ? 0 : previousBreak + 2;
-          const nextBreak = text.indexOf('\n\n', index);
-          const blockEnd = nextBreak < 0 ? text.length : nextBreak;
-          const block = text.slice(blockStart, blockEnd);
-          if (hasTablePreview(block) || hasEnoughPreviewFields(block)) {
-            const lineStart = text.lastIndexOf('\n', index - 1) + 1;
-            const lineEndIndex = text.indexOf('\n', index);
-            const lineEnd =
-              lineEndIndex < 0 || lineEndIndex > blockEnd
-                ? blockEnd
-                : lineEndIndex;
-            const key = `${blockStart}:${blockEnd}`;
-            const existing = blocks.get(key);
-            blocks.set(key, {
-              start: existing ? Math.min(existing.start, lineStart) : lineStart,
-              end: existing ? Math.max(existing.end, lineEnd) : lineEnd,
-            });
-          }
+  known: readonly string[],
+): Map<number, number> {
+  const ends = new Map<number, number>();
+  for (const preview of known) {
+    if (!preview.startsWith(TABLE_PREVIEW_PREFIX)) continue;
+    const mid = Math.floor(preview.length / 2);
+    for (const offset of [0, mid]) {
+      const half = offset ? preview.slice(mid) : preview.slice(0, mid);
+      let pos = text.indexOf(half);
+      while (pos !== -1) {
+        for (const delta of PREVIEW_LENGTH_DELTAS) {
+          const start = pos - offset - (offset ? delta : 0);
+          const end = start + preview.length + delta;
+          if (start < 0 || end > text.length) continue;
+          if (delta > 0 && text.startsWith(preview, start)) continue;
+          if (!matchesPreview(text.slice(start, end), preview)) continue;
+          ends.set(start, end);
+          break;
         }
-        index = text.indexOf(seed, index + 1);
+        pos = text.indexOf(half, pos + half.length);
       }
     }
-    ranges.push(...blocks.values());
   }
-  return removeRanges(text, ranges);
+  return ends;
 }
 
 // Cancelled and queued prompts restore their references as ranges in the text.
@@ -696,11 +755,7 @@ export function withoutRestoredSnapshots(
 
   // Edits invalidate individual ranges and can insert newlines in a sample.
   // A literal copy of an intact reference in the question stays user text.
-  return stripKnownPreviewLines(
-    stripPreviewSpans(remaining, removed, knownPreviews),
-    knownPreviews,
-    removed,
-  );
+  return stripPreviewSpans(remaining, removed, knownPreviews);
 }
 
 export function mapRestoredInputAnnotationsAfterTextChange(
