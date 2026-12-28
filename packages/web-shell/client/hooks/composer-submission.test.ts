@@ -174,6 +174,65 @@ it('keeps prose quoting preview markers without braces', () => {
 });
 
 it.each([
+  'Why does "rowBasis":"worksheet" and "columns":[] matter?',
+  'Why does "rowBasis":"worksheet" and "columns":[] matter}',
+])('keeps marker-only prose: %s', (question) => {
+  expect(withoutRestoredSnapshots(`${question}\n\nask`, [])).toBe(
+    `${question}\n\nask`,
+  );
+});
+
+it('keeps an unbalanced brace and the trailing question before a preview', () => {
+  const preview = previewTag().serialized!;
+  expect(
+    withoutRestoredSnapshots(`Compare {"a":1 and ${preview}\n\nask`, []),
+  ).toBe('Compare {"a":1 and\n\nask');
+});
+
+it('keeps a lone opening brace before a restored preview', () => {
+  const preview = previewTag().serialized!;
+  expect(
+    withoutRestoredSnapshots(`what does { mean? ${preview}\n\nask`, []),
+  ).toBe('what does { mean?\n\nask');
+});
+
+it('keeps an unbalanced preview-key brace before a restored preview', () => {
+  const preview = previewTag().serialized!;
+  expect(
+    withoutRestoredSnapshots(`Compare {"source":1 and ${preview}\n\nask`, []),
+  ).toBe('Compare {"source":1 and\n\nask');
+});
+
+it('keeps a question directly after an unclosed fragment line', () => {
+  expect(
+    withoutRestoredSnapshots('"rowCount":1,"omitted":{"rows":0}\nask', []),
+  ).toBe('ask');
+});
+
+it('strips a mid-line banner-and-brace-less fragment', () => {
+  const preview = previewTag().serialized!;
+  const fragment = preview.slice(TABLE_PREVIEW_PREFIX.length + 1);
+  expect(withoutRestoredSnapshots(`compare with ${fragment}`, [])).toBe(
+    'compare with',
+  );
+});
+
+it('strips a mid-line omitted fragment', () => {
+  expect(withoutRestoredSnapshots('look at "omitted":{"rows":0}}', [])).toBe(
+    'look at',
+  );
+});
+
+it('strips a line-leading fragment with markers split across a newline', () => {
+  const fragment =
+    '"rowBasis":"worksheet",\n' +
+    '"columns":[{"column":"A","name":"heading"}],' +
+    '"rows":[{"row":1,"values":["sample"]}';
+  expect(withoutRestoredSnapshots(fragment, [])).toBe('');
+  expect(withoutRestoredSnapshots(`${fragment}\n\nask`, [])).toBe('ask');
+});
+
+it.each([
   ', "rowBasis": what does this mean?',
   '}, and then?',
   '] closes the array',
@@ -224,5 +283,5 @@ it('conservatively drops malformed previews without a structural close', () => {
   ).toBe('');
   expect(
     withoutRestoredSnapshots('"rowCount":1,"omitted":{"rows":0}\n\nask', []),
-  ).toBe('');
+  ).toBe('ask');
 });

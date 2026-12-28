@@ -4,7 +4,7 @@
 
 ## Problem and current state
 
-The A1–A12 data-analysis slices are merged into `main`. Review after merge identified several bounded follow-ups. The current implementation already preserves result-shelf state through replay, disables SQL drafting while syncing, exports charts through a hand-rolled download anchor, and restores table previews after edited prompt text. The remaining work is mostly test coverage and small repeated-work reductions, plus narrow restored-preview guards for quoted markers and questions typed on the same line after a closed preview.
+The A1–A12 data-analysis slices are merged into `main`. Review after merge identified several bounded follow-ups. The current implementation already preserves result-shelf state through replay, disables SQL drafting while syncing, exports charts through a hand-rolled download anchor, and restores table previews after edited prompt text; restored-preview detection still has two overly broad match conditions. The remaining work is mostly test coverage and small repeated-work reductions, plus narrow restored-preview guards for quoted markers and questions typed on the same line after a closed preview.
 
 ## Goals
 
@@ -33,7 +33,7 @@ Not included:
 - A general `acpDataResult` cache. Tool objects are mutated during transcript assembly, so an identity cache needs an explicit text/version invalidation design and profiling evidence first.
 - Hashing or shortening `stateKey`. The full result value intentionally invalidates renamed, pinned, selected, and comparison state when a result is replaced; hash collisions would be a correctness risk.
 - New provider integrations, execution metadata, or Managed result-list product behavior.
-- Bounding the skip span for a malformed preview whose closing braces were deleted. The current conservative skip avoids leaking partial preview data into recall history; changing it needs a dedicated privacy review and remains a separate follow-up.
+- Narrowing the conservative skip for a banner-anchored malformed preview whose closing braces were deleted. The current conservative skip avoids leaking partial preview data into recall history; changing it needs a dedicated privacy review and remains a separate follow-up.
 
 ## Proposed changes
 
@@ -55,7 +55,7 @@ Tag one representative desktop Line chart-download case as `@smoke` so the PR sm
 
 ### Restored-preview marker boundaries
 
-Require the serialized table-preview marker to include its structural value prefix and a structural neighbour (`"columns":[` or `"rows":[`) rather than matching any quoted `"rowBasis":` substring. Preserve recognition of intact previews and the existing omitted-row fallback, and add tests for quoted prose in an ordinary question. In `withoutRestoredSnapshots`, scan the whole remaining text for preview spans instead of line heuristics: a banner anchors the preview after it (including a virtual object body when the opening brace was edited away), while a banner-less preview starts only at the preview object's own brace or a line-leading preview JSON key and must carry preview markers in its structurally scanned span. Track JSON string, escape, and brace depth across newlines so quotes or braces inside sample values cannot end a preview early; remove only preview spans plus an `@` mention immediately after a preview, and keep text before, between, and after them so JSON snippets, marker-only prose, and JSON-like question tails survive. Malformed previews with a banner or preview markers and no structural close remain conservatively skipped. One desktop Line download cell is tagged `@smoke`; the full download matrix and report cases remain in the full E2E suite.
+Require the serialized table-preview marker to include its structural value prefix and a structural neighbour (`"columns":[` or `"rows":[`) rather than matching any quoted `"rowBasis":` substring. Preserve recognition of intact previews and the existing omitted-row fallback, and add tests for quoted prose in an ordinary question. In `withoutRestoredSnapshots`, scan the whole remaining text for preview spans instead of line heuristics: only anchored positions start a span—a banner (including a virtual object body when the opening brace was edited away), a `{` followed by a preview JSON key, or a preview JSON key at a line boundary or after prose whitespace. Banner-less preview objects and fragments must carry preview markers in their structurally scanned span, and key fragments must look like JSON syntax rather than prose. Track JSON string, escape, and brace depth across newlines so quotes or braces inside sample values cannot end a preview early; remove only preview spans plus an `@` mention immediately after a preview, and keep text before, between, and after them so JSON snippets, marker-only prose, unbalanced braces, and JSON-like question tails survive. Unclosed non-banner fragments drop only their anchored paragraph; banner-anchored malformed previews remain conservatively skipped to end-of-text for privacy. One desktop Line download cell is tagged `@smoke`; the full download matrix and report cases remain in the full E2E suite.
 
 ## Files
 
@@ -69,6 +69,7 @@ Require the serialized table-preview marker to include its structural value pref
 - `packages/web-shell/client/hooks/composer-submission.test.ts`
 - `packages/web-shell/client/utils/table-preview.ts`
 - `packages/web-shell/client/utils/table-preview.test.ts`
+- `packages/web-shell/client/daemon/session/actions.table-history.test.ts`
 - `docs/design/web-shell-analysis-post-merge-followups.md`
 - `docs/design/web-shell-analysis-post-merge-followups.zh-CN.md`
 
@@ -82,7 +83,7 @@ Require the serialized table-preview marker to include its structural value pref
 
 ## Validation plan
 
-- Run focused Vitest files for result shelf, comparison, chart image, table-preview, composer submission, and transcript viewport wiring.
+- Run focused Vitest files for result shelf, comparison, chart image, table-preview, composer submission, table-history policy, and transcript viewport wiring.
 - Run `npm run typecheck`, `npm run build`, and the Web Shell production build.
 - Run the analysis-panel smoke case and the result-shelf Chromium regression against the production preview.
 - Inspect the complete diff, including both design languages and the E2E plan, in two clean audit passes.
@@ -93,7 +94,7 @@ Require the serialized table-preview marker to include its structural value pref
 2. A syncing transcript keeps the result viewable, exposes no SQL draft action, and restores the action after replay completes.
 3. Chart-image tests cover horizontal truncation and multiline captions, and SVG download uses `triggerBlobDownload`.
 4. One representative desktop Line chart-download case passes under `@smoke`; the full download matrix and report cases remain active in the full E2E run and pass offline.
-5. A user question quoting `"rowBasis":`, `"rowBasis":"worksheet"`, or JSON snippets such as `{"rows":[[1]]}` is not treated as a restored table preview, while intact/edited previews (including banner-less, brace-less fragment, and split-marker shapes) remain recognized. Text before, between, and after structurally closed previews survives restore filtering, including questions containing `}}`, tails starting with quotes, braces, colons, or JSON-like prose, and edited previews whose sample values contain quotes or braces; multiple previews on one line are stripped together.
+5. A user question quoting `"rowBasis":`, `"rowBasis":"worksheet"`, or JSON snippets such as `{"rows":[[1]]}` is not treated as a restored table preview, while intact/edited previews (including banner-less, brace-less fragment, and split-marker shapes) remain recognized; banner-less brace-less fragments are stripped at any column, unclosed non-banner fragments drop only their anchored paragraph, and banner-anchored malformed previews remain conservatively skipped. Text before, between, and after structurally closed previews survives restore filtering, including questions containing `}}`, unbalanced braces, tails starting with quotes, braces, colons, or JSON-like prose, and edited previews whose sample values contain quotes or braces; multiple previews on one line are stripped together.
 6. Focused tests, typecheck, build, production Web Shell build, and browser smoke/regression checks pass.
 
 ## Open questions

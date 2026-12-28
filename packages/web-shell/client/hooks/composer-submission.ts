@@ -116,6 +116,129 @@ function previewLineStart(text: string, openIndex: number): number {
   return banner ? lineStart + banner.index : openIndex;
 }
 
+function isPreviewSyntax(span: string): boolean {
+  let inString = false;
+  let escaped = false;
+  let inNumber = false;
+  for (let i = 0; i < span.length; i += 1) {
+    const ch = span[i]!;
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inNumber = false;
+      inString = true;
+      continue;
+    }
+    if (inNumber && /[0-9eE+.-]/.test(ch)) continue;
+    inNumber = false;
+    if (/[0-9+-]/.test(ch)) {
+      inNumber = true;
+      continue;
+    }
+    if (ch === 't' && span.startsWith('true', i)) {
+      i += 3;
+      continue;
+    }
+    if (ch === 'f' && span.startsWith('false', i)) {
+      i += 4;
+      continue;
+    }
+    if (ch === 'n' && span.startsWith('null', i)) {
+      i += 3;
+      continue;
+    }
+    if (/[\s{}[\]:,]/.test(ch)) continue;
+    return false;
+  }
+  return true;
+}
+
+function unclosedPreviewBlockEnd(text: string, start: number): number {
+  let inString = false;
+  let escaped = false;
+  let cursor = start;
+  let end = text.length;
+  while (cursor < text.length) {
+    const lineEndRaw = text.indexOf('\n', cursor);
+    const lineEnd = lineEndRaw < 0 ? text.length : lineEndRaw;
+    for (let i = cursor; i < lineEnd; i += 1) {
+      const ch = text[i]!;
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+      } else if (ch === '"') {
+        inString = true;
+      }
+    }
+    end = lineEnd;
+    if (lineEndRaw < 0) break;
+    const nextStart = lineEndRaw + 1;
+    if (nextStart >= text.length) break;
+    const nextEndRaw = text.indexOf('\n', nextStart);
+    const nextEnd = nextEndRaw < 0 ? text.length : nextEndRaw;
+    const nextLine = text.slice(nextStart, nextEnd).trim();
+    if (nextLine === '' || (!inString && !/^["{}[\],:\d-]/.test(nextLine))) {
+      break;
+    }
+    cursor = nextStart;
+  }
+  return end;
+}
+
+function hasPreviewBannerBetween(
+  text: string,
+  from: number,
+  to: number,
+): boolean {
+  let inString = false;
+  let escaped = false;
+  for (let i = from; i < to; i += 1) {
+    const ch = text[i]!;
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (text.startsWith(TABLE_PREVIEW_PREFIX, i)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isPreviewKeyAnchor(text: string, index: number): boolean {
+  if (text[index] !== '"' && text[index] !== ',') return false;
+  if (!PREVIEW_KEY_PATTERN.test(text.slice(index))) return false;
+  let before = index - 1;
+  let separated = false;
+  while (before >= 0 && (text[before] === ' ' || text[before] === '\t')) {
+    before -= 1;
+    separated = true;
+  }
+  if (before < 0 || text[before] === '\n') return true;
+  return separated && !'{}[],:'.includes(text[before]!);
+}
+
 function findNextPreviewSpan(text: string, from: number): PreviewSpan | null {
   for (let i = from; i < text.length; i += 1) {
     if (text.startsWith(TABLE_PREVIEW_PREFIX, i)) {
@@ -132,41 +255,44 @@ function findNextPreviewSpan(text: string, from: number): PreviewSpan | null {
         return { start: i, end: end < 0 ? text.length : end };
       }
     }
-    if (text[i] === '{') {
+    if (
+      text[i] === '{' &&
+      PREVIEW_KEY_PATTERN.test(text.slice(i + 1).trimStart())
+    ) {
       const end = findPreviewEnd(text, i, 0);
       if (end >= 0) {
         if (hasTablePreview(text.slice(i, end))) {
           return { start: previewLineStart(text, i), end };
         }
       } else {
-        const lineEnd = text.indexOf('\n', i);
+        const blockEnd = unclosedPreviewBlockEnd(text, i);
+        const span = text.slice(i, blockEnd);
         if (
-          hasTablePreview(text.slice(i, lineEnd < 0 ? text.length : lineEnd))
+          hasTablePreview(span) &&
+          !hasPreviewBannerBetween(text, i, blockEnd)
         ) {
-          return { start: previewLineStart(text, i), end: text.length };
+          return { start: previewLineStart(text, i), end: blockEnd };
         }
       }
     }
-    if (i === 0 || text[i - 1] === '\n') {
-      let keyStart = i;
-      while (text[keyStart] === ' ' || text[keyStart] === '\t') {
-        keyStart += 1;
-      }
-      if (PREVIEW_KEY_PATTERN.test(text.slice(keyStart))) {
-        const end = findPreviewEnd(text, keyStart, 1);
-        if (end >= 0) {
-          if (text[end] !== '}' && hasTablePreview(text.slice(keyStart, end))) {
-            return { start: keyStart, end };
+    if ((text[i] === '"' || text[i] === ',') && isPreviewKeyAnchor(text, i)) {
+      const end = findPreviewEnd(text, i, 1);
+      if (end >= 0) {
+        if (text[end] !== '}') {
+          const span = text.slice(i, end);
+          if (hasTablePreview(span) && isPreviewSyntax(span)) {
+            return { start: previewLineStart(text, i), end };
           }
-        } else {
-          const lineEnd = text.indexOf('\n', keyStart);
-          if (
-            hasTablePreview(
-              text.slice(keyStart, lineEnd < 0 ? text.length : lineEnd),
-            )
-          ) {
-            return { start: keyStart, end: text.length };
-          }
+        }
+      } else {
+        const blockEnd = unclosedPreviewBlockEnd(text, i);
+        const span = text.slice(i, blockEnd);
+        if (
+          hasTablePreview(span) &&
+          isPreviewSyntax(span) &&
+          !hasPreviewBannerBetween(text, i, blockEnd)
+        ) {
+          return { start: previewLineStart(text, i), end: blockEnd };
         }
       }
     }

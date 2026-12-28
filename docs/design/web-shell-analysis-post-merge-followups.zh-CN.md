@@ -33,7 +33,7 @@ A1–A12 数据分析切片已经合入 `main`。合入后的评审识别出若�
 - 通用 `acpDataResult` 缓存。transcript 组装过程中 tool 对象会被原地更新；身份缓存需要明确的文本/版本失效设计，并应先有 profiling 证据。
 - 缩短或 hash 化 `stateKey`。完整结果值刻意用于在结果替换时失效重命名、固定、选择和比较状态；hash 冲突会带来正确性风险。
 - 新 provider 接入、执行元信息，或 Managed 结果列表产品行为。
-- 收窄删除尾部闭合括号的畸形预览跳过跨度。当前保守跳过可避免部分预览数据泄漏回召回历史；修改需要单独隐私评审，留作后续跟进。
+- 收窄带 banner 的畸形预览删除尾部闭合括号时的保守跳过跨度。当前保守跳过可避免部分预览数据泄漏回召回历史；修改需要单独隐私评审，留作后续跟进。
 
 ## 方案
 
@@ -55,7 +55,7 @@ A1–A12 数据分析切片已经合入 `main`。合入后的评审识别出若�
 
 ### 恢复预览标记边界
 
-要求序列化表格预览标记包含结构化值前缀与结构性邻接字段（`"columns":[` 或 `"rows":[`），不再匹配普通文本中任意出现的 `"rowBasis":`。保留完整预览和现有 omitted-row fallback 的识别，并增加普通提问引用标记文字的测试。在 `withoutRestoredSnapshots` 中改为对剩余全文扫描预览跨度，不再按行启发式判断：banner 锚定其后的预览（起始括号被编辑掉时按虚拟对象体处理），无 banner 预览仅从预览对象自身括号或行首的预览 JSON 键开始，且其结构化扫描跨度必须带有预览标记。跨行跟踪 JSON 字符串、转义与括号深度，使样本值中的引号或括号无法提前结束预览；只删除预览跨度及紧随预览的 `@` 提及，并保留预览之前、之间和之后的文本，使 JSON 片段、仅引用标记的散文和类 JSON 提问尾部都能保留。带 banner 或预览标记但缺少结构化闭合的畸形预览仍保守跳过。仅一条桌面 Line 下载用例带 `@smoke`，完整下载矩阵与报告用例留在全量 E2E。
+要求序列化表格预览标记包含结构化值前缀与结构性邻接字段（`"columns":[` 或 `"rows":[`），不再匹配普通文本中任意出现的 `"rowBasis":`。保留完整预览和现有 omitted-row fallback 的识别，并增加普通提问引用标记文字的测试。在 `withoutRestoredSnapshots` 中改为对剩余全文扫描预览跨度，不再按行启发式判断：只有锚定位置才能开启跨度——banner（起始括号被编辑掉时按虚拟对象体处理）、后跟预览 JSON 键的 `{`，或位于行首边界/散文空白之后的预览 JSON 键。无 banner 的预览对象与片段必须在结构化扫描跨度中带有预览标记，键片段还必须符合 JSON 语法而不是散文。跨行跟踪 JSON 字符串、转义与括号深度，使样本值中的引号或括号无法提前结束预览；只删除预览跨度及紧随预览的 `@` 提及，并保留预览之前、之间和之后的文本，使 JSON 片段、仅引用标记的散文、不配对括号和类 JSON 提问尾部都能保留。未闭合的非 banner 片段只删除其锚定段落；带 banner 的畸形预览仍保守跳过到文本末尾以保护隐私。仅一条桌面 Line 下载用例带 `@smoke`，完整下载矩阵与报告用例留在全量 E2E。
 
 ## 文件
 
@@ -69,6 +69,7 @@ A1–A12 数据分析切片已经合入 `main`。合入后的评审识别出若�
 - `packages/web-shell/client/hooks/composer-submission.test.ts`
 - `packages/web-shell/client/utils/table-preview.ts`
 - `packages/web-shell/client/utils/table-preview.test.ts`
+- `packages/web-shell/client/daemon/session/actions.table-history.test.ts`
 - `docs/design/web-shell-analysis-post-merge-followups.md`
 - `docs/design/web-shell-analysis-post-merge-followups.zh-CN.md`
 
@@ -82,7 +83,7 @@ A1–A12 数据分析切片已经合入 `main`。合入后的评审识别出若�
 
 ## 验证计划
 
-- 运行结果架、比较、图表图片、table-preview、composer submission 和 transcript viewport 接线相关的定向 Vitest。
+- 运行结果架、比较、图表图片、table-preview、composer submission、table-history 策略和 transcript viewport 接线相关的定向 Vitest。
 - 运行 `npm run typecheck`、`npm run build` 和 Web Shell 生产构建。
 - 针对生产 preview 运行分析面板 smoke 用例和结果架 Chromium 回归。
 - 对完整 diff（含双语设计文档和 E2E 计划）进行两轮开放式自审。
@@ -93,7 +94,7 @@ A1–A12 数据分析切片已经合入 `main`。合入后的评审识别出若�
 2. transcript 同步期间结果仍可查看，但不暴露 SQL 起草动作；回放完成后动作恢复。
 3. 图表图片测试覆盖横向截断与多行标题，SVG 下载使用 `triggerBlobDownload`。
 4. 一条代表性桌面 Line 图表下载用例在 `@smoke` 下通过；完整下载矩阵与报告用例留在全量 E2E 并离线通过。
-5. 引用 `"rowBasis":`、`"rowBasis":"worksheet"` 或 `{"rows":[[1]]}` 等 JSON 片段的普通提问不会被当作恢复的表格预览，完整/编辑后预览（含无 banner、无起始括号片段与标记跨行形态）仍能识别。结构闭合预览之前、之间和之后的文本在恢复过滤后保留，包括含 `}}`、以引号/花括号/冒号或类 JSON 散文开头的尾部，以及样本值含引号或括号的编辑后预览；同一行多个预览会被一并清除。
+5. 引用 `"rowBasis":`、`"rowBasis":"worksheet"` 或 `{"rows":[[1]]}` 等 JSON 片段的普通提问不会被当作恢复的表格预览，完整/编辑后预览（含无 banner、无起始括号片段与标记跨行形态）仍能识别；无 banner、无起始括号片段可在任意列剥离，未闭合的非 banner 片段只删除其锚定段落，带 banner 的畸形预览仍保守跳过。结构闭合预览之前、之间和之后的文本在恢复过滤后保留，包括含 `}}`、不配对括号、以引号/花括号/冒号或类 JSON 散文开头的尾部，以及样本值含引号或括号的编辑后预览；同一行多个预览会被一并清除。
 6. 定向测试、类型检查、构建、Web Shell 生产构建和浏览器 smoke/回归检查均通过。
 
 ## 待决问题
