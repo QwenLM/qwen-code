@@ -23,6 +23,7 @@ import {
   isSessionBackupPath,
   streamBackupFiles,
 } from '@qwen-code/serve/backup/sources.js';
+import { assertManagedLocalH2PathShape } from '@qwen-code/serve/managed-local-state.js';
 import { openNoFollowRegularFileForRead } from '@qwen-code/serve/no-follow-open.js';
 import { resolvePersistedHistoryRuntimeBaseDir } from '@qwen-code/serve/session-runtime-base-dir.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
@@ -301,22 +302,29 @@ async function run(options: Options) {
       action === 'create' || action === 'restore'
         ? options.managedDataDir
         : undefined;
+    if (Array.isArray(managed)) {
+      throw new Error('pass --managed-data-dir once.');
+    }
+    if (managed !== undefined) {
+      const resolved = path.resolve(managed);
+      if (managed.trim() !== managed || resolved.trim() !== resolved)
+        throw new Error(
+          '--managed-data-dir must not have leading or trailing whitespace because the Managed launcher trims it.',
+        );
+    }
     if (action === 'restore') {
       step = 'validate restore destination';
       await outsideRoots(managed ?? options.to!, excluded);
     }
     if (managed !== undefined) {
       step = 'validate absolute Managed data directory';
-      if (/\s$/u.test(path.resolve(managed)))
-        throw new Error(
-          '--managed-data-dir must not have trailing whitespace because the Managed launcher trims it.',
-        );
       if (action === 'create') {
         await outsideRoots(managed, oss ? [] : [target]);
         if (path.relative(await realpath(managed), managed))
           throw new Error(
             `Managed data directory must be a canonical path without symlinks: ${managed}`,
           );
+        assertManagedLocalH2PathShape(path.resolve(managed));
       }
       protectedRoots.push(managed);
       excluded.push(managed);
@@ -399,23 +407,21 @@ async function run(options: Options) {
         step = managed
           ? 'export offline Managed H2 and publish snapshot'
           : 'collect backup sources and publish snapshot';
-        let contextNames = ['QWEN.md', 'AGENTS.md'];
-        if (!managed) {
-          const context = contextFileNames(settings?.merged.context?.fileName);
-          if (context.dropped.length) {
-            throw new Error(
-              `Unsupported context.fileName for backup: ${[...new Set(context.dropped)].join(', ')} ` +
-                '(only bare .md names directly in the Qwen home directory can be archived and restored)',
-            );
-          }
-          contextNames = context.names;
+        const context = managed
+          ? undefined
+          : contextFileNames(settings?.merged.context?.fileName);
+        if (context?.dropped.length) {
+          throw new Error(
+            `Unsupported context.fileName for backup: ${[...new Set(context.dropped)].join(', ')} ` +
+              '(only bare .md names directly in the Qwen home directory can be archived and restored)',
+          );
         }
         const snapshot = await service.createStream(
           managed
             ? exportManagedBackupStream(managed)
             : streamBackupFiles({
                 ...sources,
-                contextFileNames: contextNames,
+                contextFileNames: context!.names,
                 includeSessions: options.includeSessions,
               }),
         );

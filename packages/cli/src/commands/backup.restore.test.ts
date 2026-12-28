@@ -12,7 +12,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
-import { exportManagedBackupStream } from '@qwen-code/serve/backup/managed.js';
+import {
+  exportManagedBackupStream,
+  importManagedBackupStream,
+} from '@qwen-code/serve/backup/managed.js';
 import { openManagedLocalState } from '@qwen-code/serve/managed-local-state.js';
 import { backupCommand } from './backup.js';
 import { restoreBackup } from './backup-restore.js';
@@ -169,6 +172,46 @@ it('reports single-pass counts for a successful non-atomic Managed restore', asy
   expect(
     await fs.readFile(path.join(target, 'database/managed.mv.db')),
   ).toEqual(await fs.readFile(path.join(source, 'database/managed.mv.db')));
+});
+
+it.runIf(process.platform === 'linux')(
+  'publishes a Managed restore atomically without staging leftovers',
+  async () => {
+    const source = path.join(root, 'source');
+    await seedManaged(source);
+    const publication = await restoreBackup(target, {
+      managed: () => exportManagedBackupStream(source),
+    });
+    expect(publication).toBe('atomic-no-replace');
+    expect(
+      (await fs.readdir(root)).filter((name) =>
+        name.startsWith('.qwen-restore-'),
+      ),
+    ).toEqual([]);
+    expect(
+      await fs.readFile(path.join(target, 'database/managed.mv.db')),
+    ).toEqual(await fs.readFile(path.join(source, 'database/managed.mv.db')));
+  },
+);
+
+it('rejects edge-whitespace Managed targets in shared restore entry points before writing', async () => {
+  const source = path.join(root, 'source');
+  await seedManaged(source);
+  const before = (await fs.readdir(root)).sort();
+  await expect(
+    restoreBackup(path.join(root, 'inst '), {
+      managed: () => exportManagedBackupStream(source),
+    }),
+  ).rejects.toThrow('must not have leading or trailing whitespace');
+  expect((await fs.readdir(root)).sort()).toEqual(before);
+  const impTarget = path.join(root, 'imp ');
+  await fs.mkdir(impTarget);
+  const beforeImp = (await fs.readdir(root)).sort();
+  await expect(
+    importManagedBackupStream(impTarget, exportManagedBackupStream(source)),
+  ).rejects.toThrow('must not have leading or trailing whitespace');
+  expect((await fs.readdir(root)).sort()).toEqual(beforeImp);
+  expect(await fs.readdir(impTarget)).toEqual([]);
 });
 
 it('rejects Managed targets with .git segments or semicolons before publishing', async () => {
