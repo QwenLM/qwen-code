@@ -431,6 +431,7 @@ async function stopChild(
 }
 
 export interface ManagedLocalServeDeps {
+  backupConfigFile?: string;
   /** Only CLI entrypoints opt into replacing their own process on update. */
   updateRestartArgv?: readonly string[];
 }
@@ -1804,6 +1805,7 @@ export async function runManagedLocalServe(
           {
             installSignalHandlers: false,
             preheatBridge: false,
+            backupConfigFile: deps.backupConfigFile,
             managedLocalWeb,
             disableChannels: profile !== undefined,
             ...(expectedLoopbackAddress

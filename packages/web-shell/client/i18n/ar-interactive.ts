@@ -1068,6 +1068,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'approval.option.rejectOnce': 'رفض',
   'approval.option.allowAllEdits': 'السماح بجميع التعديلات',
   'approval.option.allowAlwaysProject': 'السماح دائمًا في هذا المشروع',
+  'approval.option.sessionWorkspace':
+    'السماح بالوصول إلى مساحة العمل هذه خلال الجلسة',
+  'approval.option.sessionDirectory':
+    'السماح بالوصول إلى هذا المجلد خلال الجلسة',
   'approval.option.allowAlwaysUser': 'السماح دائمًا لهذا المستخدم',
   'approval.option.allowAlwaysServer': 'السماح دائمًا لهذا الخادم',
   'approval.option.allowAlwaysTool': 'السماح دائمًا لهذه الأداة',
@@ -2232,6 +2236,45 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localFiles.disconnect': 'فصل',
   'localFiles.openInNewTab': 'فتح في علامة تبويب جديدة',
   'localFiles.directory': 'الدليل',
+  'localFiles.browser.title': 'تصفح الملفات المحلية',
+  'localFiles.browser.description': 'تصفح الملفات في الدليل المحلي المرتبط.',
+  'localFiles.browser.search': 'البحث عن الملفات',
+  'localFiles.browser.close': 'إغلاق متصفح الملفات',
+  'localFiles.browser.copyPath': 'نسخ المسار',
+  'localFiles.browser.pathCopied': 'تم نسخ المسار',
+  'localFiles.browser.pathCopyFailed': 'تعذر نسخ المسار',
+  'localFiles.browser.reference': 'إدراج مرجع',
+  'localFiles.staleReference':
+    'لم يعد مرجع الملف المحلي صالحًا. أزل المرجع واختر الملف مرة أخرى.',
+  'localFiles.browser.selectFile': 'اختر ملفًا لمعاينة محتواه.',
+  'localFiles.browser.loading': 'جارٍ التحميل…',
+  'localFiles.browser.empty': 'لم يتم العثور على ملفات.',
+  'localFiles.browser.noMatches': 'لا توجد ملفات مطابقة.',
+  'localFiles.browser.retry': 'إعادة المحاولة',
+  'localFiles.browser.emptyDirectory': 'الدليل فارغ',
+  'localFiles.browser.truncated':
+    'بعض العناصر مخفية لأن محتويات هذا الدليل مقتطعة.',
+  'localFiles.browser.previewLoading': 'جارٍ تحميل الملف…',
+  'localFiles.browser.previewTruncated':
+    'تم اقتطاع المعاينة؛ يحتوي الملف على مزيد من المحتوى.',
+  'localFiles.browser.emptyFile': '(ملف فارغ)',
+  'localFiles.browser.lines': (v) =>
+    arPlural(
+      v?.['count'],
+      '0 أسطر',
+      'سطر واحد',
+      'سطران',
+      `${v?.['count']} أسطر`,
+      `${v?.['count']} سطرًا`,
+      `${v?.['count']} سطر`,
+    ),
+  'localFiles.browser.expand': 'توسيع',
+  'localFiles.browser.collapse': 'طي',
+  'localFiles.examples': 'إدراج مطالبة',
+  'localFiles.analyze': 'اشرح بنية الدليل المحلي المرتبط بهذه الجلسة.',
+  'localFiles.search': 'ابحث في الدليل المحلي المرتبط بهذه الجلسة عن: ',
+  'localFiles.readme':
+    'اكتب مسودة ملف README للدليل المحلي المرتبط بهذه الجلسة.',
   'localFiles.tools': (v) =>
     arPlural(
       v?.['count'],
@@ -3867,8 +3910,15 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'plan.toggle.on': 'التخطيط قبل التنفيذ',
   'plan.toggle.off': (v) =>
     `جارٍ التخطيط؛ التنفيذ بوضع ${v?.['mode'] ?? ''} بعد الموافقة. انقر للخروج من التخطيط.`,
+  'toolName.exit_plan_mode': 'تأكيد تنفيذ الخطة',
   'approval.option.executePlan': (v) =>
     `الموافقة والتنفيذ · ${v?.['mode'] ?? ''}`,
+  'approval.option.executeHere': (v) =>
+    `التنفيذ في هذه الجلسة · ${v?.['mode'] ?? ''}`,
+  'approval.planSubSessionFailed':
+    'تعذّر تأكيد بدء الجلسة الفرعية. تحقّق من نتيجة الأداة قبل إعادة المحاولة.',
+  'approval.option.executeInSubSession': (v) =>
+    `التنفيذ في جلسة فرعية جديدة (الخطة فقط) · ${v?.['mode'] ?? ''}`,
   'mode.label.plan': 'التخطيط',
   'mode.label.default': 'طلب الموافقة',
   'mode.label.auto-edit': 'تعديل تلقائي',
@@ -4686,6 +4736,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channels.platform.name.dingtalk': 'DingTalk',
   'channels.platform.name.feishu': 'Feishu',
   'channels.platform.name.wecom': 'WeCom',
+  'channels.platform.name.generic-webhook': 'Generic Webhook',
   'channels.method.title': (v) => `اختيار اتصال ${v?.['platform'] ?? 'القناة'}`,
   'channels.method.description': (v) =>
     `اختر كيفية اتصال هذه القناة بـ ${v?.['platform'] ?? 'المنصة'}.`,
