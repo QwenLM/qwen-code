@@ -47,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -66,6 +67,8 @@ class DeploymentEvidenceTest {
 
     private final RuntimeScope managedScope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
             WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
+    private final RuntimeScope extensionScope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+            ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session");
 
     private RuntimeBrokerService service(RuntimeProvisioner provisioner) {
         return service(provisioner, new RuntimeScope("tenant", "workspace", "1", "/workspace",
@@ -73,14 +76,34 @@ class DeploymentEvidenceTest {
     }
 
     private RuntimeBrokerService service(RuntimeProvisioner provisioner, RuntimeScope scope) {
+        return service(provisioner, scope, source());
+    }
+
+    private RuntimeBrokerService service(RuntimeProvisioner provisioner, RuntimeScope scope,
+            JdbcDataSource source) {
         when(clock.instant()).thenReturn(START);
-        var source = new JdbcDataSource();
-        source.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
-        ManagedSchema.initialize(source);
         return new RuntimeBrokerService(id -> completedFuture(scope), provisioner, transport,
                 new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32])),
                 new JdbcRuntimeSessionRepository(source), new JdbcToolExecutionRepository(source), "broker",
                 Duration.ofMinutes(1), Duration.ofMinutes(1), clock, () -> UUID.randomUUID().toString());
+    }
+
+    private JdbcDataSource source() {
+        var source = new JdbcDataSource();
+        source.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        ManagedSchema.initialize(source);
+        return source;
+    }
+
+    private void stubAttestation() {
+        when(transport.attest(any(), any(), any())).thenAnswer(invocation -> {
+            var lease = invocation.getArgument(0, RuntimeLease.class);
+            var request = invocation.getArgument(1, RuntimeProvisionRequest.class);
+            var seed = invocation.getArgument(2, RuntimeProvisionSeed.class);
+            return completedFuture(new RuntimeAttestation(lease.getRuntimeInstanceId(),
+                    seed.getGatewayIncarnation(), lease.getLeaseId(), lease.getEpoch(),
+                    request.getScope(), seed.getProvisionRequestId(), request.getStorageId()));
+        });
     }
 
     @Test
@@ -478,6 +501,89 @@ class DeploymentEvidenceTest {
     }
 
     @Test
+    void deploymentScopeRequiresCompleteFields() {
+        assertThrows(IllegalArgumentException.class, () -> new Scope(null, "pool", "build", "policy", "trust"));
+        assertThrows(IllegalArgumentException.class, () -> new Scope("provider", " ", "build", "policy", "trust"));
+    }
+
+    @Test
+    void expiredSnapshotStaysWithdrawnIfClockMovesBack() {
+        try (var broker = service(provider)) {
+            var evidence = broker.requireDeploymentEvidence(TARGET);
+            evidence.replace(1, VALID);
+            when(clock.instant()).thenReturn(END);
+            denied(broker.warm("harness"));
+            when(clock.instant()).thenReturn(START);
+            denied(broker.warm("harness"));
+            evidence.replace(2, VALID);
+            assertEquals(RuntimeBindingRecord.State.READY,
+                    broker.warm("harness").toCompletableFuture().join().getState());
+            assertEquals(1, creations.get());
+        }
+    }
+
+    @Test
+    void evidenceLapseBeforeEnsureResourceDeniesDurableCreation() {
+        var startup = new Provider("external-workspace");
+        try (var broker = service(startup, managedScope)) {
+            startup.evidence = broker.requireDeploymentEvidence(TARGET);
+            startup.evidence.replace(1, VALID);
+            when(clock.instant()).thenReturn(START, START, START, END);
+            denied(broker.warm("harness"));
+            assertEquals(0, startup.ensures);
+            var pending = broker.findBindingForHarnessSession("tenant", "harness").toCompletableFuture().join();
+            assertEquals(RuntimeBindingRecord.State.PROVISIONING, pending.getState());
+            assertNotNull(pending.getProvisionSeed());
+            assertNull(pending.getResourceHandle());
+        }
+    }
+
+    @Test
+    void mcpDefinitionsRechecksEvidenceAfterReconcile() {
+        stubAttestation();
+        when(transport.acquire(any(), any())).thenReturn(completedFuture(null));
+        var source = source();
+        var firstStartup = new Provider("external-workspace");
+        try (var first = service(firstStartup, managedScope, source)) {
+            first.warm("harness").toCompletableFuture().join();
+            first.acquire("harness", "session", "bootstrap").toCompletableFuture().join();
+        }
+        var secondStartup = new Provider("external-workspace");
+        secondStartup.revokeOnReconcile = true;
+        try (var second = service(secondStartup, managedScope, source)) {
+            secondStartup.evidence = second.requireDeploymentEvidence(TARGET);
+            secondStartup.evidence.replace(1, VALID);
+            denied(second.mcpDefinitions("harness", "session"));
+            verify(transport, never()).mcpDefinitions(any());
+            assertEquals(1, secondStartup.reconciles);
+        }
+    }
+
+    @Test
+    void extensionControlRechecksEvidenceAfterReconcile() {
+        stubAttestation();
+        when(transport.extensionControl(any(), any(), any()))
+                .thenReturn(completedFuture(Map.of("state", "active")));
+        var source = source();
+        var firstStartup = new Provider("external-workspace");
+        RuntimeBindingRecord saved;
+        try (var first = service(firstStartup, extensionScope, source)) {
+            saved = first.warm("harness").toCompletableFuture().join();
+        }
+        var secondStartup = new Provider("external-workspace");
+        secondStartup.revokeOnReconcile = true;
+        try (var second = service(secondStartup, extensionScope, source)) {
+            secondStartup.evidence = second.requireDeploymentEvidence(TARGET);
+            secondStartup.evidence.replace(1, VALID);
+            var ordinary = Map.<String, Object>of("kind", "extension-skill-candidates",
+                    "operationId", "550e8400-e29b-41d4-a716-446655440000");
+            denied(second.extensionControl("harness", saved.getBindingId(), saved.getGeneration(), ordinary));
+            verify(transport, never()).extensionControl(any(), any(), any());
+            assertEquals(1, secondStartup.reconciles);
+        }
+    }
+
+    @Test
     void defaultNeedsNoEvidence() {
         try (var broker = service(provider)) {
             broker.warm("harness").toCompletableFuture().join();
@@ -493,6 +599,7 @@ class DeploymentEvidenceTest {
         private long reserveRevokeVersion = 2;
         private boolean revokeOnEnsure;
         private boolean revokeOnConfirm;
+        private boolean revokeOnReconcile;
         private boolean failStart;
         private boolean failProvision;
         private int reserves;
@@ -596,6 +703,9 @@ class DeploymentEvidenceTest {
         public CompletionStage<RuntimeObservation> reconcile(RuntimeProvisionRequest request,
                 RuntimeProvisionSeed seed, RuntimeResourceHandle resourceHandle, RuntimeLease lastLease) {
             reconciles++;
+            if (revokeOnReconcile) {
+                evidence.replace(2, null);
+            }
             return completedFuture(RuntimeObservation.ready(resourceHandle, URI.create("http://127.0.0.1:4000"),
                     seed.getProvisionalRuntimeId(), seed.getLeaseId(), seed.getEpoch()));
         }

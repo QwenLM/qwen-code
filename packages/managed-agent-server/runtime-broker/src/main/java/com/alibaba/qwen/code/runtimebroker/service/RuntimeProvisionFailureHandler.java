@@ -70,8 +70,7 @@ final class RuntimeProvisionFailureHandler {
                     ? new CompletionException(brokerFailure)
                     : unavailable("runtime_provision_failed", "Runtime provisioning failed", cause);
         }
-        boolean deniedBeforeStart = cause instanceof RuntimeBrokerException brokerFailure
-                && brokerFailure.getCause() instanceof DeploymentEvidence.AdmissionDenied;
+        boolean deniedBeforeStart = isAdmissionDenial(cause);
         if (deniedBeforeStart && original.getResourceHandle() == null && current != null
                 && current.getResourceHandle() == null) {
             return new CompletionException(cause);
@@ -108,7 +107,7 @@ final class RuntimeProvisionFailureHandler {
     static boolean retainsRetryOnProvisionFailure(RuntimeProvisionRequest request,
             RuntimeBindingRecord record, RuntimeBrokerException failure) {
         return externalRetryable(request, failure) || isFirstStart(record)
-                && failure.getCause() instanceof DeploymentEvidence.AdmissionDenied;
+                && isAdmissionDenial(failure);
     }
 
     static boolean isAdmissionDenial(Throwable cause) {
