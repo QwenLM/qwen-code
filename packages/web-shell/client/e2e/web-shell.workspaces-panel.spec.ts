@@ -49,6 +49,7 @@ function createScenario(): WebShellDaemonScenario {
       unstaged: 1,
       untracked: 0,
       conflicted: 0,
+      computedAt: 1,
     },
     // The secondary workspace answers its own MCP facet so a row showing
     // the primary's data would be caught. This witness covers the MCP

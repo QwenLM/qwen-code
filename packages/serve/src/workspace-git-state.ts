@@ -62,6 +62,13 @@ interface WorkspaceGitEntry {
  */
 const BACKGROUND_REFRESH_THROTTLE_MS = 2_000;
 
+function matchesBranch(
+  branch: string | undefined,
+  statusBranch: string | null | undefined,
+): boolean {
+  return branch === undefined || branch === statusBranch;
+}
+
 function sameWorkingTreeStatus(
   a: GitWorkingTreeStatus,
   b: GitWorkingTreeStatus,
@@ -83,9 +90,7 @@ function sameWorkingTreeStatus(
     operation: true,
   };
   void _exhaustive;
-  // branch is compared even though materialize() overlays the watcher branch:
-  // a status.branch delta is the first signal of a checkout the watcher has
-  // not yet seen — publishing is intentionally conservative.
+  // A checkout can change the branch without changing any counters.
   // hasHead compares with ?? true: the field is optional on the wire and a
   // one-sided absence must not read as a change (the first-commit transition
   // false → true is exactly the delta the worktree default waits for).
@@ -124,12 +129,10 @@ export class WorkspaceGitState {
     const entry = await this.getOrCreateEntry(workspaceCwd, bridge);
     const wait = opts?.wait === true;
     const refresh = this.startRefresh(workspaceCwd, entry, bridge, wait);
-    // Never label cached counts with a different checkout's branch.
-    const cached =
-      entry.branch === undefined || entry.branch === entry.statusBranch
-        ? entry.status
-        : undefined;
-    return this.materialize(workspaceCwd, entry, wait ? await refresh : cached);
+    const status = wait ? await refresh : entry.status;
+    // The watcher can advance before a waiter resumes.
+    const current = matchesBranch(entry.branch, entry.statusBranch);
+    return this.materialize(workspaceCwd, entry, current ? status : undefined);
   }
 
   dispose(): void {
@@ -235,10 +238,12 @@ export class WorkspaceGitState {
         },
       );
       if (!status) return;
+      const statusBranch = status.detached ? branchAtStart : status.branch;
+      if (!matchesBranch(entry.branch, statusBranch)) return;
       const changed =
         !entry.status || !sameWorkingTreeStatus(entry.status, status);
       entry.status = status;
-      entry.statusBranch = status.detached ? branchAtStart : status.branch;
+      entry.statusBranch = statusBranch;
       entry.statusComputedAt = Date.now();
       if (changed && !entry.disposed) {
         try {

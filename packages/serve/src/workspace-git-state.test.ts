@@ -539,7 +539,7 @@ describe('WorkspaceGitState', () => {
     { head: 'main', branch: 'main', detached: false },
     { head: 'a1b2c3d', branch: null, detached: true },
   ])(
-    'never relabels cached counts from $head after checkout',
+    'never relabels cached or in-flight counts from $head after checkout',
     async ({ head, branch, detached }) => {
       resolveBranchNameMock
         .mockResolvedValueOnce(head)
@@ -557,6 +557,17 @@ describe('WorkspaceGitState', () => {
       expect(original).toMatchObject({ branch: head, staged: 3 });
       await expect(fast()).resolves.toEqual(original);
 
+      let finish!: (status: GitWorkingTreeStatus) => void;
+      getGitWorkingTreeStatusMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      const pending = refresh();
+      await vi.waitFor(() =>
+        expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(2),
+      );
+
       const [, onChange] = watchRepoBranchMock.mock.calls[0];
       onChange();
       await vi.waitFor(() =>
@@ -572,6 +583,11 @@ describe('WorkspaceGitState', () => {
         branch: 'feature',
       };
       await expect(fast()).resolves.toEqual(branchOnly);
+      finish(summary({ branch, detached, staged: 3, unstaged: 1 }));
+      await expect(pending).resolves.toEqual(branchOnly);
+      expect(publishWorkspaceEvent).toHaveBeenCalledTimes(2);
+      await expect(fast()).resolves.toEqual(branchOnly);
+
       getGitWorkingTreeStatusMock.mockResolvedValueOnce(null);
       await expect(refresh()).resolves.toEqual(branchOnly);
       await expect(fast()).resolves.toEqual(branchOnly);
@@ -587,6 +603,29 @@ describe('WorkspaceGitState', () => {
       state.dispose();
     },
   );
+
+  it('rechecks the branch if a checkout follows publication before the waiter resumes', async () => {
+    resolveBranchNameMock
+      .mockResolvedValueOnce('main')
+      .mockResolvedValue('feature');
+    watchRepoBranchMock.mockResolvedValue(() => {});
+    getGitWorkingTreeStatusMock.mockResolvedValueOnce(summary({ staged: 3 }));
+    const state = new WorkspaceGitState();
+    const { bridge, publishWorkspaceEvent } = bridgeWith();
+    publishWorkspaceEvent.mockImplementationOnce(() => {
+      const [, onChange] = watchRepoBranchMock.mock.calls[0];
+      onChange();
+    });
+
+    await expect(
+      state.getStatus('/workspace', bridge, { wait: true }),
+    ).resolves.toEqual({ v: 2, workspaceCwd: '/workspace', branch: 'feature' });
+    expect(publishWorkspaceEvent).toHaveBeenNthCalledWith(1, {
+      type: 'git_status_changed',
+      data: expect.objectContaining({ branch: 'main', staged: 3 }),
+    });
+    state.dispose();
+  });
 
   it('omits stale counts for failed waiters but keeps the fast-path cache', async () => {
     resolveBranchNameMock.mockResolvedValue('main');
