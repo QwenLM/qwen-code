@@ -487,6 +487,36 @@ class DeploymentEvidenceTest {
     }
 
     @Test
+    void withdrawnEvidenceDeniesNonRecoveryControlButKeepsRecoveryControl() {
+        when(transport.acquire(any(), any())).thenReturn(completedFuture(null));
+        when(transport.release(any(), any())).thenReturn(completedFuture(true));
+        when(transport.control(any(), any(), any())).thenReturn(completedFuture(Map.of("state", "settled")));
+        var startup = new Provider("external-workspace");
+        try (var broker = service(startup, managedScope)) {
+            startup.evidence = broker.requireDeploymentEvidence(TARGET);
+            startup.evidence.replace(1, VALID);
+            broker.warm("harness").toCompletableFuture().join();
+            broker.acquire("harness", "session", "bootstrap").toCompletableFuture().join();
+            var sessionKey = Map.of("tenantId", "tenant", "workspaceId", "workspace", "sessionId", "harness");
+            var ordinary = Map.<String, Object>of("kind", "hook-execute", "operationId", "hook",
+                    "sessionKey", sessionKey);
+            assertEquals(Map.of("state", "settled"),
+                    broker.control("harness", "session", ordinary).toCompletableFuture().join());
+            verify(transport, times(1)).control(any(), any(), any());
+
+            startup.evidence.replace(2, null);
+            denied(broker.control("harness", "session", ordinary));
+            verify(transport, times(1)).control(any(), any(), any());
+
+            var recovery = Map.<String, Object>of("kind", "hook-status", "operationId", "status",
+                    "sessionKey", sessionKey);
+            broker.control("harness", "session", recovery).toCompletableFuture().join();
+            verify(transport, times(2)).control(any(), any(), any());
+            assertTrue(broker.release("harness", "session").toCompletableFuture().join());
+        }
+    }
+
+    @Test
     void extensionControlRechecksEvidenceButKeepsRecoveryExemption() {
         when(transport.extensionControl(any(), any(), any()))
                 .thenReturn(completedFuture(Map.of("state", "active")));

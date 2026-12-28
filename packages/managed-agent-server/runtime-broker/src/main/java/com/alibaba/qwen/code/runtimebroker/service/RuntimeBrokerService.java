@@ -834,8 +834,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     if (ManagedExtensionCommandProtocol.isOperation(immutable)) {
                         ManagedExtensionCommandProtocol.validateSession(context.session(), immutable);
                     }
-                    ToolExecutionRecord watch = ManagedMonitorProtocol.isOperation(immutable)
-                            ? requireMonitorWatch(context, immutable) : null;
+                    ToolExecutionRecord watch = ManagedMonitorProtocol.isOperation(immutable) ? requireMonitorWatch(context, immutable) : null;
                     boolean recovery = ManagedMcpProtocol.isRecovery(immutable) || ManagedHookProtocol.isRecovery(immutable)
                             || ManagedExtensionCommandProtocol.isRecovery(immutable)
                             || ManagedMonitorProtocol.isRecovery(immutable);
@@ -847,6 +846,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                         }
                     }
                     if (!recovery) {
+                        bindingRegistry.checkDeployment();
                         if (authority != null && !ManagedHookProtocol.isOperation(immutable)) {
                             throw conflict("runtime_lifecycle_operation_invalid", "Only Hook control may use lifecycle authority");
                         }
