@@ -229,8 +229,8 @@ with each distinct inbox probed once per call. Overlapping SDK calls have
 separate probe budgets; this is not a process-wide connection limit. The CLI's
 `list_agents` and `send_message` use a separate discovery implementation.
 Concurrent probes do not change the existing result ordering or newest-twin
-selection: a surviving twin retains the first twin's position, even when the
-input records are not sorted newest-first.
+selection. Only reachable entries participate. The newest reachable twin
+occupies the position of the first reachable twin in input order.
 
 ```typescript
 import { PeerEndpoint } from '@qwen-code/sdk/peer';

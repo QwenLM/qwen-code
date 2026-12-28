@@ -147,7 +147,12 @@ import {
 } from '../utils/slash-command-action';
 import * as slashQuotePolicy from '../utils/slash-quote-policy';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
-import { buildGoalControlRequest } from '../utils/goalControlRequest';
+import {
+  buildGoalControlRequest,
+  goalControlChangedSince,
+  type GoalControlExpectation,
+} from '../utils/goalControlRequest';
+import { focusIfFocusLost, useGoalFocusFallback } from '../utils/goalFocus';
 import {
   canRunDirectPrCommand,
   dispatchDirectPrCommand,
@@ -201,7 +206,7 @@ import { startsWithShellBang } from './composer/shell-mode-input';
 import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
 import { DaemonStatusCardsContext } from './messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
-import { SessionRecoveryBanner } from './SessionRecoveryBanner';
+import { useSessionRecovery } from './SessionRecoveryBanner';
 import { buildRecoveryModels } from './recoveryModels';
 import { ComposerStatusStack } from './ComposerStatusStack';
 import {
@@ -841,6 +846,9 @@ export function ChatPane({
       SESSION_TRANSCRIPT_PAGINATION_FEATURE,
     ) === true;
   const editorRef = useRef<EditorHandle | null>(null);
+  useGoalFocusFallback(liveGoalSnapshot?.goal, () => {
+    if (!isCoarsePointerDevice()) editorRef.current?.focus();
+  });
   // A late cancel settlement must not report on an unmounted pane, mirroring
   // ChatSurface's mountedRef guard (the session owner alone stays current).
   const mountedRef = useRef(true);
@@ -893,6 +901,7 @@ export function ChatPane({
       isGoalGateBlocked({
         sessionId: connectionRef.current.sessionId,
         goalState: connectionRef.current.goalState,
+        goalReadOnly: connectionRef.current.goalReadOnly,
       }),
     onBlocked: () => {
       onImageIngestionNotice?.('warning', t('queue.commandBlocked'));
@@ -1168,6 +1177,7 @@ export function ChatPane({
     async (
       action: 'replace' | 'edit' | 'pause' | 'resume' | 'clear',
       objective?: string,
+      expected?: GoalControlExpectation,
     ) => {
       const busyOwner = sessionOwnerGuard.capture();
       const busySessionId = connectionRef.current.sessionId;
@@ -1176,8 +1186,15 @@ export function ChatPane({
       goalControlOwnerRef.current = { opId, sessionId: busySessionId };
       setGoalControlBusy(true);
       try {
-        const snapshot = (await actions.getGoal()).snapshot;
+        const goalResponse = await actions.getGoal();
+        if (goalResponse.readOnly) {
+          throw new Error(t('goals.error.goalUnavailable'));
+        }
+        const snapshot = goalResponse.snapshot;
         const goal = snapshot.goal;
+        if (expected && goalControlChangedSince(action, goal, expected)) {
+          throw new Error(t('goals.error.goalChanged'));
+        }
         if (
           (action === 'replace' || action === 'edit') &&
           goal?.goalId !== expectedGoalId
@@ -1212,15 +1229,31 @@ export function ChatPane({
   );
 
   const runGoalControl = useCallback(
-    (action: 'pause' | 'resume' | 'clear') => {
+    (
+      action: 'pause' | 'resume' | 'clear',
+      expected?: GoalControlExpectation,
+      source?: Element | null,
+    ) => {
       const owner = sessionOwnerGuard.capture();
-      void controlGoal(action).catch((error: unknown) => {
-        // A control dropped because the pane moved to another session is not a
-        // failure the user needs to see — `handleGoalEditSave` and the main
-        // composer swallow the same race.
-        if (!owner.isCurrent()) return;
-        reportError(error, t(`goals.error.${action}Failed`));
-      });
+      void controlGoal(action, undefined, expected)
+        .then(() => {
+          if (
+            action !== 'clear' ||
+            !expected ||
+            !owner.isCurrent() ||
+            isCoarsePointerDevice()
+          ) {
+            return;
+          }
+          focusIfFocusLost(() => editorRef.current?.focus(), source);
+        })
+        .catch((error: unknown) => {
+          // A control dropped because the pane moved to another session is not a
+          // failure the user needs to see — `handleGoalEditSave` and the main
+          // composer swallow the same race.
+          if (!owner.isCurrent()) return;
+          reportError(error, t(`goals.error.${action}Failed`));
+        });
     },
     [controlGoal, reportError, sessionOwnerGuard, t],
   );
@@ -1617,6 +1650,7 @@ export function ChatPane({
         isGoalGateBlocked({
           sessionId: connection.sessionId,
           goalState: connection.goalState,
+          goalReadOnly: connection.goalReadOnly,
         });
       if (commandBlockedByGoal) return false;
       if (
@@ -1788,6 +1822,7 @@ export function ChatPane({
                 isGoalGateBlocked({
                   sessionId: current.sessionId,
                   goalState: current.goalState,
+                  goalReadOnly: current.goalReadOnly,
                 })
               )
                 return;
@@ -1837,6 +1872,7 @@ export function ChatPane({
       sessionOwnerGuard,
       catalogOwnerCwd,
       clearFollowup,
+      connection.goalReadOnly,
       connection.goalState,
       connection.loadingTranscript,
       connection.sessionId,
@@ -2383,6 +2419,12 @@ export function ChatPane({
       workspace.client,
     ],
   );
+  const sessionRecovery = useSessionRecovery({
+    t,
+    recoveryModels,
+    recoveryLock,
+    blocked: readOnly || approvalActive || sessionHasActivePrompt,
+  });
   const handleSelectMode = useCallback(
     (modeId: string) => {
       if (
@@ -2456,7 +2498,7 @@ export function ChatPane({
       const model = connectionRef.current.currentModel;
       try {
         await actions.setReasoningEffort(value, {
-          persistIfUnset:
+          persistModelPreference:
             connectionRef.current.sessionContext?.kind !== 'standalone',
         });
         return (
@@ -2747,6 +2789,7 @@ export function ChatPane({
           objective={connection.goalState.goal.objective}
           saving={goalControlBusy}
           error={goalEditError}
+          goalFocusOwner={connection.goalState.goal.goalId}
           onSave={handleGoalEditSave}
           onClose={() => {
             if (goalControlBusy) return;
@@ -3159,13 +3202,20 @@ export function ChatPane({
                                   ? {
                                       snapshot: liveGoalSnapshot,
                                       busy: goalControlBusy,
+                                      readOnly: connection.goalReadOnly,
                                       onEdit: () => {
                                         setGoalEditError(null);
                                         setGoalEditOpen(true);
                                       },
                                       onPause: () => runGoalControl('pause'),
-                                      onResume: () => runGoalControl('resume'),
-                                      onClear: () => runGoalControl('clear'),
+                                      onResume: (expected) =>
+                                        runGoalControl('resume', expected),
+                                      onClear: (expected, source) =>
+                                        runGoalControl(
+                                          'clear',
+                                          expected,
+                                          source,
+                                        ),
                                       onOpenGoals,
                                     }
                                   : undefined
@@ -3180,15 +3230,7 @@ export function ChatPane({
                             !queuedPrompts.length &&
                             !connection.context?.recovery?.canContinue &&
                             renderTurnRecovery?.(recoveryModels, blocks)}
-                          <SessionRecoveryBanner
-                            recoveryModels={recoveryModels}
-                            recoveryLock={recoveryLock}
-                            blocked={
-                              readOnly ||
-                              approvalActive ||
-                              sessionHasActivePrompt
-                            }
-                          />
+                          {sessionRecovery?.banner}
                         </>
                       }
                       tableComposer={
@@ -3219,6 +3261,7 @@ export function ChatPane({
                       composerRef={editorRef}
                       onComposerSubmit={handleSubmit}
                       composerProps={{
+                        continueAction: sessionRecovery?.continueAction,
                         sessionId: connection.sessionId,
                         shellModeEnabled: shellCommandEnabled,
                         oneShotShellMode: true,

@@ -37,13 +37,13 @@ While [Slice P3-1](2026-12-15-managed-local-discovery-ops.md) published a `manag
 
 ### Non-Goals (Scope Boundaries)
 
-- **No front-door redesign:** the lifecycle commands orchestrate the existing front doors and never change their route contracts. `packages/cli/src/commands/serve.ts`, `packages/cli/src/serve/managed-local-frontdoor-options.ts`, `packages/cli/src/serve/managed-local-diagnostics.ts`, and `packages/web-shell/**` are changed by the companion [`--managed-only` design](2026-12-18-managed-local-managed-only.md), which ships in the same change; `--managed-only` in `daemon start`/`restart`/`status` pairs with its `serve --managed --managed-only`.
+- **No front-door redesign:** the lifecycle commands orchestrate the existing front doors and never change their route contracts. `packages/serve/src/support/commands/serve.ts`, `packages/serve/src/managed-local-frontdoor-options.ts`, `packages/serve/src/managed-local-diagnostics.ts`, and `packages/web-shell/**` are changed by the companion [`--managed-only` design](2026-12-18-managed-local-managed-only.md), which ships in the same change; `--managed-only` in `daemon start`/`restart`/`status` pairs with its `serve --managed --managed-only`.
 - **No TLS restart automation:** Restarting an `https:` daemon remains refused because TLS certificate/key paths are intentionally not stored in discovery records.
 - **No secret persistence in discovery:** Tokens, signing keys, database passwords, and environment variables are never written to `daemon-<port>.json`.
 
 ## 3. Discovery Record Schema and Passthrough
 
-### 3.1 Non-Secret Extension (`packages/cli/src/serve/daemon-discovery.ts`)
+### 3.1 Non-Secret Extension (`packages/serve/src/daemon-discovery.ts`)
 
 ```ts
 export type DaemonDiscoveryManagedLocalApprovalMode = 'default' | 'auto-edit';
@@ -75,9 +75,9 @@ Old v1 discovery records containing only `{ enabled: true }` or `{ enabled: true
 
 ### 3.2 Passthrough Path
 
-- `ManagedLocalWebOptions` (`packages/cli/src/serve/managed-local-web.ts`) carries `approvalMode`, `dataDirectory`, `managedOnly`, and `localOps.{databaseEngine, databaseTarget, databasePasswordProtected}`.
-- `runManagedLocalServe` (`packages/cli/src/serve/managed-local-serve.ts`) passes the already-validated `approvalMode`, `databaseEngine`, sanitized `databaseTarget`, and non-secret password-presence flag into `managedLocalWeb`.
-- Both `runQwenServe` (`packages/cli/src/serve/run-qwen-serve.ts`) and `startManagedLocalGateway` (`packages/cli/src/serve/managed-local-gateway.ts`) publish discovery metadata through the shared `buildDaemonDiscoveryManagedLocal` helper.
+- `ManagedLocalWebOptions` (`packages/serve/src/managed-local-web.ts`) carries `approvalMode`, `dataDirectory`, `managedOnly`, and `localOps.{databaseEngine, databaseTarget, databasePasswordProtected}`.
+- `runManagedLocalServe` (`packages/serve/src/managed-local-serve.ts`) passes the already-validated `approvalMode`, `databaseEngine`, sanitized `databaseTarget`, and non-secret password-presence flag into `managedLocalWeb`.
+- Both `runQwenServe` (`packages/serve/src/run-qwen-serve.ts`) and `startManagedLocalGateway` (`packages/serve/src/managed-local-gateway.ts`) publish discovery metadata through the shared `buildDaemonDiscoveryManagedLocal` helper.
 
 ## 4. CLI Options and Validation Rules
 
@@ -88,7 +88,7 @@ Old v1 discovery records containing only `{ enabled: true }` or `{ enabled: true
 | `--managed`                  | boolean | `false` | Launches `qwen serve --managed` detached in the background. Mutually exclusive with `--no-web`.                                                                   |
 | `--managed-data-dir`         | string  | unset   | Requires `--managed`; single value only; trimmed non-empty; no NUL or `path.delimiter`; `~/` expanded and resolved to absolute.                                   |
 | `--managed-approval-mode`    | string  | unset   | Requires `--managed`; single value only; validated as `'default'` or `'auto-edit'` before spawn (`'yolo'` rejected with guide).                                   |
-| `--managed-only`             | boolean | `false` | Requires `--managed`; mutually exclusive with `--workspace` and `--conversations-dir`.                                                                            |
+| `--managed-only`             | boolean | `false` | Requires `--managed`; mutually exclusive with `--conversations-dir`; accepts repeatable explicit `--workspace` directories without importing cwd or history.      |
 | `--managed-db-url`           | string  | unset   | Requires `--managed`; single value only; validated fail-closed via `validateAndFormatMySqlJdbcUrl` before spawn.                                                  |
 | `--managed-db-username`      | string  | unset   | Requires `--managed`; single value only; trimmed non-empty; no NUL bytes.                                                                                         |
 | `--managed-db-password`      | string  | unset   | Requires `--managed`; single value only; mutually exclusive with `--managed-db-password-file`; emits stderr warning; passed to child via env rather than argv.    |
@@ -98,14 +98,14 @@ Additional pre-spawn guards:
 
 - **Pre-spawn database validation:** Under `--managed`, `handleStart` resolves the effective database configuration (`CLI > QWEN_MANAGED_LOCAL_DB_* > managed.database`) before spawning the detached child so partial credentials, missing usernames, unreadable/non-owner-only password files, or unset `passwordEnv` fail fast without creating a detached process. Relative `managed.database.passwordFile` paths resolve against the detached instance's working directory (the primary `--workspace` for dual-track, or the caller directory for `--managed-only`) in both this preflight check and the restart guard, matching the child process.
 - **Duplicate `dataDirectory` guard:** Under `--managed`, resolve the target data directory (explicit `--managed-data-dir` or default `<Qwen home>/managed-local`) and canonicalize existing ancestor prefixes via `realpath`. If any live local `managedLocal` daemon already owns that canonical data directory, refuse startup immediately (even when `--port` is explicitly specified) and report the conflicting port instead of spawning a child that will fail on `.launcher.lock` / H2 exclusive lock.
-- **Duplicate primary workspace guard:** Preserved for dual-path `--managed` (`!managedOnly`) when `--port` is omitted; skipped for `--managed-only` because no local workspaces are mounted.
-- **Child command generation (`buildDaemonStartArgs`):** Under `managed: true`, emits `serve --managed --port <port> --hostname <hostname> --no-token-qr`, plus optional `--managed-data-dir`, `--managed-approval-mode`, `--managed-db-url`, `--managed-db-username`, `--managed-db-password-file` (never `--managed-db-password`), and either `--managed-only` or `--conversations-dir` + `--workspace ...`. Never emits `--no-web` or redundant `--require-auth`. Every emitted flag is validated against `SUPPORTED_MANAGED_LOCAL_FLAGS`. Dash-prefixed values such as `--managed-db-username=-ops` are emitted as a single `--flag=value` argument so yargs replays them instead of treating the value as a new flag.
+- **Duplicate primary workspace guard:** Preserved for dual-path `--managed` (`!managedOnly`) when `--port` is omitted; skipped for `--managed-only`, which validates explicit Managed workspaces separately and has no legacy primary workspace.
+- **Child command generation (`buildDaemonStartArgs`):** Under `managed: true`, emits `serve --managed --port <port> --hostname <hostname> --no-token-qr`, plus optional `--managed-data-dir`, `--managed-approval-mode`, `--managed-db-url`, `--managed-db-username`, `--managed-db-password-file` (never `--managed-db-password`), and either `--managed-only` (followed by any explicit `--workspace ...`) or `--conversations-dir` + `--workspace ...`. Never emits `--no-web` or redundant `--require-auth`. Every emitted flag is validated against `SUPPORTED_MANAGED_LOCAL_FLAGS`. Dash-prefixed values such as `--managed-db-username=-ops` are emitted as a single `--flag=value` argument so yargs replays them instead of treating the value as a new flag.
 - **Child environment (`buildDaemonStartEnv` + `applyManagedDatabaseChildEnv`):** Preserves host `QWEN_MANAGED_LOCAL_DB_*` variables (resolving relative `QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE` against caller `cwd`), forwards any CLI `--managed-db-password` via `QWEN_MANAGED_LOCAL_DB_PASSWORD` while clearing superseded env password sources, and continues stripping parent session/worker attribution variables (`QWEN_CODE_MANAGED_RUNTIME`, `QWEN_CODE_AGENT_ID`, `QWEN_CODE_SESSION_ID`, etc.) and all `QWEN_CODE_PRIVATE_*` markers. When `--managed` launches on loopback without an explicit token, any inherited empty/whitespace `QWEN_SERVER_TOKEN` is deleted so `serve --managed` falls back cleanly to `state.json`.
-- **Start output:** Human summary prints mode details (`managed-local` or `managed-local (managed-only)`, `approval`, `db=h2|mysql(<target>)`, `data`) and hints `qwen daemon logs --port <port> --source server|harness`. `--json` includes `managedLocal` when present on the published record.
+- **Start output:** Human summary prints mode details (`managed-local` or `managed-local (managed-only)`, `approval`, `db=h2|mysql(<target>)`, `data`) and hints `qwen daemon logs --port <port> --source server|harness`. `--json` includes `managedLocal` when present on the published record and reports `managedOnlyWorkspaces` as `workspaces` for managed-only records (falling back to `workspaces` for older records).
 
 ### 4.2 `qwen daemon status`
 
-- Table suffix: `[managed-local:only]` when `record.managedLocal?.managedOnly === true`, `[managed-local]` when `record.managedLocal?.enabled === true`.
+- Table suffix: `[managed-local:only]` when `record.managedLocal?.managedOnly === true`, `[managed-local]` when `record.managedLocal?.enabled === true`. For managed-only records, the WORKSPACES column and JSON `workspaces` field show `managedOnlyWorkspaces` when recorded, falling back to `record.workspaces` for older records.
 - `--detail` summary: includes `db=mysql(<target>)` or `db=h2` from `/managed/local/ops/status` `storage.databaseEngine` / `storage.databaseTarget` when present.
 - JSON output: emits the full non-secret `record.managedLocal` object when present and omits the key for plain daemons.
 
@@ -114,7 +114,7 @@ Additional pre-spawn guards:
 - **Preserved guards:** HTTPS refusal runs first; `hostedBy` parent-chain check refuses self-terminating restarts from inside the daemon before the stop leg runs; `rejectsToken` validates any supplied token against the running daemon before stopping.
 - **Managed flag override guards:** `--no-web` and `--no-require-auth` are rejected for `managedLocal` records; `--managed-db-*` flags are accepted on `managedLocal` records and rejected for plain daemons.
 - **Pre-stop database compatibility guard (`validateManagedLocalRestartDatabase`):** Before stopping a running `managedLocal` daemon, captures one read-only storage snapshot of the recorded `dataDirectory` through the shared bounded no-follow reader (`inspectManagedLocalStorageState`: absent path is allowed, symlinks, non-directories, non-regular or symlinked `storage-meta.json`, metadata whose file identity cannot be verified, and inspection errors are rejected, and oversized metadata is treated as corrupt), resolves the replacement database config (`--managed-db-* > QWEN_MANAGED_LOCAL_DB_* > managed.database`, whose shared resolver rejects NUL bytes in the final password before any process runs), and checks it against the daemon's bound engine/target from discovery metadata and that snapshot, passing the same snapshot synchronously into `checkManagedLocalMySqlRestartCompatibility` so there is only one canonicalization and one metadata read. Refuses before stopping if a MySQL daemon lacks MySQL configuration, targets a different catalog, is `databasePasswordProtected` but the replacement password is empty, if MySQL is inferred solely from disk (a pre-upgrade discovery record without database engine metadata) and the replacement password is empty without an explicitly configured password source (an explicit empty password remains allowed, as do passwordless-to-passwordless restarts of current records), if the live discovery and data directory disagree, if metadata is corrupt/missing its `databaseTarget`, if H2 database files or engine metadata are present, or if an H2 daemon would restart into MySQL.
-- **Replay plan (`startArgs`):** Replays `daemon start --managed --port <port> --hostname <hostname> --wait`, appending `--managed-data-dir`, `--managed-approval-mode`, any supplied `--managed-db-url`/`--managed-db-username`/`--managed-db-password-file` (forwarding `--managed-db-password` via env only), and either `--managed-only` (without requiring or validating `startupWorkspaces`) or `--conversations-dir` + `startupWorkspaces`.
+- **Replay plan (`startArgs`):** Replays `daemon start --managed --port <port> --hostname <hostname> --wait`, appending `--managed-data-dir`, `--managed-approval-mode`, any supplied `--managed-db-url`/`--managed-db-username`/`--managed-db-password-file` (forwarding `--managed-db-password` via env only), and either `--managed-only` (replaying recorded `managedOnlyWorkspaces` as repeated `--workspace` flags and never falling back to internal `startupWorkspaces`; old records without it replay none with a notice) or `--conversations-dir` + `startupWorkspaces`. Managed-only replay paths are revalidated after async token/database probes and before the stop leg.
 - **Lease notice:** Prints a notice before stopping that continuing an active Managed Session after restart may wait for its previous SQL writer lease to expire (60 s default).
 - **Persisted token sidecar safety:** If a `--save-token` sidecar existed on the old PID and the restart omits an explicit token on loopback (so the new instance falls back to `state.json`'s `publicToken`), `runDaemonRestart` does **not** re-write the stale sidecar token onto the new PID and emits a warning instead.
 
@@ -141,7 +141,7 @@ Additional pre-spawn guards:
 
 ### 6.1 Verified `managed-local-serve.ts` Startup Ordering
 
-In `packages/cli/src/serve/managed-local-serve.ts`, startup executes strictly in this order:
+In `packages/serve/src/managed-local-serve.ts`, startup executes strictly in this order:
 
 1. Validate front-door config, TLS files, workspaces, and runtime assets; open and lock `managed-local` state (`openManagedLocalState`).
 2. Spawn Hosted Harness and Java Control Plane.
@@ -180,18 +180,18 @@ When `qwen daemon start --managed --wait` runs on loopback without `--token` / `
 
 ### Automated Tests
 
-1. `packages/cli/src/serve/daemon-discovery.test.ts`: round-trip and strict validation of `managedLocal.approvalMode` and `managedLocal.managedOnly`, rejecting `'yolo'`, non-boolean `managedOnly`, invalid paths, and secret keys.
-2. `packages/cli/src/serve/managed-local-serve.test.ts`: verify `approvalMode` is passed through `managedLocalWeb` to `runQwenServe`.
-3. `packages/cli/src/serve/managed-local-discovery-lifecycle.test.ts`: verify `runQwenServe` publishes `approvalMode` and `managedOnly` to `daemon-<port>.json` with zero secrets and cleans up on close.
-4. `packages/cli/src/commands/daemon.test.ts`, `packages/cli/src/commands/daemon-managed.test.ts`, and `packages/cli/src/commands/daemon.managed.test.ts`:
+1. `packages/serve/src/daemon-discovery.test.ts`: round-trip and strict validation of `managedLocal.approvalMode`, `managedLocal.managedOnly`, and `managedOnlyWorkspaces`, rejecting `'yolo'`, non-boolean `managedOnly`, invalid paths, and secret keys.
+2. `packages/serve/src/managed-local-serve.test.ts`: verify `approvalMode` is passed through `managedLocalWeb` to `runQwenServe`.
+3. `packages/serve/src/managed-local-discovery-lifecycle.test.ts`: verify `runQwenServe` publishes `approvalMode` and `managedOnly` to `daemon-<port>.json` with zero secrets and cleans up on close.
+4. `packages/serve/src/support/commands/daemon.test.ts`, `packages/serve/src/support/commands/daemon-managed.test.ts`, and `packages/serve/src/support/commands/daemon.managed.test.ts`:
    - Flag validation matrix (`--managed-data-dir`, `--managed-approval-mode`, `--managed-only`, `--no-web`, duplicates, invalid values).
    - Auth matrix (loopback no-token, loopback `--require-auth`, `--save-token`, non-loopback).
    - Canonical `dataDirectory` conflict detection (default and explicit, even with `--port`, symlinked parents).
-   - `buildDaemonStartArgs` verified against `SUPPORTED_MANAGED_LOCAL_FLAGS`, plus `managedOnly`.
+   - `buildDaemonStartArgs` verified against `SUPPORTED_MANAGED_LOCAL_FLAGS`, including `managedOnly` with repeated explicit `--workspace` values and no implicit cwd import.
    - `buildDaemonStartEnv` preserving `QWEN_MANAGED_LOCAL_DB_*` while stripping session/private env vars.
    - `handleStart` early child exit diagnostic tail, `--wait` loopback no-token `401 -> GET / 200` convergence, `--json` and summary output.
-   - `daemon status` `[managed-local]` and `[managed-local:only]` markers + JSON output.
-   - `daemon restart` for `managedLocal` (loopback no-token, token verification via `rejectsToken`, non-loopback rejection, HTTPS refusal, `hostedBy` refusal, `--no-web`/`--no-require-auth` refusal, full flag replay including `managedOnly`, lease notice, stale persisted token guard).
+   - `daemon status` `[managed-local]` and `[managed-local:only]` markers, JSON output, and explicit `managedOnlyWorkspaces` reporting.
+   - `daemon restart` for `managedLocal` (loopback no-token, token verification via `rejectsToken`, non-loopback rejection, HTTPS refusal, `hostedBy` refusal, `--no-web`/`--no-require-auth` refusal, full flag replay including `managedOnly`, `managedOnlyWorkspaces` pre-stop validation and old-record notice, lease notice, stale persisted token guard).
    - `daemon logs --source daemon|server|harness` (valid tail, missing file, non-managed refusal, symlink refusal on `dataDirectory`/`logs`/`server.log`/`harness.log`, `--follow` symlink-swap refusal).
    - `daemon stop` 75 s graceful timeout selection for `managedLocal`, pinned against the per-child stop grace so the budget cannot silently drop below the sequential two-child worst case.
 

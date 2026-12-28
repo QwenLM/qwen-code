@@ -90,6 +90,73 @@ describe('useManagedActions', () => {
     };
   }
 
+  it('refreshes for exact inbox focus, preserving drafts and yielding to manual changes', async () => {
+    const first = { ...pendingQuestion(), createdAt: 1 };
+    const child = { ...first, sessionId: 'child', createdAt: 2 };
+    const target = {
+      ...child,
+      ownerSessionId: first.sessionId,
+      actionSessionId: child.sessionId,
+    };
+    const listPending = vi.fn().mockResolvedValue([first, child]);
+    const respond = vi.fn();
+    const hook = mount(
+      { actions: { listPending, respond } } as unknown as ManagedAgentProvider,
+      { enabled: true, events: [], includeChildren: true },
+    );
+    await act(async () => Promise.resolve());
+    const draft = { q1: { optionIds: [], text: 'keep' } };
+    act(() => hook.latest!.setQuestionDraft(first, draft));
+    await act(async () => hook.latest!.focusInboxAction(target));
+    expect(hook.latest!.action).toBe(child);
+    act(() => hook.latest!.select(first));
+    expect(hook.latest!.questionDraft).toEqual(draft);
+    for (const manual of [
+      () => hook.latest!.select(first),
+      () => hook.latest!.setQuestionDraft(first, draft),
+    ]) {
+      const delayed = Promise.withResolvers<ManagedAgentPendingAction[]>();
+      listPending.mockReturnValueOnce(delayed.promise);
+      act(() => hook.latest!.focusInboxAction(target));
+      expect(hook.latest!.inboxStatus).toBe('loading');
+      expect(hook.latest!.action).toBeUndefined();
+      act(manual);
+      await act(async () => delayed.resolve([first, child]));
+      expect(hook.latest!.action).toBe(first);
+      expect(hook.latest!.questionDraft).toEqual(draft);
+    }
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it('consumes a missed or expired inbox target without selecting a sibling on refresh', async () => {
+    const target = {
+      ...pending,
+      ownerSessionId: pending.sessionId,
+      actionSessionId: 'child',
+    };
+    const child = { ...pending, sessionId: 'child' };
+    const listPending = vi.fn().mockResolvedValue([pending]);
+    const hook = mount(
+      { actions: { listPending } } as unknown as ManagedAgentProvider,
+      { enabled: true, events: [], sessionId: 'other' },
+    );
+    act(() => hook.latest!.focusInboxAction(target));
+    hook.rerender({ sessionId: pending.sessionId, includeChildren: true });
+    await act(async () => Promise.resolve());
+    expect(hook.latest!.inboxStatus).toBe('unavailable');
+    expect(hook.latest!.action).toBeUndefined();
+    listPending.mockResolvedValue([pending, child]);
+    await act(async () => hook.latest!.retry());
+    expect(hook.latest!.action).toBeUndefined();
+    act(() => hook.latest!.select(pending));
+    expect(hook.latest!.action).toBe(pending);
+    await act(async () =>
+      hook.latest!.focusInboxAction({ ...target, expiresAt: 1 }),
+    );
+    expect(hook.latest!.inboxStatus).toBe('unavailable');
+    expect(hook.latest!.action).toBeUndefined();
+  });
+
   it('polls aggregate approvals serially, keeps retrying, and answers the child owner', async () => {
     vi.useFakeTimers();
     const child = { ...pending, sessionId: 'child-1' };
@@ -1166,40 +1233,194 @@ describe('useManagedActions', () => {
     expect(hook.latest?.action).toBeUndefined();
   });
 
-  it('keeps the reason on screen when the answered delivery outlived the Action', async () => {
-    // The terminal a click returns once an answered delivery outlived its
-    // Action before the decision projected. The service records it only for
-    // an Action that is past its deadline and still requested, and its list
-    // keeps returning such an Action, so the fixture is what the service
-    // really sends. Hiding the card would bring it back on the next read
-    // without the reason; the answer rejects and the reason stays instead
-    // (review round 1, R1-2 and R1-9).
-    const expired = { ...pending, expiresAt: Date.now() - 1_000 };
+  it('drops an approval whose response ended with action_response_decision_expired without relying on the browser clock', async () => {
+    // Even if the browser clock still sees expiresAt in the future, the server's
+    // terminal `action_response_decision_expired` signal proves no retry can
+    // succeed and drops the card immediately.
+    const decisionExpired: ManagedAgentPendingAction = {
+      ...pending,
+      expiresAt: Date.now() + 600_000,
+      responseFailureCode: 'action_response_decision_expired',
+    };
     const ended = Object.assign(new Error('Action decision expired'), {
       code: 'action_response_decision_expired',
     });
-    const listPending = vi.fn().mockResolvedValue([expired]);
+    const listPending = vi
+      .fn()
+      .mockResolvedValueOnce([pending])
+      .mockResolvedValue([decisionExpired]);
     const respond = vi.fn().mockRejectedValue(ended);
     const provider = {
       actions: { listPending, respond },
     } as unknown as ManagedAgentProvider;
     const hook = mount(provider, { enabled: true, events: [] });
-    await vi.waitFor(() => expect(hook.latest?.action).toEqual(expired));
+    await vi.waitFor(() => expect(hook.latest?.action).toEqual(pending));
 
+    let outcome: string | undefined;
     await act(async () => {
-      await expect(hook.latest!.respond(pending, 'allow')).rejects.toBe(ended);
+      outcome = await hook.latest!.respond(pending, 'allow');
     });
-    expect(hook.latest?.action).toEqual(expired);
-    expect(hook.latest?.answerError).toBe(ended);
+    expect(outcome).toBe('ended');
+    expect(hook.latest?.action).toBeUndefined();
+    expect(hook.latest?.answerError).toBeUndefined();
 
-    // A later read still lists the Action, and the reason survives it.
+    // A later read still lists the requested Action carrying the terminal
+    // signal; the card stays dropped rather than reappearing.
     const reads = listPending.mock.calls.length;
     hook.rerender({ events: [update(7)] });
     await vi.waitFor(() =>
       expect(listPending.mock.calls.length).toBeGreaterThan(reads),
     );
-    expect(hook.latest?.action).toEqual(expired);
-    expect(hook.latest?.answerError).toBe(ended);
+    expect(hook.latest?.action).toBeUndefined();
+    expect(hook.latest?.actions).toEqual([]);
+  });
+
+  it('drops an approval carrying action_response_decision_expired on initial load', async () => {
+    const decisionExpired: ManagedAgentPendingAction = {
+      ...pending,
+      expiresAt: Date.now() + 600_000,
+      responseFailureCode: 'action_response_decision_expired',
+    };
+    const listPending = vi.fn().mockResolvedValue([decisionExpired]);
+    const respond = vi.fn();
+    const provider = {
+      actions: { listPending, respond },
+    } as unknown as ManagedAgentProvider;
+    const hook = mount(provider, { enabled: true, events: [] });
+    await vi.waitFor(() => expect(hook.latest?.loaded).toBe(true));
+    expect(hook.latest?.action).toBeUndefined();
+    expect(hook.latest?.actions).toEqual([]);
+    await act(async () => {
+      expect(await hook.latest!.respond(decisionExpired, 'allow')).toBe(
+        'skipped',
+      );
+    });
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it('re-shows an answered approval the settle window left latched once the service certifies delivery failure', async () => {
+    let listed: ManagedAgentPendingAction[] = [pending];
+    const listPending = vi.fn(async () => listed);
+    let expireSettleWindow!: (failure: unknown) => void;
+    let resolveRetry!: () => void;
+    const respond = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            expireSettleWindow = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveRetry = resolve;
+          }),
+      );
+    const provider = {
+      actions: { listPending, respond },
+    } as unknown as ManagedAgentProvider;
+    const hook = mount(provider, { enabled: true, events: [] });
+    await vi.waitFor(() => expect(hook.latest?.action).toEqual(pending));
+
+    // Answering hides the card while its delivery settles.
+    let answer!: Promise<string>;
+    act(() => {
+      answer = hook.latest!.respond(pending, 'allow');
+    });
+    expect(hook.latest?.action).toBeUndefined();
+
+    // A concurrent re-list drops the Action before the answer settles.
+    listed = [];
+    const droppedReads = listPending.mock.calls.length;
+    hook.rerender({ events: [update(2)] });
+    await vi.waitFor(() =>
+      expect(listPending.mock.calls.length).toBeGreaterThan(droppedReads),
+    );
+    await act(async () => Promise.resolve());
+
+    // The client's settle window then expires with its code-less error. The
+    // Action is not listed, so the answer stays latched as answered (#14351).
+    await act(async () => {
+      expireSettleWindow(
+        new Error(
+          'Managed Agent approval answer not confirmed yet (operation op-1 is running)',
+        ),
+      );
+      await expect(answer).rejects.toThrow(/not confirmed yet/);
+    });
+
+    // A read that lists the still-requested Action without a terminal signal
+    // keeps it hidden rather than offering an answer the service already has.
+    listed = [pending];
+    const relistedReads = listPending.mock.calls.length;
+    hook.rerender({ events: [update(3)] });
+    await vi.waitFor(() =>
+      expect(listPending.mock.calls.length).toBeGreaterThan(relistedReads),
+    );
+    await act(async () => Promise.resolve());
+    expect(hook.latest?.action).toBeUndefined();
+
+    // Once the service exhausts its delivery budget it certifies the failure on
+    // the read, and the card comes back retryable with that code, no reload.
+    const failedPending: ManagedAgentPendingAction = {
+      ...pending,
+      responseFailureCode: 'action_response_delivery_failed',
+    };
+    listed = [failedPending];
+    hook.rerender({ events: [update(4)] });
+    await vi.waitFor(() => expect(hook.latest?.action).toEqual(failedPending));
+    expect(hook.latest?.answerError).toMatchObject({
+      code: 'action_response_delivery_failed',
+    });
+
+    // Clicking again starts a retry and hides the card; a concurrent poll that
+    // still carries the old failure code does not flicker the card back.
+    let retryPromise!: Promise<string>;
+    act(() => {
+      retryPromise = hook.latest!.respond(failedPending, 'allow');
+    });
+    expect(hook.latest?.action).toBeUndefined();
+
+    const duringRetryReads = listPending.mock.calls.length;
+    hook.rerender({ events: [update(5)] });
+    await vi.waitFor(() =>
+      expect(listPending.mock.calls.length).toBeGreaterThan(duringRetryReads),
+    );
+    await act(async () => Promise.resolve());
+    expect(hook.latest?.action).toBeUndefined();
+
+    // Once the retry is re-admitted on the server, responseFailureCode clears
+    // and the settling card remains hidden.
+    listed = [pending];
+    await act(async () => {
+      resolveRetry();
+      await retryPromise;
+    });
+    expect(respond).toHaveBeenCalledTimes(2);
+    expect(hook.latest?.action).toBeUndefined();
+  });
+
+  it('keeps an answered approval hidden when the latest response failed with a non-readmissible code', async () => {
+    let listed: ManagedAgentPendingAction[] = [pending];
+    const listPending = vi.fn(async () => listed);
+    const respond = vi.fn().mockResolvedValue(undefined);
+    const provider = {
+      actions: { listPending, respond },
+    } as unknown as ManagedAgentProvider;
+    const hook = mount(provider, { enabled: true, events: [] });
+    await vi.waitFor(() => expect(hook.latest?.action).toEqual(pending));
+
+    await act(() => hook.latest!.respond(pending, 'allow'));
+    expect(hook.latest?.action).toBeUndefined();
+
+    listed = [{ ...pending, responseFailureCode: 'workspace_unavailable' }];
+    const reads = listPending.mock.calls.length;
+    hook.rerender({ events: [update(5)] });
+    await vi.waitFor(() =>
+      expect(listPending.mock.calls.length).toBeGreaterThan(reads),
+    );
+    expect(hook.latest?.action).toBeUndefined();
   });
 
   it('drops an approval another client already answered', async () => {
