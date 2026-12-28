@@ -92,6 +92,10 @@
       "en": "SSH Runtime nodes: hosts the server reaches over SSH, on which users may register Workspaces whose Runtime workers then run there.",
       "zh": "SSH Runtime 节点：服务端通过 SSH 访问的主机，用户可以在这些主机上登记 Workspace，其 Runtime worker 随后在该主机上运行。"
     },
+    "qwen.managed-agent.security": {
+      "en": "Optional startup admission, not isolation certification.",
+      "zh": "可选的启动准入检查，不是隔离认证。"
+    },
     "qwen.managed-agent.session-resource-gc": {
       "en": "Optional collection of retired MySQL-only Session resources with SQL polling and RocketMQ wakeups.",
       "zh": "可选的纯 MySQL 已退役 Session 资源回收，支持 SQL 轮询和 RocketMQ 唤醒。"
@@ -130,6 +134,10 @@
       "en": "The Managed Agent ID selected when an ACP client creates a Session with `session/new`.",
       "zh": "ACP 客户端通过 `session/new` 创建 Session 时选用的 Managed Agent ID。",
       "type": "string"
+    },
+    "qwen.managed-agent.security.profile": {
+      "en": "Unset preserves existing checks. Set `QWEN_MANAGED_AGENT_SECURITY_PROFILE=trusted-local` on `qwen serve --managed` only for one trusted host and domain without external forwarding. Requires a compatible launcher and server, `127.0.0.1` or `::1`, signed authentication and no extra listeners, Channels or Worker Gateway. Empty, unknown, `enterprise` and `untrusted-saas` values refuse startup.",
+      "zh": "未设时保留原检查。仅在无外部转发的单一可信主机和信任域上为 `qwen serve --managed` 设置 `QWEN_MANAGED_AGENT_SECURITY_PROFILE=trusted-local`。要求兼容的启动器和服务端、`127.0.0.1` 或 `::1`、签名认证且无额外监听、Channels 或 Worker Gateway。空值、未知值、`enterprise` 和 `untrusted-saas` 均拒启。"
     },
     "qwen.managed-agent.session-resource-gc.enabled": {
       "en": "Enable GC for retired MySQL-only Sessions. Requires tool publication and Session resource externalization, packing, and eviction to be disabled. Sessions with historical external resources, captures, or packs are held. Uses the existing tool-publication deletion grace.",
@@ -518,6 +526,10 @@
       "en": "Whether extension MCP servers declaring `trust: true` may receive policy-authorized auto-approval for their tools. Default false (fail-closed: MCP tool calls require normal approval and trust is reported as refused with `policy_disabled`). Requires the Hosted `mcp-trust/1` capability when applying packages declaring MCP `trust: true`.",
       "zh": "是否允许声明 `trust: true` 的扩展 MCP 服务在经策略授权后免确认执行其工具。默认为 false（fail-closed：MCP 工具调用走正常审批，并以 `policy_disabled` 报告拒绝）。启用后应用含 MCP `trust: true` 的扩展包时要求 Hosted 支持 `mcp-trust/1` 能力。"
     },
+    "qwen.managed-agent.extensions.platform-packages-file": {
+      "en": "A JSON file that lists the deployment's own extension packages. Every new Session carries all of them, whoever creates it, and a Session that cannot run extensions is refused. The list, the archives and the settings files are read at startup; an invalid list stops startup. Requires `qwen.managed-agent.extensions.enabled` and an archive store (`qwen.managed-agent.extensions.artifact-directory`); without them the server does not start. Empty adds no packages.",
+      "zh": "列出部署自带扩展包的 JSON 文件。每个新 Session 都会带上全部这些扩展包，与创建者无关；无法运行扩展的 Session 会被拒绝。清单、归档和设置文件在启动时读取，清单无效时服务端无法启动。需要开启 `qwen.managed-agent.extensions.enabled` 并配置归档存储（`qwen.managed-agent.extensions.artifact-directory`），缺少时服务端无法启动。为空时不添加任何扩展包。"
+    },
     "qwen.managed-agent.extensions.runtime-skill-import-enabled": {
       "en": "Whether eligible Sessions can explicitly discover and snapshot project Skills from their original ready execution Runtime. Requires `qwen.managed-agent.extensions.self-service-enabled` and the Hosted `managed-runtime-skill-import/1` capability. A changed or unavailable owner fails without fallback or provisioning. Disabling this does not remove published packages or watch/update source directories.",
       "zh": "是否允许符合条件的 Session 从原始 ready 执行 Runtime 显式发现项目 Skill 并制作快照。需要开启 `qwen.managed-agent.extensions.self-service-enabled`，且 Hosted 支持 `managed-runtime-skill-import/1`。owner 变化或不可用时直接失败，不回退或申请新实例。关闭本项不会删除已发布包，也不会监视或自动更新来源目录。"
@@ -575,8 +587,8 @@
       "zh": "Harness 必须声明的能力摘要，格式为 `sha256:` 加 64 位小写十六进制字符，须与 Harness 的 `QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST` 一致；不一致时协商失败。`qwen.managed-agent.harness.enabled` 为 true 时必填，除非由 `qwen.managed-agent.harness.credentials-file` 提供；两者同时设置时启动时拒绝。"
     },
     "qwen.managed-agent.harness.claim-deadline": {
-      "en": "How long a Turn that has not been submitted waits for a Hosted Harness poller to claim its Session before it fails with `hosted_harness_capacity_unavailable`. The wait starts at the later of the Turn's acceptance and the Session's current claim demand, so a Turn queued behind earlier work starts waiting only when the demand is recorded. Wake recovery, decisions, relays and the automation scanner keep waiting, since their work proceeds when a claim arrives. A package preparation, inspection or preview that no poller advertising `managed-package-preparation-link/1` receives within it fails with `package_preparation_unavailable`; these run only with `qwen.managed-agent.object-storage.enabled`, moving their bytes through signed links under `extension-preparation/` in the tool publication bucket. Set it above the time the deployment needs to add capacity. Must be positive; a number without a unit is read as seconds.",
-      "zh": "一个尚未提交的 Turn 等待 Hosted Harness poller 认领其 Session 的最长时间，超过后以 `hosted_harness_capacity_unavailable` 失败。等待从 Turn 受理时间与该 Session 当前认领需求的记录时间中较晚的一个开始计时，因此排在先前工作之后的 Turn 只在需求被记录后才开始计时。唤醒恢复、决策、转发和自动化扫描会继续等待，因为它们的工作在认领到达后继续。在此时间内没有被声明 `managed-package-preparation-link/1` 的 poller 接收的 package preparation、inspection 或 preview 以 `package_preparation_unavailable` 失败；它们只在启用 `qwen.managed-agent.object-storage.enabled` 时运行，字节通过 tool publication bucket 中 `extension-preparation/` 下的签名链接传输。应设为大于部署扩容所需的时间。必须为正值；不带单位的数字按秒解析。"
+      "en": "How long a Turn or context compression operation that has not been submitted waits for a Hosted Harness poller to claim its Session before it fails with `hosted_harness_capacity_unavailable`. The claim wait starts at the later of the operation's acceptance and the Session's current claim demand, so work queued behind earlier activity starts waiting only when the demand is recorded; other pre-execution handoff waits and uncoded local preparation retries for context compression are bounded from operation acceptance. Wake recovery, decisions, relays and the automation scanner keep waiting, since their work proceeds when a claim arrives. A package preparation, inspection or preview that no poller advertising `managed-package-preparation-link/1` receives within it fails with `package_preparation_unavailable`; these run only with `qwen.managed-agent.object-storage.enabled`, moving their bytes through signed links under `extension-preparation/` in the tool publication bucket. Set it above the time the deployment needs to add capacity. Must be positive; a number without a unit is read as seconds.",
+      "zh": "一个尚未提交的 Turn 或上下文压缩操作等待 Hosted Harness poller 认领其 Session 的最长时间，超过后以 `hosted_harness_capacity_unavailable` 失败。认领等待从操作受理时间与该 Session 当前认领需求的记录时间中较晚的一个开始计时，因此排在先前工作之后的任务只在需求被记录后才开始计时；上下文压缩的其他执行前交接等待与无错误码的本地准备重试则从操作受理时间起算。唤醒恢复、决策、转发和自动化扫描会继续等待，因为它们的工作在认领到达后继续。在此时间内没有被声明 `managed-package-preparation-link/1` 的 poller 接收的 package preparation、inspection 或 preview 以 `package_preparation_unavailable` 失败；它们只在启用 `qwen.managed-agent.object-storage.enabled` 时运行，字节通过 tool publication bucket 中 `extension-preparation/` 下的签名链接传输。应设为大于部署扩容所需的时间。必须为正值；不带单位的数字按秒解析。"
     },
     "qwen.managed-agent.harness.connect-timeout": {
       "en": "Reserved client timeout value for the Hosted Harness SDK configuration. Must be positive; a number without a unit is read as seconds.",
@@ -770,6 +782,10 @@
     "qwen.managed-agent.runtime-broker.operator-recovery-enabled": {
       "en": "Whether the offline operator-recovery command (`bin/qwen-managed-agent-admin operator-recovery`) may run its `inspect`, `prepare` and `complete` steps for a Hosted Shell capture that kept a Workspace lease. Set it for that maintenance process: the command refuses to run unless it is on with `qwen.managed-agent.runtime-broker.durable-local-process`, the `local-process` provisioner and `qwen.managed-agent.runtime-broker.state-directory`. The server refuses it at startup with an external provisioner.",
       "zh": "是否允许离线的运维恢复命令（`bin/qwen-managed-agent-admin operator-recovery`）对仍占用 Workspace 租约的 Hosted Shell 捕获执行 `inspect`、`prepare` 与 `complete` 步骤。请在该维护进程中设置：除非此项开启，且同时开启 `qwen.managed-agent.runtime-broker.durable-local-process`、使用 `local-process` provisioner 并配置 `qwen.managed-agent.runtime-broker.state-directory`，否则该命令拒绝运行。使用外部 provisioner 时，服务端启动时拒绝此项。"
+    },
+    "qwen.managed-agent.runtime-broker.physical-worker-pool-enabled": {
+      "en": "Whether the `local-process` provisioner hosts multiple isolated Managed Context Workspace bindings inside shared physical `managed-runtime-worker` Node.js processes instead of spawning one OS process per Workspace binding. Each physical pool process hosts at most 16 Workspace slots (exceeding that cap spawns an additional pool worker), bounding the shared crash/OOM failure radius. Each Workspace binding still receives its own lease token, mount root, tool executor, and session state; only the underlying Node.js process is shared. Cannot be combined with `provider-options.cgroup-root`, `private-rootfs` confinement, or managed-extension execution. Off by default and enabled in the `managed-local` profile.",
+      "zh": "`local-process` provisioner 是否在共享的物理 `managed-runtime-worker` Node.js 进程中托管多个相互隔离的 Managed Context Workspace 绑定，而不是为每个 Workspace 绑定单独拉起一个操作系统进程。每个物理池进程最多承载 16 个 Workspace 槽位（超出上限会自动拉起新的池 worker），以封顶共享崩溃/OOM 的故障半径。每个 Workspace 绑定仍拥有独立的租约 token、挂载根目录、工具执行器和会话状态，仅共享底层 Node.js 进程。不可与 `provider-options.cgroup-root`、`private-rootfs` confinement 或 managed-extension 执行同时开启。默认关闭，在 `managed-local` profile 中默认开启。"
     },
     "qwen.managed-agent.runtime-broker.previous-credential-keys": {
       "en": "Earlier Runtime credential keys kept after a rotation, as a map from key ID to base64-encoded 32-byte key, so rows encrypted under them stay readable; writes use only the active key. Secrets. Set it in a configuration file (YAML), each ID in brackets, such as `'[old-v1]': <key>`; environment variables cannot supply it. Startup refuses a key that is not 32 bytes or an ID equal to `qwen.managed-agent.runtime-broker.credential-key-id`.",

@@ -18,6 +18,7 @@ export type WorkspaceIsolationClass = 'session' | 'workspace';
 
 export type RelayKind =
   | 'PROBE_DIR'
+  | 'LIST_DIR'
   | 'REGISTER_STORAGE'
   | 'PROVISION'
   | 'OBSERVE'
@@ -106,6 +107,8 @@ export interface PersonalWorkspaceRecord {
   readonly storageRef: string;
   readonly displayName: string;
   readonly isolationClass: WorkspaceIsolationClass;
+  /** Live management response only, when Serve owns Java capability sync. */
+  readonly foregroundShellSupported?: boolean;
   readonly markerId: string | null;
   readonly createdAt: number;
   readonly updatedAt: number;
@@ -158,6 +161,16 @@ export interface DirectoryProbeResult {
   readonly allowed: boolean;
   readonly canonicalPath?: string;
   readonly reason?: string;
+}
+
+export interface DirectoryListEntry {
+  readonly name: string;
+  readonly canonicalPath: string;
+}
+
+export interface DirectoryListResult extends DirectoryProbeResult {
+  readonly directories: readonly DirectoryListEntry[];
+  readonly truncated: boolean;
 }
 
 export interface OperatorAuthConfig {

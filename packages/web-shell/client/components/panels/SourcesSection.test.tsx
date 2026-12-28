@@ -466,4 +466,269 @@ describe('delegated sessions in Sources', () => {
     button('Open session external')!.click();
     expect(open).toHaveBeenCalledTimes(1);
   });
+
+  const remoteA = {
+    type: 'session',
+    scope: 'remote',
+    sessionId: 'remote-a',
+    daemonLink: 'devbox-a',
+    workspaceId: 'ws-a',
+    workspaceGeneration: 'gen-a',
+  } as const;
+  const remoteB = {
+    type: 'session',
+    scope: 'remote',
+    sessionId: 'remote-b',
+    daemonLink: 'devbox-b',
+    workspaceId: 'ws-b',
+    workspaceGeneration: 'gen-b',
+  } as const;
+
+  function renderRemoteNavigation(options?: {
+    prepareSessionLoad?: DaemonSessionActions['prepareSessionLoad'];
+    getHostOpener?: HostSessionSourceOpener;
+  }) {
+    const openSession = vi.fn();
+    const reportError = vi.fn();
+    const sessionOpenInvocationRef = { current: 0 };
+    const lockedWorkspaceCwdRef: { current: string | undefined } = {
+      current: undefined,
+    };
+    const owner = { isCurrent: () => true };
+    const remoteCalls: Array<{
+      sessionId: string;
+      daemonLink?: string;
+      isCurrent: () => boolean;
+    }> = [];
+    const openRemote = vi.fn(
+      (
+        request: { sessionId: string; daemonLink?: string },
+        _toggle?: boolean,
+        callOptions?: { beforeOpen?: () => void; isCurrent?: () => boolean },
+      ) => {
+        remoteCalls.push({
+          sessionId: request.sessionId,
+          daemonLink: request.daemonLink,
+          isCurrent: () => callOptions?.isCurrent?.() !== false,
+        });
+      },
+    );
+
+    function Harness({
+      page,
+      category,
+      scope,
+      workspace,
+      lockedWorkspaceCwd,
+    }: {
+      page: 'chat' | 'settings';
+      category?: string;
+      scope?: SettingsScope;
+      workspace?: string;
+      lockedWorkspaceCwd?: string;
+    }) {
+      lockedWorkspaceCwdRef.current = lockedWorkspaceCwd;
+      const resolve = useSessionSourceNavigation({
+        parentSessionId: 'parent',
+        view: ['chat', page === 'settings' ? page : null, false, undefined],
+        settingsView: [category, scope],
+        settingsWorkspace: workspace,
+        context: {
+          owner,
+          connectionRef: { current: { workspaceCwd: '/parent' } },
+          workspaceCapabilitiesRef: {
+            current: { workspaces: [localWorkspace] },
+          },
+        },
+        prepareSessionLoad:
+          options?.prepareSessionLoad ??
+          vi.fn(
+            () =>
+              new Promise<PreparedSourceLoad>(() => {
+                // intentionally unsettled unless test overrides
+              }),
+          ),
+        openSession,
+        openRemote,
+        lockedWorkspaceCwd,
+        lockedWorkspaceCwdRef,
+        getHostOpener: options?.getHostOpener,
+        sessionOpenInvocationRef,
+        isKnownLiveWorkspaceCwd: () => false,
+        reportError,
+      });
+      return (
+        <div>
+          <button
+            type="button"
+            data-source="remote-a"
+            onClick={resolve(remoteA)}
+          >
+            Open A
+          </button>
+          <button
+            type="button"
+            data-source="remote-b"
+            onClick={resolve(remoteB)}
+          >
+            Open B
+          </button>
+          <button type="button" data-source="local" onClick={resolve(local)}>
+            Open Local
+          </button>
+          <button
+            type="button"
+            data-source="external"
+            onClick={resolve(external)}
+          >
+            Open External
+          </button>
+        </div>
+      );
+    }
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const renderView = (
+      page: 'chat' | 'settings',
+      extra?: {
+        category?: string;
+        scope?: SettingsScope;
+        workspace?: string;
+        lockedWorkspaceCwd?: string;
+      },
+    ) =>
+      act(() =>
+        root!.render(
+          <Harness
+            page={page}
+            category={extra?.category}
+            scope={extra?.scope}
+            workspace={extra?.workspace}
+            lockedWorkspaceCwd={extra?.lockedWorkspaceCwd}
+          />,
+        ),
+      );
+    renderView('chat');
+    return {
+      click: (source: 'remote-a' | 'remote-b' | 'local' | 'external') =>
+        act(() =>
+          container!
+            .querySelector<HTMLButtonElement>(
+              `button[data-source="${source}"]`,
+            )!
+            .click(),
+        ),
+      openRemote,
+      openSession,
+      remoteCalls,
+      sessionOpenInvocationRef,
+      lockedWorkspaceCwdRef,
+      renderView,
+    };
+  }
+
+  it('invalidates an earlier remote lookup when a newer remote or local source is selected', () => {
+    const { click, remoteCalls } = renderRemoteNavigation();
+    click('remote-a');
+    expect(remoteCalls[0]?.isCurrent()).toBe(true);
+
+    click('remote-b');
+    expect(remoteCalls[0]?.isCurrent()).toBe(false);
+    expect(remoteCalls[1]?.isCurrent()).toBe(true);
+
+    click('local');
+    expect(remoteCalls[1]?.isCurrent()).toBe(false);
+  });
+
+  it('discards a pending local source load when a remote source is selected', async () => {
+    const load = Promise.withResolvers<PreparedSourceLoad>();
+    const { click, openSession, remoteCalls } = renderRemoteNavigation({
+      prepareSessionLoad: vi.fn(() => load.promise),
+    });
+    click('local');
+    click('remote-a');
+    expect(remoteCalls[0]?.isCurrent()).toBe(true);
+
+    const discard = vi.fn(async () => {});
+    await act(async () =>
+      load.resolve({
+        session: { sessionId: local.sessionId } as DaemonSessionClient,
+        discard,
+      }),
+    );
+    expect(discard).toHaveBeenCalledOnce();
+    expect(openSession).not.toHaveBeenCalled();
+    expect(remoteCalls[0]?.isCurrent()).toBe(true);
+  });
+
+  it('invalidates pending remote lookups across Settings navigation and accepts a fresh click after return', () => {
+    const { click, remoteCalls, renderView } = renderRemoteNavigation();
+    click('remote-a');
+    expect(remoteCalls[0]?.isCurrent()).toBe(true);
+
+    renderView('settings', {
+      category: 'Model',
+      scope: 'workspace',
+      workspace: '/parent',
+    });
+    expect(remoteCalls[0]?.isCurrent()).toBe(false);
+
+    renderView('chat');
+    expect(remoteCalls[0]?.isCurrent()).toBe(false);
+
+    click('remote-a');
+    expect(remoteCalls).toHaveLength(2);
+    expect(remoteCalls[0]?.isCurrent()).toBe(false);
+    expect(remoteCalls[1]?.isCurrent()).toBe(true);
+  });
+
+  it('invalidates pending remote lookups on workspace lock changes, session switches, and external opens', () => {
+    const hostOpen = vi.fn();
+    const {
+      click,
+      openRemote,
+      remoteCalls,
+      renderView,
+      lockedWorkspaceCwdRef,
+      sessionOpenInvocationRef,
+    } = renderRemoteNavigation({
+      getHostOpener: ({ locator }) =>
+        locator.scope === 'external' ? hostOpen : undefined,
+    });
+
+    // Lock prop change invalidates pending lookup even if later unlocked.
+    click('remote-a');
+    expect(remoteCalls[0]?.isCurrent()).toBe(true);
+    renderView('chat', { lockedWorkspaceCwd: '/parent' });
+    expect(remoteCalls[0]?.isCurrent()).toBe(false);
+    renderView('chat', { lockedWorkspaceCwd: undefined });
+    expect(remoteCalls[0]?.isCurrent()).toBe(false);
+
+    // Ref lock before resolution invalidates pending lookup, and before click blocks launch.
+    click('remote-a');
+    expect(remoteCalls[1]?.isCurrent()).toBe(true);
+    lockedWorkspaceCwdRef.current = '/parent';
+    expect(remoteCalls[1]?.isCurrent()).toBe(false);
+    const countBeforeLockedClick = openRemote.mock.calls.length;
+    click('remote-b');
+    expect(openRemote.mock.calls.length).toBe(countBeforeLockedClick);
+    lockedWorkspaceCwdRef.current = undefined;
+
+    // Session open invocation bump invalidates pending lookup.
+    click('remote-a');
+    const afterUnlock = remoteCalls.at(-1)!;
+    expect(afterUnlock.isCurrent()).toBe(true);
+    sessionOpenInvocationRef.current += 1;
+    expect(afterUnlock.isCurrent()).toBe(false);
+
+    // External host opener invalidates pending lookup.
+    click('remote-b');
+    const beforeExternal = remoteCalls.at(-1)!;
+    expect(beforeExternal.isCurrent()).toBe(true);
+    click('external');
+    expect(hostOpen).toHaveBeenCalledOnce();
+    expect(beforeExternal.isCurrent()).toBe(false);
+  });
 });
