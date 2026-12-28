@@ -376,6 +376,7 @@ export async function parseArguments(): Promise<CliArgs> {
   if (
     result._.length > 0 &&
     (result._[0] === 'mcp' ||
+      result._[0] === 'backup' ||
       result._[0] === 'memory' ||
       result._[0] === 'extensions' ||
       result._[0] === 'auth' ||

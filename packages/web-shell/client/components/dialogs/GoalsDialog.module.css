@@ -231,18 +231,65 @@
   gap: 10px;
 }
 
-/* Idle: the goal is registered but its session is between turns. Running: the
- * loop is mid-turn right now. */
-.statusDot {
-  flex: 0 0 auto;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--muted-foreground);
+.cardHeader,
+.cardMenu {
+  flex-wrap: wrap;
 }
-
-.statusDotRunning {
-  background: var(--agent-blue-500);
+.cardHeader .cardMenu {
+  margin-inline-start: auto;
+  flex-shrink: 1;
+}
+.cardMenuContent {
+  width: max-content;
+  min-width: 8rem;
+}
+.cardMenuContent [data-slot='dropdown-menu-item'] {
+  gap: 6px;
+}
+.hint {
+  color: var(--status-attention-fg);
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+}
+.budgetRow[data-usage='warning'] {
+  --usage-color: var(--status-attention-fg);
+}
+.budgetRow[data-usage='critical'] {
+  --usage-color: var(--error-color);
+}
+.budgetRow[data-usage] .budgetFill {
+  background: var(--usage-color);
+}
+.budgetRow[data-usage] .budgetValue {
+  color: var(--usage-color);
+  font-weight: 600;
+}
+@media (pointer: coarse) {
+  .card .iconAction {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .cardMenuContent [data-slot='dropdown-menu-item'] {
+    min-height: 44px;
+  }
+}
+@media (max-width: 520px) {
+  .card .budgetRow {
+    flex-wrap: wrap;
+  }
+  .card .budgetTrack {
+    order: 1;
+    flex-basis: 100%;
+  }
+  .card .budgetValue {
+    flex-shrink: 1;
+    margin-inline-start: auto;
+  }
+  .card .sessionLink {
+    max-width: 100%;
+  }
 }
 
 .cardTitle {
@@ -254,9 +301,14 @@
   );
   font-weight: 600;
   color: var(--foreground);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cardTitle[data-expanded='false'] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .cardMenu {
@@ -284,6 +336,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
 }
 
 .iconAction:hover:not(:disabled) {

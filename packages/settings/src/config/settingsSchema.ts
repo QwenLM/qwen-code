@@ -485,6 +485,17 @@ const SETTINGS_SCHEMA = {
       autofixPr: SERVE_AUTOFIX_PR_SETTING,
       inboxAutopilot: SERVE_INBOX_AUTOPILOT_SETTING,
       inboxAgent: SERVE_INBOX_AGENT_SETTING,
+      inboxHttpModelBaseUrls: {
+        type: 'array',
+        items: { type: 'string' },
+        label: 'Inbox HTTP Model Base URLs',
+        category: 'Advanced',
+        requiresRestart: false,
+        default: [] as string[],
+        description:
+          'User-only exact HTTP base URLs for explicitly selected Inbox models. Plaintext exposes prompts and API keys; prefer HTTPS.',
+        showInDialog: false,
+      },
       restartRecovery: SERVE_RESTART_RECOVERY_SETTING,
     },
   },
@@ -4218,7 +4229,7 @@ const SETTINGS_SCHEMA = {
         requiresRestart: true,
         default: undefined as Record<string, number> | undefined,
         description:
-          'Per-model maximum number of top-level sub-agents that can run concurrently on a given model, keyed by model ID (e.g. { "qwen3-max": 2 }). Bounds both background and foreground launches: a foreground launch on a capped model queues inline (showing "Waiting for a model slot") until a slot frees. Applies to top-level launches only — nested sub-agents, teammate fan-out, foreground interactive forks, external-executor subagents, and agents dispatched by a workflow script are not capped by this setting. For background launches the tighter of this cap and the global maxParallelAgents binds; foreground launches are bounded by this cap alone. Models not listed here fall back to the global maxParallelAgents for background launches and are uncapped for foreground launches — list a model here to bound its foreground fan-out.',
+          'Per-model maximum number of top-level sub-agents that can run concurrently on a given model, keyed by model ID (e.g. { "qwen3-max": 2 }). Bounds both background and foreground launches: a foreground launch on a capped model queues inline (showing "Waiting for a model slot") until a slot frees. Applies to top-level launches only — nested sub-agents, teammate fan-out, external-executor subagents, and agents dispatched by a workflow script are not capped by this setting. For background launches the tighter of this cap and the global maxParallelAgents binds; foreground launches are bounded by this cap alone. Models not listed here fall back to the global maxParallelAgents for background launches and are uncapped for foreground launches — list a model here to bound its foreground fan-out.',
         showInDialog: false,
         mergeStrategy: MergeStrategy.SHALLOW_MERGE,
         jsonSchemaOverride: {

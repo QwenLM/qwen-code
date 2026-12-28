@@ -163,6 +163,23 @@ describe('daemon discovery records', () => {
     },
   );
 
+  it('rejects malformed Managed-only replay lists', () => {
+    for (const managedOnlyWorkspaces of [
+      'bad',
+      ['relative'],
+      ['/a\0b'],
+      [42],
+    ]) {
+      fs.writeFileSync(
+        path.join(dir, 'daemon-4170.json'),
+        JSON.stringify({ ...record(), managedOnlyWorkspaces }),
+      );
+      const { entries, invalid } = readDaemonDiscoveries(dir);
+      expect(entries).toEqual([]);
+      expect(invalid[0]?.reason).toBe('invalid record');
+    }
+  });
+
   it('removes a record only for the expected process', () => {
     const written = writeDaemonDiscovery(record(), dir);
     expect(
