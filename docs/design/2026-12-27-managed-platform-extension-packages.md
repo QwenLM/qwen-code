@@ -59,12 +59,12 @@ The deployment still has to supply three things:
 Implemented. A deployment-level list names the platform packages. Every new Session gets them.
 
 - **Source.** `qwen.managed-agent.extensions.platform-packages-file` names a JSON file that lists package archives and their exact revisions. The server reads it once, at startup, and an invalid list stops startup. An embedding host can supply the same list with a `ManagedPlatformPackageSource` bean, which replaces the file.
-- **Permission.** The import runs as the deployment, not as the caller. The caller's rights are checked for the caller's own pins only, so an ordinary user gets the platform packages without the right to manage extensions. A caller cannot import a platform package. An operator who may manage extensions can still save settings for one, but no Session uses those values.
+- **Permission.** The import runs as the deployment, not as the caller. The caller's rights are checked for the caller's own pins only, so an ordinary user gets the platform packages without the right to manage extensions. A caller cannot import a platform package or change its settings, not even an operator who may manage extensions.
 - **Settings.** Package settings, such as credentials, are stored encrypted per Workspace, and a pin names their revision. The deployment supplies the values in a file, for example from a Secret, and the import saves them in the Workspace before it pins them. A changed value makes a new settings revision, which reaches new Sessions.
 - **Selection.** Platform pins are added to whatever the caller selects, including an empty list. A caller's pin for the same extension ID is refused at creation. Both kinds count towards the existing limit of 32 pins. When they exceed it together, the Session is not created; no pin is dropped to make room.
 - **Later changes.** A request that changes the Session's extensions carries the complete new list. It must repeat every platform pin exactly as the Session has it. If one is missing, or names another package or settings revision, the request is refused with 409. A user can still disable a single MCP server in their own Session with the existing MCP settings. Hooks are not affected by that.
 - **Failure.** When a platform package cannot be imported, the Session is not created. When the tool profile cannot run extensions, the Session is not created either. A Session that silently lacks the platform's Hooks is the failure this design must prevent.
-- **Child agents.** A Session with platform packages has no child agents. On local and SSH Workers a built-in child agent starts without its parent's packages, so it would run tools without the platform's Hooks. This can be lifted once built-in child agents inherit their parent's packages.
+- **Child agents.** A Session with platform packages has no child agents, and the model is not offered the tools that start them. On local and SSH Workers a built-in child agent would start without its parent's packages and run tools without the platform's Hooks. This can be lifted once built-in child agents inherit their parent's packages.
 - **Upgrade.** A new revision reaches new Sessions. Existing Sessions keep the revision they started with, as with any package today.
 
 With no list configured, nothing changes.
@@ -73,7 +73,7 @@ With no list configured, nothing changes.
 
 Implemented. A Worker refuses `http` Hooks whose target is a private, link-local or shared address. Package Hooks are always fail-closed, so the refusal blocks the action that the Hook guards. Loopback addresses are always allowed. The address is checked once, before the request is sent, so a host name whose DNS answer changes in between can still reach a refused address. The network policy of the Worker therefore has to be the real boundary, with or without the switch below.
 
-`QWEN_MANAGED_HOOK_ALLOW_PRIVATE_NETWORK=true` in the Worker's environment lifts this for every `http` Hook on that Worker. `169.254.169.254`, `100.100.100.200` and the known metadata host names stay refused; other metadata addresses, such as `169.254.170.2` and `fd00:ec2::254` on AWS, have to be blocked by the Worker's network policy. HTTP MCP servers never had this limit.
+`QWEN_MANAGED_HOOK_ALLOW_PRIVATE_NETWORK=true` in the Worker's environment lifts this for every `http` Hook on that Worker. `169.254.169.254`, `100.100.100.200` and the known metadata host names stay refused; other metadata addresses, such as `169.254.170.2` and `fd00:ec2::254` on AWS, have to be blocked by the Worker's network policy. An address outside the refused ranges, such as `192.0.0.192` on Oracle Cloud, is never refused, so it needs the policy even without the switch. HTTP MCP servers never had this limit.
 
 The switch belongs to the Worker and not to a package, because a Workspace operator can publish packages and must not be able to open the network for them. A list of allowed hosts was considered and left out: Shell commands and HTTP MCP servers on the same Worker already reach whatever the network policy allows, so the list would not be a boundary.
 
@@ -137,7 +137,8 @@ The local CLI and `qwen serve` are out of scope.
 - A request that drops a platform package is refused.
 - A Session is not created when a platform package is missing or its import fails.
 - Without a configured list, Session creation behaves as before.
-- The matrix in section 4 has a recorded run, a pause and a deletion of an idle container have passed where the platform does them, and a container killed while a tool runs has a recorded result.
+- The matrix in section 4 has a recorded run, and a container killed while a tool runs has a recorded result.
+- Where the platform pauses or deletes idle containers, the next Turn of the same Session can use its Hooks and tools again: after a pause on the same Worker, after a deletion on a new one.
 - When external mode is added to the chart: with `runtime.mode: local` the chart renders the same manifests as before.
 
 ## Open questions

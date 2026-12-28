@@ -2185,9 +2185,10 @@ that Worker, whoever published it, so limit what the Worker can reach with your
 network policy. `169.254.169.254`, `100.100.100.200` and the known metadata host
 names stay refused. Other metadata addresses are inside the ranges that the switch
 opens, for example the AWS addresses `169.254.170.2` (container credentials) and
-`fd00:ec2::254` (instance metadata), so block those in the network policy. A
-local-process Worker takes the variable from the server process and an external Worker
-from its own environment; an SSH Worker does not support it.
+`fd00:ec2::254` (instance metadata), so block those in the network policy. An address
+outside the refused ranges, such as `192.0.0.192` on Oracle Cloud, needs the policy even
+without the switch. A local-process Worker takes the variable from the server process
+and an external Worker from its own environment; an SSH Worker does not support it.
 
 See the linked [English design](../../docs/design/2026-10-24-managed-extension-packages.md)
 and [Chinese design](../../docs/design/2026-10-24-managed-extension-packages.zh-CN.md).
