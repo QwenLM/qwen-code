@@ -4417,10 +4417,22 @@ export const ZH_TW: Record<string, MessageValue> = {
   'plan.toggle.off': (v) => `規劃中，批准後按${v?.mode}執行。點選退出規劃。`,
   'approval.option.executePlan': (v) => `批准並執行 · ${v?.mode}`,
   'approval.option.executeHere': (v) => `在目前工作階段執行 · ${v?.mode}`,
+  'approval.option.executeHereShort': '在目前工作階段執行',
   'approval.planSubSessionFailed':
     '無法確認子工作階段是否啟動。請先查看工具結果再重試。',
   'approval.option.executeInSubSession': (v) =>
     `在新子工作階段執行（僅帶入計畫） · ${v?.mode}`,
+  'approval.option.executeInSubSessionShort': '在新子工作階段執行',
+  'approval.plan.hereDescription': '保留規劃脈絡，結束計畫模式後繼續實作',
+  'approval.plan.subSessionDescription':
+    '僅帶入本計畫，於獨立脈絡執行，不影響父工作階段',
+  'approval.plan.chooseDestination': '選擇執行工作階段',
+  'approval.plan.chooseMode': '執行核准模式',
+  'approval.plan.chooseModel': '執行模型與思考強度',
+  'approval.plan.switchedToSubSession':
+    '已自動切換至「在新子工作階段執行」，不變動父工作階段模型。',
+  'approval.plan.resetModel': '重設',
+  'approval.plan.noReasoning': '不支援調整',
   'mode.label.plan': '計劃',
   'mode.label.default': '請求批准',
   'mode.label.auto-edit': '自動編輯',
