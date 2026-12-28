@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.local;
 
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -168,10 +169,20 @@ class LocalPhysicalWorkerPoolTest {
             assertEquals(LocalRuntimeStore.State.READY, activeB.state());
             assertTrue(regA.process().isAlive(), "Shared physical worker must remain alive for Workspace B");
 
+            provisioner.trimIdleWorker(drainingA);
             // Workspace B still attests and reconciles READY on the exact same physical worker.
             join(provisioner.confirm(reqB, leaseB));
             RuntimeObservation obsB = join(provisioner.reconcile(reqB, seedB, handleB, leaseB));
             assertEquals(RuntimeObservation.Outcome.READY, obsB.getOutcome());
+            var worker = regB.process();
+            assertEquals(worker.pid(), store.registeredPid(seedB.getProvisionRequestId(), handleB.toJson()));
+            RuntimeBindingRecord drainingB = new RuntimeBindingRecord("binding-b", reqB, seedB, 1,
+                    RuntimeBindingRecord.State.DRAINING, leaseB, handleB, 1, true, null, null, 0, 0, null,
+                    Instant.now(), Instant.now());
+            assertTrue(join(provisioner.stopDrained(drainingB)).matches(drainingB));
+            new WorkspaceRuntimeProvisioner(provisioner, null, null).trimIdleWorker(drainingB);
+            worker.onExit().get(5, TimeUnit.SECONDS);
+            assertFalse(worker.isAlive());
         }
     }
 

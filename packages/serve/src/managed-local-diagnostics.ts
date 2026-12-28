@@ -14,7 +14,7 @@ import {
   type FileHandle,
 } from 'node:fs/promises';
 import path from 'node:path';
-import type { Application } from 'express';
+import { json, type Application, type RequestHandler } from 'express';
 import { redactLogCredentials } from '@qwen-code/acp-bridge/logRedaction';
 import type {
   ManagedLocalLogSource,
@@ -1998,6 +1998,74 @@ export function mountManagedLocalDiagnostics(
   deps: ManagedLocalDiagnosticsDeps = {},
 ): void {
   if (!options.localOps || !options.dataDirectory) return;
+
+  const resources: RequestHandler = async (req, res) => {
+    const release = req.method === 'POST';
+    const ids: unknown = req.body?.ids;
+    if (
+      release &&
+      (!req.is('application/json') ||
+        !Array.isArray(ids) ||
+        !ids.length ||
+        ids.length > 1024 ||
+        ids.some((id) => typeof id !== 'string' || !id.trim()) ||
+        new Set(ids).size !== ids.length)
+    ) {
+      res.status(400).json({ error: 'invalid_resources' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    const token = options.localOps?.harnessToken?.trim();
+    if (!token) {
+      res.status(503).json({ error: 'managed_local_resources_unavailable' });
+      return;
+    }
+    try {
+      const base = parseManagedLocalJavaUrl(
+        options.localOps?.internalUrl ?? options.javaUrl,
+      );
+      const url = new URL('/internal/managed-ops/v1/resources', base);
+      if (release) url.pathname += '/release';
+      const response = await (deps.fetchImpl ?? fetch)(url, {
+        method: release ? 'POST' : 'GET',
+        body: release ? JSON.stringify({ ids }) : undefined,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        redirect: 'error',
+        signal: AbortSignal.timeout(release ? 60_000 : 10_000),
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        res.status(502).json({ error: 'managed_local_resources_unavailable' });
+        return;
+      }
+      const data = JSON.parse(
+        await readBoundedResponseText(response, 8 * 1024 * 1024),
+      );
+      if (release) {
+        res.json({ results: data.results });
+        return;
+      }
+      const { items }: { items: Array<{ pid?: number; rssBytes?: number }> } =
+        data;
+      const pids = items.flatMap(({ pid }) => (pid ? [pid] : []));
+      const rss = await (deps.readProcessRssBytes ?? readProcessRssBytes)(pids);
+      for (const item of items) {
+        if (item.pid) item.rssBytes = rss.get(item.pid);
+      }
+      res.json({ items });
+    } catch {
+      res.status(502).json({ error: 'managed_local_resources_unavailable' });
+    }
+  };
+  app.get('/managed/local/resources', resources);
+  app.post(
+    '/managed/local/resources/release',
+    json({ limit: '128kb' }),
+    resources,
+  );
 
   app.get('/managed/local/ops/status', async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');

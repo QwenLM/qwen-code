@@ -150,6 +150,11 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public void trimIdleWorker(RuntimeBindingRecord released) {
+        provider(released.getRequest()).trimIdleWorker(released);
+    }
+
+    @Override
     public CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
         return provider(binding.getRequest()).stopDrained(binding).thenApply(receipt -> {
             if (receipt != null && receipt.matches(binding) && binding.getLease() != null) {

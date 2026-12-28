@@ -55,6 +55,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -373,6 +374,18 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         return harnessLifecycle.retireStorageBinding(tenantId, storageId, operationId, bindingId, generation);
     }
 
+    public void configureExclusiveWorkerCheck(BiPredicate<String, String> check) {
+        harnessLifecycle.exclusiveWorker = Objects.requireNonNull(check);
+    }
+
+    public boolean isIdleBinding(String tenantId, String bindingId, long generation) {
+        return harnessLifecycle.idleBinding(tenantId, bindingId, generation) != null;
+    }
+
+    public CompletionStage<Boolean> releaseIdleBinding(String tenantId, String bindingId, long generation) {
+        return harnessLifecycle.releaseIdleBinding(tenantId, bindingId, generation);
+    }
+
     public CompletionStage<RuntimeBindingRecord> warm(String harnessSessionId) {
         return warm(harnessSessionId, null);
     }
@@ -652,15 +665,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
      * free the mount of a turn that re-drove this Session. A mount handed
      * back earlier is claimed again here, never left to fail every tool.
      */
-    public CompletionStage<RuntimeSessionRecord> acquire(String harnessSessionId, String runtimeSessionId,
+    public CompletionStage<RuntimeSessionRecord> acquire(String harnessId, String runtimeId,
             String turnKind, RuntimeLifecycleAuthority authority, String mountClaimId) {
-        requireOpen(closed);
-        String harnessId = BrokerValues.requirePathSafe(
-                BrokerValues.requireHarnessSessionId(harnessSessionId, "harnessSessionId"),
-                "harnessSessionId");
-        String runtimeId = BrokerValues.requirePathSafe(
-                BrokerValues.requireRuntimeSessionId(runtimeSessionId, "runtimeSessionId"),
-                "runtimeSessionId");
+        RuntimeBrokerSupport.requireAcquireIds(closed, harnessId, runtimeId);
         CompletableFuture<SessionContext> current = bindingRegistry.session(runtimeId);
         if (current != null) {
             return current.thenCompose(context -> {
@@ -1620,16 +1627,10 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         context.lock();
         try {
             bindingRegistry.requireReadySessionRecord(context);
-            Map<String, Object> safeReference = immutableMap(reference,
-                    "reference");
+            Map<String, Object> safeReference = immutableMap(reference, "reference");
             RuntimeBrokerSupport.requireConfinedExecutionReference(context.session().getScope(), safeReference, dispatch);
-            String referenceSessionId = referenceString(safeReference,
-                    "sessionId");
-            if (!context.session().getRuntimeSessionId().equals(
-                    referenceSessionId)) {
-                throw invalid("runtime_reference_invalid",
-                        "reference sessionId does not match the Runtime "
-                                + "Session");
+            if (!context.session().getRuntimeSessionId().equals(referenceString(safeReference, "sessionId"))) {
+                throw invalid("runtime_reference_invalid", "reference sessionId does not match the Runtime Session");
             }
             ToolExecutionRecord candidate = ToolExecutionRecord.prepared(
                     nextExecutionId(), idempotencyKey,
@@ -1639,9 +1640,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     context.session().getRuntimeSessionId(),
                     referenceString(safeReference, "promptId"),
                     referenceString(safeReference, "callId"),
-                    referenceString(safeReference,
-                            isPublicationV3(safeReference)
-                                    ? "payloadDigest" : "argsDigest"),
+                    referenceString(safeReference, isPublicationV3(safeReference) ? "payloadDigest" : "argsDigest"),
                     safeReference);
             // The JSON writer and the JDBC codec write an unpaired surrogate
             // as '?', so the Worker would run another tool name or input.

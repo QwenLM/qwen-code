@@ -597,6 +597,13 @@ public final class LocalProcessRuntimeProvisioner
     }
 
     @Override
+    public void trimIdleWorker(RuntimeBindingRecord released) {
+        if (physicalWorkerPool != null && released.getLease() != null) {
+            physicalWorkerPool.trimIdleWorker(released.getLease().getEndpoint());
+        }
+    }
+
+    @Override
     public CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
         // The Broker commits the handle before launch; its drain claim fences late startup.
         boolean createIntent = binding.getResourceHandle() == null && binding.getLease() == null

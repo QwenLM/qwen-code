@@ -168,6 +168,11 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public void trimIdleWorker(RuntimeBindingRecord released) {
+        delegate.trimIdleWorker(released);
+    }
+
+    @Override
     public CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
         boolean external = WorkspaceExecutionProfile
                 .isExternalWorkspaceRequest(binding.getRequest());

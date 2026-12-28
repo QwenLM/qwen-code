@@ -19,11 +19,30 @@ import java.nio.file.attribute.UserPrincipal;
 import java.nio.file.attribute.UserPrincipalNotFoundException;
 import java.util.Base64;
 import java.util.List;
+import java.util.function.BiFunction;
 import java.util.stream.Stream;
 import java.util.Set;
 
 public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory {
     private static final String CGROUP_ROOT = "cgroup-root";
+
+    @Override
+    public BiFunction<String, String, Long> processLookup(ManagedAgentSettings settings) {
+        var broker = settings.getRuntimeBroker();
+        if (broker != null && broker.isDurableLocalProcess() && StringUtils.isNotBlank(broker.getStateDirectory())) {
+            Path directory = Path.of(broker.getStateDirectory());
+            if (Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
+                try {
+                    var store = new LocalRuntimeStore(directory, LocalRuntimeStore.HostIdentity.current());
+                    return store::registeredPid;
+                } catch (IllegalStateException unavailable) {
+                    // The inventory remains available even when host identity cannot be verified.
+                }
+            }
+        }
+        return (request, handle) -> null;
+    }
+
     @Override
     public Set<String> kinds() {
         return Set.of(LocalProcessRuntimeProvisioner.KIND);

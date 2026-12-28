@@ -37,6 +37,7 @@ import {
   type ManagedLocalOpsControllerState,
 } from './managed-local-ops-diagnostics';
 import { ManagedLocalWorkerCard } from './ManagedLocalWorkerCard';
+import { LocalRuntimeResources } from './LocalRuntimeResources';
 import styles from './ManagedLocalOpsCard.module.css';
 
 export type {
@@ -129,7 +130,7 @@ function ManagedLocalOpsDaemonCard({
     () =>
       createDaemonRestRequest(
         workspace.baseUrl,
-        workspace.token || getDaemonToken(),
+        workspace.token || getDaemonToken(workspace.baseUrl),
         daemonClient,
       ),
     [workspace.baseUrl, workspace.token, daemonClient],
@@ -516,6 +517,7 @@ function ManagedLocalOpsCardBody({
 
       {status && (
         <>
+          <LocalRuntimeResources request={requester} />
           <ManagedLocalWorkerCard request={requester} />
           {liveTakeoverActive && (
             <div
