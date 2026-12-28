@@ -7,11 +7,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryFactRecorder as telemetry } from '../test-utils/query-fact-recorder.js';
 import { EVENT_NAMES } from '../telemetry/eventNames.js';
 import { TaskCancellationScope } from './task-cancellation.js';
+import type { Config } from '../config/config.js';
 
 beforeEach(() => {});
 afterEach(() => vi.restoreAllMocks());
 
 describe('任务取消范围', () => {
+  it('会话切换后迟到的取消仍上报原任务的会话', () => {
+    const scope = new TaskCancellationScope();
+    let sessionId = 'original';
+    scope.arm('task', 'prompt', { getSessionId: () => sessionId } as Config);
+    sessionId = 'resumed';
+    scope.cancel({ source: 'session_shutdown' });
+    expect(telemetry.record).toHaveBeenCalledWith(
+      EVENT_NAMES.CANCEL,
+      expect.objectContaining({ session_id: 'original', task_id: 'task' }),
+    );
+  });
+
   it('多个入口只发射第一次取消，即使投递未接受', () => {
     const scope = new TaskCancellationScope();
     scope.arm('task', 'prompt');

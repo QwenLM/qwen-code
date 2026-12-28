@@ -1,4 +1,8 @@
-import type { WebShellSessionArtifact } from './session-artifact-contract';
+import type {
+  WebShellLinkedSourceArtifact,
+  WebShellLinkedSourceState,
+  WebShellSessionArtifact,
+} from './session-artifact-contract';
 import type { ACPToolCall, Message } from '../../adapters/types';
 import { parseUnifiedDiff } from '../../utils/unifiedDiff';
 import type {
@@ -12,6 +16,19 @@ import {
   normalizePath,
   stripWorkspacePath,
 } from './artifactUtils';
+
+const WORKSPACE_CONTENT_SHA256_METADATA_KEY = 'qwen.workspace.sha256';
+const PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY =
+  'qwen.published.sourceWorkspacePath';
+const PUBLISHED_SOURCE_SHA256_METADATA_KEY = 'qwen.published.sourceSha256';
+const PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY =
+  'qwen.published.sourceArtifactId';
+const PUBLISHED_SOURCE_REVISION_METADATA_KEY = 'qwen.published.sourceRevision';
+
+type SnapshotSourceLink = Omit<
+  WebShellLinkedSourceArtifact,
+  'artifact' | 'state'
+>;
 
 function isTrustedWebPreviewSnapshot(
   artifact: WebShellSessionArtifact,
@@ -34,6 +51,72 @@ function getSnapshotPublishedUrl(
   return typeof publishedUrl === 'string' && publishedUrl.trim().length > 0
     ? publishedUrl
     : undefined;
+}
+
+function isSafeRelativeWorkspacePath(value: string): boolean {
+  if (
+    !value ||
+    value.startsWith('/') ||
+    value.endsWith('/') ||
+    value.includes('\\') ||
+    /^[A-Za-z]:/.test(value)
+  ) {
+    return false;
+  }
+  return !value
+    .split('/')
+    .some((segment) => segment === '' || segment === '.' || segment === '..');
+}
+
+function getSnapshotSourceLink(
+  artifact: WebShellSessionArtifact,
+): SnapshotSourceLink | undefined {
+  const metadata = artifact.metadata;
+  if (
+    !metadata ||
+    artifact.kind !== 'html' ||
+    artifact.source !== 'tool' ||
+    artifact.toolName !== 'artifact' ||
+    !getSnapshotPublishedUrl(artifact)?.startsWith('file:')
+  ) {
+    return undefined;
+  }
+  const workspacePath = metadata[PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY];
+  const sourceArtifactId = metadata[PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY];
+  const sourceSha256 = metadata[PUBLISHED_SOURCE_SHA256_METADATA_KEY];
+  const sourceRevision = metadata[PUBLISHED_SOURCE_REVISION_METADATA_KEY];
+  if (
+    typeof workspacePath !== 'string' ||
+    !isSafeRelativeWorkspacePath(workspacePath) ||
+    !/\.html?$/i.test(workspacePath) ||
+    typeof sourceArtifactId !== 'string' ||
+    !sourceArtifactId.trim() ||
+    typeof sourceSha256 !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(sourceSha256) ||
+    typeof sourceRevision !== 'number' ||
+    !Number.isSafeInteger(sourceRevision) ||
+    sourceRevision < 1
+  ) {
+    return undefined;
+  }
+  return { workspacePath, sourceArtifactId, sourceSha256, sourceRevision };
+}
+
+function computeLinkedSourceState(
+  source: WebShellSessionArtifact | undefined,
+  link: SnapshotSourceLink,
+): WebShellLinkedSourceState {
+  if (!source || source.status === 'missing') return 'missing';
+  const hash = source.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY];
+  if (
+    source.status === 'changed' ||
+    (source.revision !== undefined &&
+      source.revision !== link.sourceRevision) ||
+    (hash !== undefined && hash !== link.sourceSha256)
+  ) {
+    return 'changed';
+  }
+  return 'current';
 }
 
 function getArtifactTimestampMs(artifact: WebShellSessionArtifact): number {
@@ -203,6 +286,10 @@ export function getArtifactsByTurn(
       }
     }
   }
+  const artifactsById = new Map(
+    artifacts.map((artifact) => [artifact.id, artifact]),
+  );
+
   for (const [turnId, list] of byTurn) {
     const savedUrls = new Set<string>();
     const latestSnapshotByPublishedUrl = new Map<
@@ -222,28 +309,77 @@ export function getArtifactsByTurn(
         latestSnapshotByPublishedUrl.set(publishedUrl, artifact);
       }
     }
-    byTurn.set(
-      turnId,
-      list.filter((artifact) => {
-        const publishedUrl = getSnapshotPublishedUrl(artifact);
-        if (publishedUrl) {
-          return (
-            artifact.clientRetained === true ||
-            latestSnapshotByPublishedUrl.get(publishedUrl)?.id === artifact.id
-          );
-        }
+    const filteredList = list.filter((artifact) => {
+      const publishedUrl = getSnapshotPublishedUrl(artifact);
+      if (publishedUrl) {
         return (
-          isTrustedWebPreviewSnapshot(artifact) ||
-          artifact.storage !== 'published' ||
-          !artifact.url ||
-          // Only a file:// publication is indistinguishable from its saved
-          // twin: the preview cannot frame it either way. A browser-openable
-          // live card opens the hosted page, so it is not a duplicate.
-          /^https?:/i.test(artifact.url) ||
-          !savedUrls.has(artifact.url)
+          artifact.clientRetained === true ||
+          latestSnapshotByPublishedUrl.get(publishedUrl)?.id === artifact.id
         );
-      }),
-    );
+      }
+      return (
+        isTrustedWebPreviewSnapshot(artifact) ||
+        artifact.storage !== 'published' ||
+        !artifact.url ||
+        // Only a file:// publication is indistinguishable from its saved
+        // twin: the preview cannot frame it either way. A browser-openable
+        // live card opens the hosted page, so it is not a duplicate.
+        /^https?:/i.test(artifact.url) ||
+        !savedUrls.has(artifact.url)
+      );
+    });
+
+    const candidates = new Map<string, WebShellLinkedSourceArtifact>();
+    const sourceCounts = new Map<string, number>();
+    for (const snapshot of filteredList) {
+      const link = getSnapshotSourceLink(snapshot);
+      if (!link) continue;
+      const source = artifactsById.get(link.sourceArtifactId);
+      // A genuinely missing source keeps its disabled download. A source from
+      // another turn or session must never be pulled into this turn.
+      if (
+        source &&
+        (!filteredList.includes(source) ||
+          source.storage !== 'workspace' ||
+          source.kind !== 'html' ||
+          source.workspacePath !== link.workspacePath ||
+          source.sessionId !== snapshot.sessionId)
+      ) {
+        continue;
+      }
+      candidates.set(snapshot.id, {
+        ...link,
+        artifact: source,
+        state: computeLinkedSourceState(source, link),
+      });
+      sourceCounts.set(
+        link.sourceArtifactId,
+        (sourceCounts.get(link.sourceArtifactId) ?? 0) + 1,
+      );
+    }
+
+    if (!candidates.size) {
+      byTurn.set(turnId, filteredList);
+      continue;
+    }
+    const grouped: WebShellSessionArtifact[] = [];
+    for (const artifact of filteredList) {
+      // Multiple retained previews for one source are ambiguous. Leave all
+      // of their cards, including the workspace file, independently usable.
+      if (
+        artifact.storage === 'workspace' &&
+        sourceCounts.get(artifact.id) === 1
+      ) {
+        continue;
+      }
+      const linkedSource = candidates.get(artifact.id);
+      grouped.push(
+        linkedSource && sourceCounts.get(linkedSource.sourceArtifactId) === 1
+          ? { ...artifact, linkedSource }
+          : artifact,
+      );
+    }
+    byTurn.set(turnId, grouped);
   }
   return byTurn;
 }
@@ -327,7 +463,10 @@ export function getFileChangesByTurn(
     if (message.role !== 'tool_group') continue;
     const artifactPaths = new Set(
       (artifactsByTurn.get(currentTurnId) ?? [])
-        .map((artifact) => normalizePath(artifact.workspacePath))
+        .flatMap((artifact) => [
+          normalizePath(artifact.workspacePath),
+          normalizePath(artifact.linkedSource?.workspacePath),
+        ])
         .filter((path): path is string => Boolean(path)),
     );
     for (const tool of message.tools) {

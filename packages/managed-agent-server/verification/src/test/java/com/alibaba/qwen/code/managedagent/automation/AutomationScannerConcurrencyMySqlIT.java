@@ -88,12 +88,12 @@ class AutomationScannerConcurrencyMySqlIT {
                 Future<Long> first = threads.submit(() -> {
                     start.await();
                     return store.claim(TENANT, "schedule-race", "owner-one",
-                            T0 + 60_000, T0);
+                            60_000, T0);
                 });
                 Future<Long> second = threads.submit(() -> {
                     start.await();
                     return store.claim(TENANT, "schedule-race", "owner-two",
-                            T0 + 60_000, T0);
+                            60_000, T0);
                 });
                 start.countDown();
                 long one = first.get(10, TimeUnit.SECONDS);
@@ -114,11 +114,14 @@ class AutomationScannerConcurrencyMySqlIT {
     void aStaleOwnerCannotMoveTheLedgerAfterATakeover() {
         arm("schedule-stale", T0);
         long stale = store.claim(TENANT, "schedule-stale", "owner-stale",
-                T0 + 5_000, T0);
+                5_000, T0);
         assertThat(stale).isPositive();
+        jdbc.update("UPDATE ma_schedule SET lease_until = 0"
+                + " WHERE tenant_id = ? AND schedule_id = ?", TENANT,
+                "schedule-stale");
         long takenAt = T0 + 6_000;
         long live = store.claim(TENANT, "schedule-stale", "owner-live",
-                takenAt + 60_000, takenAt);
+                60_000, takenAt);
         assertThat(live).isGreaterThan(stale);
         ScheduleRow row = store.findSchedule(TENANT, "schedule-stale")
                 .orElseThrow();
@@ -213,7 +216,7 @@ class AutomationScannerConcurrencyMySqlIT {
             for (int variant = 0; variant < 3; variant++) {
                 String scheduleId = "schedule-snapshot-" + variant;
                 arm(scheduleId, T0);
-                long fence = store.claim(TENANT, scheduleId, "owner", T0 + 60_000, T0);
+                long fence = store.claim(TENANT, scheduleId, "owner", 60_000, T0);
                 var row = OccurrenceRow.decision(store.findSchedule(TENANT, scheduleId).orElseThrow(),
                         "manual:snapshot", null, "manual", variant == 0 ? "fired" : "firing", null, fence, T0);
                 if (variant != 0) {
@@ -255,7 +258,7 @@ class AutomationScannerConcurrencyMySqlIT {
     void anOccurrenceAbsentFromTheOuterSnapshotRequiresAFreshRetry() throws Exception {
         String scheduleId = "schedule-invisible";
         arm(scheduleId, T0);
-        long fence = store.claim(TENANT, scheduleId, "owner", T0 + 60_000, T0);
+        long fence = store.claim(TENANT, scheduleId, "owner", 60_000, T0);
         var row = OccurrenceRow.decision(store.findSchedule(TENANT, scheduleId).orElseThrow(),
                 "manual:invisible", null, "manual", "firing", null, fence, T0);
         ExecutorService writer = Executors.newSingleThreadExecutor();
@@ -308,13 +311,8 @@ class AutomationScannerConcurrencyMySqlIT {
         @Override
         public Admission submit(String tenantId, String sessionId,
                 String promptId, List<Map<String, Object>> input,
-                String payloadDigest) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public SourceStream stream(String tenantId, String sessionId,
-                long lastEventId, String eventEpoch) {
+                String payloadDigest, String ingestTurnId,
+                java.util.function.BooleanSupplier dispatchLeased) {
             throw new UnsupportedOperationException();
         }
 

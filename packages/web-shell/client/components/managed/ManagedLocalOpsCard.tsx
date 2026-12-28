@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import type {
   DaemonClient,
@@ -20,12 +27,16 @@ import {
   warnClipboardWriteFailure,
   writeClipboardText,
 } from '../../utils/clipboard';
+import { redactDiagnosticText } from '../dialogs/daemon-status-export';
 import {
   CONTROL_PLANE_CLAIM_BACKLOG_WARN_MS,
+  deriveManagedLocalOpsIssues,
   formatManagedBytes,
+  formatManagedLocalOpsExportLines,
   useManagedLocalOps,
   type ManagedLocalOpsControllerState,
 } from './managed-local-ops-diagnostics';
+import { ManagedLocalWorkerCard } from './ManagedLocalWorkerCard';
 import styles from './ManagedLocalOpsCard.module.css';
 
 export type {
@@ -40,9 +51,18 @@ export interface ManagedLocalOpsCardProps {
   request?: (path: string, init?: RequestInit) => Promise<Response>;
   refreshKey?: number;
   controller?: ManagedLocalOpsControllerState;
+  /**
+   * Enables standalone-dialog controls when rendered outside `DaemonStatusDialog`
+   * (e.g. `--managed-only` mode): 5s live auto-refresh with Pause/Resume, a top
+   * derived Issues summary, and a Copy diagnostics button.
+   */
+  standalone?: boolean;
+  /** Optional update status row injected by standalone local gateways (`--managed-only`). */
+  updateSlot?: ReactNode;
 }
 
 const DEFAULT_TAIL_LINES = 200;
+const STANDALONE_POLL_INTERVAL_MS = 5_000;
 const formatBytes = formatManagedBytes;
 
 function overallBadgeClass(status: ManagedLocalOpsStatus['overallStatus']) {
@@ -68,25 +88,85 @@ export function ManagedLocalOpsCard({
   request: injectedRequest,
   refreshKey = 0,
   controller: externalController,
+  standalone = false,
+  updateSlot,
 }: ManagedLocalOpsCardProps) {
-  const { t } = useI18n();
+  if (injectedRequest) {
+    return (
+      <ManagedLocalOpsCardBody
+        requester={injectedRequest}
+        refreshKey={refreshKey}
+        externalController={externalController}
+        standalone={standalone}
+        updateSlot={updateSlot}
+      />
+    );
+  }
+  return (
+    <ManagedLocalOpsDaemonCard
+      refreshKey={refreshKey}
+      externalController={externalController}
+      standalone={standalone}
+      updateSlot={updateSlot}
+    />
+  );
+}
+
+function ManagedLocalOpsDaemonCard({
+  refreshKey,
+  externalController,
+  standalone,
+  updateSlot,
+}: {
+  refreshKey: number;
+  externalController?: ManagedLocalOpsControllerState;
+  standalone: boolean;
+  updateSlot?: ReactNode;
+}) {
   const workspace = useWorkspace();
   const daemonClient = (workspace as { client?: DaemonClient }).client;
   const requester = useMemo(
     () =>
-      injectedRequest ??
       createDaemonRestRequest(
         workspace.baseUrl,
         workspace.token || getDaemonToken(),
         daemonClient,
       ),
-    [injectedRequest, workspace.baseUrl, workspace.token, daemonClient],
+    [workspace.baseUrl, workspace.token, daemonClient],
   );
+  return (
+    <ManagedLocalOpsCardBody
+      requester={requester}
+      refreshKey={refreshKey}
+      externalController={externalController}
+      standalone={standalone}
+      updateSlot={updateSlot}
+    />
+  );
+}
+
+function ManagedLocalOpsCardBody({
+  requester,
+  refreshKey,
+  externalController,
+  standalone,
+  updateSlot,
+}: {
+  requester: (path: string, init?: RequestInit) => Promise<Response>;
+  refreshKey: number;
+  externalController?: ManagedLocalOpsControllerState;
+  standalone: boolean;
+  updateSlot?: ReactNode;
+}) {
+  const { t } = useI18n();
+  const [paused, setPaused] = useState(false);
+  const [standalonePollKey, setStandalonePollKey] = useState(0);
 
   const internalController = useManagedLocalOps({
     enabled: !externalController,
     requester,
     refreshKey,
+    pollKey: standalone && !externalController ? standalonePollKey : undefined,
   });
   const activeController = externalController ?? internalController;
   const {
@@ -106,6 +186,54 @@ export function ManagedLocalOpsCard({
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsError, setLogsError] = useState<string | null>(null);
   const [logsCopied, flashLogsCopied] = useCopiedFlash();
+  const [diagnosticsCopied, flashDiagnosticsCopied] = useCopiedFlash();
+
+  const shouldAutoPoll =
+    standalone && !externalController && !paused && !unavailable;
+
+  useEffect(() => {
+    if (!shouldAutoPoll) return undefined;
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      setStandalonePollKey((k) => k + 1);
+    }, STANDALONE_POLL_INTERVAL_MS);
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        setStandalonePollKey((k) => k + 1);
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      window.clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
+  }, [shouldAutoPoll]);
+
+  const handleTogglePause = useCallback(() => {
+    if (paused) {
+      setPaused(false);
+      setStandalonePollKey((k) => k + 1);
+    } else {
+      setPaused(true);
+    }
+  }, [paused]);
+
+  const handleCopyDiagnostics = useCallback(() => {
+    if (!status && !error) return;
+    const lines = [
+      'Managed Local Runtime Diagnostics',
+      `Exported: ${new Date().toISOString()}`,
+      ...formatManagedLocalOpsExportLines(status, error, redactDiagnosticText),
+    ];
+    void writeClipboardText(lines.join('\n')).then(
+      flashDiagnosticsCopied,
+      warnClipboardWriteFailure,
+    );
+  }, [status, error, flashDiagnosticsCopied]);
 
   const logsAbortRef = useRef<AbortController | null>(null);
 
@@ -167,6 +295,16 @@ export function ManagedLocalOpsCard({
   }, [status, statusLoadedAt, nowTick]);
 
   const liveTakeoverActive = liveTakeoverRemainingMs > 0;
+
+  const standaloneIssues = useMemo(
+    () =>
+      standalone
+        ? deriveManagedLocalOpsIssues(status, error, false, {
+            takeoverRemainingMs: liveTakeoverRemainingMs,
+          }).filter((issue) => issue.code !== 'managed_local_ops_fetch_failed')
+        : [],
+    [standalone, status, error, liveTakeoverRemainingMs],
+  );
 
   useEffect(() => {
     if (!liveTakeoverActive) return undefined;
@@ -278,24 +416,97 @@ export function ManagedLocalOpsCard({
               </span>
             )}
           </div>
-          <p className={styles.subtitle}>{t('managedLocalOps.subtitle')}</p>
+          <p className={styles.subtitle}>
+            {t(
+              status?.storage.databaseEngine === 'mysql'
+                ? 'managedLocalOps.subtitleMysql'
+                : 'managedLocalOps.subtitle',
+            )}
+          </p>
         </div>
-        <button
-          type="button"
-          className={styles.button}
-          data-managed-local-ops-refresh="true"
-          disabled={loading}
-          onClick={() => void loadStatus()}
-        >
-          {loading
-            ? t('managedLocalOps.refreshing')
-            : t('managedLocalOps.refresh')}
-        </button>
+        <div className={styles.headerActions}>
+          {standalone && (
+            <>
+              <button
+                type="button"
+                className={styles.button}
+                data-managed-local-copy-diagnostics="true"
+                disabled={!status && !error}
+                onClick={handleCopyDiagnostics}
+              >
+                {diagnosticsCopied
+                  ? t('managedLocalOps.copiedDiagnostics')
+                  : t('managedLocalOps.copyDiagnostics')}
+              </button>
+              {!externalController && (
+                <button
+                  type="button"
+                  className={`${styles.button} ${paused ? styles.buttonActive : ''}`}
+                  data-managed-local-pause-toggle="true"
+                  aria-pressed={paused}
+                  onClick={handleTogglePause}
+                >
+                  {paused
+                    ? t('managedLocalOps.resumeRefresh')
+                    : t('managedLocalOps.pauseRefresh')}
+                </button>
+              )}
+            </>
+          )}
+          <button
+            type="button"
+            className={styles.button}
+            data-managed-local-ops-refresh="true"
+            disabled={loading}
+            onClick={() => void loadStatus()}
+          >
+            {loading
+              ? t('managedLocalOps.refreshing')
+              : t('managedLocalOps.refresh')}
+          </button>
+        </div>
       </div>
 
       {error && (
         <div className={styles.errorBanner} role="alert">
           {t('managedLocalOps.loadFailed')}: {error}
+        </div>
+      )}
+
+      {updateSlot && (
+        <div data-managed-local-ops-update="true">{updateSlot}</div>
+      )}
+
+      {standalone && standaloneIssues.length > 0 && (
+        <div
+          className={styles.issuesPanel}
+          role="region"
+          aria-label={t('managedLocalOps.issues.title')}
+          data-managed-local-issues="true"
+        >
+          <div className={styles.issuesTitle}>
+            {t('managedLocalOps.issues.title')}
+          </div>
+          <ul className={styles.issuesList}>
+            {standaloneIssues.map((issue) => (
+              <li
+                key={issue.code}
+                className={styles.issueItem}
+                data-managed-local-issue={issue.code}
+              >
+                <span
+                  className={`${styles.badge} ${
+                    issue.severity === 'error'
+                      ? styles.badgeError
+                      : styles.badgeDegraded
+                  }`}
+                >
+                  {t(`managedLocalOps.issues.severity.${issue.severity}`)}
+                </span>
+                <span className={styles.issueMessage}>{issue.message}</span>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
@@ -305,6 +516,7 @@ export function ManagedLocalOpsCard({
 
       {status && (
         <>
+          <ManagedLocalWorkerCard request={requester} />
           {liveTakeoverActive && (
             <div
               className={styles.takeoverBanner}
@@ -543,14 +755,27 @@ export function ManagedLocalOpsCard({
                   </span>
                 </div>
               )}
-              <div className={styles.row}>
-                <span className={styles.rowLabel}>
-                  {t('managedLocalOps.storage.databaseSize')}
-                </span>
-                <span className={styles.rowValue}>
-                  {formatBytes(status.storage.databaseBytes)}
-                </span>
-              </div>
+              {status.storage.databaseEngine === 'mysql' ? (
+                <div className={styles.row}>
+                  <span className={styles.rowLabel}>
+                    {t('managedLocalOps.storage.databaseBackend')}
+                  </span>
+                  <span className={styles.rowValue}>
+                    {status.storage.databaseTarget
+                      ? `MySQL (${status.storage.databaseTarget})`
+                      : 'MySQL'}
+                  </span>
+                </div>
+              ) : (
+                <div className={styles.row}>
+                  <span className={styles.rowLabel}>
+                    {t('managedLocalOps.storage.databaseSize')}
+                  </span>
+                  <span className={styles.rowValue}>
+                    {formatBytes(status.storage.databaseBytes)}
+                  </span>
+                </div>
+              )}
               <div className={styles.row}>
                 <span className={styles.rowLabel}>
                   {t('managedLocalOps.storage.logsSize')}
@@ -569,16 +794,17 @@ export function ManagedLocalOpsCard({
                   </span>
                 </div>
               )}
-              {typeof status.storage.backupsBytes === 'number' && (
-                <div className={styles.row}>
-                  <span className={styles.rowLabel}>
-                    {t('managedLocalOps.storage.backupsSize')}
-                  </span>
-                  <span className={styles.rowValue}>
-                    {formatBytes(status.storage.backupsBytes)}
-                  </span>
-                </div>
-              )}
+              {status.storage.databaseEngine !== 'mysql' &&
+                typeof status.storage.backupsBytes === 'number' && (
+                  <div className={styles.row}>
+                    <span className={styles.rowLabel}>
+                      {t('managedLocalOps.storage.backupsSize')}
+                    </span>
+                    <span className={styles.rowValue}>
+                      {formatBytes(status.storage.backupsBytes)}
+                    </span>
+                  </div>
+                )}
               {typeof status.storage.runtimeBytes === 'number' && (
                 <div className={styles.row}>
                   <span className={styles.rowLabel}>
@@ -589,7 +815,7 @@ export function ManagedLocalOpsCard({
                   </span>
                 </div>
               )}
-              {backupMeta && (
+              {backupMeta && status.storage.databaseEngine !== 'mysql' && (
                 <div
                   className={styles.row}
                   data-managed-local-backup-meta="true"

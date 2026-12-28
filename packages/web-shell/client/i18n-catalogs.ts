@@ -7,4 +7,5 @@ export const lazyCatalogs = new Map<WebShellLanguage, () => Promise<Messages>>([
   ['zh-TW', () => import('./i18n-zh-tw.js').then(({ ZH_TW }) => ZH_TW)],
   ['ru', () => import('./i18n-ru.js').then(({ RU }) => RU)],
   ['ar', () => import('./i18n-ar.js').then(({ AR }) => AR)],
+  ['ja', () => import('./i18n-ja.js').then(({ JA }) => JA)],
 ]);

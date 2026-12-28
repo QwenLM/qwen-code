@@ -5,6 +5,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { BRAND_FIXED_ENV_PREFIX } from '../../config/brand.js';
+import { parseBoolean } from '../../config-service/features/gateParseUtils.js';
+
 /**
  * 会话级状态容器。
  *
@@ -13,15 +16,29 @@
  * 一个 Config 对应一个 SessionState，在 Config 构造过程中创建、随会话结束释放。
  * ResourceService 存放共享资源；本类预留会话状态，不改变当前 Config 的归属。
  *
- * 目前为空壳：只提供清晰的创建入口与成员挂载点。迁移按业务域逐个进行——每迁一个
- * 会话级对象，就在 SessionStateInit 增加其入参、在构造函数里完成其初始化，并从
- * Config 移除对应成员。
+ * 迁移按业务域逐个进行——每迁一个会话级对象或启动快照，就在 SessionStateInit
+ * 增加其入参、在构造函数里完成其初始化，并避免在会话中途重复读取全局可变状态。
  */
+
+export const MODEL_IDENTITY_ATTACHMENT_ENV = `${BRAND_FIXED_ENV_PREFIX}MODEL_IDENTITY_ATTACHMENT`;
+
+export function isModelIdentityAttachmentEnabled(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return parseBoolean(env[MODEL_IDENTITY_ATTACHMENT_ENV]) ?? true;
+}
 
 /** SessionState 的初始化入参。迁移进来的会话级对象在此声明其创建所需依赖。 */
 export interface SessionStateInit {
   /** 所属会话 ID。 */
   sessionId: string;
+  /** Whether the session started in YOLO (bypass permissions) mode. */
+  startedInYolo?: boolean;
+  /**
+   * 是否在请求上下文中附带上游模型身份附件。
+   * 缺省时在会话创建期从环境变量快照一次，避免会话中途 env 漂移破坏前缀缓存。
+   */
+  modelIdentityAttachmentEnabled?: boolean;
 }
 
 /**
@@ -31,10 +48,21 @@ export interface SessionStateInit {
 export class SessionState {
   /** 所属会话 ID。 */
   readonly sessionId: string;
+  /** Lean Bash uses the startup mode for its tool description. */
+  readonly startedInYolo: boolean;
+  // Snapshot both Bash prompt changes together so the session's tool prefix stays stable.
+  readonly leanBashGuidanceEnabled =
+    parseBoolean(process.env[`${BRAND_FIXED_ENV_PREFIX}LEAN_BASH_GUIDANCE`]) ??
+    true;
+  /** 会话创建期固化的模型身份附件开关快照。 */
+  readonly modelIdentityAttachmentEnabled: boolean;
 
   private constructor(init: SessionStateInit) {
     this.sessionId = init.sessionId;
-    // 会话级对象在此按依赖顺序初始化；当前为空壳，迁移时逐个补齐。
+    this.startedInYolo = init.startedInYolo ?? false;
+    this.modelIdentityAttachmentEnabled =
+      init.modelIdentityAttachmentEnabled ??
+      isModelIdentityAttachmentEnabled();
   }
 
   /** 唯一创建入口。 */

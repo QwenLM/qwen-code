@@ -77,6 +77,20 @@ describe('RestartRecoveryPanel', () => {
     return recoveryButtonByText(container, text);
   }
 
+  it('translates workspace interruptions in the recovery list', async () => {
+    client.getRestartRecoveries.mockResolvedValue(
+      recoveryResult([
+        { sessionId: SESSION_A, interruption: 'workspace_removed' },
+        { sessionId: SESSION_B, interruption: 'trust_reconfigured' },
+      ]),
+    );
+    render({ language: 'zh-CN' });
+    await waitFor(() => expect(container.textContent).toContain('查看'));
+    act(() => buttonByText('查看').click());
+    expect(container.textContent).toContain('工作区已移除');
+    expect(container.textContent).toContain('工作区信任设置已更改');
+  });
+
   it('lists interrupted tasks and continues one without opening the session', async () => {
     client.getRestartRecoveries.mockResolvedValue(
       recoveryResult([
@@ -859,5 +873,32 @@ describe('RestartRecoveryPanel', () => {
     await waitFor(() =>
       expect(container.textContent).toContain('上次重启中断了 1 个任务'),
     );
+  });
+
+  it('distinguishes circuit-broken items while keeping manual Continue and Dismiss available', async () => {
+    client.getRestartRecoveries.mockResolvedValue(
+      recoveryResult([
+        {
+          sessionId: SESSION_A,
+          interruption: 'in_flight',
+          autoContinueCircuitBroken: true,
+          unplannedRecoveryCount: 3,
+        },
+      ]),
+    );
+
+    render({ dismissSupported: true });
+    await waitFor(() =>
+      expect(container.textContent).toContain(
+        '1 task interrupted by a restart',
+      ),
+    );
+    act(() => buttonByText('Review').click());
+    expect(
+      container.querySelector('[data-testid="restart-recovery-circuit-broken"]')
+        ?.textContent,
+    ).toContain('Auto-continue paused after repeated crashes');
+    expect(buttonByText('Continue').disabled).toBe(false);
+    expect(buttonByText('Dismiss').disabled).toBe(false);
   });
 });

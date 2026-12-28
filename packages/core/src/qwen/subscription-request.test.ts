@@ -174,3 +174,45 @@ it('does not make a request when signed out', async () => {
   ).rejects.toThrow('/auth');
   expect(fetchFn).not.toHaveBeenCalled();
 });
+
+it('refreshes video queries only for the original login and restricts the task path', async () => {
+  const fetchFn = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response(null, { status: 401 }))
+    .mockResolvedValueOnce(Response.json({}));
+  const query = { identity: 'account-a', video: { taskId: 'task:1' } };
+  await fetchSubscriptionInference(query, {}, fetchFn);
+  expect(fetchFn).toHaveBeenCalledTimes(2);
+  expect(fetchFn.mock.calls[1]?.[0]).toBe(
+    'https://api.qwen.ai/api/v1/tasks/task%3A1',
+  );
+  expect(session.getAccessToken).toHaveBeenLastCalledWith(
+    undefined,
+    'account-token',
+  );
+  await expect(
+    fetchSubscriptionInference(
+      { ...query, video: { taskId: '../uploads' } },
+      {},
+      fetchFn,
+    ),
+  ).rejects.toThrow();
+  session.getIdentity.mockReturnValue('account-b');
+  await expect(
+    fetchSubscriptionInference(query, {}, fetchFn),
+  ).rejects.toMatchObject({ code: 'session_changed' });
+  expect(fetchFn).toHaveBeenCalledTimes(2);
+});
+it('does not replay billable video creation on 401', async () => {
+  const fetchFn = vi
+    .fn<typeof fetch>()
+    .mockResolvedValue(new Response(null, { status: 401 }));
+  await expect(
+    fetchSubscriptionInference(
+      { identity: 'account-a', video: 'create' },
+      { method: 'POST' },
+      fetchFn,
+    ),
+  ).rejects.toMatchObject({ status: 401 });
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+});

@@ -871,3 +871,129 @@ it('retains cached workspace-label matches alongside non-empty server titleQuery
   expect(container.textContent).toContain('Payments Audit');
   expect(container.textContent).toContain('Retry triage');
 });
+
+it('uses searchSessions for archived content hits, highlights exact and fallback snippets, handles truncation, and retries', async () => {
+  vi.useFakeTimers();
+  const searchSessions =
+    vi.fn<NonNullable<ManagedAgentProvider['searchSessions']>>();
+  const contentProvider = {
+    listSessions,
+    titleSearch: true,
+    searchSessions,
+  } as unknown as ManagedAgentProvider;
+  const renderSearch = (searchQuery: string) =>
+    render({
+      customProvider: contentProvider,
+      searchQuery,
+      workspaceFilter: 'all',
+    });
+
+  listSessions.mockResolvedValue({
+    sessions: [
+      summary('u-1', { title: 'Unfiltered Archive', workspaceId: 'ws-alpha' }),
+    ],
+    nextCursor: 'unfiltered-p2',
+  });
+  const snippet = '…first cirrus-veil-7 then second cirrus-veil-7 recovery…';
+  const secondStart = snippet.lastIndexOf('cirrus-veil-7');
+  const secondEnd = secondStart + 'cirrus-veil-7'.length;
+  const fallbackSnippet = '🚀🚀🚀🚀🚀abcdefghijkCIRRUS-VEIL-7 note';
+  const fallbackStart = fallbackSnippet.indexOf('CIRRUS-VEIL-7');
+  searchSessions
+    .mockResolvedValueOnce({
+      hits: [
+        {
+          session: summary('arch-body', { title: 'Weekly Notes' }),
+          match: {
+            field: 'content',
+            snippet,
+            matchStart: secondStart,
+            matchEnd: secondEnd,
+          },
+        },
+        {
+          session: summary('arch-fallback', { title: 'Runbook Draft' }),
+          match: {
+            field: 'content',
+            snippet: fallbackSnippet,
+            matchStart: 999,
+            matchEnd: 1020,
+          },
+        },
+        {
+          session: summary('arch-title', { title: 'cirrus-veil-7 title only' }),
+          match: { field: 'title' },
+        },
+      ],
+      truncated: true,
+    })
+    .mockRejectedValueOnce(new Error('Search index offline'))
+    .mockResolvedValueOnce({
+      hits: [
+        {
+          session: summary('arch-retry', { title: 'Recovered' }),
+          match: { field: 'content', snippet: 'retry-needle hit' },
+        },
+      ],
+      truncated: false,
+    });
+  await renderSearch('');
+  expect(loadMoreButton()).toBeTruthy();
+
+  await renderSearch('cirrus-veil-7');
+  await advance(299);
+  expect(searchSessions).not.toHaveBeenCalled();
+  await advance(1);
+
+  expect(listSessions).toHaveBeenCalledTimes(1);
+  expect(searchSessions).toHaveBeenCalledWith(
+    expect.objectContaining({
+      clientId: 'client-archive',
+      query: 'cirrus-veil-7',
+      archiveState: 'archived',
+      limit: 50,
+    }),
+  );
+  expect(searchSessions.mock.calls[0]?.[0]).not.toHaveProperty('workspaceId');
+  expect(
+    container.querySelector('[data-managed-search-truncated]')?.textContent,
+  ).toBe('Showing top matches. Refine your search to see more.');
+  expect(loadMoreButton()).toBeNull();
+  const snippets = [
+    ...container.querySelectorAll('[data-managed-search-snippet]'),
+  ];
+  expect(snippets).toHaveLength(2);
+  expect(snippets[0]?.textContent).toBe(
+    `…${snippet.slice(secondStart - 12, secondStart)}cirrus-veil-7${snippet.slice(secondEnd)}`,
+  );
+  expect(snippets[0]?.querySelector('mark')?.textContent).toBe('cirrus-veil-7');
+  const surrogateSafeStart = fallbackStart - 13;
+  expect(snippets[1]?.textContent).toBe(
+    `…${fallbackSnippet.slice(surrogateSafeStart, fallbackStart)}CIRRUS-VEIL-7${fallbackSnippet.slice(fallbackStart + 13)}`,
+  );
+  expect(snippets[1]?.querySelector('mark')?.textContent).toBe('CIRRUS-VEIL-7');
+  expect(onStatusChange).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      count: 4,
+      matchedCount: 3,
+      loading: false,
+      error: false,
+    }),
+  );
+
+  await renderSearch('retry-needle');
+  await advance(300);
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+    'Search index offline',
+  );
+  expect(container.querySelector('[data-managed-search-truncated]')).toBeNull();
+  await clickRetry();
+  expect(searchSessions).toHaveBeenCalledTimes(3);
+  expect(
+    container.querySelector('[data-managed-search-snippet] mark')?.textContent,
+  ).toBe('retry-needle');
+
+  await renderSearch('');
+  expect(container.querySelector('[data-managed-search-snippet]')).toBeNull();
+  expect(loadMoreButton()).toBeTruthy();
+});

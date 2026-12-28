@@ -1023,6 +1023,7 @@ function AssistantRow({
         <markdown
           content={content}
           syntaxStyle={SYNTAX}
+          fg={C.markdownFg}
           streaming={streaming}
         />
       </box>
@@ -1627,6 +1628,7 @@ function AdvisorRow({ text, model }: { text: string; model: string }) {
         <markdown
           content={sanitizeTerminalText(text)}
           syntaxStyle={SYNTAX}
+          fg={C.markdownFg}
           streaming={false}
         />
       </box>

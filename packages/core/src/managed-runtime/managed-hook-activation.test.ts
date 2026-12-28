@@ -25,7 +25,11 @@ import { uiTelemetryService, type UiEvent } from '../telemetry/uiTelemetry.js';
 import { ApiResponseEvent, type ApiErrorEvent } from '../telemetry/types.js';
 import { EVENT_API_ERROR, EVENT_API_RESPONSE } from '../telemetry/constants.js';
 import { LocalManagedSessionResourceStore } from './managed-session-resources.js';
-import { enableManagedSessionDiagnostics } from './managed-session-diagnostics.js';
+import {
+  enableManagedSessionDiagnostics,
+  getManagedSessionDiagnostics,
+  readManagedTurnUsage,
+} from './managed-session-diagnostics.js';
 import { captureManagedContext } from './managed-context-snapshot.js';
 import {
   startModelInvocationObservation,
@@ -394,6 +398,127 @@ describe('Managed Hook model activation', () => {
       expect(total).toBe(50.25);
     },
   );
+
+  it('totals the committed main rounds of a Turn once, also after a takeover', async () => {
+    const { session, controller, options } = await fixture();
+    await enableManagedSessionDiagnostics(session);
+    await createManagedHarnessHandle(session).ensureRunnable();
+    const observe = (usage?: {
+      promptTokenCount: number;
+      candidatesTokenCount: number;
+      cachedContentTokenCount?: number;
+    }) => {
+      const observation = startModelInvocationObservation({
+        sessionId: options.sessionId,
+        executionId: randomUUID(),
+        model: 'main',
+        startedAt: Date.now(),
+        retryAttempt: 1,
+      })!;
+      if (usage) observation.update(usage);
+      observation.finish('success');
+    };
+    const begin = (scope: ManagedHookModelScope, turnId: string) =>
+      scope.beginMainAttempt(
+        'main',
+        undefined,
+        captureManagedContext({
+          prepared: {
+            request: { model: 'main', contents: [], config: {} },
+            history: [],
+            completedToolCallIds: [],
+            routeSelector: 'main',
+            providerPin: 'a'.repeat(64),
+            promptTokensForClamp: 0,
+          },
+          turnId,
+          contextWindowSize: 100_000,
+          mcpToolNames: new Set(),
+          origins: [],
+        }),
+      );
+    const settle = async (target: ManagedSession, turnId: string) => {
+      await target.sink.write({
+        uuid: randomUUID(),
+        parentUuid: null,
+        sessionId: options.sessionId,
+        timestamp: new Date().toISOString(),
+        type: 'system',
+        subtype: 'turn_result',
+        cwd: options.cwd,
+        version: 'test',
+        systemPayload: {
+          promptId: turnId,
+          state: 'completed',
+          stopReason: 'end_turn',
+          endedAt: Date.now(),
+        },
+      });
+      const settled = target.authority.lastEventOfKind('turn.settled')!;
+      expect(settled.payload['turnId']).toBe(turnId);
+      return readManagedTurnUsage(
+        target.resources,
+        settled.payload['resultRef'] as never,
+      );
+    };
+
+    await controller.runTurn('unreported', async (scope) => {
+      const complete = await begin(scope, 'unreported');
+      observe();
+      await complete(true, []);
+    });
+    expect(await settle(session, 'unreported')).toBeUndefined();
+
+    await controller.runTurn('turn-1', async (scope) => {
+      const first = await begin(scope, 'turn-1');
+      observe({
+        promptTokenCount: 100,
+        candidatesTokenCount: 10,
+        cachedContentTokenCount: 40,
+      });
+      withModelObservationSource('compression', () =>
+        observe({ promptTokenCount: 1000, candidatesTokenCount: 1000 }),
+      );
+      await first(true, []);
+      await first(true, []);
+      await scope.evaluate(
+        { ...evaluation, originTurnId: 'turn-1' },
+        async () => result,
+      );
+      const abandoned = await begin(scope, 'turn-1');
+      observe({ promptTokenCount: 5000, candidatesTokenCount: 5000 });
+      await abandoned(false, []);
+      const second = await begin(scope, 'turn-1');
+      observe({
+        promptTokenCount: 200,
+        candidatesTokenCount: 20,
+        cachedContentTokenCount: 100,
+      });
+      await second(true, []);
+      const cachedOnly = await begin(scope, 'turn-1');
+      observe({
+        promptTokenCount: 0,
+        candidatesTokenCount: 5,
+        cachedContentTokenCount: 50,
+      });
+      await cachedOnly(true, []);
+    });
+    const usage = {
+      inputTokens: 350,
+      outputTokens: 35,
+      cachedReadTokens: 190,
+    };
+    expect(
+      getManagedSessionDiagnostics(session.authority)!.turnUsage('turn-1'),
+    ).toEqual(usage);
+
+    await session.close();
+    sessions.splice(sessions.indexOf(session), 1);
+    const restored = await openManagedSession(options);
+    sessions.push(restored);
+    await enableManagedSessionDiagnostics(restored);
+    expect(await settle(restored, 'turn-1')).toEqual(usage);
+  });
 
   it('preserves an unclosed attempt gap after later successful invocations', async () => {
     const { session, controller, options } = await fixture();
@@ -885,9 +1010,11 @@ describe('Managed Hook model activation', () => {
           throw new Error('provider failed');
         }),
       ).rejects.toThrow('provider failed');
+      const range = vi.spyOn(session.authority, 'eventsInSequenceRange');
       await expect(
         scope.evaluate(evaluation, async () => result),
       ).rejects.toThrow('already exists');
+      expect(range).not.toHaveBeenCalled();
     });
     expect(
       session.authority.lastEventOfKind('model.attempt')?.payload['state'],

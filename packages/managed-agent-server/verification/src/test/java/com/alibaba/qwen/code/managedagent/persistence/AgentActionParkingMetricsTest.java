@@ -13,7 +13,6 @@ import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
-import com.alibaba.qwen.code.managedagent.session.HarnessEventProjector;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
@@ -223,7 +222,7 @@ class AgentActionParkingMetricsTest {
         events.clear();
 
         var executor = Executors.newSingleThreadExecutor();
-        var coordinator = new HarnessCoordinator(store, mock(HarnessConnector.class), new HarnessEventProjector(),
+        var coordinator = new HarnessCoordinator(store, mock(HarnessConnector.class),
                 mock(RuntimeWarmer.class), executor, Clock.systemUTC(), new ManagedAgentProperties());
         var tracer = mock(ManagedTracer.class);
         when(tracer.spanBuilder(anyString()))

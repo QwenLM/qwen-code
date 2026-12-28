@@ -23,6 +23,16 @@ const en: AutofixPrCommandMessages = {
   showRaw: 'Show original command',
   hideRaw: 'Hide original command',
 };
+const ja: AutofixPrCommandMessages = {
+  actions: {
+    start: '監視して修正',
+    resume: '監視を再開',
+    stop: '監視を停止',
+    status: 'ウォッチ状態を確認',
+  },
+  showRaw: '元のコマンドを表示',
+  hideRaw: '元のコマンドを非表示',
+};
 
 export const autofixPrCommandMessages = {
   en,
@@ -66,4 +76,6 @@ export const autofixPrCommandMessages = {
     showRaw: 'عرض الأمر الأصلي',
     hideRaw: 'إخفاء الأمر الأصلي',
   },
+
+  ja,
 } satisfies Record<WebShellLanguage, AutofixPrCommandMessages>;

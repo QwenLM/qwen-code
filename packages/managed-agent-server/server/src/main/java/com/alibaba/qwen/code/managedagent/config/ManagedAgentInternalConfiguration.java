@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.config;
 import com.alibaba.qwen.code.managedagent.api.ApiExceptionHandler;
 import com.alibaba.qwen.code.managedagent.api.ManagedAutomationSessionController;
 import com.alibaba.qwen.code.managedagent.api.ManagedDeliverableSessionController;
+import com.alibaba.qwen.code.managedagent.api.ManagedGitHubPrSessionController;
 import com.alibaba.qwen.code.managedagent.api.ManagedMemorySessionController;
 import com.alibaba.qwen.code.managedagent.api.ManagedSessionStoreController;
 import com.alibaba.qwen.code.managedagent.api.ManagedSideQueryStoreController;
@@ -22,6 +23,7 @@ import org.springframework.context.annotation.Import;
 @Configuration(proxyBeanMethods = false)
 @Import({ManagedSessionStoreController.class, ManagedMemorySessionController.class, ManagedSideQueryStoreController.class,
         ManagedAutomationSessionController.class, ManagedDeliverableSessionController.class,
+        ManagedGitHubPrSessionController.class,
         ToolPublicationController.class, TenantContextArgumentResolver.class,
         WebConfiguration.class, ManagedSessionJsonConfiguration.class, ApiExceptionHandler.class})
 public class ManagedAgentInternalConfiguration {

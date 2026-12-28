@@ -3,15 +3,22 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
 import com.alibaba.qwen.code.managedagent.contracts.instructions.ManagedSessionInstructions;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.SessionWorktreeOperations;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceRelativePath;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -23,6 +30,8 @@ import java.nio.charset.StandardCharsets;
  */
 @Component
 public class JdbcManagedSessionInstructions implements ManagedSessionInstructions {
+    private static final Logger LOG = LoggerFactory.getLogger(JdbcManagedSessionInstructions.class);
+    private static final ObjectMapper JSON = new ObjectMapper();
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
     private final ManagedInstructionStore instructions;
@@ -67,11 +76,13 @@ public class JdbcManagedSessionInstructions implements ManagedSessionInstruction
             return new String[] {text(tenantId, sessionId, existing.workspace()),
                     text(tenantId, sessionId, existing.user())};
         }
-        var rows = jdbc.query("SELECT workspace_id, parent_session_id,"
+        var rows = jdbc.query("SELECT workspace_id, parent_session_id, cwd_relative,"
                         + " COALESCE(owner_actor_key, creator_actor_key) AS owner FROM ma_session"
                         + " WHERE tenant_id = ? AND session_id = ?",
                 (result, index) -> new String[] {ManagedSchemaRows.identity(result, "workspace_id"),
-                        ManagedSchemaRows.identity(result, "parent_session_id"), ManagedSchemaRows.identity(result, "owner")},
+                        ManagedSchemaRows.identity(result, "parent_session_id"),
+                        result.getString("cwd_relative"),
+                        ManagedSchemaRows.identity(result, "owner")},
                 tenantId, sessionId);
         if (rows.size() != 1) {
             throw new ManagedAgentException(404, "session_not_found", "Session not found.");
@@ -82,9 +93,53 @@ public class JdbcManagedSessionInstructions implements ManagedSessionInstruction
             // A child Session follows the instructions its parent runs with.
             return resolve(tenantId, parent);
         }
+        String logicalDirectory = workspace == null ? WorkspaceRelativePath.ROOT
+                : logicalDirectory(tenantId, sessionId, rows.getFirst()[2]);
         return new String[] {workspace == null ? ""
-                : instructions.workspaceTextForSession(tenantId, instructions.rootWorkspace(tenantId, workspace)),
-                instructions.userTextForSession(tenantId, rows.getFirst()[2])};
+                : instructions.workspaceTextForSession(tenantId,
+                        instructions.rootWorkspace(tenantId, workspace), logicalDirectory),
+                instructions.userTextForSession(tenantId, rows.getFirst()[3])};
+    }
+
+    private String logicalDirectory(String tenantId, String sessionId, String cwdRelative) {
+        if (cwdRelative == null || cwdRelative.isBlank()) {
+            return WorkspaceRelativePath.ROOT;
+        }
+        String cwd = WorkspaceRelativePath.normalize(cwdRelative);
+        String prefix = SessionWorktreeOperations.CONTAINER + "/";
+        if (!cwd.equals(SessionWorktreeOperations.CONTAINER) && !cwd.startsWith(prefix)) {
+            return cwd;
+        }
+        var plans = jdbc.queryForList("SELECT plan_json FROM ma_session_worktree"
+                + " WHERE tenant_id = ? AND session_id = ?", String.class, tenantId, sessionId);
+        if (plans.size() != 1 || plans.getFirst() == null) {
+            return WorkspaceRelativePath.ROOT;
+        }
+        try {
+            SessionWorktreeStore.Plan plan = JSON.readValue(plans.getFirst(), SessionWorktreeStore.Plan.class);
+            if (plan == null || plan.worktreeRoot() == null || plan.repositoryRelative() == null) {
+                return WorkspaceRelativePath.ROOT;
+            }
+            String worktreeRoot = WorkspaceRelativePath.normalize(plan.worktreeRoot());
+            String remainder;
+            if (cwd.equals(worktreeRoot)) {
+                remainder = "";
+            } else if (cwd.startsWith(worktreeRoot + "/")) {
+                remainder = cwd.substring(worktreeRoot.length() + 1);
+            } else {
+                return WorkspaceRelativePath.ROOT;
+            }
+            String repo = WorkspaceRelativePath.normalize(plan.repositoryRelative());
+            if (remainder.isEmpty()) {
+                return repo;
+            }
+            return WorkspaceRelativePath.ROOT.equals(repo)
+                    ? remainder : WorkspaceRelativePath.normalize(repo + "/" + remainder);
+        } catch (IOException | RuntimeException error) {
+            LOG.warn("Could not map worktree directory for tenant={} session={}: {}",
+                    tenantId, sessionId, error.toString());
+            return WorkspaceRelativePath.ROOT;
+        }
     }
 
     private ToolResultResourceRef publish(String tenantId, String workspaceId, String sessionId, String kind,

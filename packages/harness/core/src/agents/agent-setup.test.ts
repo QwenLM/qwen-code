@@ -13,6 +13,7 @@ import * as path from 'node:path';
 import type { CallableTool } from '@google/genai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPermissionManager } from '../test-utils/config.js';
+import { constrainAgentPermissions } from '../permissions/agent-tool-constraints.js';
 import type { AgentLoopContext } from '../config/agent-loop-context.js';
 import { Config, type ConfigParameters } from '../config/config.js';
 import { InMemoryToolCallSnapshotStore } from '../tool-executor/tool-call-snapshot.js';
@@ -25,8 +26,12 @@ import type { LocalAgentDefinition, ToolConfig } from './types.js';
 import type { AgentRegistry } from './registry/agentRegistry.js';
 import { AgentTool } from './subagent-tool.js';
 import { EXPLORE_AGENT_NAME, ExploreAgent } from './builtin/explore-agent.js';
+import { PlanAgent } from './builtin/plan-agent.js';
 import { SKILL_TOOL_NAME } from '../tools/tool-names.js';
-import { ENV_MAX_SUBAGENT_SPAWN_DEPTH } from '../config/brand.js';
+import {
+  BRAND_FIXED_ENV_PREFIX,
+  ENV_MAX_SUBAGENT_SPAWN_DEPTH,
+} from '../config/brand.js';
 import { getAgentMemoryEntrypoint } from './agentMemory.js';
 import {
   buildSubagentRegistries,
@@ -42,7 +47,6 @@ function createContext(autoMemoryEnabled: boolean): AgentLoopContext {
       isAutoMemoryEnabled: () => autoMemoryEnabled,
       getTargetDir: () => tmpRoot,
       storage: { getProjectRoot: () => tmpRoot },
-      getActiveModel: () => 'test-model',
     } as unknown as Config,
   } as AgentLoopContext;
 }
@@ -127,13 +131,59 @@ describe('buildSubagentSystemPrompt', () => {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   });
 
+  it.each([ExploreAgent, PlanAgent])(
+    'renders %s against the awaited declarations for the child model',
+    async (createAgent) => {
+      const { config, context, parentToolRegistry } =
+        createRegistryTestContext([]);
+      registerMockTools(parentToolRegistry, ['Bash', 'Read', 'Glob', 'Grep']);
+      const schemas = await parentToolRegistry.getSchema('parent-model');
+      const schemaLookup = vi
+        .spyOn(parentToolRegistry, 'getSchema')
+        .mockImplementation(async (model) => {
+          await Promise.resolve();
+          return model === 'child-model'
+            ? schemas.filter(({ name }) => name === 'Bash' || name === 'Read')
+            : schemas;
+        });
+      try {
+        const prompt = systemPromptToText(
+          await buildSubagentSystemPrompt(
+            createAgent(config),
+            parentToolRegistry,
+            context,
+            'child-model',
+          ),
+        );
+        expect(schemaLookup).toHaveBeenCalledWith('child-model');
+        expect(prompt).not.toContain('Use Glob');
+        expect(prompt).not.toContain('Use Grep');
+        expect(prompt).toMatch(
+          /Use Bash ONLY for read-only operations \([^)]*grep/,
+        );
+        if (createAgent === ExploreAgent) {
+          expect(prompt).toContain('Use find via Bash');
+          expect(prompt).toContain('Use grep via Bash');
+        } else {
+          expect(prompt).toContain(
+            'Find existing patterns and conventions using `find`, `grep`, and Read',
+          );
+          expect(prompt).not.toContain('Glob');
+          expect(prompt).not.toContain('Grep');
+        }
+      } finally {
+        parentToolRegistry.dispose();
+        await config.dispose();
+      }
+    },
+  );
+
   it('prepends one confidentiality block without a main identity', async () => {
     const prompt = systemPromptToText(
       await buildSubagentSystemPrompt(
         createDefinition(),
         {} as ToolRegistry,
         createContext(false),
-        'child-model',
       ),
     );
 
@@ -154,7 +204,6 @@ describe('buildSubagentSystemPrompt', () => {
         createDefinition(),
         {} as ToolRegistry,
         createContext(false),
-        'child-model',
       ),
     );
 
@@ -168,7 +217,6 @@ describe('buildSubagentSystemPrompt', () => {
         createDefinition(),
         {} as ToolRegistry,
         createContext(true),
-        'child-model',
       ),
     );
 
@@ -217,7 +265,6 @@ describe('buildSubagentSystemPrompt', () => {
           definition,
           {} as ToolRegistry,
           { config } as AgentLoopContext,
-          'child-model',
         );
         const promptText = systemPromptToText(prompt);
 
@@ -233,20 +280,19 @@ describe('buildSubagentSystemPrompt', () => {
     },
   );
 
-  it('keeps the resolved model while runtime environment is announced via attachments', async () => {
+  it('leaves runtime environment and model to attachments', async () => {
     const prompt = systemPromptToText(
       await buildSubagentSystemPrompt(
         createDefinition(),
         {} as ToolRegistry,
         createContext(false),
-        'child-model',
       ),
     );
 
     expect(prompt).not.toContain('Working directory:');
     expect(prompt).not.toContain('Platform:');
-    expect(prompt).toContain('Model: child-model');
-    expect(prompt).not.toContain('Model: test-model');
+    expect(prompt).not.toMatch(/^Model: /m);
+    expect(prompt).not.toContain('powered by the model');
   });
 
   it('distinguishes initial delegated scope from later agent authorization', async () => {
@@ -255,7 +301,6 @@ describe('buildSubagentSystemPrompt', () => {
         createDefinition(),
         {} as ToolRegistry,
         createContext(false),
-        'child-model',
       ),
     );
 
@@ -279,7 +324,6 @@ describe('buildSubagentSystemPrompt', () => {
         createDefinition(),
         {} as ToolRegistry,
         createContext(false),
-        'child-model',
       ),
     );
 
@@ -297,7 +341,6 @@ describe('buildSubagentSystemPrompt', () => {
         definition,
         {} as ToolRegistry,
         createContext(false),
-        'child-model',
       ),
     );
 
@@ -325,6 +368,135 @@ describe('createSubagentToolCallScopeId', () => {
 });
 
 describe('buildSubagentRegistries tool inheritance', () => {
+  it.each(['local', 'inherited', 'inherited-through-deny-only'] as const)(
+    'keeps allowed search tools when a %s Bash clamp forbids shell searches',
+    async (scope) => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+      vi.stubEnv(`${BRAND_FIXED_ENV_PREFIX}ENABLE_GLOB_GREP`, 'false');
+      const { config, context, parentToolRegistry } = createRegistryTestContext(
+        [],
+      );
+      registerMockTools(parentToolRegistry, [
+        'Bash',
+        'Read',
+        'Glob',
+        'Grep',
+        'Write',
+      ]);
+      const permission = createPermissionManager({
+        cwd: '/tmp',
+        permissionMode: 'yolo',
+        checkerDeps: {
+          skill: {
+            isAllowedForMainSession: () => true,
+            isDisabled: () => false,
+            hasOnlySafeProperties: () => false,
+          },
+          mcpCall: { isKnownTool: () => false, parseQualifiedName: () => ({}) },
+        },
+      });
+      const inherited =
+        scope === 'local'
+          ? permission
+          : constrainAgentPermissions(permission, [], ['Bash(git:*)']);
+      const parentPermission =
+        scope === 'inherited-through-deny-only'
+          ? constrainAgentPermissions(inherited, ['Write'])
+          : inherited;
+      const built = await buildSubagentRegistries(
+        createRegistryTestDefinition(['*']),
+        { ...context, permission: parentPermission },
+        `clamped-search-${scope}`,
+        {
+          subscribeMcpProgress: false,
+          toolConstraints: {
+            disallowedTools: ['Glob'],
+            ...(scope === 'local' ? { bashCommandClamp: ['Bash(git:*)'] } : {}),
+          },
+        },
+      );
+      try {
+        const names = (await built.toolRegistry.getSchema('child-model')).map(
+          ({ name }) => name,
+        );
+        expect(names).toEqual(expect.arrayContaining(['Bash', 'Grep']));
+        expect(names).not.toContain('Glob');
+        expect(built.toolRegistry.getTool('Glob')).toBeUndefined();
+        for (const command of ['find . -type f', 'grep -r needle .']) {
+          expect(
+            (
+              await built.schedulerContext.permission!.check({
+                toolName: 'Bash',
+                input: { command },
+                toolUseId: 'clamp-search',
+              })
+            ).kind,
+          ).toBe('deny');
+        }
+        expect(
+          (
+            await built.schedulerContext.permission!.check({
+              toolName: 'Grep',
+              input: { pattern: 'needle', path: '/tmp' },
+              toolUseId: 'dedicated-search',
+            })
+          ).kind,
+        ).toBe('allow');
+        expect(
+          (await parentToolRegistry.getSchema('parent-model')).map(
+            ({ name }) => name,
+          ),
+        ).not.toContain('Grep');
+      } finally {
+        built.toolRegistry.dispose();
+        parentToolRegistry.dispose();
+        await config.dispose();
+        vi.unstubAllEnvs();
+        vi.restoreAllMocks();
+      }
+    },
+  );
+
+  it('applies search visibility to fresh agents while forks retain their exact tool surface', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+    vi.stubEnv(`${BRAND_FIXED_ENV_PREFIX}ENABLE_GLOB_GREP`, 'false');
+    const { config, context, parentToolRegistry } = createRegistryTestContext([]);
+    registerMockTools(parentToolRegistry, ['Bash', 'Read', 'Glob', 'Grep']);
+    const fresh = await buildSubagentRegistries(
+      createRegistryTestDefinition(['*']),
+      context,
+      'fresh-search-prompt',
+      { subscribeMcpProgress: false },
+    );
+    const fork = await buildSubagentRegistries(
+      createRegistryTestDefinition(['*'], { inheritAgentTool: true }),
+      context,
+      'fork-search-prompt',
+      { subscribeMcpProgress: false },
+    );
+    try {
+      const freshNames = (await fresh.toolRegistry.getSchema('child-model')).map(
+        ({ name }) => name,
+      );
+      const forkNames = (await fork.toolRegistry.getSchema('child-model')).map(
+        ({ name }) => name,
+      );
+      expect(freshNames).toContain('Bash');
+      expect(freshNames).not.toContain('Glob');
+      expect(freshNames).not.toContain('Grep');
+      expect(forkNames).toEqual(expect.arrayContaining(['Bash', 'Glob', 'Grep']));
+      expect(fresh.toolRegistry.getTool('Glob')).toBeDefined();
+      expect(fresh.toolRegistry.getTool('Grep')).toBeDefined();
+    } finally {
+      fresh.toolRegistry.dispose();
+      fork.toolRegistry.dispose();
+      parentToolRegistry.dispose();
+      await config.dispose();
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+    }
+  });
+
   it.each(['allowlist', 'denylist'] as const)(
     'validates call-level deny spelling before the definition %s removes Bash',
     async (filter) => {
@@ -484,8 +656,7 @@ describe('buildSubagentRegistries tool inheritance', () => {
         'StructuredOutput',
       ]);
       expect(
-        narrowed.toolRegistry
-          .getSchema('test-model')
+        (await narrowed.toolRegistry.getSchema('test-model'))
           .map((tool) => tool.name)
           .sort(),
       ).toEqual(['Bash', 'Read', 'StructuredOutput']);
@@ -714,7 +885,7 @@ describe('buildSubagentRegistries tool inheritance', () => {
       );
 
       try {
-        const schemas = registries.toolRegistry.getSchema('test-model');
+        const schemas = await registries.toolRegistry.getSchema('test-model');
         for (const name of ['mcp_list', 'mcp_get', 'mcp_call']) {
           expect(schemas.map((tool) => tool.name)).toContain(name);
           expect(registries.toolRegistry.getTool(name)).toBeDefined();
@@ -749,9 +920,9 @@ describe('buildSubagentRegistries tool inheritance', () => {
         expect(registries.toolRegistry.getTool('mcp_get')).toBeDefined();
         expect(registries.toolRegistry.getTool('mcp_call')).toBeUndefined();
         expect(
-          registries.toolRegistry
-            .getSchema('test-model')
-            .map((tool) => tool.name),
+          (await registries.toolRegistry.getSchema('test-model')).map(
+            (tool) => tool.name,
+          ),
         ).not.toContain('mcp_call');
       } finally {
         registries.toolRegistry.dispose?.();
@@ -1028,9 +1199,13 @@ describe('buildSubagentRegistries tool inheritance', () => {
     );
   });
 
-  it('binds a cloned AgentTool to the child scheduler context', async () => {
+  it.each([
+    { spawnedBySkill: 'probe', activeSkill: 'other', expected: 'probe' },
+    { spawnedBySkill: undefined, activeSkill: 'inline', expected: 'inline' },
+  ])('binds a cloned AgentTool with the child skill origin $expected', async ({ spawnedBySkill, activeSkill, expected }) => {
     vi.stubEnv(ENV_MAX_SUBAGENT_SPAWN_DEPTH, '3');
     const { context, parentToolRegistry } = createRegistryTestContext([]);
+    Object.assign(context, { spawnedBySkill, activeSkill });
     const getRootConversationMessages = vi
       .spyOn(context, 'getConversationMessages')
       .mockReturnValue([
@@ -1066,6 +1241,8 @@ describe('buildSubagentRegistries tool inheritance', () => {
         registries.toolRegistry,
       );
       expect(registries.schedulerContext.getConversationMessages()).toEqual([]);
+      expect(registries.schedulerContext.spawnedBySkill).toBe(expected);
+      expect(registries.schedulerContext).not.toBe(context);
       expect(getRootConversationMessages).not.toHaveBeenCalled();
     } finally {
       registries.toolRegistry.dispose?.();

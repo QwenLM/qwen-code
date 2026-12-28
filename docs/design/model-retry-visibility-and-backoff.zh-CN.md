@@ -17,7 +17,7 @@
 
 ### 目标
 
-- **S1（核心退避治理与重试元数据）**：消除内层 × 外层重试乘法放大（进入外层限流退避后改为单次探活）；收窄代理 `503 auth_unavailable` / 嵌套不可重试 4xx 的外层退避上限，同时保留普通瞬时 `503` 与 `429` 的完整恢复能力；为 `RetryInfo` 补充 `statusCode` 与 `phase`，并把内层 HTTP 重试等待（`delayMs >= 2000` 或 `attempt >= 2`）及可跳过等待句柄透出到事件流。
+- **S1（核心退避治理与重试元数据）**：通过按错误类型区分的外层 `maxAttempts` 预算消除内层 × 外层重试乘法放大（`503` 单次探活、`429`/`529`/无状态限流给予有界 4 次短突发，且不向 `retryContext` 泄漏 `singleAttempt`）；收窄代理 `503 auth_unavailable` / 嵌套不可重试 4xx 与默认建连 HTTP `429`/`529` 的外层退避上限，同时保留普通瞬时 `503` 与 `429` 的完整恢复能力；为 `RetryInfo` 补充 `statusCode` 与 `phase`，并把内层 HTTP 重试等待（`delayMs >= 2000` 或 `attempt >= 2`）及可跳过等待句柄透出到事件流。
 - **S2（全链路实时重试可见性）**：ACP `Session` 发出 `qwen/notify/session/retry-status`，`acp-bridge` 维护内存 live `retryStatus`（转发 SSE `retry_status` 并挂入 `GET /session/:id/status`），Web Shell 复用现有 `StreamingStatus` 单行展示倒计时与紧凑原因，不增加额外纵向卡片。
 - **S3（退避期主动脱困）**：新增 `POST /session/:id/retry-now`（`_qwencode/skip_retry_delay`）与 `StreamingStatus` 内联「立即重试」按钮；在非 `modelOverride` 锁定回合的重试休眠期调用 `setModel` 时，立即刷新下一轮模型/渠道配置并唤醒等待。
 - **S4（机群级重试状态投影）**：在工作区会话列表（`/workspaces/:ws/sessions`）透出内存瞬时 `retryStatus`，在侧栏与 Session Overview 复用既有单个状态圆点槽位（琥珀色脉冲 + 无障碍文案与 tooltip），便于一眼定位卡在坏渠道的会话并配合批量切模型。
@@ -33,9 +33,15 @@
 
 ### S1：Core 重试层（`packages/core`）
 
-- **外层单次探活**：在 `LlmChat` 中，第 0 轮（`rateLimitRetryCount === 0`）保持原有完整内层 `retryWithBackoff` 重试；进入 `rateLimitRetryCount > 0` 后，`makeApiCallAndProcessStream` 向 `retryWithBackoff` 传入 `singleAttempt: true`，最坏尝试次数从 `7 × 11 = 77` 降至 `7 + 10 = 17`。
-- **收窄 `503 auth_unavailable` 策略**：`isAuthUnavailable503Error` 识别消息或 provider 消息包含 `auth_unavailable` / `no auth available` 或嵌套永久上游 4xx（`401`/`403`/`404`）的 HTTP `503`；`getStreamRateLimitRetryPolicy` 将其收紧至 `maxRetries <= 2`、`initialDelayMs <= 15_000`、`maxDelayMs <= 30_000`，且不放宽调用方原本更短的配置。
-- **内层重试进度与可跳过等待**：`retry.ts` 通过 `createSkippableDelay` 在 `RetryAttemptInfo` 上暴露 `skipDelay`。`LlmChat.establishStreamWithRetryEvents` 将内层等待（`delayMs >= 2000 || attempt >= 2`）作为 `phase: 'http'` 且携带 `statusCode` 的 `StreamEventType.RETRY` 透出，并在消费队列前先检查流是否已成功或失败，避免流结束后补发过期重试事件。
+- **按错误类型区分的外层探活预算（且不污染 `singleAttempt`）**：在 `LlmChat` 中，第 0 轮（`rateLimitRetryCount === 0`）保持完整内层 `retryWithBackoff` 重试（`maxAttempts = 7`），仅 `503 auth_unavailable` / 嵌套永久 4xx 在建连判定中直接跳过第 0 轮内层重试。进入 `rateLimitRetryCount > 0` 后，`makeApiCallAndProcessStream` 通过 `maxAttempts` 收紧内层尝试次数（同时维持 `boundedRetries: true` 以禁用 provider SDK 自带重试，而将 `singleAttempt: true` 严格保留给 `answerOnly`，避免外层重试意外关闭 OAuth 401 刷新或重定向处理）：
+  - `503`（含 `503 auth_unavailable`、普通 `503 UNAVAILABLE` 以及响应体嵌套冲突错误码如 `429` 的 HTTP `503`）：每轮外层退避后 `maxAttempts = 1`（普通 `503` 最坏 `7 + 10 = 17` 次，`503 auth_unavailable` 含携带数字上游 401/403/404 码的响应在内最坏 `1 + 2 = 3` 次 / 45s，同时保留 `x-should-retry: false` 与 `maxRetries: 0` 即时失败）；内层预算与外层退避统一优先使用已解析的 HTTP 状态码，缺失时再回退响应体错误码。
+  - 瞬时限流争用（`429`、`529` 或 `1302`/`1305` 等无状态限流）：每轮外层退避后给予有界短突发 `maxAttempts = 4`（`1.5s + 3s + 6s` 约 10.5s），既消除 `7 × 11 = 77` 放大，又避免持续 429/529 争用下单次探活频频撞车而直冲 120s/240s/300s 甚至耗尽全部 10 轮；短 `Retry-After`（<10s）在 `retryWithBackoff` 中对 `429`/`503`/`529` 一致生效，若外层轮次内响应携带 `Retry-After >= 10s`，则立即结束当前内层突发并交由外层统一安排等待，避免长 `Retry-After` 被 4 次尝试重复乘算。
+  - 建连阶段 HTTP `529` 默认接入外层容量重试（无需显式配置 `retryErrorCodes: [529]`），而流中 SSE `529` 保持既有快速重放路径，`maxRetries: 0` 下的模型回退时机不变。
+  - 在内层重试等待中热切模型时抛出 `RetryRouteSwitchedError` 为新路由重启干净的第 0 轮，确保新模型拥有独立完整的尝试预算、退避阶梯与 provider 配置，不继承旧模型已消耗的次数，同时在主循环与 `MAX_TOKENS` 恢复循环中保留已就绪的 `#9026` 合法空 `STOP` 接受标记。
+- **收窄 `503 auth_unavailable` 与默认建连 HTTP `429`/`529` 的外层退避**：
+  - `isAuthUnavailable503Error` 识别消息或 provider 消息包含 `auth_unavailable` / `no auth available` 或嵌套永久上游 4xx（`401`/`403`/`404`）的 HTTP `503`；`getStreamRateLimitRetryPolicy` 将其收紧至 `maxRetries <= 2`、`initialDelayMs <= 15_000`、`maxDelayMs <= 30_000`，且不放宽调用方原本更短的配置。
+  - 对建连阶段 HTTP `429`/`529`（`streamEstablished === false`，第 0 轮内层已消耗约 76.5s）且路由未显式配置 `retryInitialDelayMs` / `retryMaxDelayMs` 的默认场景，`planStreamRateLimitRetry` 将外层退避收窄为带 `±25%` 抖动的 `15s → 30s → 60s`，避免并发任务齐步空等 5 分钟，同时仍按路由 `maxDelayMs`（300s）尊重服务端 `Retry-After`，并保持流中 SSE 限流（`streamEstablished === true`）与显式路由配置不变。
+- **内层重试进度与可跳过等待**：`retry.ts` 通过 `createSkippableDelay` 在 `RetryAttemptInfo` 上暴露 `skipDelay`。`LlmChat.establishStreamWithRetryEvents` 将内层等待（`delayMs >= 2000 || attempt >= 2`）作为 `phase: 'http'` 且携带准确 `maxRetries`（`7`、`4` 或 `1`）与 `statusCode` 的 `StreamEventType.RETRY` 透出，并在消费队列前先检查流是否已成功或失败，避免流结束后补发过期重试事件。
 
 ### S2：ACP → `acp-bridge` → Daemon → Web Shell（`StreamingStatus`）
 
@@ -61,7 +67,7 @@
 
 ## 验证计划与验收标准
 
-- **S1**：`packages/core` 单测覆盖外层单次探活（`7 + N` 替代 `7 × N`）、`503 auth_unavailable` 收紧上限对比普通 `503`/`429` 完整恢复、内层进度与 `skipDelay`、abort 无定时器泄漏。
+- **S1**：`packages/core` 单测覆盖按错误类型区分的外层内探测上限（普通 `503` 为 `7 + N`、`503 auth_unavailable` 为 `1 + 2`、`429`/`529`/无状态限流为有界 4 次短突发且不污染 `singleAttempt`）、`503 auth_unavailable` 与默认建连 `429`/`529` 的外层退避收窄对比流中 SSE 及显式配置保持不变、内层进度与 `skipDelay`、abort 无定时器泄漏。
 - **S2**：`acp-integration`、`acp-bridge`、`serve`、`sdk-typescript`、`web-shell` 单测覆盖通知发送与去重清除、归属守卫、`/status` 恢复、单行倒计时与非英语 locale 渲染，以及 `build:managed-host` 独立构建绿。
 - **S3**：单测覆盖 `POST /session/:id/retry-now` 唤醒活跃等待（空闲时幂等返回 `200 { skipped: false }`），以及退避期 `setModel` 切渠道并立即唤醒且不干扰 `modelOverride` 锁定回合。
 - **S4**：单测覆盖工作区会话列表指纹/投影 `retryStatus`，以及侧栏与 Session Overview 复用单圆点槽位展示重试态、零新增占宽。

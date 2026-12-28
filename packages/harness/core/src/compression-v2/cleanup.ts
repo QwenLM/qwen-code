@@ -31,7 +31,10 @@
  */
 
 import { CompressionStatus } from '../core/turn-events.js';
-import { isBlockingCompactionFailureReason } from './types.js';
+import {
+  AUTO_COMPACT_RAPID_REFILL_TURN_WINDOW,
+  isBlockingCompactionFailureReason,
+} from './types.js';
 import type {
   CompressionPipelineResult,
   CompressionStageContext,
@@ -52,6 +55,16 @@ export async function runCompressionCleanup(
     delete tracking.lastFailureReason;
     delete tracking.blockedReason;
     if (compressionStatus === CompressionStatus.COMPRESSED) {
+      const isAuto = context.input.trigger === 'auto';
+      const isRapidRefill =
+        isAuto &&
+        (tracking.turnsSinceLastAutoCompact ?? Infinity) <
+          AUTO_COMPACT_RAPID_REFILL_TURN_WINDOW;
+      tracking.consecutiveRapidRefills = isRapidRefill
+        ? (tracking.consecutiveRapidRefills ?? 0) + 1
+        : 0;
+      if (isAuto) tracking.turnsSinceLastAutoCompact = 0;
+      else delete tracking.turnsSinceLastAutoCompact;
       // Refresh memory context so post-compact state picks up any
       // file changes that occurred during the compressed-away turns.
       // The compact refresh resets hook dedup inside the manager's queued
