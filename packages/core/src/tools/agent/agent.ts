@@ -144,16 +144,16 @@ import {
 } from '../../hooks/stopHookCap.js';
 import { hasEnabledHostHooks } from '../../hooks/sessionHooksManager.js';
 import { toModelVisibleSubagentResult } from '../../agents/subagent-result.js';
-import { ApprovalMode } from '../../config/approval-mode.js';
 import {
+  ApprovalMode,
   deriveConfig,
   deriveApprovalModeConfig,
   deriveWorktreeConfig,
   installSessionWorkflowRevisionWriteThrough,
+  normalizeMaxSubagentDepth,
   validateMaxSessionTurns,
-} from '../../config/config-derive.js';
-import { normalizeMaxSubagentDepth } from '../../config/subagent-limits.js';
-import type { Config } from '../../config/config.js';
+  type Config,
+} from '../../config/config.js';
 import { isTeammate } from '../../agents/team/identity.js';
 import type { TeamManager } from '../../agents/team/TeamManager.js';
 import { isSubagentLikeExecutionContext } from '../../agents/runtime/subagent-plan-tool-policy.js';

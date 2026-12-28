@@ -22,7 +22,7 @@ import {
   estimateContextTextTokens,
 } from '../../services/tokenEstimation.js';
 import { buildSkillLlmContent } from '../../tools/skill-utils.js';
-import { isDiscoveredMCPTool } from '../../tools/mcp-tool-guard.js';
+import { DiscoveredMCPTool } from '../../tools/mcp-tool.js';
 import {
   AUTO_MEMORY_SNAPSHOT_METADATA,
   EMPTY_AUTO_MEMORY_CATALOG,
@@ -104,7 +104,7 @@ function estimateToolCategories(
       skillTool += tokens;
     } else if (
       declaration.name &&
-      isDiscoveredMCPTool(registry.getTool(declaration.name))
+      registry.getTool(declaration.name) instanceof DiscoveredMCPTool
     ) {
       mcpTools += tokens;
     } else {

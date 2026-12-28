@@ -4,59 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { getToolApprovalMode } from '../core/permissionFlow.js';
-import {
-  createDenialState,
-  type AutoModeDenialState,
-} from '../permissions/denialTracking.js';
-import type { PermissionManager } from '../permissions/permission-manager.js';
 import { assertShellSandboxCwd } from '../sandbox/runtime-shell-policy.js';
 import { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import { inheritUsageHistory } from '../telemetry/usage-history.js';
-import { ToolNames } from '../tools/tool-names.js';
 import { FatalConfigError } from '../utils/errors.js';
 import { WorkspaceContext } from '../utils/workspaceContext.js';
-import {
-  ApprovalMode,
-  getTrustedDerivedApprovalMode,
-} from './approval-mode.js';
-import type { Config, ManualPlanExitNoticeEventState } from './config.js';
+import type { Config } from './config.js';
 import { ConditionalRulesRegistry } from './rulesDiscovery.js';
 
 const DERIVED_CONFIG = Symbol('derivedConfig');
-
-type ConfigApprovalPrototype = Pick<
-  Config,
-  'getApprovalMode' | 'getPlanExecutionMode' | 'setApprovalMode'
->;
-
-let registeredConfigPrototype: ConfigApprovalPrototype | null = null;
-
-/**
- * Registered once by `config.ts` so `deriveApprovalModeConfig` can invoke
- * `Config.prototype` methods without importing `config.ts` at runtime.
- */
-export function registerConfigPrototype(proto: ConfigApprovalPrototype): void {
-  registeredConfigPrototype = proto;
-}
-
-function getConfigPrototype(base: Config): ConfigApprovalPrototype {
-  if (registeredConfigPrototype) {
-    return registeredConfigPrototype;
-  }
-  let proto = Object.getPrototypeOf(base) as Record<string, unknown> | null;
-  while (proto && proto !== Object.prototype) {
-    const parent = Object.getPrototypeOf(proto) as Record<
-      string,
-      unknown
-    > | null;
-    if (!parent || parent === Object.prototype) {
-      return proto as unknown as ConfigApprovalPrototype;
-    }
-    proto = parent;
-  }
-  return base;
-}
 
 /**
  * Validates the session-turn limit at config and persisted-agent boundaries.
@@ -121,20 +77,6 @@ export type DerivedConfigOverrides = Partial<
   >
 >;
 
-export interface DerivedApprovalModeConfigHooks {
-  acquireAutoApprovalOverride(): boolean;
-  releaseAutoApprovalOverride(): void;
-}
-
-export interface DerivedApprovalModeConfigOptions {
-  hooks?: DerivedApprovalModeConfigHooks;
-}
-
-export interface DerivedApprovalModeConfigHandle {
-  config: Config;
-  cleanup: () => void;
-}
-
 export interface DerivedAgentConfigOptions {
   customIgnoreFiles?: string[];
   getPlanFilePath?: Config['getPlanFilePath'];
@@ -149,124 +91,6 @@ export interface DerivedAgentConfigHandle {
 export interface DerivedWorktreeConfigOptions {
   customIgnoreFiles?: string[];
   inheritAgentToolSettlement?: boolean;
-}
-
-/**
- * Derives a Config with child-local approval state while preserving the
- * canonical PermissionManager's AUTO strip/restore lifecycle.
- */
-export function deriveApprovalModeConfig(
-  base: Config,
-  mode: ApprovalMode,
-  options: DerivedApprovalModeConfigOptions = {},
-): DerivedApprovalModeConfigHandle {
-  const baseApprovalMode = base.getApprovalMode();
-  const initialMode = getTrustedDerivedApprovalMode(base, mode);
-  let autoOverrideAcquired = false;
-  const autoOverrideOwner = {};
-  const acquireAutoOverride = () => {
-    if (autoOverrideAcquired) {
-      return;
-    }
-    if (options.hooks) {
-      autoOverrideAcquired = options.hooks.acquireAutoApprovalOverride();
-      return;
-    }
-    base
-      .getPermissionManager?.()
-      ?.stripDangerousRulesForAutoMode(autoOverrideOwner);
-    autoOverrideAcquired = true;
-  };
-  const releaseAutoOverride = () => {
-    if (!autoOverrideAcquired) return;
-    if (options.hooks) {
-      options.hooks.releaseAutoApprovalOverride();
-    } else {
-      base.getPermissionManager?.()?.restoreDangerousRules(autoOverrideOwner);
-    }
-    autoOverrideAcquired = false;
-  };
-
-  const configProto = getConfigPrototype(base);
-  const derived = deriveConfig(base, {
-    getApprovalMode: configProto.getApprovalMode,
-    getPlanExecutionMode: configProto.getPlanExecutionMode,
-  });
-  const state = derived as unknown as {
-    approvalMode: ApprovalMode;
-    prePlanMode?: ApprovalMode;
-    planExecutionMode?: ApprovalMode;
-    approvalModeRevision: number;
-    manualPlanExitNoticeEventState: ManualPlanExitNoticeEventState;
-    autoModeDenialState: AutoModeDenialState;
-    permissionManager: PermissionManager | null;
-  };
-  state.approvalMode = initialMode;
-  state.planExecutionMode =
-    initialMode === ApprovalMode.PLAN
-      ? getToolApprovalMode(base, ToolNames.SHELL)
-      : undefined;
-  state.prePlanMode =
-    initialMode === ApprovalMode.PLAN
-      ? baseApprovalMode === ApprovalMode.PLAN
-        ? base.getPrePlanMode()
-        : baseApprovalMode
-      : undefined;
-  state.approvalModeRevision = 0;
-  state.manualPlanExitNoticeEventState = {
-    ...((
-      base as unknown as {
-        manualPlanExitNoticeEventState?: ManualPlanExitNoticeEventState;
-      }
-    ).manualPlanExitNoticeEventState ?? { version: 0, kind: 'clear' }),
-  };
-  state.autoModeDenialState = createDenialState();
-
-  Object.defineProperty(derived, 'setApprovalMode', {
-    value: (
-      nextMode: ApprovalMode,
-      setOptions?: Parameters<Config['setApprovalMode']>[1],
-    ): void => {
-      const beforePolicy = getToolApprovalMode(derived, ToolNames.SHELL);
-      const hadOwnPermissionManager = Object.hasOwn(
-        derived,
-        'permissionManager',
-      );
-      const ownPermissionManager = state.permissionManager;
-      state.permissionManager = null;
-      try {
-        configProto.setApprovalMode.call(derived, nextMode, setOptions);
-      } finally {
-        if (hadOwnPermissionManager) {
-          state.permissionManager = ownPermissionManager;
-        } else {
-          delete (state as Partial<typeof state>).permissionManager;
-        }
-      }
-
-      const afterPolicy = getToolApprovalMode(derived, ToolNames.SHELL);
-      if (
-        beforePolicy !== ApprovalMode.AUTO &&
-        afterPolicy === ApprovalMode.AUTO
-      ) {
-        acquireAutoOverride();
-      } else if (
-        beforePolicy === ApprovalMode.AUTO &&
-        afterPolicy !== ApprovalMode.AUTO
-      ) {
-        releaseAutoOverride();
-      }
-    },
-    writable: true,
-    configurable: true,
-    enumerable: true,
-  });
-
-  if (getToolApprovalMode(derived, ToolNames.SHELL) === ApprovalMode.AUTO) {
-    acquireAutoOverride();
-  }
-
-  return { config: derived, cleanup: releaseAutoOverride };
 }
 
 /** Track delivery per agent, following registry replacements on /memory refresh. */

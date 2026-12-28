@@ -42,7 +42,6 @@ import {
   normalizeMcpIncludeEntry,
 } from './mcp-session-config.js';
 import { truncateToolOutput } from './truncation.js';
-import { DISCOVERED_MCP_TOOL_BRAND } from './mcp-tool-guard.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   clampInlineMediaPart,
@@ -1386,10 +1385,6 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
   ToolParams,
   ToolResult
 > {
-  get [DISCOVERED_MCP_TOOL_BRAND](): true {
-    return true;
-  }
-
   // MCP servers often return large structured payloads; allow 10x the global
   // budget (mirrors Claude Code's MCP `maxResultSizeChars`) before the
   // scheduler offloads. truncateTextParts uses the same ceiling per text part.

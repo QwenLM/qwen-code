@@ -10,39 +10,22 @@ import type { GeneratedUiStateService } from '../services/generated-ui-state.js'
 import type { RequestLifecycleEvent } from '../telemetry/request-lifecycle.js';
 import { getInvocationContext } from '../utils/invocation-context.js';
 import {
+  deriveConfig,
   isDerivedConfig,
-  registerConfigPrototype,
   validateMaxSessionTurns,
-  deriveApprovalModeConfig,
+} from './config-derive.js';
+export {
+  validateMaxSessionTurns,
   deriveAgentConfig,
   deriveWorktreeConfig,
   deriveConfig,
   createAgentRulesGetter,
   installSessionWorkflowRevisionWriteThrough,
   type DerivedConfigOverrides,
-  type DerivedApprovalModeConfigHooks,
-  type DerivedApprovalModeConfigOptions,
-  type DerivedApprovalModeConfigHandle,
   type DerivedAgentConfigOptions,
   type DerivedAgentConfigHandle,
   type DerivedWorktreeConfigOptions,
 } from './config-derive.js';
-export {
-  validateMaxSessionTurns,
-  deriveApprovalModeConfig,
-  deriveAgentConfig,
-  deriveWorktreeConfig,
-  deriveConfig,
-  createAgentRulesGetter,
-  installSessionWorkflowRevisionWriteThrough,
-  type DerivedConfigOverrides,
-  type DerivedApprovalModeConfigHooks,
-  type DerivedApprovalModeConfigOptions,
-  type DerivedApprovalModeConfigHandle,
-  type DerivedAgentConfigOptions,
-  type DerivedAgentConfigHandle,
-  type DerivedWorktreeConfigOptions,
-};
 import type {
   SubSessionSpawner,
   SubSessionWorkspaceResolver,
@@ -222,6 +205,7 @@ import type { InstructionLoadReason } from '../hooks/types.js';
 import { resolveStreamingToolDispatch } from './agent-loop-rollout.js';
 import {
   ApprovalMode,
+  getTrustedDerivedApprovalMode,
   TrustGateError,
   type AutoModeSettings,
   type PermissionRuleSettings,
@@ -710,7 +694,7 @@ const SESSION_AGENT_APPROVAL_MODE_ERROR =
 
 type ManualPlanExitNoticeEventKind = 'clear' | 'manual-exit';
 
-export interface ManualPlanExitNoticeEventState {
+interface ManualPlanExitNoticeEventState {
   version: number;
   kind: ManualPlanExitNoticeEventKind;
 }
@@ -2369,6 +2353,137 @@ function containsErrorByIdentity(error: unknown, candidate: unknown): boolean {
       error.cause instanceof AggregateError &&
       error.cause.errors.includes(candidate))
   );
+}
+
+export interface DerivedApprovalModeConfigHooks {
+  acquireAutoApprovalOverride(): boolean;
+  releaseAutoApprovalOverride(): void;
+}
+
+export interface DerivedApprovalModeConfigOptions {
+  hooks?: DerivedApprovalModeConfigHooks;
+}
+
+export interface DerivedApprovalModeConfigHandle {
+  config: Config;
+  cleanup: () => void;
+}
+
+/**
+ * Derives a Config with child-local approval state while preserving the
+ * canonical PermissionManager's AUTO strip/restore lifecycle.
+ */
+export function deriveApprovalModeConfig(
+  base: Config,
+  mode: ApprovalMode,
+  options: DerivedApprovalModeConfigOptions = {},
+): DerivedApprovalModeConfigHandle {
+  const baseApprovalMode = base.getApprovalMode();
+  const initialMode = getTrustedDerivedApprovalMode(base, mode);
+  let autoOverrideAcquired = false;
+  const autoOverrideOwner = {};
+  const acquireAutoOverride = () => {
+    if (autoOverrideAcquired) {
+      return;
+    }
+    if (options.hooks) {
+      autoOverrideAcquired = options.hooks.acquireAutoApprovalOverride();
+      return;
+    }
+    base
+      .getPermissionManager?.()
+      ?.stripDangerousRulesForAutoMode(autoOverrideOwner);
+    autoOverrideAcquired = true;
+  };
+  const releaseAutoOverride = () => {
+    if (!autoOverrideAcquired) return;
+    if (options.hooks) {
+      options.hooks.releaseAutoApprovalOverride();
+    } else {
+      base.getPermissionManager?.()?.restoreDangerousRules(autoOverrideOwner);
+    }
+    autoOverrideAcquired = false;
+  };
+
+  const derived = deriveConfig(base, {
+    getApprovalMode: Config.prototype.getApprovalMode,
+    getPlanExecutionMode: Config.prototype.getPlanExecutionMode,
+  });
+  const state = derived as unknown as {
+    approvalMode: ApprovalMode;
+    prePlanMode?: ApprovalMode;
+    planExecutionMode?: ApprovalMode;
+    approvalModeRevision: number;
+    manualPlanExitNoticeEventState: ManualPlanExitNoticeEventState;
+    autoModeDenialState: AutoModeDenialState;
+    permissionManager: PermissionManager | null;
+  };
+  state.approvalMode = initialMode;
+  state.planExecutionMode =
+    initialMode === ApprovalMode.PLAN
+      ? getToolApprovalMode(base, ToolNames.SHELL)
+      : undefined;
+  state.prePlanMode =
+    initialMode === ApprovalMode.PLAN
+      ? baseApprovalMode === ApprovalMode.PLAN
+        ? base.getPrePlanMode()
+        : baseApprovalMode
+      : undefined;
+  state.approvalModeRevision = 0;
+  state.manualPlanExitNoticeEventState = {
+    ...((
+      base as unknown as {
+        manualPlanExitNoticeEventState?: ManualPlanExitNoticeEventState;
+      }
+    ).manualPlanExitNoticeEventState ?? { version: 0, kind: 'clear' }),
+  };
+  state.autoModeDenialState = createDenialState();
+
+  Object.defineProperty(derived, 'setApprovalMode', {
+    value: (
+      nextMode: ApprovalMode,
+      setOptions?: Parameters<Config['setApprovalMode']>[1],
+    ): void => {
+      const beforePolicy = getToolApprovalMode(derived, ToolNames.SHELL);
+      const hadOwnPermissionManager = Object.hasOwn(
+        derived,
+        'permissionManager',
+      );
+      const ownPermissionManager = state.permissionManager;
+      state.permissionManager = null;
+      try {
+        Config.prototype.setApprovalMode.call(derived, nextMode, setOptions);
+      } finally {
+        if (hadOwnPermissionManager) {
+          state.permissionManager = ownPermissionManager;
+        } else {
+          delete (state as Partial<typeof state>).permissionManager;
+        }
+      }
+
+      const afterPolicy = getToolApprovalMode(derived, ToolNames.SHELL);
+      if (
+        beforePolicy !== ApprovalMode.AUTO &&
+        afterPolicy === ApprovalMode.AUTO
+      ) {
+        acquireAutoOverride();
+      } else if (
+        beforePolicy === ApprovalMode.AUTO &&
+        afterPolicy !== ApprovalMode.AUTO
+      ) {
+        releaseAutoOverride();
+      }
+    },
+    writable: true,
+    configurable: true,
+    enumerable: true,
+  });
+
+  if (getToolApprovalMode(derived, ToolNames.SHELL) === ApprovalMode.AUTO) {
+    acquireAutoOverride();
+  }
+
+  return { config: derived, cleanup: releaseAutoOverride };
 }
 
 const AUTOFIX_PR_PROMPT_TRIGGER =
@@ -14786,5 +14901,3 @@ export class Config {
     return this.currentSessionScheduledTaskCreator;
   }
 }
-
-registerConfigPrototype(Config.prototype);

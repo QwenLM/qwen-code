@@ -297,10 +297,7 @@ describe('BackgroundAgentResumeService', () => {
       getSubagentManager: () => subagentManager,
       getHookSystem: () => hookSystem,
       getStopHookBlockingCap: () => options.stopHookBlockingCap ?? 8,
-      approvalMode: 'default',
-      getApprovalMode(this: { approvalMode: string }) {
-        return this.approvalMode;
-      },
+      getApprovalMode: () => 'default',
       getToolMode: () => options.toolMode,
       getModel: () => 'parent-model',
       getBareMode: () => false,
@@ -1751,6 +1748,7 @@ describe('BackgroundAgentResumeService', () => {
     });
     Object.assign(config, {
       isTrustedFolder: () => false,
+      getApprovalMode: () => 'default',
     });
 
     const resumed = await service.resumeBackgroundAgent(agentId, 'continue');
@@ -1772,6 +1770,7 @@ describe('BackgroundAgentResumeService', () => {
     });
     Object.assign(config, {
       getExperimentalZedIntegration: () => false,
+      getApprovalMode: () => 'default',
     });
 
     await service.resumeBackgroundAgent(agentId, 'continue');
