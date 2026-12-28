@@ -246,7 +246,9 @@ function serverActions(
   if (
     !server.disabled &&
     !awaitingApproval &&
-    (server.mcpStatus !== 'disconnected' || server.requiresAuth)
+    (server.mcpStatus !== 'disconnected' ||
+      server.requiresAuth ||
+      server.hasOAuthTokens)
   ) {
     actions.push({
       id: 'authenticate',

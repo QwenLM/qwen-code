@@ -133,6 +133,7 @@ describe('a server whose connection is lost', () => {
       expect([toolsOf(a!), toolsOf(b!)]).toEqual([['one_v0'], ['one_v0']]);
       expect(getMCPServerStatus('srv')).toBe(MCPServerStatus.CONNECTED);
       expect(fake.connects).toEqual(['one', 'one']);
+      expect(fake.closes).toEqual(['one']);
       expect(runningProcesses()).toEqual(['one']);
       const tool = a!.registry
         .getAllTools()
@@ -592,11 +593,14 @@ describe('a session that waits for a server', () => {
   });
 
   it('goes on waiting when a reconnect by hand fails', async () => {
-    const w = world({ reconnectDelayMs: 4 * DELAY });
+    const w = world({ reconnectDelayMs: 100 });
+    const waits = vi.spyOn(w.pool, 'reconnectLater');
     const [a] = await connected(w, http('far'), ['a']);
     down('far');
     await expect(a!.manager.restorePooledConnection('srv')).rejects.toThrow();
+    expect(waits.mock.results[0]?.value).toMatchObject({ waiting: true });
     await discover(a!);
+    expect(waits).toHaveBeenCalledTimes(1);
     expect(fake.connects).toHaveLength(3);
     up('far');
 
@@ -605,12 +609,15 @@ describe('a session that waits for a server', () => {
   });
 
   it('stops waiting when a reconnect by hand works', async () => {
-    const w = world({ reconnectDelayMs: DELAY });
+    const w = world({ reconnectDelayMs: NEVER });
+    const waits = vi.spyOn(w.pool, 'reconnectLater');
     const [a] = await connected(w, stdio('one'), ['a']);
     drop('one');
+    const [wait] = waits.mock.results;
+    expect(wait?.value).toMatchObject({ waiting: true });
     await a!.manager.restorePooledConnection('srv');
-    await later();
 
+    expect(wait?.value).toMatchObject({ waiting: false });
     expect(toolsOf(a!)).toEqual(['one_v0']);
     expect(fake.connects).toEqual(['one', 'one']);
   });
@@ -753,15 +760,16 @@ describe('a server that refuses access', () => {
       up('far');
       late.fail();
       await later();
+      last.fail();
+      await later();
 
       expect(fake.connects).toHaveLength(6);
-      expect(sessions.slice(0, 2).map((s) => toolsOf(s))).toEqual([[], []]);
+      expect(sessions.map((s) => toolsOf(s))).toEqual([[], [], []]);
     } finally {
       last.fail();
       await restart;
       await w.pool.drainAll({ force: true });
     }
-    expect(sessions.map((s) => toolsOf(s))).toEqual([[], [], []]);
   });
 
   it('keeps a refusal in effect through the remaining discovery of a manual Reconnect', async () => {

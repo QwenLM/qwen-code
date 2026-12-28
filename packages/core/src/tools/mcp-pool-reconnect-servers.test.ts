@@ -25,7 +25,11 @@ import { PromptRegistry } from '../prompts/prompt-registry.js';
 import { ResourceRegistry } from '../resources/resource-registry.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
-import { MCPServerStatus, type McpClient } from './mcp-client.js';
+import {
+  mcpServerRequiresOAuth,
+  MCPServerStatus,
+  type McpClient,
+} from './mcp-client.js';
 import { defaultPoolEntryOptions } from './mcp-pool-entry.js';
 import { removeMCPServerStatus } from './mcp-status.js';
 import { McpTransportPool } from './mcp-transport-pool.js';
@@ -57,6 +61,8 @@ vi.mock('../mcp/oauth-provider.js', async (importOriginal) => ({
 }));
 
 const DELAY = 20;
+/** Longer than any test takes. */
+const NEVER = 60_000;
 const LISTS: Record<string, object> = {
   'tools/list': { tools: [{ name: 'ping', inputSchema: { type: 'object' } }] },
   'prompts/list': { prompts: [] },
@@ -168,7 +174,11 @@ async function serve(era: '2025' | '2026') {
   return { state, url: `http://127.0.0.1:${port}/mcp` };
 }
 
-function session(server: Partial<MCPServerConfig>, delayMs = DELAY) {
+function session(
+  server: Partial<MCPServerConfig>,
+  delayMs = DELAY,
+  name = 'srv',
+) {
   const pool = new McpTransportPool(
     { isTrustedFolder: () => true } as unknown as Config,
     {
@@ -184,25 +194,25 @@ function session(server: Partial<MCPServerConfig>, delayMs = DELAY) {
     },
   );
   cleanups.push(() => pool.drainAll({ force: true }));
-  return openSession(server, pool, 's');
+  return openSession(server, pool, 's', name);
 }
 
 function openSession(
   server: Partial<MCPServerConfig>,
   pool: McpTransportPool,
   sessionId: string,
+  name = 'srv',
 ) {
   const config = makeFakeConfig({
-    mcpServers: { srv: server as MCPServerConfig },
+    mcpServers: { [name]: server as MCPServerConfig },
     sessionId,
   });
   config.setMcpTransportPool(pool);
   const registry = new ToolRegistry(config, undefined, vi.fn());
   vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
   vi.spyOn(config, 'getPromptRegistry').mockReturnValue(new PromptRegistry());
-  vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
-    new ResourceRegistry(),
-  );
+  const resources = new ResourceRegistry();
+  vi.spyOn(config, 'getResourceRegistry').mockReturnValue(resources);
   const manager = registry.getMcpClientManager();
   cleanups.push(() => manager.stop());
   return {
@@ -211,6 +221,8 @@ function openSession(
     readResource: () => registry.readMcpResource('srv', 'x://y'),
     status: () => manager.getServerStatus('srv'),
     tools: () => registry.getAllTools().map((tool) => tool.name),
+    resources: () =>
+      resources.getResourcesByServer('srv').map((resource) => resource.name),
     /** Ends the connection as a lost network does. */
     lose: async () => {
       const [entry] = (
@@ -234,7 +246,7 @@ describe.each(['2025', '2026'] as const)('a %s HTTP server', (era) => {
       ...(era === '2026' && { versionNegotiation: 'auto' }),
     }) as MCPServerConfig;
 
-  it('retries a temporary error with a valid login even if the HEAD probe is refused', async () => {
+  it('retries a temporary error with a valid login, whatever a request without it gets', async () => {
     const { state, url } = await serve(era);
     Object.assign(tokens, {
       credentials: { mcpServerUrl: url, token: { accessToken: 't' } },
@@ -252,7 +264,7 @@ describe.each(['2025', '2026'] as const)('a %s HTTP server', (era) => {
       'Bearer t',
       undefined,
     );
-    expect(refuse).toHaveBeenCalledWith('HEAD', undefined);
+    expect(refuse).not.toHaveBeenCalledWith('HEAD', undefined);
     state.refuse = (method, authorization) =>
       method === 'HEAD' || authorization !== 'Bearer t' ? 401 : undefined;
 
@@ -329,10 +341,10 @@ describe.each(['2025', '2026'] as const)('a %s HTTP server', (era) => {
   it.each<[string, string, Refusal]>([
     ['any request with a 401', '*', 401],
     ['any request with a 403', '*', 403],
-    ['only its tool list with a 403', 'tools/list', 403],
+    ['every list with a 403', 'list', 403],
     [
-      'only its tool list for want of a scope',
-      'tools/list',
+      'every list for want of a scope',
+      'list',
       {
         status: 403,
         headers: {
@@ -347,9 +359,7 @@ describe.each(['2025', '2026'] as const)('a %s HTTP server', (era) => {
     expect(s.tools()).toEqual(['mcp__srv__ping']);
 
     state.refuse = (asked) =>
-      method === '*' || asked === method || asked === 'resources/list'
-        ? refusal
-        : undefined;
+      method === '*' || asked.endsWith('/list') ? refusal : undefined;
     state.requests.length = 0;
     await s.lose();
     await vi.waitFor(() => expect(state.requests).not.toEqual([]), 5000);
@@ -464,17 +474,29 @@ describe.each(['2025', '2026'] as const)('a %s HTTP server', (era) => {
     },
   );
 
-  it('that refuses only its resources keeps its tools, also when it reconnects', async () => {
-    const { state, url } = await serve(era);
-    state.refuse = (method) => (method === 'resources/list' ? 403 : undefined);
-    const s = session(configOf(url));
-    await s.connect();
-    expect(s.tools()).toEqual(['mcp__srv__ping']);
+  it.each([
+    ['resources', ['mcp__srv__ping'], []],
+    ['tools', [], ['y']],
+  ])(
+    'that refuses only its %s keeps the rest, also when it reconnects',
+    async (refused, tools, resources) => {
+      const { state, url } = await serve(era);
+      state.refuse = (method) =>
+        method === `${refused}/list` ? 403 : undefined;
+      const s = session(configOf(url));
+      await s.connect();
+      const offers = () => [s.status(), s.tools(), s.resources()];
+      expect(offers()).toEqual([CONNECTED, tools, resources]);
 
-    await s.lose();
-    expect(s.tools()).toEqual([]);
-    await vi.waitFor(() => expect(s.tools()).toEqual(['mcp__srv__ping']), 5000);
-  });
+      await s.lose();
+      expect([s.tools(), s.resources()]).toEqual([[], []]);
+      await vi.waitFor(
+        () => expect(offers()).toEqual([CONNECTED, tools, resources]),
+        5000,
+      );
+      expect(state.opened).toBe(2);
+    },
+  );
 
   it('that fails one request during a restart by hand keeps its tools', async () => {
     const { state, url } = await serve(era);
@@ -549,6 +571,59 @@ describe('a server with a stored login', () => {
       }
     },
   );
+
+  // The need for a login is kept by server name, and an earlier test's probe
+  // can still report one: these servers have names of their own. Another
+  // attempt would start over, so none follows.
+  it.each([
+    ['the sign-in service is down', { valid: null, failure: 'transient' }, 401],
+    ['the server is down', { valid: 't', failure: undefined }, 503],
+  ] as const)(
+    'does not ask for a login that is intact while %s',
+    async (name, login, status) => {
+      const { state, url } = await serve('2025');
+      Object.assign(tokens, {
+        credentials: { mcpServerUrl: url, token: { accessToken: 't' } },
+        ...login,
+      });
+      // Without a token the server always asks for one.
+      state.refuse = (_method, authorization) =>
+        authorization === 'Bearer t' ? status : 401;
+      for (const oauth of [{ enabled: true }, undefined]) {
+        const s = session(
+          { httpUrl: url, ...(oauth && { oauth }) },
+          NEVER,
+          name,
+        );
+        await s.connect();
+
+        expect(s.status()).toBe(MCPServerStatus.DISCONNECTED);
+        expect(mcpServerRequiresOAuth.get(name)).toBeUndefined();
+        await s.pool.drainAll({ force: true });
+      }
+    },
+  );
+
+  it.each([
+    ['was revoked', { accessToken: 't' }, 'revoked'],
+    ['never happened', undefined, undefined],
+  ] as const)('asks for a login that %s', async (name, token, failure) => {
+    const { state, url } = await serve('2025');
+    Object.assign(tokens, {
+      credentials: token ? { mcpServerUrl: url, token } : null,
+      valid: null,
+      failure,
+    });
+    state.refuse = () => 401;
+    for (const oauth of [{ enabled: true }, undefined]) {
+      mcpServerRequiresOAuth.delete(name);
+      const s = session({ httpUrl: url, ...(oauth && { oauth }) }, NEVER, name);
+      await s.connect();
+
+      expect(mcpServerRequiresOAuth.get(name)).toBe(true);
+      await s.pool.drainAll({ force: true });
+    }
+  });
 
   it('whose token cannot be refreshed when a session starts is connected later', async () => {
     const { state, url } = await serve('2025');

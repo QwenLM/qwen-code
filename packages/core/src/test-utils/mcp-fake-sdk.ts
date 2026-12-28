@@ -44,6 +44,8 @@ export const fake = {
   /** Bumped to make a server list other tools from now on. */
   version: new Map<string, number>(),
   connects: [] as string[],
+  /** Connections the code under test closed, also after they had ended. */
+  closes: [] as string[],
   /** Connects that got as far as an open connection. */
   connected: [] as string[],
   /** Targets a connect to which failed by itself. */
@@ -71,6 +73,7 @@ export function resetFake(): void {
   fake.gates.clear();
   fake.version.clear();
   fake.connects.length = 0;
+  fake.closes.length = 0;
   fake.connected.length = 0;
   fake.failed.clear();
   fake.hangsUp.clear();
@@ -164,6 +167,7 @@ function fakeClient() {
       fake.connected.push(self.target);
     },
     close: async () => {
+      fake.closes.push(self.target);
       self.closed = true;
       fake.live.delete(self);
       stop(new Error('Connection closed'));
