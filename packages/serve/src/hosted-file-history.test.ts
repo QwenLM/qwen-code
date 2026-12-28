@@ -27,6 +27,11 @@ import {
   type HostedFileHistoryRecord,
   type HostedFileHistorySettleBlocker,
 } from './hosted-file-history.js';
+import {
+  HostedWorkspaceBrokerRejection,
+  type HostedWorkspaceBroker,
+} from './hosted-workspace-broker.js';
+import { HostedWorkerRestart } from './hosted-workspace-tool-turn-restart.js';
 
 let root: string;
 let session: ManagedSession;
@@ -719,5 +724,73 @@ describe('canSettleHostedFileHistory grounds', () => {
     expect(settle?.detail).not.toMatch(
       /[\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/,
     );
+  });
+});
+
+describe('binding file history whose backups are gone', () => {
+  const refusal = new HostedWorkspaceBrokerRejection(
+    409,
+    'managed_runtime_provider_operation_failed',
+  );
+
+  /** Binds on a Worker that has no backup and so takes only an empty state. */
+  async function bind(provisionerKind: string, bindingId: string) {
+    const fileHistory = vi.fn(async ({ state }: { state: unknown }) => {
+      if (state) throw refusal;
+      return {
+        ownerSessionId: session.authority.sessionHeader.sessionKey.sessionId,
+        snapshots: [],
+        files: {},
+      };
+    });
+    await new HostedWorkerRestart({
+      session,
+      promptId: randomUUID(),
+      broker: () =>
+        ({
+          provisionerKind,
+          runtime: { bindingId },
+          fileHistory,
+        }) as unknown as HostedWorkspaceBroker,
+      acquired: () => true,
+      registerPublisher: async () => undefined,
+    }).bindFileHistory();
+  }
+
+  it('starts a new history in another container', async () => {
+    const saved = history(1, true);
+    const { promptId } = saved.state.snapshots[0]!;
+    await commitHostedFileHistory(session, {
+      ...saved,
+      runtimeBindingId: 'first',
+      undoReceipts: [
+        { requestId: randomUUID(), promptId, filesChanged: [], conflict: true },
+      ],
+    });
+    // A later write keeps the Runtime of the backups.
+    await commitHostedFileHistory(session, saved);
+    expect(await readHostedFileHistory(session)).toMatchObject({
+      runtimeBindingId: 'first',
+    });
+
+    await bind('external-workspace', 'second');
+    expect(await readHostedFileHistory(session)).toMatchObject({
+      runtimeBindingId: 'second',
+      state: { snapshots: [], files: {} },
+      undoReceipts: [],
+    });
+  });
+
+  it.each([
+    ['the container that made them', 'external-workspace', 'first'],
+    ['a local Runtime', 'local-process', 'second'],
+  ])('still refuses in %s', async (_, provisionerKind, bindingId) => {
+    await commitHostedFileHistory(session, {
+      ...history(1, true),
+      runtimeBindingId: 'first',
+    });
+    const saved = await readHostedFileHistory(session);
+    await expect(bind(provisionerKind, bindingId)).rejects.toBe(refusal);
+    expect(await readHostedFileHistory(session)).toEqual(saved);
   });
 });

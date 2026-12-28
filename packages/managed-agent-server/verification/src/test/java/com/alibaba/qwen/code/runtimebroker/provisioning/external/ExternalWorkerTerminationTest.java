@@ -141,9 +141,13 @@ class ExternalWorkerTerminationTest {
             assertEquals(ToolExecutionRecord.State.ABANDONED,
                     fixture.executions.findByExecutionCallId(running.getExecutionCallId()).getState());
 
-            assertEquals(LOST, refusal(broker.acquire("s1", "rs-1", "bootstrap")).getCode());
-            assertEquals(LOST, refusal(broker.acquireRecovery("s1", "rs-1", original.getBindingId(),
-                    original.getGeneration())).getCode());
+            for (var refused : List.of(broker.acquire("s1", "rs-1", "bootstrap"),
+                    broker.acquireRecovery("s1", "rs-1", original.getBindingId(), original.getGeneration()),
+                    broker.control("s1", "rs-1", Map.of("kind", "hook-status")))) {
+                RuntimeBrokerException error = refusal(refused);
+                assertEquals(LOST, error.getCode());
+                assertEquals(Map.of("terminated", true), error.getDetails());
+            }
             assertTrue(join(broker.drain("s1", "rs-1", "claim-1", null)));
             assertTrue(join(broker.releaseMount("s1", "rs-1", "claim-1", null)));
             assertTrue(join(broker.release("s1", "rs-1", true)));
@@ -185,6 +189,7 @@ class ExternalWorkerTerminationTest {
                 } else {
                     assertEquals(503, error.getStatusCode(), "record " + refused);
                     assertEquals(LOST, error.getCode(), "record " + refused);
+                    assertEquals(Map.of(), error.getDetails(), "record " + refused);
                 }
                 RuntimeBindingRecord current = fixture.bindings.findById(original.getBindingId());
                 assertTrue(current.isActive() && !current.hasStoppedWriters(), "record " + refused);

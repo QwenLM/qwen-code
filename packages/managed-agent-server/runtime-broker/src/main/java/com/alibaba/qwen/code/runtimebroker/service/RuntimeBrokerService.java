@@ -517,11 +517,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 }
                 original = found;
             }
-            boolean shared = original != null && HarnessOwnership.sharesRuntimeSessions(original.getRequest());
-            if (original == null || expectedGeneration != null && original.getGeneration() != expectedGeneration
-                    || !original.getRequest().getScope().equals(scope)
-                    || !shared && (!harnessId.equals(original.getRequest().getIsolationKey())
-                            || !"session".equals(original.getRequest().getScope().getIsolationClass()))
+            if (!RuntimeBrokerSupport.ownsExtensionRuntime(original, expectedGeneration, scope, harnessId)
                     || original.getLease() == null
                     || original.getState() != RuntimeBindingRecord.State.READY
                     && !(recovery && original.getState() == RuntimeBindingRecord.State.DRAINING)
@@ -814,7 +810,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 && !ManagedMonitorProtocol.isOperation(immutable)) {
             ProviderRuntimeProtocol.control(immutable, harnessSessionId, runtimeSessionId);
         }
-        return (ManagedMonitorProtocol.isOperation(immutable)
+        return termination.orLost((ManagedMonitorProtocol.isOperation(immutable)
                 ? observationCoordinator.requireOrAdoptReadySession(harnessSessionId, runtimeSessionId)
                 : observationCoordinator.requireRequestSession(harnessSessionId, runtimeSessionId))
                 .thenCompose(context -> {
@@ -912,11 +908,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                         if (fenced) {
                             context.endControl();
                         }
-                        if (error != null) {
-                            termination.workerFailed(context.binding().getBindingId());
-                        }
                     });
-                });
+                }), () -> termination.bindingOf(harnessSessionId, runtimeSessionId));
     }
 
     /**

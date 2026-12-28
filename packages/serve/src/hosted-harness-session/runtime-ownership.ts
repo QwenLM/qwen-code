@@ -10,10 +10,7 @@ import {
   dropPendingHostedFileHistoryTurn,
   readHostedFileHistory,
 } from '../hosted-file-history.js';
-import {
-  hostedConfigScopedOwnerId,
-  isHostedConfigScopedOwner,
-} from '../hosted-hook-session.js';
+import { isHostedConfigScopedOwner } from '../hosted-hook-session.js';
 import { isHostedDurableMcpOwner } from '../hosted-mcp-session.js';
 import {
   hasBlockingHostedCleanupDebt,
@@ -130,12 +127,8 @@ export function sessionReloadStableOwnerIds(
   return reloadStableOwnerIds({
     hooks: session.hooks,
     mcp: session.mcp,
-    configScopedOwnerIds: (session.extensions?.configRevisions ?? []).map(
-      (revision) =>
-        hostedConfigScopedOwnerId(
-          session.managed.authority.sessionHeader.sessionKey,
-          revision,
-        ),
+    configScopedOwnerIds: session.extensions?.configRevisions.map((revision) =>
+      session.extensions!.ownerId(revision),
     ),
     // The mcp-<digest> family needs the same durable source, or an apply that
     // drops both the MCP servers and the Hook catalog leaves an owner the

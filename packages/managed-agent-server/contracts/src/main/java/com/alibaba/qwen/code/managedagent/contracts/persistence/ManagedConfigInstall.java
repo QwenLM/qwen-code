@@ -129,6 +129,9 @@ public final class ManagedConfigInstall {
             return;
         }
         require(previous);
+        if (moves(previous, next)) {
+            return;
+        }
         String phase = previous.path("phase").asText();
         if (!previous.get("operationId").equals(next.get("operationId"))) {
             check(Set.of("active", "failed").contains(phase)
@@ -156,6 +159,29 @@ public final class ManagedConfigInstall {
             check(previous.get("bundleRef").equals(next.get("bundleRef")),
                     "Prepared configuration changed");
         }
+    }
+
+    /**
+     * Whether the active configuration only follows its Workspace to another Runtime, after its own is gone for good.
+     * A failed change left it active.
+     */
+    public static boolean moves(JsonNode previous, JsonNode next) {
+        if (!isPackageConfig(previous) || !isPackageConfig(next) || !"active".equals(next.path("phase").asText())) {
+            return false;
+        }
+        if ("failed".equals(previous.path("phase").asText())) {
+            return "apply".equals(previous.path("mode").asText())
+                    && previous.path("previousConfigRevision").asLong() == next.path("configRevision").asLong()
+                    && previous.path("previousBundleRef").path("digest").equals(next.path("bundleRef").path("digest"));
+        }
+        Iterable<String> fields = next::fieldNames;
+        for (String field : fields) {
+            if (!Set.of("revision", "previousRecordRef").contains(field)
+                    && previous.path(field).equals(next.path(field)) == "rootSnapshotRef".equals(field)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public static boolean barrier(JsonNode body) {

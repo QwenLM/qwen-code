@@ -1100,9 +1100,7 @@ export async function executeHostedTurn(
                   skills: session.skills,
                   skillGrants: await refreshHostedSkillGrants(session),
                   restorePackages: async () =>
-                    session.extensions?.restoreRuntime(() =>
-                      session.hooks?.workerRestarted(),
-                    ),
+                    session.extensions?.restoreRuntime(),
                   extensionConfig: session.extensionBundle
                     ? {
                         revision: session.extensionBundle.configRevision,
@@ -2114,9 +2112,7 @@ export function registerHostedPromptRoute({
           systemPayload: { promptId, state, stopReason, endedAt: Date.now() },
         });
       try {
-        await session.extensions?.restoreRuntime(() =>
-          session.hooks?.workerRestarted(),
-        );
+        await session.extensions?.restoreRuntime(true);
         // MCP connection and discovery are lazy: the first readiness of a
         // load is where the reinstall cost lands, so measure it once.
         const mcpReadyStart =

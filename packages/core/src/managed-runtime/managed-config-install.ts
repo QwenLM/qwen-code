@@ -224,6 +224,28 @@ export function managedConfigBinding(
   };
 }
 
+/**
+ * Whether the active configuration only follows its Workspace to another
+ * Runtime, after its own is gone for good. A failed change left it active.
+ */
+function moves(
+  previous: ManagedConfigInstallRecord,
+  next: ManagedConfigInstallContent,
+): boolean {
+  if (next.phase !== 'active') return false;
+  if (previous.phase === 'failed')
+    return (
+      previous.mode === 'apply' &&
+      previous.previousConfigRevision === next.configRevision &&
+      previous.previousBundleRef?.digest === next.bundleRef?.digest
+    );
+  return CONTENT_KEYS.every(
+    (key) =>
+      (JSON.stringify(previous[key]) === JSON.stringify(next[key])) !==
+      (key === 'rootSnapshotRef'),
+  );
+}
+
 export function assertManagedConfigInstallSuccessor(
   previous: ManagedConfigInstallRecord | undefined,
   next: ManagedConfigInstallContent,
@@ -237,6 +259,7 @@ export function assertManagedConfigInstallSuccessor(
       invalid();
     return;
   }
+  if (moves(previous, next)) return;
   if (previous.command.operationId !== next.command.operationId) {
     if (
       !['active', 'failed'].includes(previous.phase) ||

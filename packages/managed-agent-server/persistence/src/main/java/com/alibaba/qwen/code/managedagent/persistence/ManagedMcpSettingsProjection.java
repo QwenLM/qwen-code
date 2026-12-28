@@ -58,7 +58,10 @@ class ManagedMcpSettingsProjection {
         JdbcManagedExtensionRecordStore.require(settings.get("operationId").equals(payload.get("operationId")), "Configuration command identity conflicts");
         JsonNode previous = ManagedMcpSettings.find(jdbc, tenantId, sessionId);
         if (ManagedConfigInstall.isPackageConfig(settings)) {
-            sessions.requireConfigurationCommit(tenantId, workspaceId, sessionId, settings);
+            // A move changes no configuration, and the Turn that needs it is already admitted.
+            if (!ManagedConfigInstall.moves(previous, settings)) {
+                sessions.requireConfigurationCommit(tenantId, workspaceId, sessionId, settings);
+            }
             try {
                 ManagedConfigInstall.successor(previous, settings);
             } catch (InvalidRecordException error) {

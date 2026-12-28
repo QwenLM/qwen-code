@@ -15,6 +15,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -102,9 +103,13 @@ final class RuntimeTermination {
         });
     }
 
-    /** A terminated generation refuses new work with one retryable code. */
+    /**
+     * A terminated generation refuses new work with one retryable code. The same code without {@code terminated} is a
+     * loss that nobody confirmed: the old Worker may still run.
+     */
     <T> CompletionStage<T> orLost(CompletionStage<T> request, Supplier<CompletionStage<RuntimeBindingRecord>> original) {
-        return settle(request, original, ignored -> failed(lost()));
+        return settle(request, original, ignored -> failed(new RuntimeBrokerException(503, LOST, lost().getMessage(), true,
+                null, Map.of("terminated", true))));
     }
 
     /** Nothing is left to stop or hand back on a terminated generation. */
@@ -125,11 +130,7 @@ final class RuntimeTermination {
                 return null;
             }
             RuntimeBindingRecord found = bindingRepository.findById(bindingId);
-            boolean shared = found != null && HarnessOwnership.sharesRuntimeSessions(found.getRequest());
-            if (found == null || generation != null && found.getGeneration() != generation
-                    || !found.getRequest().getScope().equals(scope)
-                    || !shared && (!harnessId.equals(found.getRequest().getIsolationKey())
-                            || !"session".equals(found.getRequest().getScope().getIsolationClass()))) {
+            if (!RuntimeBrokerSupport.ownsExtensionRuntime(found, generation, scope, harnessId)) {
                 return null;
             }
             if (recovery) {

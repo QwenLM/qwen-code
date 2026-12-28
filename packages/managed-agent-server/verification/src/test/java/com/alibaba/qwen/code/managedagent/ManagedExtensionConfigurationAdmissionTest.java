@@ -264,6 +264,20 @@ class ManagedExtensionConfigurationAdmissionTest {
         }
     }
 
+    @Test
+    void anActiveInstallMovesToTheNextRuntimeDuringATurn() throws Exception {
+        var install = new InitialInstall();
+        install.commit("preparing", "prepared", "committed", "active");
+        install.admit("first");
+        assertRefused("managed_session_extension_record_rejected", () -> install.commit("active"));
+        assertRefused("managed_session_extension_record_rejected", () -> install.commitAs("active", "moved_with_other_packages"));
+        install.commitAs("active", "moved");
+        JsonNode moved = ManagedMcpSettings.find(jdbc, "tenant", install.session);
+        assertThat(moved.at("/rootSnapshotRef/resourceId").asText()).isEqualTo("next-root");
+        assertThat(moved.path("configRevision").asLong()).isEqualTo(1);
+        assertThat(transaction(() -> com.alibaba.qwen.code.managedagent.persistence.PersistenceTestAccess.blocked(jdbc, "tenant", install.session))).isFalse();
+    }
+
     /** A Session created with pins, whose journal commits the install its creation receipt names. */
     private final class InitialInstall {
         private final String workspace = registerWorkspace();
@@ -284,17 +298,20 @@ class ManagedExtensionConfigurationAdmissionTest {
 
         private void commit(String... phases) throws Exception {
             for (String phase : phases) {
-                String fixture = Map.of("preparing", "nullable_preparing", "active", "active").getOrDefault(phase, "prepared");
-                ObjectNode body = phase(fixture, previous == null ? 1 : previous.path("revision").asLong() + 1, previous);
-                String operation = command.get("operationId").toString();
-                body.put("phase", phase).put("operationId", operation).put("phaseOperationId", operation)
-                        .set("command", json.valueToTree(command));
-                if ("recovery_required".equals(phase)) {
-                    body.putObject("error").put("code", "extension_recovery_required");
-                }
-                ManagedExtensionConfigurationAdmissionTest.this.commit(journal, session, workspace, body, "committed".equals(phase), false);
-                previous = body;
+                commitAs(phase, Map.of("preparing", "nullable_preparing", "active", "active").getOrDefault(phase, "prepared"));
             }
+        }
+
+        private void commitAs(String phase, String fixture) throws Exception {
+            ObjectNode body = phase(fixture, previous == null ? 1 : previous.path("revision").asLong() + 1, previous);
+            String operation = command.get("operationId").toString();
+            body.put("phase", phase).put("operationId", operation).put("phaseOperationId", operation)
+                    .set("command", json.valueToTree(command));
+            if ("recovery_required".equals(phase)) {
+                body.putObject("error").put("code", "extension_recovery_required");
+            }
+            ManagedExtensionConfigurationAdmissionTest.this.commit(journal, session, workspace, body, "committed".equals(phase), false);
+            previous = body;
         }
 
         private Admission admit(String key) {
@@ -541,7 +558,7 @@ class ManagedExtensionConfigurationAdmissionTest {
 
     private List<CommitResource> resources() {
         List<CommitResource> resources = new ArrayList<>();
-        for (String id : List.of("root", "bundle", "hstage", "rstage", "henable", "renable")) {
+        for (String id : List.of("root", "next-root", "bundle", "other-bundle", "hstage", "rstage", "henable", "renable")) {
             resources.add(new CommitResource(id, "managed-test", 1, 2, DigestUtils.sha256Hex("{}"), Base64.getEncoder().encodeToString("{}".getBytes(StandardCharsets.UTF_8))));
         }
         return resources;
