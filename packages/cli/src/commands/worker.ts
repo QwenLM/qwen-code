@@ -43,7 +43,9 @@ import {
   uninstallPersonalWorkerService,
   type InstallPersonalWorkerServiceResult,
 } from '../worker/personal-worker-service.js';
+import { assertRunnerDisconnected } from '../worker/runner-service.js';
 import { commandMetadata } from './command-metadata.js';
+import { runnerCommand } from './worker-runner.js';
 
 function shellQuoteConfigPath(value: string): string {
   return "'" + value.replace(/'/g, "'\\''") + "'";
@@ -526,6 +528,7 @@ export const workerCommand: CommandModule = {
           const deleted = await deletePersonalWorkerConfig(
             configPath,
             async () => {
+              await assertRunnerDisconnected(configPath);
               const serviceConfig = await getServiceConfigForDisconnect();
               if (serviceConfig === null || serviceConfig === configPath) {
                 const reason =
@@ -823,9 +826,10 @@ export const workerCommand: CommandModule = {
             .strict(),
         () => {},
       )
+      .command(runnerCommand(createSignalAbortController))
       .demandCommand(
         1,
-        'Specify a worker subcommand: connect, start, status, disconnect, roots, or service.',
+        'Specify a worker subcommand: connect, start, status, disconnect, roots, service, or runner.',
       )
       .strict(),
   handler: () => {},

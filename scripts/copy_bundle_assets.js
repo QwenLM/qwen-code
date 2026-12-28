@@ -1092,6 +1092,17 @@ export function copyGeneratedUiAssets({
   }
 }
 
+export function copyRunnerAssets(distDir) {
+  const target = join(distDir, 'ephemeral-runner');
+  mkdirSync(target, { recursive: true });
+  for (const file of ['fleet.mjs', 'manager.mjs']) {
+    copyFileSync(
+      join(__dirname, 'ci', 'ephemeral-runner', file),
+      join(target, file),
+    );
+  }
+}
+
 export function copyBundleAssets({ root = defaultRoot } = {}) {
   const distDir = join(root, 'dist');
   const coreVendorDir = join(root, 'packages', 'core', 'vendor');
@@ -1102,6 +1113,7 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
   }
 
   copyGeneratedUiAssets({ root, distDir });
+  copyRunnerAssets(distDir);
 
   // Find and copy all .sb files from packages to the root of the dist directory
   const sbFiles = glob.sync('packages/**/*.sb', { cwd: root });

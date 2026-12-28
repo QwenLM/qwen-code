@@ -1,0 +1,31 @@
+# R8：Worker Runner 命令行
+
+[English](worker-runner-cli.md) | [简体中文](worker-runner-cli.zh-CN.md)
+
+## 问题与范围
+
+[Runner 资源池](runner-fleet.zh-CN.md) 需要独立部署脚本。将同一运行时随 Node CLI 分发，不改变 Gateway 策略、个人 Worker 服务、Native Job 或 CI 路由。仅支持 Linux 用户级 systemd；不安装系统级服务，不新增凭证存储。
+
+## 设计
+
+- `qwen worker runner start --manager-config PATH [--config PATH]` 前台运行。要求操作员显式配置固定镜像、池、隔离目录、标签和资源上限。启动或启用时可用 `--repo`、`--slots`、`--labels` 覆盖。通过 `worker connect --no-shell` 配对。使用服务账户已登录的 `gh` CLI，凭证不得进入单元文件。
+- `enable` 校验相同配置，安装独立的 `qwen-worker-runner.service`，执行 `worker runner start`。`status` 展示本地服务状态，不代表远端作业就绪。`drain` 停止并关闭自启，`resume` 启动并恢复自启，`disable` 排空并删除受管单元。以上操作均不授予或撤销远端权限。每机只安装一个用户级服务，不并行运行独立管理器。
+- 命令路由与服务生命周期位于 `packages/cli/src`。通过 `scripts` 构建和发布资源分发未修改的 fleet 和 manager 模块。从可信安装位置加载，不依赖当前目录。终止时通知 Fleet 并等待清理后退出。
+
+## 操作顺序
+
+从[管理器模板](../../scripts/ci/ephemeral-runner/config.example.json)开始，替换示例仓库、池、标签、镜像摘要、状态和日志路径。使用专用主机及受限 GitHub Runner 组；标签本身不能限制谁可提交作业。两份 JSON 和管理器目录都放在所有工作区之外。为服务账户配置 `gh` 认证，不能只依赖交互式终端。先停止已有的独立管理器。
+
+```sh
+qwen worker runner enable --manager-config /etc/qwen-ephemeral-runner/config.json --slots 2 --labels self-hosted,Linux,qwen-managed
+qwen worker runner status
+qwen worker runner drain
+qwen worker runner resume
+qwen worker runner disable
+```
+
+本机启用后，在本地服务状态中批准上报的配置。已有 Gateway 授权可能立即恢复执行。下线设备时先在 Web Shell 排空并确认清理，再卸载本地服务，最后断开配对。前台管理器需自行停止。使用 `journalctl --user -u qwen-worker-runner.service` 排查问题。
+
+## 验收与限制
+
+验证前台上报、无效输入、终止清理、安装及回滚、重启后的排空与恢复、卸载和打包。确认个人服务未变，参数和单元中无凭证。无待定 API 决策；不涉及 macOS、Windows、独立编译二进制或原地编辑管理器配置。

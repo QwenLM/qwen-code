@@ -684,6 +684,28 @@ describe('package asset scripts', () => {
     }
   });
 
+  it('ships only the unchanged runner modules in both CLI layouts', () => {
+    const rootDir = createFixtureRoot();
+    const cliDir = path.join(rootDir, 'packages', 'cli');
+    stubConsole();
+    copyFiles({ root: cliDir });
+    copyBundleAssets({ root: rootDir });
+    for (const root of [cliDir, rootDir]) {
+      const dir = path.join(root, 'dist', 'ephemeral-runner');
+      const files = readdirSync(dir).sort();
+      expect(files).toEqual(['fleet.mjs', 'manager.mjs']);
+      for (const file of files) {
+        const source = new URL(
+          `../ci/ephemeral-runner/${file}`,
+          import.meta.url,
+        );
+        expect(
+          readFileSync(path.join(dir, file)).equals(readFileSync(source)),
+        ).toBe(true);
+      }
+    }
+  });
+
   it('does not publish the OSS-hosted HTML export renderer', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
@@ -724,6 +746,8 @@ describe('package asset scripts', () => {
     );
     expect(distPackageJson.files).toContain('mem0');
     expect(distPackageJson.files).toContain('worker-gateway');
+    expect(distPackageJson.files).toContain('ephemeral-runner/fleet.mjs');
+    expect(distPackageJson.files).toContain('ephemeral-runner/manager.mjs');
     expect(distPackageJson.files).toContain('generated-ui');
   });
 
@@ -733,6 +757,8 @@ describe('package asset scripts', () => {
     'mem0/main.js',
     'mem0/write-confirmation.js',
     'worker-gateway/cli.js',
+    'ephemeral-runner/fleet.mjs',
+    'ephemeral-runner/manager.mjs',
     'generated-ui/main.js',
     'generated-ui/app.html',
     'generated-ui/skills/generated-ui/SKILL.md',
@@ -2979,6 +3005,8 @@ syncBuiltinESMExports();
     writeFile(rootDir, 'dist/mem0/main.js', '');
     writeFile(rootDir, 'dist/mem0/write-confirmation.js', '');
     writeFile(rootDir, 'dist/worker-gateway/cli.js', '');
+    writeFile(rootDir, 'dist/ephemeral-runner/fleet.mjs', '');
+    writeFile(rootDir, 'dist/ephemeral-runner/manager.mjs', '');
     for (const file of [
       'main.js',
       'app.html',

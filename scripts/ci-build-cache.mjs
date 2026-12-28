@@ -85,6 +85,8 @@ export const GLOBAL_BUILD_SCRIPTS = new Set([
   'scripts/build.js',
   'scripts/build_package.js',
   'scripts/ci-build-cache.mjs',
+  'scripts/ci/ephemeral-runner/fleet.mjs',
+  'scripts/ci/ephemeral-runner/manager.mjs',
   'scripts/copy_bundle_assets.js',
   'scripts/copy_files.js',
   'scripts/esbuild-shims.js',

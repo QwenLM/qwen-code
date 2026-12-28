@@ -1,0 +1,31 @@
+# R8: Worker runner CLI
+
+[English](worker-runner-cli.md) | [简体中文](worker-runner-cli.zh-CN.md)
+
+## Gap and scope
+
+[Runner Fleet](runner-fleet.md) requires separate scripts. Ship the same runtime in Node CLI builds without changing Gateway policy, personal worker services, Native Job or CI routing. Linux user systemd only; no machine-wide install or new credential store.
+
+## Design
+
+- `qwen worker runner start --manager-config PATH [--config PATH]` runs in the foreground. Require explicit operator configuration including a pinned image, pool, isolated directories, labels and resource limits. Optionally override `--repo`, `--slots`, `--labels` at start or enable. Pair via `worker connect --no-shell`. Use the service user's authenticated `gh` CLI. Never put credentials in the unit.
+- `enable` validates the same configuration and installs a separate `qwen-worker-runner.service` running `worker runner start`. `status` shows local unit state, not remote job readiness. `drain` stops and disables autostart, `resume` starts and restores autostart, `disable` drains and removes the owned unit. These actions never grant or revoke remote permission. Only one local service; no simultaneous standalone manager.
+- CLI command routing and service lifecycle live in `packages/cli/src`. Distribute the unchanged fleet and manager modules via `scripts` build and package assets. Resolve runtime from trusted installed paths, not the current directory. Forward termination to fleet and allow cleanup before exit.
+
+## Operating sequence
+
+Start from the [manager template](../../scripts/ci/ephemeral-runner/config.example.json) and replace the example repository, pool, labels, image digest, state and log paths. Use a dedicated host and a restricted GitHub runner group; labels alone do not restrict who can submit jobs. Keep both JSON files and all manager directories outside every workspace. Authenticate `gh` for the service account, not just the interactive shell. Stop any existing standalone manager first.
+
+```sh
+qwen worker runner enable --manager-config /etc/qwen-ephemeral-runner/config.json --slots 2 --labels self-hosted,Linux,qwen-managed
+qwen worker runner status
+qwen worker runner drain
+qwen worker runner resume
+qwen worker runner disable
+```
+
+After enabling locally, approve the reported configuration in Local service status. A previous Gateway grant can resume immediately. To retire a machine, first drain in Web Shell, confirm cleanup, then disable the local unit before disconnecting. Stop foreground managers yourself. For diagnostics use `journalctl --user -u qwen-worker-runner.service`.
+
+## Acceptance and limits
+
+Check foreground reports, invalid inputs, interrupted cleanup, install and rollback, drain/resume across restart, removal and packaging. Verify no personal service changes and no secrets in argv or unit. No open API decisions; macOS, Windows, compiled standalone binaries and editing manager configuration in-place are out of scope.

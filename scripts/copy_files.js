@@ -23,7 +23,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { writeBundledSkillsManifest } from './copy_bundle_assets.js';
+import {
+  copyRunnerAssets,
+  writeBundledSkillsManifest,
+} from './copy_bundle_assets.js';
 
 const extensionsToCopy = ['.md', '.json', '.sb'];
 
@@ -98,8 +101,10 @@ export function copyFiles({ root = process.cwd() } = {}) {
     writeBundledSkillsManifest(bundledSkillsTarget);
   }
 
-  // Copy example extensions into the bundle.
   if (packageName === 'cli') {
+    copyRunnerAssets(path.join(root, 'dist'));
+
+    // Copy example extensions into the bundle.
     const examplesSource = path.join(
       sourceDir,
       'commands',

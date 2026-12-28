@@ -283,7 +283,6 @@ export function resolveWorkerProgramArguments(options?: {
   env?: PersonalWorkerServiceEnv;
 }): string[] {
   const serviceEnv = options?.env ?? {};
-  const procEnv = serviceEnv.env ?? process.env;
   const homedir = serviceEnv.homedir ?? os.homedir();
   const configPath = resolveServiceConfigPath(options?.configPath, serviceEnv);
   const standardDefault = resolvePhysicalConfigPath(
@@ -291,6 +290,18 @@ export function resolveWorkerProgramArguments(options?: {
   );
   const configArgs =
     configPath !== standardDefault ? ['--config', configPath] : [];
+  return [
+    ...resolveWorkerLauncher(serviceEnv),
+    'worker',
+    'start',
+    ...configArgs,
+  ];
+}
+
+export function resolveWorkerLauncher(
+  serviceEnv: PersonalWorkerServiceEnv = {},
+): string[] {
+  const procEnv = serviceEnv.env ?? process.env;
 
   const compiledBun = serviceEnv.isCompiledBun ?? isCompiledBun();
   const rawCliEntry = (
@@ -338,13 +349,13 @@ export function resolveWorkerProgramArguments(options?: {
       !isUnusableScriptEntry(resolvedLauncher) &&
       !isUnusableScriptEntry(canonicalLauncher)
     ) {
-      return [resolvedLauncher, 'worker', 'start', ...configArgs];
+      return [resolvedLauncher];
     }
   }
 
   const execPath = path.resolve(serviceEnv.execPath ?? process.execPath);
   if (compiledBun) {
-    return [execPath, 'worker', 'start', ...configArgs];
+    return [execPath];
   }
   if (!rawCliEntry || BUNFS_RE.test(rawCliEntry)) {
     throw new Error(
@@ -353,8 +364,8 @@ export function resolveWorkerProgramArguments(options?: {
   }
   const resolvedEntry = resolveCanonicalMaybe(rawCliEntry);
   return resolvedEntry === resolveCanonicalMaybe(execPath)
-    ? [execPath, 'worker', 'start', ...configArgs]
-    : [execPath, resolvedEntry, 'worker', 'start', ...configArgs];
+    ? [execPath]
+    : [execPath, resolvedEntry];
 }
 
 export function getPersonalWorkerServiceTarget(

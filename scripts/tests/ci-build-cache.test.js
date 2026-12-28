@@ -190,6 +190,8 @@ describe('ci-build-cache', () => {
       'scripts/build.js',
       'scripts/build_package.js',
       'scripts/ci-build-cache.mjs',
+      'scripts/ci/ephemeral-runner/fleet.mjs',
+      'scripts/ci/ephemeral-runner/manager.mjs',
       'scripts/copy_bundle_assets.js',
       'scripts/copy_files.js',
       'scripts/esbuild-shims.js',
@@ -208,7 +210,7 @@ describe('ci-build-cache', () => {
     expect(changedBy('scripts/tests/build.test.js')).toEqual([]);
     expect(changedBy('scripts/publish-export-renderer-oss.js')).toEqual([]);
     expect(changedBy('scripts/verify-pr-guard.mjs')).toEqual([]);
-    expect(changedBy('scripts/ci/ephemeral-runner/manager.mjs')).toEqual([]);
+    expect(changedBy('scripts/ci/ephemeral-runner/README.md')).toEqual([]);
     expect(changedBy('docs/guide.md')).toEqual([]);
     expect(changedBy('.github/workflows/ci.yml')).toEqual([]);
     expect(changedBy('CONTRIBUTING.md')).toEqual([]);
