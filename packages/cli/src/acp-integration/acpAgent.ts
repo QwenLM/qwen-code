@@ -32,6 +32,7 @@ import {
 } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import {
   type ContentGeneratorConfig,
+  type AuthRefreshMode,
   APPROVAL_MODE_INFO,
   APPROVAL_MODES,
   AuthType,
@@ -379,8 +380,10 @@ import {
 import { recomputeMcpGating } from '../config/hot-reload.js';
 import { applyHooksReloadToConfigs } from './hooks-settings-reload.js';
 import {
+  applyStandbyDeferredInitOptions,
   createAcpHooksSettingsWatcherLifecycle,
   ensureStandbyBootstrapSkillManager,
+  type AcpHooksSettingsWatcherLifecycle,
   type AcpStandbyBootstrapOptions,
 } from './standby/bootstrap-watchers.js';
 import {
@@ -3406,7 +3409,6 @@ export async function runAcpAgent(
           void initializeTelemetry(config).then(() => {
             registerAcpEventLoopLagGauge(() => eventLoopMonitor.snapshot());
           });
-          hooksSettingsWatcher.onInitializeResponse();
         }
       },
     });
@@ -3432,6 +3434,7 @@ export async function runAcpAgent(
         bootstrapEmittedWarnings,
         options?.standbyOnlyLightweightBootstrap === true,
         standbyCache,
+        hooksSettingsWatcher,
       );
       return agentInstance;
     }, stream);
@@ -5906,6 +5909,7 @@ class QwenAgent implements Agent {
     bootstrapEmittedWarnings?: Set<string>,
     private readonly standbyOnlyLightweightBootstrap = false,
     private readonly workspaceSessionCache = new AcpWorkspaceSessionCache(),
+    private readonly standbyWatcherLifecycle?: AcpHooksSettingsWatcherLifecycle,
   ) {
     this.workspaceSettings = settings;
     if (bootstrapEmittedWarnings) {
@@ -6319,15 +6323,26 @@ class QwenAgent implements Agent {
     };
 
     if (method === AuthType.QWEN_OAUTH) {
+      // A failed reset would let the cached account satisfy the new login.
+      try {
+        await clearCachedCredentialFile({ throwOnError: true });
+      } catch {
+        throw RequestError.internalError(
+          undefined,
+          'Could not clear the previous Qwen OAuth login. Please try again.',
+        );
+      }
       qwenOAuth2Events.once(QwenOAuth2Event.AuthUri, authUriHandler);
+    } else {
+      await clearCachedCredentialFile();
     }
 
-    await clearCachedCredentialFile();
     try {
       await this.refreshAuthWithPersistedReasoning(
         this.config,
         this.settings,
         authType,
+        method === AuthType.QWEN_OAUTH ? 'qwen-oauth-login' : undefined,
       );
       this.settings.setValue(
         SettingScope.User,
@@ -8355,6 +8370,7 @@ class QwenAgent implements Agent {
       // already be on the wire or the daemon sees an idle Session for as long
       // as the next report takes.
       await this.activeWorkReporter?.flush();
+      this.standbyWatcherLifecycle?.onFirstTurnSettled();
     }
   }
 
@@ -18304,7 +18320,11 @@ class QwenAgent implements Agent {
             skipFileCheckpointing: true,
             lenientToolWarmup: true,
           }
-        : initializeOptions;
+        : applyStandbyDeferredInitOptions(
+            initializeOptions,
+            this.standbyOnlyLightweightBootstrap &&
+              !(this.standbyWatcherLifecycle?.hasFirstTurnSettled() ?? false),
+          );
     if (
       !sessionSandboxed &&
       !effectiveInitializeOptions.skipFileCheckpointing &&
@@ -18622,17 +18642,13 @@ class QwenAgent implements Agent {
     config: Config,
     settings: LoadedSettings,
     authType: AuthType,
-    isInitialAuth?: boolean,
+    authMode?: AuthRefreshMode,
     subscriptionFallbackModel?: string,
   ): Promise<void> {
     if (subscriptionFallbackModel === undefined) {
-      await config.refreshAuth(authType, isInitialAuth);
+      await config.refreshAuth(authType, authMode);
     } else {
-      await config.refreshAuth(
-        authType,
-        isInitialAuth,
-        subscriptionFallbackModel,
-      );
+      await config.refreshAuth(authType, authMode, subscriptionFallbackModel);
     }
     const selection = config.hasWorkspaceModelReasoningPreference?.()
       ? undefined
@@ -19277,7 +19293,6 @@ class QwenAgent implements Agent {
       // After `new Session` (which wires the spawner the tool needs) and before
       // the session is published: the permission check is async, and the tool
       // must be declared before the first prompt can be served.
-      await registerCreateSubSessionTool(config);
       if (
         this.isTrustedManagedParent() &&
         this.clientCapabilities?._meta?.[DESKTOP_PROJECT_CAPABILITY] === true &&
@@ -19288,7 +19303,17 @@ class QwenAgent implements Agent {
           config.getSessionSourceType?.() ?? '',
         )
       ) {
-        await registerDesktopProjectTool(config);
+        const subChanged = Boolean(
+          await registerCreateSubSessionTool(config, { deferSetTools: true }),
+        );
+        const desktopChanged = Boolean(
+          await registerDesktopProjectTool(config, { deferSetTools: true }),
+        );
+        if (subChanged || desktopChanged) {
+          await config.getLlmClient().setTools();
+        }
+      } else {
+        await registerCreateSubSessionTool(config);
       }
       options.signal?.throwIfAborted();
       await reconcileSessionSettingsBeforePublish({
@@ -19346,6 +19371,7 @@ class QwenAgent implements Agent {
       );
       this.assertHostedSessionIdAvailable(sessionId);
       this.sessions.set(sessionId, session);
+      this.standbyWatcherLifecycle?.armSessionIfSettled(config);
       session.bindWorkflowModeUpdates?.(
         () =>
           this.buildConfigOptions(config, session.getDefaultReasoningConfig()),

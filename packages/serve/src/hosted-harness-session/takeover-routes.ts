@@ -66,6 +66,10 @@ import {
   isExcludedHostedRecord,
   normalizeHostedTurnRecords,
 } from '../hosted-turn-history.js';
+import {
+  HostedLoopDetectedError,
+  type HostedLoopStop,
+} from '../hosted-turn-tool-call-cap.js';
 import type { HostedWorkspaceBrokerOptions } from '../hosted-workspace-broker.js';
 import {
   HOSTED_AGENT_CALL_NOT_ADMITTED_TEXT,
@@ -76,6 +80,7 @@ import {
   isRetryableWorkspaceAcquisition,
 } from '../hosted-workspace-tool-turn.js';
 import { extensionAgentsOf } from './configuration-routes.js';
+import { planHostedChannelReply } from './channel-replies.js';
 import { childAgentsOf, stopPublicChildSource } from './interaction-routes.js';
 import { noteSessionActivity } from './lifecycle-routes.js';
 import {
@@ -375,6 +380,7 @@ export function registerHostedTakeoverRoutes({
           let interactionStatus: 'ok' | 'error' | 'cancelled' = 'ok';
           let toolTurn: HostedWorkspaceToolTurn | undefined;
           let failureReason = 'error';
+          let loopStop: HostedLoopStop | undefined;
           const turnResultRecord = (
             state: 'cancelled' | 'error' | 'completed',
           ) =>
@@ -390,6 +396,7 @@ export function registerHostedTakeoverRoutes({
                       ? failureReason
                       : state,
                 endedAt: Date.now(),
+                ...(state === 'error' && loopStop ? { loopStop } : {}),
               },
             });
           try {
@@ -896,6 +903,9 @@ export function registerHostedTakeoverRoutes({
                   waitAtStepBoundary(session, promptId, abort.signal),
                 resumeFromToolResults: resumeParts,
                 initialRound: consumedHostedModelRounds(projected, promptId),
+                committedMessageSequence: (id) =>
+                  session.managed.authority.committedEvent(`message:${id}`)
+                    ?.sequence,
                 ...(session.extensionAgentMaxTurns !== undefined
                   ? { maxRounds: session.extensionAgentMaxTurns }
                   : {}),
@@ -931,6 +941,13 @@ export function registerHostedTakeoverRoutes({
                 failureReason = 'model_round_limit';
               if (state === 'error' && cause instanceof HostedModelApiError)
                 failureReason = cause.code;
+              if (
+                state === 'error' &&
+                cause instanceof HostedLoopDetectedError
+              ) {
+                failureReason = cause.code;
+                loopStop = cause.detail;
+              }
               if (state === 'error') {
                 const storeFailure = namedStoreFailure(cause);
                 if (storeFailure !== undefined) failureReason = storeFailure;
@@ -1120,6 +1137,7 @@ export function registerHostedTakeoverRoutes({
             // the prompt route's turn does (#13800).
             if (!session.blocked) releaseRecoveredRuntime(session);
             else await toolTurn?.releaseForRecoveryBlock();
+            await planHostedChannelReply(session, promptId);
             session.active = undefined;
             noteSessionActivity(session);
             void toolTurn?.close().catch((cause: unknown) => {
