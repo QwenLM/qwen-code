@@ -391,6 +391,34 @@ describe.skipIf(process.platform === 'win32')(
       });
     });
 
+    it('honors repository core.autocrlf when hashing clean CRLF worktrees', async () => {
+      const repo = path.join(temp, 'autocrlf-repo');
+      mkdirSync(repo);
+      const g = (...a: string[]) =>
+        execFileSync('git', a, { cwd: repo, encoding: 'utf8' }).trim();
+      g('init', '-q', '-b', 'main');
+      g('config', 'core.autocrlf', 'true');
+      writeFileSync(path.join(repo, 'tracked.txt'), 'line1\r\nline2\r\n');
+      g('add', 'tracked.txt');
+      g('-c', 'user.name=t', '-c', 'user.email=t@e', 'commit', '-qm', 'base');
+      const baseCommit = g('rev-parse', 'HEAD');
+      writeFileSync(path.join(repo, 'tracked.txt'), 'line1\r\nline2\r\n');
+      expect(g('status', '--porcelain')).toBe('');
+      const ctx = {
+        root: repo,
+        baseCommit,
+        scopeVersion: 'a'.repeat(64),
+        signal: new AbortController().signal,
+      };
+      const clean = await run(ctx, { operation: 'changes' });
+      expect(clean).toMatchObject({ data: { files: [] } });
+      writeFileSync(path.join(repo, 'tracked.txt'), 'line1\r\nline2 edit\r\n');
+      const edited = await run(ctx, { operation: 'changes' });
+      expect(edited).toMatchObject({
+        data: { files: [{ path: 'tracked.txt', status: 'M' }] },
+      });
+    });
+
     it('uses SHA-256 for clean, edited and deletion-only worktrees', async () => {
       const { workspace, wt, baseCommit, changes, patch } = setupWorktree(
         '--object-format=sha256',

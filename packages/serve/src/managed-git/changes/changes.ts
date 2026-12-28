@@ -625,6 +625,25 @@ async function inspect(
       if (!match) unavailable();
       config += `[diff "${match[1]}"]\n\tbinary = ${match[2]}\n`;
     }
+    const autocrlfRaw = (
+      await git(['config', '--no-includes', '--get', 'core.autocrlf'], {
+        allowOne: true,
+      })
+    )
+      .toString('utf8')
+      .trim()
+      .toLowerCase();
+    if (autocrlfRaw) {
+      const autocrlf =
+        autocrlfRaw === 'input'
+          ? 'input'
+          : ['true', '1', 'yes', 'on'].includes(autocrlfRaw)
+            ? 'true'
+            : ['false', '0', 'no', 'off'].includes(autocrlfRaw)
+              ? 'false'
+              : unavailable();
+      config += `[core]\n\tautocrlf = ${autocrlf}\n`;
+    }
     if (config) await writeFile(join(snapshotGitDir, 'config'), config);
 
     const netIndex = join(temp, `net-index-${captureSeq}`);
