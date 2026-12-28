@@ -827,12 +827,15 @@ export class HostedExtensionSession {
         side: 'harness',
       }),
     ]);
-    const committed = await this.commit({
-      ...this.content(record),
-      phase: 'prepared',
-      bundleRef,
-      stageAckRefs: [runtimeAck, harnessAck],
-    });
+    const committed = await this.commit(
+      {
+        ...this.content(record),
+        phase: 'prepared',
+        bundleRef,
+        stageAckRefs: [runtimeAck, harnessAck],
+      },
+      record.mode === 'apply' ? { batchWithNext: true } : undefined,
+    );
     return { record: committed, bundle, packages: validatedPackages };
   }
 
@@ -857,6 +860,7 @@ export class HostedExtensionSession {
       this.session.authority.sessionHeader.sessionKey,
       id,
     );
+    broker.beforeRequest = () => this.session.authority.sendHeldCommits();
     if (owner)
       broker.expectExtensionRuntime({
         runtimeBindingId: owner.runtime.bindingId,
@@ -902,7 +906,10 @@ export class HostedExtensionSession {
     return content;
   }
 
-  private async commit(content: ManagedConfigInstallContent) {
+  private async commit(
+    content: ManagedConfigInstallContent,
+    options?: { readonly batchWithNext?: boolean },
+  ) {
     const receipt = await this.session.authority.commitDomainRecord(
       {
         operation: `applyExtensions.${content.mode}.${content.phase}`,
@@ -918,6 +925,7 @@ export class HostedExtensionSession {
           : {}),
       },
       { class: 'trusted_entry' },
+      options?.batchWithNext ? { batchWithNext: true } : undefined,
     );
     const record = parseManagedConfigInstallRecord(
       await this.read(receipt.recordRef),

@@ -197,6 +197,12 @@ export class HostedMcpSession {
             previous,
           ),
       );
+    this.broker.beforeRequest ??= () =>
+      this.session.authority.sendHeldCommits();
+  }
+
+  private get canBatchCommits(): boolean {
+    return !this.options.lifecycleAuthority?.();
   }
 
   /**
@@ -703,7 +709,9 @@ export class HostedMcpSession {
         releaseState: 'active',
         run: this.run(configurationId, pin),
       };
-      await this.commitConfiguration(configuration);
+      await this.commitConfiguration(configuration, false, {
+        batchWithNext: this.canBatchCommits,
+      });
     }
     if (configuration.run.execution === 'intent') {
       signal?.throwIfAborted();
@@ -1658,12 +1666,17 @@ export class HostedMcpSession {
     );
   }
 
-  private commitConfiguration(record: McpConfiguration, renew = false) {
+  private commitConfiguration(
+    record: McpConfiguration,
+    renew = false,
+    options?: { readonly batchWithNext?: boolean },
+  ) {
     return this.commit(
       'mcp_configuration',
       record.configurationId,
       record,
       renew,
+      options,
     );
   }
   private commitOperation(record: McpOperation) {
@@ -1675,6 +1688,7 @@ export class HostedMcpSession {
     id: string,
     record: unknown,
     renew = false,
+    options?: { readonly batchWithNext?: boolean },
   ): Promise<void> {
     const previous = this.session.authority.extensionRecord(domain, id);
     if (!renew && previous && digest(previous.record) === digest(record))
@@ -1688,6 +1702,7 @@ export class HostedMcpSession {
       },
       { domain, record },
       { class: 'trusted_entry' },
+      options?.batchWithNext ? { batchWithNext: true } : undefined,
     );
   }
 
