@@ -151,22 +151,80 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     const first = makeSubSession({ id: 'f1', status: 'failed' });
     const second = makeSubSession({ id: 'f2', status: 'failed' });
     const rawTasks = [first, second];
+    const slotRef = createRef<HTMLDivElement>();
     function Stateful() {
       const [tasks, setTasks] = useState(rawTasks);
       return (
-        <ComposerTaskChips
-          tasks={rawTasks}
-          sessionKey="s"
-          includeAgents={false}
-          onSelectTask={vi.fn()}
-          subSessionFleet={{
-            subSessions: tasks,
-            onAcknowledge: (items) =>
-              setTasks((current) =>
-                current.filter((task) => !items.includes(task)),
-              ),
-          }}
-        />
+        <>
+          <div ref={slotRef} />
+          <ComposerTaskChips
+            tasks={rawTasks}
+            sessionKey="s"
+            includeAgents={false}
+            onSelectTask={vi.fn()}
+            listContainerRef={slotRef}
+            subSessionFleet={{
+              subSessions: tasks,
+              onAcknowledge: (items) =>
+                setTasks((current) =>
+                  current.filter((task) => !items.includes(task)),
+                ),
+            }}
+          />
+        </>
+      );
+    }
+    act(() =>
+      root!.render(
+        <I18nProvider language="en">
+          <Stateful />
+        </I18nProvider>,
+      ),
+    );
+    const chip = container.querySelector<HTMLButtonElement>(
+      'button[data-kind="session"]',
+    )!;
+    act(() => chip.click());
+    const list = container.querySelector('[data-testid="composer-task-list"]')!;
+    expect(slotRef.current!.contains(list)).toBe(true);
+    const acknowledge = Array.from(
+      list.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent === 'Acknowledge')!;
+    act(() => acknowledge.focus());
+    expect(document.activeElement).toBe(acknowledge);
+    act(() => acknowledge.click());
+    expect(container.textContent).not.toContain('Worker f1');
+    expect(document.activeElement).toBe(chip);
+    expect(
+      container.querySelector('[data-testid="composer-task-list"]'),
+    ).not.toBeNull();
+  });
+
+  it('returns focus to the composer when the last issue is acknowledged', () => {
+    const failed = makeSubSession({ id: 'f', status: 'failed' });
+    const rawTasks = [failed];
+    const inputRef = createRef<HTMLInputElement>();
+    const onReturnToInput = vi.fn(() => inputRef.current?.focus());
+    function Stateful() {
+      const [tasks, setTasks] = useState(rawTasks);
+      return (
+        <>
+          <input ref={inputRef} />
+          <ComposerTaskChips
+            tasks={rawTasks}
+            sessionKey="s"
+            includeAgents={false}
+            onSelectTask={vi.fn()}
+            onReturnToInput={onReturnToInput}
+            subSessionFleet={{
+              subSessions: tasks,
+              onAcknowledge: (items) =>
+                setTasks((current) =>
+                  current.filter((task) => !items.includes(task)),
+                ),
+            }}
+          />
+        </>
       );
     }
     act(() =>
@@ -184,13 +242,13 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
       container.querySelectorAll<HTMLButtonElement>('button'),
     ).find((button) => button.textContent === 'Acknowledge')!;
     act(() => acknowledge.focus());
-    expect(document.activeElement).toBe(acknowledge);
     act(() => acknowledge.click());
-    expect(container.textContent).not.toContain('Worker f1');
-    expect(document.activeElement).toBe(chip);
+    expect(onReturnToInput).toHaveBeenCalled();
+    expect(document.activeElement).toBe(inputRef.current);
     expect(
       container.querySelector('[data-testid="composer-task-list"]'),
-    ).not.toBeNull();
+    ).toBeNull();
+    expect(container.querySelector('button[data-kind="session"]')).toBeNull();
   });
 
   it('keeps the reconnecting row reachable after all other issues are acknowledged', () => {

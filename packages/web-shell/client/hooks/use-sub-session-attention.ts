@@ -13,8 +13,6 @@ import {
 } from 'react';
 import type { DaemonSessionSubSessionTaskStatus as Task } from '@qwen-code/sdk/daemon';
 
-const MAX_ACKNOWLEDGED_VERSIONS = 256;
-
 function version(task: Task) {
   return JSON.stringify([
     task.daemonLink,
@@ -22,15 +20,12 @@ function version(task: Task) {
     task.id,
     task.startTime,
     task.status,
-    task.lostContact === true,
     task.endTime,
   ]);
 }
 
 function merge(stored: Set<string>, local: Set<string>) {
-  const merged = new Set([...stored, ...local]);
-  if (merged.size <= MAX_ACKNOWLEDGED_VERSIONS) return merged;
-  return new Set([...merged].slice(-MAX_ACKNOWLEDGED_VERSIONS));
+  return new Set([...stored, ...local]);
 }
 
 function getRaw(key: string) {
@@ -116,8 +111,17 @@ export function useSubSessionAttention(
           added.add(version(item));
       }
       if (added.size === 0) return;
-      const next = merge(read(key), new Set([...versions, ...added]));
-      setSaved({ key, versions: next });
+      const local =
+        savedRef.current?.key === key ? savedRef.current.versions : undefined;
+      const next = merge(
+        read(key),
+        new Set([...versions, ...(local ?? []), ...added]),
+      );
+      const nextSaved = { key, versions: next };
+      // Track the merged set synchronously so batched acknowledgements keep
+      // earlier entries when persistence is unavailable.
+      savedRef.current = nextSaved;
+      setSaved(nextSaved);
       write(key, next);
     },
     [key, versions],

@@ -129,6 +129,11 @@ export function SubSessionFleetPanel({
       count: summary.waiting,
     },
     {
+      id: 'issues',
+      label: t('subSessionFleet.filter.issues'),
+      count: summary.failed + summary.interrupted + summary.unknown,
+    },
+    {
       id: 'failed',
       label: t('subSessionFleet.filter.failed'),
       count: summary.failed,
@@ -217,6 +222,14 @@ export function SubSessionFleetPanel({
               <span
                 className="h-full bg-[var(--warning-color)] transition-all"
                 style={{ width: `${(summary.waiting / totalSafe) * 100}%` }}
+              />
+            )}
+            {summary.interrupted + summary.unknown > 0 && (
+              <span
+                className="h-full bg-[var(--warning-color)] transition-all"
+                style={{
+                  width: `${((summary.interrupted + summary.unknown) / totalSafe) * 100}%`,
+                }}
               />
             )}
             {summary.failed > 0 && (

@@ -100,6 +100,40 @@ describe('SubSessionFleetPanel', () => {
     );
   });
 
+  it('groups interrupted and unknown rows under Issues and draws their progress segment', () => {
+    const interrupted = makeTask('i', {
+      status: 'interrupted',
+      endTime: 1200,
+    });
+    const unknown = makeTask('u', {
+      status: 'failed',
+      lostContact: true,
+      endTime: 1200,
+    });
+    const done = makeTask('d', { status: 'completed', endTime: 1200 });
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <SubSessionFleetPanel subSessions={[interrupted, unknown, done]} />
+        </I18nProvider>,
+      ),
+    );
+    const issuesChip = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sub-session-fleet-filter-issues"]',
+    )!;
+    expect(issuesChip.textContent).toContain('2');
+    act(() => issuesChip.click());
+    const list = container.querySelector('ul')!;
+    expect(list.textContent).toContain('Slice i');
+    expect(list.textContent).toContain('Slice u');
+    expect(list.textContent).not.toContain('Slice d');
+    const bar = container.querySelector('[role="progressbar"]')!;
+    const widths = Array.from(bar.children).map((segment) =>
+      Number.parseFloat((segment as HTMLElement).style.width),
+    );
+    expect(widths.some((width) => Math.abs(width - 200 / 3) < 0.1)).toBe(true);
+  });
+
   it('renders aggregate progress bar, status filters, branch/PR signals, and inline stop controls', () => {
     const onOpen = vi.fn();
     const onCancel = vi.fn();

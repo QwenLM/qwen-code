@@ -28,6 +28,7 @@ export type SubSessionFleetFilter =
   | 'all'
   | 'running'
   | 'waiting'
+  | 'issues'
   | 'failed'
   | 'completed';
 
@@ -201,5 +202,13 @@ export function filterSubSessionFleet(
   filter: SubSessionFleetFilter,
 ): SubSessionFleetEntry[] {
   if (filter === 'all') return [...entries];
+  if (filter === 'issues') {
+    return entries.filter(
+      (entry) =>
+        entry.bucket === 'failed' ||
+        entry.bucket === 'interrupted' ||
+        entry.bucket === 'unknown',
+    );
+  }
   return entries.filter((entry) => entry.bucket === filter);
 }

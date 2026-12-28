@@ -169,6 +169,30 @@ describe('useSubSessionAttention', () => {
     expect([...api.current!.acknowledged]).toEqual([first, second]);
   });
 
+  it('keeps an acknowledged attempt acknowledged when contact state changes', () => {
+    const failed = makeTask('f');
+    const unknown = { ...failed, lostContact: true };
+    const api: { current?: Attention } = {};
+    const render = (task: Task) =>
+      act(() =>
+        root!.render(
+          <Probe
+            tasks={[task]}
+            daemon="https://daemon-a"
+            parent="parent-1"
+            api={api}
+          />,
+        ),
+      );
+    render(unknown);
+    act(() => api.current!.acknowledge!([unknown]));
+    expect([...api.current!.acknowledged]).toEqual([unknown]);
+    render(failed);
+    expect([...api.current!.acknowledged]).toEqual([failed]);
+    render(unknown);
+    expect([...api.current!.acknowledged]).toEqual([unknown]);
+  });
+
   it('reconciles a concurrent write from another tab instead of losing local acknowledgements', () => {
     const first = makeTask('f1');
     const second = makeTask('f2');
@@ -192,7 +216,6 @@ describe('useSubSessionAttention', () => {
       second.id,
       second.startTime,
       second.status,
-      second.lostContact === true,
       second.endTime,
     ]);
     window.localStorage.setItem(key, JSON.stringify([secondVersion]));
@@ -206,12 +229,13 @@ describe('useSubSessionAttention', () => {
 
   it('keeps the current view usable when storage is unavailable', () => {
     const failed = makeTask('f');
+    const second = makeTask('g');
     const api: { current?: Attention } = {};
     const render = (parent: string) =>
       act(() =>
         root!.render(
           <Probe
-            tasks={[failed]}
+            tasks={[failed, second]}
             daemon="https://daemon-a"
             parent={parent}
             api={api}
@@ -225,8 +249,11 @@ describe('useSubSessionAttention', () => {
         throw new DOMException('quota', 'QuotaExceededError');
       });
     render('parent-write-fails');
-    act(() => api.current!.acknowledge!([failed]));
-    expect([...api.current!.acknowledged]).toEqual([failed]);
+    act(() => {
+      api.current!.acknowledge!([failed]);
+      api.current!.acknowledge!([second]);
+    });
+    expect([...api.current!.acknowledged]).toEqual([failed, second]);
     setItem.mockRestore();
 
     act(() => root!.render(null));
