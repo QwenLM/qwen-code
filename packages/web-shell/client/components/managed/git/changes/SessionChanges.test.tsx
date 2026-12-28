@@ -45,19 +45,33 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
-it('downloads only the displayed snapshot without rendering patch contents', async () => {
+it('downloads the displayed rename chain snapshot without rendering patch contents', async () => {
   vi.useFakeTimers();
   const createObjectURL = vi.fn(() => 'blob:patch');
   vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() });
   const click = vi
     .spyOn(HTMLAnchorElement.prototype, 'click')
     .mockImplementation(() => {});
-  call.mockResolvedValueOnce(result).mockResolvedValueOnce({
-    operation: 'patch',
-    data: { v: 1, patch: 'private bytes' },
-  });
+  call
+    .mockResolvedValueOnce({
+      operation: 'changes',
+      data: {
+        ...changes.data,
+        files: [
+          { status: 'R', oldPath: 'a', path: 'b' },
+          { status: 'R', oldPath: 'b', path: 'c' },
+          { status: 'A', path: 'a' },
+        ],
+      },
+    })
+    .mockResolvedValueOnce({
+      operation: 'patch',
+      data: { v: 1, patch: 'private bytes' },
+    });
   await render();
-  expect(host.textContent).toContain('before → after');
+  expect(
+    [...host.querySelectorAll('li code')].map((el) => el.textContent),
+  ).toEqual(['a → b', 'b → c', 'a']);
   expect(call.mock.calls[0][0]).toEqual({
     sessionId: 'one',
     operation: 'changes',
@@ -197,10 +211,11 @@ it('shows a generic error for malformed changes replies', async () => {
     },
     {
       ...changes.data,
-      files: [
-        { path: 'next', status: 'M' },
-        { path: 'renamed', oldPath: 'next', status: 'R' },
-      ],
+      files: [{ path: 'renamed', oldPath: '', status: 'R' }],
+    },
+    {
+      ...changes.data,
+      files: [{ path: 'renamed', oldPath: 1, status: 'R' }],
     },
   ];
   for (const [i, data] of badPayloads.entries()) {

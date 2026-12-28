@@ -25,23 +25,22 @@ const hexOid = /^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const hexSnapshot = /^[a-f0-9]{64}$/;
 
 function validFiles(files: Changes['files']) {
-  const paths = new Set<string>();
-  function unique(path: unknown) {
-    if (typeof path !== 'string' || !path || paths.has(path)) return false;
-    paths.add(path);
-    return true;
+  const destinations = new Set<string>();
+  function nonEmptyPath(path: unknown) {
+    return typeof path === 'string' && path.length > 0;
   }
   return (
     Array.isArray(files) &&
     files.every((file) => {
       if (!file || typeof file !== 'object' || Array.isArray(file))
         return false;
-      if (!unique(file.path)) return false;
+      if (!nonEmptyPath(file.path) || destinations.has(file.path)) return false;
+      destinations.add(file.path);
       if ('oldPath' in file)
         return (
           Object.keys(file).length === 3 &&
           (file.status === 'R' || file.status === 'binary') &&
-          unique(file.oldPath)
+          nonEmptyPath(file.oldPath)
         );
       return (
         Object.keys(file).length === 2 &&
