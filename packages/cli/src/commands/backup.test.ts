@@ -146,6 +146,7 @@ it('round trips only offline Managed H2 and separates restore modes', async () =
     fileCount: 4,
     excluded: ['context', 'memories', 'sessions'],
   });
+  vi.stubEnv('QWEN_RUNTIME_DIR', '');
   await fs.writeFile(
     path.join(home, 'settings.json'),
     JSON.stringify({

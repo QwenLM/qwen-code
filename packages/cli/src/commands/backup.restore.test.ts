@@ -171,27 +171,41 @@ it('reports single-pass counts for a successful non-atomic Managed restore', asy
   ).toEqual(await fs.readFile(path.join(source, 'database/managed.mv.db')));
 });
 
+it('rejects Managed targets with .git segments or semicolons before publishing', async () => {
+  const source = path.join(root, 'source');
+  await seedManaged(source);
+  const gitParent = path.join(root, 'gitseg');
+  await fs.mkdir(gitParent);
+  const cases: Array<[string, string]> = [
+    [path.join(gitParent, '.git'), '.git metadata directory'],
+    [path.join(root, 'bad;name'), 'cannot contain ";"'],
+  ];
+  for (const [dest, message] of cases) {
+    await expect(
+      restoreBackup(dest, {
+        managed: () => exportManagedBackupStream(source),
+      }),
+    ).rejects.toThrow(message);
+    expect((await fs.readdir(root)).sort()).toEqual(['gitseg', 'source']);
+    expect(await fs.readdir(gitParent)).toEqual([]);
+  }
+});
+
 it.runIf(process.platform !== 'win32')(
-  'rejects Managed targets with path-list separators, .git segments or semicolons before publishing',
+  'rejects Managed targets with path-list separators before publishing',
   async () => {
     const source = path.join(root, 'source');
     await seedManaged(source);
-    const cases: Array<[string, string]> = [
-      [path.join(root, 'restore-10:30'), 'cannot contain ":"'],
-      [path.join(root, 'gitseg', '.git'), '.git metadata directory'],
-      [path.join(root, 'bad;name'), 'cannot contain ";"'],
-    ];
-    for (const [dest, message] of cases) {
-      await expect(
-        restoreBackup(dest, {
-          managed: () => exportManagedBackupStream(source),
-        }),
-      ).rejects.toThrow(message);
-      expect(await fs.readdir(root)).toEqual(['source']);
-    }
+    const dest = path.join(root, 'restore-10:30');
+    await expect(
+      restoreBackup(dest, {
+        managed: () => exportManagedBackupStream(source),
+      }),
+    ).rejects.toThrow('cannot contain ":"');
+    expect(await fs.readdir(root)).toEqual(['source']);
     fallback();
     await expect(
-      restoreBackup(cases[0]![0], {
+      restoreBackup(dest, {
         managed: () => exportManagedBackupStream(source),
       }),
     ).rejects.toThrow('cannot contain ":"');
