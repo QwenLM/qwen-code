@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { join } from 'node:path';
 import {
   SessionRouter,
+  getWorkspaceScopeDirName,
   singleScopeRoutingKey,
   unwrapMessageRoutingKey,
   wrapMessageRoutingKey,
@@ -625,9 +626,10 @@ describe('purgeSingleScopeOrphans', () => {
     router: unknown,
     overrides: Record<string, unknown> = {},
     bridge: unknown = {},
+    name = 'test-bot',
   ): QQChannelInstance {
     return new QQChannel(
-      'test-bot',
+      name,
       {
         type: 'qq',
         token: '',
@@ -1067,17 +1069,37 @@ describe('purgeSingleScopeOrphans', () => {
     stderrSpy.mockRestore();
   });
 
-  it('still purges a target-less __single__ key', () => {
-    // The mirror of the collision guard: an entry with no target cannot be
-    // attributed to a sibling, so it stays purgeable.
-    const removeSessionId = vi.fn(() => true);
-    const router = {
-      getAll: () => [{ key: 'test-bot:__single__', sessionId: 'single-era-1' }],
-      removeSessionId,
-    };
-    callPurge(makeChannelWithRouter(router, { purgeLegacySessions: true }));
-    expect(removeSessionId).toHaveBeenCalledWith('single-era-1');
-  });
+  it.each(['thread', 'chat_thread'])(
+    'purges a target-less __single__ key and records the active %s scope',
+    (sessionScope) => {
+      // An entry with no target cannot be attributed to a sibling.
+      vi.mocked(writeFileSync).mockClear();
+      vi.mocked(existsSync).mockReturnValue(false);
+      const removeSessionId = vi.fn(() => true);
+      const router = {
+        getAll: () => [
+          { key: 'test-bot:__single__', sessionId: 'single-era-1' },
+        ],
+        removeSessionId,
+      };
+      callPurge(
+        makeChannelWithRouter(router, {
+          sessionScope,
+          purgeLegacySessions: true,
+        }),
+      );
+      expect(removeSessionId).toHaveBeenCalledWith('single-era-1');
+      const write = vi
+        .mocked(writeFileSync)
+        .mock.calls.find(([path]) =>
+          String(path).includes('test-bot-sessions-purged.json'),
+        );
+      expect(write).toBeDefined();
+      expect(JSON.parse(String(write?.[1]))).toMatchObject([
+        { sessionScope, routes: [{ sessionId: 'single-era-1' }] },
+      ]);
+    },
+  );
 
   it('writes the rescue copy of the doomed routes before deleting any of them', () => {
     vi.mocked(writeFileSync).mockClear();
@@ -2117,22 +2139,17 @@ describe('purgeSingleScopeOrphans', () => {
     expect(records[1].routes[0].sessionId).toBe('user-era-1');
   });
 
-  it('caps the rescue file at MAX_PURGE_RECORDS, dropping the oldest record', () => {
-    const cap = (QQChannel as unknown as { MAX_PURGE_RECORDS: number })
-      .MAX_PURGE_RECORDS;
-    // Seed exactly at the cap: the next purge appends one more, so the oldest
-    // record must roll off and the new record must survive as the last entry.
-    const prior = Array.from({ length: cap }, (_v, i) => ({
-      purgedAt: new Date(i).toISOString(),
-      sessionScope: 'thread',
-      routes: [{ kind: 'user', sessionId: `prior-${i}` }],
-    }));
-    const files = new Map<string, string>([
-      [
-        join('/tmp/test-qwen', 'channels', 'test-bot-sessions-purged.json'),
-        JSON.stringify(prior),
-      ],
-    ]);
+  it('keeps separate workspace histories in the same sanitized file', () => {
+    const name = 'qa:pilot';
+    const legacy = { channelName: name, routes: [{ sessionId: 'old' }] };
+    const ledgerPath = join(
+      '/tmp/test-qwen',
+      'channels',
+      'qa_pilot-sessions-purged.json',
+    );
+    const files = new Map([[ledgerPath, JSON.stringify([legacy])]]);
+    const readLedger = (): unknown[] =>
+      JSON.parse(files.get(ledgerPath) as string);
     vi.mocked(writeFileSync).mockImplementation(((
       path: unknown,
       data: unknown,
@@ -2151,30 +2168,40 @@ describe('purgeSingleScopeOrphans', () => {
       files.has(String(path)),
     );
 
-    const removeSessionId = vi.fn(() => true);
-    const router = {
-      getAll: () => [
-        {
-          key: 'test-bot:u1:c1',
-          sessionId: 'user-era-1',
-          target: { channelName: 'test-bot', senderId: 'u1', chatId: 'c1' },
-        },
-      ],
-      removeSessionId,
-    };
-    callPurge(makeChannelWithRouter(router, { purgeLegacySessions: true }));
+    function purge(cwd: string, sessionId: string) {
+      const router = {
+        getAll: () => [{ key: singleScopeRoutingKey(name), sessionId }],
+        removeSessionId: vi.fn(() => true),
+      };
+      callPurge(
+        makeChannelWithRouter(
+          router,
+          { cwd, purgeLegacySessions: true },
+          {},
+          name,
+        ),
+      );
+    }
 
-    const records = JSON.parse(
-      files.get(
-        join('/tmp/test-qwen', 'channels', 'test-bot-sessions-purged.json'),
-      ) as string,
-    ) as Array<{ routes: Array<{ sessionId: string }> }>;
-    expect(records).toHaveLength(cap);
-    expect(records[0].routes[0].sessionId).toBe('prior-1');
-    expect(records.at(-1)!.routes[0].sessionId).toBe('user-era-1');
-    expect(records.some((r) => r.routes[0].sessionId === 'prior-0')).toBe(
-      false,
-    );
+    purge('/a/app', 'a');
+    const first = readLedger()[1];
+    expect(first).toMatchObject({
+      channelName: name,
+      workspaceScope: getWorkspaceScopeDirName('/a/app'),
+      routes: [{ sessionId: 'a' }],
+    });
+    for (let i = 1; i <= 20; i++) purge('/b/app', `b-${i}`);
+    expect(readLedger()).toHaveLength(22);
+    expect(readLedger().slice(0, 2)).toEqual([legacy, first]);
+
+    purge('/b/app/', 'b-21');
+    expect(readLedger()).toMatchObject([
+      legacy,
+      first,
+      ...Array.from({ length: 20 }, (_, i) => ({
+        routes: [{ sessionId: `b-${i + 2}` }],
+      })),
+    ]);
   });
 });
 
