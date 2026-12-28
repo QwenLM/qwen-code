@@ -11,7 +11,15 @@ remains the reference for the pool's shared-HOME property.
 
 ## What changed
 
-`classify_pr`'s `pick_runner` derives `trusted_author` from `AUTHOR_ASSOCIATION`
+Outside `QwenLM/qwen-code`, `pick_runner` uses the runner's `GITHUB_REPOSITORY`
+to disable both ECS pools for every event. All three outputs stay on
+`ubuntu-latest`, even when a fork owner requests a self-hosted dispatch.
+The Windows job checks `github.repository` separately and uses `windows-2022`
+in forks for manual, scheduled and merge queue runs.
+A fork PR targeting the upstream repository runs in `QwenLM/qwen-code` and
+follows the rules below.
+
+Within `QwenLM/qwen-code`, `pick_runner` derives `trusted_author` from `AUTHOR_ASSOCIATION`
 (`OWNER`, `MEMBER`, or `COLLABORATOR` → `true`; all other values → `false`) and
 publishes three routings. Persistent-fleet assignments come from a single
 resolved `fleet_runner` ladder (`["self-hosted", "linux", "x64", "ecs-qwen"]`,
@@ -44,9 +52,7 @@ and adds the `github.repository == 'QwenLM/qwen-code'` conjunct on
 for unreviewed forks is acceptable, keeping them off the persistent pool by
 default is worth it, and a fork named `qwen-code` must not queue indefinitely
 against an unreachable upstream pool. This is throughput policy, not a fence —
-a fork can rewrite this `runs-on` away (residual-surface note below). Note that
-`pick_runner` itself does not yet carry a `github.repository == 'QwenLM/qwen-code'`
-guard (tracked separately in #17222; PR #17231 was closed unmerged). The
+a fork can rewrite this `runs-on` away (residual-surface note below). The
 association gate still bounds persistent-pool execution on `ubuntu_runner`
 (`integration_cli`, `web_shell_e2e_smoke`, and the verdict aggregators) and
 splits persistent-fleet vs. `ecs-qwen-ephemeral` routing on `pr_test_runner`
@@ -300,10 +306,7 @@ full-profile PR, a strictly larger surface than the vitest side lane.
   collaborator, so both outputs agree on that run); the fork divergence is
   proven by the routing battery, and its first live end-to-end witness is the
   next untrusted fork PR.
-- Follow-ups owned separately: repository-identity guarding inside `pick_runner`
-  itself (today `github.repository == 'QwenLM/qwen-code'` guards only
-  `classify_pr`'s `runs-on`; #17222 remains open after PR #17231 was closed
-  unmerged); disk-floor gate coverage of `/tmp` inodes; fleet metadata
+- Remaining work includes disk-floor gate coverage of `/tmp` inodes, fleet metadata
   hardening; the `test` lane's constant `qwen-ci-home` persistence; an
   isolation fleet if the accepted residual surface is ever revisited.
   Landed 2026-11-27: the warm shared pnpm store for both ungated lanes, via

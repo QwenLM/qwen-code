@@ -610,16 +610,23 @@ equality" proposal above, and the interim decision to keep actor columns at
   earlier trailing-space-distinction tests became trailing-space-rejection
   tests; case-distinction tests are preserved.
 
-### 2026-11-27 narrow collation correction
+### Workspace ID collation
 
-The direct-seeding registry contract retains distinct trailing-space identifiers
-at insertion by using `utf8mb4_0900_as_cs` (NO PAD) for `ma_workspace.workspace_id`.
-Case and accent sensitivity do not imply byte identity: this UCA collation folds
-some ignored-codepoint and Unicode-normalization differences, mixed joins retain
-the admission-side trailing-space policy, and recursive traversal uses explicit
-binary predicates. The matching MySQL fixture rejects an impermissible altered
-column size before construction rather than treating that refusal as a collation
-success.
+The frozen V1 definition uses `utf8mb4_0900_as_cs` for `ma_workspace.workspace_id`.
+`V2__workspace_id_table_collation.sql` makes this column inherit the table's
+`utf8mb4_bin` default. The unique key still distinguishes case and tenants.
+Within one tenant, direct inserts of `abc` and `abc ` now conflict. Keep
+rejecting trailing spaces at admission.
+
+Before upgrading, check for trailing spaces and resolve collisions under
+`(tenant_id, workspace_id)` using the target collation. Flyway upgrades
+versioned V1 catalogs. For an externally managed MySQL catalog without
+Flyway history, apply V2 before starting the new Server or Broker. Startup
+rejects a stale workspace column to prevent recording an incorrect baseline.
+
+Verify fresh installs and upgrades on MySQL 8.4, including retained IDs,
+case variants, cross-tenant reuse, and trailing-space conflicts. Also verify
+that a file-backed H2 V1 database upgrades with its session data intact.
 
 ### Actor columns
 

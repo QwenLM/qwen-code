@@ -7,10 +7,11 @@ Status: in progress, tracked in #19476. Done: the boundary check
 the split of the argument parser out of `packages/cli/src/config/config.ts`
 (#19477); the package with its first module (#19498); nine modules of
 `runtime/` (#19537); the settings layer's references to the terminal UI cut
-(#19774). In progress: block L, moving leaf modules in batches, and block T,
-whose package (#19822) holds fourteen modules of the settings layer, moved
-leaves first, with the layer's defaults and file bytes pinned by tests
-(#19932). The rest is proposed.
+(#19774); block T, which moved the whole settings layer into its own package
+(#19822), leaves first, with the layer's defaults and file bytes pinned by
+tests (#19932); block L, the modules that do not depend on the settings
+layer; block U, the modules built on it. In progress: block H. Block M, the
+move, is announced in #19476.
 
 ## Problem
 
@@ -67,7 +68,8 @@ files, and the rate of change.
 `scripts/check-serve-boundary.mjs` (`npm run check:serve-boundary`) collects the
 modules of the CLI package that serve names: static, type-only and dynamic
 imports, re-exports, `require()` and the `vi.mock` family, in source and test
-files. Serve is `packages/cli/src/serve` and, once it exists, `packages/serve`.
+files. Serve is `packages/serve` and, until block M moves the daemon out of the CLI,
+`packages/cli/src/serve`; the check fails when `packages/serve` is missing.
 A relative specifier counts when it resolves into `packages/cli` outside the
 serve directory of the importing file (from `packages/serve`, any file of
 `packages/cli`), and a bare specifier counts when it names the CLI package.
@@ -115,14 +117,19 @@ The CLI reads the package from source wherever it reads core from source: the
 path mappings of `packages/cli/tsconfig.json`, which esbuild also reads when it
 bundles; the aliases of `packages/cli/vitest.config.ts`; and the loader that
 `scripts/dev.js` writes, which `npm run dev:daemon` also goes through. Neither
-the CLI tests nor a dev run need a build of the package. Its own `tsconfig.json`
-copies the core and `acp-bridge` entries of `packages/cli/tsconfig.json`, so a
-core or bridge module resolves to the same file from either package and the
-bundle holds one copy of it; when those entries change, both files change
-together. `scripts/tests/core-subpath-exports-resolution.test.js` bundles the
-core subpaths from the package as it does from the CLI, and fails when one
-resolves to core's build output. The package's own tests read core and the
-bridge from source, so they need no build either.
+the CLI tests nor a dev run need a build of the package. The scripts tests alias
+it to its source as well: the CI lane for a Java-only change runs a scripts
+suite that loads serve modules and builds no package. Its own `tsconfig.json`
+copies the core, `acp-bridge` and SDK entries of `packages/cli/tsconfig.json`,
+so a core, bridge or SDK module resolves to the same file from either package
+and the bundle holds one copy of it; when those entries change, both files
+change together. `scripts/tests/core-subpath-exports-resolution.test.js`
+bundles the core subpaths from the package as it does from the CLI, and fails
+when one resolves to core's build output. The package's own tests read core,
+the bridge and the SDK from source. The ones that load the SDK's daemon
+modules or the HTML templates also need the builds of the SDK's protocol
+package and the web templates, as they did in the CLI; the others need no
+build either.
 
 `packages/settings` (`@qwen-code/settings`) holds the settings layer and is set
 up the same way: private, bundled into the CLI, no root entry, and read from
@@ -130,9 +137,15 @@ source through the same three places. A module keeps its path without a
 `support/` directory, `packages/cli/src/<path>` becoming
 `packages/settings/src/<path>`, because everything in the package belongs to
 the layer, and the relative imports between the layer's files stay valid while
-it moves piece by piece. The first module imports nothing; when the first one
-that imports core moves, the package's `tsconfig.json` copies the core entries
-as serve's does, and the checks of core subpaths cover it.
+it moves piece by piece. The modules moved first import nothing but Node's
+built-ins. Since the migration scheduler, the first that imports core, the
+package depends on core: its `tsconfig.json` copies the core entries as
+serve's does, its tests read core from source, and the checks of core
+subpaths cover it. Block U's modules import the layer, so serve depends on
+settings from the first of them on: serve's `tsconfig.json` copies the CLI's
+settings entry, its tests read the layer from source, and
+`scripts/tests/core-subpath-exports-resolution.test.js` checks that the layer
+bundles from its source, not its build output, from either package.
 
 `acp-integration` keeps importing moved modules through the re-exports at their
 old paths. Its lint rule from #8084 rejects every specifier with a `serve`
@@ -154,9 +167,12 @@ cut along that line:
 | C     | The argument parser leaves `config/config.ts`, so the module that exports `loadCliConfig` no longer imports yargs, the top-level option definitions or the command registry.                                                                                                                                                                       |       |
 | L     | `packages/serve` is created; a trial move of `runtime/` counts the mocks that stop applying; the boundary check starts rejecting a `vi.mock` of a re-export left behind by a move; edges where serve uses one or two symbols of a large module are narrowed; the 106 modules that do not depend on the settings layer move, leaves first.          |       |
 | T     | The settings layer becomes `@qwen-code/settings`, with its imports of core unchanged. Its references to i18n and to theme types are cut, or those modules move with it. The nine files that import each other move in one pull request. The schema defaults, and the bytes of an existing `settings.json` that is read and written, stay the same. |       |
-| U     | The 46 modules built on the settings layer move, leaves first. `serve/ssh-workspace-store` moves below `loadCliConfig`, and the three dynamic imports inside `loadCliConfig` that point into the CLI are injected; `loadCliConfig` moves last.                                                                                                     | C, T  |
+| U     | The 46 modules built on the settings layer move, leaves first. `serve/ssh-workspace-store` moves below `loadCliConfig`. Of the three CLI modules that `loadCliConfig` imports dynamically, the two external agent executors move to the serve package and the terminal image renderer is injected; `loadCliConfig` moves last.                     | C, T  |
 | H     | Role dispatch becomes one function exported by serve; version and brand and self-update come from the host; the 33 front-end files move to serve; a test host inside the serve package starts the daemon without importing `packages/cli`.                                                                                                         | U     |
 | M     | A script performs the move (`git mv`, import and mock paths, paths written elsewhere); it is rehearsed on a branch and run on main on the announced day. Documentation paths follow in a separate pull request.                                                                                                                                    | H     |
+
+Block M needs only the allowlist entries of block H; H's role dispatch,
+front-end and test host items can follow the move.
 
 ### Rules while the work is open
 
@@ -165,12 +181,42 @@ cut along that line:
   the re-export: an open pull request's edit to the module conflicts there
   instead of following the move, and its author carries the edit to the new
   path.
+- A module that only tests import outside serve, and that open pull requests
+  edit, leaves no re-export: the move points those tests at the new path, and
+  git carries the pull requests' edits along the rename. On 2026-12-17 eight
+  open pull requests edited `i18n/mustTranslateKeys.ts`, which moved this way.
 - A `vi.mock` names the module's real location. A mock of a re-export file does
   not reach code that imports the real module: that code runs the real
   implementation, and a test that mocked it only to keep side effects out still
   passes. The pull request that moves a module updates its mocks.
 - Function bodies move unchanged; a fix found on the way goes in a pull request
   of its own first.
+- A module that finds files from its own location moves unchanged only if the
+  paths it finds stay the same from the package in every launch mode. In the
+  bundle, `resolveBundleDir` gives `dist/` for code in `dist/` and
+  `dist/chunks/` alike; from source and from a compiled workspace it gives the
+  module's own directory, which the move changes. `config/mem0-settings.ts`
+  moves unchanged: from there it finds the Mem0 runtime through a marker at the
+  repository root, and its interpreter is `process.execPath` from both places.
+  A module that reads the nearest `package.json`, as `utils/package.ts` does,
+  would read the new package's manifest, so it does not move unchanged. The
+  modules that move take what they read there from the host instead: the host
+  interface supplies the version and the default container image, the CLI
+  installs its host at its entry points, and the bundle defines both values at
+  build time for serve's default host.
+  The managed npm update module stays in the CLI, because it is built on the
+  CLI's installation and npm runtime modules: the daemon takes the lease on its
+  running version and prunes old versions through the host's self-update
+  interface, and a host without self-update has no managed versions to hold or
+  prune.
+  The channel runtime loads extension channels through an extension manager
+  that the CLI builds with its own consent prompts and settings, so the host
+  supplies that too: it loads the CLI's extension support and returns the
+  function that builds the manager. A host that supplies none makes loading
+  extension channels fail instead of reporting that there are none.
+  `i18n/index.ts` finds its built-in locales beside itself and moves unchanged
+  with them: the package build copies them beside serve's compiled module, and
+  the bundle and the npm package take them from the new path.
 - No collecting entry point under `packages/serve/src/support`, so the static
   closure of the serve fast path does not grow.
 - Moved code and its tests import core from the module that defines a symbol,
@@ -205,6 +251,13 @@ cut along that line:
   arguments; the loader side is 33 declarations and 2,539 lines. All 11 open
   pull requests that change the file change the loader side, which stays in
   place; 4 of them also change the parser.
+- **Two of the CLI modules that `loadCliConfig` imports dynamically move, and
+  the third is injected.** The two executors of external subagents import only
+  core, the bridge and the ACP SDK, and every Config registers them, the
+  daemon's hosted workflow turns included: injecting them would have every
+  caller pass them, serve's among them. The terminal image renderer is
+  terminal UI code that only the interactive TUI reads, so the TUI passes it
+  in.
 - **The settings package keeps its imports of core.** Removing them is a design
   change of its own and does not block the move.
 - **A moved module leaves a re-export, and nothing else, at its old path.**
@@ -223,7 +276,7 @@ cut along that line:
 
 - **Conflicts with open pull requests.** 83 open pull requests touched serve on
   2026-12-08. Re-exports keep importers unchanged until the move; the move is
-  generated by a script on the day and announced seven days ahead.
+  generated by a script on the day and announced one day ahead.
 - **Mocks that silently stop applying.** 175 test files outside serve and 52
   inside it mock modules of serve's reach. The rule above and the trial move in
   block L measure and contain it.
@@ -243,9 +296,12 @@ cut along that line:
   mock of a module on the allowlist, none of them of the `runtime/` modules
   that move first; `utils/stdioHelpers.ts` (3) and `config/settings.ts` (2)
   belong to block T, whose plan has to allow for it. The fix is to mock the new
-  path. Block T leaves `utils/stdioHelpers.ts` in the CLI: the settings layer
-  writes through its own copies of the two writers it took from it, so the
-  module's mocks stay valid, and serve's imports of it are block L's.
+  path. Block T left `utils/stdioHelpers.ts` in the CLI, and block L moves it to
+  the serve package with every mock of it in one pull request; a branch cut
+  before that move that adds a mock of the old path fails the check once it
+  merges `main`, and the fix is the same. The settings layer writes through its
+  own copies of the two writers it took from it, and a test that reads those
+  writes mocks the package's module.
 
 ## Validation and acceptance
 
@@ -272,9 +328,6 @@ When the last block is done:
 
 ## Open questions
 
-- The date of the move, set in #19476 seven days ahead once the allowlist is
-  close to empty.
-- Owners of blocks U, H and M.
 - Which process hosts the Managed engine's ACP child when a host other than
   `packages/cli` runs the daemon. Today it is the CLI running the daemon,
   started with `--acp-execution-engine managed`; this work keeps that.

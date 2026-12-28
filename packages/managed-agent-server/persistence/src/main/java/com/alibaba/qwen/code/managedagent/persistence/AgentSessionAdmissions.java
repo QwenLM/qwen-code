@@ -9,7 +9,6 @@ import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationComma
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
@@ -39,14 +38,14 @@ final class AgentSessionAdmissions {
     private final AgentSessionCommands sessionCommands;
     private final AgentSessionPolicies sessionPolicies;
     private final AgentStoreRows storeRows;
-    private final JdbcManagedExtensionRecordStore configRecords;
+    private final ManagedExtensionRecordReader configRecords;
     private final ManagedSessionModelConfigs modelConfigs;
     private final JdbcTemplate jdbc;
     private final Clock clock;
     private final String approvalMode;
     private final JdbcManagedWorkspaceRegistry workspaces;
     private final String agentRevision;
-    private final List<WebShellModelOption> modelCatalog;
+    private final ManagedModelCatalogStore modelCatalog;
     private final JdbcManagedAgentDefinitionStore definitions;
     private final JdbcManagedSessionSkills creationSkills;
     private final JdbcSessionWorktreeStore sessionWorktrees;
@@ -64,13 +63,13 @@ final class AgentSessionAdmissions {
             AgentSessionCommands sessionCommands,
             AgentSessionPolicies sessionPolicies,
             AgentStoreRows storeRows,
-            JdbcManagedExtensionRecordStore configRecords,
+            ManagedExtensionRecordReader configRecords,
             JdbcTemplate jdbc,
             Clock clock,
             String approvalMode,
             JdbcManagedWorkspaceRegistry workspaces,
             String agentRevision,
-            List<WebShellModelOption> modelCatalog,
+            ManagedModelCatalogStore modelCatalog,
             JdbcManagedAgentDefinitionStore definitions,
             JdbcManagedSessionSkills creationSkills,
             JdbcSessionWorktreeStore sessionWorktrees,
@@ -104,13 +103,47 @@ final class AgentSessionAdmissions {
         this.managedExtensionExecutionEnabled = managedExtensionExecutionEnabled;
         this.workspaceMounts = workspaceMounts;
         this.createdRoots = createdRoots;
-        this.childSessionAdmissions = new ChildSessionAdmissions(jdbc, clock, storeRows, eventJournal, sessionCommands, configRecords, modelConfigs, creationSkills, definitions, extensionPackages, workspaceFilesEnabled);
+        this.childSessionAdmissions = new ChildSessionAdmissions(jdbc, clock,
+                storeRows, eventJournal, sessionCommands, configRecords,
+                modelConfigs, creationSkills, definitions, extensionPackages, workspaceFilesEnabled, workspaces);
+    }
+
+    ChildSessionAdmissions childSessionAdmissions() {
+        return childSessionAdmissions;
     }
 
     Admission insertSessionCommand(String tenantId, String actorId,
             String operation, String idempotencyKey, String requestDigest,
             String agentId, String requestedRevision, String title,
-            List<Map<String, Object>> input, String payloadDigest, SessionModelConfig modelConfig, String memoryStoreId) {
+            List<Map<String, Object>> input, String payloadDigest) {
+        return insertSessionCommand(tenantId, actorId, operation, idempotencyKey,
+                requestDigest, agentId, requestedRevision, title, input, payloadDigest, null);
+    }
+
+    Admission insertSessionCommand(String tenantId, String actorId,
+            String operation, String idempotencyKey, String requestDigest,
+            String agentId, String requestedRevision, String title,
+            List<Map<String, Object>> input, String payloadDigest, SessionModelConfig modelConfig) {
+        return insertSessionCommand(tenantId, actorId, operation, idempotencyKey,
+                requestDigest, agentId, requestedRevision, title, input, payloadDigest,
+                modelConfig, null);
+    }
+
+    Admission insertSessionCommand(String tenantId, String actorId,
+            String operation, String idempotencyKey, String requestDigest,
+            String agentId, String requestedRevision, String title,
+            List<Map<String, Object>> input, String payloadDigest,
+            SessionModelConfig modelConfig, String memoryStoreId) {
+        return insertSessionCommand(tenantId, actorId, operation, idempotencyKey, requestDigest, agentId,
+                requestedRevision, title, input, payloadDigest, modelConfig, memoryStoreId, true);
+    }
+
+    Admission insertSessionCommand(String tenantId, String actorId,
+            String operation, String idempotencyKey, String requestDigest,
+            String agentId, String requestedRevision, String title,
+            List<Map<String, Object>> input, String payloadDigest,
+            SessionModelConfig modelConfig, String memoryStoreId,
+            boolean askUserQuestionEnabled) {
         try {
             if (!requireCreationScope(tenantId, idempotencyKey, false)) {
                 var receipt = ManagedReceipts.commandShared(jdbc, tenantId, operation, idempotencyKey);
@@ -126,7 +159,7 @@ final class AgentSessionAdmissions {
                     false);
             Admission admission = insertSession(tenantId, operation, idempotencyKey,
                     requestDigest, agentId, title, input, payloadDigest,
-                    null, actorId, pin);
+                    null, actorId, pin, false, null, null, null, askUserQuestionEnabled);
             ManagedMemoryStore.bind(jdbc, tenantId, actorId, admission.sessionId(), memoryStoreId);
             if (modelConfig != null) {
                 modelConfigs.save(tenantId, admission.sessionId(), modelConfig);
@@ -204,14 +237,7 @@ final class AgentSessionAdmissions {
             return replayWorkspaceCommand(tenantId, actorId,
                     requestDigest, existing.getFirst(), false);
         }
-        if (modelConfig != null && modelId != null) {
-            throw new ManagedAgentException(400, "invalid_model_config", "Choose either a model ID or a complete configuration.");
-        }
-        if (modelId != null && (!"qwen-code".equals(agentId) || !workspaceFilesEnabled
-                || modelCatalog.stream().noneMatch(option -> option.modelId().equals(modelId)))) {
-            throw new ManagedAgentException(400, "unsupported_model",
-                    "The model is not published for this Agent.");
-        }
+        var selectedModel = modelCatalog.resolveInitialSelection(command, workspaceFilesEnabled);
         AgentSessionPolicies.AgentPin resolvedPin = sessionPolicies.resolveAgentPin(tenantId, agentId, requestedRevision, true);
         requireCreationScope(tenantId, idempotencyKey, true);
         ResolvedBinding workspace = workspaces.resolveForCreation(tenantId, actorId, selection);
@@ -232,8 +258,7 @@ final class AgentSessionAdmissions {
                     WorkspaceToolProfiles.CONFINED_SHELL, false, false, List.of());
         }
         if (planMode && (!planModeSupported || !approvalSelectionSupported
-                || pin.hooks() || pin.mcp() || !(WorkspaceToolProfiles.FILES.equals(pin.toolProfile())
-                || WorkspaceToolProfiles.isPublicShell(pin.toolProfile())))) {
+                || !SessionPlanMode.isPlanModeEligibleProfile(pin.toolProfile()))) {
             throw new ManagedAgentException(409, "unsupported_feature", "Plan mode is unavailable");
         }
         if (!input.isEmpty() && WorkspaceToolProfiles.isPublicShell(pin.toolProfile())
@@ -286,7 +311,8 @@ final class AgentSessionAdmissions {
         ResolvedBinding target = worktree == null ? workspace : worktree.target(workspace);
         Admission admission = insertSession(tenantId, "CREATE_SESSION", idempotencyKey,
                 requestDigest, agentId, title, input, payloadDigest,
-                target, actorId, pin, planMode, modelId, command.sessionId());
+                target, actorId, pin, planMode, selectedModel, command.reasoningEffort(), command.sessionId(),
+                command.askUserQuestionEnabled());
         ManagedMemoryStore.bind(jdbc, tenantId, actorId, admission.sessionId(), command.memoryStoreId());
         if (modelConfig != null) {
             modelConfigs.save(tenantId, admission.sessionId(), modelConfig);
@@ -294,13 +320,14 @@ final class AgentSessionAdmissions {
         if (worktree != null) {
             sessionWorktrees.admit(tenantId, actorId, admission.sessionId(), worktree, workspace);
         }
-        // D5′: SSH roots admit children under the same arms as local roots;
-        // the configuration and harness capability gates, not the Workspace
-        // transport, decide. Resident/CSI Workspaces stay excluded
-        // structurally, not by a resident gate: the provisioner capability
-        // arms admit only local-process/SSH, and isPublicShell refuses their
-        // files-only profile.
-        if (workspaceChildAgentsEnabled && publicChildrenSupported
+        boolean externalPackageChildren = external && publicChildrenSupported && pin.digest() != null
+                && WorkspaceToolProfiles.SHELL.equals(pin.toolProfile()) && command.extensionSelection() != null
+                && command.extensionSelection().hasAgents()
+                && worktree == null && !planMode && workspaces.externalPackageChildrenAllowed(workspace.binding());
+        if (externalPackageChildren) {
+            ManagedReceipts.pinExternalPackageChildAdmission(jdbc, tenantId, admission.sessionId());
+        }
+        if (externalPackageChildren || !external && workspaceChildAgentsEnabled && publicChildrenSupported
                 && (managedExtensionExecutionEnabled || "qwen-code".equals(agentId) && pin.digest() == null)
                 && WorkspaceToolProfiles.isPublicShell(pin.toolProfile())) {
             jdbc.update("UPDATE ma_session SET public_child_agents_version=1 WHERE tenant_id=? AND session_id=?",
@@ -353,7 +380,8 @@ final class AgentSessionAdmissions {
         }
         return insertSession(tenantId, "CREATE_SESSION", idempotencyKey, requestDigest,
                 "qwen-code", title, List.of(), null, workspace, actorId,
-                new AgentSessionPolicies.AgentPin(agentRevision, null, approvalMode, WorkspaceToolProfiles.INTERNAL_TEAM_LEAD, false, false, List.of()));
+                new AgentSessionPolicies.AgentPin(agentRevision, null, approvalMode, WorkspaceToolProfiles.INTERNAL_TEAM_LEAD, false, false, List.of()),
+                false, null, null, null, true);
     }
 
     Optional<Admission> findWorkspaceCreateReplay(String tenantId,
@@ -470,29 +498,12 @@ final class AgentSessionAdmissions {
         return false;
     }
 
-    Admission insertSession(String tenantId, String operation,
-            String idempotencyKey, String requestDigest, String agentId,
-            String title, List<Map<String, Object>> input,
-            String payloadDigest, ResolvedBinding resolved,
-            String actorId, AgentSessionPolicies.AgentPin pin) {
-        return insertSession(tenantId, operation, idempotencyKey, requestDigest, agentId, title,
-                input, payloadDigest, resolved, actorId, pin, false);
-    }
-
     Admission insertSession(String tenantId, String operation, String idempotencyKey,
             String requestDigest, String agentId, String title, List<Map<String, Object>> input,
             String payloadDigest, ResolvedBinding resolved, String actorId, AgentSessionPolicies.AgentPin pin,
-            boolean planMode) {
-        return insertSession(tenantId, operation, idempotencyKey, requestDigest, agentId, title,
-                input, payloadDigest, resolved, actorId, pin, planMode, null, null);
-    }
-
-    Admission insertSession(String tenantId, String operation, String idempotencyKey,
-            String requestDigest, String agentId, String title, List<Map<String, Object>> input,
-            String payloadDigest, ResolvedBinding resolved, String actorId, AgentSessionPolicies.AgentPin pin,
-            boolean planMode, String modelId, String requestedSessionId) {
-        ContextBinding workspace = resolved == null ? null
-                : resolved.binding();
+            boolean planMode, ManagedModelCatalogStore.ResolvedSelection selectedModel, String reasoningEffort,
+            String requestedSessionId, boolean askUserQuestionEnabled) {
+        ContextBinding workspace = resolved == null ? null : resolved.binding();
         long now = clock.millis();
         // The Hosted Harness keys Sessions by ID alone and refuses to place an ID that several tenants
         // use, so a requested ID that any tenant holds is refused here instead of admitted unplaceable.
@@ -502,24 +513,19 @@ final class AgentSessionAdmissions {
         }
         String sessionId = requestedSessionId != null ? requestedSessionId : UUID.randomUUID().toString();
         String turnId = input.isEmpty() ? null : AgentStoreRows.publicId("turn");
-        String promptId = input.isEmpty() ? null
-                : UUID.randomUUID().toString();
-        byte[] actorKey = actorId == null ? null
-                : ManagedWorkspaceRegistry.actorKey(tenantId, actorId);
-        jdbc.update("INSERT INTO ma_session (tenant_id,"
-                        + " session_id, agent_id, agent_revision,"
-                        + " agent_definition_digest, title,"
-                        + " status, gmt_create, gmt_modified, workspace_id,"
-                        + " workspace_generation, workspace_storage_id,"
-                        + " cwd_relative, context_config_ref,"
-                        + " context_revision, workspace_config_ref,"
-                        + " workspace_policy_ref, tool_profile,"
-                        + " creator_actor_key, owner_actor_key, owner_only, approval_mode,"
-                        + " is_plan_enabled, selected_approval_mode, approval_revision, model_id, model_revision) VALUES"
-                        + " (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?,"
-                        + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                tenantId, sessionId, agentId, pin.revision(), pin.digest(),
-                title, now, now,
+        String promptId = input.isEmpty() ? null : UUID.randomUUID().toString();
+        byte[] actorKey = actorId == null ? null : ManagedWorkspaceRegistry.actorKey(tenantId, actorId);
+        String modelId = selectedModel == null ? null : selectedModel.option().modelId();
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, agent_revision,"
+                        + " agent_definition_digest, title, status, gmt_create, gmt_modified, workspace_id,"
+                        + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref,"
+                        + " context_revision, workspace_config_ref, workspace_policy_ref, tool_profile,"
+                        + " creator_actor_key, owner_actor_key, owner_only, approval_mode, is_plan_enabled,"
+                        + " selected_approval_mode, approval_revision, model_id, model_revision, reasoning_effort,"
+                        + " is_ask_user_question_enabled, model_context_window, model_reasoning_efforts,"
+                        + " is_host_catalog_model) VALUES"
+                        + " (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                tenantId, sessionId, agentId, pin.revision(), pin.digest(), title, now, now,
                 workspace == null ? null : workspace.getWorkspaceId(),
                 workspace == null ? null : workspace.getWorkspaceGeneration(),
                 workspace == null ? null : workspace.getStorageId(),
@@ -531,7 +537,11 @@ final class AgentSessionAdmissions {
                 workspace == null ? null : pin.toolProfile(),
                 actorId, actorId, workspace == null && actorId != null,
                 workspace != null || pin.digest() != null ? pin.approvalMode() : "yolo",
-                planMode, planMode ? pin.approvalMode() : null, planMode ? 1 : 0, modelId, modelId == null ? 0 : 1);
+                planMode, planMode ? pin.approvalMode() : null, planMode ? 1 : 0, modelId, modelId == null ? 0 : 1,
+                reasoningEffort, askUserQuestionEnabled,
+                selectedModel == null ? null : selectedModel.option().contextWindowSize(),
+                selectedModel == null ? null : selectedModel.encodedReasoningEfforts(),
+                selectedModel != null && selectedModel.hostCatalog() ? 1 : 0);
         jdbc.update("INSERT INTO ma_event_stream"
                         + " (tenant_id, session_id, stream_kind, stream_id,"
                         + " covered_sequence, gmt_modified) VALUES"

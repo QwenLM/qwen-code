@@ -9,7 +9,6 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   checkAcpImportBoundary,
   checkEntryBootstrapIntact,
@@ -21,66 +20,20 @@ import {
   formatServeFastPathBundleOffenders,
   normalizeMetafilePath,
 } from '../check-serve-fast-path-bundle.js';
-
-const checkScriptPath = fileURLToPath(
-  new URL('../check-serve-fast-path-bundle.js', import.meta.url),
-);
-
-function makeMetafile(outputs) {
-  return {
-    outputs: {
-      // A healthy bundle compiles the entry module into the entry output.
-      'dist/cli.js': output({ inputs: ['packages/cli/src/cli.ts'] }),
-      'dist/chunks/fast-path.js': output({
-        inputs: ['packages/cli/src/serve/fast-path.ts'],
-      }),
-      'dist/chunks/fast-path-settings.js': output({
-        inputs: ['packages/cli/src/serve/fast-path-settings.ts'],
-      }),
-      'dist/chunks/run-qwen-serve.js': output({
-        inputs: ['packages/cli/src/serve/run-qwen-serve.ts'],
-      }),
-      'dist/chunks/acp-agent.js': output({
-        inputs: ['packages/cli/src/acp-integration/acpAgent.ts'],
-      }),
-      'dist/chunks/sdk-impl.js': output({
-        inputs: ['packages/core/src/telemetry/sdk-impl.ts'],
-      }),
-      ...outputs,
-    },
-  };
-}
-
-function output({ inputs = [], imports = [], bytes = 1 } = {}) {
-  return {
-    bytes,
-    inputs: Object.fromEntries(
-      inputs.map((input) => [input, { bytesInOutput: 1 }]),
-    ),
-    imports,
-  };
-}
-
-function writeMetafile(tempDir, metafile) {
-  mkdirSync(join(tempDir, 'dist'));
-  const metafilePath = join(tempDir, 'dist', 'esbuild.json');
-  writeFileSync(metafilePath, JSON.stringify(metafile));
-  return metafilePath;
-}
-
-function staticImport(path) {
-  return { path, kind: 'import-statement' };
-}
-
-function dynamicImport(path) {
-  return { path, kind: 'dynamic-import' };
-}
+import {
+  checkScriptPath,
+  dynamicImport,
+  makeMetafile,
+  output,
+  staticImport,
+  writeMetafile,
+} from './serve-fast-path-bundle-fixtures.js';
 
 describe('serve fast-path bundle check', () => {
   it('reports forbidden source files reached through static imports', () => {
     const metafile = makeMetafile({
       'dist/chunks/run-qwen-serve.js': output({
-        inputs: ['packages/cli/src/serve/run-qwen-serve.ts'],
+        inputs: ['packages/serve/src/run-qwen-serve.ts'],
         imports: [staticImport('dist/chunks/acp-runtime.js')],
       }),
       'dist/chunks/acp-runtime.js': output({
@@ -117,7 +70,7 @@ describe('serve fast-path bundle check', () => {
     const metafile = makeMetafile({
       'dist/chunks/run-qwen-serve.js': output({
         inputs: [
-          'packages/cli/src/serve/run-qwen-serve.ts',
+          'packages/serve/src/run-qwen-serve.ts',
           'packages/cli/src/utils/acp-startup-profiler.ts',
         ],
       }),
@@ -132,7 +85,7 @@ describe('serve fast-path bundle check', () => {
     const metafile = makeMetafile({
       'dist/chunks/run-qwen-serve.js': output({
         inputs: [
-          'packages/cli/src/serve/run-qwen-serve.ts',
+          'packages/serve/src/run-qwen-serve.ts',
           'packages/cli/src/llm.tsx',
           'packages/cli/src/acp-integration/acpAgent.ts',
         ],
@@ -150,7 +103,7 @@ describe('serve fast-path bundle check', () => {
   it('reports forbidden built package files reached through static imports', () => {
     const metafile = makeMetafile({
       'dist/chunks/run-qwen-serve.js': output({
-        inputs: ['packages/cli/dist/src/serve/run-qwen-serve.js'],
+        inputs: ['packages/serve/dist/run-qwen-serve.js'],
         imports: [staticImport('dist/chunks/acp-runtime.js')],
       }),
       'dist/chunks/acp-runtime.js': output({
@@ -169,7 +122,7 @@ describe('serve fast-path bundle check', () => {
   it('checks fast-path modules that run before runQwenServe listens', () => {
     const metafile = makeMetafile({
       'dist/chunks/fast-path.js': output({
-        inputs: ['packages/cli/src/serve/fast-path.ts'],
+        inputs: ['packages/serve/src/fast-path.ts'],
         imports: [staticImport('dist/chunks/core-runtime.js')],
       }),
       'dist/chunks/core-runtime.js': output({
@@ -189,14 +142,14 @@ describe('serve fast-path bundle check', () => {
   });
 
   it.each([
-    'packages/acp-bridge/src/session-control-plane.ts',
-    'packages/acp-bridge/dist/session-control-plane.js',
-    'packages/acp-bridge/src/channel-harness.ts',
-    'packages/acp-bridge/dist/channel-harness.js',
+    'packages/acp-bridge/src/session/session-control-plane.ts',
+    'packages/acp-bridge/dist/session/session-control-plane.js',
+    'packages/acp-bridge/src/channel/channel-harness.ts',
+    'packages/acp-bridge/dist/channel/channel-harness.js',
   ])('keeps extracted runtime %s out of the pre-listen closure', (input) => {
     const metafile = makeMetafile({
       'dist/chunks/run-qwen-serve.js': output({
-        inputs: ['packages/cli/src/serve/run-qwen-serve.ts'],
+        inputs: ['packages/serve/src/run-qwen-serve.ts'],
         imports: [staticImport('dist/chunks/acp-runtime.js')],
       }),
       'dist/chunks/acp-runtime.js': output({ inputs: [input] }),
@@ -213,7 +166,7 @@ describe('serve fast-path bundle check', () => {
   it('allows forbidden runtime files behind dynamic imports', () => {
     const metafile = makeMetafile({
       'dist/chunks/run-qwen-serve.js': output({
-        inputs: ['packages/cli/src/serve/run-qwen-serve.ts'],
+        inputs: ['packages/serve/src/run-qwen-serve.ts'],
         imports: [dynamicImport('dist/chunks/bridge.js')],
       }),
       'dist/chunks/bridge.js': output({
@@ -227,7 +180,7 @@ describe('serve fast-path bundle check', () => {
   it('ignores external imports in the static closure', () => {
     const metafile = makeMetafile({
       'dist/chunks/run-qwen-serve.js': output({
-        inputs: ['packages/cli/src/serve/run-qwen-serve.ts'],
+        inputs: ['packages/serve/src/run-qwen-serve.ts'],
         imports: [
           {
             path: 'dist/chunks/acp-runtime.js',
@@ -247,7 +200,7 @@ describe('serve fast-path bundle check', () => {
   it('reports vendor packages reached through the core runtime chunk', () => {
     const metafile = makeMetafile({
       'dist/chunks/run-qwen-serve.js': output({
-        inputs: ['packages/cli/src/serve/run-qwen-serve.ts'],
+        inputs: ['packages/serve/src/run-qwen-serve.ts'],
         imports: [staticImport('dist/chunks/core-runtime.js')],
       }),
       'dist/chunks/core-runtime.js': output({
@@ -280,7 +233,7 @@ describe('serve fast-path bundle check', () => {
   it('keeps leaf core imports from pulling the core barrel into serve', () => {
     const metafile = makeMetafile({
       'dist/chunks/run-qwen-serve.js': output({
-        inputs: ['packages/cli/src/serve/run-qwen-serve.ts'],
+        inputs: ['packages/serve/src/run-qwen-serve.ts'],
         imports: [staticImport('dist/chunks/no-follow-open.js')],
       }),
       'dist/chunks/no-follow-open.js': output({
@@ -294,7 +247,7 @@ describe('serve fast-path bundle check', () => {
   it('matches normalized source suffixes without accepting partial names', () => {
     const metafile = makeMetafile({
       'dist\\chunks\\run-qwen-serve.js': output({
-        inputs: ['..\\..\\packages\\cli\\src\\serve\\run-qwen-serve.ts'],
+        inputs: ['..\\..\\packages\\serve\\src\\run-qwen-serve.ts'],
         imports: [staticImport('dist\\chunks\\false-positive.js')],
       }),
       'dist\\chunks\\false-positive.js': output({
@@ -328,7 +281,7 @@ describe('serve fast-path bundle check', () => {
   it('reports each matched input for the same forbidden label and output', () => {
     const metafile = makeMetafile({
       'dist/chunks/run-qwen-serve.js': output({
-        inputs: ['packages/cli/src/serve/run-qwen-serve.ts'],
+        inputs: ['packages/serve/src/run-qwen-serve.ts'],
         imports: [staticImport('dist/chunks/acp-runtime.js')],
       }),
       'dist/chunks/acp-runtime.js': output({
@@ -360,7 +313,7 @@ describe('serve fast-path bundle check', () => {
         tempDir,
         makeMetafile({
           'dist/chunks/run-qwen-serve.js': output({
-            inputs: ['packages/cli/src/serve/run-qwen-serve.ts'],
+            inputs: ['packages/serve/src/run-qwen-serve.ts'],
             imports: [staticImport('dist/chunks/acp-runtime.js')],
           }),
           'dist/chunks/acp-runtime.js': output({
@@ -428,7 +381,7 @@ describe('serve fast-path bundle check', () => {
         tempDir,
         makeMetafile({
           'dist/chunks/run-qwen-serve.js': output({
-            inputs: ['packages/cli/src/serve/run-qwen-serve.ts'],
+            inputs: ['packages/serve/src/run-qwen-serve.ts'],
             imports: [staticImport('dist/chunks/acp-runtime.js')],
           }),
           'dist/chunks/acp-runtime.js': output({

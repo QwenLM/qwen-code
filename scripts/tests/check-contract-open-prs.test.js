@@ -114,7 +114,9 @@ function fakeGh(prs, { failPost = [], graphqlError } = {}) {
                 nodes: prs.slice(start, end).map((node) => ({
                   number: node.number,
                   headRefOid: node.headRefOid,
-                  changedFiles: node.changedFiles ?? node.files.length,
+                  changedFiles:
+                    node.changedFiles ??
+                    (node.files === null ? 0 : node.files.length),
                   commits: {
                     nodes: [
                       {
@@ -127,7 +129,7 @@ function fakeGh(prs, { failPost = [], graphqlError } = {}) {
                       },
                     ],
                   },
-                  files: filePage(node.files),
+                  files: node.files === null ? null : filePage(node.files),
                 })),
               },
             },
@@ -137,6 +139,14 @@ function fakeGh(prs, { failPost = [], graphqlError } = {}) {
       // GraphQL rejects a string where the query declares Int!.
       expect(f.number.typed).toBe(true);
       const target = prs.find((node) => node.number === Number(f.number.value));
+      if (
+        target.filesNullFrom !== undefined &&
+        Number(f.cursor.value) >= target.filesNullFrom
+      ) {
+        return JSON.stringify({
+          data: { repository: { pullRequest: { files: null } } },
+        });
+      }
       return JSON.stringify({
         data: {
           repository: {
@@ -154,6 +164,12 @@ function fakeGh(prs, { failPost = [], graphqlError } = {}) {
         `repos/QwenLM/qwen-code/contents/${target?.documentPath ?? CONTRACT_DOCUMENT}`,
       );
       if (!target?.doc) throw new Error('HTTP 404: Not Found');
+      if (args.includes('Accept: application/vnd.github.raw+json')) {
+        return target.doc;
+      }
+      if (Buffer.byteLength(target.doc) > 1024 * 1024) {
+        return JSON.stringify({ type: 'file', encoding: 'none', content: '' });
+      }
       return JSON.stringify({
         type: 'file',
         encoding: 'base64',
@@ -201,6 +217,18 @@ async function check(prs, options = {}) {
 }
 
 describe('check-contract-open-prs', () => {
+  it('reads the version when the contract exceeds the 1 MiB inline content limit', async () => {
+    const { byPr } = await check([
+      pr(10001, [touching()], {
+        doc: document('1.39.0', 'x'.repeat(1024 * 1024)),
+      }),
+    ]);
+    expect(byPr[10001]).toMatchObject({
+      state: 'success',
+      description: '1.39.0 is unique against main',
+    });
+  });
+
   it('fails a PR that declares the version main already carries', async () => {
     // The stall #13163 landed: document changed, info.version unmoved.
     const { posts, failed, lines } = await check([
@@ -389,6 +417,26 @@ describe('check-contract-open-prs', () => {
     expect(byPr[10002].state).toBe('failure');
   });
 
+  it('reports a PR whose files connection goes unreadable instead of crashing', async () => {
+    const { byPr, lines } = await check([
+      pr(10001, ['a.md'], { files: null }),
+      pr(10002, ['a.md', 'b.md', 'c.md'], {
+        changedFiles: 10253,
+        filesNullFrom: 2,
+      }),
+      pr(10003, [touching()], { doc: document('1.39.0', 'pr') }),
+    ]);
+    for (const number of [10001, 10002]) {
+      expect(byPr[number]).toMatchObject({
+        state: 'error',
+        description:
+          'Could not list every changed file, so not checked against main',
+      });
+    }
+    expect(byPr[10003].state).toBe('success');
+    expect(lines.join('\n')).not.toContain('Read 100 API pages');
+  });
+
   it('reports a PR whose head document cannot be read instead of guessing', async () => {
     const { byPr } = await check([pr(10001, [touching()], { doc: null })]);
     expect(byPr[10001]).toMatchObject({
@@ -529,8 +577,7 @@ if (args.includes('graphql')) {
   if (process.env.GH_POST_FAILS) { process.stderr.write('HTTP 422: No commit found'); process.exit(1); }
   process.stdout.write('{}');
 } else {
-  process.stdout.write(JSON.stringify({ type: 'file', encoding: 'base64',
-    content: Buffer.from('{"info":{"version":"1.38.0","title":"t"},"openapi":"3.1.0"}').toString('base64') }));
+  process.stdout.write('{"info":{"version":"1.38.0","title":"t"},"openapi":"3.1.0"}');
 }
 `;
     let head;
@@ -613,7 +660,7 @@ if (args.includes('graphql')) {
           args[1] ===
             `repos/QwenLM/qwen-code/contents/${CONTRACT_DOCUMENT}?ref=${HEAD}`,
       );
-      expect(contentRead).toBeDefined();
+      expect(contentRead).toContain('Accept: application/vnd.github.raw+json');
       const post = result.calls.find(
         (args) => args[0] === 'api' && args[2] === 'POST',
       );

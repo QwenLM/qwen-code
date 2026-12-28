@@ -65,7 +65,7 @@ export function HooksListStep({
       <Box marginBottom={1} flexDirection="column">
         <Text color={theme.text.secondary}>
           {t(
-            'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.',
+            'To add or modify hooks, edit settings.json directly or ask Qwen Code.',
           )}
         </Text>
         {hooksReloadable && (

@@ -23,7 +23,6 @@ import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
@@ -63,20 +62,22 @@ class ManagedArtifactApiIntegrationTest {
     JsonNode stderr;
     String itemId;
 
-    @BeforeEach
     void setup() {
-        var source = dataSource();
-        fixture = source == null ? ToolPublicationStoreTest.apiFixture() : ToolPublicationStoreTest.apiFixture(source);
-        configureApi();
+        setupApi(ToolPublicationStoreTest.apiFixture(dataSource()));
         var artifacts = fixture.results().listArtifacts("tenant-1", "session-1", null, null, null, 100).artifacts();
         stdout = artifacts.stream().filter(a -> "stdout".equals(a.streamId())).findFirst().orElseThrow().descriptor();
         stderr = artifacts.stream().filter(a -> "stderr".equals(a.streamId())).findFirst().orElseThrow().descriptor();
+    }
+
+    private void setupApi(ToolPublicationStoreTest.ApiFixture selected) {
+        fixture = selected;
+        configureApi();
         itemId = fixture.sessions().findMessagePage("tenant-1", "session-1", null, 100, false)
                 .items().getFirst().itemId();
     }
 
     protected javax.sql.DataSource dataSource() {
-        return null;
+        return ToolPublicationStoreTest.h2PublicationDataSource();
     }
 
     void configureApi() {
@@ -132,8 +133,8 @@ class ManagedArtifactApiIntegrationTest {
     void readsCommittedFileErrorsWithoutAnArtifactPublication() throws Exception {
         savedDetails("read_file", "error", "Path must be relative to the Workspace.",
                 JSON.createObjectNode().put("file_path", "/tmp/pr-14599.diff").put("offset", 10).put("limit", 100));
-        fixture.jdbc().update("DELETE FROM ma_artifact");
-        fixture.jdbc().update("DELETE FROM ma_output_capture");
+        assertThat(fixture.jdbc().queryForObject("SELECT COUNT(*) FROM ma_artifact", Long.class)).isZero();
+        assertThat(fixture.jdbc().queryForObject("SELECT COUNT(*) FROM ma_output_capture", Long.class)).isZero();
         mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.input.file_path").value("/tmp/pr-14599.diff"))
                 .andExpect(jsonPath("$.input.offset").doesNotExist())
@@ -151,7 +152,6 @@ class ManagedArtifactApiIntegrationTest {
         mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.input.command").value("printf sentinel"))
                 .andExpect(jsonPath("$.output").value(text));
-        fixture.jdbc().update("DELETE FROM ma_resource WHERE resource_id IN (?, ?)", "details-call", "details-result");
         savedDetails("run_shell_command", "output", "");
         mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.output").value(""));
@@ -178,7 +178,6 @@ class ManagedArtifactApiIntegrationTest {
             mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
                     .andExpect(jsonPath("$.output").value("short preview"))
                     .andExpect(jsonPath("$.truncated").value(true));
-            fixture.jdbc().update("DELETE FROM ma_resource WHERE resource_id IN (?, ?)", "details-call", "details-result");
         }
     }
 
@@ -275,7 +274,6 @@ class ManagedArtifactApiIntegrationTest {
     }
 
     private void assertShellDisplayFallback(String tool, JsonNode display, String callId) throws Exception {
-        fixture.jdbc().update("DELETE FROM ma_resource WHERE resource_id IN (?, ?)", "details-call", "details-result");
         savedDetails(tool, JSON.createObjectNode(), JSON.createObjectNode().put("output", "legacy text"), display, callId);
         mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.output").value("legacy text"))
@@ -323,12 +321,13 @@ class ManagedArtifactApiIntegrationTest {
                 JSON.createObjectNode().put("command", "x".repeat(5000)));
         mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.input").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.inputStatus").value("too_large"))
                 .andExpect(jsonPath("$.output").value("complete output"))
                 .andExpect(jsonPath("$.truncated").value(false));
     }
 
     @Test
-    void toolDetailsExcludeUnsupportedToolsAndPrivateArgumentFields() throws Exception {
+    void toolDetailsExcludePrivateShellArgumentsAndMismatchedNames() throws Exception {
         savedDetails("run_shell_command", "output", "saved output",
                 JSON.createObjectNode().put("command", "true").put("timeout", "not-a-number")
                         .put("captureRef", "private"));
@@ -348,6 +347,164 @@ class ManagedArtifactApiIntegrationTest {
         mvc.perform(asReader(toolDetails())).andExpect(status().isNotFound());
         fixture.jdbc().update("UPDATE ma_session SET status='DELETING'");
         mvc.perform(asReader(toolDetails())).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void readsRecordedMcpCallsThroughTheExistingDetailsRoute() throws Exception {
+        var input = JSON.createObjectNode().put("query", "open pull requests");
+        input.putObject("filter").put("limit", 3);
+        savedDetails("mcp_" + "0123456789abcdef".repeat(2), input,
+                JSON.createObjectNode().put("output", "[{\"number\":1}]").put("executionStatus", "success"));
+        mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.input.query").value("open pull requests"))
+                .andExpect(jsonPath("$.input.filter.limit").value(3))
+                .andExpect(jsonPath("$.inputStatus").value("available"))
+                .andExpect(jsonPath("$.output").value("[{\"number\":1}]"))
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.resultStatus").value("available"))
+                .andExpect(jsonPath("$.truncated").value(false))
+                .andExpect(jsonPath("$.mediaOmitted").value(false))
+                .andExpect(jsonPath("$.shellResult").doesNotExist())
+                .andExpect(response -> contract("getWebShellToolDetails", "WebShellToolDetails",
+                        response.getResponse().getContentAsString()));
+    }
+
+    @Test
+    void separatesTheRecordedErrorOfADeniedCall() throws Exception {
+        savedDetails("write_file", JSON.createObjectNode().put("file_path", "notes.md").put("content", "draft"),
+                JSON.createObjectNode().put("error", "Denied by the Session permission rules.")
+                        .put("executionStatus", "not_started"));
+        mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.input.file_path").value("notes.md"))
+                .andExpect(jsonPath("$.input.content").value("draft"))
+                .andExpect(jsonPath("$.error").value("Denied by the Session permission rules."))
+                .andExpect(jsonPath("$.output").value("Denied by the Session permission rules."))
+                .andExpect(jsonPath("$.resultStatus").value("available"));
+    }
+
+    @Test
+    void reportsOversizedInputOmittedOutputAndMediaWithoutPrivateResponseFields() throws Exception {
+        var response = JSON.createObjectNode().put("error", "Output exceeds the durable Session limit and was omitted.")
+                .put("executionStatus", "success").put("outputOmitted", true);
+        response.putObject("runtimeError").put("message", "private runtime detail");
+        response.putObject("manifestRef").put("resourceId", "private-manifest");
+        var media = JSON.createArrayNode();
+        media.addObject().putObject("inlineData").put("mimeType", "image/png").put("data", "iVBORw0KGgo=");
+        savedDetails("web_fetch", JSON.createObjectNode().put("url", "https://example.com/" + "界".repeat(1500)),
+                response, null, null, media);
+        String body = mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.input").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.inputStatus").value("too_large"))
+                .andExpect(jsonPath("$.error").value("Output exceeds the durable Session limit and was omitted."))
+                .andExpect(jsonPath("$.resultStatus").value("omitted"))
+                .andExpect(jsonPath("$.truncated").value(false))
+                .andExpect(jsonPath("$.mediaOmitted").value(true))
+                .andExpect(result -> contract("getWebShellToolDetails", "WebShellToolDetails",
+                        result.getResponse().getContentAsString()))
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(body).doesNotContain("private runtime detail", "private-manifest", "iVBORw0KGgo=");
+    }
+
+    @Test
+    void reportsUpstreamTruncationAndBoundsTheSeparateErrorPreview() throws Exception {
+        savedDetails("agent", JSON.createObjectNode().put("prompt", "summarize"),
+                JSON.createObjectNode().put("output", "folded child result").put("outputTruncated", true));
+        mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.output").value("folded child result"))
+                .andExpect(jsonPath("$.truncated").value(true));
+        savedDetails("glob", JSON.createObjectNode().put("pattern", "**/*.md"),
+                JSON.createObjectNode().put("error", "界".repeat(4000)));
+        String body = mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.truncated").value(true))
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(JSON.readTree(body).path("error").asText().getBytes(StandardCharsets.UTF_8).length)
+                .isLessThanOrEqualTo(8192).isGreaterThan(0);
+    }
+
+    @Test
+    void answersACallWithoutARecordedResultWithoutScanningOlderHistory() throws Exception {
+        savedDetails("run_shell_command", "output", "never committed");
+        long last = fixture.jdbc().queryForObject("SELECT MAX(journal_revision) FROM ma_session_journal_tx", Long.class);
+        byte[] full = fixture.jdbc().queryForObject("SELECT record_bytes FROM ma_session_journal_tx WHERE journal_revision = ?",
+                byte[].class, last);
+        byte[] call = new String(full, StandardCharsets.UTF_8).split("\n")[0].getBytes(StandardCharsets.UTF_8);
+        byte[] oversized = new byte[8 * 1024 * 1024 + 1];
+        fixture.jdbc().update("UPDATE ma_session_journal_tx SET record_bytes = ?, byte_length = ?, record_digest = ?"
+                        + " WHERE journal_revision = ?", call, call.length,
+                org.apache.commons.codec.digest.DigestUtils.sha256Hex(call), last);
+        assertThat(fixture.jdbc().update("UPDATE ma_session_journal_tx SET record_bytes = ?, byte_length = ?,"
+                        + " record_digest = ? WHERE journal_revision < ?", oversized, oversized.length,
+                org.apache.commons.codec.digest.DigestUtils.sha256Hex(oversized), last)).isPositive();
+        mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.input.command").value("printf sentinel"))
+                .andExpect(jsonPath("$.inputStatus").value("available"))
+                .andExpect(jsonPath("$.output").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.resultStatus").value("unavailable"))
+                .andExpect(jsonPath("$.truncated").value(false))
+                .andExpect(response -> contract("getWebShellToolDetails", "WebShellToolDetails",
+                        response.getResponse().getContentAsString()));
+    }
+
+    @Test
+    void readsACallAndItsResultFromSeparateTransactions() throws Exception {
+        savedDetails("glob", JSON.createObjectNode().put("pattern", "**/*.md"),
+                JSON.createObjectNode().put("output", "README.md"));
+        long last = fixture.jdbc().queryForObject("SELECT MAX(journal_revision) FROM ma_session_journal_tx", Long.class);
+        String[] lines = new String(fixture.jdbc().queryForObject("SELECT record_bytes FROM ma_session_journal_tx"
+                + " WHERE journal_revision = ?", byte[].class, last), StandardCharsets.UTF_8).split("\n");
+        journal(lines[0], "journal_revision < ?", last);
+        journal(lines[1], "journal_revision = ?", last);
+        mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.input.pattern").value("**/*.md"))
+                .andExpect(jsonPath("$.inputStatus").value("available"))
+                .andExpect(jsonPath("$.output").value("README.md"))
+                .andExpect(jsonPath("$.resultStatus").value("available"));
+        journal(lines[1], "journal_revision < ?", last);
+        mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.input").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.inputStatus").value("unavailable"))
+                .andExpect(jsonPath("$.output").value("README.md"))
+                .andExpect(jsonPath("$.resultStatus").value("available"))
+                .andExpect(response -> contract("getWebShellToolDetails", "WebShellToolDetails",
+                        response.getResponse().getContentAsString()));
+    }
+
+    @Test
+    void reportsUpstreamTruncationAndFileMediaOfAResultWithoutText() throws Exception {
+        var media = JSON.createArrayNode();
+        media.addObject().putObject("fileData").put("mimeType", "application/pdf").put("fileUri", "files/report.pdf");
+        savedDetails("read_file", JSON.createObjectNode().put("file_path", "report.pdf"),
+                JSON.createObjectNode().put("previewTruncated", true), null, null, media);
+        mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.output").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.truncated").value(true))
+                .andExpect(jsonPath("$.resultStatus").value("available"))
+                .andExpect(jsonPath("$.mediaOmitted").value(true))
+                .andExpect(response -> contract("getWebShellToolDetails", "WebShellToolDetails",
+                        response.getResponse().getContentAsString()));
+    }
+
+    @Test
+    void refusesAnItemRequestedThroughAnotherReadableSession() throws Exception {
+        savedDetails("read_file", "error", "private error");
+        fixture.jdbc().update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified,"
+                + " workspace_id, workspace_generation, workspace_storage_id, cwd_relative, context_config_ref,"
+                + " context_revision, workspace_config_ref, workspace_policy_ref)"
+                + " SELECT tenant_id, 'session-2', agent_id, gmt_create, gmt_modified, workspace_id,"
+                + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
+                + " workspace_config_ref, workspace_policy_ref FROM ma_session"
+                + " WHERE tenant_id = 'tenant-1' AND session_id = 'session-1'");
+        fixture.jdbc().update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id, gmt_modified)"
+                + " VALUES ('tenant-1', 'session-2', 'SESSION', '', 1)");
+        sessions.requireReadableSession("tenant-1", "reader", "session-2");
+        mvc.perform(asReader(post("/api/agent/web-shell/v1/tool-details/get").contentType(MediaType.APPLICATION_JSON)
+                        .content(JSON.createObjectNode().put("sessionId", "session-2").put("itemId", itemId).toString())))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("tool_details_not_found"));
+        mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.output").value("private error"));
     }
 
     @Test
@@ -404,9 +561,538 @@ class ManagedArtifactApiIntegrationTest {
                 .andExpect(jsonPath("$.output").value("saved file error"));
     }
 
+    @Test
+    void batchToolDetailsMatchesSingleReadsDeduplicatesAndIsolatesSessions() throws Exception {
+        setupApi(ToolPublicationStoreTest.toolDetailsFixture(dataSource()));
+        String prompt = fixture.jdbc().queryForObject(
+                "SELECT prompt_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
+                String.class, "tenant-1", "session-1");
+        String turnId = fixture.jdbc().queryForObject(
+                "SELECT turn_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
+                String.class, "tenant-1", "session-1");
+        String readItem = itemId;
+        String shellItem = "item-batch-shell";
+        String mcpItem = "item-batch-mcp";
+        String emptyItem = "item-batch-empty";
+        String otherSessionItem = "item-other-session";
+        updateToolMessage(readItem, "read_file", "call-read", 0);
+        insertToolMessage("session-1", turnId, shellItem, "run_shell_command", "call-shell", 0);
+        insertToolMessage("session-1", turnId, mcpItem, "mcp_" + "0123456789abcdef".repeat(2), "call-mcp", 0);
+        insertToolMessage("session-1", turnId, emptyItem, "run_shell_command", "call-empty", 0);
+
+        createSecondReadableSession("session-2", otherSessionItem);
+
+        var assistantRecord = JSON.createObjectNode().put("uuid", "batch-call").put("daemonPromptId", prompt);
+        var callParts = assistantRecord.putObject("message").putArray("parts");
+        callParts.addObject().putObject("functionCall").put("id", "call-read").put("name", "read_file")
+                .set("args", JSON.createObjectNode().put("file_path", "README.md").put("offset", 1));
+        callParts.addObject().putObject("functionCall").put("id", "call-shell").put("name", "run_shell_command")
+                .set("args", JSON.createObjectNode().put("command", "exit 7").put("secret", "hidden"));
+        callParts.addObject().putObject("functionCall").put("id", "call-mcp")
+                .put("name", "mcp_" + "0123456789abcdef".repeat(2))
+                .set("args", JSON.createObjectNode().put("query", "prs"));
+        callParts.addObject().putObject("functionCall").put("id", "call-empty").put("name", "run_shell_command")
+                .set("args", JSON.createObjectNode().put("command", "true"));
+
+        var readResp = JSON.createObjectNode().put("uuid", "batch-res-read").put("daemonPromptId", prompt);
+        readResp.putObject("message").putArray("parts").addObject().putObject("functionResponse")
+                .put("id", "call-read").put("name", "read_file")
+                .set("response", JSON.createObjectNode().put("output", "hello readme"));
+
+        var shellResp = JSON.createObjectNode().put("uuid", "batch-res-shell").put("daemonPromptId", prompt);
+        shellResp.putObject("message").putArray("parts").addObject().putObject("functionResponse")
+                .put("id", "call-shell").put("name", "run_shell_command")
+                .set("response", JSON.createObjectNode().put("output", "saved stdout").put("error", "command failed"));
+        shellResp.putObject("toolCallResult").put("callId", "call-shell").set("resultDisplay", savedShellDisplay());
+
+        var mcpResp = JSON.createObjectNode().put("uuid", "batch-res-mcp").put("daemonPromptId", prompt);
+        mcpResp.putObject("message").putArray("parts").addObject().putObject("functionResponse")
+                .put("id", "call-mcp").put("name", "mcp_" + "0123456789abcdef".repeat(2))
+                .set("response", JSON.createObjectNode().put("output", "界".repeat(4000)).put("outputTruncated", true));
+
+        var emptyResp = JSON.createObjectNode().put("uuid", "batch-res-empty").put("daemonPromptId", prompt);
+        emptyResp.putObject("message").putArray("parts").addObject().putObject("functionResponse")
+                .put("id", "call-empty").put("name", "run_shell_command")
+                .set("response", JSON.createObjectNode().put("output", ""));
+
+        // Trailing record matching session-2's prompt/call ensures removing the metadata session_id filter turns red.
+        var foreignSentinel = JSON.createObjectNode().put("uuid", "batch-other-sentinel")
+                .put("daemonPromptId", "prompt-other");
+        foreignSentinel.putObject("message").putArray("parts").addObject().putObject("functionCall")
+                .put("id", "call-other").put("name", "read_file")
+                .set("args", JSON.createObjectNode().put("file_path", "secret.txt"));
+
+        String records = String.join("\n",
+                detailsEvent("assistant", assistantRecord),
+                detailsEvent("tool_result", readResp),
+                detailsEvent("tool_result", shellResp),
+                detailsEvent("tool_result", mcpResp),
+                detailsEvent("tool_result", emptyResp),
+                detailsEvent("assistant", foreignSentinel));
+        byte[] bytes = records.getBytes(StandardCharsets.UTF_8);
+        long last = fixture.jdbc().queryForObject("SELECT MAX(journal_revision) FROM ma_session_journal_tx", Long.class);
+        fixture.jdbc().update("UPDATE ma_session_journal_tx SET record_bytes = ?, byte_length = ?, record_digest = ?"
+                        + " WHERE journal_revision = ?", bytes, bytes.length,
+                org.apache.commons.codec.digest.DigestUtils.sha256Hex(bytes), last);
+
+        var resourceSpy = org.mockito.Mockito.spy(new JdbcManagedExtensionRecordStore(fixture.jdbc()));
+        var batchService = new ManagedToolDetailsService(sessions,
+                new JdbcManagedToolDetailsStore(fixture.jdbc(), resourceSpy, JSON));
+        var batchMvc = MockMvcBuilders.standaloneSetup(new ManagedToolDetailsController(batchService))
+                .setCustomArgumentResolvers(new TenantContextArgumentResolver())
+                .setControllerAdvice(new ApiExceptionHandler())
+                .setMessageConverters(new MappingJackson2HttpMessageConverter(JSON))
+                .addFilters(new RequestIdFilter(), new TenantContextFilter(JSON)).build();
+
+        String batchBody = batchMvc.perform(asReader(toolDetailsBatch("session-1",
+                        readItem, shellItem, mcpItem, emptyItem, readItem, "item-unknown", otherSessionItem)))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "private, no-store"))
+                .andExpect(response -> contract("batchGetWebShellToolDetails",
+                        "WebShellToolDetailsBatchResponse", response.getResponse().getContentAsString()))
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+
+        // One backward scan reads the shared assistant message and each result message once.
+        org.mockito.Mockito.verify(resourceSpy, org.mockito.Mockito.times(5))
+                .readCommittedResource(org.mockito.ArgumentMatchers.eq("tenant-1"),
+                        org.mockito.ArgumentMatchers.eq("session-1"), org.mockito.ArgumentMatchers.any());
+
+        JsonNode items = JSON.readTree(batchBody).path("items");
+        assertThat(items.size()).isEqualTo(6);
+        for (String authorized : new String[] {readItem, shellItem, mcpItem, emptyItem}) {
+            String singleBody = mvc.perform(asReader(post("/api/agent/web-shell/v1/tool-details/get")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(JSON.createObjectNode().put("sessionId", "session-1")
+                                    .put("itemId", authorized).toString())))
+                    .andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+            assertThat(items.path(authorized).path("status").asText()).isEqualTo("available");
+            assertThat(items.path(authorized).path("details")).isEqualTo(JSON.readTree(singleBody));
+        }
+        assertThat(items.path(shellItem).path("details").path("error").asText()).isEqualTo("command failed");
+        assertThat(items.path(shellItem).path("details").path("shellResult").path("outcome").asText()).isEqualTo("failed");
+        assertThat(items.path(mcpItem).path("details").path("truncated").asBoolean()).isTrue();
+        assertThat(items.path(emptyItem).path("details").path("output").asText()).isEmpty();
+        assertThat(items.path(emptyItem).path("details").path("resultStatus").asText()).isEqualTo("available");
+        assertThat(items.path("item-unknown").path("status").asText()).isEqualTo("unavailable");
+        assertThat(items.path("item-unknown").has("details")).isFalse();
+        assertThat(items.path(otherSessionItem).path("status").asText()).isEqualTo("unavailable");
+        assertThat(items.path(otherSessionItem).has("details")).isFalse();
+
+        // Authorization: missing actor, wrong tenant, no grant, revoked grant, DELETING Session.
+        mvc.perform(toolDetailsBatch("session-1", readItem).header(TenantContextFilter.HEADER, "tenant-1"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(asActor(toolDetailsBatch("session-1", readItem), "other-tenant", "reader"))
+                .andExpect(status().isNotFound());
+        mvc.perform(asActor(toolDetailsBatch("session-1", readItem), "tenant-1", "no-grant"))
+                .andExpect(status().isNotFound());
+        fixture.jdbc().update("DELETE FROM ma_workspace_access WHERE actor_id = ?",
+                "reader".getBytes(StandardCharsets.UTF_8));
+        mvc.perform(asReader(toolDetailsBatch("session-1", readItem)))
+                .andExpect(status().isNotFound());
+        mvc.perform(asActor(toolDetailsBatch("session-1", readItem), "tenant-1", "metadata-reader"))
+                .andExpect(status().isOk());
+        fixture.jdbc().update("UPDATE ma_session SET status = 'DELETING' WHERE session_id = 'session-1'");
+        mvc.perform(asActor(toolDetailsBatch("session-1", readItem), "tenant-1", "metadata-reader"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void batchToolDetailsEnforcesValidationHistoryLimitsResponseCapAndIntegrity() throws Exception {
+        setupApi(ToolPublicationStoreTest.toolDetailsFixture(dataSource()));
+        String prompt = fixture.jdbc().queryForObject(
+                "SELECT prompt_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
+                String.class, "tenant-1", "session-1");
+        String turnId = fixture.jdbc().queryForObject(
+                "SELECT turn_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
+                String.class, "tenant-1", "session-1");
+
+        // Validation: empty list, >20 items (even duplicates), blank ID, unknown field.
+        mvc.perform(asReader(post("/api/agent/web-shell/v1/tool-details/batch-get")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sessionId\":\"session-1\",\"itemIds\":[]}")))
+                .andExpect(status().isBadRequest());
+        var tooMany = JSON.createArrayNode();
+        for (int index = 0; index < 21; index++) {
+            tooMany.add(itemId);
+        }
+        var tooManyBody = JSON.createObjectNode().put("sessionId", "session-1");
+        tooManyBody.set("itemIds", tooMany);
+        mvc.perform(asReader(post("/api/agent/web-shell/v1/tool-details/batch-get")
+                        .contentType(MediaType.APPLICATION_JSON).content(tooManyBody.toString())))
+                .andExpect(status().isBadRequest());
+        mvc.perform(asReader(toolDetailsBatch("session-1", "   ")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(asReader(post("/api/agent/web-shell/v1/tool-details/batch-get")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sessionId\":\"session-1\",\"itemIds\":[\"" + itemId + "\"],\"extra\":true}")))
+                .andExpect(status().isBadRequest());
+
+        // History limit hit mid-scan keeps already-settled newer item and marks older item limit_exceeded.
+        long first = fixture.jdbc().queryForObject("SELECT MIN(journal_revision) FROM ma_session_journal_tx", Long.class);
+        long last = fixture.jdbc().queryForObject("SELECT MAX(journal_revision) FROM ma_session_journal_tx", Long.class);
+        fixture.jdbc().update("UPDATE ma_session_journal_tx SET first_sequence = 1, last_sequence = 1"
+                + " WHERE journal_revision = ?", first);
+        fixture.jdbc().update("UPDATE ma_session_journal_tx SET first_sequence = 2, last_sequence = 2"
+                + " WHERE journal_revision = ?", last);
+        long firstSeq = 1L;
+        long lastSeq = 2L;
+        String newerItem = itemId;
+        String olderItem = "item-older-limit";
+        updateToolMessage(newerItem, "read_file", "call-new", lastSeq);
+        insertToolMessage("session-1", turnId, olderItem, "read_file", "call-old", firstSeq);
+
+        var newCall = JSON.createObjectNode().put("uuid", "new-call").put("daemonPromptId", prompt);
+        newCall.putObject("message").putArray("parts").addObject().putObject("functionCall")
+                .put("id", "call-new").put("name", "read_file")
+                .set("args", JSON.createObjectNode().put("file_path", "new.txt"));
+        var newRes = JSON.createObjectNode().put("uuid", "new-res").put("daemonPromptId", prompt);
+        newRes.putObject("message").putArray("parts").addObject().putObject("functionResponse")
+                .put("id", "call-new").put("name", "read_file")
+                .set("response", JSON.createObjectNode().put("output", "fresh content"));
+        String newerLines = detailsEvent("assistant", newCall) + "\n" + detailsEvent("tool_result", newRes);
+        byte[] newerBytes = newerLines.getBytes(StandardCharsets.UTF_8);
+        fixture.jdbc().update("UPDATE ma_session_journal_tx SET record_bytes = ?, byte_length = ?, record_digest = ?"
+                        + " WHERE journal_revision = ?", newerBytes, newerBytes.length,
+                org.apache.commons.codec.digest.DigestUtils.sha256Hex(newerBytes), last);
+        byte[] oversized = new byte[8 * 1024 * 1024 + 1];
+        fixture.jdbc().update("UPDATE ma_session_journal_tx SET record_bytes = ?, byte_length = ?, record_digest = ?"
+                        + " WHERE journal_revision < ?", oversized, oversized.length,
+                org.apache.commons.codec.digest.DigestUtils.sha256Hex(oversized), last);
+
+        mvc.perform(asReader(toolDetailsBatch("session-1", newerItem, olderItem)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items['" + newerItem + "'].status").value("available"))
+                .andExpect(jsonPath("$.items['" + newerItem + "'].details.output").value("fresh content"))
+                .andExpect(jsonPath("$.items['" + olderItem + "'].status").value("limit_exceeded"))
+                .andExpect(jsonPath("$.items['" + olderItem + "'].details").doesNotExist())
+                .andExpect(response -> contract("batchGetWebShellToolDetails",
+                        "WebShellToolDetailsBatchResponse", response.getResponse().getContentAsString()));
+
+        // An oversized newer row blocks only newer targets without discarding older targets below it.
+        var oldCall = JSON.createObjectNode().put("uuid", "old-call").put("daemonPromptId", prompt);
+        oldCall.putObject("message").putArray("parts").addObject().putObject("functionCall")
+                .put("id", "call-old").put("name", "read_file")
+                .set("args", JSON.createObjectNode().put("file_path", "old.txt"));
+        var oldRes = JSON.createObjectNode().put("uuid", "old-res").put("daemonPromptId", prompt);
+        oldRes.putObject("message").putArray("parts").addObject().putObject("functionResponse")
+                .put("id", "call-old").put("name", "read_file")
+                .set("response", JSON.createObjectNode().put("output", "older content"));
+        byte[] olderBytes = (detailsEvent("assistant", oldCall) + "\n" + detailsEvent("tool_result", oldRes))
+                .getBytes(StandardCharsets.UTF_8);
+        fixture.jdbc().update("UPDATE ma_session_journal_tx SET record_bytes = ?, byte_length = ?, record_digest = ?"
+                        + " WHERE journal_revision = ?", olderBytes, olderBytes.length,
+                org.apache.commons.codec.digest.DigestUtils.sha256Hex(olderBytes), first);
+        fixture.jdbc().update("UPDATE ma_session_journal_tx SET record_bytes = ?, byte_length = ?, record_digest = ?"
+                        + " WHERE journal_revision = ?", oversized, oversized.length,
+                org.apache.commons.codec.digest.DigestUtils.sha256Hex(oversized), last);
+        mvc.perform(asReader(toolDetailsBatch("session-1", newerItem, olderItem)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items['" + newerItem + "'].status").value("limit_exceeded"))
+                .andExpect(jsonPath("$.items['" + newerItem + "'].details").doesNotExist())
+                .andExpect(jsonPath("$.items['" + olderItem + "'].status").value("available"))
+                .andExpect(jsonPath("$.items['" + olderItem + "'].details.output").value("older content"));
+
+        // Response size cap (1 MiB): 20 heavily JSON-escaped items fit partially and degrade tail to limit_exceeded.
+        var escapedLines = new java.util.ArrayList<String>();
+        String[] twentyIds = new String[20];
+        String controlPayload = "\u0001".repeat(8192);
+        var callMsg = JSON.createObjectNode().put("uuid", "cap-calls").put("daemonPromptId", prompt);
+        var capCallParts = callMsg.putObject("message").putArray("parts");
+        for (int index = 0; index < 20; index++) {
+            String id = index == 0 ? newerItem : "item-cap-" + index;
+            twentyIds[index] = id;
+            String callId = "cap-call-" + index;
+            if (index == 0) {
+                updateToolMessage(id, "run_shell_command", callId, lastSeq);
+            } else {
+                insertToolMessage("session-1", turnId, id, "run_shell_command", callId, lastSeq);
+            }
+            capCallParts.addObject().putObject("functionCall").put("id", callId).put("name", "run_shell_command")
+                    .set("args", JSON.createObjectNode().put("command", "echo " + index));
+            var resMsg = JSON.createObjectNode().put("uuid", "cap-res-" + index).put("daemonPromptId", prompt);
+            resMsg.putObject("message").putArray("parts").addObject().putObject("functionResponse")
+                    .put("id", callId).put("name", "run_shell_command")
+                    .set("response", JSON.createObjectNode().put("output", controlPayload).put("error", controlPayload));
+            escapedLines.add(detailsEvent("tool_result", resMsg));
+        }
+        escapedLines.add(0, detailsEvent("assistant", callMsg));
+        byte[] capTx = String.join("\n", escapedLines).getBytes(StandardCharsets.UTF_8);
+        fixture.jdbc().update("UPDATE ma_session_journal_tx SET record_bytes = ?, byte_length = ?, record_digest = ?"
+                        + " WHERE journal_revision = ?", capTx, capTx.length,
+                org.apache.commons.codec.digest.DigestUtils.sha256Hex(capTx), last);
+
+        String capBody = mvc.perform(asReader(toolDetailsBatch("session-1", twentyIds)))
+                .andExpect(status().isOk())
+                .andExpect(response -> contract("batchGetWebShellToolDetails",
+                        "WebShellToolDetailsBatchResponse", response.getResponse().getContentAsString()))
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(capBody.getBytes(StandardCharsets.UTF_8).length).isLessThanOrEqualTo(1024 * 1024);
+        JsonNode capItems = JSON.readTree(capBody).path("items");
+        assertThat(capItems.size()).isEqualTo(20);
+        assertThat(capItems.path(twentyIds[0]).path("status").asText()).isEqualTo("available");
+        assertThat(capItems.path(twentyIds[19]).path("status").asText()).isEqualTo("limit_exceeded");
+        int availableCount = 0;
+        int limitCount = 0;
+        boolean sawLimit = false;
+        for (String id : twentyIds) {
+            String status = capItems.path(id).path("status").asText();
+            if ("available".equals(status)) {
+                assertThat(sawLimit).isFalse();
+                availableCount++;
+            } else if ("limit_exceeded".equals(status)) {
+                sawLimit = true;
+                limitCount++;
+            }
+        }
+        assertThat(availableCount).isGreaterThan(0);
+        assertThat(limitCount).isGreaterThan(0);
+        assertThat(availableCount + limitCount).isEqualTo(20);
+
+        // Corrupt committed resource fails closed with 409.
+        fixture.jdbc().update("UPDATE ma_resource SET inline_bytes = ? WHERE resource_id = ?",
+                "corrupt".getBytes(StandardCharsets.UTF_8), "cap-calls");
+        mvc.perform(asReader(toolDetailsBatch("session-1", newerItem)))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void batchToolDetailsEnforcesMidTxReadLimitCumulativeBudgetPageCapAndMidReadRevocation() throws Exception {
+        setupApi(ToolPublicationStoreTest.toolDetailsFixture(dataSource()));
+        String prompt = fixture.jdbc().queryForObject(
+                "SELECT prompt_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
+                String.class, "tenant-1", "session-1");
+        String turnId = fixture.jdbc().queryForObject(
+                "SELECT turn_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
+                String.class, "tenant-1", "session-1");
+        long last = fixture.jdbc().queryForObject(
+                "SELECT MAX(journal_revision) FROM ma_session_journal_tx", Long.class);
+        long first = fixture.jdbc().queryForObject(
+                "SELECT MIN(journal_revision) FROM ma_session_journal_tx", Long.class);
+
+        // 1. Same-transaction readLimitHit keeps already-completed item A available and degrades item B.
+        String itemA = itemId;
+        String itemB = "item-mid-tx-limit";
+        updateToolMessage(itemA, "read_file", "call-a", 0);
+        insertToolMessage("session-1", turnId, itemB, "read_file", "call-b", 0);
+        var callA = JSON.createObjectNode().put("uuid", "mid-call-a").put("daemonPromptId", prompt);
+        callA.putObject("message").putArray("parts").addObject().putObject("functionCall")
+                .put("id", "call-a").put("name", "read_file")
+                .set("args", JSON.createObjectNode().put("file_path", "a.txt"));
+        var resA = JSON.createObjectNode().put("uuid", "mid-res-a").put("daemonPromptId", prompt);
+        resA.putObject("message").putArray("parts").addObject().putObject("functionResponse")
+                .put("id", "call-a").put("name", "read_file")
+                .set("response", JSON.createObjectNode().put("output", "completed before limit"));
+        var overBudgetEvent = JSON.createObjectNode();
+        var ms = overBudgetEvent.putObject("managedSession").put("kind", "message.committed");
+        ms.putObject("sessionKey").put("tenantId", "tenant-1")
+                .put("workspaceId", "workspace-1").put("sessionId", "session-1");
+        var overPayload = ms.putObject("payload").put("role", "assistant").put("messageId", "mid-call-b");
+        overPayload.putObject("contentRef").put("kind", "managed-message")
+                .put("resourceId", "missing-huge").put("byteLength", 16 * 1024 * 1024 + 1);
+        String callAEvent = detailsEvent("assistant", callA);
+        String resAEvent = detailsEvent("tool_result", resA);
+        byte[] midTx = String.join("\n", callAEvent, resAEvent, overBudgetEvent.toString())
+                .getBytes(StandardCharsets.UTF_8);
+        fixture.jdbc().update("UPDATE ma_session_journal_tx SET record_bytes = ?, byte_length = ?, record_digest = ?"
+                        + " WHERE journal_revision = ?", midTx, midTx.length,
+                org.apache.commons.codec.digest.DigestUtils.sha256Hex(midTx), last);
+
+        mvc.perform(asReader(toolDetailsBatch("session-1", itemA, itemB)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items['" + itemA + "'].status").value("available"))
+                .andExpect(jsonPath("$.items['" + itemA + "'].details.output").value("completed before limit"))
+                .andExpect(jsonPath("$.items['" + itemB + "'].status").value("limit_exceeded"))
+                .andExpect(jsonPath("$.items['" + itemB + "'].details").doesNotExist());
+
+        // 2. Post-read authorize rejects mid-read grant revocation for both single and batch routes.
+        var realStore = new JdbcManagedToolDetailsStore(fixture.jdbc(),
+                new JdbcManagedExtensionRecordStore(fixture.jdbc()), JSON);
+        var revokingStore = new com.alibaba.qwen.code.managedagent.repository.ManagedToolDetailsStore() {
+            @Override
+            public com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellToolDetails read(
+                    String tenant, String workspace, String session, String id) {
+                var result = realStore.read(tenant, workspace, session, id);
+                fixture.jdbc().update("DELETE FROM ma_workspace_access WHERE actor_id = ?",
+                        "reader".getBytes(StandardCharsets.UTF_8));
+                return result;
+            }
+
+            @Override
+            public com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellToolDetailsBatchResponse readBatch(
+                    String tenant, String workspace, String session, java.util.List<String> ids) {
+                var result = realStore.readBatch(tenant, workspace, session, ids);
+                fixture.jdbc().update("DELETE FROM ma_workspace_access WHERE actor_id = ?",
+                        "reader".getBytes(StandardCharsets.UTF_8));
+                return result;
+            }
+        };
+        var revokingMvc = MockMvcBuilders.standaloneSetup(
+                        new ManagedToolDetailsController(new ManagedToolDetailsService(sessions, revokingStore)))
+                .setCustomArgumentResolvers(new TenantContextArgumentResolver())
+                .setControllerAdvice(new ApiExceptionHandler())
+                .setMessageConverters(new MappingJackson2HttpMessageConverter(JSON))
+                .addFilters(new RequestIdFilter(), new TenantContextFilter(JSON)).build();
+        revokingMvc.perform(asReader(toolDetailsBatch("session-1", itemA)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.items").doesNotExist());
+        fixture.jdbc().update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                        + " VALUES ('tenant-1', 'workspace-1', 'reader', 'READER')");
+        revokingMvc.perform(asReader(toolDetails()))
+                .andExpect(status().isNotFound());
+        fixture.jdbc().update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                        + " VALUES ('tenant-1', 'workspace-1', 'reader', 'READER')");
+
+        // 3. Cumulative 16 MiB read budget across valid <= 8 MiB rows keeps settled newer item available.
+        fixture.jdbc().update("DELETE FROM ma_public_event WHERE tenant_id = 'tenant-1'"
+                + " AND session_id = 'session-1' AND item_id = ?", itemA);
+        long midRev = last + 1;
+        long topRev = last + 2;
+        byte[] padSixMiB = ("{\"managedSession\":{\"kind\":\"noop\",\"pad\":\""
+                + "x".repeat(6 * 1024 * 1024) + "\"}}").getBytes(StandardCharsets.UTF_8);
+        String padDigest = org.apache.commons.codec.digest.DigestUtils.sha256Hex(padSixMiB);
+        byte[] topWithItemA = (callAEvent + "\n" + resAEvent + "\n"
+                + "{\"managedSession\":{\"kind\":\"noop\",\"pad\":\""
+                + "y".repeat(6 * 1024 * 1024) + "\"}}").getBytes(StandardCharsets.UTF_8);
+        fixture.jdbc().update("DELETE FROM ma_session_journal_tx WHERE journal_revision > ?", first);
+        fixture.jdbc().update("UPDATE ma_session_journal_tx SET record_bytes = ?, byte_length = ?, record_digest = ?"
+                        + " WHERE journal_revision = ?", padSixMiB, padSixMiB.length, padDigest, first);
+        insertJournalTx(first, midRev, padSixMiB, padDigest);
+        insertJournalTx(first, topRev, topWithItemA,
+                org.apache.commons.codec.digest.DigestUtils.sha256Hex(topWithItemA));
+
+        mvc.perform(asReader(toolDetailsBatch("session-1", itemA, itemB)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items['" + itemA + "'].status").value("available"))
+                .andExpect(jsonPath("$.items['" + itemA + "'].details.output").value("completed before limit"))
+                .andExpect(jsonPath("$.items['" + itemB + "'].status").value("limit_exceeded"))
+                .andExpect(jsonPath("$.items['" + itemB + "'].details").doesNotExist());
+
+        // 4. 512-page scan cap keeps an already-answered partial item available while degrading an unresolved item.
+        fixture.jdbc().update("DELETE FROM ma_session_journal_tx WHERE journal_revision > ?", first);
+        byte[] noopRow = "{\"managedSession\":{\"kind\":\"noop\"}}".getBytes(StandardCharsets.UTF_8);
+        String noopDigest = org.apache.commons.codec.digest.DigestUtils.sha256Hex(noopRow);
+        fixture.jdbc().update("UPDATE ma_session_journal_tx SET record_bytes = ?, byte_length = ?, record_digest = ?"
+                        + " WHERE journal_revision = ?", noopRow, noopRow.length, noopDigest, first);
+        var fillerRows = new java.util.ArrayList<Object[]>(512);
+        for (int index = 1; index <= 512; index++) {
+            long rev = first + index;
+            byte[] cmdRef = ("cmd-page-" + rev).getBytes(StandardCharsets.UTF_8);
+            fillerRows.add(new Object[] {
+                    rev, cmdRef, "tx-page-" + rev, "cmd-page-" + rev, noopRow, noopRow.length, noopDigest, first
+            });
+        }
+        fixture.jdbc().batchUpdate("INSERT INTO ma_session_journal_tx (tenant_id, workspace_id, session_id,"
+                        + " journal_revision, command_ref, transaction_id, operation, command_id, content_digest,"
+                        + " first_sequence, last_sequence, event_count, writer_generation, writer_id,"
+                        + " writer_token_hash, activation_epoch, record_encoding, record_bytes, byte_length,"
+                        + " record_digest, gmt_create)"
+                        + " SELECT tenant_id, workspace_id, session_id, ?, ?, ?, operation, ?, content_digest,"
+                        + " 0, 0, event_count, writer_generation, writer_id, writer_token_hash, activation_epoch,"
+                        + " record_encoding, ?, ?, ?, gmt_create"
+                        + " FROM ma_session_journal_tx WHERE journal_revision = ?",
+                fillerRows);
+        byte[] answerOnly = resAEvent.getBytes(StandardCharsets.UTF_8);
+        insertJournalTx(first, first + 513, answerOnly,
+                org.apache.commons.codec.digest.DigestUtils.sha256Hex(answerOnly));
+
+        mvc.perform(asReader(toolDetailsBatch("session-1", itemA, itemB)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items['" + itemA + "'].status").value("available"))
+                .andExpect(jsonPath("$.items['" + itemA + "'].details.inputStatus").value("unavailable"))
+                .andExpect(jsonPath("$.items['" + itemA + "'].details.resultStatus").value("available"))
+                .andExpect(jsonPath("$.items['" + itemA + "'].details.output").value("completed before limit"))
+                .andExpect(jsonPath("$.items['" + itemB + "'].status").value("limit_exceeded"))
+                .andExpect(jsonPath("$.items['" + itemB + "'].details").doesNotExist());
+
+        // Exactly 512 total transactions (history completely walked) reports unavailable matching /get.
+        fixture.jdbc().update("DELETE FROM ma_session_journal_tx WHERE journal_revision <= ?", first + 1);
+        mvc.perform(asReader(toolDetailsBatch("session-1", itemA, itemB)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items['" + itemA + "'].status").value("available"))
+                .andExpect(jsonPath("$.items['" + itemB + "'].status").value("unavailable"))
+                .andExpect(jsonPath("$.items['" + itemB + "'].details").doesNotExist());
+    }
+
+    private void insertJournalTx(long templateRevision, long revision, byte[] bytes, String digest) {
+        byte[] cmdRef = ("cmd-batch-" + revision).getBytes(StandardCharsets.UTF_8);
+        fixture.jdbc().update("INSERT INTO ma_session_journal_tx (tenant_id, workspace_id, session_id,"
+                        + " journal_revision, command_ref, transaction_id, operation, command_id, content_digest,"
+                        + " first_sequence, last_sequence, event_count, writer_generation, writer_id,"
+                        + " writer_token_hash, activation_epoch, record_encoding, record_bytes, byte_length,"
+                        + " record_digest, gmt_create)"
+                        + " SELECT tenant_id, workspace_id, session_id, ?, ?, ?, operation, ?, content_digest,"
+                        + " 0, 0, event_count, writer_generation, writer_id, writer_token_hash, activation_epoch,"
+                        + " record_encoding, ?, ?, ?, gmt_create"
+                        + " FROM ma_session_journal_tx WHERE journal_revision = ?",
+                revision, cmdRef, "tx-batch-" + revision, "cmd-batch-" + revision,
+                bytes, bytes.length, digest, templateRevision);
+    }
+
     private MockHttpServletRequestBuilder toolDetails() {
         return post("/api/agent/web-shell/v1/tool-details/get").contentType(MediaType.APPLICATION_JSON)
                 .content(JSON.createObjectNode().put("sessionId", "session-1").put("itemId", itemId).toString());
+    }
+
+    private MockHttpServletRequestBuilder toolDetailsBatch(String sessionId, String... itemIds) {
+        var body = JSON.createObjectNode().put("sessionId", sessionId);
+        var ids = body.putArray("itemIds");
+        for (String id : itemIds) {
+            ids.add(id);
+        }
+        return post("/api/agent/web-shell/v1/tool-details/batch-get").contentType(MediaType.APPLICATION_JSON)
+                .content(body.toString());
+    }
+
+    private void updateToolMessage(String targetItemId, String toolName, String callId, long sourceSequence) {
+        var attrs = JSON.createObjectNode().put("name", toolName).put("toolCallId", callId);
+        if (sourceSequence > 0) {
+            attrs.put("sourceSequence", sourceSequence);
+        }
+        fixture.jdbc().update("UPDATE ma_message SET attributes_json = ? WHERE tenant_id = 'tenant-1'"
+                        + " AND session_id = 'session-1' AND item_id = ?",
+                attrs.toString(), targetItemId);
+    }
+
+    private void insertToolMessage(String sessionId, String turnId, String targetItemId, String toolName,
+            String callId, long sourceSequence) {
+        var attrs = JSON.createObjectNode().put("name", toolName).put("toolCallId", callId);
+        if (sourceSequence > 0) {
+            attrs.put("sourceSequence", sourceSequence);
+        }
+        fixture.jdbc().update("INSERT INTO ma_message (tenant_id, session_id, item_id, turn_id, item_type,"
+                        + " item_role, item_status, attributes_json, first_sequence, last_sequence, gmt_create,"
+                        + " gmt_modified, revision, parts_json)"
+                        + " SELECT tenant_id, ?, ?, ?, 'tool_call', item_role, item_status, ?, first_sequence,"
+                        + " last_sequence, gmt_create, gmt_modified, 1, parts_json FROM ma_message"
+                        + " WHERE tenant_id = 'tenant-1' AND session_id = 'session-1' AND item_id = ?",
+                sessionId, targetItemId, turnId, attrs.toString(), itemId);
+    }
+
+    private void createSecondReadableSession(String sessionId, String otherItemId) {
+        fixture.jdbc().update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified,"
+                + " workspace_id, workspace_generation, workspace_storage_id, cwd_relative, context_config_ref,"
+                + " context_revision, workspace_config_ref, workspace_policy_ref)"
+                + " SELECT tenant_id, ?, agent_id, gmt_create, gmt_modified, workspace_id,"
+                + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
+                + " workspace_config_ref, workspace_policy_ref FROM ma_session"
+                + " WHERE tenant_id = 'tenant-1' AND session_id = 'session-1'", sessionId);
+        fixture.jdbc().update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id, gmt_modified)"
+                + " VALUES ('tenant-1', ?, 'SESSION', '', 1)", sessionId);
+        fixture.jdbc().update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json,"
+                + " payload_digest, status, gmt_create, gmt_modified)"
+                + " SELECT tenant_id, ?, 'turn-other', 'prompt-other', input_json, payload_digest, status,"
+                + " gmt_create, gmt_modified FROM ma_turn WHERE tenant_id = 'tenant-1' AND session_id = 'session-1'",
+                sessionId);
+        insertToolMessage(sessionId, "turn-other", otherItemId, "read_file", "call-other", 0);
+        sessions.requireReadableSession("tenant-1", "reader", sessionId);
+    }
+
+    private void journal(String line, String where, long revision) {
+        byte[] bytes = line.getBytes(StandardCharsets.UTF_8);
+        fixture.jdbc().update("UPDATE ma_session_journal_tx SET record_bytes = ?, byte_length = ?, record_digest = ?"
+                + " WHERE " + where, bytes, bytes.length,
+                org.apache.commons.codec.digest.DigestUtils.sha256Hex(bytes), revision);
     }
 
     private void savedDetails(String tool, String field, String output) throws Exception {
@@ -425,6 +1111,16 @@ class ManagedArtifactApiIntegrationTest {
     }
 
     private void savedDetails(String tool, JsonNode input, JsonNode result, JsonNode display, String displayCallId) throws Exception {
+        savedDetails(tool, input, result, display, displayCallId, null);
+    }
+
+    private void savedDetails(String tool, JsonNode input, JsonNode result, JsonNode display, String displayCallId,
+            JsonNode mediaParts) throws Exception {
+        if (fixture == null) {
+            setupApi(ToolPublicationStoreTest.toolDetailsFixture(dataSource()));
+        } else {
+            fixture.jdbc().update("DELETE FROM ma_resource WHERE resource_id IN (?, ?)", "details-call", "details-result");
+        }
         String prompt = fixture.jdbc().queryForObject("SELECT prompt_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
                 String.class, "tenant-1", "session-1");
         var attributes = (com.fasterxml.jackson.databind.node.ObjectNode) JSON.readTree(fixture.jdbc().queryForObject(
@@ -432,8 +1128,11 @@ class ManagedArtifactApiIntegrationTest {
         attributes.put("name", tool);
         fixture.jdbc().update("UPDATE ma_message SET attributes_json = ? WHERE item_id = ?", attributes.toString(), itemId);
         var call = JSON.createObjectNode().put("id", "model-1").put("name", tool).set("args", input);
-        var response = JSON.createObjectNode().put("id", "model-1").put("name", tool)
-                .set("response", result);
+        var response = JSON.createObjectNode().put("id", "model-1").put("name", tool);
+        response.set("response", result);
+        if (mediaParts != null) {
+            response.set("parts", mediaParts);
+        }
         var callRecord = JSON.createObjectNode().put("uuid", "details-call").put("daemonPromptId", prompt);
         callRecord.putObject("message").putArray("parts").addObject().set("functionCall", call);
         var resultRecord = JSON.createObjectNode().put("uuid", "details-result").put("daemonPromptId", prompt);
@@ -481,6 +1180,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void unboundReadableSessionHasNoArtifactCapabilityOrRoutes() throws Exception {
+        setup();
         fixture.jdbc().update("UPDATE ma_session SET workspace_id=NULL, workspace_generation=NULL, workspace_storage_id=NULL, cwd_relative=NULL, context_config_ref=NULL, context_revision=NULL, workspace_config_ref=NULL, workspace_policy_ref=NULL");
         assertThat(sessions.getPublicSession("tenant-1", "reader", "session-1").capabilities().artifacts()).isFalse();
         assertThat(sessions.getWebShellSession("tenant-1", "reader", "session-1").capabilities().artifacts()).isFalse();
@@ -504,6 +1204,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void contentAdmissionChecksCatalogOnceAndChunkGuardsStillRun() throws Exception {
+        setup();
         var reader = org.mockito.Mockito.spy(fixture.reader());
         var policy = org.mockito.Mockito.spy(fixture.policy());
         var service = new ManagedArtifactService(sessions, fixture.results(), reader, policy, fixture.properties(),
@@ -518,6 +1219,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void advertisesConfiguredArtifactReadsUntilSessionDeletion() {
+        setup();
         assertThat(sessions.getPublicSession("tenant-1", "reader", "session-1").capabilities().artifacts()).isTrue();
         assertThat(sessions.getWebShellSession("tenant-1", "reader", "session-1").capabilities().artifacts()).isTrue();
         assertThat(sessions.getPublicSession("tenant-1", "reader", "session-1").capabilities().sessionClose()).isFalse();
@@ -529,6 +1231,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void exposesOriginalCommittedBytesAfterWriterSealAndSessionClose() throws Exception {
+        setup();
         new TransactionTemplate(fixture.manager()).executeWithoutResult(ignored ->
                 com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(fixture.jdbc()).sealWriter("tenant-1", "session-1", "a".repeat(32),
                         new SealWriterRequest("workspace-1", "writer-1", 1)));
@@ -601,6 +1304,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void distinguishesTrustedActorWorkspaceGrantAndOriginalContentPolicy() throws Exception {
+        setup();
         mvc.perform(bytes(stdout).header(TenantContextFilter.HEADER, "tenant-1"))
                 .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.error.code").value("actor_required"));
         mvc.perform(asActor(bytes(stdout), "tenant-1", "no-grant"))
@@ -625,6 +1329,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void webShellRoutesUseTheSameStoredResultsAndBoundedCursor() throws Exception {
+        setup();
         mvc.perform(asReader(post("/api/agent/web-shell/v1/tool-results/get"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(JSON.writeValueAsString(java.util.Map.of("sessionId", "session-1", "itemId", itemId))))
@@ -664,8 +1369,9 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void quarantineBeforeFirstProjectionPreservesExecutionFactsWithoutContent() throws Exception {
-        fixture = ToolPublicationStoreTest.quarantinedApiFixture();
-        configureApi();
+        var source = dataSource();
+        setupApi(ToolPublicationStoreTest.apiFixture(source, true));
+        assertThat(fixture.jdbc().getDataSource()).isSameAs(source);
         mvc.perform(asReader(get(ROOT + "/items/" + itemId + "/tool-result")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.result.execution_status").value("success"))
@@ -682,6 +1388,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void deletionAndQuarantineHideContentWithoutChangingExecutionFacts() throws Exception {
+        setup();
         fixture.jdbc().update("UPDATE ma_output_capture SET is_quarantined = TRUE WHERE publication_id = 'pub-1'");
         mvc.perform(asReader(get(ROOT + "/artifacts/" + stdout.path("id").asText())))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.artifact.availability").value("unavailable"))
@@ -696,6 +1403,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void rejectsInvalidCursorLimitsAndRangesWithStableCodes() throws Exception {
+        setup();
         for (String limit : new String[] {"0", "101"}) {
             mvc.perform(asReader(get(ROOT + "/artifacts").param("limit", limit)))
                     .andExpect(status().isBadRequest())
@@ -734,6 +1442,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void ifRangeUsesTheWholeRepresentationWhenItsValidatorDoesNotMatch() throws Exception {
+        setup();
         mvc.perform(
                         asReader(bytes(stdout))
                                 .header("Range", "bytes=1-2")
@@ -752,6 +1461,7 @@ class ManagedArtifactApiIntegrationTest {
     @Test
     void hidesMetadataFromActorsWithoutGrantsAndAllWebBodyRoutesFromForeignTenants()
             throws Exception {
+        setup();
         for (String path :
                 new String[] {
                     ROOT + "/items/" + itemId + "/tool-result",
@@ -784,6 +1494,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void contractRejectsUnknownCaptureScopesAndReasons() throws Exception {
+        setup();
         var result = fixture.results().findResult("tenant-1", "session-1", itemId).orElseThrow();
         var contract = OpenApiContract.load();
         for (String field : new String[] {"capture_scope", "reason_code"}) {
@@ -795,6 +1506,7 @@ class ManagedArtifactApiIntegrationTest {
 
     @Test
     void deletionDuringLeaseAdmissionPreservesPublicNotFound() {
+        setup();
         var reader = org.mockito.Mockito.spy(fixture.reader());
         org.mockito.Mockito.doAnswer(call -> {
             fixture.jdbc().update("UPDATE ma_session SET status = 'DELETED' WHERE session_id = 'session-1'");

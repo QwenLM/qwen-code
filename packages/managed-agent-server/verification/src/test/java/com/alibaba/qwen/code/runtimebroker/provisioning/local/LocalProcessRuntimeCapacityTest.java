@@ -17,8 +17,8 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -63,6 +63,14 @@ class LocalProcessRuntimeCapacityTest {
                 starts.add(provisioner.provision(request, seed).toCompletableFuture());
             }
             await().atMost(Duration.ofSeconds(15)).until(() -> workerCount() == 16);
+            for (int index = 16; index < 32; index++) {
+                RuntimeProvisionSeed seed = RuntimeProvisionSeed.create("binding-" + index, 1);
+                seeds.add(seed);
+                starts.add(provisioner.provision(request, seed).toCompletableFuture());
+                assertFalse(starts.get(index).isDone());
+            }
+            var executor = LocalProcessExecutorTest.pool(provisioner, "executor");
+            assertEquals(16, executor.getQueue().size());
             RuntimeProvisionSeed overflow = RuntimeProvisionSeed.create("overflow", 1);
             assertCapacity(provisioner.provision(request, overflow));
             assertFalse(Files.exists(marker(overflow)), "capacity refusal must precede process creation");
@@ -72,26 +80,29 @@ class LocalProcessRuntimeCapacityTest {
             assertCapacity(provisioner.provision(request, overflow));
             assertEquals(16, workerCount(), "cancelling the stage must not free a running startup slot");
 
+            assertTrue(starts.get(16).cancel(false));
+            assertEquals(15, executor.getQueue().size());
+            var replacement = provisioner.provision(request, overflow).toCompletableFuture();
+            assertFalse(replacement.isDone());
             ProcessHandle failedWorker = worker(seeds.get(1));
             failedWorker.destroyForcibly();
             failedWorker.onExit().get(5, TimeUnit.SECONDS);
             assertNotEquals("runtime_local_capacity", failure(starts.get(1)).getCode());
-            var retry = new AtomicReference<CompletableFuture<RuntimeLease>>();
-            await().atMost(Duration.ofSeconds(5)).until(() -> {
-                CompletableFuture<RuntimeLease> candidate = provisioner.provision(request, overflow).toCompletableFuture();
-                if (candidate.isCompletedExceptionally()) {
-                    assertCapacity(candidate);
-                    return false;
-                }
-                retry.set(candidate);
-                return true;
-            });
-            await().atMost(Duration.ofSeconds(5)).until(() -> Files.exists(marker(overflow)));
-            assertFalse(retry.get().isDone(), "a released slot must admit the next worker handshake");
-            ProcessHandle retryWorker = worker(overflow);
-            retryWorker.destroyForcibly();
-            retryWorker.onExit().get(5, TimeUnit.SECONDS);
-            assertNotEquals("runtime_local_capacity", failure(retry.get()).getCode());
+            await().atMost(Duration.ofSeconds(5)).until(() -> Files.exists(marker(seeds.get(17))));
+            assertFalse(Files.exists(marker(seeds.get(16))));
+            assertFalse(starts.get(17).isDone());
+            await().atMost(Duration.ofSeconds(8)).until(replacement::isDone);
+            assertCapacity(replacement);
+            assertFalse(Files.exists(marker(overflow)));
+            assertTrue(executor.getQueue().isEmpty());
+            var pending = provisioner.provision(request, overflow).toCompletableFuture();
+            assertFalse(pending.isDone());
+            provisioner.close();
+            assertCapacity(pending);
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+            assertTrue(LocalProcessExecutorTest.executorService(provisioner, "expiry")
+                    .awaitTermination(5, TimeUnit.SECONDS));
+            assertFalse(Files.exists(marker(overflow)));
         }
         try (var markers = Files.list(directory)) {
             for (Path marker : markers.filter(path -> path.toString().endsWith(".pid")).toList()) {
@@ -121,6 +132,7 @@ class LocalProcessRuntimeCapacityTest {
         assertEquals(503, failure.getStatusCode());
         assertEquals("runtime_local_capacity", failure.getCode());
         assertTrue(failure.isRetryable());
+        assertInstanceOf(RejectedExecutionException.class, failure.getCause());
     }
 
     private static RuntimeBrokerException failure(CompletionStage<?> stage) {

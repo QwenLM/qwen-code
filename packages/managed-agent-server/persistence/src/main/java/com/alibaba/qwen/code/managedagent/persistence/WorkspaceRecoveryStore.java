@@ -599,7 +599,8 @@ public final class WorkspaceRecoveryStore implements RecoveryWorker.Session {
         boolean lockHead = lockSources && count(jdbc,
                 "SELECT COUNT(*) FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ?",
                 tenant, session) != 0;
-        var heads = jdbc.query("SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns() + " FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'"
+        var heads = jdbc.query("SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns() + ", "
+                + HeadLiveness.bootLeaseColumn("ma_session_head") + " FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'"
                 + (lockHead ? " FOR UPDATE" : ""),
                 (result, index) -> {
                     var value = ManagedSchemaRows.read(result);
@@ -617,8 +618,8 @@ public final class WorkspaceRecoveryStore implements RecoveryWorker.Session {
         } else {
             Map<String, Object> head = heads.getFirst();
             check(tenant.equals(head.get("tenant_id")) && session.equals(head.get("session_id")), "source_drift");
-            Timestamp lease = (Timestamp) head.get("writer_lease_until");
-            check(!"ACTIVE".equals(head.get("state")) || lease != null && !lease.after(now(jdbc)), "source_drift");
+            check(!"ACTIVE".equals(head.get("state")) || head.get("writer_lease_until") != null
+                    && !HeadLiveness.writerLive(head, now(jdbc).getTime()), "source_drift");
             check(Set.of("ACTIVE", "SEALED", "DELETED").contains(head.get("state"))
                     && ((Number) head.get("compacted_through_revision")).longValue() >= 0
                     && ((Number) head.get("compacted_through_revision")).longValue() <= ((Number) head.get("journal_revision")).longValue()

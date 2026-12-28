@@ -16,8 +16,8 @@ import { realpathNearestExisting } from '@qwen-code/qwen-code-core/utils/paths.j
 import { isWithinRoot } from '../../config/path-comparison.js';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import {
-  currentUser,
-  ensureAuthenticated,
+  configuredReviewIdentity,
+  ensureLocalAuth,
   gh,
   isOwnerRepo,
   resolveGhHost,
@@ -55,8 +55,18 @@ import {
   type AutofixPrState,
 } from './state.js';
 import { assertNoFixInFlight, clearAbandonedFix } from './fix.js';
-import { checkoutHoldsWork, isAncestor, networkGit } from './worktree.js';
+import {
+  checkoutHoldsWork,
+  isAncestor,
+  networkGit,
+  untrustedSubmodules,
+  worktreeCheckouts,
+} from './worktree.js';
 import { AutofixPrRefusal } from './refusal.js';
+import {
+  resolveAutoWorkspace,
+  type AutoWorkspaceResolution,
+} from './workspace-resolution.js';
 
 export interface PrView {
   number: number;
@@ -78,11 +88,171 @@ export interface RepoView {
   defaultBranchRef: { name: string } | null;
 }
 
-const PR_FIELDS =
-  'number,state,url,isDraft,headRefName,headRefOid,baseRefName,' +
-  'isCrossRepository,maintainerCanModify,headRepository,headRepositoryOwner,author';
-
 const WRITE_PERMISSIONS = new Set(['WRITE', 'MAINTAIN', 'ADMIN']);
+
+function buildPrepareQuery(includeViewer: boolean, full: boolean): string {
+  const viewerSelection = includeViewer ? '  viewer { login }\n' : '';
+  const repoSelection = full
+    ? `    viewerPermission
+    defaultBranchRef { name }
+    pullRequest(number: $number) {
+      number
+      state
+      url
+      isDraft
+      headRefName
+      headRefOid
+      baseRefName
+      isCrossRepository
+      maintainerCanModify
+      headRepository { name }
+      headRepositoryOwner { login }
+      author { login }
+    }`
+    : `    pullRequest(number: $number) {
+      headRefOid
+      headRepository { name }
+      headRepositoryOwner { login }
+      author { login }
+    }`;
+  return `query($owner: String!, $name: String!, $number: Int!) {
+${viewerSelection}  repository(owner: $owner, name: $name) {
+${repoSelection}
+  }
+}`;
+}
+
+interface PrepareGraphqlEnvelope<TRepo> {
+  data?: {
+    viewer?: { login?: string | null } | null;
+    repository?: TRepo | null;
+  } | null;
+  errors?: Array<{ message?: string }>;
+}
+
+/**
+ * The one-line diagnosis of a GraphQL `errors` envelope, or null when the
+ * payload carries none. `gh api graphql` prints that envelope on stdout and
+ * exits 1, so this reads both the successful stdout and the failed one.
+ */
+function graphqlErrorsFrom(
+  raw: string,
+  owner: string,
+  repoName: string,
+  prNumber: number,
+): Error | null {
+  let parsed: PrepareGraphqlEnvelope<unknown>;
+  try {
+    parsed = JSON.parse(raw) as PrepareGraphqlEnvelope<unknown>;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed?.errors) || parsed.errors.length === 0) return null;
+  const detail = parsed.errors
+    .map((e) => e?.message)
+    .filter((m): m is string => typeof m === 'string' && m.length > 0)
+    .join('; ');
+  return new Error(
+    `GitHub GraphQL error for ${owner}/${repoName}#${prNumber}: ${detail || 'unknown error'}`,
+  );
+}
+
+function runPrepareGraphql<TRepo>(
+  owner: string,
+  repoName: string,
+  prNumber: number,
+  full: boolean,
+): { viewer: string; repository: TRepo } {
+  const configured = configuredReviewIdentity();
+  const includeViewer = configured === '';
+  let raw: string;
+  try {
+    raw = gh(
+      'api',
+      'graphql',
+      '-f',
+      `query=${buildPrepareQuery(includeViewer, full)}`,
+      '-f',
+      `owner=${owner}`,
+      '-f',
+      `name=${repoName}`,
+      '-F',
+      `number=${prNumber}`,
+    );
+  } catch (err) {
+    // Without this the user gets `Command failed: gh api graphql -f query=…`
+    // with the whole query embedded instead of the reason GitHub gave.
+    const diagnosed = graphqlErrorsFrom(
+      String((err as { stdout?: unknown }).stdout ?? ''),
+      owner,
+      repoName,
+      prNumber,
+    );
+    throw diagnosed ?? err;
+  }
+  const errors = graphqlErrorsFrom(raw, owner, repoName, prNumber);
+  if (errors) throw errors;
+  const parsed = JSON.parse(raw) as PrepareGraphqlEnvelope<TRepo>;
+  const repository = parsed.data?.repository ?? null;
+  if (!repository) {
+    throw new Error(`repository ${owner}/${repoName} was not found on GitHub.`);
+  }
+  const viewer = includeViewer
+    ? typeof parsed.data?.viewer?.login === 'string'
+      ? parsed.data.viewer.login.trim()
+      : ''
+    : configured;
+  if (!viewer) {
+    throw new Error('could not determine the authenticated GitHub user.');
+  }
+  return { viewer, repository };
+}
+
+function fetchPrepareContext(
+  owner: string,
+  repoName: string,
+  prNumber: number,
+): { pr: PrView; repo: RepoView; viewer: string } {
+  const { viewer, repository } = runPrepareGraphql<{
+    viewerPermission: string | null;
+    defaultBranchRef: { name: string } | null;
+    pullRequest: PrView | null;
+  }>(owner, repoName, prNumber, true);
+  if (!repository.pullRequest) {
+    throw new Error(`PR #${prNumber} was not found in ${owner}/${repoName}.`);
+  }
+  return {
+    pr: repository.pullRequest,
+    repo: {
+      viewerPermission: repository.viewerPermission ?? null,
+      defaultBranchRef: repository.defaultBranchRef ?? null,
+    },
+    viewer,
+  };
+}
+
+function fetchResumeContext(
+  owner: string,
+  repoName: string,
+  prNumber: number,
+): {
+  live: Pick<
+    PrView,
+    'author' | 'headRepository' | 'headRepositoryOwner' | 'headRefOid'
+  >;
+  viewer: string;
+} {
+  const { viewer, repository } = runPrepareGraphql<{
+    pullRequest: Pick<
+      PrView,
+      'author' | 'headRepository' | 'headRepositoryOwner' | 'headRefOid'
+    > | null;
+  }>(owner, repoName, prNumber, false);
+  if (!repository.pullRequest) {
+    throw new Error(`PR #${prNumber} was not found in ${owner}/${repoName}.`);
+  }
+  return { live: repository.pullRequest, viewer };
+}
 
 /** Why this PR cannot be watched and pushed to by `viewer`, or null. */
 export function eligibilityError(
@@ -112,7 +282,9 @@ export function eligibilityError(
       ? null
       : `${viewer} cannot push to this repository (permission: ${repo.viewerPermission ?? 'none'}).`;
   }
-  if (pr.headRepositoryOwner.login === viewer) return null;
+  if (pr.headRepositoryOwner.login.toLowerCase() === viewer.toLowerCase()) {
+    return null;
+  }
   if (canWrite && pr.maintainerCanModify) return null;
   return `${viewer} cannot push to the fork ${pr.headRepositoryOwner.login}/${pr.headRepository.name}: the PR does not allow edits from maintainers.`;
 }
@@ -200,7 +372,7 @@ function remotePushesTo(
  */
 function authorCanPush(slug: string, author: string, viewer: string): boolean {
   if (!author) return false;
-  if (author === viewer) return true;
+  if (author.toLowerCase() === viewer.toLowerCase()) return true;
   try {
     const permission = gh(
       'api',
@@ -236,6 +408,9 @@ function report(state: AutofixPrState, extra: Record<string, unknown>): void {
       host: state.host,
       preparedAt: state.preparedAt ?? null,
       authorCanPush: state.authorCanPush ?? false,
+      resolvedWorkspaceMode: state.inPlace ? 'in_place' : 'worktree',
+      ...(state.autonomous === true ? { autonomous: true } : {}),
+      ...(state.strict === true ? { strict: true } : {}),
       ...extra,
     }),
   );
@@ -290,36 +465,6 @@ function localCopy(
 }
 
 /**
- * Paths of this clone's worktrees that have `branch` checked out: the copies
- * the user may be working in, or null when git cannot list them.
- */
-function worktreeCheckouts(branch: string): string[] | null {
-  // `-z` keeps a path git would otherwise C-quote, which `git -C` then
-  // cannot open. Git before 2.36 has no `-z`; the line form still answers,
-  // and a path it quotes reads as unknown rather than as no work.
-  const z = gitOpt('worktree', 'list', '--porcelain', '-z');
-  if (z !== null) return parseWorktrees(z.split('\0'), branch);
-  const plain = gitOpt('worktree', 'list', '--porcelain');
-  return plain === null ? null : parseWorktrees(plain.split('\n'), branch);
-}
-
-/** `git worktree list --porcelain` records, split into fields. */
-function parseWorktrees(fields: string[], branch: string): string[] {
-  const paths: string[] = [];
-  let worktree: string | null = null;
-  for (const field of fields) {
-    if (field === '') {
-      worktree = null;
-    } else if (field.startsWith('worktree ')) {
-      worktree = field.slice('worktree '.length);
-    } else if (worktree !== null && field === `branch refs/heads/${branch}`) {
-      paths.push(worktree);
-    }
-  }
-  return paths;
-}
-
-/**
  * The clone's remote for the PR's repository and the target its head is
  * pushed to, from `git remote -v` — never from a state file, which the code
  * a round runs can reach.
@@ -358,8 +503,60 @@ export interface PrepareArgs {
   takeOver?: boolean;
   /** Fix in the user's own checkout of the head branch (`--in-place`). */
   inPlace?: boolean;
-  /** With `--in-place`: consent to scheduled rounds (`--watch`). */
+  /** Automatically choose in-place vs isolated worktree (`--auto-workspace`). */
+  autoWorkspace?: boolean;
+  /** With `--in-place` or `--auto-workspace`: consent to scheduled rounds (`--watch`). */
   watch?: boolean;
+  /** Tri-state (`--autonomous` / `--no-autonomous`): `true` records, `false`
+   * clears, `undefined` keeps a resumed watch's flag; requires `authorCanPush === true`. */
+  autonomous?: boolean;
+  strict?: boolean;
+}
+
+interface PrefetchedPrepareContext {
+  pr: PrView;
+  repo: RepoView;
+  viewer: string;
+  canPush: boolean;
+  remote: string;
+  pushTarget: string;
+  fetchedHeadSha?: string;
+}
+
+function assertAutonomousAllowed(args: PrepareArgs, canPush: boolean): void {
+  if (args.autonomous === true && !canPush) {
+    throw new Error(
+      `--autonomous requires a PR author who can push to ${args.repo}; external PR #${args.pr} cannot run autonomously.`,
+    );
+  }
+}
+
+function wantsAutonomous(
+  args: PrepareArgs,
+  canPush: boolean,
+  current?: Pick<AutofixPrState, 'autonomous'> | null,
+): boolean {
+  if (!canPush) return false;
+  if (args.autonomous === true) return true;
+  if (args.autonomous === false) return false;
+  return current?.autonomous === true;
+}
+
+function resolutionReportExtra(
+  resolution: Pick<
+    AutoWorkspaceResolution,
+    'mode' | 'action' | 'fallbackReason'
+  >,
+): Record<string, unknown> {
+  return {
+    resolvedWorkspaceMode: resolution.mode,
+    ...(resolution.action
+      ? { workspaceResolutionAction: resolution.action }
+      : {}),
+    ...(resolution.fallbackReason
+      ? { fallbackReason: resolution.fallbackReason }
+      : {}),
+  };
 }
 
 /**
@@ -430,6 +627,10 @@ function reconcileHistory(
   }
   if (copies.length === 0) return null;
   let merged: AutofixPrHistory = { ...copies[0]!.history };
+  const revisions: Record<string, string> = {};
+  for (const { history } of copies) {
+    Object.assign(revisions, history.commentRevisions ?? {});
+  }
   for (const { history } of copies.slice(1)) {
     merged = {
       ...merged,
@@ -448,6 +649,7 @@ function reconcileHistory(
   const newest = copies.reduce((a, b) =>
     b.mtimeMs > a.mtimeMs ? b : a,
   ).history;
+  Object.assign(revisions, newest.commentRevisions ?? {});
   const settledFloors = new Set(merged.rerunChecks ?? []);
   return {
     ...merged,
@@ -461,6 +663,9 @@ function reconcileHistory(
     ),
     deferredRuns: newest.deferredRuns ?? [],
     pendingPosts: newest.pendingPosts ?? [],
+    ...(Object.keys(revisions).length > 0
+      ? { commentRevisions: revisions }
+      : {}),
   };
 }
 
@@ -475,6 +680,10 @@ function runInPlacePrepare(
   owner: string,
   repoName: string,
   host: string,
+  options?: {
+    prefetched?: PrefetchedPrepareContext;
+    resolutionExtra?: Record<string, unknown>;
+  },
 ): void {
   const prNumber = args.pr;
   // The checkout the session sits in.
@@ -503,6 +712,10 @@ function runInPlacePrepare(
     throw new Error(
       `refusing to prepare PR #${prNumber} in ${checkout}: ${redirected} is a symlink.`,
     );
+  }
+  const submoduleDefect = untrustedSubmodules(checkout, repoRoot());
+  if (submoduleDefect !== null) {
+    throw new Error(`--in-place refused for ${checkout}: ${submoduleDefect}.`);
   }
   assertWatchFilesNotTracked(checkout, prNumber);
 
@@ -542,35 +755,36 @@ function runInPlacePrepare(
     if (!isTakeOver(existing, args.takeOver)) assertOwnedBySession(existing);
   }
 
-  ensureAuthenticated();
-  const pr = JSON.parse(
-    gh('pr', 'view', String(prNumber), '-R', args.repo, '--json', PR_FIELDS),
-  ) as PrView;
-  const repo = JSON.parse(
-    gh(
-      'repo',
-      'view',
-      args.repo,
-      '--json',
-      'viewerPermission,defaultBranchRef',
-    ),
-  ) as RepoView;
-  const viewer = currentUser();
-  const refusal = eligibilityError(pr, repo, viewer);
-  if (refusal) {
-    throw new AutofixPrRefusal(
-      pr.state === 'OPEN' ? 'failed' : 'pr_closed',
-      refusal,
-    );
+  let pr: PrView;
+  let viewer: string;
+  let canPush: boolean;
+  let remote: string;
+  let pushTarget: string;
+  if (options?.prefetched) {
+    ({ pr, viewer, canPush, remote, pushTarget } = options.prefetched);
+  } else {
+    ensureLocalAuth();
+    const fetched = fetchPrepareContext(owner, repoName, prNumber);
+    pr = fetched.pr;
+    viewer = fetched.viewer;
+    const refusal = eligibilityError(pr, fetched.repo, viewer);
+    if (refusal) {
+      throw new AutofixPrRefusal(
+        pr.state === 'OPEN' ? 'failed' : 'pr_closed',
+        refusal,
+      );
+    }
+    canPush = authorCanPush(args.repo, pr.author?.login ?? '', viewer);
+    assertAutonomousAllowed(args, canPush);
+    ({ remote, pushTarget } = remotesFor(
+      host,
+      owner,
+      repoName,
+      pr.headRepositoryOwner!.login,
+      pr.headRepository!.name,
+    ));
   }
-  const canPush = authorCanPush(args.repo, pr.author?.login ?? '', viewer);
-  const { remote, pushTarget } = remotesFor(
-    host,
-    owner,
-    repoName,
-    pr.headRepositoryOwner!.login,
-    pr.headRepository!.name,
-  );
+  assertAutonomousAllowed(args, canPush);
 
   // The head branch is checked out and tracks the push target.
   const head = gitOpt('-C', checkout, 'symbolic-ref', '-q', 'HEAD');
@@ -611,6 +825,7 @@ function runInPlacePrepare(
       'fetch',
       '--quiet',
       '--no-recurse-submodules',
+      '--no-write-fetch-head',
       remote,
       `+refs/pull/${prNumber}/head:${paths.headRef}`,
     ]);
@@ -628,8 +843,9 @@ function runInPlacePrepare(
       sameInPlaceWatch(current, found!);
       if (isTakeOver(current, args.takeOver)) tookOver = true;
       else assertOwnedBySession(current);
+      const { autonomous: _prevAutonomous, ...currentBase } = current;
       const next: AutofixPrState = {
-        ...current,
+        ...currentBase,
         sessionId: currentSessionId(),
         authorCanPush: canPush,
         remote,
@@ -641,6 +857,10 @@ function runInPlacePrepare(
         ...(args.watch || current.inPlaceWatch || current.watch
           ? { inPlaceWatch: true as const }
           : {}),
+        ...(args.strict === true ? { strict: true } : {}),
+        ...(wantsAutonomous(args, canPush, current)
+          ? { autonomous: true as const }
+          : {}),
       };
       writeAnchor(current, current.prNumber, repoRoot());
       if (JSON.stringify(next) !== JSON.stringify(current)) {
@@ -651,11 +871,15 @@ function runInPlacePrepare(
     report(resumedState, {
       resumed: true,
       inPlace: true,
+      ...(resumedState.inPlaceWatch === true || resumedState.watch
+        ? { inPlaceWatch: true }
+        : {}),
       url: pr.url,
       isDraft: pr.isDraft,
       isCrossRepository: pr.isCrossRepository,
       ...localCopy({ ...resumedState, lastKnownHeadSha: headSha }),
       ...(tookOver ? { tookOver } : {}),
+      ...(options?.resolutionExtra ?? {}),
     });
     return;
   }
@@ -676,15 +900,28 @@ function runInPlacePrepare(
   // diverged. A behind branch is left for the first round's sync to
   // fast-forward. Not FETCH_HEAD: the user's concurrent fetches (an IDE's
   // autofetch, another terminal) rewrite it in this shared checkout.
-  networkGit([
-    '-C',
-    checkout,
-    'fetch',
-    '--quiet',
-    '--no-recurse-submodules',
-    remote,
-    `+refs/pull/${prNumber}/head:${paths.headRef}`,
-  ]);
+  const preFetchedSha = options?.prefetched?.fetchedHeadSha;
+  if (
+    !preFetchedSha ||
+    gitOpt(
+      '-C',
+      checkout,
+      'rev-parse',
+      '--verify',
+      `${paths.headRef}^{commit}`,
+    ) !== preFetchedSha
+  ) {
+    networkGit([
+      '-C',
+      checkout,
+      'fetch',
+      '--quiet',
+      '--no-recurse-submodules',
+      '--no-write-fetch-head',
+      remote,
+      `+refs/pull/${prNumber}/head:${paths.headRef}`,
+    ]);
+  }
   assertTreeHasNoWatchFiles(checkout, prNumber, paths.headRef);
   const headSha = git('-C', checkout, 'rev-parse', `${paths.headRef}^{commit}`);
   const localSha = git(
@@ -739,6 +976,10 @@ function runInPlacePrepare(
       worktreePath: checkout,
       inPlace: true,
       ...(args.watch ? { inPlaceWatch: true as const } : {}),
+      ...(args.strict === true ? { strict: true } : {}),
+      ...(wantsAutonomous(args, canPush, null)
+        ? { autonomous: true as const }
+        : {}),
       viewer,
       prAuthor: pr.author?.login ?? '',
       authorCanPush: canPush,
@@ -747,6 +988,9 @@ function runInPlacePrepare(
       pushedShas: [],
       handledCommentIds: history?.handledCommentIds ?? [],
       postedCommentIds: history?.postedCommentIds ?? [],
+      ...(history?.commentRevisions
+        ? { commentRevisions: history.commentRevisions }
+        : {}),
       ...(history
         ? {
             handledChecks: history.handledChecks,
@@ -765,10 +1009,14 @@ function runInPlacePrepare(
   report(state, {
     resumed: false,
     inPlace: true,
+    ...(state.inPlaceWatch === true || state.watch
+      ? { inPlaceWatch: true }
+      : {}),
     url: pr.url,
     isDraft: pr.isDraft,
     isCrossRepository: pr.isCrossRepository,
     ...localCopy(state),
+    ...(options?.resolutionExtra ?? {}),
   });
 }
 
@@ -776,9 +1024,12 @@ export function runPrepare(args: PrepareArgs): void {
   if (!isOwnerRepo(args.repo)) {
     throw new TypeError(`--repo must be <owner>/<repo>, got ${args.repo}`);
   }
-  if (args.watch && !args.inPlace) {
+  if (args.autoWorkspace && args.inPlace) {
+    throw new TypeError('--auto-workspace cannot be combined with --in-place.');
+  }
+  if (args.watch && !args.inPlace && !args.autoWorkspace) {
     throw new Error(
-      '--watch is only used with --in-place (worktree watches are scheduled by default).',
+      '--watch is only used with --in-place or --auto-workspace (worktree watches are scheduled by default).',
     );
   }
   const [owner, repoName] = args.repo.split('/');
@@ -786,6 +1037,74 @@ export function runPrepare(args: PrepareArgs): void {
   if (args.inPlace) {
     runInPlacePrepare(args, owner, repoName, host);
     return;
+  }
+
+  let prefetched: PrefetchedPrepareContext | undefined;
+  let resolutionExtra: Record<string, unknown> | undefined;
+  if (args.autoWorkspace) {
+    const existingRoot = findWatchRoot(args.pr);
+    const existingState =
+      existingRoot === null
+        ? null
+        : readState(autofixPrPaths(existingRoot, args.pr).statePath);
+    if (existingState?.inPlace) {
+      runInPlacePrepare(args, owner, repoName, host, {
+        resolutionExtra: { resolvedWorkspaceMode: 'in_place' },
+      });
+      return;
+    }
+    if (existingState) {
+      resolutionExtra = {
+        resolvedWorkspaceMode: 'worktree',
+        fallbackReason: 'existing_worktree_watch',
+      };
+    } else {
+      ensureLocalAuth();
+      const { pr, repo, viewer } = fetchPrepareContext(
+        owner,
+        repoName,
+        args.pr,
+      );
+      const refusal = eligibilityError(pr, repo, viewer);
+      if (refusal) {
+        throw new AutofixPrRefusal(
+          pr.state === 'OPEN' ? 'failed' : 'pr_closed',
+          refusal,
+        );
+      }
+      const canPush = authorCanPush(args.repo, pr.author?.login ?? '', viewer);
+      assertAutonomousAllowed(args, canPush);
+      const { remote, pushTarget } = remotesFor(
+        host,
+        owner,
+        repoName,
+        pr.headRepositoryOwner!.login,
+        pr.headRepository!.name,
+      );
+      const resolution = resolveAutoWorkspace({
+        prNumber: args.pr,
+        headRefName: pr.headRefName,
+        remote,
+        pushTarget,
+      });
+      prefetched = {
+        pr,
+        repo,
+        viewer,
+        canPush,
+        remote,
+        pushTarget,
+        fetchedHeadSha: resolution.fetchedHeadSha,
+      };
+      resolutionExtra = resolutionReportExtra(resolution);
+      if (resolution.mode === 'in_place') {
+        runInPlacePrepare(args, owner, repoName, host, {
+          prefetched,
+          resolutionExtra,
+        });
+        return;
+      }
+    }
   }
   // Resume the watch wherever the clone holds it; a fresh one roots at the
   // session's own worktree. assertSessionCanRunWorktree below still refuses a
@@ -842,21 +1161,8 @@ export function runPrepare(args: PrepareArgs): void {
       // whether the PR may be watched at all — is asked of GitHub again,
       // not read back from it. Asked first: a failure leaves the watch with
       // the session that has it.
-      ensureAuthenticated();
-      const live = JSON.parse(
-        gh(
-          'pr',
-          'view',
-          String(args.pr),
-          '-R',
-          args.repo,
-          '--json',
-          'author,headRepository,headRepositoryOwner,headRefOid',
-        ),
-      ) as Pick<
-        PrView,
-        'author' | 'headRepository' | 'headRepositoryOwner' | 'headRefOid'
-      >;
+      ensureLocalAuth();
+      const { live, viewer } = fetchResumeContext(owner, repoName, args.pr);
       if (!live.headRepository || !live.headRepositoryOwner) {
         throw new Error(
           `PR #${args.pr}'s head repository no longer exists; nothing can be pushed to it.`,
@@ -865,8 +1171,9 @@ export function runPrepare(args: PrepareArgs): void {
       const canPush = authorCanPush(
         args.repo,
         live.author?.login ?? '',
-        currentUser(),
+        viewer,
       );
+      assertAutonomousAllowed(args, canPush);
       // So are the remote a round merges from and the push target: this
       // clone must serve the repository the file names.
       const remotes = remotesFor(
@@ -887,12 +1194,20 @@ export function runPrepare(args: PrepareArgs): void {
         // user asked for it, and the start's confirmation said what the
         // worktree holds. Read here, under the lock that also clears it.
         wasEnded = current.ended;
-        const { ended: _resumed, ...rest } = current;
-        const next = {
+        const {
+          ended: _resumed,
+          autonomous: _prevAutonomous,
+          ...rest
+        } = current;
+        const next: AutofixPrState = {
           ...rest,
           sessionId: currentSessionId(),
           authorCanPush: canPush,
           ...remotes,
+          ...(args.strict === true ? { strict: true } : {}),
+          ...(wantsAutonomous(args, canPush, current)
+            ? { autonomous: true as const }
+            : {}),
         };
         // Re-confirm the anchor from the current cwd; this also re-establishes
         // it under a new main after a clone move (`git worktree repair`).
@@ -911,6 +1226,7 @@ export function runPrepare(args: PrepareArgs): void {
           ...localCopy({ ...existing, lastKnownHeadSha: live.headRefOid }),
           ...(tookOver ? { tookOver } : {}),
           ...(wasEnded ? { wasEnded } : {}),
+          ...(resolutionExtra ?? {}),
         },
       );
       return;
@@ -921,40 +1237,41 @@ export function runPrepare(args: PrepareArgs): void {
     if (!args.takeOver) assertOwnedBySession(existing);
   }
 
-  ensureAuthenticated();
-  const pr = JSON.parse(
-    gh('pr', 'view', String(args.pr), '-R', args.repo, '--json', PR_FIELDS),
-  ) as PrView;
-  const repo = JSON.parse(
-    gh(
-      'repo',
-      'view',
-      args.repo,
-      '--json',
-      'viewerPermission,defaultBranchRef',
-    ),
-  ) as RepoView;
-  const viewer = currentUser();
-  const refusal = eligibilityError(pr, repo, viewer);
-  if (refusal) {
-    throw new AutofixPrRefusal(
-      pr.state === 'OPEN' ? 'failed' : 'pr_closed',
-      refusal,
-    );
-  }
-  const headOwner = pr.headRepositoryOwner!.login;
-  const headName = pr.headRepository!.name;
-  // Asked before anything is fetched or made: a refusal leaves nothing
-  // behind.
-  const canPush = authorCanPush(args.repo, pr.author?.login ?? '', viewer);
+  let pr: PrView;
+  let viewer: string;
+  let canPush: boolean;
+  let remote: string;
+  let pushTarget: string;
+  if (prefetched) {
+    ({ pr, viewer, canPush, remote, pushTarget } = prefetched);
+  } else {
+    ensureLocalAuth();
+    const fetched = fetchPrepareContext(owner, repoName, args.pr);
+    pr = fetched.pr;
+    viewer = fetched.viewer;
+    const refusal = eligibilityError(pr, fetched.repo, viewer);
+    if (refusal) {
+      throw new AutofixPrRefusal(
+        pr.state === 'OPEN' ? 'failed' : 'pr_closed',
+        refusal,
+      );
+    }
+    const headOwner = pr.headRepositoryOwner!.login;
+    const headName = pr.headRepository!.name;
+    // Asked before anything is fetched or made: a refusal leaves nothing
+    // behind.
+    canPush = authorCanPush(args.repo, pr.author?.login ?? '', viewer);
+    assertAutonomousAllowed(args, canPush);
 
-  const { remote, pushTarget } = remotesFor(
-    host,
-    owner,
-    repoName,
-    headOwner,
-    headName,
-  );
+    ({ remote, pushTarget } = remotesFor(
+      host,
+      owner,
+      repoName,
+      headOwner,
+      headName,
+    ));
+  }
+  assertAutonomousAllowed(args, canPush);
 
   // One start at a time: two sessions starting the same PR would both pass
   // the leftover checks, and the one whose `worktree add` failed would roll
@@ -1015,6 +1332,7 @@ export function runPrepare(args: PrepareArgs): void {
       'fetch',
       '--quiet',
       '--no-recurse-submodules',
+      '--no-write-fetch-head',
       remote,
       `+refs/pull/${args.pr}/head:refs/heads/${paths.branch}`,
     ]);
@@ -1078,6 +1396,12 @@ export function runPrepare(args: PrepareArgs): void {
       baseRefName: pr.baseRefName,
       branch: paths.branch,
       worktreePath: paths.worktreePath,
+      ...(args.strict === true || existing?.strict === true
+        ? { strict: true }
+        : {}),
+      ...(wantsAutonomous(args, canPush, existing)
+        ? { autonomous: true as const }
+        : {}),
       viewer,
       prAuthor: pr.author?.login ?? '',
       authorCanPush: canPush,
@@ -1091,6 +1415,14 @@ export function runPrepare(args: PrepareArgs): void {
         existing?.handledCommentIds ?? history?.handledCommentIds ?? [],
       postedCommentIds:
         existing?.postedCommentIds ?? history?.postedCommentIds ?? [],
+      ...(existing?.commentRevisions || history?.commentRevisions
+        ? {
+            commentRevisions: {
+              ...(history?.commentRevisions ?? {}),
+              ...(existing?.commentRevisions ?? {}),
+            },
+          }
+        : {}),
       ...(history && !existing
         ? {
             handledChecks: history.handledChecks,
@@ -1117,6 +1449,7 @@ export function runPrepare(args: PrepareArgs): void {
             // `cleanup`, and what is left for a person.
             watch: existing.watch,
             lastWatch: existing.lastWatch,
+            activity: existing.activity,
             needsHuman: existing.needsHuman,
           }
         : {}),
@@ -1144,6 +1477,7 @@ export function runPrepare(args: PrepareArgs): void {
     isCrossRepository: pr.isCrossRepository,
     ...localCopy(state),
     ...(tookOver ? { tookOver } : {}),
+    ...(resolutionExtra ?? {}),
   });
 }
 
@@ -1178,24 +1512,45 @@ export const prepareCommand: CommandModule = {
         type: 'boolean',
         default: false,
         describe:
-          "Fix in the user's own checkout of the PR head branch: attended, foreground, nothing ever discarded (one round per start; --watch only records consent for scheduled rounds, which `schedule` creates)",
+          "Fix in the user's own checkout of the PR head branch: foreground, nothing ever discarded (attended unless prepared with --autonomous and authorCanPush is true; one round per start; --watch only records consent for scheduled rounds, which `schedule` creates)",
+      })
+      .option('auto-workspace', {
+        type: 'boolean',
+        default: false,
+        describe:
+          'Automatically choose in-place (clean PR worktree or attachable detached HEAD) or fall back to an isolated worktree inside the session workspace',
       })
       .option('watch', {
         type: 'boolean',
         default: false,
         describe:
-          'With --in-place: record that the start consented to scheduled rounds (required by schedule)',
+          'With --in-place or --auto-workspace: record that the start consented to scheduled rounds (required by schedule for in-place watches)',
+      })
+      .option('strict', {
+        type: 'boolean',
+        describe:
+          'Require full-PR audits and real-environment verification without changing approval mode',
+      })
+      .option('autonomous', {
+        type: 'boolean',
+        describe:
+          'Record autonomous execution (skip start and per-round prompts; requires authorCanPush === true); --no-autonomous clears it on resume',
       }),
   handler: (argv) => {
     const host = (argv as { host?: string }).host;
     setGhHost(host);
+    const autonomousArg = argv['autonomous'];
     runPrepare({
       pr: Number(argv['pr']),
       repo: String(argv['repo']),
       host,
       takeOver: Boolean(argv['takeOver']),
       inPlace: Boolean(argv['inPlace']),
+      autoWorkspace: Boolean(argv['autoWorkspace']),
       watch: Boolean(argv['watch']),
+      strict: argv['strict'] === true,
+      autonomous:
+        typeof autonomousArg === 'boolean' ? autonomousArg : undefined,
     });
   },
 };

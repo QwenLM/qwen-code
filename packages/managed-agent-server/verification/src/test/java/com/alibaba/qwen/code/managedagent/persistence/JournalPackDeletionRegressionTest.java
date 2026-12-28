@@ -210,7 +210,7 @@ class JournalPackDeletionRegressionTest {
         // collaborators are unused on this path.
         AgentStoreRows storeRows = new AgentStoreRows(null, jdbc, JSON);
         AgentExecutionOperations operations = new AgentExecutionOperations(
-                null, null, null, null, storeRows, null, jdbc, null, null, false, packs);
+                null, null, null, null, storeRows, null, jdbc, null, null, false, packs, null);
         operations.backfillCompactionProjection(TENANT, SESSION);
         // With no context.compacted event the backfill still walks the deleted prefix and
         // lands the empty compaction-state resource instead of failing on null bytes.
@@ -305,6 +305,6 @@ class JournalPackDeletionRegressionTest {
     private JournalStoreRows.HeadRow activationHead() {
         return new JournalStoreRows.HeadRow(TENANT, WORKSPACE, SESSION, "ACTIVE", false, 1, "worker", null, null,
                 1, 0, "digest", 2, null, 0, 0, "READY", null, "current", "active", 2L, EXPIRES_AT, 1L, null, null,
-                "MANAGED_SESSION", "OPEN");
+                "MANAGED_SESSION", "OPEN", null, null);
     }
 }

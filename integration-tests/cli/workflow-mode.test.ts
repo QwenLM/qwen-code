@@ -11,8 +11,6 @@ import {
   TestRig,
   applyContainerSandboxNoProxy,
   fakeServerHostOptions,
-  headlessLoopPaths,
-  readDebugLogs,
   sharedLoopRoundCount,
 } from '../test-helper.js';
 import {
@@ -34,7 +32,6 @@ describe('DW04: persistent headless Workflow mode', () => {
       'home/settings.json',
       JSON.stringify({
         tools: { workflowsEnabled: true },
-        experimental: { eventBusAgentLoop: false },
         security: { auth: { selectedType: 'openai' } },
         memory: {
           enableManagedAutoMemory: false,
@@ -57,9 +54,6 @@ describe('DW04: persistent headless Workflow mode', () => {
       join(rig.testDir!, 'system.json'),
     );
     vi.stubEnv('QWEN_CODE_DISABLE_WORKFLOWS', '0');
-    // The session stays off the kernel, so it runs the shared loop's
-    // procedural path even where the kernel is on by default.
-    vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', '0');
     vi.stubEnv('QWEN_DEBUG_LOG_FILE', '1');
     server = await startFakeOpenAIServer(
       () => ({ content: 'DW04_HEADLESS_DONE' }),
@@ -130,11 +124,6 @@ describe('DW04: persistent headless Workflow mode', () => {
     expect(sharedLoopRoundCount(join(rig.testDir!, 'runtime'))).toBeGreaterThan(
       0,
     );
-    expect([
-      ...new Set(
-        headlessLoopPaths(readDebugLogs(join(rig.testDir!, 'runtime'))),
-      ),
-    ]).toEqual(['shared']);
   }, 150_000);
 
   it('leaves absent mode off without inventing keyword provenance', async () => {

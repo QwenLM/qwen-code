@@ -2,7 +2,7 @@
 
 [English](2026-11-15-speculation-tool-step.md) | [简体中文](2026-11-15-speculation-tool-step.zh-CN.md)
 
-- **Status**: decision recorded for #17045 block "Speculation PR 6b": speculation keeps its own tool step and its own speculative loop; only its model round runs on the shared loop (PR 6a, #17029). No code change and no setting in this slice.
+- **Status**: decision recorded for #17045 block "Speculation PR 6b": speculation keeps its own tool step and its own speculative loop; only its model round runs on the shared loop (PR 6a, #17029). No code change and no setting in this slice. Step 5 (tracked in #17284) has since removed the raw-chunk round: the model round no longer depends on `isUnifiedAgentLoopEnabled('speculation')`, and the unit suite runs the shared round alone. The body is kept as the record of the decision.
 - **Date**: 2026-11-15. Line citations verified on `main` `b098616f2fb5`.
 - **Source of the behavior**: `packages/core/src/followup/speculation.ts` (849 lines).
 - **Related**: [Unified agent loop](2026-10-23-unified-agent-loop.md) (#15327); [Event-bus agent loop](2026-11-11-event-bus-agent-loop.md); [Speculation engine design](prompt-suggestion/speculation-design.md) (the tool gate, path rewrite and boundary handling restated below); tracking issue #17045 (its leftovers are carried by follow-up #17284); the Hosted Harness evaluation ([2026-11-14](2026-11-14-hosted-harness-loop-evaluation.md)) is the analogous "keep its own" decision for the Hosted tool step.

@@ -23,7 +23,29 @@ public interface ManagedActionStore {
             String state,
             JsonNode options,
             String decisionReceiptId,
-            String decisionDigest) {}
+            String decisionDigest,
+            String responseFailureCode,
+            boolean decisionAdmitted) {
+        public Action(
+                String id,
+                String state,
+                JsonNode options,
+                String decisionReceiptId,
+                String decisionDigest) {
+            this(id, state, options, decisionReceiptId, decisionDigest, null, false);
+        }
+
+        public Action(
+                String id,
+                String state,
+                JsonNode options,
+                String decisionReceiptId,
+                String decisionDigest,
+                String responseFailureCode) {
+            this(id, state, options, decisionReceiptId, decisionDigest,
+                    responseFailureCode, false);
+        }
+    }
 
     public record Response(
             String actionId, JsonNode body, String errorCode, String decisionReceiptId) {}
@@ -32,7 +54,15 @@ public interface ManagedActionStore {
 
     public Optional<Action> find(String tenantId, String sessionId, String id);
 
+    record Attention(boolean approval, boolean question) { }
+
+    Map<String, Attention> attention(String tenantId, String actorId, List<String> visibleIds, long now);
+
     public record ScopedAction(String sessionId, Action action) { }
+
+    record PackageChildGrant(String parentTurnId, String parentChildRunId, String childPromptId) { }
+
+    Optional<PackageChildGrant> packageChildGrant(String tenantId, String actorId, String parent, String child);
 
     public List<ScopedAction> listWithChildren(String tenant, String parent, Long before,
             String beforeSession, String beforeId, int limit);

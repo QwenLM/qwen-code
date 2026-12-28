@@ -115,7 +115,11 @@ export class SessionExecutionEngineAccumulator {
     };
   }
 
-  parseLine(line: string, filePath: string): ValidatedTranscriptLineRecord[] {
+  parseLine(
+    line: string,
+    filePath: string,
+    options?: { restoreToolResultDisplay?: boolean },
+  ): ValidatedTranscriptLineRecord[] {
     if (!line.trim()) return [];
     const parsed = parseLineTolerantWithIntegrity<unknown>(line, filePath);
     if (!parsed.complete) this.reason ??= 'incomplete transcript';
@@ -123,7 +127,11 @@ export class SessionExecutionEngineAccumulator {
     const validated: ValidatedTranscriptLineRecord[] = [];
     for (const value of parsed.records) {
       this.hasRecords = true;
-      const { record, diagnostics } = validateTranscriptRecord(value);
+      const { record, diagnostics } = validateTranscriptRecord(
+        value,
+        undefined,
+        options,
+      );
       validated.push({ value, record });
       if (
         !record ||

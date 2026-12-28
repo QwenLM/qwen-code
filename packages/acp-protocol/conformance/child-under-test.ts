@@ -1,0 +1,85 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { MethodName } from '../src/child/contract.js';
+import type {
+  ACTIVE_WORK_HEARTBEAT_META_KEY,
+  CHANNEL_LIVENESS_META_KEY,
+  CHANNEL_STARTUP_PROFILE_META_KEY,
+  SESSION_RETIREMENT_RECEIPT_META_KEY,
+} from '../src/child/meta-keys.js';
+
+/** What the daemon offers in its handshake and a child may leave out. */
+export type OptionalCapability =
+  | typeof ACTIVE_WORK_HEARTBEAT_META_KEY
+  | typeof CHANNEL_LIVENESS_META_KEY
+  | typeof CHANNEL_STARTUP_PROFILE_META_KEY
+  | typeof SESSION_RETIREMENT_RECEIPT_META_KEY;
+
+/** What a case needs the model to do. Each child has tools of its own for it. */
+export interface Actions {
+  readFile: { path: string };
+  /** The file does not exist yet. */
+  createFile: { path: string; content: string };
+  /** Starts the shell command and ends the tool call while it still runs. */
+  runInBackground: { command: string };
+  generateVideo: { prompt: string };
+}
+
+export interface ToolCall {
+  name: string;
+  input: Record<string, unknown>;
+}
+
+export interface Launch {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+}
+
+/**
+ * How the conformance cases start one ACP child and what it does not do yet.
+ * A child's team keeps this next to the child, as the default export of a
+ * module, and runs the cases with QWEN_ACP_CONFORMANCE_CHILD set to its path.
+ */
+export interface ChildUnderTest {
+  name: string;
+  /**
+   * The command that starts the child. `env` has the variables the daemon
+   * sets and an isolated HOME.
+   */
+  launch(sandbox: {
+    home: string;
+    cwd: string;
+    /** Every model request must go here. Set up two models, for a switch. */
+    modelBaseUrl: string;
+    /** An OpenAI Videos service; `env` makes Node.js trust its certificate. */
+    videoBaseUrl: string;
+    /**
+     * A shell command to set up as a hook on the user's prompts. It prints
+     * `{"terminalSequence": "…"}`.
+     */
+    promptHook: string;
+    env: Record<string, string>;
+  }): Launch | Promise<Launch>;
+  /** The child's tool call for each action; leave out what it has no tool for. */
+  toolCalls: {
+    [A in keyof Actions]?: (input: Actions[A]) => ToolCall;
+  };
+  /**
+   * What the child does not support yet, each with the reason or a link. A
+   * listed case passes only while the child really lacks it: it answers the
+   * request with -32601, or never sends the request or notification.
+   */
+  unsupported: {
+    capabilities?: Partial<Record<OptionalCapability, string>>;
+    daemonToChildRequests?: Partial<Record<MethodName, string>>;
+    childToDaemonRequests?: Partial<Record<MethodName, string>>;
+    childToDaemonNotifications?: Partial<Record<MethodName, string>>;
+  };
+  /** How long to wait for a message from the child; 10 seconds by default. */
+  waitMs?: number;
+}

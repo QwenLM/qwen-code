@@ -31,6 +31,7 @@ describe('prompt bundle resolver', () => {
       'ultimate',
       'alibaba/qwen3.8-max',
       'custom',
+      'toString',
     ]) {
       expect(
         resolvePromptPolicy({
@@ -142,10 +143,18 @@ describe('prompt bundle resolver', () => {
     expect(resolved.enabledSectionGates).toEqual([]);
   });
 
-  it('keeps an explicitly disabled behavior section off', () => {
+  it('keeps an explicitly disabled behavior section off including Lean act_dont_rederive default', () => {
+    expect(
+      resolvePromptPolicy({
+        effectiveModel: 'ultimate',
+        localMode: 'lean',
+        policy: emptyPolicy,
+      }).enabledSectionGates,
+    ).toEqual(['behavior.act_dont_rederive']);
+
     const resolved = resolvePromptPolicy({
       effectiveModel: 'ultimate',
-      localMode: undefined,
+      localMode: 'lean',
       policy: {
         bundleByModel: {},
         sectionGates: {

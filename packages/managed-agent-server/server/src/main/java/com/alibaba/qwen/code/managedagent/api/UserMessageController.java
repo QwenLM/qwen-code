@@ -3,7 +3,10 @@ package com.alibaba.qwen.code.managedagent.api;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Command;
+import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Receipt;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Snapshot;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -23,6 +26,14 @@ public class UserMessageController {
     @GetMapping("/v1/agents/sessions/{sessionId}/user-messages")
     public Snapshot query(TenantContext tenant, @PathVariable String sessionId) {
         return messages.queryMessages(tenant.tenantId(), tenant.actorId(), sessionId);
+    }
+
+    @GetMapping("/v1/agents/sessions/{sessionId}/user-messages/{messageId}")
+    public ResponseEntity<Receipt> get(TenantContext tenant, @PathVariable String sessionId,
+            @PathVariable String messageId) {
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore().cachePrivate())
+                .body(messages.getMessageReceipt(tenant.tenantId(), tenant.actorId(), sessionId, messageId));
     }
 
     @PostMapping("/v1/agents/sessions/{sessionId}/user-messages")

@@ -77,7 +77,7 @@ workspace-qualified routing is encapsulated):
 - `getTranscriptPage({ atRecordId, snapshot, limit? })`
   → `DaemonSessionTranscriptPage` with additive `targetRecordId` and
   `hasOlder` (`types.ts:1360-1386`). Anchor combinations are enforced
-  server-side (`routes/session.ts:4801-4813`): `beforeRecordId` may be sent
+  server-side (`routes/session/transcript-routes.ts:707-728`): `beforeRecordId` may be sent
   together with a turn-index `snapshot` (a `snapshot` must accompany an
   explicit record anchor and is rejected on its own), while a `nextCursor`
   continuation must be sent **alone** — the signed cursor already encodes the

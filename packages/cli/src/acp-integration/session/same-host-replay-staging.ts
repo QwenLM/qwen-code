@@ -241,6 +241,7 @@ export async function buildSessionTasksStatusForAgent(options: {
   config: Config;
   includeWorkflows: boolean;
   includeWorkflowHistory: boolean;
+  includeMonitorEvents?: boolean;
   recoverInterruptedWorkflows: () => Promise<void>;
   refreshWorkflowHistory: () => Promise<readonly WorkflowSnapshot[]>;
   getUnpersistedWorkflowHistory: () => readonly WorkflowSnapshot[];
@@ -251,6 +252,7 @@ export async function buildSessionTasksStatusForAgent(options: {
     config,
     includeWorkflows,
     includeWorkflowHistory,
+    includeMonitorEvents,
     recoverInterruptedWorkflows,
     refreshWorkflowHistory,
     getUnpersistedWorkflowHistory,
@@ -267,7 +269,7 @@ export async function buildSessionTasksStatusForAgent(options: {
     config,
     Date.now(),
     workflowHistory,
-    { includeWorkflows },
+    { includeWorkflows, includeMonitorEvents },
   );
   if (includeWorkflows && !includeWorkflowHistory) {
     const deletedWorkflowRunIds = getDeletedWorkflowRunIds?.() ?? [];

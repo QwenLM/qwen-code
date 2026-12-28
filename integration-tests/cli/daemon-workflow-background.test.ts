@@ -15,7 +15,7 @@ import {
   type FakeOpenAIRequest,
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
-import { loopEntryPaths, readDebugLogs } from '../test-helper.js';
+import { readDebugLogs } from '../test-helper.js';
 import {
   DEFAULT_CLI_BIN,
   spawnDaemon,
@@ -295,12 +295,9 @@ describe.skipIf(process.platform === 'win32')(
       await new Promise((resolve) => setTimeout(resolve, 2_000));
       expect(server.requests.filter(isNotificationRequest)).toHaveLength(1);
       // The session's own turns run the shared loop.
-      const paths = loopEntryPaths(
-        readDebugLogs(path.join(root, 'runtime')),
-        'acp',
+      expect(readDebugLogs(path.join(root, 'runtime'))).toContain(
+        '[ACP] model round on the shared agent loop',
       );
-      expect(paths.length).toBeGreaterThan(0);
-      expect(paths).not.toContain('legacy');
     }, 180_000);
   },
 );

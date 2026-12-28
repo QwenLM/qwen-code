@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.repository.SshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
@@ -142,9 +143,9 @@ public class JdbcSshWorkspaceStore
 
     public void reserve(Intent intent, String owner, Map<String, Object> registration) {
         transaction.executeWithoutResult(status -> {
-            WorkspaceStorageKindGuard.lockDomain(jdbc, intent.tenantId());
-            requireClaim(intent, owner);
             Map<String, Object> identity = SshWorkspaceStore.object(registration, "identity");
+            LocalStorageOwners.lockGuards(jdbc, intent.tenantId(), physicalIdentity(identity));
+            requireClaim(intent, owner);
             LocalStorageOwners.requireNonOverlapping(jdbc, physicalIdentity(identity));
             String physical = physicalKey(identity);
             String root = SshWorkspaceStore.string(identity, "root");
@@ -293,7 +294,9 @@ public class JdbcSshWorkspaceStore
     }
 
     private Optional<Parked> parkedRow(String tenant, String operationId, boolean lock) {
-        var rows = WorkspaceOperations.rows(jdbc, "SELECT * FROM ma_operation WHERE operation_ref = ?"
+        var rows = WorkspaceOperations.rows(jdbc,
+                "SELECT " + ManagedSchemaProjection.OPERATION.columns()
+                        + " FROM ma_operation WHERE operation_ref = ?"
                         + " AND operation_kind = 'WORKSPACE_CREATE' AND tenant_id = ? AND state = 'RECOVERY_BLOCKED'"
                         + (lock ? " FOR UPDATE" : ""),
                 bytes(operationKey(tenant, operationId)), tenant);
@@ -374,7 +377,9 @@ public class JdbcSshWorkspaceStore
     }
 
     private List<Map<String, Object>> operationRows(String tenant, String actor, String id, boolean lock) {
-        return WorkspaceOperations.rows(jdbc, "SELECT * FROM ma_operation WHERE operation_ref = ? AND operation_kind = 'WORKSPACE_CREATE'"
+        return WorkspaceOperations.rows(jdbc,
+                "SELECT " + ManagedSchemaProjection.OPERATION.columns()
+                        + " FROM ma_operation WHERE operation_ref = ? AND operation_kind = 'WORKSPACE_CREATE'"
                         + " AND tenant_id = ? AND actor_id = ?" + (lock ? " FOR UPDATE" : ""),
                 bytes(operationKey(tenant, id)), tenant, actor);
     }

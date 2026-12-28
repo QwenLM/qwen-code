@@ -23,6 +23,14 @@ const INTERNAL_PROMPT_IDS: ReadonlySet<string> = new Set([
  */
 const SIDE_QUERY_PROMPT_PREFIX = 'side-query:';
 
+export const GENERATION_PROMPT_PREFIX = 'generation:';
+export const COMPRESS_PROMPT_PREFIX = 'compress-';
+
+const AUXILIARY_TIMING_PROMPT_PREFIXES: readonly string[] = [
+  GENERATION_PROMPT_PREFIX,
+  COMPRESS_PROMPT_PREFIX,
+];
+
 /**
  * Returns true if the prompt_id belongs to an internal background operation
  * whose events should not be recorded to the chatRecordingService,
@@ -33,5 +41,19 @@ export function isInternalPromptId(promptId: string | undefined): boolean {
   return (
     INTERNAL_PROMPT_IDS.has(promptId) ||
     promptId.startsWith(SIDE_QUERY_PROMPT_PREFIX)
+  );
+}
+
+/**
+ * Prompt IDs whose API calls should keep their token/request counts and
+ * lifecycle records, but stay out of conversation speed and TTFT timing.
+ */
+export function isAuxiliaryTimingPromptId(
+  promptId: string | undefined,
+): boolean {
+  if (!promptId) return false;
+  if (isInternalPromptId(promptId)) return true;
+  return AUXILIARY_TIMING_PROMPT_PREFIXES.some((prefix) =>
+    promptId.startsWith(prefix),
   );
 }

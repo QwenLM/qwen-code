@@ -1,5 +1,5 @@
 import type { DaemonSessionWorkflowTaskStatus } from '@qwen-code/sdk/daemon';
-import { test, expect } from '@playwright/test';
+import { test, expect } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,

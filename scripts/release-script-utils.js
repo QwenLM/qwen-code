@@ -65,6 +65,23 @@ export function escapeWorkflowCommand(text) {
     .replace(/\n/g, '%0A');
 }
 
+/**
+ * Bind a filesystem path before embedding it in a `::error::`/`::warning::`
+ * workflow command. Because the runner decodes `%XX` when rendering the
+ * downloadable log, any byte outside a real path alphabet is percent-encoded
+ * first and then escaped via `escapeWorkflowCommand`, so no decode pass can
+ * restore control bytes or forge a second command line.
+ */
+export function boundWorkflowPath(text) {
+  return escapeWorkflowCommand(
+    String(text).replace(
+      /[^A-Za-z0-9._/-]/g,
+      (char) =>
+        `%${char.codePointAt(0).toString(16).toUpperCase().padStart(2, '0')}`,
+    ),
+  );
+}
+
 export function readOptionValue(argv, index, optionName) {
   const value = argv[index + 1];
   if (!value || value.startsWith('-')) {
@@ -74,8 +91,13 @@ export function readOptionValue(argv, index, optionName) {
 }
 
 export function isMainModule(importMetaUrl) {
+  if (!process.argv[1]) return false;
   const filename = fileURLToPath(importMetaUrl);
-  return process.argv[1] && path.resolve(process.argv[1]) === filename;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(filename);
+  } catch {
+    return path.resolve(process.argv[1]) === filename;
+  }
 }
 
 /**

@@ -161,8 +161,13 @@ Control is enabled (the LAN origin is added/removed with the listener):
 - Matching `Origin` values receive `Access-Control-Allow-Origin`,
   `Access-Control-Allow-Headers`, and `Access-Control-Allow-Methods`; `OPTIONS`
   preflight returns `204`.
-- Non-matching `Origin` values receive the same deterministic
-  `403 { error: 'Request denied by CORS policy' }` as deny mode.
+- Non-matching `Origin` values receive
+  `403 { error: 'Request denied by CORS policy', code: 'cors_origin_denied' }`.
+  The runtime wall echoes `Access-Control-Allow-Origin: <rejected origin>` (with
+  `Vary: Origin`) on this constant pre-auth body so simple cross-origin requests
+  can read the denial; `Origin: null` and the bootstrap `denyBrowserOriginCors`
+  wall keep the bare body without any `Access-Control-*` header, and preflight
+  rejects remain opaque to scripts by CORS spec.
 - `--allow-origin '*'` requires a bearer token; on loopback binds boot refuses when none is configured, while on non-loopback binds the generated ephemeral token satisfies the guard (the refusal is loopback-only).
 - Without a token, HTTP(S) `--allow-origin` values are limited to loopback hosts on loopback binds; on non-loopback binds the generated token satisfies the same guard. A non-loopback browser origin authenticates with the bearer on every API route because it could otherwise exercise the full operator API, including code execution as the daemon user; the pre-auth exceptions are the Web Shell document/asset routes and the MCP App sandbox (`/`, `/assets*`, `/manifest.webmanifest`, `/sw.js`, `/mcp-app-sandbox`, exact `/session/:id` navigations), plus the channel webhook ingress, which branches ahead of `bearerAuth` and authenticates with its own `x-qwen-webhook-secret` instead of the bearer, and — on loopback binds only — `/health` (bearer-gated elsewhere).
 - Explicit browser-extension origins retain their tokenless local-automation path. Startup logs that any tokenless allowed browser origin receives full operator authority.
@@ -245,7 +250,7 @@ setups should use a currently supported auth provider when one is available.
 
 SSE events `auth_device_flow_{started, throttled, authorized, failed, cancelled}` fan-out flow state to all subscribers so multi-client UIs stay in sync. See [`09-event-schema.md`](./09-event-schema.md).
 
-Implementation: `packages/cli/src/serve/auth/device-flow.ts` + `qwen-device-flow-provider.ts`.
+Implementation: `packages/serve/src/auth/device-flow.ts` + `qwen-device-flow-provider.ts`.
 
 **Log injection / Trojan Source defense**: `sanitizeForStderr(value)`
 (`device-flow.ts`) replaces ASCII control characters and Unicode control
@@ -337,8 +342,8 @@ sequenceDiagram
 ## Dependencies
 
 - `node:crypto` — `createHash`, `timingSafeEqual`.
-- `packages/cli/src/serve/loopback-binds.ts` — `isLoopbackBind`.
-- `packages/cli/src/serve/auth/device-flow.ts` — device-flow state machine.
+- `packages/serve/src/loopback-binds.ts` — `isLoopbackBind`.
+- `packages/serve/src/auth/device-flow.ts` — device-flow state machine.
 - `@qwen-code/acp-bridge` — surfaces device-flow events on the per-session SSE bus.
 
 ## Configuration
@@ -363,10 +368,10 @@ sequenceDiagram
 
 ## References
 
-- `packages/cli/src/serve/auth.ts` (entire file)
-- `packages/cli/src/serve/run-qwen-serve.ts` (refuse rules)
-- `packages/cli/src/serve/loopback-binds.ts`
-- `packages/cli/src/serve/auth/device-flow.ts`
-- `packages/cli/src/serve/auth/qwen-device-flow-provider.ts`
-- User-facing threat model: [`../../users/qwen-serve.md`](../../users/qwen-serve.md).
+- `packages/serve/src/auth.ts` (entire file)
+- `packages/serve/src/run-qwen-serve.ts` (refuse rules)
+- `packages/serve/src/loopback-binds.ts`
+- `packages/serve/src/auth/device-flow.ts`
+- `packages/serve/src/auth/qwen-device-flow-provider.ts`
+- User-facing threat model: [`../../users/qwen-serve-security.md`](../../users/qwen-serve-security.md#default-deployment-threat-model).
 - Wire reference: [`../qwen-serve-protocol.md`](../qwen-serve-protocol.md).

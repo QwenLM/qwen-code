@@ -45,6 +45,7 @@ describe('A2A contract', () => {
       ['completed', 'TASK_STATE_COMPLETED'],
       ['failed', 'TASK_STATE_FAILED'],
       ['offline', 'TASK_STATE_FAILED'],
+      ['indeterminate', 'TASK_STATE_FAILED'],
       ['cancelled', 'TASK_STATE_CANCELED'],
     ];
     for (const [status, state] of cases) {

@@ -34,11 +34,11 @@ In other words, "drop the in-process Turn at the wait point, and let any Harness
 
 The parent design names the resume path as "the existing Managed Runtime continue path". That is the G1 report/continue/cancel protocol for Runtime executions and does not handle approval waits; the approval-continuation driver above is what actually resumes the Turn. This design corrects the parent accordingly.
 
-### 1.4 Benefit under default settings is small
+### 1.4 Benefit under default settings requires an independent delay
 
-Parking reuses the Phase 1 idle timer, and committing the wait is itself activity. With defaults, the approval expires after 10 minutes while idle suspension fires only after 10 minutes plus up to 10% jitter, so expiry always comes first and parking almost never happens. Even with a longer `approvalTimeoutMs`, the 30-minute Turn deadline bounds a single park to about 20 minutes.
+When parking only reused the Phase 1 idle timer, committing the wait was itself activity: under the 10-minute default approval timeout and the 10-minute (+ up to 10% jitter) Phase 1 idle period, expiry always came first and parking almost never happened. Even with a longer `approvalTimeoutMs`, the 30-minute Turn deadline bounds a single park to about 20 minutes.
 
-The benefit appears only when a deployment raises the Turn deadline and the approval timeout, or when the idle period shrinks as the parent design intends. Phase 4's main value is removing the last common blocker on the way to the zero-idle end state, not saving resources under today's defaults. Whether parking should get its own shorter delay is an open question for measurement.
+Phase 4 therefore pairs `qwen.managed-agent.action-parking.enabled` with an independent control-plane setting `qwen.managed-agent.action-parking.idle-delay` (default `60s`, range `1s`–`10m`), advertised in writer grants as `actionParkIdleMs`. While a Session holds a waiting Turn and Action parking is advertised, the Harness uses `min(idleSuspendMs, actionParkIdleMs)` (measured from wait entry) without shortening the 10-minute Phase 1 idle period for ordinary quiet Sessions, and restores the ordinary idle period once the wait ends or records a park refusal. This keeps quick human approvals warm while letting unattended approvals park under default timeouts for measurement and rollout.
 
 ## 2. Goals and scope
 
@@ -226,7 +226,7 @@ Before enabling, record:
 
 ## 9. Rollout
 
-- The control plane adds the setting `qwen.managed-agent.action-parking.enabled` (default `false`). It requires `qwen.managed-agent.wake-dispatch.enabled` as well: only when both are enabled does the control plane advertise `actionParking` in the writer grant, the same mechanism as `wakeDispatch` and `runtimeObservation`; enabling the former alone fails startup with an explicit configuration error instead of being silently ignored.
+- The control plane adds the settings `qwen.managed-agent.action-parking.enabled` (default `false`) and `qwen.managed-agent.action-parking.idle-delay` (default `60s`, range `1s`–`10m`). Enabling Action parking requires `qwen.managed-agent.wake-dispatch.enabled` as well: only when both are enabled does the control plane advertise `actionParking` and `actionParkIdleMs` in the writer grant, the same mechanism as `wakeDispatch` and `runtimeObservation`; enabling Action parking alone fails startup with an explicit configuration error instead of being silently ignored.
 - The control-plane changes (certificate columns, park CAS, unparking, recovery view) land before the Harness change or ship in the same release. As with other Managed Agent changes, mixed old and new versions are not supported.
 - After the switch is turned off, the Harness stops parking; already-parked Turns are redispatched as usual on expiry or unpark. A rollback must not drop certificates or treat parked Turns as failed.
 
@@ -257,7 +257,7 @@ Before enabling, record:
 
 ## 13. Open questions
 
-1. Whether parking should get its own shorter delay. With defaults, parking almost never happens (§1.4), and a shorter delay turns more decisions into cold opens. Decided by §7.
+1. Resolved: Action parking has its own control-plane idle delay `qwen.managed-agent.action-parking.idle-delay` (default `60s`, range `1s`–`10m`, advertised as `WriterGrant.actionParkIdleMs`), decoupled from the 10-minute Phase 1 ordinary idle period (§1.4, §9). The exact production value remains tuned by §7 measurements.
 2. Whether long parks should hand back the Turn's Runtime membership, as question waits do.
 3. What to include once cold recovery is extended: Hooks, MCP, child Sessions, wake-started Turns, and team plan approvals. Proposed, except for team plan approvals, in the [coverage design](2026-11-22-managed-action-parking-coverage.md).
 4. How to combine the two certificates when a 3b background hold coexists with a parked Turn. Proposed in slice S2 of the [coverage design](2026-11-22-managed-action-parking-coverage.md).

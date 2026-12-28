@@ -177,4 +177,39 @@ describe('appendUnavailableComposerModels', () => {
       appendUnavailableComposerModels([{ id: 'qwen-plus', label: 'Plus' }]),
     ).toEqual([{ id: 'qwen-plus', label: 'Plus' }]);
   });
+
+  it('keeps provider hints for vendor attribution', () => {
+    expect(
+      appendUnavailableComposerModels([
+        {
+          id: 'deepseek-v4',
+          label: 'DeepSeek',
+          authType: 'anthropic',
+          baseUrl: 'https://relay.example',
+          envKey: 'DEEPSEEK_API_KEY',
+        },
+      ]),
+    ).toEqual([
+      {
+        id: 'deepseek-v4',
+        label: 'DeepSeek',
+        authType: 'anthropic',
+        baseUrl: 'https://relay.example',
+        envKey: 'DEEPSEEK_API_KEY',
+      },
+    ]);
+  });
+
+  it('preserves the channelKey of an available model alongside unavailable entries', () => {
+    const channelKey = 'a'.repeat(64);
+    expect(
+      appendUnavailableComposerModels(
+        [{ id: 'qwen-plus', label: 'Live', channelKey }],
+        [{ id: 'qwen-max', label: 'Locked' }],
+      ),
+    ).toEqual([
+      { id: 'qwen-plus', label: 'Live', channelKey },
+      { id: 'qwen-max', label: 'Locked', disabled: true },
+    ]);
+  });
 });

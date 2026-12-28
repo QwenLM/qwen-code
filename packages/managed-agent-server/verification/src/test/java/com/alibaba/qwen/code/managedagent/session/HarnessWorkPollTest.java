@@ -4,9 +4,11 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.PackagePreparationLinks;
+import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
+import com.alibaba.qwen.code.managedagent.repository.HarnessBootLeaseStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Candidate;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Claim;
@@ -22,9 +24,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.boot.web.context.WebServerGracefulShutdownLifecycle;
+import org.springframework.context.SmartLifecycle;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -38,14 +43,17 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
@@ -64,16 +72,17 @@ class HarnessWorkPollTest {
 
     private final HarnessPlacementStore placements = mock(HarnessPlacementStore.class);
     private final HarnessRequestStore requests = mock(HarnessRequestStore.class);
+    private final HarnessBootLeaseStore boots = mock(HarnessBootLeaseStore.class);
     private final HarnessConnector harness = mock(HarnessConnector.class);
+    private final ManagedAgentProperties properties = new ManagedAgentProperties();
     private HarnessWorkPoll work;
     private Runnable demand;
 
     @BeforeEach
     void setup() {
-        var properties = new ManagedAgentProperties();
         properties.getHarness().setToken("test-token");
         properties.getHarness().setCapabilityDigest(DIGEST);
-        work = new HarnessWorkPoll(placements, requests, harness, properties);
+        work = new HarnessWorkPoll(placements, requests, boots, harness, properties);
         var listener = ArgumentCaptor.forClass(Runnable.class);
         verify(harness).onClaimDemand(listener.capture());
         demand = listener.getValue();
@@ -146,6 +155,28 @@ class HarnessWorkPollTest {
             assertThat(item.deadline()).isEqualTo(99);
         });
         verify(requests, never()).undeliver(anyString(), any());
+    }
+
+    @Test
+    void aQueuedRequestWakesOnlyThePollOfItsHolder() throws Exception {
+        ArgumentCaptor<Consumer<String>> queued = ArgumentCaptor.forClass(Consumer.class);
+        verify(harness).onRequestQueued(queued.capture());
+        var request = new Request("t", "held", "request-1", 7, 99,
+                new Exchange("POST", "/session/held/decision", Map.of(), new byte[3]));
+        when(requests.deliver("boot-b", 32, 16L << 20, null)).thenReturn(List.of(), List.of(request));
+        var held = work.poll("test-token", poll(0, 20_000));
+        var other = work.poll("test-token", new HarnessWorkPoll.Poll("pod-c", "boot-c", DIGEST, FEATURES, 0,
+                20_000, CAPABILITIES));
+        verify(requests, timeout(1_000)).deliver("boot-b", 32, 16L << 20, null);
+        verify(requests, timeout(1_000)).deliver("boot-c", 32, 16L << 20, null);
+
+        queued.getValue().accept("boot-b");
+
+        assertThat(held.get(1, TimeUnit.SECONDS).requests())
+                .extracting(HarnessWorkPoll.RequestItem::requestId).containsExactly("request-1");
+        // The other boot's open poll could not deliver the item, so it is not checked again.
+        verify(requests, after(200).times(1)).deliver("boot-c", 32, 16L << 20, null);
+        assertThat(other).isNotDone();
     }
 
     @Test
@@ -276,10 +307,13 @@ class HarnessWorkPollTest {
         when(objects.presign(anyString(), anyString(), any())).thenReturn(URI.create("https://bucket.example/object"));
         work.usePackagePreparationLinks(objects);
         var request = preparation("prep-2");
+        var arrived = new AtomicBoolean();
+        when(requests.hasPendingUnaddressed()).thenAnswer(call -> arrived.get());
         when(requests.deliverUnaddressed("boot-b", 1)).thenReturn(List.of(), List.of(request));
+
         var pending = work.poll("test-token", preparationPoll(1, 20_000));
         verify(requests, timeout(5_000)).deliverUnaddressed("boot-b", 1);
-        when(requests.hasPendingUnaddressed()).thenReturn(true);
+        arrived.set(true);
         // Well before the waiter's own 5-second recheck.
         assertThat(pending.get(3, TimeUnit.SECONDS).requests()).extracting(HarnessWorkPoll.RequestItem::requestId)
                 .containsExactly("prep-2");
@@ -299,6 +333,53 @@ class HarnessWorkPollTest {
         when(harness.acceptsPackagePreparation("pod-b", "boot-b")).thenReturn(true);
         assertThat(work.poll("test-token", preparationPoll(2, 0)).get(5, TimeUnit.SECONDS).requests())
                 .extracting(HarnessWorkPoll.RequestItem::requestId).containsExactly("prep-4");
+    }
+
+    @Test
+    void replyingToARequestRefreshesAParkedZeroPreparationSlotPoller() throws Exception {
+        var objects = mock(ToolPublicationObjectStore.class);
+        work.usePackagePreparationLinks(objects);
+        when(requests.reply(eq("t"), eq("prep-1"), eq("boot-b"), any())).thenReturn(true);
+
+        var parked = work.poll("test-token", preparationPoll(0, 20_000));
+        work.reply("test-token", "prep-1", new HarnessWorkPoll.RequestReply("t", "pod-b", "boot-b", 201, null, null));
+
+        assertThat(parked.get(3, TimeUnit.SECONDS)).isEqualTo(HarnessWorkPoll.Reply.EMPTY);
+    }
+
+    @Test
+    void replyingLeavesNonZeroSlotNonPreparationOtherProcessAndDisabledLinksPollersParked() throws Exception {
+        when(requests.reply(eq("t"), anyString(), anyString(), any())).thenReturn(true);
+
+        // Package preparation links disabled: zero-slot preparation poller stays parked.
+        var disabledLinks = work.poll("test-token", preparationPoll(0, 20_000));
+        work.reply("test-token", "prep-0", new HarnessWorkPoll.RequestReply("t", "pod-b", "boot-b", 201, null, null));
+        Thread.sleep(250);
+        assertThat(disabledLinks).isNotDone();
+
+        work.usePackagePreparationLinks(mock(ToolPublicationObjectStore.class));
+
+        // Non-zero preparation slots already advertise capacity: stays parked.
+        var nonZeroSlots = work.poll("test-token", preparationPoll(2, 20_000));
+        work.reply("test-token", "prep-1", new HarnessWorkPoll.RequestReply("t", "pod-b", "boot-b", 201, null, null));
+        Thread.sleep(250);
+        assertThat(nonZeroSlots).isNotDone();
+
+        // Poller without package-preparation feature: stays parked.
+        var withoutFeature = work.poll("test-token", poll(0, 20_000));
+        work.reply("test-token", "prep-2", new HarnessWorkPoll.RequestReply("t", "pod-b", "boot-b", 201, null, null));
+        Thread.sleep(250);
+        assertThat(withoutFeature).isNotDone();
+
+        // Reply from a different process does not wake another process's parked zero-slot waiter.
+        var zeroSlot = work.poll("test-token", preparationPoll(0, 20_000));
+        work.reply("test-token", "prep-3", new HarnessWorkPoll.RequestReply("t", "pod-c", "boot-c", 201, null, null));
+        Thread.sleep(250);
+        assertThat(zeroSlot).isNotDone();
+
+        // Same process reply wakes the parked zero-slot waiter promptly.
+        work.reply("test-token", "prep-4", new HarnessWorkPoll.RequestReply("t", "pod-b", "boot-b", 201, null, null));
+        assertThat(zeroSlot.get(3, TimeUnit.SECONDS)).isEqualTo(HarnessWorkPoll.Reply.EMPTY);
     }
 
     @Test
@@ -332,7 +413,7 @@ class HarnessWorkPollTest {
         properties.getHarness().setCapabilityDigest(DIGEST);
         properties.getSessionStore().setBindingKey("binding-key-".repeat(4));
         properties.getSessionStore().setWorkspaceId("default-workspace");
-        var bound = new HarnessWorkPoll(placements, requests, harness, properties);
+        var bound = new HarnessWorkPoll(placements, requests, boots, harness, properties);
         try {
             byte[] stored = "{\"sessionId\":\"held\",\"managedSessionStore\":{\"tenantId\":\"t\"}}"
                     .getBytes(StandardCharsets.UTF_8);
@@ -378,7 +459,7 @@ class HarnessWorkPollTest {
         properties.getHarness().setCapabilityDigest(DIGEST);
         properties.getSessionStore().setBindingKey("binding-key-".repeat(4));
         properties.getSessionStore().setWorkspaceId("default-workspace");
-        var bound = new HarnessWorkPoll(placements, requests, harness, properties);
+        var bound = new HarnessWorkPoll(placements, requests, boots, harness, properties);
         try {
             byte[] decision = "{\"decision\":\"approve\"}".getBytes(StandardCharsets.UTF_8);
             byte[] prompt = "{\"managedSessionStore\":{\"tenantId\":\"t\"}}".getBytes(StandardCharsets.UTF_8);
@@ -512,6 +593,37 @@ class HarnessWorkPollTest {
     }
 
     @Test
+    void operatorDrainOverrideStopsNewClaimOffersWhileKeepingHeldReoffers() throws Exception {
+        ManagedOpsAuditPort audit = mock(ManagedOpsAuditPort.class);
+        work.configureOpsAuditPort(audit);
+        var held = claim("held-drain", 4);
+        var fresh = placement("fresh-after-resume", 2);
+        when(placements.findReservedClaims("pod-b", "boot-b", 100)).thenReturn(List.of(held));
+        when(harness.claimLoad("t", "held-drain", held.placement()))
+                .thenReturn(Map.of("sessionId", "held-drain"));
+
+        // Operator marks pod-b draining while harness itself still reports capacity and acceptsWorkPullClaims=true.
+        when(audit.isHarnessDraining("pod-b")).thenReturn(true);
+        var drainingReply = work.poll("test-token", poll(2, 0)).get(5, TimeUnit.SECONDS);
+        assertThat(drainingReply.claims())
+                .extracting(HarnessWorkPoll.ClaimOffer::sessionId).containsExactly("held-drain");
+        verify(placements, never()).findClaimCandidates(anyInt());
+
+        // Lifting operator drain resumes new claim admission.
+        when(audit.isHarnessDraining("pod-b")).thenReturn(false);
+        when(placements.findReservedClaims("pod-b", "boot-b", 100)).thenReturn(List.of());
+        when(placements.findClaimCandidates(100)).thenReturn(List.of(new Candidate(fresh, true)));
+        when(placements.claim("t", "fresh-after-resume", fresh, "pod-b", "boot-b"))
+                .thenReturn(claim("fresh-after-resume", 3));
+        when(harness.claimLoad("t", "fresh-after-resume", claim("fresh-after-resume", 3).placement()))
+                .thenReturn(Map.of("sessionId", "fresh-after-resume"));
+
+        var resumedReply = work.poll("test-token", poll(2, 0)).get(5, TimeUnit.SECONDS);
+        assertThat(resumedReply.claims())
+                .extracting(HarnessWorkPoll.ClaimOffer::sessionId).containsExactly("fresh-after-resume");
+    }
+
+    @Test
     void aHeldClaimWhoseLoadFailsDoesNotConsumeANewClaimSlot() throws Exception {
         var held = claim("held", 4);
         var live = placement("live", 2);
@@ -594,6 +706,9 @@ class HarnessWorkPollTest {
 
     @Test
     void anotherPollClaimsOnlyAfterTheClaimingOneEndsAndIsWokenThen() throws Exception {
+        // Keep the second poll fresh regardless of scheduling; stale-poll hand-back is tested separately.
+        work.shutdown();
+        work = new HarnessWorkPoll(placements, requests, boots, harness, properties, () -> 0L);
         when(harness.acceptsWorkPullClaims("pod-c", "boot-c")).thenReturn(true);
         when(harness.acceptsWorkPullReoffers("pod-c", "boot-c")).thenReturn(true);
         var one = placement("one", 2);
@@ -618,12 +733,17 @@ class HarnessWorkPollTest {
                 new Claim(new Placement("t", "two", "ws", "pod-c", "boot-c", 6, "ACTIVE"), 99, true));
 
         var first = work.poll("test-token", poll(1, 20_000));
-        assertThat(claiming.await(5, TimeUnit.SECONDS)).isTrue();
-        var second = work.poll("test-token",
-                new HarnessWorkPoll.Poll("pod-c", "boot-c", DIGEST, FEATURES, 1, 20_000, CAPABILITIES));
-        Thread.sleep(300);
-        assertThat(second).isNotDone();
-        release.countDown();
+        CompletableFuture<HarnessWorkPoll.Reply> second;
+        try {
+            assertThat(claiming.await(5, TimeUnit.SECONDS)).isTrue();
+            second = work.poll("test-token",
+                    new HarnessWorkPoll.Poll("pod-c", "boot-c", DIGEST, FEATURES, 1, 20_000, CAPABILITIES));
+            // Delivery follows the claim attempt; the second poll has now skipped the busy claimer.
+            verify(requests, timeout(2_000)).deliver("boot-c", 32, 16L << 20, null);
+            assertThat(second).isNotDone();
+        } finally {
+            release.countDown();
+        }
 
         assertThat(first.get(2, TimeUnit.SECONDS).claims())
                 .extracting(HarnessWorkPoll.ClaimOffer::sessionId).containsExactly("one");
@@ -678,19 +798,26 @@ class HarnessWorkPollTest {
         when(harness.claimLoad(any(), any(), any())).thenReturn(Map.of());
         // Demand that no claim can satisfy keeps the mark, so it costs the waiting poll nothing after one look.
         var mark = new AtomicReference<>(new DemandMark(1, 10));
-        when(placements.unreservedDemand()).thenAnswer(call -> mark.get());
+        var reads = new AtomicInteger();
+        when(placements.unreservedDemand()).thenAnswer(call -> {
+            reads.incrementAndGet();
+            return mark.get();
+        });
 
         var pending = work.poll("test-token", poll(1, 20_000));
-        Thread.sleep(300);
-        int settled = attempts.get();
-        Thread.sleep(500);
-        assertThat(attempts).hasValue(settled);
+        // Demand is read every 250 ms; its first read wakes the poll once.
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(attempts).hasValue(2));
+        int settledReads = reads.get();
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            assertThat(reads.get()).isGreaterThanOrEqualTo(settledReads + 2);
+            assertThat(attempts).hasValue(2);
+        });
         assertThat(pending).isNotDone();
 
         // Demand recorded on another instance changes the mark.
         claimable.set(true);
         mark.set(new DemandMark(2, 20));
-        assertThat(pending.get(1, TimeUnit.SECONDS).claims())
+        assertThat(pending.get(5, TimeUnit.SECONDS).claims())
                 .extracting(HarnessWorkPoll.ClaimOffer::sessionId).containsExactly("woken");
     }
 
@@ -1012,6 +1139,30 @@ class HarnessWorkPollTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    void stopReleasesOpenLongPollsBeforeWebServerGracefulShutdown() throws Exception {
+        assertThat(work.getPhase()).isEqualTo(SmartLifecycle.DEFAULT_PHASE);
+        assertThat(work.getPhase()).isGreaterThan(WebServerGracefulShutdownLifecycle.SMART_LIFECYCLE_PHASE);
+        assertThat(work.isRunning()).isTrue();
+        when(placements.findReservedClaims(anyString(), anyString(), anyInt())).thenReturn(List.of());
+        when(placements.findClaimCandidates(anyInt())).thenReturn(List.of());
+
+        var held = work.poll("test-token", poll(1, 20_000));
+        assertThat(held).isNotDone();
+
+        work.stop();
+
+        assertThat(work.isRunning()).isFalse();
+        assertThat(held.get(1, TimeUnit.SECONDS)).isEqualTo(HarnessWorkPoll.Reply.EMPTY);
+
+        var afterStop = work.poll("test-token", poll(1, 20_000));
+        assertThat(afterStop).isDone();
+        assertThat(afterStop.get(1, TimeUnit.SECONDS)).isEqualTo(HarnessWorkPoll.Reply.EMPTY);
+        assertThatThrownBy(() -> work.poll("wrong-token", poll(1, 0)))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting("code").isEqualTo("harness_work_poller_refused");
     }
 
     @Test

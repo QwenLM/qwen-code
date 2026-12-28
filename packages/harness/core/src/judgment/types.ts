@@ -74,6 +74,8 @@ export interface JudgmentResult<Q extends Questions = Questions> {
   /** Omitted when the completion interface does not expose token counts. */
   usage?: JudgmentUsage;
   requestId?: string;
+  /** A local accounting ID that was not sent to the judgment service. */
+  requestIdIsLocal?: true;
   serverRequestId?: string;
   serverTraceId?: string;
 }
@@ -82,6 +84,8 @@ export interface JudgeOptions {
   requireCompleteInput?: boolean;
   /** Observational calls must not refresh auth, retry, or switch endpoints. */
   sideEffectFree?: boolean;
+  singleAttempt?: boolean;
+  requestTimeoutMs?: number;
   signal?: AbortSignal;
 }
 export interface Judge {

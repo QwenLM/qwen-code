@@ -13,6 +13,11 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedAgentProvider } from './components/managed/managed-agent-provider';
 import { createJavaManagedAgentProvider } from './components/managed/java-managed-agent-provider';
+import { getOAuthReturnTo } from './utils/oauth-login-url';
+// Transform the standalone shell's large dependency graphs during collection,
+// not inside the first timed boot. main itself must run fresh for each URL.
+import './components/sidebar/WebShellSidebar';
+import './components/StandaloneAuth';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -80,7 +85,9 @@ describe('web shell boot', () => {
       'data-web-shell-unsupported-browser',
     );
     document.querySelector('meta[name="qwen-managed-app"]')?.remove();
+    window.localStorage.removeItem('qwen-code-web-shell-language');
     window.history.replaceState(null, '', '/');
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -159,10 +166,12 @@ describe('web shell boot', () => {
       'browser-token',
     ) as React.ReactElement<{
       daemonToken: string;
-      children: (provider: ManagedAgentProvider) => React.ReactElement<{
-        daemonToken: string;
-        managedAgentProvider: ManagedAgentProvider;
-      }>;
+      children: (
+        provider: ManagedAgentProvider,
+        enableDeploymentUpgrade: boolean,
+      ) => React.ReactElement<
+        React.ComponentProps<typeof import('./main').StandaloneApp>
+      >;
     }>;
     expect(managedBoot.type).toBe(
       (await import('./ManagedStandaloneApp')).ManagedStandaloneApp,
@@ -172,7 +181,11 @@ describe('web shell boot', () => {
       baseUrl: window.location.origin,
       productScope: 'local:installation-1',
     });
-    const shell = managedBoot.props.children(provider);
+    const shell = managedBoot.props.children(provider, true);
+    expect(shell.props.enableDeploymentUpgrade).toBe(true);
+    expect(
+      managedBoot.props.children(provider, false).props.enableDeploymentUpgrade,
+    ).toBe(false);
     expect(shell.type).toBe((await import('./main')).StandaloneApp);
     expect(shell.props.daemonToken).toBe('browser-token');
     expect(shell.props.managedAgentProvider).toBe(provider);
@@ -272,6 +285,121 @@ describe('web shell boot', () => {
     expect(testState.containers[0]).toBe(root);
     expect(root.querySelector('[data-boot-fallback]')).toBeNull();
   }, 15_000);
+
+  async function bootLanguageGate() {
+    testState.storedToken = 'browser-token';
+    document.body.innerHTML = '<div id="root"></div>';
+    await import('./main');
+    await vi.waitFor(() => expect(testState.rendered).toHaveLength(1));
+    const first = testState.rendered[0] as React.ReactElement<{
+      children: React.ReactElement<{
+        language: string;
+        onLanguageChange: (language: string) => void;
+      }>;
+    }>;
+    return first.props.children.props;
+  }
+
+  async function chooseArabicWithFullStorage() {
+    const gate = await bootLanguageGate();
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new DOMException('Storage full', 'QuotaExceededError');
+    });
+    gate.onLanguageChange('ar');
+  }
+
+  it('re-renders the connection gate with a language picked before connecting', async () => {
+    window.history.replaceState(null, '', '/?language=zh-CN&lang=fr');
+    const gate = await bootLanguageGate();
+    expect(gate.language).toBe('zh-CN');
+    gate.onLanguageChange('ar');
+    expect(testState.containers).toHaveLength(1);
+    expect(testState.rendered).toHaveLength(2);
+    const second = testState.rendered[1] as React.ReactElement<{
+      children: React.ReactElement<{
+        language: string;
+        children: (
+          token: string,
+        ) => React.ReactElement<{ initialLanguage?: string }>;
+      }>;
+    }>;
+    expect(second.props.children.props.language).toBe('ar');
+    expect(
+      second.props.children.props.children('token').props.initialLanguage,
+    ).toBe('ar');
+    expect(new URL(window.location.href).searchParams.has('language')).toBe(
+      false,
+    );
+    expect(new URL(window.location.href).searchParams.has('lang')).toBe(false);
+    expect(window.localStorage.getItem('qwen-code-web-shell-language')).toBe(
+      'ar',
+    );
+  });
+
+  it('keeps a manual language across an OAuth redirect when storage is full', async () => {
+    window.history.replaceState(null, '', '/?lang=zh-CN&theme=light');
+    await chooseArabicWithFullStorage();
+    const returnTo = getOAuthReturnTo(window.location.href);
+    vi.resetModules();
+    testState.rendered = [];
+    window.history.replaceState(null, '', returnTo);
+    const params = new URLSearchParams(window.location.search);
+    expect(params.get('theme')).toBe('light');
+    expect(params.has('lang')).toBe(false);
+    expect(params.get('language')).toBe('ar');
+    expect((await bootLanguageGate()).language).toBe('ar');
+  });
+
+  it('keeps the managed gate choice in memory without leaving a URL override', async () => {
+    const marker = document.createElement('meta');
+    marker.name = 'qwen-managed-app';
+    marker.content = 'true';
+    document.head.appendChild(marker);
+    window.history.replaceState(null, '', '/?language=zh-CN');
+    await chooseArabicWithFullStorage();
+    expect(window.location.search).toBe('');
+    const second = testState.rendered[1] as React.ReactElement<{
+      children: React.ReactElement<{
+        children: (token: string) => React.ReactElement<{
+          children: (
+            provider: ManagedAgentProvider,
+            enableDeploymentUpgrade: boolean,
+          ) => React.ReactElement<{ initialLanguage?: string }>;
+        }>;
+      }>;
+    }>;
+    const managed = second.props.children.props.children('browser-token');
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: window.location.origin,
+      productScope: 'local:installation-1',
+    });
+    expect(managed.props.children(provider, false).props.initialLanguage).toBe(
+      'ar',
+    );
+  });
+
+  it('keeps daemon language precedence when the gate only guesses a browser locale', async () => {
+    vi.spyOn(navigator, 'language', 'get').mockReturnValue('fr-FR');
+    vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['fr-FR', 'ja-JP']);
+    document.body.innerHTML = '<div id="root"></div>';
+    await import('./main');
+    await vi.waitFor(() =>
+      expect(testState.resolveToken).toBeTypeOf('function'),
+    );
+    testState.resolveToken!('token');
+    await vi.waitFor(() => expect(testState.rendered).toHaveLength(1));
+    const first = testState.rendered[0] as React.ReactElement<{
+      children: React.ReactElement<{
+        language: string;
+        children: (
+          token: string,
+        ) => React.ReactElement<{ initialLanguage?: string }>;
+      }>;
+    }>;
+    const gate = first.props.children;
+    expect(gate.props.language).toBe('ja');
+    expect(gate.props.children('token').props.initialLanguage).toBeUndefined();
+  });
 
   it('mounts into #root on a normal boot', async () => {
     document.body.innerHTML = '<div id="root"></div>';

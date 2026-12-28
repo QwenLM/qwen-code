@@ -26,6 +26,14 @@ public final class SpanRecorder {
         return span.getAttributes().get(AttributeKey.stringKey(key));
     }
 
+    public static Long longAttribute(SpanData span, String key) {
+        return span.getAttributes().get(AttributeKey.longKey(key));
+    }
+
+    public static Boolean booleanAttribute(SpanData span, String key) {
+        return span.getAttributes().get(AttributeKey.booleanKey(key));
+    }
+
     /** The span ids this span links to. */
     public static List<String> links(SpanData span) {
         return span.getLinks().stream().map(link -> link.getSpanContext().getSpanId()).toList();

@@ -213,6 +213,12 @@ describe('LocalControlQrButton', () => {
     await openPopover('手机访问');
     expect(container.textContent).toContain('一次性二维码');
     expect(container.querySelector('pre')?.lang).toBe('en');
+    const guide = container.querySelector('a');
+    expect(guide?.href).toBe(
+      'https://github.com/QwenLM/qwen-code/blob/main/docs/users/qwen-serve-mobile.zh-CN.md',
+    );
+    expect(guide?.target).toBe('_blank');
+    expect(guide?.rel).toBe('noopener noreferrer');
   });
 
   it.each([-120_000, 120_000])(
@@ -287,6 +293,11 @@ describe('LocalControlQrButton', () => {
       expect.objectContaining({ method: 'GET' }),
     );
     expect(container.textContent).toContain('Local Control is off');
+    const guide = container.querySelector('a');
+    expect(guide?.textContent).toBe('HTTPS and home screen setup');
+    expect(guide?.href).toBe(
+      'https://github.com/QwenLM/qwen-code/blob/main/docs/users/qwen-serve-mobile.md',
+    );
   });
 
   it('shows the QR code and pairing URL when Local Control is active', async () => {

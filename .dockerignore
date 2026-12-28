@@ -9,6 +9,7 @@ dist-native
 .dist-native-backup
 .dist-native-staging-*
 **/dist
+**/dist-managed-host
 **/tsconfig.tsbuildinfo
 target
 **/target

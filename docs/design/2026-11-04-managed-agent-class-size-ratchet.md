@@ -44,6 +44,14 @@ Line counts count newline characters, matching `wc -l`; `package-info.java` and 
 
 Ceilings only ever go **down**. When a class shrinks, lower its ceiling in the pin; when a class is deleted or renamed, remove its entry; lower `GLOBAL_MAX_LINES` as the large classes are split. Raising a ceiling or the global maximum is a visible diff that review rejects — the same convention as the overload-count ratchet. The pin header documents this discipline next to the entries.
 
+Exception (PR #16023): two pins rose above the base because the PR adds new
+production surface to those classes. `JdbcRuntimeBindingRepository` gained
+`findLatestForRequest` and `retireUnacquiredExternal` (the external-workspace
+retirement path), growing 2319 → 2360. `RuntimeBrokerService` gained the
+resident-external dispatch arms, growing 1909 → 2028. Both raises are the
+minimum needed to cover the new code; the pins will tighten again when the
+follow-up decomposition extracts the new surface.
+
 ## Verification
 
 - Historical baseline verification: `ClassSizeRatchetTest` — `Tests run: 1, Failures: 0, Errors: 0` (JDK 21, isolated task repository). Checkstyle (which includes test sources) reports zero violations for the new test.
@@ -55,6 +63,10 @@ Ceilings only ever go **down**. When a class shrinks, lower its ceiling in the p
   - After restore, the gate is green again.
 
 - Receipt-helper extraction acceptance requires the source-size gate and the exact-receipt acknowledgement tests (`RuntimeSshAcknowledgementTest` and `RuntimeBrokerServiceTest`) in CI. The extraction changes method ownership, preserving the comparison body and acknowledgement locking.
+
+## Harness lifecycle extraction (2026-11-26)
+
+The existing drained-stop and Harness lifecycle delegation methods move from `RuntimeBrokerService` to its package-private `RuntimeHarnessLifecycle` collaborator, keeping the same public methods and the original `RuntimeDrainCoordinator` ownership. The facade ceiling lowers from 1977 to 1976. The global ceiling and other class pins are unchanged.
 
 ## Follow-up
 

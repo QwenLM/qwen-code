@@ -680,4 +680,155 @@ describe('CodeReviewArtifactDetail', () => {
       delete (window as { __TAURI__?: unknown }).__TAURI__;
     }
   });
+
+  it('downloads the review JSON, Markdown report, and fallback JSON artifact', async () => {
+    const jsonBytes = JSON.stringify(reviewDocument);
+    const mdBytes = '# Durable report\nAll details.';
+    const files: Record<string, string> = {
+      '.qwen/reviews/pr-123.json': jsonBytes,
+      '.qwen/reviews/pr-123.md': mdBytes,
+    };
+    const actions = {
+      readWorkspaceFile: vi.fn((path: string) =>
+        Promise.resolve({
+          content: files[path] ?? '',
+          truncated: false,
+        }),
+      ),
+      stat: vi.fn((path: string) =>
+        Promise.resolve({
+          type: 'file',
+          sizeBytes: Buffer.byteLength(files[path] ?? ''),
+          modifiedMs: 1,
+        }),
+      ),
+      readFileBytes: vi.fn((path: string) => {
+        const text = files[path] ?? '';
+        const sizeBytes = Buffer.byteLength(text);
+        return Promise.resolve({
+          contentBase64: Buffer.from(text, 'utf8').toString('base64'),
+          offset: 0,
+          returnedBytes: sizeBytes,
+          sizeBytes,
+        });
+      }),
+    } as unknown as DaemonWorkspaceActions;
+
+    const originalCreateObjectURL = Object.getOwnPropertyDescriptor(
+      URL,
+      'createObjectURL',
+    );
+    const originalRevokeObjectURL = Object.getOwnPropertyDescriptor(
+      URL,
+      'revokeObjectURL',
+    );
+    const createdBlobs: Blob[] = [];
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: vi.fn((blob: Blob) => {
+        createdBlobs.push(blob);
+        return 'blob:code-review';
+      }),
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      value: vi.fn(),
+    });
+    const downloads: string[] = [];
+    const anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloads.push(this.download);
+      });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <CodeReviewArtifactDetail
+              workspacePath=".qwen/reviews/pr-123.json"
+              workspaceActions={actions}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flush();
+
+      const jsonDownload = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Download pr-123.json"]',
+      );
+      expect(jsonDownload).not.toBeNull();
+      await act(async () => {
+        jsonDownload!.click();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const readBlobText = (blob: Blob) =>
+        new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ''));
+          reader.onerror = () => reject(reader.error);
+          reader.readAsText(blob);
+        });
+
+      expect(downloads).toEqual(['pr-123.json']);
+      expect(await readBlobText(createdBlobs[0]!)).toBe(jsonBytes);
+
+      const openReport = Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent === 'Open Markdown report',
+      );
+      expect(openReport).toBeDefined();
+      act(() => openReport!.click());
+      await flush();
+
+      const mdDownload = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Download pr-123.md"]',
+      );
+      expect(mdDownload).not.toBeNull();
+      await act(async () => {
+        mdDownload!.click();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(downloads).toEqual(['pr-123.json', 'pr-123.md']);
+      expect(await readBlobText(createdBlobs[1]!)).toBe(mdBytes);
+
+      // Truncated/invalid JSON fallback still allows downloading the raw JSON file.
+      files['.qwen/reviews/pr-123.json'] = '{not-json';
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <CodeReviewArtifactDetail
+              workspacePath=".qwen/reviews/pr-123.json"
+              artifactVersion="v2"
+              workspaceActions={actions}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flush();
+      const fallbackDownload = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Download pr-123.json"]',
+      );
+      expect(fallbackDownload).not.toBeNull();
+    } finally {
+      anchorClick.mockRestore();
+      if (originalCreateObjectURL) {
+        Object.defineProperty(URL, 'createObjectURL', originalCreateObjectURL);
+      } else {
+        Reflect.deleteProperty(URL, 'createObjectURL');
+      }
+      if (originalRevokeObjectURL) {
+        Object.defineProperty(URL, 'revokeObjectURL', originalRevokeObjectURL);
+      } else {
+        Reflect.deleteProperty(URL, 'revokeObjectURL');
+      }
+    }
+  });
 });

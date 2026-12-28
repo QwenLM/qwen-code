@@ -41,7 +41,7 @@
   tab-size: 4;
   color: var(--foreground);
   font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   line-height: 1.5;
   letter-spacing: normal;
 }

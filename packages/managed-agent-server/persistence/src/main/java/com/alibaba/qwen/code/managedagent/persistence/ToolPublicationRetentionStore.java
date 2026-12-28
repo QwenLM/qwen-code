@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationC
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.persistence.TenantGuards;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.OperationKind;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -25,8 +26,6 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -78,23 +77,7 @@ public final class ToolPublicationRetentionStore implements ToolPublicationReten
      */
     static void lockTenant(JdbcTemplate jdbc, String tenant, int timeoutSeconds) {
         jdbc.execute((ConnectionCallback<Void>) connection -> {
-            try (PreparedStatement insert = connection.prepareStatement(
-                    "INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES (?, 'output_publication')"
-                            + " ON DUPLICATE KEY UPDATE tenant_id = tenant_id")) {
-                insert.setQueryTimeout(timeoutSeconds);
-                insert.setString(1, tenant);
-                insert.executeUpdate();
-            }
-            try (PreparedStatement lock = connection.prepareStatement(
-                    "SELECT tenant_id FROM ma_tenant_guard"
-                            + " WHERE guard_domain = 'output_publication' AND tenant_id = ? FOR UPDATE")) {
-                lock.setQueryTimeout(timeoutSeconds);
-                lock.setString(1, tenant);
-                try (ResultSet result = lock.executeQuery()) {
-                    ToolPublicationContract.require(result.next() && tenant.equals(result.getString("tenant_id")),
-                            "Retention tenant conflicts");
-                }
-            }
+            TenantGuards.lockPublication(connection, tenant, timeoutSeconds);
             return null;
         });
     }
@@ -112,20 +95,34 @@ public final class ToolPublicationRetentionStore implements ToolPublicationReten
         return false;
     }
 
+    // Locks first and writes only what is missing, the protocol TenantGuards documents (#21129).
     private static void lockSessionRoot(
             JdbcTemplate jdbc, String tenant, String session, int timeoutSeconds) {
-        long time = now(jdbc);
         JdbcManagedSessionStore.namedRootDeadlock(() -> {
-            jdbc.update(
-                    "INSERT INTO ma_session (tenant_id, session_id, session_kind, is_publication_retention_registered, gmt_create, gmt_modified) VALUES (?, ?, 'CONTROL', 1, ?, ?) ON DUPLICATE KEY UPDATE is_publication_retention_registered = 1",
-                    boundedParameters(jdbc, timeoutSeconds, tenant, session, time, time));
-            jdbc.query(
-                    "SELECT tenant_id, session_id FROM ma_session WHERE tenant_id = ? AND"
-                            + " session_id = ? FOR UPDATE",
-                    boundedParameters(jdbc, timeoutSeconds, tenant, session),
-                    (row, index) -> Boolean.TRUE).getFirst();
+            List<Boolean> registered = lockRegistration(jdbc, tenant, session, timeoutSeconds);
+            if (registered.isEmpty()) {
+                long time = now(jdbc);
+                jdbc.update("INSERT INTO ma_session (tenant_id, session_id, session_kind,"
+                        + " is_publication_retention_registered, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, 'CONTROL', 1, ?, ?)"
+                        + " ON DUPLICATE KEY UPDATE is_publication_retention_registered = 1",
+                        boundedParameters(jdbc, timeoutSeconds, tenant, session, time, time));
+                registered = lockRegistration(jdbc, tenant, session, timeoutSeconds);
+                if (registered.isEmpty()) {
+                    throw new IllegalStateException("Session root missing after create");
+                }
+            }
+            if (!registered.getFirst()) {
+                jdbc.update("UPDATE ma_session SET is_publication_retention_registered = 1 WHERE tenant_id = ? AND session_id = ?",
+                        boundedParameters(jdbc, timeoutSeconds, tenant, session));
+            }
             return null;
         });
+    }
+
+    private static List<Boolean> lockRegistration(JdbcTemplate jdbc, String tenant, String session, int timeoutSeconds) {
+        return jdbc.query("SELECT is_publication_retention_registered FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
+                boundedParameters(jdbc, timeoutSeconds, tenant, session), (row, index) -> row.getInt(1) == 1);
     }
 
     static PreparedStatementSetter boundedParameters(
@@ -208,7 +205,7 @@ public final class ToolPublicationRetentionStore implements ToolPublicationReten
         }
         var heads =
                 jdbc.query(
-                        "SELECT state, recovery_status, CASE WHEN writer_lease_until > " + ManagedSchemaTime.SQL_NOW + " THEN 1 ELSE 0 END AS writer_active FROM ma_session_head WHERE head_kind = 'MANAGED_SESSION' AND tenant_id = ? AND harness_session_id = ? FOR UPDATE",
+                        "SELECT state, recovery_status, CASE WHEN " + HeadLiveness.writerLive("ma_session_head") + " THEN 1 ELSE 0 END AS writer_active FROM ma_session_head WHERE head_kind = 'MANAGED_SESSION' AND tenant_id = ? AND harness_session_id = ? FOR UPDATE",
                         (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
                         tenant,
                         session);
@@ -233,7 +230,7 @@ public final class ToolPublicationRetentionStore implements ToolPublicationReten
                 tenant,
                 session);
         jdbc.update(
-                "UPDATE ma_session_head SET state = 'DELETED', writer_id = NULL, writer_lease_until = NULL, lease_token_hash = NULL, latest_checkpoint_resource_id = NULL, is_wake_pending = 0, wake_retry_at = 0, gmt_modified = " + ManagedSchemaTime.SQL_NOW + " WHERE head_kind = 'MANAGED_SESSION' AND tenant_id = ? AND harness_session_id = ?",
+                "UPDATE ma_session_head SET state = 'DELETED', writer_id = NULL, writer_lease_until = NULL, writer_boot_epoch = NULL, lease_token_hash = NULL, latest_checkpoint_resource_id = NULL, is_wake_pending = 0, wake_retry_at = 0, gmt_modified = " + ManagedSchemaTime.SQL_NOW + " WHERE head_kind = 'MANAGED_SESSION' AND tenant_id = ? AND harness_session_id = ?",
                 tenant,
                 session);
         jdbc.update("UPDATE ma_output_capture SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", retention_state = 'RETIRING' WHERE tenant_id = ?"

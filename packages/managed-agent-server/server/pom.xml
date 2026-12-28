@@ -90,6 +90,11 @@
         </dependency>
         <dependency>
             <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-otlp</artifactId>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>io.micrometer</groupId>
             <artifactId>micrometer-tracing-bridge-otel</artifactId>
             <optional>true</optional>
         </dependency>
@@ -237,6 +242,7 @@
                         </goals>
                         <configuration>
                             <classifier>exec</classifier>
+                            <forceCreation>true</forceCreation>
                         </configuration>
                     </execution>
                 </executions>
@@ -245,6 +251,7 @@
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
+                    <mainClass>com.alibaba.qwen.code.managedagent.ManagedAgentServerApplication</mainClass>
                     <excludes>
                         <exclude>
                             <groupId>org.projectlombok</groupId>
@@ -257,11 +264,138 @@
                         <id>repackage</id>
                         <configuration>
                             <classifier>exec</classifier>
-                            <mainClass>com.alibaba.qwen.code.managedagent.ManagedAgentServerApplication</mainClass>
                         </configuration>
                     </execution>
                 </executions>
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <profile>
+            <id>managed-local-aot</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-clean-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>clean-aot-classes</id>
+                                <phase>prepare-package</phase>
+                                <goals>
+                                    <goal>clean</goal>
+                                </goals>
+                                <configuration>
+                                    <excludeDefaultDirectories>true</excludeDefaultDirectories>
+                                    <filesets>
+                                        <fileset>
+                                            <directory>${project.build.directory}/aot-classes</directory>
+                                        </fileset>
+                                    </filesets>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-resources-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>stage-aot-classes</id>
+                                <phase>prepare-package</phase>
+                                <goals>
+                                    <goal>copy-resources</goal>
+                                </goals>
+                                <configuration>
+                                    <overwrite>true</overwrite>
+                                    <outputDirectory>${project.build.directory}/aot-classes</outputDirectory>
+                                    <resources>
+                                        <resource>
+                                            <directory>${project.build.outputDirectory}</directory>
+                                        </resource>
+                                    </resources>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.springframework.boot</groupId>
+                        <artifactId>spring-boot-maven-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>process-aot</id>
+                                <phase>prepare-package</phase>
+                                <goals>
+                                    <goal>process-aot</goal>
+                                </goals>
+                                <configuration>
+                                    <classesDirectory>${project.build.directory}/aot-classes</classesDirectory>
+                                    <profiles>
+                                        <profile>managed-local</profile>
+                                    </profiles>
+                                    <jvmArguments>-Dspring.application.json={}</jvmArguments>
+                                    <arguments>
+                                        <argument>--spring.application.json={}</argument>
+                                        <argument>--spring.profiles.active=managed-local</argument>
+                                        <argument>--spring.profiles.include=</argument>
+                                        <argument>--spring.config.name=application</argument>
+                                        <argument>--spring.config.location=classpath:/</argument>
+                                        <argument>--spring.config.additional-location=</argument>
+                                        <argument>--spring.config.import=</argument>
+                                        <argument>--spring.autoconfigure.exclude=</argument>
+                                        <argument>--spring.main.web-application-type=servlet</argument>
+                                        <argument>--spring.flyway.enabled=true</argument>
+                                        <argument>--management.endpoints.access.default=unrestricted</argument>
+                                        <argument>--management.endpoints.web.exposure.include=health,info</argument>
+                                        <argument>--management.endpoints.web.exposure.exclude=</argument>
+                                        <argument>--management.endpoint.health.access=unrestricted</argument>
+                                        <argument>--management.endpoint.health.probes.enabled=true</argument>
+                                        <argument>--management.health.db.enabled=true</argument>
+                                        <argument>--management.health.livenessstate.enabled=true</argument>
+                                        <argument>--management.health.readinessstate.enabled=true</argument>
+                                        <argument>--management.tracing.enabled=false</argument>
+                                        <argument>--management.otlp.metrics.export.enabled=false</argument>
+                                        <argument>--management.otlp.tracing.export.enabled=false</argument>
+                                        <argument>--qwen.managed-agent.session-store.enabled=true</argument>
+                                        <argument>--qwen.managed-agent.harness.enabled=true</argument>
+                                        <argument>--qwen.managed-agent.runtime-broker.enabled=true</argument>
+                                        <argument>--qwen.managed-agent.telemetry.enabled=false</argument>
+                                        <argument>--qwen.managed-agent.telemetry.metrics-export-enabled=false</argument>
+                                        <argument>--qwen.managed-agent.channels.enabled=false</argument>
+                                        <argument>--qwen.managed-agent.client-files.enabled=false</argument>
+                                        <argument>--qwen.managed-agent.event-transport.enabled=false</argument>
+                                        <argument>--qwen.managed-agent.object-storage.enabled=false</argument>
+                                        <argument>--qwen.managed-agent.session-resource-gc.enabled=false</argument>
+                                        <argument>--qwen.managed-agent.session-resource-gc.worker-enabled=false</argument>
+                                        <argument>--qwen.managed-agent.tool-publication.enabled=false</argument>
+                                        <argument>--qwen.managed-agent.runtime-broker.mcp-parking.enabled=false</argument>
+                                        <argument>--qwen.managed-agent.runtime-broker.external-recovery-enabled=false</argument>
+                                        <argument>--qwen.managed-agent.runtime-broker.external-terminal-retirement-enabled=false</argument>
+                                    </arguments>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-jar-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>standalone-resources</id>
+                                <configuration>
+                                    <classesDirectory>${project.build.directory}/aot-classes</classesDirectory>
+                                    <archive>
+                                        <manifestEntries>
+                                            <Qwen-Managed-Local-Aot>true</Qwen-Managed-Local-Aot>
+                                        </manifestEntries>
+                                    </archive>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

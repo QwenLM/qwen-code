@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeMountOperation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
@@ -40,6 +41,11 @@ public final class JdbcRuntimeSessionRepository
 
     public JdbcRuntimeSessionRepository(DataSource dataSource) {
         this.dataSource = JdbcRepositorySupport.requireDataSource(dataSource);
+    }
+
+    @Override
+    public RuntimeMountOperation.Store mountOperations() {
+        return new JdbcRuntimeMountOperations(dataSource);
     }
 
     public boolean usesDataSource(DataSource source) {
@@ -263,6 +269,7 @@ public final class JdbcRuntimeSessionRepository
     static RuntimeSessionRecord compareAndSet(Connection connection, RuntimeSessionRecord expected,
             RuntimeSessionRecord replacement) throws SQLException {
         requireReplacement(expected, replacement);
+        JdbcRuntimeMountOperations.requireFence(connection, expected);
         RuntimeSessionRecord updated = replacement.withVersion(expected.getVersion() + 1);
         RuntimeScope scope = expected.getSession().getScope();
         String sql = "UPDATE ma_runtime_session SET session_state = ?, record_version = ?, last_active_at = ?"
@@ -461,6 +468,35 @@ public final class JdbcRuntimeSessionRepository
                     record.getLastActiveAt());
             statement.executeUpdate();
         }
+    }
+
+    /**
+     * A locking read of a missing key gap-locks the business key index, so
+     * two Sessions inserting into one gap deadlock (#20190): insert first and
+     * let the unique key decide. A duplicate leaves a shared lock on the
+     * winner's row, and two losers upgrading it would deadlock, so the winner
+     * is read under a shared lock too.
+     */
+    static RuntimeSessionRecord insertOrFindShared(Connection connection,
+            RuntimeSessionRecord candidate) throws SQLException {
+        RuntimeSessionRecord existing;
+        try {
+            insertSession(connection, candidate);
+            return candidate;
+        } catch (SQLException failure) {
+            if (!JdbcRepositorySupport.isConstraintViolation(failure)) {
+                throw failure;
+            }
+            existing = selectSession(connection, candidate.getSession().getScope(),
+                    candidate.getRuntimeSessionId(), LockMode.SHARE, 0);
+            if (existing == null) {
+                throw failure;
+            }
+        }
+        if (!existing.sameIdentity(candidate)) {
+            throw new IllegalArgumentException("Session identity differs");
+        }
+        return existing;
     }
 
     static RuntimeSessionRecord mapSession(ResultSet result)

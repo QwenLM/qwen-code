@@ -2,7 +2,7 @@
 
 [English](2026-11-01-web-shell-waiting-minigame.md) | [简体中文](2026-11-01-web-shell-waiting-minigame.zh-CN.md)
 
-状态：已实现；运行时发布验收待完成。
+状态：已于 2026-12-22 移除。等待卡片、`StreamingStatus` 中的问答热度入口与需显式开启的等待小游戏均已下线：其会话定位与 Token 消耗能力与全时可用的既有界面（`SessionTimeline`、`TurnOutline`、`ConversationSearch`、`RewindDialog`、`ComposerUsageStats`、`ContextUsageRingButton`、`TokenUsagePanel`、`TokenHeatmap`）重叠，且将入口绑死在流式等待期增加了界面冗余与键盘拦截复杂度。下文保留作历史设计记录。
 
 ## 问题
 

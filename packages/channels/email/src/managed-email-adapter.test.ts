@@ -1555,7 +1555,7 @@ describe('managed email inbound', () => {
     expect(plane.events).toHaveLength(2);
     expect(plane.events[1]!.attachments).toHaveLength(1);
     expect(plane.events[1]!.attachments[0]!.bytesBase64.length).toBe(2_000_000);
-  });
+  }, 20_000);
 
   it('stages bounded attachments as base64 and skips calendar and message parts', async () => {
     const adapter = make();

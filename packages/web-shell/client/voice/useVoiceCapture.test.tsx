@@ -6,12 +6,9 @@
 
 // @vitest-environment jsdom
 
-import * as React from 'react';
-import { I18nProvider } from '../i18n';
-import { DaemonUnavailableError } from '../daemon/availability';
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DaemonUnavailableError } from '../daemon/availability';
 const availabilityMock = vi.hoisted(() => ({
   enabled: false,
   available: true,
@@ -36,79 +33,29 @@ vi.mock('../daemon/availability-context', () => ({
     availabilityMock.enabled ? availabilityMock.controller : undefined,
 }));
 
-import { useVoiceCapture, type UseVoiceCaptureReturn } from './useVoiceCapture';
+import type { UseVoiceCaptureReturn } from './useVoiceCapture';
+import {
+  MockAudioContext,
+  MockWebSocket,
+  cleanupVoiceTestHost,
+  createVoiceTestHost,
+  deferGetUserMedia,
+  mountVoiceTestHost,
+  onError,
+  onFinal,
+  onUnexpectedClose,
+  rerenderVoiceTestHost,
+  resetVoiceCaptureTestHarness,
+  stallAudioResume,
+  track,
+  unmountVoiceTestHost,
+} from './useVoiceCapture.test-helpers';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-class MockWebSocket {
-  static readonly OPEN = 1;
-  static latest: MockWebSocket | undefined;
-
-  readonly OPEN = 1;
-  readyState = MockWebSocket.OPEN;
-  onopen: (() => void) | null = null;
-  onmessage: ((event: MessageEvent) => void) | null = null;
-  onerror: (() => void) | null = null;
-  onclose: ((event: CloseEvent) => void) | null = null;
-  readonly sent: unknown[] = [];
-
-  constructor(
-    readonly url: string,
-    readonly protocols?: string | string[],
-  ) {
-    MockWebSocket.latest = this;
-  }
-
-  send(data: unknown): void {
-    this.sent.push(data);
-  }
-
-  close(): void {
-    this.readyState = 3;
-  }
-}
-
-function node() {
-  return { connect: vi.fn(), disconnect: vi.fn() };
-}
-
-class MockAudioContext {
-  static latest: MockAudioContext | undefined;
-  static latestProcessor:
-    | (ReturnType<typeof node> & {
-        onaudioprocess: ((event: AudioProcessingEvent) => void) | null;
-      })
-    | undefined;
-
-  state = 'running';
-  sampleRate = 16_000;
-  readonly destination = {};
-  createMediaStreamSource = vi.fn(() => node());
-  createScriptProcessor = vi.fn(() => {
-    const processor = { ...node(), onaudioprocess: null };
-    MockAudioContext.latestProcessor = processor;
-    return processor;
-  });
-  createGain = vi.fn(() => ({ ...node(), gain: { value: 1 } }));
-  resume = vi.fn(async () => {});
-  close = vi.fn(async () => {
-    this.state = 'closed';
-  });
-
-  constructor() {
-    MockAudioContext.latest = this;
-  }
-}
-
-let root: Root | null = null;
-let container: HTMLDivElement | null = null;
 let capture: UseVoiceCaptureReturn | undefined;
-const onFinal = vi.fn();
-const onError = vi.fn();
-const onUnexpectedClose = vi.fn();
-const track = { stop: vi.fn() };
 let baseUrl = 'http://127.0.0.1:1234';
 let token: string | undefined;
 let ownerKey = 'workspace-a:session-a';
@@ -126,32 +73,15 @@ function decodeBearerSubprotocol(proto: string): string {
   return new TextDecoder().decode(bytes);
 }
 
-function TestHost() {
-  capture = useVoiceCapture({
-    baseUrl,
-    token,
-    target: { ownerKey, streamPath },
-    sessionId,
-    onFinal,
-    onError,
-    onUnexpectedClose,
-  });
-  return null;
-}
+const TestHost = createVoiceTestHost(
+  () => ({ baseUrl, token, ownerKey, streamPath, sessionId }),
+  (next) => {
+    capture = next;
+  },
+);
 
 async function renderHookHost() {
-  container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container);
-  await act(async () => {
-    root?.render(
-      React.createElement(
-        I18nProvider,
-        { language: 'zh-CN' },
-        React.createElement(TestHost),
-      ),
-    );
-  });
+  await mountVoiceTestHost(TestHost);
   if (!capture) throw new Error('hook did not render');
   return capture;
 }
@@ -161,45 +91,16 @@ beforeEach(() => {
   availabilityMock.available = true;
   availabilityMock.listener = undefined;
   capture = undefined;
-  onFinal.mockReset();
-  onError.mockReset();
-  onUnexpectedClose.mockReset();
-  track.stop.mockReset();
   baseUrl = 'http://127.0.0.1:1234';
   token = undefined;
   ownerKey = 'workspace-a:session-a';
   streamPath = 'voice/stream';
   sessionId = undefined;
-  MockWebSocket.latest = undefined;
-  MockAudioContext.latest = undefined;
-  MockAudioContext.latestProcessor = undefined;
-  Object.defineProperty(globalThis, 'WebSocket', {
-    value: MockWebSocket,
-    configurable: true,
-  });
-  Object.defineProperty(window, 'AudioContext', {
-    value: MockAudioContext,
-    configurable: true,
-  });
-  Object.defineProperty(navigator, 'mediaDevices', {
-    value: {
-      getUserMedia: vi.fn(async () => ({
-        getTracks: () => [track],
-      })),
-    },
-    configurable: true,
-  });
+  resetVoiceCaptureTestHarness();
 });
 
 afterEach(async () => {
-  if (root) {
-    await act(async () => {
-      root?.unmount();
-    });
-    root = null;
-  }
-  container?.remove();
-  container = null;
+  await cleanupVoiceTestHost();
   vi.useRealTimers();
 });
 
@@ -288,20 +189,10 @@ describe('useVoiceCapture', () => {
   });
 
   it('resumes audio during the start gesture before mic permission resolves', async () => {
-    let resolveStream: (stream: {
-      getTracks: () => (typeof track)[];
-    }) => void = () => undefined;
-    const getUserMedia = vi.fn(
-      () =>
-        new Promise<{ getTracks: () => (typeof track)[] }>((resolve) => {
-          resolveStream = resolve;
-        }),
-    );
-    Object.defineProperty(navigator, 'mediaDevices', {
-      value: { getUserMedia },
-      configurable: true,
+    const mic = deferGetUserMedia();
+    const resume = vi.fn(async () => {
+      MockAudioContext.latest!.state = 'running';
     });
-    const resume = vi.fn(async () => {});
     class SuspendedAudioContext extends MockAudioContext {
       override state = 'suspended';
       override resume = resume;
@@ -316,12 +207,12 @@ describe('useVoiceCapture', () => {
       result.start();
     });
 
-    expect(getUserMedia).toHaveBeenCalledOnce();
+    expect(mic.getUserMedia).toHaveBeenCalledOnce();
     expect(resume).toHaveBeenCalledOnce();
     expect(capture?.status).toBe('connecting');
 
     await act(async () => {
-      resolveStream({ getTracks: () => [track] });
+      mic.resolve({ getTracks: () => [track] });
       await Promise.resolve();
     });
     const ws = MockWebSocket.latest;
@@ -333,26 +224,93 @@ describe('useVoiceCapture', () => {
     expect(capture?.status).toBe('recording');
   });
 
+  it.each(['interrupted', 'suspended'] as const)(
+    'resumes a context %s while microphone permission is pending',
+    async (state) => {
+      const getUserMedia = vi.fn(async () => {
+        const context = MockAudioContext.latest!;
+        context.state = state;
+        context.onstatechange?.();
+        context.resume.mockImplementationOnce(async () => {
+          context.state = 'running';
+        });
+        return { getTracks: () => [track] };
+      });
+      Object.defineProperty(navigator, 'mediaDevices', {
+        value: { getUserMedia },
+        configurable: true,
+      });
+      const result = await renderHookHost();
+
+      await act(async () => {
+        result.start();
+      });
+      await vi.waitFor(() => expect(MockWebSocket.latest).toBeDefined());
+
+      expect(MockAudioContext.latest!.resume).toHaveBeenCalledOnce();
+      await act(async () => {
+        MockWebSocket.latest!.onopen?.();
+      });
+      expect(capture?.status).toBe('recording');
+    },
+  );
+
+  it('does not start the socket when the hold ends during post-mic resume', async () => {
+    vi.useFakeTimers();
+    try {
+      const close = vi.fn(async () => {});
+      const getUserMedia = vi.fn(async () => {
+        const context = MockAudioContext.latest!;
+        context.state = 'interrupted';
+        context.resume.mockImplementationOnce(
+          () => new Promise<void>(() => undefined),
+        );
+        context.close = close;
+        return { getTracks: () => [track] };
+      });
+      Object.defineProperty(navigator, 'mediaDevices', {
+        value: { getUserMedia },
+        configurable: true,
+      });
+      const result = await renderHookHost();
+
+      await act(async () => {
+        result.start();
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(MockAudioContext.latest!.resume).toHaveBeenCalledOnce();
+
+      act(() => result.releaseHold());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+
+      expect(capture?.status).toBe('idle');
+      expect(close).toHaveBeenCalledOnce();
+      expect(track.stop).toHaveBeenCalledOnce();
+      const ws = MockWebSocket.latest;
+      expect(ws?.readyState).toBe(3);
+      expect(ws?.sent).not.toContain(JSON.stringify({ type: 'start' }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('times out and cleans up when mobile audio resume stalls', async () => {
     vi.useFakeTimers();
-    const close = vi.fn(async () => {});
-    class StalledAudioContext extends MockAudioContext {
-      override state = 'suspended';
-      override resume = vi.fn(() => new Promise<void>(() => undefined));
-      override close = close;
-    }
-    Object.defineProperty(window, 'AudioContext', {
-      value: StalledAudioContext,
-      configurable: true,
-    });
+    const close = stallAudioResume();
     const result = await renderHookHost();
 
     await act(async () => {
       result.start();
       await Promise.resolve();
     });
+    const ws = MockWebSocket.latest;
     expect(capture?.status).toBe('connecting');
-    expect(MockWebSocket.latest).toBeUndefined();
+    expect(ws).toBeDefined();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
@@ -364,6 +322,7 @@ describe('useVoiceCapture', () => {
     expect(capture?.status).toBe('error');
     expect(track.stop).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledOnce();
+    expect(ws?.readyState).toBe(3);
   });
 
   it('uses server error frame messages', async () => {
@@ -387,6 +346,36 @@ describe('useVoiceCapture', () => {
 
     expect(onError).toHaveBeenCalledWith('No voice model is configured.');
     expect(capture?.status).toBe('error');
+  });
+
+  it('releases the microphone if the hold ends during audio startup', async () => {
+    const close = stallAudioResume();
+    const result = await renderHookHost();
+    await act(async () => result.start());
+    const ws = MockWebSocket.latest;
+    expect(ws).toBeDefined();
+    expect(capture?.status).toBe('connecting');
+    expect(track.stop).not.toHaveBeenCalled();
+    act(() => result.releaseHold());
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(capture?.status).toBe('idle');
+    expect(ws?.readyState).toBe(3);
+    expect(ws?.sent).not.toContain(JSON.stringify({ type: 'stop' }));
+  });
+
+  it('keeps a microphone failure visible when the held field is released', async () => {
+    const result = await renderHookHost();
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(
+      new DOMException('Denied', 'NotAllowedError'),
+    );
+    await act(async () => {
+      result.start();
+    });
+    expect(capture?.status).toBe('error');
+    act(() => result.releaseHold());
+    expect(capture?.status).toBe('error');
+    expect(onFinal).not.toHaveBeenCalled();
   });
 
   it('delivers final transcripts and returns to idle', async () => {
@@ -522,13 +511,18 @@ describe('useVoiceCapture', () => {
     }
     ws.readyState = 0;
 
+    expect(MockAudioContext.latest?.createScriptProcessor).toHaveBeenCalledWith(
+      2048,
+      1,
+      1,
+    );
     const event = {
       inputBuffer: {
-        getChannelData: () => new Float32Array(4096),
+        getChannelData: () => new Float32Array(2048),
       },
     } as AudioProcessingEvent;
     await act(async () => {
-      for (let frame = 0; frame < 235; frame += 1) {
+      for (let frame = 0; frame < 469; frame += 1) {
         processor.onaudioprocess?.(event);
       }
     });
@@ -544,20 +538,7 @@ describe('useVoiceCapture', () => {
   });
 
   it('does not start capturing after release while microphone access is pending', async () => {
-    let resolveStream: (stream: {
-      getTracks: () => (typeof track)[];
-    }) => void = () => undefined;
-    Object.defineProperty(navigator, 'mediaDevices', {
-      value: {
-        getUserMedia: vi.fn(
-          () =>
-            new Promise<{ getTracks: () => (typeof track)[] }>((resolve) => {
-              resolveStream = resolve;
-            }),
-        ),
-      },
-      configurable: true,
-    });
+    const mic = deferGetUserMedia();
     const result = await renderHookHost();
 
     await act(async () => {
@@ -565,7 +546,7 @@ describe('useVoiceCapture', () => {
       result.stop();
     });
     await act(async () => {
-      resolveStream({ getTracks: () => [track] });
+      mic.resolve({ getTracks: () => [track] });
       await Promise.resolve();
     });
     const ws = MockWebSocket.latest;
@@ -757,15 +738,7 @@ describe('useVoiceCapture', () => {
     if (!firstWs || !staleMessage) throw new Error('socket was not ready');
 
     ownerKey = 'workspace-b:session-b';
-    await act(async () => {
-      root?.render(
-        React.createElement(
-          I18nProvider,
-          { language: 'zh-CN' },
-          React.createElement(TestHost),
-        ),
-      );
-    });
+    await rerenderVoiceTestHost(TestHost);
 
     expect(firstWs.sent).toContain(JSON.stringify({ type: 'abort' }));
     expect(track.stop).toHaveBeenCalled();
@@ -794,56 +767,30 @@ describe('useVoiceCapture', () => {
     expect(capture?.status).toBe('error');
 
     ownerKey = 'workspace-b:session-b';
-    await act(async () => {
-      root?.render(
-        React.createElement(
-          I18nProvider,
-          { language: 'zh-CN' },
-          React.createElement(TestHost),
-        ),
-      );
-    });
+    await rerenderVoiceTestHost(TestHost);
 
     expect(capture?.status).toBe('idle');
     expect(capture?.errorMessage).toBeUndefined();
   });
 
   it('stops a pending microphone stream after the owner changes', async () => {
-    let resolveStream:
-      | ((stream: { getTracks: () => Array<typeof track> }) => void)
-      | undefined;
-    Object.defineProperty(navigator, 'mediaDevices', {
-      value: {
-        getUserMedia: vi.fn(
-          () =>
-            new Promise<{ getTracks: () => Array<typeof track> }>((resolve) => {
-              resolveStream = resolve;
-            }),
-        ),
-      },
-      configurable: true,
-    });
+    const mic = deferGetUserMedia();
     const result = await renderHookHost();
     await act(async () => {
       result.start();
     });
+    const ws = MockWebSocket.latest;
+    expect(ws).toBeDefined();
 
     ownerKey = 'workspace-b:session-b';
+    await rerenderVoiceTestHost(TestHost);
     await act(async () => {
-      root?.render(
-        React.createElement(
-          I18nProvider,
-          { language: 'zh-CN' },
-          React.createElement(TestHost),
-        ),
-      );
-    });
-    await act(async () => {
-      resolveStream?.({ getTracks: () => [track] });
+      mic.resolve({ getTracks: () => [track] });
     });
 
     expect(track.stop).toHaveBeenCalledTimes(1);
-    expect(MockWebSocket.latest).toBeUndefined();
+    expect(ws?.readyState).toBe(3);
+    expect(MockWebSocket.latest).toBe(ws);
     expect(onFinal).not.toHaveBeenCalled();
   });
 
@@ -868,9 +815,8 @@ describe('useVoiceCapture', () => {
     expect(vi.getTimerCount()).toBe(1);
 
     await act(async () => {
-      root?.unmount();
+      unmountVoiceTestHost();
     });
-    root = null;
 
     expect(track.stop).toHaveBeenCalledTimes(1);
     expect(source?.disconnect).toHaveBeenCalledOnce();
@@ -891,37 +837,25 @@ describe('useVoiceCapture', () => {
   });
 
   it('stops a microphone stream that resolves after unmount', async () => {
-    let resolveStream:
-      | ((stream: { getTracks: () => Array<typeof track> }) => void)
-      | undefined;
-    Object.defineProperty(navigator, 'mediaDevices', {
-      value: {
-        getUserMedia: vi.fn(
-          () =>
-            new Promise<{ getTracks: () => Array<typeof track> }>((resolve) => {
-              resolveStream = resolve;
-            }),
-        ),
-      },
-      configurable: true,
-    });
+    const mic = deferGetUserMedia();
     const result = await renderHookHost();
     await act(async () => {
       result.start();
     });
+    const ws = MockWebSocket.latest;
     const context = MockAudioContext.latest;
-    if (!context) throw new Error('audio context was not created');
+    if (!ws || !context) throw new Error('capture resources were not created');
     await act(async () => {
-      root?.unmount();
+      unmountVoiceTestHost();
     });
-    root = null;
 
     await act(async () => {
-      resolveStream?.({ getTracks: () => [track] });
+      mic.resolve({ getTracks: () => [track] });
     });
 
     expect(track.stop).toHaveBeenCalledTimes(1);
-    expect(MockWebSocket.latest).toBeUndefined();
+    expect(ws.readyState).toBe(3);
+    expect(MockWebSocket.latest).toBe(ws);
     expect(context.close).toHaveBeenCalledOnce();
     expect(onFinal).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
@@ -1086,16 +1020,8 @@ describe('useVoiceCapture flush', () => {
     await act(async () => {
       pending = capture!.flush();
     });
-    await act(async () => {
-      ownerKey = 'workspace-b:session-b';
-      root?.render(
-        React.createElement(
-          I18nProvider,
-          { language: 'zh-CN' },
-          React.createElement(TestHost),
-        ),
-      );
-    });
+    ownerKey = 'workspace-b:session-b';
+    await rerenderVoiceTestHost(TestHost);
     expect(await pending).toBe('');
     expect(ws.sent).toContain(JSON.stringify({ type: 'abort' }));
     expect(onFinal).not.toHaveBeenCalled();
@@ -1108,8 +1034,7 @@ describe('useVoiceCapture flush', () => {
       const pending = capture!.flush().then((text) => {
         flushed = text;
       });
-      root?.unmount();
-      root = null;
+      unmountVoiceTestHost();
       await pending;
     });
     expect(flushed).toBe('');

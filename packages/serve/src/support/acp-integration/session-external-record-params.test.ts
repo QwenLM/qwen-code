@@ -148,7 +148,78 @@ describe('parseSessionExternalRecordParams size bounds', () => {
       message({ steps: [{ id: 's1', title: 'Read file', status: 'queued' }] }),
       /payload\.steps/,
     ],
+    [
+      'non-boolean includeInModelContext',
+      mention({ includeInModelContext: 'no' }),
+      /payload\.includeInModelContext/,
+    ],
+    [
+      'remoteTarget missing displayName',
+      mention({ remoteTarget: { targetKey: 'remote:1' } }),
+      /payload\.remoteTarget/,
+    ],
+    [
+      'remoteTarget with overlong targetKey',
+      mention({
+        remoteTarget: {
+          targetKey: 'x'.repeat(MAX_EXTERNAL_RECORD_ID_LENGTH + 1),
+          displayName: 'Remote',
+        },
+      }),
+      /payload\.remoteTarget/,
+    ],
+    [
+      'invalid startedAt timestamp',
+      message({ startedAt: 'not-a-date' }),
+      /payload\.startedAt/,
+    ],
+    ['negative durationMs', message({ durationMs: -1 }), /payload\.durationMs/],
+    [
+      'non-integer token usage',
+      message({ usage: { inputTokens: 1.5 } }),
+      /payload\.usage/,
+    ],
   ])('rejects %s', (_name, params, reason) => {
     expect(parseSessionExternalRecordParams(params)).toMatch(reason);
+  });
+
+  it('accepts indeterminate status, remoteTarget, timing, usage, and includeInModelContext', () => {
+    expect(
+      parseSessionExternalRecordParams(
+        mention({
+          includeInModelContext: false,
+          remoteTarget: {
+            targetKey: 'tenant-b:reviewer',
+            displayName: 'Remote Reviewer',
+            remoteSessionId: 'rem-sess-1',
+            remotePromptId: 'rem-prompt-1',
+            workspaceCwd: '/remote/repo',
+            instanceLabel: 'prod-east',
+          },
+        }),
+      ),
+    ).toMatchObject({ kind: 'agent_mention' });
+
+    expect(
+      parseSessionExternalRecordParams(
+        message({
+          status: 'indeterminate',
+          error: 'gateway stream dropped',
+          nativeSessionId: 'rem-sess-1',
+          triggerRecordId: 'mention-uuid-1',
+          startedAt: '2026-12-15T10:00:00.000Z',
+          endedAt: 1797328805000,
+          durationMs: 5000,
+          usage: {
+            inputTokens: 120,
+            outputTokens: 45,
+            totalTokens: 165,
+            thoughtTokens: 10,
+            cachedReadTokens: 30,
+          },
+          includeInModelContext: false,
+        }),
+      ),
+    ).toMatchObject({ kind: 'agent_message' });
   });
 });

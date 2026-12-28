@@ -1,0 +1,132 @@
+.actionWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.actionRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.button:hover:not(:disabled) {
+  background: var(--muted);
+}
+
+.button:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: 1px;
+}
+
+.button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.buttonDanger {
+  border-color: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 50%,
+    var(--border)
+  );
+  color: var(--error-color, var(--destructive));
+}
+
+.buttonDanger:hover:not(:disabled) {
+  background: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 12%,
+    transparent
+  );
+}
+
+.confirmPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid
+    color-mix(in srgb, var(--warning-color, #f59e0b) 45%, var(--border));
+  background: color-mix(in srgb, var(--warning-color, #f59e0b) 8%, transparent);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
+}
+
+.confirmSummary {
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+
+.sessionList,
+.blockerList {
+  margin: 0;
+  padding-inline-start: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.feedbackOk {
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  color: var(--success-color, #16a34a);
+  overflow-wrap: anywhere;
+}
+
+.feedbackWarn {
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  color: var(--warning-color, #d97706);
+  overflow-wrap: anywhere;
+}
+
+.feedbackError {
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  color: var(--error-color, var(--destructive));
+  overflow-wrap: anywhere;
+}
+
+.spin {
+  animation: workspaceStopSpin 0.9s linear infinite;
+}
+
+@keyframes workspaceStopSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import type { DaemonScheduledTask } from '../daemon/workspace/types';
 import {
   createWebShellDaemonScenario,
@@ -263,6 +263,11 @@ async function install(
   };
 }
 
+async function editTask(page: Page) {
+  await page.getByRole('button', { name: 'More task actions' }).click();
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+}
+
 async function createForm(page: Page) {
   await page
     .getByRole('button', { name: 'New scheduled task', exact: true })
@@ -363,14 +368,14 @@ async function useConfiguredDestination(
   await expect(page.getByTestId('scheduled-task-delivery')).toContainText(
     'ops-bot · default',
   );
-  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await editTask(page);
   await expect(id).toHaveCount(0);
   await expect(channels).toHaveValue('ops-bot');
   await expect(page.getByText(configuredHint, { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(() => state.writes.length).toBe(2);
   expect(state.writes[1]!.body).not.toHaveProperty('delivery');
-  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await editTask(page);
   await channels.selectOption('');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(() => state.writes.length).toBe(3);
@@ -384,7 +389,7 @@ for (const type of [
   'wecom-webhook',
   'generic-webhook',
 ] as const) {
-  test(`uses a ${type} configured destination without contacts and switches back to manual delivery @smoke`, async ({
+  test(`uses a ${type} configured destination without contacts and switches back to manual delivery`, async ({
     page,
     baseURL,
   }, info) => {
@@ -392,7 +397,7 @@ for (const type of [
   });
 }
 
-test('preserves an unsupported saved configured target until explicit repair @smoke', async ({
+test('preserves an unsupported saved configured target until explicit repair', async ({
   page,
   baseURL,
 }, info) => {
@@ -404,7 +409,7 @@ test('preserves an unsupported saved configured target until explicit repair @sm
     configuredWebhook: 'dingtalk-webhook',
     tasks: [task({ delivery: saved })],
   });
-  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await editTask(page);
   const id = page.getByRole('textbox', { name: 'Destination ID', exact: true });
   await expect(id).toHaveValue(' old-id ');
   await expect(
@@ -426,7 +431,7 @@ test('preserves an unsupported saved configured target until explicit repair @sm
   await expect.poll(() => state.writes.length).toBe(1);
   expect(state.writes[0]!.body).not.toHaveProperty('delivery');
 
-  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await editTask(page);
   await expect(id).toHaveValue(' old-id ');
   const repair = page.getByRole('button', {
     name: 'Use configured destination',
@@ -518,7 +523,7 @@ test('creates, preserves, changes and explicitly clears scheduled delivery @smok
       new URL(response.url()).pathname ===
       '/workspace/channel/observed-contacts',
   );
-  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await editTask(page);
   const contactsResponse = await refreshedContacts;
   await contactsResponse.finished();
   expect(await contactsResponse.json()).toEqual({ users: [], groups: [] });
@@ -543,7 +548,7 @@ test('creates, preserves, changes and explicitly clears scheduled delivery @smok
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(() => state.writes.length).toBe(2);
   expect(state.writes[1]!.body).not.toHaveProperty('delivery');
-  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await editTask(page);
   await page
     .getByRole('combobox', { name: 'Destination type', exact: true })
     .selectOption('user');
@@ -572,7 +577,7 @@ test('creates, preserves, changes and explicitly clears scheduled delivery @smok
     kind: 'channel',
     target: { channelName: 'release-bot', type: 'user', id: 'api-only-user' },
   });
-  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await editTask(page);
   await expect(
     page.getByRole('textbox', { name: 'Destination ID', exact: true }),
   ).toHaveValue('api-only-user');
@@ -591,7 +596,7 @@ test('creates, preserves, changes and explicitly clears scheduled delivery @smok
   expect(errors).toEqual([]);
 });
 
-test('uses the primary cwd when bootstrap capabilities omit workspaces @smoke', async ({
+test('uses the primary cwd when bootstrap capabilities omit workspaces', async ({
   page,
   baseURL,
 }, info) => {
@@ -617,7 +622,7 @@ test('uses the primary cwd when bootstrap capabilities omit workspaces @smoke', 
   });
 });
 
-test('saves and clears multiple scheduled delivery Channels @smoke', async ({
+test('saves and clears multiple scheduled delivery Channels', async ({
   page,
   baseURL,
 }) => {
@@ -661,7 +666,7 @@ test('saves and clears multiple scheduled delivery Channels @smoke', async ({
   const card = page.getByTestId('scheduled-task-delivery');
   await expect(card).toContainText('release-bot · chat-1; ops-bot · default');
 
-  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await editTask(page);
   await expect(
     release.getByRole('textbox', { name: 'Destination ID', exact: true }),
   ).toHaveValue('chat-1');
@@ -677,7 +682,7 @@ test('saves and clears multiple scheduled delivery Channels @smoke', async ({
   await expect(card).toHaveCount(0);
 });
 
-test('requires explicit per-run delivery resolution in a narrow Chromium viewport @smoke', async ({
+test('requires explicit per-run delivery resolution in a narrow Chromium viewport', async ({
   page,
   baseURL,
 }, info) => {
@@ -743,7 +748,7 @@ test('requires explicit per-run delivery resolution in a narrow Chromium viewpor
   expect(state.writes[0]!.body).not.toHaveProperty('delivery');
 });
 
-test('preserves saved targets without delivery capability @smoke', async ({
+test('preserves saved targets without delivery capability', async ({
   page,
   baseURL,
 }) => {
@@ -754,7 +759,7 @@ test('preserves saved targets without delivery capability @smoke', async ({
   await expect(page.getByTestId('scheduled-tasks-page')).toContainText(
     'chat-1',
   );
-  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await editTask(page);
   await expect(
     page.getByRole('textbox', { name: 'Destination ID', exact: true }),
   ).toBeDisabled();
@@ -776,7 +781,7 @@ test('preserves saved targets without delivery capability @smoke', async ({
   expect(state.reads).toEqual([]);
 });
 
-test('ignores late contacts and scopes discovery and creation when workspace changes @smoke', async ({
+test('ignores late contacts and scopes discovery and creation when workspace changes', async ({
   page,
   baseURL,
 }) => {
@@ -846,7 +851,7 @@ test('ignores late contacts and scopes discovery and creation when workspace cha
   );
 });
 
-test('loads contacts only for delivery and accepts manual IDs when discovery fails @smoke', async ({
+test('loads contacts only for delivery and accepts manual IDs when discovery fails', async ({
   page,
   baseURL,
 }) => {
@@ -881,7 +886,7 @@ test('loads contacts only for delivery and accepts manual IDs when discovery fai
   });
 });
 
-test('preserves saved delivery when Channels and contact discovery fail @smoke', async ({
+test('preserves saved delivery when Channels and contact discovery fail', async ({
   page,
   baseURL,
 }) => {
@@ -890,7 +895,7 @@ test('preserves saved delivery when Channels and contact discovery fail @smoke',
     channelsFail: true,
     contactsFail: true,
   });
-  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await editTask(page);
   await expect(
     page.getByText(
       'Could not load Channels. Close and reopen the form to retry; existing delivery is preserved.',
@@ -911,7 +916,7 @@ test('preserves saved delivery when Channels and contact discovery fail @smoke',
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(() => state.writes.length).toBe(1);
   expect(state.writes[0]!.body).not.toHaveProperty('delivery');
-  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await editTask(page);
   await expect(
     page.getByRole('textbox', { name: 'Destination ID', exact: true }),
   ).toHaveValue('chat-1');

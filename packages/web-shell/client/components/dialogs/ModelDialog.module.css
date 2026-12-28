@@ -3,7 +3,11 @@
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
 }
 
 .toolbar {
@@ -22,6 +26,47 @@
   grid-column: 1 / -1;
 }
 
+.searchWrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  margin: 6px 8px 0;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--muted-foreground);
+}
+
+.searchWrap:focus-within {
+  border-color: var(--agent-blue-500);
+}
+
+.searchIcon {
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+}
+
+.searchInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+  outline: none;
+}
+
+.searchInput::placeholder {
+  color: var(--muted-foreground);
+}
+
 .list {
   display: flex;
   flex-direction: column;
@@ -37,6 +82,8 @@
 }
 
 .row {
+  min-width: 0;
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -48,7 +95,12 @@
   color: var(--foreground);
   cursor: pointer;
   font: inherit;
+  line-height: 1.45;
   text-align: start;
+}
+
+.row[aria-selected='true'] {
+  padding-inline-end: 28px;
 }
 
 .row:hover,
@@ -92,6 +144,7 @@
 }
 
 .label {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   color: var(--foreground);
@@ -99,10 +152,46 @@
   white-space: nowrap;
 }
 
+.meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 50%;
+  margin-inline-start: auto;
+}
+
+.host {
+  min-width: 0;
+  max-width: 24ch;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.capability {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
 .badge {
   flex: 0 0 auto;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .detail {

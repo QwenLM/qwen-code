@@ -31,7 +31,7 @@ export class ChatCompletionsTransport implements ModelTransport {
     client: CustomClient,
     request: ModelStreamRequest,
   ): AsyncGenerator<ModelStreamEvent> {
-    const req = buildChatCompletionsStreamReq(request);
+    const req = buildChatCompletionsStreamReq(request, client.endpointOrigin);
     const frames = client.api.inference.chatCompletions.stream(req, {
       signal: request.control?.signal,
     });

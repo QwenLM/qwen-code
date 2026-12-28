@@ -35,7 +35,8 @@ import {
   realpathSync,
   statSync,
 } from 'node:fs';
-import { isAbsolute, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
+import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 import { heapFlagMb } from './heap.js';
 import { stripComments } from './js-source.js';
 
@@ -393,7 +394,7 @@ export function rootBuildFanOutScript(
     try {
       const path = realpathSync(join(root, file));
       const inRoot = relative(realpathSync(root), path);
-      if (inRoot.startsWith('..') || isAbsolute(inRoot)) continue;
+      if (!isContainedRelative(inRoot)) continue;
       const stat = statSync(path);
       if (!stat.isFile() || stat.size > MAX_HAND_OFF_SCRIPT_BYTES) continue;
       if (childProcessCommands(readFileSync(path, 'utf8')).some(scriptFansOut))

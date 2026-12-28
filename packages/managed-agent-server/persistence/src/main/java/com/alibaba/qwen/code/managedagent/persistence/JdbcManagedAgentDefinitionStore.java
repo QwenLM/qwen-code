@@ -58,7 +58,12 @@ public class JdbcManagedAgentDefinitionStore
         }
         DefinitionRevision created = new DefinitionRevision(agentId, 1,
                 digest, definitionJson, now);
-        insertRevision(tenantId, created);
+        try {
+            insertRevision(tenantId, created);
+        } catch (DuplicateKeyException error) {
+            throw new ConcurrentWriteException("agent_definition_conflict",
+                    "The agent definition was created concurrently.");
+        }
         return record(tenantId, idempotencyKey, requestDigest, created, now);
     }
 
@@ -98,21 +103,27 @@ public class JdbcManagedAgentDefinitionStore
         DefinitionRevision revision = find(session.tenantId(),
                 session.agentId(), Long.parseLong(session.agentRevision()))
                 .orElseThrow(ManagedAgentDefinitionStore::notFound);
-        Map<String, Object> content;
-        try {
-            content = JSON.readValue(revision.definitionJson(),
-                    new TypeReference<Map<String, Object>>() { });
-        } catch (Exception error) {
-            throw new IllegalStateException("Invalid pinned definition", error);
-        }
-        if (!revision.digest().equals(session.agentDefinitionDigest())
-                || !digests.digest(content)
-                        .equals("sha256:" + session.agentDefinitionDigest())) {
+        return parseAndVerify(revision, session.agentDefinitionDigest());
+    }
+
+    private Map<String, Object> parseAndVerify(DefinitionRevision revision, String expectedDigest) {
+        Map<String, Object> content = parseDefinition(revision);
+        if (!revision.digest().equals(expectedDigest)
+                || !digests.digest(content).equals("sha256:" + expectedDigest)) {
             throw new ManagedAgentException(409,
                     "hosted_agent_definition_conflict",
                     "The pinned agent definition digest does not match.");
         }
         return content;
+    }
+
+    private static Map<String, Object> parseDefinition(DefinitionRevision revision) {
+        try {
+            return JSON.readValue(revision.definitionJson(),
+                    new TypeReference<Map<String, Object>>() { });
+        } catch (Exception error) {
+            throw new IllegalStateException("Invalid pinned definition", error);
+        }
     }
 
     public Optional<DefinitionRevision> latest(String tenantId,

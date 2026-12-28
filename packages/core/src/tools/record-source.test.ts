@@ -35,6 +35,21 @@ const input = {
 };
 
 describe('record_source', () => {
+  it('leaves delegated session registration to the daemon and host', () => {
+    const { tool: sourceTool } = tool();
+    expect(() =>
+      sourceTool.build({
+        title: 'Test',
+        locator: {
+          type: 'session',
+          scope: 'external',
+          sessionId: 'one',
+          targetKey: 'test',
+        },
+      }),
+    ).toThrow();
+  });
+
   it('acknowledges the persisted source ID without reading the file or creating an artifact', async () => {
     const { tool: sourceTool, persist, service } = tool();
     const result = await sourceTool

@@ -14,6 +14,7 @@ import {
   detectMacOSTheme,
   detectOsc11Theme,
   detectTerminalTheme,
+  detectTerminalThemeAsync,
   parseOscRgb,
   themeFromOscColor,
 } from './detect-terminal-theme.js';
@@ -124,6 +125,7 @@ describe('detectTerminalTheme', () => {
 
       const result = await detectOsc11Theme();
       expect(result).toBeUndefined();
+      await expect(detectTerminalThemeAsync()).resolves.toBeUndefined();
 
       Object.defineProperty(process.stdin, 'isTTY', {
         value: origIsTTY,

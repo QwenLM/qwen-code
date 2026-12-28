@@ -209,7 +209,7 @@ function AgentQueueFlusher({ agentId }: { agentId: string }) {
       flushedQueueRef.current = messageQueue;
       const combined = messageQueue.join('\n');
       setAgentMessageQueue(agentId, []);
-      interactiveAgent?.enqueueMessage(combined);
+      interactiveAgent?.enqueueMessage(combined, 'user');
     }
   }, [
     streamingState,

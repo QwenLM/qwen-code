@@ -24,8 +24,10 @@ import type {
  *   则一并下发）。
  * - 内容分块按类型懒开块：delta.content → text 块；delta.reasoning_content
  *   （DeepSeek 系非标准扩展，SDK 类型不承载，按未知键窄化读取）→ thinking 块；
- *   tool_calls 按 wire 的 tool index 各占一个 tool_use 块。同一时刻至多一个
- *   文本/thinking 块处于开启态，类型切换或工具块开启时先补 content_block_stop。
+ *   tool_calls 按调用 ID 区分工具块，无 ID 的分片跟随 wire index 当前的调用；
+ *   index 被新调用复用时不提前关闭原调用，全部工具块留到终态统一收尾。
+ *   同一时刻至多一个文本/thinking 块处于开启态，类型切换或工具块开启时先补
+ *   content_block_stop。
  * - finish_reason → ModelStopReason 映射：stop→end_turn、length→max_tokens、
  *   tool_calls/function→tool_use、content_filter→refusal。finish_reason 帧只关闭全部
  *   开启块并记下停止原因；include_usage 的 usage 在其后的空 choices 尾帧才到，
@@ -51,6 +53,12 @@ export async function* buildChatCompletionsStreamEvents(
   }
 }
 
+interface ToolBlock {
+  id: string;
+  blockIndex: number;
+  closed: boolean;
+}
+
 /** 单次流式调用的归一状态：分块索引、开启块、工具块映射与收尾信息。 */
 class ChatCompletionsStreamState {
   private started = false;
@@ -60,10 +68,9 @@ class ChatCompletionsStreamState {
   private openTextBlock: number | undefined;
   private openThinkingBlock: number | undefined;
   private receivedText = '';
-  private readonly toolBlocks = new Map<
-    number,
-    { blockIndex: number; closed: boolean }
-  >();
+  private readonly toolBlocks: ToolBlock[] = [];
+  private readonly toolBlocksByIndex = new Map<number, ToolBlock>();
+  private readonly toolBlocksById = new Map<string, ToolBlock>();
 
   consume(chunk: ChatCompletionChunk): ModelStreamEvent[] {
     throwIfErrorChunk(chunk);
@@ -168,15 +175,23 @@ class ChatCompletionsStreamState {
     const events: ModelStreamEvent[] = [];
     for (const toolCall of delta.tool_calls ?? []) {
       const wireIndex = toolCall.index ?? 0;
-      let block = this.toolBlocks.get(wireIndex);
-      if (block?.closed) {
+      const currentBlock = this.toolBlocksByIndex.get(wireIndex);
+      let block =
+        (toolCall.id ? this.toolBlocksById.get(toolCall.id) : undefined) ??
+        currentBlock;
+      if (currentBlock?.closed || block?.closed) {
         // wire 补发已关闭块的增量属异常形态，丢弃保流内一致性。
         continue;
+      }
+      // 部分兼容接口会给不同调用复用 index；只有明确不同的 ID 才拆分。
+      if (toolCall.id && block?.id && toolCall.id !== block.id) {
+        block = undefined;
       }
       if (!block) {
         events.push(...this.closeThinking(), ...this.closeText());
         const blockIndex = this.nextBlockIndex++;
-        this.toolBlocks.set(wireIndex, (block = { blockIndex, closed: false }));
+        block = { id: toolCall.id ?? '', blockIndex, closed: false };
+        this.toolBlocks.push(block);
         events.push({
           type: 'content_block_start',
           index: blockIndex,
@@ -188,6 +203,11 @@ class ChatCompletionsStreamState {
           },
         });
       }
+      if (toolCall.id) {
+        block.id = toolCall.id;
+        this.toolBlocksById.set(toolCall.id, block);
+      }
+      this.toolBlocksByIndex.set(wireIndex, block);
       const args = toolCall.function?.arguments;
       if (args !== undefined && args.length > 0) {
         events.push({
@@ -229,7 +249,7 @@ class ChatCompletionsStreamState {
 
   private closeTools(): ModelStreamEvent[] {
     const events: ModelStreamEvent[] = [];
-    for (const block of this.toolBlocks.values()) {
+    for (const block of this.toolBlocks) {
       if (!block.closed) {
         block.closed = true;
         events.push({ type: 'content_block_stop', index: block.blockIndex });

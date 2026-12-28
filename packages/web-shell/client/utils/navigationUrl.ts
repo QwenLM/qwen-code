@@ -5,6 +5,7 @@
  */
 
 export const WEB_SHELL_PAGES = [
+  'event-inbox',
   'plugins',
   'channels',
   'channel-events',
@@ -86,6 +87,36 @@ export function readNavigationUrl(
   return { page: 'chat', sessionId, ...scope };
 }
 
+export function buildSessionLink(
+  page: URL,
+  target: SessionUrlTarget,
+  basePath: string,
+  options?: { allowUnscopedPrimary?: boolean },
+): string | undefined {
+  if (
+    !target.sessionId ||
+    (!target.workspaceId &&
+      !target.context &&
+      !options?.allowUnscopedPrimary) ||
+    !['http:', 'https:'].includes(page.protocol) ||
+    page.origin === 'null' ||
+    page.searchParams.has('daemon')
+  )
+    return undefined;
+  const link = buildNavigationUrl(
+    new URL(page.origin),
+    { page: 'chat', ...target },
+    basePath,
+  );
+  const route = readNavigationUrl(link, basePath);
+  return route?.page === 'chat' &&
+    route.sessionId === target.sessionId &&
+    route.workspaceId === target.workspaceId &&
+    route.context === target.context
+    ? link.href
+    : undefined;
+}
+
 export function buildNavigationUrl(
   current: URL,
   route: WebShellRoute,
@@ -103,6 +134,12 @@ export function buildNavigationUrl(
   url.searchParams.delete('context');
   url.searchParams.delete('category');
   url.searchParams.delete('scope');
+  if (
+    route.page !== 'event-inbox' ||
+    readNavigationUrl(current, base)?.page !== 'event-inbox'
+  ) {
+    url.searchParams.delete('inboxEvent');
+  }
   if (route.page === 'chat' && route.sessionId) {
     if (route.context) url.searchParams.set('context', route.context);
     else if (route.workspaceId) {

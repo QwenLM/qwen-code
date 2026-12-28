@@ -2,7 +2,7 @@
 // Posts the `Approval gate` commit status on a PR's head commit (or on a
 // merge_group commit, whose PRs already passed this gate before enqueueing).
 // Requires at least one current-head approval from a write-access reviewer who
-// is not an excluded bot (`qwen-*-bot` machine users or GitHub Bot accounts).
+// is not an excluded bot. Configured review teams further restrict eligibility.
 //
 // Usage: approval-gate.mjs <owner/repo> [pr-number]
 // When pr-number is omitted, resolves the event from workflow env vars
@@ -55,7 +55,7 @@ export function resolvePrNumber({
   let pr = null;
   if (eventName === 'pull_request_target') {
     pr = eventPr;
-  } else if (eventName === 'workflow_dispatch') {
+  } else if (eventName === 'workflow_dispatch' || eventName === 'schedule') {
     pr = dispatchPr;
   } else if (eventName === 'workflow_run') {
     pr = parseSignalTitle(signalTitle);
@@ -224,13 +224,13 @@ export function canonicalDiffHash(diffText, expectedFileCount) {
   return createHash('sha256').update(normalizedLines.join('\n')).digest('hex');
 }
 
-export function evaluate(logins, { preserved = false } = {}) {
+export function evaluate(logins, { preserved = false, tier = 'non-bot' } = {}) {
   const count = logins.length;
   const ok = count >= REQUIRED_APPROVALS;
   const suffix = ok && preserved ? ' (preserved across no-op sync)' : '';
   return {
     ok,
-    summary: `${count}/${REQUIRED_APPROVALS} non-bot approvals${suffix}`,
+    summary: `${count}/${REQUIRED_APPROVALS} ${tier} approvals${suffix}`,
   };
 }
 
@@ -383,7 +383,7 @@ function readLatestBaseRefChangeMs({ repo, pr, gh, sleep }) {
   }
 }
 
-export function preservedApprovers({
+export function preservedApprovalReviews({
   repo,
   pr,
   pull,
@@ -391,6 +391,7 @@ export function preservedApprovers({
   permissionToken,
   gh = defaultGh,
   sleep = defaultSleep,
+  hashes = new Map(),
 }) {
   const headSha = pull?.head?.sha;
   const baseSha = pull?.base?.sha;
@@ -429,36 +430,29 @@ export function preservedApprovers({
   });
   if (afterBaseChange.length === 0) return [];
 
-  const headDiff = readCompareDiff({
+  const headHash = readDiffHash({
     repo,
     baseSha,
     targetSha: headSha,
+    changedFiles,
     gh,
     sleep,
+    hashes,
   });
-  const headHash = canonicalDiffHash(headDiff, changedFiles);
   if (!headHash) return [];
 
-  const hashByCommit = new Map();
-  const preserved = [];
-  for (const review of afterBaseChange) {
-    let commitHash = hashByCommit.get(review.commit_id);
-    if (commitHash === undefined) {
-      const diff = readCompareDiff({
+  return afterBaseChange.filter(
+    (review) =>
+      readDiffHash({
         repo,
         baseSha,
         targetSha: review.commit_id,
+        changedFiles,
         gh,
         sleep,
-      });
-      commitHash = canonicalDiffHash(diff, changedFiles);
-      hashByCommit.set(review.commit_id, commitHash);
-    }
-    if (commitHash === headHash) {
-      preserved.push(review.user.login);
-    }
-  }
-  return preserved;
+        hashes,
+      }) === headHash,
+  );
 }
 
 // GitHub only enqueues PRs into a merge_group after every PR-stage required
@@ -483,10 +477,283 @@ export function runMergeGroup({
   return { skipped: false, state: 'success', description, headSha };
 }
 
+const SENSITIVE_PATH =
+  /^(?:\.github\/(?:workflows\/|scripts\/|actions\/|CODEOWNERS$)|packages\/core\/src\/)/;
+const NON_PRODUCTION =
+  /^(?:docs\/)|(?:^|\/)(?:__tests__|tests|generated)\/|\.(?:md|mdx|(?:test|spec|generated)\.[cm]?[jt]sx?|schema\.(?:ts|json))$/;
+
+export function needsMaintainer(files) {
+  let lines = 0;
+  for (const { filename, previous_filename, changes } of files) {
+    const paths = previous_filename
+      ? [filename, previous_filename]
+      : [filename];
+    if (paths.some((path) => !path || SENSITIVE_PATH.test(path))) return true;
+    if (paths.every((path) => NON_PRODUCTION.test(path))) continue;
+    if (!Number.isSafeInteger(changes) || changes < 0) return true;
+    lines += changes;
+    if (lines > 500) return true;
+  }
+  return false;
+}
+
+function readTeams({ repo, config, permissionToken, reviewBot, gh, sleep }) {
+  const { reviewers, maintainers } = JSON.parse(config);
+  if (
+    ![reviewers, maintainers].every(
+      (slug) => typeof slug === 'string' && /^[a-z0-9][a-z0-9_-]*$/.test(slug),
+    ) ||
+    reviewers === maintainers
+  ) {
+    throw new Error('APPROVAL_GATE_TEAMS requires two distinct team slugs');
+  }
+  const [owner] = repo.split('/');
+  const members = (slug) => {
+    const pages = JSON.parse(
+      retryTransient(
+        () =>
+          gh(
+            [
+              'api',
+              '--paginate',
+              '--slurp',
+              `orgs/${owner}/teams/${slug}/members?per_page=100`,
+            ],
+            permissionToken,
+          ),
+        { sleep },
+      ),
+    );
+    const logins = new Set(
+      pages
+        .flat()
+        .filter((user) => user.type === 'User' && !isExcludedBot(user))
+        .map((user) => user.login.toLowerCase()),
+    );
+    logins.delete(reviewBot);
+    if (!logins.size) throw new Error('Approval team has no eligible members');
+    return logins;
+  };
+  return {
+    reviewers: members(reviewers),
+    maintainers: members(maintainers),
+    reviewBot,
+  };
+}
+
+const LEDGER_MARKER = '<!-- qwen-review-ledger ';
+const LEDGER_STATES = [
+  'COMMENTED',
+  'CHANGES_REQUESTED',
+  'APPROVED',
+  'DISMISSED',
+];
+
+function isLedgerReview(review, reviewBot) {
+  return (
+    review?.user?.login?.toLowerCase() === reviewBot &&
+    LEDGER_STATES.includes(review.state) &&
+    review.body?.includes(LEDGER_MARKER)
+  );
+}
+
+// The body-only test keys on `sev`, `file` and `k`; a record missing one of
+// them cannot be classified, so the ledger is incomplete rather than clean.
+function isCompleteFinding(finding) {
+  return (
+    (finding?.sev === 'C' || finding?.sev === 'S') &&
+    typeof finding.file === 'string' &&
+    (finding.k === undefined || finding.k === 1)
+  );
+}
+
+// Unanchorable findings (including 422 retries) have no thread to resolve.
+// Missing evidence differs from a later ledger that explicitly clears a finding.
+function hasBodyCritical(reviews, headSha, reviewBot) {
+  const latest = reviews
+    .filter((r) => r.commit_id === headSha && isLedgerReview(r, reviewBot))
+    .sort((a, b) => (reviewTimestamp(a) ?? 0) - (reviewTimestamp(b) ?? 0))
+    .at(-1);
+  if (!latest) return undefined;
+  const start = latest.body.lastIndexOf(LEDGER_MARKER) + LEDGER_MARKER.length;
+  const end = latest.body.indexOf(' -->', start);
+  if (end < 0) return true;
+  try {
+    const ledger = JSON.parse(latest.body.slice(start, end));
+    return (
+      ledger?.v !== 1 ||
+      Boolean(ledger.dropped) ||
+      !Array.isArray(ledger.findings) ||
+      ledger.findings.some(
+        (f) =>
+          !isCompleteFinding(f) ||
+          (f.sev === 'C' &&
+            (f.file === '(body)' || f.file === '(unknown)') &&
+            f.k !== 1),
+      )
+    );
+  } catch {
+    return true;
+  }
+}
+
+// One compare per revision, shared by approval preservation and the body-only
+// carry-over so a no-op sync chain is never hashed twice.
+function readDiffHash({
+  repo,
+  baseSha,
+  targetSha,
+  changedFiles,
+  gh,
+  sleep,
+  hashes,
+}) {
+  if (!hashes.has(targetSha)) {
+    const diff = readCompareDiff({ repo, baseSha, targetSha, gh, sleep });
+    hashes.set(targetSha, canonicalDiffHash(diff, changedFiles));
+  }
+  return hashes.get(targetSha);
+}
+
+// A body-only Critical has no thread to resolve, so it stays open on every
+// revision carrying the same diff until a ledger supersedes it — including
+// revisions that never received a preserved approval.
+function carriesBodyCritical({
+  repo,
+  pull,
+  reviews,
+  reviewBot,
+  gh,
+  sleep,
+  hashes,
+}) {
+  const headSha = pull?.head?.sha;
+  const commits = new Set();
+  for (const review of reviews) {
+    const commit = review.commit_id;
+    if (
+      commit !== headSha &&
+      HEAD_SHA_RE.test(String(commit ?? '')) &&
+      isLedgerReview(review, reviewBot)
+    ) {
+      commits.add(commit);
+    }
+  }
+  const criticalCommits = [...commits].filter((commit) =>
+    hasBodyCritical(reviews, commit, reviewBot),
+  );
+  if (criticalCommits.length === 0) return false;
+
+  const baseSha = pull?.base?.sha;
+  const changedFiles = pull?.changed_files;
+  if (
+    !HEAD_SHA_RE.test(String(headSha ?? '')) ||
+    !HEAD_SHA_RE.test(String(baseSha ?? '')) ||
+    !Number.isInteger(changedFiles) ||
+    changedFiles <= 0 ||
+    changedFiles > MAX_COMPARE_DIFF_FILES
+  ) {
+    return true;
+  }
+
+  const headHash = readDiffHash({
+    repo,
+    baseSha,
+    targetSha: headSha,
+    changedFiles,
+    gh,
+    sleep,
+    hashes,
+  });
+  if (headHash === null) return true;
+
+  for (const commit of criticalCommits) {
+    const hash = readDiffHash({
+      repo,
+      baseSha,
+      targetSha: commit,
+      changedFiles,
+      gh,
+      sleep,
+      hashes,
+    });
+    if (hash === null || hash === headHash) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasOpenCritical({ repo, pr, headSha, reviewBot, gh, sleep }) {
+  const [owner, name] = repo.split('/');
+  const pages = JSON.parse(
+    retryTransient(
+      () =>
+        gh([
+          'api',
+          'graphql',
+          '--paginate',
+          '--slurp',
+          '-f',
+          `owner=${owner}`,
+          '-f',
+          `name=${name}`,
+          '-F',
+          `number=${pr}`,
+          '-f',
+          `query=query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+          repository(owner: $owner, name: $name) {
+            pullRequest(number: $number) {
+              headRefOid
+              reviewThreads(first: 100, after: $endCursor) {
+                totalCount
+                pageInfo { hasNextPage endCursor }
+                nodes { isResolved comments(first: 1) { nodes { author { login } body } } }
+              }
+            }
+          }
+        }`,
+        ]),
+      { sleep },
+    ),
+  );
+  let seen = 0;
+  let expected;
+  for (const page of pages) {
+    const pull = page.data.repository.pullRequest;
+    const { nodes, totalCount } = pull.reviewThreads;
+    expected ??= totalCount;
+    if (
+      page.errors?.length ||
+      pull.headRefOid !== headSha ||
+      expected !== totalCount
+    ) {
+      throw new Error('Review thread snapshot changed');
+    }
+    for (const thread of nodes) {
+      seen++;
+      if (thread.isResolved === true) continue;
+      const root = thread.comments.nodes[0];
+      if (typeof root?.body !== 'string')
+        throw new Error('Missing thread root');
+      if (
+        (!root.author || root.author.login.toLowerCase() === reviewBot) &&
+        (root.body.trimStart().startsWith('**[Critical]**') ||
+          root.body.trimEnd().endsWith('<!-- qwen-review critical -->'))
+      )
+        return true;
+    }
+  }
+  if (seen !== expected) throw new Error('Incomplete review thread listing');
+  return false;
+}
+
 export function runGate({
   repo,
   pr,
   eventHeadSha = '',
+  teamConfig = '',
+  reviewBot = 'qwen-code-review-bot',
   permissionToken = process.env.PERMISSION_TOKEN,
   gh = defaultGh,
   sleep = defaultSleep,
@@ -499,11 +766,15 @@ export function runGate({
     throw new Error('usage: approval-gate.mjs <owner/repo> [pr-number]');
   }
 
+  const readPull = (number) =>
+    JSON.parse(
+      retryTransient(() => gh(['api', `repos/${repo}/pulls/${number}`]), {
+        sleep,
+      }),
+    );
   let pull;
   try {
-    pull = JSON.parse(
-      retryTransient(() => gh(['api', `repos/${repo}/pulls/${pr}`]), { sleep }),
-    );
+    pull = readPull(pr);
   } catch (err) {
     // Even if the very first PR lookup fails across all retries (e.g. a 5xx
     // right after an approval dismissal), clear any prior success on the event
@@ -537,7 +808,7 @@ export function runGate({
     postStatus(gh, repo, headSha, state, description, { sleep });
   // Replace any earlier success before lookups that can fail, so a failed
   // run leaves pending rather than a verdict that predates a dismissal.
-  post('pending', 'Evaluating approvals');
+  post('pending', 'Evaluating approvals for all PRs on this commit');
 
   if (!permissionToken?.trim()) {
     throw new Error(
@@ -545,6 +816,85 @@ export function runGate({
     );
   }
 
+  // Read the trusted rosters once, after replacing any stale green status.
+  const teams = teamConfig
+    ? readTeams({
+        repo,
+        config: teamConfig,
+        permissionToken,
+        reviewBot: reviewBot.toLowerCase(),
+        gh,
+        sleep,
+      })
+    : null;
+  const evaluatePr = (number, current) =>
+    evaluatePull({
+      repo,
+      pr: number,
+      pull: current,
+      teams,
+      permissionToken,
+      gh,
+      sleep,
+    });
+  let verdict = evaluatePr(pr, pull);
+  // A status belongs to the commit. A sibling can be on another branch or
+  // have no review signal at all, so discovery cannot supply this list.
+  if (verdict.state === 'success') {
+    const [owner, name] = repo.split('/');
+    const pages = JSON.parse(
+      retryTransient(
+        () =>
+          gh([
+            'api',
+            'graphql',
+            '--paginate',
+            '--slurp',
+            '-f',
+            `owner=${owner}`,
+            '-f',
+            `name=${name}`,
+            '-f',
+            `query=query($owner: String!, $name: String!, $endCursor: String) {
+              repository(owner: $owner, name: $name) {
+                pullRequests(states: OPEN, first: 100, after: $endCursor) {
+                  nodes { number headRefOid }
+                  pageInfo { hasNextPage endCursor }
+                }
+              }
+            }`,
+          ]),
+        { sleep },
+      ),
+    );
+    const heads = pages
+      .flatMap((page) => page.data.repository.pullRequests.nodes)
+      .filter((node) => node.headRefOid === headSha);
+    if (!heads.some(({ number }) => number === Number(pr))) {
+      throw new Error(`Cannot confirm PR #${pr} is open on ${headSha}`);
+    }
+    for (const { number } of heads) {
+      if (number === Number(pr)) continue;
+      const sibling = readPull(number);
+      if (sibling.state !== 'open' || sibling.head.sha !== headSha) continue;
+      const result = evaluatePr(number, sibling);
+      if (result.state !== 'success') {
+        verdict = {
+          ...result,
+          description: `#${number}: ${result.description}`,
+        };
+        break;
+      }
+    }
+  }
+  const { state, description } = verdict;
+  post(state, description);
+  log(`${CONTEXT}: ${state} — ${description} on ${headSha}`);
+  return { skipped: false, headSha, ...verdict };
+}
+
+function evaluatePull({ repo, pr, pull, teams, permissionToken, gh, sleep }) {
+  const headSha = pull.head.sha;
   const files = JSON.parse(
     retryTransient(
       () =>
@@ -562,7 +912,7 @@ export function runGate({
   const listingIncomplete = files.length !== pull.changed_files;
   const blocked = touchesSignal || listingIncomplete;
 
-  const reviews = JSON.parse(
+  const allReviews = JSON.parse(
     retryTransient(
       () =>
         gh([
@@ -574,15 +924,43 @@ export function runGate({
       { sleep },
     ),
   ).flat();
+  let reviews = allReviews;
+  let tier;
+  let bodyCritical;
+  if (teams && !blocked) {
+    bodyCritical = hasBodyCritical(allReviews, headSha, teams.reviewBot);
+    const restricted =
+      needsMaintainer(files) ||
+      bodyCritical ||
+      (reviews.some((r) => r.state === 'APPROVED') &&
+        hasOpenCritical({
+          repo,
+          pr,
+          headSha,
+          reviewBot: teams.reviewBot,
+          gh,
+          sleep,
+        }));
+    tier = restricted ? 'maintainer team' : 'review team';
+    // Filter the full history before either current or preserved approvals.
+    reviews = reviews.filter(({ user }) => {
+      const login = user?.login?.toLowerCase();
+      return (
+        teams.maintainers.has(login) ||
+        (!restricted && teams.reviewers.has(login))
+      );
+    });
+  }
   const candidates = approvers(reviews, headSha, pull.user?.login ?? '');
-  const countedCurrent = candidates.filter((login) =>
+  let countedCurrent = candidates.filter((login) =>
     WRITE_PERMISSIONS.has(
       readPermission({ repo, login, permissionToken, gh, sleep }),
     ),
   );
-  const preserved =
+  const diffHashes = new Map();
+  let preserved =
     !blocked && countedCurrent.length < REQUIRED_APPROVALS
-      ? preservedApprovers({
+      ? preservedApprovalReviews({
           repo,
           pr,
           pull,
@@ -590,11 +968,36 @@ export function runGate({
           permissionToken,
           gh,
           sleep,
+          hashes: diffHashes,
         })
       : [];
-  const counted = [...countedCurrent, ...preserved];
+  // No-op syncs carry the reviewed diff and its body-only findings together.
+  if (
+    teams &&
+    tier === 'review team' &&
+    bodyCritical === undefined &&
+    carriesBodyCritical({
+      repo,
+      pull,
+      reviews: allReviews,
+      reviewBot: teams.reviewBot,
+      gh,
+      sleep,
+      hashes: diffHashes,
+    })
+  ) {
+    tier = 'maintainer team';
+    countedCurrent = countedCurrent.filter((login) =>
+      teams.maintainers.has(login.toLowerCase()),
+    );
+    preserved = preserved.filter((r) =>
+      teams.maintainers.has(r.user.login.toLowerCase()),
+    );
+  }
+  const counted = [...countedCurrent, ...preserved.map((r) => r.user.login)];
 
   const { ok, summary } = evaluate(counted, {
+    tier,
     preserved:
       preserved.length > 0 && countedCurrent.length < REQUIRED_APPROVALS,
   });
@@ -604,9 +1007,7 @@ export function runGate({
     : listingIncomplete
       ? `File listing incomplete (${files.length}/${pull.changed_files}); needs an admin merge`
       : summary;
-  post(state, description);
-  log(`${CONTEXT}: ${state} — ${description} on ${headSha}`);
-  return { skipped: false, state, description, headSha, counted };
+  return { state, description, counted };
 }
 
 function main() {
@@ -623,7 +1024,13 @@ function main() {
     signalTitle: process.env.SIGNAL_TITLE,
     workflowRunPr: process.env.EVENT_WORKFLOW_RUN_PR,
   });
-  runGate({ repo, pr, eventHeadSha: process.env.EVENT_HEAD_SHA });
+  runGate({
+    repo,
+    pr,
+    eventHeadSha: process.env.EVENT_HEAD_SHA,
+    teamConfig: process.env.APPROVAL_GATE_TEAMS,
+    reviewBot: process.env.REVIEW_BOT_LOGIN || 'qwen-code-review-bot',
+  });
 }
 
 if (

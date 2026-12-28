@@ -204,12 +204,141 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   symlink or directory), bad JSON, or a schema-invalid snapshot — are counted
   separately (`listWorkflowSnapshotsInDirDetailed` returns `readErrors` and
   `invalid`) and do **not** bypass the cache, so a persistently invalid entry
-  cannot force a full directory re-parse on every poll. Entry type is checked
-  with `lstat` before reading, rather than inferring permanence from `ENOENT`
-  or `EISDIR`; deletion of a regular file during a read remains retryable.
-- The daemon samples the session entry **after** the `sessionTasks` round
-  trip, so if `session/cd` changes the session cwd while that RPC is in flight,
-  the local history read for this poll uses the updated cwd.
+  cannot force a full directory re-parse on every poll. Listing first uses
+  the named entry's own `lstat` to preserve permanent non-file
+  classification, then opens potentially regular files with
+  `openNoFollow(..., { nonBlocking: true })`, verifies the opened handle is a
+  regular file, and reads that same handle. Closing is best effort and cannot
+  replace the already-decided read result. `ELOOP` and `EUNVERIFIABLE`
+  refusals are permanent skips; deleting a regular file before its open is
+  retryable. An observed parent-directory identity change is also a retryable
+  `EAGAIN`, not a permanent invalid entry, so its short listing is not cached
+  after the original parent and files recover with unchanged entry signatures.
+  Where the helper must compensate for no native `O_NOFOLLOW`,
+  inode-0 filesystems therefore refuse rather than trust an unverifiable
+  identity: history can omit those snapshots instead of retaining content it
+  could not safely attribute. The parsed `runId` must also equal the filename
+  without `.json`; valid JSON for a different run cannot enter this
+  directory's history or count toward its retention cap. The single-run reader
+  also opens with non-blocking no-follow, checks and reads that same handle,
+  and keeps its requested-run-ID equality check and `undefined`-on-refusal
+  behavior. Single-file readers also check the direct parent directory's
+  verifiable identity before and after open, so replacing that parent with a
+  symlink or another directory cannot supply a different readable file. A
+  snapshot swapped to a foreign link before its open therefore cannot become
+  the snapshot used for a restart.
+  Directory signatures likewise use `lstat` on each entry, so modifying a
+  skipped symlink's target cannot invalidate the cache while replacing the
+  directory entry itself remains visible through its own metadata.
+  Retention pruning opens each candidate with the repository's
+  `openNoFollow` non-blocking helper, verifies the opened handle is a regular
+  file, reads and schema-validates through that same handle, requires the
+  parsed run id to match the filename, and sorts using its mtime instead of a
+  second followed path `stat`. Handles close best effort without replacing a
+  verified candidate result. A candidate replaced by a foreign symlink after
+  the directory was enumerated cannot enter the local retention budget by
+  following valid JSON elsewhere. Unreadable, non-regular, or schema-invalid
+  candidates are still skipped individually without stopping best-effort
+  pruning. On the compensating fallback where identity is unverifiable (for
+  example an inode-0 volume), pruning can retain more than the cap: those
+  candidates stay on disk rather than weakening no-follow or deleting files
+  whose identity cannot be established. Before unlinking, the original
+  candidate's BigInt dev/inode identity must still match that verified read;
+  a large filesystem file index cannot change merely through number rounding
+  between the two stats. On Linux, the final candidate, sibling journal
+  directory, and generated inline script are opened and removed through
+  `/proc/self/fd/<fd>/...` for a verified parent-directory
+  descriptor, so replacing the directory name after it was opened cannot
+  redirect deletion to a foreign parent. On restricted Linux namespaces where
+  `/proc/self/fd/<fd>` cannot be verified, deletion closes the descriptor and
+  falls back to the same compensating parent/candidate identity re-check used
+  on other platforms rather than silently no-oping deletes; this is not a
+  claim that Node supplies a portable atomic `unlinkat(dirfd)` operation. In
+  either case a refusal skips the destructive cleanup and retains the file
+  safely over the cap. Snapshot persistence (`persistWorkflowSnapshot`) also
+  refuses a symlinked runs directory before and after `mkdir`, matching the
+  checkpoint, journal, read, listing, delete, and prune boundaries. Stale
+  snapshot-temp checks/removals and explicit single-run history deletion use
+  the same verified-directory scope for the snapshot, journal, and inline
+  script; both prune and explicit deletion remove the journal and inline
+  script before unlinking `<runId>.json` so an inline-delete failure cannot
+  orphan artifacts, and the existing well-formed-run-ID guard still controls
+  recursive journal deletion. Linux inline deletion separately opens
+  `generated` and `inline` through their pinned parents with
+  directory/no-follow flags rather than traversing an intervening symlink.
+  Prune's journal/inline cleanup runs under the same fail-fast workflow
+  mutation claim as resume startup: an already-active in-process run keeps
+  its existing stale-snapshot eviction behavior without deleting live
+  artifacts, and a competing start is refused before it runs. The shared
+  active predicate includes the current claim itself, so the claim
+  re-evaluates only registry/starting state after the outer active-marker
+  check. A later start refused by that fail-fast acquisition has not begun
+  and does not block this expiration. Before journal/inline cleanup, both
+  prune and explicit deletion also require the run's checkpoint writer to be
+  provably exited (or absent); an unreadable checkpoint, a live foreign
+  writer, or a writer on another host blocks destructive cleanup and retains
+  the candidate as a whole (including `<runId>.json`) safely over the cap.
+  Inline parents are preflighted before any journal or snapshot removal, so a
+  refused inline path cannot leave a half-deleted run. An already absent runs
+  directory still makes explicit single-run deletion succeed. Reader parent
+  checks are bounded observations, not an
+  ABA-resistant ancestor walk. Pinning a directory on Linux does not make the
+  verification and final filename rename/unlink one atomic operation either.
+- Interrupted-run checkpoint loading keeps the existing run-directory and
+  schema/run-ID checks, and also uses non-blocking no-follow for its actual
+  file read. It validates and reads the same opened handle, returning
+  `undefined` for ordinary absence, non-files, unreadable data, an
+  unverifiable identity, or a mismatched checkpoint. A close rejection is
+  logged without replacing the validated result. Consequently, a checkpoint
+  swapped to a foreign symlink cannot supply a script for a later restart.
+  On a filesystem where identity cannot be verified, reading and claiming an
+  interrupted checkpoint fail closed rather than trusting that data; this is
+  the same best-effort visibility limit as storing no checkpoint, not a
+  promise that every filesystem supports identity-safe resumption. Ordinary
+  checkpoint absence remains silent, while a refused read is logged with its
+  run id without changing the `undefined` result. Replay-prefix invalidation
+  distinguishes permanent type/identity/ownership refusals from transient read
+  failures: its `WorkflowJournalWriteError` does not advise retrying the
+  former, retains the original `cause` and `__wfRunFailure`, and preserves the
+  existing storage-retry advice for the latter. This also covers the earlier
+  static symlink guard, a journal owned by another user, and a non-file
+  discovered by the initial `stat`, including a UNIX socket. Both the
+  journal's `ensureExists` creation step and `append()` open through the
+  cross-platform non-blocking no-follow write helper (`openNoFollowWrite`)
+  and verify the opened descriptor's regular-file type rather than following
+  a late symlink on platforms without `O_NOFOLLOW`, hanging on a FIFO, or
+  claiming success for a socket. Permanent type/identity refusals in
+  `append()` reject immediately with `WorkflowJournalWriteError`
+  (`__wfRunFailure: true`).
+- Recovery journal JSONL loading retains the existing root/run-directory
+  guards, missing/unreadable distinction, replay construction, and tolerant
+  recovery, but obtains its content through the same non-blocking no-follow,
+  regular-file-checked, same-handle read. A link swapped before open is
+  refused. Replacing the named entry after open cannot redirect the held
+  descriptor to foreign cached results or replay counters. A close rejection
+  is logged without replacing the loaded replay, and an unreadable journal is
+  never reinterpreted as an empty replay merely because recovery is best effort.
+- Workflow directory `readdir` failures are reported at the daemon decision
+  point, with the directory and errno in its existing log. The optional
+  raw-error callback of `listWorkflowSnapshotsInDirDetailed` forwards the
+  actual list read failure as well as the signature-scan failure through one
+  per-poll reporter. Each bridge reader keeps at most 64 retained
+  `(directory, errno)` pairs, not only the last errno per directory. An
+  already reported, unrecovered pair is suppressed while a different pair
+  still reports. A new pair is evicted oldest-first once the bound is reached.
+  A completed empty-directory, listing, or cache-hit read clears all
+  retained pairs for that directory; a missing directory also clears them
+  and stays silent. Unresolved
+  failures during the actual list read must not be re-armed by a healthy
+  signature alone. No session-local error log is promised for this daemon
+  route.
+- The daemon uses the entry captured before the `sessionTasks` round trip
+  after that request completes, so if `session/cd` changes the session cwd in
+  place while the RPC is in flight, the local history read for this poll uses
+  the updated cwd. If close deletes or same-id session recreation replaces
+  the entry, the request retains its own entry rather than adopting a
+  different session's workspace. An unregistered id is rejected before the
+  RPC; late registration is not a workspace source for that failed request.
 - The child ships at most `MAX_REPORTED_WORKFLOW_TOMBSTONES` (64) deletion
   tombstones per poll — the most recent ones, ordered by deletion sequence
   rather than Map insertion order (re-deleting a re-run id keeps its Map

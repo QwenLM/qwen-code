@@ -1,27 +1,16 @@
 name: 'Qwen Live Host CI'
 
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/live-host.yml'
-      - '.github/workflows/live-host-release.yml'
-      - 'packages/cli/src/serve/conversations/**'
-      - 'packages/cli/src/serve/live/**'
-      - 'packages/live-host/**'
-      # The protocol parity test couples the qwen-live host copies into
-      # this lane; without the path filter a qwen-live-only PR skips it
-      # and the first red lands in the merge queue instead.
-      - 'packages/qwen-live/src/host/**'
-      - 'packages/sdk-typescript/src/daemon/types.ts'
-  merge_group:
+  schedule:
+    - cron: '43 17 * * *' # 01:43 Asia/Shanghai
   workflow_dispatch:
 
 permissions:
   contents: 'read'
 
 concurrency:
-  group: '${{ github.workflow }}-${{ github.head_ref || github.ref }}'
-  cancel-in-progress: true
+  group: '${{ github.workflow }}-${{ github.event_name }}-${{ github.sha }}'
+  cancel-in-progress: false
 
 jobs:
   test:

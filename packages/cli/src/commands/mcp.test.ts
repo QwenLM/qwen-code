@@ -6,6 +6,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { mcpCommand } from './mcp.js';
+import { listCommand } from './mcp/list.js';
 import { type Argv } from 'yargs';
 import yargs from 'yargs';
 
@@ -61,6 +62,18 @@ describe('mcp command', () => {
     expect(mockYargs.demandCommand).toHaveBeenCalledWith(
       1,
       'You need at least one command before continuing.',
+    );
+  });
+
+  it('accepts --safe-mode on the list subcommand', async () => {
+    const handler = vi.fn();
+    await yargs([])
+      .exitProcess(false)
+      .strict()
+      .command({ ...listCommand, handler })
+      .parseAsync(['list', '--safe-mode']);
+    expect(handler).toHaveBeenCalledWith(
+      expect.objectContaining({ safeMode: true }),
     );
   });
 });
