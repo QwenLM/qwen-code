@@ -102,11 +102,16 @@ class WorkspaceGitCloneTest {
             assertThat(cancelled.getAsBoolean()).isFalse();
             service.execute("t", "a", id, ledger, (r, u, p, c) -> fail());
             bind(id);
-            String head = checkout(root, url);
+            String head = checkoutFiles(root, url);
             assertThatThrownBy(() -> store.create("t", "a", "Import", "key", null, null, root.toString()))
                     .isInstanceOf(ManagedAgentException.class);
             progress.accept(75);
+            progress.accept(75);
+            progress.accept(100);
+            progress.accept(0);
             assertThat(status(id)).containsEntry("percent", 75).doesNotContainKey("workspaceId");
+            progress.accept(90);
+            assertThat(status(id)).containsEntry("percent", 90);
             stop(id, false);
             return head;
         });
@@ -152,7 +157,48 @@ class WorkspaceGitCloneTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"replaced", "head", "origin", "push", "marker", "reboot", "unknown", "revoked"})
+    @ValueSource(strings = {"missing", "modified", "staged", "sparse", "assumed", "alias"})
+    void blocksIncompleteCheckoutBeforeRegistration(String change) {
+        String id = start();
+        service.execute("t", "a", id, ledger, (root, url, progress, cancelled) -> {
+            bind(id);
+            String head = checkoutFiles(root, url);
+            Path file = root.resolve("file.txt");
+            try {
+                switch (change) {
+                    case "missing" -> Files.delete(file);
+                    case "modified" -> Files.writeString(file, "changed");
+                    case "staged" -> git(root, "rm", "--cached", "file.txt");
+                    case "sparse" -> {
+                        git(root, "update-index", "--skip-worktree", "file.txt");
+                        Files.delete(file);
+                    }
+                    case "assumed" -> {
+                        git(root, "update-index", "--assume-unchanged", "file.txt");
+                        Files.writeString(file, "changed");
+                    }
+                    case "alias" -> {
+                        Files.delete(file);
+                        Files.createLink(file, root.resolve("other.txt"));
+                    }
+                    default -> throw new AssertionError(change);
+                }
+            } catch (IOException error) {
+                throw new AssertionError(error);
+            }
+            stop(id, false);
+            return head;
+        });
+        assertThat(status(id)).containsEntry("state", "blocked").doesNotContainKey("workspaceId");
+        assertThat(jdbc.queryForList("SELECT * FROM ma_storage")).isEmpty();
+        assertThat(jdbc.queryForList("SELECT * FROM ma_workspace")).isEmpty();
+        assertThat(jdbc.queryForList("SELECT * FROM ma_workspace_access")).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT state FROM ma_request_receipt", String.class)).isEqualTo("PENDING");
+        assertThat(destination().resolve("other.txt")).hasContent("original");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"replaced", "head", "origin", "push", "marker", "tracked", "untracked", "reboot", "unknown", "revoked"})
     void refusesUnverifiedCheckout(String reason) {
         String id = start();
         service.execute("t", "a", id, ledger, (root, url, progress, cancelled) -> {
@@ -166,13 +212,17 @@ class WorkspaceGitCloneTest {
                 if ("push".equals(reason)) {
                     git(root, "remote", "set-url", "--push", "origin", url + "x");
                 }
-                if ("marker".equals(reason)) {
+                if ("marker".equals(reason) || "tracked".equals(reason) || "untracked".equals(reason)) {
                     String marker = ".qwen-managed-storage.json";
                     Files.writeString(root.resolve(marker), "test");
-                    git(root, "add", marker);
-                    git(root, "commit", "-m", "marker");
-                    git(root, "rm", marker);
-                    head = git(root, "rev-parse", "HEAD");
+                    if (!"untracked".equals(reason)) {
+                        git(root, "add", marker);
+                        git(root, "commit", "-m", "marker");
+                        head = git(root, "rev-parse", "HEAD");
+                    }
+                    if ("marker".equals(reason)) {
+                        git(root, "rm", marker);
+                    }
                 }
                 if (!"unknown".equals(reason)) {
                     stop(id, "reboot".equals(reason));
@@ -262,6 +312,19 @@ class WorkspaceGitCloneTest {
 
     private Path destination() {
         return store.cloneParent("t", false).resolve(jdbc.queryForObject("SELECT receipt_key FROM ma_request_receipt", String.class));
+    }
+
+    private static String checkoutFiles(Path root, String url) {
+        checkout(root, url);
+        try {
+            Files.writeString(root.resolve("file.txt"), "original");
+            Files.writeString(root.resolve("other.txt"), "original");
+        } catch (IOException error) {
+            throw new AssertionError(error);
+        }
+        git(root, "add", "file.txt", "other.txt");
+        git(root, "commit", "-m", "files");
+        return git(root, "rev-parse", "HEAD");
     }
 
     static String checkout(Path root, String url) {

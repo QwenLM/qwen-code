@@ -12,9 +12,13 @@ Ordinary creation prepares a directory and can replay it. A clone needs an unpub
 
 Cancel queued jobs without dispatch; running jobs enter `cancelling`. Only stopped failures and cancellations can retry. Lock the source, link its receipt and reserve one fresh successor in one transaction. Never reclaim the old directory.
 
+Git may repeat percentages or restart at zero between phases. Persist only increases below 100% and report 100% only after publication succeeds.
+
 ## Publication
 
 `WorkspaceGitClone` exclusively creates a private leaf before calling the trusted runner outside SQL. Pin its identity, require a matching reported and locally resolved commit, exact fetch and push origin, and safe paths. Only an independently verified `exited` proof for this execution and isolation domain permits registration. Neither progress nor reboot establishes completion. Uncertainty blocks publication.
+
+Before registration, require a clean index and tracked working tree. Reject `skip-worktree` and `assume-unchanged` entries because Git can omit their changes from status. Verify that every tracked path exists and has a distinct file identity. On a case-insensitive volume, two names with identical content can collapse to one file even when Git reports a clean checkout.
 
 Registration is separate and may leave inaccessible residue. Recheck authorization, receipt, root and exclusive physical ownership in the journal transition. Commit workspace, OWNER, completed receipt and success together. V15 accepts `proof` and `published`, not `head`; validate HEAD before settlement, do not invent a stored HEAD. Replay reads the durable result. No SQL or journal changes.
 

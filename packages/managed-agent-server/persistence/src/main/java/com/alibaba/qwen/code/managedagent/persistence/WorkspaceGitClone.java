@@ -16,9 +16,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -229,12 +231,13 @@ public final class WorkspaceGitClone {
             }
         }
 
-        private void progress(int percent) {
+        private synchronized void progress(int percent) {
             if (percent < 0 || percent > 100) {
                 throw conflict();
             }
             var job = current();
-            if (percent < 100 && "running".equals(job.state())) {
+            if (percent < 100 && "running".equals(job.state())
+                    && (!(evidence(job).get("percent") instanceof Integer previous) || percent > previous)) {
                 ledger.move(job, "running", Map.of("percent", percent));
             }
         }
@@ -329,15 +332,35 @@ public final class WorkspaceGitClone {
         String head = git(root, "rev-parse", "--verify", "HEAD^{commit}").stripTrailing();
         if (!head.matches("[0-9a-f]{40}|[0-9a-f]{64}") || !head.equals(expectedHead)
                 || !git(root, "remote", "get-url", "--all", "origin").equals(url + "\n")
-                || !git(root, "remote", "get-url", "--push", "--all", "origin").equals(url + "\n")) {
+                || !git(root, "remote", "get-url", "--push", "--all", "origin").equals(url + "\n")
+                || !git(root, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=no",
+                        "--ignore-submodules=none").isEmpty()) {
             throw conflict();
         }
-        for (String paths : new String[] {git(root, "ls-tree", "-rz", "--name-only", head),
-                git(root, "ls-files", "-z", "--cached", "--others")}) {
-            for (String path : paths.split("\0")) {
-                if (!path.isEmpty() && !WorkspaceGitProtocol.path(path)) {
+        Set<Object> files = new HashSet<>();
+        for (String entry : git(root, "ls-files", "-v", "-z", "--cached", "--others").split("\0")) {
+            if (entry.isEmpty()) {
+                continue;
+            }
+            // A clean status can hide skip-worktree and assume-unchanged entries.
+            if (!entry.startsWith("H ") && !entry.startsWith("? ")) {
+                throw conflict();
+            }
+            String path = entry.substring(2);
+            if (!WorkspaceGitProtocol.path(path)) {
+                throw conflict();
+            }
+            if (entry.startsWith("? ")) {
+                continue;
+            }
+            // A case-insensitive checkout can collapse equal blobs and still report a clean status.
+            try {
+                Object key = Files.readAttributes(root.resolve(path), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).fileKey();
+                if (key == null || !files.add(key)) {
                     throw conflict();
                 }
+            } catch (IOException error) {
+                throw conflict();
             }
         }
     }
