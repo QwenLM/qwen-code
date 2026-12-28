@@ -66,7 +66,10 @@ const headers = {
   'x-qwen-managed-lease-epoch': '1',
 };
 
-async function fixture(runtimeCallId = 'worker-call-a') {
+async function fixture({
+  runtimeCallId = 'worker-call-a',
+  registeredModelCallId = 'model-call-a',
+} = {}) {
   root = await mkdtemp(path.join(tmpdir(), 'qwen-hosted-publisher-'));
   const key = {
     tenantId: 'tenant-a',
@@ -243,7 +246,7 @@ async function fixture(runtimeCallId = 'worker-call-a') {
   const writable = vi.fn(async () => {});
   publisher = new HostedShellPublisher(session, resources, writable);
   const descriptor = await publisher.start();
-  publisher.register(request, 'model-call-a', 'runtime-a');
+  publisher.register(request, registeredModelCallId, 'runtime-a');
   const registry = new ManagedShellPublisherRegistry();
   const app = express();
   registry.register(
@@ -330,6 +333,47 @@ it('captures through HTTP and commits one receipt without advancing model histor
     }),
   ).toEqual({ status: 'ok', result: Buffer.alloc(9, 0x91) });
   await reader.close();
+});
+
+it('refuses a changed Shell result without recording a receipt', async () => {
+  const { registry, request, descriptor } = await fixture();
+  const { sink, identity } = await registry.prepare(request);
+  physical(sink);
+  await sink.write('stdout', Buffer.from('preview'));
+  await Promise.all([sink.finish('stdout', true), sink.finish('stderr', true)]);
+  const envelope = await sink.finalize('success', [{ text: 'preview' }]);
+
+  // Post directly to check the status and error code hidden by the registry.
+  const accept = (result: typeof envelope) =>
+    fetch(descriptor.url, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${descriptor.token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        operation: 'accept',
+        executionCallId: identity.executionCallId,
+        envelope: result,
+      }),
+    });
+  const lastReceipt = () =>
+    session!.authority.findLastEvent((event) => event.kind === 'tool.receipt');
+
+  const refused = await accept({
+    ...envelope,
+    responseParts: [{ text: 'substituted' }],
+  });
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toEqual({
+    code: 'hosted_shell_publication_failed',
+  });
+  expect(lastReceipt()).toBeUndefined();
+
+  const accepted = await accept(envelope);
+  expect(accepted.status).toBe(200);
+  expect(await accepted.json()).toMatchObject({ deliveryStatus: 'committed' });
+  expect(lastReceipt()).toBeDefined();
 });
 
 it('serializes overlapping writes and finish for each process pipe', async () => {
@@ -578,9 +622,22 @@ it('refuses a prepare replay after activation replacement', async () => {
   await expect(registry.prepare(request)).rejects.toThrow();
 });
 
-it('checks the durable Runtime binding rather than a caller supplied model ID', async () => {
-  const { registry, request } = await fixture('other-worker-call');
-  await expect(registry.prepare(request)).rejects.toThrow();
+it('refuses a Runtime invocation binding that differs from the requested call ID', async () => {
+  const { registry, request } = await fixture({
+    runtimeCallId: 'other-worker-call',
+  });
+  await expect(registry.prepare(request)).rejects.toThrow(
+    'Shell publisher refused the request.',
+  );
+});
+
+it('refuses a registered model call ID that differs from the committed function call ID', async () => {
+  const { registry, request } = await fixture({
+    registeredModelCallId: 'other-model-call',
+  });
+  await expect(registry.prepare(request)).rejects.toThrow(
+    'Shell publisher refused the request.',
+  );
 });
 
 it.each(['output verification', 'receipt queue'] as const)(
