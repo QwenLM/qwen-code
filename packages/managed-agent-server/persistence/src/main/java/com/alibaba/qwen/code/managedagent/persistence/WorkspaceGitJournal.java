@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceActor;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceException;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceRelativePath;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRef;
@@ -60,7 +61,6 @@ public final class WorkspaceGitJournal {
     private static final Pattern HASH = Pattern.compile("[a-f0-9]{64}");
     private static final Pattern OID = Pattern.compile("[a-f0-9]{40}|[a-f0-9]{64}");
     private static final Pattern ID = Pattern.compile("[a-zA-Z0-9_.:-]{1,256}");
-    private static final Pattern TENANT = Pattern.compile("\\S{1,36}");
     private static final Pattern REQUEST_ID = Pattern.compile("[!-~]{1,128}");
     private static final Pattern HEX32 = Pattern.compile("[a-f0-9]{32}");
     private static final Pattern KIND = Pattern.compile("exited|reboot|notDispatched");
@@ -84,8 +84,12 @@ public final class WorkspaceGitJournal {
 
     public Entry admit(String tenant, String actor, String requestId, String operation, String target,
             String digest, Map<String, Object> intent, Runnable reserve) {
-        valid(tenant != null && TENANT.matcher(tenant).matches() && actor != null
-                && TENANT.matcher(actor).matches() && requestId != null && REQUEST_ID.matcher(requestId).matches()
+        try {
+            new WorkspaceActor(tenant, actor);
+        } catch (IllegalArgumentException invalid) {
+            throw WorkspaceGitProtocol.invalid();
+        }
+        valid(operation != null && intent != null && requestId != null && REQUEST_ID.matcher(requestId).matches()
                 && target != null && ID.matcher(target).matches() && digest != null && HASH.matcher(digest).matches());
         boolean retry = "cloneRetry".equals(operation);
         boolean cancel = "cloneCancel".equals(operation);
@@ -121,9 +125,14 @@ public final class WorkspaceGitJournal {
                 require(job.entry().cloneJob());
                 if (retry) {
                     require(Set.of("failed", "cancelled").contains(job.entry().state()));
-                    var previous = object(job.entry().data().get("intent"));
-                    require(!previous.get("receiptKey").equals(intent.get("receiptKey"))
-                            && !previous.get("registrationId").equals(intent.get("registrationId")));
+                    Row current = job;
+                    while (current != null) {
+                        var prior = object(current.entry().data().get("intent"));
+                        require(!prior.get("receiptKey").equals(intent.get("receiptKey"))
+                                && !prior.get("registrationId").equals(intent.get("registrationId")));
+                        Object priorSource = prior.get("sourceJobId");
+                        current = priorSource instanceof String priorJobId ? find(tenant, actor, priorJobId, true) : null;
+                    }
                 }
             }
             reserve.run();
@@ -301,6 +310,7 @@ public final class WorkspaceGitJournal {
         } else if (isJob(operation)) {
             require(intent.size() == ("cloneStart".equals(operation) ? 5 : 6));
             field(intent, "name", NAME);
+            require(intent.get("url") instanceof String url && url.length() <= 2048);
             field(intent, "url", URL);
             field(intent, "receiptKey", ID);
             field(intent, "registrationId", ID);

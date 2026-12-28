@@ -404,6 +404,15 @@ class WorkspaceGitJournalTest {
         reject(400, () -> journal.admit("tenant", "actor", "bad key", "commit", HASH, HASH, INTENT, NONE));
         reject(400, () -> journal.admit("tenant", "actor", "req", "commit", HASH, "bad", INTENT, NONE));
         reject(400, () -> journal.admit("tenant", "actor", "req", "commit", "bad target", HASH, INTENT, NONE));
+        reject(400, () -> journal.admit("tenant", "actor", "req-null-op", null, HASH, HASH, INTENT, NONE));
+        reject(400, () -> journal.admit("tenant", "actor", "req-null-intent", "commit", HASH, HASH, null, NONE));
+        reject(400, () -> journal.admit("bad@tenant", "actor", "req-bad-tenant", "commit", HASH, HASH, INTENT, NONE));
+        reject(400, () -> journal.admit("tenant\u0001", "actor", "req-bad-tenant2", "commit", HASH, HASH, INTENT, NONE));
+        var spaceActor = journal.admit("tenant-a", "a b", "space-actor", "commit", HASH, HASH, INTENT, NONE);
+        assertThat(spaceActor.actor()).isEqualTo("a b");
+        var longUrl = cloneIntent("url-key");
+        longUrl.put("url", "https://github.com/org/" + "r".repeat(100000));
+        reject(400, () -> journal.admit("tenant", "actor", "long-url", "cloneStart", "scope", HASH, longUrl, NONE));
         var base = admit(journal, NONE);
         reject(409, () -> journal.admit("tenant", "actor", "request", "commit", HASH, "c".repeat(64), INTENT, NONE));
         reject(409, () -> journal.admit("tenant", "actor", "request", "stage", HASH, HASH, stageIntent(
@@ -442,7 +451,9 @@ class WorkspaceGitJournalTest {
         var cancelled = journal.admit("tenant", "actor", "qcancel", "cloneCancel", queuedJob.operationId(), HASH,
                 Map.of("sourceJobId", queuedJob.operationId()),
                 () -> journal.move(queuedJob, "cancelled", Map.of(), NONE));
-        assertThat(cancelled).isNotNull();
+        assertThat(cancelled.state()).isEqualTo("succeeded");
+        assertThat(journal.pending(8)).extracting(Entry::operationId).doesNotContain(cancelled.operationId());
+        reject(409, () -> journal.move(cancelled, "running", START, calls::incrementAndGet));
         var qAfter = journal.get("tenant", "actor", queuedJob.operationId());
         assertThat(qAfter.state()).isEqualTo("cancelled");
         assertThat(qAfter.generation()).isZero();
@@ -489,6 +500,10 @@ class WorkspaceGitJournalTest {
         reject(400, () -> journal.admit("tenant", "actor", "retry-mismatch", "cloneRetry", HASH, HASH,
                 Map.of("name", "test", "url", "https://github.com/org/repo", "receiptKey", "r2",
                         "registrationId", "g2", "parentId", PARENT, "sourceJobId", job.operationId()), calls::incrementAndGet));
+        var badHexSource = cloneIntent("r3");
+        badHexSource.put("sourceJobId", "ZZZ-not-hex");
+        reject(400, () -> journal.admit("tenant", "actor", "bad-hex-source", "cloneRetry", "ZZZ-not-hex", HASH,
+                badHexSource, calls::incrementAndGet));
 
         var failedJob = journal.move(journal.move(job, "running", START, NONE), "failed",
                 Map.of("proof", notDispatchedProof(job.operationId())), NONE);
@@ -515,6 +530,41 @@ class WorkspaceGitJournalTest {
         reject(409, () -> journal.admit("tenant", "actor", "reuse-reg", "cloneRetry", cancelled.operationId(), HASH,
                 reuseReg, calls::incrementAndGet));
         assertThat(calls).hasValue(1);
+    }
+
+    @Test
+    void rejectsAncestorIdentityReuseAcrossRetryChain() {
+        var calls = new AtomicInteger();
+        var a = journal.admit("tenant", "actor", "chain-a", "cloneStart", "scope", HASH, cloneIntent("K1"), NONE);
+        var aFailed = failClone(a);
+        var bIntent = cloneIntent("K2");
+        bIntent.put("sourceJobId", aFailed.operationId());
+        var b = journal.admit("tenant", "actor", "chain-b", "cloneRetry", aFailed.operationId(), HASH, bIntent, NONE);
+        var bFailed = failClone(b);
+
+        Map<String, Object> ancestorKey = new HashMap<>(cloneIntent("K3-fresh-key"));
+        ancestorKey.put("receiptKey", ((Map<?, ?>) aFailed.data().get("intent")).get("receiptKey"));
+        ancestorKey.put("sourceJobId", bFailed.operationId());
+        reject(409, () -> journal.admit("tenant", "actor", "chain-c-ancestor-key", "cloneRetry",
+                bFailed.operationId(), HASH, ancestorKey, calls::incrementAndGet));
+
+        Map<String, Object> ancestorReg = new HashMap<>(cloneIntent("K3-other-key"));
+        ancestorReg.put("registrationId", ((Map<?, ?>) aFailed.data().get("intent")).get("registrationId"));
+        ancestorReg.put("sourceJobId", bFailed.operationId());
+        reject(409, () -> journal.admit("tenant", "actor", "chain-c-ancestor-reg", "cloneRetry",
+                bFailed.operationId(), HASH, ancestorReg, calls::incrementAndGet));
+
+        Map<String, Object> fresh = new HashMap<>(cloneIntent("K3-truly-fresh"));
+        fresh.put("sourceJobId", bFailed.operationId());
+        var c = journal.admit("tenant", "actor", "chain-c-fresh", "cloneRetry", bFailed.operationId(), HASH,
+                fresh, calls::incrementAndGet);
+        assertThat(c.state()).isEqualTo("queued");
+        assertThat(calls).hasValue(1);
+    }
+
+    private WorkspaceGitJournal.Entry failClone(WorkspaceGitJournal.Entry queued) {
+        return journal.move(journal.move(queued, "running", START, NONE), "failed",
+                Map.of("proof", notDispatchedProof(queued.operationId())), NONE);
     }
 
     private static Map<String, Object> notDispatchedProof(String operationId) {
