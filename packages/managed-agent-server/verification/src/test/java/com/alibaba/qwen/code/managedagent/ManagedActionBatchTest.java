@@ -116,6 +116,106 @@ class ManagedActionBatchTest {
     }
 
     @Test
+    void inboxEligibilityRejectsInvalidEvidence() throws Exception {
+        String expiredRoot = eligibleRoot();
+        ActionJournal expired = completeWrite(expiredRoot, 100, 200);
+        assertInboxEligibility(expiredRoot, expired.id, false);
+
+        for (long revision : List.of(0L, 9_007_199_254_740_992L)) {
+            String root = eligibleRoot();
+            ActionJournal journal = completeWrite(root, 100, 9_007_199_254_740_991L);
+            journal.options.put("inputRevision", revision);
+            rewriteOptions(root, journal);
+            assertInboxEligibility(root, journal.id, false);
+        }
+
+        String expiresRoot = eligibleRoot();
+        ActionJournal future = completeWrite(expiresRoot, 100, 9_007_199_254_740_991L);
+        future.options.put("expiresAt", Long.MAX_VALUE);
+        rewriteOptions(expiresRoot, future);
+        assertInboxEligibility(expiresRoot, future.id, false);
+
+        String kindRoot = eligibleRoot();
+        ActionJournal question = new ActionJournal(journals, TENANT, kindRoot, 100, 9_007_199_254_740_991L)
+                .withQuestions(json.readTree("""
+                        {"questions":[{"question":"Which?","header":"Choice",
+                        "options":[{"label":"One","description":"First"},{"label":"Two","description":"Second"}]}]}
+                        """));
+        question.change("requested", null);
+        question.options.putObject("inputRef").put("kind", "unknown");
+        rewriteOptions(kindRoot, question);
+        assertInboxEligibility(kindRoot, question.id, false);
+
+        String humanRoot = eligibleRoot();
+        ActionJournal human = new ActionJournal(journals, TENANT, humanRoot, 100, 9_007_199_254_740_991L)
+                .withQuestions(json.readTree("""
+                        {"questions":[{"question":"Which?","header":"Choice",
+                        "options":[{"label":"One","description":"First"},{"label":"Two","description":"Second"}]}]}
+                        """));
+        human.change("requested", null);
+        human.options.put("requiresHumanDecision", false);
+        rewriteOptions(humanRoot, human);
+        assertInboxEligibility(humanRoot, human.id, false);
+
+        String versionRoot = eligibleRoot();
+        ActionJournal version = new ActionJournal(journals, TENANT, versionRoot, 100, 9_007_199_254_740_991L)
+                .withQuestions(json.readTree("""
+                        {"questions":[{"question":"Which?","header":"Choice",
+                        "options":[{"label":"One","description":"First"},{"label":"Two","description":"Second"}]}]}
+                        """));
+        version.change("requested", null);
+        version.options.set("v", json.readTree("18446744073709551620"));
+        rewriteOptions(versionRoot, version);
+        assertInboxEligibility(versionRoot, version.id, false);
+
+        String stateRoot = eligibleRoot();
+        ActionJournal archived = completeWrite(stateRoot, 100, 9_007_199_254_740_991L);
+        jdbc.update("UPDATE ma_session SET status='ARCHIVED' WHERE tenant_id=? AND session_id=?", TENANT, stateRoot);
+        assertInboxEligibility(stateRoot, archived.id, false);
+
+        String receiptRoot = eligibleRoot();
+        ActionJournal receipt = completeWrite(receiptRoot, 100, 9_007_199_254_740_991L);
+        jdbc.update("UPDATE ma_session_record SET decision_receipt_id='receipt-fixture'"
+                + " WHERE tenant_id=? AND session_id=? AND action_id=?", TENANT, receiptRoot, receipt.id);
+        assertInboxEligibility(receiptRoot, receipt.id, false);
+    }
+
+    @Test
+    void inboxEligibilityAcceptsEveryFilesProfile() throws Exception {
+        for (String profile : List.of("hosted-workspace-files/1", "hosted-workspace-files/3",
+                "hosted-workspace-files/4", "hosted-workspace-external-files/1")) {
+            String root = eligibleRoot();
+            jdbc.update("UPDATE ma_session SET tool_profile=? WHERE tenant_id=? AND session_id=?",
+                    profile, TENANT, root);
+            ActionJournal journal = completeWrite(root, 100, 9_007_199_254_740_991L);
+            assertInboxEligibility(root, journal.id, true);
+        }
+    }
+
+    @Test
+    void inboxEligibilityRejectsTerminalResponseFailure() throws Exception {
+        String root = eligibleRoot();
+        ActionJournal journal = completeWrite(root, 100, 9_007_199_254_740_991L);
+        var response = Map.of("kind", "permission", "inputRevision", 1,
+                "policyRevision", "hosted-tool-approval/1", "optionId", "allow");
+        var operation = post("/api/agent/web-shell/v1/actions/respond",
+                Map.of("sessionId", root, "actionId", journal.id, "idempotencyKey", "failure-fixture",
+                        "requestId", "trace-inbox", "response", response), 202);
+        jdbc.update("UPDATE ma_operation SET state='FAILED', phase='SETTLED', delivery_state='CONFIRMED',"
+                        + " admission_stage='JAVA_DURABLE', receipt_id='receipt-fixture',"
+                        + " failure_code='action_response_delivery_failed', completed_at=?"
+                        + " WHERE tenant_id=? AND session_id=? AND operation_id=?",
+                System.currentTimeMillis(), TENANT, root, operation.path("operationId").asText());
+        var detail = Map.of("sessionId", root, "actionId", journal.id);
+        var view = post("/api/agent/web-shell/v1/actions/get", detail, 200);
+        assertThat(view.path("responseFailureCode").asText()).isEqualTo("action_response_delivery_failed");
+        assertThat(view.path("inboxResponseEligible").asBoolean()).isFalse();
+        assertThat(post(QUERY, Map.of("sessionId", root), 200).at("/data/0")).isEqualTo(view);
+        assertThat(post(BATCH, Map.of("targets", List.of(Map.of("sessionId", root))), 200)
+                .at("/results/0/page/data/0")).isEqualTo(view);
+    }
+
+    @Test
     void matchesSinglePagesAndRechecksChildAccessOnContinuation() throws Exception {
         String root = create();
         String child = create();
@@ -291,6 +391,38 @@ class ManagedActionBatchTest {
             Thread.interrupted();
         }
         verifyNoInteractions(interruptedActions);
+    }
+
+    private String eligibleRoot() throws Exception {
+        String id = create();
+        jdbc.update("UPDATE ma_session SET tool_profile='hosted-workspace-files/1'"
+                + " WHERE tenant_id=? AND session_id=?", TENANT, id);
+        return id;
+    }
+
+    private ActionJournal completeWrite(String session, long created, long expiry) throws Exception {
+        var journal = new ActionJournal(journals, TENANT, session, created, expiry);
+        var input = Map.of("file_path", "notes.md", "content", "hello");
+        journal.withInput(json.writeValueAsBytes(Map.of("harnessSessionId", session, "runtimeSessionId", "runtime",
+                "payloadJson", json.writeValueAsString(Map.of("toolName", "write_file", "input", input)))));
+        journal.change("requested", null);
+        return journal;
+    }
+
+    private void rewriteOptions(String session, ActionJournal journal) throws Exception {
+        assertThat(jdbc.update("UPDATE ma_session_record SET options_json = ?"
+                        + " WHERE tenant_id=? AND session_id=? AND action_id=?",
+                json.writeValueAsString(journal.options), TENANT, session, journal.id)).isEqualTo(1);
+    }
+
+    private void assertInboxEligibility(String session, String actionId, boolean expected) throws Exception {
+        var target = Map.of("sessionId", session);
+        var detail = Map.of("sessionId", session, "actionId", actionId);
+        var view = post("/api/agent/web-shell/v1/actions/get", detail, 200);
+        assertThat(post(QUERY, target, 200).at("/data/0")).isEqualTo(view);
+        assertThat(post(BATCH, Map.of("targets", List.of(target)), 200).at("/results/0/page/data/0")).isEqualTo(view);
+        assertThat(view.has("inboxResponseEligible")).isTrue();
+        assertThat(view.path("inboxResponseEligible").asBoolean()).isEqualTo(expected);
     }
 
     private static WebShellActionBatchRequest batch(String... sessionIds) {

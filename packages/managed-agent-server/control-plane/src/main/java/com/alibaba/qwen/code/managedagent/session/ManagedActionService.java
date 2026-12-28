@@ -97,11 +97,12 @@ public class ManagedActionService {
     public PublicActionList listPublic(
             String tenant, String actor, String session, String cursor, int limit) {
         var root = sessions.requireReadableSession(tenant, actor, session);
-        List<Action> rows = page(tenant, session, cursor, limit);
+        String canonical = root.sessionId();
+        List<Action> rows = page(tenant, canonical, cursor, limit);
         boolean more = rows.size() > limit;
         List<Action> page = rows.subList(0, Math.min(limit, rows.size()));
         return new PublicActionList(
-                page.stream().map(a -> view(root, tenant, session, a, false)).toList(),
+                page.stream().map(a -> view(root, tenant, canonical, a, false)).toList(),
                 more,
                 more ? cursor(page.get(page.size() - 1)) : null);
     }
@@ -118,7 +119,7 @@ public class ManagedActionService {
         return new PublicActionList(
                 renderChildActions(tenant, actor, root, page, false),
                 more,
-                more ? childCursor(tenant, session, page.getLast()) : null);
+                more ? childCursor(tenant, root.sessionId(), page.getLast()) : null);
     }
 
     public WebShellPage<JsonNode> listWebShell(String tenant, String actor, String session,
@@ -132,7 +133,7 @@ public class ManagedActionService {
         var page = rows.subList(0, Math.min(limit, rows.size()));
         return new WebShellPage<>(
                 renderChildActions(tenant, actor, root, page, true),
-                more ? childCursor(tenant, session, page.getLast()) : null,
+                more ? childCursor(tenant, root.sessionId(), page.getLast()) : null,
                 more);
     }
 
@@ -213,21 +214,23 @@ public class ManagedActionService {
     public WebShellPage<JsonNode> listWebShell(
             String tenant, String actor, String session, String cursor, int limit) {
         var root = sessions.requireReadableSession(tenant, actor, session);
-        List<Action> rows = page(tenant, session, cursor, limit);
+        String canonical = root.sessionId();
+        List<Action> rows = page(tenant, canonical, cursor, limit);
         boolean more = rows.size() > limit;
         List<Action> page = rows.subList(0, Math.min(limit, rows.size()));
         return new WebShellPage<>(
-                page.stream().map(a -> view(root, tenant, session, a, true)).toList(),
+                page.stream().map(a -> view(root, tenant, canonical, a, true)).toList(),
                 more ? cursor(page.get(page.size() - 1)) : null,
                 more);
     }
 
     public JsonNode get(String tenant, String actor, String session, String id, boolean web) {
         var root = sessions.requireReadableSession(tenant, actor, session);
+        String canonical = root.sessionId();
         return view(
                 root, tenant,
-                session,
-                actions.find(tenant, session, id)
+                canonical,
+                actions.find(tenant, canonical, id)
                         .orElseThrow(
                                 () ->
                                         new ManagedAgentException(
@@ -426,8 +429,8 @@ public class ManagedActionService {
         }
         if (web) {
             result.put("inboxResponseEligible", session.equals(root.sessionId()) && root.confirmedNonPlanRoot()
-                    && "ACTIVE".equals(root.status()) && root.toolProfile() != null
-                    && FILE_PROFILES.contains(root.toolProfile()) && "requested".equals(action.state())
+                    && "ACTIVE".equals(root.status()) && WorkspaceToolProfiles.isFiles(root.toolProfile())
+                    && "requested".equals(action.state())
                     && action.decisionReceiptId() == null && action.responseFailureCode() == null
                     && inboxInputEligible(options, preview));
         }
@@ -444,21 +447,23 @@ public class ManagedActionService {
         return result;
     }
 
-    private static final Set<String> FILE_PROFILES = Set.of(WorkspaceToolProfiles.FILES,
-            WorkspaceToolProfiles.FILES_V3, WorkspaceToolProfiles.FILES_V4, WorkspaceToolProfiles.EXTERNAL_FILES);
-
     private boolean inboxInputEligible(JsonNode options, InputPreview preview) {
         JsonNode revision = options.path("inputRevision");
         JsonNode expires = options.path("expiresAt");
-        if (!revision.isIntegralNumber() || !revision.canConvertToLong() || revision.longValue() < 1
+        JsonNode version = options.path("v");
+        if (!version.isIntegralNumber() || !version.canConvertToLong()
+                || !revision.isIntegralNumber() || !revision.canConvertToLong() || revision.longValue() < 1
                 || revision.longValue() > 9_007_199_254_740_991L || !expires.isIntegralNumber()
                 || !expires.canConvertToLong() || expires.longValue() <= clock.millis()
+                || expires.longValue() > 9_007_199_254_740_991L
                 || !"managed-tool-input".equals(options.path("inputRef").path("kind").textValue())) {
             return false;
         }
         if (ManagedUserQuestions.isQuestion(options)) {
             if (!"ask_user_question".equals(options.path("toolName").textValue())
-                    || !ManagedUserQuestions.POLICY.equals(options.path("policyRevision").textValue())) {
+                    || !ManagedUserQuestions.POLICY.equals(options.path("policyRevision").textValue())
+                    || !options.path("requiresHumanDecision").isBoolean()
+                    || !options.path("requiresHumanDecision").booleanValue()) {
                 return false;
             }
             try {
@@ -469,7 +474,7 @@ public class ManagedActionService {
             }
         }
         JsonNode choices = options.path("options");
-        return preview != null && preview.completeWrite() && options.path("v").isIntegralNumber()
+        return preview != null && preview.completeWrite() && version.longValue() == 3
                 && "hosted-tool-approval/1".equals(options.path("policyRevision").textValue())
                 && choices.isArray() && choices.size() == 2 && "allow".equals(choices.path(0).path("id").textValue())
                 && "deny".equals(choices.path(1).path("id").textValue())

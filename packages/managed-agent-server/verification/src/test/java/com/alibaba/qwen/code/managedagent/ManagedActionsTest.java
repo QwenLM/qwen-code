@@ -110,6 +110,7 @@ class ManagedActionsTest {
     @Autowired private AgentStateStore sessions;
     @Autowired private ManagedAgentStore store;
     @Autowired private ManagedAgentService readableSessions;
+    @Autowired private JdbcManagedExtensionRecordStore records;
 
     @TestBean(methodName = "createHarness")
     private HarnessConnector harness;
@@ -388,6 +389,33 @@ class ManagedActionsTest {
         mvc.perform(auth(get("/v1/agents/sessions/" + root + "/actions")
                         .param("include_children", "true").param("limit", Integer.toString(limit)), tenant, "owner"))
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.error.code").value("session_not_found"));
+    }
+
+    @Test
+    void childCursorAndDirectEligibilityUseCanonicalSessionId() throws Exception {
+        String tenant = tenant();
+        String root = session(tenant);
+        String child = childSession(tenant, root);
+        jdbc.update("UPDATE ma_session SET tool_profile='hosted-workspace-files/1'"
+                + " WHERE tenant_id=? AND session_id IN (?,?)", tenant, root, child);
+        var rootAction = new ActionJournal(journals, tenant, root, 200, 9_007_199_254_740_991L)
+                .withInput(inputBytes(root, "{\"toolName\":\"write_file\",\"input\":{\"file_path\":\"notes.md\",\"content\":\"hello\"}}"));
+        rootAction.change("requested", null);
+        action(tenant, child, 100, 9_007_199_254_740_991L);
+        String requested = root + " ";
+        var checked = mock(ManagedAgentService.class, delegatesTo(readableSessions));
+        var service = new ManagedActionService(checked, actions, records,
+                mock(ActionResponseCoordinator.class), new RequestDigests(), Clock.systemUTC(), json);
+        doReturn(readableSessions.requireReadableSession(tenant, "owner", root))
+                .when(checked).requireReadableSession(tenant, "owner", requested);
+        assertThat(service.get(tenant, "owner", requested, rootAction.id, true)
+                        .path("inboxResponseEligible").asBoolean()).isTrue();
+        var first = service.listWebShell(tenant, "owner", requested, null, 1, true);
+        assertThat(first.data()).extracting(row -> row.path("sessionId").asText()).containsExactly(root);
+        assertThat(first.data().get(0).path("inboxResponseEligible").asBoolean()).isTrue();
+        var second = service.listWebShell(tenant, "owner", requested, first.nextCursor(), 1, true);
+        assertThat(second.data()).extracting(row -> row.path("sessionId").asText()).containsExactly(child);
+        assertThat(second.data().get(0).path("inboxResponseEligible").asBoolean()).isFalse();
     }
 
     @Test
