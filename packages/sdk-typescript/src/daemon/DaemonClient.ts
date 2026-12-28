@@ -1856,6 +1856,10 @@ export class DaemonClient {
     return Scheduler.previewAgent(this.jsonRequest.bind(this), request, signal);
   }
 
+  async getInboxEvent(eventNumber: number, signal?: AbortSignal) {
+    return this.jsonRequest(...Inbox.getInboxEventRequest(eventNumber, signal));
+  }
+
   getInboxAgent(signal?: AbortSignal) {
     return this.jsonRequest(...Inbox.getInboxAgentRequest(signal));
   }

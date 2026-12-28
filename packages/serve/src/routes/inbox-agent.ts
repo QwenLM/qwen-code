@@ -99,8 +99,10 @@ function hashEvidence(
   events: readonly InboxEvent[],
   routes: readonly InboxModelRoute[],
 ): string {
+  // Persistence can publish a number after analysis has already started.
+  const evidence = events.map(({ eventNumber: _eventNumber, ...rest }) => rest);
   return createHash('sha256')
-    .update(JSON.stringify([events, routes]))
+    .update(JSON.stringify([evidence, routes]))
     .digest('hex');
 }
 

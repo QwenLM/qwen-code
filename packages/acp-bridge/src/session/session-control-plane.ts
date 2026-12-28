@@ -13,12 +13,13 @@ import {
   shouldUpgradePendingInitialTitle,
   type PendingInitialTitle,
 } from './session-initial-title.js';
-import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import {
   clearLiveSessionPromptTime,
   prefetchRestorePromptTime,
   preloadRestoredSessionTimeline,
+  resolveInitialSessionRecencyAt,
+  resolvePlainSessionStartCommit,
 } from './live-session-timeline.js';
 import {
   createLiveSummaryVersionTracker,
@@ -933,6 +934,7 @@ interface SessionEntry {
   rewindTail: Promise<void>;
   /** Accepted prompts that have not settled yet (queued + active). */
   pendingPromptCount: number;
+  hasAdmittedPrompt: boolean;
   /** Invalidates continuation pre-checks when cancellation starts. */
   cancelGeneration: number;
   deferredRestoreAskUserQuestionPrompts?: Map<string, string>;
@@ -5254,6 +5256,7 @@ export function createSessionControlPlane(
       (sessionId) => {
         const entry = byId.get(sessionId);
         if (entry?.channel !== channel) return;
+        entry.hasAdmittedPrompt = true;
         statusCache.invalidateContextAndStats(entry.events);
         settleMidTurnQueueAfterAutomaticTurn(sessionId);
         drainQuarantinedChannelFor(entry);
@@ -5294,6 +5297,7 @@ export function createSessionControlPlane(
         )
           return false;
         entry.backgroundTurn = turn;
+        entry.hasAdmittedPrompt = true;
         statusCache.onPromptStart(entry.events);
         entry.artifacts.resolveTurnOrder(turn.turnId);
         delete entry.cancelBroadcastWithoutPrompt;
@@ -5310,6 +5314,7 @@ export function createSessionControlPlane(
       (sessionId) => {
         const entry = byId.get(sessionId);
         if (entry?.channel !== channel) return;
+        entry.hasAdmittedPrompt = true;
         statusCache.onPromptStart(entry.events);
         if (entry.workspaceChangeFence === undefined) return;
         void bridgeApi
@@ -5899,7 +5904,7 @@ export function createSessionControlPlane(
     sourceId?: string,
     worktree?: BridgeSpawnRequest['worktree'],
     branch?: BridgeSpawnRequest['branch'],
-    baseCommit?: string,
+    baseCommit?: string | null,
     requestedSessionId?: string,
     daemonOwnedStandaloneCreation = false,
     onNewSessionDispatch?: () => void,
@@ -6213,15 +6218,18 @@ export function createSessionControlPlane(
       // once at creation; a failed read stays undefined (no boundary). The
       // attach/coalesce paths return before this point, so an existing
       // session's recorded start commit is never recomputed from a moved HEAD.
-      const startCommit =
-        baseCommit ??
-        (branch || worktree ? undefined : getHeadCommit(boundWorkspace));
+      const startCommit = resolvePlainSessionStartCommit(
+        boundWorkspace,
+        baseCommit,
+        Boolean(branch || worktree),
+      );
       const entry = createSessionEntry(
         ci,
         newSessionResp.sessionId,
         boundWorkspace,
         undefined,
         {
+          freshZeroTurn: true,
           effectiveCwd: harness.extractAppliedInitialCwd(
             newSessionResp,
             initialCwd,
@@ -7756,22 +7764,24 @@ export function createSessionControlPlane(
       worktree?: BridgeSpawnRequest['worktree'];
       branch?: BridgeSpawnRequest['branch'];
       baseCommit?: string;
+      freshZeroTurn?: boolean;
     } = {},
   ): SessionEntry => {
     const childSnapshot = ci.harness.activeWork?.snapshot;
     const reportedChildHolds = childSnapshot?.sessions.get(sessionId);
     const createdAt = new Date().toISOString();
-    const service = new SessionService(workspaceCwd, {
-      runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
-    });
-    const recencyAt =
-      ci.harness.executionEngine === 'managed'
-        ? undefined
-        : (options.recencyAt ??
-          (options.lifecycleReason === undefined
-            ? (service.initializeSessionRecencyAt(sessionId, createdAt) ??
-              createdAt)
-            : service.readSessionRecencyAt(sessionId)));
+    const recencyAt = resolveInitialSessionRecencyAt(
+      workspaceCwd,
+      sessionId,
+      createdAt,
+      opts.artifactSnapshotRuntimeBaseDir,
+      {
+        executionEngine: ci.harness.executionEngine,
+        recencyAt: options.recencyAt,
+        freshZeroTurn: options.freshZeroTurn,
+        lifecycleReason: options.lifecycleReason,
+      },
+    );
     const rawEntry: SessionEntry = {
       sessionId,
       workspaceCwd,
@@ -7821,6 +7831,7 @@ export function createSessionControlPlane(
       promptQueue: Promise.resolve(),
       rewindTail: Promise.resolve(),
       pendingPromptCount: 0,
+      hasAdmittedPrompt: options.freshZeroTurn !== true,
       cancelGeneration: 0,
       pendingAgentNotificationCount: 0,
       sideRequestCount: 0,
@@ -12182,6 +12193,7 @@ export function createSessionControlPlane(
         );
       }
       entry.pendingPromptCount += 1;
+      entry.hasAdmittedPrompt = true;
       let promptSlotReleased = false;
       const releasePromptSlot = () => {
         if (promptSlotReleased) return;
@@ -13256,6 +13268,13 @@ export function createSessionControlPlane(
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
       return entry.events.epoch;
+    },
+
+    isFreshZeroTurnSession(sessionId) {
+      const e = byId.get(sessionId);
+      return (
+        !!e && !e.hasAdmittedPrompt && !e.goalTurnActive && !e.backgroundTurn
+      );
     },
 
     getSessionCurrentCwd(sessionId) {
