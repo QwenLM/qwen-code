@@ -756,6 +756,14 @@ describe('Hosted real-process gates', () => {
     expect(read(hostedTestPath('HostedHookStreamGapIT'))).toContain(
       '"target/fg13-cases"',
     );
+    // FG6e's public-admission stream-gap evidence lives in
+    // target/fg6e-public-cases/.
+    expect(upload.with.path).toContain(
+      'packages/managed-agent-server/verification/target/fg6e-public-cases/',
+    );
+    expect(
+      read(hostedTestPath('HostedPublicWorkspaceSseGapGateSupport')),
+    ).toContain('"target/fg6e-public-cases"');
     // The boot-lease fault gates copy each Harness log there.
     expect(upload.with.path).toContain(
       'packages/managed-agent-server/verification/target/boot-lease-cases/',
@@ -980,13 +988,13 @@ describe('Hosted real-process gates', () => {
   });
 
   it.each([
-    // Step ceilings today (232 + 20 + 50 + 20): Verify, the Broker fault
+    // Step ceilings today (252 + 20 + 50 + 20): Verify, the Broker fault
     // gates, admission and O4. The failover arms moved to their own job.
-    // The MySQL job's ceiling carries 33 minutes of setup allowance, above
+    // The MySQL job's ceiling carries 18 minutes of setup allowance, above
     // the 13-minute floor: a Verify that timed out used to skip admission,
     // and now that path too can fill all four ceilings, so a slow setup
     // must still leave the O4 gates time to run.
-    ['hosted-harness-mysql', 322, 355, 33],
+    ['hosted-harness-mysql', 342, 360, 18],
     // Thirty deterministic E2E arms at 10 each plus the
     // before-first-attempt arm at 5 plus the capped
     // rewritten-command cgroup delegation at 10 plus the PR-watch
@@ -1356,12 +1364,59 @@ describe('Hosted real-process gates', () => {
       // 60 s, moving the fork to 13174 and the step to 230 minutes; the
       // FG12c/d idle/pre-drained Spring-restart and post-drained Harness-kill
       // cells add 109 s (2x their measured 54.0 s on Linux JDK 21 + MySQL
-      // 8.0.46), moving the fork to 13283 and the step to 232 minutes. The
+      // 8.0.46), moving the fork to 13283 and the step to 232 minutes; the
+      // FG12f offline replay and uncommitted-catalog withholding cells add
+      // 89 s (2x their measured 44.4 s on Linux JDK 21 + MySQL 8.0.46),
+      // moving the fork to 13372 and the step to 233 minutes; the FG12d
+      // inherited-stdout drain cell adds 59 s (2x its measured 29.2 s on
+      // Linux JDK 21 + MySQL 8.0.46), moving the fork to 13431 and the step
+      // to 234 minutes; the FG12e remaining replacement cells add 136 s (2x
+      // their measured 67.9 s on Linux JDK 21 + MySQL 8.0.46), moving the
+      // fork to 13567 and the step to 237 minutes; the Stage F
+      // team_state/team_task storage-failure fold-in adds 394 s (2x its
+      // measured 196.9 s on Linux JDK 21 + MySQL 8.0.46: 71.6 s in
+      // HostedTeamLeadMySqlIT plus 125.3 s in
+      // HostedTeamMemberCommandMySqlIT), moving the fork to 13961 and the
+      // step to 243 minutes; the FG11b remaining cells
+      // (revision-race-timeout and store-transport-before-commit) add 62 s
+      // (2x their measured 30.7 s incremental cost on Linux JDK 21 + MySQL
+      // 8.0.46: 12.0 s past the shared minute boundary plus 18.7 s warm
+      // focused run), moving the fork to 14023 and the step to 244 minutes;
+      // the FG11c remaining cells (parked-tool-crash in
+      // HostedAutomationFaultGatesIT and stale-lease-takeover in
+      // HostedAutomationSpringCrashIT) add 153 s (2x their measured 76.3 s
+      // slower sample on Linux JDK 21 + MySQL 8.0.46: 41.3 s plus 34.9 s),
+      // moving the fork to 14176 and the step to 247 minutes; the FG11d
+      // remaining cells (retire-committed-intent and queue_one queued-run
+      // cancel in HostedAutomationFaultGatesIT) add 49 s (2x their measured
+      // 24.2 s incremental cost on Linux JDK 21 + MySQL 8.0.46: 22.2 s
+      // slower sample for the new retire-committed-intent case plus 2.0 s
+      // incremental cancel-and-settle allowance in the queue_one case),
+      // moving the fork to 14225 and the step to 248 minutes; the FG11e
+      // remaining cells (task-stream 409 cursor_expired, delivery-gap
+      // frame drop + floor-crossing projection fallback + permanent
+      // projection gap, and lost activation after a wake_covered_sequence
+      // claim in HostedAutomationFaultGatesIT) add 113 s (2x their
+      // measured 56.5 s slower Linux samples on JDK 21 + MySQL 8.0.46:
+      // 24.7 s plus 9.2 s plus 22.6 s), moving the fork to 14338 and the
+      // step to 249 minutes; the FG6e public Workspace Turn admission
+      // SSE-gap cell in HostedWorkspaceToolTurnIT adds 19 s (2x its
+      // measured 9.3 s slower warm Linux sample on JDK 21 + MySQL 8.0.46),
+      // moving the fork to 14357 and the step to 250 minutes; the FG13c
+      // remaining prompt-Hook and lifecycle-DELETE Harness-kill cells in
+      // HostedHookFaultGatesIT add 75 s (2x their measured 37.5 s warm Linux
+      // samples on JDK 21 + MySQL 8.0.46: 17.1 s plus 20.4 s), moving the
+      // fork to 14432 and the step to 251 minutes; the FG8c Broker-restart
+      // held-Runtime backfill cell in HostedMonitorRunFaultGatesIT adds 60 s
+      // (2x its ~30 s Linux budget covering Spring restart and the 10 s
+      // writer-lease lapse), moving the fork to 14492 and the step to
+      // 252 minutes.
+      // The
       // relational check above tolerates anything up to step*60, so the value
       // is pinned literally here — an unnoticed raise has no other red to land
       // on.
       if (profile === 'hosted-harness-mysql') {
-        expect(forkSeconds).toBe(13283);
+        expect(forkSeconds).toBe(14492);
       }
     },
   );
@@ -1809,13 +1864,44 @@ describe('Hosted real-process gates', () => {
   // fork contingency covers the remainder), bringing the healthy sum to 12274s.
   // The FG12c/d idle/pre-drained Spring-restart and post-drained Harness-kill
   // cases add 109s (2x their measured 54.0s on Linux JDK 21 + MySQL 8.0.46),
-  // bringing it to 12383s. The largest ceiling (900s) plus that sum fills the
-  // 13283 s fork exactly. A larger ceiling lets failsafe kill the fork mid-run,
-  // and the classes left unrun never report, failing the gate undiagnosably
-  // (#13780). Keep the existing margin until CI measures the two remaining
-  // Hosted cleanup cases and the move of the burst test to the ordinary MySQL
-  // job.
-  const hostedForkHealthySeconds = 12383;
+  // bringing it to 12383s. The FG12f offline replay and uncommitted-catalog
+  // withholding cases add 89s (2x their measured 44.4s on Linux JDK 21 +
+  // MySQL 8.0.46), bringing it to 12472s. The FG12d inherited-stdout drain
+  // case adds 59s (2x its measured 29.2s on Linux JDK 21 + MySQL 8.0.46),
+  // bringing it to 12531s. The FG12e remaining replacement cases add 136s
+  // (2x their measured 67.9s on Linux JDK 21 + MySQL 8.0.46), bringing it
+  // to 12667s. The Stage F team_state/team_task storage-failure cases add
+  // 394s (2x their measured 196.9s on Linux JDK 21 + MySQL 8.0.46: 71.6s
+  // in HostedTeamLeadMySqlIT plus 125.3s in HostedTeamMemberCommandMySqlIT),
+  // bringing it to 13061s. The FG11b remaining cells (revision-race-timeout
+  // and store-transport-before-commit) add 62s (2x their measured 30.7s
+  // incremental cost on Linux JDK 21 + MySQL 8.0.46), bringing it to 13123s.
+  // The FG11c remaining cells (parked-tool-crash and stale-lease-takeover)
+  // add 153s (2x their measured 76.3s slower sample on Linux JDK 21 + MySQL
+  // 8.0.46: 41.3s plus 34.9s), bringing it to 13276s. The FG11d remaining
+  // cells (retire-committed-intent and queue_one queued-run cancel) add 49s
+  // (2x their measured 24.2s incremental cost on Linux JDK 21 + MySQL
+  // 8.0.46: 22.2s plus 2.0s), bringing it to 13325s. The FG11e remaining
+  // cells (task-stream cursor_expired, delivery/projection gaps + fallback,
+  // and lost activation after wake_covered_sequence claim) add 113s (2x
+  // their measured 56.5s slower samples on Linux JDK 21 + MySQL 8.0.46:
+  // 24.7s plus 9.2s plus 22.6s), bringing it to 13438s. The FG6e public
+  // Workspace Turn admission SSE-gap cell in HostedWorkspaceToolTurnIT adds
+  // 19s (2x its measured 9.3s slower warm Linux sample on JDK 21 + MySQL
+  // 8.0.46), bringing it to 13457s. The FG13c remaining prompt-Hook and
+  // lifecycle-DELETE Harness-kill cells in HostedHookFaultGatesIT add 75s
+  // (2x their measured 37.5s warm Linux samples on JDK 21 + MySQL 8.0.46:
+  // 17.1s plus 20.4s), bringing it to 13532s. The FG8c Broker-restart
+  // held-Runtime backfill cell in HostedMonitorRunFaultGatesIT adds 60s
+  // (2x its ~30s Linux budget covering Spring restart and the 10s
+  // writer-lease lapse), bringing it to 13592s.
+  // The largest ceiling (900s) plus
+  // that sum fills the 14492 s fork exactly. A larger ceiling lets failsafe
+  // kill the fork mid-run, and the classes left unrun never report, failing
+  // the gate undiagnosably (#13780). Keep the existing margin until CI
+  // measures the two remaining Hosted cleanup cases and the move of the burst
+  // test to the ordinary MySQL job.
+  const hostedForkHealthySeconds = 13592;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')
@@ -1870,7 +1956,7 @@ describe('Hosted real-process gates', () => {
   ];
 
   it('budgets every Hosted*IT class the shared fork runs', () => {
-    expect(hostedForkHealthySeconds).toBe(12383);
+    expect(hostedForkHealthySeconds).toBe(13592);
     // A new class adds its runtime to hostedForkHealthySeconds in the same
     // diff; pinning the list puts that on a red here, not on a fork kill
     // on main (#14148).

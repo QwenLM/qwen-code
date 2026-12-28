@@ -35,7 +35,9 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -77,6 +79,21 @@ public class JdbcWorkspaceExecutionStore
 
     public Path createdStorageRoot(String tenantId, String storageId) {
         return storageGuard == null ? null : storageGuard.createdStorageRoot(tenantId, storageId);
+    }
+
+    public Map<String, Path> listCreatedRoots(String tenant, List<String> storages) {
+        return storageGuard == null ? Map.of() : storageGuard.listCreatedRoots(tenant, storages);
+    }
+
+    public Set<String> localListStorages(String tenant, List<String> storages) {
+        if (storages.isEmpty()) {
+            return Set.of();
+        }
+        List<String> arguments = new ArrayList<>(storages);
+        arguments.add(tenant);
+        return Set.copyOf(jdbc.queryForList("SELECT storage_id FROM ma_storage WHERE storage_id IN ("
+                + AgentStoreRows.placeholders(storages.size()) + ") AND tenant_id = ? AND storage_kind = 'LOCAL'",
+                String.class, arguments.toArray()));
     }
 
     public boolean verifiedRecoveryEnabled() {

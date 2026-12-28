@@ -91,6 +91,22 @@ async function probeJson(url, token) {
   }
 }
 
+/** Normalize `/capabilities` `features` from either a string array or a boolean map. */
+function normalizeCapabilityFeatures(raw) {
+  if (Array.isArray(raw)) {
+    return raw.filter((feature) => typeof feature === 'string');
+  }
+  if (raw && typeof raw === 'object') {
+    const proto = Object.getPrototypeOf(raw);
+    if (proto === Object.prototype || proto === null) {
+      return Object.entries(raw)
+        .filter(([, enabled]) => enabled === true)
+        .map(([feature]) => feature);
+    }
+  }
+  return [];
+}
+
 /** Probe `/health` then `/capabilities` and reduce to an onboarding state. */
 let mcpProbeCounter = 0;
 let cachedMcpSnapshot;
@@ -109,7 +125,7 @@ async function probeState(baseUrl, token) {
     return deriveCapabilityStatus(false, []);
   }
   const caps = await probeJson(`${baseUrl}/capabilities`, token);
-  const features = Array.isArray(caps?.features) ? caps.features : [];
+  const features = normalizeCapabilityFeatures(caps?.features);
   let mcpSnapshot;
   if (features.includes('browser_automation_mcp')) {
     // `/workspace/mcp` is a cross-process RPC to the ACP child while a channel

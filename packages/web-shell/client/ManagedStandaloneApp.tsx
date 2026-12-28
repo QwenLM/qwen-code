@@ -17,6 +17,7 @@ import {
   type JavaManagedAgentProviderOptions,
 } from './components/managed/java-managed-agent-provider';
 import { ManagedAgentWebShell } from './components/LazyPages';
+import type { WorkerGatewayRequester } from './components/managed/compute-nodes/worker-gateway-client';
 import { ManagedLocalOpsCard } from './components/managed/ManagedLocalOpsCard';
 import {
   ManagedGatewayContext,
@@ -339,6 +340,8 @@ export function ManagedStandaloneApp({
           ('managedOnly' in boot && typeof boot.managedOnly !== 'boolean') ||
           ('localOpsAvailable' in boot &&
             typeof boot.localOpsAvailable !== 'boolean') ||
+          ('localTelemetryAvailable' in boot &&
+            typeof boot.localTelemetryAvailable !== 'boolean') ||
           ('localUpdateAvailable' in boot &&
             typeof boot.localUpdateAvailable !== 'boolean')
         ) {
@@ -377,6 +380,10 @@ export function ManagedStandaloneApp({
             productScope: boot.productScope,
             agentId: boot.agentId,
             enableWorkspaceBinding: true,
+            ...('localTelemetryAvailable' in boot &&
+            boot.localTelemetryAvailable === true
+              ? { enableLocalTelemetry: true }
+              : {}),
             modelPresets,
             getHeaders: (): HeadersInit =>
               daemonToken ? { Authorization: `Bearer ${daemonToken}` } : {},
@@ -444,6 +451,9 @@ export function ManagedStandaloneApp({
                     options={state.gatewayOptions}
                     enableDeploymentUpgrade={state.enableDeploymentUpgrade}
                     language={language}
+                    personalWorkerRequester={
+                      state.localOpsAvailable ? localOpsRequest : undefined
+                    }
                   />
                 </ImageProxyContext.Provider>
               </ManagedLocalUpdateContext.Provider>
@@ -493,10 +503,12 @@ function ManagedGatewaySurface({
   options,
   enableDeploymentUpgrade,
   language,
+  personalWorkerRequester,
 }: {
   options: JavaManagedAgentProviderOptions;
   enableDeploymentUpgrade?: boolean;
   language: WebShellLanguage;
+  personalWorkerRequester?: WorkerGatewayRequester;
 }) {
   const [sessionId, setSessionId] = useState(selectedGatewaySession);
   useEffect(() => {
@@ -509,6 +521,7 @@ function ManagedGatewaySurface({
       {...options}
       enableDeploymentUpgrade={enableDeploymentUpgrade}
       language={language}
+      personalWorkerRequester={personalWorkerRequester}
       sessionId={sessionId}
       onSessionChange={(next) => {
         setSessionId(next);

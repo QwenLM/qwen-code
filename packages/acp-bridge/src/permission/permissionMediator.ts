@@ -124,6 +124,7 @@ export type PermissionDecisionReason =
       readonly firedAtMs: number;
     }
   | { readonly type: 'session-closed' }
+  | { readonly type: 'stale-approval' }
   /** Agent cancelled the underlying prompt before any voter resolved
    *  the permission. Wire shape collides with `'voter-cancelled'`. */
   | { readonly type: 'agent-cancelled' }
@@ -306,12 +307,14 @@ interface MediatorPending {
   readonly desktopProject?: true;
   readonly sessionId: string;
   readonly promptId: string | undefined;
+  readonly childRequestId: string | undefined;
   readonly workflowApprovalToolCallId: string | undefined;
   /** Captured at request issue time so live-reload of the daemon
    * policy doesn't change the rules under in-flight requests. */
   readonly policy: PermissionPolicy;
   readonly originatorClientId: string | undefined;
   readonly allowedOptionIds: ReadonlySet<string>;
+  readonly isVoteCurrent?: PermissionRequestRecord['isVoteCurrent'];
   readonly issuedAtMs: number;
   readonly timeoutMs: number;
   /** Settles the Promise returned by `request()`. */
@@ -447,11 +450,13 @@ export class MultiClientPermissionMediator implements PermissionMediator {
         requestId: record.requestId,
         sessionId: record.sessionId,
         promptId: record.promptId,
+        childRequestId: record.childRequestId,
         workflowApprovalToolCallId: record.workflowApprovalToolCallId,
         desktopProject: record.desktopProject,
         policy,
         originatorClientId: record.originatorClientId,
         allowedOptionIds: record.allowedOptionIds,
+        isVoteCurrent: record.isVoteCurrent,
         issuedAtMs: record.issuedAtMs,
         timeoutMs,
         resolve,
@@ -652,24 +657,10 @@ export class MultiClientPermissionMediator implements PermissionMediator {
     // Voter cancel — bypasses policy dispatch; resolves cancelled
     // regardless of who voted (the bridge already validated `clientId`).
     if (vote.optionId === CANCEL_VOTE_SENTINEL) {
-      const outcome: PermissionVoteOutcome = {
-        kind: 'resolved',
-        resolvedOptionId: CANCEL_VOTE_SENTINEL,
-      };
-      // Audit ordering invariant: `voted` before `resolved`.
-      this.safeAudit(() =>
-        this.deps.audit.recordVoted(this.toRecord(pending), vote, outcome),
-      );
-      this.resolveEntry(
-        pending,
-        { kind: 'cancelled', reason: 'agent_cancelled' },
-        {
-          type: 'voter-cancelled',
-          resolverClientId: vote.clientId,
-        },
-        vote.clientId,
-      );
-      return outcome;
+      return this.resolveWithVote(pending, vote, {
+        type: 'voter-cancelled',
+        resolverClientId: vote.clientId,
+      });
     }
 
     // Validate optionId against the agent-declared allow set. Throws
@@ -719,6 +710,14 @@ export class MultiClientPermissionMediator implements PermissionMediator {
     this.cancelPending(
       sessionId,
       (pending) => pending.workflowApprovalToolCallId === undefined,
+      'agent_cancelled',
+    );
+  }
+
+  cancelChildPermission(sessionId: string, childRequestId: string): void {
+    this.cancelPending(
+      sessionId,
+      (pending) => pending.childRequestId === childRequestId,
       'agent_cancelled',
     );
   }
@@ -978,21 +977,27 @@ export class MultiClientPermissionMediator implements PermissionMediator {
     vote: PermissionVote,
     decisionReason: PermissionDecisionReason,
   ): PermissionVoteOutcome {
+    const stale =
+      vote.optionId !== CANCEL_VOTE_SENTINEL &&
+      pending.isVoteCurrent?.(vote) === false;
+    const resolvedOptionId = stale ? CANCEL_VOTE_SENTINEL : vote.optionId;
     const outcome: PermissionVoteOutcome = {
       kind: 'resolved',
-      resolvedOptionId: vote.optionId,
+      resolvedOptionId,
     };
     this.safeAudit(() =>
       this.deps.audit.recordVoted(this.toRecord(pending), vote, outcome),
     );
     this.resolveEntry(
       pending,
-      {
-        kind: 'option',
-        optionId: vote.optionId,
-        ...(vote.metadata ? { metadata: vote.metadata } : {}),
-      },
-      decisionReason,
+      resolvedOptionId === CANCEL_VOTE_SENTINEL
+        ? { kind: 'cancelled', reason: 'agent_cancelled' }
+        : {
+            kind: 'option',
+            optionId: vote.optionId,
+            ...(vote.metadata ? { metadata: vote.metadata } : {}),
+          },
+      stale ? { type: 'stale-approval' } : decisionReason,
       vote.clientId,
     );
     return outcome;
@@ -1365,6 +1370,9 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       requestId: pending.requestId,
       sessionId: pending.sessionId,
       ...(pending.promptId ? { promptId: pending.promptId } : {}),
+      ...(pending.childRequestId
+        ? { childRequestId: pending.childRequestId }
+        : {}),
       ...(pending.workflowApprovalToolCallId
         ? { workflowApprovalToolCallId: pending.workflowApprovalToolCallId }
         : {}),

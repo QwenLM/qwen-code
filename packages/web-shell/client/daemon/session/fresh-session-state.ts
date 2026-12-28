@@ -218,11 +218,15 @@ export function hydrateInitialSessionGoalState({
   void activeSession
     .goal()
     .then(
-      (response) => response.snapshot,
+      (response) => ({
+        snapshot: response.snapshot,
+        readOnly: response.readOnly === true,
+      }),
       () => undefined,
     )
-    .then((goalState) => {
+    .then((result) => {
       if (!isConfigOwner()) return;
+      const goalState = result?.snapshot;
       setConnection((current) => {
         if (current.sessionId !== activeSession.sessionId) {
           return current;
@@ -239,6 +243,7 @@ export function hydrateInitialSessionGoalState({
                 goalStateAtLoadStart?.goal?.goalId,
               )
             : (current.goalState ?? EMPTY_FRESH_GOAL_STATE),
+          goalReadOnly: result?.readOnly ? true : undefined,
         };
       });
     });

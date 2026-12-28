@@ -459,6 +459,13 @@ export async function prepareManagedStartChildEnv(
   });
 }
 
+/** `qwen serve --managed` refuses Bun, too, but only after it has started. */
+function managedRuntimeError(): string | undefined {
+  return 'bun' in process.versions
+    ? '--managed requires Node.js; it is not supported on Bun or in the single-file executable.'
+    : undefined;
+}
+
 export function validateManagedStartOptions(
   argv: ManagedStartOptionInput,
   env: Readonly<NodeJS.ProcessEnv> = process.env,
@@ -491,6 +498,8 @@ export function validateManagedStartOptions(
     }
     return { managed: false };
   }
+  const runtimeError = managedRuntimeError();
+  if (runtimeError) return { error: runtimeError };
   if ('error' in dbCheck) {
     return dbCheck;
   }
@@ -507,12 +516,6 @@ export function validateManagedStartOptions(
 
   const managedOnly = argv['managed-only'] === true;
   if (managedOnly) {
-    const hasWorkspace = Array.isArray(argv.workspace)
-      ? argv.workspace.length > 0
-      : argv.workspace !== undefined;
-    if (hasWorkspace) {
-      return { error: '--managed-only cannot be combined with --workspace.' };
-    }
     if (argv['conversations-dir'] !== undefined) {
       return {
         error: '--managed-only cannot be combined with --conversations-dir.',
@@ -815,6 +818,8 @@ export function buildManagedLocalRestartPlan(
   baseEnv: NodeJS.ProcessEnv,
   cwd: string = process.cwd(),
 ): ManagedRestartPlanResult {
+  const runtimeError = managedRuntimeError();
+  if (runtimeError) return { error: runtimeError };
   if (options.web === false) {
     return {
       error:
@@ -865,7 +870,9 @@ export function buildManagedLocalRestartPlan(
 
   const managedOnly = managedLocal.managedOnly === true;
   let workspaces: string[] | undefined;
-  if (!managedOnly) {
+  if (managedOnly) {
+    workspaces = record.managedOnlyWorkspaces;
+  } else {
     workspaces = record.startupWorkspaces?.length
       ? record.startupWorkspaces
       : record.workspaces.length <= 1
@@ -891,6 +898,11 @@ export function buildManagedLocalRestartPlan(
   }
 
   const notices: string[] = [];
+  if (managedOnly && record.managedOnlyWorkspaces === undefined) {
+    notices.push(
+      'restarting a managed-only daemon started by an older qwen that did not record its explicit Managed workspaces; no --workspace directories will be replayed. Start a replacement with `qwen daemon start --managed --managed-only --workspace <path>` if needed.',
+    );
+  }
   if (options.token) {
     notices.push(
       '--token is visible in this shell process list; prefer QWEN_SERVER_TOKEN.',
@@ -972,13 +984,11 @@ export function buildManagedLocalRestartPlan(
   });
   if (managedOnly) {
     startArgs.push('--managed-only');
-  } else {
-    if (record.conversationsDir !== undefined) {
-      startArgs.push('--conversations-dir', record.conversationsDir);
-    }
-    for (const workspace of workspaces!) {
-      startArgs.push('--workspace', workspace);
-    }
+  } else if (record.conversationsDir !== undefined) {
+    startArgs.push('--conversations-dir', record.conversationsDir);
+  }
+  for (const workspace of workspaces ?? []) {
+    startArgs.push('--workspace', workspace);
   }
 
   const managedDatabaseCli: ManagedLocalDatabaseCliInput = {
@@ -1382,6 +1392,8 @@ function isManagedLocalOpsStatus(
         workerGateway['mode'] !== 'external' &&
         workerGateway['mode'] !== 'spawn') ||
       typeof workerGateway['healthy'] !== 'boolean' ||
+      (workerGateway['externalShellEnabled'] !== undefined &&
+        typeof workerGateway['externalShellEnabled'] !== 'boolean') ||
       (workerGateway['publicUrl'] !== undefined &&
         typeof workerGateway['publicUrl'] !== 'string')
     ) {
@@ -1569,6 +1581,9 @@ export function formatManagedLocalOpsDetail(
         ? `workerGateway=${modePrefix}${healthLabel}(${target})`
         : `workerGateway=${modePrefix}${healthLabel}`,
     );
+    if (workerGateway.externalShellEnabled === true) {
+      parts.push('externalShell=on');
+    }
   }
 
   return `qwen daemon: port ${record.port}: ${parts.join(' ')}`;
@@ -1586,10 +1601,23 @@ export function buildManagedLocalWorkerGatewayChildEnv(
 ): Record<string, string> {
   const rawEnvEnabled =
     env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]?.trim();
+  const rawExternalShell =
+    env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell]?.trim();
   if (
     rawEnvEnabled &&
     ['0', 'false', 'no', 'off'].includes(rawEnvEnabled.toLowerCase())
   ) {
+    if (rawExternalShell) {
+      resolveManagedLocalWorkerGatewayConfig(
+        dataDirectory !== undefined ? { dataDirectory } : {},
+        {
+          [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]: rawEnvEnabled,
+          [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell]:
+            rawExternalShell,
+        },
+        cwd,
+      );
+    }
     return { [MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]: rawEnvEnabled };
   }
   const result: Record<string, string> = {};
@@ -1637,6 +1665,9 @@ function extractOptionalWorkerGatewayStatus(
       ? { mode }
       : {}),
     healthy: record['healthy'] === true,
+    ...(typeof record['externalShellEnabled'] === 'boolean'
+      ? { externalShellEnabled: record['externalShellEnabled'] }
+      : {}),
     ...(typeof record['publicUrl'] === 'string'
       ? { publicUrl: record['publicUrl'] }
       : {}),

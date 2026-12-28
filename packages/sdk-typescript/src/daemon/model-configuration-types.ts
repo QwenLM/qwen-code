@@ -47,6 +47,7 @@ export interface DaemonModelConfiguration {
 }
 
 export interface DaemonModelConfigurationPatch {
+  modelId?: string;
   name?: string | null;
   baseUrl?: string | null;
   envKey?: string | null;

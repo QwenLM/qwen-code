@@ -437,7 +437,6 @@ async function runRipgrepFileWalk(
     let settled = false;
     let stopped = false;
     let hitLimit = false;
-    let invalidUtf8 = false;
     let pending: Buffer = Buffer.alloc(0);
     let stderr = '';
     const matchedPaths: string[] = [];
@@ -538,8 +537,8 @@ async function runRipgrepFileWalk(
       return;
     }
 
-    // Consume raw bytes: a lossy string decode would turn a non-UTF-8 filename
-    // into a U+FFFD path that does not exist on disk, which the JS walk omits.
+    // Consume raw bytes with a strict decoder: undecodable entries are skipped
+    // rather than conflated with a legitimate U+FFFD filename or fabricated.
     const consumePending = (flushRemainder: boolean) => {
       let start = 0;
       for (;;) {
@@ -567,10 +566,9 @@ async function runRipgrepFileWalk(
       try {
         raw = pathDecoder.decode(slice);
       } catch {
-        invalidUtf8 = true;
-        stopped = true;
-        terminateChild();
-        return false;
+        // Skip undecodable entries instead of aborting the whole walk; a
+        // legitimate same-named U+FFFD path (if present) is kept and counted once.
+        return true;
       }
       processRawPath(raw);
       return !stopped;
@@ -623,16 +621,6 @@ async function runRipgrepFileWalk(
       }
       if (!stopped) {
         consumePending(true);
-      }
-      if (invalidUtf8) {
-        settleResolve({
-          ok: false,
-          paths: [],
-          hitLimit: false,
-          retrySingleThread: false,
-          stderr: 'ripgrep emitted a path that is not valid UTF-8',
-        });
-        return;
       }
       if (hitLimit) {
         settleResolve({

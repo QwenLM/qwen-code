@@ -17,6 +17,7 @@ import {
   type SessionNotification,
 } from '@agentclientprotocol/sdk';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import conformanceChild from './conformance-child.js';
 import {
   reply,
   startFakeModel,
@@ -25,10 +26,10 @@ import {
   type Step,
 } from './helpers/fake-model.js';
 import {
-  CLI,
   fakeProviderSettings,
   killGroup,
   newSandbox,
+  qwen,
 } from './helpers/run-qwen.js';
 
 const ID = '11111111-1111-4111-8111-111111111111';
@@ -63,24 +64,21 @@ async function startAcp(options: Options = {}) {
     ...fakeProviderSettings(fake.baseUrl),
     ...options.settings,
   });
-  const child = spawn(
-    process.execPath,
-    [CLI, '--acp', ...(options.args ?? [])],
-    {
-      cwd: sandbox.project,
-      detached: true,
-      stdio: ['pipe', 'pipe', 'ignore'],
-      env: {
-        ...sandbox.env,
-        ...(options.daemonGuard
-          ? {
-              QWEN_CODE_PRIVATE_ACP_CAPABILITY: CAPABILITY,
-              QWEN_CODE_PRIVATE_EXTERNAL_TOOL_GUARD: 'required-v1',
-            }
-          : {}),
-      },
+  const cli = qwen('--acp', ...(options.args ?? []));
+  const child = spawn(cli.command, cli.args, {
+    cwd: sandbox.project,
+    detached: true,
+    stdio: ['pipe', 'pipe', 'ignore'],
+    env: {
+      ...sandbox.env,
+      ...(options.daemonGuard
+        ? {
+            QWEN_CODE_PRIVATE_ACP_CAPABILITY: CAPABILITY,
+            QWEN_CODE_PRIVATE_EXTERNAL_TOOL_GUARD: 'required-v1',
+          }
+        : {}),
     },
-  );
+  });
   const exited = new Promise<void>((resolve) =>
     child.once('close', () => resolve()),
   );
@@ -151,6 +149,7 @@ async function startAcp(options: Options = {}) {
     newSession,
     prompt,
     answer,
+    updates,
     drains,
     guardCalls,
     notifications,
@@ -194,8 +193,11 @@ describe('qwen --acp started by the daemon', () => {
     expect(
       await connection.extMethod('qwen/status/workspace/resource', {}),
     ).toMatchObject({ rssBytes: expect.any(Number) });
+    expect(
+      await connection.extMethod('qwen/status/workspace/mcp', {}),
+    ).toMatchObject({ v: 1, initialized: true, servers: expect.any(Array) });
     await expect(
-      connection.extMethod('qwen/status/workspace/mcp', {}),
+      connection.extMethod('qwen/status/workspace/preflight', {}),
     ).rejects.toMatchObject({ code: -32601 });
 
     expect(
@@ -741,5 +743,239 @@ describe('qwen --acp started by an editor', () => {
     await acp.connection.setSessionMode({ sessionId, modeId: 'yolo' });
     expect(acp.notifications).toEqual([]);
     await acp.connection.closeSession({ sessionId });
+  });
+});
+
+describe('W1 core conversation seams and ext methods', () => {
+  it('emits _meta.usage, aligns promptId, serves title/context_usage/supported_commands/turn_status, and cancels pending prompts', async () => {
+    const promptId = '22222222-2222-4222-8222-222222222222';
+    const cancelPromptId = '33333333-3333-4333-8333-333333333333';
+    const acp = await startAcp({
+      daemonGuard: allow,
+      model: [reply('PONG'), { kind: 'hang', text: 'working...' }],
+    });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+
+    // 1. promptId -> messageId alignment + _meta.usage + last-user-prompt
+    const response = await acp.connection.prompt({
+      sessionId: ID,
+      prompt: [{ type: 'text', text: 'PING' }],
+      _meta: {
+        'qwen-code/invocation': {
+          version: 1,
+          sessionId: ID,
+          promptId,
+        },
+      },
+    });
+    expect(response.stopReason).toBe('end_turn');
+    expect(response.userMessageId).toBe(promptId);
+
+    const usageFrame = acp.updates.find(({ sessionId, update }) => {
+      if (sessionId !== ID || update.sessionUpdate !== 'agent_message_chunk') {
+        return false;
+      }
+      const meta = (update as { _meta?: Record<string, unknown> })._meta;
+      return typeof meta?.['usage'] === 'object' && meta['usage'] !== null;
+    });
+    expect(usageFrame).toBeDefined();
+    expect(
+      (usageFrame!.update as { _meta?: Record<string, unknown> })._meta,
+    ).toMatchObject({
+      usage: {
+        inputTokens: expect.any(Number),
+        outputTokens: expect.any(Number),
+      },
+      durationMs: expect.any(Number),
+    });
+
+    expect(
+      acp.notifications.some(
+        (n) =>
+          n.method === 'qwen/notify/session/last-user-prompt' &&
+          n.params['sessionId'] === ID &&
+          n.params['v'] === 1,
+      ),
+    ).toBe(true);
+
+    // 2. turn_status returns settled turn matching promptId
+    const turnStatus = await acp.connection.extMethod(
+      'qwen/control/session/turn_status',
+      { sessionId: ID, promptId },
+    );
+    expect(turnStatus).toMatchObject({
+      v: 1,
+      sessionId: ID,
+      turnResult: {
+        promptId,
+        state: 'completed',
+        stopReason: 'end_turn',
+        promptText: 'PING',
+      },
+    });
+
+    // 3. session/title sets, persists, and emits title-update
+    const titleRes = await acp.connection.extMethod(
+      'qwen/control/session/title',
+      { sessionId: ID, displayName: 'W1 E2E Title', titleSource: 'manual' },
+    );
+    expect(titleRes).toEqual({
+      sessionId: ID,
+      displayName: 'W1 E2E Title',
+      titleSource: 'manual',
+      persisted: true,
+    });
+    await vi.waitFor(
+      () =>
+        expect(
+          acp.notifications.some(
+            (n) =>
+              n.method === 'qwen/notify/session/title-update' &&
+              n.params['title'] === 'W1 E2E Title',
+          ),
+        ).toBe(true),
+      WAIT,
+    );
+
+    // 4. context_usage returns ServeSessionContextUsageStatus
+    const contextUsage = await acp.connection.extMethod(
+      'qwen/status/session/context_usage',
+      { sessionId: ID, detail: true },
+    );
+    expect(contextUsage).toMatchObject({
+      v: 1,
+      sessionId: ID,
+      usage: {
+        modelName: expect.any(String),
+        totalTokens: expect.any(Number),
+        contextWindowSize: expect.any(Number),
+        breakdown: {
+          systemPrompt: expect.any(Number),
+          messages: expect.any(Number),
+          freeSpace: expect.any(Number),
+        },
+      },
+      formattedText: expect.stringContaining('## Context Usage'),
+    });
+
+    // 5. supported_commands returns availableCommands
+    const commands = await acp.connection.extMethod(
+      'qwen/status/session/supported_commands',
+      { sessionId: ID },
+    );
+    expect(commands).toMatchObject({
+      v: 1,
+      sessionId: ID,
+      availableCommands: expect.arrayContaining([
+        expect.objectContaining({ name: 'rename' }),
+      ]),
+      availableSkills: expect.any(Array),
+      workflowsEnabled: false,
+      savedWorkflows: [],
+    });
+
+    // 5b. W3-B session tasks, task_runtime, and saved_workflow ext methods
+    const tasksStatus = await acp.connection.extMethod(
+      'qwen/status/session/tasks',
+      { sessionId: ID, includeWorkflows: true },
+    );
+    expect(tasksStatus).toMatchObject({
+      v: 1,
+      sessionId: ID,
+      tasks: [],
+      scheduledTasks: [],
+    });
+
+    const missingRuntime = await acp.connection.extMethod(
+      'qwen/status/session/task_runtime',
+      { sessionId: ID, taskId: 'missing-task' },
+    );
+    expect(missingRuntime).toEqual({
+      v: 1,
+      sessionId: ID,
+      taskId: 'missing-task',
+      runtime: null,
+    });
+
+    const savedWorkflow = await acp.connection.extMethod(
+      'qwen/status/session/saved_workflow',
+      { sessionId: ID, name: 'deep-research' },
+    );
+    expect(savedWorkflow).toMatchObject({
+      v: 1,
+      sessionId: ID,
+      name: 'deep-research',
+      workflow: expect.objectContaining({
+        name: 'deep-research',
+        source: 'extension',
+        meta: expect.objectContaining({ name: 'deep-research' }),
+      }),
+    });
+
+    const unknownWorkflow = await acp.connection.extMethod(
+      'qwen/status/session/saved_workflow',
+      { sessionId: ID, name: 'does-not-exist' },
+    );
+    expect(unknownWorkflow).toEqual({
+      v: 1,
+      sessionId: ID,
+      name: 'does-not-exist',
+      workflow: null,
+    });
+
+    // 6. cancelPendingPrompt returns false when idle, true when cancelling
+    expect(
+      await acp.connection.extMethod('craft/cancelPendingPrompt', {
+        sessionId: ID,
+      }),
+    ).toEqual({ cancelled: false });
+
+    const hung = acp.connection.prompt({
+      sessionId: ID,
+      prompt: [{ type: 'text', text: 'WAIT' }],
+      _meta: {
+        'qwen-code/invocation': {
+          version: 1,
+          sessionId: ID,
+          promptId: cancelPromptId,
+        },
+      },
+    });
+    await vi.waitFor(() => expect(acp.model.requests).toHaveLength(2), WAIT);
+    expect(
+      await acp.connection.extMethod('craft/cancelPendingPrompt', {
+        sessionId: ID,
+        _meta: { 'qwen.cancelReason': 'user' },
+      }),
+    ).toEqual({ cancelled: true });
+    expect((await hung).stopReason).toBe('cancelled');
+
+    const cancelledStatus = await acp.connection.extMethod(
+      'qwen/control/session/turn_status',
+      { sessionId: ID, promptId: cancelPromptId },
+    );
+    expect(cancelledStatus).toMatchObject({
+      v: 1,
+      sessionId: ID,
+      turnResult: {
+        promptId: cancelPromptId,
+        state: 'cancelled',
+        cancelReason: 'user',
+      },
+    });
+
+    const { daemonToChildRequests, childToDaemonNotifications } =
+      conformanceChild.unsupported;
+    expect({
+      cancelPendingPrompt: daemonToChildRequests?.['craft/cancelPendingPrompt'],
+      turnStatus: daemonToChildRequests?.['qwen/control/session/turn_status'],
+      lastUserPrompt:
+        childToDaemonNotifications?.['qwen/notify/session/last-user-prompt'],
+    }).toEqual({
+      cancelPendingPrompt: undefined,
+      turnStatus: undefined,
+      lastUserPrompt: undefined,
+    });
   });
 });

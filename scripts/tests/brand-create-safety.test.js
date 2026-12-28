@@ -253,7 +253,7 @@ describe('brand-create.mjs safety checks', () => {
       });
       expect(check.status, check.stderr).toBe(0);
     }
-  }, 60_000);
+  });
 
   // R5-1: appName is also spliced into bootstrap/index.html (<title>,
   // alt attribute, <h1>, <h2>), where it must be HTML-escaped so the
@@ -306,7 +306,7 @@ describe('brand-create.mjs safety checks', () => {
       }
       expect(html, `appName=${appName}`).not.toContain(hostileFragment);
     }
-  }, 60_000);
+  });
 
   // R5-8: the brand's validated updater config must not be silently
   // discarded when the target tauri.conf.json has no plugins.updater
@@ -326,5 +326,5 @@ describe('brand-create.mjs safety checks', () => {
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('plugins.updater');
     expect(readFileSync(confPath, 'utf8')).toBe(before);
-  }, 60_000);
+  });
 });
