@@ -4,7 +4,7 @@
 
 ## 缺口与信任边界
 
-Spring 尚未接通[分配](managed-deployment-evidence.zh-CN.md)、[派发](managed-dispatch-evidence.zh-CN.md)和[恢复](managed-recovery-evidence.zh-CN.md)校验。只有可信 Java 宿主可注册显式类型的单例 `DeploymentEvidenceHost`。宿主保证所有路由与可复用绑定的提供方、资源池、部署版本、策略版本和工作负载信任要求固定且一致。提供方种类和配置都不是证明。混合部署不得选用，变更范围前须排空。
+在此装配之前，Spring 没有将[分配](managed-deployment-evidence.zh-CN.md)、[派发](managed-dispatch-evidence.zh-CN.md)和[恢复](managed-recovery-evidence.zh-CN.md)校验绑定到具体部署的显式契约。只有可信 Java 宿主可注册显式类型的单例 `DeploymentEvidenceHost`。宿主保证所有路由与可复用绑定的提供方、资源池、部署版本、策略版本和工作负载信任要求固定且一致。提供方种类和配置都不是证明。混合部署不得选用，变更范围前须排空。
 
 ## 装配
 

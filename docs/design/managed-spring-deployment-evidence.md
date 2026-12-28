@@ -4,7 +4,7 @@
 
 ## Gap and trust boundary
 
-Spring does not yet connect the [allocation](managed-deployment-evidence.md), [dispatch](managed-dispatch-evidence.md) and [recovery](managed-recovery-evidence.md) checks. Only a trusted Java host may register a typed singleton `DeploymentEvidenceHost`. It guarantees one fixed provider, pool, deployment revision, policy revision and workload trust across all routes and reusable bindings. Neither provider kind nor configuration proves this. Do not opt in mixed deployments. Drain before changing scope.
+Before this wiring, Spring had no explicit contract connecting the [allocation](managed-deployment-evidence.md), [dispatch](managed-dispatch-evidence.md) and [recovery](managed-recovery-evidence.md) checks to a concrete deployment. Only a trusted Java host may register a typed singleton `DeploymentEvidenceHost`. It guarantees one fixed provider, pool, deployment revision, policy revision and workload trust across all routes and reusable bindings. Neither provider kind nor configuration proves this. Do not opt in mixed deployments. Drain before changing scope.
 
 ## Wiring
 

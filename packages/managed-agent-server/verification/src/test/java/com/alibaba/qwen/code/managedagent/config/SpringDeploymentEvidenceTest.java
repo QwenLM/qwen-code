@@ -17,6 +17,7 @@ import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.config.ConfigurableBeanFactory;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
 import org.springframework.boot.autoconfigure.web.servlet.WebMvcProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -43,7 +44,12 @@ class SpringDeploymentEvidenceTest {
 
     @Test
     void absentHostKeepsWarmEnabled() {
-        context(null).run(ctx -> ctx.getBean(RuntimeWarmer.class).warm(SESSION).toCompletableFuture().join());
+        context(null).run(ctx -> {
+            var warmer = ctx.getBean(RuntimeWarmer.class);
+            assertThat(warmer).isInstanceOf(EmbeddedRuntimeBroker.class);
+            assertThat(((EmbeddedRuntimeBroker) warmer).service()).isSameAs(ctx.getBean(RuntimeBrokerService.class));
+            warmer.warm(SESSION).toCompletableFuture().join();
+        });
     }
 
     @Test
@@ -74,6 +80,15 @@ class SpringDeploymentEvidenceTest {
     void primaryDoesNotMaskAmbiguity() {
         context(null).withBean("first", DeploymentEvidenceHost.class, () -> host, bean -> bean.setPrimary(true))
                 .withBean("second", DeploymentEvidenceHost.class, () -> host)
+                .run(ctx -> assertThat(ctx.getStartupFailure()).hasRootCauseMessage(
+                        "Expected a single deployment evidence host singleton"));
+        assertThat(gate.get()).isNull();
+    }
+
+    @Test
+    void prototypeHostIsRejected() {
+        context(null).withBean("prototype", DeploymentEvidenceHost.class, () -> host,
+                        bean -> bean.setScope(ConfigurableBeanFactory.SCOPE_PROTOTYPE))
                 .run(ctx -> assertThat(ctx.getStartupFailure()).hasRootCauseMessage(
                         "Expected a single deployment evidence host singleton"));
         assertThat(gate.get()).isNull();
