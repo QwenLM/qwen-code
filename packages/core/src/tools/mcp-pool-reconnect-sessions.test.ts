@@ -19,6 +19,7 @@ import {
   fakeMcpToTool,
   holdConnect,
   resetFake,
+  type FakeConnection,
 } from '../test-utils/mcp-fake-sdk.js';
 import {
   add,
@@ -188,8 +189,34 @@ describe('a server whose connection is lost', () => {
 
       expect(fake.connects).toHaveLength(length);
       expect(seen).toHaveLength(2);
+
+      drop('far');
+      await eventually(() => expect(seen).toHaveLength(4));
     },
   );
+
+  it('is not hurried when it drops every session right after connecting', async () => {
+    const w = world({ reconnectDelayMs: 100 });
+    await connected(w, http('far'));
+    const acquire = w.pool.acquire.bind(w.pool);
+    vi.spyOn(w.pool, 'acquire').mockImplementation(async (...args) => {
+      const lease = await acquire(...args);
+      const own = lease.client.getDirectClient() as unknown as FakeConnection;
+      setImmediate(() => own.drop?.(false));
+      return lease;
+    });
+    fake.plan = () => ({ ticks: 5, fail: false });
+    try {
+      drop('far');
+      await new Promise((resolve) => setTimeout(resolve, 250));
+
+      // Both sessions once at first, and once after each delay.
+      expect(fake.connects.length).toBeGreaterThan(2);
+      expect(fake.connects.length).toBeLessThanOrEqual(6);
+    } finally {
+      await w.pool.drainAll({ force: true });
+    }
+  });
 
   it('comes back with the filters the session has by then', async () => {
     const w = world({ reconnectDelayMs: DELAY });
@@ -405,7 +432,7 @@ describe('a session that waits for a server', () => {
     expect(waiting.mock.calls.map((call) => call[2])).toEqual(['b']);
   });
 
-  it.each(ends.slice(0, 4))(
+  it.each(ends)(
     'does not get it back when it %s during an attempt',
     async (_, end) => {
       const w = world({ reconnectDelayMs: DELAY });

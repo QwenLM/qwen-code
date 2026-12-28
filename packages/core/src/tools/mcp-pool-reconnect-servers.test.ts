@@ -572,23 +572,30 @@ describe('a server with a stored login', () => {
 /**
  * A process on the 2025 protocol that also writes a line which is no message
  * while it is asked for its lists. The one that finds the marker file sends
- * its tools and exits while the other lists are still open.
+ * its tools and exits while the other lists are still open. A file that says
+ * "refuses" makes it refuse its resources before that.
  */
 const STDIO_SERVER = `
-  import { existsSync, unlinkSync } from 'node:fs';
+  import { existsSync, readFileSync, unlinkSync } from 'node:fs';
   import { createInterface } from 'node:readline';
   const lists = ${JSON.stringify(LISTS)};
   const marker = process.argv[1];
   const exits = existsSync(marker);
+  const refuses = exits && readFileSync(marker, 'utf8') === 'refuses';
   if (exits) unlinkSync(marker);
   for await (const line of createInterface({ input: process.stdin })) {
     const { id, method } = JSON.parse(line);
     if (id === undefined) continue;
+    if (refuses && method === 'resources/list') {
+      const error = { code: 403, message: 'Forbidden' };
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error }) + '\\n');
+      continue;
+    }
     if (exits && method !== 'initialize' && method !== 'tools/list') continue;
     const result = method === 'initialize'
       ? {
           protocolVersion: '2025-06-18',
-          capabilities: { tools: {}, resources: {} },
+          capabilities: { tools: {}, resources: {}, prompts: {} },
           serverInfo: { name: 'test', version: '1' },
         }
       : lists[method];
@@ -603,33 +610,43 @@ const STDIO_SERVER = `
 `;
 
 describe('a local server on the 2025 protocol', () => {
-  it('is started again when it is killed, and when it exits while it lists', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'mcp-reconnect-'));
-    cleanups.push(() => rm(dir, { recursive: true, force: true }));
-    const marker = join(dir, 'exits');
-    const s = session({
-      command: process.execPath,
-      args: ['--input-type=module', '--eval', STDIO_SERVER, marker],
-    });
-    await s.connect();
-    expect(s.tools()).toEqual(['mcp__srv__ping']);
-    const pid = () => {
-      const [entry] = (
-        s.pool as unknown as {
-          entries: Map<string, { client: { getTransportPid(): number } }>;
-        }
-      ).entries.values();
-      return entry?.client.getTransportPid();
-    };
-    const first = pid()!;
+  it.each([
+    ['exits', ''],
+    ['refuses one list and exits', 'refuses'],
+  ])(
+    'is started again when it is killed, and when it %s while it lists',
+    async (_, how) => {
+      const dir = await mkdtemp(join(tmpdir(), 'mcp-reconnect-'));
+      cleanups.push(() => rm(dir, { recursive: true, force: true }));
+      const marker = join(dir, 'exits');
+      const s = session({
+        command: process.execPath,
+        args: ['--input-type=module', '--eval', STDIO_SERVER, marker],
+      });
+      await s.connect();
+      expect(s.tools()).toEqual(['mcp__srv__ping']);
+      const pid = () => {
+        const [entry] = (
+          s.pool as unknown as {
+            entries: Map<string, { client: { getTransportPid(): number } }>;
+          }
+        ).entries.values();
+        return entry?.client.getTransportPid();
+      };
+      const first = pid()!;
 
-    await writeFile(marker, '');
-    process.kill(first);
-    await vi.waitFor(() => expect(s.tools()).toEqual([]), 5000);
-    await vi.waitFor(() => expect(s.tools()).toEqual(['mcp__srv__ping']), 9000);
+      await writeFile(marker, how);
+      process.kill(first);
+      await vi.waitFor(() => expect(s.tools()).toEqual([]), 5000);
+      await vi.waitFor(
+        () => expect(s.tools()).toEqual(['mcp__srv__ping']),
+        9000,
+      );
 
-    expect(s.status()).toBe(CONNECTED);
-    expect(pid()).not.toBe(first);
-    expect(() => process.kill(pid()!, 0)).not.toThrow();
-  }, 20_000);
+      expect(s.status()).toBe(CONNECTED);
+      expect(pid()).not.toBe(first);
+      expect(() => process.kill(pid()!, 0)).not.toThrow();
+    },
+    20_000,
+  );
 });

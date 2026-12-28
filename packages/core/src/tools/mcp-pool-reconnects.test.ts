@@ -207,6 +207,31 @@ describe('McpPoolReconnects', () => {
       expect(waiting.at).toEqual([1, 1]);
     });
 
+    it('asks a waiting session once, however long that takes', async () => {
+      const slow = session(async (id) => {
+        await new Promise((resolve) => setTimeout(resolve, 40_000));
+        await up(id);
+      });
+      wait(slow.connect);
+
+      reconnects.connected(ID);
+      reconnects.connected(ID);
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(slow.at).toEqual([0]);
+    });
+
+    it('does not ask the session that connected', async () => {
+      const own = session(up);
+      const owner = {};
+      reconnects.add(ID, HTTP, 's', own.connect, owner);
+
+      reconnects.connected(ID, owner);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(own.at).toEqual([]);
+    });
+
     it('does not repeat an attempt at once because others in it succeeded', async () => {
       const failing = session(down);
       wait(up);
@@ -284,6 +309,31 @@ describe('McpPoolReconnects', () => {
       expect(at).toEqual([5, 11.5, 18]);
     });
 
+    it('keeps its distance to a server that drops several sessions in turn', async () => {
+      const at: number[] = [];
+      for (const owner of [{}, {}]) {
+        const lose = () =>
+          reconnects.add(
+            ID,
+            HTTP,
+            's',
+            async () => {
+              at.push(now());
+              await new Promise((resolve) => setTimeout(resolve, 10));
+              await up(owner);
+              setTimeout(lose, 1);
+            },
+            owner,
+          );
+        lose();
+      }
+
+      await vi.advanceTimersByTimeAsync(20_000);
+
+      // Both sessions, after 1, 2, 4 and 8 seconds.
+      expect(at).toHaveLength(8);
+    });
+
     it('does not count the time a slow server needs to start', async () => {
       const at = flapping(STDIO, 1_500, SETTLED_AFTER_MS);
       await vi.advanceTimersByTimeAsync(600_000);
@@ -345,6 +395,16 @@ describe('McpPoolReconnects', () => {
       // The running attempt goes on with it, and counts.
       expect(again.at).toEqual([5, 10, 15]);
     });
+  });
+
+  it.each([
+    ['stopped', () => reconnects.stop()],
+    ['refused elsewhere', () => reconnects.cancel(ID)],
+  ])('leaves no timer when it is %s', (_, end) => {
+    const pending = wait(down);
+    end();
+    expect(pending.waiting).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it.each(['succeeds', 'fails'])(

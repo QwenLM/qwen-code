@@ -758,8 +758,8 @@ export class McpClientManager {
   /** The pool connects a server again that the session waits for. */
   private async reconnectPooled(name: string): Promise<void> {
     await this.restorePooledConnection(name);
-    // The model may have been told that the tools are gone. The sessions that
-    // follow this one do not wait for that.
+    // The model may have been told that the tools are gone. Not awaited: the
+    // next attempt for this connection would have to wait for it.
     this.cliConfig
       .getLlmClient()
       ?.setTools()
@@ -2048,6 +2048,10 @@ export class McpClientManager {
     if (!server) return;
     const result = await pooled.bind(name, server).outcome;
     if (result.status === 'failed') throw result.error;
+    // Nothing cancels an attempt when the folder stops being trusted.
+    if (result.status === 'connected' && !this.wantedPoolServer(name)) {
+      pooled.unbind(name);
+    }
   }
 
   /** Whether a call that is not on a pool connection may act on `name`. */

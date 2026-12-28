@@ -163,6 +163,34 @@ it.each([
   },
 );
 
+it.each(['prompts', 'resources', 'tools'])(
+  'reports the close when %s were listed and the other listings refused',
+  async (listed) => {
+    const { client, transport } = await connect(LEGACY, undefined, true);
+    const config = { getToolRegistry: () => undefined } as unknown as Config;
+    let answer!: () => void;
+    const closed = new Promise<void>((resolve) => (answer = resolve));
+    vi.spyOn(client.getDirectClient(), 'request').mockImplementation((async ({
+      method,
+    }: {
+      method: string;
+    }) => {
+      await closed;
+      if (method !== `${listed}/list`) {
+        throw Object.assign(new Error('Listing refused'), { status: 403 });
+      }
+      const item = { name: 'x', uri: 'x://x', inputSchema: { type: 'object' } };
+      return { [listed]: [item] };
+    }) as never);
+
+    const listing = client.discoverAndReturn(config);
+    transport.onclose?.();
+    answer();
+
+    await expect(listing).rejects.toThrow('Connection closed');
+  },
+);
+
 describe('McpClient connection status on 2026-07-28 connections', () => {
   it('marks the server disconnected when the transport closes, with the stderr tail as the cause', async () => {
     const { client, transport, serverName } = await connect(MODERN);

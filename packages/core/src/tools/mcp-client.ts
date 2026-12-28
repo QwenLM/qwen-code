@@ -1123,10 +1123,18 @@ export class McpClient {
           { applyConfigFilters: opts?.applyConfigFilters ?? true, onFailure },
         ),
       ]);
-      // Discard the closed connection's catalog and keep any listing refusal.
       if (this.pooled && this.transportClosed) {
+        // The catalog of a closed connection is of no use. It still tells
+        // whether the server grants access, which makes the close the failure.
+        const hasAccess =
+          prompts.length > 0 ||
+          resources.length > 0 ||
+          toolDiscovery.tools.length > 0 ||
+          toolDiscovery.hadVisibilityFilteredTools;
         throw (
-          refusal ?? this.lastTransportError ?? new Error('Connection closed')
+          [refusal, this.lastTransportError].find(
+            (cause) => cause && !(hasAccess && isAuthError(cause)),
+          ) ?? new Error('Connection closed')
         );
       }
       const tools = applyListingAppResourceUi(toolDiscovery.tools, resources);
