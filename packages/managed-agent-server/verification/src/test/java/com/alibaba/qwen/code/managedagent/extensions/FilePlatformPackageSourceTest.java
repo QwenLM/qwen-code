@@ -1,11 +1,16 @@
 package com.alibaba.qwen.code.managedagent.extensions;
 
 import com.alibaba.qwen.code.managedagent.adapters.extensions.FilePlatformPackageSource;
+import com.alibaba.qwen.code.managedagent.adapters.extensions.ManagedExtensionArchiveStore;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.config.PlatformPackageAutoConfiguration;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionArchives;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Target;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionSource;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedPlatformPackageSource;
+import com.alibaba.qwen.code.managedagent.repository.ExtensionPackageRepository;
+import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -109,6 +114,24 @@ class FilePlatformPackageSourceTest {
     }
 
     @Test
+    void aListWithoutAnArchiveDirectoryStopsStartup() throws Exception {
+        Files.writeString(directory.resolve("guard.tar.gz"), "guard bytes");
+        var properties = properties(list(1));
+        properties.getExtensions().setEnabled(true);
+        var runner = new ApplicationContextRunner().withConfiguration(AutoConfigurations.of(PlatformPackageAutoConfiguration.class))
+                .withBean(ManagedAgentProperties.class, () -> properties)
+                .withBean("managedAgentObjectMapper", ObjectMapper.class, ObjectMapper::new)
+                .withBean(ExtensionPackageRepository.class, () -> mock(ExtensionPackageRepository.class))
+                .withBean(ManagedWorkspaceRegistry.class, () -> mock(ManagedWorkspaceRegistry.class))
+                .withBean(ExtensionArchives.class, () -> new ManagedExtensionArchiveStore(properties))
+                .withBean(ManagedExtensionPackageService.class);
+        runner.run(context -> assertThat(context).getFailure().hasRootCauseMessage("Platform packages need"
+                + " qwen.managed-agent.extensions.enabled and qwen.managed-agent.extensions.artifact-directory"));
+        properties.getExtensions().setArtifactDirectory(directory.toString());
+        runner.run(context -> assertThat(context).hasNotFailed());
+    }
+
+    @Test
     void theBeanIsEmptyWithoutAListAndBacksOffForAnApplicationSource() {
         var runner = new ApplicationContextRunner().withConfiguration(AutoConfigurations.of(PlatformPackageAutoConfiguration.class))
                 .withBean(ManagedAgentProperties.class, ManagedAgentProperties::new);
@@ -133,9 +156,13 @@ class FilePlatformPackageSourceTest {
     }
 
     private FilePlatformPackageSource source(String content) throws IOException {
+        return new FilePlatformPackageSource(properties(content));
+    }
+
+    private ManagedAgentProperties properties(String content) throws IOException {
         var properties = new ManagedAgentProperties();
         properties.getExtensions().setPlatformPackagesFile(
                 Files.writeString(directory.resolve("packages.json"), content).toString());
-        return new FilePlatformPackageSource(properties);
+        return properties;
     }
 }
