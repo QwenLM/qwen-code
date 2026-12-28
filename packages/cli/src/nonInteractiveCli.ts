@@ -758,6 +758,7 @@ export async function runNonInteractive(
     let limitedTurnCount = 0;
     let totalApiDurationMs = 0;
     const startTime = Date.now();
+    const llmClient = config.getLlmClient();
     let activeInteractionPromptId = prompt_id;
     let activeInteractionOwner: ReturnType<typeof getActiveInteractionSpan>;
     let activeTurnTimingOwner: ReturnType<typeof getActiveTurnTiming>;
@@ -785,6 +786,7 @@ export async function runNonInteractive(
         errorType?: string;
       } = {},
     ) => {
+      llmClient.clearToolCallCap?.(activeInteractionPromptId);
       const owner = captureActiveInteractionOwner();
       if (activeTurnTimingOwner) {
         finishTurnTiming(activeInteractionPromptId, status, {
@@ -803,7 +805,6 @@ export async function runNonInteractive(
       });
     };
 
-    const llmClient = config.getLlmClient();
     const abortController = options.abortController ?? new AbortController();
     const references = new SessionReferenceScope(
       config,
@@ -2451,6 +2452,9 @@ export async function runNonInteractive(
           },
         };
         const ended = (result: AgentLoopResult): AgentLoopResult => {
+          if (result.reason !== 'next_round') {
+            llmClient.clearToolCallCap?.(first.promptId);
+          }
           // A continuation can hit the client's cap within an admitted turn.
           if (result.reason === 'max_session_turns' && !turnAdmitted) {
             turnCount--;
@@ -3775,6 +3779,7 @@ export async function runNonInteractive(
         outputFormat === OutputFormat.TEXT ? t : undefined,
       );
     } finally {
+      llmClient.clearToolCallCap?.(activeInteractionPromptId);
       await references.close();
       // A prompt a Mod submitted that this run did not start does not wait
       // for the next one, which a stream-json session runs on the same Mods.

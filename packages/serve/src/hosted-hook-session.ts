@@ -1196,6 +1196,24 @@ export class HostedHookSession {
     return occurrences;
   }
 
+  getStopContinuationBoundary(
+    occurrences: ReadonlySet<string>,
+    throughSequence: number,
+  ): number {
+    let latest = 0;
+    for (const occurrence of occurrences) {
+      const opening = this.session.authority.committedExtensionOperation(
+        HOOK_COMMIT_OPERATION,
+        occurrence,
+      );
+      if (opening?.kind !== 'record') continue;
+      const { firstSequence } = opening.result.receipt;
+      if (firstSequence <= throughSequence)
+        latest = Math.max(latest, firstSequence);
+    }
+    return latest;
+  }
+
   async needsPromptRunner(
     event: HookEventName,
     occurrenceId: string,

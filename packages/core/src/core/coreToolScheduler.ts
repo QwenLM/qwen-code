@@ -1584,6 +1584,7 @@ interface CoreToolSchedulerOptions {
   /** Retry counts from earlier schedulers, so a retry loop spans batches. */
   validationRetryCounts?: Map<string, number>;
   config: Config;
+  getConditionalRulesRegistry?: Config['getConditionalRulesRegistry'];
   outputUpdateHandler?: OutputUpdateHandler;
   onAllToolCallsComplete?: AllToolCallsCompleteHandler;
   onToolCallsUpdate?: ToolCallsUpdateHandler;
@@ -6878,6 +6879,8 @@ export class CoreToolScheduler {
     let executionSettled = false;
     let execSpan: Span | undefined;
     let codeModeTiming: CodeModeTiming | undefined;
+    // A discarded tool result never carries its reminders into history.
+    const pendingRules: Array<() => void> = [];
     const cancelIfFinished = (
       message = cancelledAfterCompletionMessage(signal),
     ): boolean => {
@@ -7528,6 +7531,7 @@ export class CoreToolScheduler {
                 availableOutputFiles(preserved?.persistedOutputFiles),
                 preserved?.visionBridgeNotice,
               );
+        if (cancelledResponse === result) pendingRules.length = 0;
         observeProducerOutput(cancelledResponse, cancelledResponse !== result);
         this.setStatusInternal(callId, 'cancelled', cancelledResponse);
         setToolSpanCancelled(span);
@@ -7683,7 +7687,10 @@ export class CoreToolScheduler {
           candidatePaths.length > 0 &&
           !this.config.getExecutionEnvironment?.()
         ) {
-          const rulesRegistry = this.config.getConditionalRulesRegistry();
+          const rulesRegistry = this.schedulerOptions
+            .getConditionalRulesRegistry
+            ? this.schedulerOptions.getConditionalRulesRegistry()
+            : this.config.getConditionalRulesRegistry();
           // Activation, unlike every other skill surface, is session-shared
           // state: a subagent whose tool policy withholds the Skill tool must
           // still feed it, or its file reads stop activating path-gated skills
@@ -7704,8 +7711,10 @@ export class CoreToolScheduler {
 
           for (const candidatePath of candidatePaths) {
             // The registry deduplicates rule reminders within this context.
-            const rulesCtx =
-              await rulesRegistry?.matchAndConsume(candidatePath);
+            const rulesCtx = await rulesRegistry?.matchAndConsume(
+              candidatePath,
+              (release) => pendingRules.push(release),
+            );
             if (cancelIfFinished()) return;
             if (rulesCtx) {
               hasConditionalRules = true;
@@ -8127,6 +8136,7 @@ export class CoreToolScheduler {
           preDispatchedCommitted = true;
           preDispatched.commitFileReadCache();
         }
+        pendingRules.length = 0;
         this.setStatusInternal(callId, 'success', successResponse);
         // Mirrors setToolSpanFailure/setToolSpanCancelled — every tool span
         // ends with an explicit `success` attribute so backends can filter
@@ -8721,6 +8731,7 @@ export class CoreToolScheduler {
         applyExecutionErrorToolSpanStatus(span, exceptionErrorType);
       }
     } finally {
+      for (const release of pendingRules) release();
       if (preDispatched && !preDispatchedCommitted) {
         preDispatched.discardFileReadCache();
       }
