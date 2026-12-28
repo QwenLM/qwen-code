@@ -1103,6 +1103,7 @@ interface SessionEntry {
    * it as trusted originator metadata if it appears in this set.
    */
   clientIds: Map<string, number>;
+  channelWorkerClientId?: string;
   suspendedWorkflowApprovalRefs?: Map<string, Set<symbol>>;
   /**
    * Admitted id for the prompt currently running on this session. ACP enforces
@@ -4582,8 +4583,12 @@ export function createSessionControlPlane(
     isStopped: () => shuttingDown || Boolean(runtimeStop),
     getEntries: () => byId,
     getUsedSlots: activeSessionSlots,
-    isAutoCloseCandidate: (entry, allowChannelSubscribers) =>
-      entryIsAutoCloseCandidate(entry, { allowChannelSubscribers }),
+    isAutoCloseCandidate: (entry, channelSubscribers) =>
+      entryIsAutoCloseCandidate(entry, {
+        allowChannelSubscribers:
+          channelSubscribers === 'all' ||
+          entry.events.isOnlySubscriber(entry.channelWorkerClientId),
+      }),
     hasLocalBlocker: (entry, ignoreParkedDeferredRestore) =>
       hasLocalIdleEvictionBlocker(entry, retiringSessions, {
         ignoreParkedDeferredRestore,
@@ -5014,6 +5019,14 @@ export function createSessionControlPlane(
     }
     const clientId = createClientId();
     entry.clientIds.set(clientId, 1);
+    // The worker hints on create/resume and subscribes with the issued id.
+    // This only opts its own stream out of capacity protection.
+    if (
+      requestedClientId &&
+      /^qwen-channel-worker:\d+$/.test(requestedClientId)
+    ) {
+      entry.channelWorkerClientId = clientId;
+    }
     return clientId;
   };
 
@@ -5039,6 +5052,9 @@ export function createSessionControlPlane(
     if (count === undefined) return;
     if (count <= 1) {
       entry.clientIds.delete(clientId);
+      if (entry.channelWorkerClientId === clientId) {
+        delete entry.channelWorkerClientId;
+      }
       entry.suspendedWorkflowApprovalRefs?.delete(clientId);
       cancelUnavailableWorkflowApprovals(entry, clientId);
       entry.attachments.cancelClientUploads(clientId);

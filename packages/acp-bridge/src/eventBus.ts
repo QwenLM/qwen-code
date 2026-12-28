@@ -689,6 +689,14 @@ export class EventBus {
     return this.subs.size;
   }
 
+  isOnlySubscriber(clientId: string | undefined): boolean {
+    return (
+      clientId !== undefined &&
+      this.subs.size === 1 &&
+      this.subs.values().next().value?.clientId === clientId
+    );
+  }
+
   retentionSnapshot(): {
     ringCount: number;
     ringBytes: number;

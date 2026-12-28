@@ -70,12 +70,12 @@ A new helper module `packages/acp-bridge/src/idle-session-eviction.ts` encapsula
 Before throwing `SessionLimitExceededError`, the bridge searches live sessions in `byId` for an eviction candidate. A session is eligible **only if every condition below holds**:
 
 1. Not excluded (`excludeSessionId`, e.g., the source/parent session of `branchSession` or `createSideTaskSession`) and not already tried in the current admission pass.
-2. Passes `entryIsAutoCloseCandidate(entry, { allowChannelSubscribers: true })`, which verifies:
+2. Passes `entryIsAutoCloseCandidate` under the `worker-only` subscriber policy, which verifies:
    - Still registered in `byId` and not closing / already authorizing close (`!closing && !activeWorkCloseInFlight`);
    - `!entryHasLocalWork(entry)` (no `mcpAppCalls`, `pendingPromptCount === 0`, `pendingAgentNotificationCount === 0`, `sideRequestCount === 0`, `!backgroundTurn`);
    - Not pending restore;
    - Negotiated child active-work hold categories are complete;
-   - **Zero active SSE/event-stream subscribers (`entry.events.subscriberCount === 0`), except for `entry.sourceType === 'channel'` sessions** whose channel worker keeps an SSE event pump attached per cached route (matching `sessionReaper` so idle channel bursts cannot starve foreground sessions at `maxSessions`);
+   - **Zero active subscribers**, except for a `channel` session with exactly one stream matching the [worker's registered client ID](channel-session-idle-reclaim.md). A viewer, an anonymous stream, or any additional subscriber blocks capacity eviction.
    - No active-work retry backoff or `sessionPromptSettledCloseGraceMs` hold;
    - Child does not report any fresh held work (`!childReportsHeldWork(entry)`).
 3. Additional explicit local-state guards:

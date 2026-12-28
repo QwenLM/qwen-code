@@ -969,16 +969,12 @@ describe('sendBridgeError session writer errors', () => {
         error: vi.fn(),
       } as unknown as DaemonLogger;
 
-      sendBridgeError(
-        response,
-        entry.error,
-        {
-          route: 'GET /session/:id/transcript',
-          sessionId: 'session-1',
-          ...entry.ctx,
-        },
-        daemonLog,
-      );
+      const ctx = {
+        route: 'GET /session/:id/transcript',
+        sessionId: 'session-1',
+        ...entry.ctx,
+      };
+      sendBridgeError(response, entry.error, ctx, daemonLog);
 
       expect(status).toHaveBeenCalledWith(400);
       expect(json).toHaveBeenCalledWith({
@@ -987,51 +983,66 @@ describe('sendBridgeError session writer errors', () => {
         sessionId: 'session-1',
       });
       expect(daemonLog.warn).toHaveBeenCalledWith(entry.error.message, {
-        route: 'GET /session/:id/transcript',
-        sessionId: 'session-1',
+        ...ctx,
         errorType: entry.error.name,
         errorCode: entry.code,
-        ...entry.ctx,
       });
       expect(daemonLog.error).not.toHaveBeenCalled();
     }
   });
 
-  it('maps a serialized invalid turn anchor and cursor to 400 with warn logging', () => {
-    for (const [errorKind, message] of [
-      ['invalid_turn_anchor', 'Invalid transcript turn anchor'],
-      ['invalid_transcript_cursor', 'Invalid transcript cursor'],
-    ] as const) {
+  it.each([
+    ['invalid_turn_anchor', 'Invalid transcript turn anchor'],
+    ['invalid_transcript_cursor', 'Invalid transcript cursor'],
+  ])(
+    'keeps raw %s details out of warnings and traces',
+    (errorKind, safeMessage) => {
       const { response, status, json } = responseMock();
       const daemonLog = {
         warn: vi.fn(),
         error: vi.fn(),
       } as unknown as DaemonLogger;
-      const error = Object.assign(new Error(message), {
-        data: { errorKind },
-      });
-
-      sendBridgeError(
-        response,
-        error,
-        { route: 'GET /session/:id/transcript', anchorMode: 'cursor' },
-        daemonLog,
-      );
-
-      expect(status).toHaveBeenCalledWith(400);
-      expect(json).toHaveBeenCalledWith({
-        error: message,
-        code: errorKind,
-      });
-      expect(daemonLog.warn).toHaveBeenCalledWith(message, {
+      const recordException = vi.fn();
+      const getSpan = vi.spyOn(trace, 'getSpan').mockReturnValue({
+        recordException,
+        setAttributes: vi.fn(),
+        setStatus: vi.fn(),
+      } as unknown as Span);
+      const message = 'Transcript boundary not found: private-record-id';
+      const ctx = {
         route: 'GET /session/:id/transcript',
-        errorType: 'Error',
-        errorCode: errorKind,
-        anchorMode: 'cursor',
-      });
-      expect(daemonLog.error).not.toHaveBeenCalled();
-    }
-  });
+        anchorMode:
+          errorKind === 'invalid_turn_anchor' ? 'before_record_id' : 'cursor',
+      };
+      try {
+        for (const error of [
+          new RequestError(-32602, message, { errorKind }),
+          { message, data: { errorKind } },
+        ]) {
+          sendBridgeError(response, error, ctx, daemonLog);
+          expect(status).toHaveBeenCalledWith(400);
+          expect(json).toHaveBeenCalledWith({
+            error: message,
+            code: errorKind,
+          });
+          expect(daemonLog.warn).toHaveBeenLastCalledWith(safeMessage, {
+            ...ctx,
+            errorType: 'Error',
+            errorCode: errorKind,
+          });
+          expect(recordException).toHaveBeenLastCalledWith(
+            new Error(safeMessage),
+          );
+        }
+        expect(json).toHaveBeenCalledTimes(2);
+        expect(daemonLog.warn).toHaveBeenCalledTimes(2);
+        expect(recordException).toHaveBeenCalledTimes(2);
+        expect(daemonLog.error).not.toHaveBeenCalled();
+      } finally {
+        getSpan.mockRestore();
+      }
+    },
+  );
 
   it('maps an operation the session does not offer to 400', () => {
     const { response, status, json } = responseMock();

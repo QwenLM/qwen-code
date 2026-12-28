@@ -69,9 +69,15 @@ async function sendActiveWorkSnapshot(
   );
 }
 
+const workerRequest = {
+  workspaceCwd: WS_A,
+  sourceType: 'channel',
+  clientId: 'qwen-channel-worker:1234',
+} as const;
+
 function openSseCollector(
   bridge: AcpSessionBridge,
-  sessionId: string,
+  { sessionId, clientId }: { sessionId: string; clientId?: string },
 ): { events: BridgeEvent[]; close(): Promise<void> } {
   const abort = new AbortController();
   const events: BridgeEvent[] = [];
@@ -79,6 +85,7 @@ function openSseCollector(
     try {
       for await (const event of bridge.subscribeEvents(sessionId, {
         signal: abort.signal,
+        clientId,
       })) {
         events.push(event);
       }
@@ -136,22 +143,16 @@ describe('maxSessions LRU eviction for channel sessions', () => {
     });
 
     try {
-      const chOld = await bridge.spawnOrAttach({
-        workspaceCwd: WS_A,
-        sourceType: 'channel',
-      });
+      const chOld = await bridge.spawnOrAttach(workerRequest);
       await vi.advanceTimersByTimeAsync(5_000);
-      const chNew = await bridge.spawnOrAttach({
-        workspaceCwd: WS_A,
-        sourceType: 'channel',
-      });
+      const chNew = await bridge.spawnOrAttach(workerRequest);
       await sendActiveWorkSnapshot(handle, 1, [
         { sessionId: chOld.sessionId, holds: [] },
         { sessionId: chNew.sessionId, holds: [] },
       ]);
 
-      const subOld = openSseCollector(bridge, chOld.sessionId);
-      const subNew = openSseCollector(bridge, chNew.sessionId);
+      const subOld = openSseCollector(bridge, chOld);
+      const subNew = openSseCollector(bridge, chNew);
       await vi.waitFor(() =>
         expect(
           bridge
@@ -203,6 +204,69 @@ describe('maxSessions LRU eviction for channel sessions', () => {
     }
   });
 
+  it.each(['mixed', 'viewer only', 'anonymous'])(
+    'skips a channel with %s subscriptions in favor of a worker-only session',
+    async (subscriptions) => {
+      vi.useFakeTimers();
+      const handle = makeChannel({
+        extMethodImpl: (method) =>
+          method === SERVE_CONTROL_EXT_METHODS.sessionSource
+            ? { persisted: true }
+            : {},
+      });
+      const bridge = makeBridge({
+        channelFactory: async () => handle.channel,
+        maxSessions: 2,
+        sessionScope: 'thread',
+        sessionReapIntervalMs: 0,
+      });
+      try {
+        const older = await bridge.spawnOrAttach(workerRequest);
+        const { sessionId } = older;
+        const worker =
+          subscriptions === 'mixed'
+            ? openSseCollector(bridge, older)
+            : undefined;
+        const viewer = openSseCollector(
+          bridge,
+          subscriptions === 'anonymous'
+            ? { sessionId }
+            : await bridge.loadSession({ sessionId, workspaceCwd: WS_A }),
+        );
+
+        await vi.advanceTimersByTimeAsync(5_000);
+        const newer = await bridge.resumeSession({
+          ...workerRequest,
+          sessionId: 'resumed-channel',
+        });
+        const pump = openSseCollector(bridge, newer);
+        await vi.advanceTimersByTimeAsync(DEFAULT_IDLE_EVICTION_MIN_IDLE_MS);
+
+        await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        expect(bridge.getDaemonStatusSnapshot().sessions).toContainEqual(
+          expect.objectContaining({
+            sessionId,
+            subscriberCount: worker ? 2 : 1,
+          }),
+        );
+        expect(pump.events).toContainEqual(
+          expect.objectContaining({
+            type: 'session_closed',
+            data: {
+              sessionId: newer.sessionId,
+              reason: 'max_sessions_eviction',
+            },
+          }),
+        );
+        await viewer.close();
+        await worker?.close();
+        await pump.close();
+      } finally {
+        await bridge.shutdown();
+      }
+    },
+  );
+
   it('still protects subscribed non-channel sessions while evicting an idle subscribed channel sibling', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-28T06:00:00.000Z'));
@@ -231,17 +295,14 @@ describe('maxSessions LRU eviction for channel sessions', () => {
       // User session is older than the channel session, and both have active SSE subscribers.
       const userSess = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
       await vi.advanceTimersByTimeAsync(10_000);
-      const chSess = await bridge.spawnOrAttach({
-        workspaceCwd: WS_A,
-        sourceType: 'channel',
-      });
+      const chSess = await bridge.spawnOrAttach(workerRequest);
       await sendActiveWorkSnapshot(handle, 1, [
         { sessionId: userSess.sessionId, holds: [] },
         { sessionId: chSess.sessionId, holds: [] },
       ]);
 
-      const subUser = openSseCollector(bridge, userSess.sessionId);
-      const subCh = openSseCollector(bridge, chSess.sessionId);
+      const subUser = openSseCollector(bridge, userSess);
+      const subCh = openSseCollector(bridge, chSess);
       await vi.waitFor(() =>
         expect(
           bridge
@@ -256,7 +317,7 @@ describe('maxSessions LRU eviction for channel sessions', () => {
 
       // Even though userSess is older, it is non-channel with an active subscriber -> evict chSess.
       const s3 = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      const subS3 = openSseCollector(bridge, s3.sessionId);
+      const subS3 = openSseCollector(bridge, s3);
       await vi.waitFor(() =>
         expect(
           bridge
@@ -329,20 +390,11 @@ describe('maxSessions LRU eviction for channel sessions', () => {
     });
 
     try {
-      const chHeld = await bridge.spawnOrAttach({
-        workspaceCwd: WS_A,
-        sourceType: 'channel',
-      });
+      const chHeld = await bridge.spawnOrAttach(workerRequest);
       await vi.advanceTimersByTimeAsync(5_000);
-      const chBusy = await bridge.spawnOrAttach({
-        workspaceCwd: WS_A,
-        sourceType: 'channel',
-      });
+      const chBusy = await bridge.spawnOrAttach(workerRequest);
       await vi.advanceTimersByTimeAsync(5_000);
-      const chIdle = await bridge.spawnOrAttach({
-        workspaceCwd: WS_A,
-        sourceType: 'channel',
-      });
+      const chIdle = await bridge.spawnOrAttach(workerRequest);
       heldIds.add(chHeld.sessionId);
 
       await sendActiveWorkSnapshot(handle, 1, [
@@ -351,9 +403,9 @@ describe('maxSessions LRU eviction for channel sessions', () => {
         { sessionId: chIdle.sessionId, holds: [] },
       ]);
 
-      const subHeld = openSseCollector(bridge, chHeld.sessionId);
-      const subBusy = openSseCollector(bridge, chBusy.sessionId);
-      const subIdle = openSseCollector(bridge, chIdle.sessionId);
+      const subHeld = openSseCollector(bridge, chHeld);
+      const subBusy = openSseCollector(bridge, chBusy);
+      const subIdle = openSseCollector(bridge, chIdle);
       const inFlightPrompt = bridge.sendPrompt(chBusy.sessionId, {
         sessionId: chBusy.sessionId,
         prompt: [{ type: 'text', text: 'working' }],

@@ -70,12 +70,12 @@
 在抛出 `SessionLimitExceededError` 之前，bridge 在 `byId` 活跃会话中查找可驱逐候选。会话**必须同时满足以下全部条件**才具备资格：
 
 1. 不在排除集合中（`excludeSessionId`，例如 `branchSession` / `createSideTaskSession` 的源/父会话），且未在本轮准入中尝试过。
-2. 通过 `entryIsAutoCloseCandidate(entry, { allowChannelSubscribers: true })`，校验：
+2. 通过 `entryIsAutoCloseCandidate` 的 `worker-only` 订阅策略检查，校验：
    - 仍在 `byId` 中且未处于关闭或关闭确认中（`!closing && !activeWorkCloseInFlight`）；
    - `!entryHasLocalWork(entry)`（无 `mcpAppCalls`、`pendingPromptCount === 0`、`pendingAgentNotificationCount === 0`、`sideRequestCount === 0`、`!backgroundTurn`）；
    - 不在 pending restore 中；
    - 子进程协商的 active-work hold 类别完整；
-   - **零活跃 SSE/事件流订阅（`entry.events.subscriberCount === 0`），但 `entry.sourceType === 'channel'` 会话除外**——通道 worker 会为每条缓存路由长持一条 SSE 事件泵，与 `sessionReaper` 保持一致以防后台通道突发会话在 `maxSessions` 处饿死前台会话；
+   - **零活跃订阅**。唯一例外是 `channel` 会话仅有一条事件流，且与 [worker 注册的客户端 ID](channel-session-idle-reclaim.zh-CN.md) 匹配。前台、匿名或任何额外订阅都会阻止容量淘汰。
    - 不在 active-work 重试退避期或 `sessionPromptSettledCloseGraceMs` 宽限窗内；
    - 子进程未上报有效活跃 hold（`!childReportsHeldWork(entry)`）。
 3. 显式本地状态守卫：

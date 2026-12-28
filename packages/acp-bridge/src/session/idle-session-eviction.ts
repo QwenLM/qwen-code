@@ -590,7 +590,7 @@ export function createSessionIdleControls<
   readonly getUsedSlots: () => number;
   readonly isAutoCloseCandidate: (
     entry: T,
-    allowChannelSubscribers: boolean,
+    channelSubscribers: 'all' | 'worker-only',
   ) => boolean;
   readonly hasLocalBlocker: (
     entry: T,
@@ -615,7 +615,7 @@ export function createSessionIdleControls<
     isStopped: deps.isStopped,
     getEntries: deps.getEntries,
     isAutoCloseCandidate: (entry) =>
-      deps.isAutoCloseCandidate(entry, true) &&
+      deps.isAutoCloseCandidate(entry, 'all') &&
       !deps.hasLocalBlocker(entry, true),
     onReap: (entry) => void deps.closeForReason(entry, 'idle_timeout'),
     writeLog: deps.writeLog,
@@ -637,11 +637,9 @@ export function createSessionIdleControls<
           beforeFirstClose,
         ),
       getCandidates: () => deps.getEntries().values(),
-      // Allow evicting idle channel sessions pinned only by their worker SSE
-      // pump so background channel bursts cannot starve foreground sessions at
-      // maxSessions; non-channel sessions still require subscriberCount === 0.
       isEligible: (entry) =>
-        deps.isAutoCloseCandidate(entry, true) && !deps.hasLocalBlocker(entry),
+        deps.isAutoCloseCandidate(entry, 'worker-only') &&
+        !deps.hasLocalBlocker(entry),
       evictCandidate: async (entry) => (
         await deps.closeForReason(entry, 'max_sessions_eviction'),
         deps.getEntries().get(entry.sessionId) !== entry

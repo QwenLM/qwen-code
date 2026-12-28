@@ -1447,34 +1447,27 @@ export function sendBridgeError(
         });
         return;
       }
-      if (kind === 'invalid_transcript_cursor') {
+      if (
+        kind === 'invalid_transcript_cursor' ||
+        kind === 'invalid_turn_anchor'
+      ) {
+        // ACP messages can quote the supplied record id. Keep it on the wire only.
         recordExpectedBridgeError(
-          err instanceof Error ? err : new Error(errorMessage(err)),
-          { ...ctx, errorCode: 'invalid_transcript_cursor' },
+          new Error(
+            kind === 'invalid_transcript_cursor'
+              ? 'Invalid transcript cursor'
+              : 'Invalid transcript turn anchor',
+          ),
+          { ...ctx, errorCode: kind },
           daemonLog,
         );
-        res.status(400).json({
-          error: errorMessage(err),
-          code: 'invalid_transcript_cursor',
-        });
+        res.status(400).json({ error: errorMessage(err), code: kind });
         return;
       }
       if (kind === 'invalid_transcript_limit') {
         res.status(400).json({
           error: errorMessage(err),
           code: 'invalid_transcript_limit',
-        });
-        return;
-      }
-      if (kind === 'invalid_turn_anchor') {
-        recordExpectedBridgeError(
-          err instanceof Error ? err : new Error(errorMessage(err)),
-          { ...ctx, errorCode: 'invalid_turn_anchor' },
-          daemonLog,
-        );
-        res.status(400).json({
-          error: errorMessage(err),
-          code: 'invalid_turn_anchor',
         });
         return;
       }
