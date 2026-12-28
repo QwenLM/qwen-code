@@ -120,6 +120,7 @@ describe('Config.updateSessionRegistryName', () => {
 
     config.trackSessionRegistration(registration.promise);
     config.updateSessionRegistryName('coder-agent-rs');
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(patchSpy).not.toHaveBeenCalled();
 
     registration.resolve({
@@ -517,21 +518,55 @@ describe('session registry name lifecycle', () => {
     },
   );
 
-  it('restarts a pending manual title lookup for the restored session', async () => {
-    const pending = deferred<string>();
-    const config = await registeredConfig(pending.promise);
-    const original = config.getSessionId();
-    const patch = spyPatch().mockResolvedValue(true);
-    vi.spyOn(titles, 'manualSessionDisplayName')
-      .mockResolvedValueOnce(undefined)
-      .mockResolvedValueOnce('current');
-    config.startNewSession('550e8400-e29b-41d4-a716-446655440013');
-    config.startNewSession(original, undefined, { rollback: true });
-    pending.resolve('stale');
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    await config.whenSessionRegistered();
-    expect(patch.mock.calls.at(-1)?.[0]).toEqual({ name: 'current' });
-  });
+  it.each(['previous', 'superseded'])(
+    'restores only the immediate predecessor after two forward switches (rollback to %s)',
+    async (destination) => {
+      const config = await registeredConfig();
+      const first = config.getSessionId();
+      const second = '550e8400-e29b-41d4-a716-446655440021';
+      const patch = spyPatch().mockResolvedValue(true);
+      vi.spyOn(titles, 'manualSessionDisplayName').mockResolvedValue(undefined);
+      config.updateSessionRegistryName('alpha', 'auto');
+      config.startNewSession(second);
+      config.updateSessionRegistryName('beta', 'auto');
+      config.startNewSession('550e8400-e29b-41d4-a716-446655440022');
+
+      const target = destination === 'previous' ? second : first;
+      config.startNewSession(target, undefined, { rollback: true });
+      await config.whenSessionRegistered();
+      expect(patch.mock.calls.at(-1)?.[0]).toEqual({
+        sessionId: target,
+        cwd: config.getTargetDir(),
+        ...(target === second ? { name: 'beta' } : {}),
+      });
+    },
+  );
+
+  it.each(['registration', 'switch'])(
+    'restarts a pending manual title lookup on rollback after %s',
+    async (origin) => {
+      const pending = deferred<string>();
+      const config = await registeredConfig(
+        origin === 'registration' ? pending.promise : undefined,
+      );
+      const patch = spyPatch().mockResolvedValue(true);
+      const lookup = vi.spyOn(titles, 'manualSessionDisplayName');
+      if (origin === 'switch') {
+        // A derived handle exists while the sidecar lookup is pending.
+        config.updateSessionRegistryName('alpha', 'auto');
+        lookup.mockReturnValueOnce(pending.promise);
+        config.startNewSession('550e8400-e29b-41d4-a716-446655440023');
+      }
+      const original = config.getSessionId();
+      lookup.mockResolvedValueOnce(undefined).mockResolvedValueOnce('current');
+      config.startNewSession('550e8400-e29b-41d4-a716-446655440013');
+      config.startNewSession(original, undefined, { rollback: true });
+      pending.resolve('stale');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await config.whenSessionRegistered();
+      expect(patch.mock.calls.at(-1)?.[0]).toEqual({ name: 'current' });
+    },
+  );
 
   it('ignores a stale manual title across repeated /cd after /rename --auto', async () => {
     const config = await registeredConfig();
