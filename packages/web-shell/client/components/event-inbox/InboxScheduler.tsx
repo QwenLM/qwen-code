@@ -19,6 +19,7 @@ import type {
   DaemonInboxAgentPolicy,
   DaemonInboxAgentSettings,
   DaemonInboxAgentSettingsView,
+  DaemonInboxAgentState,
   DaemonInboxAgentStatus,
   DaemonInboxCase,
   DaemonInboxCasePage,
@@ -260,6 +261,7 @@ export function InboxViews({
 
 export function InboxScheduler({
   client,
+  models,
   open,
   onOpen,
   onEvents,
@@ -294,6 +296,7 @@ export function InboxScheduler({
   onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
   onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
   client: DaemonClient;
+  models?: DaemonInboxAgentState['models'];
   open: boolean;
   onOpen: (open: boolean) => void;
   onEvents: () => void;
@@ -309,6 +312,7 @@ export function InboxScheduler({
   const daemonOrigin = daemonTarget?.activeOrigin ?? daemonWorkspace?.baseUrl;
   const preferenceState = usePreferenceStoreState(open, daemonOrigin);
   const [view, setView] = useState<DaemonInboxAgentSettingsView>();
+  const configuredMode = view?.unavailableModels?.mode ?? view?.settings.mode;
   const [status, setStatus] = useState<DaemonInboxAgentStatus>();
   const [page, setPage] = useState<DaemonInboxCasePage>();
   const [bucket, setBucket] = useState<Bucket>(start);
@@ -605,7 +609,9 @@ export function InboxScheduler({
       preferenceTrackingEnabledRef.current =
         isPreferenceTrackingEnabled(snapshot);
       setView(snapshot);
-      if (discover && snapshot.settings.mode === 'off') {
+      const savedMode =
+        snapshot.unavailableModels?.mode ?? snapshot.settings.mode;
+      if (discover && savedMode === 'off') {
         await probeLearning(signal);
         return;
       }
@@ -617,7 +623,8 @@ export function InboxScheduler({
         probeLearning(signal),
       ]);
       if (signal.aborted) return;
-      if (discover && stats.mode !== 'off') onOpen(true);
+      if (discover && (stats.mode !== 'off' || snapshot.unavailableModels))
+        onOpen(true);
       setStatus(stats);
       if (cases) setPage(cases);
       if (selected && selection !== null) {
@@ -1217,8 +1224,11 @@ export function InboxScheduler({
           <div className={`${row} shrink-0 text-xs text-muted-foreground`}>
             {(view || status) && (
               <span data-testid="inbox-scheduler-status">
+                {view?.unavailableModels && configuredMode !== 'off' && (
+                  <>{label('modelUnavailable')} · </>
+                )}
                 {t(
-                  `eventInbox.schedulerSettings.${view?.settings.mode ?? status?.mode}`,
+                  `eventInbox.schedulerSettings.${configuredMode ?? status?.mode}`,
                 )}
                 {status && (
                   <>
@@ -1230,12 +1240,18 @@ export function InboxScheduler({
                 )}
               </span>
             )}
-            {view && view.settings.mode !== 'off' && (
+            {view && configuredMode !== 'off' && (
               <Button
                 size="sm"
                 variant="outline"
                 disabled={busy || tab === 'settings'}
-                onClick={() => save({ ...view.settings, mode: 'off' })}
+                onClick={() =>
+                  save({
+                    ...view.settings,
+                    ...view.unavailableModels,
+                    mode: 'off',
+                  })
+                }
               >
                 {label('pause')}
               </Button>
@@ -1273,9 +1289,11 @@ export function InboxScheduler({
             <div
               ref={settingsPanel}
               className="min-h-0 flex-1 space-y-2 overflow-y-auto"
+              data-testid="inbox-scheduler-settings-panel"
             >
               <InboxSchedulerSettings
                 view={view}
+                models={models}
                 busy={busy}
                 draftPolicy={pendingDraftPolicy}
                 refs={refs}

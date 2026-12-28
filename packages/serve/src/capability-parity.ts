@@ -475,6 +475,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:WORKSPACE_GITHUB_PR_FILES',
   },
+  workspace_github_pr_discussion_summary: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR discussion summary route',
+  ),
   workspace_github_pr_resolve: {
     standing: 'managed',
     evidence: 'surface:WORKSPACE_GITHUB_PR_RESOLVE',
@@ -850,6 +853,7 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   // Loopback operator registration and instruction maintenance have no client
   // capability.
   'EXTERNAL_STORAGE_REGISTER',
+  'EXTERNAL_STORAGE_UPDATE_CAPABILITIES',
   'EXTERNAL_WORKSPACE_MATERIALIZE',
   'DEFAULT_USER_INSTRUCTIONS_GET',
   'DEFAULT_USER_INSTRUCTIONS_SET',
@@ -1007,6 +1011,7 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'USER_MESSAGE_GET',
   'WORKSPACE_GITHUB_CREDENTIALS_SET',
   'WORKSPACE_GITHUB_CREDENTIALS_STATUS',
+  'WORKSPACE_GIT_READ',
   'WORKSPACE_INSTRUCTIONS_GET',
   'WORKSPACE_INSTRUCTIONS_SET',
 ];

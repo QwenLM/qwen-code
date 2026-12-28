@@ -575,7 +575,7 @@ describe('DaemonStatusDialog managed-local Step 1 integration', () => {
       dialog!.querySelector('[data-testid="enrollment-command-value"]')
         ?.textContent,
     ).toBe(
-      'qwen worker connect --server http://127.0.0.1:8780 --token proxy-token-123 --root /srv/ops --start',
+      "printf '%s' 'proxy-token-123' | qwen worker connect --server http://127.0.0.1:8780 --root /srv/ops --token-stdin --start",
     );
   });
 

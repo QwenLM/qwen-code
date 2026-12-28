@@ -20,6 +20,7 @@ import {
   type InboxAgentEventKind,
   type InboxAgentMode,
   type InboxAgentPrSignal,
+  type InboxAgentSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { readUserInboxAgentSettings } from '@qwen-code/settings/config/serve-inbox-agent-store.js';
 import type { z } from 'zod';
@@ -51,6 +52,7 @@ import {
   createInboxExperienceStore,
   type InboxExperienceEntry,
 } from './experience-store.js';
+import { createInboxKnowledgePreferenceStore } from './knowledge-preference-store.js';
 import { createInboxManageAgent } from './manage-agent.js';
 import {
   createInboxPolicyProposalService,
@@ -83,12 +85,16 @@ export interface DaemonInboxLearningDeps {
   inbox: { current(): readonly InboxEvent[] };
   gate: RequestHandler;
   models: () => InboxModelRoute[];
+  readEffectiveSettings?: () => InboxAgentSettings;
   resolveDefaultModelId: () => string | undefined;
   onSettingsUpdated?: () => void;
   now?: () => number;
 }
 
 export interface DaemonInboxLearningHandle {
+  readPreferences?: ReturnType<
+    typeof createInboxKnowledgePreferenceStore
+  >['listForWorkspace'];
   readActiveExperience(workspaceId: string): InboxExperienceEntry[];
   recordDecision(
     beforeCase: InboxCase,
@@ -144,8 +150,11 @@ function inferEventKind(
   return signals?.length ? 'pr_attention' : 'turn_completed';
 }
 
-function effectiveMode(workspaceId: string, policyIds: readonly string[]) {
-  const cfg = readUserInboxAgentSettings();
+function effectiveMode(
+  cfg: InboxAgentSettings,
+  workspaceId: string,
+  policyIds: readonly string[],
+) {
   const level = cfg.policies
     .filter(
       (p) =>
@@ -158,6 +167,22 @@ function effectiveMode(workspaceId: string, policyIds: readonly string[]) {
       INBOX_AGENT_MODES.indexOf(cfg.mode),
     );
   return INBOX_AGENT_MODES[level];
+}
+
+function capturedProposedMode(
+  cfg: InboxAgentSettings,
+  workspaceId: string,
+  policyIds: readonly string[],
+  proposedMode?: InboxAgentMode,
+): InboxAgentMode {
+  const effective = effectiveMode(cfg, workspaceId, policyIds);
+  const mode = proposedMode ?? effective;
+  return INBOX_AGENT_MODES[
+    Math.min(
+      INBOX_AGENT_MODES.indexOf(mode),
+      INBOX_AGENT_MODES.indexOf(effective),
+    )
+  ];
 }
 
 const isAgentPrivate = (
@@ -270,6 +295,10 @@ export function createDaemonInboxLearning(
     );
   };
 
+  const knowledgeStore = createInboxKnowledgePreferenceStore({
+    file: `${auditFilePath}.knowledge.json`,
+    canAccess: (id) => readLearning().enabled && isAuthorized(id),
+  });
   let episodeStore: ReturnType<typeof createInboxEpisodeStore>;
   let experienceStore: ReturnType<typeof createInboxExperienceStore>;
   let proposalService: ReturnType<typeof createInboxPolicyProposalService>;
@@ -349,6 +378,7 @@ export function createDaemonInboxLearning(
       rollback: withReconcile(proposalService.rollback),
     };
     const manageAgent = createInboxManageAgent({
+      knowledgeStore,
       isWorkspaceVisible: isAuthorized,
       settingsService: settingsForMutations,
       caseStore: deps.caseStore,
@@ -374,7 +404,8 @@ export function createDaemonInboxLearning(
       now,
       snapshot: () => {
         // Replay needs no model and can still compare the remaining trusted workspaces.
-        const baselineSettings = readUserInboxAgentSettings();
+        const baselineSettings =
+          deps.readEffectiveSettings?.() ?? readUserInboxAgentSettings();
         const authorized = new Map<string, boolean>();
         const workspaceIds: string[] = [];
         for (const id of new Set(baselineSettings.workspaceIds)) {
@@ -405,7 +436,7 @@ export function createDaemonInboxLearning(
     registerInboxAgentManageRoutes(app, {
       ...gates,
       service: {
-        manage: manageAgent.manage,
+        ...manageAgent,
         apply: withReconcile(manageAgent.apply),
       },
     });
@@ -460,6 +491,7 @@ export function createDaemonInboxLearning(
     );
 
   return {
+    readPreferences: knowledgeStore.listForWorkspace,
     readActiveExperience: (workspaceId) =>
       safe(
         () =>
@@ -503,9 +535,12 @@ export function createDaemonInboxLearning(
           proposedPlaybook: inboxAgentPlaybookSchema.safeParse(
             beforeCase.decision?.playbookId,
           ).data,
-          proposedMode:
-            journal?.proposedMode ??
-            effectiveMode(beforeCase.workspaceId, beforeCase.policyIds),
+          proposedMode: capturedProposedMode(
+            deps.readEffectiveSettings?.() ?? readUserInboxAgentSettings(),
+            beforeCase.workspaceId,
+            beforeCase.policyIds,
+            journal?.proposedMode,
+          ),
           policyIds: beforeCase.policyIds,
           choice: choiceBody.choice,
           selectedTargetKind: resolveTargetKind(
@@ -583,8 +618,12 @@ export function createDaemonInboxLearning(
           proposedPlaybook: inboxAgentPlaybookSchema.safeParse(
             event.proposedPlaybook,
           ).data,
-          proposedMode:
-            event.proposedMode ?? effectiveMode(c.workspaceId, policyIds),
+          proposedMode: capturedProposedMode(
+            deps.readEffectiveSettings?.() ?? readUserInboxAgentSettings(),
+            c.workspaceId,
+            policyIds,
+            event.proposedMode,
+          ),
           policyIds,
           outcome: event.outcome,
           hasHumanDecision: journal?.feedback.some(
