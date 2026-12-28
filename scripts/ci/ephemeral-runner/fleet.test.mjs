@@ -568,7 +568,7 @@ for (const [shape, buildError] of [
       ),
   ],
 ])
-  test(`quota-paused cleanup keeps the manager and logs at info level (${shape})`, async (t) => {
+  test(`quota-paused cleanup logs at info level and replaces the retired manager (${shape})`, async (t) => {
     let attempts = 0;
     const logs = t.mock.method(console, 'log', () => {});
     const errors = t.mock.method(console, 'error', () => {});
@@ -584,7 +584,7 @@ for (const [shape, buildError] of [
         String(call.arguments[0]).includes('cleanup paused by GitHub quota'),
       ),
     );
-    assert.equal(f.stats.managerCreations, 1);
+    assert.equal(f.stats.managerCreations, 2);
     assert.deepEqual(f.events, []);
   });
 

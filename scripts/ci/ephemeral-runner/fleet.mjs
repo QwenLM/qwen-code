@@ -75,8 +75,8 @@ export async function runFleet(
           'fleet: cleanup failed; remaining in drain',
           error.message,
         );
-        manager = newManager();
       }
+      manager = newManager();
     }
     completion = undefined;
   }
