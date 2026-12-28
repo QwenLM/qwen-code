@@ -2285,4 +2285,52 @@ describe('daemon log redaction escape boundaries', () => {
       expect(out).not.toContain('SECRETTAIL');
     }
   });
+
+  it('redacts round-85 extended separator spellings', () => {
+    const redacted = redactDaemonLogText(
+      [
+        String.raw`password\U0000003d pyEqSecret status=200`,
+        String.raw`password\U0000003a pyColonSecret status=200`,
+        String.raw`password\N{U+003D} perlEqSecret status=200`,
+        String.raw`password\N{U+003A} perlColonSecret status=200`,
+        String.raw`password\x{000003d} sevenHexEqSecret status=200`,
+        String.raw`password\x{000003a} sevenHexColonSecret status=200`,
+        String.raw`password%3d urlEqSecret status=200`,
+        String.raw`password%3a urlColonSecret status=200`,
+        String.raw`password\cK=ctrlGapSecret status=200`,
+        String.raw`authorization\U0000003a Bearer pyHeaderSecret status=401`,
+        String.raw`cookie%3a a=1; b=urlCookieSecret`,
+        String.raw`set-cookie\N{U+003A} sid=x; cf_clearance=perlCookieSecret; Path=/`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'pyEqSecret',
+      'pyColonSecret',
+      'perlEqSecret',
+      'perlColonSecret',
+      'sevenHexEqSecret',
+      'sevenHexColonSecret',
+      'urlEqSecret',
+      'urlColonSecret',
+      'ctrlGapSecret',
+      'pyHeaderSecret',
+      'urlCookieSecret',
+      'perlCookieSecret',
+    ]) {
+      expect(redacted).not.toContain(secret);
+    }
+    expect(redacted).toContain(
+      String.raw`password\U0000003d [REDACTED] status=200`,
+    );
+    expect(redacted).toContain(
+      String.raw`password\N{U+003D} [REDACTED] status=200`,
+    );
+    expect(redacted).toContain(
+      String.raw`password\x{000003d} [REDACTED] status=200`,
+    );
+    expect(redacted).toContain('password%3d [REDACTED] status=200');
+    expect(redacted).toContain(String.raw`password\cK=[REDACTED] status=200`);
+    expect(redacted).toContain('cookie%3a [REDACTED]');
+    expect(redacted).toContain(String.raw`set-cookie\N{U+003A} [REDACTED]`);
+  });
 });

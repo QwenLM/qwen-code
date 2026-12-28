@@ -771,6 +771,16 @@ describe('daemon log route redaction matrix', () => {
       'password=[REDACTED]\u000brouteMarkerVtTailSecret',
       String.raw`cookie\x{3a} a=1; b=routeCookieBraceHexSecret`,
       String.raw`set-cookie\x{3a} sid=x; cf_clearance=routeSetCookieBraceHexSecret; Path=/`,
+      String.raw`password\U0000003d routeResiduePyEqSecret status=200`,
+      String.raw`password\U0000003a routeResiduePyColonSecret status=200`,
+      String.raw`password\N{U+003D} routeResiduePerlEqSecret status=200`,
+      String.raw`password\N{U+003A} routeResiduePerlColonSecret status=200`,
+      String.raw`password\x{000003d} routeResidueSevenHexSecret status=200`,
+      String.raw`password%3d routeResidueUrlEqSecret status=200`,
+      String.raw`password%3a routeResidueUrlColonSecret status=200`,
+      String.raw`password\cK=routeResidueCtrlGapSecret status=200`,
+      String.raw`cookie%3a a=1; b=routeResidueUrlCookieSecret`,
+      String.raw`set-cookie\N{U+003A} sid=x; cf_clearance=routeResiduePerlCookieSecret; Path=/`,
     ];
     await fs.writeFile(
       logPath,
@@ -859,6 +869,16 @@ describe('daemon log route redaction matrix', () => {
       'routeMarkerVtTailSecret',
       'routeCookieBraceHexSecret',
       'routeSetCookieBraceHexSecret',
+      'routeResiduePyEqSecret',
+      'routeResiduePyColonSecret',
+      'routeResiduePerlEqSecret',
+      'routeResiduePerlColonSecret',
+      'routeResidueSevenHexSecret',
+      'routeResidueUrlEqSecret',
+      'routeResidueUrlColonSecret',
+      'routeResidueCtrlGapSecret',
+      'routeResidueUrlCookieSecret',
+      'routeResiduePerlCookieSecret',
       'dop_v1_' + '0123456789abcdef'.repeat(4),
     ]) {
       expect(combined).not.toContain(secret);
