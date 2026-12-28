@@ -1087,11 +1087,11 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                             // The external worker holds no control-plane credential:
                             // the Broker opens its own capture channel and becomes
                             // the producer, so no grant is installed there.
-                            CompletionStage<?> installed = externalShell == null
+                            CompletionStage<?> installed = bindingRegistry.handoffDeployment(() -> externalShell == null
                                     ? safeStage(() -> transport.installPublication(
                                             context.lease(), context.session(), grant))
                                     : safeStage(() -> externalShell.begin(context.lease(),
-                                            context.binding(), record, grant));
+                                            context.binding(), record, grant)));
                             return mapFailure(installed,
                                     "runtime_publication_install_failed", "Publication installation failed")
                                     .thenApply(channel -> {

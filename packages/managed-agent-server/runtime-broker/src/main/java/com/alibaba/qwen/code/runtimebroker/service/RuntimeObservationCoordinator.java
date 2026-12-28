@@ -268,23 +268,28 @@ final class RuntimeObservationCoordinator {
             } finally {
                 context.unlock();
             }
-            return safeStage(() -> {
-                bindingRegistry.requireUsableLease(context);
-                return transport.installPublisher(
-                        context.lease(), context.session(), descriptor, writerGeneration);
-            }).thenApply(workerResponse -> {
-                kick();
-                Map<String, Object> response = new LinkedHashMap<>();
-                response.put("installed", true);
-                response.put("bindingGeneration", Long.toString(context.binding().getGeneration()));
-                if (workerResponse != null && workerResponse.get("observation") != null) {
-                    response.put("observation", workerResponse.get("observation"));
-                }
-                if (workerResponse != null && workerResponse.get("observedRuns") != null) {
-                    response.put("observedRuns", workerResponse.get("observedRuns"));
-                }
-                return response;
-            }).whenComplete((ignored, error) -> context.endControl());
+            try {
+                return bindingRegistry.handoffDeployment(() -> safeStage(() -> {
+                    bindingRegistry.requireUsableLease(context);
+                    return transport.installPublisher(
+                            context.lease(), context.session(), descriptor, writerGeneration);
+                })).thenApply(workerResponse -> {
+                    kick();
+                    Map<String, Object> response = new LinkedHashMap<>();
+                    response.put("installed", true);
+                    response.put("bindingGeneration", Long.toString(context.binding().getGeneration()));
+                    if (workerResponse != null && workerResponse.get("observation") != null) {
+                        response.put("observation", workerResponse.get("observation"));
+                    }
+                    if (workerResponse != null && workerResponse.get("observedRuns") != null) {
+                        response.put("observedRuns", workerResponse.get("observedRuns"));
+                    }
+                    return response;
+                }).whenComplete((ignored, error) -> context.endControl());
+            } catch (RuntimeException failure) {
+                context.endControl();
+                throw failure;
+            }
         });
     }
 

@@ -517,6 +517,27 @@ class DeploymentEvidenceTest {
     }
 
     @Test
+    void withdrawnEvidenceDeniesPublisherCredentialInstall() {
+        when(transport.acquire(any(), any())).thenReturn(completedFuture(null));
+        when(transport.release(any(), any())).thenReturn(completedFuture(true));
+        when(transport.installPublisher(any(), any(), any(), any())).thenReturn(completedFuture(Map.of()));
+        var startup = new Provider("external-workspace");
+        try (var broker = service(startup, managedScope)) {
+            startup.evidence = broker.requireDeploymentEvidence(TARGET);
+            startup.evidence.replace(1, VALID);
+            broker.warm("harness").toCompletableFuture().join();
+            broker.acquire("harness", "session", "bootstrap").toCompletableFuture().join();
+            var publisher = Map.<String, Object>of("url", "http://127.0.0.1:4000/events", "token", "token");
+            broker.installPublisher("harness", "session", publisher, null).toCompletableFuture().join();
+            verify(transport, times(1)).installPublisher(any(), any(), any(), any());
+            startup.evidence.replace(2, null);
+            denied(broker.installPublisher("harness", "session", publisher, null));
+            verify(transport, times(1)).installPublisher(any(), any(), any(), any());
+            assertTrue(broker.release("harness", "session").toCompletableFuture().join());
+        }
+    }
+
+    @Test
     void extensionControlRechecksEvidenceButKeepsRecoveryExemption() {
         when(transport.extensionControl(any(), any(), any()))
                 .thenReturn(completedFuture(Map.of("state", "active")));

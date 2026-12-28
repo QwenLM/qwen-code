@@ -26,6 +26,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.mapFailure;
@@ -64,6 +65,11 @@ final class RuntimeBindingRegistry {
         if (selected != null) {
             selected.requireCurrent();
         }
+    }
+
+    <T> T handoffDeployment(Supplier<T> send) {
+        DeploymentEvidence selected = evidence;
+        return selected == null ? send.get() : selected.handoff(send);
     }
 
     void handleFailedConfirm(BindingContext context, boolean invalidate, Throwable cause) {
