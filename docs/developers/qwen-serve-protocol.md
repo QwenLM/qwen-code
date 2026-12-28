@@ -1084,7 +1084,15 @@ Process-global, primary listener only, regular daemon (not hosted harness). Uses
 
 `200 { events: InboxEvent[] }` returns at most 1000 current events, newest observation first, with `Cache-Control: no-store`. Each event has opaque string `id` and `version`, string `kind` and bounded redacted `summary`, Unix millisecond `occurredAt`, and, for session events, `workspaceId` and `sessionId`. Kinds: `permission_requested`, `question_asked`, `turn_errored`, `sub_session_failed`, `turn_completed`, `sub_session_completed`, `pr_attention`, `pr_ready_to_merge`, `pr_merged_cleanup`, `daemon_issue`.
 
+The list and Inbox Agent analysis may also return `eventNumber`, a positive safe integer for one `(id, version)` pair. The daemon publishes it after saving the snapshot. A retry can add the number to an unchanged event without resetting the conversation. Replacements receive new numbers. Use the number for display and lookup only.
+
 Only active trusted public workspaces are visible. This sampled snapshot can miss short turns and retain last-known signals for unloaded sessions or unavailable sources. PR observations follow existing refreshes. At capacity a new identity is omitted until a slot opens or the oldest event reaches 24 hours. Storage is best effort; absence is not proof of resolution. Revalidate before acting.
+
+### `GET /daemon/inbox/events/:eventNumber`
+
+Use `GET /daemon/inbox/events/123` or `DaemonClient.getInboxEvent(123)` to look up E123. The response is `200 { event: InboxEvent }` with the requested number and `Cache-Control: no-store`. This read-only route uses the list's primary credential and current workspace visibility rules. The daemon shares one sequence across workspaces and retains the last 1000 events removed from the active list. Numbers survive restarts with the same runtime directory, primary working directory, port and intact snapshot.
+
+Supply decimal digits without leading zeros. Invalid numbers return `400 invalid_event_number`. Hidden, evicted and unknown events all return `404 inbox_event_not_found`.
 
 ### `GET /daemon/cleanup` and `POST /daemon/cleanup`
 

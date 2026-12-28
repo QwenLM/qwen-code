@@ -76,4 +76,14 @@ describe('TurnToolCallCap', () => {
     expect(counter.check(call('c'))).toBe(false);
     expect(counter.getStop()).toBeUndefined();
   });
+
+  it('preserves the restored count across a failed attempt', () => {
+    const counter = cap(3);
+    counter.reset('restored', 2);
+    expect(counter.check(call('first-attempt'))).toBe(false);
+    counter.check(retry);
+    expect(counter.check(call('replayed'))).toBe(false);
+    expect(counter.check(call('over-cap'))).toBe(true);
+    expect(counter.getStop()).toMatchObject({ toolCallCount: 4 });
+  });
 });

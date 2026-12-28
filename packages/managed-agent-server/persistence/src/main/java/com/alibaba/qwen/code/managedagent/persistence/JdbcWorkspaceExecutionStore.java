@@ -20,6 +20,7 @@ import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcExternalWorkspaceOwnership;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcTerminatedExternalRelease;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -712,8 +713,16 @@ public class JdbcWorkspaceExecutionStore
 
     public void releaseLost(RuntimeBindingRecord saved) {
         if (RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(saved.getRequest().getProvisionerKind())) {
-            // LOST cannot bypass the persisted native receipt and DRAINING lifecycle gate.
-            throw unavailable();
+            // LOST bypasses the native receipt and DRAINING gate only when the provider confirmed the Worker is gone.
+            if (!saved.isWorkerTerminated() || saved.getOperationOwner() == null) {
+                throw unavailable();
+            }
+            WorkspaceStorageKindGuard.requireFreshTransaction();
+            transaction.executeWithoutResult(status -> jdbc.execute((ConnectionCallback<Void>) connection -> {
+                JdbcTerminatedExternalRelease.release(connection, saved);
+                return null;
+            }));
+            return;
         }
         if (!saved.getRequest().isManagedContext() || saved.getState() != RuntimeBindingRecord.State.LOST
                 || !saved.hasStoppedWriters() || saved.getOperationOwner() == null) {

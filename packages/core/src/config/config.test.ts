@@ -258,6 +258,7 @@ vi.mock('../tools/tool-registry', () => {
   ToolRegistryMock.prototype.registerFactory = vi.fn();
   ToolRegistryMock.prototype.unregisterTool = vi.fn();
   ToolRegistryMock.prototype.registerPermissionDeferredFactory = vi.fn();
+  ToolRegistryMock.prototype.isPermissionDeferred = vi.fn(() => false);
   ToolRegistryMock.prototype.ensureTool = vi.fn();
   ToolRegistryMock.prototype.warmAll = vi.fn();
   ToolRegistryMock.prototype.discoverAllTools = vi.fn();
@@ -12714,17 +12715,15 @@ describe('Server Config (config.ts)', () => {
   });
 
   describe('getMaxToolCallsPerTurn', () => {
-    it('has no cap when unset', () => {
-      expect(makeConfig().getMaxToolCallsPerTurn()).toBe(
-        Number.POSITIVE_INFINITY,
-      );
+    it('defaults to 1000 when unset', () => {
+      expect(makeConfig().getMaxToolCallsPerTurn()).toBe(1000);
     });
 
-    it('has no cap when a settings file sets it to null', () => {
+    it('defaults to 1000 when a settings file sets it to null', () => {
       const config = makeConfig({
         maxToolCallsPerTurn: null as unknown as number,
       });
-      expect(config.getMaxToolCallsPerTurn()).toBe(Number.POSITIVE_INFINITY);
+      expect(config.getMaxToolCallsPerTurn()).toBe(1000);
     });
 
     it('should use a custom maxToolCallsPerTurn if provided', () => {
