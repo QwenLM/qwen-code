@@ -460,6 +460,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public RecoveryStatus confirmRecovery(String tenantId, String sessionId, String promptId) {
+        return call(() -> delegate.confirmRecovery(tenantId, sessionId, promptId));
+    }
+
+    @Override
     public RecoveryStatus inspectUnattachedRecovery(SessionRecord session, String promptId) {
         return call(() -> delegate.inspectUnattachedRecovery(session, promptId));
     }
