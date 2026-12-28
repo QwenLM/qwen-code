@@ -86,6 +86,7 @@ import { RemoteAccessSettingsCard } from '../RemoteAccessSettingsCard';
 import { RemoteComputeNodesCard } from '../managed/compute-nodes/RemoteComputeNodesCard';
 import { usePersonalWorkerCatalog } from '../managed/compute-nodes/PersonalWorkerCatalogProvider';
 import { ManagedLocalOpsCard } from '../managed/ManagedLocalOpsCard';
+import { DaemonAuditPanel } from './DaemonAuditPanel';
 import {
   combineDaemonStatusWithManagedOps,
   deriveManagedLocalOpsIssues,
@@ -2957,6 +2958,8 @@ function DaemonStatusDialogInner({
               </ErrorBoundary>
             </>
           )}
+
+          <DaemonAuditPanel key={`${workspace.baseUrl}:${daemon.pid}`} />
 
           <StaticConfigCollapsibleSection
             security={security}
