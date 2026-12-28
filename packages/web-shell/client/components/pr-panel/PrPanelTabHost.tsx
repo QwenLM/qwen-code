@@ -110,61 +110,58 @@ export function PrPanelTabHost({ tab }: { tab: PrPanelTabData }) {
   );
 
   const createComment = useCallback(
-    (body: string) =>
+    (body: string, repo: string) =>
       createWorkspaceGitHubPrComment(
         client,
         tab.workspaceCwd,
         tab.prNumber,
         { body },
-        {
-          ...(tab.repo ? { repo: tab.repo } : {}),
-        },
+        { repo },
       ),
-    [client, tab.prNumber, tab.repo, tab.workspaceCwd],
+    [client, tab.prNumber, tab.workspaceCwd],
   );
 
   const replyToReviewThread = useCallback(
-    (threadId: string, body: string) =>
+    (threadId: string, body: string, repo?: string) =>
       replyToWorkspaceGitHubPrReviewThread(
         client,
         tab.workspaceCwd,
         tab.prNumber,
         threadId,
         { body },
-        {
-          ...(tab.repo ? { repo: tab.repo } : {}),
-        },
+        repo ? { repo } : {},
       ),
-    [client, tab.prNumber, tab.repo, tab.workspaceCwd],
+    [client, tab.prNumber, tab.workspaceCwd],
   );
 
   const setReviewThreadResolution = useCallback(
-    (threadId: string, resolved: boolean) =>
+    (threadId: string, resolved: boolean, repo?: string) =>
       setWorkspaceGitHubPrReviewThreadResolution(
         client,
         tab.workspaceCwd,
         tab.prNumber,
         threadId,
         { resolved },
-        {
-          ...(tab.repo ? { repo: tab.repo } : {}),
-        },
+        repo ? { repo } : {},
       ),
-    [client, tab.prNumber, tab.repo, tab.workspaceCwd],
+    [client, tab.prNumber, tab.workspaceCwd],
   );
 
   const toggleReaction = useCallback(
-    (subjectId: string, content: PrReactionContent, action: 'add' | 'remove') =>
+    (
+      subjectId: string,
+      content: PrReactionContent,
+      action: 'add' | 'remove',
+      repo?: string,
+    ) =>
       setWorkspaceGitHubPrReaction(
         client,
         tab.workspaceCwd,
         tab.prNumber,
         { subjectId, content, action },
-        {
-          ...(tab.repo ? { repo: tab.repo } : {}),
-        },
+        repo ? { repo } : {},
       ),
-    [client, tab.prNumber, tab.repo, tab.workspaceCwd],
+    [client, tab.prNumber, tab.workspaceCwd],
   );
 
   const handleMetadataLoaded = useCallback(

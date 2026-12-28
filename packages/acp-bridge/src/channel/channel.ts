@@ -42,8 +42,9 @@ export interface AcpChannel {
   transportFailed?: Promise<unknown>;
   /** Present only on daemon-owned bounded transports. */
   transportGuard?: AcpChannelTransportGuard;
+  setShutdownPreparation?(prepare: () => Promise<unknown>): void;
   /** Best-effort terminate; resolves when owned teardown is complete. */
-  kill(): Promise<void>;
+  kill(daemonShutdown?: boolean): Promise<void>;
   /** Resolves only after this owned child leaves process-registry accounting. */
   registryReleased?: Promise<void>;
   /**
@@ -81,6 +82,13 @@ export interface AcpChannelExitInfo {
 export interface ChannelFactoryStartupContext {
   // Report the blocking condition when the bridge startup deadline expires.
   getTimeoutError?: () => Error;
+  // Invoked once after full channel startup (spawn + initialize + publication)
+  // succeeds or fails/aborts.
+  onStartupSettled?: (
+    outcome:
+      | { readonly ok: true; readonly channel: AcpChannel }
+      | { readonly ok: false; readonly error: unknown },
+  ) => void;
 }
 
 export type ChannelFactory = (

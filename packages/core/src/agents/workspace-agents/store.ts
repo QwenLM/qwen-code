@@ -581,8 +581,18 @@ export async function readAgentHosts(
 function pendingAgentHostReplacementError(registry: AgentHostsFile): Error {
   const oldId = registry.enrollment?.supersedesHostId;
   const old = registry.hosts.find((host) => host.id === oldId);
-  return new Error(
-    `Retry the pending Agent Host replacement first: select "${old?.name ?? oldId}" (${oldId}) in Runtimes, choose Replace, generate a fresh join command and run it on the replacement machine. Link expiry does not cancel the pending replacement.`,
+  return Object.assign(
+    new Error(
+      `Retry the pending Agent Host replacement first: select "${old?.name ?? oldId}" (${oldId}) in Runtimes, choose Replace, generate a fresh join command and run it on the replacement machine. Link expiry does not cancel the pending replacement.`,
+    ),
+    { agentHostReplacementPending: true },
+  );
+}
+
+export function isAgentHostReplacementPending(error: unknown): boolean {
+  return (
+    (error as { agentHostReplacementPending?: unknown } | null | undefined)
+      ?.agentHostReplacementPending === true
   );
 }
 
@@ -597,11 +607,13 @@ export async function issueAgentHostEnrollment(
       supersedesHostId !== undefined &&
       !registry.hosts.some((host) => host.id === supersedesHostId)
     ) {
-      throw new Error('Agent Host to replace not found.');
+      throw refuseEnrollment('Agent Host to replace not found.');
     }
     const pending = registry.enrollment?.replacementHostId;
     if (pending && supersedesHostId !== registry.enrollment?.supersedesHostId) {
-      throw pendingAgentHostReplacementError(registry);
+      throw refuseEnrollment(
+        pendingAgentHostReplacementError(registry).message,
+      );
     }
     const token = randomBytes(32).toString('base64url');
     const expiresAt = Date.now() + HOST_ENROLLMENT_TTL_MS;

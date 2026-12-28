@@ -7,12 +7,19 @@
 import { useState } from 'react';
 import { useI18n } from '../../i18n';
 import { selectionMessages } from '../table-selection/messages';
-import type { TableSelection } from '../table-selection/selection';
+import {
+  isDataResultSelection,
+  type TableSelection,
+} from '../table-selection/selection';
 import { Button } from '../ui/button';
 import type { ChartSample } from './chart-data';
 import { chartMessages } from './messages';
 
 type Column = ChartSample['columns'][number];
+
+export function chartCell(column: Column, index: number) {
+  return column.values[index] === null ? <i>NULL</i> : column.cells[index];
+}
 
 export function ChartPoint({
   selection,
@@ -21,7 +28,9 @@ export function ChartPoint({
   dimension,
   measure,
   onAdd,
+  onLocate,
 }: {
+  onLocate?: TableSelection['locate'];
   selection: TableSelection;
   sample: ChartSample;
   index: number;
@@ -50,7 +59,7 @@ export function ChartPoint({
       address: `${address(dimension)}, ${address(measure)}`,
       sourceRow: () => row,
       heading: (id) => column(id).name,
-      value: (_, id) => column(id).cells[index]!,
+      value: (_, id) => column(id).values[index]!,
     });
     setBlocked(
       added === true
@@ -67,7 +76,11 @@ export function ChartPoint({
     >
       <div role="status">
         <div className="text-muted-foreground">
-          {selection.source === 'Markdown' ? m.row : m.record} <bdi>#{row}</bdi>
+          {selection.source === 'Markdown' ||
+          isDataResultSelection(selection.source)
+            ? m.row
+            : m.record}{' '}
+          <bdi>#{row}</bdi>
         </div>
         <div className="mt-1 grid grid-cols-2 gap-2">
           {[dimension, measure].map((c, i) => (
@@ -77,13 +90,25 @@ export function ChartPoint({
                 <bdi>{c ? address(c) : `#${row}`}</bdi>
               </div>
               <bdi className="line-clamp-2 text-sm font-medium">
-                {c ? c.cells[index] || blank : `#${row}`}
+                {c ? chartCell(c, index) || blank : `#${row}`}
               </bdi>
             </div>
           ))}
         </div>
       </div>
       <div className="flex flex-wrap items-start gap-2">
+        {onLocate && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-9 h-auto max-w-full whitespace-normal"
+            data-web-shell-chart-locate=""
+            onClick={() => onLocate(row, measure.index)}
+          >
+            {m.locate} · <bdi>{address(measure)}</bdi>
+          </Button>
+        )}
         {dimension && onAdd && (
           <Button
             type="button"
@@ -117,7 +142,7 @@ export function ChartPoint({
                 <bdi>{address(c)}</bdi> <bdi>{c.name}</bdi>
               </dt>
               <dd className="m-0 whitespace-pre-wrap">
-                <bdi>{c.cells[index] || blank}</bdi>
+                <bdi>{chartCell(c, index) || blank}</bdi>
               </dd>
             </div>
           ))}

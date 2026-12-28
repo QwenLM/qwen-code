@@ -51,6 +51,7 @@ import {
 } from './actions';
 import { statusMessages, statusPrompt } from './messages';
 import type { PrBarDirectActionsHostContext } from './pr-bar-direct-actions';
+import { resolvePrPromptLanguage } from './pr-prompt-language';
 import {
   extractPrActionTemplates,
   serializePrActionTemplates,
@@ -180,6 +181,11 @@ export function useStatusTail(options: Options) {
     options.primary && !workspaceSettingsState.error
       ? workspaceSettingsState.status
       : options.qualifiedWorkspaceSettings;
+  const promptLanguage = resolvePrPromptLanguage({
+    uiLanguage: options.language,
+    settings,
+  });
+  const promptText = statusMessages[promptLanguage];
   const checkout =
     options.worktreeResolvedSessionId === connection.sessionId &&
     gitDiffWorkspaceCwd
@@ -435,6 +441,11 @@ export function useStatusTail(options: Options) {
           onSaveTemplate: effectiveOnSaveTemplate,
           requiresTemplateModeConfirmation: !prActionTemplatesConfigured,
           focusEditor: () => editorRef.current?.focus?.(),
+          promptLanguage: options.prOptions.promptLanguage ?? promptLanguage,
+          sessionTarget: options.prOptions.sessionTarget ?? {
+            sessionId: connection.sessionId,
+            workspaceCwd: options.workspaceCwd,
+          },
         }
       : undefined;
 
@@ -519,7 +530,7 @@ export function useStatusTail(options: Options) {
               if (Date.now() >= expires || !editor || editor.getText() !== '')
                 return;
               options.expand();
-              editor.insertText(statusPrompt(text, action));
+              editor.insertText(statusPrompt(promptText, action));
             }}
           />
         );
@@ -582,8 +593,9 @@ export function useStatusTail(options: Options) {
         leading
       ),
     intents,
-    prBar: quick?.bar,
+    prBar: quick?.recovery ?? quick?.bar,
     prDetails: quick?.details,
+    promptLanguage,
     hasStatusActions: items.length > 0,
   };
 }

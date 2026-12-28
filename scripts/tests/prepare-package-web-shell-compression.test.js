@@ -52,8 +52,10 @@ function createPreparedFixture() {
   for (const file of [
     'dist/cli.js',
     'dist/execution-worker.js',
+    'dist/managed-workspace-github-identity.mjs',
     'dist/mem0/main.js',
     'dist/mem0/write-confirmation.js',
+    'dist/worker-gateway/cli.js',
     'dist/sandboxBwrapRelay.js',
     'dist/sandboxLandlockRelay.js',
     'dist/sandboxFileWorker.js',
