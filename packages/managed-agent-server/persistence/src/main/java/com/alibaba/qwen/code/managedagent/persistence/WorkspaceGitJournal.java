@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceActor;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceException;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceRelativePath;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceValues;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRef;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.fasterxml.jackson.core.JsonParser;
@@ -312,7 +313,8 @@ public final class WorkspaceGitJournal {
             field(intent, "name", NAME);
             require(intent.get("url") instanceof String url && url.length() <= 2048);
             field(intent, "url", URL);
-            field(intent, "receiptKey", ID);
+            String receiptKey = field(intent, "receiptKey", ID);
+            require(WorkspaceValues.isIdentifier("workspace-" + receiptKey));
             field(intent, "registrationId", ID);
             physicalRef(intent.get("parentId"));
         } else {

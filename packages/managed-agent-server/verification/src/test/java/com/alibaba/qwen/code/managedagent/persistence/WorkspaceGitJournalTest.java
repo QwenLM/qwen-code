@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitJournal.Entry;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceValues;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -565,6 +566,40 @@ class WorkspaceGitJournalTest {
     private WorkspaceGitJournal.Entry failClone(WorkspaceGitJournal.Entry queued) {
         return journal.move(journal.move(queued, "running", START, NONE), "failed",
                 Map.of("proof", notDispatchedProof(queued.operationId())), NONE);
+    }
+
+    @Test
+    void boundsDerivedWorkspaceIdForCloneStartAndRetryReceipts() throws Exception {
+        var calls = new AtomicInteger();
+        String okKey = "k".repeat(118);
+        var okJob = journal.admit("tenant", "actor", "ws-len-118", "cloneStart", "scope", HASH,
+                cloneIntent(okKey), calls::incrementAndGet);
+        assertThat(okJob.state()).isEqualTo("queued");
+        assertThat(calls).hasValue(1);
+        var claimed = journal.move(journal.move(okJob, "running", START, NONE), "running",
+                Map.of("isolationId", "group"), NONE);
+        var published = journal.move(claimed, "succeeded",
+                Map.of("proof", proof(claimed), "published", true), NONE);
+        assertThat(published.state()).isEqualTo("succeeded");
+        Object wsId = ((Map<?, ?>) published.data().get("result")).get("workspaceId");
+        assertThat(wsId).isEqualTo("workspace-" + okKey);
+        assertThat(WorkspaceValues.isIdentifier((String) wsId)).isTrue();
+
+        String tooLong = "k".repeat(119);
+        reject(400, () -> journal.admit("tenant", "actor", "ws-len-119", "cloneStart", "scope", HASH,
+                cloneIntent(tooLong), calls::incrementAndGet));
+        assertThat(calls).hasValue(1);
+
+        var source = failClone(journal.admit("tenant", "actor", "ws-retry-src", "cloneStart", "scope", HASH,
+                cloneIntent("src-ws-key"), NONE));
+        var retryIntent = cloneIntent(tooLong);
+        retryIntent.put("sourceJobId", source.operationId());
+        reject(400, () -> journal.admit("tenant", "actor", "ws-retry-119", "cloneRetry", source.operationId(), HASH,
+                retryIntent, calls::incrementAndGet));
+        assertThat(calls).hasValue(1);
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_workspace_git_journal WHERE request_id IN ('ws-len-119','ws-retry-119')",
+                Integer.class)).isZero();
     }
 
     private static Map<String, Object> notDispatchedProof(String operationId) {
