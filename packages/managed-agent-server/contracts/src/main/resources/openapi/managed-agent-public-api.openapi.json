@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.180.0",
+    "version": "1.181.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -159,9 +159,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -198,9 +196,7 @@
           "202": {
             "description": "Connection released."
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -230,9 +226,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -261,9 +255,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -310,9 +302,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -370,9 +360,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -394,9 +382,7 @@
           "202": {
             "$ref": "#/components/responses/SameAuthorizedOperationSemantics"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -438,9 +424,7 @@
           "200": {
             "$ref": "#/components/responses/AuthorizedPersistedArtifactMetadata"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/TrustedActorRequired"
           },
@@ -493,9 +477,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/TrustedActorRequired"
           },
@@ -541,9 +523,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -586,9 +566,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -634,9 +612,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -682,9 +658,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -727,9 +701,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -790,9 +762,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -828,9 +798,7 @@
           "200": {
             "$ref": "#/components/responses/RemovedDeliverableArtifactMetadata"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -866,9 +834,7 @@
           "200": {
             "$ref": "#/components/responses/DeliverableArtifactMetadata"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -916,9 +882,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -962,9 +926,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1000,9 +962,7 @@
           "200": {
             "$ref": "#/components/responses/CrossSessionModelHealth"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1041,9 +1001,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1090,9 +1048,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1113,9 +1069,7 @@
           "200": {
             "$ref": "#/components/responses/BoundedSessionExecutionDiagnostics2"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1151,9 +1105,7 @@
           "200": {
             "$ref": "#/components/responses/BoundedSessionExecutionDiagnostics"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1189,9 +1141,7 @@
           "200": {
             "$ref": "#/components/responses/DirectChildAgentInvocations"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1246,9 +1196,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1294,9 +1242,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1323,9 +1269,7 @@
           "200": {
             "$ref": "#/components/responses/SessionComponentTimingDiagnostics"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1361,9 +1305,7 @@
           "200": {
             "$ref": "#/components/responses/TheLastDurablyCommitted"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1401,9 +1343,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedOrReconciledSession"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1445,9 +1385,7 @@
           "200": {
             "$ref": "#/components/responses/VerifiedResult3"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1486,9 +1424,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedOrReconciledSession"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1530,9 +1466,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedOrReconciledSession"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1574,9 +1508,7 @@
           "200": {
             "$ref": "#/components/responses/VerifiedOwnerScopedResult2"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1615,9 +1547,7 @@
           "200": {
             "$ref": "#/components/responses/VerifiedOwnerScopedResult3"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1656,9 +1586,7 @@
           "200": {
             "$ref": "#/components/responses/VerifiedOwnerScopedResult"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1697,9 +1625,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedOrReconciledSession"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1741,9 +1667,7 @@
           "200": {
             "$ref": "#/components/responses/SessionLocalMCPSettings"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1785,9 +1709,7 @@
           "200": {
             "$ref": "#/components/responses/SessionLocalMCPSettings"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1829,9 +1751,7 @@
           "200": {
             "$ref": "#/components/responses/SessionLocalMCPSettings"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1890,9 +1810,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1935,9 +1853,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1983,9 +1899,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2031,9 +1945,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2069,9 +1981,7 @@
           "200": {
             "$ref": "#/components/responses/ExternalBindingLossDeclared"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2103,9 +2013,7 @@
           "200": {
             "$ref": "#/components/responses/CurrentRecoveryEvidence"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2147,9 +2055,7 @@
           "202": {
             "$ref": "#/components/responses/CurrentRecoveryEvidenceRecheck"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2189,9 +2095,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedSkillsAndMCP"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2229,9 +2133,7 @@
           "200": {
             "$ref": "#/components/responses/CurrentActorPrivateState2"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2274,9 +2176,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2312,9 +2212,7 @@
           "200": {
             "$ref": "#/components/responses/CurrentActorPrivateState2"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2353,9 +2251,7 @@
           "200": {
             "$ref": "#/components/responses/CurrentActorPrivateState2"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2398,9 +2294,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2436,9 +2330,7 @@
           "200": {
             "$ref": "#/components/responses/PrivateFullStateSnapshots"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2491,9 +2383,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2535,9 +2425,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2573,9 +2461,7 @@
           "200": {
             "$ref": "#/components/responses/SessionTurnTimelineAnd"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2611,9 +2497,7 @@
           "200": {
             "$ref": "#/components/responses/BoundedTurnPhaseTiming"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2650,9 +2534,7 @@
           "202": {
             "$ref": "#/components/responses/SameAuthorizedOperationSemantics"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2691,9 +2573,7 @@
           "202": {
             "$ref": "#/components/responses/SameAuthorizedOperationSemantics"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2750,9 +2630,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2803,9 +2681,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2836,9 +2712,7 @@
           "202": {
             "$ref": "#/components/responses/SameAuthorizedOperationSemantics"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2946,9 +2820,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -2985,9 +2857,7 @@
           "200": {
             "$ref": "#/components/responses/UpdatedSessionPRBindings"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3037,9 +2907,7 @@
           "200": {
             "$ref": "#/components/responses/UpdatedSessionPRBindings"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3089,9 +2957,7 @@
           "200": {
             "$ref": "#/components/responses/UpdatedSessionPRBindings"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3136,9 +3002,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3186,9 +3050,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3236,9 +3098,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3278,9 +3138,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3329,9 +3187,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3374,9 +3230,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3431,9 +3285,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3484,9 +3336,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3537,9 +3387,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3590,9 +3438,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3643,9 +3489,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3696,9 +3540,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3745,9 +3587,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3792,9 +3632,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3839,9 +3677,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3883,9 +3719,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3935,9 +3769,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/TrustedActorRequired"
           },
@@ -3969,6 +3801,93 @@
         }
       }
     },
+    "/api/agent/web-shell/v1/tool-details/batch-get": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "batchGetWebShellToolDetails",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Reads bounded saved input, output and error text for up to 20 tool calls in one Session in a single backward history scan (up to 512 journal transactions and 16 MiB of committed history bytes, total response capped at 1 MiB UTF-8 JSON). Deduplicates repeated itemIds within the 20-item limit. Requires a trusted actor and current Session/Workspace read access before and after reading; never starts a Harness or reruns tools. Missing records and IDs from another Session both return status unavailable with no existence leak.",
+        "responses": {
+          "200": {
+            "description": "Per-item bounded saved tool call details keyed by deduplicated itemId.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellToolDetailsBatchResponse"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Trusted actor required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "Unknown or unreadable Session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "503": {
+            "description": "Resource temporarily unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellToolDetailsBatchRequest"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/agent/web-shell/v1/tool-results/get": {
       "post": {
         "tags": ["WebShell"],
@@ -3978,9 +3897,7 @@
           "200": {
             "$ref": "#/components/responses/AuthorizedPersistedToolResult"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/TrustedActorRequired"
           },
@@ -4143,9 +4060,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -4196,9 +4111,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -4227,9 +4140,7 @@
           "200": {
             "$ref": "#/components/responses/AuthoritativeQueueSnapshot"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -4271,9 +4182,7 @@
           "200": {
             "$ref": "#/components/responses/AuthoritativeQueueSnapshot"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -4316,9 +4225,7 @@
           "200": {
             "$ref": "#/components/responses/VerifiedResult"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -4400,9 +4307,7 @@
           "200": {
             "$ref": "#/components/responses/VerifiedResult2"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -4472,9 +4377,7 @@
           "200": {
             "$ref": "#/components/responses/VerifiedResult2"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -4526,9 +4429,7 @@
           "200": {
             "$ref": "#/components/responses/VerifiedResult"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -4567,9 +4468,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedWorkspaceExtensionResource"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -4608,9 +4507,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedWorkspaceExtensionResource2"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -4649,9 +4546,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedWorkspaceExtensionResource"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -4731,9 +4626,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedWorkspaceExtensionResource3"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -4772,9 +4665,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedWorkspaceExtensionResource4"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -4813,9 +4704,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedWorkspaceExtensionResource"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -4871,9 +4760,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/TrustedActorRequired"
           },
@@ -4947,9 +4834,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5008,9 +4893,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5056,9 +4939,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5101,9 +4982,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5150,9 +5029,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5200,9 +5077,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5333,9 +5208,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5402,9 +5275,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5450,9 +5321,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5496,9 +5365,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5545,9 +5412,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5604,9 +5469,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5653,9 +5516,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5702,9 +5563,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5751,9 +5610,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5809,9 +5666,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5854,9 +5709,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5900,9 +5753,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5959,9 +5810,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6004,9 +5853,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6060,9 +5907,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6109,9 +5954,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6155,9 +5998,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6201,9 +6042,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6247,9 +6086,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6290,9 +6127,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6337,9 +6172,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6437,9 +6270,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6486,9 +6317,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6544,9 +6373,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6584,9 +6411,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6621,9 +6446,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           }
@@ -6666,9 +6489,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
@@ -6724,9 +6545,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
@@ -6773,9 +6592,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6808,9 +6625,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6851,9 +6666,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6897,9 +6710,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6927,9 +6738,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -6964,9 +6773,7 @@
           "200": {
             "$ref": "#/components/responses/CrossSessionModelHealth"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -7016,9 +6823,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -7083,9 +6888,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -7116,9 +6919,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -7166,9 +6967,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -7207,9 +7006,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -7246,9 +7043,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -7308,9 +7103,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -7352,9 +7145,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -7405,9 +7196,7 @@
           "200": {
             "$ref": "#/components/responses/BoundedSessionExecutionDiagnostics"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -7467,9 +7256,7 @@
           "200": {
             "$ref": "#/components/responses/BoundedSessionExecutionDiagnostics2"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -7511,9 +7298,7 @@
           "200": {
             "$ref": "#/components/responses/DirectChildAgentInvocations"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -7573,9 +7358,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -7639,9 +7422,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/TrustedActorRequired"
           },
@@ -7675,9 +7456,7 @@
           "200": {
             "$ref": "#/components/responses/AuthorizedPersistedArtifactMetadata"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/TrustedActorRequired"
           },
@@ -7798,9 +7577,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/TrustedActorRequired"
           },
@@ -7921,9 +7698,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -7963,9 +7738,7 @@
           "200": {
             "$ref": "#/components/responses/SessionComponentTimingDiagnostics"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -8020,9 +7793,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -8054,9 +7825,7 @@
           "200": {
             "$ref": "#/components/responses/TheLastDurablyCommitted"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -8149,9 +7918,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -8197,9 +7964,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -8233,9 +7998,7 @@
           "200": {
             "$ref": "#/components/responses/DeliverableArtifactMetadata"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -8267,9 +8030,7 @@
           "200": {
             "$ref": "#/components/responses/RemovedDeliverableArtifactMetadata"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -8426,9 +8187,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -8524,9 +8283,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -8596,9 +8353,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -8629,9 +8384,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedOrReconciledSession"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -8661,9 +8414,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedOrReconciledSession"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -8710,9 +8461,7 @@
           "200": {
             "$ref": "#/components/responses/VerifiedResult3"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -8775,9 +8524,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedOrReconciledSession"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -8823,9 +8570,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedOrReconciledSession"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -8871,9 +8616,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedOrReconciledSession"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -8905,9 +8648,7 @@
           "200": {
             "$ref": "#/components/responses/VerifiedOwnerScopedResult2"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -8947,9 +8688,7 @@
           "200": {
             "$ref": "#/components/responses/VerifiedOwnerScopedResult3"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -9002,9 +8741,7 @@
           "200": {
             "$ref": "#/components/responses/VerifiedOwnerScopedResult"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -9065,9 +8802,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -9184,9 +8919,7 @@
           "200": {
             "$ref": "#/components/responses/AuthorizedPersistedToolResult"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/TrustedActorRequired"
           },
@@ -9223,9 +8956,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -9253,9 +8984,7 @@
           "200": {
             "$ref": "#/components/responses/SessionLocalMCPSettings"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -9295,9 +9024,7 @@
           "200": {
             "$ref": "#/components/responses/SessionLocalMCPSettings"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -9353,9 +9080,7 @@
           "200": {
             "$ref": "#/components/responses/SessionLocalMCPSettings"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -9409,9 +9134,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -9442,9 +9165,7 @@
           "200": {
             "$ref": "#/components/responses/CurrentRecoveryEvidence"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -9493,9 +9214,7 @@
           "200": {
             "$ref": "#/components/responses/ExternalBindingLossDeclared"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -9532,9 +9251,7 @@
           "202": {
             "$ref": "#/components/responses/CurrentRecoveryEvidenceRecheck"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -9579,9 +9296,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedSkillsAndMCP"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -9614,9 +9329,7 @@
           "204": {
             "description": "The existing Worker is ready, based on the binding snapshot or this attempt's attestation of the original Worker."
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -9659,9 +9372,7 @@
           "200": {
             "$ref": "#/components/responses/CurrentActorPrivateState"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -9719,9 +9430,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -9782,9 +9491,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -9821,9 +9528,7 @@
           "200": {
             "$ref": "#/components/responses/CurrentActorPrivateState"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -9869,9 +9574,7 @@
           "200": {
             "$ref": "#/components/responses/CurrentActorPrivateState"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -9917,9 +9620,7 @@
           "200": {
             "$ref": "#/components/responses/PrivateFullStateSnapshots"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -9985,9 +9686,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10031,9 +9730,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10083,9 +9780,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10130,9 +9825,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10169,9 +9862,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10216,9 +9907,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10255,9 +9944,7 @@
           "200": {
             "$ref": "#/components/responses/SessionTurnTimelineAnd"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10283,9 +9970,7 @@
           "200": {
             "$ref": "#/components/responses/BoundedTurnPhaseTiming"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10367,9 +10052,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10407,9 +10090,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10454,9 +10135,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10481,9 +10160,7 @@
           "200": {
             "$ref": "#/components/responses/AuthoritativeQueueSnapshot"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10523,9 +10200,7 @@
           "200": {
             "$ref": "#/components/responses/AuthoritativeQueueSnapshot"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10613,9 +10288,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10671,9 +10344,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10714,9 +10385,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10749,9 +10418,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedWorkspaceExtensionResource3"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10778,9 +10445,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedWorkspaceExtensionResource"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10844,9 +10509,7 @@
           "200": {
             "$ref": "#/components/responses/VerifiedResult"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -10928,9 +10591,7 @@
           "200": {
             "$ref": "#/components/responses/VerifiedResult2"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -11000,9 +10661,7 @@
           "200": {
             "$ref": "#/components/responses/VerifiedResult"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -11069,9 +10728,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedWorkspaceExtensionResource"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -11125,9 +10782,7 @@
           "200": {
             "$ref": "#/components/responses/TheOriginalSourceImport"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -11179,9 +10834,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -11225,9 +10878,7 @@
           "200": {
             "$ref": "#/components/responses/TheOriginalSourceImport"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -11283,9 +10934,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedWorkspaceExtensionResource"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -11378,9 +11027,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedWorkspaceExtensionResource2"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -11455,9 +11102,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -11486,9 +11131,7 @@
           "200": {
             "$ref": "#/components/responses/VerifiedResult2"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -11574,9 +11217,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedWorkspaceExtensionResource4"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -11603,9 +11244,7 @@
           "200": {
             "$ref": "#/components/responses/PersistedWorkspaceExtensionResource"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -11666,9 +11305,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -11712,9 +11349,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -11762,9 +11397,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -11822,9 +11455,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -11875,9 +11506,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -11936,9 +11565,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -11995,9 +11622,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -12045,9 +11670,7 @@
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -29889,6 +29512,60 @@
           "shellResult": {
             "$ref": "#/components/schemas/WebShellShellResult",
             "description": "Validated saved Shell display, when available. Text fields share an 8 KiB/200-line budget; directory and output-file paths share an 8 KiB UTF-8 budget. Legacy text remains in output."
+          }
+        }
+      },
+      "WebShellToolDetailsBatchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId", "itemIds"],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "itemIds": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Up to 20 tool call itemIds in the requested Session. Duplicate IDs within the 20-item limit are accepted and deduplicated."
+          }
+        }
+      },
+      "WebShellToolDetailsBatchEntry": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status"],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["available", "unavailable", "limit_exceeded"],
+            "description": "available: details holds the saved bounded tool call details. unavailable: record missing, not a tool_call, pruned from retained history, or belongs to another Session. limit_exceeded: bounded history read limit (512 transactions / 16 MiB) or batch response size limit (1 MiB) prevented returning this item."
+          },
+          "details": {
+            "$ref": "#/components/schemas/WebShellToolDetails",
+            "description": "Present when status is available; omitted otherwise."
+          }
+        }
+      },
+      "WebShellToolDetailsBatchResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["items"],
+        "properties": {
+          "items": {
+            "type": "object",
+            "maxProperties": 20,
+            "additionalProperties": {
+              "$ref": "#/components/schemas/WebShellToolDetailsBatchEntry"
+            },
+            "description": "Per-item results keyed by each deduplicated requested itemId. Total serialized response size is bounded to 1 MiB UTF-8 JSON."
           }
         }
       },
