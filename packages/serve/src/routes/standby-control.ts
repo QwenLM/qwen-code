@@ -7,7 +7,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Application, Request, Response } from 'express';
-import type { StandbyExtensionPin } from '@qwen-code/acp-bridge/standbyChannelPool';
+import type {
+  StandbyExtensionPin,
+  StandbyModelSpec,
+} from '@qwen-code/acp-bridge/standbyChannelPool';
 import {
   canonicalizeWorkspace,
   MAX_WORKSPACE_PATH_LENGTH,
@@ -46,6 +49,7 @@ export interface PendingDirectBindRequest {
   readonly standbyOnlyLightweightBootstrap?: boolean;
   readonly compiledIndexPath?: string;
   readonly extensionPins?: readonly StandbyExtensionPin[];
+  readonly modelSpec?: StandbyModelSpec;
 }
 
 export interface PrimarySpawnLatch {
@@ -119,6 +123,7 @@ interface ParsedStandbyBindBody {
   readonly canonicalCwd: string;
   readonly compiledIndexPath?: string;
   readonly extensionPins?: readonly StandbyExtensionPin[];
+  readonly modelSpec?: StandbyModelSpec;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -284,6 +289,7 @@ function parseStandbyBindBody(
     }
   }
 
+  let modelSpec: StandbyModelSpec | undefined;
   if (body['modelSpec'] !== undefined) {
     if (!isPlainRecord(body['modelSpec'])) {
       throw new StandbyBindHttpError(
@@ -294,15 +300,32 @@ function parseStandbyBindBody(
     }
     const { provider, model, mode } = body['modelSpec'];
     if (
-      (provider !== undefined && typeof provider !== 'string') ||
-      (model !== undefined && typeof model !== 'string') ||
-      (mode !== undefined && typeof mode !== 'string')
+      (provider !== undefined &&
+        (typeof provider !== 'string' ||
+          provider.includes('\0') ||
+          provider.length > 256)) ||
+      (model !== undefined &&
+        (typeof model !== 'string' ||
+          model.includes('\0') ||
+          model.length > 256)) ||
+      (mode !== undefined &&
+        (typeof mode !== 'string' || mode.includes('\0') || mode.length > 256))
     ) {
       throw new StandbyBindHttpError(
         400,
         'INVALID_REQUEST',
         'modelSpec fields provider, model, and mode must be strings.',
       );
+    }
+    const p = typeof provider === 'string' ? provider.trim() : '';
+    const m = typeof model === 'string' ? model.trim() : '';
+    const md = typeof mode === 'string' ? mode.trim() : '';
+    if (p || m || md) {
+      modelSpec = Object.freeze({
+        ...(p ? { provider: p } : {}),
+        ...(m ? { model: m } : {}),
+        ...(md ? { mode: md } : {}),
+      });
     }
   }
 
@@ -322,6 +345,7 @@ function parseStandbyBindBody(
     canonicalCwd,
     ...(compiledIndexPath !== undefined ? { compiledIndexPath } : {}),
     ...(extensionPins !== undefined ? { extensionPins } : {}),
+    ...(modelSpec !== undefined ? { modelSpec } : {}),
   };
 }
 
@@ -445,6 +469,7 @@ export function registerStandbyControlRoutes(
     bindMetadata?: {
       readonly compiledIndexPath?: string;
       readonly extensionPins?: readonly StandbyExtensionPin[];
+      readonly modelSpec?: StandbyModelSpec;
     },
   ): Promise<number> => {
     const preBindState = deps.getActiveCompiledIndexState?.();
@@ -459,6 +484,7 @@ export function registerStandbyControlRoutes(
       ...(bindMetadata?.extensionPins && bindMetadata.extensionPins.length > 0
         ? { extensionPins: bindMetadata.extensionPins }
         : {}),
+      ...(bindMetadata?.modelSpec ? { modelSpec: bindMetadata.modelSpec } : {}),
     });
     try {
       await targetRuntime.bridge.preheat({
@@ -794,6 +820,7 @@ export function registerStandbyControlRoutes(
       const bindMetadata = {
         compiledIndexPath: parsed.compiledIndexPath,
         extensionPins: parsed.extensionPins,
+        modelSpec: parsed.modelSpec,
       };
 
       if (state.status === 'bound') {

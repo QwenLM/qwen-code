@@ -9,6 +9,7 @@ import {
   PerformanceObserver,
 } from 'node:perf_hooks';
 import * as v8 from 'node:v8';
+import { isFirstTurnYieldActive } from '@qwen-code/qwen-code-core/utils/first-turn-yield-gate.js';
 import { QWEN_CODE_SERVE_ENV } from '../config/acp-channel-fallback.js';
 
 /**
@@ -264,10 +265,9 @@ export function startChildHeapProbe(
     observer = undefined;
   }
 
-  const timer = setInterval(
-    () => sample(false),
-    options.intervalMs ?? SAMPLE_INTERVAL_MS,
-  );
+  const timer = setInterval(() => {
+    if (!isFirstTurnYieldActive()) sample(false);
+  }, options.intervalMs ?? SAMPLE_INTERVAL_MS);
   // Never hold the child open on account of observation.
   timer.unref?.();
 

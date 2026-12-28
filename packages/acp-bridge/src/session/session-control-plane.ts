@@ -466,7 +466,10 @@ import {
   type BridgeClientDeferredArtifactBatch,
 } from '../bridgeClient.js';
 import { GenerationStreamQueue } from './generation-stream.js';
-import { PromptDispatchWaiter } from './prompt-dispatch-waiter.js';
+import {
+  PromptDispatchWaiter,
+  canSkipSuppressedSpawnRpc as skipRpc,
+} from './prompt-dispatch-waiter.js';
 import {
   CANCEL_VOTE_SENTINEL,
   createNoOpPermissionAuditPublisher,
@@ -6366,16 +6369,23 @@ export function createSessionControlPlane(
       // silent fallback to the agent default model.
       let modelApplied: boolean | undefined;
       if (modelServiceId) {
-        modelApplied = await applyModelServiceId(
-          entry,
-          modelServiceId,
-          initTimeoutMs,
-          clientId,
+        modelApplied = skipRpc.model(
           suppressStartup,
-        ).then(
-          () => true,
-          () => false,
-        );
+          entry,
+          newSessionResp,
+          modelServiceId,
+        )
+          ? true
+          : await applyModelServiceId(
+              entry,
+              modelServiceId,
+              initTimeoutMs,
+              clientId,
+              suppressStartup,
+            ).then(
+              () => true,
+              () => false,
+            );
       }
 
       const closeAfterInitFailure = async (reason: string) => {
@@ -6418,7 +6428,10 @@ export function createSessionControlPlane(
         }
       }
 
-      if (approvalMode) {
+      if (
+        approvalMode &&
+        !skipRpc.approval(suppressStartup, planMode, entry, approvalMode)
+      ) {
         try {
           const applied = await applyApprovalMode(
             entry,

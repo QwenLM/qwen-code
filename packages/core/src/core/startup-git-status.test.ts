@@ -355,4 +355,88 @@ describe('StartupGitStatusCoordinator', () => {
     expect(chat.updateCalls).toBe(0);
     expect(chat.history[0]?.parts).toHaveLength(1);
   });
+
+  it('resolves after maxWaitMs without clearing pending so Turn 2 applies the snapshot once settled', async () => {
+    vi.useFakeTimers();
+    try {
+      const gate = deferred<string | null>();
+      const state = new ClientGitStatusState(() => gate.promise);
+      const coordinator = new StartupGitStatusCoordinator(state);
+
+      const probe = coordinator.begin(baseConfig);
+      expect(coordinator.takeImmediate(probe)).toBeNull();
+      const chat = createFakeChat([
+        {
+          role: 'user',
+          parts: [{ text: wrapSystemReminder('Startup reminder') }],
+        },
+      ]);
+      coordinator.bindChat(chat, probe, true);
+
+      const ac = new AbortController();
+      const turn1 = coordinator.ensureApplied(chat, ac.signal, {
+        maxWaitMs: 25,
+      });
+      await vi.advanceTimersByTimeAsync(25);
+      await turn1;
+      expect(chat.updateCalls).toBe(0);
+
+      // Probe finishes later; Turn 2 (without maxWaitMs) applies the pending snapshot.
+      gate.resolve('Deferred git snapshot');
+      await coordinator.ensureApplied(chat);
+      expect(chat.updateCalls).toBe(1);
+      expect(chat.history[0]?.parts?.[1]?.text).toBe(
+        wrapSystemReminder('Deferred git snapshot'),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('applies immediately when probe settles within maxWaitMs and clears the timer', async () => {
+    const gate = deferred<string | null>();
+    const state = new ClientGitStatusState(() => gate.promise);
+    const coordinator = new StartupGitStatusCoordinator(state);
+
+    const probe = coordinator.begin(baseConfig);
+    coordinator.takeImmediate(probe);
+    const chat = createFakeChat([
+      {
+        role: 'user',
+        parts: [{ text: wrapSystemReminder('Startup reminder') }],
+      },
+    ]);
+    coordinator.bindChat(chat, probe, true);
+
+    const wait = coordinator.ensureApplied(chat, undefined, { maxWaitMs: 500 });
+    gate.resolve('Fast git snapshot');
+    await wait;
+    expect(chat.updateCalls).toBe(1);
+    expect(chat.history[0]?.parts?.[1]?.text).toBe(
+      wrapSystemReminder('Fast git snapshot'),
+    );
+  });
+
+  it('maxWaitMs=0 applies immediately when settled and otherwise leaves pending intact for Turn 2', async () => {
+    const gate = deferred<string | null>();
+    const state = new ClientGitStatusState(() => gate.promise);
+    const coordinator = new StartupGitStatusCoordinator(state);
+    const probe = coordinator.begin(baseConfig);
+    coordinator.takeImmediate(probe);
+    const chat = createFakeChat([
+      { role: 'user', parts: [{ text: wrapSystemReminder('Startup') }] },
+    ]);
+    coordinator.bindChat(chat, probe, true);
+
+    await coordinator.ensureApplied(chat, undefined, { maxWaitMs: 0 });
+    expect(chat.updateCalls).toBe(0);
+
+    gate.resolve('Settled later');
+    await probe.promise;
+    await coordinator.ensureApplied(chat, undefined, { maxWaitMs: 0 });
+    expect(chat.updateCalls).toBe(1);
+    expect(chat.history[0]?.parts?.[1]?.text).toBe(
+      wrapSystemReminder('Settled later'),
+    );
+  });
 });
