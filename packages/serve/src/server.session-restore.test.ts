@@ -1249,18 +1249,31 @@ describe('createServeApp', () => {
 
     it('404s when the bridge reports an unknown persisted session', async () => {
       const bridge = fakeBridge({
+        loadImpl: async (req) => {
+          throw new SessionNotFoundError(req.sessionId);
+        },
         resumeImpl: async (req) => {
           throw new SessionNotFoundError(req.sessionId);
         },
       });
       const app = createServeApp(baseOpts, undefined, { bridge });
-      const res = await request(app)
+      const loadRes = await request(app)
+        .post('/session/missing/load')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({});
+      expect(loadRes.status).toBe(404);
+      expect(loadRes.body).toMatchObject({
+        code: 'session_not_found',
+        sessionId: 'missing',
+      });
+
+      const resumeRes = await request(app)
         .post('/session/missing/resume')
         .set('Host', `127.0.0.1:${baseOpts.port}`)
         .send({});
 
-      expect(res.status).toBe(404);
-      expect(res.body.sessionId).toBe('missing');
+      expect(resumeRes.status).toBe(404);
+      expect(resumeRes.body.sessionId).toBe('missing');
     });
 
     it('409 + Retry-After when the bridge throws RestoreInProgressError', async () => {

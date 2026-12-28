@@ -17,7 +17,7 @@ const config = {
   getIdeMode: () => false,
 } as unknown as Config;
 
-function prompt(callId: string) {
+function prompt(label: string, callId: string, key?: string) {
   const resultDisplay: AgentResultDisplay = {
     type: 'task_execution',
     subagentName: 'helper',
@@ -25,11 +25,12 @@ function prompt(callId: string) {
     taskPrompt: 'Do the task',
     status: 'running',
     pendingConfirmationCallId: callId,
+    pendingConfirmationKey: key,
     pendingConfirmation: {
       type: 'exec',
       title: 'Confirm',
-      command: `touch ${callId}`,
-      rootCommand: 'touch',
+      command: `preview ${label}`,
+      rootCommand: 'preview',
       onConfirm: vi.fn(),
     },
   };
@@ -51,16 +52,24 @@ function prompt(callId: string) {
   );
 }
 
-it('starts the next queued approval of a subagent at its first option', async () => {
-  const { stdin, lastFrame, rerender } = render(prompt('first'));
-  await vi.waitFor(() => expect(lastFrame()).toMatch(/› 1\. Yes/));
-  stdin.write('\x1b[A');
-  await vi.waitFor(() => expect(lastFrame()).toMatch(/› \d\. No/));
+it.each([
+  ['different call IDs', 'first', 'second', undefined, undefined],
+  ['shared call ID', 'shared', 'shared', 'first-key', 'second-key'],
+] as const)(
+  'starts the next queued approval at its first option (%s)',
+  async (_, firstCall, secondCall, firstKey, secondKey) => {
+    const { stdin, lastFrame, rerender } = render(
+      prompt('first', firstCall, firstKey),
+    );
+    await vi.waitFor(() => expect(lastFrame()).toMatch(/› 1\. Yes/));
+    stdin.write('\x1b[A');
+    await vi.waitFor(() => expect(lastFrame()).toMatch(/› \d\. No/));
 
-  rerender(prompt('first'));
-  expect(lastFrame()).toMatch(/› \d\. No/);
+    rerender(prompt('first', firstCall, firstKey));
+    expect(lastFrame()).toMatch(/› \d\. No/);
 
-  rerender(prompt('second'));
-  await vi.waitFor(() => expect(lastFrame()).toContain('touch second'));
-  expect(lastFrame()).toMatch(/› 1\. Yes/);
-});
+    rerender(prompt('second', secondCall, secondKey));
+    await vi.waitFor(() => expect(lastFrame()).toContain('preview second'));
+    expect(lastFrame()).toMatch(/› 1\. Yes/);
+  },
+);
