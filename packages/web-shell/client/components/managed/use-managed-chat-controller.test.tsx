@@ -622,6 +622,7 @@ describe('useManagedChatController', () => {
     const h = mount({ pending: [first] });
     await h.render();
     await flushReact();
+    const pendingFirst = deferred<void>();
     const respond = vi.mocked(h.provider.actions!.respond);
     respond
       .mockImplementationOnce(async (_action, _response, options) => {
@@ -629,6 +630,7 @@ describe('useManagedChatController', () => {
           sessionId: first.sessionId,
           operationId: 'op-expire-1',
         });
+        await pendingFirst.promise;
         throw new Error('timeout');
       })
       .mockImplementationOnce(async (_action, _response, options) => {
@@ -675,6 +677,8 @@ describe('useManagedChatController', () => {
       expect(retry.admission).toBe('accepted');
     });
     expect(respond).toHaveBeenCalledTimes(2);
+    pendingFirst.resolve();
+    await flushReact();
   });
 
   it('binds immediate completion of a re-admitted response with the same operation ID', async () => {

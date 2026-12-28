@@ -263,7 +263,7 @@ export async function sendManagedResponse(
   if (expired.has(version)) return false;
   for (const [id, entry] of scope) {
     if (!entry.busy && entry.expiresAt <= now) {
-      discardAttempt(scope, id, entry, 'failed');
+      discardAttempt(scope, id, entry);
     }
   }
   const original = scope.get(key);
@@ -311,7 +311,6 @@ export async function sendManagedResponse(
   if (operationId && !reader.confirmResponse) return false;
   attempt.busy = true;
   scope.set(key, attempt);
-  let admitted = false;
   let settled = false;
   const observer: ManagedAgentOperationObserver = {
     onAccepted(admission) {
@@ -323,7 +322,7 @@ export async function sendManagedResponse(
       )
         throw new Error('Managed response identity mismatch');
       attempt.operationId = admission.operationId;
-      admitted = true;
+      watchUnsettledResponse(attempt, command);
       command.onAccepted?.(admission);
     },
     onSettlement(result) {
@@ -390,8 +389,6 @@ export async function sendManagedResponse(
     attempt.busy = false;
     if (attempt.completed || expired.has(version)) {
       for (const listener of listeners) listener();
-    } else if (admitted && !settled) {
-      watchUnsettledResponse(attempt, command);
     }
   }
 }

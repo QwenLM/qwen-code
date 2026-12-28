@@ -354,6 +354,41 @@ describe('page-local managed responses', () => {
     );
     expect(respond).toHaveBeenCalledTimes(2);
   });
+  it('does not report a failed settlement just because the browser clock expired an attempt', async () => {
+    const expiresAt = Date.now() + 60_000;
+    const short = { ...action, actionId: 'short', expiresAt };
+    const { provider, respond } = fixture();
+    respond.mockImplementationOnce(async (_action, _response, options) => {
+      options.onAccepted?.({
+        sessionId: action.sessionId,
+        operationId: 'op-short',
+      });
+      throw new Error('timeout');
+    });
+    const onSettlement = vi.fn();
+    await expect(
+      sendManagedResponse(provider, short, 'allow', {
+        ...command,
+        idempotencyKey: 'short:allow',
+        signal: new AbortController().signal,
+        onSettlement,
+      }),
+    ).rejects.toThrow('timeout');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(expiresAt + 1);
+    try {
+      respond.mockResolvedValueOnce(undefined);
+      const another = { ...action, actionId: 'another' };
+      expect(
+        await sendManagedResponse(provider, another, 'allow', {
+          ...command,
+          idempotencyKey: 'another:allow',
+        }),
+      ).toBe(true);
+      expect(onSettlement).not.toHaveBeenCalled();
+    } finally {
+      now.mockRestore();
+    }
+  });
   it('does not remove a newer revision placeholder when an expired attempt rejects late', async () => {
     const { provider, respond } = fixture();
     const old = Promise.withResolvers<void>();
