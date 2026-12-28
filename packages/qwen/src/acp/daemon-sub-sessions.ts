@@ -7,6 +7,10 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentSideConnection } from '@agentclientprotocol/sdk';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
+import {
+  MAX_SUB_SESSION_PROMPT_CHARS,
+  MAX_SUB_SESSION_WORKSPACE_CHARS,
+} from '@qwen-code/acp-protocol/child/sub-session-limits.js';
 import type { AppPlugin } from '@qwen-code/cli';
 import {
   alwaysAllowChecker,
@@ -27,8 +31,7 @@ export const LIST_SUB_SESSIONS_TOOL_NAME = 'list_sub_sessions';
 export const WAIT_SUB_SESSIONS_TOOL_NAME = 'wait_sub_sessions';
 export const READ_SESSION_TOOL_NAME = 'read_session';
 
-export const MAX_SUB_SESSION_PROMPT_CHARS = 100_000;
-export const MAX_SUB_SESSION_WORKSPACE_CHARS = 4_096;
+export { MAX_SUB_SESSION_PROMPT_CHARS, MAX_SUB_SESSION_WORKSPACE_CHARS };
 export const MAX_SUB_SESSION_NAME_CHARS = 200;
 export const MAX_SUB_SESSION_DEPENDENCIES = 16;
 export const MAX_CRON_TASK_ROUTING_ID_LENGTH = 256;

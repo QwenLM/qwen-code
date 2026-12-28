@@ -127,9 +127,11 @@ const MockInnerSessionContext = createContext<{
   status: 'connected' | 'disconnected';
 }>({ sessionId: undefined, status: 'disconnected' });
 
+let baseUrl = 'https://external.example';
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: () => mocks.outerConnection,
   useWorkspace: () => ({
+    baseUrl,
     capabilities: mocks.outerConnection.capabilities,
     client: mockClient,
   }),
@@ -293,6 +295,7 @@ describe('EventInboxPanel', () => {
 
   beforeEach(() => {
     window.localStorage.clear();
+    baseUrl = 'https://external.example';
     mocks.scopedSessions = [];
     mocks.otherSessions = [];
     mocks.standaloneSessions = [];
@@ -496,6 +499,85 @@ describe('EventInboxPanel', () => {
       expect(screen.getByTestId('event-inbox-card')).toBeTruthy();
     },
   );
+
+  it('loads only local alerts outside the inbox and hides unavailable snapshots', async () => {
+    let resolveAlerts!: (response: Response) => void;
+    const fetch = vi.fn().mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        resolveAlerts = resolve;
+      }),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const view = () => (
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>
+    );
+    const { rerender, container } = render(view());
+    expect(fetch).not.toHaveBeenCalled();
+    baseUrl = window.location.origin;
+    rerender(view());
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    const liveRegion = container.querySelector(
+      '[aria-live="polite"][aria-atomic="true"]',
+    ) as HTMLElement | null;
+    expect(liveRegion).not.toBeNull();
+    expect(liveRegion!.textContent).toBe('');
+    await act(async () => {
+      resolveAlerts(
+        Response.json({
+          alerts: [
+            {
+              kind: 'new_remote',
+              sourceIp: '192.0.2.42',
+              timestamp: '2026-12-15T00:00:00Z',
+            },
+          ],
+        }),
+      );
+    });
+    expect(await screen.findByText('192.0.2.42')).toBeTruthy();
+    expect(liveRegion!.textContent).toContain('192.0.2.42');
+    const alertRegion = screen.getByRole('status', {
+      name: 'Local daemon alerts',
+    });
+    expect(alertRegion.textContent).toContain('192.0.2.42');
+    expect(alertRegion.tabIndex).toBe(0);
+    expect(screen.queryByTestId('event-inbox-card')).toBeNull();
+    expect(JSON.stringify(window.localStorage)).not.toContain('192.0.2.42');
+    for (const [status, body] of [
+      [
+        403,
+        {
+          alerts: [
+            {
+              kind: 'auth_failures',
+              sourceIp: '198.51.100.99',
+              timestamp: '2026-12-15T00:00:00Z',
+            },
+          ],
+        },
+      ],
+      [503, null],
+    ] as const) {
+      fetch.mockResolvedValueOnce(
+        body ? Response.json(body, { status }) : new Response(null, { status }),
+      );
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('event-inbox-refresh'));
+      });
+      await waitFor(() =>
+        expect(
+          screen.getByText('Could not check local daemon alerts.'),
+        ).toBeTruthy(),
+      );
+      expect(screen.queryByText('192.0.2.42')).toBeNull();
+      expect(screen.queryByText('198.51.100.99')).toBeNull();
+    }
+    expect(fetch.mock.calls.map(([url]) => String(url))).toEqual(
+      Array(3).fill(`${baseUrl}/daemon/audit?alerts=1`),
+    );
+  });
 
   it('refuses a newly queued session after the archive confirmation opens', async () => {
     mocks.scopedSessions = [makeSession({ hasTurnError: true })];

@@ -566,7 +566,7 @@ export enum LoopType {
    * (LoopReason.PROVIDER_DUPLICATE_ID).
    */
   GLOBAL_TOOL_CALL_DUPLICATE = 'global_tool_call_duplicate',
-  /** An explicit `model.maxToolCallsPerTurn` was exceeded. */
+  /** `model.maxToolCallsPerTurn` was exceeded. */
   TURN_TOOL_CALL_CAP = 'turn_tool_call_cap',
   /** No progress after a scoped tool-loop recovery. */
   STALLED_TOOL_CALLS = 'stalled_tool_calls',
@@ -579,7 +579,7 @@ export enum LoopType {
  * Only TURN_TOOL_CALL_CAP and GLOBAL_TOOL_CALL_DUPLICATE carry a reason.
  */
 export enum LoopReason {
-  /** An explicit model.maxToolCallsPerTurn was exceeded. */
+  /** model.maxToolCallsPerTurn, set or default, was exceeded. */
   EXPLICIT_CAP = 'explicit_cap',
   /** The duplicate provider tool-call id breaker. */
   PROVIDER_DUPLICATE_ID = 'provider_duplicate_id',
