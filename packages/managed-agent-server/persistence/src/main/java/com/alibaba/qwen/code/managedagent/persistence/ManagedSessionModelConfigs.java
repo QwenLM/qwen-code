@@ -111,7 +111,7 @@ public class ManagedSessionModelConfigs {
         }
         if (!workspaceFilesEnabled) {
             throw new ManagedAgentException(400, "unsupported_model",
-                    "The model is not published for this Agent.");
+                    "Model selection requires Workspace files.");
         }
         WebShellModelOption option = catalog.stream()
                 .filter(candidate -> candidate.modelId().equals(modelId))
