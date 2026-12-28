@@ -378,21 +378,25 @@ function Editor({
       disabled={busy}
       className="grid min-w-0 gap-3 text-xs [overflow-wrap:anywhere]"
     >
-      <p className="text-muted-foreground">
-        {schedulerLabel('evidence')}:{' '}
-        {previewRefs.length
-          ? previewRefs.map((r) => `${r.id} @ ${r.version}`).join(', ')
-          : schedulerLabel('select')}
-      </p>
-      <div className={grid}>
+      <section className={panel}>
+        <h3 className="text-sm font-medium">
+          {schedulerLabel('modelSettings')}
+        </h3>
         {select('mode', draft.mode, modes, (mode) => edit({ mode }))}
-        {model('modelServiceId')}
-        {model('executionModelServiceId')}
-      </div>
-      <details className="min-w-0">
-        <summary className="cursor-pointer">{label('missingModel')}</summary>
-        <p className="mt-1 text-muted-foreground">{label('modelTransport')}</p>
-      </details>
+        <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))] gap-2">
+          {model('modelServiceId')}
+          {model('executionModelServiceId')}
+        </div>
+        {!view.modelServiceIds.length && (
+          <p role="status">{schedulerLabel('noDecisionModels')}</p>
+        )}
+        <details className="min-w-0">
+          <summary className="cursor-pointer">{label('missingModel')}</summary>
+          <p className="mt-1 text-muted-foreground">
+            {label('modelTransport')}
+          </p>
+        </details>
+      </section>
       <details open={!!view.settings.modelPools}>
         <summary className="cursor-pointer" ref={registerFocus('poolsSummary')}>
           {label('pools')} ({pools.length})
@@ -944,6 +948,12 @@ function Editor({
           {label('addPolicy')}
         </Button>
       </div>
+      <p className="text-muted-foreground">
+        {schedulerLabel('evidence')}:{' '}
+        {previewRefs.length
+          ? previewRefs.map((r) => `${r.id} @ ${r.version}`).join(', ')
+          : schedulerLabel('select')}
+      </p>
       {!valid && (
         <p role="alert" className="text-destructive">
           {label(validPools ? 'invalid' : 'invalidPool')}
@@ -954,7 +964,7 @@ function Editor({
           {label('previewScope')}
         </p>
       )}
-      <div className={row}>
+      <div className="sticky bottom-0 flex flex-wrap items-center justify-end gap-2 border-t bg-background py-2">
         <Button
           type="button"
           size="sm"
