@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   lstat,
@@ -22,7 +21,11 @@ import { isUtf8 } from 'node:buffer';
 import { constants, type Stats } from 'node:fs';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { workspaceFilePath } from '../../managed-workspace-files.js';
-import { checkedGitDirectory, copyIndex } from '../../workspace-git-read.js';
+import {
+  checkedGitDirectory,
+  copyIndex,
+  execGit,
+} from '../../workspace-git-read.js';
 
 export type Context = {
   root: string;
@@ -159,7 +162,7 @@ async function inspect(
   const objectDir = join(temp, 'objects');
   await mkdir(objectDir, { recursive: true });
   let objectsAlt = '';
-  function git(
+  async function git(
     args: string[],
     opts: {
       cwd?: string;
@@ -178,12 +181,9 @@ async function inspect(
       allowOne = false,
       alt = true,
     } = opts;
-    signal.throwIfAborted();
     const isPatchDiff = args.includes('-p');
-    const maxBytes = isPatchDiff ? replyLimit : limit;
-    return new Promise((resolve, reject) => {
-      const child = spawn(
-        'git',
+    try {
+      return await execGit(
         [
           `--git-dir=${gitDir}`,
           '--work-tree=.',
@@ -207,9 +207,11 @@ async function inspect(
         ],
         {
           cwd,
-          windowsHide: true,
-          detached: process.platform !== 'win32',
-          stdio: ['pipe', 'pipe', 'pipe'],
+          signal,
+          stdin,
+          allowOne,
+          maxBytes: isPatchDiff ? replyLimit : limit,
+          timeout: Math.min(10000, (deadline ?? Infinity) - Date.now()),
           env: {
             ...(index ? { GIT_INDEX_FILE: index } : {}),
             ...(objectsAlt
@@ -238,71 +240,15 @@ async function inspect(
           },
         },
       );
-      const chunks: Buffer[] = [];
-      let size = 0;
-      let settled = false;
-      const killTree = () => {
-        if (process.platform !== 'win32' && child.pid) {
-          try {
-            process.kill(-child.pid, 'SIGKILL');
-          } catch {
-            // Group may already be gone.
-          }
-        }
-        if (child.exitCode === null && child.signalCode === null)
-          child.kill('SIGKILL');
-      };
-      const finish = (error?: Error, output?: Buffer) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        signal.removeEventListener('abort', onAbort);
-        if (error) {
-          killTree();
-          child.stdout?.destroy();
-          child.stderr?.destroy();
-          reject(error);
-        } else {
-          resolve(output ?? Buffer.alloc(0));
-        }
-      };
-      const onAbort = () => finish(new Error('git aborted'));
-      const remaining =
-        deadline === undefined ? 10000 : Math.max(1, deadline - Date.now());
-      const timer = setTimeout(
-        () => finish(new Error('git timeout')),
-        Math.min(10000, remaining),
-      );
-      signal.addEventListener('abort', onAbort, { once: true });
-      child.stdout?.on('data', (chunk: Buffer) => {
-        size += chunk.length;
-        if (size > maxBytes)
-          return finish(
-            isPatchDiff
-              ? new PatchTooLarge()
-              : new Error('git output limit exceeded'),
-          );
-        chunks.push(chunk);
-      });
-      child.stdout?.on('error', () => finish(new Error('git stdout error')));
-      child.stderr?.on('error', () => finish(new Error('git stderr error')));
-      child.stderr?.resume();
-      child.on('error', () =>
-        finish(new Error(`git ${args[0]} failed to start`)),
-      );
-      child.on('exit', (code) => {
-        if (code !== 0 && !(allowOne && code === 1))
-          finish(new Error(`git ${args[0]} failed (code ${String(code)})`));
-      });
-      child.on('close', (code) => {
-        if (signal.aborted) return finish(new Error('git aborted'));
-        if (code !== 0 && !(allowOne && code === 1))
-          finish(new Error(`git ${args[0]} failed (code ${String(code)})`));
-        else finish(undefined, Buffer.concat(chunks, size));
-      });
-      // The child can close stdin before exiting; process result is authoritative.
-      child.stdin?.on('error', () => undefined).end(stdin);
-    });
+    } catch (error) {
+      if (
+        isPatchDiff &&
+        error instanceof Error &&
+        error.cause === 'output_limit'
+      )
+        throw new PatchTooLarge();
+      throw error;
+    }
   }
 
   const commonRaw = (await git(['rev-parse', '--git-common-dir']))
@@ -347,6 +293,7 @@ async function inspect(
     const checkedDir = await checkedGitDirectory(
       root,
       Math.min(Date.now() + 10000, deadline ?? Number.POSITIVE_INFINITY),
+      signal,
     );
     signal.throwIfAborted();
     const sourceIndex = join(temp, `source-index-${captureSeq}`);
@@ -575,13 +522,40 @@ async function inspect(
       });
     }
 
+    const infoAttrPath = join(commonDir, 'info', 'attributes');
+    const infoAttrStat = await statIfPresent(infoAttrPath);
+    let infoAttrBytes: Buffer | undefined;
+    if (infoAttrStat) {
+      if (
+        !infoAttrStat.isFile() ||
+        infoAttrStat.nlink !== 1 ||
+        infoAttrStat.size > limit
+      )
+        unavailable();
+      infoAttrBytes = await readVerified(infoAttrPath, infoAttrStat);
+    }
+    const snapshotGitDir = join(temp, `snapshot-gitdir-${captureSeq}`);
+    await mkdir(join(snapshotGitDir, 'objects'), { recursive: true });
+    await mkdir(join(snapshotGitDir, 'refs'), { recursive: true });
+    if (infoAttrBytes) {
+      await mkdir(join(snapshotGitDir, 'info'), { recursive: true });
+      await writeFile(
+        join(snapshotGitDir, 'info', 'attributes'),
+        infoAttrBytes,
+        { flag: 'wx' },
+      );
+    }
+    await writeFile(join(snapshotGitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    if (head.length === 64) {
+      await writeFile(
+        join(snapshotGitDir, 'config'),
+        '[core]\n\trepositoryFormatVersion = 1\n[extensions]\n\tobjectFormat = sha256\n',
+      );
+    }
+
     const netIndex = join(temp, `net-index-${captureSeq}`);
     await git(['read-tree', '--empty'], { index: netIndex });
     if (regular.length) {
-      const miniGitDir = join(temp, `hash-gitdir-${captureSeq}`);
-      await mkdir(join(miniGitDir, 'objects'), { recursive: true });
-      await mkdir(join(miniGitDir, 'refs'), { recursive: true });
-      await writeFile(join(miniGitDir, 'HEAD'), 'ref: refs/heads/main\n');
       const stdinPaths =
         regular
           .map((entry) =>
@@ -593,7 +567,7 @@ async function inspect(
       const blobIds = (
         await git(['hash-object', '-w', '--stdin-paths'], {
           cwd: workDir,
-          gitDir: miniGitDir,
+          gitDir: snapshotGitDir,
           alt: false,
           stdin: stdinPaths,
         })
@@ -626,18 +600,6 @@ async function inspect(
       .toString('utf8')
       .trim();
     if (!oid.test(netTree)) unavailable();
-    const infoAttrPath = join(commonDir, 'info', 'attributes');
-    const infoAttrStat = await statIfPresent(infoAttrPath);
-    let infoAttrBytes: Buffer | undefined;
-    if (infoAttrStat) {
-      if (
-        !infoAttrStat.isFile() ||
-        infoAttrStat.nlink !== 1 ||
-        infoAttrStat.size > limit
-      )
-        unavailable();
-      infoAttrBytes = await readVerified(infoAttrPath, infoAttrStat);
-    }
     const attrFields: Array<[string, string]> = [];
     for (const [rel, item] of [...materialize].sort(([a], [b]) =>
       a < b ? -1 : a > b ? 1 : 0,
@@ -654,16 +616,6 @@ async function inspect(
         ]),
       )
       .digest('hex');
-    const diffGitDir = join(temp, `diff-gitdir-${captureSeq}`);
-    await mkdir(join(diffGitDir, 'objects'), { recursive: true });
-    await mkdir(join(diffGitDir, 'refs'), { recursive: true });
-    if (infoAttrBytes) {
-      await mkdir(join(diffGitDir, 'info'), { recursive: true });
-      await writeFile(join(diffGitDir, 'info', 'attributes'), infoAttrBytes, {
-        flag: 'wx',
-      });
-    }
-    await writeFile(join(diffGitDir, 'HEAD'), 'ref: refs/heads/main\n');
     const snapshot = createHash('sha256')
       .update(
         JSON.stringify([
@@ -684,11 +636,11 @@ async function inspect(
       netTree,
       diskFiles,
       workDir,
-      diffGitDir,
+      snapshotGitDir,
     };
   }
 
-  const { head, snapshot, netTree, diskFiles, workDir, diffGitDir } =
+  const { head, snapshot, netTree, diskFiles, workDir, snapshotGitDir } =
     await capture();
   signal.throwIfAborted();
   if (input.operation === 'patch' && snapshot !== input.snapshot)
@@ -776,7 +728,7 @@ async function inspect(
     return binary;
   }
 
-  const diffOpts = { cwd: workDir, gitDir: diffGitDir };
+  const diffOpts = { cwd: workDir, gitDir: snapshotGitDir };
   const records = names(
     await git(
       [...diffArgs, '-M', '--name-status', '-z', baseTree, netTree],
@@ -863,11 +815,11 @@ async function inspect(
     const checkIndex = join(temp, 'apply-check-index');
     await git(['read-tree', baseTree], {
       index: checkIndex,
-      gitDir: diffGitDir,
+      gitDir: snapshotGitDir,
     });
     await git(['apply', '--check', '--cached', '--whitespace=nowarn', '-'], {
       cwd: workDir,
-      gitDir: diffGitDir,
+      gitDir: snapshotGitDir,
       index: checkIndex,
       stdin: patchText,
     });

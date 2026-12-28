@@ -143,30 +143,54 @@ const diff = [
 const others = ['ls-files', '-z', '--others', '--exclude-standard'];
 type Git = (...args: string[]) => Promise<string>;
 
-function execGit(
+export function execGit(
   argv: string[],
-  options: { cwd: string; timeout: number; env: NodeJS.ProcessEnv },
-): Promise<string> {
+  options: {
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    timeout: number;
+    maxBytes: number;
+    signal?: AbortSignal;
+    stdin?: string;
+    allowOne?: boolean;
+  },
+): Promise<Buffer> {
   return new Promise((resolve, reject) => {
+    const { signal, stdin } = options;
+    if (options.timeout <= 0 || signal?.aborted)
+      throw new ReadError('workspace_git_unavailable', 'timeout');
+    const detached = !!signal && process.platform !== 'win32';
     const child = spawn('git', argv, {
       cwd: options.cwd,
       env: options.env,
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'ignore'],
+      detached,
+      stdio: [stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'],
     });
     const chunks: Buffer[] = [];
     let size = 0;
     let settled = false;
-    const timer = setTimeout(() => finish('timeout'), options.timeout);
+    const onAbort = () => finish('timeout');
+    const timer = setTimeout(onAbort, options.timeout);
+    signal?.addEventListener('abort', onAbort, { once: true });
     function finish(cause?: ReadFailure) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       if (!cause) {
-        resolve(Buffer.concat(chunks).toString('utf8'));
+        resolve(Buffer.concat(chunks, size));
         return;
       }
       // A descendant can hold stdout open even after Git has exited.
+      if (detached && child.pid) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          // The process group may already be gone.
+        }
+      }
+      child.stdin?.destroy();
       child.stdout?.destroy();
       if (child.exitCode === null && child.signalCode === null)
         child.kill('SIGKILL');
@@ -174,22 +198,31 @@ function execGit(
     }
     child.stdout?.on('data', (chunk: Buffer) => {
       size += chunk.length;
-      if (size > MAX_STDOUT_BYTES) return finish('output_limit');
+      if (size > options.maxBytes) return finish('output_limit');
       chunks.push(chunk);
     });
     child.stdout?.on('error', () => finish('internal'));
     child.on('error', () => finish('internal'));
-    child.on('close', (code) => {
-      finish(code === 0 ? undefined : 'git_exit');
+    const succeeded = (code: number | null) =>
+      code === 0 || (options.allowOne && code === 1);
+    child.on('exit', (code) => {
+      if (!succeeded(code)) finish('git_exit');
     });
+    child.on('close', (code) =>
+      finish(succeeded(code) ? undefined : 'git_exit'),
+    );
+    // Git can close stdin early. Its exit code determines success.
+    child.stdin?.on('error', () => undefined).end(stdin);
   });
 }
 
-function reader(root: string, deadline: number, indexFile?: string): Git {
+function reader(
+  root: string,
+  deadline: number,
+  { indexFile, signal }: { indexFile?: string; signal?: AbortSignal },
+): Git {
   return async (...args) => {
     const timeout = Math.min(5000, deadline - Date.now());
-    if (timeout <= 0)
-      throw new ReadError('workspace_git_unavailable', 'timeout');
     const env: NodeJS.ProcessEnv = {
       PATH: process.env['PATH'],
       ...(process.env['SYSTEMROOT']
@@ -208,7 +241,7 @@ function reader(root: string, deadline: number, indexFile?: string): Git {
       GIT_ALLOW_PROTOCOL: '',
       ...(indexFile ? { GIT_INDEX_FILE: indexFile } : {}),
     };
-    return execGit(
+    const output = await execGit(
       [
         '--git-dir=.git',
         '--work-tree=.',
@@ -228,8 +261,9 @@ function reader(root: string, deadline: number, indexFile?: string): Git {
         'color.ui=false',
         ...args,
       ],
-      { cwd: root, timeout, env },
+      { cwd: root, timeout, env, signal, maxBytes: MAX_STDOUT_BYTES },
     );
+    return output.toString('utf8');
   };
 }
 
@@ -642,11 +676,15 @@ async function history(
   };
 }
 
-export async function checkedGitDirectory(root: string, deadline: number) {
+export async function checkedGitDirectory(
+  root: string,
+  deadline: number,
+  signal?: AbortSignal,
+) {
   const marker = await stat(join(root, '.git'));
   if (!marker) throw new ReadError('workspace_git_not_repository');
   if (!marker.isFile() && !marker.isDirectory()) throw new ReadError();
-  const scanGit = reader(root, deadline);
+  const scanGit = reader(root, deadline, { signal });
   const keys = records(
     await scanGit('config', '--no-includes', '--name-only', '--list', '-z'),
   );
@@ -686,7 +724,7 @@ export const readWorkspaceGit: GitReader = async (
     indexTemp = await mkdtemp(join(tmpdir(), 'qwen-git-read-'));
     const indexFile = join(indexTemp, 'index');
     await copyIndex(dir, indexFile);
-    const git = reader(root, deadline, indexFile);
+    const git = reader(root, deadline, { indexFile });
     const [header, ...tokens] = records(
       await git(
         'status',

@@ -415,7 +415,7 @@ export async function inspectSessionGit(
     );
     requireScope(target);
     const { checkedGitDirectory } = await import('./workspace-git-read.js');
-    await checkedGitDirectory(target.repo, deadline);
+    await checkedGitDirectory(target.repo, deadline, signal);
     const { run, PatchTooLarge, StaleSnapshot } = await import(
       './managed-git/changes/changes.js'
     );

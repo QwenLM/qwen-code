@@ -6,13 +6,19 @@
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { mkdirSync, statSync, writeFileSync, promises as fs } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  statSync,
+  writeFileSync,
+  promises as fs,
+} from 'node:fs';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { run } from './managed-git/changes/changes.js';
+import { run, StaleSnapshot } from './managed-git/changes/changes.js';
 import { pinHostMachineId } from './managed-runtime-bootstrap.test-helper.js';
 
 const api = pathToFileURL(
@@ -37,24 +43,41 @@ describe.skipIf(process.platform === 'win32')(
       await rm(temp, { recursive: true, force: true });
     });
 
-    function setupWorktree() {
+    function setupWorktree(...initArgs: string[]) {
       const workspace = path.join(temp, 'ws');
       const git = (...args: string[]) =>
         execFileSync('git', args, { cwd: workspace, encoding: 'utf8' }).trim();
       mkdirSync(workspace, { recursive: true });
-      git('init', '-q', '-b', 'main');
+      git('init', '-q', '-b', 'main', ...initArgs);
       writeFileSync(path.join(workspace, 'tracked.txt'), 'base\n');
       git('add', 'tracked.txt');
       git('-c', 'user.name=t', '-c', 'user.email=t@e', 'commit', '-qm', 'base');
       const cwdRelative = '.qwen-managed-worktrees/one';
       git('worktree', 'add', '-q', '--detach', cwdRelative);
       const wt = path.join(workspace, cwdRelative);
+      const baseCommit = git('rev-parse', 'HEAD');
+      const ctx = {
+        root: wt,
+        baseCommit,
+        scopeVersion: 'a'.repeat(64),
+        signal: new AbortController().signal,
+      };
       return {
         workspace,
         wt,
         cwdRelative,
-        baseCommit: git('rev-parse', 'HEAD'),
+        baseCommit,
         git,
+        async changes() {
+          const result = await run(ctx, { operation: 'changes' });
+          if (result.operation !== 'changes') throw new Error();
+          return result.data;
+        },
+        async patch(snapshot: string) {
+          const result = await run(ctx, { operation: 'patch', snapshot });
+          if (result.operation !== 'patch') throw new Error();
+          return result.data.patch;
+        },
       };
     }
 
@@ -168,7 +191,59 @@ describe.skipIf(process.platform === 'win32')(
       });
     });
 
-    it('kills the whole Git process group promptly on abort so descendants cannot hold the call open', async () => {
+    it('applies info/attributes overrides when hashing files and rejecting stale patches', async () => {
+      const { workspace, wt, git, changes, patch } = setupWorktree();
+      const info = path.join(workspace, '.git/info/attributes');
+      const attrs = path.join(wt, '.gitattributes');
+      await writeFile(attrs, '*.txt text\n');
+      await writeFile(info, '*.txt -text\n');
+      const before = await changes();
+      expect(before.files).toEqual([{ path: '.gitattributes', status: 'A' }]);
+      await writeFile(path.join(wt, 'tracked.txt'), 'base\r\n');
+      expect(git('-C', wt, 'diff', '--name-only')).toBe('tracked.txt');
+      const after = await changes();
+      expect(after.files).toContainEqual({ path: 'tracked.txt', status: 'M' });
+      expect(after.snapshot).not.toBe(before.snapshot);
+      await expect(patch(before.snapshot)).rejects.toBeInstanceOf(
+        StaleSnapshot,
+      );
+      const exported = await patch(after.snapshot);
+      expect(exported).toContain('+base\r\n');
+      expect(exported).toContain('+*.txt text\n');
+
+      await rm(attrs);
+      await writeFile(info, '*.txt text eol=crlf\n');
+      expect((await changes()).files).toEqual([]);
+    });
+
+    it('uses SHA-256 for clean, edited and deletion-only worktrees', async () => {
+      const { workspace, wt, baseCommit, changes, patch } = setupWorktree(
+        '--object-format=sha256',
+      );
+      expect(baseCommit).toHaveLength(64);
+      expect((await changes()).files).toEqual([]);
+      const file = path.join(wt, 'tracked.txt');
+      await writeFile(file, 'edited\n');
+      for (const status of ['M', 'D']) {
+        if (status === 'D') await rm(file);
+        const listed = await changes();
+        expect(listed.files).toEqual([{ path: 'tracked.txt', status }]);
+        const exported = await patch(listed.snapshot);
+        expect(exported).toContain(
+          status === 'D' ? '+++ /dev/null' : '+edited\n',
+        );
+        execFileSync('git', ['apply', '--check', '--cached', '-'], {
+          cwd: workspace,
+          input: exported,
+        });
+      }
+    });
+
+    it.each([
+      ['read-tree', 'abort'],
+      ['config --no-includes', 'abort'],
+      ['config --no-includes', 'timeout'],
+    ])('kills the Git process group during %s on %s', async (command, stop) => {
       const { wt, baseCommit } = setupWorktree();
       const realGit = execFileSync('sh', ['-c', 'command -v git'], {
         encoding: 'utf8',
@@ -181,9 +256,7 @@ describe.skipIf(process.platform === 'win32')(
         [
           '#!/bin/sh',
           'case " $* " in',
-          '  *" read-tree "*) sleep 30 & echo $! > "' +
-            pidFile +
-            '"; exec sleep 30 ;;',
+          `  *" ${command} "*) sleep 30 & echo $! > "${pidFile}"; exec sleep 30 ;;`,
           'esac',
           `exec "${realGit}" "$@"`,
         ].join('\n'),
@@ -191,7 +264,9 @@ describe.skipIf(process.platform === 'win32')(
       );
       const controller = new AbortController();
       const started = Date.now();
-      const timer = setTimeout(() => controller.abort(), 800);
+      const timer = setInterval(() => {
+        if (stop === 'abort' && existsSync(pidFile)) controller.abort();
+      }, 25);
       const originalPath = process.env['PATH'];
       let grandchildPid = 0;
       try {
@@ -203,16 +278,15 @@ describe.skipIf(process.platform === 'win32')(
               baseCommit,
               scopeVersion: 'a'.repeat(64),
               signal: controller.signal,
-              deadline: Date.now() + 2500,
+              deadline: Date.now() + (stop === 'abort' ? 8000 : 2500),
             },
             { operation: 'changes' },
           ),
         ).rejects.toMatchObject({ status: 409 });
       } finally {
-        clearTimeout(timer);
+        clearInterval(timer);
         process.env['PATH'] = originalPath;
       }
-      expect(Date.now() - started).toBeLessThan(4000);
       grandchildPid = Number(
         await fs.readFile(pidFile, 'utf8').catch(() => '0'),
       );
@@ -236,7 +310,9 @@ describe.skipIf(process.platform === 'win32')(
         }
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
+      if (alive) process.kill(grandchildPid, 'SIGKILL');
       expect(alive).toBe(false);
+      expect(Date.now() - started).toBeLessThan(4000);
     });
   },
 );
