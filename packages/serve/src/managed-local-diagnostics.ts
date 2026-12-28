@@ -75,6 +75,7 @@ const MEASURED_TOP_LEVEL_DIRS = new Set([
   'backups',
   'workspaces',
   'runtime',
+  'tool-publications',
 ]);
 const SENSITIVE_ACTUATOR_DETAIL_KEY_RE =
   /token|secret|password|passwd|key|credential|auth|signature|cookie/i;
@@ -1226,6 +1227,7 @@ async function readStorageSummary(
       backupsWalk,
       workspacesWalk,
       runtimeWalk,
+      toolPublicationsWalk,
       otherWalk,
       fsStats,
       backupMeta,
@@ -1248,6 +1250,12 @@ async function readStorageSummary(
         remaining: STORAGE_WALK_MAX_ENTRIES,
       }),
       computeDirectoryBytesNoFollow(
+        path.join(dataDirectory, 'tool-publications'),
+        {
+          remaining: STORAGE_WALK_MAX_ENTRIES,
+        },
+      ),
+      computeDirectoryBytesNoFollow(
         dataDirectory,
         { remaining: STORAGE_WALK_MAX_ENTRIES },
         0,
@@ -1267,6 +1275,7 @@ async function readStorageSummary(
       backupsBytes +
       workspacesBytes +
       runtimeBytes +
+      toolPublicationsWalk.bytes +
       otherWalk.bytes;
     const dataDirectoryBytesTruncated =
       Boolean(databaseWalk?.truncated) ||
@@ -1274,6 +1283,7 @@ async function readStorageSummary(
       backupsWalk.truncated ||
       workspacesWalk.truncated ||
       runtimeWalk.truncated ||
+      toolPublicationsWalk.truncated ||
       otherWalk.truncated;
 
     let diskFreeBytes: number | null = null;

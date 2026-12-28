@@ -1725,7 +1725,7 @@ describe('qwen-autofix workflow', () => {
         'without required output',
       );
     });
-  }, 10000);
+  });
 
   it('allows non-package fixes after deterministic verification', () => {
     expect(verificationGateSteps).toHaveLength(2);
@@ -4210,7 +4210,7 @@ describe('qwen-autofix workflow', () => {
       expect(stderr).toContain('pr-title.txt');
       expect(stderr).toContain('pr-body.md');
     });
-  }, 10000);
+  });
 
   it('does not reference stale comment-trigger routing in the skill', () => {
     const skill = readAutofixSkill();

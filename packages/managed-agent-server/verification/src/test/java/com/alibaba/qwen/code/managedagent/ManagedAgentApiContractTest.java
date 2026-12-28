@@ -203,6 +203,8 @@ class ManagedAgentApiContractTest {
                     entry(ApiModels.AgentDefinition.class, List.of("AgentDefinition")),
                     entry(ApiModels.PermissionResponse.class, List.of("ActionResponseRequest")),
                     entry(ApiModels.WebShellPermissionResponse.class, List.of("WebShellActionResponseRequest")),
+                    entry(ApiModels.WebShellActionBatchRequest.class, List.of("WebShellActionBatchRequest")),
+                    entry(ApiModels.WebShellActionBatchTarget.class, List.of("WebShellActionBatchTarget")),
                     entry(ApiModels.WebShellActionQueryRequest.class, List.of("WebShellActionQueryRequest")),
                     entry(ApiModels.WebShellActionGetRequest.class, List.of("WebShellActionGetRequest")),
                     entry(ApiModels.WebShellActionRespondRequest.class, List.of("WebShellActionRespondRequest")),
@@ -2149,12 +2151,29 @@ class ManagedAgentApiContractTest {
         exchange(drift, "bindWebShellSessionPr", 404,
                 post(WEB_SHELL + "/sessions/prs/bind").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\",\"ref\":\"https://github.com/o/r/pull/1\"}");
+        exchange(drift, "bindWebShellSessionPr", 400,
+                post(WEB_SHELL + "/sessions/prs/bind").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"sessionId\":\"" + missingPrSession
+                        + "\",\"ref\":null,\"url\":\"https://github.com/o/r/pull/1\",\"number\":1}");
+        String emptyRefBody = exchange(drift, "bindWebShellSessionPr", 400,
+                post(WEB_SHELL + "/sessions/prs/bind").header(TENANT, workspaceTenant).principal(actor),
+                "{\"sessionId\":\"" + publicBoundId + "\",\"ref\":\"\","
+                        + "\"url\":\"https://github.com/o/r/pull/1\",\"number\":1}");
+        assertThat(json(emptyRefBody).at("/error/message").asText()).contains("ref");
+        String fractionalNumberBind = exchange(drift, "bindWebShellSessionPr", 200,
+                post(WEB_SHELL + "/sessions/prs/bind").header(TENANT, workspaceTenant).principal(actor),
+                "{\"sessionId\":\"" + publicBoundId + "\","
+                        + "\"url\":\"https://github.com/o/r/pull/46\",\"number\":46.0}");
+        assertThat(json(fractionalNumberBind).path("prs").size()).isEqualTo(1);
         exchange(drift, "unbindWebShellSessionPr", 404,
                 post(WEB_SHELL + "/sessions/prs/unbind").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\",\"number\":1}");
         exchange(drift, "refreshWebShellSessionPrs", 404,
                 post(WEB_SHELL + "/sessions/prs/refresh").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\"}");
+        exchange(drift, "webShellWorkspaceGitRead", 404,
+                post(WEB_SHELL + "/workspaces/git/read").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"sessionId\":\"" + missingPrSession + "\",\"operation\":\"status\"}");
         exchange(drift, "webShellWorkspaceGitHubPrsList", 404,
                 post(WEB_SHELL + "/workspaces/github/prs/list").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"workspaceId\":\"ws-missing\"}");
@@ -2645,12 +2664,36 @@ class ManagedAgentApiContractTest {
         String lookup = "{\"sessionId\":\"%s\",\"actionId\":\"%s\"}".formatted(session, journal.id);
         exchange(drift, "queryWebShellActions", 200, post(WEB_SHELL + "/actions/query").header(TENANT, tenant),
                 "{\"sessionId\":\"%s\"}".formatted(session));
+        exchange(drift, "queryWebShellActionsBatch", 200, post(WEB_SHELL + "/actions/query-batch").header(TENANT, tenant),
+                "{\"targets\":[{\"sessionId\":\"%s\"},{\"sessionId\":\"%s\"}]}".formatted(session, UUID.randomUUID()));
         exchange(drift, "getWebShellAction", 200, post(WEB_SHELL + "/actions/get").header(TENANT, tenant), lookup);
         String body = "{\"kind\":\"permission\",\"input_revision\":1,\"policy_revision\":\"hosted-tool-approval/1\",\"option_id\":\"allow\"}";
         exchange(drift, "respondToSessionAction", 202, post(path + "/" + journal.id + "/responses")
                 .header(TENANT, tenant).principal(actor).header(IDEMPOTENCY_KEY, "contract-answer"), body);
         exchange(drift, "respondWebShellAction", 202, post(WEB_SHELL + "/actions/respond").header(TENANT, tenant).principal(actor),
                 "{\"sessionId\":\"%s\",\"actionId\":\"%s\",\"requestId\":\"action-trace\",\"idempotencyKey\":\"contract-answer\",\"response\":{\"kind\":\"permission\",\"inputRevision\":1,\"policyRevision\":\"hosted-tool-approval/1\",\"optionId\":\"allow\"}}".formatted(session, journal.id));
+        jdbc.update("UPDATE ma_operation SET state='FAILED', phase='SETTLED', delivery_state='CONFIRMED',"
+                        + " admission_stage='JAVA_DURABLE', receipt_id='rcpt-contract-fail',"
+                        + " failure_code='action_response_delivery_failed', completed_at=?"
+                        + " WHERE tenant_id=? AND session_id=? AND action_id=? AND operation_kind='ACTION_RESPONSE'",
+                System.currentTimeMillis(), tenant, session, journal.id);
+        JsonNode failedPublicList = json(exchange(drift, "listSessionActions", 200,
+                get(path).header(TENANT, tenant), null));
+        assertThat(failedPublicList.at("/data/0/response_failure_code").asText())
+                .isEqualTo("action_response_delivery_failed");
+        JsonNode failedPublicGet = json(exchange(drift, "getSessionAction", 200,
+                get(path + "/" + journal.id).header(TENANT, tenant), null));
+        assertThat(failedPublicGet.path("response_failure_code").asText())
+                .isEqualTo("action_response_delivery_failed");
+        JsonNode failedWebList = json(exchange(drift, "queryWebShellActions", 200,
+                post(WEB_SHELL + "/actions/query").header(TENANT, tenant),
+                "{\"sessionId\":\"%s\"}".formatted(session)));
+        assertThat(failedWebList.at("/data/0/responseFailureCode").asText())
+                .isEqualTo("action_response_delivery_failed");
+        JsonNode failedWebGet = json(exchange(drift, "getWebShellAction", 200,
+                post(WEB_SHELL + "/actions/get").header(TENANT, tenant), lookup));
+        assertThat(failedWebGet.path("responseFailureCode").asText())
+                .isEqualTo("action_response_delivery_failed");
         journal.change("cancelled", null);
     }
 
@@ -3775,7 +3818,7 @@ class ManagedAgentApiContractTest {
                         .isEqualTo(session.get("last_event_id").asLong());
                 JsonNode webCapabilities = json("""
                                 {"tasks":true,"artifacts":false,"actions":false,"workspaceTurns":false,"sessionClose":true,
-                                 "sessionArchive":true,"sessionUnarchive":true,"sessionDelete":true,"cwdChange":false,"modelChange":false,"approvalModeChange":false,"inputAttachments":false,"rename":true,"contextCompression":false,"diagnostics":true,"btw":false,"recap":false,"clientFiles":false}
+                                 "sessionArchive":true,"sessionUnarchive":true,"sessionDelete":true,"cwdChange":false,"modelChange":false,"approvalModeChange":false,"inputAttachments":false,"rename":true,"contextCompression":false,"diagnostics":true,"actionQueryBatch":false,"btw":false,"recap":false,"clientFiles":false}
                                 """);
                 assertThat(other.get("capabilities")).isEqualTo(webCapabilities);
             }
@@ -3796,6 +3839,34 @@ class ManagedAgentApiContractTest {
                             StandardCharsets.UTF_8))
                     .at("/error/code").asText())
                     .isEqualTo("session_not_found");
+        }
+    }
+
+    @Test
+    void gitReadsRequireExactlyOneLocatorAndOnlyOperationFields() throws Exception {
+        String pointer = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitRead"));
+        for (var locator : List.of(Map.of("sessionId", "s"), Map.of("workspaceId", "ws", "cwdRelative", "."))) {
+            for (String op : List.of("status", "diff", "diffFile", "log")) {
+                ObjectNode request = objectMapper.valueToTree(locator);
+                request.put("operation", op);
+                if ("diffFile".equals(op)) {
+                    assertThat(CONTRACT.validate(pointer, request)).isNotEmpty();
+                    assertThat(CONTRACT.validate(pointer, request.put("path", "a\nb"))).isNotEmpty();
+                    assertThat(CONTRACT.validate(pointer, request.put("path", "x".repeat(1025)))).isNotEmpty();
+                    request.put("path", "src/a.ts");
+                } else if ("log".equals(op)) {
+                    request.put("skip", 0).put("limit", 50);
+                }
+                assertThat(CONTRACT.validate(pointer, request)).as(request.toString()).isEmpty();
+                assertThat(CONTRACT.validate(pointer, request.put("auth", "extra"))).isNotEmpty();
+            }
+        }
+        for (String invalid : List.of(
+                "{\"sessionId\":\"s\",\"workspaceId\":\"ws\",\"cwdRelative\":\".\",\"operation\":\"status\"}",
+                "{\"sessionId\":\"s\",\"cwdRelative\":\".\",\"operation\":\"diff\"}",
+                "{\"workspaceId\":\"ws\",\"operation\":\"log\"}",
+                "{\"sessionId\":\"s\",\"operation\":\"status\",\"skip\":0}")) {
+            assertThat(CONTRACT.validate(pointer, json(invalid))).as(invalid).isNotEmpty();
         }
     }
 

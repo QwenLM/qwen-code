@@ -254,5 +254,5 @@ describe.skipIf(process.platform === 'win32')('release branch retry', () => {
     // reports a real failure instead of silently swallowing the run.
     expect(existsSync(fixture.output)).toBe(false);
     expect(fixture.git('rev-parse', 'HEAD')).not.toBe(fixture.original);
-  }, 70000);
+  });
 });

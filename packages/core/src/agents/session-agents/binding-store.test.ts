@@ -152,6 +152,25 @@ describe('session agents binding store', () => {
     );
   });
 
+  it('round-trips admitted mention keys and refuses malformed ones', async () => {
+    await updateSessionAgents(projectRoot, SESSION, (file) => {
+      file.admittedMentionKeys = ['mention:a', 'codex:b'];
+    });
+    expect(
+      (await readSessionAgents(projectRoot, SESSION)).admittedMentionKeys,
+    ).toEqual(['mention:a', 'codex:b']);
+    await expect(
+      updateSessionAgents(projectRoot, SESSION, (file) => {
+        file.admittedMentionKeys = [''] as never;
+      }),
+    ).rejects.toThrow(/Malformed/);
+    await expect(
+      updateSessionAgents(projectRoot, SESSION, (file) => {
+        file.admittedMentionKeys = [3] as never;
+      }),
+    ).rejects.toThrow(/Malformed/);
+  });
+
   it('keeps live runs and the newest terminal runs', () => {
     const terminal = Array.from(
       { length: MAX_TERMINAL_SESSION_AGENT_RUNS + 5 },

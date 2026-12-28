@@ -1146,7 +1146,11 @@ describe('useSessionScheduledTasks', () => {
     expect(latest?.tasks).toEqual([]);
   });
 
-  it('reports a consumed one-shot when its owner changes before prompt admission', async () => {
+  it('reports a consumed one-shot when its owner changes before prompt admission', async ({
+    onTestFinished,
+  }) => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
+    onTestFinished(() => confirm.mockRestore());
     const oneShot = durableTask({
       id: 'one-shot-owner',
       sessionId: 'session-1',
@@ -1649,7 +1653,11 @@ describe('useSessionScheduledTasks', () => {
     expect(latest?.tasks.map((item) => item.id)).toEqual(['task-b']);
   });
 
-  it('completes bound one-shot admission and recurring post-run refresh across same-session SDK reload', async () => {
+  it('completes bound one-shot admission and recurring post-run refresh across same-session SDK reload', async ({
+    onTestFinished,
+  }) => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
+    onTestFinished(() => confirm.mockRestore());
     const oneShot = durableTask({
       id: 'oneshot-reload',
       recurring: false,
@@ -1740,5 +1748,53 @@ describe('useSessionScheduledTasks', () => {
     expect(sdkMock.workspaceActions.runScheduledTask).not.toHaveBeenCalled();
     expect(onRunPrompt).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('does not resume a persistent one-shot prompt after the hook unmounts mid-dispatch', async ({
+    onTestFinished,
+  }) => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
+    onTestFinished(() => confirm.mockRestore());
+    const oneShot = durableTask({
+      id: 'unmount-one-shot',
+      recurring: false,
+      sessionMode: 'persistent',
+    });
+    sdkMock.workspaceActions.listScheduledTasks.mockResolvedValue([oneShot]);
+    const dispatch = Promise.withResolvers<DaemonScheduledTask>();
+    sdkMock.workspaceActions.runScheduledTask.mockReturnValueOnce(
+      dispatch.promise,
+    );
+    renderHarness({
+      sessionId: 'session-1',
+      workspaceId: 'ws-1',
+      activityKey: ACTIVE_KEY,
+    });
+    await act(async () => Promise.resolve());
+    const entry = latest!.tasks[0] as SessionDurableScheduledTask;
+    let run!: Promise<void>;
+    await act(async () => {
+      run = latest!.runDurableTask(entry);
+      await Promise.resolve();
+    });
+    await vi.waitFor(() =>
+      expect(sdkMock.workspaceActions.runScheduledTask).toHaveBeenCalledOnce(),
+    );
+    act(() => {
+      root!.unmount();
+      root = null;
+      container?.remove();
+      container = null;
+    });
+    await act(async () => {
+      dispatch.resolve(oneShot);
+      await run;
+    });
+    expect(onRunPrompt).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.stringContaining('could not be delivered'),
+    );
   });
 });

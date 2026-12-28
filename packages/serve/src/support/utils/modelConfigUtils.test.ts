@@ -555,6 +555,10 @@ describe('modelConfigUtils', () => {
       });
 
       expect(result.generationConfig.reasoning).toBe(false);
+      expect(result.sources['reasoning']).toEqual({
+        kind: 'settings',
+        settingsPath: 'model.reasoningEffort',
+      });
       expect(result.warnings).not.toEqual(
         expect.arrayContaining([
           expect.stringContaining('Ignoring invalid model.reasoningEffort'),

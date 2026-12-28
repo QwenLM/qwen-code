@@ -289,6 +289,8 @@ import type { GoalRecoveryRecord } from '../goals/goal-persistence.js';
 import { GOAL_DEFAULT_TOKEN_BUDGET } from '../goals/goal-protocol.js';
 import { createGoalVerifier } from '../goals/goal-verifier.js';
 import type { ToolInvocationGuard } from '../core/tool-invocation-guard.js';
+import type { ToolOutputReferenceResolver } from '../tools/tool-response-finalizer.js';
+export type { ToolOutputReferenceResolver };
 import {
   createAgentHostToolInvocationGuard,
   createAgentToolInvocationGuard,
@@ -1205,6 +1207,11 @@ export interface ConfigParameters {
   toolInvocationGuard?: ToolInvocationGuard;
   /** Host policy: register no local tools, because the host supplies them all. */
   localToolsDisabled?: boolean;
+  /**
+   * Host policy: resolves a model-usable reference for a tool result truncated
+   * by `finalizeToolResponses` instead of persisting it to the local disk.
+   */
+  toolOutputReferenceResolver?: ToolOutputReferenceResolver;
   /**
    * Host policy: read model streams in batches and join text that is already
    * decoded; the host shows text in windows.
@@ -2783,6 +2790,9 @@ export class Config {
   private bundledGeneratedUiStatus?: BundledGeneratedUiStatus;
   private permissionManager: PermissionManager | null = null;
   private readonly toolInvocationGuard: ToolInvocationGuard | undefined;
+  private readonly toolOutputReferenceResolver:
+    | ToolOutputReferenceResolver
+    | undefined;
   private readonly localToolsDisabled: boolean;
   private readonly streamReadBatching: boolean;
   private readonly cacheSafeParamsCaptureDisabled: boolean;
@@ -3430,6 +3440,7 @@ export class Config {
     this.permissionsAllowOnly = params.permissions?.allowOnly || [];
     this.permissionsAutoMode = params.permissions?.autoMode ?? {};
     this.toolInvocationGuard = params.toolInvocationGuard;
+    this.toolOutputReferenceResolver = params.toolOutputReferenceResolver;
     this.localToolsDisabled = params.localToolsDisabled === true;
     this.streamReadBatching = params.streamReadBatching === true;
     this.cacheSafeParamsCaptureDisabled =
@@ -6961,6 +6972,10 @@ export class Config {
     return this.workspaceModelPreferences;
   }
 
+  hasModelPreferencesStore(): boolean {
+    return this.modelPreferences !== undefined;
+  }
+
   hasWorkspaceModelReasoningPreference(): boolean {
     const key = this.modelPreferenceDefaults?.key;
     return Boolean(
@@ -6978,6 +6993,7 @@ export class Config {
     if (!this.workspaceModelPreferences) return;
     const defaults = this.modelPreferenceDefaults;
     const previous = defaults && this.modelPreferences?.[defaults.key];
+    const previousDefaultEffort = this.modelPreferenceDefaultEffort;
     this.modelPreferences = preferences;
     this.modelPreferenceDefaultEffort =
       defaultEffort === 'none'
@@ -6986,10 +7002,13 @@ export class Config {
     if (!this.contentGeneratorConfig || !defaults) return;
     const current = preferences[defaults.key];
     const contextChanged = previous?.contextWindow !== current?.contextWindow;
+    const defaultEffortChanged =
+      previousDefaultEffort !== this.modelPreferenceDefaultEffort;
     const reasoningChanged =
       !preserveSessionReasoning &&
       (previous?.reasoning?.enabled !== current?.reasoning?.enabled ||
-        previous?.reasoning?.effort !== current?.reasoning?.effort);
+        previous?.reasoning?.effort !== current?.reasoning?.effort ||
+        defaultEffortChanged);
     if (!contextChanged && !reasoningChanged) return;
     this.applyModelPreferences(
       this.contentGeneratorConfig,
@@ -7094,6 +7113,14 @@ export class Config {
     sources['reasoning'] = defaults.reasoningSource;
     const sessionEffort = this.modelPreferenceSessionEffort;
     if (sessionEffort?.key === defaults.key) {
+      if (sessionEffort.effort !== undefined && config.reasoning === false) {
+        config.reasoning = { effort: sessionEffort.effort };
+        sources['reasoning'] = {
+          kind: 'programmatic',
+          detail: 'session reasoning effort',
+        };
+        return;
+      }
       setGeneratorReasoningEffort(config, sessionEffort.effort);
       return;
     }
@@ -7865,6 +7892,9 @@ export class Config {
 
     // Callers without model preferences keep the legacy live effort across
     // both the hot-update path and a full generator rebuild.
+    const priorKey = this.getModelPreferenceKey({ includeInactive: true });
+    const priorModelId = this.contentGeneratorConfig.model;
+    const priorAuthType = this.contentGeneratorConfig.authType;
     const priorWorkspacePreference =
       this.hasWorkspaceModelReasoningPreference();
     const priorReasoningEffort =
@@ -7899,10 +7929,20 @@ export class Config {
         config,
         sources,
       );
+      const routeChanged =
+        priorKey !== undefined && preferenceDefaults?.key !== undefined
+          ? priorKey !== preferenceDefaults.key
+          : config.model !== priorModelId || config.authType !== priorAuthType;
+      const resetToTargetDefault =
+        this.workspaceModelPreferences &&
+        routeChanged &&
+        preferenceDefaults?.key !== undefined &&
+        !this.modelPreferences?.[preferenceDefaults.key]?.reasoning;
       this.modelPreferenceDefaults = preferenceDefaults;
       if (preferenceDefaults) {
         const applyReasoning =
           !this.workspaceModelPreferences ||
+          resetToTargetDefault ||
           priorWorkspacePreference ||
           this.hasWorkspaceModelReasoningPreference();
         this.applyModelPreferences(config, sources, preferenceDefaults, {
@@ -7993,6 +8033,7 @@ export class Config {
       }
       if (
         priorReasoningEffort &&
+        !resetToTargetDefault &&
         !this.hasWorkspaceModelReasoningPreference()
       ) {
         this.setReasoningEffort(priorReasoningEffort);
@@ -8011,7 +8052,35 @@ export class Config {
     // a no-op when the new model disables thinking (`reasoning: false`), since
     // setReasoningEffort() skips that case and never silently re-enables it.
     await this.refreshAuth(authType);
-    if (priorReasoningEffort && !this.hasWorkspaceModelReasoningPreference()) {
+    const nextPreferenceKey = this.modelPreferenceDefaults?.key;
+    const routeChanged =
+      priorKey !== undefined && nextPreferenceKey !== undefined
+        ? priorKey !== nextPreferenceKey
+        : this.contentGeneratorConfig?.model !== priorModelId ||
+          this.contentGeneratorConfig?.authType !== priorAuthType;
+    const resetToTargetDefault =
+      this.workspaceModelPreferences &&
+      this.modelPreferences !== undefined &&
+      routeChanged &&
+      !this.hasWorkspaceModelReasoningPreference();
+    if (
+      resetToTargetDefault &&
+      this.contentGeneratorConfig &&
+      this.contentGeneratorConfigSources &&
+      this.modelPreferenceDefaults
+    ) {
+      this.applyModelPreferences(
+        this.contentGeneratorConfig,
+        this.contentGeneratorConfigSources,
+        this.modelPreferenceDefaults,
+        { contextWindow: false, reasoning: true },
+      );
+    }
+    if (
+      priorReasoningEffort &&
+      !resetToTargetDefault &&
+      !this.hasWorkspaceModelReasoningPreference()
+    ) {
       this.setReasoningEffort(priorReasoningEffort);
     }
   }
@@ -13200,6 +13269,10 @@ export class Config {
     return this.toolOutputBatchBudget;
   }
 
+  getToolOutputReferenceResolver(): ToolOutputReferenceResolver | undefined {
+    return this.toolOutputReferenceResolver;
+  }
+
   trackToolResultBytes(n: number): void {
     this.toolResultBudget.bytesWritten += n;
   }
@@ -14439,6 +14512,11 @@ export class Config {
     );
     await registerConfigTool(ToolNames.LIST_AGENTS, () =>
       import('../tools/list-agents.js').then((m) => m.ListAgentsTool),
+    );
+    await registerConfigTool(ToolNames.GET_CONTEXT_REMAINING, () =>
+      import('../tools/get-context-remaining.js').then(
+        (m) => m.GetContextRemainingTool,
+      ),
     );
     await registerConfigTool(ToolNames.TASK_STOP, () =>
       import('../tools/task-stop.js').then((m) => m.TaskStopTool),
