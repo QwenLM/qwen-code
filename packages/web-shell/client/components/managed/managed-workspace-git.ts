@@ -8,6 +8,18 @@ import type {
   Request as InspectRequest,
   Result as InspectResult,
 } from './git/changes/SessionChanges';
+import { sanitizeControlChars } from '../messages/toolFormatting';
+
+export function escapeLiteralPath(path: string) {
+  return sanitizeControlChars(path.replaceAll('\\', '\\\\'))
+    .replace(
+      /(?! )[\p{Zs}\p{Zl}\p{Zp}\ufeff]/gu,
+      (ch) => `\\u${ch.codePointAt(0)!.toString(16).padStart(4, '0')}`,
+    )
+    .replaceAll('\t', '\\t')
+    .replaceAll('\n', '\\n')
+    .replace(/ {2,}|^ | $/g, (spaces) => '\\x20'.repeat(spaces.length));
+}
 
 export type Locator =
   | { sessionId: string }

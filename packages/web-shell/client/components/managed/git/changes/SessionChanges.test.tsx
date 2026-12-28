@@ -295,3 +295,32 @@ it('deduplicates downloads triggered within the same tick', async () => {
     call.mock.calls.filter(([request]) => request.operation === 'patch'),
   ).toHaveLength(1);
 });
+
+it('escapes newline spoofing in file paths instead of rendering phantom rows', async () => {
+  call.mockResolvedValueOnce({
+    operation: 'changes',
+    data: {
+      ...result.data,
+      files: [{ path: 'real.ts\nD secret.ts', status: 'A' }],
+    },
+  });
+  await render();
+  const text = host.querySelector(
+    '[aria-label="Session changes"]',
+  )!.textContent!;
+  expect(text).not.toContain('\nD secret.ts');
+  expect(text).toContain('real.ts');
+});
+
+it('does not treat a 500 spoofing workspace_git_too_large as a size limit', async () => {
+  call.mockRejectedValueOnce(
+    Object.assign(new Error('boom'), {
+      status: 500,
+      code: 'workspace_git_too_large',
+    }),
+  );
+  await render();
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+    'Session changes unavailable. Refresh to try again.',
+  );
+});

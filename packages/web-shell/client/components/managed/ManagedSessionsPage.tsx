@@ -804,9 +804,14 @@ function ManagedSessionsContent({
     (rows: ManagedAgentSessionSummary[]) => {
       if (!provider.workspaceGit?.inspectWorkspaceGit) return;
       setGitCatalog((previous) => {
-        const next = new Map(previous);
-        for (const row of rows) next.set(row.sessionId, row);
-        return next;
+        let next: Map<string, ManagedAgentSessionSummary> | undefined;
+        for (const row of rows) {
+          const prev = (next ?? previous).get(row.sessionId);
+          if (prev && prev.updatedAt > row.updatedAt) continue;
+          next ??= new Map(previous);
+          next.set(row.sessionId, row);
+        }
+        return next ?? previous;
       });
     },
     [provider],
@@ -2034,6 +2039,12 @@ function ManagedSessionsContent({
       titleQuery: rawListQuery,
     };
     if (searchSuppressed) {
+      if (
+        prevListScope.current &&
+        (prevListScope.current.provider !== provider ||
+          prevListScope.current.clientId !== clientId)
+      )
+        setGitCatalog(new Map());
       prevListScope.current = scope;
       setListLoading(false);
       return;
@@ -3582,7 +3593,10 @@ function ManagedSessionsContent({
                 renderSessionActions={(session) =>
                   sessionActions(session, true)
                 }
-                onSessionsChange={setArchivedSummaries}
+                onSessionsChange={(rows) => {
+                  setArchivedSummaries(rows);
+                  recordGitPage(rows);
+                }}
                 onStatusChange={onArchivedSessionsStatusChange}
               />
             </ManagedSheetContext.Provider>

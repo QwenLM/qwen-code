@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { useI18n } from '@/i18n';
+import { escapeLiteralPath } from '../../managed-workspace-git';
 
 type Locator = { sessionId: string };
 export type Request = Locator &
@@ -33,6 +34,8 @@ function validFiles(files: Changes['files']) {
   return (
     Array.isArray(files) &&
     files.every((file) => {
+      if (!file || typeof file !== 'object' || Array.isArray(file))
+        return false;
       if (!unique(file.path)) return false;
       if ('oldPath' in file)
         return (
@@ -52,7 +55,9 @@ function tooLarge(error: unknown) {
   return (
     error instanceof Error &&
     'code' in error &&
-    error.code === 'workspace_git_too_large'
+    error.code === 'workspace_git_too_large' &&
+    'status' in error &&
+    error.status === 409
   );
 }
 
@@ -227,10 +232,10 @@ export function SessionChanges({
                 <code className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
                   {oldPath && (
                     <>
-                      <bdi>{oldPath}</bdi> →{' '}
+                      <bdi>{escapeLiteralPath(oldPath)}</bdi> →{' '}
                     </>
                   )}
-                  <bdi>{path}</bdi>
+                  <bdi>{escapeLiteralPath(path)}</bdi>
                 </code>
               </li>
             ))}

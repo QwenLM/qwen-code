@@ -29,6 +29,7 @@ import type {
   Result,
   WorkspaceGitReadClient,
 } from './managed-workspace-git';
+import { escapeLiteralPath } from './managed-workspace-git';
 
 interface Props {
   client: Pick<
@@ -114,7 +115,7 @@ export function ManagedWorkspaceGitDialog({
         <DialogTitle className="pe-8">{t('branchPicker.label')}</DialogTitle>
         {open && (
           <Repository
-            key={JSON.stringify([target, inspectTree])}
+            key={JSON.stringify(target)}
             inspectTree={inspectTree}
             client={client}
             locator={target}
@@ -142,6 +143,10 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
     inspectTree.sessionId === target.sessionId
       ? client.inspectWorkspaceGit?.bind(client)
       : undefined;
+  const activePanel = panel === 'changes' && !inspect ? 'diff' : panel;
+  useEffect(() => {
+    if (panel === 'changes' && !inspect) setPanel('diff');
+  }, [panel, inspect]);
   const [snapshot, setSnapshot] = useState<{
     read: ReadGit;
     status?: Extract<Result, { operation: 'status' }>['data'];
@@ -210,8 +215,8 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
               name === 'changes' && !inspect ? null : (
                 <Button
                   key={name}
-                  variant={panel === name ? 'secondary' : 'ghost'}
-                  aria-pressed={panel === name}
+                  variant={activePanel === name ? 'secondary' : 'ghost'}
+                  aria-pressed={activePanel === name}
                   onClick={() => setPanel(name)}
                 >
                   {t(label)}
@@ -219,29 +224,27 @@ function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
               ),
             )}
           </div>
-          {panel === 'changes' ? (
-            inspect &&
-            inspectTree && (
-              <SessionChanges locator={inspectTree} call={inspect} />
-            )
+          {activePanel === 'changes' && inspect && inspectTree ? (
+            <SessionChanges
+              key={JSON.stringify([
+                inspectTree.id,
+                inspectTree.revision,
+                inspectTree.baseCommit,
+              ])}
+              locator={inspectTree}
+              call={inspect}
+            />
           ) : (
-            <GitPanel key={panel} read={read} history={panel === 'log'} />
+            <GitPanel
+              key={activePanel}
+              read={read}
+              history={activePanel === 'log'}
+            />
           )}
         </>
       )}
     </div>
   );
-}
-
-function escapeLiteralPath(path: string) {
-  return sanitizeControlChars(path.replaceAll('\\', '\\\\'))
-    .replace(
-      /(?! )[\p{Zs}\p{Zl}\p{Zp}\ufeff]/gu,
-      (ch) => `\\u${ch.codePointAt(0)!.toString(16).padStart(4, '0')}`,
-    )
-    .replaceAll('\t', '\\t')
-    .replaceAll('\n', '\\n')
-    .replace(/ {2,}|^ | $/g, (spaces) => '\\x20'.repeat(spaces.length));
 }
 
 type HistoryEntry = Extract<
