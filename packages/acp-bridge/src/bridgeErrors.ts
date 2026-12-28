@@ -831,8 +831,12 @@ export class InvalidRewindTargetError extends Error {
 
 export class BranchWhilePromptActiveError extends Error {
   readonly sessionId: string;
-  constructor(sessionId: string) {
-    super(`Cannot branch session ${sessionId}: a prompt is currently active`);
+  constructor(sessionId: string, sideRequest = false) {
+    super(
+      sideRequest
+        ? `Cannot branch session ${sessionId}: a side request (for example a running shell command) is currently active`
+        : `Cannot branch session ${sessionId}: a prompt is currently active`,
+    );
     this.name = 'BranchWhilePromptActiveError';
     this.sessionId = sessionId;
   }

@@ -13373,7 +13373,13 @@ export function createSessionControlPlane(
           !!entry.backgroundTurn ||
           entry.checkoutSideRequestCount > 0)
       ) {
-        throw new BranchWhilePromptActiveError(sessionId);
+        throw new BranchWhilePromptActiveError(
+          sessionId,
+          entry.checkoutSideRequestCount > 0 &&
+            entry.pendingPromptCount === 0 &&
+            !entry.promptActive &&
+            !entry.backgroundTurn,
+        );
       }
       const branchResult = (
         concurrentSideTask ? Promise.resolve() : entry.promptQueue
@@ -13396,7 +13402,12 @@ export function createSessionControlPlane(
                 entry.checkoutSideRequestCount > 0) &&
               !isSideTask
             ) {
-              throw new BranchWhilePromptActiveError(sessionId);
+              throw new BranchWhilePromptActiveError(
+                sessionId,
+                entry.checkoutSideRequestCount > 0 &&
+                  !entry.promptActive &&
+                  !entry.backgroundTurn,
+              );
             }
             assertFreshSessionsAvailable(ci.harness.executionEngine);
             return ci;

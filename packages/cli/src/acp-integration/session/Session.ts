@@ -18097,7 +18097,6 @@ export class Session implements SessionContext {
       message.some(
         (part) =>
           part.type === 'resource_link' ||
-          part.type === 'resource' ||
           (part.type === 'text' && extractAtPathCommands(part.text).length > 0),
       )
     ) {

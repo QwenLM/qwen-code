@@ -9,7 +9,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-
 const fsControl = vi.hoisted(() => ({
   beforeOpen: undefined as
     | ((filePath: string) => Promise<void> | void)
@@ -21,7 +20,6 @@ const fsControl = vi.hoisted(() => ({
       ) => Promise<void> | void)
     | undefined,
 }));
-
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   const promises = {
@@ -40,27 +38,22 @@ vi.mock('node:fs', async (importOriginal) => {
   const modified = { ...actual, promises };
   return { ...modified, default: modified };
 });
-
 import {
   GITHUB_PR_TEMPLATE_MAX_BYTES,
   readGitHubPullRequestTemplate,
 } from './github-pr-template.js';
-
 describe('readGitHubPullRequestTemplate', () => {
   const tmpDirs: string[] = [];
-
   function mkTmp(prefix = 'github-pr-template-'): string {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
     tmpDirs.push(dir);
     return dir;
   }
-
   function mkRepo(parent: string, name = 'repo'): string {
     const repo = path.join(parent, name);
     fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
     return repo;
   }
-
   afterEach(() => {
     fsControl.beforeOpen = undefined;
     fsControl.afterOpen = undefined;
@@ -68,12 +61,10 @@ describe('readGitHubPullRequestTemplate', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
-
   it('returns null outside a git repository', async () => {
     const dir = mkTmp();
     expect(await readGitHubPullRequestTemplate(dir)).toBeNull();
   });
-
   it('probes GitHub template candidates in documented priority order from nested cwd', async () => {
     const base = mkTmp();
     const dir = mkRepo(base);
@@ -81,44 +72,37 @@ describe('readGitHubPullRequestTemplate', () => {
     fs.mkdirSync(nested, { recursive: true });
     fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
     fs.mkdirSync(path.join(dir, '.github'), { recursive: true });
-
     fs.writeFileSync(
       path.join(dir, 'docs', 'PULL_REQUEST_TEMPLATE.md'),
       '## Docs Upper\n',
     );
     expect(await readGitHubPullRequestTemplate(nested)).toBe('## Docs Upper');
-
     fs.writeFileSync(
       path.join(dir, 'docs', 'pull_request_template.md'),
       '## Docs Lower\n',
     );
     expect(await readGitHubPullRequestTemplate(nested)).toBe('## Docs Lower');
-
     fs.writeFileSync(
       path.join(dir, 'PULL_REQUEST_TEMPLATE.md'),
       '## Root Upper\n',
     );
     expect(await readGitHubPullRequestTemplate(nested)).toBe('## Root Upper');
-
     fs.writeFileSync(
       path.join(dir, 'pull_request_template.md'),
       '## Root Lower\n',
     );
     expect(await readGitHubPullRequestTemplate(nested)).toBe('## Root Lower');
-
     fs.writeFileSync(
       path.join(dir, '.github', 'PULL_REQUEST_TEMPLATE.md'),
       '## GitHub Upper\n',
     );
     expect(await readGitHubPullRequestTemplate(nested)).toBe('## GitHub Upper');
-
     fs.writeFileSync(
       path.join(dir, '.github', 'pull_request_template.md'),
       '## GitHub Lower\n',
     );
     expect(await readGitHubPullRequestTemplate(nested)).toBe('## GitHub Lower');
   });
-
   it('skips whitespace-only templates and falls back to the next candidate', async () => {
     const base = mkTmp();
     const dir = mkRepo(base);
@@ -128,10 +112,8 @@ describe('readGitHubPullRequestTemplate', () => {
       '   \n\t\n',
     );
     fs.writeFileSync(path.join(dir, 'pull_request_template.md'), '## Fallback');
-
     expect(await readGitHubPullRequestTemplate(dir)).toBe('## Fallback');
   });
-
   it('bounds reads at GITHUB_PR_TEMPLATE_MAX_BYTES without splitting UTF-8 characters', async () => {
     const base = mkTmp();
     const dir = mkRepo(base);
@@ -142,7 +124,6 @@ describe('readGitHubPullRequestTemplate', () => {
       `${prefix}中tail`,
       'utf8',
     );
-
     const template = await readGitHubPullRequestTemplate(dir);
     expect(template).not.toBeNull();
     expect(Buffer.byteLength(template!, 'utf8')).toBeLessThanOrEqual(
@@ -151,7 +132,6 @@ describe('readGitHubPullRequestTemplate', () => {
     expect(template).not.toContain('\uFFFD');
     expect(template).toBe(prefix);
   });
-
   it('refuses symlinked template files and symlinked .github directories escaping gitRoot', async () => {
     const base = mkTmp();
     const dir = mkRepo(base);
@@ -163,14 +143,12 @@ describe('readGitHubPullRequestTemplate', () => {
       path.join(outsideDir, 'pull_request_template.md'),
       'OUTSIDE_DIR_SECRET',
     );
-
     fs.symlinkSync(outsideDir, path.join(dir, '.github'));
     fs.writeFileSync(
       path.join(dir, 'pull_request_template.md'),
       '## Safe Root',
     );
     expect(await readGitHubPullRequestTemplate(dir)).toBe('## Safe Root');
-
     fs.unlinkSync(path.join(dir, '.github'));
     fs.mkdirSync(path.join(dir, '.github'));
     fs.symlinkSync(
@@ -178,11 +156,9 @@ describe('readGitHubPullRequestTemplate', () => {
       path.join(dir, '.github', 'pull_request_template.md'),
     );
     expect(await readGitHubPullRequestTemplate(dir)).toBe('## Safe Root');
-
     fs.unlinkSync(path.join(dir, 'pull_request_template.md'));
     expect(await readGitHubPullRequestTemplate(dir)).toBeNull();
   });
-
   it('refuses a directory or a writer-fed FIFO at the template path', async () => {
     const base = mkTmp();
     const dir = mkRepo(base);
@@ -191,7 +167,6 @@ describe('readGitHubPullRequestTemplate', () => {
     });
     fs.writeFileSync(path.join(dir, 'pull_request_template.md'), '## Regular');
     expect(await readGitHubPullRequestTemplate(dir)).toBe('## Regular');
-
     if (process.platform === 'win32') return;
 
     const fifoDir = mkRepo(base, 'fifo-repo');

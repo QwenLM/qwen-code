@@ -70,9 +70,11 @@ export class WorktreeResetInterruptedError extends Error {
 /** Reset refused because a session involved in the transfer is busy. */
 export class WorktreeResetActiveError extends Error {
   readonly sessionId: string;
-  constructor(sessionId: string) {
+  constructor(sessionId: string, sideRequest = false) {
     super(
-      `Session ${sessionId} has a prompt in progress; wait for it to finish before resetting`,
+      sideRequest
+        ? `Session ${sessionId} has a side request (for example a running shell command) in progress; wait for it to finish before resetting`
+        : `Session ${sessionId} has a prompt in progress; wait for it to finish before resetting`,
     );
     this.name = 'WorktreeResetActiveError';
     this.sessionId = sessionId;

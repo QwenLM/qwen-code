@@ -425,6 +425,7 @@ describe('POST /session/:id/worktree-branch', () => {
 
     expect(res.status).toBe(409);
     expect(res.body.code).toBe('branch_while_prompt_active');
+    expect(String(res.body.error)).toContain('side request');
     expect(fixture.setSessionWorktreeCalls).toHaveLength(0);
     expect(fixture.setSessionResetPendingCalls).toHaveLength(0);
   });

@@ -2314,7 +2314,7 @@ export async function loadCliConfig(
     )
       startupReasons.push('extensions');
     if (
-      !settings.disableAllHooks &&
+      gateHooks &&
       needsStartupHooks(
         resolveHookSettingsForConfig(
           settings.hooks,

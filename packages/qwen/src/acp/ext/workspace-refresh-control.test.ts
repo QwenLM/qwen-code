@@ -360,6 +360,31 @@ describe('workspace hooks approve and reload', () => {
       { files: {}, settings: null },
     );
     expect(msgEnabled).toBe(msgDisabled);
+    expect(
+      hashProjectHooksBlock(
+        {
+          MessageDisplay: [
+            {
+              hooks: [
+                {
+                  type: 'command',
+                  command: 'echo a',
+                  requiresCheckout: false,
+                },
+              ],
+            },
+          ],
+        },
+        { files: {}, settings: null },
+      ),
+    ).toBe(
+      hashProjectHooksBlock(
+        {
+          MessageDisplay: [{ hooks: [{ type: 'command', command: 'echo a' }] }],
+        },
+        { files: {}, settings: null },
+      ),
+    );
 
     // Setup is harness-only (not in the 23 canonical core events) -> execForm is NOT set.
     const setupExecHash = hashProjectHooksBlock(

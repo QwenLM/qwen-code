@@ -202,7 +202,12 @@ function assertBranchSummaryIdle(
     summary.hasActiveSideRequest === true ||
     (summary.pendingPromptCount ?? 0) > 0
   ) {
-    throw new BranchWhilePromptActiveError(sessionId);
+    throw new BranchWhilePromptActiveError(
+      sessionId,
+      summary.hasActiveSideRequest === true &&
+        !summary.hasActivePrompt &&
+        (summary.pendingPromptCount ?? 0) === 0,
+    );
   }
 }
 

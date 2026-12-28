@@ -35,6 +35,7 @@ export async function hasFilterAttributes(
   options: { cached?: boolean } = {},
 ): Promise<boolean> {
   if (paths.length === 0) return false;
+  const env = gitEnv();
   return new Promise<boolean>((resolve, reject) => {
     const child = spawn(
       'git',
@@ -49,7 +50,7 @@ export async function hasFilterAttributes(
       ],
       {
         cwd,
-        env: gitEnv(),
+        env,
         stdio: ['pipe', 'pipe', 'pipe'],
       },
     );
@@ -116,7 +117,7 @@ export async function hasFilterAttributes(
       if (failure) return finish(failure);
       if (filterValue === 'unsafe') return finish(undefined, true);
       if (filterValue === 'unset') {
-        getConfiguredFilterNames(cwd).then(
+        getConfiguredFilterNames(cwd, env).then(
           (names) => finish(undefined, names.includes('unset')),
           (error) =>
             finish(error instanceof Error ? error : new Error(String(error))),

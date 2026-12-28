@@ -2093,7 +2093,10 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         );
       }
       // Resolve only the parent: resolving the leaf would follow symlinks.
-      await this.materializeLazyInput(input);
+      const lexicalTarget = path.resolve(this.deps.primaryWorkspace, input);
+      if (findLazyWorktreeRoot(lexicalTarget) !== lexicalTarget) {
+        await this.materializeLazyInput(input);
+      }
       const parent = await resolveWithinWorkspace(
         path.dirname(input),
         this.deps.workspaces.map((workspace) => workspace.path),
@@ -2263,7 +2266,10 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
           'path contains a suspicious pattern',
         );
       }
-      await this.materializeLazyInput(input);
+      const lexicalTarget = path.resolve(this.deps.primaryWorkspace, input);
+      if (findLazyWorktreeRoot(lexicalTarget) !== lexicalTarget) {
+        await this.materializeLazyInput(input);
+      }
       const parent = await resolveWithinWorkspace(
         path.dirname(input),
         this.deps.workspaces.map((workspace) => workspace.path),
