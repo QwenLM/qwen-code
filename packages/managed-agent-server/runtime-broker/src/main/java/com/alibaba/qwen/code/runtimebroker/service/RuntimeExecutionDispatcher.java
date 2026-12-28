@@ -395,6 +395,9 @@ final class RuntimeExecutionDispatcher {
                     externalShellLane.left(executing);
                     if (error != null || result == null) {
                         markUnknown(context, executing);
+                        if (error != null) {
+                            bindingRegistry.workerFailed(executing.getBindingId());
+                        }
                         return null;
                     }
                     try {
@@ -588,6 +591,9 @@ final class RuntimeExecutionDispatcher {
                     .whenComplete((status, error) -> {
                         if (answer.isDone()) {
                             return;
+                        }
+                        if (error != null) {
+                            bindingRegistry.workerFailed(original.getBindingId());
                         }
                         if (nonRetryableToolV3(error)) {
                             answer.completeExceptionally(unwrap(error));

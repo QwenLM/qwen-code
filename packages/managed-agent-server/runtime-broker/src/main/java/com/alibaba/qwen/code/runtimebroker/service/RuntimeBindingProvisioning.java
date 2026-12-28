@@ -153,6 +153,17 @@ final class RuntimeBindingProvisioning {
                             boolean invalidate = cause instanceof RuntimeBrokerException failure
                                     && IDENTITY_FAILURES.contains(failure.getCode());
                             bindingRegistry.handleFailedConfirm(context, invalidate, cause);
+                            if (RuntimeTermination.isLost(cause)) {
+                                // The binding is no longer live here, so this reconciles it and starts its successor.
+                                safeStage(() -> ensureBinding(request)).whenComplete((next, failure) -> {
+                                    if (failure == null) {
+                                        confirmed.complete(next);
+                                    } else {
+                                        confirmed.completeExceptionally(unwrap(failure));
+                                    }
+                                });
+                                return;
+                            }
                             confirmed.completeExceptionally(cause);
                         }
                     }, provisionTracing.tracer().inCurrentContext());
@@ -958,30 +969,9 @@ final class RuntimeBindingProvisioning {
             RuntimeResourceHandle handle) {
     }
 
-    private record ReconcileStep(Kind kind, RuntimeObservation observation,
-            RuntimeBrokerException error) {
-        private enum Kind {
-            RETRY,
-            LOST,
-            BLOCKED,
-            READY
-        }
-
-        static ReconcileStep retry() {
-            return new ReconcileStep(Kind.RETRY, null, null);
-        }
-
-        static ReconcileStep lost(RuntimeObservation observation) {
-            return new ReconcileStep(Kind.LOST, observation, null);
-        }
-
-        static ReconcileStep blocked(RuntimeBrokerException error) {
-            return new ReconcileStep(Kind.BLOCKED, null, error);
-        }
-
-        static ReconcileStep ready(RuntimeObservation observation) {
-            return new ReconcileStep(Kind.READY, observation, null);
-        }
+    private void failBinding(RuntimeBindingRecord claimed) {
+        bindingRepository.compareAndSet(claimed, claimed.withState(
+                RuntimeBindingRecord.State.FAILED, null, clock.instant()));
     }
 
     private void releaseQuietly(RuntimeProvisionRequest request,
