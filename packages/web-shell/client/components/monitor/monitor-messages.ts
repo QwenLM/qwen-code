@@ -223,6 +223,10 @@ export const MONITOR_MESSAGES_JA: Messages = {
   'subSessionFleet.chip.title': (v) =>
     `サブセッション群 (${num(v, 'completed')}/${num(v, 'total')})`,
   'subSessionFleet.openPanel': 'フリートパネル',
+  'subSessionFleet.ack': '確認する',
+  'subSessionFleet.ackAll': 'すべて確認',
+  'subSessionFleet.history': '確認済みの問題',
+  'subSessionFleet.unknown': 'ステータス不明',
   'subSessionFleet.chip.running': (v) =>
     num(v, 'running') === 1
       ? `1 件のサブセッション (${num(v, 'completed')}/${num(v, 'total')})`
