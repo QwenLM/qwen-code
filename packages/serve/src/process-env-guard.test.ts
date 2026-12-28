@@ -88,6 +88,16 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/hosted-harness-model.ts',
+    {
+      reason:
+        'Dynamic host-catalog gateway resolution reads the process-scoped deployment gateway credentials, base URL, and timeout environment variables when synthesizing a modelConfiguration for an unlisted catalog model.',
+      accesses: {
+        whole: 1,
+      },
+    },
+  ],
+  [
     'packages/serve/src/hosted-harness-profile.ts',
     {
       reason:
@@ -204,6 +214,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     {
       reason:
         'Session changes resolves git via host PATH without inheriting credentials or Git configuration from the host environment.',
+      accesses: { 'key:PATH': 1, 'key:SYSTEMROOT': 1 },
+    },
+  ],
+  [
+    'packages/serve/src/managed-git/refs/refs.ts',
+    {
+      reason:
+        'Refs worker resolves git via host PATH plus SYSTEMROOT on Windows without inheriting credentials or Git configuration from the host environment.',
       accesses: { 'key:PATH': 1, 'key:SYSTEMROOT': 1 },
     },
   ],

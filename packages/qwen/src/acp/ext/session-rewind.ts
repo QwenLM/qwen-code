@@ -46,6 +46,7 @@ export interface SessionRewindHost {
 
 export interface SessionRewindController {
   handlers(): Array<[string, SessionRewindExtHandler]>;
+  rewind: SessionRewindExtHandler;
   cleanupSession(sessionId: string): void;
 }
 
@@ -202,6 +203,7 @@ export function createSessionRewindController(
     handlers: () => [
       [SERVE_CONTROL_EXT_METHODS.sessionRewind, handleSessionRewind],
     ],
+    rewind: handleSessionRewind,
     cleanupSession: (sessionId) => {
       inFlight.delete(normalizeSessionId(sessionId));
     },
