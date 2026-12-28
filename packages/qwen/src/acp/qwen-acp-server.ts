@@ -93,11 +93,16 @@ import {
   createSessionDataHandlers,
   SessionRuntimeStatsTracker,
 } from './ext/session-data.js';
+import { handleSessionFeedback } from './ext/session-feedback.js';
 import {
   createSessionGoalController,
   type HarnessGoalSnapshot,
   type SessionGoalController,
 } from './ext/session-goal.js';
+import {
+  createSessionMcpAppControl,
+  type SessionMcpAppController,
+} from './ext/session-mcp-app.js';
 import {
   createSessionRewindController,
   type SessionRewindController,
@@ -198,6 +203,7 @@ export class QwenAcpServer extends AcpServer {
   >();
   private readonly mcpDiscovery = createWorkspaceMcpDiscoveryTracker();
   private readonly runtimeMcp: RuntimeMcpController;
+  private readonly sessionMcpApp: SessionMcpAppController;
   private readonly sessionTasks: SessionTaskController;
   private readonly sessionRewind: SessionRewindController;
   private readonly sessionGoal: SessionGoalController;
@@ -236,14 +242,15 @@ export class QwenAcpServer extends AcpServer {
       CoreEvent.HookDiagnosticsChanged,
       this.onHookDiagnosticsChanged,
     );
+    const isTrustedParent = () =>
+      this.options.parentCapability !== undefined &&
+      this.parentState === 'accepted';
     this.runtimeMcp = createRuntimeMcpControl({
       isLive: (sessionId) => this.manager.isLive(sessionId),
       getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
       getSessionConfig: (sessionId) =>
         this.manager.get?.(sessionId)?.requireConfig?.(),
-      isTrustedParent: () =>
-        this.options.parentCapability !== undefined &&
-        this.parentState === 'accepted',
+      isTrustedParent,
       addDynamicMcpServer: (sessionId, name, config) =>
         this.manager.addDynamicMcpServer(
           this.getCallContext(sessionId),
@@ -275,6 +282,40 @@ export class QwenAcpServer extends AcpServer {
           : undefined,
       emitSessionMcpChanged: (sessionId) =>
         this.emitSessionMcpChanged(sessionId),
+    });
+    this.sessionMcpApp = createSessionMcpAppControl({
+      isTrustedParent,
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      getSessionMcpManager: (sessionId) => {
+        const session = this.manager.get?.(sessionId);
+        return (
+          session?.getSessionMcpManager?.() ??
+          session?.requireConfig?.()?.getSessionMcpManager?.()
+        );
+      },
+      getSessionSignal: (sessionId) => {
+        try {
+          return this.getCallContext(sessionId).signal;
+        } catch {
+          return undefined;
+        }
+      },
+      callMcpTool: (sessionId, payload, signal) => {
+        let baseCtx: ReturnType<QwenAcpServer['getCallContext']>;
+        try {
+          baseCtx = this.getCallContext(sessionId);
+        } catch {
+          throw RequestError.invalidParams(
+            undefined,
+            `Session not found: ${sessionId}`,
+          );
+        }
+        return this.manager.callMcpTool(
+          { ...baseCtx, signal },
+          sessionId,
+          payload,
+        );
+      },
     });
     this.unsubscribeManager = this.manager.subscribe?.((event) => {
       if (event.type === 'sessionOpened') {
@@ -680,7 +721,10 @@ export class QwenAcpServer extends AcpServer {
             isLive: (sessionId) => this.manager.isLive(sessionId),
             persist: (sessionId) =>
               this.manager.requireSession(sessionId).persistSessionCheckpoint(),
-            close: (sessionId) => this.closeSession({ sessionId }),
+            close: (sessionId) => {
+              this.sessionMcpApp.cancelSession(sessionId);
+              return this.closeSession({ sessionId });
+            },
           }),
       ],
       [
@@ -992,7 +1036,20 @@ export class QwenAcpServer extends AcpServer {
           this.emitSessionMcpChanged(sessionId),
         discovery: this.mcpDiscovery,
       }),
+      [
+        SERVE_CONTROL_EXT_METHODS.sessionFeedback,
+        (request) =>
+          handleSessionFeedback(request, {
+            isLive: (sessionId) => this.manager.isLive(sessionId),
+            getSessionConfig: (sessionId) =>
+              this.manager.get?.(sessionId)?.requireConfig?.(),
+            getPrimaryDirectory,
+            isTrusted: isWorkspaceTrusted,
+            flagSettings: this.options.flagSettings,
+          }),
+      ],
       ...this.runtimeMcp.handlers(),
+      ...this.sessionMcpApp.handlers(),
       ...this.sessionRewind.handlers(),
       ...this.sessionGoal.handlers(),
       ...this.sessionSideActions.handlers(),
@@ -1832,6 +1889,7 @@ export class QwenAcpServer extends AcpServer {
     this.sessionStats.clearSession(key);
     this.sessionTasks.cleanupSession(key);
     this.runtimeMcp.cleanupSession(key);
+    this.sessionMcpApp.cancelSession(key);
     this.sessionRewind.cleanupSession(key);
     this.sessionGoal.cleanupSession(key);
     this.sessionSideActions.cleanupSession(key);
@@ -1858,6 +1916,7 @@ export class QwenAcpServer extends AcpServer {
       this.onHookDiagnosticsChanged,
     );
     this.sessionSideActions.dispose();
+    this.sessionMcpApp.dispose();
     this.options.updateMeta?.dispose();
   }
 
