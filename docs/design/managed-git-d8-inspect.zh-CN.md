@@ -8,10 +8,10 @@
 
 ## 契约
 
-只接受 `sessionId` 和 `operation`（`changes`，或必须附带 64 位小写十六进制 `snapshot` 的 `patch`）。`WorkspaceFileStore` 从创建计划取 `baseCommit`，对绑定的会话证明、根目录和身份计算 SHA-256 摘要，得到 64 位小写十六进制 `scopeVersion`。探测后在新事务中复核权限、工作树修订和身份，丢弃迟到结果。执行 Worker 时不持有事务。
+只接受 `sessionId`（匹配 `^[A-Za-z0-9._:-]{1,128}$`）和 `operation`（`changes`，或必须附带 64 位小写十六进制 `snapshot` 的 `patch`）。`WorkspaceFileStore` 从创建计划取 `baseCommit`，对绑定的会话证明、根目录和身份计算 SHA-256 摘要，得到 64 位小写十六进制 `scopeVersion`。探测后在新事务中复核权限、工作树修订和身份，丢弃迟到结果。执行 Worker 时不持有事务。
 
-`WorkspaceFileProcess` 要求 `workspaceGitInspect:1`。完整 UTF-8 响应含信封和末尾 LF 不超过 2 MiB。拒绝畸形应答、过期快照和不完整补丁。仅返回 `operation` 和 `data`，禁止缓存。同步注册路由、捕获清单和能力；复用相同的 OpenAPI 响应以保持文档小于 1 MiB，并重新生成 Web Shell 类型。
+`WorkspaceFileProcess` 要求 `workspaceGitInspect:1`。完整 UTF-8 响应含信封和末尾 LF 不超过 2 MiB。拒绝畸形应答、过期快照和不完整补丁。目标路径不得重复，`oldPath` 独立校验以保证重命名链可用。仅返回 `operation` 和 `data`，禁止缓存。同步注册路由、捕获清单和能力；复用相同的 OpenAPI 响应以保持文档小于 1 MiB，并重新生成 Web Shell 类型。
 
 ## 验收
 
-测试缺失身份、不可见会话、不支持的存储、修订变化、伪造字段、精确字节边界和旧 Worker。检查契约版本、生成类型和能力一致性。H 验证 Java；真实互操作依赖 D4。发布等待父分支修后基线。
+测试缺失身份、仅具工作区读取权限者（READER）、不可见会话、不支持的存储、修订变化、伪造字段、精确字节边界和旧 Worker。服务端路由已完成，因此操作标记为 `implemented`；实际可用性由 `workspaceGitInspect:1` 和会话能力发现门控。

@@ -44,6 +44,13 @@ class WorkspaceFileProcessTest {
                 error -> assertThat(error.getCode()).isEqualTo("workspace_files_unsupported"));
         Files.writeString(entry, worker.replace("workspaceGit", "workspaceGitInspect"));
         assertThat(process.readGit("node", entry.toString(), request)).containsEntry("inspect", request.get("inspect"));
+        var both = new java.util.HashMap<>(request);
+        both.put("git", Map.of("operation", "status"));
+        assertThatThrownBy(() -> process.readGit("node", entry.toString(), both)).isInstanceOfSatisfying(RuntimeBrokerException.class,
+                error -> assertThat(error.getCode()).isEqualTo("workspace_files_unsupported"));
+        assertThatThrownBy(() -> process.readGit("node", entry.toString(), Map.of("operation", "probe")))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_files_unsupported"));
     }
 
     @Test
