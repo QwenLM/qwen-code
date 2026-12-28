@@ -20,6 +20,15 @@ import {
   type PromptResponse,
   type ResumeSessionRequest,
   type ResumeSessionResponse,
+  type SessionConfigOption,
+  type SessionModeState,
+  type SessionModelState,
+  type SetSessionConfigOptionRequest,
+  type SetSessionConfigOptionResponse,
+  type SetSessionModeRequest,
+  type SetSessionModeResponse,
+  type SetSessionModelRequest,
+  type SetSessionModelResponse,
 } from '@agentclientprotocol/sdk';
 import {
   CHANNEL_LIVENESS_META_KEY,
@@ -35,7 +44,11 @@ import {
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
-import { AcpServer, type AcpServerParams } from '@qwen-code/cli/acp';
+import {
+  AcpServer,
+  type AcpModelAdapter,
+  type AcpServerParams,
+} from '@qwen-code/cli/acp';
 import {
   CoreEvent,
   coreEvents,
@@ -62,10 +75,20 @@ import {
 import { handleChannelPing } from './ext/channel-ping.js';
 import { createLanguageHandlers } from './ext/language.js';
 import {
+  buildSessionModesData,
+  buildSessionModesDataFromId,
   describeApprovalMode,
   handleSessionApprovalMode,
+  isDaemonApprovalMode,
 } from './ext/session-approval-mode.js';
 import { handleSessionClose } from './ext/session-close.js';
+import {
+  buildSessionConfigOptions,
+  buildSessionModelsData,
+  createQwenAcpModelAdapter,
+  handleSessionContext,
+  normalizeModeConfigOptions,
+} from './ext/session-context.js';
 import { handleSessionContextUsage } from './ext/session-context-usage.js';
 import {
   createSessionDataHandlers,
@@ -281,6 +304,12 @@ export class QwenAcpServer extends AcpServer {
       (sessionId) =>
         this.manager.get?.(sessionId)?.peekQueryRunner()?.getMessages() ?? [],
     );
+    if (this.isDaemonChild()) {
+      options.updateMeta?.setDaemonModeVocabulary(true);
+      options.updateMeta?.setConfigReader((sessionId) =>
+        this.getLiveSessionConfig(sessionId),
+      );
+    }
     options.midTurn?.connect(params.connection, {
       isLive: (sessionId) => this.manager.isLive(sessionId),
       submit: async (sessionId, uuid, content) => {
@@ -667,6 +696,21 @@ export class QwenAcpServer extends AcpServer {
         },
       ],
       [
+        SERVE_STATUS_EXT_METHODS.sessionContext,
+        (request) =>
+          handleSessionContext(request, {
+            isLive: (sessionId) => this.manager.isLive(sessionId),
+            getConfig: (sessionId) =>
+              this.manager.requireSession(sessionId).requireConfig(),
+            getWorkspaceCwd: (sessionId) => {
+              const config = this.manager
+                .requireSession(sessionId)
+                .requireConfig();
+              return config.getWorkingDir?.() ?? config.getTargetDir();
+            },
+          }),
+      ],
+      [
         SERVE_STATUS_EXT_METHODS.sessionContextUsage,
         (request) =>
           handleSessionContextUsage(request, {
@@ -991,7 +1035,10 @@ export class QwenAcpServer extends AcpServer {
     params: NewSessionRequest,
   ): Promise<NewSessionResponse> {
     const sessionId = requestedSessionId(params);
-    if (sessionId === undefined) return super.newSession(params);
+    if (sessionId === undefined) {
+      const response = await super.newSession(params);
+      return this.normalizeSessionStateResponse(response.sessionId, response);
+    }
     if (
       this.startingSessionIds.has(sessionId) ||
       this.manager.isLive(sessionId)
@@ -1003,7 +1050,8 @@ export class QwenAcpServer extends AcpServer {
       if (await exists(getSessionTranscriptPath(params.cwd, sessionId))) {
         throw sessionIdConflict(sessionId, 'already exists');
       }
-      return await super.newSession(params);
+      const response = await super.newSession(params);
+      return this.normalizeSessionStateResponse(response.sessionId, response);
     } finally {
       this.startingSessionIds.delete(sessionId);
     }
@@ -1013,7 +1061,8 @@ export class QwenAcpServer extends AcpServer {
     params: LoadSessionRequest,
   ): Promise<LoadSessionResponse> {
     try {
-      return await super.loadSession(params);
+      const response = await super.loadSession(params);
+      return this.normalizeSessionStateResponse(params.sessionId, response);
     } catch (error) {
       throw normalizeSessionRestoreError(params.sessionId, error);
     }
@@ -1023,7 +1072,8 @@ export class QwenAcpServer extends AcpServer {
     params: ResumeSessionRequest,
   ): Promise<ResumeSessionResponse> {
     try {
-      return await super.resumeSession(params);
+      const response = await super.resumeSession(params);
+      return this.normalizeSessionStateResponse(params.sessionId, response);
     } catch (error) {
       throw normalizeSessionRestoreError(params.sessionId, error);
     }
@@ -1033,10 +1083,116 @@ export class QwenAcpServer extends AcpServer {
     params: ForkSessionRequest,
   ): Promise<ForkSessionResponse> {
     try {
-      return await super.unstable_forkSession(params);
+      const response = await super.unstable_forkSession(params);
+      return this.normalizeSessionStateResponse(response.sessionId, response);
     } catch (error) {
       throw normalizeSessionRestoreError(params.sessionId, error);
     }
+  }
+
+  override async unstable_setSessionModel(
+    params: SetSessionModelRequest,
+  ): Promise<SetSessionModelResponse> {
+    const response = await super.unstable_setSessionModel(params);
+    const currentModel =
+      this.getLiveSessionConfig(params.sessionId)?.getModel?.() ||
+      params.modelId;
+    if (currentModel) {
+      this.reportedModels.set(
+        normalizeSessionId(params.sessionId),
+        currentModel,
+      );
+    }
+    return response;
+  }
+
+  override async setSessionMode(
+    params: SetSessionModeRequest,
+  ): Promise<SetSessionModeResponse> {
+    if (!this.isDaemonChild()) {
+      return super.setSessionMode(params);
+    }
+    const config = this.getLiveSessionConfig(params.sessionId);
+    if (!config) {
+      return super.setSessionMode(params);
+    }
+    const isPlanTransition = params.modeId === 'plan' || config.isPlanMode();
+    if (!isPlanTransition) {
+      const modeId =
+        params.modeId === 'auto-edit' ? 'acceptEdits' : params.modeId;
+      return super.setSessionMode({ ...params, modeId });
+    }
+    if (!isDaemonApprovalMode(params.modeId)) {
+      return super.setSessionMode(params);
+    }
+    await this.ensureAuthenticated();
+    const state = this.getSessionState(params.sessionId) as
+      | { active?: boolean }
+      | undefined;
+    if (state) state.active = true;
+    const normalizedId = normalizeSessionId(params.sessionId);
+    const sessionId = this.manager.isLive(params.sessionId)
+      ? params.sessionId
+      : normalizedId;
+    await handleSessionApprovalMode(
+      { sessionId, mode: params.modeId },
+      {
+        isLive: (id) => this.manager.isLive(id),
+        config: (id) => this.manager.requireSession(id).requireConfig(),
+        setPlanMode: (id, active) =>
+          this.manager.setPlanMode(this.getCallContext(id), id, active),
+      },
+    );
+    const modes = buildSessionModesData(config);
+    const models = await buildSessionModelsData(config);
+    const configOptions = buildSessionConfigOptions(models, modes);
+    await this.connection.sessionUpdate({
+      sessionId: params.sessionId,
+      update: {
+        sessionUpdate: 'current_mode_update',
+        currentModeId: modes.currentModeId,
+      },
+    });
+    await this.connection.sessionUpdate({
+      sessionId: params.sessionId,
+      update: {
+        sessionUpdate: 'config_option_update',
+        configOptions,
+      },
+    });
+    return {};
+  }
+
+  override async setSessionConfigOption(
+    params: SetSessionConfigOptionRequest,
+  ): Promise<SetSessionConfigOptionResponse> {
+    if (!this.isDaemonChild()) {
+      return super.setSessionConfigOption(params);
+    }
+    if (params.configId === 'mode' && typeof params.value === 'string') {
+      const config = this.getLiveSessionConfig(params.sessionId);
+      if (config) {
+        await this.setSessionMode({
+          sessionId: params.sessionId,
+          modeId: params.value,
+        });
+        const modes = buildSessionModesData(config);
+        const models = await buildSessionModelsData(config);
+        return {
+          configOptions: buildSessionConfigOptions(models, modes),
+        };
+      }
+    }
+    const response = await super.setSessionConfigOption(params);
+    const config = this.getLiveSessionConfig(params.sessionId);
+    if (!config) return response;
+    const configOptions = normalizeModeConfigOptions(
+      response.configOptions,
+      buildSessionModesData(config),
+    );
+    return configOptions !== undefined
+      ? { ...response, configOptions }
+      : response;
   }
 
   override async prompt(params: PromptRequest): Promise<PromptResponse> {
@@ -1173,8 +1329,85 @@ export class QwenAcpServer extends AcpServer {
     return handler(params);
   }
 
+  protected override createModelAdapter(): AcpModelAdapter {
+    return createQwenAcpModelAdapter();
+  }
+
   protected override resolveNewSessionId(params: NewSessionRequest): string {
     return requestedSessionId(params) ?? super.resolveNewSessionId(params);
+  }
+
+  private getLiveSessionConfig(sessionId: string) {
+    const normalizedId = normalizeSessionId(sessionId);
+    const session =
+      this.manager.get?.(sessionId) ??
+      (normalizedId !== sessionId
+        ? this.manager.get?.(normalizedId)
+        : undefined);
+    if (!session) return undefined;
+    try {
+      return session.requireConfig?.();
+    } catch {
+      return undefined;
+    }
+  }
+
+  private isDaemonChild(): boolean {
+    return this.options.parentCapability !== undefined;
+  }
+
+  private normalizeSessionStateResponse<
+    T extends {
+      modes?: SessionModeState | null;
+      models?: SessionModelState | null;
+      configOptions?: SessionConfigOption[] | null;
+    },
+  >(sessionId: string, response: T): T {
+    const config = this.getLiveSessionConfig(sessionId);
+    const currentModel =
+      config?.getModel?.() || response.models?.currentModelId || '';
+    if (config && currentModel) {
+      this.reportedModels.set(normalizeSessionId(sessionId), currentModel);
+    }
+
+    // Standalone ACP clients use Harness's native mode vocabulary (including
+    // `dontAsk`); only daemon children translate to the daemon's five modes.
+    if (!this.isDaemonChild()) {
+      return response;
+    }
+
+    if (!config) {
+      const rawModeId =
+        response.modes?.currentModeId ??
+        response.configOptions?.find(
+          (option) => option.type === 'select' && option.id === 'mode',
+        )?.currentValue;
+      if (typeof rawModeId !== 'string') return response;
+      const modes = buildSessionModesDataFromId(rawModeId);
+      const configOptions = normalizeModeConfigOptions(
+        response.configOptions,
+        modes,
+      );
+      return {
+        ...response,
+        ...(response.modes ? { modes } : {}),
+        ...(configOptions !== undefined ? { configOptions } : {}),
+      };
+    }
+
+    const modes = buildSessionModesData(config);
+    const { mode, planExecutionMode } = describeApprovalMode(config);
+    this.reportedModes.set(config, `${mode}:${planExecutionMode}`);
+
+    const configOptions = normalizeModeConfigOptions(
+      response.configOptions,
+      modes,
+    );
+    return {
+      ...response,
+      modes,
+      ...(configOptions !== undefined ? { configOptions } : {}),
+    };
   }
 
   /**
