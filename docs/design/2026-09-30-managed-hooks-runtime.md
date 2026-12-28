@@ -272,10 +272,12 @@ deployment whose Hook service is on an internal network starts the Worker with
 including those of packages that a Workspace operator published, so the network
 policy of the Worker decides what they can reach. `169.254.169.254`,
 `100.100.100.200` and the known metadata host names stay refused. Other metadata
-addresses, such as `169.254.170.2` on AWS, are inside the ranges that the switch
-opens; the network policy has to block them. The switch is an environment variable
-because the Worker loads no settings. An SSH Worker drops all `QWEN_MANAGED_*`
-variables at startup, so the switch has no effect there.
+addresses, such as `169.254.170.2` and `fd00:ec2::254` on AWS, are inside the ranges
+that the switch opens; the network policy has to block them. An address outside the
+refused ranges, such as `192.0.0.192` on Oracle Cloud, needs the policy even without
+the switch. The switch is an environment variable because the Worker loads no
+settings. An SSH Worker drops all `QWEN_MANAGED_*` variables at startup, so the switch
+has no effect there.
 A local runner-construction failure before dispatch is a settled failure
 under the saved fail policy. A received failure response can settle; a lost response after sending
 remains unknown and cannot be retried automatically. Hook outputs are bounded.

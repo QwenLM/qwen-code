@@ -760,6 +760,8 @@ export interface NotificationRecordPayload {
     commandLabel?: string;
     eventCount?: number;
     droppedLines?: number;
+    /** Display-only recovery notice; it is not an awaiting model delivery. */
+    displayOnly?: boolean;
     fromSession?: { sessionId: string; workspaceCwd: string };
   };
 }
@@ -1385,6 +1387,7 @@ export class ChatRecordingService {
   private rejectedSidecarSignature: string | undefined;
   private legacyArchiveGeneration?: LegacyArchiveGeneration;
   private releaseHistoryOwner?: () => void;
+  private readonly resumedLegacy: boolean;
   private pendingPromptTitleProjections = 0;
   /** Session identity pinned by `pinSessionIdentity` at rotation time. */
   private pinnedSessionId: string | undefined;
@@ -1522,6 +1525,7 @@ export class ChatRecordingService {
     this.config = config;
     this.writerLeaseRequired = writerLeaseRequired;
     const resumed = config.getResumedSessionData();
+    this.resumedLegacy = !writerLeaseRequired && !!(restoreState || resumed);
     if (!restoreState && !resumed) {
       this.prefixUuidBloom = createPromptUuidBloom(1024);
       this.prefixUuidBloomPath = undefined;
@@ -1533,15 +1537,9 @@ export class ChatRecordingService {
     } else {
       this.state = 'active';
       this.acceptingWrites = true;
-      if (restoreState || resumed) {
+      if (this.resumedLegacy) {
         this.captureLegacyArchiveGeneration(
           restoreState ? undefined : resumed?.archiveReadIdentity,
-        );
-        // During resume the last reply can look idle until the next prompt
-        // is persisted. These recorders have no lifetime writer lease.
-        this.releaseHistoryOwner = holdHistoryOwner(
-          config.storage.getRuntimeBaseDir(),
-          config.storage.getProjectRoot?.() ?? config.getProjectRoot(),
         );
       }
       if (restoreState) {
@@ -1684,15 +1682,40 @@ export class ChatRecordingService {
     }
   }
 
-  private captureLegacyArchiveGeneration(
-    readIdentity?: SessionArchiveReadIdentity,
-  ) {
-    const filePath = path.join(
+  private legacyTranscriptPath(): string {
+    return path.join(
       this.config.storage.getProjectDir(),
       'chats',
       `${this.getSessionId()}.jsonl`,
     );
+  }
+
+  private claimLegacyHistory(filePath: string): void {
+    const { storage } = this.config;
+    const root = storage.getRuntimeBaseDir();
+    const transcript = holdHistoryOwner(root, filePath);
+    // Resuming can look idle until the next append. Keep offline archive
+    // blocked, and block all transfers if the transcript claim failed.
+    const workspace = this.resumedLegacy
+      ? holdHistoryOwner(
+          root,
+          storage.getProjectRoot?.() ?? this.config.getProjectRoot(),
+          transcript ? 'offline' : 'recorder',
+        )
+      : undefined;
+    this.releaseHistoryOwner?.();
+    this.releaseHistoryOwner = () => {
+      workspace?.();
+      transcript?.();
+    };
+  }
+
+  private captureLegacyArchiveGeneration(
+    readIdentity?: SessionArchiveReadIdentity,
+  ) {
+    const filePath = this.legacyTranscriptPath();
     if (this.legacyArchiveGeneration?.filePath !== filePath) {
+      this.claimLegacyHistory(filePath);
       this.legacyArchiveGeneration = {
         filePath,
         value: readIdentity
@@ -3895,13 +3918,8 @@ export class ChatRecordingService {
     }
     this.chatsDirEnsured = false;
     this.cwdSidecarKey = undefined;
-    if (this.releaseHistoryOwner) {
-      const next = holdHistoryOwner(
-        this.config.storage.getRuntimeBaseDir(),
-        this.config.storage.getProjectRoot?.() ?? this.config.getProjectRoot(),
-      );
-      this.releaseHistoryOwner();
-      this.releaseHistoryOwner = next;
+    if (this.resumedLegacy && this.releaseHistoryOwner) {
+      this.claimLegacyHistory(this.legacyTranscriptPath());
     }
     this.cachedConversationFile = undefined;
     this.clearPrefixUuidBloom();

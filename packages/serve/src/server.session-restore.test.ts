@@ -212,6 +212,8 @@ describe('createServeApp', () => {
 
     it('passes the requested initial history page size to load', async () => {
       const bridge = fakeBridge();
+      const ackRecoveredShells = vi.fn(async () => {});
+      Object.assign(bridge, { ackRecoveredShells });
       const app = createServeApp(
         { ...baseOpts, workspace: WS_BOUND },
         undefined,
@@ -229,9 +231,13 @@ describe('createServeApp', () => {
           sessionId: 'persisted-page',
           workspaceCwd: WS_BOUND,
           historyReplay: 'response',
+          deferShellAck: true,
           historyPageSize: 100,
         },
       ]);
+      await vi.waitFor(() =>
+        expect(ackRecoveredShells).toHaveBeenCalledWith('persisted-page'),
+      );
     });
 
     it('passes the requested live replay mode to load', async () => {
@@ -253,6 +259,7 @@ describe('createServeApp', () => {
           sessionId: 'persisted-summary',
           workspaceCwd: WS_BOUND,
           historyReplay: 'response',
+          deferShellAck: true,
           liveReplayMode: 'summary',
         },
       ]);
@@ -379,7 +386,9 @@ describe('createServeApp', () => {
           {
             sessionId: 'persisted-1',
             workspaceCwd: WS_BOUND,
-            ...(action === 'load' ? { historyReplay: 'response' } : {}),
+            ...(action === 'load'
+              ? { historyReplay: 'response', deferShellAck: true }
+              : {}),
           },
         ]);
       }
@@ -450,7 +459,9 @@ describe('createServeApp', () => {
               deferRestoreAskUserQuestionPrompt: true,
               sourceType: 'channel',
               sourceId: 'telegram',
-              ...(action === 'load' ? { historyReplay: 'response' } : {}),
+              ...(action === 'load'
+                ? { historyReplay: 'response', deferShellAck: true }
+                : {}),
             },
           ]);
         } finally {
@@ -489,7 +500,9 @@ describe('createServeApp', () => {
               deferRestoreAskUserQuestionPrompt: true,
               sourceType: 'channel',
               sourceId: 'telegram',
-              ...(action === 'load' ? { historyReplay: 'response' } : {}),
+              ...(action === 'load'
+                ? { historyReplay: 'response', deferShellAck: true }
+                : {}),
             },
           ]);
         } finally {
@@ -754,6 +767,7 @@ describe('createServeApp', () => {
           sessionId: 'persisted-approval',
           workspaceCwd: WS_BOUND,
           historyReplay: 'response',
+          deferShellAck: true,
         },
       ]);
     });
@@ -785,6 +799,7 @@ describe('createServeApp', () => {
           sessionId: 'persisted-2',
           workspaceCwd: WS_BOUND,
           historyReplay: 'response',
+          deferShellAck: true,
         },
       ]);
     });
@@ -821,6 +836,7 @@ describe('createServeApp', () => {
           sessionId: 'persisted-partial',
           workspaceCwd: realpathSync.native(process.cwd()),
           historyReplay: 'response',
+          deferShellAck: true,
         },
       ]);
     });
@@ -1078,7 +1094,9 @@ describe('createServeApp', () => {
           {
             sessionId: 'persisted-1',
             workspaceCwd: realpathSync.native(process.cwd()),
-            ...(action === 'load' ? { historyReplay: 'response' } : {}),
+            ...(action === 'load'
+              ? { historyReplay: 'response', deferShellAck: true }
+              : {}),
             clientId: 'client-1',
           },
         ]);
@@ -1231,18 +1249,31 @@ describe('createServeApp', () => {
 
     it('404s when the bridge reports an unknown persisted session', async () => {
       const bridge = fakeBridge({
+        loadImpl: async (req) => {
+          throw new SessionNotFoundError(req.sessionId);
+        },
         resumeImpl: async (req) => {
           throw new SessionNotFoundError(req.sessionId);
         },
       });
       const app = createServeApp(baseOpts, undefined, { bridge });
-      const res = await request(app)
+      const loadRes = await request(app)
+        .post('/session/missing/load')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({});
+      expect(loadRes.status).toBe(404);
+      expect(loadRes.body).toMatchObject({
+        code: 'session_not_found',
+        sessionId: 'missing',
+      });
+
+      const resumeRes = await request(app)
         .post('/session/missing/resume')
         .set('Host', `127.0.0.1:${baseOpts.port}`)
         .send({});
 
-      expect(res.status).toBe(404);
-      expect(res.body.sessionId).toBe('missing');
+      expect(resumeRes.status).toBe(404);
+      expect(resumeRes.body.sessionId).toBe('missing');
     });
 
     it('409 + Retry-After when the bridge throws RestoreInProgressError', async () => {
@@ -1436,6 +1467,7 @@ describe('createServeApp', () => {
           sessionId: 'persisted-secondary',
           workspaceCwd: WS_DIFFERENT,
           historyReplay: 'response',
+          deferShellAck: true,
         },
       ]);
     });
@@ -1580,6 +1612,7 @@ describe('createServeApp', () => {
           sessionId: 'concurrent-restore',
           workspaceCwd: WS_DIFFERENT,
           historyReplay: 'response',
+          deferShellAck: true,
         },
       ]);
       expect(secondaryBridge.killCalls).toEqual([

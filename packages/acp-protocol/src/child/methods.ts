@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/** Private channel capability and RPC. Acknowledged before tree termination. */
+export const PREPARE_SHUTDOWN_EXT_METHOD =
+  'qwen/control/channel/prepare_shutdown';
+
 export const SERVE_STATUS_EXT_METHODS = {
   channelPing: 'qwen/status/channel/ping',
   workspaceMcp: 'qwen/status/workspace/mcp',
@@ -81,6 +85,8 @@ export const SERVE_CONTROL_EXT_METHODS = {
   /** Record a daemon-side model call (Live, voice) as session API usage. */
   sessionModelUsage: 'qwen/control/session/model-usage',
   sessionBackgroundNotification: 'qwen/control/session/background_notification',
+  sessionRecoveredShellsDelivered:
+    'qwen/control/session/recovered-shells-delivered',
   /**
    * Session multi-agent: write an `agent_mention` / `agent_message` record
    * into the chat session (durable record + main-model history, no turn).
@@ -175,6 +181,7 @@ export const SERVE_CONTROL_EXT_METHODS = {
   workspaceReload: 'qwen/control/workspace/reload',
   workspaceSkillsRefresh: 'qwen/control/workspace/skills/refresh',
   workspaceExtensionsRefresh: 'qwen/control/workspace/extensions/refresh',
+  compiledIndexReload: 'qwen/control/compiled-index/reload',
   /**
    * A paired Bridge sends a session-affecting workspace change, already
    * persisted by the workspace-control engine or the daemon, to every other

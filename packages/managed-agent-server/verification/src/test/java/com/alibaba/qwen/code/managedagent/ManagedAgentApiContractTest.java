@@ -213,6 +213,8 @@ class ManagedAgentApiContractTest {
                     entry(ApiModels.ArtifactResponse.class, List.of("ArtifactResponse")),
                     entry(ApiModels.ToolResultResponse.class, List.of("ToolResultResponse")),
                     entry(ApiModels.WebShellToolDetails.class, List.of("WebShellToolDetails")),
+                    entry(ApiModels.WebShellToolDetailsBatchEntry.class, List.of("WebShellToolDetailsBatchEntry")),
+                    entry(ApiModels.WebShellToolDetailsBatchResponse.class, List.of("WebShellToolDetailsBatchResponse")),
                     entry(ApiModels.WebShellShellResult.class, List.of("WebShellShellResult")),
                     entry(ApiModels.WebShellArtifactQueryRequest.class, List.of("WebShellArtifactQueryRequest")),
                     entry(ApiModels.WebShellWorkspaceArtifactQueryRequest.class, List.of("WebShellWorkspaceArtifactQueryRequest")),
@@ -232,6 +234,7 @@ class ManagedAgentApiContractTest {
                     entry(com.alibaba.qwen.code.managedagent.model.DeliverableApiModels.WebShellDeliverableDeleteRequest.class,
                             List.of("WebShellDeliverableDeleteRequest")),
                     entry(ApiModels.WebShellToolResultRequest.class, List.of("WebShellToolResultRequest")),
+                    entry(ApiModels.WebShellToolDetailsBatchRequest.class, List.of("WebShellToolDetailsBatchRequest")),
                     entry(SshWorkspaceController.DirectoryRequest.class, List.of("WebShellWorkspaceDirectoryRequest")),
                     entry(WorkspaceDiscoveryController.DirectoryRequest.class, List.of("WebShellWorkspaceDirectoryQueryRequest")),
                     entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.QueryRequest.class,
@@ -1081,6 +1084,9 @@ class ManagedAgentApiContractTest {
         exchange(drift, "getWebShellToolDetails", 401,
                 post("/api/agent/web-shell/v1/tool-details/get").header(TENANT, tenant),
                 "{\"sessionId\":\"%s\",\"itemId\":\"item_missing\"}".formatted(sessionId));
+        exchange(drift, "batchGetWebShellToolDetails", 401,
+                post("/api/agent/web-shell/v1/tool-details/batch-get").header(TENANT, tenant),
+                "{\"sessionId\":\"%s\",\"itemIds\":[\"item_missing\"]}".formatted(sessionId));
         exchange(drift, "getWebShellToolResult", 401,
                 post("/api/agent/web-shell/v1/tool-results/get").header(TENANT, tenant),
                 "{\"sessionId\":\"%s\",\"itemId\":\"item_missing\"}".formatted(sessionId));
@@ -2171,6 +2177,9 @@ class ManagedAgentApiContractTest {
         exchange(drift, "refreshWebShellSessionPrs", 404,
                 post(WEB_SHELL + "/sessions/prs/refresh").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\"}");
+        exchange(drift, "webShellWorkspaceGitInspect", 404,
+                post(WEB_SHELL + "/workspaces/git/inspect").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"sessionId\":\"" + missingPrSession + "\",\"operation\":\"changes\"}");
         exchange(drift, "webShellWorkspaceGitRead", 404,
                 post(WEB_SHELL + "/workspaces/git/read").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\",\"operation\":\"status\"}");
@@ -3847,6 +3856,20 @@ class ManagedAgentApiContractTest {
                     .at("/error/code").asText())
                     .isEqualTo("session_not_found");
         }
+    }
+
+    @Test
+    void gitInspectRequiresOnlySessionAndOperationSpecificFields() {
+        String pointer = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitInspect"));
+        var request = objectMapper.createObjectNode().put("sessionId", "s").put("operation", "changes");
+        assertThat(CONTRACT.validate(pointer, request)).isEmpty();
+        for (String field : List.of("baseCommit", "scopeVersion", "workspaceId", "cwdRelative", "snapshot")) {
+            assertThat(CONTRACT.validate(pointer, request.deepCopy().put(field, "a".repeat(64)))).as(field).isNotEmpty();
+        }
+        assertThat(CONTRACT.validate(pointer, request.put("operation", "patch"))).isNotEmpty();
+        assertThat(CONTRACT.validate(pointer, request.put("snapshot", "A".repeat(64)))).isNotEmpty();
+        assertThat(CONTRACT.validate(pointer, request.put("snapshot", "a".repeat(64)))).isEmpty();
+        assertThat(CONTRACT.validate(pointer, request.put("sessionId", ""))).isNotEmpty();
     }
 
     @Test

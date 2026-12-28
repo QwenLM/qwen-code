@@ -67,6 +67,7 @@ import {
   countSseStream,
   getSurfaceCount,
 } from '../sse-occupancy.js';
+import { markAccessAuditClose } from '../server/access-audit.js';
 
 export const SSE_STREAM_ID_HEADER = 'X-Qwen-SSE-Stream-Id';
 // Keep in sync with the REST transport's response-header validator.
@@ -154,7 +155,11 @@ export function getActiveSseCount(): number {
  * (TLSSocket._parent); a final destroy() fallback guarantees the close
  * is at least attempted if both reset paths fail.
  */
-export function forceCloseSseResponse(res: Response): void {
+export function forceCloseSseResponse(
+  res: Response,
+  reason = 'server_force_close',
+): void {
+  markAccessAuditClose(res, reason);
   const socket = res.socket;
   if (!socket || socket.destroyed) {
     try {
@@ -459,7 +464,7 @@ export function registerSseEventsRoutes(
         } catch {
           /* socket already destroyed; reconnect still proceeds. */
         }
-        forceCloseSseResponse(res);
+        forceCloseSseResponse(res, closeReason ?? 'event_bus_evicted');
       }
       return handled;
     };
@@ -1050,14 +1055,15 @@ export function registerSseEventsRoutes(
         // the FIN lingers anyway.
         try {
           if (!evictionFrameFailed) {
+            markAccessAuditClose(res, closeReason ?? 'writer_idle_timeout');
             if (!res.writableEnded) res.end();
             const forceCloseTimer = setTimeout(() => {
-              forceCloseSseResponse(res);
+              forceCloseSseResponse(res, closeReason ?? 'writer_idle_timeout');
             }, 5_000);
             forceCloseTimer.unref();
             res.once('close', () => clearTimeout(forceCloseTimer));
           } else {
-            forceCloseSseResponse(res);
+            forceCloseSseResponse(res, closeReason ?? 'writer_idle_timeout');
           }
         } catch {
           /* socket already destroyed; nothing more to do. */

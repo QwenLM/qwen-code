@@ -1,5 +1,6 @@
 import { DaemonStatusFooterButton } from './DaemonHealthIndicator';
 import { FontSizeQuickSwitcher } from '../../typography/FontSizeQuickSwitcher';
+import { sameWorkspacePath } from '../dialogs/worktree-cleanup/worktree-ownership-scope';
 import {
   SessionSortMenu,
   readSessionGroupBy,
@@ -4452,6 +4453,7 @@ export function WebShellSidebar({
     navigation: useWebShellNavigation(),
     currentSessionId,
     currentSessionIdentity,
+    disconnected: connection.status === 'disconnected',
     handleLoadSession,
     lockedWorkspaceCwd,
     client: workspace.client,
@@ -6098,7 +6100,7 @@ export function WebShellSidebar({
     resetKey: `${primaryWorkspaceCwd ?? ''}\0${selectedSessionSource}\0${sessionSort}\0${workspaceSessionsReloadToken}`,
     disabled: sessionSort === 'createdAt',
   });
-  const { stackSessions, stacksById } = useMemo(
+  const { stackSessions, stacksByIdentity } = useMemo(
     () =>
       deriveSidebarStacks(
         sourceScopedSessions,
@@ -6106,6 +6108,23 @@ export function WebShellSidebar({
         getIdentityForSession,
       ),
     [getIdentityForSession, pinnedSessions, sourceScopedSessions],
+  );
+  const isPrimaryStackSession = useCallback(
+    (session: DaemonSessionSummary) =>
+      sameWorkspacePath(getSessionWorkspaceCwd(session), primaryWorkspaceCwd),
+    [getSessionWorkspaceCwd, primaryWorkspaceCwd],
+  );
+  const primaryStackSessions = useMemo(
+    () =>
+      primaryWorkspaceCwd
+        ? stackSessions.filter(isPrimaryStackSession)
+        : sourceScopedSessions,
+    [
+      isPrimaryStackSession,
+      primaryWorkspaceCwd,
+      sourceScopedSessions,
+      stackSessions,
+    ],
   );
   const isPinnedSectionMember = useCallback(
     (session: DaemonSessionSummary) =>
@@ -6191,6 +6210,7 @@ export function WebShellSidebar({
   } = useSidebarSessionTree({
     storageId: primaryWorkspaceExpansionId,
     sessions: sourceScopedSessions,
+    stackPageSessions: primaryStackSessions,
     connection,
     primaryWorkspaceCwd,
     editingSessionId: editingSessionIdForPrimaryTree,
@@ -6519,7 +6539,6 @@ export function WebShellSidebar({
   });
 
   const getSessionStackDetails = useSessionStackDetails({
-    knownSessions: stackSessions,
     untitledLabel: t('sidebar.untitledSession'),
     resolveWorkspaceScope: resolveSessionWorkspaceScope,
     lockedWorkspaceCwd,
@@ -6540,11 +6559,17 @@ export function WebShellSidebar({
   }, [connection.capabilities, workspace.capabilities, workspaces]);
 
   const navigationBase = useWebShellNavigation()?.basePath;
-  const { bundleAction, importAction, portableDialog } = usePortableSessions({
+  const { portableAction, importAction, portableDialog } = usePortableSessions({
     client: workspace.client,
     baseUrl: workspaceOrderScope,
     features: workspaceFeatures,
     workspaces: sidebarWorkspaces,
+    allowTransfer: !lockedWorkspaceCwd && sessionActionItems.has('move'),
+    getTransferredSessionOpener:
+      sessionActionsOptions?.getTransferredSessionOpener,
+    moveFollowStateRef,
+    getSessionIdentity,
+    onTransferred: currentSessionActive ? onSessionArchived : undefined,
     onOpenSession: handleLoadSession,
     onRefresh: sessionCatalogController.refreshWorkspace,
   });
@@ -6556,7 +6581,13 @@ export function WebShellSidebar({
         recent,
         touch,
         ambiguousId,
-      }: { recent?: boolean; touch?: boolean; ambiguousId?: boolean },
+        returnFocusEl,
+      }: {
+        recent?: boolean;
+        touch?: boolean;
+        ambiguousId?: boolean;
+        returnFocusEl?: HTMLElement | null;
+      },
     ) => {
       const items: SessionActionSheetItem[] = [];
       const branchAction = !standalone && getBranchAction(session);
@@ -6765,11 +6796,22 @@ export function WebShellSidebar({
         !standalone &&
         trusted &&
         !isLiveSession &&
-        !isScheduledTaskSession(session) &&
-        sessionActionItems.has('export')
+        !isScheduledTaskSession(session)
       ) {
-        const bundle = bundleAction(session, busy || running);
-        if (bundle) items.push(bundle);
+        if (!ambiguousId) {
+          const transfer = portableAction(
+            'transfer',
+            session,
+            busy || running || moveSubmitting,
+            () =>
+              touch ? (returnFocusEl ?? null) : groupMenuTriggerRef.current,
+          );
+          if (transfer) items.push(transfer);
+        }
+        if (sessionActionItems.has('export')) {
+          const bundle = portableAction('export', session, busy || running);
+          if (bundle) items.push(bundle);
+        }
       }
       const bindPrItem: SessionActionSheetItem | null =
         !standalone &&
@@ -6915,7 +6957,7 @@ export function WebShellSidebar({
       menuGroupsWorkspaceCwd,
       getMoveTargets,
       moveSubmitting,
-      bundleAction,
+      portableAction,
       canMutateSessionMetadata,
       handleBindPrFromMenu,
       buildAutofixMenuActions,
@@ -6937,6 +6979,7 @@ export function WebShellSidebar({
         renameFormDisabled?: boolean;
         searchSnippet?: string | undefined;
         standalone?: StandaloneSessionRowAdapter;
+        stack?: SessionStackInfo;
         tree?: SessionTreeRenderOptions;
         recent?: boolean;
         ambiguousId?: boolean;
@@ -6992,9 +7035,8 @@ export function WebShellSidebar({
         session.prs?.some((pr) => isExternalOpenUrl(pr.url)) ?? false;
       const worktreeLabel =
         session.worktree?.branch || session.worktree?.slug || undefined;
-      // Only child rows carry the pill: a stack marker must never add an
-      // indent level or a second line to a phone row that has none.
-      const stackInfo = tree?.depth === 1 ? tree.stack : undefined;
+      const stackInfo = tree ? tree.stack : options.stack;
+      const detailsStack = stackInfo ?? stacksByIdentity.get(sessionIdentity);
       const stackPositionLabel = stackInfo
         ? t('sidebar.sessionStackPosition', {
             position: stackInfo.stackPosition,
@@ -7052,7 +7094,7 @@ export function WebShellSidebar({
               childSessionCount={tree?.childCount || undefined}
               stack={getSessionStackDetails(
                 session,
-                tree?.stack ?? stacksById.get(session.sessionId),
+                detailsStack,
                 resolvedCwd,
                 detailsReadOnly,
               )}
@@ -7419,7 +7461,7 @@ export function WebShellSidebar({
           ambiguousId: options.ambiguousId,
           workspaceLabel: standalone ? t('sidebar.noWorkspace') : undefined,
           childSessionCount: tree?.childCount || undefined,
-          stack: tree?.stack ?? stacksById.get(session.sessionId),
+          stack: stackInfo,
           returnFocusEl: triggerEl ?? null,
         });
       };
@@ -7497,6 +7539,11 @@ export function WebShellSidebar({
               ? styles.detailedRow
               : isMobileTwoLineRow && styles.sessionRowTwoLine,
             tree && tree.depth > 0 && styles.sessionTreeRow,
+            tree &&
+              (tree.depth > 0 || tree.childCount > 0) &&
+              !useActionSheet &&
+              !detailed &&
+              styles.compactTreeRow,
             session.isPinned && styles.pinnedSession,
             busy && styles.busySession,
           )}
@@ -7769,11 +7816,7 @@ export function WebShellSidebar({
                                                 : undefined,
                                               childSessionCount:
                                                 tree?.childCount || undefined,
-                                              stack:
-                                                tree?.stack ??
-                                                stacksById.get(
-                                                  session.sessionId,
-                                                ),
+                                              stack: stackInfo,
                                             });
                                           },
                                         },
@@ -7861,7 +7904,7 @@ export function WebShellSidebar({
       sessionSort,
       getParentSessionDetails,
       getSessionStackDetails,
-      stacksById,
+      stacksByIdentity,
       language,
       t,
     ],
@@ -9206,24 +9249,34 @@ export function WebShellSidebar({
       | 'standalone'
       | 'workspaceLabel'
       | 'childSessionCount'
+      | 'stack'
     >,
   ) => {
-    const latestFromCatalog =
-      sessions.find(
-        (candidate) => getIdentityForSession(candidate) === target.identity,
-      ) ??
-      pinnedSessions.find(
-        (candidate) => getIdentityForSession(candidate) === target.identity,
-      ) ??
-      secondaryActiveSessions.find(
-        (candidate) => getIdentityForSession(candidate) === target.identity,
-      ) ??
-      target.session;
+    const latestFromCatalog = (identity: string) => {
+      const matches = (candidate: DaemonSessionSummary) =>
+        getIdentityForSession(candidate) === identity;
+      return (
+        sessions.find(matches) ??
+        pinnedSessions.find(matches) ??
+        secondaryActiveSessions.find(matches)
+      );
+    };
     const { standalone, workspaceLabel } = target;
     const session = standalone
       ? target.session
-      : applyOptimisticPin(latestFromCatalog);
+      : applyOptimisticPin(
+          latestFromCatalog(target.identity) ?? target.session,
+        );
     const sessionIdentity = target.identity;
+    const stack = isPrimaryStackSession(session)
+      ? sessionTree.stacks.get(session.sessionId)
+      : target.stack && {
+          ...target.stack,
+          stackMembers: target.stack.stackMembers.map(
+            (member) =>
+              latestFromCatalog(getIdentityForSession(member)) ?? member,
+          ),
+        };
     const label = getSessionLabel(session, t('sidebar.untitledSession'));
     const stamp = sessionSortStamp(session, sessionSort);
     const time = stamp ? formatDateTime(stamp) : '';
@@ -9255,6 +9308,12 @@ export function WebShellSidebar({
       }),
       readOnly: sheetReadOnly,
       parentSession: getParentSessionDetails(session, sheetCwd, sheetReadOnly),
+      stack: getSessionStackDetails(
+        session,
+        stack ?? stacksByIdentity.get(sessionIdentity),
+        sheetCwd,
+        sheetReadOnly,
+      ),
       childSessionCount: target.childSessionCount,
       // Mirror the desktop details popover: the starting spinner outranks run
       // dots, not actionable approval/question cues.
@@ -9278,6 +9337,7 @@ export function WebShellSidebar({
       touch: true,
       recent: actionSheetTarget.recent,
       ambiguousId,
+      returnFocusEl: actionSheetTarget.returnFocusEl,
     });
     const showGroup = items.some((item) => item.id === 'group');
     const watch = describeSessionWatch(
@@ -9302,12 +9362,6 @@ export function WebShellSidebar({
     return {
       ...resolved,
       watchStatus: watch?.detail,
-      stack: getSessionStackDetails(
-        session,
-        actionSheetTarget.stack,
-        resolved.session.workspaceCwd,
-        resolved.readOnly,
-      ),
       items,
       groupPicker: showGroup
         ? {
@@ -9330,21 +9384,9 @@ export function WebShellSidebar({
     };
   })();
 
-  const detailsDialogModel = (() => {
-    if (!detailsDialogTarget) return null;
-    const resolved = resolveSessionDetailsModel(detailsDialogTarget);
-    // The hover card and the touch sheet both carry the chain; the desktop
-    // dialog is the same details surface and must not drop it.
-    return {
-      ...resolved,
-      stack: getSessionStackDetails(
-        resolved.rawSession,
-        detailsDialogTarget.stack,
-        resolved.session.workspaceCwd,
-        resolved.readOnly,
-      ),
-    };
-  })();
+  const detailsDialogModel = detailsDialogTarget
+    ? resolveSessionDetailsModel(detailsDialogTarget)
+    : null;
 
   const statusBadge = collapsedSessionStatus ? (
     <span
@@ -10592,9 +10634,16 @@ export function WebShellSidebar({
                     onToggle={() => setPinnedExpanded((expanded) => !expanded)}
                   />
                   {pinnedExpanded && (
-                    <div className={styles.pinnedSessionList}>
+                    <div
+                      className={styles.pinnedSessionList}
+                      data-web-shell-pinned-list
+                    >
                       {pinnedSessions.map((session) =>
-                        renderSessionRow(session),
+                        renderSessionRow(session, {
+                          stack: isPrimaryStackSession(session)
+                            ? sessionTree.stacks.get(session.sessionId)
+                            : undefined,
+                        }),
                       )}
                     </div>
                   )}
