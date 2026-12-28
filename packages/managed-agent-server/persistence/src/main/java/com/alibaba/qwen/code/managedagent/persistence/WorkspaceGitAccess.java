@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.Locator
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.Scope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -45,6 +46,21 @@ public final class WorkspaceGitAccess {
     }
 
     public Target resolve(String tenant, String actor, Locator locator, String operation) {
+        return resolve(tenant, actor, locator, operation, null);
+    }
+
+    private record Held(String operationId, long generation, String executionId) { }
+
+    public void recheckHeld(String tenant, String actor, Locator locator, String operation, String target,
+            String operationId, long generation, String executionId) {
+        if (generation <= 0 || operationId == null || !operationId.matches("[0-9a-f]{32}")
+                || executionId == null || !executionId.matches("[0-9a-f]{32}")
+                || !resolve(tenant, actor, locator, operation, new Held(operationId, generation, executionId)).target().equals(target)) {
+            throw WorkspaceGitProtocol.invalidScope();
+        }
+    }
+
+    private Target resolve(String tenant, String actor, Locator locator, String operation, Held held) {
         if (locator == null || StringUtils.isAnyBlank(tenant, actor, operation)) {
             throw WorkspaceGitProtocol.invalid();
         }
@@ -71,14 +87,18 @@ public final class WorkspaceGitAccess {
                         || !owner.getContextConfigRef().equals(binding.getContextConfigRef())) {
                     throw WorkspaceGitProtocol.invalidScope();
                 }
-                Path storage = guard.verifiedRoot(binding);
+                Path storage = held == null ? guard.verifiedRoot(binding) : guard.verifiedRootForRead(binding);
                 String physical = LocalStorageOwners.physicalKey(guard.identity(storage));
                 requireCreated(binding, storage, physical);
                 if (!exclusiveWriters.test(binding, physical)) {
                     throw WorkspaceGitProtocol.unsupported();
                 }
                 try {
-                    return checkout(actor, locator, operation, family, scope, storage, physical);
+                    Target current = checkout(actor, locator, operation, family, scope, storage, physical);
+                    if (held != null) {
+                        requireHeld(current, held);
+                    }
+                    return current;
                 } catch (IOException | UncheckedIOException | IllegalArgumentException error) {
                     throw WorkspaceGitProtocol.invalidScope();
                 }
@@ -90,6 +110,21 @@ public final class WorkspaceGitAccess {
 
     public void recheck(String tenant, String actor, Locator locator, String operation, String target) {
         if (!resolve(tenant, actor, locator, operation).target().equals(target)) {
+            throw WorkspaceGitProtocol.invalidScope();
+        }
+    }
+
+    private void requireHeld(Target current, Held held) {
+        ContextBinding binding = current.binding();
+        String holder = StorageOwnerMembership.gitHolder(ManagedSchemaKeys.key(binding.getContextDigest(),
+                current.physicalId(), current.commonId(), current.worktreeId(), held.operationId(),
+                Long.toString(held.generation()), held.executionId()));
+        if (jdbc.queryForList("SELECT 1 FROM ma_storage_owner WHERE physical_id = ? AND tenant_id = ? AND storage_id = ?"
+                + " AND holder_id = ? AND maintenance_id = ? AND maintenance_generation = ?"
+                + " AND storage_kind = 'LOCAL' AND mount_state = 'READY' AND mount_operation_id IS NULL"
+                + " AND member_count = 0 AND binding_id IS NULL AND runtime_generation IS NULL AND runtime_session_id IS NULL FOR UPDATE",
+                Integer.class, ManagedSchemaKeys.identity(current.physicalId()), binding.getTenantId(), binding.getStorageId(),
+                ManagedSchemaKeys.identity(holder), held.operationId(), held.generation()).size() != 1) {
             throw WorkspaceGitProtocol.invalidScope();
         }
     }

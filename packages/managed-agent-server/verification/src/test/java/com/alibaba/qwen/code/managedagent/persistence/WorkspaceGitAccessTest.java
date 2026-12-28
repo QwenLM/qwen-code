@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.adapters.workspace.ChildWorktreeGit;
+import com.alibaba.qwen.code.managedagent.adapters.workspace.LocalWorktreeFiles;
 import com.alibaba.qwen.code.managedagent.adapters.workspace.SessionWorktreeGit;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
@@ -203,7 +204,16 @@ class WorkspaceGitAccessTest extends WorkspaceFileStoreFixture {
         assertThat(checkout.worktreeId()).isNotEqualTo(original.worktreeId());
         denied(new Locator(null, workspace, cwd), "preview");
         denied(session, "switchBranch");
-        jdbc.update("UPDATE ma_session_worktree SET revision = revision + 1");
+        var fence = new WorkspaceGitFence(jdbc, manager, guard, new LocalWorktreeFiles());
+        String operation = "a".repeat(32);
+        String execution = fence.acquire(checkout.binding(), checkout.physicalId(), checkout.commonId(), checkout.worktreeId(),
+                operation, 1, ignored -> {});
+        Runnable held = () -> access.recheckHeld("tenant", "actor", session, "createBranch", checkout.target(), operation, 1, execution);
+        held.run();
+        stale(session, "createBranch", checkout.target());
+        assertThat(jdbc.update("UPDATE ma_session_worktree SET revision = revision + 1")).isOne();
+        assertThatThrownBy(held::run).isInstanceOf(ManagedAgentException.class);
+        fence.release(checkout.binding(), checkout.physicalId(), checkout.commonId(), checkout.worktreeId(), operation, 1, execution, () -> {});
         stale(session, "createBranch", checkout.target());
     }
 
