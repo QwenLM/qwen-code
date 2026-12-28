@@ -2473,4 +2473,67 @@ describe('daemon log redaction escape boundaries', () => {
     );
     expect(redacted).toContain('password&#x25;3d [REDACTED] status=200');
   });
+
+  it('redacts round-89 escaped-whitespace percent bands and backslash-prefixed URL userinfo', () => {
+    const redacted = redactDaemonLogText(
+      [
+        String.raw`authorization\x25\x20: bandAuthEscSpaceSecret status=401`,
+        String.raw`authorization\x25\040: bandAuthOctalSpaceSecret status=401`,
+        String.raw`authorization\x25\u0020: bandAuthUnicodeSpaceSecret status=401`,
+        String.raw`authorization\x25\t: bandAuthTabSecret status=401`,
+        String.raw`cookie\x25\x20: a=1; b=bandCookieEscSpaceSecret status=200`,
+        String.raw`proxy-authorization\x25\040: bandProxyOctalSpaceSecret status=401`,
+        String.raw`authorization\x25 \x3a bandAuthEscColonSecret status=401`,
+        String.raw`authorization%25\x20: bandLiteralPctSecret status=401`,
+        String.raw`authorization\x25\x09: bandAuthHexTabSecret status=401`,
+        String.raw`authorization\x25\011: bandAuthOctalTabSecret status=401`,
+        String.raw`authorization\x25\u{20}: bandAuthBraceSpaceSecret status=401`,
+        String.raw`authorization\x25\x20\x20: bandAuthDoubleSpaceSecret status=401`,
+        String.raw`password\x25\x20= bandPasswordEscSpaceSecret status=200`,
+        String.raw`authorization\u0025\t: bandAuthUnicodePctTabSecret status=401`,
+        String.raw`authorization&#37;\x20: bandAuthEntityPctSpaceSecret status=401`,
+        String.raw`note=see \https://user:backslashUrlSecret@example.com/p status=200`,
+        String.raw`note=see \\https://user:doubleBackslashUrlSecret@example.com/p status=200`,
+        String.raw`note=see \https\u003a//user:escapedColonBackslashUrlSecret@example.com/p status=200`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'bandAuthEscSpaceSecret',
+      'bandAuthOctalSpaceSecret',
+      'bandAuthUnicodeSpaceSecret',
+      'bandAuthTabSecret',
+      'bandCookieEscSpaceSecret',
+      'bandProxyOctalSpaceSecret',
+      'bandAuthEscColonSecret',
+      'bandLiteralPctSecret',
+      'bandAuthHexTabSecret',
+      'bandAuthOctalTabSecret',
+      'bandAuthBraceSpaceSecret',
+      'bandAuthDoubleSpaceSecret',
+      'bandPasswordEscSpaceSecret',
+      'bandAuthUnicodePctTabSecret',
+      'bandAuthEntityPctSpaceSecret',
+      'backslashUrlSecret',
+      'doubleBackslashUrlSecret',
+      'escapedColonBackslashUrlSecret',
+    ]) {
+      expect(redacted).not.toContain(secret);
+    }
+    expect(redacted).toContain(String.raw`authorization\x25\x20: [REDACTED]`);
+    expect(redacted).toContain(
+      String.raw`cookie\x25\x20: [REDACTED] status=200`,
+    );
+    expect(redacted).toContain(
+      String.raw`password\x25\x20= [REDACTED] status=200`,
+    );
+    expect(redacted).toContain(
+      String.raw`note=see \https://[REDACTED]:[REDACTED]@example.com/p status=200`,
+    );
+    expect(redacted).toContain(
+      String.raw`note=see \\https://[REDACTED]:[REDACTED]@example.com/p status=200`,
+    );
+    expect(redacted).toContain(
+      String.raw`note=see \https\u003a//[REDACTED]:[REDACTED]@example.com/p status=200`,
+    );
+  });
 });
