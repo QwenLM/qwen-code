@@ -691,7 +691,6 @@ export function buildSessionStackDetails(options: {
   stack: SessionStackInfo | undefined;
   session: DaemonSessionSummary;
   workspaceCwd: string | undefined;
-  knownSessions: readonly DaemonSessionSummary[];
   untitledLabel: string;
   readOnly: boolean;
   canOpenWorkspace: (workspaceCwd: string) => boolean;
@@ -703,22 +702,16 @@ export function buildSessionStackDetails(options: {
 }): SessionStackDetails | undefined {
   const { stack, session } = options;
   if (!stack || stack.stackSize < 2) return undefined;
-  const byId = new Map(
-    options.knownSessions.map((candidate) => [candidate.sessionId, candidate]),
-  );
-  const entries = stack.stackChain.map((sessionId) => {
-    const member = byId.get(sessionId);
+  const entries = stack.stackMembers.map((member) => {
+    const { sessionId } = member;
     const current = sessionId === session.sessionId;
-    const label = member
-      ? sessionStackEntryLabel(member, options.untitledLabel)
-      : sessionId.slice(0, 8);
-    const targetCwd = member?.workspaceCwd || options.workspaceCwd;
+    const label = sessionStackEntryLabel(member, options.untitledLabel);
+    const targetCwd = member.workspaceCwd || options.workspaceCwd;
     const openable =
       !options.readOnly &&
       !current &&
-      Boolean(member) &&
-      Boolean(targetCwd) &&
-      options.canOpenWorkspace(targetCwd!);
+      targetCwd &&
+      options.canOpenWorkspace(targetCwd);
     return {
       sessionId,
       label,
@@ -726,11 +719,7 @@ export function buildSessionStackDetails(options: {
       ...(openable
         ? {
             onOpen: () =>
-              options.onOpenSession(
-                sessionId,
-                targetCwd,
-                member?.artifactCount,
-              ),
+              options.onOpenSession(sessionId, targetCwd, member.artifactCount),
           }
         : {}),
     };
@@ -739,7 +728,6 @@ export function buildSessionStackDetails(options: {
 }
 
 export function useSessionStackDetails(options: {
-  knownSessions: readonly DaemonSessionSummary[];
   untitledLabel: string;
   resolveWorkspaceScope: (session: DaemonSessionSummary) => {
     kind: ParentWorkspaceScopeKind;
@@ -752,7 +740,6 @@ export function useSessionStackDetails(options: {
   ) => void;
 }) {
   const {
-    knownSessions,
     untitledLabel,
     resolveWorkspaceScope,
     lockedWorkspaceCwd,
@@ -769,7 +756,6 @@ export function useSessionStackDetails(options: {
         stack,
         session,
         workspaceCwd: cwd,
-        knownSessions,
         untitledLabel,
         readOnly,
         canOpenWorkspace: (targetCwd) =>
@@ -782,13 +768,7 @@ export function useSessionStackDetails(options: {
           }),
         onOpenSession,
       }),
-    [
-      knownSessions,
-      lockedWorkspaceCwd,
-      onOpenSession,
-      resolveWorkspaceScope,
-      untitledLabel,
-    ],
+    [lockedWorkspaceCwd, onOpenSession, resolveWorkspaceScope, untitledLabel],
   );
 }
 

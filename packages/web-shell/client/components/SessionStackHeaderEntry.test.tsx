@@ -49,9 +49,9 @@ function mount(element: React.ReactElement): HTMLDivElement {
   return container;
 }
 
-async function seedCatalog(client: DaemonClient): Promise<void> {
+async function seedCatalog(client: DaemonClient, workspaceCwd = '/w') {
   await getSessionCatalogStore(client).loadOnce(
-    { routeKind: 'legacy', workspaceCwd: '/w', options: { pageSize: 200 } },
+    { routeKind: 'legacy', workspaceCwd, options: { pageSize: 200 } },
     { fresh: true },
   );
 }
@@ -489,40 +489,35 @@ describe('SessionStackHeaderEntry', () => {
     expect(onOpen).not.toHaveBeenCalled();
   });
 
-  it('removes a permanently missing upstream after a 404 jump but keeps it on transient failures', async () => {
-    const client = stackedClient([
-      makeSession('a', { prs: [pr(101, 'feat/a')] }),
-      makeSession('b', { prs: [pr(102, 'feat/b', 'feat/a')] }),
-    ]);
-    await seedCatalog(client);
-    const onError = vi.fn();
-    const view = mount(
-      <SessionStackHeaderEntry
-        enabled
-        client={client}
-        sessionId="b"
-        workspaceCwd="/w"
-        ordinaryWorkspaces={TRUSTED}
-        onOpen={vi
-          .fn()
-          .mockRejectedValueOnce(
-            Object.assign(new Error('missing'), {
-              code: 'session_not_found',
-            }),
-          )
-          .mockRejectedValue(new Error('transient'))}
-        onError={onError}
-      />,
-    );
+  it.each(['/w', '/w/', 'C:\\repo'])(
+    'removes a missing upstream under the original workspace key %s',
+    async (workspaceCwd) => {
+      const client = stackedClient([
+        makeSession('a', { workspaceCwd }),
+        makeSession('b', { workspaceCwd, dependsOnSessionIds: ['a'] }),
+      ]);
+      await seedCatalog(client, workspaceCwd);
+      const missing = { status: 404, body: { code: 'session_not_found' } };
+      const onOpen = vi.fn().mockRejectedValue(missing);
+      const onError = vi.fn();
+      const view = mount(
+        <SessionStackHeaderEntry
+          enabled
+          client={client}
+          sessionId="b"
+          workspaceCwd={workspaceCwd}
+          ordinaryWorkspaces={[{ cwd: workspaceCwd, trusted: true }]}
+          onOpen={onOpen}
+          onError={onError}
+        />,
+      );
 
-    await act(async () => {
-      (view.querySelector('button') as HTMLButtonElement).click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(view.textContent).toBe('');
-    expect(onError).toHaveBeenCalledTimes(1);
-  });
+      await act(async () => view.querySelector('button')!.click());
+      expect(onOpen).toHaveBeenCalledWith('a', workspaceCwd, undefined);
+      expect(onError).toHaveBeenCalledWith(missing);
+      expect(view.textContent).toBe('');
+    },
+  );
 
   it('keeps a non-missing failed upstream in the cached stack', async () => {
     const client = stackedClient([

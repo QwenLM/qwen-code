@@ -161,7 +161,9 @@ Sessions connected by accepted edges form a component. Each component of two or
 more members is ordered bottom → top by Kahn's algorithm, ties broken on the
 page's own order. The result maps session id to `upstreamSessionIds`,
 `downstreamSessionIds`, `stackPosition` (1-based), `stackSize` and
-`stackChain`. Sessions outside a stack are absent from the map.
+`stackChain`. Each chain shares a `stackMembers` list in the same order so
+details links use the exact rows that formed the stack. Sessions outside a
+stack are absent from the map.
 
 `useSessionTree` derives the map once per session page and passes it to every
 group section, so a chain never breaks because a surface renders a subset.
@@ -172,8 +174,8 @@ with any content-search ghost rows the section renders. An edge whose
 counterpart is filtered out is refused, so deriving from the visible rows
 would renumber a member and truncate its chain while the chat header still
 reads the whole page; deriving from only the page would drop a ghost that
-cross-links a catalog row. A pinned row outside the tree gets its stack from
-the same derivation over the page unioned with the pinned rows.
+cross-links a catalog row. Primary pinned rows use the same map as the primary
+tree, including pins from that workspace beyond the first page.
 
 ### Client: restrained presentation
 
@@ -186,11 +188,9 @@ the same derivation over the page unioned with the pinned rows.
   `hasMobileSecondaryMeta`: a stack marker alone must not turn a single-line
   phone row into two. Stacked sessions almost always carry a worktree badge, so
   the line already exists; on touch rows with no secondary line no pill renders.
-  The main tree and Pinned section share one `stackSessions` pool (`sourceScopedSessions`
-  unioned with `pinnedSessions`) for primary-workspace rows. In the Pinned section only
-  primary-workspace rows receive a pill; other pinned rows render no pill there (their
-  untreed detail surfaces still read `stacksById`). Secondary rows in workspace sections
-  use only their own workspace tree.
+  The primary tree derives positions from `primaryStackSessions`, which includes
+  only rows in the primary workspace. Only primary pins show a badge in the
+  Pinned section. Other workspace sections use their own trees.
 - **Chat header.** `SessionStackHeaderEntry` renders a compact `2/3` pill after
   the title (and after the parent breadcrumb when there is one). It owns its
   catalog subscription, so a page refresh re-renders only the pill, not the app
@@ -274,13 +274,14 @@ measured document-runtime size.
   (`sourceType` unset) listings, then fuller pages, then error-free pages,
   breaking ties by the stable query key so refreshes never switch pages.
   Specific-source (`channel`/`side_task`) or specific-group (`pinned`) pages sit
-  in a lowest tier and serve only when higher tiers lack the session. Only `'default'` pages filter rows
-  to default sources; `sourceType`-less pages keep every source so non-default
-  anchors stay reachable. Default listings (`default`, then unscoped), fuller
-  pages, then error-free pages rank first, so a fuller default listing keeps
-  serving last-landed rows on a 503 instead of yielding to a tiny lookup page.
+  in the lowest tier and serve only when higher tiers lack the session. Only
+  `'default'` pages filter rows to default sources. Unscoped pages keep every
+  source so non-default anchors stay reachable. A fuller default listing
+  retains its last successful result on a 503.
   Pages not re-fetched since `invalidateWorkspace` or with failed live merges
   are never served. Background polls keep last-landed rows. No fetches.
+  Path normalization is limited to comparisons. Returned rows use the original
+  query cwd so inbox identities, navigation and deletion keys agree.
 - **A failed jump is reported.** The pill wraps the loader the same way the
   parent breadcrumb does, so a rejected load surfaces an error instead of
   doing nothing visible; a `session_not_found` 404 also marks that upstream
@@ -288,10 +289,10 @@ measured document-runtime size.
 - **The stack marker reserves the hover actions' width.** It sits right before
   the meta slot, so a stack-only row without a PR badge must reserve too, or
   hovering slides the marker and the title left.
-- **Cross-workspace stacks are invisible to the header.** The cached page is
-  workspace-scoped. Two checkouts of one repository can stack by PR branch, and
-  the sidebar derives that within its own page, but the header pill only sees
-  its own workspace.
+- **Workspace identity.** The header and tree badges stay within their workspace.
+  Sidebar details can still link PR branches across checkouts of the same
+  repository. This fallback excludes IDs with multiple owners and indexes rows
+  by workspace and ID. A local stack resolves its members in its own workspace.
 - **The ACP re-bind still drops the refs (follow-up, out of this slice).**
   `packages/acp-bridge/src/bridgeTypes.ts`'s `SessionPrInfo` now names both
   refs, but `session-control-plane.ts`'s re-bind rebuilds a bound PR from
@@ -350,6 +351,8 @@ measured document-runtime size.
 2. Stacked rows show `position/size` (root and child rows in the tree, plus
    primary-workspace rows in Pinned). Roots keep activity order, stacked
    children run bottom → top at depth 1, and unrelated children keep their index.
+   A pin with the same ID in another workspace cannot change a row's position
+   or redirect its details link.
 3. A phone row with no other secondary meta stays single-line.
 4. The header opens a single upstream directly, offers a chooser for multiple
    upstreams, and stays read-only with no upstreams or an untrusted workspace.

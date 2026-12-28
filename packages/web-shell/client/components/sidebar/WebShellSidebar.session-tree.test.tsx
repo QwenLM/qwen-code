@@ -955,7 +955,7 @@ describe('WebShellSidebar stacked sub-sessions', () => {
       isPinned: true,
       prs: [stackPr(103, 'feat/c', 'feat/b')],
     });
-    const otherPinned = makeSession('d', {
+    const otherPinned = makeSession('a', {
       displayName: 'Other Workspace Pinned',
       workspaceCwd: '/other-workspace',
       isPinned: true,
@@ -995,6 +995,39 @@ describe('WebShellSidebar stacked sub-sessions', () => {
       delete (active as unknown as Record<string, unknown>).nextCursor;
       connection.capabilities = flatCapabilities;
       workspace.capabilities = flatCapabilities;
+    }
+  });
+
+  it('keeps explicit dependencies local when pins reuse primary IDs', async () => {
+    connection.capabilities = organizationCapabilities;
+    workspace.capabilities = organizationCapabilities;
+    active.sessions = [
+      makeSession('a'),
+      makeSession('b', { dependsOnSessionIds: ['a'] }),
+      makeSession('c'),
+    ];
+    active.data = active.sessions;
+    const other = { workspaceCwd: '/other', isPinned: true };
+    pinned.sessions = [
+      makeSession('a', { ...other, displayName: 'Other A' }),
+      makeSession('c', {
+        ...other,
+        displayName: 'Other C',
+        dependsOnSessionIds: ['a'],
+      }),
+    ];
+    pinned.data = pinned.sessions;
+    try {
+      (active as unknown as { nextCursor?: string }).nextCursor = 'page-2';
+      renderSidebar();
+      await flushSidebar();
+      expect(rowOf('Other A')).toBeDefined();
+      expect(rowOf('Other C')).toBeDefined();
+      expect(rowStack(rowOf('Session a')!)).toBe('1/2');
+      expect(rowStack(rowOf('Session b')!)).toBe('2/2');
+      expect(rowStack(rowOf('Session c')!)).toBeNull();
+    } finally {
+      delete (active as unknown as Record<string, unknown>).nextCursor;
     }
   });
 

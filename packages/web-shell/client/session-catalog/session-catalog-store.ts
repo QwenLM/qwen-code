@@ -735,10 +735,9 @@ export class SessionCatalogStore {
           continue;
         }
         sessions.push(
-          session.workspaceCwd === undefined ||
-            session.workspaceCwd === normalizedCwd
+          session.workspaceCwd === workspaceCwd
             ? session
-            : { ...session, workspaceCwd: normalizedCwd },
+            : { ...session, workspaceCwd },
         );
       }
       if (
