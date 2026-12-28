@@ -969,3 +969,53 @@ it('clears cached grant on interactive round-trip before the return probe settle
   expect(m.container.textContent).toBe('off');
   await act(async () => back.resolve({ gitInspect: true }));
 });
+
+it('normalizes and fail-closes Workspace and Session relative directories', async () => {
+  const capabilities = vi.fn().mockResolvedValue({ gitInspect: false });
+  const provider = customProvider({ capabilities, readWorkspaceGit: vi.fn() });
+  let select:
+    | ((w: { workspaceId: string; cwdRelative: string }) => void)
+    | undefined;
+  function Probe({ s }: { s?: typeof summary }) {
+    const git = useManagedGitDialog({
+      provider,
+      interactive: true,
+      sessionId: s ? 's' : undefined,
+      summary: s,
+    });
+    select = git.onGitSelection;
+    return <div>{git.access ? 'granted' : 'off'}</div>;
+  }
+  const view = (s?: typeof summary) => (
+    <I18nProvider language="en">
+      <Probe s={s} />
+    </I18nProvider>
+  );
+  const m = mount(view());
+  await m.initial();
+  await act(async () =>
+    select?.({ workspaceId: 'ws', cwdRelative: './src//.' }),
+  );
+  expect(capabilities.mock.calls.at(-1)?.[0].cwdRelative).toBe('src');
+  capabilities.mockClear();
+  for (const bad of [
+    '../x',
+    '/abs',
+    'a\\b',
+    'a\u0001b',
+    './C:x',
+    'a'.repeat(1025),
+  ]) {
+    await act(async () => select?.({ workspaceId: 'ws', cwdRelative: bad }));
+    expect(m.container.textContent).toBe('off');
+  }
+  await m.render(
+    view(
+      makeManagedSessionSummary('s', {
+        workspace: { workspaceId: 'ws', cwdRelative: '../bad' },
+      }),
+    ),
+  );
+  expect(m.container.textContent).toBe('off');
+  expect(capabilities).not.toHaveBeenCalled();
+});
