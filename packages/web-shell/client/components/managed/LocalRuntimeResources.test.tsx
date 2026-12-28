@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
@@ -30,6 +30,17 @@ const item = {
 let host: HTMLDivElement;
 let root: Root;
 
+function Resources() {
+  const [open, setOpen] = useState(false);
+  return (
+    <LocalRuntimeResources
+      request={request}
+      open={open}
+      onOpenChange={setOpen}
+    />
+  );
+}
+
 beforeEach(async () => {
   request.mockReset();
   host = document.createElement('div');
@@ -38,7 +49,7 @@ beforeEach(async () => {
   await act(async () => {
     root.render(
       <I18nProvider language="en">
-        <LocalRuntimeResources request={request} />
+        <Resources />
       </I18nProvider>,
     );
   });

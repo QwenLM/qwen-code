@@ -12,12 +12,8 @@
   min-width: 0;
 }
 
-.panel:has(> [data-resources-open]) > :not([data-resources-open]) {
+.panel[data-view='resources'] > :not([data-resources-open]) {
   display: none;
-}
-
-.panel > [data-resources-open] > button::before {
-  content: '←';
 }
 
 .header {

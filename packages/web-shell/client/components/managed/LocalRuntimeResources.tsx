@@ -97,9 +97,15 @@ function uniqueResources(items: Resource[]) {
   return [...resources.values()];
 }
 
-export function LocalRuntimeResources({ request }: Props) {
+export function LocalRuntimeResources({
+  request,
+  open,
+  onOpenChange,
+}: Props & {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
   const { t } = useI18n();
-  const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   return (
     <section
@@ -112,8 +118,9 @@ export function LocalRuntimeResources({ request }: Props) {
         className={action}
         disabled={pending}
         aria-expanded={open}
-        onClick={() => setOpen(!open)}
+        onClick={() => onOpenChange(!open)}
       >
+        {open && <span aria-hidden="true">←</span>}
         {t('resources.title')}
       </Button>
       {open && (

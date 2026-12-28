@@ -678,8 +678,13 @@ describe('ManagedLocalOpsCard', () => {
       'Bearer test-token',
     );
     expect(container.textContent).toContain('No runtime resources yet');
+    const panel = container.querySelector('[data-managed-local-ops]');
+    expect(panel?.getAttribute('data-view')).toBe('resources');
+    expect(resources!.getAttribute('aria-expanded')).toBe('true');
     expect(container.querySelector('[data-resources-open] input')).toBeNull();
     await act(async () => resources!.click());
+    expect(panel?.hasAttribute('data-view')).toBe(false);
+    expect(resources!.getAttribute('aria-expanded')).toBe('false');
     expect(container.querySelector('[data-resources-open]')).toBeNull();
     expect(container.textContent).toContain('Pair this machine');
     expect(container.textContent).toContain('987654');

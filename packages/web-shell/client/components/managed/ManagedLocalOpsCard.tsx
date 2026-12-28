@@ -180,6 +180,7 @@ function ManagedLocalOpsCardBody({
   } = activeController;
 
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [resourcesOpen, setResourcesOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [logSource, setLogSource] = useState<ManagedLocalLogSource>('server');
   const [logPayload, setLogPayload] =
@@ -393,6 +394,7 @@ function ManagedLocalOpsCardBody({
     <section
       className={styles.panel}
       data-managed-local-ops="true"
+      data-view={status && resourcesOpen ? 'resources' : undefined}
       data-daemon-section="managed-local"
       aria-label={t('managedLocalOps.title')}
     >
@@ -517,7 +519,11 @@ function ManagedLocalOpsCardBody({
 
       {status && (
         <>
-          <LocalRuntimeResources request={requester} />
+          <LocalRuntimeResources
+            request={requester}
+            open={resourcesOpen}
+            onOpenChange={setResourcesOpen}
+          />
           <ManagedLocalWorkerCard request={requester} />
           {liveTakeoverActive && (
             <div
