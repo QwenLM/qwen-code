@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { useEffect, useRef, useState } from 'react';
 import { isFocusUnclaimed } from '@/utils/dom';
 import { randomUUID } from '@/utils/random-uuid';
@@ -146,6 +152,10 @@ function Panel({
         typeof reply.data.head !== 'string' ||
         !Array.isArray(reply.data.branches) ||
         !Array.isArray(reply.data.remotes) ||
+        new Set(reply.data.branches.map((b) => b.name)).size !==
+          reply.data.branches.length ||
+        new Set(reply.data.remotes.map((r) => r.name)).size !==
+          reply.data.remotes.length ||
         reply.data.branches.some(
           (b) =>
             typeof b.name !== 'string' ||
@@ -182,6 +192,7 @@ function Panel({
           (error.status === 400 || error.status === 409)
         )
           setRetry(undefined);
+        setOpenKey(undefined);
         setSnapshot(undefined);
       }
     } finally {
@@ -193,6 +204,9 @@ function Panel({
   }
 
   const initialLoad = useRef(load);
+  useEffect(() => {
+    if (unavailable) setOpenKey(undefined);
+  }, [unavailable]);
   useEffect(() => {
     void initialLoad.current();
     return () => {
@@ -242,7 +256,9 @@ function Panel({
           onCloseAutoFocus={(event) => {
             if (!currentOperations.current.includes(change.operation)) {
               event.preventDefault();
-              refresh.current?.focus();
+              const button = refresh.current;
+              if (button && isFocusUnclaimed(button.getRootNode()))
+                button.focus();
             }
             if (confirmed.current) {
               confirmed.current = false;
@@ -258,7 +274,7 @@ function Panel({
           <AlertDialogTitle>{label}?</AlertDialogTitle>
           <AlertDialogDescription className="break-all">
             {sanitizeControlChars(change.name)}
-            {'url' in change && ` → ${change.url}`}
+            {'url' in change && ` → ${sanitizeControlChars(change.url)}`}
           </AlertDialogDescription>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>

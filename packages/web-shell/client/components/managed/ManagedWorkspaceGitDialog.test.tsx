@@ -349,7 +349,130 @@ describe('Managed workspace Git', () => {
     await vi.waitFor(() =>
       expect(portal.querySelector('[role=alertdialog]')).toBeNull(),
     );
-    expect(document.activeElement?.textContent).toBe('Refresh');
+    await vi.waitFor(() =>
+      expect(document.activeElement?.textContent).toBe('Refresh'),
+    );
+  });
+  it('retains uncertain index retry across tab switches, unborn status and detached status', async () => {
+    let currentStatus = { ...status };
+    let failPreview = false;
+    fetch.mockImplementation(async (_, init) => {
+      const operation = JSON.parse(String(init?.body)).operation;
+      if (operation === 'status')
+        return response({ operation, data: currentStatus });
+      if (operation === 'diff') return response({ operation, data: diff });
+      if (operation === 'preview') {
+        if (failPreview) throw new Error('preview down');
+        return Response.json({
+          operation,
+          data: {
+            v: 1,
+            head: 'a'.repeat(40),
+            target: 't',
+            previewId: 'p',
+            files: [{ path: 'a', version: 'v', staged: false, unstaged: true }],
+            stagedPatch: '',
+          },
+        });
+      }
+      if (operation === 'refs')
+        return Response.json({
+          operation,
+          data: {
+            v: 1,
+            head: 'a'.repeat(40),
+            target: 't',
+            refsVersion: 'r',
+            branches: [],
+            remotes: [],
+          },
+        });
+      throw new Error('write uncertain');
+    });
+    await render(workspace, ['preview', 'stage', 'refs']);
+    await click('Stage and commit');
+    await vi.waitFor(() => expect(button('Stage')).toBeDefined());
+    await act(async () =>
+      portal
+        .querySelector<HTMLButtonElement>('button[aria-label="Stage a"]')!
+        .click(),
+    );
+    await vi.waitFor(() => expect(button('Retry request')).toBeDefined());
+    await click('History');
+    expect(button('Retry request').closest('[hidden]')).not.toBeNull();
+    await click('Stage and commit');
+    expect(button('Retry request').closest('[hidden]')).toBeNull();
+    failPreview = true;
+    currentStatus = { ...status, hasHead: false };
+    await act(async () => {
+      Array.from(
+        portal.querySelectorAll<HTMLButtonElement>(
+          'section[aria-label="Commit changes"] button',
+        ),
+      )
+        .find((b) => b.textContent === 'Refresh')!
+        .click();
+    });
+    await click('History');
+    expect(button('Stage and commit')).toBeDefined();
+    expect(button('Retry request').closest('[hidden]')).not.toBeNull();
+    await click('Stage and commit');
+    currentStatus = { ...status, detached: true };
+    await act(async () => {
+      Array.from(
+        portal.querySelectorAll<HTMLButtonElement>(
+          'section[aria-label="Commit changes"] button',
+        ),
+      )
+        .find((b) => b.textContent === 'Refresh')!
+        .click();
+    });
+    await vi.waitFor(() => expect(button('Stage and commit')).toBeUndefined());
+    expect(button('Retry request').closest('[hidden]')).not.toBeNull();
+    currentStatus = { ...status };
+    await click('Branches and remotes');
+    await vi.waitFor(() => expect(button('Stage and commit')).toBeDefined());
+    await click('Stage and commit');
+    expect(button('Retry request').closest('[hidden]')).toBeNull();
+  });
+
+  it('revokes only the refs panel on refs 403 and preserves an index retry', async () => {
+    fetch.mockImplementation(async (_, init) => {
+      const operation = JSON.parse(String(init?.body)).operation;
+      if (operation === 'status') return response({ operation, data: status });
+      if (operation === 'diff') return response({ operation, data: diff });
+      if (operation === 'refs')
+        return Response.json({ error: { code: 'forbidden' } }, { status: 403 });
+      if (operation === 'preview')
+        return Response.json({
+          operation,
+          data: {
+            v: 1,
+            head: 'a'.repeat(40),
+            target: 't',
+            previewId: 'p',
+            files: [{ path: 'a', version: 'v', staged: false, unstaged: true }],
+            stagedPatch: '',
+          },
+        });
+      throw new Error('write uncertain');
+    });
+    await render(workspace, ['preview', 'stage', 'refs']);
+    await click('Stage and commit');
+    await vi.waitFor(() => expect(button('Stage')).toBeDefined());
+    await act(async () =>
+      portal
+        .querySelector<HTMLButtonElement>('button[aria-label="Stage a"]')!
+        .click(),
+    );
+    await vi.waitFor(() => expect(button('Retry request')).toBeDefined());
+    await click('Branches and remotes');
+    await vi.waitFor(() =>
+      expect(button('Branches and remotes')).toBeUndefined(),
+    );
+    expect(button('Stage and commit')).toBeDefined();
+    await click('Stage and commit');
+    expect(button('Retry request').closest('[hidden]')).toBeNull();
   });
   it.each([
     ['rejected', 'stage'],
