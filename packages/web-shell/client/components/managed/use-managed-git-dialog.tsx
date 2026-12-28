@@ -21,6 +21,16 @@ import {
 
 type Workspace = Pick<GitScope, 'workspaceId' | 'cwdRelative'>;
 
+function sameGitScope(a: GitScope, b: GitScope): boolean {
+  return (
+    a.sessionId === b.sessionId &&
+    a.workspaceId === b.workspaceId &&
+    a.cwdRelative === b.cwdRelative &&
+    a.worktreeId === b.worktreeId &&
+    a.worktreeRevision === b.worktreeRevision
+  );
+}
+
 function isAccessLoss(error: unknown): boolean {
   return (
     error instanceof JavaManagedAgentHttpError &&
@@ -345,12 +355,9 @@ export function useManagedGitDialog({
         const row = sessionScope(session);
         if (
           !row ||
-          !access?.scope.sessionId ||
+          !access ||
           row.sessionId !== sessionId ||
-          row.workspaceId !== id ||
-          row.cwdRelative !== cwdRelative ||
-          row.worktreeId !== worktreeId ||
-          row.worktreeRevision !== worktreeRevision
+          !sameGitScope(access.scope, row)
         )
           return;
       }
