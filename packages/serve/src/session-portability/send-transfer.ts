@@ -294,7 +294,7 @@ export async function sendTransfer(
   const move = purpose === 'move';
   const finish = (record: TransferRecord) =>
     finishMove(deps, ctx, journal, record);
-  return withOperation(journal, async () => {
+  const run = async () => {
     const previous = await readOperation<TransferRecord>(journal);
     if (previous) {
       check(
@@ -371,5 +371,13 @@ export async function sendTransfer(
       }
       return finish((await query(ctx, journal, record)) ?? record);
     });
-  });
+  };
+  const busy = async () => {
+    throw new PortabilityError(
+      409,
+      'operation_in_progress',
+      'Move in progress. Retry with the same operation ID. After a restart the lock can take up to 60 seconds to expire.',
+    );
+  };
+  return withOperation(journal, run, move ? busy : undefined, 0);
 }

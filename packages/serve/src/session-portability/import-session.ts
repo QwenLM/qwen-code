@@ -248,19 +248,29 @@ function failImport(record: ImportRecord, error: unknown) {
   record.state.error = { code, message, retryable: status >= 500 };
 }
 
+// Imports publish legacy JSONL. A later Harness session with the same ID can
+// change the preferred read path, but not where this operation staged files.
+function importTranscriptPath(service: SessionService, sessionId: string) {
+  return path.join(
+    service.getChatsDirForArchiveState('active'),
+    sessionId + '.jsonl',
+  );
+}
+
 async function rollbackImportCopies(
   ctx: PortableContext,
   record: ImportRecord,
 ) {
-  const bookmark = record.candidate?.bookmark;
-  if (!bookmark && !record.created?.length) return;
+  const { candidate } = record;
+  if (!candidate?.bookmark && !record.created?.length) return;
   const sessionId = importSessionId(record);
-  if (bookmark) {
+  if (candidate?.bookmark) {
     ctx.assertCurrent();
     const service = createWorkspaceRuntimeSessionService(ctx.runtime);
     rollbackPublishedBookmarks(
-      service.getSessionTranscriptPath(sessionId),
-      bookmark,
+      importTranscriptPath(service, sessionId),
+      candidate.bookmark,
+      candidate,
     );
   }
   if (record.created?.length)
@@ -282,15 +292,24 @@ async function reconcile(
     409,
   );
   const service = createWorkspaceRuntimeSessionService(ctx.runtime);
-  if (
+  const location =
     record.historyDigest &&
-    (await service.getSessionLocation(importSessionId(record)))
-  ) {
+    (await service.getSessionLocation(importSessionId(record)));
+  if (location) {
     try {
       await verifyImport(ctx, record);
       record.state.status = 'succeeded';
     } catch (error) {
       ctx.assertCurrent();
+      // Another session can claim this ID between the two publication links.
+      const candidate = record.candidate;
+      if (location === 'active' && candidate?.bookmark) {
+        rollbackPublishedBookmarks(
+          importTranscriptPath(service, importSessionId(record)),
+          candidate.bookmark,
+          candidate,
+        );
+      }
       failImport(record, error);
     }
     if (record.state.status === 'succeeded')
@@ -313,7 +332,7 @@ async function reconcile(
   }
   const candidate = record.candidate;
   if (candidate) {
-    const file = service.getSessionTranscriptPath(importSessionId(record));
+    const file = importTranscriptPath(service, importSessionId(record));
     const suffix = '.import-' + candidate.suffix;
     const removeStagedCopy = async (
       temp: string,
@@ -366,7 +385,11 @@ export async function readImport(
   );
 }
 
-export async function verifyImport(ctx: PortableContext, record: ImportRecord) {
+export async function verifyImport(
+  ctx: PortableContext,
+  record: ImportRecord,
+  verifyMove = false,
+) {
   const { runtime } = ctx;
   const sessionId = importSessionId(record);
   ctx.assertCurrent();
@@ -381,7 +404,7 @@ export async function verifyImport(ctx: PortableContext, record: ImportRecord) {
           stat.ino === record.candidate.ino)) &&
       (await service.getSessionLocation(sessionId)) === 'active' &&
       (await fileDigest(file)) === record.historyDigest &&
-      ((!record.transfer && !record.candidate?.bookmark) ||
+      ((!verifyMove && !record.candidate?.bookmark) ||
         bookmarksMatchVersion(file, record.candidate?.bookmark?.version)),
     'target_changed',
     'The destination session changed.',
@@ -395,7 +418,7 @@ export async function verifyImport(ctx: PortableContext, record: ImportRecord) {
     'invalid_session',
     'Session history cannot be restored.',
   );
-  if (record.transfer) {
+  if (verifyMove) {
     // Resuming the imported session can recreate its title sidecar.
     const title = readMoveTitle(file, 'target_changed')?.payload;
     const { customTitle, titleSource } = projection.runtime.recording;
@@ -450,7 +473,7 @@ async function publish(
     'Session cannot resume.',
   );
   const service = createWorkspaceRuntimeSessionService(runtime);
-  const file = service.getSessionTranscriptPath(sessionId);
+  const file = importTranscriptPath(service, sessionId);
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const suffix = randomUUID();
   const temp = file + '.import-' + suffix;

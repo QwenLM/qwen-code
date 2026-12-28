@@ -117,7 +117,7 @@ function selection(
   return options;
 }
 
-function receipt(record: ImportRecord) {
+function receipt(record: ImportRecord, verifyMove: boolean) {
   const { status, sessionId, operationId, workspaceId, artifacts, error } =
     record.state;
   return {
@@ -127,9 +127,10 @@ function receipt(record: ImportRecord) {
     workspaceId,
     sessionId,
     status,
-    ...(status === 'succeeded' && {
-      moveVerificationVersion: MOVE_VERIFICATION_VERSION,
-    }),
+    ...(verifyMove &&
+      status === 'succeeded' && {
+        moveVerificationVersion: MOVE_VERIFICATION_VERSION,
+      }),
     artifacts: artifacts.map(({ artifactId, status }) => ({
       artifactId,
       status,
@@ -184,18 +185,18 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
         409,
       );
     };
-    const sendReceipt = async (record: ImportRecord) => {
+    const sendReceipt = async (record: ImportRecord, verifyMove = false) => {
       const send = () => {
         ctx.assertCurrent();
         assertGranted();
-        res.json(receipt(record));
+        res.json(receipt(record, verifyMove));
       };
       const { status, sessionId } = record.state;
       if (status !== 'succeeded') return send();
       check(sessionId);
       // Keep the session active while checking the files and sending confirmation.
       await deps.archiveCoordinator.runSharedMany([sessionId], async () => {
-        await verifyImport(ctx, record);
+        await verifyImport(ctx, record, verifyMove);
         send();
       });
     };
@@ -343,7 +344,7 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
           'Unknown transfer.',
           404,
         );
-        await sendReceipt(record);
+        await sendReceipt(record, req.query['verifyMove'] === '1');
       });
     }),
   );

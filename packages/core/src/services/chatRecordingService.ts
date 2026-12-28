@@ -1539,12 +1539,6 @@ export class ChatRecordingService {
         this.captureLegacyArchiveGeneration(
           restoreState ? undefined : resumed?.archiveReadIdentity,
         );
-        // During resume the last reply can look idle until the next prompt
-        // is persisted. These recorders have no lifetime writer lease.
-        this.releaseHistoryOwner = holdHistoryOwner(
-          config.storage.getRuntimeBaseDir(),
-          config.storage.getProjectRoot?.() ?? config.getProjectRoot(),
-        );
       }
       if (restoreState) {
         this.restoreProjectedState(restoreState);
@@ -1686,25 +1680,40 @@ export class ChatRecordingService {
     }
   }
 
-  private captureLegacyArchiveGeneration(
-    readIdentity?: SessionArchiveReadIdentity,
-  ) {
-    const filePath = path.join(
+  private legacyTranscriptPath(): string {
+    return path.join(
       this.config.storage.getProjectDir(),
       'chats',
       `${this.getSessionId()}.jsonl`,
     );
+  }
+
+  private claimLegacyHistory(filePath: string): void {
+    const { storage } = this.config;
+    const root = storage.getRuntimeBaseDir();
+    const transcript = holdHistoryOwner(root, filePath);
+    // Resuming can look idle until the next append. Keep offline archive
+    // blocked, and block all transfers if the transcript claim failed.
+    const workspace = this.resumedLegacy
+      ? holdHistoryOwner(
+          root,
+          storage.getProjectRoot?.() ?? this.config.getProjectRoot(),
+          transcript ? 'offline' : 'recorder',
+        )
+      : undefined;
+    this.releaseHistoryOwner?.();
+    this.releaseHistoryOwner = () => {
+      workspace?.();
+      transcript?.();
+    };
+  }
+
+  private captureLegacyArchiveGeneration(
+    readIdentity?: SessionArchiveReadIdentity,
+  ) {
+    const filePath = this.legacyTranscriptPath();
     if (this.legacyArchiveGeneration?.filePath !== filePath) {
-      // New recordings only block transfer of their own transcript. Offline
-      // archive already coordinates these writers with the archive lock.
-      if (!this.resumedLegacy) {
-        const release = holdHistoryOwner(
-          this.config.storage.getRuntimeBaseDir(),
-          filePath,
-        );
-        this.releaseHistoryOwner?.();
-        this.releaseHistoryOwner = release;
-      }
+      this.claimLegacyHistory(filePath);
       this.legacyArchiveGeneration = {
         filePath,
         value: readIdentity
@@ -3908,12 +3917,7 @@ export class ChatRecordingService {
     this.chatsDirEnsured = false;
     this.cwdSidecarKey = undefined;
     if (this.resumedLegacy && this.releaseHistoryOwner) {
-      const next = holdHistoryOwner(
-        this.config.storage.getRuntimeBaseDir(),
-        this.config.storage.getProjectRoot?.() ?? this.config.getProjectRoot(),
-      );
-      this.releaseHistoryOwner();
-      this.releaseHistoryOwner = next;
+      this.claimLegacyHistory(this.legacyTranscriptPath());
     }
     this.cachedConversationFile = undefined;
     this.clearPrefixUuidBloom();

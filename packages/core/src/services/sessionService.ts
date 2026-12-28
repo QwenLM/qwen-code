@@ -5250,9 +5250,7 @@ export class SessionService {
         }
       }
       await options.assertStorageUnchanged?.();
-      if (durableParent) {
-        await assertDurableDirectoryHandle(durableParent);
-      }
+      if (durableParent) await assertDurableDirectoryHandle(durableParent);
       options.assertCanMutate?.();
       this.assertMaintainableSessionUnchanged(sessionId, physicalSnapshot);
       for (const identity of physicalSnapshot.identities) {

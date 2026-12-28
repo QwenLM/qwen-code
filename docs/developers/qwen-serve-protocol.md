@@ -4702,7 +4702,9 @@ Use `workspace_session_transfer_v1` on a trusted local source workspace. These r
 }
 ```
 
-3. After a disconnect, use `GET /workspaces/:workspace/session-transfers/:operationId` or `getSessionTransferStatus`. A query never removes source data. Repeat the POST with the original selection and operation ID to resume. Refresh workspace generations after a restart. If no receipt exists, the sender checks the identities of the destination workspace directory and its transfer journal directory before uploading again. The active chats directory can be recreated within that workspace before receipt. After delivery the receiver verifies the published transcript, bookmarks and restored files on every confirmation. The result identifies the operation, session, source workspace, link, receiver and resolved destination `workspaceId`. Each artifact reports its destination status and whether its source was retained, released or is still pending.
+3. After a disconnect, use `GET /workspaces/:workspace/session-transfers/:operationId` or `getSessionTransferStatus`. A query never removes source data. Repeat the POST with the original selection and operation ID to resume. Refresh workspace generations after a restart. If no receipt exists, the sender checks the identities of the destination workspace directory and its transfer journal directory before uploading again. The active chats directory can be recreated within that workspace before receipt. After delivery the receiver verifies the published transcript and restored files on every confirmation. The sender requests an additional check of the title and bookmarks with `?verifyMove=1` on the daemon-link receipt GET. Only a successful move check returns a receipt with `moveVerificationVersion`. Later title or bookmark edits do not invalidate ordinary copy receipts. The result identifies the operation, session, source workspace, link, receiver and resolved destination `workspaceId`. Each artifact reports its destination status and whether its source was retained, released or is still pending.
+
+A concurrent move POST with the same operation ID returns `409 operation_in_progress` with `retryable: true`. After an unexpected sender exit the lock can take up to 60 seconds to expire. Retry with the same operation ID. A status query while the lock is held can temporarily report `awaiting_confirmation`.
 
 A move requires `moveVerificationVersion: 1` in both the receiver's preflight and successful receipt. Preflight returns `409 target_move_unsupported` for a move to an older receiver. If a pending move receives an old receipt, it stays at `awaiting_confirmation` and preserves the source. Upgrade the receiver and retry the same operation. Copy transfers continue to work with older receivers.
 
@@ -4728,7 +4730,7 @@ The sender checks for pending restart recovery before upload and before removing
 
 After confirmation the sender clears the active session's local caches, follow-up suggestions, settled prompt ledger and runtime status. Usage accounting remains local. The move leaves file-history backups, video tasks, worktree data and archived-session files alone.
 
-The sender parks the original transcript during its final destination check. If the check fails, the sender restores the original transcript. After a sender restart, repeating the move reconciles the parked transcript. A replacement session with the same ID keeps its data.
+The sender parks the original transcript during its final destination check. If the check fails, the sender restores the original transcript. After a sender restart, repeat the original POST with the same operation ID to restore a parked transcript even if a status query reports `source_changed` or `target_changed`. A replacement session with the same ID keeps its data.
 
 #### Recovering a moved session
 

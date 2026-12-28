@@ -72,7 +72,7 @@ import { createWorkspaceGenerationGuard } from '../workspace-registry.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { registerTransferRoutes } from './transfer-routes.js';
 import { sha } from './bundle.js';
-import { operationsDir } from './import-session.js';
+import { operationsDir, withOperation } from './import-session.js';
 import { readBundle } from './input.js';
 import { moveRecoveryBundlePath } from './move-cleanup.js';
 import { registerTransferReceiver } from './receive-transfer.js';
@@ -523,6 +523,33 @@ describe('session transfer sender', () => {
     await checkSource();
     expect(traffic.uploads).toBe(1);
   });
+
+  it.each(['title', 'bookmark'])(
+    'still confirms a copy after the receiver edits its %s',
+    async (kind) => {
+      const { send, queryAfterRestart, targetHistory, traffic, checkSource } =
+        await setup(false, 'after-commit');
+      expect((await send()).status).toBe('awaiting_confirmation');
+      if (kind === 'bookmark') {
+        addSessionBookmark(
+          sessionBookmarksSidecarPathForTranscript(targetHistory),
+          sessionId + '########1',
+        );
+      } else {
+        expect(
+          writeSessionTitleSidecar(
+            sessionTitleSidecarPath(path.dirname(targetHistory), sessionId),
+            'Receiver title',
+            'manual',
+          ),
+        ).toBe(true);
+      }
+      expect((await queryAfterRestart()).status).toBe('confirmed');
+      expect((await send()).status).toBe('confirmed');
+      expect(traffic.uploads).toBe(1);
+      await checkSource();
+    },
+  );
 
   it('stops confirming after the destination file is edited', async () => {
     const { send, queryAfterRestart, destination, checkSource } = await setup();
@@ -1847,6 +1874,52 @@ describe('cross-daemon moves', () => {
       expect(traffic.uploads).toBe(1);
     },
   );
+
+  it('reports a busy move as retryable and resumes with the same key', async () => {
+    const { move, input, source, traffic, checkSource } = await setupMove(
+      false,
+      'after-commit',
+    );
+    expect((await move().expect(200)).body.status).toBe(
+      'awaiting_confirmation',
+    );
+    const journal = path.join(
+      operationsDir(source),
+      sha('send\0' + input.operationId) + '.json',
+    );
+    await withOperation(journal, async () => {
+      expect((await move().expect(409)).body).toMatchObject({
+        code: 'operation_in_progress',
+        retryable: true,
+      });
+      await checkSource();
+    });
+    expect((await move().expect(200)).body.status).toBe('completed');
+    expect(traffic.uploads).toBe(1);
+  });
+
+  it('leaves the archived source intact after losing the receipt', async () => {
+    const { move, source, traffic, transcript } = await setupMove(
+      false,
+      'after-commit',
+    );
+    const original = await readFile(transcript);
+    expect((await move().expect(200)).body.status).toBe(
+      'awaiting_confirmation',
+    );
+    const service = createWorkspaceRuntimeSessionService(source);
+    expect((await service.archiveSessions([sessionId])).archived).toEqual([
+      sessionId,
+    ]);
+    expect((await move().expect(200)).body.status).toBe('source_changed');
+    expect(existsSync(transcript)).toBe(false);
+    const archived = path.join(
+      service.getChatsDirForArchiveState('archived'),
+      sessionId + '.jsonl',
+    );
+    expect(await readFile(archived)).toEqual(original);
+    expect(traffic.uploads).toBe(1);
+  });
 
   it('does not upgrade a send receipt to permission to remove the session', async () => {
     const { send, move, status, checkSource } = await setupMove(false);

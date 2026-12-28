@@ -50,7 +50,11 @@ function localDomain() {
 
 // A unique name publishes the complete claim atomically. Foreground Serve
 // instances never wait for maintenance or need to recover another owner's files.
-function claim(root: string, key: string, kind: 'owner' | 'maintenance') {
+function claim(
+  root: string,
+  key: string,
+  kind: 'owner' | 'maintenance' | 'offline',
+) {
   const dir = fs.mkdtempSync(
     path.join(
       root,
@@ -83,7 +87,7 @@ const localRuntimes = new Map<string, () => boolean>();
 export function holdHistoryOwner(
   root: string,
   cwd: string,
-  owner: 'recorder' | 'runtime' = 'recorder',
+  owner: 'recorder' | 'runtime' | 'offline' = 'recorder',
 ) {
   try {
     const resolvedRoot = path.resolve(root);
@@ -101,7 +105,9 @@ export function holdHistoryOwner(
     const claims: Array<ReturnType<typeof claim>> = [];
     try {
       for (const key of ownerPrefixes(resolvedCwd)) {
-        claims.push(claim(dirRoot, key, 'owner'));
+        claims.push(
+          claim(dirRoot, key, owner === 'offline' ? 'offline' : 'owner'),
+        );
       }
     } catch {
       for (const item of claims) {
@@ -133,13 +139,16 @@ export function holdHistoryOwner(
   }
 }
 
-function hasExited(marker: string) {
+function localClaim(marker: string) {
   const match =
-    /^(?:owner|maintenance)-([a-f0-9]{64})-([1-9]\d*)-[a-zA-Z0-9]{6}$/.exec(
+    /^(owner|maintenance|offline)-([a-f0-9]{64})-([1-9]\d*)-[a-zA-Z0-9]{6}$/.exec(
       marker,
     );
-  if (!match || match[1] !== localDomain()) return false;
-  const pid = Number(match[2]);
+  if (!match || match[2] !== localDomain()) return undefined;
+  return { kind: match[1], pid: Number(match[3]) };
+}
+
+function hasExited(pid: number) {
   try {
     process.kill(pid, 0);
     return isZombie(pid);
@@ -187,12 +196,11 @@ export async function withHistoryMaintenance<T>(
           allowRuntime = false;
           continue;
         }
-        if (
-          !entry.isDirectory() ||
-          !hasExited(entry.name.slice(matched.length))
-        ) {
-          throw new HistoryBusyError();
-        }
+        const owner =
+          entry.isDirectory() && localClaim(entry.name.slice(matched.length));
+        if (!owner) throw new HistoryBusyError();
+        if (transfer && matched === key && owner.kind === 'offline') continue;
+        if (!hasExited(owner.pid)) throw new HistoryBusyError();
         stale.push(entry.name);
       }
       for (const name of stale) {

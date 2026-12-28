@@ -228,7 +228,9 @@ it.each(['direct import', 'linked transfer'])(
     await mkdir(path.dirname(targetTranscript), { recursive: true });
     await writeFile(targetTranscript, '');
 
-    await expect(send(linked)).rejects.toThrow();
+    await expect(send(linked)).rejects.toMatchObject({
+      code: 'session_conflict',
+    });
     expect(await readFile(targetTranscript, 'utf8')).toBe('');
     await expect(lstat(targetBookmark)).rejects.toMatchObject({
       code: 'ENOENT',
@@ -269,57 +271,105 @@ it.each(['direct import', 'linked transfer'])(
   },
 );
 
-it('rolls back only its own published bookmark after an interrupted import', async () => {
-  const {
-    operationId,
-    targetBookmark,
-    targetContext,
-    targetTranscript,
-    transfer,
-  } = await setup();
-  const { runtime } = targetContext;
-  const suffix = randomUUID();
-  const pendingBookmark = targetBookmark + '.import-' + suffix;
-  const pendingTranscript = targetTranscript + '.import-' + suffix;
-  await mkdir(path.dirname(pendingBookmark), { recursive: true });
-  await writeFile(pendingBookmark, bookmarkContent([bookmark]));
-  const { dev, ino } = await lstat(pendingBookmark);
-  await link(pendingBookmark, targetBookmark);
-  await writeFile(
-    pendingTranscript,
-    history(sessionId, runtime.workspaceCwd, 'answer'),
-  );
-  const transcriptIdentity = await lstat(pendingTranscript);
-  const journal = operationPath(runtime, operationId, transfer.receiverId);
-  await mkdir(path.dirname(journal), { recursive: true });
-  await recordOperation(journal, {
-    directory: transfer.directory,
-    input: 'interrupted',
-    historyDigest: 'history',
-    candidate: {
-      dev: transcriptIdentity.dev,
-      ino: transcriptIdentity.ino,
-      suffix,
-      bookmark: { dev, ino, version: bookmarkVersion([bookmark])! },
-    },
-    state: {
+it.each([
+  'absent',
+  'replacement',
+  'empty replacement',
+  'harness replacement',
+  'replaced bookmark',
+  'edited bookmark',
+  'edited transcript',
+])(
+  'rolls back only its own bookmark after an interrupted import (%s)',
+  async (scenario) => {
+    const {
       operationId,
-      workspaceId: runtime.workspaceId,
-      workspaceCwd: runtime.workspaceCwd,
-      sessionId,
-      status: 'pending',
-      artifacts: [],
-    },
-  } satisfies ImportRecord);
-  expect(
-    (await readImport(targetContext, journal, transfer.directory))?.state.error
-      ?.code,
-  ).toBe('import_interrupted');
-  for (const file of [
-    pendingBookmark,
-    pendingTranscript,
-    targetBookmark,
-    targetTranscript,
-  ])
-    await expect(lstat(file)).rejects.toMatchObject({ code: 'ENOENT' });
-});
+      targetBookmark,
+      targetContext,
+      targetTranscript,
+      transfer,
+    } = await setup();
+    const { runtime } = targetContext;
+    const suffix = randomUUID();
+    const pendingBookmark = targetBookmark + '.import-' + suffix;
+    const pendingTranscript = targetTranscript + '.import-' + suffix;
+    await mkdir(path.dirname(pendingBookmark), { recursive: true });
+    await writeFile(pendingBookmark, bookmarkContent([bookmark]));
+    const { dev, ino } = await lstat(pendingBookmark);
+    await link(pendingBookmark, targetBookmark);
+    const original = history(sessionId, runtime.workspaceCwd, 'answer');
+    await writeFile(pendingTranscript, original);
+    const transcriptIdentity = await lstat(pendingTranscript);
+    let destination = targetTranscript;
+    let replacement = history(sessionId, runtime.workspaceCwd, 'new answer');
+    if (scenario === 'empty replacement') replacement = '';
+    if (scenario === 'harness replacement') {
+      const service = createWorkspaceRuntimeSessionService(runtime);
+      destination = path.join(
+        service.getHarnessDirForArchiveState('active'),
+        sessionId + '.jsonl',
+      );
+      await mkdir(path.dirname(destination), { recursive: true });
+      replacement =
+        JSON.stringify({
+          type: 'user',
+          uuid: randomUUID(),
+          parentUuid: null,
+          isSidechain: false,
+          cwd: runtime.workspaceCwd,
+          sessionId,
+          timestamp: bookmark.createdAt,
+          message: { role: 'user', content: 'new harness session' },
+        }) + '\n';
+    }
+    if (scenario === 'edited transcript')
+      await link(pendingTranscript, destination);
+    if (scenario !== 'absent') await writeFile(destination, replacement);
+    const edited = { ...bookmark, createdAt: '2026-12-26T01:02:03.000Z' };
+    if (scenario === 'replaced bookmark') {
+      await rm(targetBookmark);
+      await writeFile(targetBookmark, bookmarkContent([bookmark]));
+    } else if (scenario === 'edited bookmark') {
+      await writeFile(targetBookmark, bookmarkContent([edited]));
+    }
+    const journal = operationPath(runtime, operationId, transfer.receiverId);
+    await mkdir(path.dirname(journal), { recursive: true });
+    await recordOperation(journal, {
+      directory: transfer.directory,
+      input: 'interrupted',
+      historyDigest: sha(original),
+      candidate: {
+        dev: transcriptIdentity.dev,
+        ino: transcriptIdentity.ino,
+        suffix,
+        bookmark: { dev, ino, version: bookmarkVersion([bookmark])! },
+      },
+      state: {
+        operationId,
+        workspaceId: runtime.workspaceId,
+        workspaceCwd: runtime.workspaceCwd,
+        sessionId,
+        status: 'pending',
+        artifacts: [],
+      },
+    } satisfies ImportRecord);
+    expect(
+      (await readImport(targetContext, journal, transfer.directory))?.state
+        .error?.code,
+    ).toBe(
+      scenario === 'absent' || scenario === 'empty replacement'
+        ? 'import_interrupted'
+        : 'target_changed',
+    );
+    for (const file of [pendingBookmark, pendingTranscript])
+      await expect(lstat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    if (scenario === 'absent') expect(existsSync(targetTranscript)).toBe(false);
+    else expect(await readFile(destination, 'utf8')).toBe(replacement);
+    if (scenario === 'absent' || scenario.endsWith('replacement'))
+      expect(existsSync(targetBookmark)).toBe(false);
+    else
+      expect(readSessionBookmarksSidecar(targetBookmark)).toEqual([
+        scenario === 'edited bookmark' ? edited : bookmark,
+      ]);
+  },
+);

@@ -248,40 +248,107 @@ describe('SessionService.removeTransferredSession', () => {
     expect(existsSync(lock)).toBe(false);
   });
 
+  async function legacyRecorder(resumed: boolean) {
+    const { ChatRecordingService } = await import('./chatRecordingService.js');
+    const file = resumed
+      ? writeTranscript()
+      : source.getSessionTranscriptPath(SESSION_ID);
+    const loaded = resumed ? await source.loadSession(SESSION_ID) : undefined;
+    if (resumed) expect(loaded).toBeDefined();
+    const config = {
+      getResumedSessionData: () => loaded,
+      getSessionService: () => source,
+      getSessionId: () => SESSION_ID,
+      getProjectRoot: () => sourceRoot,
+      getCliVersion: () => '1.0.0',
+      getModel: () => 'test',
+      getAuthType: () => 'test',
+      getApprovalMode: () => 'default',
+      storage: new Storage(sourceRoot, runtimeBaseDir),
+    };
+    const recorder = new ChatRecordingService(
+      config as unknown as ConstructorParameters<
+        typeof ChatRecordingService
+      >[0],
+      undefined,
+      false,
+    );
+    return { file, recorder, config };
+  }
+
+  it.each([false, true])(
+    'moves resumed history claims on a storage switch (transcript claim fails=%s)',
+    async (failClaim) => {
+      const { recorder, config } = await legacyRecorder(true);
+      const nextRoot = path.join(root, 'next');
+      const next = new SessionService(nextRoot, { runtimeBaseDir });
+      const probe = (sessionId?: string) =>
+        withHistoryMaintenance(
+          runtimeBaseDir,
+          nextRoot,
+          async () => true,
+          sessionId
+            ? { transcript: next.getSessionTranscriptPath(sessionId) }
+            : undefined,
+        );
+      try {
+        config.storage = new Storage(nextRoot, runtimeBaseDir);
+        if (failClaim) {
+          vi.spyOn(fs, 'mkdtempSync').mockImplementationOnce(() => {
+            throw new Error('cannot claim transcript');
+          });
+        }
+        recorder.resetStoragePaths();
+        await expect(
+          source.removeTransferredSession(SESSION_ID, vi.fn()),
+        ).resolves.toBe(true);
+        await expect(probe()).rejects.toBeInstanceOf(HistoryBusyError);
+        await expect(probe(SESSION_ID)).rejects.toBeInstanceOf(
+          HistoryBusyError,
+        );
+        if (failClaim) {
+          await expect(probe(CHILD_ID)).rejects.toBeInstanceOf(
+            HistoryBusyError,
+          );
+        } else {
+          await expect(probe(CHILD_ID)).resolves.toBe(true);
+        }
+      } finally {
+        await recorder.close();
+      }
+      await expect(probe()).resolves.toBe(true);
+      await expect(probe(SESSION_ID)).resolves.toBe(true);
+    },
+  );
+
   it.each([false, true])(
     'keeps a legacy recorder writable when transfer cleanup is refused (resumed=%s)',
     async (resumed) => {
-      const { ChatRecordingService } = await import(
-        './chatRecordingService.js'
-      );
-      const file = resumed
-        ? writeTranscript()
-        : source.getSessionTranscriptPath(SESSION_ID);
-      const loaded = resumed ? await source.loadSession(SESSION_ID) : undefined;
-      const recorder = new ChatRecordingService(
-        {
-          getResumedSessionData: () => loaded,
-          getSessionService: () => source,
-          getSessionId: () => SESSION_ID,
-          getProjectRoot: () => sourceRoot,
-          getCliVersion: () => '1.0.0',
-          getModel: () => 'test',
-          getAuthType: () => 'test',
-          getApprovalMode: () => 'default',
-          storage: new Storage(sourceRoot, runtimeBaseDir),
-        } as unknown as ConstructorParameters<typeof ChatRecordingService>[0],
-        undefined,
-        false,
-      );
-      const release = holdHistoryOwner(runtimeBaseDir, sourceRoot, 'runtime');
+      const { file, recorder } = await legacyRecorder(resumed);
       try {
+        if (resumed) {
+          await expect(
+            withHistoryMaintenance(
+              runtimeBaseDir,
+              sourceRoot,
+              async () => true,
+            ),
+          ).rejects.toBeInstanceOf(HistoryBusyError);
+          await expect(
+            source.removeTransferredSession(SESSION_ID, vi.fn()),
+          ).rejects.toBeInstanceOf(HistoryBusyError);
+        }
         recorder.recordUserMessage('new prompt');
         await recorder.flush();
-        if (!resumed) {
-          writeTranscript(CHILD_ID);
+        const other = writeTranscript(CHILD_ID);
+        const release = holdHistoryOwner(runtimeBaseDir, sourceRoot, 'runtime');
+        try {
           await expect(
             source.removeTransferredSession(CHILD_ID, vi.fn()),
           ).resolves.toBe(true);
+          expect(existsSync(other)).toBe(false);
+        } finally {
+          release?.();
         }
         await expect(
           source.removeTransferredSession(SESSION_ID, vi.fn()),
@@ -291,7 +358,6 @@ describe('SessionService.removeTransferredSession', () => {
         expect(readFileSync(file, 'utf8')).toContain('late reply');
       } finally {
         await recorder.close();
-        release?.();
       }
       await expect(
         source.removeTransferredSession(SESSION_ID, vi.fn()),

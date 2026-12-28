@@ -89,12 +89,20 @@ export function configuredLink(name: string) {
 async function request(
   link: DaemonLink,
   route = '',
-  body?: FormData | string,
-  key?: string,
+  {
+    body,
+    key,
+    verifyMove,
+  }: {
+    body?: FormData | string;
+    key?: string;
+    verifyMove?: boolean;
+  } = {},
 ) {
   const url = daemonLinkUrl({ url: link.url });
   if (!url.pathname.endsWith('/')) url.pathname += '/';
   url.pathname += 'daemon-link/session-transfers' + route;
+  if (verifyMove) url.searchParams.set('verifyMove', '1');
   let response: Response;
   let data: unknown;
   try {
@@ -185,7 +193,7 @@ export async function preflight(
   const reply = await request(
     link,
     '/' + workspaceId.parse(item.workspaceId) + '/check',
-    JSON.stringify(options(item)),
+    { body: JSON.stringify(options(item)) },
   );
   const target = preflightResult.safeParse(reply);
   check(
@@ -223,7 +231,10 @@ export async function upload(
     'The transfer link changed after preflight.',
     409,
   );
-  await request(checked, '/' + item.workspaceId, form, item.operationId);
+  await request(checked, '/' + item.workspaceId, {
+    body: form,
+    key: item.operationId,
+  });
 }
 
 export async function confirm(
@@ -236,6 +247,7 @@ export async function confirm(
       workspaceId.parse(item.workspaceId) +
       '/' +
       operationKey.parse(item.operationId),
+    { verifyMove: purpose === 'move' },
   );
   if (reply === undefined) return 'missing';
   const saved = receipt.parse(reply);
