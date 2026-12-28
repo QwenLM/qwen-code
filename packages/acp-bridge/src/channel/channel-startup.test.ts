@@ -277,4 +277,47 @@ describe('channel startup', () => {
       vi.restoreAllMocks();
     }
   });
+
+  it('invokes startup.onStartupSettled only after initialize/publication and reports initialize failure', async () => {
+    const out: Array<{ ok: boolean; pid?: number; live?: boolean }> = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const okCh = makeChannel({
+      initializeImpl: async () => (
+        await gate,
+        { protocolVersion: PROTOCOL_VERSION }
+      ),
+    });
+    okCh.channel.pid = 4321;
+    const failCh = makeChannel({
+      initializeImpl: async () => Promise.reject(new Error('init-boom')),
+    });
+    let n = 0;
+    const bridge = makeBridge({
+      channelFactory: async (_ws, _env, _sig, s) => {
+        s!.onStartupSettled = (o) =>
+          out.push(
+            o.ok
+              ? { ok: true, pid: o.channel.pid, live: bridge.isChannelLive() }
+              : { ok: false },
+          );
+        return n++ === 0 ? failCh.channel : okCh.channel;
+      },
+    });
+    try {
+      await expect(bridge.preheat()).rejects.toThrow();
+      expect(out).toEqual([{ ok: false }]);
+      const p = bridge.preheat();
+      await vi.waitFor(() =>
+        expect(okCh.agent.initializeCalls).toHaveLength(1),
+      );
+      expect(out).toHaveLength(1);
+      release();
+      await p;
+      expect(out[1]).toEqual({ ok: true, pid: 4321, live: true });
+    } finally {
+      release();
+      await bridge.shutdown();
+    }
+  });
 });

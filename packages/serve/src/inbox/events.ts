@@ -125,13 +125,15 @@ export class InboxEvents {
     let input = saved;
     if (Array.isArray(saved)) {
       if (saved.length > limit) return;
-      const legacy = z.array(record).safeParse(saved);
-      if (!legacy.success) return;
-      input = {
-        highWater: saved.length,
-        rows: legacy.data.map((row, i) => ({ ...row, eventNumber: i + 1 })),
-        history: [],
-      };
+      const byId = new Map<string, z.infer<typeof record>>();
+      for (const value of saved) {
+        const parsed = record.safeParse(value);
+        if (parsed.success) byId.set(parsed.data.id, parsed.data);
+      }
+      const rows: Row[] = [];
+      for (const row of byId.values())
+        rows.push({ ...row, eventNumber: rows.length + 1 });
+      input = { highWater: rows.length, rows, history: [] };
     }
     const parsed = snapshot.safeParse(input);
     if (!parsed.success) return;
@@ -247,10 +249,7 @@ export class InboxEvents {
     if (this.resolvedPr.delete(id)) this.revision++;
   }
 
-  current(
-    visible: ReadonlySet<string>,
-    published = this.highWater,
-  ): InboxEvent[] {
+  current(visible: ReadonlySet<string>, published: number): InboxEvent[] {
     return [...this.rows.values()]
       .filter((r) => !r.workspaceId || visible.has(r.workspaceId))
       .reverse()
@@ -448,6 +447,7 @@ export class InboxEvents {
       return;
     for (const pr of prs) {
       const { url, number, state, activity: a, source } = pr;
+      if (!Number.isSafeInteger(number) || number <= 0) continue;
       const id = hash([workspaceId, sessionId, 'pr', url]);
       const previous = this.rows.get(id);
       if (previous) this.observed.delete(previous);
