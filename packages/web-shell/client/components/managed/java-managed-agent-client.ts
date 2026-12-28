@@ -451,7 +451,11 @@ export class JavaManagedAgentClient {
       },
       signal,
     ).catch((error: unknown) => {
-      if (error instanceof SyntaxError) return undefined;
+      if (
+        error instanceof SyntaxError ||
+        (error instanceof DOMException && error.name === 'SyntaxError')
+      )
+        return undefined;
       throw error;
     });
     const data = result?.data;

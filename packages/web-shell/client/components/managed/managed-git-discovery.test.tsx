@@ -49,6 +49,17 @@ it.each([
   ).rejects.toBeInstanceOf(InvalidWorkspaceGitCapabilitiesError);
 });
 
+it('rejects malformed capabilities when WebKit reports a DOMException', async () => {
+  const response = new Response('<html>login</html>');
+  vi.spyOn(response, 'json').mockRejectedValue(
+    new DOMException('Invalid JSON', 'SyntaxError'),
+  );
+  const client = host(async () => response).gitDiscovery!;
+  await expect(
+    client.capabilities(tree, new AbortController().signal),
+  ).rejects.toBeInstanceOf(InvalidWorkspaceGitCapabilitiesError);
+});
+
 it.each([workspace, session, tree])(
   'sends only the selected locator and does not infer inspect %#',
   async (target) => {
