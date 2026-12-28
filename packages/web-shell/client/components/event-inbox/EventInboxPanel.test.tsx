@@ -427,6 +427,9 @@ describe('EventInboxPanel', () => {
     baseUrl = window.location.origin;
     rerender(view());
     expect(await screen.findByText('192.0.2.42')).toBeTruthy();
+    expect(
+      screen.getByRole('status', { name: 'Local daemon alerts' }).textContent,
+    ).toContain('192.0.2.42');
     expect(screen.queryByTestId('event-inbox-card')).toBeNull();
     expect(JSON.stringify(window.localStorage)).not.toContain('192.0.2.42');
     for (const [status, body] of [
