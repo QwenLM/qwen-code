@@ -145,6 +145,22 @@ describe('InboxEvents', () => {
     inbox.prs('a', 's', [pr]);
     expect(inbox.closedIds()).toEqual([]);
   });
+  it('keeps snapshots restorable when a PR number exceeds the safe range', () => {
+    const inbox = new InboxEvents();
+    const invalid = { ...pr, number: Number.MAX_SAFE_INTEGER + 1 };
+    inbox.prs('a', 's', [{ ...invalid, state: 'merged' }]);
+    inbox.prs('a', 's', [{ ...invalid, state: 'closed' }]);
+    inbox.prs('a', 'other', [pr]);
+    const restored = new InboxEvents(JSON.parse(inbox.serialize()));
+    expect(restored.restored).toBe(true);
+    expect(restored.current(visible)).toMatchObject([
+      { sessionId: 'other', eventNumber: 1 },
+    ]);
+    expect(restored.lookup(1, visible)).toEqual(inbox.current(visible)[0]);
+    restored.issues([issue]);
+    expect(restored.current(visible)[0]?.eventNumber).toBe(2);
+  });
+
   it('backfills across workspaces and keeps displaced versions out of active evidence', () => {
     const original = new InboxEvents();
     original.prs('a', 's', [pr]);

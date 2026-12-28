@@ -451,6 +451,7 @@ export class InboxEvents {
       const id = hash([workspaceId, sessionId, 'pr', url]);
       const previous = this.rows.get(id);
       if (previous) this.observed.delete(previous);
+      if (!Number.isSafeInteger(number) || number <= 0) continue;
       const repo = prRepositoryFromUrl(url);
       const fields = {
         workspaceId,
