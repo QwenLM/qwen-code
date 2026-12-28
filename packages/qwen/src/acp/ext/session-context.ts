@@ -64,6 +64,7 @@ export interface SessionContextHost {
   isLive(sessionId: string): boolean;
   getConfig(sessionId: string): SessionContextConfig;
   getWorkspaceCwd(sessionId: string): string;
+  canAcceptBackgroundNotifications?(sessionId: string): boolean;
   getRecoveryStatus?(sessionId: string): SessionRecoveryStatus;
 }
 
@@ -718,9 +719,8 @@ export async function handleSessionContext(
     v: STATUS_SCHEMA_VERSION,
     sessionId,
     workspaceCwd: host.getWorkspaceCwd(sessionId),
-    // QwenAcpServer does not yet implement qwen/control/session/background_notification;
-    // fail closed so cross-workspace launches do not target an unregistered RPC.
-    canAcceptBackgroundNotifications: false,
+    canAcceptBackgroundNotifications:
+      host.canAcceptBackgroundNotifications?.(sessionId) ?? false,
     recovery: host.getRecoveryStatus?.(sessionId) ?? {
       kind: 'clean',
       canContinue: false,
