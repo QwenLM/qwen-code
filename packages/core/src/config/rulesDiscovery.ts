@@ -243,19 +243,24 @@ export class ConditionalRulesRegistry {
   private readonly compiledRules: CompiledRule[];
   private readonly injected = new Set<string>();
   private readonly projectRoot: string;
+  private readonly matchRoot: string;
 
   constructor(
     ...args:
       | [rules: RuleFile[], projectRoot: string]
-      | [source: ConditionalRulesRegistry]
+      | [source: ConditionalRulesRegistry, matchRoot?: string]
   ) {
-    if (args.length === 1) {
+    if (!Array.isArray(args[0])) {
+      // A linked worktree changes matching, but the source labels still
+      // describe the trusted rules loaded by the parent.
       this.projectRoot = args[0].projectRoot;
+      this.matchRoot = args[1] ?? args[0].matchRoot;
       this.compiledRules = args[0].compiledRules;
       return;
     }
     const [rules, projectRoot] = args;
-    this.projectRoot = projectRoot;
+    this.projectRoot = projectRoot!;
+    this.matchRoot = this.projectRoot;
     this.compiledRules = rules.map((rule) => ({
       rule,
       matchers: (rule.paths ?? []).map((p) => picomatch(p, { dot: true })),
@@ -291,7 +296,7 @@ export class ConditionalRulesRegistry {
     // Resolve symlinks and check both original and realpath-resolved paths
     const relativePaths = await resolveSymlinkAwareRelativePaths(
       filePath,
-      this.projectRoot,
+      this.matchRoot,
     );
     if (relativePaths.length === 0) {
       return undefined;
