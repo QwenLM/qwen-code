@@ -121,6 +121,12 @@ it('shows partial results without claiming an empty queue and refreshes on deman
   expect(listPending).toHaveBeenCalledTimes(2);
   expect(document.querySelector('[role="alert"]')).toBeNull();
   await click('[data-web-shell-managed-pending-open="parent"]');
-  expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('parent');
+  expect(onOpenSession).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      ownerSessionId: 'parent',
+      actionSessionId: 'child',
+      actionId: 'same',
+    }),
+  );
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 });

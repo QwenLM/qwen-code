@@ -305,13 +305,14 @@ export interface ManagedFleetPendingQueueProps {
   readonly searchQuery: string;
   readonly statusFilter: SessionOverviewFilter;
   readonly onOpenSession?: (sessionId: string, workspaceId?: string) => void;
+  readonly onOpenAction?: (item: ManagedFleetPendingItem) => void;
 }
 
 export const ManagedFleetPendingQueue = React.forwardRef<
   HTMLElement,
   ManagedFleetPendingQueueProps
 >(function ManagedFleetPendingQueue(
-  { items, searchQuery, statusFilter, onOpenSession, noMatches },
+  { items, searchQuery, statusFilter, onOpenSession, onOpenAction, noMatches },
   ref,
 ) {
   const { t } = useI18n();
@@ -404,11 +405,13 @@ export const ManagedFleetPendingQueue = React.forwardRef<
               type="button"
               size="sm"
               variant="secondary"
-              disabled={!onOpenSession}
-              aria-label={`${t('sessionsOverview.fleet.respondAction')}: ${item.sessionTitle}`}
+              disabled={!onOpenSession && !onOpenAction}
+              aria-label={`${t('sessionsOverview.fleet.respondAction')}: ${item.sessionTitle}${onOpenAction ? ` · ${item.summary}` : ''}`}
               data-web-shell-managed-pending-open={item.ownerSessionId}
               onClick={() =>
-                onOpenSession?.(item.ownerSessionId, item.workspaceId)
+                onOpenAction
+                  ? onOpenAction(item)
+                  : onOpenSession?.(item.ownerSessionId, item.workspaceId)
               }
             >
               {t('sessionsOverview.fleet.respondAction')}

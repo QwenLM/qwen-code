@@ -177,8 +177,6 @@ import {
   type CodeModeToolResult,
   type AdmissibleNotification,
   AuthType,
-  getGptReasoningCapabilities,
-  parseModelReasoningCapabilities,
   ApprovalMode,
   CompressionStatus,
   RUNTIME_SNAPSHOT_PREFIX,
@@ -410,6 +408,7 @@ import {
   USER_CANCEL_ABORT_REASON,
   INTERRUPTED_PROMPT_ABORT_REASON,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import { notifyDaemon, requestDaemon } from '../child-protocol.js';
 import { isReservedStandaloneSessionSourceType } from '@qwen-code/acp-bridge/sessionSource';
 import { AGENT_HOST_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
 import {
@@ -422,6 +421,7 @@ import {
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import type { SessionContinueResult } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { getCommandSubcommandNames } from '../../services/commandMetadata.js';
 import { cleanupReviewWorktreeLeases } from '../../services/review-worktree-lease.js';
 import { getEffectiveSupportedModes } from '../../services/commandUtils.js';
@@ -551,12 +551,12 @@ import {
 import { resolveModelSelectionAuthType } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
 import {
   persistLegacyGlobalReasoningSelection,
-  persistModelReasoningPreference,
   seedLegacyReasoningDefault,
   type PersistedReasoningScope,
   type PersistReasoningPreferenceResult,
 } from './reasoning-preference-persistence.js';
 import { recordDaemonSessionModel } from '../session-model-persistence.js';
+import { SessionEffortPersistence } from './session-effort-persistence.js';
 import { disposeSessionRecap } from '../session-recap-ext.js';
 import {
   recordDaemonSessionApprovalMode,
@@ -568,8 +568,6 @@ import {
   getConfiguredModelReasoning,
   restoreFixedReasoningSelection,
   getDefaultReasoningConfig,
-  isReasoningSelectionSupported,
-  isSystemReasoningPolicyEnabled,
   parseReasoningSelection,
   REASONING_EFFORT_DEFAULT,
   REASONING_EFFORT_NONE,
@@ -789,7 +787,7 @@ type NextMessageAfterToolRun = {
 type PendingToolResultRecord = {
   ordinal: number;
   sequence: number;
-  subtype?: 'code_mode_tool_result';
+  subtype?: 'code_mode_tool_result' | 'tool_loop_end';
   callId: string;
   toolName: string;
   toolArgs: Record<string, unknown>;
@@ -2138,7 +2136,7 @@ export class Session implements SessionContext {
   // drain request goes out, since that request takes everything queued before
   // it; a request left over from an earlier turn never matches a later one.
   private midTurnSendNowFor: AbortSignal | undefined;
-  private midTurnHandoff?: Promise<Record<string, unknown>>;
+  private midTurnHandoff?: Promise<unknown>;
   // Pulls queued input for the model response currently open to interruption.
   private pullForOpenResponse: (() => void) | undefined;
   // Whether the response for the given turn has started a tool call.
@@ -2388,7 +2386,7 @@ export class Session implements SessionContext {
   private modsInstalled = false;
   /** The end of the session's Mods, which `dispose` starts. */
   modsClosed?: Promise<void>;
-  private sessionReasoningSelection?: ReasoningSelection;
+  private readonly effortPersistence: SessionEffortPersistence;
   private pendingWorkspaceModelPreferences?: NonNullable<
     LoadedSettings['merged']['model']
   >;
@@ -2450,6 +2448,12 @@ export class Session implements SessionContext {
       isReservedStandaloneSessionSourceType(
         this.config.getSessionSourceType?.(),
       );
+    this.effortPersistence = new SessionEffortPersistence(
+      this.config,
+      this.settings,
+      this.requiresManagedConversationBinding,
+      (modelId, options) => this.reconcileReasoningSelection(modelId, options),
+    );
     this.requiresManagedConversationActivation =
       this.requiresManagedConversationBinding &&
       this.config.isProvisionalWorkspace?.() === true;
@@ -2988,7 +2992,7 @@ export class Session implements SessionContext {
 
   #waitForMidTurnHandoff(): void {
     // Let the old turn finish while the host resolves and runs queued prompts.
-    const handoff = this.client.extMethod(MID_TURN_GOAL_HANDOFF_METHOD, {
+    const handoff = requestDaemon(this.client, MID_TURN_GOAL_HANDOFF_METHOD, {
       sessionId: this.sessionId,
     });
     this.midTurnHandoff = handoff;
@@ -4137,7 +4141,7 @@ export class Session implements SessionContext {
             this.config.getCurrentModelRegistryBaseUrl(),
           )
         : '';
-      await this.client.extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
+      await notifyDaemon(this.client, CHILD_NOTIFICATIONS.modelUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModelId,
@@ -4154,6 +4158,7 @@ export class Session implements SessionContext {
     ) {
       throw new Error('Unable to reload model-provider settings from disk.');
     }
+    const previousRoute = this.effortPersistence.getModelRouteIdentity();
     this.config.reloadModelProvidersConfig(
       this.settings.merged.modelProviders,
       this.settings.merged.providerProtocol ?? {},
@@ -4163,6 +4168,12 @@ export class Session implements SessionContext {
     this.config.setVisionModel?.(this.settings.merged.visionModel);
     await this.config.setImageModel(this.settings.merged.imageModel);
     await this.config.setVideoModel?.(this.settings.merged.videoModel);
+    if (this.isIdle()) {
+      await this.effortPersistence.syncReasoningAfterReload(
+        previousRoute,
+        this.canBestEffortPersistReasoning(),
+      );
+    }
   }
 
   installPendingManagedConversationBinding(
@@ -5945,9 +5956,7 @@ export class Session implements SessionContext {
         !reasoningMeta?.[DAEMON_RESTORE_ASK_USER_QUESTION_META_KEY] &&
         this.config.applyReasoningOverrides?.()
       ) {
-        this.reconcileReasoningSelection(this.config.getModel(), {
-          persist: false,
-        });
+        await this.effortPersistence.reconcileAfterOverrides();
       }
       const result = await this.#executePrompt(
         params,
@@ -6265,10 +6274,9 @@ export class Session implements SessionContext {
    * tracked like any other prompt; `prompt()` then re-detects/strips
    * authoritatively. Powers `qwen/control/session/continue`.
    */
-  async continueLastTurn(confirmCancellation?: string): Promise<{
-    accepted: boolean;
-    interruption: 'none' | 'interrupted_prompt' | 'interrupted_turn';
-  }> {
+  async continueLastTurn(
+    confirmCancellation?: string,
+  ): Promise<SessionContinueResult> {
     const recovery = await this.getRecoveryStatusForClient();
     if (!recovery.canContinue && recovery.kind !== 'clean') {
       // Name the veto that fired. `canContinue` collapses `closing` plus the
@@ -6448,7 +6456,8 @@ export class Session implements SessionContext {
             () => !ac.signal.aborted && !this.closing,
           );
           if (ac.signal.aborted) return report('aborted');
-          await this.client.extNotification(
+          await notifyDaemon(
+            this.client,
             CHILD_NOTIFICATIONS.promptSuggestion,
             { v: 1, ...payload },
           );
@@ -7031,7 +7040,9 @@ export class Session implements SessionContext {
                   startNewSession: () => {
                     this.mods?.invalidateTools();
                     this.rebindGoalRuntimeForNewSession();
+                    this.effortPersistence.clear();
                   },
+                  ...this.effortPersistence.modelChangeHooks(),
                   ...(!channelTurn && this.setCommandReasoningEffort
                     ? { setReasoningEffort: this.setCommandReasoningEffort }
                     : {}),
@@ -9267,10 +9278,20 @@ export class Session implements SessionContext {
       { role: 'user', parts: toolRun.parts },
       true,
     );
+    const last = toolRun.parts.findLast((part) => part.functionResponse?.id)
+      ?.functionResponse?.id;
     if (goalTurn) {
-      goalTurn.endingToolCallId = toolRun.parts.findLast(
-        (part) => part.functionResponse?.id,
-      )?.functionResponse?.id;
+      goalTurn.endingToolCallId = last;
+    } else if (
+      last &&
+      toolRun.terminateTurn &&
+      toolRun.parts.some(
+        (part) => part.functionResponse?.name === ToolNames.EXIT_PLAN_MODE,
+      )
+    ) {
+      // Match the persisted tool_loop_end boundary in the live chat.
+      const chat = this.#getCurrentChat();
+      chat.setCompletedToolCallIds([...chat.getCompletedToolCallIds(), last]);
     }
     if (hookStop !== undefined) {
       try {
@@ -9601,10 +9622,10 @@ export class Session implements SessionContext {
     // This request takes everything queued so far; a send-now request handled
     // after it goes out sets the request again.
     this.midTurnSendNowFor = undefined;
-    let drainPromise: ReturnType<AgentSideConnection['extMethod']> | undefined;
+    let drainPromise: Promise<unknown> | undefined;
     this.midTurnDrainsInFlight += 1;
     try {
-      drainPromise = this.client.extMethod(MID_TURN_QUEUE_DRAIN_METHOD, {
+      drainPromise = requestDaemon(this.client, MID_TURN_QUEUE_DRAIN_METHOD, {
         sessionId: this.sessionId,
         ...(promptId ? { promptId } : {}),
         // Send-now takes the user's messages only; queue-only steering stays
@@ -9887,7 +9908,7 @@ export class Session implements SessionContext {
    * context. A late rejection is swallowed (no unhandled rejection).
    */
   async #recoverLateDrain(
-    pending: ReturnType<AgentSideConnection['extMethod']>,
+    pending: Promise<unknown>,
     onLate?: (messages: DrainedMidTurnMessage[]) => void,
   ): Promise<void> {
     // Swallow a late rejection regardless of which branch of the race wins.
@@ -11014,25 +11035,21 @@ export class Session implements SessionContext {
     this.config
       .getChatRecordingService()
       ?.setRecencyRecordedCallback?.((timestamp, sessionId) => {
-        void this.client
-          .extNotification(CHILD_NOTIFICATIONS.recency, {
-            v: 1,
-            sessionId,
-            timestamp,
-          })
-          .catch(() => undefined);
+        void notifyDaemon(this.client, CHILD_NOTIFICATIONS.recency, {
+          v: 1,
+          sessionId,
+          timestamp,
+        }).catch(() => undefined);
       });
 
     this.config
       .getChatRecordingService()
       ?.setLastUserPromptRecordedCallback?.((timestamp, sessionId) => {
-        void this.client
-          .extNotification(CHILD_NOTIFICATIONS.lastUserPrompt, {
-            v: 1,
-            sessionId,
-            timestamp: timestamp ?? null,
-          })
-          .catch(() => undefined);
+        void notifyDaemon(this.client, CHILD_NOTIFICATIONS.lastUserPrompt, {
+          v: 1,
+          sessionId,
+          timestamp: timestamp ?? null,
+        }).catch(() => undefined);
       });
 
     this.config
@@ -11122,7 +11139,7 @@ export class Session implements SessionContext {
     if (typeof this.config.onChatRecordingFailure === 'function') {
       this.unsubscribeChatRecordingFailure = this.config.onChatRecordingFailure(
         (event) =>
-          this.client.extNotification(CHILD_NOTIFICATIONS.recordingDegraded, {
+          notifyDaemon(this.client, CHILD_NOTIFICATIONS.recordingDegraded, {
             v: 1,
             sessionId: event.sessionId,
             reason: 'write_failed',
@@ -11922,7 +11939,7 @@ export class Session implements SessionContext {
             return;
           }
           if (!channelTask) {
-            let admission: Record<string, unknown> | undefined;
+            let admission: { accepted: boolean } | undefined;
             let admissionTimeoutHandle: NodeJS.Timeout | undefined;
             try {
               // The admission RPC is request-shaped: a host that silently drops
@@ -11931,7 +11948,7 @@ export class Session implements SessionContext {
               // prompt, and the settle/close loop. A timeout rethrows into the
               // outer catch, which retains the item via #deferBackgroundAdmission.
               admission = await Promise.race([
-                this.client.extMethod(START_TURN_METHOD, {
+                requestDaemon(this.client, START_TURN_METHOD, {
                   sessionId: this.sessionId,
                   source: 'background_notification',
                   ...turn,
@@ -11955,7 +11972,7 @@ export class Session implements SessionContext {
             } finally {
               clearTimeout(admissionTimeoutHandle);
             }
-            if (admission?.['accepted'] === false) {
+            if (admission?.accepted === false) {
               this.#deferBackgroundAdmission(item);
               return;
             }
@@ -12274,7 +12291,7 @@ export class Session implements SessionContext {
     turnId?: string,
   ): Promise<void> {
     try {
-      await this.client.extNotification(CHILD_NOTIFICATIONS.endTurn, {
+      await notifyDaemon(this.client, CHILD_NOTIFICATIONS.endTurn, {
         sessionId: this.sessionId,
         reason,
         ...(turnId ? { turnId } : {}),
@@ -12295,7 +12312,7 @@ export class Session implements SessionContext {
    */
   async #emitGoalStartTurn(turnId: string): Promise<void> {
     try {
-      await this.client.extNotification(START_TURN_METHOD, {
+      await notifyDaemon(this.client, START_TURN_METHOD, {
         sessionId: this.sessionId,
         source: 'goal',
         turnId,
@@ -12313,7 +12330,7 @@ export class Session implements SessionContext {
     subscriptionQuota?: SubscriptionQuotaDisplay,
   ): Promise<void> {
     try {
-      await this.client.extNotification(CHILD_NOTIFICATIONS.endTurn, {
+      await notifyDaemon(this.client, CHILD_NOTIFICATIONS.endTurn, {
         sessionId: this.sessionId,
         reason: result?.stopReason ?? 'cancelled',
         source: 'goal',
@@ -12584,24 +12601,22 @@ export class Session implements SessionContext {
 
     // A2 (#4511): notify attached clients of an in-session mode switch.
     // Mirrors the model-update extNotification in `setModel`.
-    void this.client
-      .extNotification(CHILD_NOTIFICATIONS.modeUpdate, {
-        v: 1,
-        sessionId: this.sessionId,
-        currentModeId: approvalMode,
-        ...(approvalMode === ApprovalMode.PLAN
-          ? {
-              planExecutionMode:
-                this.config.getPlanExecutionMode?.() ??
-                this.config.getPrePlanMode?.(),
-            }
-          : {}),
-      })
-      .catch((error) => {
-        // Advisory only; a failed notification must not fail the mode
-        // switch. Matches the model-update extNotification in `setModel`.
-        debugLogger.debug('mode-update extNotification failed', error);
-      });
+    void notifyDaemon(this.client, CHILD_NOTIFICATIONS.modeUpdate, {
+      v: 1,
+      sessionId: this.sessionId,
+      currentModeId: approvalMode,
+      ...(approvalMode === ApprovalMode.PLAN
+        ? {
+            planExecutionMode:
+              this.config.getPlanExecutionMode?.() ??
+              this.config.getPrePlanMode?.(),
+          }
+        : {}),
+    }).catch((error) => {
+      // Advisory only; a failed notification must not fail the mode
+      // switch. Matches the model-update extNotification in `setModel`.
+      debugLogger.debug('mode-update extNotification failed', error);
+    });
   }
 
   skipRetryDelay(): boolean {
@@ -12701,7 +12716,7 @@ export class Session implements SessionContext {
       this.config.setWorkspaceModelPreferences?.(
         copyModelPreferences(this.settings.merged.model?.preferences),
         this.settings.merged.model?.reasoningEffort,
-        this.sessionReasoningSelection !== undefined,
+        this.effortPersistence.selected !== undefined,
       );
     }
     try {
@@ -12781,7 +12796,7 @@ export class Session implements SessionContext {
             after?.baseUrl ??
             '') !== (previousBaseUrl ?? '');
     if (modelRouteChanged && this.config.usesWorkspaceModelPreferences?.()) {
-      this.sessionReasoningSelection = undefined;
+      this.effortPersistence.selected = undefined;
     }
     this.reconcileReasoningSelection(effectiveModelId, {
       persist: persistDefault && this.canBestEffortPersistReasoning(),
@@ -12793,7 +12808,9 @@ export class Session implements SessionContext {
         previousAuthType !== effectiveAuthType ||
         previousBaseUrl !== this.config.getCurrentModelRegistryBaseUrl?.(),
     );
+    const reasoningEffort = this.effortPersistence.recorded;
     void recordDaemonSessionModel(this.config, {
+      ...(reasoningEffort ? { reasoningEffort } : {}),
       modelId: isRuntime
         ? (resolvedRoute?.modelId ?? parsed.modelId)
         : effectiveModelId,
@@ -12825,16 +12842,14 @@ export class Session implements SessionContext {
     // to `model_switched` and SUPPRESSES it when the bridge itself is driving
     // the change (the HTTP path also flows through this method), avoiding a
     // double publish. Fire-and-forget, matching the MCP-budget extNotification.
-    void this.client
-      .extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
-        v: 1,
-        sessionId: this.sessionId,
-        currentModelId: currentAcpModelId,
-      })
-      .catch((error) => {
-        // Advisory only; a failed notification must not fail the model switch.
-        debugLogger.debug('model-update extNotification failed', error);
-      });
+    void notifyDaemon(this.client, CHILD_NOTIFICATIONS.modelUpdate, {
+      v: 1,
+      sessionId: this.sessionId,
+      currentModelId: currentAcpModelId,
+    }).catch((error) => {
+      // Advisory only; a failed notification must not fail the model switch.
+      debugLogger.debug('model-update extNotification failed', error);
+    });
 
     if (persistDefault) {
       const persistScope = getPersistScopeForModelSelection(this.settings);
@@ -12906,6 +12921,7 @@ export class Session implements SessionContext {
   reloadWorkspaceModelPreferences(
     model: LoadedSettings['merged']['model'],
   ): boolean {
+    this.effortPersistence.workspaceModel = model;
     // A passive loop wakeup keeps the session non-idle. Leave preferences
     // pending for prompt() even when no turn is currently running.
     this.pendingWorkspaceModelPreferences = model ?? {};
@@ -12921,7 +12937,7 @@ export class Session implements SessionContext {
     this.config.setWorkspaceModelPreferences?.(
       copyModelPreferences(model.preferences),
       model.reasoningEffort,
-      this.sessionReasoningSelection !== undefined,
+      this.effortPersistence.selected !== undefined,
     );
   }
 
@@ -12931,6 +12947,15 @@ export class Session implements SessionContext {
     this.reconcileReasoningSelection(this.config.getModel(), {
       persist: this.canBestEffortPersistReasoning(),
     });
+  }
+
+  async reloadReasoningForModelChange(previousRoute: string): Promise<void> {
+    this.settings.reloadScopeFromDisk(SettingScope.User);
+    this.settings.reloadScopeFromDisk(SettingScope.Workspace);
+    await this.effortPersistence.syncReasoningAfterReload(
+      previousRoute,
+      this.canBestEffortPersistReasoning(),
+    );
   }
 
   notifyModelUpdated(): void {
@@ -12945,25 +12970,27 @@ export class Session implements SessionContext {
         ? undefined
         : this.config.getCurrentModelRegistryBaseUrl?.(),
     );
-    void this.client
-      .extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
-        v: 1,
-        sessionId: this.sessionId,
-        currentModelId,
-      })
-      .catch((error) => {
-        debugLogger.debug('model-update extNotification failed', error);
-      });
+    void notifyDaemon(this.client, CHILD_NOTIFICATIONS.modelUpdate, {
+      v: 1,
+      sessionId: this.sessionId,
+      currentModelId,
+    }).catch((error) => {
+      debugLogger.debug('model-update extNotification failed', error);
+    });
   }
 
-  setSessionReasoningSelection(
+  restoreSessionReasoningSelection(value: unknown): void {
+    this.effortPersistence.restore(value);
+  }
+
+  async setSessionReasoningSelection(
     selection: ReasoningSelection | undefined,
-  ): void {
-    this.sessionReasoningSelection = selection;
+  ): Promise<void> {
+    await this.effortPersistence.setSelection(selection);
   }
 
   getSessionReasoningSelection(): ReasoningSelection | undefined {
-    return this.sessionReasoningSelection;
+    return this.effortPersistence.selected;
   }
 
   private canBestEffortPersistReasoning(): boolean {
@@ -13000,10 +13027,7 @@ export class Session implements SessionContext {
     if (!this.canBestEffortPersistReasoning()) {
       return { persisted: false };
     }
-    return persistModelReasoningPreference({
-      config: this.config,
-      settings: this.settings,
-      selection,
+    return this.effortPersistence.persistReasoningPreference(selection, {
       bestEffort: true,
       defaultReasoning: this.getDefaultReasoningConfig(),
       toggleOnly: this.isCurrentModelToggleOnlyReasoning(),
@@ -13022,10 +13046,7 @@ export class Session implements SessionContext {
     if (!this.canBestEffortPersistReasoning()) {
       return { persisted: false };
     }
-    return persistModelReasoningPreference({
-      config: this.config,
-      settings: this.settings,
-      selection,
+    return this.effortPersistence.persistReasoningPreference(selection, {
       bestEffort: false,
       defaultReasoning: this.getDefaultReasoningConfig(),
       toggleOnly: this.isCurrentModelToggleOnlyReasoning(),
@@ -13041,11 +13062,11 @@ export class Session implements SessionContext {
     const rawSelection = hasWorkspacePreference
       ? undefined
       : this.settings.merged.model?.reasoningEffort;
-    let hasSessionSelection = this.sessionReasoningSelection !== undefined;
+    let hasSessionSelection = this.effortPersistence.selected !== undefined;
     if (!hasSessionSelection && rawSelection === undefined) return;
 
     let selection = hasSessionSelection
-      ? this.sessionReasoningSelection
+      ? this.effortPersistence.selected
       : parseReasoningSelection(rawSelection);
     const generation = this.config.getContentGeneratorConfig?.();
     const modelReasoning = getConfiguredModelReasoning(this.config, modelId);
@@ -13053,7 +13074,7 @@ export class Session implements SessionContext {
       restoreFixedReasoningSelection(
         this.config,
         this.settings,
-        this.sessionReasoningSelection,
+        this.effortPersistence.selected,
       )
     )
       return;
@@ -13061,34 +13082,36 @@ export class Session implements SessionContext {
     const thinkingMandatory =
       requestModel === (generation?.model ?? modelId) &&
       generation?.thinkingMandatory === true;
-    const gptCapabilities = getGptReasoningCapabilities(requestModel);
-    const configuredReasoning = parseModelReasoningCapabilities(modelReasoning);
-    const gptModel = gptCapabilities !== undefined && !configuredReasoning;
-    const supportsPreference = (value: ReasoningSelection | undefined) =>
-      value !== undefined &&
-      value !== REASONING_EFFORT_DEFAULT &&
-      ((gptModel && value !== REASONING_EFFORT_NONE) ||
-        isReasoningSelectionSupported(
-          requestModel,
-          value,
-          thinkingMandatory,
-          modelReasoning,
-        ));
-    let supported = supportsPreference(selection);
+    const defaultReasoning = this.getDefaultReasoningConfig();
+    const policy = this.effortPersistence.resolvePolicy({
+      generation,
+      modelReasoning,
+      requestModel,
+      thinkingMandatory,
+      defaultReasoning,
+    });
+    const { gptCapabilities, configuredReasoning } = policy;
+    let supported = policy.supports(selection);
 
     const appliesSessionDefault =
-      hasSessionSelection && selection === REASONING_EFFORT_DEFAULT;
+      hasSessionSelection &&
+      selection === REASONING_EFFORT_DEFAULT &&
+      !policy.keepOff;
     if (hasSessionSelection && !supported && !appliesSessionDefault) {
-      this.sessionReasoningSelection = undefined;
-      if (hasWorkspacePreference) return;
+      this.effortPersistence.selected = undefined;
+      if (hasWorkspacePreference) {
+        this.effortPersistence.applyWorkspacePreferences();
+        return;
+      }
       hasSessionSelection = false;
       selection = parseReasoningSelection(rawSelection);
-      supported = supportsPreference(selection);
+      supported = policy.supports(selection);
     }
     if (
       !hasSessionSelection &&
       rawSelection !== undefined &&
       !supported &&
+      !policy.keepOff &&
       !(
         selection === REASONING_EFFORT_NONE &&
         gptCapabilities !== undefined &&
@@ -13126,11 +13149,11 @@ export class Session implements SessionContext {
     const effectiveSelection =
       (supported || appliesSessionDefault) && selection !== undefined
         ? selection
-        : REASONING_EFFORT_DEFAULT;
-    const defaultReasoning = this.getDefaultReasoningConfig();
+        : policy.keepOff
+          ? REASONING_EFFORT_NONE
+          : REASONING_EFFORT_DEFAULT;
     const effectiveDefaultReasoning =
-      defaultReasoning === false &&
-      isSystemReasoningPolicyEnabled(this.config, this.settings)
+      defaultReasoning === false && policy.systemEnabled
         ? {}
         : defaultReasoning;
     applyReasoningSelection(
@@ -13174,7 +13197,7 @@ export class Session implements SessionContext {
     // legacy frame for this change, not two. `setMode` omits the flag, so
     // its dual-emit still fires (it has no `sendUpdate`).
     try {
-      await this.client.extNotification(CHILD_NOTIFICATIONS.modeUpdate, {
+      await notifyDaemon(this.client, CHILD_NOTIFICATIONS.modeUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModeId: newModeId,
@@ -13667,6 +13690,14 @@ export class Session implements SessionContext {
           ...result,
           ...(batchTerminatesTurn ? { terminateTurn: true } : {}),
         };
+      }
+      if (
+        batchTerminatesTurn &&
+        orderedRecords.some(
+          (record) => record.toolName === ToolNames.EXIT_PLAN_MODE,
+        )
+      ) {
+        orderedRecords[orderedRecords.length - 1].subtype = 'tool_loop_end';
       }
       const finalized = await finalizeAndRecord(orderedRecords);
       return {
@@ -16396,6 +16427,7 @@ export class Session implements SessionContext {
               };
               let outcome: ToolConfirmationOutcome;
               let answers: Record<string, string> | undefined;
+              let planApprovalId: string | undefined;
               try {
                 const elicitation = await maybeAskUserViaElicitation({
                   ctx: this,
@@ -16426,11 +16458,12 @@ export class Session implements SessionContext {
                   outcome = elicitation.outcome;
                   answers = elicitation.output.answers;
                 } else {
-                  ({ outcome, answers } = resolvePermissionOutcome(
-                    output,
-                    offeredPermissionOptions,
-                    confirmationDetails,
-                  ));
+                  ({ outcome, answers, planApprovalId } =
+                    resolvePermissionOutcome(
+                      output,
+                      offeredPermissionOptions,
+                      confirmationDetails,
+                    ));
                 }
               } catch (error) {
                 debugLogger.error(
@@ -16491,6 +16524,7 @@ export class Session implements SessionContext {
 
               let confirmationPayload: ToolConfirmationPayload | undefined = {
                 answers,
+                ...(planApprovalId ? { planApprovalId } : {}),
                 ...(toolName === CREATE_PROJECT_TOOL_NAME
                   ? {
                       hostResult:
@@ -17529,10 +17563,12 @@ export class Session implements SessionContext {
           terminalStatus = status;
           finishToolLifecycle(status);
           const succeeded = status === 'success';
+          // A bare error would replace the plan handoff detail on the card.
           const responseError =
             status === 'error'
               ? new Error(resultErrorMessage)
-              : status === 'cancelled'
+              : status === 'cancelled' &&
+                  !(isExitPlanModeTool && interruptedBeforeCompletion)
                 ? new Error(cancelReason)
                 : undefined;
 
@@ -18659,16 +18695,14 @@ export class Session implements SessionContext {
   }
 
   #sendTerminalSequence(terminalSequence: string): void {
-    void this.client
-      .extNotification(CHILD_NOTIFICATIONS.terminalSequence, {
-        v: 1,
-        sessionId: this.sessionId,
-        terminalSequence,
-      })
-      .catch((error: unknown) =>
-        debugLogger.debug(
-          `ACP terminalSequence notification dropped (session=${this.sessionId}): ${this.#formatError(error)}`,
-        ),
-      );
+    void notifyDaemon(this.client, CHILD_NOTIFICATIONS.terminalSequence, {
+      v: 1,
+      sessionId: this.sessionId,
+      terminalSequence,
+    }).catch((error: unknown) =>
+      debugLogger.debug(
+        `ACP terminalSequence notification dropped (session=${this.sessionId}): ${this.#formatError(error)}`,
+      ),
+    );
   }
 }

@@ -689,6 +689,21 @@
   flex: 1 1 0%;
 }
 
+/* The shelf sits below the list, so move the floating panel clearance to
+   the bottom of the entire transcript while the shelf is present. */
+.content:has([data-web-shell-result-shelf]) {
+  padding-bottom: var(--web-shell-bottom-panel-inset, 0px);
+}
+
+.content:has([data-web-shell-result-shelf]) [data-web-shell-message-list] {
+  --web-shell-bottom-panel-inset: 0px;
+}
+
+.content:has(+ .footer > .scrollToBottomLayer) [data-web-shell-result-shelf] {
+  /* The 34px scroll button floats 10px above the footer. */
+  margin-bottom: 44px;
+}
+
 .appChatEmpty .content {
   flex: 0 0 auto;
   overflow: visible;

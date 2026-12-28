@@ -281,6 +281,7 @@ interface SessionOverviewPanelProps {
   onCurrentSessionRemoved?: (
     session: SessionIdentity,
   ) => Promise<boolean | void> | boolean | void;
+  onSessionsDeleted?: (sessionIds: readonly string[]) => void;
   includeOtherWorkspaces?: boolean;
   workspaceCwd?: string;
   manageLiveState?: boolean;
@@ -297,6 +298,7 @@ function SessionOverviewPanelInner({
   onOpenSessionInPanel,
   onOpenSplit,
   onCurrentSessionRemoved,
+  onSessionsDeleted,
   includeOtherWorkspaces,
   workspaceCwd,
   manageLiveState,
@@ -1819,6 +1821,14 @@ function SessionOverviewPanelInner({
       try {
         const result = await mutateCards(cards, 'delete');
         clearRemovedSideSession(result.succeededIdentities);
+        const deletedIds = cards
+          .filter((card) =>
+            result.succeededIdentities.has(getSessionIdentity(card)),
+          )
+          .map((card) => card.sessionId);
+        if (deletedIds.length > 0) {
+          onSessionsDeleted?.(deletedIds);
+        }
         const current = cards.find(
           (card) =>
             isCurrentCard(card) &&
@@ -1850,6 +1860,7 @@ function SessionOverviewPanelInner({
     mutateCards,
     clearRemovedSideSession,
     onCurrentSessionRemoved,
+    onSessionsDeleted,
     reloadData,
     t,
   ]);

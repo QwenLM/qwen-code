@@ -1,5 +1,6 @@
 import type { WebShellComposerTag } from '../customization';
 import {
+  buildComposerPrompt,
   getComposerTagSerialized,
   type InlineTagPlacement,
 } from '../utils/composerTag';
@@ -8,19 +9,7 @@ export function serializeComposerTag(tag: WebShellComposerTag): string {
   return getComposerTagSerialized(tag);
 }
 
-function serializeComposerTags(tags: readonly WebShellComposerTag[]): string {
-  return tags.map(serializeComposerTag).join('\n');
-}
-
-export function buildComposerPrompt(
-  text: string,
-  tags: readonly WebShellComposerTag[],
-): string {
-  const tagText = serializeComposerTags(tags);
-  if (!tagText) return text;
-  if (!text) return tagText;
-  return `${tagText}\n\n${text}`;
-}
+export { buildComposerPrompt };
 
 export function buildComposerPromptWithInlineTagPlacements(
   text: string,
