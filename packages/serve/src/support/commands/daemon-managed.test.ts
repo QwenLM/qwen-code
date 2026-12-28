@@ -151,12 +151,10 @@ describe('daemon-managed helpers', () => {
         validateManagedStartOptions({
           managed: true,
           'managed-only': true,
-          workspace: '/tmp/ws',
+          workspace: ['/tmp/ws', '/tmp/ws2'],
           web: true,
         }),
-      ).toEqual({
-        error: '--managed-only cannot be combined with --workspace.',
-      });
+      ).toMatchObject({ managed: true, managedOnly: true });
 
       expect(
         validateManagedStartOptions({

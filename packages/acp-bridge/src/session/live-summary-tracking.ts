@@ -22,6 +22,7 @@ export const LIVE_SUMMARY_ENTRY_KEYS: ReadonlySet<PropertyKey> = new Set([
   'lastUserPromptAt',
   'recencyAt',
   'displayName',
+  'displayNameSource',
   'parentSessionId',
   'sourceType',
   'sourceId',

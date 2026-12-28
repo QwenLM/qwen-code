@@ -20,7 +20,9 @@ import {
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { z } from 'zod';
 import {
+  configuredInboxAgentSettings,
   InboxAgentSettingsError,
+  resolveInboxAgentSettings,
   type InboxAgentSettingsService,
   type SettingsView,
 } from './agent-settings.js';
@@ -661,7 +663,8 @@ export function createInboxPolicyProposalService(
   }
   function readSettings(tolerateAuth: boolean): SettingsView | undefined {
     try {
-      return deps.settingsService.current();
+      const view = deps.settingsService.current();
+      return { ...view, settings: configuredInboxAgentSettings(view) };
     } catch (error) {
       if (
         tolerateAuth &&
@@ -892,18 +895,19 @@ export function createInboxPolicyProposalService(
   function commitSettingsAndProposal(
     activeView: SettingsView,
     expectedRevision: number,
-    nextSettings: InboxAgentSettings,
+    policies: InboxAgentSettings['policies'],
     buildProposal: (updatedView: SettingsView) => InboxPolicyProposal,
   ) {
     if (expectedRevision !== activeView.revision) {
       throw new InboxProposalError(409, 'Inbox Agent settings changed');
     }
     assertSafeTargetPath(deps.file);
+    const configured = configuredInboxAgentSettings(activeView);
     let updatedView: SettingsView;
     try {
       updatedView = deps.settingsService.update({
         revision: expectedRevision,
-        settings: nextSettings,
+        settings: { ...configured, policies },
       });
     } catch (error) {
       mapDependencyError(error);
@@ -917,7 +921,7 @@ export function createInboxPolicyProposalService(
       try {
         deps.settingsService.update({
           revision: updatedView.revision,
-          settings: activeView.settings,
+          settings: configured,
         });
       } catch {
         // Best-effort compensating revert when proposal persistence fails.
@@ -1146,6 +1150,10 @@ export function createInboxPolicyProposalService(
           if (attempt < 2) continue;
           return { created: [], skippedExisting: 0 };
         }
+        const replayBaseline = resolveInboxAgentSettings(
+          view.settings,
+          view.modelServiceIds,
+        ).settings;
         const candidates = drafts.map((draft) => ({
           draft,
           replayReport: replayForCandidate(
@@ -1153,6 +1161,7 @@ export function createInboxPolicyProposalService(
             draft,
             episodesFor(draft.workspaceId),
             attemptNowMs,
+            replayBaseline,
           ),
         }));
         const rationales = await Promise.all(
@@ -1669,7 +1678,10 @@ export function createInboxPolicyProposalService(
         throw new InboxProposalError(409, 'Inbox Agent settings changed');
       }
       const freshReplaySummary = replayInboxPolicies({
-        baselineSettings: cfg,
+        baselineSettings: resolveInboxAgentSettings(
+          cfg,
+          activeView.modelServiceIds,
+        ).settings,
         candidateSettings: nextSettings,
         episodes: validationEpisodes,
         authorizedWorkspaceIds: [existing.workspaceId],
@@ -1702,7 +1714,7 @@ export function createInboxPolicyProposalService(
       return commitSettingsAndProposal(
         activeView,
         req.settingsRevision,
-        nextSettings,
+        nextSettings.policies,
         (uv) =>
           inboxPolicyProposalSchema.parse({
             ...rest,
@@ -1823,7 +1835,7 @@ export function createInboxPolicyProposalService(
       return commitSettingsAndProposal(
         activeView,
         req.settingsRevision,
-        restoredSettings,
+        restoredPolicies,
         (uv) =>
           inboxPolicyProposalSchema.parse({
             ...existing,

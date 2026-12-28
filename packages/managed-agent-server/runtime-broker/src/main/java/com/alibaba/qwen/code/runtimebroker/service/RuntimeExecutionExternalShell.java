@@ -7,9 +7,12 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
 
+import java.time.Duration;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
@@ -33,6 +36,8 @@ final class RuntimeExecutionExternalShell {
     private final Thread.Builder.OfVirtual channelRenewals =
             Thread.ofVirtual().name("external-shell-renew-", 0);
     private final RuntimeProvisionTracing tracing;
+    // The Shells this Broker waits for. They run on when it closes.
+    private final Set<ToolExecutionRecord> running = ConcurrentHashMap.newKeySet();
 
     RuntimeExecutionExternalShell(RuntimePublicationVerifier publicationVerifier,
             ToolExecutionRepository executionRepository,
@@ -59,6 +64,27 @@ final class RuntimeExecutionExternalShell {
             ToolExecutionRecord execution) {
         return WorkspaceExecutionProfile.usesExternalBrokerPull(context.binding().getRequest())
                 && isPublicationV3(execution.getReference());
+    }
+
+    void entered(SessionContext context, ToolExecutionRecord executing) {
+        if (lane(context, executing)) {
+            running.add(executing);
+        }
+    }
+
+    void left(ToolExecutionRecord executing) {
+        running.remove(executing);
+    }
+
+    /** Ends the claims of the running Shells within a second, so the next Broker need not wait for them. */
+    void releaseClaims() {
+        try {
+            running.forEach(executing -> executionRepository.renewDispatch(
+                    executing.getExecutionCallId(), executing.getDispatchOwner(),
+                    executing.getDispatchGeneration(), Duration.ofMillis(1)));
+        } catch (RuntimeException ignored) {
+            // An unreachable database must not hold up shutdown once per claim; the rest lapse.
+        }
     }
 
     /**

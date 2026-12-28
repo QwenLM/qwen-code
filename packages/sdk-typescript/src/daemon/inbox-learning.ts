@@ -4,6 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {
+  DaemonInboxKnowledgePreviewRequest,
+  DaemonInboxKnowledgePreviewResponse,
+  DaemonInboxKnowledgeSaveRequest,
+  DaemonInboxKnowledgeSaveResponse,
+  DaemonInboxKnowledgeListRequest,
+  DaemonInboxKnowledgeListResponse,
+  DaemonInboxKnowledgeRevokeRequest,
+  DaemonInboxKnowledgeRevokeResponse,
+} from './inbox-knowledge-client.js';
 import {
   validators as schedulerValidators,
   type DaemonInboxAgentPolicy,
@@ -401,6 +411,22 @@ export interface DaemonInboxLearningClient {
     request: DaemonInboxReplayRequest,
     signal?: AbortSignal,
   ): Promise<DaemonInboxReplayReport>;
+  previewInboxKnowledge(
+    request: DaemonInboxKnowledgePreviewRequest,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxKnowledgePreviewResponse>;
+  saveInboxKnowledge(
+    request: DaemonInboxKnowledgeSaveRequest,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxKnowledgeSaveResponse>;
+  listInboxKnowledge(
+    request: DaemonInboxKnowledgeListRequest,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxKnowledgeListResponse>;
+  revokeInboxKnowledge(
+    request: DaemonInboxKnowledgeRevokeRequest,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxKnowledgeRevokeResponse>;
   askInboxAgentManager(
     request: DaemonInboxManageRequest,
     signal?: AbortSignal,
@@ -416,7 +442,7 @@ function parse<T>(check: Check<T>) {
 }
 
 function createLearningValidators() {
-  const { isPolicy, isView } = schedulerValidators();
+  const { isPolicy, isStrictView } = schedulerValidators();
   const text = (v: unknown): v is string => typeof v === 'string';
   const id = (v: unknown): v is string =>
     text(v) && v.length > 0 && !/\p{Cc}/u.test(v);
@@ -665,14 +691,14 @@ function createLearningValidators() {
     object({
       proposal: (v): v is DaemonInboxPolicyProposal =>
         proposal(v) && v.id === proposalId,
-      settingsView: optional(isView),
+      settingsView: optional(isStrictView),
     });
 
   const rollbackCheck = (proposalId: string) =>
     object({
       proposal: (v): v is DaemonInboxPolicyProposal =>
         proposal(v) && v.id === proposalId,
-      settingsView: isView,
+      settingsView: isStrictView,
     });
 
   return {
@@ -714,7 +740,7 @@ function createLearningValidators() {
     manageApplyResult: parse(
       object({
         applied: (v): v is true => v === true,
-        settingsView: optional(isView),
+        settingsView: optional(isStrictView),
         proposal: optional(proposal),
       }),
     ),

@@ -78,6 +78,8 @@ export interface DaemonDiscoveryRecord {
    * Absent on records written before this field existed.
    */
   startupWorkspaces?: string[];
+  /** Explicit Managed-only imports, never the gateway's internal root. */
+  managedOnlyWorkspaces?: string[];
   /** Resolved configured Conversations root, retained across daemon restart. */
   conversationsDir?: string;
   /** Whether the Web Shell was enabled at startup. */
@@ -416,6 +418,9 @@ function isValidRecord(value: unknown): value is DaemonDiscoveryRecord {
         record['startupWorkspaces'].every(
           (workspace) => typeof workspace === 'string' && workspace.length > 0,
         ))) &&
+    (record['managedOnlyWorkspaces'] === undefined ||
+      (Array.isArray(record['managedOnlyWorkspaces']) &&
+        record['managedOnlyWorkspaces'].every(isValidAbsoluteDirPath))) &&
     (record['conversationsDir'] === undefined ||
       isValidAbsoluteDirPath(record['conversationsDir'])) &&
     (record['web'] === undefined || typeof record['web'] === 'boolean') &&
