@@ -22,7 +22,10 @@ import {
 import { SWARM_MCP_SERVER_NAME } from '../swarm/index.js';
 import { resolveSseAdmissionCaps } from '../daemon-status.js';
 import { getSseOccupancy } from '../sse-occupancy.js';
-import { registerSessionSwarmRoutes } from './session-swarm.js';
+import {
+  readSwarmEnabled,
+  registerSessionSwarmRoutes,
+} from './session-swarm.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -551,5 +554,44 @@ describe('session-swarm routes', () => {
     } finally {
       await new Promise<void>((r) => gatedServer.close(() => r()));
     }
+  });
+});
+
+describe('readSwarmEnabled', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-swarm-settings-'));
+  });
+
+  afterEach(async () => {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  const writeWorkspace = async (swarm: boolean) => {
+    const cwd = path.join(tmpDir, 'ws');
+    await fs.mkdir(path.join(cwd, '.qwen'), { recursive: true });
+    await fs.writeFile(
+      path.join(cwd, '.qwen', 'settings.json'),
+      JSON.stringify({ experimental: { swarm } }),
+    );
+    await fs.writeFile(path.join(cwd, '.qwen', '.env'), 'SWARM_PROBE=blue\n');
+    return {
+      workspaceCwd: cwd,
+      trusted: true,
+      env: {
+        mode: 'runtime-overlay',
+        overlayKeys: [],
+        effectiveEnv: { ...process.env, HOME: path.join(tmpDir, 'home') },
+      },
+    } as unknown as WorkspaceRuntime;
+  };
+
+  it('reads the switch without exporting the workspace env to the daemon', async () => {
+    expect(readSwarmEnabled(await writeWorkspace(false))).toBe(false);
+    expect(process.env['SWARM_PROBE']).toBeUndefined();
+
+    expect(readSwarmEnabled(await writeWorkspace(true))).toBe(true);
+    expect(process.env['SWARM_PROBE']).toBeUndefined();
   });
 });

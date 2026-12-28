@@ -1021,4 +1021,143 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
     expect(await memberNames()).toEqual(['coordinator', 'reviewer']);
     await swarm.stopSwarm('coord');
   });
+
+  it('keeps a mention skipped by a truncated read deliverable', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 0 });
+    await swarm.activateSwarm('coord', { swarmId: 'demo' });
+    await swarm.addWorkers('demo', 'coordinator', {
+      name: 'reviewer',
+      brief: 'check',
+    });
+    const reviewer = async () =>
+      (await swarm.getActiveSwarmForSession('coord')!.store.readRoster()).find(
+        (m) => m.name === 'reviewer',
+      )!;
+
+    fake.ensureStream('worker-session-1').push({
+      type: 'turn_complete',
+    } as unknown as BridgeEvent);
+    await vi.waitFor(async () =>
+      expect((await reviewer()).state).toBe('waiting'),
+    );
+
+    await swarm.postMessage('demo', 'coordinator', { text: '@reviewer first' });
+    await vi.waitFor(async () =>
+      expect((await reviewer()).lastDeliveredSeq).toBe(2),
+    );
+    // The member is mid-turn, so this mention waits for its turn to end.
+    await swarm.postMessage('demo', 'coordinator', {
+      text: '@reviewer second',
+    });
+    await swarm.postMessage('demo', 'coordinator', { text: 'unrelated' });
+
+    // A `limit` window shows only the newest post; the mention it skipped must
+    // stay deliverable instead of being marked read.
+    const page = await swarm.readBoard('demo', 'reviewer', { limit: 1 });
+    expect(page.messages.map((m) => m.text)).toEqual(['unrelated']);
+    expect((await reviewer()).lastDeliveredSeq).toBe(2);
+    expect((await reviewer()).lastReadSeq).toBe(4);
+
+    fake.ensureStream('worker-session-1').push({
+      type: 'turn_complete',
+    } as unknown as BridgeEvent);
+    await vi.waitFor(async () =>
+      expect((await reviewer()).lastDeliveredSeq).toBe(4),
+    );
+    expect(
+      fake.prompts.filter((p) => p.sessionId === 'worker-session-1').at(-1)
+        ?.text,
+    ).toContain('second');
+    await swarm.stopSwarm('coord');
+  });
+
+  it('rolls an activation back when the coordinator stream cannot be bound', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 0 });
+    vi.mocked(fake.runtime.bridge.subscribeEvents).mockImplementation(() => {
+      throw new Error('subscriber limit reached');
+    });
+
+    await expect(
+      swarm.activateSwarm('coord', { swarmId: 'demo' }),
+    ).rejects.toThrow('subscribe');
+    // An activation nobody can observe must not stay live with its binding.
+    expect(swarm.getActiveSwarmForSession('coord')).toBeUndefined();
+    expect(fake.removedMcp.map((m) => m.sessionId)).toContain('coord');
+  });
+
+  it('rebinds a member whose event stream the bus dropped', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 0 });
+    await swarm.activateSwarm('coord', { swarmId: 'demo' });
+    await swarm.addWorkers('demo', 'coordinator', {
+      name: 'alice',
+      brief: 'check',
+    });
+    const alice = async () =>
+      (await swarm.getActiveSwarmForSession('coord')!.store.readRoster()).find(
+        (m) => m.name === 'alice',
+      )!;
+
+    // A fresh stream per subscription, so a rebind can restore observation.
+    const subscribes = vi.mocked(fake.runtime.bridge.subscribeEvents);
+    expect(subscribes).toHaveBeenCalledTimes(2);
+    subscribes.mockImplementation((sessionId: string) => {
+      const stream = createFakeEventStream();
+      fake.streams.set(sessionId, stream);
+      return stream.iterable;
+    });
+
+    // An evicted consumer gets a terminal frame and then a closed stream.
+    fake.ensureStream('worker-session-1').push({
+      type: 'client_evicted',
+    } as unknown as BridgeEvent);
+    await vi.waitFor(() => expect(subscribes).toHaveBeenCalledTimes(3));
+
+    fake.streams
+      .get('worker-session-1')!
+      .push({ type: 'session_closed' } as unknown as BridgeEvent);
+    await vi.waitFor(async () => expect((await alice()).state).toBe('stopped'));
+    expect(fake.removedMcp.map((m) => m.sessionId)).toContain(
+      'worker-session-1',
+    );
+    await swarm.stopSwarm('coord');
+  });
+
+  it('reclaims a member that cannot be observed again', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 0 });
+    await swarm.activateSwarm('coord', { swarmId: 'demo' });
+    await swarm.addWorkers('demo', 'coordinator', {
+      name: 'alice',
+      brief: 'check',
+    });
+    const alice = async () =>
+      (await swarm.getActiveSwarmForSession('coord')!.store.readRoster()).find(
+        (m) => m.name === 'alice',
+      )!;
+
+    // A bus that refuses another subscription leaves no way back.
+    vi.mocked(fake.runtime.bridge.subscribeEvents).mockImplementation(() => {
+      throw new Error('subscriber limit reached');
+    });
+    fake.ensureStream('worker-session-1').push({
+      type: 'client_evicted',
+    } as unknown as BridgeEvent);
+    await vi.waitFor(async () => expect((await alice()).state).toBe('stopped'));
+    expect(fake.closedSessions).toContain('worker-session-1');
+    expect(fake.removedMcp.map((m) => m.sessionId)).toContain(
+      'worker-session-1',
+    );
+    expect(swarm.getActiveSwarmForSession('coord')).toBeDefined();
+
+    // Losing the coordinator's stream ends the swarm rather than stranding it.
+    fake.ensureStream('coord').push({
+      type: 'client_evicted',
+    } as unknown as BridgeEvent);
+    await vi.waitFor(() =>
+      expect(swarm.getActiveSwarmForSession('coord')).toBeUndefined(),
+    );
+  });
 });

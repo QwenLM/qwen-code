@@ -2055,20 +2055,6 @@ export function createServeApp(
       return normalizeAgentTokenBudget(undefined);
     }
   };
-  // `experimental.swarm` opt-in for daemon Swarm orchestration, read per
-  // request so toggling it in settings applies immediately without a restart.
-  const isSwarmEnabledFor = (workspaceCwd: string): boolean => {
-    try {
-      const settings = runWithoutDebugLogSession(() =>
-        loadSettings(workspaceCwd, {
-          preserveInvalidWorkspaceSettings: true,
-        }),
-      );
-      return settings.merged.experimental?.swarm === true;
-    } catch {
-      return false;
-    }
-  };
   // Whether the routes and recovery exist at all. Evaluated at call time over
   // the registry rather than snapshotted at boot.
   let agentCollaborationRoutesMounted = false;
@@ -4915,7 +4901,6 @@ export function createServeApp(
     sseAdmissionCaps,
     mutate,
     daemonLog,
-    isSwarmEnabledFor,
   });
 
   // The same CRUD surface, workspace-qualified, so a multi-workspace Web Shell

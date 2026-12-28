@@ -307,11 +307,17 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     }
   }
 
+  /**
+   * Binds a member's bridge event stream. Returns false when no subscription
+   * could be established at all: a member nobody watches is never reclaimed,
+   * so the caller must undo its registration instead of carrying on.
+   */
   private watchMemberSession(
     active: ActiveSwarmSession,
     sessionId: string,
     memberName: string,
-  ): void {
+    allowRebind = true,
+  ): boolean {
     active.eventStops.get(sessionId)?.abort();
     const stopController = new AbortController();
     active.eventStops.set(sessionId, stopController);
@@ -322,13 +328,25 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         signal: stopController.signal,
       });
     } catch {
-      return;
+      return false;
     }
 
     void (async () => {
       try {
         for await (const event of stream) {
           if (stopController.signal.aborted || active.disposed) break;
+          if (event.type === 'client_evicted') {
+            // The bus dropped this consumer and closed the stream, so nothing
+            // would ever reclaim the member. Rebind once; if that is
+            // impossible too, retire it here.
+            if (
+              !allowRebind ||
+              !this.watchMemberSession(active, sessionId, memberName, false)
+            ) {
+              await this.retireUnwatchedMember(active, sessionId, memberName);
+            }
+            return;
+          }
           if (
             event.type === 'session_closed' ||
             event.type === 'session_died'
@@ -350,6 +368,41 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         // Stream closed on session shutdown or abort
       }
     })();
+    return true;
+  }
+
+  /** Last resort for a member whose event stream cannot be observed again. */
+  private async retireUnwatchedMember(
+    active: ActiveSwarmSession,
+    sessionId: string,
+    memberName: string,
+  ): Promise<void> {
+    if (active.disposed) return;
+    if (sessionId === active.coordinatorSessionId) {
+      await this.stopSwarm(sessionId).catch(() => {});
+      return;
+    }
+    active.eventStops.get(sessionId)?.abort();
+    active.eventStops.delete(sessionId);
+    active.pendingWakeMembers.delete(memberName);
+    await this.detachSwarmMcp(active, sessionId);
+    await this.runtime.bridge.cancelSession(sessionId).catch(() => {});
+    await this.runtime.bridge.closeSession(sessionId).catch(() => {});
+    await active.store.updateRoster((members) => {
+      const m = members.find((x) => x.name === memberName);
+      if (m && m.state !== 'killed') {
+        m.state = 'stopped';
+        m.awaitingApproval = false;
+        m.updatedAt = Date.now();
+      }
+    });
+    const posts = await active.store.readBoard();
+    this.emitUpdated(
+      active,
+      posts.length > 0 ? posts[posts.length - 1]!.seq : 0,
+      'member_stopped',
+    );
+    this.scheduleStallWatchdog(active);
   }
 
   private async handleBridgeEvent(
@@ -736,11 +789,19 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     }
     this.swarmsById.set(active.swarmId, active);
     this.swarmIdByCoordinatorSession.set(coordinatorSessionId, active.swarmId);
-    this.watchMemberSession(
-      active,
-      coordinatorSessionId,
-      SWARM_COORDINATOR_NAME,
-    );
+    if (
+      !this.watchMemberSession(
+        active,
+        coordinatorSessionId,
+        SWARM_COORDINATOR_NAME,
+      )
+    ) {
+      // An unwatched coordinator is never reclaimed: undo the activation.
+      if (this.getActiveSwarmForSession(coordinatorSessionId) === active) {
+        await this.stopSwarm(coordinatorSessionId);
+      }
+      throw new Error('Could not subscribe to the coordinator session.');
+    }
 
     if (params.goal?.trim()) {
       await store.updateRoster((members) => {
@@ -1001,8 +1062,10 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       });
 
       if (active.disposed) throw new Error('Swarm has stopped.');
-      this.watchMemberSession(active, workerSessionId, target.name);
       try {
+        if (!this.watchMemberSession(active, workerSessionId, target.name)) {
+          throw new Error('Could not subscribe to the worker session.');
+        }
         await this.sendSessionPrompt(
           workerSessionId,
           target.brief,
@@ -1013,9 +1076,10 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
           ),
         );
       } catch (error) {
-        // The brief never reached the queue, so undo this add: a member left
-        // `working` with its binding holds a live-worker slot and never wakes.
-        // The brief post stays on the board; the name becomes reusable.
+        // The brief never reached the queue (or nothing can watch the worker),
+        // so undo this add: a member left `working` with its binding holds a
+        // live-worker slot and never wakes. The brief post stays on the board;
+        // the name becomes reusable.
         const roster = await active.store.readRoster();
         const member = roster.find((m) => m.name === target.name);
         if (member) await this.closeWorker(active, member, false);
@@ -1515,15 +1579,18 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     }
 
     if (messages.length > 0) {
+      const firstRead = messages[0]!.seq;
       const maxRead = messages[messages.length - 1]!.seq;
       await active.store.updateRoster((members) => {
         const m = members.find((x) => x.name === callerName);
-        if (m) {
-          if (!sparse) {
-            m.lastDeliveredSeq = Math.max(m.lastDeliveredSeq ?? 0, maxRead);
-          }
-          m.lastReadSeq = Math.max(m.lastReadSeq ?? 0, maxRead);
+        if (!m) return;
+        // Only a read reaching back to the delivery cursor may advance it. A
+        // `limit` window or a `since` filter that starts above the cursor
+        // skips the posts in between, and those still owe the caller a wake.
+        if (!sparse && firstRead <= (m.lastDeliveredSeq ?? 0) + 1) {
+          m.lastDeliveredSeq = Math.max(m.lastDeliveredSeq ?? 0, maxRead);
         }
+        m.lastReadSeq = Math.max(m.lastReadSeq ?? 0, maxRead);
       });
     }
 

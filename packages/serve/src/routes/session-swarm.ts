@@ -32,6 +32,7 @@ import type {
 } from '../workspace-registry.js';
 import { requireTrustedWorkspaceRuntime } from '../workspace-route-runtime.js';
 import { requireSessionRuntime } from './session-runtime.js';
+import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import {
   getSwarmOrchestrator,
   isValidSwarmId,
@@ -39,13 +40,35 @@ import {
   type SwarmSnapshotResponse,
 } from '../swarm/index.js';
 
+/**
+ * `experimental.swarm` for one workspace runtime, read per request so toggling
+ * it applies without a restart. This must not go through `loadSettings`: that
+ * loader also exports the workspace's `.env` into the daemon's `process.env`,
+ * so one workspace's variables would leak into every later read in the process.
+ */
+export function readSwarmEnabled(runtime: WorkspaceRuntime): boolean {
+  const environment =
+    runtime.env.effectiveEnv ??
+    (runtime.env.mode === 'parent-process' ? process.env : undefined);
+  if (!environment) return false;
+  try {
+    const { merged } = readSettingsSnapshot(runtime.workspaceCwd, {
+      environment,
+      workspaceTrusted: runtime.trusted,
+    });
+    return merged.experimental?.swarm === true;
+  } catch {
+    return false;
+  }
+}
+
 export interface RegisterSessionSwarmRoutesDeps {
   workspaceRegistry: WorkspaceRegistry;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   daemonLog?: DaemonLogger;
   sseAdmissionCaps?: SseAdmissionCaps;
-  /** Per-workspace `experimental.swarm` gate; fails closed when omitted. */
-  isSwarmEnabledFor?: (workspaceCwd: string) => boolean;
+  /** Per-workspace `experimental.swarm` gate; fails closed when unreadable. */
+  isSwarmEnabledFor?: (runtime: WorkspaceRuntime) => boolean;
 }
 
 function parseSnapshotQuery(req: Request):
@@ -136,7 +159,7 @@ export function registerSessionSwarmRoutes(
   app: Application,
   deps: RegisterSessionSwarmRoutesDeps,
 ): void {
-  const isSwarmEnabledFor = deps.isSwarmEnabledFor ?? (() => false);
+  const isSwarmEnabledFor = deps.isSwarmEnabledFor ?? readSwarmEnabled;
   const resolveSession = (
     req: Request,
     res: Response,
@@ -171,7 +194,7 @@ export function registerSessionSwarmRoutes(
       });
       return undefined;
     }
-    if (!isSwarmEnabledFor(runtime.workspaceCwd)) {
+    if (!isSwarmEnabledFor(runtime)) {
       const allowStopRunning =
         route === 'POST /session/:id/swarm/stop' &&
         Boolean(

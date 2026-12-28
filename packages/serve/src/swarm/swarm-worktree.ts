@@ -9,7 +9,10 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
-import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
+  GitWorktreeService,
+  worktreeHasWork,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import * as wtInit from '../routes/worktree-initial-cwd.js';
 import {
   readRuntimeWorktreeRootForRoute,
@@ -73,6 +76,11 @@ export const defaultWorktreeOps: SwarmWorktreeOperations = {
           cwd: workspaceCwd,
         },
       );
+      // `git worktree remove` refuses on tracked and untracked changes only,
+      // so an ignored hand-written file would be deleted without a word.
+      if (await worktreeHasWork(worktreePath)) {
+        throw new Error('Worker checkout has work. Keeping the worktree.');
+      }
     }
     await execFileAsync(
       'git',
