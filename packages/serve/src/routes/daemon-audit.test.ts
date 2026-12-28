@@ -124,21 +124,45 @@ it.each([
   ['Host', 'host.docker.internal:4170'],
   ['Origin', 'https://example.org'],
   ['Sec-Fetch-Site', 'cross-site'],
+  ['Sec-Fetch-Site', 'same-site'],
   ['X-Forwarded-For', '127.0.0.1'],
   ['Forwarded', 'for=127.0.0.1'],
-])('rejects %s', async (header, value) => {
+])('rejects %s: %s', async (header, value) => {
   await request(fixture().app)
     .get('/daemon/audit')
     .set(header, value)
     .expect(403);
 });
 
+it.each(['https://localhost:4170', 'http://localhost:4171'])(
+  'rejects mismatched loopback Origin %s',
+  async (origin) => {
+    await request(fixture().app)
+      .get('/daemon/audit')
+      .set('Host', 'localhost:4170')
+      .set('Origin', origin)
+      .expect(403);
+  },
+);
+
 it.each(['localhost:4170', '127.0.0.2:4170', '[::1]:4170'])(
-  'accepts loopback Host %s',
+  'accepts loopback Host %s with matching Origin and Sec-Fetch-Site',
   async (host) => {
     await request(fixture().app)
       .get('/daemon/audit')
       .set('Host', host)
+      .set('Origin', `http://${host}`)
+      .set('Sec-Fetch-Site', 'same-origin')
+      .expect(200);
+  },
+);
+
+it.each(['same-origin', 'none'] as const)(
+  'accepts Sec-Fetch-Site %s',
+  async (site) => {
+    await request(fixture().app)
+      .get('/daemon/audit')
+      .set('Sec-Fetch-Site', site)
       .expect(200);
   },
 );

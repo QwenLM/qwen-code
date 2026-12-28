@@ -39,16 +39,11 @@ export interface AccessAuditRecord {
 export interface AccessAuditSink {
   activity: import('./audit-activity.js').AuditActivity;
   write(record: AccessAuditRecord): void;
-  flush(): Promise<void>;
   close(): Promise<void>;
   recent(): AccessAuditRecord[];
   getPath(): string;
   getStatus(): {
-    path: string;
-    health: 'ok' | 'degraded';
     droppedRecords: number;
-    droppedBytes: number;
-    pendingBytes: number;
   };
 }
 

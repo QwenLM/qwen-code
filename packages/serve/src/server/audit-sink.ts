@@ -105,13 +105,19 @@ export function accessAuditPathForDaemonLog(daemonLogPath: string): string {
   return join(logDirectory, 'audit.log');
 }
 
-function boundedDrain(promise: Promise<void>): Promise<void> {
+function boundedDrain(promise: Promise<void>): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;
-  const deadline = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, DRAIN_BUDGET_MS);
+  const deadline = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), DRAIN_BUDGET_MS);
     timer.unref();
   });
-  return Promise.race([promise.catch(() => {}), deadline]).finally(() => {
+  return Promise.race([
+    promise.then(
+      () => true,
+      () => true,
+    ),
+    deadline,
+  ]).finally(() => {
     if (timer) clearTimeout(timer);
   });
 }
@@ -127,20 +133,28 @@ export function createAccessAuditSink(
   const directory = auditPath ? dirname(auditPath) : dirname(daemonLogPath);
   const maxPendingBytes = options.maxPendingBytes ?? MAX_PENDING_BYTES;
   let pending = Promise.resolve();
+  let pendingRecords = 0;
   let pendingBytes = 0;
   let droppedRecords = 0;
   let droppedBytes = 0;
   let nextWarning = 0;
   let accepting = Boolean(auditPath);
   let initialized = false;
+  let abandoned = false;
+  let closePromise: Promise<void> | undefined;
   const recent: AccessAuditRecord[] = [];
   const activity = new AuditActivity();
 
-  function drop(bytes: number, reason: string) {
-    droppedRecords++;
+  function drop(
+    bytes: number,
+    reason: string,
+    records = 1,
+    forceWarning = false,
+  ) {
+    droppedRecords += records;
     droppedBytes += bytes;
     const now = Date.now();
-    if (now < nextWarning) return;
+    if (!forceWarning && now < nextWarning) return;
     nextWarning = now + 60_000;
     try {
       options.stderr?.(
@@ -162,8 +176,10 @@ export function createAccessAuditSink(
       drop(bytes, 'queue overflow');
       return;
     }
+    pendingRecords++;
     pendingBytes += bytes;
     pending = pending.then(async () => {
+      if (abandoned) return;
       try {
         if (!initialized) {
           if (basename(dirname(directory)) === 'audits') {
@@ -172,12 +188,18 @@ export function createAccessAuditSink(
           await ensureRealDirectory(directory);
           initialized = true;
         }
+        if (abandoned) return;
         await append(auditPath, line, bytes);
       } catch (error) {
         initialized = false;
-        drop(bytes, `write failed: ${String(error)}`);
+        if (!abandoned) {
+          drop(bytes, `write failed: ${String(error)}`);
+        }
       } finally {
-        pendingBytes -= bytes;
+        if (!abandoned) {
+          pendingRecords--;
+          pendingBytes -= bytes;
+        }
       }
     });
   }
@@ -185,19 +207,24 @@ export function createAccessAuditSink(
   return {
     activity,
     write,
-    flush: () => boundedDrain(pending),
     close() {
       accepting = false;
-      return boundedDrain(pending);
+      closePromise ??= boundedDrain(pending).then((drained) => {
+        if (!drained && pendingRecords > 0) {
+          abandoned = true;
+          const lostRecords = pendingRecords;
+          const lostBytes = pendingBytes;
+          pendingRecords = 0;
+          pendingBytes = 0;
+          drop(lostBytes, 'close timed out', lostRecords, true);
+        }
+      });
+      return closePromise;
     },
     recent: () => recent.slice().reverse(),
     getPath: () => auditPath,
     getStatus: () => ({
-      path: auditPath,
-      health: !auditPath || droppedRecords ? 'degraded' : 'ok',
       droppedRecords,
-      droppedBytes,
-      pendingBytes,
     }),
   };
 }

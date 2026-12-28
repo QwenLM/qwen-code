@@ -462,24 +462,49 @@ describe('EventInboxPanel', () => {
           ],
         },
       ],
-      [503, null],
+      [404, null],
+      [503, { error: 'audit_disabled' }],
     ] as const) {
-      fetch.mockResolvedValueOnce(
-        body ? Response.json(body, { status }) : new Response(null, { status }),
+      let resolveRefresh!: (response: Response) => void;
+      fetch.mockReturnValueOnce(
+        new Promise<Response>((resolve) => {
+          resolveRefresh = resolve;
+        }),
       );
+      fireEvent.click(screen.getByTestId('event-inbox-refresh'));
       await act(async () => {
-        fireEvent.click(screen.getByTestId('event-inbox-refresh'));
+        resolveRefresh(
+          body
+            ? Response.json(body, { status })
+            : new Response(null, { status }),
+        );
       });
-      await waitFor(() =>
-        expect(
-          screen.getByText('Could not check local daemon alerts.'),
-        ).toBeTruthy(),
-      );
       expect(screen.queryByText('192.0.2.42')).toBeNull();
       expect(screen.queryByText('198.51.100.99')).toBeNull();
+      expect(
+        screen.queryByText('Could not check local daemon alerts.'),
+      ).toBeNull();
     }
+    fetch.mockResolvedValueOnce(new Response(null, { status: 500 }));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('event-inbox-refresh'));
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByText('Could not check local daemon alerts.'),
+      ).toBeTruthy(),
+    );
+    fetch.mockRejectedValueOnce(new TypeError('network down'));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('event-inbox-refresh'));
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByText('Could not check local daemon alerts.'),
+      ).toBeTruthy(),
+    );
     expect(fetch.mock.calls.map(([url]) => String(url))).toEqual(
-      Array(3).fill(`${baseUrl}/daemon/audit?alerts=1`),
+      Array(6).fill(`${baseUrl}/daemon/audit?alerts=1`),
     );
   });
 

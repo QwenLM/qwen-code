@@ -54,7 +54,9 @@ describe('createAccessAuditSink', () => {
   it('does not enqueue records when daemon logging is disabled', async () => {
     const sink = createAccessAuditSink('');
     sink.write(record);
-    expect(sink.getStatus()).toMatchObject({ path: '', pendingBytes: 0 });
+    expect(sink.getPath()).toBe('');
+    expect(sink.recent()).toEqual([]);
+    expect(sink.getStatus()).toEqual({ droppedRecords: 0 });
     await sink.close();
   });
 
@@ -69,7 +71,7 @@ describe('createAccessAuditSink', () => {
     expect(await readFile(audit, 'utf8')).toBe(
       `${line}${JSON.stringify(second)}\n`,
     );
-    expect(sink.getStatus()).toMatchObject({ health: 'ok', pendingBytes: 0 });
+    expect(sink.getStatus()).toEqual({ droppedRecords: 0 });
   });
 
   it('bounds pending UTF-8 bytes and rate limits cumulative warnings', async () => {
@@ -86,14 +88,9 @@ describe('createAccessAuditSink', () => {
     clock.mockReturnValue(61_000);
     sink.write(record);
     expect(stderr).toHaveBeenLastCalledWith(
-      expect.stringContaining('dropped 3'),
+      expect.stringContaining(`dropped 3 records (${3 * bytes} bytes)`),
     );
-    expect(sink.getStatus()).toMatchObject({
-      health: 'degraded',
-      pendingBytes: bytes,
-      droppedRecords: 3,
-      droppedBytes: 3 * bytes,
-    });
+    expect(sink.getStatus()).toEqual({ droppedRecords: 3 });
     await sink.close();
     expect(await readFile(audit, 'utf8')).toBe(line);
   });
@@ -104,18 +101,16 @@ describe('createAccessAuditSink', () => {
     const sink = createAccessAuditSink(daemon, { stderr });
     sink.write(record);
     sink.write(record);
-    await sink.flush();
+    await vi.waitFor(() => expect(sink.getStatus().droppedRecords).toBe(2));
     expect(stderr).toHaveBeenCalledOnce();
-    expect(sink.getStatus()).toMatchObject({
-      health: 'degraded',
-      pendingBytes: 0,
-      droppedRecords: 2,
-      droppedBytes: 2 * bytes,
-    });
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining(`dropped 1 records (${bytes} bytes)`),
+    );
     await rm(audit, { recursive: true });
     sink.write(record);
     await sink.close();
     expect(await readFile(audit, 'utf8')).toBe(line);
+    expect(sink.getStatus()).toEqual({ droppedRecords: 2 });
   });
 
   it.skipIf(process.platform === 'win32').each(['symlink', 'hardlink'])(
@@ -208,7 +203,6 @@ describe('createAccessAuditSink', () => {
     sink.write(record);
     await sink.close();
     expect(sink.getStatus().droppedRecords).toBe(1);
-    expect(sink.getStatus().health).toBe('degraded');
     expect(await readdir(outside)).toEqual([]);
   });
 });

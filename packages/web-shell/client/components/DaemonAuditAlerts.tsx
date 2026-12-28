@@ -42,6 +42,13 @@ export function InboxAuditAlerts() {
       .then(async (response) => {
         if (signal.aborted) return;
         if (!response.ok) {
+          if (
+            response.status === 403 ||
+            response.status === 404 ||
+            response.status === 503
+          ) {
+            return;
+          }
           setFailed(true);
           return;
         }

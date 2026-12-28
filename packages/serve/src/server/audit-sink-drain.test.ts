@@ -4,36 +4,144 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { AccessAuditRecord } from './access-audit.js';
 
-const state = vi.hoisted(() => ({ stalled: false }));
+const state = vi.hoisted(() => ({
+  stalled: false,
+  openCalls: 0,
+  onOpen: undefined as (() => void) | undefined,
+  rejectOpen: undefined as ((error: Error) => void) | undefined,
+}));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
-    open: (...args: Parameters<typeof actual.open>) =>
-      state.stalled ? new Promise(() => {}) : actual.open(...args),
+    open: (...args: Parameters<typeof actual.open>) => {
+      state.openCalls++;
+      if (!state.stalled) return actual.open(...args);
+      state.onOpen?.();
+      return new Promise((_, reject) => {
+        state.rejectOpen = reject;
+      });
+    },
   };
 });
 
 const { createAccessAuditSink } = await import('./audit-sink.js');
 
-it('bounds close and flush when the log filesystem stalls', async () => {
-  state.stalled = true;
-  const sink = createAccessAuditSink('daemon.log');
-  sink.write({
-    kind: 'http_request',
-    timestamp: new Date().toISOString(),
-    requestId: 'stalled',
-    transport: 'http',
-    method: 'GET',
-    route: '/',
-    status: 200,
-    durationMs: 1,
-    outcome: 'allowed',
-  });
-  const started = Date.now();
-  await sink.close();
-  expect(Date.now() - started).toBeLessThan(1_500);
+const record: AccessAuditRecord = {
+  kind: 'http_request',
+  timestamp: '2026-01-01T00:00:00Z',
+  requestId: 'stalled-1',
+  transport: 'http',
+  method: 'GET',
+  route: '/',
+  status: 200,
+  durationMs: 1,
+  outcome: 'allowed',
+};
+
+afterEach(() => {
+  state.stalled = false;
+  state.openCalls = 0;
+  state.onOpen = undefined;
+  state.rejectOpen = undefined;
+  vi.useRealTimers();
+});
+
+it('bounds close to 250 ms and accounts abandoned queued records once', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'audit-sink-drain-'));
+  try {
+    state.stalled = true;
+    const openReached = new Promise<void>((resolve) => {
+      state.onOpen = resolve;
+    });
+    const stderr = vi.fn();
+    const sink = createAccessAuditSink(join(directory, 'daemon.log'), {
+      stderr,
+    });
+    const second: AccessAuditRecord = { ...record, requestId: 'stalled-2' };
+    const expectedBytes =
+      Buffer.byteLength(`${JSON.stringify(record)}\n`) +
+      Buffer.byteLength(`${JSON.stringify(second)}\n`);
+
+    sink.write(record);
+    sink.write(second);
+    await openReached;
+
+    vi.useFakeTimers();
+    let settled = false;
+    const closing = sink.close().then(() => {
+      settled = true;
+    });
+    const secondClose = sink.close();
+
+    await vi.advanceTimersByTimeAsync(249);
+    expect(settled).toBe(false);
+    expect(sink.getStatus().droppedRecords).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await Promise.all([closing, secondClose]);
+    expect(settled).toBe(true);
+    expect(sink.getStatus().droppedRecords).toBe(2);
+    expect(stderr).toHaveBeenCalledOnce();
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining(
+        `close timed out; dropped 2 records (${expectedBytes} bytes)`,
+      ),
+    );
+
+    // A late failure from the abandoned in-flight open must not double-drop
+    // or start appending the queued second record.
+    vi.useRealTimers();
+    state.rejectOpen?.(new Error('late EIO'));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await sink.close();
+    expect(sink.getStatus().droppedRecords).toBe(2);
+    expect(state.openCalls).toBe(1);
+  } finally {
+    vi.useRealTimers();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('reports close-timeout drops even within the warning cooldown window', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'audit-sink-drain-warn-'));
+  try {
+    state.stalled = true;
+    const openReached = new Promise<void>((resolve) => {
+      state.onOpen = resolve;
+    });
+    const stderr = vi.fn();
+    const recordBytes = Buffer.byteLength(`${JSON.stringify(record)}\n`);
+    const sink = createAccessAuditSink(join(directory, 'daemon.log'), {
+      maxPendingBytes: recordBytes,
+      stderr,
+    });
+    sink.write(record);
+    sink.write(record);
+    await openReached;
+    expect(stderr).toHaveBeenCalledOnce();
+    expect(sink.getStatus().droppedRecords).toBe(1);
+
+    vi.useFakeTimers();
+    const closing = sink.close();
+    await vi.advanceTimersByTimeAsync(250);
+    await closing;
+    expect(sink.getStatus().droppedRecords).toBe(2);
+    expect(stderr).toHaveBeenCalledTimes(2);
+    expect(stderr).toHaveBeenLastCalledWith(
+      expect.stringContaining(
+        `close timed out; dropped 2 records (${2 * recordBytes} bytes)`,
+      ),
+    );
+  } finally {
+    vi.useRealTimers();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
