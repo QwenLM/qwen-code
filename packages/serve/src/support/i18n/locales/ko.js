@@ -2275,6 +2275,9 @@ export default {
   'Background agent needs approval': '백그라운드 에이전트 승인 필요',
   'Approve or deny the request above': '위의 요청을 승인하거나 거부하세요',
   'from nested agent': '중첩 에이전트에서',
+  'Requested by {{agent}}': '{{agent}}의 요청',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}"이(가) 승인을 기다리고 있습니다. 입력을 보내거나 지우면 응답할 수 있습니다.',
   Running: '실행 중',
   Pausing: '일시 중지 중',
   Paused: '일시 중지됨',

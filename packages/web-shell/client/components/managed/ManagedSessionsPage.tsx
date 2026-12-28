@@ -134,6 +134,10 @@ import {
 } from './managed-sidebar-bridge';
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
+import {
+  resolveManagedGitSession,
+  useManagedGitCatalog,
+} from './managed-git-session';
 import { useManagedGitDialog } from './use-managed-git-dialog';
 import {
   ManagedStandaloneWorkspaceBinding,
@@ -795,6 +799,9 @@ function ManagedSessionsContent({
   const [unfilteredSessions, setUnfilteredSessions] = useState<
     ManagedAgentSessionSummary[]
   >([]);
+  // Sidebar reconciliation can replace a newer worktree revision with cached detail.
+  const { gitCatalog, recordGitPage, clearGitCatalog } =
+    useManagedGitCatalog(provider);
   const [archivedSummaries, setArchivedSummaries] = useState<
     ManagedAgentSessionSummary[]
   >([]);
@@ -807,12 +814,6 @@ function ManagedSessionsContent({
     session: ManagedAgentSessionSummary;
     action: ManagedLifecycleAction;
   }>();
-  const { openGit, gitDialog } = useManagedGitDialog({
-    provider,
-    workspaceId,
-    sessionId,
-    interactive,
-  });
   const [hooksOwner, setHooksOwner] = useState<{
     provider: ManagedAgentProvider;
     session: ManagedAgentSessionSummary;
@@ -1099,6 +1100,7 @@ function ManagedSessionsContent({
   useEffect(() => setArtifactLibraryWorkspace(undefined), [provider]);
   const githubPrs = useManagedGitHubPrs({
     provider,
+    workspaceId,
     interactive,
     clientId,
     t,
@@ -1240,6 +1242,18 @@ function ManagedSessionsContent({
     ],
     [archivedSummaries, navigationSummaries],
   );
+  const { openGit, gitDialog } = useManagedGitDialog({
+    provider,
+    workspaceId,
+    sessionId,
+    interactive,
+    findSession: (id) => {
+      const target =
+        lifecycleSummaries.find((s) => s.sessionId === id) ??
+        unfilteredSessions.find((s) => s.sessionId === id);
+      return resolveManagedGitSession(target, gitCatalog.get(id));
+    },
+  });
   const lifecycle = useManagedSessionLifecycle(
     provider,
     clientId,
@@ -2012,6 +2026,12 @@ function ManagedSessionsContent({
       titleQuery: rawListQuery,
     };
     if (searchSuppressed) {
+      if (
+        prevListScope.current &&
+        (prevListScope.current.provider !== provider ||
+          prevListScope.current.clientId !== clientId)
+      )
+        clearGitCatalog();
       prevListScope.current = scope;
       setListLoading(false);
       return;
@@ -2031,7 +2051,10 @@ function ManagedSessionsContent({
     listBusy.current = false;
     if (!preserveSessions) {
       setSessions([]);
-      if (catalogChanged) setUnfilteredSessions([]);
+      if (catalogChanged) {
+        setUnfilteredSessions([]);
+        clearGitCatalog();
+      }
       setSettledListQuery('');
       setSearchState(EMPTY_MANAGED_SEARCH_STATE);
       setListLoaded(false);
@@ -2059,6 +2082,7 @@ function ManagedSessionsContent({
               ? replaceManagedSessionCatalog(current, page.sessions)
               : mergeManagedSessionCatalog(current, page.sessions),
           );
+          recordGitPage(page.sessions);
           if (!listTitleQuery) setUnfilteredSessions(page.sessions);
           setSearchState({
             matches: page.searchMatches,
@@ -2095,6 +2119,8 @@ function ManagedSessionsContent({
   }, [
     gateway,
     provider,
+    recordGitPage,
+    clearGitCatalog,
     clientId,
     listRevision,
     archiveState,
@@ -2252,6 +2278,7 @@ function ManagedSessionsContent({
         signal: abort.signal,
       });
       if (abort.signal.aborted) return;
+      recordGitPage(page.sessions);
       setSessions((current) => [
         ...new Map(
           [
@@ -3270,6 +3297,7 @@ function ManagedSessionsContent({
           }
           onOpenGit={openGit}
           onOpenGitHubPrs={githubPrs.openWorkspace}
+          onInvalidatePrPreview={githubPrs.invalidatePreview}
         />
       ) : (
         (gateway ? unfilteredSessions : sessions)
@@ -3555,6 +3583,7 @@ function ManagedSessionsContent({
                   sessionActions(session, true)
                 }
                 onSessionsChange={setArchivedSummaries}
+                onFetchedSessions={recordGitPage}
                 onStatusChange={onArchivedSessionsStatusChange}
               />
             </ManagedSheetContext.Provider>

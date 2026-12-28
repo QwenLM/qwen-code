@@ -6,32 +6,23 @@
 
 import { parseRule } from '@qwen-code/qwen-code-core/permissions/rule-parser.js';
 import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
+import type {
+  PermissionRuleSet,
+  PermissionRuleType,
+  QwenPermissionSettings,
+} from '@qwen-code/acp-protocol/child/families/mode-model.js';
+
+export type {
+  PermissionRuleSet,
+  PermissionRuleType,
+  PermissionSettingsScope,
+  PermissionSettingsScopeState,
+  QwenPermissionSettings,
+} from '@qwen-code/acp-protocol/child/families/mode-model.js';
 
 export const PERMISSION_RULE_TYPES = ['allow', 'ask', 'deny'] as const;
 export const MAX_PERMISSION_RULES_COUNT = 500;
 export const MAX_PERMISSION_RULE_LENGTH = 512;
-
-export type PermissionRuleType = (typeof PERMISSION_RULE_TYPES)[number];
-export type PermissionSettingsScope = 'user' | 'workspace';
-
-export interface PermissionRuleSet {
-  allow: string[];
-  ask: string[];
-  deny: string[];
-}
-
-export interface PermissionSettingsScopeState {
-  path: string;
-  rules: PermissionRuleSet;
-}
-
-export interface QwenPermissionSettings {
-  v: 1;
-  user: PermissionSettingsScopeState;
-  workspace: PermissionSettingsScopeState;
-  merged: PermissionRuleSet;
-  isTrusted: boolean;
-}
 
 export class PermissionRulesValidationError extends Error {
   constructor(
