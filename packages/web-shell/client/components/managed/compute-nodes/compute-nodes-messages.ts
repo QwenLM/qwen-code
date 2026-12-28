@@ -510,7 +510,7 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   workspaceDisplayNamePlaceholder: 'my-project',
   workspaceIsolationLabel: '隔离级别',
   workspaceIsolationSessionHint:
-    '支持文件操作。前台 Shell 需节点支持、服务端开启，并逐条审批命令。',
+    '会话隔离支持文件操作。前台 Shell 需节点支持、服务端开启，并逐条审批命令。',
   workspaceIsolationWorkspaceHint:
     '工作区隔离仅支持文件操作，不支持前台 Shell。',
   workspaceCreateSummary: (nodeName, path, isolationLabel) =>

@@ -1335,9 +1335,15 @@ describe('Personal Worker UX audit regressions', () => {
       expect(
         COMPUTE_NODES_MESSAGES_EN.workspaceProbeBlocked(code),
       ).not.toContain(code);
+      expect(COMPUTE_NODES_MESSAGES_EN.workspaceProbeBlocked(code)).toMatch(
+        /[A-Za-z]/,
+      );
       expect(
         COMPUTE_NODES_MESSAGES_ZH.workspaceProbeBlocked(code),
       ).not.toContain(code);
+      expect(COMPUTE_NODES_MESSAGES_ZH.workspaceProbeBlocked(code)).toMatch(
+        /[\u4e00-\u9fff]/,
+      );
     }
   });
 });
