@@ -1026,6 +1026,7 @@ describe('createAcpSessionBridge', () => {
         'qwen.structuredQuestions': true,
         'qwen.mcpAppHost': true,
         'qwen.videoArtifacts': true,
+        'qwen.recoveredShellReportsAck': true,
         'qwen.modRows': ['AssistantMessage', 'Thinking'],
       });
 

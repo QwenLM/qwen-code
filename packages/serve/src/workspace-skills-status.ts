@@ -66,6 +66,7 @@ import {
 export interface WorkspaceSkillsStatusProvider {
   (workspaceCwd: string): Promise<ServeWorkspaceSkillsStatus>;
   invalidate?(workspaceCwd: string): void;
+  armWatchers?(): void;
   dispose?(): Promise<void>;
 }
 
@@ -86,6 +87,8 @@ export interface WorkspaceSkillsStatusProviderOptions {
   includeUntrustedSkills?: boolean;
   /** Enable independent automatic discovery for the configuration catalog. */
   autoDiscover?: boolean;
+  /** Defer chokidar directory watchers until `armWatchers()` is called. */
+  deferWatchers?: boolean;
 }
 
 const VALID_SKILL_LEVELS: ReadonlySet<string> = new Set<SkillLevel>([
@@ -151,6 +154,7 @@ export function createWorkspaceSkillsStatusProvider(
   >();
   const closing = new Set<Promise<void>>();
   const watcherRetryAfter = new Map<string, number>();
+  let watchersDeferred = options.deferWatchers === true;
   let disposed = false;
 
   function closeWatcher(directory: string): void {
@@ -191,6 +195,7 @@ export function createWorkspaceSkillsStatusProvider(
   }
 
   function subscribe(workspaceCwd: string, state: SkillsDiscoveryState) {
+    if (watchersDeferred) return;
     const cached = managers.get(workspaceCwd);
     if (!cached || disposed || discovery.get(workspaceCwd) !== state) return;
     const directories = new Set(cached.watchDirectories);
@@ -372,6 +377,13 @@ export function createWorkspaceSkillsStatusProvider(
       clearTimeout(state.debounce);
       clearTimeout(state.pending?.timeout);
       releaseDirectories(workspaceCwd, state);
+    }
+  };
+  provider.armWatchers = () => {
+    if (!watchersDeferred || disposed) return;
+    watchersDeferred = false;
+    for (const [workspaceCwd, state] of discovery) {
+      subscribe(workspaceCwd, state);
     }
   };
   provider.dispose = async () => {
