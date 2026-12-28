@@ -184,28 +184,31 @@ trap cleanup EXIT
 exit_on_signals
 
 if [ "${rollback}" -eq 0 ]; then
+    package="${work}/package.tar.gz"
     if [ -n "${tag}" ]; then
         name="qwen-${target}.tar.gz"
         url="https://github.com/${REPO}/releases/download/${tag}"
-        archive="${work}/${name}"
-        printf 'downloading %s/%s\n' "${url}" "${name}"
+        archive="${url}/${name}"
+        printf 'downloading %s\n' "${archive}"
         fetch "${url}/SHA256SUMS" "${work}/SHA256SUMS" ||
             fail "download failed: ${url}/SHA256SUMS"
         sha256=$(awk -v n="${name}" '$2 == n || $2 == "*" n { print $1 }' "${work}/SHA256SUMS")
         matches "${sha256}" '^[0-9a-fA-F]{64}$' ||
             fail "SHA256SUMS of ${tag} does not list ${name} exactly once"
-        fetch "${url}/${name}" "${archive}" ||
-            fail "download failed: ${url}/${name}"
+        fetch "${archive}" "${package}" || fail "download failed: ${archive}"
+    else
+        # A copy, so that what is checked is what gets installed.
+        cp -- "${archive}" "${package}" || fail "cannot read ${archive}"
     fi
-    actual=$(sha256_of "${archive}")
+    actual=$(sha256_of "${package}")
     wanted=$(printf '%s' "${sha256}" | tr 'A-F' 'a-f')
     [ "${actual}" = "${wanted}" ] ||
         fail "SHA256 mismatch for ${archive}: expected ${wanted}, got ${actual:-none}"
 
-    tar -tzf "${archive}" >"${work}/entries" || fail "cannot read ${archive}"
-    [ "$(LC_ALL=C sort "${work}/entries" | tr '\n' ' ')" = "LICENSE THIRD_PARTY_NOTICES.txt qwen " ] ||
+    tar -tzf "${package}" >"${work}/entries" || fail "cannot read ${archive}"
+    [ "$(LC_ALL=C sort "${work}/entries")" = "$(printf '%s\n' LICENSE THIRD_PARTY_NOTICES.txt qwen)" ] ||
         fail "unexpected contents in ${archive}"
-    tar -tvzf "${archive}" | awk 'substr($0, 1, 1) != "-" { exit 1 }' ||
+    tar -tvzf "${package}" | awk 'substr($0, 1, 1) != "-" { exit 1 }' ||
         fail "${archive} contains something other than regular files"
 fi
 
@@ -223,6 +226,7 @@ exit_on_signals
 is_version() {
     [ ! -L "$1" ] &&
         [ -f "$1/qwen" ] && [ ! -L "$1/qwen" ] &&
+        [ -f "$1/LICENSE" ] && [ ! -L "$1/LICENSE" ] &&
         [ -f "$1/THIRD_PARTY_NOTICES.txt" ] && [ ! -L "$1/THIRD_PARTY_NOTICES.txt" ]
 }
 for slot in current previous; do
@@ -235,22 +239,22 @@ done
 undone_install=""
 for stale in "${dir}"/.qwen-next-stage.*; do
     [ ! -L "${stale}" ] && [ -f "${stale}/.created-by-install-qwen-next" ] || continue
-    if is_version "${stale}/previous"; then
-        # Killed before the new version was in place: undo the move of the
-        # installed one, so that repeating the command does what it was meant
-        # to do.
+    # The version to activate is still there, `incoming` for an upgrade and
+    # `previous` for a rollback: undo the moves that were made, so that
+    # repeating the command does what it was meant to do.
+    if [ -e "${stale}/incoming" ]; then undone_install=1; fi
+    if [ -e "${stale}/incoming" ] || is_version "${stale}/previous"; then
         if [ -e "${dir}/previous" ] && [ ! -e "${dir}/current" ]; then
             mv "${dir}/previous" "${dir}/current" || fail "cannot move ${dir}/previous"
-            if [ -e "${stale}/incoming" ]; then undone_install=1; fi
         fi
-        if [ ! -e "${dir}/previous" ]; then
-            mv "${stale}/previous" "${dir}/previous" || fail "cannot move ${stale}/previous"
-        fi
+    fi
+    if is_version "${stale}/previous" && [ ! -e "${dir}/previous" ]; then
+        mv "${stale}/previous" "${dir}/previous" || fail "cannot move ${stale}/previous"
     fi
     rm -rf "${stale}"
 done
 # After an upgrade that was killed, this is what --rollback is for.
-if [ "${rollback}" -eq 1 ] && [ -n "${undone_install}" ]; then
+if [ "${rollback}" -eq 1 ] && [ -n "${undone_install}" ] && [ -d "${dir}/current" ]; then
     printf 'undid an upgrade that was interrupted; run: %s\n' "${dir}/current/qwen"
     exit 0
 fi
@@ -267,7 +271,7 @@ if [ "${rollback}" -eq 1 ]; then
 else
     mkdir "${incoming}"
     # -o: as root, tar would give the files to the user id of the build machine.
-    tar -xzof "${archive}" -C "${incoming}" || fail "cannot extract ${archive}"
+    tar -xzof "${package}" -C "${incoming}" || fail "cannot extract ${archive}"
     check_version "${incoming}/qwen" "${expected_version}" ||
         fail "the new version does not run; nothing was changed"
 fi

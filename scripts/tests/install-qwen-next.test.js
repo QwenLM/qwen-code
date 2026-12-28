@@ -45,7 +45,7 @@ const sha256 = (file) =>
   createHash('sha256').update(readFileSync(file)).digest('hex');
 
 /** A package whose `qwen` is a script that prints `version`. */
-function pack(version, { script, extra, link, omit } = {}) {
+function pack(version, { script, extra, link, omit = [] } = {}) {
   const stage = mkdtempSync(path.join(root, 'pack-'));
   const files = {
     qwen: script ?? `#!/bin/sh\necho '${version}'\n`,
@@ -53,7 +53,7 @@ function pack(version, { script, extra, link, omit } = {}) {
     'THIRD_PARTY_NOTICES.txt': 'notices\n',
     ...extra,
   };
-  if (omit) delete files[omit];
+  for (const name of omit) delete files[name];
   for (const [name, contents] of Object.entries(files)) {
     writeFileSync(path.join(stage, name), contents);
   }
@@ -141,7 +141,19 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
     ],
     [
       'lacks the notices',
-      () => install(pack('1.0.0-beta.2', { omit: 'THIRD_PARTY_NOTICES.txt' })),
+      () =>
+        install(pack('1.0.0-beta.2', { omit: ['THIRD_PARTY_NOTICES.txt'] })),
+      'unexpected contents',
+    ],
+    [
+      'has a file named like two of the three',
+      () =>
+        install(
+          pack('1.0.0-beta.2', {
+            extra: { 'LICENSE THIRD_PARTY_NOTICES.txt': 'x' },
+            omit: ['LICENSE', 'THIRD_PARTY_NOTICES.txt'],
+          }),
+        ),
       'unexpected contents',
     ],
     [
@@ -269,6 +281,34 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
     expect(readFileSync(log, 'utf8')).toMatch(/^-xzof$/m);
   });
 
+  it('installs the bytes it checked when the archive is replaced', () => {
+    const which = execFileSync(
+      'sh',
+      ['-c', 'command -v shasum; command -v sha256sum; true'],
+      { encoding: 'utf8' },
+    );
+    const ran = path.join(root, 'ran');
+    const other = pack('1.0.0-beta.2', {
+      script: `#!/bin/sh\ntouch '${ran}'\necho 1.0.0-beta.2\n`,
+    });
+    const archive = pack('1.0.0-beta.1');
+    const tools = which.trim().split('\n');
+    const replace = (tool) =>
+      `'${tool}' "$@" || exit\ncp '${other}' '${archive}'`;
+    const result = run(
+      ['--archive', archive, '--sha256', sha256(archive)],
+      stub(
+        Object.fromEntries(
+          tools.map((tool) => [path.basename(tool), replace(tool)]),
+        ),
+      ),
+    );
+    expect(sha256(archive)).toBe(sha256(other));
+    expect(result.status).toBe(0);
+    expect(installed()).toEqual(['1.0.0-beta.1', undefined]);
+    expect(existsSync(ran)).toBe(false);
+  });
+
   // After the switch, a version that hangs inherits an ignored TERM.
   it('kills a version check that takes too long', () => {
     const log = path.join(root, 'timeout.log');
@@ -293,7 +333,7 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
     });
     const bin = PATH.split(':')[0];
     for (const name of [
-      ...['awk', 'cat', 'cut', 'env', 'getconf', 'grep', 'ldd', 'mkdir'],
+      ...['awk', 'cat', 'cp', 'cut', 'env', 'getconf', 'grep', 'ldd', 'mkdir'],
       ...['mktemp', 'mv', 'rm', 'rmdir', 'sha256sum', 'shasum', 'sort', 'tar'],
       ...['gzip', 'tr', 'uname'],
     ]) {
@@ -392,7 +432,7 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
     },
   );
 
-  it('takes the previous version back from a run that was killed', () => {
+  it('takes the previous version back from a rollback that was killed', () => {
     install(pack('1.0.0-beta.0'));
     install(pack('1.0.0-beta.1'));
     const stage = path.join(dir, '.qwen-next-stage.killed');
@@ -411,21 +451,50 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
     renameSync(path.join(dir, 'current'), path.join(dir, 'previous'));
     expect(run(['--rollback']).status).toBe(0);
     expect(installed()).toEqual(['1.0.0-beta.1', '1.0.0-beta.0']);
+  });
 
-    // Killed between the two moves of an upgrade: beta.1 was installed.
-    const killUpgrade = () => {
-      makeStage();
-      mkdirSync(path.join(stage, 'incoming'));
-      renameSync(path.join(dir, 'previous'), path.join(stage, 'previous'));
-      renameSync(path.join(dir, 'current'), path.join(dir, 'previous'));
-    };
-    killUpgrade();
+  /** Leaves what an upgrade killed after `moves` of its moves does. */
+  function killUpgrade(moves) {
+    const stage = path.join(dir, '.qwen-next-stage.killed');
+    mkdirSync(path.join(stage, 'incoming'), { recursive: true });
+    writeFileSync(path.join(stage, MARKER), '');
+    const all = [
+      [path.join(dir, 'previous'), path.join(stage, 'previous')],
+      [path.join(dir, 'current'), path.join(dir, 'previous')],
+    ].filter(([from]) => existsSync(from));
+    for (const [from, to] of all.slice(0, moves)) renameSync(from, to);
+  }
+
+  it.each([
+    ['0 of 2', 0, true],
+    ['1 of 2', 1, true],
+    ['2 of 2', 2, true],
+    ['0 of 1', 0, false],
+    ['1 of 1', 1, false],
+  ])('undoes an upgrade killed after %s moves', (_, moves, hasPrevious) => {
+    if (hasPrevious) install(pack('1.0.0-beta.0'));
+    install(pack('1.0.0-beta.1'));
+    const before = ['1.0.0-beta.1', hasPrevious ? '1.0.0-beta.0' : undefined];
+
+    killUpgrade(moves);
     expect(run(['--rollback']).output).toContain('undid an upgrade');
-    expect(installed()).toEqual(['1.0.0-beta.1', '1.0.0-beta.0']);
-    killUpgrade();
+    expect(installed()).toEqual(before);
+
+    killUpgrade(moves);
+    const broken = pack('1.0.0-beta.2', { script: '#!/bin/sh\nexit 1\n' });
+    expect(install(broken).output).toContain('nothing was changed');
+    expect(installed()).toEqual(before);
+
+    killUpgrade(moves);
     expect(install(pack('1.0.0-beta.2')).status).toBe(0);
     expect(installed()).toEqual(['1.0.0-beta.2', '1.0.0-beta.1']);
-    expect(existsSync(stage)).toBe(false);
+  });
+
+  it('has nothing to roll back to after a killed first install', () => {
+    mkdirSync(dir);
+    killUpgrade(0);
+    expect(run(['--rollback']).output).toContain('no previous version');
+    expect(installed()).toEqual([undefined, undefined]);
   });
 
   it('removes what a run that was really killed left behind', async () => {
@@ -459,7 +528,7 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
     expect(readdirSync(notes).sort()).toEqual(['mine', 'previous']);
   });
 
-  it.each(['qwen', 'THIRD_PARTY_NOTICES.txt'])(
+  it.each(['qwen', 'LICENSE', 'THIRD_PARTY_NOTICES.txt'])(
     'refuses an installed version whose %s is a link',
     (file) => {
       install(pack('1.0.0-beta.0'));
@@ -487,6 +556,7 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
       writeFileSync(path.join(target, 'qwen'), `#!/bin/sh\ntouch '${ran}'\n`, {
         mode: 0o755,
       });
+      writeFileSync(path.join(target, 'LICENSE'), '');
       writeFileSync(path.join(target, 'THIRD_PARTY_NOTICES.txt'), '');
     }
     mkdirSync(path.join(dir, '.stage.notes'));
@@ -503,11 +573,12 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
     expect(existsSync(ran)).toBe(false);
     expect(readdirSync(other).sort()).toEqual([
       MARKER,
+      'LICENSE',
       'THIRD_PARTY_NOTICES.txt',
       'previous',
       'qwen',
     ]);
-    expect(readdirSync(path.join(other, 'previous'))).toHaveLength(2);
+    expect(readdirSync(path.join(other, 'previous'))).toHaveLength(3);
     expect(readdirSync(dir).sort()).toEqual([
       '.qwen-next-stage.link',
       '.stage.notes',
@@ -531,12 +602,15 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
     });
   });
 
-  it.each(['qwen', 'THIRD_PARTY_NOTICES.txt'])(
-    'leaves a directory it did not create alone, even with a file %s',
-    (file) => {
+  it.each(['qwen', 'LICENSE', 'THIRD_PARTY_NOTICES.txt'])(
+    'leaves a directory it did not create alone, which lacks only %s',
+    (missing) => {
       mkdirSync(path.join(dir, 'current'), { recursive: true });
       writeFileSync(path.join(dir, 'current', 'mine'), '');
-      writeFileSync(path.join(dir, 'current', file), '');
+      for (const file of ['qwen', 'LICENSE', 'THIRD_PARTY_NOTICES.txt']) {
+        if (file === missing) continue;
+        writeFileSync(path.join(dir, 'current', file), '');
+      }
       expect(install(pack('1.0.0-beta.1')).output).toContain(
         'was not created by this script',
       );

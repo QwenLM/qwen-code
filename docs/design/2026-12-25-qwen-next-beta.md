@@ -185,7 +185,7 @@ About a dozen packages are published without a license file. Their text is in `s
 
 `install-qwen-next.sh` installs to `~/.qwen-next`, with the installed version in `current` and the one before in `previous`. It does not change `PATH`, shell profiles or an existing `qwen`.
 
-- A checksum is required, from the `SHA256SUMS` of the release or with `--sha256`. The archive may only contain the three files.
+- A checksum is required, from the `SHA256SUMS` of the release or with `--sha256`. The archive may only contain the three files. A local archive is copied first, so what is checked is what gets installed.
 - The new version is started once before the switch and once after it. If the second start fails, both directories are put back.
 - The old version moves to `previous` before the new one takes its place. If the script is killed in between, `--rollback` brings it back, after the lock that a kill leaves behind is removed by hand. The next run removes the staging directory of the killed one, which it knows by a marker file in it, and first puts back a version that was moved there. An upgrade or a rollback that was killed before it activated the other version is undone, so repeating it has the intended result; after a killed upgrade, `--rollback` does only that. A rollback that was killed later is complete, and repeating it swaps back.
 - `--rollback` swaps the two, so it can be undone.
@@ -194,7 +194,7 @@ There is no automatic update in the beta: the updater of the 0.x AOT preview onl
 
 ### Effect on other workflows
 
-A `qwen-next-v*` tag matches no tag filter. Publishing the prerelease starts the workflows that listen to releases. All of them skip it, except that the benchmark workflow runs a short check before it stops. A test pins the list of listeners. Most of them share one concurrency group per workflow, where a new run cancels one that is waiting, so the release guide asks to publish only when none is running or waiting.
+A `qwen-next-v*` tag matches no tag filter. Publishing the prerelease starts the workflows that listen to releases. All of them skip it, except that the benchmark workflow runs a short check before it stops. A test pins the list of listeners. Since #22695 their concurrency groups keep the tag apart, so publishing a beta does not cancel a stable release run that is waiting.
 
 ## Known limits
 

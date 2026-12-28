@@ -36,21 +36,13 @@ The secrets are those of the Bun AOT preview: `MAC_CSC_LINK`, `MAC_CSC_KEY_PASSW
 2. Install the archive on each platform with `--archive` and `--sha256`. Start a chat and `qwen serve`.
 3. On macOS, check the notarization: `codesign --verify --check-notarization -R=notarized --verbose <path to qwen>`.
 4. **Before the first beta, settle whether `@tencent-connect/qqbot-connector` may be distributed.** The executable contains it, and it declares its license as `UNLICENSED`. If it may not be, leave it out of the executable and build again. Do not publish while this is open.
-5. **Make sure that no release workflow is running or waiting.** Publishing any release starts the workflows that listen to releases. None of them releases anything for this tag, see [below](#other-workflows), but most have one concurrency group for all their runs, and a new run cancels one that waits in the group. A stable release that is still in progress can lose its SDK or Desktop run that way. Runs started by hand are in the same groups. This must print nothing:
-
-   ```bash
-   for workflow in desktop-release dsw-swe-verified-release finalize-release release-chrome-extension release-sdk release-vscode-companion sync-release-to-oss; do
-     gh run list --workflow "$workflow.yml" --json status,url --jq '.[] | select(.status != "completed") | .url'
-   done
-   ```
-
-6. Publish. This also creates the tag, on the commit the executables were built from:
+5. Publish. This also creates the tag, on the commit the executables were built from:
 
    ```bash
    gh release edit qwen-next-v1.0.0-beta.1 --draft=false --prerelease --latest=false
    ```
 
-7. Install it with `--tag`, as a user would.
+6. Install it with `--tag`, as a user would.
 
 ## Withdraw a beta
 
@@ -75,6 +67,8 @@ What a published `qwen-next-v*` prerelease and its tag start:
 | `desktop-release`, `finalize-release`, `release-chrome-extension`, `release-sdk`, `release-vscode-companion` | Published releases           | Skipped: needs a stable release and `v*` |
 | `sync-release-to-oss`                                                                                        | Published releases           | Skipped: needs `v*`                      |
 | `dsw-swe-verified-release`                                                                                   | Published releases           | A short check runs, no benchmark starts  |
+
+The listeners group their runs by tag or skip in a group of their own, so publishing a beta does not cancel a stable release run that is waiting. `scripts/tests/release-concurrency-groups.test.js` checks this.
 
 The updater of the 0.x Bun AOT preview only reads tags that start with `bun-aot-preview-v`. `scripts/tests/release-qwen-next-workflow.test.js` fails when a new workflow listens to releases, so that it is checked, too.
 

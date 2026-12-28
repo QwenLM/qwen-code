@@ -185,7 +185,7 @@ QQ channel 带入的 `@tencent-connect/qqbot-connector` 声明为 `UNLICENSED`�
 
 `install-qwen-next.sh` 安装到 `~/.qwen-next`，当前版本在 `current`，上一个版本在 `previous`。它不改 `PATH`、shell 配置和现有的 `qwen`。
 
-- 必须有校验值，来自 Release 的 `SHA256SUMS` 或 `--sha256`。压缩包里只能有那三个文件。
+- 必须有校验值，来自 Release 的 `SHA256SUMS` 或 `--sha256`。压缩包里只能有那三个文件。本地压缩包会先复制一份，保证检查的和安装的是同一份内容。
 - 切换前后各启动一次新版本。第二次启动失败时，两个目录都恢复原样。
 - 旧版本先移到 `previous`，新版本再放到位。如果脚本在中间被杀掉，手动删除留下的锁之后，`--rollback` 可以恢复。下次运行会删除残留的暂存目录（靠其中的标记文件识别），并先把已移到那里的版本放回去。如果升级或回滚在换上另一个版本之前被杀掉，会先撤销，所以再执行一次就能得到预期结果；升级被杀掉后，`--rollback` 只做这次撤销。在那之后被杀掉的回滚已经完成，再执行会换回去。
 - `--rollback` 交换两个版本，所以可以再换回来。
@@ -194,7 +194,7 @@ beta 没有自动更新：0.x AOT 预览版的更新程序只认自己的 tag，
 
 ### 对其他 workflow 的影响
 
-`qwen-next-v*` 不匹配任何 tag 过滤条件。公开 prerelease 会启动监听 Release 的 workflow。它们都会跳过，只有 benchmark workflow 会先运行一个很短的检查再停止。有一个测试固定了监听者的名单。这些 workflow 大多各自共用一个 concurrency 组，新的运行会取消组里正在等待的运行，因此发布说明要求在没有运行中或等待中的任务时才公开。
+`qwen-next-v*` 不匹配任何 tag 过滤条件。公开 prerelease 会启动监听 Release 的 workflow。它们都会跳过，只有 benchmark workflow 会先运行一个很短的检查再停止。有一个测试固定了监听者的名单。#22695 之后，它们的 concurrency 组会把这个 tag 隔开，因此公开 beta 不会取消正在等待的正式发布任务。
 
 ## 已知限制
 
