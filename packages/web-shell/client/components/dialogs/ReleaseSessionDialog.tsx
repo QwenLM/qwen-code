@@ -10,7 +10,10 @@ import { useListboxKeyboard } from '../../hooks/useListboxKeyboard';
 import { useFilterInput } from '../../hooks/useFilterInput';
 import { SessionRow } from './SessionRow';
 import { useScopedSessions } from '../../hooks/useScopedSessions';
-import { SESSION_LIST_PAGE_SIZE } from '../../constants/sessions';
+import {
+  isWebShellSessionSource,
+  SESSION_LIST_PAGE_SIZE,
+} from '../../constants/sessions';
 
 interface ReleaseSessionDialogProps {
   onReleased: (sessionId: string) => void;
@@ -25,7 +28,7 @@ const optionId = (index: number) => `${LIST_ID}-opt-${index}`;
 // Channel sessions consume the workspace cap but are hidden from the normal
 // sidebar query; the release dialog must include them to free a slot. The
 // default sidebar filter also admits qwen-live, so preserve that here.
-const RELEASABLE_SOURCE_TYPES = new Set(['default', 'channel', 'qwen-live']);
+const RELEASABLE_SOURCE_TYPES = new Set(['channel', 'qwen-live']);
 
 export function ReleaseSessionDialog({
   onReleased,
@@ -71,7 +74,8 @@ export function ReleaseSessionDialog({
 
   const releaseCandidates = sessions.filter(
     (s) =>
-      s.sourceType === undefined || RELEASABLE_SOURCE_TYPES.has(s.sourceType),
+      isWebShellSessionSource(s.sourceType) ||
+      RELEASABLE_SOURCE_TYPES.has(s.sourceType ?? ''),
   );
   const filtered = filterQuery
     ? releaseCandidates.filter((s) => {

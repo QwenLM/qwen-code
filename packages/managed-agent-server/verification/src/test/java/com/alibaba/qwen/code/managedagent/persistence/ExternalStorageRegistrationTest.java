@@ -10,8 +10,8 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageR
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration.StorageAlias;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
-import com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
@@ -81,7 +81,7 @@ public class ExternalStorageRegistrationTest {
                 .andReturn().getResponse().getContentAsString();
         var owner = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
         assertThat(owner.get("mount_state")).isEqualTo("UNVERIFIED");
-        assertThat(owner.get("holder_key")).isNull();
+        assertThat(owner.get("holder_id")).isNull();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_binding", Integer.class)).isZero();
         ManagedSchema.initialize(jdbc.getDataSource());
         var replay = new ExternalStorageRegistrationStore(jdbc, manager)
@@ -107,6 +107,8 @@ public class ExternalStorageRegistrationTest {
                 registration("provider", "other-volume", "workspace", "/aliases/one"),
                 registration("other-provider", "volume", "workspace", "/aliases/one"),
                 new ExternalStorageRegistration(new ExternalStorageIdentity("provider", "volume", 2), original.alias()),
+                new ExternalStorageRegistration(original.identity(), new StorageAlias(
+                        original.alias().tenantWorkspaceId(), original.alias().aliasPath(), original.alias().mountRoot(), "workspace")),
                 registration("provider", "volume", "other-workspace", "/aliases/two"))) {
             assertConflict(() -> store.registerExternalStorage("tenant", "key", changed), "idempotency_conflict");
             assertConflict(() -> store.registerExternalStorage("tenant", "other-key", changed), "alias_conflict");
@@ -148,9 +150,8 @@ public class ExternalStorageRegistrationTest {
     @Test
     public void externalRegistrationCannotEnterLocalExecutionAndCannotAdoptLegacyAliases() {
         for (String kind : List.of("LOCAL", "UNREGISTERED")) {
-            String alias = RuntimeAdmissionFences.storageAliasKey("tenant", kind);
-            jdbc.update("INSERT INTO ma_storage (alias_key, tenant_id, storage_id, storage_kind) VALUES (?, ?, ?, ?)",
-                    alias, "tenant", kind, kind);
+            jdbc.update("INSERT INTO ma_storage (tenant_id, storage_id, storage_kind) VALUES (?, ?, ?)",
+                    "tenant", kind, kind);
             assertThat(LocalStorageOwners.alias(jdbc, "tenant", kind, false).get("storage_kind")).isEqualTo(kind);
             WorkspaceStorageKindGuard.requireLocalAlias(jdbc, "tenant", kind);
             WorkspaceStorageKindGuard.requireExecutionAlias(jdbc, "tenant", kind);
@@ -196,7 +197,7 @@ public class ExternalStorageRegistrationTest {
         String valid = body(registration("provider", "volume", "workspace", "/aliases/one"), "key", "request");
         for (String invalid : List.of("/", "/a/../b", "/a//b", "/a/", "relative", "C:\\private")) {
             var document = json.readTree(valid);
-            ((com.fasterxml.jackson.databind.node.ObjectNode) document.path("alias")).put("mountRoot", invalid);
+            ((ObjectNode) document.path("alias")).put("mountRoot", invalid);
             mvc.perform(operator().content(document.toString())).andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.error.code").value("invalid_external_storage_registration"))
                     .andExpect(jsonPath("$.error.message").value("Invalid external storage registration."));
@@ -252,14 +253,46 @@ public class ExternalStorageRegistrationTest {
         assertThat(trace.events()).isEmpty();
         assertThat(reader.states("tenant", List.of("one", "one", "missing")))
                 .containsOnlyKeys("one").containsEntry("one",
-                        new ExternalStorageRegistrationStore.RegistrationState(true, "provider", "one"));
+                        new ExternalStorageRegistrationStore.RegistrationState(true, "provider", "one", null, true));
         assertThat(reader.states("tenant", List.of("two"))).containsOnlyKeys("two");
         assertThat(reader.states("other-tenant", List.of("one", "two")))
                 .containsOnlyKeys("one").containsEntry("one",
-                        new ExternalStorageRegistrationStore.RegistrationState(true, "other-provider", "one"));
+                        new ExternalStorageRegistrationStore.RegistrationState(true, "other-provider", "one", null, true));
         assertThat(trace.events().stream().filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
                 .map(StoreLockTrace.Event::sql)).hasSize(3).allSatisfy(sql -> assertThat(sql)
-                        .contains("s.alias_key in (", "s.tenant_id = ?", "s.storage_id in ("));
+                        .contains("s.tenant_id = ?", "s.storage_id in ("));
+    }
+
+    @Test
+    public void findAllBatchesFindRowsAndSharesItsValidationFailures() {
+        store.registerExternalStorage("tenant", "one", registration("provider", "one", "one", "/aliases/one"));
+        store.registerExternalStorage("tenant", "two", registration("provider", "two", "two", "/aliases/two"));
+        store.registerExternalStorage("other-tenant", "one", registration("other-provider", "one", "one", "/other/one"));
+        assertThat(store.findAll("tenant", List.of("one", "two", "one", "missing")))
+                .containsOnlyKeys("one", "two");
+        assertThat(store.findAll("tenant", List.of("two")).get("two").providerId()).isEqualTo("provider");
+        assertThat(store.findAll("tenant", List.of())).isEmpty();
+        var trace = new StoreLockTrace(jdbc.getDataSource());
+        var reader = new ExternalStorageRegistrationStore(new ManagedSchemaJdbcTemplate(trace), manager);
+        assertThat(reader.findAll("tenant", List.of("one", "two", "one"))).containsOnlyKeys("one", "two");
+        assertThat(trace.events().stream().filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .map(StoreLockTrace.Event::sql)).hasSize(1)
+                .allSatisfy(sql -> assertThat(sql).contains("s.tenant_id = ?", "s.storage_id in ("));
+        jdbc.update("UPDATE ma_storage SET registration_json = 'not-json' WHERE tenant_id = 'tenant' AND storage_id = 'one'");
+        assertThatThrownBy(() -> store.findAll("tenant", List.of("two", "one")))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(503);
+                    assertThat(error.getCode()).isEqualTo("runtime_external_unavailable");
+                });
+        String otherJson = jdbc.queryForObject("SELECT registration_json FROM ma_storage"
+                + " WHERE tenant_id = 'other-tenant' AND storage_id = 'one'", String.class);
+        jdbc.update("UPDATE ma_storage SET registration_json = ? WHERE tenant_id = 'tenant' AND storage_id = 'one'",
+                otherJson);
+        assertThatThrownBy(() -> store.findAll("tenant", List.of("one")))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("external_storage_registration_mismatch");
+                });
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -267,19 +300,20 @@ public class ExternalStorageRegistrationTest {
     public void batchStatesIsolateCorruptOrMismatchedRegistrations(String corruption) {
         store.registerExternalStorage("tenant", "good", registration("provider", "good", "good", "/aliases/good"));
         store.registerExternalStorage("tenant", "bad", registration("provider", "bad", "bad", "/aliases/bad"));
-        String alias = RuntimeAdmissionFences.storageAliasKey("tenant", "bad");
         switch (corruption) {
-            case "alias" -> jdbc.update("UPDATE ma_storage SET alias_key = ? WHERE alias_key = ?",
-                    RuntimeAdmissionFences.storageAliasKey("other-tenant", "bad"), alias);
-            case "tenant" -> jdbc.update("UPDATE ma_storage SET tenant_id = 'other-tenant' WHERE alias_key = ?", alias);
-            case "storage" -> jdbc.update("UPDATE ma_storage SET storage_id = 'other-storage' WHERE alias_key = ?", alias);
-            case "json" -> jdbc.update("UPDATE ma_storage SET registration_json = 'not-json' WHERE alias_key = ?", alias);
-            case "revision" -> jdbc.update("UPDATE ma_storage SET registration_revision = 2 WHERE alias_key = ?", alias);
-            case "owner" -> jdbc.update("UPDATE ma_storage SET physical_key = ? WHERE alias_key = ?",
-                    registration("provider", "good", "good", "/aliases/good").identity().ownerKey(), alias);
-            case "mount" -> jdbc.update("UPDATE ma_storage_owner SET mount_root = '/changed' WHERE storage_key = ?",
+            // The alias identity is the raw (tenant_id, storage_id) tuple now; the
+            // remaining alias-level drift is a physical mapping with no owner row.
+            case "alias" -> jdbc.update("UPDATE ma_storage SET physical_id = ? WHERE tenant_id = ? AND storage_id = ?",
+                    WorkspaceTestStorage.key("other-tenant", "bad"), "tenant", "bad");
+            case "tenant" -> jdbc.update("UPDATE ma_storage SET tenant_id = 'other-tenant' WHERE tenant_id = ? AND storage_id = ?", "tenant", "bad");
+            case "storage" -> jdbc.update("UPDATE ma_storage SET storage_id = 'other-storage' WHERE tenant_id = ? AND storage_id = ?", "tenant", "bad");
+            case "json" -> jdbc.update("UPDATE ma_storage SET registration_json = 'not-json' WHERE tenant_id = ? AND storage_id = ?", "tenant", "bad");
+            case "revision" -> jdbc.update("UPDATE ma_storage SET registration_revision = 2 WHERE tenant_id = ? AND storage_id = ?", "tenant", "bad");
+            case "owner" -> jdbc.update("UPDATE ma_storage SET physical_id = ? WHERE tenant_id = ? AND storage_id = ?",
+                    registration("provider", "good", "good", "/aliases/good").identity().ownerKey(), "tenant", "bad");
+            case "mount" -> jdbc.update("UPDATE ma_storage_owner SET mount_root = '/changed' WHERE physical_id = ?",
                     registration("provider", "bad", "bad", "/aliases/bad").identity().ownerKey());
-            case "retired" -> jdbc.update("UPDATE ma_storage SET registration_state = 'RETIRED' WHERE alias_key = ?", alias);
+            case "retired" -> jdbc.update("UPDATE ma_storage SET registration_state = 'RETIRED' WHERE tenant_id = ? AND storage_id = ?", "tenant", "bad");
             default -> throw new AssertionError(corruption);
         }
         assertThat(store.states("tenant", List.of("bad", "good", "bad"))).containsOnlyKeys("good");
@@ -334,6 +368,23 @@ public class ExternalStorageRegistrationTest {
     }
 
     @Test
+    public void registrationUsesAliasPathHashWithoutScanningRegistrationJson() {
+        var trace = new StoreLockTrace(jdbc.getDataSource());
+        var tracedStore = new ExternalStorageRegistrationStore(new ManagedSchemaJdbcTemplate(trace), manager);
+        tracedStore.registerExternalStorage("tenant", "key",
+                registration("provider", "volume", "workspace", "/aliases/indexed"));
+        String storedHash = jdbc.queryForObject(
+                "SELECT alias_path_hash FROM ma_storage WHERE tenant_id = ? AND storage_id = ?",
+                String.class, "tenant", "workspace");
+        assertThat(storedHash).hasSize(64).matches("[0-9a-f]{64}");
+        assertThat(trace.events().stream()
+                .map(StoreLockTrace.Event::sql)
+                .filter(sql -> sql != null))
+                .anySatisfy(sql -> assertThat(sql).contains("alias_path_hash"))
+                .noneMatch(sql -> sql.contains("SELECT registration_json FROM ma_storage"));
+    }
+
+    @Test
     public void anUnreadableRegistrationIsRetryableInsteadOfPermanent() {
         store.registerExternalStorage("tenant", "key",
                 registration("provider", "volume", "workspace", "/aliases/one"));
@@ -353,6 +404,272 @@ public class ExternalStorageRegistrationTest {
                     assertThat(error.getCode())
                             .isEqualTo("external_storage_registration_mismatch");
                 });
+    }
+
+    @Test
+    public void batchStatesMapsAllowsForegroundShellFromPersistedRegistration() {
+        String pwWorkspace = "pw_" + "b".repeat(16);
+        String pwPhysical = "pwk_" + "a".repeat(48);
+        store.registerExternalStorage("tenant", "no-shell", new ExternalStorageRegistration(
+                new ExternalStorageIdentity("worker-gateway", "phys-no-shell", 1),
+                new StorageAlias("ws-no-shell", "/aliases/no-shell", "/worker/no-shell",
+                        "session", null, null, false)));
+        store.registerExternalStorage("tenant", "shell", new ExternalStorageRegistration(
+                new ExternalStorageIdentity("worker-gateway", "phys-shell", 1),
+                new StorageAlias("ws-shell", "/aliases/shell", "/worker/shell",
+                        "session", null, null, true)));
+        store.registerExternalStorage("tenant", "pw-pending", new ExternalStorageRegistration(
+                new ExternalStorageIdentity("worker-gateway", pwPhysical, 1),
+                new StorageAlias(pwWorkspace, "/personal/" + pwWorkspace, "/personal/" + pwWorkspace,
+                        "session", null, null, null)));
+
+        var states = store.states("tenant", List.of("ws-no-shell", "ws-shell", pwWorkspace));
+        assertThat(states).containsOnlyKeys("ws-no-shell", "ws-shell", pwWorkspace);
+        assertThat(states.get("ws-no-shell"))
+                .isEqualTo(new ExternalStorageRegistrationStore.RegistrationState(
+                        true, "worker-gateway", "ws-no-shell", "session", false));
+        assertThat(states.get("ws-shell"))
+                .isEqualTo(new ExternalStorageRegistrationStore.RegistrationState(
+                        true, "worker-gateway", "ws-shell", "session", true));
+        assertThat(states.get(pwWorkspace))
+                .isEqualTo(new ExternalStorageRegistrationStore.RegistrationState(
+                        true, "worker-gateway", pwWorkspace, "session", false));
+    }
+
+    @Test
+    public void registrationJsonWithUnknownOptionalAliasKeyRemainsReadable() throws Exception {
+        store.registerExternalStorage("tenant", "key",
+                registration("provider", "volume", "workspace", "/aliases/one"));
+        var root = (ObjectNode) json.readTree(
+                jdbc.queryForObject("SELECT registration_json FROM ma_storage"
+                        + " WHERE tenant_id = 'tenant' AND storage_id = 'workspace'", String.class));
+        ((ObjectNode) root.get("alias"))
+                .putObject("futureOptionalSetting").put("version", 2);
+        jdbc.update("UPDATE ma_storage SET registration_json = ? WHERE tenant_id = 'tenant' AND storage_id = 'workspace'",
+                json.writeValueAsString(root));
+
+        assertThat(store.states("tenant", List.of("workspace"))).containsKey("workspace");
+        assertThat(store.find("tenant", "workspace")).isPresent()
+                .get().satisfies(found -> assertThat(found.tenantWorkspaceId()).isEqualTo("workspace"));
+
+        String stored = json.writeValueAsString(root);
+        String withShellString = stored.replace(
+                "\"tenantWorkspaceId\"", "\"foregroundShellSupported\":\"yes\",\"tenantWorkspaceId\"");
+        assertThatThrownBy(() -> com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry
+                .decodeRegistration(withShellString))
+                .isInstanceOf(IllegalArgumentException.class);
+        ((ObjectNode) root.get("alias")).remove("mountRoot");
+        assertThatThrownBy(() -> com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry
+                .decodeRegistration(json.writeValueAsString(root)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    public void updateExternalStorageCapabilitiesPreservesUnknownOptionalAliasKeys() throws Exception {
+        store.registerExternalStorage("tenant", "key",
+                registration("provider", "volume", "workspace", "/aliases/one"));
+        String select = "SELECT registration_json FROM ma_storage"
+                + " WHERE tenant_id = 'tenant' AND storage_id = 'workspace'";
+        String update = "UPDATE ma_storage SET registration_json = ?"
+                + " WHERE tenant_id = 'tenant' AND storage_id = 'workspace'";
+
+        var root = json.readTree(jdbc.queryForObject(select, String.class));
+        var alias = (ObjectNode) root.get("alias");
+        alias.putObject("futureOptionalSetting").put("version", 2).put("tag", "retained");
+        alias.put("foregroundShellSupported", false);
+        jdbc.update(update, json.writeValueAsString(root));
+
+        for (boolean enabled : List.of(true, false)) {
+            assertThat(store.updateExternalStorageCapabilities("tenant", "provider", "workspace", enabled).updated())
+                    .isTrue();
+            alias.put("foregroundShellSupported", enabled);
+            assertThat(json.readTree(jdbc.queryForObject(select, String.class))).isEqualTo(root);
+            assertThat(store.updateExternalStorageCapabilities("tenant", "provider", "workspace", enabled).updated())
+                    .isFalse();
+            assertThat(json.readTree(jdbc.queryForObject(select, String.class))).isEqualTo(root);
+        }
+    }
+
+    @Test
+    public void updateExternalStorageCapabilitiesRejectsMalformedAliasesBeforeComparingFlags() throws Exception {
+        store.registerExternalStorage("tenant", "key",
+                registration("provider", "volume", "workspace", "/aliases/one"));
+        String select = "SELECT registration_json FROM ma_storage"
+                + " WHERE tenant_id = 'tenant' AND storage_id = 'workspace'";
+        String update = "UPDATE ma_storage SET registration_json = ?"
+                + " WHERE tenant_id = 'tenant' AND storage_id = 'workspace'";
+        var root = json.readTree(jdbc.queryForObject(select, String.class));
+        var alias = (ObjectNode) root.get("alias");
+        for (Object invalid : List.of("true", "false", 1, 0, "yes")) {
+            alias.set("foregroundShellSupported", json.valueToTree(invalid));
+            String encoded = json.writeValueAsString(root);
+            jdbc.update(update, encoded);
+            assertThatThrownBy(() -> store.updateExternalStorageCapabilities("tenant", "provider", "workspace", true))
+                    .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                        assertThat(error.getStatusCode()).isEqualTo(409);
+                        assertThat(error.getCode()).isEqualTo("workspace_unavailable");
+                    });
+            assertThat(jdbc.queryForObject(select, String.class)).isEqualTo(encoded);
+        }
+
+        // A missing required alias key is still rejected.
+        alias.remove("foregroundShellSupported");
+        alias.remove("mountRoot");
+        jdbc.update(update, json.writeValueAsString(root));
+        assertThatThrownBy(() -> store.updateExternalStorageCapabilities("tenant", "provider", "workspace", true))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("workspace_unavailable");
+                });
+    }
+
+    @Test
+    public void updateExternalStorageCapabilitiesNoOpTakesNoPlacementLockOrTransaction() {
+        store.registerExternalStorage("tenant", "key",
+                registration("provider", "volume", "workspace", "/aliases/one"));
+        var trace = new StoreLockTrace(jdbc.getDataSource());
+        var tracedStore = new ExternalStorageRegistrationStore(new ManagedSchemaJdbcTemplate(trace), manager);
+
+        assertThat(tracedStore.updateExternalStorageCapabilities(
+                "tenant", "provider", "workspace", true).updated()).isTrue();
+        List<String> firstSql = trace.events().stream()
+                .filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .map(StoreLockTrace.Event::sql).toList();
+        assertThat(firstSql).anyMatch(sql -> sql.startsWith("update ma_storage "))
+                .noneMatch(sql -> sql.contains("ma_tenant_guard"));
+
+        trace.clear();
+        var noop = tracedStore.updateExternalStorageCapabilities("tenant", "provider", "workspace", true);
+        assertThat(noop.updated()).isFalse();
+        List<String> noopSql = trace.events().stream()
+                .filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .map(StoreLockTrace.Event::sql).toList();
+        assertThat(noopSql).isNotEmpty()
+                .noneMatch(sql -> sql.contains("ma_tenant_guard"))
+                .anyMatch(sql -> sql.startsWith("update ma_storage set gmt_modified = greatest(gmt_modified + 1, ?)"))
+                .noneMatch(sql -> sql.startsWith("update ma_storage set registration_json"));
+        assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.BEGIN);
+
+        assertThatThrownBy(() -> tracedStore.updateExternalStorageCapabilities(
+                "tenant", "other-provider", "workspace", true))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error ->
+                        assertThat(error.getStatusCode()).isEqualTo(403));
+        assertThatThrownBy(() -> tracedStore.updateExternalStorageCapabilities(
+                "tenant", "provider", "workspace-missing", true))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error ->
+                        assertThat(error.getStatusCode()).isEqualTo(404));
+    }
+
+    @Test
+    public void updateExternalStorageCapabilitiesNoOpIsLinearizableUnderConcurrentWriter() throws Exception {
+        store.registerExternalStorage("tenant", "key",
+                registration("provider", "volume", "workspace", "/aliases/one"));
+        store.updateExternalStorageCapabilities("tenant", "provider", "workspace", false);
+
+        var selected = new CountDownLatch(1);
+        var proceed = new CountDownLatch(1);
+        var once = new java.util.concurrent.atomic.AtomicBoolean(false);
+        var slowJdbc = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
+            @Override
+            public List<java.util.Map<String, Object>> queryForList(String sql, Object... args) {
+                List<java.util.Map<String, Object>> rows = super.queryForList(sql, args);
+                if (sql.contains("FROM ma_storage s") && once.compareAndSet(false, true)) {
+                    selected.countDown();
+                    try {
+                        proceed.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException error) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return rows;
+            }
+        };
+        var slowStore = new ExternalStorageRegistrationStore(slowJdbc, manager);
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var pending = executor.submit(() -> slowStore.updateExternalStorageCapabilities(
+                    "tenant", "provider", "workspace", false));
+            assertThat(selected.await(5, TimeUnit.SECONDS)).isTrue();
+            var concurrent = store.updateExternalStorageCapabilities(
+                    "tenant", "provider", "workspace", true);
+            assertThat(concurrent.updated()).isTrue();
+            proceed.countDown();
+            var second = pending.get(5, TimeUnit.SECONDS);
+            assertThat(second.updated()).isTrue();
+            assertThat(second.foregroundShellSupported()).isFalse();
+            assertThat(store.find("tenant", "workspace").orElseThrow().foregroundShellSupported())
+                    .isEqualTo(Boolean.FALSE);
+        } finally {
+            proceed.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    public void updateExternalStorageCapabilitiesRejectsRowDriftLikeFind() {
+        store.registerExternalStorage("tenant", "key",
+                registration("provider", "volume", "workspace", "/aliases/one"));
+        String before = jdbc.queryForObject(
+                "SELECT registration_json FROM ma_storage WHERE storage_id = ?", String.class, "workspace");
+
+        jdbc.update("UPDATE ma_storage SET registration_revision = registration_revision + 1 WHERE storage_id = ?",
+                "workspace");
+        assertRowDriftRejected(before);
+
+        jdbc.update("UPDATE ma_storage SET registration_revision = registration_revision - 1 WHERE storage_id = ?",
+                "workspace");
+        jdbc.update("UPDATE ma_storage_owner SET mount_root = '/drifted'");
+        assertRowDriftRejected(before);
+    }
+
+    private void assertRowDriftRejected(String expectedJson) {
+        assertThatThrownBy(() -> store.updateExternalStorageCapabilities(
+                "tenant", "provider", "workspace", true))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("external_storage_registration_mismatch");
+                    assertThat(error.isRetryable()).isFalse();
+                });
+        assertThat(jdbc.queryForObject(
+                "SELECT registration_json FROM ma_storage WHERE storage_id = ?", String.class, "workspace"))
+                .isEqualTo(expectedJson);
+    }
+
+    @Test
+    public void updateExternalStorageCapabilitiesCasExhaustionReturnsRetryableConflict() {
+        store.registerExternalStorage("tenant", "key",
+                registration("provider", "volume", "workspace", "/aliases/one"));
+        String before = jdbc.queryForObject(
+                "SELECT registration_json FROM ma_storage WHERE storage_id = ?", String.class, "workspace");
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        var alwaysConflictJdbc = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
+            @Override
+            public List<java.util.Map<String, Object>> queryForList(String sql, Object... args) {
+                List<java.util.Map<String, Object>> rows = super.queryForList(sql, args);
+                if (sql.contains("FROM ma_storage s")) {
+                    int round = attempts.incrementAndGet();
+                    if (round <= 4) {
+                        // Commit a real competing write on the normal store before every CAS.
+                        store.updateExternalStorageCapabilities("tenant", "provider", "workspace",
+                                round % 2 == 1);
+                    }
+                }
+                return rows;
+            }
+        };
+        var conflictingStore = new ExternalStorageRegistrationStore(alwaysConflictJdbc, manager);
+
+        assertThatThrownBy(() -> conflictingStore.updateExternalStorageCapabilities(
+                "tenant", "provider", "workspace", false))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("external_storage_conflict");
+                    assertThat(error.isRetryable()).isTrue();
+                });
+        assertThat(attempts.get()).isEqualTo(4);
+        assertThat(jdbc.queryForObject(
+                "SELECT registration_json FROM ma_storage WHERE storage_id = ?", String.class, "workspace"))
+                .isNotNull();
     }
 
     private MockHttpServletRequestBuilder operator() {

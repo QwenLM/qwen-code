@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { parse as parseYaml } from 'yaml';
 import type { HookDefinition, HookEventName } from '../hooks/types.js';
 
 /**
@@ -56,6 +57,14 @@ export interface SkillConfig {
   allowedTools?: string[];
 
   /**
+   * Optional list of MCP server names this skill depends on. Checked at
+   * activation: servers missing from the registered MCP config are named
+   * in the activation output with how to add them, so a missing dependency
+   * surfaces before the first tool call fails (#17317).
+   */
+  mcpServers?: string[];
+
+  /**
    * Hooks to register when this skill is invoked.
    * Hooks are registered as session-scoped hooks that persist
    * for the duration of the session.
@@ -95,6 +104,9 @@ export interface SkillConfig {
    * For extension-level skills: the canonical name of the providing extension
    */
   extensionName?: string;
+
+  /** Discovery parser used for an Agent Plugins v1 Skill. */
+  extensionSkillFormat?: 'agent-plugins-v1';
 
   /**
    * For extension-level skills: the localized display name of the providing
@@ -305,6 +317,71 @@ export function parseAllowedToolsField(
     throw new Error('"allowedTools" must be an array');
   }
   return raw.map(String);
+}
+
+/**
+ * Parses the optional `mcp` frontmatter field: MCP server names this skill
+ * depends on. Accepts a list of names or a single string (#17317). A list is
+ * taken as written, so a comma inside an element stays part of that name. A
+ * string is the documented comma-separated shorthand (`mcp: "github, notion"`)
+ * or, on one bracketed line, a list the simple parser used as a fallback
+ * hands over as written; padding never becomes part of a name (#17323 F4,
+ * R14-1). From that fallback a mapping, a block scalar's header, an anchor, a
+ * tag, an alias and a value it could not read arrive as text as well, so a
+ * string is the shorthand only when every element of it that is not empty is
+ * a name (#17323 R23-1). Anything else, a malformed list included, is ignored
+ * so it never breaks skill loading.
+ */
+export function parseMcpServersField(
+  frontmatter: Record<string, unknown>,
+): string[] | undefined {
+  const raw = frontmatter['mcp'];
+  const names = (values: unknown[]): string[] =>
+    values
+      .flatMap((value) => (typeof value === 'string' ? [value.trim()] : []))
+      .filter((name) => name.length > 0);
+  const parsed = Array.isArray(raw)
+    ? names(raw)
+    : typeof raw === 'string'
+      ? names(parseMcpList(raw))
+      : undefined;
+  return parsed && parsed.length > 0 ? parsed : undefined;
+}
+
+/**
+ * A name in the comma-separated shorthand of a string `mcp:` field: the
+ * characters `isValidServerName` accepts for a server registered at runtime —
+ * ASCII letters, digits, `_` and `-`. That rule lives in the serve package, which
+ * depends on this one, so it is written out here. A server named otherwise in
+ * the settings is declared in a list, where an element is taken as written.
+ */
+const SHORTHAND_NAME = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * A string `mcp:` value as a list: a bracketed one is a flow list, parsed as
+ * YAML; any other is the comma-separated shorthand, and only when every
+ * element that is not empty is a name. Dropped one by one, a clean-looking
+ * element between two broken ones would still name a server — `jira` out of
+ * `{a, jira, b}`, a flow mapping the fallback kept as text.
+ */
+function parseMcpList(value: string): unknown[] {
+  if (value.trim().startsWith('[')) {
+    try {
+      const list: unknown = parseYaml(value, { schema: 'core' });
+      if (Array.isArray(list)) {
+        return list;
+      }
+    } catch {
+      // A bracketed value that is not a list is malformed; no names follow.
+    }
+    return [];
+  }
+  const elements = value.split(',').map((element) => element.trim());
+  return elements.every(
+    (element) => element === '' || SHORTHAND_NAME.test(element),
+  )
+    ? elements
+    : [];
 }
 
 /**

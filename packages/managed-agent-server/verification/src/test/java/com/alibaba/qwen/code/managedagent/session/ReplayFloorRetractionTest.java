@@ -46,7 +46,7 @@ class ReplayFloorRetractionTest {
 
     @Test
     void retractionInvalidatesMessageCursorsAndPreservesStreamBoundaries() throws Exception {
-        String tenant = "retraction-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         String session = session(tenant);
         var turn =
                 store.insertTurnCommand(
@@ -90,7 +90,7 @@ class ReplayFloorRetractionTest {
                         Long.class,
                         tenant,
                         session);
-        store.retractContinuationOutput(tenant, session, turn.turnId(), owner, "boot", "epoch");
+        store.retractContinuationOutput(tenant, session, turn.turnId(), owner, "boot", "epoch", 0);
         assertThat(store.requireSession(tenant, session).lastSequence()).isEqualTo(covered + 1);
         var rebuilt = store.findReplayWindow(tenant, session);
         assertThat(rebuilt.floorSequence()).isEqualTo(raised.floorSequence());
@@ -117,7 +117,7 @@ class ReplayFloorRetractionTest {
 
     @Test
     void emptyRetainedEventRowsDoNotEraseAnExpiredCursorBoundary() throws Exception {
-        String tenant = "empty-events-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         String session = session(tenant);
         for (int i = 0; i < 5; i++) {
             store.appendPublicEventIfAbsent(
@@ -173,7 +173,7 @@ class ReplayFloorRetractionTest {
 
     @Test
     void itemsAfterWithdrawnSequenceIncludesReissuedMessageAndRejectsOldCursor() throws Exception {
-        String tenant = "reissued-items-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         String session = session(tenant);
         String turn =
                 store.insertTurnCommand(
@@ -202,7 +202,7 @@ class ReplayFloorRetractionTest {
                         .findFirst()
                         .orElseThrow()
                         .firstSequence();
-        store.retractContinuationOutput(tenant, session, turn, "owner", "boot", "old");
+        store.retractContinuationOutput(tenant, session, turn, "owner", "boot", "old", 0);
         store.materializeNextBatch(tenant, session, 100);
         var empty =
                 mvc.perform(
@@ -262,7 +262,7 @@ class ReplayFloorRetractionTest {
 
     @Test
     void floorAdvanceAfterMessageReadResynchronizesThroughTheLiveTranscript() throws Exception {
-        String tenant = "message-replay-race-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         String session = session(tenant);
         for (int index = 0; index < 3; index++) {
             store.appendPublicEventIfAbsent(tenant, session, "turn",

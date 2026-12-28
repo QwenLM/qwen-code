@@ -1,3 +1,5 @@
+import process from 'node:process';
+
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { join, dirname } from 'node:path';
@@ -5,9 +7,10 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-export default defineConfig({
+export default defineConfig(() => ({
   plugins: [react({ jsxRuntime: 'classic' })],
   build: {
+    reportCompressedSize: process.env['QWEN_CI_TEST_TREE'] !== '1',
     outDir: 'dist',
     emptyOutDir: true,
     minify: true,
@@ -36,4 +39,4 @@ export default defineConfig({
   define: {
     'process.env.NODE_ENV': '"production"',
   },
-});
+}));

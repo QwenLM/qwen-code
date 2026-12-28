@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -17,7 +17,7 @@ const MARK = `${CHIP} [class*="planChipClose"]`;
 const ICON = `${CHIP} [class*="planChipIcon"] > :not([class*="planChipClose"])`;
 const EDITOR = '[data-web-shell-composer-editor] .cm-content';
 
-test('@smoke shows the close mark in place of the icon only on hover or keyboard focus', async ({
+test('shows the close mark in place of the icon only on hover or keyboard focus', async ({
   page,
 }, testInfo) => {
   await gotoPlanningSession(page, testInfo);
@@ -47,7 +47,7 @@ test('@smoke shows the close mark in place of the icon only on hover or keyboard
   await expectShown(true);
 });
 
-test('@smoke hands keyboard focus to the input when Plan ends under a focused chip', async ({
+test('hands keyboard focus to the input when Plan ends under a focused chip', async ({
   page,
 }, testInfo) => {
   const { daemon, scenario } = await gotoPlanningSession(page, testInfo);
@@ -75,7 +75,7 @@ test('@smoke hands keyboard focus to the input when Plan ends under a focused ch
   await expect(page.locator(EDITOR)).toBeFocused();
 });
 
-test('@smoke keeps tint, close mark, and focus on the chip while its own request is in flight', async ({
+test('keeps tint, close mark, and focus on the chip while its own request is in flight', async ({
   page,
 }, testInfo) => {
   await gotoPlanningSession(page, testInfo);

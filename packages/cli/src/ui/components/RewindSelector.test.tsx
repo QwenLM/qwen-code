@@ -7,12 +7,13 @@
 import { act } from '@testing-library/react';
 import { render } from 'ink-testing-library';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { FileHistoryService } from '@qwen-code/qwen-code-core';
+import { FileHistoryService } from '@qwen-code/qwen-code-core/services/fileHistoryService.js';
 import type { HistoryItem } from '../types.js';
 import type { KeypressHandler, Key } from '../contexts/KeypressContext.js';
 import { useKeypress } from '../hooks/useKeypress.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { RewindSelector } from './RewindSelector.js';
+import { DialogSizeProvider } from '../contexts/DialogSizeContext.js';
 
 vi.mock('../hooks/useKeypress.js');
 vi.mock('../hooks/useTerminalSize.js');
@@ -100,6 +101,24 @@ describe('RewindSelector', () => {
     expect(lastFrame()).toContain('› #2 second prompt');
   });
 
+  it('PR17541 R1-3 uses a sixteen-row dialog for exactly five short turns', () => {
+    const { lastFrame } = render(
+      <DialogSizeProvider value={{ columns: 60, rows: 16 }}>
+        <RewindSelector
+          history={Array.from({ length: 10 }, (_, i) =>
+            userTurn(i + 1, `sizing-prompt-${i + 1}`, `prompt-${i + 1}`),
+          )}
+          onRewind={vi.fn()}
+          onCancel={vi.fn()}
+          fileCheckpointingEnabled={false}
+          fileHistoryService={fileHistoryService}
+        />
+      </DialogSizeProvider>,
+    );
+    expect((lastFrame()?.match(/sizing-prompt-/g) ?? []).length).toBe(5);
+    expect(lastFrame()?.split('\n').length).toBeLessThanOrEqual(16);
+  });
+
   it('navigates the pick list with arrow keys and cancels with Escape', () => {
     const onCancel = vi.fn();
 
@@ -126,6 +145,32 @@ describe('RewindSelector', () => {
 
     pressKey({ name: 'escape' });
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('warns about conflicting files without defaulting to conversation deletion', async () => {
+    vi.spyOn(fileHistoryService, 'getDiffStats').mockResolvedValue({
+      filesChanged: [],
+      conflicts: ['index.ts'],
+      insertions: 0,
+      deletions: 0,
+    });
+    const onRewind = vi.fn();
+    const { lastFrame } = render(
+      <RewindSelector
+        history={[userTurn(1, 'first prompt', 'prompt-1')]}
+        onRewind={onRewind}
+        onCancel={vi.fn()}
+        fileCheckpointingEnabled={true}
+        fileHistoryService={fileHistoryService}
+      />,
+    );
+    pressKey({ name: 'return' });
+    await flush();
+    expect(lastFrame()).toContain('Cannot safely restore index.ts');
+    expect(lastFrame()).toContain('Restore conversation only');
+    expect(lastFrame()).not.toContain('Restore code');
+    pressKey({ name: 'return' });
+    expect(onRewind).not.toHaveBeenCalled();
   });
 
   it('renders restore options with diff stats for the selected turn', async () => {

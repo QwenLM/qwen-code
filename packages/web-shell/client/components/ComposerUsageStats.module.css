@@ -17,11 +17,17 @@
   border-radius: 6px;
   background: none;
   font: inherit;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.5;
   font-variant-numeric: tabular-nums;
   color: var(--muted-foreground);
   cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
 }
 
 .reading:disabled {
@@ -30,7 +36,19 @@
 
 .reading:not(:disabled):hover,
 .reading:focus-visible {
+  background: var(--subtle-bg);
   color: var(--foreground);
+}
+
+.reading:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reading {
+    transition: none;
+  }
 }
 
 .group {

@@ -21,6 +21,17 @@ public class SDKResultMessage extends MessageBase {
      * The subtype of the result.
      */
     private String subtype; // 'error_max_turns' | 'error_during_execution'
+    @JSONField(name = "terminal_reason")
+    private String terminalReason;
+
+    public String getTerminalReason() {
+        return terminalReason;
+    }
+
+    public void setTerminalReason(String terminalReason) {
+        this.terminalReason = terminalReason;
+    }
+
     /**
      * The UUID of the message.
      */

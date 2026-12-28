@@ -24,8 +24,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
-public final class Mem0MemoryProvider implements MemoryProvider {
+public final class Mem0MemoryProvider implements MemoryProvider, AutoCloseable {
     private static final int MAX_RESPONSE_BYTES = 64 * 1024;
     private final URI endpoint;
     private final String apiKey;
@@ -45,6 +46,11 @@ public final class Mem0MemoryProvider implements MemoryProvider {
         this.json = json;
         this.client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
                 .connectTimeout(Duration.ofSeconds(5)).build();
+    }
+
+    @Override
+    public void close() {
+        client.close();
     }
 
     @Override
@@ -139,7 +145,7 @@ public final class Mem0MemoryProvider implements MemoryProvider {
     private Response request(String method, String path, Object body, long deadline) throws Exception {
         long remaining = deadline - System.nanoTime();
         if (remaining <= 0) {
-            throw new java.util.concurrent.TimeoutException();
+            throw new TimeoutException();
         }
         var request = HttpRequest.newBuilder(endpoint.resolve(path)).timeout(Duration.ofNanos(remaining))
                 .header("Accept", "application/json").header("Authorization", "Token " + apiKey)

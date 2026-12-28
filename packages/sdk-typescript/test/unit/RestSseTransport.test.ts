@@ -718,12 +718,6 @@ describe('RestSseTransport', () => {
   // ---- dispose() --------------------------------------------------------
 
   describe('dispose()', () => {
-    it('does not throw on first call', () => {
-      const { fetch } = recordingFetch(() => jsonResponse(200, {}));
-      const transport = new RestSseTransport('http://d', undefined, fetch);
-      expect(() => transport.dispose()).not.toThrow();
-    });
-
     it('is idempotent', () => {
       const { fetch } = recordingFetch(() => jsonResponse(200, {}));
       const transport = new RestSseTransport('http://d', undefined, fetch);

@@ -1,0 +1,19 @@
+#!/bin/sh
+if [ "${SKIP_PRE_PUSH_FILE_SIZE_CHECK:-}" = "1" ]; then
+  exit 0
+fi
+
+if [ ! -f scripts/pre-push.mjs ]; then
+  exit 0
+fi
+
+node scripts/pre-push.mjs "$@" || {
+  echo ''
+  echo '===================================================='
+  echo 'pre-push file-size check failed. in case of emergency, run:'
+  echo ''
+  echo 'git push --no-verify'
+  echo '(or SKIP_PRE_PUSH_FILE_SIZE_CHECK=1 git push)'
+  echo '===================================================='
+  exit 1
+}

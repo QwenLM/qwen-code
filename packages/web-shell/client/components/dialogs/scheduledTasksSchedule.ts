@@ -11,6 +11,8 @@
  * SDK task type so they can be unit-tested in isolation.
  */
 
+import { latestActivity } from './scheduled-task-activity.js';
+
 export type Frequency =
   | 'daily'
   | 'weekdays'
@@ -266,29 +268,50 @@ export function formatCountdown(msRemaining: number, t: TranslateFn): string {
 }
 
 /** "Last run: …" label, or "never run" for a task that has not genuinely
- * fired. A fresh task is stamped with `lastFiredAt = floor(createdAt)` so the
- * scheduler can't fire it during its creation minute — that stamp is NOT a
- * real run, so anything at or before the creation minute reads as "never". */
+ * fired. Prefer recorded run history and gate checks; those prove activity,
+ * while `lastFiredAt` also stores scheduling anchors seeded on create or
+ * PATCH edits. Callers without `runs` keep the legacy creation-minute check. */
 export function describeLastRun(
-  task: { createdAt: number; lastFiredAt: number | null; gate?: string | null },
+  task: {
+    createdAt: number;
+    lastFiredAt: number | null;
+    gate?: string | null;
+    runs?: readonly { at: number; gate?: string; withheld?: boolean }[] | null;
+    gateStatus?: { lastAt: number } | null;
+  },
   t: TranslateFn,
 ): string {
-  const createdMinute = task.createdAt - (task.createdAt % 60_000);
-  if (task.lastFiredAt === null || task.lastFiredAt <= createdMinute) {
+  const activity = latestActivity(task);
+  if (activity === null) {
     return t('scheduledTasks.never');
   }
   let when: string;
   try {
-    when = new Date(task.lastFiredAt).toLocaleString();
+    when = new Date(activity.at).toLocaleString();
   } catch {
     return t('scheduledTasks.never');
   }
-  // A gated task's slot ran its gate, not necessarily its prompt: a quiet
-  // gate skips the fire, which the gate line beside this one counts.
+  // Label a gate check separately from a run that reached a prompt.
   return t(
-    task.gate ? 'scheduledTasks.lastChecked' : 'scheduledTasks.lastFired',
+    activity.label === 'check'
+      ? 'scheduledTasks.lastChecked'
+      : 'scheduledTasks.lastFired',
     {
       when,
     },
   );
+}
+
+export function scheduledTaskRuntimeKey(
+  task:
+    | { readonly id: string; readonly scope: 'durable' }
+    | {
+        readonly id: string;
+        readonly scope: 'session';
+        readonly source: 'cron' | 'wakeup';
+      },
+): string {
+  return task.scope === 'session'
+    ? JSON.stringify([task.scope, task.source, task.id])
+    : JSON.stringify([task.scope, task.id]);
 }

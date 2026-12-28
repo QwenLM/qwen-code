@@ -106,6 +106,7 @@ export interface SideQueryTextOptions {
    * burning attempts on failures the user will never see.
    */
   maxAttempts?: number;
+  boundedRetries?: boolean;
   /**
    * Skip appending the user's `output-language.md` rule. Defaults to false so
    * new user-visible side queries honor the preference automatically.
@@ -118,6 +119,8 @@ export interface SideQueryTextOptions {
    * the full rationale. Defaults to `false`.
    */
   stream?: boolean;
+  /** See {@link GenerateTextOptions.promptCacheSystemOnly}. */
+  promptCacheSystemOnly?: boolean;
   validate?: (text: string) => string | null;
   /**
    * Fail (throw) instead of silently falling back to the main generator when a
@@ -255,10 +258,14 @@ export async function runSideQuery<TResponse>(
     abortSignal: options.abortSignal,
     promptId,
     config: requestConfig,
+    ...(options.boundedRetries !== undefined && {
+      boundedRetries: options.boundedRetries,
+    }),
     ...(options.maxAttempts !== undefined && {
       maxAttempts: options.maxAttempts,
     }),
     ...(options.stream !== undefined && { stream: options.stream }),
+    ...(options.promptCacheSystemOnly && { promptCacheSystemOnly: true }),
     ...(options.failClosed !== undefined && { failClosed: options.failClosed }),
   });
 

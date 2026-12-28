@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { RecordFileEdit } from '../services/file-rewind.js';
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type {
@@ -20,13 +22,28 @@ import { ToolErrorType } from './tool-error.js';
 import { makeRelative, shortenPath, unescapePath } from '../utils/paths.js';
 import { getErrorMessage, isNodeError } from '../utils/errors.js';
 import type { Config } from '../config/config.js';
-import { ApprovalMode } from '../config/config.js';
+import { ApprovalMode } from '../config/approval-mode.js';
 import {
   captureRuntimeFileVersion,
   writeRuntimeFile,
 } from '../sandbox/runtime-file.js';
-import type { SandboxFileVersion } from '../sandbox/file-version.js';
-import { isAnyAutoMemPath, isTeamAutoMemPath } from '../memory/paths.js';
+import {
+  getSandboxFileVersion,
+  type SandboxFileVersion,
+} from '../sandbox/file-version.js';
+import {
+  getAutoMemoryRoot,
+  isAnyAutoMemPath,
+  isTeamAutoMemPath,
+  type ProjectMemoryOwner,
+} from '../memory/paths.js';
+import {
+  commitProjectMemoryWrite,
+  getProjectMemoryWriteRoot,
+  isManagedMemoryTopicPath,
+  managedMemoryIndexWriteError,
+  managedMemoryTopicWriteError,
+} from '../memory/project-write.js';
 import {
   checkTeamMemorySecrets,
   checkWorkspaceTeamMemorySecrets,
@@ -36,6 +53,7 @@ import {
   needsUtf8Bom,
   detectLineEnding,
   ensureCrlfLineEndings,
+  encodeTextFileContentAsync,
 } from '../services/fileSystemService.js';
 import type {
   LineEnding,
@@ -43,7 +61,7 @@ import type {
   TextFileMutation,
 } from '../services/fileSystemService.js';
 import type { Stats } from 'node:fs';
-import { createPatchSmart, getDiffStat } from './diffOptions.js';
+import { createPatchSmart, createPatchAndDiffStat } from './diffOptions.js';
 import {
   checkPriorRead,
   StructuredToolError,
@@ -70,7 +88,6 @@ import type {
   ModifiableDeclarativeTool,
   ModifyContext,
 } from './modifiable-tool.js';
-import { CommitAttributionService } from '../services/commitAttribution.js';
 import { safeLiteralReplace } from '../utils/textUtils.js';
 import {
   countOccurrences,
@@ -82,6 +99,7 @@ import {
 import {
   buildWorkspaceArtifactCandidate,
   formatRecordArtifactReminder,
+  RECORD_AS_ARTIFACT_DESCRIPTION,
 } from './artifact/workspace-auto-record.js';
 import { backgroundFixHolding } from './autofix-pr-grants.js';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
@@ -156,15 +174,14 @@ export interface EditToolParams {
    */
   ai_proposed_content?: string;
 
-  /**
-   * When false, do not create a session artifact for this edit. An artifact
-   * the session already has for this path is still refreshed.
-   */
+  /** Override extension-based artifact creation. Existing entries still refresh. */
   record_as_artifact?: boolean;
 }
 
 interface CalculatedEdit {
   sandboxFileVersion?: SandboxFileVersion | null;
+  projectMemoryRoot?: string;
+  owner?: ProjectMemoryOwner;
   currentContent: string | null;
   newContent: string;
   occurrences: number;
@@ -237,15 +254,23 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
     original?: TextFileObservation,
     signal?: AbortSignal,
   ): Promise<CalculatedEdit> {
+    const owner = this.config.getProjectMemoryOwner?.();
+    const projectMemoryRoot =
+      this.config.getFileSystemService().textFileIo ||
+      this.config.getShellExecutionSandbox?.()
+        ? undefined
+        : getProjectMemoryWriteRoot(
+            getAutoMemoryRoot(this.config.getProjectRoot(), owner),
+            params.file_path,
+          );
+    const sandboxFileVersion = projectMemoryRoot
+      ? getSandboxFileVersion(params.file_path)
+      : captureRuntimeFileVersion(this.config, params.file_path);
     const observation =
       original ??
       (await this.config
         .getFileSystemService()
         .textFileIo?.inspect(params.file_path, signal));
-    const sandboxFileVersion = captureRuntimeFileVersion(
-      this.config,
-      params.file_path,
-    );
     const replaceAll = params.replace_all ?? false;
     let currentContent: string | null = null;
     let fileExists = observation
@@ -557,14 +582,46 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       }
     }
 
+    if (!error) {
+      const topicMemoryError = managedMemoryTopicWriteError(
+        params.file_path,
+        newContent,
+        this.config.getProjectRoot(),
+        {
+          owner,
+          followAliases: !this.config.getFileSystemService().textFileIo,
+        },
+      );
+      if (topicMemoryError) {
+        error = {
+          display: topicMemoryError,
+          raw: topicMemoryError,
+          type: ToolErrorType.INVALID_TOOL_PARAMS,
+        };
+      }
+    }
+
     return {
       currentContent,
       newContent,
       sandboxFileVersion,
+      projectMemoryRoot,
+      owner,
       occurrences,
       error,
       isNewFile,
-      bom: useBOM,
+      bom:
+        useBOM &&
+        isManagedMemoryTopicPath(
+          params.file_path,
+          this.config.getProjectRoot(),
+          {
+            owner,
+            followAliases: !this.config.getFileSystemService().textFileIo,
+          },
+        )
+          ? false
+          : useBOM,
       encoding: detectedEncoding,
       lineEnding: detectedLineEnding,
       recoveredFromStale,
@@ -600,7 +657,13 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
     if (isTeamAutoMemPath(filePath, projectRoot)) {
       return 'ask';
     }
-    if (isAnyAutoMemPath(filePath, projectRoot)) {
+    if (
+      isAnyAutoMemPath(
+        filePath,
+        projectRoot,
+        this.config.getProjectMemoryOwner?.(),
+      )
+    ) {
       return 'allow';
     }
     return 'ask';
@@ -764,8 +827,9 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       // check below then rejects the edit, we keep an unused-but-correct
       // backup of the pre-edit state — not corrupt state. The next
       // makeSnapshot will reuse it if the file is unchanged.
+      let recordFileEdit: RecordFileEdit | undefined;
       try {
-        await this.config
+        recordFileEdit = await this.config
           .getFileHistoryService()
           .trackEdit(this.params.file_path);
       } catch {
@@ -835,7 +899,11 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       // directories on the failure path — a real (if minor) FS
       // litter that the previous order created on every rejected
       // edit.
-      if (!mutation && !this.config.getShellExecutionSandbox?.()) {
+      if (
+        !mutation &&
+        !editData.projectMemoryRoot &&
+        !this.config.getShellExecutionSandbox?.()
+      ) {
         this.ensureParentDirectoriesExist(this.params.file_path);
       }
 
@@ -843,14 +911,33 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       // For existing files, preserve the original encoding (BOM and charset)
       let committedStats: Stats | undefined;
       const write = async (params: Parameters<typeof writeRuntimeFile>[1]) => {
-        if (mutation) committedStats = await mutation.write(params);
-        else
+        if (mutation) {
+          committedStats = await mutation.write(params);
+        } else if (editData.projectMemoryRoot) {
+          await commitProjectMemoryWrite(
+            editData.projectMemoryRoot,
+            params.path,
+            editData.sandboxFileVersion,
+            await encodeTextFileContentAsync(
+              params.path,
+              params.content,
+              params._meta,
+            ),
+            editData.owner,
+          );
+        } else {
           await writeRuntimeFile(
             this.config,
             params,
             editData.sandboxFileVersion,
             signal,
           );
+        }
+        await recordFileEdit?.(
+          editData.currentContent,
+          params.content,
+          params._meta,
+        );
       };
       if (editData.isNewFile) {
         const userEncoding = this.config.getDefaultFileEncoding();
@@ -860,6 +947,19 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
         } else if (userEncoding === undefined) {
           // No explicit setting: auto-detect (e.g. .ps1 on non-UTF-8 Windows)
           useBOM = needsUtf8Bom(this.params.file_path);
+        }
+        if (
+          useBOM &&
+          isManagedMemoryTopicPath(
+            this.params.file_path,
+            this.config.getProjectRoot(),
+            {
+              owner: editData.owner,
+              followAliases: !this.config.getFileSystemService().textFileIo,
+            },
+          )
+        ) {
+          useBOM = false;
         }
         await write({
           path: this.params.file_path,
@@ -884,11 +984,13 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
 
       // Track AI contribution for commit attribution
       if (!mutation && !this.params.modified_by_user) {
-        CommitAttributionService.getInstance().recordEdit(
-          this.params.file_path,
-          editData.currentContent,
-          editData.newContent,
-        );
+        this.config
+          .getCommitAttributionService?.()
+          .recordEdit(
+            this.params.file_path,
+            editData.currentContent,
+            editData.newContent,
+          );
       }
 
       // A recovered write preserves unread external bytes. Carry that state
@@ -936,16 +1038,10 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       const fileName = path.basename(this.params.file_path);
       const originallyProposedContent =
         this.params.ai_proposed_content || editData.newContent;
-      const diffStat = getDiffStat(
+      const { fileDiff, diffStat } = createPatchAndDiffStat(
         fileName,
         editData.currentContent ?? '',
         originallyProposedContent,
-        editData.newContent,
-      );
-
-      const fileDiff = createPatchSmart(
-        fileName,
-        editData.currentContent ?? '',
         editData.newContent,
         'Current',
         'Proposed',
@@ -1028,6 +1124,12 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       }
 
       return {
+        ...codeModeFields(() => ({
+          created: editData.isNewFile,
+          ...(!editData.isNewFile && { replacements: editData.occurrences }),
+          ...(editData.recoveredFromStale && { recoveredFromStale: true }),
+          ...(this.params.modified_by_user && { modifiedByUser: true }),
+        })),
         llmContent: llmSuccessMessageParts.join(' '),
         returnDisplay: displayResult,
         ...(artifact ? { artifacts: [artifact] } : {}),
@@ -1075,20 +1177,17 @@ export class EditTool
   implements ModifiableDeclarativeTool<EditToolParams>
 {
   static readonly Name = ToolNames.EDIT;
+  override readonly codeModeResultSignature =
+    'created?: boolean; replacements?: number; recoveredFromStale?: boolean; modifiedByUser?: boolean';
   constructor(private readonly config: Config) {
     super(
       EditTool.Name,
       ToolDisplayNames.EDIT,
-      `Replaces text within a file. By default, replaces a single occurrence. Set \`replace_all\` to true when you intend to modify every instance of \`old_string\`. This tool requires providing significant context around the change to ensure precise targeting. Always use the ${ReadFileTool.Name} tool to examine the file's current content before attempting a text replacement.
+      `Replaces exact text in a file. Read the file's current contents with ${ReadFileTool.Name} before replacing text. Use an absolute path and pass literal old and new text, preserving whitespace and indentation.
 
-The user has the ability to modify the \`new_string\` content. If modified, this will be stated in the response.
+By default, include enough context for one exact match. No match is an error. Multiple matches are an error unless \`replace_all\` is true, which replaces every occurrence.
 
-Expectation for required parameters:
-1. \`file_path\` MUST be an absolute path; otherwise an error will be thrown.
-2. \`old_string\` MUST be the exact literal text to replace (including all whitespace, indentation, newlines, and surrounding code etc.).
-3. \`new_string\` MUST be the exact literal text to replace \`old_string\` with (also including all whitespace, indentation, newlines, and surrounding code etc.). Ensure the resulting code is correct and idiomatic.
-4. NEVER escape \`old_string\` or \`new_string\`, that would break the exact literal text requirement.
-**Important:** If ANY of the above are not satisfied, the tool will fail. CRITICAL for \`old_string\`: Must uniquely identify the single instance to change. Include enough context to uniquely identify the target, matching whitespace and indentation precisely. If this string matches multiple locations, or does not match exactly, the tool will fail.`,
+The user may modify \`new_string\`. The response reports any such change.`,
       Kind.Edit,
       {
         properties: {
@@ -1114,7 +1213,7 @@ Expectation for required parameters:
           },
           record_as_artifact: {
             type: 'boolean',
-            description: 'Refresh existing only.',
+            description: RECORD_AS_ARTIFACT_DESCRIPTION,
           },
         },
         required: ['file_path', 'old_string', 'new_string'],
@@ -1142,6 +1241,15 @@ Expectation for required parameters:
     if (!path.isAbsolute(params.file_path)) {
       return `File path must be absolute: ${params.file_path}`;
     }
+    const indexError = managedMemoryIndexWriteError(
+      params.file_path,
+      this.config.getProjectRoot(),
+      {
+        owner: this.config.getProjectMemoryOwner?.(),
+        followAliases: !this.config.getFileSystemService().textFileIo,
+      },
+    );
+    if (indexError) return indexError;
 
     const teamMemoryError = (
       this.config.getFileSystemService().textFileIo

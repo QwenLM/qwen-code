@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -49,7 +49,7 @@ test('keeps workspace tools available before and after the first prompt @smoke',
     header.getByRole('button', { name: 'Toggle environment information' }),
   ).toHaveCount(0);
   await expect(
-    header.getByRole('button', { name: 'Session token usage' }),
+    header.getByRole('button', { name: 'Session usage and time' }),
   ).toHaveCount(0);
   await header
     .getByRole('button', { name: 'Toggle right panel', exact: true })
@@ -59,9 +59,7 @@ test('keeps workspace tools available before and after the first prompt @smoke',
   await expect(actions.getByRole('button')).toHaveCount(4);
   await expect(actions.getByRole('button', { name: /Files/ })).toBeVisible();
   await expect(actions.getByRole('button', { name: /Terminal/ })).toBeVisible();
-  await expect(
-    actions.getByRole('button', { name: /Change overview/ }),
-  ).toBeVisible();
+  await expect(actions.getByRole('button', { name: /Changes/ })).toBeVisible();
   await expect(
     actions.getByTestId('right-panel-open-web-preview'),
   ).toBeVisible();

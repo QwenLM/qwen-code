@@ -30,22 +30,30 @@ body,
  */
 html,
 body {
-  background: #0d0d0d;
-  color: #fafafa;
+  background: var(--web-shell-canvas, #0d0d0d);
+  color: var(--web-shell-text, #fafafa);
   overscroll-behavior-y: none;
+}
+
+html:is(.theme-light, .theme-dark)
+  [data-web-shell-root][data-web-shell-chrome] {
+  --background: var(--web-shell-canvas);
+  --foreground: var(--web-shell-text);
+  background-color: var(--background);
+  color: var(--foreground);
 }
 
 html.theme-light,
 html.theme-light body {
-  background: #ffffff;
-  color: #0a0a0b;
+  background: var(--web-shell-canvas, #f8f9fb);
+  color: var(--web-shell-text, #24272e);
   color-scheme: light;
 }
 
 html.theme-dark,
 html.theme-dark body {
-  background: #0d0d0d;
-  color: #fafafa;
+  background: var(--web-shell-canvas, #0d0d0d);
+  color: var(--web-shell-text, #fafafa);
   color-scheme: dark;
 }
 
@@ -108,34 +116,4 @@ textarea,
   -webkit-touch-callout: default;
   -webkit-user-select: text;
   user-select: text;
-}
-
-/*
- * iOS Safari auto-zooms any <input> / <textarea> / contenteditable whose
- * computed font-size is < 16px when focused. The composer editor sits at
- * 14px in the desktop theme (EditorView.theme at specificity 0,2,0 and
- * `.editorArea .cm-content` in ChatEditor.module.css also at 0,2,0), so
- * bump it to 16px on all touch devices (iPhone, iPad). The composer uses
- * `#root [data-composer]` at specificity (1,2,0) to beat the EditorView
- * theme. Other text inputs use `#root input[type=...]` at (1,1,0).
- * `@supports (-webkit-touch-callout: none)` scopes to WebKit (Safari);
- * `(hover: none) and (pointer: coarse)` matches touch devices including
- * iPad — and avoids the deprecated `max-device-width`.
- */
-@supports (-webkit-touch-callout: none) {
-  @media (hover: none) and (pointer: coarse) {
-    #root [data-composer] .cm-content,
-    #root [data-composer] .cm-line,
-    #root input[type='text'],
-    #root input[type='search'],
-    #root input[type='password'],
-    #root input[type='email'],
-    #root input[type='url'],
-    #root input[type='tel'],
-    #root input[type='number'],
-    #root textarea,
-    #root [contenteditable='true'] {
-      font-size: 16px;
-    }
-  }
 }

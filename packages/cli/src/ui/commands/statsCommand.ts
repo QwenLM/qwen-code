@@ -9,7 +9,10 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { MessageType } from '../types.js';
 import { formatDuration } from '../utils/formatters.js';
-import { computeGenerationRates } from '../utils/computeStats.js';
+import {
+  computeGenerationRates,
+  formatContextStats,
+} from '../utils/computeStats.js';
 import {
   type CommandContext,
   type SlashCommand,
@@ -22,18 +25,20 @@ import {
   billableOutputTokens,
   calculateCost,
 } from '../../utils/costCalculator.js';
+import type {
+  SkillMetrics,
+  GenerationMetrics,
+  TokenUsageExportFormat,
+  TokenUsageGroupSummary,
+  TokenUsagePeriod,
+  TokenUsageSummary,
+} from '@qwen-code/qwen-code-core';
 import {
   formatTokenUsageSummaryAsCsv,
   formatTokenUsageSummaryAsJson,
-  isSubpath,
   queryTokenUsage,
-  type SkillMetrics,
-  type GenerationMetrics,
-  type TokenUsageExportFormat,
-  type TokenUsageGroupSummary,
-  type TokenUsagePeriod,
-  type TokenUsageSummary,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/tokenUsageService.js';
+import { isSubpath } from '@qwen-code/qwen-code-core/utils/paths.js';
 
 const VALID_EXPORT_FORMATS = new Set<TokenUsageExportFormat>(['csv', 'json']);
 
@@ -716,6 +721,7 @@ export const statsCommand: SlashCommand = {
       const wallDuration = sessionStartTime
         ? now.getTime() - sessionStartTime.getTime()
         : 0;
+      const contextStats = formatContextStats(context.services.config);
       let totalPromptTokens = 0;
       let totalCandidateTokens = 0;
       let totalRequests = 0;
@@ -737,6 +743,7 @@ export const statsCommand: SlashCommand = {
             prompt: String(totalPromptTokens),
             output: String(totalCandidateTokens),
           }),
+          ...(contextStats ? [contextStats] : []),
           ...formatGenerationMetrics(metrics.generation),
           t('Tool calls: {{total}} ({{success}} ok, {{fail}} fail)', {
             total: String(metrics.tools.totalCalls),

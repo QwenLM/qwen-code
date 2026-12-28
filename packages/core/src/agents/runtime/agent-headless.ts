@@ -14,7 +14,8 @@
  * For persistent interactive agents, see AgentInteractive (Phase 2).
  */
 
-import type { Content, FunctionDeclaration } from '@google/genai';
+import type { Content, FinishReason, FunctionDeclaration } from '@google/genai';
+import { usageHistory } from '../../telemetry/usage-history.js';
 import type { Config } from '../../config/config.js';
 import type { LlmChat } from '../../core/llm-chat.js';
 import type { RuntimeContentGeneratorView } from './agent-context.js';
@@ -236,6 +237,7 @@ export class AgentHeadless implements SubagentExecutor {
   // and a reasoning-loop ERROR that returns instead of throwing copies only the
   // mode. Consumers must treat `undefined` as a normal outcome.
   private lastError: string | undefined;
+  private lastFinishReason: FinishReason | undefined;
   // Which loop detector fired when terminateMode is LOOP_DETECTED (#9450).
   private loopType: string | null = null;
   private chat?: LlmChat;
@@ -342,6 +344,7 @@ export class AgentHeadless implements SubagentExecutor {
     // not carry the previous run's loop attribution into an ERROR/FINISH
     // spread; the field is only meaningful for a LOOP_DETECTED stop.
     this.loopType = null;
+    this.lastFinishReason = undefined;
     const resetStats = options.resetStats !== false;
     if (resetStats) {
       this.core.resetExecutionStats();
@@ -464,6 +467,8 @@ export class AgentHeadless implements SubagentExecutor {
             ? initialMessagesOverride
             : [{ role: 'user' as const, parts: [{ text: initialTaskText }] }];
 
+      const runHistory = usageHistory(this.core.runtimeContext);
+      const runStart = Date.now();
       const startTime =
         preserveStats && this.core.executionStats.startTimeMs > 0
           ? this.core.executionStats.startTimeMs
@@ -524,6 +529,7 @@ export class AgentHeadless implements SubagentExecutor {
         this.finalText = result.text;
         this.terminateMode = result.terminateMode ?? AgentTerminateMode.GOAL;
         this.loopType = result.loopType ?? null;
+        this.lastFinishReason = result.finishReason;
       } catch (error) {
         this.reasoning = false;
         debugLogger.error('Error during subagent execution:', error);
@@ -583,6 +589,13 @@ export class AgentHeadless implements SubagentExecutor {
         this.reasoning = false;
         this.core.executionStats.totalDurationMs =
           Date.now() - this.core.executionStats.startTimeMs;
+        runHistory?.span(
+          'agent',
+          runStart,
+          Date.now(),
+          undefined,
+          this.core.subagentId,
+        );
         const summary = this.core.stats.getSummary(Date.now());
         this.core.eventEmitter?.emit(AgentEventType.FINISH, {
           subagentId: this.core.subagentId,
@@ -675,6 +688,10 @@ export class AgentHeadless implements SubagentExecutor {
 
   getLastError(): string | undefined {
     return this.lastError;
+  }
+
+  getLastFinishReason(): FinishReason | undefined {
+    return this.lastFinishReason;
   }
 
   /**

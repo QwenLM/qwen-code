@@ -30,6 +30,7 @@ const STATUSES = [
   'running',
   'unknown',
 ] as const;
+const SLOW = [5, 10, 30, 'ttft'] as const;
 const QUERY_LIMIT = 256;
 
 /**
@@ -70,7 +71,10 @@ export function TrajectoryToolbar({
   }, [value.query]);
 
   const appliedQuery = value.query.trim().length > 0;
-  const facets = Number(value.type !== 'all') + Number(value.status !== 'all');
+  const facets =
+    Number(value.type !== 'all') +
+    Number(value.status !== 'all') +
+    Number(value.slow !== undefined);
   const appliedActive = appliedQuery || facets > 0;
   const coverageText =
     truncatedCount > 0
@@ -253,6 +257,29 @@ export function TrajectoryToolbar({
                 <label key={item} className={styles.option}>
                   <RadioGroupItem value={item} />
                   {t(`trajectory.filter.status.${item}`)}
+                </label>
+              ))}
+            </RadioGroup>
+          </fieldset>
+          <fieldset className={styles.group}>
+            <legend>{t('trajectory.filter.slow')}</legend>
+            <RadioGroup
+              value={String(value.slow ?? 'all')}
+              onValueChange={(item) =>
+                commit({ slow: SLOW.find((option) => String(option) === item) })
+              }
+              aria-label={t('trajectory.filter.slow')}
+            >
+              <label className={styles.option}>
+                <RadioGroupItem value="all" />
+                {t('trajectory.filter.noLimit')}
+              </label>
+              {SLOW.map((item) => (
+                <label key={item} className={styles.option}>
+                  <RadioGroupItem value={String(item)} />
+                  {item === 'ttft'
+                    ? t('trajectory.filter.firstToken')
+                    : `≥ ${item} s`}
                 </label>
               ))}
             </RadioGroup>

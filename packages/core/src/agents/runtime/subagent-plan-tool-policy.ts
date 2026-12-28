@@ -50,6 +50,8 @@ export const SUBAGENT_PLAN_LIFECYCLE_TOOLS: ReadonlySet<string> = new Set([
  */
 export const EXCLUDED_TOOLS_FOR_SUBAGENTS: ReadonlySet<string> = new Set([
   ToolNames.AGENT,
+  ToolNames.ASK_USER_QUESTION_ASYNC,
+  ToolNames.WAIT_FOR_USER_INPUT,
   ToolNames.CRON_CREATE,
   ToolNames.CRON_LIST,
   ToolNames.CRON_DELETE,
@@ -81,6 +83,14 @@ export const EXCLUDED_TOOLS_FOR_SUBAGENTS: ReadonlySet<string> = new Set([
   // Recall state and shared memory writes belong to the parent session.
   ToolNames.SEARCH_MEMORY,
   ToolNames.MANAGE_MEMORY,
+  // Reports the BASE session's numbers through deriveConfig's prototype
+  // chain — a subagent would read the parent's context, not its own
+  // (#17320 F1). The full fix (per-turn chat handle) is a follow-up.
+  ToolNames.GET_CONTEXT_REMAINING,
+  // Event subscriptions wake the main session, and reading consumes its
+  // unread events.
+  ToolNames.MCP_EVENTS,
+  ToolNames.SUBSCRIBE_MCP_EVENT,
 ]);
 
 /**
@@ -114,7 +124,7 @@ export const EXCLUDED_TOOLS_FOR_SUBAGENTS: ReadonlySet<string> = new Set([
  *
  * The `exec` arm also holds when a `tools.eager` allowlist demotes `skill`:
  * `prepareTools()` keeps eager-demoted tools in the code-mode allowlist
- * (#12898), where they stay callable and discoverable through `tool_search`,
+ * (#12898), where they stay callable and discoverable through `ALL_TOOLS`,
  * so the pointer this answer leads to can be followed (#12809).
  *
  * Matching is exact, as `prepareTools()`'s is: `SubagentManager` resolves
@@ -164,6 +174,8 @@ export function toolConfigAllowsSkill(
  */
 export const EXCLUDED_TOOLS_FOR_TEAMMATES: ReadonlySet<string> = new Set([
   ToolNames.AGENT,
+  ToolNames.ASK_USER_QUESTION_ASYNC,
+  ToolNames.WAIT_FOR_USER_INPUT,
   ToolNames.CRON_CREATE,
   ToolNames.CRON_LIST,
   ToolNames.CRON_DELETE,
@@ -189,6 +201,12 @@ export const EXCLUDED_TOOLS_FOR_TEAMMATES: ReadonlySet<string> = new Set([
   // Teammates also share the leader's memory state.
   ToolNames.SEARCH_MEMORY,
   ToolNames.MANAGE_MEMORY,
+  // Same base-session hazard as the subagent set: the tool reports the
+  // leader's chat through the deriveConfig prototype chain (#17320 R6-1).
+  ToolNames.GET_CONTEXT_REMAINING,
+  // Event subscriptions belong to the leader's session.
+  ToolNames.MCP_EVENTS,
+  ToolNames.SUBSCRIBE_MCP_EVENT,
 ]);
 
 /**

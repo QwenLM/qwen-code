@@ -76,7 +76,8 @@ vi.mock('../memory/memoryDiscovery.js', () => ({
   }),
 }));
 
-vi.mock('../memory/store.js', () => ({
+vi.mock('../memory/store.js', async (importActual) => ({
+  ...(await importActual<typeof import('../memory/store.js')>()),
   readAutoMemoryIndex: vi.fn().mockResolvedValue(null),
   readUserAutoMemoryIndex: vi.fn().mockResolvedValue(null),
 }));
@@ -166,7 +167,6 @@ vi.mock('../telemetry/loggers.js', () => ({
 }));
 
 vi.mock('../telemetry/types.js', async (importOriginal) => ({
-  // services/loop-protection.ts keys its reminder texts by LoopType.
   LoopType: (await importOriginal<typeof import('../telemetry/types.js')>())
     .LoopType,
   RipgrepFallbackEvent: vi.fn(),
@@ -410,8 +410,9 @@ describe('Config safe mode', () => {
     // non-empty`) shipped first; the bare-mode half (`!this.getBareMode()`,
     // unconditional) was left unfixed although `loadCliConfig` feeds top-tier
     // servers into bare mode's `mcpServers` just as into safe mode's
-    // `topTierMcpServers` (packages/cli/src/config/config.ts: `bareMode ||
-    // safeMode ? { ...topTierMcpServers } : assembleMcpServers(...)`) — found
+    // `topTierMcpServers` (packages/serve/src/support/config/config.ts:
+    // `bareMode || safeMode ? { ...topTierMcpServers } :
+    // assembleMcpServers(...)`) — found
     // live-testing `qwen --bare --mcp-config`, same stranded-server symptom.
     // Bare mode has no `getMcpServers()`-level short-circuit: its "local
     // sources dropped" guarantee lives in that CLI assembly, so these tests
@@ -462,8 +463,6 @@ describe('Config safe mode', () => {
         'config_initialize_hooks_end',
         'config_initialize_skills_start',
         'config_initialize_skills_end',
-        'config_initialize_extensions_final_start',
-        'config_initialize_extensions_final_end',
         'config_initialize_hierarchical_memory_start',
         'config_initialize_hierarchical_memory_end',
         'config_initialize_tool_registry_start',

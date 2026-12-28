@@ -8,12 +8,11 @@ import React from 'react';
 import { Text } from 'ink';
 import { theme } from '../semantic-colors.js';
 import stringWidth from 'string-width';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { renderInlineLatex } from './latexRenderer.js';
 import {
-  BARE_URL_PATTERN,
+  INK_INLINE_MARKDOWN_PATTERN,
   MD_LINK_CAPTURE,
-  MD_LINK_PATTERN,
   isSafeOscScheme,
   labelMayDeceive,
   osc8Close,
@@ -24,10 +23,10 @@ import {
   trimTrailingUrlPunctuation,
 } from './osc8.js';
 import {
-  INLINE_CODE_SPAN_PATTERN_SOURCE,
   mergeInlineMathMatches,
   unescapeMarkdownBeforeMath,
   unescapeMarkdownDollars,
+  unescapeMarkdownLinkLabel,
 } from './inline-math.js';
 
 // Constants for Markdown parsing
@@ -37,11 +36,7 @@ const STRIKETHROUGH_MARKER_LENGTH = 2; // For "~~")
 const INLINE_CODE_MARKER_LENGTH = 1; // For "`"
 const UNDERLINE_TAG_START_LENGTH = 3; // For "<u>"
 const UNDERLINE_TAG_END_LENGTH = 4; // For "</u>"
-const INLINE_MARKDOWN_REGEX = new RegExp(
-  String.raw`(\*\*.*?\*\*|\*.*?\*|(?<![\w\u3400-\u9fff])_(?!_)[^_]*_(?![\w\u3400-\u9fff])|~~.*?~~|${MD_LINK_PATTERN}|` +
-    String.raw`${INLINE_CODE_SPAN_PATTERN_SOURCE}|<u>.*?<\/u>|${BARE_URL_PATTERN})`,
-  'g',
-);
+const INLINE_MARKDOWN_REGEX = new RegExp(INK_INLINE_MARKDOWN_PATTERN, 'g');
 
 const debugLogger = createDebugLogger('INLINE_MARKDOWN');
 
@@ -198,7 +193,7 @@ const RenderInlineInternal: React.FC<RenderInlineProps> = ({
           // `(url)` suffix) when OSC 8 is active. The legacy `label (url)`
           // branch leaves both intact so today's unsupported-terminal
           // output stays byte-identical.
-          const renderedLinkText = unescapeMarkdownDollars(linkText);
+          const renderedLinkText = unescapeMarkdownLinkLabel(linkText);
           const safeLabel = wrapOsc8
             ? sanitizeForOsc(renderedLinkText)
             : renderedLinkText;

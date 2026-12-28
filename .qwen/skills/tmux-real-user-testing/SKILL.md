@@ -1,6 +1,6 @@
 ---
 name: tmux-real-user-testing
-description: This skill should be used when the user asks to "用 tmux 做真实测试", "保存 tmux 日志", "像真实用户一样测试 Qwen", "生成可复查的 TUI 测试报告", "测试 slash command 交互", or requests a tmux-based real user E2E run with complete readable logs. It guides real TUI usage with step-by-step capture-pane snapshots rather than ANSI raw pipe logs.
+description: Run real-user TUI tests with readable logs. 用 tmux 做真实测试、测试 slash command 交互、保存 tmux 日志和报告。
 ---
 
 # tmux Real User Testing
@@ -97,8 +97,10 @@ for i in $(seq 1 30); do
 done
 ```
 
-Use `node dist/cli.js` instead of `npm run dev` only when verifying a built
-bundle. Use the globally installed `qwen` only when reproducing a user-reported
+Run `npm run bundle` first, then use `node dist/cli.js` instead of
+`npm run dev` only when verifying a built bundle (the CI prepare step sets
+`QWEN_SKIP_PREPARE=1` and runs `npm run build` without bundling). Use the
+globally installed `qwen` only when reproducing a user-reported
 installed-version bug.
 
 ### 2. Append labeled readable snapshots

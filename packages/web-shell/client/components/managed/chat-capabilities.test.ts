@@ -3,8 +3,10 @@ import type { ManagedAgentSessionSummary } from './managed-agent-provider.js';
 import {
   MANAGED_CHAT_CAPABILITY_MAP,
   isManagedCapabilityOn,
+  managedCapabilitiesFromSummary,
   type ManagedCapabilityKey,
 } from './chat-capabilities.js';
+import type { ChatRegion } from '../../chat-core/capabilities.js';
 
 // Every non-empty decision, pinned literally: any assignment moving to []
 // or to another region, and any empty key gaining a region, flips this red.
@@ -35,11 +37,14 @@ describe('managed chat capability map', () => {
       sessionUnarchive: true,
       sessionDelete: true,
       actions: true,
+      actionQueryBatch: true,
       childAgents: true,
       tasks: true,
       diagnostics: true,
+      componentTimings: true,
       artifacts: true,
       workspaceTurns: true,
+      foregroundShell: true,
       modelChange: true,
       contextCompression: true,
       approvalModeChange: true,
@@ -47,6 +52,7 @@ describe('managed chat capability map', () => {
       btw: true,
       recap: true,
       terminal: true,
+      userShell: true,
       clientFiles: true,
     };
     const keys: ManagedCapabilityKey[] = Object.keys(
@@ -71,6 +77,7 @@ describe('managed chat capability map', () => {
     expect(MANAGED_CHAT_CAPABILITY_MAP.canCancel).toEqual([]);
     expect(MANAGED_CHAT_CAPABILITY_MAP.actions).toEqual([]);
     expect(MANAGED_CHAT_CAPABILITY_MAP.workspaceTurns).toEqual([]);
+    expect(MANAGED_CHAT_CAPABILITY_MAP.foregroundShell).toEqual([]);
     expect(MANAGED_CHAT_CAPABILITY_MAP.clientFiles).toEqual([]);
   });
 });
@@ -81,5 +88,24 @@ describe('tri-state managed terminal capability', () => {
     expect(isManagedCapabilityOn(false)).toBe(false);
     expect(isManagedCapabilityOn(null)).toBe(false);
     expect(isManagedCapabilityOn(undefined)).toBe(false);
+  });
+
+  it('derives ChatCapabilities from ManagedAgentSessionSummary capabilities', () => {
+    const empty = managedCapabilitiesFromSummary(undefined);
+    expect(Object.values(empty).every((enabled) => enabled === false)).toBe(
+      true,
+    );
+    expect(managedCapabilitiesFromSummary({ terminal: null }).terminal).toBe(
+      false,
+    );
+    for (const [key, expected] of Object.entries(NON_EMPTY_DECISIONS)) {
+      const caps = managedCapabilitiesFromSummary({
+        [key as ManagedCapabilityKey]: true,
+      });
+      const active = (Object.keys(caps) as ChatRegion[]).filter(
+        (region) => caps[region],
+      );
+      expect(active).toEqual(expected);
+    }
   });
 });

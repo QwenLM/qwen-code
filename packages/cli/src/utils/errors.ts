@@ -6,20 +6,23 @@
 
 import type { SubscriptionQuotaTranslator } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import type { Config } from '@qwen-code/qwen-code-core';
+import { JsonFormatter } from '@qwen-code/qwen-code-core/output/json-formatter.js';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { parseAndFormatApiError } from '@qwen-code/qwen-code-core/utils/errorParsing.js';
 import {
-  OutputFormat,
-  JsonFormatter,
-  parseAndFormatApiError,
   FatalTurnLimitedError,
   FatalCancellationError,
   FatalBudgetExceededError,
-  ToolErrorType,
-  createDebugLogger,
-  stripAnsiAndControl,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/errors.js';
+import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.js';
+import { getErrorMessage } from '@qwen-code/serve/support/utils/get-error-message.js';
 import type { BudgetExceeded } from './runBudget.js';
 import { runExitCleanup } from './cleanup.js';
 import { writeStderrLine } from './stdioHelpers.js';
+
+export { getErrorMessage };
 
 const debugLogger = createDebugLogger('CLI_ERRORS');
 
@@ -43,36 +46,6 @@ export class AlreadyReportedError extends Error {
     this.name = 'AlreadyReportedError';
     this.exitCode = exitCode;
   }
-}
-
-export function getErrorMessage(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message;
-  }
-
-  // Handle objects with message property (error-like objects)
-  if (
-    error !== null &&
-    typeof error === 'object' &&
-    'message' in error &&
-    typeof (error as { message: unknown }).message === 'string'
-  ) {
-    return (error as { message: string }).message;
-  }
-
-  // Handle plain objects by stringifying them
-  if (error !== null && typeof error === 'object') {
-    try {
-      const stringified = JSON.stringify(error);
-      // JSON.stringify can return undefined for objects with toJSON() returning undefined
-      return stringified ?? String(error);
-    } catch {
-      // If JSON.stringify fails (circular reference, etc.), fall back to String
-      return String(error);
-    }
-  }
-
-  return String(error);
 }
 
 interface ErrorWithCode extends Error {
@@ -266,14 +239,20 @@ export function handleToolError(
   );
 }
 
+export const CANCELLED_MESSAGE = 'Operation cancelled.';
+
 /**
  * Handles cancellation/abort signals consistently.
  */
 export async function handleCancellationError(
   config: Config,
   onExitCommitted?: () => void,
+  exitCode?: 130 | 143,
 ): Promise<never> {
-  const cancellationError = new FatalCancellationError('Operation cancelled.');
+  const cancellationError = new FatalCancellationError(
+    CANCELLED_MESSAGE,
+    exitCode,
+  );
 
   if (config.getOutputFormat() === OutputFormat.JSON) {
     const formatter = new JsonFormatter();
@@ -290,7 +269,7 @@ export async function handleCancellationError(
 }
 
 /**
- * Handles max session turns exceeded consistently.
+ * The message for a run that reached its turn limit.
  *
  * When `--json-schema` is active the error gets an extra hint pointing at the
  * common reasons a structured-output run never terminated: the model never
@@ -299,16 +278,22 @@ export async function handleCancellationError(
  * failure modes surface as the same generic "increase maxSessionTurns" line
  * even though the fix is a permissions / schema change, not a turns bump.
  */
-export async function handleMaxTurnsExceededError(
-  config: Config,
-): Promise<never> {
+export function maxTurnsExceededMessage(config: Config): string {
   const baseMessage =
     'Reached max session turns for this session. Increase the number of turns by specifying maxSessionTurns in settings.json.';
   const jsonSchemaActive = config.getJsonSchema?.() !== undefined;
-  const message = jsonSchemaActive
+  return jsonSchemaActive
     ? `${baseMessage}\nNote: --json-schema is active. If the model never called structured_output, verify it isn't denied by permissions.deny / --exclude-tools and that the schema is satisfiable.`
     : baseMessage;
-  const maxTurnsError = new FatalTurnLimitedError(message);
+}
+
+/** Handles max session turns exceeded consistently. */
+export async function handleMaxTurnsExceededError(
+  config: Config,
+): Promise<never> {
+  const maxTurnsError = new FatalTurnLimitedError(
+    maxTurnsExceededMessage(config),
+  );
 
   if (config.getOutputFormat() === OutputFormat.JSON) {
     const formatter = new JsonFormatter();
@@ -331,12 +316,10 @@ export async function handleMaxTurnsExceededError(
  * turn-cap exit code 53 and SIGINT's 130 so CI scripts can branch on the
  * reason.
  *
- * The output shape intentionally mirrors `handleMaxTurnsExceededError` /
+ * The stderr shape intentionally mirrors `handleMaxTurnsExceededError` /
  * `handleCancellationError`: structured JSON only on `OutputFormat.JSON`
- * and plain stderr for everything else (incl. STREAM_JSON). Emitting a
- * structured envelope on STREAM_JSON too is a real gap, but it's a
- * codebase-wide convention question that affects cancel / max-turns
- * equally, not a budget-specific decision.
+ * and plain text for everything else (incl. STREAM_JSON). A one-shot run
+ * writes its `result` to stdout before it calls these handlers.
  */
 export async function handleBudgetExceededError(
   config: Config,

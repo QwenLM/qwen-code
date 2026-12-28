@@ -1,0 +1,169 @@
+.trigger {
+  display: inline-flex;
+  min-width: 0;
+  min-height: 26px;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: 4px;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--muted) 55%, transparent);
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.compactTrigger {
+  display: inline-flex;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.trigger:hover,
+.trigger:focus-visible,
+.trigger[aria-expanded='true'],
+.compactTrigger:hover,
+.compactTrigger:focus-visible,
+.compactTrigger[aria-expanded='true'] {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.trigger:focus-visible,
+.compactTrigger:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.trigger svg,
+.compactTrigger svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  stroke-width: 1.8;
+}
+
+.triggerLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The downstream count must survive a narrow header: it is the only signal that
+   more than one session needs the sync, so it never shrinks or ellipsizes. */
+.triggerCount {
+  flex: none;
+}
+
+/* Severity rides on the icon and border, not on the label: an 11px amber or
+   red label on a same-hue tint is unreadable on the light theme. */
+.toneWarning {
+  border-color: color-mix(
+    in srgb,
+    var(--warning-color, #f59e0b) 45%,
+    transparent
+  );
+}
+
+.toneWarning svg {
+  color: var(--warning-color, #f59e0b);
+}
+
+.toneDanger {
+  border-color: color-mix(
+    in srgb,
+    var(--destructive, #ef4444) 45%,
+    transparent
+  );
+}
+
+.toneDanger svg {
+  color: var(--destructive, #ef4444);
+}
+
+.panel {
+  width: min(20rem, calc(100vw - 24px));
+  gap: 6px;
+}
+
+.heading {
+  color: var(--popover-foreground);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.line {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* A session title can be an auto-generated paragraph. Two lines keep the
+   panel a fixed, small budget instead of growing with the title. */
+.target {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.reasons {
+  margin: 0;
+  padding-inline-start: 18px;
+  color: var(--destructive, #ef4444);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.sent {
+  margin: 0;
+  color: var(--success-color, #22c55e);
+  font-size: 12px;
+}
+
+.error {
+  margin: 0;
+  color: var(--destructive, #ef4444);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+  margin-block-start: 2px;
+}
+
+@media (pointer: coarse) {
+  .trigger {
+    min-height: 32px;
+    padding: 4px 10px;
+  }
+
+  .compactTrigger {
+    width: 36px;
+    height: 36px;
+  }
+
+  .actions button {
+    min-height: 36px;
+  }
+}

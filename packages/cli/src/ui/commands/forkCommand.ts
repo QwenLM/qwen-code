@@ -4,11 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  createDebugLogger,
-  ToolNames,
-  FORK_SUBAGENT_TYPE,
-} from '@qwen-code/qwen-code-core';
+import { FORK_SUBAGENT_TYPE } from '@qwen-code/qwen-code-core/tools/agent/fork-subagent.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type { AgentParams } from '@qwen-code/qwen-code-core';
 import type {
   CommandContext,

@@ -124,6 +124,8 @@ describe('HookSystem', () => {
     mockHookRunner = {
       executeHooksSequential: vi.fn(),
       executeHooksParallel: vi.fn(),
+      getCircuitBreaker: vi.fn().mockReturnValue({ reset: vi.fn() }),
+      resetMissingCommandWarnings: vi.fn(),
     } as unknown as HookRunner;
 
     mockHookAggregator = {
@@ -185,6 +187,94 @@ describe('HookSystem', () => {
     return Reflect.apply(hookSystem[method], hookSystem, args);
   };
   afterEach(() => vi.restoreAllMocks());
+
+  describe('SessionStart outputs', () => {
+    const titled: HookOutput = {
+      hookSpecificOutput: { hookEventName: 'SessionStart', sessionTitle: 'T' },
+    };
+    let recordCustomTitle: Mock;
+    beforeEach(() => {
+      recordCustomTitle = vi.fn();
+      Object.assign(mockConfig, {
+        getChatRecordingService: () => ({ recordCustomTitle }),
+      });
+    });
+
+    it('applies the hook outputs to the session they started', async () => {
+      await fire('fireSessionStartEvent', [SessionStartSource.Startup, 'm'], {
+        ...aggregated(),
+        allOutputs: [titled],
+      });
+      expect(recordCustomTitle).toHaveBeenCalledWith('T', 'manual');
+    });
+
+    it('drops the outputs when another session started meanwhile', async () => {
+      vi.mocked(mockHookEventHandler.fireSessionStartEvent).mockImplementation(
+        async () => {
+          vi.mocked(mockConfig.getSessionId).mockReturnValue('next-session');
+          return { ...aggregated(), allOutputs: [titled] };
+        },
+      );
+      await hookSystem.fireSessionStartEvent(SessionStartSource.Startup, 'm');
+      expect(recordCustomTitle).not.toHaveBeenCalled();
+    });
+
+    it('records the title in its session when another starts during the watcher update', async () => {
+      const nextSessionTitle = vi.fn();
+      Object.assign(mockConfig, {
+        getChatRecordingService: () => ({
+          recordCustomTitle:
+            mockConfig.getSessionId() === 'next-session'
+              ? nextSessionTitle
+              : recordCustomTitle,
+        }),
+      });
+      vi.mocked(mockHookRegistry.getHooksForEvent).mockReturnValue([
+        { ...registryEntry(HookEventName.FileChanged), matcher: '.env' },
+      ]);
+      vi.mocked(FileChangedWatcher).mockImplementation(
+        () =>
+          ({
+            setPaths: vi.fn(async () => {
+              vi.mocked(mockConfig.getSessionId).mockReturnValue(
+                'next-session',
+              );
+            }),
+          }) as unknown as FileChangedWatcher,
+      );
+      await fire('fireSessionStartEvent', [SessionStartSource.Startup, 'm'], {
+        ...aggregated(),
+        allOutputs: [titled],
+      });
+      expect(recordCustomTitle).toHaveBeenCalledWith('T', 'manual');
+      expect(nextSessionTitle).not.toHaveBeenCalled();
+    });
+
+    it('hands out the first message once and keeps it through a later start', async () => {
+      const opening: HookOutput = {
+        hookSpecificOutput: {
+          hookEventName: 'SessionStart',
+          initialUserMessage: 'Check the build',
+        },
+      };
+      await fire('fireSessionStartEvent', [SessionStartSource.Startup, 'm'], {
+        ...aggregated(),
+        allOutputs: [opening],
+      });
+      await fire('fireSessionStartEvent', [SessionStartSource.Compact, 'm'], {
+        ...aggregated(),
+        allOutputs: [],
+      });
+      expect(hookSystem.takeInitialUserMessage()).toBe('Check the build');
+      expect(hookSystem.takeInitialUserMessage()).toBeUndefined();
+
+      await fire('fireSessionStartEvent', [SessionStartSource.Clear, 'm'], {
+        ...aggregated(),
+        allOutputs: [opening],
+      });
+      expect(hookSystem.takeInitialUserMessage()).toBeUndefined();
+    });
+  });
 
   describe('FileChanged registration', () => {
     const watchOutput = (watchPaths: unknown): HookOutput => ({
@@ -786,7 +876,9 @@ describe('HookSystem', () => {
 
   describe('constructor', () => {
     it('should create instance with all dependencies', () => {
-      expect(HookRegistry).toHaveBeenCalledWith(mockConfig);
+      expect(HookRegistry).toHaveBeenCalledWith(mockConfig, {
+        emitFeedback: expect.any(Function),
+      });
       expect(HookRunner).toHaveBeenCalled();
       expect(HookAggregator).toHaveBeenCalled();
       expect(HookPlanner).toHaveBeenCalledWith(mockHookRegistry);
@@ -804,16 +896,34 @@ describe('HookSystem', () => {
   });
 
   describe('initialize', () => {
-    it('should initialize hook registry', async () => {
+    it('should initialize hook registry and reset missing command warnings', async () => {
       await hookSystem.initialize();
       expect(mockHookRegistry.initialize).toHaveBeenCalled();
+      expect(mockHookRunner.resetMissingCommandWarnings).toHaveBeenCalled();
     });
   });
 
   describe('reload', () => {
-    it('should reload configured hooks', async () => {
+    it('should reload configured hooks and reset missing command warnings', async () => {
       await hookSystem.reload();
       expect(mockHookRegistry.reloadConfiguredHooks).toHaveBeenCalled();
+      expect(mockHookRunner.resetMissingCommandWarnings).toHaveBeenCalled();
+    });
+
+    it('keeps only the configuration warnings of the latest load', async () => {
+      const emitter = vi.mocked(HookRegistry).mock.calls.at(-1)![1]!;
+      vi.mocked(mockHookRegistry.initialize).mockImplementation(async () => {
+        emitter.emitFeedback('warning', 'old');
+        emitter.emitFeedback('warning', 'old');
+      });
+      vi.mocked(mockHookRegistry.reloadConfiguredHooks).mockImplementation(
+        async () => emitter.emitFeedback('warning', 'new'),
+      );
+
+      await hookSystem.initialize();
+      expect(hookSystem.getConfigWarnings()).toEqual(['old']);
+      await hookSystem.reload();
+      expect(hookSystem.getConfigWarnings()).toEqual(['new']);
     });
   });
 
@@ -830,20 +940,22 @@ describe('HookSystem', () => {
   });
 
   describe('setHookEnabled', () => {
-    it('should enable a hook', () => {
+    it('should enable a hook and reset missing command warnings', () => {
       hookSystem.setHookEnabled('test-hook', true);
       expect(mockHookRegistry.setHookEnabled).toHaveBeenCalledWith(
         'test-hook',
         true,
       );
+      expect(mockHookRunner.resetMissingCommandWarnings).toHaveBeenCalled();
     });
 
-    it('should disable a hook', () => {
+    it('should disable a hook without resetting missing command warnings', () => {
       hookSystem.setHookEnabled('test-hook', false);
       expect(mockHookRegistry.setHookEnabled).toHaveBeenCalledWith(
         'test-hook',
         false,
       );
+      expect(mockHookRunner.resetMissingCommandWarnings).not.toHaveBeenCalled();
     });
   });
 
@@ -963,9 +1075,14 @@ describe('HookSystem', () => {
       method: 'fireUserPromptSubmitEvent',
       event: HookEventName.UserPromptSubmit,
       outputType: DefaultHookOutput,
-      args: ['model prompt', signal, 'submitted prompt'],
+      args: [
+        'model prompt',
+        signal,
+        'submitted prompt',
+        { session_id: 'sender', cwd: '/workspace/a' },
+      ],
       required: ['test prompt'],
-      defaults: [undefined, undefined],
+      defaults: [undefined, undefined, undefined],
     },
     {
       method: 'fireInstructionsLoadedEvent',
@@ -1033,9 +1150,10 @@ describe('HookSystem', () => {
         PermissionMode.Yolo,
         signal,
         'call-pre',
+        vi.fn(),
       ],
       required: ['Bash', input, 'toolu-default', PermissionMode.Default],
-      defaults: [undefined, undefined],
+      defaults: [undefined, undefined, undefined],
     },
     {
       method: 'firePostToolUseEvent',
@@ -1115,9 +1233,9 @@ describe('HookSystem', () => {
       method: 'firePermissionRequestEvent',
       event: HookEventName.PermissionRequest,
       outputType: PermissionRequestHookOutput,
-      args: ['Bash', input, PermissionMode.Yolo, suggestions, signal],
+      args: ['Bash', input, PermissionMode.Yolo, suggestions, signal, vi.fn()],
       required: ['ReadFile', { file_path: '/test.txt' }, PermissionMode.Plan],
-      defaults: [undefined, undefined],
+      defaults: [undefined, undefined, undefined],
     },
     {
       method: 'firePermissionDeniedEvent',

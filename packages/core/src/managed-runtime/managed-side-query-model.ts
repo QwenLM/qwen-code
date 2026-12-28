@@ -12,11 +12,19 @@ import {
   type GenerateContentResponseUsageMetadata,
 } from '@google/genai';
 import {
+  context as otelContext,
+  SpanKind,
+  SpanStatusCode,
+  trace,
+} from '@opentelemetry/api';
+import {
   AuthType,
   type ContentGeneratorConfig,
 } from '../core/contentGenerator.js';
+import { isTelemetrySdkInitialized } from '../telemetry/sdk.js';
 import { ManagedSideQueryError } from './managed-side-query.js';
 import { normalizeOpenAiWireBaseUrl } from '../core/openaiContentGenerator/constants.js';
+import { normalizeGeminiBaseUrl } from '../core/llm-content-generator/index.js';
 
 export interface ManagedSideQueryResult {
   outcome: string;
@@ -98,6 +106,67 @@ export async function generateManagedSideQuery(
   signal: AbortSignal,
   onProgress?: (text: string) => void,
 ): Promise<ManagedSideQueryResult> {
+  if (!isTelemetrySdkInitialized()) {
+    return executeManagedSideQuery(model, request, signal, onProgress);
+  }
+  const tracer = trace.getTracer('qwen-code');
+  const span = tracer.startSpan(
+    'qwen-code.llm_request',
+    {
+      kind: SpanKind.CLIENT,
+      attributes: {
+        'gen_ai.operation.name': 'chat',
+        'gen_ai.request.model': request.model,
+        'qwen-code.side_query': true,
+      },
+    },
+    otelContext.active(),
+  );
+  return otelContext.with(
+    trace.setSpan(otelContext.active(), span),
+    async () => {
+      try {
+        const result = await executeManagedSideQuery(
+          model,
+          request,
+          signal,
+          onProgress,
+        );
+        span.setAttribute('managed_agent.outcome', result.outcome);
+        if (result.usage?.promptTokenCount !== undefined) {
+          span.setAttribute(
+            'gen_ai.usage.input_tokens',
+            result.usage.promptTokenCount,
+          );
+        }
+        if (result.usage?.candidatesTokenCount !== undefined) {
+          span.setAttribute(
+            'gen_ai.usage.output_tokens',
+            result.usage.candidatesTokenCount,
+          );
+        }
+        return result;
+      } catch (error) {
+        const errorType = error instanceof Error ? error.name : typeof error;
+        span.setAttribute('error.type', errorType);
+        if (error instanceof ManagedSideQueryError) {
+          span.setAttribute('managed_agent.error_code', error.code);
+        }
+        span.setStatus({ code: SpanStatusCode.ERROR });
+        throw error;
+      } finally {
+        span.end();
+      }
+    },
+  );
+}
+
+async function executeManagedSideQuery(
+  model: ContentGeneratorConfig,
+  request: GenerateContentParameters,
+  signal: AbortSignal,
+  onProgress?: (text: string) => void,
+): Promise<ManagedSideQueryResult> {
   if (
     !model.apiKey ||
     !model.baseUrl ||
@@ -119,7 +188,7 @@ export async function generateManagedSideQuery(
       apiKey: model.apiKey,
       vertexai: false,
       httpOptions: {
-        baseUrl: model.baseUrl,
+        baseUrl: normalizeGeminiBaseUrl(model.baseUrl),
         timeout,
         retryOptions: { attempts: 1 },
       },
@@ -219,6 +288,7 @@ export async function generateManagedSideQuery(
   });
   if (model.authType === AuthType.USE_OPENAI_RESPONSES) {
     const {
+      cleanOrphanedFunctionCalls,
       convertGeminiContentsToResponsesInput,
       convertResponsesEventToGemini,
       ResponsesStreamState,
@@ -226,12 +296,13 @@ export async function generateManagedSideQuery(
       '../core/openaiResponsesContentGenerator/responses-converter.js'
     );
     const converted = convertGeminiContentsToResponsesInput(request);
+    const input = cleanOrphanedFunctionCalls(converted.input);
     const stream = await client.responses.create(
       {
         model: model.model,
         instructions: converted.instructions,
         input:
-          converted.input as unknown as import('openai/resources/responses/responses.js').ResponseInput,
+          input as unknown as import('openai/resources/responses/responses.js').ResponseInput,
         max_output_tokens: maxTokens,
         temperature: sampling?.temperature,
         top_p: sampling?.top_p,

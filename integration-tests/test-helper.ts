@@ -153,6 +153,24 @@ export function fakeServerHostOptions(): FakeOpenAIServerOptions | undefined {
     : undefined;
 }
 
+export function fakeModelOptions(baseUrl: string) {
+  const noProxy = IS_CONTAINER_SANDBOX
+    ? CONTAINER_SANDBOX_NO_PROXY
+    : '127.0.0.1,localhost';
+  return {
+    model: 'fake-model',
+    authType: 'openai' as const,
+    env: {
+      NO_PROXY: noProxy,
+      no_proxy: noProxy,
+      OPENAI_API_KEY: 'fake-key',
+      OPENAI_BASE_URL: baseUrl,
+      OPENAI_MODEL: 'fake-model',
+      QWEN_MODEL: 'fake-model',
+    },
+  };
+}
+
 // Sets NO_PROXY so a containerized CLI reaches the host-side fake server, and
 // returns a restorer for the previous values. No-op outside a container sandbox.
 export function applyContainerSandboxNoProxy(): () => void {
@@ -1059,18 +1077,21 @@ export class TestRig {
 
 export async function runForcedToolCallScenario(options: {
   rig: TestRig;
-  toolCall: FakeOpenAIToolCall;
+  toolCall?: FakeOpenAIToolCall;
+  toolCalls?: FakeOpenAIToolCall[];
   prompt: string;
   finalResponse: string;
 }): Promise<Array<Record<string, unknown>>> {
-  const { rig, toolCall, prompt, finalResponse } = options;
+  const { rig, toolCall, toolCalls, prompt, finalResponse } = options;
+  const sequence = toolCalls ?? (toolCall ? [toolCall] : []);
   let streamingRequestIndex = 0;
   const fakeServer = await startFakeOpenAIServer(({ body }) => {
     if (body['stream'] !== true) {
       return { content: '{"selected_memories":[]}' };
     }
-    if (streamingRequestIndex++ === 0) {
-      return { toolCalls: [toolCall] };
+    const nextCall = sequence[streamingRequestIndex++];
+    if (nextCall) {
+      return { toolCalls: [nextCall] };
     }
     return { content: finalResponse };
   }, fakeServerHostOptions());
@@ -1112,19 +1133,18 @@ export async function runForcedToolCallScenario(options: {
 }
 
 /**
- * The debug-log line `runModelRound` writes on the shared agent loop. Its
- * presence proves a round ran on the shared loop; a surface's legacy loop
- * never calls `runModelRound`, so the line is absent there. The wording is
- * distinct from the TUI surfaces' own "model round on the shared agent loop"
- * marker so this count does not double-count the TUI parity's marker.
+ * The debug-log line `runModelRound` writes for each round on the shared
+ * agent loop. The wording is distinct from the TUI surfaces' own "model round
+ * on the shared agent loop" marker so this count does not double-count the
+ * TUI parity's marker.
  */
 export const SHARED_LOOP_ROUND_MARKER =
   /runModelRound on the shared agent loop/g;
 
 /**
  * Concatenates a runtime dir's debug logs, marker-agnostic. Skips `latest`,
- * which points at the session's own log. Shared by every arm-identity and
- * debug-marker probe so the scan exists once.
+ * which points at the session's own log. Shared by every debug-marker probe so
+ * the scan exists once.
  */
 export function readDebugLogs(runtimeDir: string): string {
   const debugDir = join(runtimeDir, 'debug');
@@ -1139,14 +1159,8 @@ export function readDebugLogs(runtimeDir: string): string {
 /**
  * Counts the shared-loop round markers in a runtime dir's debug logs. Run the
  * child with `QWEN_DEBUG_LOG_FILE=1` and `QWEN_RUNTIME_DIR` pointing at the
- * returned dir, then assert the count is > 0 for a shared arm and 0 for a
- * legacy arm — so an arm label is verified, not assumed.
- *
- * The count is process-wide: it sums the markers of every surface in the run
- * (a subagent on the shared loop counts too). It is a valid per-arm identity
- * only when the arms force every surface together (whole-value `1`/`0` env).
- * Under a per-surface force-off, a surface that stayed on the shared loop
- * would keep the count non-zero even though the forced-off surface ran legacy.
+ * returned dir. The count is process-wide: it sums the rounds of every surface
+ * in the run, a subagent's included.
  */
 export function sharedLoopRoundCount(runtimeDir: string): number {
   return readDebugLogs(runtimeDir).match(SHARED_LOOP_ROUND_MARKER)?.length ?? 0;

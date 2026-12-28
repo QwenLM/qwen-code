@@ -374,49 +374,6 @@ describe('BackgroundTaskRegistry', () => {
     expect(orphan.parentName).toBeUndefined();
   });
 
-  it('lists registered ancestors nearest first and stops at a gap', () => {
-    reg('root', { outputFile: '/tmp/root.jsonl' });
-    reg('mid', {
-      outputFile: '/tmp/mid.jsonl',
-      isBackgrounded: false,
-      parentAgentId: 'root',
-      depth: 1,
-    });
-    reg('leaf', {
-      outputFile: '/tmp/leaf.jsonl',
-      isBackgrounded: false,
-      parentAgentId: 'mid',
-      depth: 2,
-    });
-    reg('orphan', {
-      outputFile: '/tmp/orphan.jsonl',
-      parentAgentId: 'gone',
-      depth: 1,
-    });
-
-    expect(registry.getAncestorAgentIds('leaf')).toEqual(['mid', 'root']);
-    expect(registry.getAncestorAgentIds('root')).toEqual([]);
-    expect(registry.getAncestorAgentIds('orphan')).toEqual([]);
-    expect(registry.getAncestorAgentIds('unknown')).toEqual([]);
-    reg('cycle-a', {
-      outputFile: '/tmp/a.jsonl',
-      parentAgentId: 'cycle-b',
-      depth: 1,
-    });
-    reg('cycle-b', {
-      outputFile: '/tmp/b.jsonl',
-      parentAgentId: 'cycle-a',
-      depth: 2,
-    });
-    reg('self', {
-      outputFile: '/tmp/self.jsonl',
-      parentAgentId: 'self',
-      depth: 1,
-    });
-    expect(registry.getAncestorAgentIds('cycle-a')).toEqual(['cycle-b']);
-    expect(registry.getAncestorAgentIds('self')).toEqual([]);
-  });
-
   it('completes a background agent and sends notification', () => {
     const callback = completeTest1({}, 'The result text');
 
@@ -553,6 +510,22 @@ describe('BackgroundTaskRegistry', () => {
       expect(onRegister).toHaveBeenCalledTimes(2);
       expect(onStatusChange).toHaveBeenCalledTimes(3);
     });
+
+    it.each(['cron', 'user'])(
+      'attributes a resident restart to the calling chain %s',
+      (chain) => {
+        todoWorkChainContext.run('cron', () => reg('resident-1'));
+        registry.complete('resident-1', 'first result');
+        const notify = vi.fn();
+        registry.setNotificationCallback(notify);
+        todoWorkChainContext.run(chain, () =>
+          registry.restartCompletedAgent('resident-1', new AbortController()),
+        );
+        registry.complete('resident-1', 'second result');
+        expect(notify).toHaveBeenCalledOnce();
+        expect(notify.mock.calls[0]![2].todoWorkChainId).toBe(chain);
+      },
+    );
 
     it('leaves a completed entry unchanged when restart capacity is full', () => {
       capped(1);
@@ -1551,6 +1524,30 @@ describe('BackgroundTaskRegistry', () => {
     expect(registry.get('a')!.recentActivities ?? []).toHaveLength(0);
   });
 
+  it('clears only the settled timeout notice and drops pending notices at completion', () => {
+    add('a', 'agent a');
+    const normal = { name: 'Read', description: 'file', at: 1 };
+    const pending = {
+      name: 'Write',
+      description: 'Waiting for the timed-out tool to stop',
+      at: 2,
+      pendingToolCallId: 'call-1',
+    };
+    const other = { ...pending, pendingToolCallId: 'call-2' };
+    registry.appendActivity('a', normal);
+    registry.appendActivity('a', pending);
+    registry.appendActivity('a', other);
+
+    const activityCb = vi.fn();
+    registry.setActivityChangeCallback(activityCb);
+    registry.clearPendingToolActivity('a', 'call-1');
+    expect(registry.get('a')?.recentActivities).toEqual([normal, other]);
+    expect(activityCb).toHaveBeenCalledOnce();
+
+    registry.complete('a', 'done');
+    expect(registry.get('a')?.recentActivities).toEqual([normal]);
+  });
+
   it('appendActivity fires activityChange, not statusChange', () => {
     const statusCb = vi.fn();
     const activityCb = vi.fn();
@@ -2223,6 +2220,31 @@ describe('BackgroundTaskRegistry', () => {
       // A result for a call that never asked changes nothing.
       emitResult(emitter, 'c9');
       expect(onChange).toHaveBeenCalledTimes(3);
+    });
+
+    it('hands each waiting call to its listeners once', () => {
+      const onApproval = vi.fn();
+      const stop = registry.onInlineApproval(onApproval);
+      const { emitter } = track('fg-inline-host');
+      const first = makeWaitingEvent('fg', 'c1');
+      const second = makeWaitingEvent('fg', 'c2');
+
+      emitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, first);
+      emitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, first);
+      emitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, second);
+
+      const entry = registry.get('fg-inline-host');
+      expect(onApproval.mock.calls).toEqual([
+        [first, entry],
+        [second, entry],
+      ]);
+
+      stop();
+      emitter.emit(
+        AgentEventType.TOOL_WAITING_APPROVAL,
+        makeWaitingEvent('fg', 'c3'),
+      );
+      expect(onApproval).toHaveBeenCalledTimes(2);
     });
 
     it('drops an answered prompt before its result arrives', () => {

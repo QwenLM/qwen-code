@@ -18,7 +18,7 @@ import type {
   ToolCallResponseInfo,
 } from '@qwen-code/qwen-code-core';
 import type { PermissionSuggestion } from '../nonInteractive/types.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type { Part } from '@google/genai';
 import { StreamJsonOutputAdapter } from '../nonInteractive/io/index.js';
 import { reportChatRecordingFailureToAdapter } from '../nonInteractive/chat-recording-failure.js';

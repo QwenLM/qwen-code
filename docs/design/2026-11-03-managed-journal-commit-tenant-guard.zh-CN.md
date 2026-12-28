@@ -4,6 +4,8 @@
 
 下文关于普通 journal 提交和内联/发布结果的存储锁顺序已由 [2026-11-05 设计](2026-11-05-managed-publication-storage-sharing.zh-CN.md)取代。这些路径在现有离线维护约定下使用无锁物理状态检查；其他准入与生命周期锁仍按下文保留。
 
+自 #19315 起，commit 用一条 `SELECT ... FOR UPDATE` 锁定自己的 Session 行，取代原来的插入或更新、加锁读取，以及 `requirePlacement` 中的第二次加锁。这条读取同时返回 placement、存储标识与退役状态。只有该行不存在，或还没有 writer 登记过它时，才执行插入或更新；writer 在 acquire 时会登记。锁顺序不变：Session 行仍是普通 commit 锁定的第一行。
+
 ## 问题与现状
 
 `JournalCommit.commit` 是 Managed Session 写入最频繁的路径，Harness 的每一批 journal
@@ -39,9 +41,10 @@ commit 改为在**自己的 Session 行**上排队，不再使用租户行。之
 1. **先锁 Session 行。** 删除 `commit` 开头的 guard（只针对普通 commit，即
    `authority == null`）。第一条语句改为 `ToolPublicationRetentionStore.lockSessionRoot`：
    按主键 `(tenant_id, session_id)` 插入或更新，再执行 `FOR UPDATE`。commit 本来就会在
-   稍后经由 `lockCsiContinuation` 调用它。主键重复时只加记录锁，不加间隙锁。随后
-   `requirePlacement` 再次锁定同一行，没有额外代价。凭证检查和 `validateCommit` 都不访问
-   数据库，所以事务的第一次一致性读发生在 Session 锁之后。
+   稍后经由 `lockCsiContinuation` 调用它。主键重复时只加记录锁，不加间隙锁。自
+   #19315 起，第一条语句就是上文所述的那条 `SELECT ... FOR UPDATE`，`requirePlacement`
+   只检查它返回的 placement，不再查询。凭证检查和 `validateCommit` 都不访问数据库，所以
+   事务的第一次一致性读发生在 Session 锁之后。
 2. **不经 guard、在 Session 行之后的 fence 检查。** commit 用
    `requireSessionStorageOpen` 检查存储 fence：对别名行和目录行做锁定读，不经过 guard。
    理由与 Turn 准入相同：迁移 prepare 先锁这些行，再基于已提交数据检查是否空闲（#16223）。
@@ -80,7 +83,7 @@ commit 改为在**自己的 Session 行**上排队，不再使用租户行。之
 | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 生命周期 begin                                           | 它在写入 `CLOSE`/`ARCHIVE`/`DELETE` 操作（v2 claim）之前锁定 Session 行，而 commit 从第一条语句起就持有该行。begin 要么发生在 commit 的快照之前（commit 的 `requireNoLifecycleClaim` 能看到 claim），要么发生在 commit 结束之后（`requireIdleJournal` 锁定 head，快照落后时用锁定读重扫；#13800 R2-3）。                                                             |
 | 生命周期 settle 与校验（`WorkspaceLifecycleStore.lock`） | 先 guard，再对 Session 行 `FOR UPDATE`。理由同上。                                                                                                                                                                                                                                                                                                                   |
-| Harness takeover 与 quiesce                              | 它们锁定 Session 行（`HarnessPlacementStore.lock`），commit 的 `requirePlacement` 也锁定该行。                                                                                                                                                                                                                                                                       |
+| Harness takeover 与 quiesce                              | 它们锁定 Session 行（`HarnessPlacementStore.lock`），commit 也先锁定同一行，再检查 placement。                                                                                                                                                                                                                                                                       |
 | 迁移 prepare                                             | 别名行和目录行，加上基于已提交数据的空闲检查（#16223）。commit 在写入任何数据之前锁定这些行。空闲检查的活跃 writer 计数读的是 writer 租约，commit 不修改它。                                                                                                                                                                                                         |
 | Runtime retention 清扫                                   | 它只读取 commit 写入的行（hosted cleanup 引用、`cleanup_head_revision`、`child_run` 记录、`ma_output_capture`），只删除 commit 从不读取的行（`ma_runtime_binding`、`ma_runtime_session`、`ma_tool_execution`）。因此任何交错的结果，都等同于先执行清扫、再执行 commit，而 guard 本来就允许这个顺序。`hasCsiRuntimeMarker` 会读 binding，但清扫从不删除 CSI binding。 |
 | Session 退役                                             | 它在读取或删除 journal 行之前，先对 head 行 `FOR UPDATE`，而 commit 持有该行。                                                                                                                                                                                                                                                                                       |
@@ -89,8 +92,7 @@ commit 改为在**自己的 Session 行**上排队，不再使用租户行。之
 ## 放弃的方案
 
 - **先锁 head 行。** 生命周期 begin、settle 和 Harness placement 都先锁 `ma_session`
-  再锁 `ma_session_head`。先锁 head、后锁 Session 行（`requirePlacement`）的 commit
-  会与它们死锁。
+  再锁 `ma_session_head`。先锁 head、后锁 Session 行的 commit 会与它们死锁。
 - **只对部分记录类型保留 guard。** hosted cleanup 与资源写入很常见，会有太多 commit
   保留 guard。上面"只读、只删"的论证已经让这个条件变得不必要。
 

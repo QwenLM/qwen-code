@@ -55,11 +55,15 @@ export interface ModCommand {
   name: string;
   description: string;
   argumentHint?: string;
+  aliases?: string[];
+  isTerminalOnly?: true;
 }
 
 export interface ModCommandPresentation {
   isFullscreen: boolean;
   columns: number;
+  /** Present in terminals when the user requests no color through NO_COLOR. */
+  isColorless?: true;
 }
 
 export interface ModPlugin {
@@ -91,6 +95,8 @@ export interface ModSessionFacts {
   model: string;
   turns: number;
   usage: ModSessionUsage;
+  /** How the session is authenticated; Qwen Code names no account. */
+  identity: { kind: string; isVerified: false };
 }
 
 /** What a main-loop turn cost, in the API's spelling, and the last model. */
@@ -218,6 +224,64 @@ export interface ModTurnComplete {
   isAnswerTruncated?: true;
 }
 
+export type ModSettingsSource =
+  | 'user'
+  | 'project'
+  | 'local'
+  | 'flag'
+  | 'policy';
+
+/** One layer of a settings read: what one source holds, as it loaded. */
+export interface ModSettingsLayer {
+  source: ModSettingsSource;
+  settings: Record<string, unknown>;
+}
+
+/** A tool call of an assistant row, with its outcome once answered. */
+export interface ModToolUse {
+  tool_use_id: string;
+  tool: string;
+  input: Record<string, unknown>;
+  text?: string;
+  isError?: true;
+}
+
+/** One message of the transcript, as `$.session.messages()` answers it. */
+export interface ModSessionMessage {
+  role: 'user' | 'assistant';
+  text: string;
+  toolUses: ModToolUse[];
+  toolResults?: Array<{ tool_use_id: string; text: string; isError: boolean }>;
+  /** On a read that names `last` or `after`. */
+  uuid?: string;
+}
+
+/** Which rows a transcript read asks for: the newest `last`, or those after a row. */
+export interface ModMessagesRange {
+  last?: number;
+  after?: string;
+}
+
+/** What a Mod may read of the host's environment, settings and transcript. */
+export interface ModHostReads {
+  /** A variable's value, or undefined when it is unset or kept from Mods. */
+  env(name: string): string | undefined;
+  /** Each source's settings, lowest precedence first, and their merge. */
+  settings(): {
+    layers: ModSettingsLayer[];
+    merged: Record<string, unknown>;
+  };
+  /** The main conversation's rows, oldest first, or why they cannot be read. */
+  messages(
+    range: ModMessagesRange,
+  ): Promise<ModSessionMessage[] | { deny: string }>;
+}
+
+export type ModHostRead =
+  | { method: 'env.get'; name: string }
+  | { method: 'settings.read'; source?: ModSettingsSource }
+  | ({ method: 'session.messages' } & ModMessagesRange);
+
 /** A `$.store` call the host answers for the plugin that made it. */
 export type ModStoreOperation =
   | { method: 'store.get' | 'store.delete'; plugin: string; key: string }
@@ -243,6 +307,8 @@ export type ModRequest =
       models?: boolean;
       /** Whether the host keeps each plugin's `$.store`. */
       stores?: boolean;
+      /** Whether the host answers `$.env.get` and `$.settings.read`. */
+      reads?: boolean;
     }
   | {
       type: 'command';
@@ -273,7 +339,8 @@ export type ModRequest =
       result?: ModModelCompleteResult;
       error?: string;
     }
-  | { type: 'store-result'; id: number; value?: unknown; error?: string };
+  | { type: 'store-result'; id: number; value?: unknown; error?: string }
+  | { type: 'read-result'; id: number; value?: unknown; error?: string };
 
 export type ModReply =
   | { type: 'result'; json: string }
@@ -302,6 +369,7 @@ export type ModReply =
       operation: ModStoreOperation;
       deadline: number;
     }
+  | { type: 'read'; id: number; read: ModHostRead }
   | { type: 'invalidate'; plugin: string; event: string }
   | ({ type: 'log'; plugin: string } & ModLog);
 
@@ -309,5 +377,6 @@ export type ModWorkerRequest = ModRequest & {
   root: number;
   phase: number;
   facts?: ModSessionFacts;
+  debugLogEnabled?: boolean;
 };
 export type ModWorkerReply = ModReply & { root: number; phase: number };

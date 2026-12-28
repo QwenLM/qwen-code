@@ -4,15 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  AuthType,
-  buildRuntimeSnapshotId,
-  createDebugLogger,
-  stripRuntimeSnapshotPrefix,
-  type Config,
-  type SessionModelRecordPayload,
-  type SessionRestoreProjection,
+import type {
+  Config,
+  SessionModelRecordPayload,
+  SessionRestoreProjection,
 } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import {
+  buildRuntimeSnapshotId,
+  stripRuntimeSnapshotPrefix,
+} from '@qwen-code/qwen-code-core/utils/runtimeModelPrefix.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { selectSubscriptionModel } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { RequestError } from '@agentclientprotocol/sdk';
 import { pickAuthMethodsForAuthRequired } from './authMethods.js';
@@ -53,6 +55,7 @@ export async function recordDaemonSessionModel(
 
 export async function recordDaemonSessionModelFromConfig(
   config: Config,
+  reasoningEffort?: SessionModelRecordPayload['reasoningEffort'],
 ): Promise<void> {
   const modelId = config.getModel()?.trim();
   const authType = config.getAuthType();
@@ -70,6 +73,7 @@ export async function recordDaemonSessionModelFromConfig(
       ? { baseUrl: registryBaseUrl }
       : {}),
     ...(snapshot ? { isRuntime: true } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
   });
 }
 
@@ -200,11 +204,64 @@ export async function applyRestoredSessionModel(
   }
 }
 
+export function getSessionModelRouteIdentity(config: Config): string {
+  return (
+    config.getModelPreferenceKey?.({ includeInactive: true }) ??
+    [
+      config.getAuthType?.(),
+      config.getModel(),
+      config.getCurrentModelRegistryBaseUrl?.() ?? '',
+    ].join('|')
+  );
+}
+
+export function restoredSessionModelMatches(
+  config: Config,
+  recorded: SessionModelRecordPayload | undefined,
+): boolean {
+  if (!recorded) return false;
+  const authType = recorded.authType?.trim();
+  const targetModel = stripRuntimeSnapshotPrefix(
+    recorded.modelId?.trim() ?? '',
+  );
+  if (!authType || !isAuthType(authType) || !targetModel) return false;
+  const currentModel = stripRuntimeSnapshotPrefix(config.getModel() ?? '');
+  if (currentModel !== targetModel || liveAuthType(config) !== authType) {
+    return false;
+  }
+  const targetBaseUrl = recorded.isRuntime
+    ? undefined
+    : registryHonoredBaseUrl(config, authType, targetModel, recorded.baseUrl);
+  if (
+    !recorded.isRuntime &&
+    typeof recorded.baseUrl === 'string' &&
+    recorded.baseUrl.length > 0 &&
+    targetBaseUrl !== recorded.baseUrl
+  ) {
+    return false;
+  }
+  const baseUrlMatches = recordedRouteMatches(
+    {
+      ...recorded,
+      ...(targetBaseUrl ? { baseUrl: targetBaseUrl } : { baseUrl: undefined }),
+    },
+    config.getCurrentModelRegistryBaseUrl?.(),
+  );
+  const runtimeMatches = hasMatchingRuntimeSnapshot(
+    config,
+    authType,
+    targetModel,
+  );
+  return baseUrlMatches && (recorded.isRuntime || !runtimeMatches);
+}
+
 export async function restoreSessionModelThenAuthenticate(
   config: Config,
   projection: SessionRestoreProjection | undefined,
   authenticate: () => Promise<void>,
   subscriptionFallbackModel?: string,
+  enforcedType?: AuthType | string,
+  terminal = false,
 ): Promise<void> {
   const originalAuth = liveAuthType(config);
   const originalModel = config.getModel();
@@ -244,7 +301,17 @@ export async function restoreSessionModelThenAuthenticate(
       subscriptionFallbackModel
     ) {
       try {
-        const { models } = await config.refreshSubscriptionModels();
+        const models = config
+          .getAvailableModelsForAuthType(AuthType.QWEN_SUBSCRIPTION)
+          .filter(
+            (model) =>
+              model.subscriptionChatModel !== false &&
+              !model.imageOnly &&
+              !model.voiceOnly &&
+              !model.fastOnly &&
+              !model.visionOnly,
+          )
+          .map((model) => model.id);
         rollbackModelId = selectSubscriptionModel(
           models,
           models.includes(originalModel)
@@ -253,7 +320,13 @@ export async function restoreSessionModelThenAuthenticate(
         );
       } catch (cause) {
         const authError = RequestError.authRequired(
-          { authMethods: pickAuthMethodsForAuthRequired(originalAuth) },
+          {
+            authMethods: pickAuthMethodsForAuthRequired(
+              originalAuth,
+              enforcedType,
+              terminal,
+            ),
+          },
           'Authentication failed: ' + (cause as Error).message,
         );
         authError.cause = cause;

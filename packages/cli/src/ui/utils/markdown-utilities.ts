@@ -145,6 +145,28 @@ export const getEnclosingFenceInfo = (
   return fence ? parseCodeFenceInfo(fence.infoString) : null;
 };
 
+/** Code and fence info as Ink reads them, including fences indented past three spaces. */
+export function getFencedCodeBlocks(markdown: string) {
+  const content = markdown.replaceAll('\r\n', '\n');
+  const blocks: Array<{ info: string; value: string }> = [];
+  const collect = (start: number, end: number) => {
+    const newline = content.indexOf('\n', start);
+    const opening = content.slice(
+      start,
+      newline === -1 ? content.length : newline,
+    );
+    blocks.push({
+      info: CODE_FENCE_RE.exec(opening)?.[2]?.trim() ?? '',
+      value: newline === -1 ? '' : content.slice(newline + 1, end),
+    });
+  };
+  const open = getEnclosingFence(content, content.length, (start, end) =>
+    collect(start, content.lastIndexOf('\n', end)),
+  );
+  if (open) collect(open.startIndex, content.length);
+  return blocks;
+}
+
 export const findLastSafeSplitPoint = (
   content: string,
   idealMaxLength?: number,
@@ -164,9 +186,12 @@ export const findLastSafeSplitPoint = (
   });
   if (enclosingFence) {
     // The end of the content is contained in a code block. Split right before.
-    return hasLengthCap && enclosingFence.startIndex === 0
-      ? searchEnd
-      : enclosingFence.startIndex;
+    // A block that already starts at 0 has no earlier boundary: with a cap the
+    // cap is still progress, and without one the whole content must be kept.
+    if (enclosingFence.startIndex === 0) {
+      return hasLengthCap ? searchEnd : content.length;
+    }
+    return enclosingFence.startIndex;
   }
 
   // Candidates move backwards, so each closed block is visited at most once

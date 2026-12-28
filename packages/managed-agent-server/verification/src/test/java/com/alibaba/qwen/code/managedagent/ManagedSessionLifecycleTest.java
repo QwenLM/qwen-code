@@ -215,6 +215,7 @@ class ManagedSessionLifecycleTest {
     void waitsUntilNoHarnessHoldsTheJournalWriter() throws Exception {
         String tenant = tenant();
         String sessionId = attachedSession(tenant);
+        unassignHarnessPlacement(tenant, sessionId);
         // Another server's Harness holds the Session's journal writer, and
         // this server's Harness answers as one that does not hold the
         // Session.
@@ -251,6 +252,7 @@ class ManagedSessionLifecycleTest {
     void completesOnceAnAbandonedWriterLeaseExpires() throws Exception {
         String tenant = tenant();
         String sessionId = attachedSession(tenant);
+        unassignHarnessPlacement(tenant, sessionId);
         // The Harness that held the Session stopped without sealing its
         // journal writer, and its replacement does not hold the Session.
         sessionStore.acquireWriter(tenant, sessionId,
@@ -840,11 +842,11 @@ class ManagedSessionLifecycleTest {
     }
 
     private String tenant() {
-        return "tenant-lifecycle-" + UUID.randomUUID();
+        return UUID.randomUUID().toString();
     }
 
     private String emptySession(String tenant) throws Exception {
-        return objectMapper.readTree(mvc.perform(post("/v1/agents/sessions")
+        String id = objectMapper.readTree(mvc.perform(post("/v1/agents/sessions").principal(actor(tenant, "actor-a"))
                         .header(TENANT, tenant)
                         .header("Idempotency-Key", UUID.randomUUID().toString())
                         .contentType(MediaType.APPLICATION_JSON)
@@ -852,12 +854,15 @@ class ManagedSessionLifecycleTest {
                 .andExpect(status().isAccepted())
                 .andReturn().getResponse().getContentAsString())
                 .get("id").asText();
+        legacyState(tenant, id);
+        return id;
     }
 
     // A Session whose completed Turn attached it to the Harness.
     private String attachedSession(String tenant) throws Exception {
         String sessionId = objectMapper.readTree(mvc.perform(post(
                         "/v1/agents/sessions").header(TENANT, tenant)
+                        .principal(actor(tenant, "actor-a"))
                         .header("Idempotency-Key", UUID.randomUUID().toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -872,6 +877,7 @@ class ManagedSessionLifecycleTest {
                         .containsKey(sessionId)
                         && store.requireSession(tenant, sessionId)
                                 .harnessBootId() != null);
+        legacyState(tenant, sessionId);
         return sessionId;
     }
 
@@ -1009,5 +1015,17 @@ class ManagedSessionLifecycleTest {
         void failDrains(int count) {
             drainFailures.set(count);
         }
+    }
+
+    private void legacyState(String tenant, String sessionId) {
+        jdbc.update("UPDATE ma_session SET owner_only = 0 WHERE tenant_id = ? AND session_id = ?"
+                + " AND memory_store_id IS NULL", tenant, sessionId);
+    }
+
+    private void unassignHarnessPlacement(String tenant, String sessionId) {
+        jdbc.update("UPDATE ma_session SET harness_instance_id = NULL, harness_owner_boot_id = NULL,"
+                + " harness_placement_epoch = 0, harness_placement_state = 'UNASSIGNED',"
+                + " is_harness_pull_held = 0 WHERE tenant_id = ? AND session_id = ?",
+                tenant, sessionId);
     }
 }

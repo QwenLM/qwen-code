@@ -5,10 +5,11 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { hash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { Content, FunctionDeclaration } from '@google/genai';
+import type { Content, FunctionDeclaration, Part } from '@google/genai';
 import type { Config } from '../config/config.js';
 import {
   BackgroundTaskRegistry,
@@ -16,7 +17,6 @@ import {
   type AgentCompletionStats,
   type AgentTaskRegistration,
 } from './background-tasks.js';
-import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
 import { BackgroundAgentResumeService } from './background-agent-resume.js';
 import {
   getAgentJsonlPath,
@@ -30,7 +30,7 @@ import { ToolNames } from '../tools/tool-names.js';
 import { AgentTerminateMode } from './runtime/agent-types.js';
 import { StopHookOutput } from '../hooks/types.js';
 import { SubagentError, SubagentErrorCode } from '../subagents/types.js';
-import { AgentEventEmitter } from './runtime/agent-events.js';
+import { AgentEventEmitter, AgentEventType } from './runtime/agent-events.js';
 import {
   getCurrentAgentDepth,
   runWithAgentConfiguredToolAllowlist,
@@ -51,8 +51,11 @@ import {
   fnCall,
   fnResponse,
   modelText,
+  streamOf,
   userText,
 } from '../test-utils/model-fixtures.js';
+import type { LlmChat } from '../core/llm-chat.js';
+import { todoWorkChainContext } from '../utils/promptIdContext.js';
 
 type ExecuteContext = { get: (key: string) => unknown };
 
@@ -308,6 +311,8 @@ describe('BackgroundAgentResumeService', () => {
       getMaxToolCalls: () => -1,
       isTrustedFolder: () => true,
       isInteractive: () => false,
+      // A client that can answer, so not a one-shot run.
+      getExperimentalZedIntegration: () => true,
       getSessionId: () => 'session-1',
       getProjectRoot: () => tempDir,
       getCliVersion: () => 'test-version',
@@ -337,6 +342,15 @@ describe('BackgroundAgentResumeService', () => {
       getToolRegistry: () => stubToolRegistry,
       createToolRegistry: vi.fn().mockResolvedValue(overrideToolRegistry),
       getPermissionManager: () => permissionManager,
+      getMaxToolCallsPerTurn: () => Number.POSITIVE_INFINITY,
+      getToolOutputBatchBudget: () => Number.POSITIVE_INFINITY,
+      getToolResultBytesWritten: () => 0,
+      getDebugLogger: () => ({
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+      }),
     } as unknown as Config;
 
     return {
@@ -537,12 +551,9 @@ describe('BackgroundAgentResumeService', () => {
     });
 
   // Spies AgentHeadless.create so the real subagent's execute records its
-  // context and the error processFunctionCalls reports for `deniedTool`.
-  function spyForkCreate(
-    deniedTool: string,
-    promptId: string,
-    toolsList: FunctionDeclaration[],
-  ) {
+  // context and the error its tool step reports for `deniedTool`, in a round
+  // whose model calls it.
+  function spyForkCreate(deniedTool: string, toolsList: FunctionDeclaration[]) {
     const captured: { context?: unknown; deniedError?: unknown } = {};
     const originalCreate = AgentHeadless.create;
     const createSpy = vi
@@ -551,19 +562,46 @@ describe('BackgroundAgentResumeService', () => {
         const subagent = await originalCreate(...args);
         vi.spyOn(subagent, 'execute').mockImplementation(async (context) => {
           captured.context = context;
-          const denial = await subagent
-            .getCore()
-            .processFunctionCalls(
-              [{ id: 'call-denied', name: deniedTool, args: {} }],
-              new AbortController(),
-              promptId,
-              1,
-              toolsList,
-            );
-          captured.deniedError =
-            denial.messages[0]?.parts?.[0]?.functionResponse?.response?.[
-              'error'
-            ];
+          // One round whose model calls `deniedTool`, then answers.
+          const core = subagent.getCore();
+          core
+            .getEventEmitter()
+            .on(AgentEventType.TOOL_RESPONSES_FINALIZED, ({ responses }) => {
+              captured.deniedError ??= (
+                responses[0]?.responseParts as Part[] | undefined
+              )?.[0]?.functionResponse?.response?.['error'];
+            });
+          let sent = 0;
+          const call = { id: 'call-denied', name: deniedTool, args: {} };
+          const chat = {
+            sendMessageStream: async () =>
+              streamOf({
+                type: 'chunk',
+                value:
+                  sent++ === 0
+                    ? {
+                        functionCalls: [call],
+                        candidates: [
+                          { content: { parts: [{ functionCall: call }] } },
+                        ],
+                      }
+                    : {
+                        candidates: [
+                          {
+                            content: { parts: [{ text: 'Done.' }] },
+                            finishReason: 'STOP',
+                          },
+                        ],
+                      },
+              }),
+            getHistoryToolCallFingerprints: () => [],
+          } as unknown as LlmChat;
+          await core.runReasoningLoop(
+            chat,
+            [{ role: 'user', parts: [{ text: 'Go.' }] }],
+            toolsList,
+            new AbortController(),
+          );
         });
         vi.spyOn(subagent, 'getTerminateMode').mockReturnValue(
           AgentTerminateMode.GOAL,
@@ -1137,6 +1175,33 @@ describe('BackgroundAgentResumeService', () => {
     expect(subagentManager.loadSubagent).toHaveBeenCalledWith('researcher');
   });
 
+  it('restores only intact scheduler reminders on the resumed branch', async () => {
+    const id = 'reader';
+    const { outputFile } = seedPaused('session', id, 'read');
+    const envelope = '<system-reminder>\nrule\n</system-reminder>';
+    const digest = hash('sha256', envelope);
+    const tool = (id: string, parent: string, output: string, key?: string) =>
+      rec(id, parent, 'session', T0, 'tool_result', {
+        message: content('user', fnResponse('read_file', { output }, id)),
+        toolCallResult: { callId: id, ruleReminderDigest: key },
+      });
+    writeJsonl(
+      outputFile,
+      userRec('session', 'read'),
+      tool('other-branch', 'u1', envelope, digest),
+      tool('file-content', 'u1', envelope),
+      tool('truncated', 'file-content', envelope.slice(0, -1), digest),
+      tool('kept', 'truncated', 'file\n\n' + envelope + '\n\nhook', digest),
+    );
+    const { service, subagentManager } = createService({
+      subagent: stubSubagent(),
+    });
+    await service.resumeBackgroundAgent(id, 'continue');
+    expect(
+      subagentManager.createAgentHeadless.mock.calls[0][2].ruleReminders,
+    ).toEqual([envelope]);
+  });
+
   it('stamps the resumed prompt-avoidance policy where nested launches inherit it', async () => {
     // The policy must sit on the config the rebuilt tool registry binds to
     // (the createToolRegistry receiver), not on a wrapper above it, so a
@@ -1257,7 +1322,7 @@ describe('BackgroundAgentResumeService', () => {
       throw new Error('Expected resume execute context');
     }
     expect(contextArg.get('hook_context')).toBe('resume-context');
-    expect(contextArg.get('task_prompt')).toBe('continue');
+    expect(contextArg.get('task_prompt')).toBe('continue\n\nresume-context');
     expect(resumedInvocation).toBeUndefined();
     await waitForStatus(agentId, 'completed');
   });
@@ -1276,6 +1341,31 @@ describe('BackgroundAgentResumeService', () => {
     expect(subagent.execute).toHaveBeenCalledTimes(1);
     const contextArg = subagent.execute.mock.calls[0]![0];
     expect(contextArg.get('hook_context')).toBe('');
+  });
+
+  it('keeps SubagentStart context out of the resumed task when the system prompt places it', async () => {
+    const agentId = 'agent-placeholder';
+    seedPaused('session-placeholder', agentId, 'Resume with a placeholder', {
+      resolvedApprovalMode: 'auto-edit',
+    });
+    const subagent = stubSubagent();
+    const { service, subagentManager, hookSystem } = createService({
+      subagent,
+    });
+    subagentManager.loadSubagent.mockResolvedValue({
+      name: 'researcher',
+      systemPrompt: 'Research. Hook context: ${hook_context}',
+    } as never);
+    hookSystem.fireSubagentStartEvent.mockResolvedValue({
+      getAdditionalContext: () => 'resume-context',
+    });
+
+    await service.resumeBackgroundAgent(agentId, 'continue');
+
+    const contextArg = subagent.execute.mock.calls[0]![0];
+    expect(contextArg.get('hook_context')).toBe('resume-context');
+    expect(contextArg.get('task_prompt')).toBe('continue');
+    await waitForStatus(agentId, 'completed');
   });
 
   // #12424: the resumed agent is shown the skill listing exactly when
@@ -1561,6 +1651,72 @@ describe('BackgroundAgentResumeService', () => {
     });
   });
 
+  it('lets a resumed subagent stop when SubagentStop returns continue: false without a block', async () => {
+    const agentId = 'agent-stop-hook-continue-false';
+    seedPaused('session-stop-hook-continue-false', agentId, 'Resume stop');
+    const subagent = stubSubagent({ getFinalText: () => 'final output' });
+    const { service, hookSystem } = createService({ subagent });
+    hookSystem.fireSubagentStopEvent.mockResolvedValue(
+      new StopHookOutput({ continue: false, stopReason: 'Done here' }),
+    );
+
+    const resumed = await service.resumeBackgroundAgent(agentId, 'continue');
+
+    expect(resumed).toBeDefined();
+    await waitForStatus(agentId, 'completed');
+    expect(hookSystem.fireSubagentStopEvent).toHaveBeenCalledTimes(1);
+    expect(subagent.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('continues a resumed subagent with a SubagentStop additionalContext', async () => {
+    const agentId = 'agent-stop-hook-context';
+    seedPaused('session-stop-hook-context', agentId, 'Resume context');
+    const subagent = stubSubagent({ getFinalText: () => 'final output' });
+    const { service, hookSystem } = createService({ subagent });
+    hookSystem.fireSubagentStopEvent
+      .mockResolvedValueOnce(
+        new StopHookOutput({
+          hookSpecificOutput: {
+            hookEventName: 'SubagentStop',
+            additionalContext: 'Also list the test files.',
+          },
+        }),
+      )
+      .mockResolvedValue(undefined);
+
+    const resumed = await service.resumeBackgroundAgent(agentId, 'continue');
+
+    expect(resumed).toBeDefined();
+    await waitForStatus(agentId, 'completed');
+    expect(hookSystem.fireSubagentStopEvent).toHaveBeenCalledTimes(2);
+    expect(subagent.execute).toHaveBeenCalledTimes(2);
+    expect(subagent.execute.mock.calls[1]?.[0]?.get('task_prompt')).toBe(
+      'Also list the test files.',
+    );
+  });
+
+  it('does not restart a resumed subagent stopped by a tool hook', async () => {
+    const agentId = 'agent-tool-hook-stop';
+    seedPaused('session-tool-hook-stop', agentId, 'Resume work');
+    const reason = 'A hook stopped the agent: budget spent';
+    const subagent = stubSubagent({
+      getTerminateMode: () => AgentTerminateMode.HOOK_STOPPED,
+      getFinalText: () => reason,
+    });
+    const { service, hookSystem } = createService({ subagent });
+    hookSystem.fireSubagentStopEvent.mockResolvedValueOnce(
+      new StopHookOutput({ decision: 'block', reason: 'Keep going' }),
+    );
+
+    const resumed = await service.resumeBackgroundAgent(agentId, 'continue');
+
+    expect(resumed).toBeDefined();
+    await waitForStatus(agentId, 'failed');
+    expect(hookSystem.fireSubagentStopEvent).toHaveBeenCalledTimes(1);
+    expect(subagent.execute).toHaveBeenCalledTimes(1);
+    expect(registry.get(agentId)?.error).toBe(reason);
+  });
+
   it('appends a warning when resumed SubagentStop hooks reach the blocking cap', async () => {
     const agentId = 'agent-stop-hook-cap';
     seedPaused('session-stop-hook-cap', agentId, 'Resume cap path');
@@ -1569,11 +1725,9 @@ describe('BackgroundAgentResumeService', () => {
       stopHookBlockingCap: 2,
       subagent,
     });
-    hookSystem.fireSubagentStopEvent.mockResolvedValue({
-      isBlockingDecision: vi.fn().mockReturnValue(true),
-      shouldStopExecution: vi.fn().mockReturnValue(false),
-      getEffectiveReason: vi.fn().mockReturnValue('Keep going'),
-    });
+    hookSystem.fireSubagentStopEvent.mockResolvedValue(
+      new StopHookOutput({ decision: 'block', reason: 'Keep going' }),
+    );
 
     const resumed = await service.resumeBackgroundAgent(agentId, 'continue');
 
@@ -1609,6 +1763,25 @@ describe('BackgroundAgentResumeService', () => {
     const [, overriddenConfig] =
       subagentManager.createAgentHeadless.mock.calls[0]!;
     expect(overriddenConfig.getApprovalMode()).toBe('default');
+  }, 20000);
+
+  it('gives a resumed agent the mode of a one-shot run', async () => {
+    const agentId = 'agent-one-shot';
+    seedPaused('session-one-shot', agentId, 'Resume in a one-shot run', {
+      resolvedApprovalMode: 'yolo',
+    });
+    const { service, subagentManager, config } = createService({
+      subagent: stubSubagent(),
+    });
+    Object.assign(config, {
+      getExperimentalZedIntegration: () => false,
+      getApprovalMode: () => 'default',
+    });
+
+    await service.resumeBackgroundAgent(agentId, 'continue');
+
+    const [, childConfig] = subagentManager.createAgentHeadless.mock.calls[0]!;
+    expect(childConfig.getApprovalMode()).toBe('default');
   }, 20000);
 
   it('restores persisted launch flags while resuming an agent', async () => {
@@ -1779,88 +1952,6 @@ describe('BackgroundAgentResumeService', () => {
       { resetStats: false },
     );
     expect(provider?.()).toEqual([]);
-  });
-
-  it('falls back to the session when a shell finishes during a failed resume stop hook', async () => {
-    const agentId = 'resume-owner';
-    seedPaused('resume-test', agentId, 'resume owner');
-    const subagent = stubSubagent({
-      getTerminateMode: () => AgentTerminateMode.MAX_TURNS,
-    });
-    const { service, config, hookSystem } = createService({ subagent });
-    const shells = new BackgroundShellRegistry();
-    vi.spyOn(config, 'getBackgroundShellRegistry').mockReturnValue(shells);
-    const session = vi.fn();
-    shells.setNotificationCallback(session);
-    shells.register({
-      shellId: 'late',
-      ownerAgentId: agentId,
-      command: 'echo ok',
-      cwd: tempDir,
-      outputPath: path.join(tempDir, 'late.output'),
-      status: 'running',
-      startTime: 1000,
-      abortController: new AbortController(),
-    });
-    hookSystem.fireSubagentStopEvent.mockImplementation(async () => {
-      shells.complete('late', 0, 2000);
-    });
-    await service.resumeBackgroundAgent(agentId, 'continue');
-    await waitForStatus(agentId, 'failed');
-    expect(session).toHaveBeenCalledOnce();
-    expect(registry.get(agentId)?.pendingMessages).toEqual([]);
-  });
-
-  it('rechecks the shell route when a stop hook continuation exhausts its budget', async () => {
-    const id = 'continued-owner';
-    seedPaused('continued-test', id, 'resume owner');
-    let mode = AgentTerminateMode.GOAL;
-    const subagent = stubSubagent({ getTerminateMode: () => mode });
-    const { service, hookSystem, backgroundShellRegistry } = createService({
-      subagent,
-    });
-    let accepted: boolean | undefined;
-    hookSystem.fireSubagentStopEvent
-      .mockImplementationOnce(async () => {
-        mode = AgentTerminateMode.MAX_TURNS;
-        return new StopHookOutput({
-          decision: 'block',
-          reason: 'one more turn',
-        });
-      })
-      .mockImplementationOnce(async () => {
-        accepted =
-          backgroundShellRegistry.setAgentNotificationCallback.mock.calls[0][1](
-            'late',
-            'late',
-          );
-      });
-    await service.resumeBackgroundAgent(id, 'continue');
-    await waitForStatus(id, 'failed');
-    expect(subagent.execute).toHaveBeenCalledTimes(2);
-    expect(accepted).toBe(false);
-  });
-
-  it('drains a shell accepted by a successful resumed turn before completion', async () => {
-    const id = 'goal-owner';
-    seedPaused('goal-test', id, 'resume owner');
-    const executeExternalInputs = vi.fn().mockResolvedValue(undefined);
-    const { service, hookSystem, backgroundShellRegistry } = createService({
-      subagent: stubSubagent({ executeExternalInputs }),
-    });
-    hookSystem.fireSubagentStopEvent.mockImplementationOnce(async () => {
-      backgroundShellRegistry.setAgentNotificationCallback.mock.calls[0][1](
-        'display',
-        'result',
-      );
-    });
-    await service.resumeBackgroundAgent(id, 'continue');
-    await waitForStatus(id, 'completed');
-    expect(executeExternalInputs).toHaveBeenCalledExactlyOnceWith(
-      [{ kind: 'notification', text: 'result' }],
-      expect.any(AbortSignal),
-      { resetStats: false },
-    );
   });
 
   it('routes owned monitor notifications into a resumed agent queue', async () => {
@@ -2065,16 +2156,12 @@ describe('BackgroundAgentResumeService', () => {
           reply: 'Working silently',
         },
       );
-      const { createSpy, captured } = spyForkCreate(
-        deniedTool,
-        'resume-policy-test',
-        [
-          { name: 'Read' },
-          ...(includeDisplayImage ? [{ name: ToolNames.DISPLAY_IMAGE }] : []),
-          { name: 'Edit' },
-          { name: ToolNames.ASK_USER_QUESTION },
-        ],
-      );
+      const { createSpy, captured } = spyForkCreate(deniedTool, [
+        { name: 'Read' },
+        ...(includeDisplayImage ? [{ name: ToolNames.DISPLAY_IMAGE }] : []),
+        { name: 'Edit' },
+        { name: ToolNames.ASK_USER_QUESTION },
+      ]);
       const currentSystemInstruction: Content = {
         role: 'system',
         parts: [{ text: 'current parent system instruction' }],
@@ -2172,6 +2259,8 @@ describe('BackgroundAgentResumeService', () => {
         'Earlier capability listings in the conversation history are obsolete',
       );
       expect(contextArg.get('task_prompt')).toContain('continue');
+      // The resumed run is in the background; wait for its tool step.
+      await vi.waitFor(() => expect(captured.deniedError).toBeDefined());
       expect(captured.deniedError).toContain('execution allowlist');
       expect(captured.deniedError).not.toContain('not found');
       expect(stubToolRegistry.getTool).not.toHaveBeenCalled();
@@ -2211,11 +2300,10 @@ describe('BackgroundAgentResumeService', () => {
       },
     );
     const deniedBuild = vi.fn();
-    const { createSpy, captured } = spyForkCreate(
-      'mcp__slack__post_message',
-      'resume-blocklist-test',
-      [{ name: 'Read' }, { name: 'mcp__slack__post_message' }],
-    );
+    const { createSpy, captured } = spyForkCreate('mcp__slack__post_message', [
+      { name: 'Read' },
+      { name: 'mcp__slack__post_message' },
+    ]);
     const { service, stubToolRegistry } = createService({
       currentForkRuntime: {
         systemInstruction: 'current parent system instruction',
@@ -2244,6 +2332,7 @@ describe('BackgroundAgentResumeService', () => {
     const toolConfig = createSpy.mock.calls[0]?.[5];
     expect(toolConfig?.executionAllowedTools).toEqual(['mcp__*']);
     expect(toolConfig?.disallowedTools).toEqual(['mcp__slack']);
+    await vi.waitFor(() => expect(captured.deniedError).toBeDefined());
     expect(captured.deniedError).toContain('execution allowlist');
     expect(captured.deniedError).not.toContain('not found');
     expect(deniedBuild).not.toHaveBeenCalled();
@@ -2572,7 +2661,7 @@ describe('BackgroundAgentResumeService', () => {
     );
   });
 
-  it('reconstructs a completed agent once, then reuses and disposes its resident runtime', async () => {
+  it('reuses a revived agent after hooks are enabled and disposes it on reset', async () => {
     const agentId = 'agent-revive';
     const { metaPath } = seedCompleted('session-revive', agentId, {
       meta: { resumeCount: 0 },
@@ -2584,7 +2673,10 @@ describe('BackgroundAgentResumeService', () => {
     fs.utimesSync(sessionDir, oldSessionMtime, oldSessionMtime);
     const subagent = stubSubagent({ getFinalText: () => 'iterated' });
     const { execute } = subagent;
-    const { service, subagentManager, dispose } = createService({ subagent });
+    const { service, subagentManager, dispose, config, hookSystem } =
+      createService({ subagent });
+    const getHookSystem = vi.spyOn(config, 'getHookSystem');
+    getHookSystem.mockReturnValue(undefined);
 
     const revived = await service.reviveCompletedBackgroundAgent(
       agentId,
@@ -2604,9 +2696,11 @@ describe('BackgroundAgentResumeService', () => {
       oldSessionMtime.getTime(),
     );
 
-    expect(registry.continueResidentAgent(agentId, 'tighten the summary')).toBe(
-      'continued',
-    );
+    getHookSystem.mockRestore();
+    hookSystem.fireSubagentStartEvent.mockResolvedValue({
+      getAdditionalContext: () => 'hook context',
+    });
+    expect(registry.continueResidentAgent(agentId, 'edit')).toBe('continued');
     expect(registry.get(agentId)?.status).toBe('running');
     await vi.waitFor(() => {
       expect(execute).toHaveBeenCalledTimes(2);
@@ -2614,7 +2708,7 @@ describe('BackgroundAgentResumeService', () => {
     });
     expect(subagentManager.createAgentHeadless).toHaveBeenCalledTimes(1);
     const hotContextArg = execute.mock.calls[1]?.[0];
-    expect(hotContextArg?.get('task_prompt')).toBe('tighten the summary');
+    expect(hotContextArg?.get('task_prompt')).toBe('edit\n\nhook context');
     expect(readAgentMeta(metaPath)?.resumeCount).toBe(2);
     expect(dispose).not.toHaveBeenCalled();
 
@@ -2766,6 +2860,7 @@ describe('BackgroundAgentResumeService', () => {
     );
     register(agentId, 'Isolated result', {
       status: 'running',
+      todoWorkChainId: 'scheduled',
       workspacePinned: true,
       outputFile,
       metaPath,
@@ -2778,10 +2873,17 @@ describe('BackgroundAgentResumeService', () => {
       }),
     });
 
+    const chains: Array<string | undefined> = [];
+    registry.setNotificationCallback((_display, _model, meta) => {
+      chains.push(meta.todoWorkChainId);
+    });
     await expect(
-      service.reviveCompletedBackgroundAgent(agentId, 'continue'),
+      todoWorkChainContext.run('user', () =>
+        service.reviveCompletedBackgroundAgent(agentId, 'continue'),
+      ),
     ).resolves.toMatchObject({ workspacePinned: false });
     await waitForStatus(agentId, 'completed');
+    expect(chains).toEqual(['user']);
 
     expect(subagentManager.createAgentHeadless).toHaveBeenCalledOnce();
     expect(registry.continueResidentAgent(agentId, 'again')).toBe('fallback');
@@ -2875,7 +2977,7 @@ describe('BackgroundAgentResumeService', () => {
     const recentActivities = makeActivities();
     const { metaPath } = seedCompleted('session-revive-setup-fails', agentId, {
       meta: { sessionWorkflow: true, stats, recentActivities },
-      entry: { stats, recentActivities },
+      entry: { stats, recentActivities, todoWorkChainId: 'scheduled' },
       stats,
     });
     const original = registry.get(agentId);
@@ -2911,6 +3013,7 @@ describe('BackgroundAgentResumeService', () => {
 
     const restored = registry.get(agentId);
     expect(restored?.status).toBe('completed');
+    expect(restored?.todoWorkChainId).toBe('scheduled');
     expect(restored?.result).toBe('All done');
     expect(restored?.notified).toBe(true);
     expect(restoredStates.at(-1)).toEqual({

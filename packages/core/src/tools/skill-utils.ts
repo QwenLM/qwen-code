@@ -6,13 +6,23 @@
 
 import type { PermissionManager } from '../permissions/permission-manager.js';
 import type { Config } from '../config/config.js';
+import {
+  MCP_SERVER_COMMAND_NAME,
+  type McpServerUnavailableReason,
+} from '../config/mcp-server-config.js';
 import type { SkillManager } from '../skills/skill-manager.js';
-import type { SkillConfig, SkillLevel } from '../skills/types.js';
+import {
+  skillRestrictionNames,
+  type SkillConfig,
+  type SkillLevel,
+} from '../skills/types.js';
 import type { ToolRegistry } from './tool-registry.js';
 import { registerSkillHooks } from '../hooks/registerSkillHooks.js';
+import { isBundledAutofixPr } from './autofix-pr-grants.js';
 import { ToolNames } from './tool-names.js';
 import { escapeXml } from '../utils/xml.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { extractSelectBody, stripMatchingQuotes } from './select-query.js';
 
 const debugLogger = createDebugLogger('SKILL');
 
@@ -66,13 +76,164 @@ export function skillModelInvocationBlock(
   return undefined;
 }
 
+/** Whether loading a skill grants no tools and registers no hooks. */
+export function isTextOnlySkill(skill: SkillConfig): boolean {
+  return !skill.allowedTools?.length && !Object.keys(skill.hooks ?? {}).length;
+}
+
+export const SKILL_RESTORE_EFFECTS_METADATA = 'skillRestoreEffects';
+
 /**
  * Builds the LLM-facing content string when a skill body is injected.
  * Shared between SkillToolInvocation (runtime) and /context (estimation)
  * so that token estimates stay in sync with actual usage.
  */
-export function buildSkillLlmContent(baseDir: string, body: string): string {
+export function buildSkillLlmContent(
+  baseDir: string,
+  body: string,
+  skill?: Pick<SkillConfig, 'name' | 'level'>,
+  config?: Pick<Config, 'getUserSettingsPath'> | null,
+): string {
+  if (config && skill?.level === 'bundled' && skill.name === 'qc-helper') {
+    body = body.replace('{{userSettingsPath}}', () =>
+      JSON.stringify(config.getUserSettingsPath()),
+    );
+  }
   return `Base directory for this skill: ${baseDir}\nImportant: ALWAYS resolve absolute paths from this base directory when working with skills.\n\n${body}\n`;
+}
+
+/**
+ * Per-reason guidance for a dependency that is configured but currently
+ * unusable, phrased to join into one sentence when several reasons apply.
+ */
+const UNAVAILABLE_GUIDANCE: Record<McpServerUnavailableReason, string> = {
+  excluded: 'remove them from mcp.excluded',
+  not_allowed: 'add them to mcp.allowed (or pass --allowed-mcp-server-names)',
+  pending_approval: 'approve them via /mcp',
+  removed: 're-add them to your MCP configuration',
+};
+
+/**
+ * Warning text for a skill's declared `mcp:` dependencies that are not
+ * usable yet, or '' when every dependency is registered and admitted.
+ * Shared by the Skill tool activation and the two user-invoked activation
+ * paths (slash command, bundled skill) so all three warn identically
+ * (#17323 F3).
+ *
+ * Classification order matters: `getMcpServerUnavailableReason` is the
+ * canonical admission classifier (excluded / not_allowed /
+ * pending_approval / removed), while `getMcpServers()` deliberately KEEPS
+ * excluded servers — the UI layer is expected to consult
+ * `isMcpServerDisabled()` — so a membership check against it alone reports
+ * an excluded dependency as usable (#17323 F1). Only names with no
+ * unavailable reason AND no registration are "not configured" (#17323 F2:
+ * an allow-list-blocked server must not be told to edit settings.json).
+ * A name that is configured but absent from what this session loaded is
+ * "not loaded": sandboxed and managed sessions load no MCP servers and
+ * safe mode loads only the caller's own, so `getMcpServers()` is empty or
+ * partial there while the configuration still lists the name.
+ * A name the session's map keeps that `isMcpServerDisabled()` reports is
+ * one the user switched off in its extension's settings: discovery skips
+ * it and no admission gate names it (#17323 R19-1).
+ * Two more facts of discovery are applied here as they are there. The
+ * server `mcp.serverCommand` starts is connected under a fixed name that
+ * neither Config list carries. And no server at all is connected in a
+ * workspace that is not trusted, so a configured name is reported as not
+ * connected there, ahead of any admission reason. And a dependency the
+ * admission classifier does not know, the server `mcp.serverCommand`
+ * starts, is classified the way discovery treats it: `mcp.excluded` names
+ * it as excluded (#17323).
+ */
+export function buildMcpDependencyWarning(
+  config: Config,
+  skill: SkillConfig,
+): string {
+  if (!skill.mcpServers || skill.mcpServers.length === 0) return '';
+  const usable = new Set(Object.keys(config.getMcpServers?.() ?? {}));
+  const configuredByUser = new Set(config.getMcpServerNames?.() ?? []);
+  const configured = new Set(configuredByUser);
+  const serverCommand = config.getMcpServerCommand?.();
+  if (serverCommand) {
+    usable.add(MCP_SERVER_COMMAND_NAME);
+    configured.add(MCP_SERVER_COMMAND_NAME);
+  }
+  // That server is in no Config list, so the admission classifier knows
+  // nothing of it. Discovery still honours `mcp.excluded` for it, so the
+  // reason is read the way discovery reads it.
+  const implicitServerReason = (
+    name: string,
+  ): McpServerUnavailableReason | undefined =>
+    !!serverCommand &&
+    name === MCP_SERVER_COMMAND_NAME &&
+    !configuredByUser.has(name) &&
+    config.isMcpServerDisabled?.(name)
+      ? 'excluded'
+      : undefined;
+  const untrustedWorkspace = config.isTrustedFolder?.() === false;
+  const missing: string[] = [];
+  const notLoaded: string[] = [];
+  const notConnected: string[] = [];
+  const disabled: string[] = [];
+  const unusable: Array<{ name: string; reason: McpServerUnavailableReason }> =
+    [];
+  for (const name of skill.mcpServers) {
+    if (untrustedWorkspace && configured.has(name)) {
+      notConnected.push(name);
+      continue;
+    }
+    const reason =
+      config.getMcpServerUnavailableReason?.(name) ??
+      implicitServerReason(name);
+    if (reason) {
+      unusable.push({ name, reason });
+    } else if (!usable.has(name)) {
+      (configured.has(name) ? notLoaded : missing).push(name);
+    } else if (config.isMcpServerDisabled?.(name)) {
+      disabled.push(name);
+    }
+  }
+  let warning = '';
+  if (missing.length > 0) {
+    warning +=
+      ` Warning: this skill declares MCP dependencies that are not configured: ` +
+      `${missing.join(', ')}. Add them to settings.json ` +
+      `"mcpServers" (or the equivalent managed config) and restart, or ` +
+      `skill tool calls that need them will fail.`;
+  }
+  if (notConnected.length > 0) {
+    warning +=
+      ` Warning: this skill declares MCP dependencies that are configured ` +
+      `but not connected in this session: ${notConnected.join(', ')}. No ` +
+      `MCP server is connected in a workspace that is not trusted — trust ` +
+      `the workspace and restart; until then, skill tool calls that need ` +
+      `them will fail.`;
+  }
+  if (notLoaded.length > 0) {
+    warning +=
+      ` Warning: this skill declares MCP dependencies that are configured ` +
+      `but not loaded in this session: ${notLoaded.join(', ')}. They are ` +
+      `already in your MCP configuration — sandboxed and managed sessions ` +
+      `load no MCP servers, and safe mode loads only the servers passed ` +
+      `with --mcp-config — so skill tool calls that need them will fail.`;
+  }
+  if (disabled.length > 0) {
+    warning +=
+      ` Warning: this skill declares MCP dependencies that are disabled: ` +
+      `${disabled.join(', ')}. They are already in your MCP configuration — ` +
+      `re-enable them in /mcp or the extension's settings, or skill tool ` +
+      `calls that need them will fail.`;
+  }
+  if (unusable.length > 0) {
+    const guidance = [
+      ...new Set(unusable.map((u) => UNAVAILABLE_GUIDANCE[u.reason])),
+    ].join(' / ');
+    warning +=
+      ` Warning: this skill declares MCP dependencies that are configured ` +
+      `but currently unusable: ${unusable.map((u) => u.name).join(', ')}. ` +
+      `To use them, ${guidance}; until then, skill tool calls that need ` +
+      `them will fail.`;
+  }
+  return warning;
 }
 
 /**
@@ -108,6 +269,13 @@ export interface CollectedAvailableSkills {
   modelInvocableCommands: ReadonlyArray<{ name: string; description: string }>;
   /** File-based skills hidden from model invocation. */
   hiddenSkillNames?: Set<string>;
+  /**
+   * Both spellings of every hidden skill, lowercased — matching only, never
+   * display. This set outlives the live discovery cache by up to the memo TTL,
+   * so a name whose skill has since left the cache can only be attributed here,
+   * and an extension's authored alias is absent from `hiddenSkillNames`.
+   */
+  hiddenSkillSpellings?: Set<string>;
   /** Normalized entries, ready for `renderAvailableSkillsBlock`. */
   entries: AvailableSkillEntry[];
 }
@@ -199,6 +367,11 @@ async function collectAvailableSkillEntriesUncached(
   const hiddenSkillNames = new Set(
     allSkills.filter((s) => s.disableModelInvocation).map((s) => s.name),
   );
+  const hiddenSkillSpellings = new Set(
+    allSkills
+      .filter((s) => s.disableModelInvocation)
+      .flatMap((s) => skillRestrictionNames(s)),
+  );
 
   // Track still-pending conditional skills so validation can emit a distinct
   // "gated by paths:" hint. Disabled conditional skills are excluded — no point
@@ -252,6 +425,7 @@ async function collectAvailableSkillEntriesUncached(
     pendingConditionalSkillNames,
     modelInvocableCommands,
     hiddenSkillNames,
+    hiddenSkillSpellings,
     entries,
   };
 }
@@ -289,14 +463,30 @@ export const SKILLS_ACTIVATED_OPENER =
  */
 export function renderAvailableSkillsBlock(
   entries: AvailableSkillEntry[],
+  options: { namesOnly?: boolean; preserveOrder?: boolean } = {},
 ): string {
-  return [...entries]
-    .sort(compareSkillEntries)
+  const ordered = options.preserveOrder
+    ? [...entries]
+    : [...entries].sort(compareSkillEntries);
+  return ordered
     .map((entry) => {
+      if (options.namesOnly) {
+        // Names-only tier: keep the <skill><name> skeleton so the /context
+        // entry regex and dedup keys work unchanged, but drop the description
+        // and location. Descriptions reach the model on demand via the Skill
+        // tool's `query` parameter.
+        return `<skill>
+<name>
+${escapeXml(entry.name)}
+</name>
+</skill>`;
+      }
       if (entry.level !== undefined) {
+        const levelSuffix =
+          entry.level === 'bundled' ? '' : ` (${entry.level})`;
         const descText = `${escapeXml(entry.description)}${
           entry.whenToUse ? ` — ${escapeXml(entry.whenToUse)}` : ''
-        } (${entry.level})`;
+        }${levelSuffix}`;
         return `<skill>
 <name>
 ${escapeXml(entry.name)}
@@ -319,6 +509,180 @@ ${escapeXml(entry.description)}
 </skill>`;
     })
     .join('\n');
+}
+
+/** Cap on keyword / select-list query results (select:* returns the full set). */
+export const MAX_SKILL_QUERY_RESULTS = 20;
+const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
+
+/** Result of an on-demand query: matched entries in relevance/request order,
+ * valid matches omitted by the 20-result cap (`dropped`, which a follow-up
+ * query will return), and requested `select:` names that matched no single
+ * entry (`notFound`: missing or case-ambiguous).
+ */
+export interface SkillQueryResult {
+  matched: AvailableSkillEntry[];
+  dropped: string[];
+  notFound: string[];
+}
+
+// Strip matching quotes and edge non-word characters via a linear first/last
+// scan (avoiding anchored regex alternations that backtrack quadratically on
+// long punctuation runs). The raw needle is still tried first so names ending
+// in '.' resolve.
+function normalizeNeedle(s: string): string {
+  const unquoted = stripMatchingQuotes(s);
+  let start = 0;
+  while (start < unquoted.length) {
+    const cp = unquoted.codePointAt(start)!;
+    const ch = String.fromCodePoint(cp);
+    if (WORD_CHAR_RE.test(ch)) break;
+    start += ch.length;
+  }
+  let end = unquoted.length;
+  while (end > start) {
+    const prev = unquoted.charCodeAt(end - 1);
+    const step =
+      end - 2 >= start &&
+      prev >= 0xdc00 &&
+      prev <= 0xdfff &&
+      unquoted.charCodeAt(end - 2) >= 0xd800 &&
+      unquoted.charCodeAt(end - 2) <= 0xdbff
+        ? 2
+        : 1;
+    const ch = unquoted.slice(end - step, end);
+    if (WORD_CHAR_RE.test(ch)) break;
+    end -= step;
+  }
+  return unquoted.slice(start, end).toLowerCase();
+}
+
+/**
+ * On-demand description discovery for the names-only listing tier. Mirrors the
+ * tool_search query grammar: `select:name1,name2` (exact spelling first, then an
+ * unambiguous case-insensitive fallback; surrounding quotes stripped; a whole
+ * comma-bearing name is honored before splitting), `select:*` for the full
+ * catalog, or keywords (raw contiguous needle first, then whitespace tokens that
+ * must all appear) over name/description/whenToUse, name matches ranked first.
+ * Pure: callers pass the same membership-filtered entries the listing renders,
+ * so disabled, hidden, or path-gated skills never leak through a query.
+ */
+export function searchSkillEntries(
+  entries: AvailableSkillEntry[],
+  query: string,
+): SkillQueryResult {
+  const trimmed = query.trim();
+  const selector = extractSelectBody(trimmed);
+  if (selector !== null) {
+    if (selector === '*') {
+      return {
+        matched: [...entries].sort(compareSkillEntries),
+        dropped: [],
+        notFound: [],
+      };
+    }
+    const exactByName = new Map<string, AvailableSkillEntry>();
+    const lowerByName = new Map<string, AvailableSkillEntry[]>();
+    for (const entry of entries) {
+      if (exactByName.has(entry.name)) continue;
+      exactByName.set(entry.name, entry);
+      const lower = entry.name.toLowerCase();
+      const bucket = lowerByName.get(lower);
+      if (bucket) {
+        bucket.push(entry);
+      } else {
+        lowerByName.set(lower, [entry]);
+      }
+    }
+    // A command name may itself contain commas; honor the whole selector as a
+    // single name before splitting on ','.
+    const whole = stripMatchingQuotes(selector);
+    const wholeEntry = exactByName.get(whole);
+    if (wholeEntry) return { matched: [wholeEntry], dropped: [], notFound: [] };
+
+    const resolved: AvailableSkillEntry[] = [];
+    const resolvedSet = new Set<AvailableSkillEntry>();
+    const segments: Array<{
+      name: string;
+      entry: AvailableSkillEntry | undefined;
+    }> = [];
+    for (const raw of selector.split(',')) {
+      const name = stripMatchingQuotes(raw.trim());
+      if (!name) continue;
+      let entry = exactByName.get(name);
+      if (!entry) {
+        const variants = lowerByName.get(name.toLowerCase());
+        if (variants?.length === 1) entry = variants[0];
+      }
+      segments.push({ name, entry });
+      if (entry && !resolvedSet.has(entry)) {
+        resolvedSet.add(entry);
+        resolved.push(entry);
+      }
+    }
+    const matched = resolved.slice(0, MAX_SKILL_QUERY_RESULTS);
+    const matchedSet = new Set(matched);
+    const dropped: string[] = [];
+    const droppedSet = new Set<string>();
+    const notFound: string[] = [];
+    const notFoundSet = new Set<string>();
+    for (const { name, entry } of segments) {
+      if (entry && matchedSet.has(entry)) continue;
+      if (entry) {
+        if (!droppedSet.has(entry.name)) {
+          droppedSet.add(entry.name);
+          dropped.push(entry.name);
+        }
+      } else if (!notFoundSet.has(name)) {
+        notFoundSet.add(name);
+        notFound.push(name);
+      }
+    }
+    return { matched, dropped, notFound };
+  }
+  if (trimmed.length === 0) return { matched: [], dropped: [], notFound: [] };
+  const raw = trimmed.toLowerCase();
+  const tokens = [
+    ...new Set(
+      stripMatchingQuotes(trimmed)
+        .split(/\s+/)
+        .map(normalizeNeedle)
+        .filter(Boolean),
+    ),
+  ];
+  const nameHay = (entry: AvailableSkillEntry) => entry.name.toLowerCase();
+  const hay = (entry: AvailableSkillEntry) =>
+    `${entry.name} ${entry.description} ${entry.whenToUse ?? ''}`.toLowerCase();
+  // Compute raw contiguous and normalized-token matches together so trailing
+  // punctuation that raw-matches another entry's prose (e.g. "review." in
+  // "...Pairs with review.") still surfaces the named skill.
+  const ranked: Array<{ entry: AvailableSkillEntry; rank: number }> = [];
+  for (const entry of entries) {
+    const lowerName = nameHay(entry);
+    const nameRaw = lowerName.includes(raw);
+    const nameTokens =
+      tokens.length > 0 && tokens.every((token) => lowerName.includes(token));
+    let rank: number | null = nameRaw ? 0 : nameTokens ? 1 : null;
+    if (rank === null) {
+      const full = hay(entry);
+      const hayRaw = full.includes(raw);
+      const hayTokens =
+        tokens.length > 0 && tokens.every((token) => full.includes(token));
+      if (hayRaw) rank = 2;
+      else if (hayTokens) rank = 3;
+    }
+    if (rank !== null) {
+      ranked.push({ entry, rank });
+    }
+  }
+  ranked.sort(
+    (a, b) => a.rank - b.rank || a.entry.name.localeCompare(b.entry.name),
+  );
+  return {
+    matched: ranked.slice(0, MAX_SKILL_QUERY_RESULTS).map((r) => r.entry),
+    dropped: ranked.slice(MAX_SKILL_QUERY_RESULTS).map((r) => r.entry.name),
+    notFound: [],
+  };
 }
 
 /**
@@ -452,6 +816,12 @@ export class ReviewWorkflowActivationError extends Error {
   }
 }
 
+export class AutofixPrActivationError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 /**
  * Applies every side effect a skill declares — `allowedTools` session allow
  * rules and frontmatter `hooks:` — behind the single folder-trust gate.
@@ -465,7 +835,8 @@ export class ReviewWorkflowActivationError extends Error {
  *
  * The registrations dedup, so calling this repeatedly for the same
  * skill is safe — and necessary, since folder trust can be granted mid-session.
- * Await review workflow registration before returning the skill to the model.
+ * Await review workflow and autofix_pr tool registration before returning the
+ * skill to the model.
  */
 export async function applySkillSideEffects(
   config:
@@ -474,6 +845,7 @@ export async function applySkillSideEffects(
           Config,
           | 'isExplicitlyTrustedFolder'
           | 'enableReviewWorkflow'
+          | 'enableAutofixPrTool'
           | 'isWorkspaceAgentSession'
         >)
     | null
@@ -485,8 +857,8 @@ export async function applySkillSideEffects(
   }
   // A workspace agent runs inside a read-only capability boundary. The skill's
   // body still reaches the model, but its hooks spawn commands (PreToolUse
-  // fires before the invocation guard), and its grants and workflow
-  // registration have no place there.
+  // fires before the invocation guard), and its grants and tool registrations
+  // have no place there.
   if (config.isWorkspaceAgentSession?.()) {
     if (skill.allowedTools?.length || skill.hooks) {
       debugLogger.warn(
@@ -512,6 +884,13 @@ export async function applySkillSideEffects(
       await config.enableReviewWorkflow();
     } catch (error) {
       throw new ReviewWorkflowActivationError(error);
+    }
+  }
+  if (isBundledAutofixPr(skill)) {
+    try {
+      await config.enableAutofixPrTool();
+    } catch (error) {
+      throw new AutofixPrActivationError(error);
     }
   }
 }

@@ -42,7 +42,7 @@ import { displayAnchor } from './lib/report.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { REVIEW_BUILTIN_SUBAGENT_TYPE } from '@qwen-code/qwen-code-core';
+import { REVIEW_BUILTIN_SUBAGENT_TYPE } from '@qwen-code/qwen-code-core/subagents/builtin-agents.js';
 import {
   writeStdoutLine,
   writeStderrLine,
@@ -104,6 +104,7 @@ import {
 import { HOSTNAME_RE, isOwnerRepo } from './lib/gh.js';
 import { SHA_RE } from './lib/ledger.js';
 import { pathRulesFor } from './lib/path-rules.js';
+import { pathsForPlan, scopeRulesForPlan } from './load-rules.js';
 import { shellQuotePath } from './lib/shell-quote.js';
 import { validateFindings, type Finding } from './findings.js';
 import { inertPath, scratchLabel } from './lib/paths.js';
@@ -232,6 +233,25 @@ const FIX_AUDIT_BANNER =
   `behind, the invariant the fix's shortcut skips. Severities are unchanged: ` +
   `report every finding at its true severity (the floor governs posting, never ` +
   `finding), and never inflate one to clear the floor.`;
+
+/**
+ * Fix-induced regression shapes rendered on EVERY incremental re-review round,
+ * independent of `isFixAuditRound` so non-critical re-reviews get the checklist
+ * without changing topology or round-cap gating.
+ */
+const RE_REVIEW_REGRESSION_SHAPES =
+  `**Fix-induced regressions — check what the fix commits could break.** ` +
+  `Fix commits answering earlier findings are the largest single source of new ` +
+  `blockers. For each change since the anchor, check specifically for:\n` +
+  `- **A pre-flight check hoisted above the replay or idempotency lookup**, causing retries of an already-committed command to be refused.\n` +
+  `- **A widened condition that collides with an existing classification** (e.g. blocking on every "non-retryable" error when 408/429 are classified non-retryable, locking a resource permanently).\n` +
+  `- **A fix that handles one state of an enum and leaves sibling states stuck** (e.g. covering \`READY\` while leaving \`ACQUIRING\`/\`RELEASING\` stuck).\n` +
+  `- **A predicate that is only true on the first turn** or first pass.\n` +
+  `- **A re-drive placed before the work loop with no terminal classification**, where one permanently refused item starves the loop.\n` +
+  `- **A new forced ordering that never completes on a host lacking the capability.**\n` +
+  `- **Dropping rows that fail to parse**, turning "unknown" into "gone" (fail-open).\n` +
+  `- **A strict allowlist compared against objects the server or an admission layer rewrites.**\n` +
+  `- **A repair applied after the input was already consumed.**`;
 
 /**
  * The per-file scope bullets for ONE chunk's files — uncapped, because the
@@ -426,6 +446,8 @@ const FINDING_FORMAT = `Format each finding using this structure:
 - Fill in **File** and the line number anyway. The path selects the file and the line breaks a tie when the snippet genuinely repeats. Neither is trusted as the answer.
 
 **The failure scenario is the finding's evidence, and it gates reporting.** For a quality finding, state the concrete cost instead of a crash — what is duplicated, wasted, or made harder to change — or quote the rule it violates. A **Suggestion** or **Nice to have** whose failure scenario you cannot fill in concretely **is not a finding: do not report it.** A suspected **Critical** whose trigger you cannot pin down IS still reported, at \`Confidence: low\`, with the scenario naming the mechanism and what remains uncertain — a later verification stage rules on it. "This looks risky", with no nameable trigger and no nameable cost, is how a hallucinated finding reaches a pull request.
+
+**Calibrate unexecuted claims and Critical triggers.** Any runtime, UI, or "CI covers X" claim made from reading alone must carry \`witness: not run — <why>\` — never state an unexecuted check as observed fact. Every **Critical** must name a reachable trigger and state whether the default configuration reaches it (or what non-default setting is required). When a **Suggested fix** touches locking, retry, ordering, or replay, state what invariant it must preserve (e.g. concurrency/deadlock freedom, idempotency, terminal classification) and label it **unverified** unless executed.
 
 **A fix that adds a guard owes a test that fails without it — say so in the finding.** The fix round is this loop's largest single source of its own next round: measured across six multi-round pull requests, roughly a third of every post-first-round finding was introduced by the fix immediately before it, and the dominant shape was a guard or branch added with no test of its own. The suite re-runs only the tests that exist, so an unwitnessed guard passes every gate and its hole comes back as next round's finding. So when your **Suggested fix** adds or changes a guard, a branch, or a behaviour, fill **Fix witness** with the test that must go red without it — the file and what it asserts — and, where you can, the mutation that proves it: remove the guard, run that test, watch it fail. Write \`N/A\` when there is genuinely nothing to pin — a rename, a comment, a docs line, a type-only change, a fix whose whole content is deleting code. **This field never gates reporting**: a finding whose fix you cannot pin is still filed, with \`N/A\`. It is an acceptance criterion for the author, not a bar for you.
 
@@ -776,13 +798,13 @@ export function buildChunkAgentPrompt(
     );
     const lines = [
       '',
+      ...(isFixAuditRound(report) ? [FIX_AUDIT_BANNER, ''] : []),
+      RE_REVIEW_REGRESSION_SHAPES,
+      '',
       `**This is an INCREMENTAL round** — the diff holds only what changed since the ` +
         `previous clean review round (anchor \`${inertPath(displayAnchor(incremental.anchor))}\`), ` +
         `plus still-clean files one import hop from a change. Your files' scopes:`,
     ];
-    if (isFixAuditRound(report)) {
-      lines.splice(1, 0, FIX_AUDIT_BANNER, '');
-    }
     if (deltaHere.length > 0) {
       lines.push(
         ...deltaHere.map(
@@ -864,14 +886,12 @@ export function buildChunkAgentPrompt(
   // files in THIS agent's territory. A chunk agent owns every dimension for its own
   // lines, so if a workflow is in front of it, the workflow's attack classes are its
   // problem — and no dimension would otherwise have told it so.
-  const chunkPaths = (Array.isArray(chunk.files) ? chunk.files : [])
-    .map((f) => f?.path)
-    .filter((p): p is string => typeof p === 'string');
-  const pathRules = pathRulesFor(chunkPaths);
+  const pathRules = pathRulesFor(pathsForPlan(report, { chunk: id }));
   if (pathRules) parts.push('', pathRules);
 
-  if (rules && rules.trim()) {
-    parts.push('', '## Project rules', '', rules.trim());
+  const scopedRules = scopeRulesForPlan(rules, report, { chunk: id });
+  if (scopedRules && scopedRules.trim()) {
+    parts.push('', '## Project rules', '', scopedRules.trim());
   }
 
   const repositoryContext = repositoryContextOf(report);
@@ -1070,7 +1090,7 @@ export function buildWholeDiffBlock(
   parts.push(
     ...toolBudgetBlock(report, { mandatoryReads: wholeDiffReadPages(report) }),
   );
-  parts.push(...tail(rules));
+  parts.push(...tail(scopeRulesForPlan(rules, report)));
   return parts.join('\n');
 }
 
@@ -1171,6 +1191,8 @@ function diffReadingBlock(
           // owed a full review from the one owed a seam check. Capped so a
           // wide round cannot flood the brief; the chunk briefs always carry
           // their own files' classes in full.
+          RE_REVIEW_REGRESSION_SHAPES,
+          '',
           ...scopeFileLists(incremental),
           '',
         ]
@@ -2372,23 +2394,14 @@ export function buildRoleBrief(
   //
   // Scoped, on purpose. A rule that fires on every review is a rule that gets
   // skimmed, and the whole point of this one is that it has to be read.
+  const scope =
+    role.startsWith('invariant-') && opts.file
+      ? { file: opts.file }
+      : role === 'reverse-audit' && typeof opts.chunk === 'number'
+        ? { chunk: opts.chunk }
+        : undefined;
   if (brief.reviewsCode) {
-    const paths = (
-      (Array.isArray(report.files) ? report.files : []) as Array<{
-        path?: unknown;
-      }>
-    )
-      .map((f) => f?.path)
-      .filter((p): p is string => typeof p === 'string');
-    // An invariant agent owns one file, and nothing else in the diff is its
-    // problem. Gate on the role, not just `opts.file`: only invariant agents are
-    // file-scoped, and narrowing a whole-diff reviewsCode agent to one file would
-    // silently drop the path rules for every other file it is supposed to cover.
-    const scoped =
-      role.startsWith('invariant-') && opts.file
-        ? paths.filter((p) => p === opts.file)
-        : paths;
-    const pathRules = pathRulesFor(scoped);
+    const pathRules = pathRulesFor(pathsForPlan(report, scope));
     if (pathRules) parts.push('', pathRules);
   }
 
@@ -2402,12 +2415,13 @@ export function buildRoleBrief(
   // a reviewer what to check, and handing them to the one agent that must not
   // review is how it becomes one.
   const executor = role === '7' || role === 'prose-exec';
-  parts.push(
-    ...tail(
-      executor || brief.output === 'assumptions' ? undefined : opts.rules,
-      brief.output,
-    ),
-  );
+  const roleRules =
+    executor || brief.output === 'assumptions'
+      ? undefined
+      : role === 'verify'
+        ? opts.rules
+        : scopeRulesForPlan(opts.rules, report, scope);
+  parts.push(...tail(roleRules, brief.output));
   return parts.join('\n');
 }
 

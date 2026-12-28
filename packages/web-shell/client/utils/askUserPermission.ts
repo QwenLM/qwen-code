@@ -6,6 +6,7 @@
 
 import type { PermissionRequest } from '../adapters/types.js';
 import { isAskUserQuestionToolName } from '../constants/toolNames.js';
+import { stripTrailingRecommendedMarkers } from './recommendedLabel.js';
 
 /**
  * True when a pending permission is an AskUserQuestion prompt (it carries a
@@ -55,15 +56,28 @@ export function formatAskUserQuestions(
     if (Array.isArray(options)) {
       for (const option of options) {
         if (typeof option !== 'object' || option === null) continue;
-        const { label, description } = option as {
+        const { label, description, recommended } = option as {
           label?: unknown;
           description?: unknown;
+          recommended?: unknown;
         };
         if (typeof label !== 'string' || !label.trim()) continue;
+        const isRecommended = recommended === true;
+        // The card strips legacy markers before showing its own badge; the
+        // snapshot must not carry both, or the side task sees it twice. A
+        // marker-only label emits `[recommended]` alone, matching the card.
+        const stripped = isRecommended
+          ? stripTrailingRecommendedMarkers(label)
+          : label.trim();
+        const itemLabel = isRecommended
+          ? stripped
+            ? `${stripped} [recommended]`
+            : '[recommended]'
+          : stripped;
         lines.push(
           typeof description === 'string' && description.trim()
-            ? `- ${label.trim()}: ${description.trim()}`
-            : `- ${label.trim()}`,
+            ? `- ${itemLabel}: ${description.trim()}`
+            : `- ${itemLabel}`,
         );
       }
     }

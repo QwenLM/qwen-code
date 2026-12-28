@@ -1,13 +1,12 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.daemon.HarnessEventStream;
-import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
-import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessEventProjector;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -17,6 +16,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -27,10 +27,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 // the case drives, and answers the driver's ground-truth probes over JDBC.
 final class HostedMonitorRunProbe implements AutoCloseable {
     private static final ObjectMapper JSON = new ObjectMapper();
-    private final JdbcTemplate jdbc;
+    private volatile JdbcTemplate jdbc;
     private final String tenant;
-    private final ManagedAgentStore store;
-    private final HarnessEventProjector projector;
+    private volatile ManagedAgentStore store;
+    private volatile HarnessEventProjector projector;
+    private final Supplier<ServletWebServerApplicationContext> brokerRestarter;
     // One relay per case: the latch and the failure record rebuild per
     // relay-start, and relay-stop hands the completed future back to null so
     // the next case's relay-start never reads it as still active.
@@ -41,12 +42,14 @@ final class HostedMonitorRunProbe implements AutoCloseable {
     private CompletableFuture<Void> relay;
 
     HostedMonitorRunProbe(JdbcTemplate jdbc, String tenant,
-            EmbeddedRuntimeBroker broker, ManagedAgentStore store,
-            HarnessEventProjector projector, HttpServer server) {
+            ManagedAgentStore store, HarnessEventProjector projector,
+            HttpServer server,
+            Supplier<ServletWebServerApplicationContext> brokerRestarter) {
         this.jdbc = jdbc;
         this.tenant = tenant;
         this.store = store;
         this.projector = projector;
+        this.brokerRestarter = brokerRestarter;
         server.createContext("/fg8/", exchange -> {
             try {
                 assertThat(exchange.getRequestMethod()).isEqualTo("POST");
@@ -85,6 +88,7 @@ final class HostedMonitorRunProbe implements AutoCloseable {
                     case "ledger" -> ledger(sessionId);
                     case "workers" -> workers();
                     case "runtime" -> runtime(sessionId);
+                    case "restart-broker" -> restartBroker();
                     default -> throw new IllegalArgumentException(route[3]);
                 };
                 byte[] bytes = JSON.writeValueAsBytes(response);
@@ -157,24 +161,14 @@ final class HostedMonitorRunProbe implements AutoCloseable {
                 // arms the store-proxy faults.
                 "resources", jdbc.queryForList(
                         "SELECT resource_id, kind, byte_length, sha256 FROM"
-                                + " ma_resource WHERE session_scope_key = ?"
-                                + " AND tenant_id = ? AND session_id = ? AND"
+                                + " ma_resource WHERE"
+                                + " tenant_id = ? AND session_id = ? AND"
                                 + " kind LIKE 'managed-tool-result-%' ORDER"
                                 + " BY gmt_create, resource_id",
-                        scopeKey(sessionId), tenant, sessionId),
+                        tenant, sessionId),
                 "relayAlive", relay != null && !relay.isDone(),
                 "relayFailure", relayFailure == null ? ""
                         : relayFailure.toString());
-    }
-
-    // ma_resource keys on the Session's scope key and holds the inline
-    // capture bytes, and the drivers poll these reads: filtered by the
-    // unindexed tenant and session columns alone, each poll scans all the
-    // bytes the lane has written so far (FG8f alone inlines tens of MiB a
-    // case), so each later letter polls slower. The record read leads with
-    // the same key.
-    private String scopeKey(String sessionId) {
-        return ManagedSessionStore.sessionScopeKey(tenant, sessionId);
     }
 
     // FG8c: the in-JVM embedded broker spawns each binding's managed worker
@@ -195,7 +189,7 @@ final class HostedMonitorRunProbe implements AutoCloseable {
     // loss fields of its execution rows.
     private Map<String, Object> runtime(String sessionId) {
         var bindings = jdbc.queryForList(
-                "SELECT CAST(binding_id AS CHAR) AS binding_id, request_key,"
+                "SELECT CAST(binding_id AS CHAR) AS binding_id, request_id,"
                         + " binding_state, runtime_generation,"
                         + " loss_evidence_json IS NOT NULL AS loss_evidence,"
                         + " stop_evidence_json IS NOT NULL AS stop_evidence,"
@@ -203,13 +197,13 @@ final class HostedMonitorRunProbe implements AutoCloseable {
                         + " tenant_id = ? AND isolation_key = ? ORDER BY"
                         + " runtime_generation", tenant, sessionId);
         var slots = new java.util.ArrayList<Map<String, Object>>();
-        for (var key : bindings.stream().map(row -> row.get("request_key"))
+        for (var key : bindings.stream().map(row -> row.get("request_id"))
                 .distinct().toList()) {
             slots.addAll(jdbc.queryForList(
-                    "SELECT request_key, last_generation,"
+                    "SELECT request_id, last_generation,"
                             + " CAST(active_binding_id AS CHAR) AS"
                             + " active_binding_id FROM ma_runtime_slot"
-                            + " WHERE request_key = ?", key));
+                            + " WHERE request_id = ?", key));
         }
         return Map.of("bindings", bindings, "slots", slots,
                 "runtimeSessions", jdbc.queryForList(
@@ -233,6 +227,18 @@ final class HostedMonitorRunProbe implements AutoCloseable {
                                 + " execution_call_id", sessionId));
     }
 
+    private Map<String, Object> restartBroker() {
+        assertThat(brokerRestarter).as("broker restart callback").isNotNull();
+        ServletWebServerApplicationContext restarted = brokerRestarter.get();
+        this.jdbc = restarted.getBean("managedJdbcTemplate",
+                JdbcTemplate.class);
+        this.store = restarted.getBean(ManagedAgentStore.class);
+        this.projector = restarted.getBean(HarnessEventProjector.class);
+        String baseUrl = "http://127.0.0.1:"
+                + restarted.getWebServer().getPort();
+        return Map.of("brokerUrl", baseUrl, "storeUrl", baseUrl);
+    }
+
     private List<Map<String, Object>> ledger(String sessionId) {
         // The surfaces serve the SESSION stream only — a child task's
         // state_changed audit rows share the sequence space but are never
@@ -240,7 +246,7 @@ final class HostedMonitorRunProbe implements AutoCloseable {
         // the way findEvents does.
         return jdbc.queryForList(
                 "SELECT * FROM ma_public_event WHERE stream_kind = 'SESSION'"
-                        + " AND stream_id = X'' AND tenant_id = ? AND"
+                        + " AND stream_id = '' AND tenant_id = ? AND"
                         + " session_id = ? ORDER BY sequence_id", tenant,
                 sessionId);
     }

@@ -1,13 +1,11 @@
 package com.alibaba.qwen.code.managedagent;
 
-import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
-import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage;
 import com.alibaba.qwen.code.managedagent.session.HarnessEventProjector;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
-import com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
@@ -126,6 +124,20 @@ class HostedMonitorRunFaultGatesIT {
                 "process-kill", "generation-remint", "monitor-worker-kill"));
     }
 
+    // FG8c (#15750 / #13986): held-Runtime backfill across a Broker restart.
+    // Restarting Spring replaces the embedded Broker process with empty
+    // in-memory registries while MySQL keeps the durable hold row; a reloaded
+    // Harness must restore the obligation from active-holds, issue the drain
+    // release against the restarted Broker, tolerate 503
+    // runtime_reconciliation_required so close retires cleanly, and leave the
+    // unproven Runtime un-released and un-fabricated.
+    @Test
+    @Timeout(600)
+    void fg8cBrokerRestartBackfillRetiresUnprovenHoldOnMySql()
+            throws Exception {
+        runLetter("fg8c-broker-restart", List.of("broker-restart-backfill"));
+    }
+
     /** Trigger rows this letter installed for FG8b (dropped after it). */
     private List<String> fg8bTriggers;
 
@@ -157,48 +169,22 @@ class HostedMonitorRunFaultGatesIT {
                 "fg8-cases", letter);
         deleteRecursively(casesRoot);
         Files.createDirectories(casesRoot);
-        String tenant = "hosted-monitor-" + UUID.randomUUID();
+        casesRoot = casesRoot.toRealPath();
+        String tenant = UUID.randomUUID().toString();
         Path cli = cliEntry();
         String node = System.getProperty("node.executable");
+        String workerNode = node;
+        if (cases.contains("cancel-status-unavailable")) {
+            Path proxyScript = repoRoot().resolve(
+                    "integration-tests/helpers/hosted-worker-status-proxy.mjs")
+                    .toRealPath();
+            assertThat(proxyScript)
+                    .as("FG8d Broker->Worker status proxy fixture")
+                    .isRegularFile();
+            workerNode = writeWorkerProxyWrapper(temporary, node, proxyScript)
+                    .toString();
+        }
         Files.createDirectory(temporary.resolve("runtime"));
-        // The publication service base-url must name the public connector
-        // before boot, so the port is pinned rather than ephemeral.
-        int port = reservePort();
-
-        var arguments = new ArrayList<>(List.of("--server.address=127.0.0.1",
-                "--server.port=" + port,
-                "--spring.datasource.url=" + System.getProperty("mysql.url"),
-                "--spring.datasource.driver-class-name=com.mysql.cj.jdbc.Driver",
-                "--spring.datasource.username="
-                        + System.getProperty("mysql.user"),
-                "--spring.datasource.password="
-                        + System.getProperty("mysql.password", ""),
-                "--qwen.managed-agent.session-store.enabled=true"));
-        arguments.addAll(HostedGateTestSupport.toolPublicationArgs(port,
-                "fg8-fixture", 1073741824));
-        arguments.addAll(List.of(
-                "--qwen.managed-agent.harness.enabled=false",
-                "--qwen.managed-agent.harness.capability-digest=sha256:"
-                        + "a".repeat(64),
-                "--qwen.managed-agent.runtime-broker.enabled=true",
-                "--qwen.managed-agent.runtime-broker.port=0",
-                "--qwen.managed-agent.runtime-broker.token=hosted-tools-broker-token",
-                "--qwen.managed-agent.runtime-broker.durable-local-process=false",
-                "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
-                "--qwen.managed-agent.runtime-broker.verified-workspace-recovery-enabled="
-                        + "Linux".equals(System.getProperty("os.name")),
-                "--qwen.managed-agent.runtime-broker.workspace-cwd="
-                        + temporary,
-                "--qwen.managed-agent.runtime-broker.state-directory="
-                        + temporary.resolve("runtime"),
-                "--qwen.managed-agent.runtime-broker.credential-key-id=test",
-                "--qwen.managed-agent.runtime-broker.credential-key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-                "--qwen.managed-agent.runtime-broker.node-executable=" + node,
-                "--qwen.managed-agent.runtime-broker.worker-entry=" + cli,
-                // SQL polling outside the receive window forces the live hub
-                // to carry delivery, like FG6e.
-                "--qwen.managed-agent.events.poll-interval=60s",
-                "--qwen.managed-agent.events.heartbeat-interval=60s"));
         List<Path> workspaces = new ArrayList<>();
         for (int index = 0; index < cases.size(); index++) {
             // Per-case evidence lives under target/fg8-cases/ — the CI
@@ -207,35 +193,88 @@ class HostedMonitorRunFaultGatesIT {
             Path workspace = Files.createDirectory(
                     casesRoot.resolve(cases.get(index)));
             workspaces.add(workspace);
-            String prefix = "--qwen.managed-agent.runtime-broker.workspace-mounts["
-                    + index + "].";
-            arguments.add(prefix + "tenant-id=" + tenant);
-            arguments.add(prefix + "storage-id=storage-" + index);
-            arguments.add(prefix + "root=" + workspace);
             Files.createDirectory(workspace.resolve("child"));
             // The storage guard's fail-closed identity check refuses a
             // mount root whose mtime still equals its birth time.
             Files.setLastModifiedTime(workspace, FileTime.fromMillis(1));
         }
-        var application = new SpringApplicationBuilder(
-                ManagedAgentServerApplication.class);
-        application.initializers(context -> {
-            context.getBeanFactory().registerSingleton("fg8Authentication",
-                    HostedGateTestSupport.authentication(tenant,
-                            "fg8-fixture"));
-            // The publication object store is gated on a real OSS client;
-            // the inline-capture fixture proves access control and never
-            // touches the network (the HostedPublicWorkspaceIT pattern).
-            HostedGateTestSupport.stubPublicationOss(context,
-                    new java.util.concurrent.ConcurrentHashMap<>(),
-                    "fg8-oss-fixture");
-        });
-        spring = (ServletWebServerApplicationContext) application.run(
-                arguments.toArray(String[]::new));
+        String effectiveWorkerNode = workerNode;
+        IntFunction<String[]> buildArgs = serverPort -> {
+            var arguments = new ArrayList<>(List.of(
+                    "--server.address=127.0.0.1",
+                    "--server.port=" + serverPort,
+                    "--spring.datasource.url=" + System.getProperty("mysql.url"),
+                    "--spring.datasource.driver-class-name=com.mysql.cj.jdbc.Driver",
+                    "--spring.datasource.username="
+                            + System.getProperty("mysql.user"),
+                    "--spring.datasource.password="
+                            + System.getProperty("mysql.password", ""),
+                    "--qwen.managed-agent.session-store.enabled=true"));
+            arguments.addAll(HostedGateTestSupport.toolPublicationArgs(
+                    serverPort, "fg8-fixture", 1073741824));
+            arguments.addAll(List.of(
+                    "--qwen.managed-agent.harness.enabled=false",
+                    "--qwen.managed-agent.harness.capability-digest=sha256:"
+                            + "a".repeat(64),
+                    "--qwen.managed-agent.runtime-broker.enabled=true",
+                    "--qwen.managed-agent.runtime-broker.token=hosted-tools-broker-token",
+                    "--qwen.managed-agent.runtime-broker.durable-local-process=false",
+                    "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
+                    "--qwen.managed-agent.runtime-broker.verified-workspace-recovery-enabled="
+                            + "Linux".equals(System.getProperty("os.name")),
+                    "--qwen.managed-agent.runtime-broker.workspace-cwd="
+                            + temporary,
+                    "--qwen.managed-agent.runtime-broker.state-directory="
+                            + temporary.resolve("runtime"),
+                    "--qwen.managed-agent.runtime-broker.credential-key-id=test",
+                    "--qwen.managed-agent.runtime-broker.credential-key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                    "--qwen.managed-agent.runtime-broker.node-executable="
+                            + effectiveWorkerNode,
+                    "--qwen.managed-agent.runtime-broker.worker-entry=" + cli,
+                    // SQL polling outside the receive window forces the live
+                    // hub to carry delivery, like FG6e.
+                    "--qwen.managed-agent.events.poll-interval=60s",
+                    "--qwen.managed-agent.events.heartbeat-interval=60s"));
+            for (int index = 0; index < workspaces.size(); index++) {
+                String prefix = "--qwen.managed-agent.runtime-broker.workspace-mounts["
+                        + index + "].";
+                arguments.add(prefix + "tenant-id=" + tenant);
+                arguments.add(prefix + "storage-id=storage-" + index);
+                arguments.add(prefix + "root=" + workspaces.get(index));
+            }
+            return arguments.toArray(String[]::new);
+        };
+        IntFunction<ServletWebServerApplicationContext> startSpring =
+                excludedPort -> {
+                    // The publication service base-url must name the public
+                    // connector before boot, so the port is pinned rather than
+                    // ephemeral.
+                    int port = reservePort();
+                    for (int attempt = 0; attempt < 8
+                            && port == excludedPort; attempt++) {
+                        port = reservePort();
+                    }
+                    var application = new SpringApplicationBuilder(
+                            ManagedAgentServerApplication.class);
+                    application.initializers(context -> {
+                        context.getBeanFactory().registerSingleton(
+                                "fg8Authentication",
+                                HostedGateTestSupport.authentication(tenant,
+                                        "fg8-fixture"));
+                        // The publication object store is gated on a real OSS
+                        // client; the inline-capture fixture proves access
+                        // control and never touches the network (the
+                        // HostedPublicWorkspaceIT pattern).
+                        HostedGateTestSupport.stubPublicationOss(context,
+                                new java.util.concurrent.ConcurrentHashMap<>(),
+                                "fg8-oss-fixture");
+                    });
+                    return (ServletWebServerApplicationContext) application.run(
+                            buildArgs.apply(port));
+                };
+        spring = startSpring.apply(-1);
         JdbcTemplate jdbc = spring.getBean("managedJdbcTemplate", JdbcTemplate.class);
         ManagedAgentStore store = spring.getBean(ManagedAgentStore.class);
-        EmbeddedRuntimeBroker broker = spring.getBean(
-                EmbeddedRuntimeBroker.class);
         if ("Linux".equals(System.getProperty("os.name"))) {
             var guard = spring.getBean(
                     com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard.class);
@@ -249,22 +288,7 @@ class HostedMonitorRunFaultGatesIT {
             // finished registration leaves behind, or claim() refuses every
             // acquire as workspace_unavailable.
             for (int index = 0; index < cases.size(); index++) {
-                String physical = UUID.randomUUID().toString()
-                        .replace("-", "");
-                jdbc.update("INSERT INTO ma_storage (alias_key,"
-                        + " tenant_id, storage_id,"
-                        + " physical_key, storage_kind, registration_state,"
-                        + " registration_revision, registration_json) VALUES"
-                        + " (?, ?, ?, ?, 'LOCAL', 'REGISTERED', 1,"
-                        + " '{}')",
-                        RuntimeAdmissionFences.storageAliasKey(tenant,
-                                "storage-" + index),
-                        tenant, "storage-" + index, physical);
-                jdbc.update("INSERT INTO ma_storage_owner (storage_key,"
-                        + " storage_kind, tenant_id,"
-                        + " storage_id, mount_state) VALUES (?, 'LOCAL',"
-                        + " ?, ?, 'READY')",
-                        physical, tenant, "storage-" + index);
+                WorkspaceTestStorage.register(jdbc, tenant, "storage-" + index);
             }
         }
         var sessions = new ArrayList<Map<String, Object>>();
@@ -300,8 +324,14 @@ class HostedMonitorRunFaultGatesIT {
         gateServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0),
                 0);
         HostedMonitorRunProbe probe = new HostedMonitorRunProbe(jdbc, tenant,
-                broker, store, spring.getBean(HarnessEventProjector.class),
-                gateServer);
+                store, spring.getBean(HarnessEventProjector.class),
+                gateServer, () -> {
+                    int previousPort = spring.getWebServer().getPort();
+                    spring.close();
+                    spring = null;
+                    spring = startSpring.apply(previousPort);
+                    return spring;
+                });
         gateServer.start();
         try (probe) {
             Path config = temporary.resolve("driver.json");
@@ -311,7 +341,8 @@ class HostedMonitorRunFaultGatesIT {
             driverConfig.put("tenantId", tenant);
             driverConfig.put("storeUrl", "http://127.0.0.1:"
                     + spring.getWebServer().getPort());
-            driverConfig.put("brokerUrl", broker.getBaseUri().toString());
+            driverConfig.put("brokerUrl", "http://127.0.0.1:"
+                    + spring.getWebServer().getPort());
             driverConfig.put("statusGateUrl", "http://127.0.0.1:"
                     + gateServer.getAddress().getPort());
             driverConfig.put("cases", sessions);
@@ -337,18 +368,21 @@ class HostedMonitorRunFaultGatesIT {
                 String sentinel = switch (letter) {
                     case "fg8a" -> "FG8_REPLY_LOSS_OK";
                     case "fg8b" -> "FG8_STORE_FAILURE_OK";
-                    case "fg8c" -> "FG8_PROCESS_CRASH_OK";
+                    case "fg8c", "fg8c-broker-restart" ->
+                        "FG8_PROCESS_CRASH_OK";
                     case "fg8d" -> "FG8_CANCEL_DRAIN_OK";
                     case "fg8f" -> "FG8_OUTPUT_DELIVERY_OK";
                     case "fg8g" -> "FG8_TASK_CANCEL_OK";
                     default -> "FG8_STREAM_GAPS_OK";
                 };
                 assertThat(output).contains(sentinel);
+                JdbcTemplate activeJdbc = spring.getBean("managedJdbcTemplate",
+                        JdbcTemplate.class);
                 JsonNode reports = json.readTree(
                         Files.readString(resultFile));
                 assertThat(reports).hasSize(cases.size());
                 for (int index = 0; index < cases.size(); index++) {
-                    assertCase(letter, jdbc, tenant, sessions.get(index),
+                    assertCase(letter, activeJdbc, tenant, sessions.get(index),
                             reports.get(index));
                 }
             } finally {
@@ -458,7 +492,8 @@ class HostedMonitorRunFaultGatesIT {
         assertThat(report.path("case").asText()).isEqualTo(name);
         JsonNode signal = report.path("signals").path(0);
         String fault = switch (name) {
-            case "harness-kill-dispatch", "harness-kill-capture" ->
+            case "harness-kill-dispatch", "harness-kill-capture",
+                    "broker-restart-backfill" ->
                 "harness SIGKILL";
             case "process-kill" -> "background SIGKILL";
             case "worker-stop" -> "worker SIGSTOP";
@@ -483,7 +518,7 @@ class HostedMonitorRunFaultGatesIT {
                 : json.readTree(process.get("result_json").toString())
                         .path("evidence");
         var bindings = jdbc.queryForList(
-                "SELECT CAST(binding_id AS CHAR) AS binding_id, request_key,"
+                "SELECT CAST(binding_id AS CHAR) AS binding_id, request_id,"
                         + " binding_state, runtime_generation,"
                         + " stop_evidence_json IS NOT NULL AS stopped,"
                         + " loss_evidence_json IS NOT NULL AS lost FROM"
@@ -497,8 +532,8 @@ class HostedMonitorRunFaultGatesIT {
                 .as(name + " generation").isEqualTo(1);
         var slot = jdbc.queryForMap("SELECT last_generation,"
                 + " CAST(active_binding_id AS CHAR) AS active_binding_id"
-                + " FROM ma_runtime_slot WHERE request_key = ?",
-                binding.get("request_key"));
+                + " FROM ma_runtime_slot WHERE request_id = ?",
+                binding.get("request_id"));
         assertThat(((Number) slot.get("last_generation")).longValue())
                 .as(name + " slot generation").isEqualTo(1);
         assertThat(slot.get("active_binding_id")).as(name + " slot binding")
@@ -549,8 +584,13 @@ class HostedMonitorRunFaultGatesIT {
                 assertThat(report.path("reload").path("status").asInt())
                         .as(name + " a settled launch reloads").isEqualTo(200);
                 // The reload restored the held Runtime and dispatched nothing.
-                assertThat(report.path("reloadOps").findValuesAsText("op"))
-                        .containsExactly("active-holds");
+                assertThat(report.path("reloadOps")).hasSize(3);
+                assertThat(report.path("reloadOps").get(0).path("op").asText())
+                        .isEqualTo("publisher");
+                assertThat(report.path("reloadOps").get(1).path("op").asText())
+                        .isEqualTo("/internal/runtime-broker/v1/harness-sessions/" + sessionId + "/staged-deliveries/list");
+                assertThat(report.path("reloadOps").get(2).path("op").asText())
+                        .isEqualTo("active-holds");
                 assertThat(report.path("bgAliveAfterReload").asBoolean())
                         .isTrue();
                 // The restored obligation: the reloaded close drained the
@@ -594,6 +634,70 @@ class HostedMonitorRunFaultGatesIT {
                         .count())
                         .as(name + " no segment once the dead writer fenced")
                         .isEqualTo(report.path("segmentsAtReload").asLong());
+            }
+            case "broker-restart-backfill" -> {
+                assertThat(report.path("brokerRestarted").asBoolean())
+                        .as(name + " Broker restarted on a fresh endpoint")
+                        .isTrue();
+                assertThat(report.path("reload").path("status").asInt())
+                        .as(name + " a settled launch reloads after Broker"
+                                + " restart")
+                        .isEqualTo(200);
+                // The reload hit the restarted Broker: publisher reattach
+                // could not adopt the binding, because a Broker booted with
+                // durable-local-process=false keeps no local Runtime store
+                // and so cannot observe a saved startup identity (409
+                // runtime_broker_recovery_blocked); staged-deliveries/list
+                // succeeded, and active-holds restored the durable hold from
+                // MySQL without discharging any release at load.
+                assertThat(report.path("reloadOps")).hasSize(3);
+                assertThat(report.path("reloadOps").get(0).path("op").asText())
+                        .isEqualTo("publisher");
+                assertThat(report.path("reloadOps").get(0).path("status")
+                        .asInt()).isEqualTo(409);
+                assertThat(report.path("reloadOps").get(0).path("code")
+                        .asText()).isEqualTo("runtime_broker_recovery_blocked");
+                assertThat(report.path("reloadOps").get(1).path("op").asText())
+                        .isEqualTo("/internal/runtime-broker/v1/harness-sessions/"
+                                + sessionId + "/staged-deliveries/list");
+                assertThat(report.path("reloadOps").get(1).path("status")
+                        .asInt()).isEqualTo(200);
+                assertThat(report.path("reloadOps").get(2).path("op").asText())
+                        .isEqualTo("active-holds");
+                assertThat(report.path("reloadOps").get(2).path("status")
+                        .asInt()).isEqualTo(200);
+                assertThat(report.path("reloadOps").findValuesAsText("op"))
+                        .as(name + " load restores without discharging")
+                        .doesNotContain("release");
+                // The restored drain reached the restarted Broker, received
+                // the declared-retryable 503 runtime_reconciliation_required,
+                // and tolerated it so DELETE retired the Session instead of
+                // wedging (#13986 R2-1).
+                assertThat(close.path("status").asInt()).isEqualTo(204);
+                assertThat(close.path("releases")).hasSize(1);
+                JsonNode release = close.path("releases").path(0);
+                assertThat(release.path("runtimeSessionId").asText())
+                        .isEqualTo(promptId);
+                assertThat(release.path("drain").asBoolean()).isTrue();
+                assertThat(release.path("status").asInt()).isEqualTo(503);
+                assertThat(release.path("code").asText())
+                        .isEqualTo("runtime_reconciliation_required");
+                // Nothing was fabricated across the Broker restart: the
+                // process hold stays PREPARED, the original binding stays
+                // READY on generation 1 with no stop proof, the Runtime
+                // Session is not released, and the child_run record stays
+                // running with no stopReason.
+                assertThat(process.get("execution_state"))
+                        .isEqualTo("PREPARED");
+                assertThat(binding.get("binding_state")).isEqualTo("READY");
+                assertThat(((Number) binding.get("stopped")).intValue())
+                        .as(name + " no stop evidence").isZero();
+                assertThat(((Number) binding.get("lost")).intValue())
+                        .as(name + " no fabricated loss evidence").isZero();
+                assertThat(runtimeSessionState).isEqualTo("READY");
+                assertThat(record.path("run").path("state").asText())
+                        .isEqualTo("running");
+                assertThat(record.path("stopReason").isNull()).isTrue();
             }
             case "worker-kill", "generation-remint", "monitor-worker-kill" -> {
                 // The close's drain cannot prove the release over a dead
@@ -781,7 +885,8 @@ class HostedMonitorRunFaultGatesIT {
                     report);
             case "fg8d" -> assertCancelDrainCase(jdbc, tenant, session,
                     report);
-            case "fg8c" -> assertCrashCase(jdbc, tenant, session, report);
+            case "fg8c", "fg8c-broker-restart" ->
+                assertCrashCase(jdbc, tenant, session, report);
             default -> assertStreamPublishCase(letter, jdbc, tenant, session,
                     report);
         }
@@ -1021,9 +1126,65 @@ class HostedMonitorRunFaultGatesIT {
                         .isEqualTo("exited");
                 assertThat(record.path("exitCode").asInt()).isZero();
             }
-            case "drain-release", "cancel-during-capture",
-                    "cancel-status-unavailable" -> {
+            case "drain-release", "cancel-during-capture" -> {
                 assertProcessRows(jdbc, sessionId, name, 1);
+                assertThat(record.path("stopRequested").asBoolean())
+                        .as(name + " carried the stop marker").isTrue();
+                assertThat(record.path("run").path("state").asText())
+                        .as(name + " settles cancelled").isEqualTo(
+                                "cancelled");
+                assertThat(record.path("stopReason").asText())
+                        .isEqualTo("stop_requested");
+            }
+            case "cancel-status-unavailable" -> {
+                assertProcessRows(jdbc, sessionId, name, 1);
+                // Under the Broker->Worker shell-status outage the drain's
+                // status read times out at HttpRuntimeTransport.REQUEST_TIMEOUT
+                // (30 s), suppresses shell-terminate, fabricates nothing, and
+                // answers 409 runtime_session_busy.
+                JsonNode outage = report.path("outage");
+                assertThat(outage.path("drainStatus").asInt())
+                        .as(name + ": drain refused under status outage")
+                        .isEqualTo(409);
+                assertThat(outage.path("drainCode").asText())
+                        .as(name + ": drain refusal code under outage")
+                        .isEqualTo("runtime_session_busy");
+                assertThat(outage.path("drainElapsedMs").asLong())
+                        .as(name + ": status read waited out REQUEST_TIMEOUT")
+                        .isGreaterThanOrEqualTo(25_000);
+                assertThat(outage.path("parkedShellStatusCount").asInt())
+                        .as(name + ": worker wrapper witnessed parked"
+                                + " shell-status")
+                        .isGreaterThanOrEqualTo(1);
+                assertThat(outage.path("terminateCount").asInt())
+                        .as(name + ": no shell-terminate reached the worker"
+                                + " during the outage")
+                        .isZero();
+                assertThat(outage.path("recordState").asText())
+                        .as(name + ": record stays running under outage")
+                        .isEqualTo("running");
+                assertThat(outage.path("stopReason").isNull())
+                        .as(name + ": no stopReason fabricated under outage")
+                        .isTrue();
+                assertThat(outage.path("stopRequested").asBoolean())
+                        .as(name + ": stopRequested stays false under outage")
+                        .isFalse();
+                assertThat(outage.path("processRow").asText())
+                        .as(name + ": :process row stays PREPARED under outage")
+                        .isEqualTo("PREPARED");
+                // After restoring the Broker->Worker link, a drain sends
+                // shell-terminate and settles cancelled / stop_requested.
+                JsonNode postRestore = report.path("postRestore");
+                assertThat(postRestore.path("drainStatus").asInt())
+                        .as(name + ": post-restore drain succeeds")
+                        .isEqualTo(200);
+                assertThat(postRestore.path("released").asBoolean())
+                        .as(name + ": post-restore drain released session")
+                        .isTrue();
+                assertThat(postRestore.path("terminateCount").asInt())
+                        .as(name + ": post-restore drain delivered"
+                                + " shell-terminate to the worker")
+                        .isGreaterThanOrEqualTo(1);
                 assertThat(record.path("stopRequested").asBoolean())
                         .as(name + " carried the stop marker").isTrue();
                 assertThat(record.path("run").path("state").asText())
@@ -1108,7 +1269,7 @@ class HostedMonitorRunFaultGatesIT {
         // streamed.
         Integer events = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM ma_public_event WHERE stream_kind ="
-                        + " 'SESSION' AND stream_id = X'' AND tenant_id = ?"
+                        + " 'SESSION' AND stream_id = '' AND tenant_id = ?"
                         + " AND session_id = ?", Integer.class, tenant,
                 sessionId);
         assertThat(events).as(name + " projected events").isNotNull();
@@ -1247,23 +1408,23 @@ class HostedMonitorRunFaultGatesIT {
         var byId = new HashMap<String, Map<String, Object>>();
         for (var row : jdbc.queryForList(
                 "SELECT resource_id, kind, byte_length, sha256 FROM"
-                        + " ma_resource WHERE session_scope_key = ? AND"
+                        + " ma_resource WHERE tenant_id = ? AND session_id = ? AND"
                         + " tenant_id = ? AND session_id = ? AND kind LIKE"
                         + " 'managed-tool-result-%'",
-                ManagedSessionStore.sessionScopeKey(tenant, sessionId),
+                tenant, sessionId,
                 tenant, sessionId)) {
             byId.put(row.get("resource_id").toString(), row);
         }
         var bodies = new HashMap<String, JsonNode>();
         for (var row : jdbc.queryForList(
                 "SELECT resource_id, CONVERT(inline_bytes USING utf8mb4) AS"
-                        + " body FROM ma_resource WHERE session_scope_key = ?"
+                        + " body FROM ma_resource WHERE tenant_id = ? AND session_id = ?"
                         + " AND tenant_id = ? AND session_id = ? AND (kind IN"
                         + " ('managed-tool-result-manifest',"
                         + " 'managed-tool-result-page') OR (kind ="
                         + " 'managed-tool-result-content' AND byte_length <"
                         + " 1024))",
-                ManagedSessionStore.sessionScopeKey(tenant, sessionId),
+                tenant, sessionId,
                 tenant, sessionId)) {
             String body = row.get("body").toString();
             // The producers' short tail segment is raw bytes, not JSON;
@@ -1511,6 +1672,22 @@ class HostedMonitorRunFaultGatesIT {
                 .toList()) {
             Files.delete(entry);
         }
+    }
+
+    static Path writeWorkerProxyWrapper(Path directory, String node,
+            Path proxyScript) throws java.io.IOException {
+        Path wrapper = directory.resolve("worker-status-proxy.sh");
+        String script = proxyScript.toString();
+        for (String value : List.of(node, script)) {
+            assertThat(value)
+                    .as("wrapper paths must not contain a single quote or newline")
+                    .doesNotContain("'").doesNotContain("\n");
+        }
+        Files.writeString(wrapper, "#!/bin/sh\nexec '" + node + "' '" + script
+                + "' '" + node + "' \"$@\"\n", StandardCharsets.UTF_8);
+        assertThat(wrapper.toFile().setExecutable(true))
+                .as("mark worker status proxy wrapper executable").isTrue();
+        return wrapper;
     }
 
     private static Path cliEntry() {

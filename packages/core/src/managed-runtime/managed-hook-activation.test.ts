@@ -22,10 +22,14 @@ import {
 import { createManagedHarnessHandle } from './managed-harness-factory.js';
 import { TurnBudget } from '../core/turn-budget.js';
 import { uiTelemetryService, type UiEvent } from '../telemetry/uiTelemetry.js';
-import { ApiResponseEvent } from '../telemetry/types.js';
-import { EVENT_API_RESPONSE } from '../telemetry/constants.js';
+import { ApiResponseEvent, type ApiErrorEvent } from '../telemetry/types.js';
+import { EVENT_API_ERROR, EVENT_API_RESPONSE } from '../telemetry/constants.js';
 import { LocalManagedSessionResourceStore } from './managed-session-resources.js';
-import { enableManagedSessionDiagnostics } from './managed-session-diagnostics.js';
+import {
+  enableManagedSessionDiagnostics,
+  getManagedSessionDiagnostics,
+  readManagedTurnUsage,
+} from './managed-session-diagnostics.js';
 import { captureManagedContext } from './managed-context-snapshot.js';
 import {
   startModelInvocationObservation,
@@ -96,7 +100,7 @@ describe('Managed Hook model activation', () => {
     const { session, controller, options } = await fixture();
     await enableManagedSessionDiagnostics(session);
     await createManagedHarnessHandle(session).ensureRunnable();
-    const turnId = randomUUID();
+    const turnId = `arun_${'a'.repeat(64)}:input`;
     const model = 'm'.repeat(512);
     let snapshot: ReturnType<typeof captureManagedContext> | undefined;
     for (let length = 1; length <= 128; length++) {
@@ -167,6 +171,7 @@ describe('Managed Hook model activation', () => {
       ).toString(),
     );
     expect(event.payload['state']).toBe('output_committed');
+    expect(event.eventId).toMatch(/^arun_a{51}:sha256:[0-9a-f]{64}$/);
     expect(body.context.attemptId).toBe(event.payload['attemptId']);
     expect(body.context.inputTokens).toBe(100_000);
     expect(body.context.cachedTokens).toBe(9_999);
@@ -181,10 +186,11 @@ describe('Managed Hook model activation', () => {
     const { session, controller } = await fixture();
     await enableManagedSessionDiagnostics(session);
     await createManagedHarnessHandle(session).ensureRunnable();
-    await controller.runTurn('turn-failed', async (scope) => {
+    const turnId = `wake-recovery:${'a'.repeat(64)}`;
+    await controller.runTurn(turnId, async (scope) => {
       const complete = await scope.beginMainAttempt('main', undefined, {
         version: 1,
-        turnId: 'turn-failed',
+        turnId,
         model: 'main',
         providerPin: 'a'.repeat(64),
         observedAt: 1,
@@ -210,6 +216,7 @@ describe('Managed Hook model activation', () => {
     });
     const event = session.authority.lastEventOfKind('model.attempt')!;
     expect(event.payload['state']).toBe('abandoned');
+    expect(event.eventId).toMatch(/^wake-recovery:a{42}:sha256:[0-9a-f]{64}$/);
     const body = JSON.parse(
       (
         await session.resources.read(event.payload['usageRef'] as never)
@@ -392,6 +399,127 @@ describe('Managed Hook model activation', () => {
     },
   );
 
+  it('totals the committed main rounds of a Turn once, also after a takeover', async () => {
+    const { session, controller, options } = await fixture();
+    await enableManagedSessionDiagnostics(session);
+    await createManagedHarnessHandle(session).ensureRunnable();
+    const observe = (usage?: {
+      promptTokenCount: number;
+      candidatesTokenCount: number;
+      cachedContentTokenCount?: number;
+    }) => {
+      const observation = startModelInvocationObservation({
+        sessionId: options.sessionId,
+        executionId: randomUUID(),
+        model: 'main',
+        startedAt: Date.now(),
+        retryAttempt: 1,
+      })!;
+      if (usage) observation.update(usage);
+      observation.finish('success');
+    };
+    const begin = (scope: ManagedHookModelScope, turnId: string) =>
+      scope.beginMainAttempt(
+        'main',
+        undefined,
+        captureManagedContext({
+          prepared: {
+            request: { model: 'main', contents: [], config: {} },
+            history: [],
+            completedToolCallIds: [],
+            routeSelector: 'main',
+            providerPin: 'a'.repeat(64),
+            promptTokensForClamp: 0,
+          },
+          turnId,
+          contextWindowSize: 100_000,
+          mcpToolNames: new Set(),
+          origins: [],
+        }),
+      );
+    const settle = async (target: ManagedSession, turnId: string) => {
+      await target.sink.write({
+        uuid: randomUUID(),
+        parentUuid: null,
+        sessionId: options.sessionId,
+        timestamp: new Date().toISOString(),
+        type: 'system',
+        subtype: 'turn_result',
+        cwd: options.cwd,
+        version: 'test',
+        systemPayload: {
+          promptId: turnId,
+          state: 'completed',
+          stopReason: 'end_turn',
+          endedAt: Date.now(),
+        },
+      });
+      const settled = target.authority.lastEventOfKind('turn.settled')!;
+      expect(settled.payload['turnId']).toBe(turnId);
+      return readManagedTurnUsage(
+        target.resources,
+        settled.payload['resultRef'] as never,
+      );
+    };
+
+    await controller.runTurn('unreported', async (scope) => {
+      const complete = await begin(scope, 'unreported');
+      observe();
+      await complete(true, []);
+    });
+    expect(await settle(session, 'unreported')).toBeUndefined();
+
+    await controller.runTurn('turn-1', async (scope) => {
+      const first = await begin(scope, 'turn-1');
+      observe({
+        promptTokenCount: 100,
+        candidatesTokenCount: 10,
+        cachedContentTokenCount: 40,
+      });
+      withModelObservationSource('compression', () =>
+        observe({ promptTokenCount: 1000, candidatesTokenCount: 1000 }),
+      );
+      await first(true, []);
+      await first(true, []);
+      await scope.evaluate(
+        { ...evaluation, originTurnId: 'turn-1' },
+        async () => result,
+      );
+      const abandoned = await begin(scope, 'turn-1');
+      observe({ promptTokenCount: 5000, candidatesTokenCount: 5000 });
+      await abandoned(false, []);
+      const second = await begin(scope, 'turn-1');
+      observe({
+        promptTokenCount: 200,
+        candidatesTokenCount: 20,
+        cachedContentTokenCount: 100,
+      });
+      await second(true, []);
+      const cachedOnly = await begin(scope, 'turn-1');
+      observe({
+        promptTokenCount: 0,
+        candidatesTokenCount: 5,
+        cachedContentTokenCount: 50,
+      });
+      await cachedOnly(true, []);
+    });
+    const usage = {
+      inputTokens: 350,
+      outputTokens: 35,
+      cachedReadTokens: 190,
+    };
+    expect(
+      getManagedSessionDiagnostics(session.authority)!.turnUsage('turn-1'),
+    ).toEqual(usage);
+
+    await session.close();
+    sessions.splice(sessions.indexOf(session), 1);
+    const restored = await openManagedSession(options);
+    sessions.push(restored);
+    await enableManagedSessionDiagnostics(restored);
+    expect(await settle(restored, 'turn-1')).toEqual(usage);
+  });
+
   it('preserves an unclosed attempt gap after later successful invocations', async () => {
     const { session, controller, options } = await fixture();
     await enableManagedSessionDiagnostics(session);
@@ -477,6 +605,7 @@ describe('Managed Hook model activation', () => {
   it('commits complete final Parts with its output marker after renewal and refuses changed replay', async () => {
     const { session, controller, options } = await fixture();
     await createManagedHarnessHandle(session).ensureRunnable();
+    const turnId = `wake-recovery:${'b'.repeat(64)}`;
     const recoveryRef = await session.resources.publish(
       'hosted-model-request',
       Buffer.from('{}'),
@@ -489,7 +618,7 @@ describe('Managed Hook model activation', () => {
       type: 'assistant' as const,
       cwd: options.cwd,
       version: 'test',
-      daemonPromptId: 'turn-1',
+      daemonPromptId: turnId,
       model: 'main',
       message: {
         role: 'model' as const,
@@ -504,7 +633,7 @@ describe('Managed Hook model activation', () => {
         ],
       },
     };
-    await controller.runTurn('turn-1', async (scope) => {
+    await controller.runTurn(turnId, async (scope) => {
       await scope.bindBudget(new TurnBudget(), 'original');
       const complete = await scope.beginMainAttempt('main', recoveryRef);
       await Promise.all([
@@ -535,8 +664,10 @@ describe('Managed Hook model activation', () => {
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line));
-    const markerIndex = rows.findIndex((row) =>
-      row.managedSession?.commandId?.endsWith(':output_committed'),
+    const output = session.authority.lastEventOfKind('model.attempt')!;
+    expect(output.eventId).toMatch(/^wake-recovery:b{42}:sha256:[0-9a-f]{64}$/);
+    const markerIndex = rows.findIndex(
+      (row) => row.managedSession?.commandId === output.eventId,
     );
     const marker = rows[markerIndex].managedSession;
     const attempt = rows[markerIndex - 2].managedSession;
@@ -710,6 +841,47 @@ describe('Managed Hook model activation', () => {
     });
   });
 
+  it('keeps new failure latency out of the closed legacy usage payload', async () => {
+    const { session, controller, options } = await fixture();
+    uiTelemetryService.addEvent(
+      {
+        'event.name': EVENT_API_ERROR,
+        model: evaluation.model,
+        duration_ms: 75,
+        error_message: 'mock_failed',
+      } as ApiErrorEvent & { 'event.name': typeof EVENT_API_ERROR },
+      options.sessionId,
+    );
+
+    await controller.runHookOperation(operation, async (scope) => {
+      await scope.evaluate(evaluation, async (usage) => {
+        usage({ totalTokenCount: 7 });
+        return result;
+      });
+    });
+
+    const attempts = session.authority
+      .eventsInSequenceRange(1, session.authority.committedSequence)
+      .filter((event) => event.kind === 'model.attempt');
+    const usage = JSON.parse(
+      (
+        await session.resources.read(
+          attempts.at(-1)!.payload['usageRef'] as never,
+        )
+      ).toString(),
+    );
+    expect(usage.models[evaluation.model].api).toEqual({
+      totalRequests: 1,
+      totalErrors: 1,
+      totalLatencyMs: 75,
+    });
+    expect(usage.models[evaluation.model].bySource.main.api).toEqual({
+      totalRequests: 1,
+      totalErrors: 1,
+      totalLatencyMs: 75,
+    });
+  });
+
   it('shares the Session slot with turns and other controller instances', async () => {
     const { session, controller } = await fixture();
     const other = new ManagedHookActivationController(session);
@@ -838,9 +1010,11 @@ describe('Managed Hook model activation', () => {
           throw new Error('provider failed');
         }),
       ).rejects.toThrow('provider failed');
+      const range = vi.spyOn(session.authority, 'eventsInSequenceRange');
       await expect(
         scope.evaluate(evaluation, async () => result),
       ).rejects.toThrow('already exists');
+      expect(range).not.toHaveBeenCalled();
     });
     expect(
       session.authority.lastEventOfKind('model.attempt')?.payload['state'],

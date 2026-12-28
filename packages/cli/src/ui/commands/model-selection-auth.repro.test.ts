@@ -174,6 +174,10 @@ describe('model picker independence from subscription authentication', () => {
 
   it('switches away from a removed subscription model without warning about the old model', async () => {
     const switchModel = vi.fn().mockResolvedValue(undefined);
+    const replacement = {
+      id: 'replacement',
+      authType: AuthType.QWEN_SUBSCRIPTION,
+    };
     const context = createMockCommandContext({
       services: {
         config: {
@@ -185,14 +189,18 @@ describe('model picker independence from subscription authentication', () => {
             models: ['replacement'],
             cached: false,
           }),
-          getAvailableModelsForAuthType: vi
-            .fn()
-            .mockReturnValue([
-              { id: 'replacement', authType: AuthType.QWEN_SUBSCRIPTION },
-            ]),
+          getAvailableModelsForAuthType: vi.fn().mockReturnValue([replacement]),
+          getAllConfiguredModels: vi.fn().mockReturnValue([replacement]),
           switchModel,
         },
-        settings: { user: { settings: {} }, workspace: { settings: {} } },
+        settings: {
+          user: { settings: {} },
+          workspace: { settings: {} },
+          forScope: vi
+            .fn()
+            .mockReturnValue({ settings: {}, originalSettings: {} }),
+          recomputeMerged: vi.fn(),
+        },
       },
     });
 

@@ -8,6 +8,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -76,6 +78,30 @@ class HarnessEventProjectorTest {
         assertThat(event.type()).isEqualTo("turn.cancelled");
         assertThat(event.terminalStatus()).isEqualTo("CANCELLED");
         assertThat(event.terminal()).isTrue();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "turn_complete, end_turn, turn.completed",
+        "turn_complete, cancelled, turn.cancelled",
+        "turn_error, , turn.failed"
+    })
+    void keepsOnlyValidTurnUsageOnTerminalEvents(String source, String stopReason, String type) {
+        Map<String, Object> data = new HashMap<>();
+        data.put("stopReason", stopReason);
+        data.put("usage", Map.of("inputTokens", 300, "outputTokens", 30, "cachedReadTokens", 140, "secret", "x"));
+        ProjectedEvent event = projector.project(new SourceEvent(2L, source, data, "prompt", Map.of()), "turn-1");
+        assertThat(event.type()).isEqualTo(type);
+        assertThat(event.data()).containsEntry("usage",
+                Map.of("inputTokens", 300, "outputTokens", 30, "cachedReadTokens", 140));
+
+        for (Object invalid : List.of("300", Map.of("inputTokens", 300),
+                Map.of("inputTokens", -1, "outputTokens", 30),
+                Map.of("inputTokens", 1.5, "outputTokens", 30))) {
+            data.put("usage", invalid);
+            assertThat(projector.project(new SourceEvent(2L, source, data, "prompt", Map.of()), "turn-1").data())
+                    .doesNotContainKey("usage");
+        }
     }
 
     @Test
@@ -176,6 +202,37 @@ class HarnessEventProjectorTest {
                 .doesNotContain("must-not-leak")
                 .doesNotContain("/private/workspace")
                 .doesNotContain("rawInput");
+    }
+
+    @Test
+    void carriesBooleanMachineTitleProvenanceFromTheUpdateMeta() {
+        for (boolean flag : java.util.List.of(true, false)) {
+            ProjectedEvent event = projector.project(new SourceEvent(8L,
+                    "session_update", Map.of("update", Map.of(
+                            "sessionUpdate", "tool_call",
+                            "toolCallId", "call-1",
+                            "name", "write_file",
+                            "title", "WriteFile: Writing to notes.md",
+                            "_meta", Map.of("titleIsMachine", flag))),
+                    "prompt", Map.of()), "turn-1");
+            assertThat(event.data())
+                    .containsEntry("title", "WriteFile: Writing to notes.md")
+                    .containsEntry("titleIsMachine", flag);
+        }
+        for (Object refused : java.util.List.of("true", 1, Map.<String, Object>of())) {
+            ProjectedEvent event = projector.project(new SourceEvent(9L,
+                    "session_update", Map.of("update", Map.of(
+                            "sessionUpdate", "tool_call",
+                            "toolCallId", "call-1",
+                            "_meta", Map.of("titleIsMachine", refused))),
+                    "prompt", Map.of()), "turn-1");
+            assertThat(event.data()).doesNotContainKey("titleIsMachine");
+        }
+        ProjectedEvent absent = projector.project(new SourceEvent(10L,
+                "session_update", Map.of("update", Map.of(
+                        "sessionUpdate", "tool_call",
+                        "toolCallId", "call-1")), "prompt", Map.of()), "turn-1");
+        assertThat(absent.data()).doesNotContainKey("titleIsMachine");
     }
 
     @Test

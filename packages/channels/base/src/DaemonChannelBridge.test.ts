@@ -18,6 +18,7 @@ import {
   ChannelPromptCancelledError,
   type ChannelPromptImage,
 } from './ChannelAgentBridge.js';
+import { CHANNEL_TOOL_CALL_CAP_CODE } from './channel-tool-call-cap.js';
 
 class EventQueue implements AsyncGenerator<DaemonChannelEvent> {
   private events: DaemonChannelEvent[] = [];
@@ -2100,51 +2101,6 @@ describe('DaemonChannelBridge', () => {
     bridge.stop();
   });
 
-  it('ignores a rewritten background response to avoid duplicate delivery', async () => {
-    const events = new EventQueue();
-    const session = createFakeSession(events);
-    session.prompt.mockImplementation(async () => {
-      events.push(turnCompleteEvent());
-      return { stopReason: 'end_turn' };
-    });
-    const bridge = new DaemonChannelBridge({
-      cwd: '/repo',
-      sessionFactory: vi.fn().mockResolvedValue(session),
-    });
-    const backgroundResponses: Array<[string, string]> = [];
-    bridge.on('backgroundResponse', (sessionId, text) => {
-      backgroundResponses.push([sessionId, text]);
-    });
-
-    await bridge.start();
-    await bridge.newSession('/repo');
-    await bridge.prompt('session-1', 'investigate');
-
-    events.push({
-      id: 2,
-      v: 1,
-      type: 'session_update',
-      data: {
-        sessionId: 'session-1',
-        update: {
-          sessionUpdate: 'agent_message_chunk',
-          content: { type: 'text', text: 'Background final answer.' },
-          _meta: {
-            source: 'background_notification_response',
-            qwenDiscreteMessage: true,
-            rewritten: true,
-          },
-        },
-      },
-    });
-
-    await new Promise((r) => setTimeout(r, 50));
-    expect(backgroundResponses).toEqual([]);
-
-    events.close();
-    bridge.stop();
-  });
-
   it('returns only the final slash-command output from the daemon', async () => {
     const events = new EventQueue();
     const session = createFakeSession(events);
@@ -2740,48 +2696,72 @@ describe('DaemonChannelBridge', () => {
     bridge.stop();
   });
 
-  it('rejects prompt and emits protocol error on turn_error', async () => {
-    const events = new EventQueue();
-    const session = createFakeSession(events);
-    session.prompt.mockImplementation(
-      () =>
-        new Promise((_resolve, reject) => {
-          setTimeout(() => {
-            events.push({
-              v: 1,
-              type: 'turn_error',
-              data: {
-                sessionId: 'session-1',
-                message: 'model_overloaded',
-                code: 'overloaded',
-              },
-            });
-            reject(new Error('model_overloaded'));
-          }, 0);
-        }),
-    );
-    const bridge = new DaemonChannelBridge({
-      cwd: '/repo',
-      sessionFactory: vi.fn().mockResolvedValue(session),
-    });
-    const errors = vi.fn();
-    bridge.on('error', errors);
+  it.each(['overloaded', CHANNEL_TOOL_CALL_CAP_CODE])(
+    'rejects prompts on turn_error with code %s',
+    async (code) => {
+      const atCap = code === CHANNEL_TOOL_CALL_CAP_CODE;
+      const message = atCap ? 'Reached the tool-call cap' : 'model_overloaded';
+      const events = new EventQueue();
+      const session = createFakeSession(events);
+      session.prompt.mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            setTimeout(() => {
+              events.push({
+                v: 1,
+                type: 'session_update',
+                data: {
+                  sessionId: 'session-1',
+                  update: {
+                    sessionUpdate: 'agent_message_chunk',
+                    content: { type: 'text', text: 'Partial draft' },
+                  },
+                },
+              });
+              events.push({
+                v: 1,
+                type: 'turn_error',
+                data: {
+                  sessionId: 'session-1',
+                  message,
+                  code,
+                },
+              });
+              reject(Object.assign(new Error(message), { body: code }));
+            }, 0);
+          }),
+      );
+      const bridge = new DaemonChannelBridge({
+        cwd: '/repo',
+        sessionFactory: vi.fn().mockResolvedValue(session),
+      });
+      const errors = vi.fn();
+      bridge.on('error', errors);
 
-    await bridge.start();
-    await bridge.newSession('/repo');
+      await bridge.start();
+      await bridge.newSession('/repo');
 
-    await expect(bridge.prompt('session-1', 'summarize')).rejects.toThrow(
-      'model_overloaded',
-    );
-    expect(errors).toHaveBeenCalledWith(
-      expect.objectContaining({
-        message: expect.stringContaining('turn error'),
-      }),
-    );
+      const prompt = bridge.prompt('session-1', 'summarize', {
+        outputMode: 'per_task',
+      });
+      await expect(prompt).rejects.toThrow(message);
+      if (atCap) {
+        await expect(prompt).rejects.toMatchObject({
+          partialText: 'Partial draft',
+        });
+        expect(errors).not.toHaveBeenCalled();
+      } else {
+        expect(errors).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: expect.stringContaining('turn error'),
+          }),
+        );
+      }
 
-    events.close();
-    bridge.stop();
-  });
+      events.close();
+      bridge.stop();
+    },
+  );
 
   it('does not release the main turn barrier for a background terminal', async () => {
     const events = new EventQueue();
@@ -4928,7 +4908,12 @@ describe('DaemonChannelBridge', () => {
             },
           },
         });
-        for (const claimed of [true, false]) {
+        for (const [claimed, text, rewritten] of [
+          [true, 'Task result', false],
+          [false, 'Unrelated result', false],
+          [true, 'Rewritten task result', true],
+          [false, 'Rewritten unrelated result', true],
+        ] as const) {
           events.push({
             v: 1,
             type: 'session_update',
@@ -4936,13 +4921,11 @@ describe('DaemonChannelBridge', () => {
               sessionId: 'session-1',
               update: {
                 sessionUpdate: 'agent_message_chunk',
-                content: {
-                  type: 'text',
-                  text: claimed ? 'Task result' : 'Unrelated result',
-                },
+                content: { type: 'text', text },
                 _meta: {
                   qwenDiscreteMessage: true,
                   source: 'background_notification_response',
+                  rewritten,
                   [CHANNEL_TASK_OUTPUT_META_KEY]: claimed,
                   backgroundTask: {
                     taskId: 'task-1',

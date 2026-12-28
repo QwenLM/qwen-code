@@ -27,9 +27,7 @@ export interface DashScopeUploadPolicy {
 /** Injectable fetch so tests never hit the network. */
 export type FetchFn = typeof fetch;
 
-export interface DashScopeUploaderOptions {
-  /** DashScope API key (Bearer). */
-  apiKey: string;
+export type DashScopeUploaderOptions = {
   /**
    * Chat-completions base URL (e.g. https://dashscope.aliyuncs.com/compatible-mode/v1).
    * The uploads endpoint lives at `<origin>/api/v1/uploads`; only the origin
@@ -39,8 +37,16 @@ export interface DashScopeUploaderOptions {
    * configure for this provider.
    */
   baseUrl?: string;
+  /** Native DashScope API root, including any deployment prefix. */
+  apiBaseUrl?: string;
   fetchFn?: FetchFn;
-}
+} & (
+  | { apiKey: string }
+  | {
+      policyCacheKey: string;
+      fetchPolicy: (model: string, signal: AbortSignal) => Promise<Response>;
+    }
+);
 
 const DEFAULT_ORIGIN = 'https://dashscope.aliyuncs.com';
 const GET_POLICY_TIMEOUT_MS = 30_000;
@@ -56,7 +62,7 @@ interface CachedPolicy {
 
 /** Module-level getPolicy cache: uploader instances are created per
  * delivery, so an instance-level cache would never hit. Keyed by
- * origin|model; in-flight promises are shared so N concurrent uploads
+ * upload URL|key digest|model; in-flight promises are shared so N concurrent uploads
  * spawn one credential request (same pattern as the ffmpeg availability
  * cache). Rejections are evicted immediately. */
 const credentialCache = new Map<string, CachedPolicy>();
@@ -158,35 +164,50 @@ function raceWithSignal<T>(
  * URL in chat completions when the request carries the
  * `X-DashScope-OssResourceResolve: enable` header.
  *
- * S1 scope: no credential cache and no upload cache — every call performs
- * a fresh getPolicy + upload (S3 adds both). Files are streamed from disk
- * via openAsBlob, never buffered whole in memory.
+ * Upload policies are shared by endpoint, credential and model.
+ * Files are streamed from disk via openAsBlob.
  */
 export class DashScopeUploader {
-  private readonly apiKey: string;
-  private readonly origin: string;
+  private readonly cachePrefix: string;
+  private readonly requestPolicy: (
+    model: string,
+    signal: AbortSignal,
+  ) => Promise<Response>;
   private readonly fetchFn: FetchFn;
 
   constructor(options: DashScopeUploaderOptions) {
-    this.apiKey = options.apiKey;
-    this.origin = uploadsOriginFromBaseUrl(options.baseUrl);
+    const uploadsUrl = options.apiBaseUrl
+      ? options.apiBaseUrl + '/uploads'
+      : uploadsOriginFromBaseUrl(options.baseUrl) + '/api/v1/uploads';
     this.fetchFn = options.fetchFn ?? fetch;
+    const key =
+      'apiKey' in options
+        ? 'key:' + options.apiKey
+        : 'policy:' + options.policyCacheKey;
+    this.cachePrefix =
+      uploadsUrl +
+      '|' +
+      createHash('sha256').update(key).digest('hex').slice(0, 16);
+    this.requestPolicy =
+      'fetchPolicy' in options
+        ? options.fetchPolicy
+        : (model, signal) => {
+            const url = new URL(uploadsUrl);
+            url.searchParams.set('action', 'getPolicy');
+            url.searchParams.set('model', model);
+            return this.fetchFn(url, {
+              method: 'GET',
+              headers: { Authorization: 'Bearer ' + options.apiKey },
+              signal,
+            });
+          };
   }
 
-  /** Fetch a short-lived upload policy bound to `model`, reusing a cached
-   * credential within its validity window. */
   async getPolicy(
     model: string,
     signal?: AbortSignal,
   ): Promise<DashScopeUploadPolicy> {
-    // Include the credential identity: two API keys on the same origin
-    // must not share upload policies (each policy scopes an account's
-    // upload_dir).
-    const keyDigest = createHash('sha256')
-      .update(this.apiKey)
-      .digest('hex')
-      .slice(0, 16);
-    const cacheKey = `${this.origin}|${model}|${keyDigest}`;
+    const cacheKey = this.cachePrefix + '|' + model;
     const cached = credentialCache.get(cacheKey);
     if (cached && Date.now() - cached.fetchedAt < CREDENTIAL_TTL_MS) {
       return raceWithSignal(cached.policy, signal);
@@ -216,10 +237,6 @@ export class DashScopeUploader {
    * signals are handled per-caller in getPolicy so one caller's abort never
    * contaminates the shared cached promise. */
   private async fetchPolicy(model: string): Promise<DashScopeUploadPolicy> {
-    const url = new URL('/api/v1/uploads', this.origin);
-    url.searchParams.set('action', 'getPolicy');
-    url.searchParams.set('model', model);
-
     // The combined signal must stay live until the response BODY has been
     // consumed, not just until headers arrive — undici cancels in-flight
     // body reads through the request signal, so cleaning up earlier would
@@ -230,11 +247,7 @@ export class DashScopeUploader {
     let failureSummary: string | undefined;
     let payload: { data?: Partial<DashScopeUploadPolicy> } | undefined;
     try {
-      const res = await this.fetchFn(url, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${this.apiKey}` },
-        signal: combined.signal,
-      });
+      const res = await this.requestPolicy(model, combined.signal);
       if (res.ok) {
         try {
           payload = (await res.json()) as typeof payload;

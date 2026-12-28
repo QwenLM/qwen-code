@@ -1,0 +1,265 @@
+#!/usr/bin/env node
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// Deterministically partitions the Managed Agent unit and H2 Surefire test
+// classes (excluding Runtime Broker tests run in the test job, except the two
+// native-producer Broker tests) across balanced shards and verifies Surefire
+// reports after each shard completes.
+
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const BROKER_NATIVE_PRODUCER_CLASSES = [
+  'com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransportTest',
+  'com.alibaba.qwen.code.runtimebroker.provisioning.external.ExternalWorkspaceBootContractTest',
+];
+
+// Matches Maven Surefire's default test class naming patterns.
+const SUREFIRE_NAME_RE = /^(Test.*|.*Test|.*Tests|.*TestCase)$/;
+const RUNTIME_BROKER_PREFIX = 'com/alibaba/qwen/code/runtimebroker/';
+const SPRING_CONTEXT_RE =
+  /@(?:SpringBootTest|WebMvcTest|DataJpaTest|JdbcTest)\b/;
+const H2_DB_RE = /\bh2\b|jdbc:h2|ManagedSchema|DataSource|JdbcTemplate/i;
+const TEST_METHOD_RE =
+  /@(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b/g;
+
+// Heuristic load weight added to shard 1 to compensate for running the two
+// broker-native-producer-tests classes after default-test.
+const NATIVE_PRODUCER_BASE_WEIGHT = 30;
+
+function resolveVerificationModule(moduleDir) {
+  return path.basename(path.resolve(moduleDir)) === 'managed-agent-server'
+    ? path.join(moduleDir, 'verification')
+    : moduleDir;
+}
+
+// Compatible with Node <18.17 where readdirSync({ recursive }) is ignored.
+function walkJavaFiles(dir, prefix = []) {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory()
+      ? walkJavaFiles(path.join(dir, entry.name), [...prefix, entry.name])
+      : entry.name.endsWith('.java')
+        ? [[...prefix, entry.name].join('/')]
+        : [],
+  );
+}
+
+function stripJavaComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+}
+
+function isExecutableUnitClass(code, simpleName) {
+  if (
+    new RegExp(
+      `\\b(?:abstract\\s+class|interface|enum|record)\\s+${simpleName}\\b`,
+    ).test(code)
+  ) {
+    return false;
+  }
+  const classHeader = code.split(new RegExp(`\\bclass\\s+${simpleName}\\b`))[0];
+  if (classHeader === undefined) return false;
+  if (/@Disabled\b/.test(classHeader)) return false;
+  if (/@Tag\s*\(\s*"fault-gate"\s*\)/.test(classHeader)) return false;
+  return true;
+}
+
+function estimateClassWeight(source, code) {
+  const isSpring = SPRING_CONTEXT_RE.test(code);
+  const isH2 = H2_DB_RE.test(code);
+  const testCount = (code.match(TEST_METHOD_RE) ?? []).length;
+  const lineCount = source.split('\n').length;
+  return (
+    4 +
+    (isSpring ? 14 : 0) +
+    (isH2 ? 4 : 0) +
+    Math.min(testCount, 40) * 0.4 +
+    Math.min(lineCount, 2000) * 0.002
+  );
+}
+
+export function discoverUnitTestClasses(moduleDir) {
+  const moduleRoot = resolveVerificationModule(moduleDir);
+  const testJavaDir = path.join(moduleRoot, 'src', 'test', 'java');
+  const files = walkJavaFiles(testJavaDir).sort();
+  const entries = [];
+
+  for (const rel of files) {
+    if (rel.startsWith(RUNTIME_BROKER_PREFIX)) continue;
+    const simpleName = path.basename(rel, '.java');
+    if (!SUREFIRE_NAME_RE.test(simpleName)) continue;
+
+    const fullPath = path.join(testJavaDir, ...rel.split('/'));
+    const source = readFileSync(fullPath, 'utf8');
+    const code = stripJavaComments(source);
+    if (!isExecutableUnitClass(code, simpleName)) continue;
+
+    entries.push({
+      fqcn: rel.slice(0, -'.java'.length).replaceAll('/', '.'),
+      weight: estimateClassWeight(source, code),
+    });
+  }
+
+  return entries;
+}
+
+export function partitionUnitShards(entries, totalShards, shardIndex) {
+  if (!Number.isInteger(totalShards) || totalShards < 1) {
+    throw new Error(`Invalid totalShards: ${totalShards}`);
+  }
+  if (
+    !Number.isInteger(shardIndex) ||
+    shardIndex < 1 ||
+    shardIndex > totalShards
+  ) {
+    throw new Error(
+      `Invalid shardIndex ${shardIndex} for totalShards ${totalShards}`,
+    );
+  }
+  if (entries.length < totalShards) {
+    throw new Error(
+      `Cannot partition ${entries.length} unit test classes into ${totalShards} shards`,
+    );
+  }
+
+  const ordered = [...entries].sort(
+    (a, b) => b.weight - a.weight || a.fqcn.localeCompare(b.fqcn),
+  );
+  const buckets = Array.from({ length: totalShards }, () => []);
+  const totals = Array.from({ length: totalShards }, () => 0);
+  if (totalShards > 1) {
+    totals[0] = NATIVE_PRODUCER_BASE_WEIGHT;
+  }
+
+  for (let idx = 0; idx < ordered.length; idx++) {
+    const entry = ordered[idx];
+    const emptyCount = buckets.filter((b) => b.length === 0).length;
+    const remaining = ordered.length - idx;
+    let target;
+    if (emptyCount > 0 && remaining <= emptyCount) {
+      target = buckets.findIndex((b) => b.length === 0);
+    } else {
+      target = 0;
+      for (let i = 1; i < totalShards; i++) {
+        if (totals[i] < totals[target]) target = i;
+      }
+    }
+    buckets[target].push(entry.fqcn);
+    totals[target] += entry.weight;
+  }
+
+  return buckets[shardIndex - 1].sort();
+}
+
+export function verifyUnitShardReports(moduleDir, shardIndex, totalShards) {
+  const moduleRoot = resolveVerificationModule(moduleDir);
+  const discovered = discoverUnitTestClasses(moduleRoot);
+  const expected = partitionUnitShards(discovered, totalShards, shardIndex);
+  if (shardIndex === 1) {
+    expected.push(...BROKER_NATIVE_PRODUCER_CLASSES);
+    expected.sort();
+  }
+  const expectedSet = new Set(expected);
+
+  const reportsDir = path.join(moduleRoot, 'target', 'surefire-reports');
+  const ran = new Map();
+  const failedClasses = new Set();
+
+  for (const file of existsSync(reportsDir) ? readdirSync(reportsDir) : []) {
+    const outerClass = /^TEST-(.+)\.xml$/.exec(file)?.[1].split('$')[0];
+    if (!outerClass) continue;
+    const xml = readFileSync(path.join(reportsDir, file), 'utf8').replace(
+      /<!\[CDATA\[[\s\S]*?\]\]>/g,
+      '',
+    );
+    const count = (tag) =>
+      xml.match(new RegExp(`<${tag}\\b`, 'g'))?.length ?? 0;
+    const totalCases = count('testcase');
+    if (count('failure') > 0 || count('error') > 0) {
+      failedClasses.add(outerClass);
+    }
+    ran.set(outerClass, (ran.get(outerClass) ?? 0) + totalCases);
+  }
+
+  const missing = expected.filter((name) => !(ran.get(name) > 0));
+  const unexpected = [...ran.keys()]
+    .filter((name) => !expectedSet.has(name))
+    .sort();
+  const failed = [...failedClasses].sort();
+
+  return {
+    ok: missing.length === 0 && unexpected.length === 0 && failed.length === 0,
+    expected,
+    ran,
+    missing,
+    unexpected,
+    failed,
+  };
+}
+
+function parsePositiveInt(raw, label) {
+  if (!/^[1-9]\d*$/.test(String(raw ?? ''))) {
+    throw new Error(`Invalid ${label}: ${raw}`);
+  }
+  return Number(raw);
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const [command, shardArg, totalArg, moduleDir] = process.argv.slice(2);
+  if (
+    !['selector', 'verify'].includes(command) ||
+    !shardArg ||
+    !totalArg ||
+    !moduleDir
+  ) {
+    console.error(
+      'usage: node .github/scripts/managed-agent-gate-unit-shards.mjs selector|verify <shard-index> <total-shards> <maven-module-dir>',
+    );
+    process.exit(2);
+  }
+
+  try {
+    const shardIndex = parsePositiveInt(shardArg, 'shard-index');
+    const totalShards = parsePositiveInt(totalArg, 'total-shards');
+    if (command === 'selector') {
+      const classes = partitionUnitShards(
+        discoverUnitTestClasses(moduleDir),
+        totalShards,
+        shardIndex,
+      );
+      process.stdout.write(`${classes.join(',')}\n`);
+    } else {
+      const result = verifyUnitShardReports(moduleDir, shardIndex, totalShards);
+      for (const name of result.failed) {
+        console.error(
+          `::error::${moduleDir}: ${name} reported a failed or errored unit test`,
+        );
+      }
+      for (const name of result.missing) {
+        console.error(
+          `::error::${moduleDir}: ${name} ran no test in unit shard ${shardIndex}/${totalShards}`,
+        );
+      }
+      for (const name of result.unexpected) {
+        console.error(
+          `::error::${moduleDir}: ${name} ran outside unit shard ${shardIndex}/${totalShards}`,
+        );
+      }
+      if (!result.ok) {
+        process.exitCode = 1;
+      } else {
+        console.log(
+          `${moduleDir}: verified ${result.expected.length} unit/H2 test classes in shard ${shardIndex}/${totalShards}`,
+        );
+      }
+    }
+  } catch (error) {
+    console.error(`::error::${error.message}`);
+    process.exitCode = 1;
+  }
+}

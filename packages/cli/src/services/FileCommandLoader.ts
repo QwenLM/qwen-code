@@ -11,11 +11,9 @@ import toml from '@iarna/toml';
 import { glob } from 'glob';
 import { z } from 'zod';
 import type { Config } from '@qwen-code/qwen-code-core';
-import {
-  createDebugLogger,
-  EXTENSIONS_CONFIG_FILENAME,
-  Storage,
-} from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { EXTENSIONS_CONFIG_FILENAME } from '@qwen-code/qwen-code-core/extension/variables.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type { ICommandLoader } from './types.js';
 import { stripUtf8Bom } from '../config/execution-sandbox-settings.js';
 import {
@@ -212,7 +210,7 @@ export class FileCommandLoader implements ICommandLoader {
       const configPath = path.join(ext.path, EXTENSIONS_CONFIG_FILENAME);
       if (fsSync.existsSync(configPath)) {
         const configContent = fsSync.readFileSync(configPath, 'utf-8');
-        const config = JSON.parse(configContent);
+        const config = JSON.parse(stripUtf8Bom(configContent));
 
         if (config.commands) {
           const commandsArray = Array.isArray(config.commands)

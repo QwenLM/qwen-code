@@ -52,7 +52,9 @@ describe('same-session composer draft', () => {
     const main = vi.fn();
     const pane = vi.fn();
     const leaveMain = a.subscribe(main);
+    expect(a.isShared).toBe(false);
     const leavePane = a.subscribe(pane);
+    expect(a.isShared).toBe(true);
     const b = getComposerDraftSession('shared-b', content, null);
     const other = vi.fn();
     const leaveOther = b.subscribe(other);
@@ -65,6 +67,7 @@ describe('same-session composer draft', () => {
     expect(other).not.toHaveBeenCalled();
     expect(b.content.text).toBe('');
     leaveMain();
+    expect(a.isShared).toBe(false);
     leavePane();
     leaveOther();
     expect(findComposerDraftSession('shared-a')).toBeUndefined();

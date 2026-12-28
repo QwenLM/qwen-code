@@ -95,13 +95,10 @@ export function getSessionTurnRecordHint(
   record: ChatRecord,
   sessionId: string,
 ): SessionTurnRecordHint {
-  let promptTurn: number | undefined;
-  for (const promptId of getRecordPromptIds(record)) {
-    const candidate = parseSessionPromptTurn(promptId, sessionId);
-    if (candidate !== undefined) {
-      promptTurn = Math.max(promptTurn ?? 0, candidate);
-    }
-  }
+  const promptTurn = getLatestSessionPromptTurn(
+    getRecordPromptIds(record),
+    sessionId,
+  );
   const turnParentUuid =
     record.type === 'user' &&
     record.subtype !== 'goal_runtime' &&
@@ -197,6 +194,18 @@ function readTelemetryPromptId(payload: unknown): string | undefined {
   }
   const promptId = (uiEvent as { prompt_id?: unknown }).prompt_id;
   return typeof promptId === 'string' ? promptId : undefined;
+}
+
+export function getLatestSessionPromptTurn(
+  promptIds: Iterable<string>,
+  sessionId: string,
+): number | undefined {
+  let latest: number | undefined;
+  for (const promptId of promptIds) {
+    const turn = parseSessionPromptTurn(promptId, sessionId);
+    if (turn !== undefined) latest = Math.max(latest ?? 0, turn);
+  }
+  return latest;
 }
 
 function parseSessionPromptTurn(

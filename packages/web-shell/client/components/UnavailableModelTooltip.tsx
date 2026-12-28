@@ -20,6 +20,7 @@ import type {
   WebShellUnavailableModelTooltipHandle,
   WebShellUnavailableModelTooltipMount,
 } from '../unavailableModels';
+import { useI18n } from '../i18n';
 import {
   Popover,
   PopoverAnchor,
@@ -47,6 +48,8 @@ export function UnavailableModelTooltip({
   children: ReactElement;
 }) {
   const canOpen = enabled && Boolean(mount || model.tooltip);
+  const { isRtl, t } = useI18n();
+  const rtlSide = side === 'left' ? 'right' : side === 'right' ? 'left' : side;
   const [open, setOpen] = useState(false);
   const isOpen = open && canOpen;
   const id = useId();
@@ -209,9 +212,9 @@ export function UnavailableModelTooltip({
       <PopoverContent
         id={id}
         ref={contentRef}
-        side={side}
+        side={isRtl ? rtlSide : side}
         align="start"
-        sideOffset={10}
+        sideOffset={12}
         collisionPadding={8}
         className={styles.card}
         data-web-shell-unavailable-model-tooltip=""
@@ -233,9 +236,12 @@ export function UnavailableModelTooltip({
         onPointerDown={(event) => event.stopPropagation()}
       >
         <PopoverHeader className={styles.header}>
-          <PopoverTitle data-web-shell-unavailable-model-title="">
-            {model.label ?? model.id}
-          </PopoverTitle>
+          <div className={styles.titleRow}>
+            <PopoverTitle data-web-shell-unavailable-model-title="">
+              {model.label ?? model.id}
+            </PopoverTitle>
+            <span>{t('common.disabled')}</span>
+          </div>
           {showFallback ? (
             <PopoverDescription>{fallbackText}</PopoverDescription>
           ) : null}

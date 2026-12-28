@@ -197,6 +197,9 @@ describe.skipIf(pickE2eRenderer() === 'opentui')(
 
       session = await InteractiveSession.start({
         cwd: rig.testDir!,
+        // The large result can fill the default Ink viewport and hide the
+        // automatic reply. Keep the full payload for the wire truncation check.
+        rows: testCase.largeResult ? 100 : undefined,
         env: {
           QWEN_HOME: qwenHome,
           QWEN_RUNTIME_DIR: join(rig.testDir!, '.runtime'),
@@ -226,11 +229,21 @@ describe.skipIf(pickE2eRenderer() === 'opentui')(
       await session.send(
         isSlash ? '/report-probe' : 'Run the saved report-probe workflow.',
       );
-      await session.waitForScreen(
-        (screen) => screen.includes(reply),
-        'model reply based on the workflow completion, without a follow-up prompt',
-        MODEL_REPLY_SCREEN_TIMEOUT,
-      );
+      try {
+        await session.waitForScreen(
+          (screen) => screen.includes(reply),
+          'model reply based on the workflow completion, without a follow-up prompt',
+          MODEL_REPLY_SCREEN_TIMEOUT,
+        );
+      } catch (error) {
+        const streamed = server.requests.filter(
+          ({ body }) => body['stream'] === true,
+        );
+        throw new Error(
+          `Workflow reply missing from screen after ${streamed.length} streamed model requests.`,
+          { cause: error },
+        );
+      }
       await session.idle(1_000);
 
       let screen = await session.screen();

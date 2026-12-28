@@ -3,6 +3,7 @@
   --traj-request: #2a78d6;
   --traj-tool: #eb6834;
   --traj-subagent: #1baf7a;
+  --traj-phase: #7c5cdb;
   --traj-ttft: color-mix(in srgb, var(--traj-request) 45%, var(--background));
   position: relative;
   align-self: stretch;
@@ -13,6 +14,7 @@
   --traj-request: #3987e5;
   --traj-tool: #d95926;
   --traj-subagent: #199e70;
+  --traj-phase: #9b7ef0;
 }
 
 .missing {
@@ -36,6 +38,9 @@
 .bar[data-lane='2'] {
   background: var(--traj-subagent);
 }
+.bar[data-phase='true'] {
+  background: var(--traj-phase);
+}
 .bar[data-error='true'] {
   background: var(--destructive);
 }
@@ -44,11 +49,12 @@
 }
 
 .bar[data-at-end='true'] {
-  transform: translateX(-2px);
+  margin-inline-start: -2px;
 }
 .ttft {
   position: absolute;
-  inset: 0 auto 0 0;
+  inset-block: 0;
+  inset-inline: 0 auto;
   background: var(--traj-ttft);
 }
 .range {

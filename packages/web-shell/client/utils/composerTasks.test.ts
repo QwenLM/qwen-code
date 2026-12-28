@@ -1,11 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import type { DaemonSessionTaskWithWorkflowStatus } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionSubSessionTaskStatus,
+  DaemonSessionTaskWithWorkflowStatus,
+  SessionAgentRunFrame,
+} from '@qwen-code/sdk/daemon';
+import type { ArtifactPanelTab } from '../components/artifacts/ArtifactPanel';
 import { getTranslator } from '../i18n';
 import {
   buildTaskExplainQuestion,
   explainDisplayLabel,
+  findComposerTaskTab,
   getComposerTaskChipGroups,
+  getRemoteRunChipTasks,
   isComposerTask,
+  sessionTabId,
 } from './composerTasks';
 
 const base = {
@@ -107,6 +115,41 @@ describe('isComposerTask', () => {
   });
 });
 
+describe('getRemoteRunChipTasks', () => {
+  it('shows live managed-host frames, including unclaimed runs, under their run IDs', () => {
+    const frame: SessionAgentRunFrame = {
+      type: 'run',
+      sessionId: 'chat',
+      runId: 'run-1',
+      author: { agentId: 'reviewer', name: 'Reviewer' },
+      status: 'running',
+      activityAt: 100,
+      executionMode: 'managed-host',
+    };
+    const tasks = getRemoteRunChipTasks([
+      frame,
+      { ...frame, runId: 'run-2', status: 'queued', queuePosition: 2 },
+      { ...frame, runId: 'run-3', status: 'awaiting_approval' },
+      { ...frame, runId: 'local', executionMode: undefined },
+      { ...frame, runId: 'done', status: 'completed', recorded: false },
+      { ...frame, runId: 'failed', status: 'failed' },
+      { ...frame, runId: 'cancelled', status: 'cancelled' },
+      { ...frame, runId: 'offline', status: 'offline', retryable: true },
+    ]);
+
+    expect(tasks).toEqual([
+      { kind: 'remote-run', id: 'run-1', label: 'Reviewer', status: 'running' },
+      { kind: 'remote-run', id: 'run-2', label: 'Reviewer', status: 'queued' },
+      {
+        kind: 'remote-run',
+        id: 'run-3',
+        label: 'Reviewer',
+        status: 'awaiting_approval',
+      },
+    ]);
+  });
+});
+
 describe('getComposerTaskChipGroups', () => {
   type Status = DaemonSessionTaskWithWorkflowStatus['status'];
   const agent = (
@@ -164,6 +207,38 @@ describe('getComposerTaskChipGroups', () => {
       group.kind,
       group.tasks.map((task) => task.id),
     ]);
+
+  it('merges degraded tracking of duplicate session sends, preferring lost contact', () => {
+    const session = (
+      id: string,
+      extra: Partial<DaemonSessionSubSessionTaskStatus> = {},
+    ): DaemonSessionSubSessionTaskStatus => ({
+      kind: 'session',
+      id,
+      sessionId: 'kid-1',
+      workspaceCwd: '/ws',
+      label: 'kid-1',
+      status: 'running',
+      startTime: 0,
+      runtimeMs: 0,
+      byPerson: false,
+      ...extra,
+    });
+    const groups = (tasks: DaemonSessionSubSessionTaskStatus[]) =>
+      getComposerTaskChipGroups(tasks, { includeAgents: false })[0]!.tasks;
+    expect(
+      groups([
+        session('a', { trackingStatus: 'no-progress' }),
+        session('b'),
+        session('c', { trackingStatus: 'lost-contact', waitingForInput: true }),
+      ]),
+    ).toEqual([
+      expect.objectContaining({
+        trackingStatus: 'lost-contact',
+        waitingForInput: true,
+      }),
+    ]);
+  });
 
   it('groups unfinished tasks by kind in a fixed order', () => {
     expect(
@@ -253,6 +328,26 @@ describe('buildTaskExplainQuestion', () => {
     expect(question).toContain('Elapsed: 1m 5s');
     expect(question).toContain('Command: npm run dev');
     expect(question).toContain('Working directory: /workspace');
+  });
+
+  it('does not repeat a described shell label alongside Description', () => {
+    const question = buildTaskExplainQuestion(
+      {
+        ...shellTask,
+        label: 'Capture review-pr completion (stage 20)',
+        description: 'Capture review-pr completion (stage 20)',
+        command: 'sleep 590 && gh run view',
+      },
+      en,
+    );
+    expect(question).not.toContain('Label:');
+    const matches =
+      question.match(/Capture review-pr completion \(stage 20\)/g) ?? [];
+    expect(matches).toHaveLength(1);
+    expect(question).toContain(
+      'Description: Capture review-pr completion (stage 20)',
+    );
+    expect(question).toContain('Command: sleep 590 && gh run view');
   });
 
   it('carries the agent prompt and only the last five activities', () => {
@@ -414,7 +509,7 @@ describe('buildTaskExplainQuestion', () => {
     // budget after every per-field excerpt has been applied.
     const overhead = en('tasks.explain.question', { facts: '' }).length;
     const scaffold =
-      'Kind: shell\nLabel: task\nStatus: running\nElapsed: 1m 5s\n' +
+      'Kind: shell\nStatus: running\nElapsed: 1m 5s\n' +
       'Description: task\nCommand: npm run dev\nWorking directory: ';
     const budget = 4096 - overhead;
     const question = buildTaskExplainQuestion(
@@ -587,5 +682,48 @@ describe('explainDisplayLabel', () => {
     expect(display).not.toMatch(
       /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
     );
+  });
+});
+
+describe('findComposerTaskTab', () => {
+  const session: DaemonSessionSubSessionTaskStatus = {
+    kind: 'session',
+    id: 'child',
+    sessionId: 'child',
+    workspaceCwd: '/ws',
+    label: 'child',
+    status: 'running',
+    startTime: 0,
+    runtimeMs: 0,
+    byPerson: false,
+  };
+  const tab = (id: string): ArtifactPanelTab => ({
+    id,
+    kind: 'session',
+    title: 'child',
+    sessionId: 'child',
+    workspaceCwd: '/ws',
+  });
+
+  it('keeps a session on a linked daemon apart from one with the same id here', () => {
+    const target = {
+      daemonLink: 'devbox',
+      origin: 'https://devbox.example',
+      workspaceGeneration: 'generation-b',
+    };
+    const remote = {
+      ...session,
+      daemonLink: target.daemonLink,
+      workspaceGeneration: target.workspaceGeneration,
+    };
+    const local = tab(sessionTabId(session));
+    const linked = {
+      ...tab(sessionTabId({ ...session, remote: target })),
+      remote: target,
+    };
+    expect(linked.id).not.toBe(local.id);
+    expect(findComposerTaskTab([local], session, 'source')).toBe(local);
+    expect(findComposerTaskTab([local], remote, 'source')).toBeUndefined();
+    expect(findComposerTaskTab([local, linked], remote, 'source')).toBe(linked);
   });
 });

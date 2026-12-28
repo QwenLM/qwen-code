@@ -1,5 +1,10 @@
 {
   "extends": "./tsconfig.json",
-  "include": ["src/**/*.ts", "test/unit/daemon-public-surface.test.ts"],
+  "include": [
+    "src/**/*.ts",
+    "test/unit/daemon-public-surface.test.ts",
+    "test/unit/transcript-timing.test.ts",
+    "test/unit/DaemonClient.inbox-agent-phase1.test.ts"
+  ],
   "exclude": ["node_modules", "dist"]
 }

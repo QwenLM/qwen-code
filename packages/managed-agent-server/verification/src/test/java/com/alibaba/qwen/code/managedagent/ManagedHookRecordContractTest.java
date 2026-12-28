@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords.InvalidRecordException;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -49,6 +50,16 @@ public class ManagedHookRecordContractTest {
                             merge(template, fixture.get("before")), merge(template, fixture.get("after"))),
                     fixture.get("id").textValue());
         }
+    }
+
+    @Test
+    public void allowsOneMibInlineForHookPlansAndInputs() {
+        assertEquals(ManagedSessionStoreModels.MAX_EVENT_BYTES,
+                ManagedSessionStoreModels.inlineResourceBytes("managed-hook-plan"));
+        assertEquals(ManagedSessionStoreModels.MAX_EVENT_BYTES,
+                ManagedSessionStoreModels.inlineResourceBytes("managed-hook-input"));
+        assertEquals(ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES,
+                ManagedSessionStoreModels.inlineResourceBytes("managed-hook-result"));
     }
 
     public static JsonNode fixtures() throws IOException {

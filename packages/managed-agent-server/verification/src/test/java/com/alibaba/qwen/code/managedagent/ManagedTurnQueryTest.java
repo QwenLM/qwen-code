@@ -158,7 +158,7 @@ class ManagedTurnQueryTest {
                     "turn.accepted", Map.of("input", List.of()), false, "accepted:" + turnId));
         }
         long sequence = jdbc.queryForObject("SELECT sequence_id FROM ma_public_event WHERE tenant_id = ?"
-                        + " AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = X''"
+                        + " AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''"
                         + " AND event_type = 'turn.accepted' AND turn_id = ?",
                 Long.class, tenant, sessionId, "turn_a");
         String eventId = UUID.randomUUID().toString();
@@ -456,7 +456,7 @@ class ManagedTurnQueryTest {
                 .containsExactly("turn_own");
         error(turnRead(tenant, sessionId, "turn_other"), 404,
                 "turn_not_found");
-        String otherTenant = tenant + "-other";
+        String otherTenant = UUID.randomUUID().toString();
         error(mvc.perform(get("/v1/agents/sessions/{id}/turns", sessionId)
                 .header(TENANT, otherTenant)), 404, "session_not_found");
         error(turnRead(otherTenant, sessionId, "turn_own"), 404,
@@ -576,7 +576,7 @@ class ManagedTurnQueryTest {
     }
 
     private String emptySession(String tenant) throws Exception {
-        return objectMapper.readTree(mvc.perform(post("/v1/agents/sessions")
+        String id = objectMapper.readTree(mvc.perform(post("/v1/agents/sessions").principal(actor(tenant, "actor-a"))
                         .header(TENANT, tenant)
                         .header("Idempotency-Key", UUID.randomUUID().toString())
                         .contentType(MediaType.APPLICATION_JSON)
@@ -584,6 +584,8 @@ class ManagedTurnQueryTest {
                 .andExpect(status().isAccepted())
                 .andReturn().getResponse().getContentAsString())
                 .get("id").asText();
+        legacyState(tenant, id);
+        return id;
     }
 
     private static String cursor(String raw) {
@@ -592,7 +594,7 @@ class ManagedTurnQueryTest {
     }
 
     private static String tenant() {
-        return "tenant-turns-" + UUID.randomUUID();
+        return UUID.randomUUID().toString();
     }
 
     private static AuthenticatedTenantActor actor(String tenant,
@@ -613,5 +615,10 @@ class ManagedTurnQueryTest {
                 return actorId;
             }
         };
+    }
+
+    private void legacyState(String tenant, String sessionId) {
+        jdbc.update("UPDATE ma_session SET owner_only = 0 WHERE tenant_id = ? AND session_id = ?"
+                + " AND memory_store_id IS NULL", tenant, sessionId);
     }
 }

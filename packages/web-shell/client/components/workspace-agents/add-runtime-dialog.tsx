@@ -64,7 +64,7 @@ const JOIN_SEGMENT = /^[A-Za-z0-9_-]{1,256}$/;
 /**
  * Reads the link a coordinator shows under Runtime › Add runtime,
  * `<coordinator URL>/join/<workspace id>`. Same rules as `parseJoinLink` in
- * `packages/cli/src/serve/agent-host-join.ts` (keep the two in step); returns
+ * `packages/serve/src/agent-host-join.ts` (keep the two in step); returns
  * undefined instead of throwing so a form can validate as the user types.
  */
 export function parseJoinLink(
@@ -243,8 +243,10 @@ function CommandLine({ text }: { text: string }) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   return (
-    <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 py-1.5 pr-1.5 pl-3">
-      <code className="min-w-0 flex-1 truncate font-mono text-xs">{text}</code>
+    <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 py-1.5 pe-1.5 ps-3">
+      <code className="min-w-0 flex-1 truncate font-mono text-xs" dir="ltr">
+        {text}
+      </code>
       <Button
         size="sm"
         variant="outline"

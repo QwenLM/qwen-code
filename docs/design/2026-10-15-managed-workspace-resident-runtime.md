@@ -6,7 +6,8 @@ Status: Section 4.1 is implemented by PR1
 ([#14254](https://github.com/QwenLM/qwen-code/pull/14254)), Section 4.2 by PR2
 ([#14339](https://github.com/QwenLM/qwen-code/pull/14339)) and Section 4.3 by
 PR3 ([#14435](https://github.com/QwenLM/qwen-code/pull/14435)) and Section 4.4
-(Session-create warm) by PR4. Section 4.5 remains a proposal.
+(Session-create warm) by PR4, since removed by Revision 6. Section 4.5 remains
+a proposal.
 Tracking issue:
 [#14211](https://github.com/QwenLM/qwen-code/issues/14211). Part of the Managed
 Agent proposal [#12380](https://github.com/QwenLM/qwen-code/issues/12380). Code
@@ -61,6 +62,15 @@ Revision history:
     disqualifies the v2 never-initialized receipt (Section 4.4);
   - only a creation without input warms: a creation with input dispatches its
     first Turn at once, and that Turn already warms.
+- Revision 6 (removal of Session-create warm):
+  - `session-create-warm` and its startup checks are removed. A
+    Workspace-isolated worker is shared per storage and never idle-retired, so
+    the warm only saved the cold start of the first Session on a storage
+    without a live binding; every Workspace Turn still prepares the Runtime
+    before it loads the Harness Session
+    ([provisioning retry](2026-11-16-managed-workspace-provisioning-retry.md));
+  - a deployment that still sets the key starts normally, because unknown
+    settings are ignored, and its first Turn starts the worker (Section 4.4).
 
 ## 1. Problem
 
@@ -297,7 +307,10 @@ migration's storage retirement path retires a storage's binding, after which
 the next placement starts a fresh generation; PR3 decides whether to expose
 that as an operator action. The budget in Section 4.5 bounds it later.
 
-### 4.4 Session-create warm (PR4)
+### 4.4 Session-create warm (PR4, removed)
+
+Revision 6 removed this setting; the rest of this section records the PR4
+design.
 
 With `session-create-warm=true`, after a bound Session's creation commits
 without input, the control plane calls the existing `warm(sessionId)`
@@ -371,7 +384,6 @@ Every behaviour change defaults off.
 | Key (`qwen.managed-agent.runtime-broker.`)                                                       | Default   | Slice |
 | ------------------------------------------------------------------------------------------------ | --------- | ----- |
 | `bound-session-isolation-class` (bound Sessions only; the global `isolation-class` is unchanged) | `session` | PR3   |
-| `session-create-warm` (requires `bound-session-isolation-class=workspace` and no SSH nodes)      | `false`   | PR4   |
 
 Durations follow the existing unit rules and must be written with a suffix.
 
@@ -389,8 +401,8 @@ Durations follow the existing unit rules and must be written with a suffix.
 | Activation-release acknowledgement as Workspace-isolated close evidence (decided) | Already trusted for holder release; process death is not stronger evidence for escaped descendants.                                 | Require process death per Session: it is incompatible with sharing.                                                                                        |
 | Accept per-turn worker growth in the first delivery                               | Each entry is small, and retiring the storage's binding resets it.                                                                  | Ship the budget first: it needs the deferred retirement mechanics.                                                                                         |
 | Exclude child Workspaces                                                          | Their merge needs a closed child to stop its own worker, and the relay locates a child by its own binding.                          | Generalize child close in this work: it is a separate design.                                                                                              |
-| Defer keep-warm                                                                   | Session-create warm fixes the user-visible cold start; keep-warm needs measurements.                                                | Ship keep-warm now: it adds standing cost before measurements exist.                                                                                       |
-| Session-create warm only under Workspace isolation                                | It starts at most one worker per storage and leaves close unchanged.                                                                | Warm under Session isolation too: a standing worker per unused Session, whose close loses the never-initialized receipt.                                   |
+| Defer keep-warm                                                                   | A shared worker already outlives its Sessions; keep-warm needs measurements.                                                        | Ship keep-warm now: it adds standing cost before measurements exist.                                                                                       |
+| Remove Session-create warm (Revision 6)                                           | It only saved the first Session's cold start on a storage without a live worker, at the cost of a setting checked in three places.  | Keep it opt-in: a second path that starts the same worker as the first Turn, whose failures reach only the log.                                            |
 
 ## 6. Delivery slices
 
@@ -400,7 +412,7 @@ Durations follow the existing unit rules and must be written with a suffix.
 | PR1   | Kind identity and isolation policy (4.1, #14254)                                                       | —            | none             |
 | PR2   | Harness ownership on shared bindings (4.2)                                                             | PR1          | none             |
 | PR3   | Workspace isolation for bound Sessions (4.3, [#14435](https://github.com/QwenLM/qwen-code/pull/14435)) | PR2          | opt-in           |
-| PR4   | Session-create warm (4.4)                                                                              | —            | opt-in           |
+| PR4   | Session-create warm (4.4)                                                                              | —            | removed (Rev. 6) |
 | Later | Idle retirement and generation budget (4.5), keep-warm                                                 | measurements | opt-in           |
 
 If PR3 exceeds roughly 1000 production lines, split it into
@@ -476,11 +488,12 @@ and links the run in the pull request body.
   - storage retirement stops the shared worker with a drain receipt;
   - Session-isolated close is unchanged;
   - unbound Sessions keep their isolation.
-- **PR4:** unit tests pin the configuration gate (Workspace isolation and no
-  SSH nodes required), the warm gates (setting on, Runtime warmer enabled,
-  Workspace files available), the dispatch executor, that only a creation
-  without input warms, and that a failed warm neither fails the creation nor
-  emits an event; each fails under a targeted mutation. The real-process
+- **PR4 (removed by Revision 6 with its tests):** unit tests pinned the
+  configuration gate (Workspace isolation and no SSH nodes required), the warm
+  gates (setting on, Runtime warmer enabled, Workspace files available), the
+  dispatch executor, that only a creation without input warms, and that a
+  failed warm neither fails the creation nor emits an event; each failed under
+  a targeted mutation. The real-process
   scenarios join the PR3 follow-up in #14211:
   - an empty Session's shared worker reaches `READY` before the first tool
     call;
@@ -527,6 +540,5 @@ Resolved:
   acknowledgement plus holder release (maintainer, 2026-10-16).
 - Idle retirement and the generation budget: deferred (maintainer,
   2026-10-16).
-- Prewarm: Session-create warm only; keep-warm deferred.
-- Session-create warm scope: Workspace isolation and creations without input
-  only (PR4).
+- Prewarm: none before the first Turn; Session-create warm was removed by
+  Revision 6 and keep-warm is deferred.

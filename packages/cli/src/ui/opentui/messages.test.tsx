@@ -21,6 +21,7 @@ vi.mock('@opentui/core', () => ({
 }));
 
 import {
+  CONFIRMATION_MAX_BODY_ROWS,
   GENERIC_TOOL_SUMMARIES,
   MAX_RESULT_DISPLAY_CHARACTERS,
   TOOL_CARD_DESCRIPTION_ROWS,
@@ -29,6 +30,7 @@ import {
   headWindowPhysical,
   hiddenLinesLabel,
   hiddenTailLinesLabel,
+  isExpandableConfirmationType,
   maxHistoryItemRows,
   pendingCardMaxRows,
   tailWindow,
@@ -182,6 +184,37 @@ describe('long-content caps (ink MaxSizedBox parity)', () => {
     // A ~3.9k-char payload wraps to ~37 confirmation rows at 110 columns; the
     // expanded bound leaves (80 - 18 - 37) * 0.7 = 17 card rows.
     expect(pendingCardMaxRows(80, 3900, 110)).toBe(17);
+  });
+
+  it('skips the expanded-confirmation bound when the dialog cannot expand', () => {
+    const cols = 110 - STATUS_INDICATOR_WIDTH;
+    // Payloads at or below CONFIRMATION_MAX_BODY_ROWS do not truncate in
+    // TextBody (canExpand is false), so even expandable kinds keep the full
+    // collapsed budget (80 - 43 = 37).
+    expect(pendingCardMaxRows(80, 15 * cols, 110, true)).toBe(37);
+    expect(
+      pendingCardMaxRows(80, CONFIRMATION_MAX_BODY_ROWS * cols, 110, true),
+    ).toBe(37);
+    // One row past CONFIRMATION_MAX_BODY_ROWS engages the expanded bound:
+    // Math.floor((80 - 18 - 21) * 0.7) = 28.
+    expect(
+      pendingCardMaxRows(
+        80,
+        (CONFIRMATION_MAX_BODY_ROWS + 1) * cols,
+        110,
+        true,
+      ),
+    ).toBe(28);
+    // Non-expandable confirmation kinds (mcp / exec / edit / ask_user_question)
+    // keep the collapsed bound regardless of payload size.
+    expect(pendingCardMaxRows(80, 3900, 110, false)).toBe(37);
+    expect(isExpandableConfirmationType('info')).toBe(true);
+    expect(isExpandableConfirmationType('plan')).toBe(true);
+    expect(isExpandableConfirmationType(undefined)).toBe(true);
+    expect(isExpandableConfirmationType('mcp')).toBe(false);
+    expect(isExpandableConfirmationType('exec')).toBe(false);
+    expect(isExpandableConfirmationType('edit')).toBe(false);
+    expect(isExpandableConfirmationType('ask_user_question')).toBe(false);
   });
 
   it('falls back to the settled cap on short terminals', () => {

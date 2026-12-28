@@ -48,16 +48,28 @@ export const AGENT_TOOL_CLASSIFICATION = {
   [ToolNames.WEB_FETCH]: 'deny',
   [ToolNames.WEB_SEARCH]: 'deny',
   [ToolNames.IMAGE_GEN]: 'deny',
+  [ToolNames.VIDEO_GEN]: 'deny',
   [ToolNames.LS]: 'allow',
   [ToolNames.LSP]: 'deny',
   [ToolNames.ASK_USER_QUESTION]: 'deny',
+  [ToolNames.ASK_USER_QUESTION_ASYNC]: 'deny',
+  [ToolNames.WAIT_FOR_USER_INPUT]: 'deny',
   [ToolNames.CRON_CREATE]: 'deny',
   [ToolNames.CRON_LIST]: 'deny',
   [ToolNames.CRON_DELETE]: 'deny',
   [ToolNames.AUTOFIX_PR]: 'deny',
   [ToolNames.LOOP_WAKEUP]: 'deny',
   [ToolNames.CREATE_SUB_SESSION]: 'deny',
+  [ToolNames.LIST_SUB_SESSIONS]: 'deny',
+  [ToolNames.WAIT_SUB_SESSIONS]: 'deny',
   [ToolNames.LIST_AGENTS]: 'deny',
+  // Both context tools resolve config.getLlmClient().getChat(), which in a
+  // deriveConfig'd subagent still points at the BASE session's chat — the
+  // subagent would read or compact the parent's conversation, not its own.
+  // Deny both for agents until deriveConfig can override the chat source
+  // (#17320 review B1); re-enable get_context_remaining as 'allow' once
+  // the tool reports the caller's own numbers.
+  [ToolNames.GET_CONTEXT_REMAINING]: 'deny',
   [ToolNames.TASK_STOP]: 'deny',
   [ToolNames.TASK_CREATE]: 'deny',
   [ToolNames.TASK_UPDATE]: 'deny',
@@ -83,6 +95,7 @@ export const AGENT_TOOL_CLASSIFICATION = {
   [ToolNames.UPDATE_GOAL]: 'deny',
   [ToolNames.PROPOSE_GOAL]: 'deny',
   [ToolNames.DISPLAY_IMAGE]: 'allow',
+  [ToolNames.PRUNE_TOOL_RESULT]: 'allow',
   // The omni media family is absent from `SAFE_TOOL_ALLOWLIST`, which is where
   // the read-only file and search tools are declared, so an Agent keeps
   // reaching media through `read_file` / `zoom_image` / `display_image` and
@@ -106,6 +119,9 @@ export const AGENT_TOOL_CLASSIFICATION = {
   // The deferred-tool bridge can invoke any registered tool, so it is denied
   // for the same reason as exec.
   [ToolNames.TOOL_CALL]: 'deny',
+  // Event subscriptions belong to the interactive session's main agent.
+  [ToolNames.MCP_EVENTS]: 'deny',
+  [ToolNames.SUBSCRIBE_MCP_EVENT]: 'deny',
 } as const satisfies Record<CoreToolName, AgentToolClassification>;
 
 export function classifyAgentTool(name: string): AgentToolClassification {

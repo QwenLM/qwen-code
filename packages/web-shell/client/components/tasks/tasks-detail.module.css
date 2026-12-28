@@ -1,0 +1,585 @@
+.detailRoot {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.overview {
+  border-bottom: 1px solid var(--border);
+  display: grid;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding-bottom: 14px;
+}
+
+.headingRow {
+  align-items: center;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.description {
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actionError {
+  color: var(--error-color);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  text-align: end;
+}
+
+.stoppingNotice {
+  background: color-mix(in srgb, var(--warning-color) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warning-color) 32%, var(--border));
+  border-radius: 6px;
+  color: var(--warning-color);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  padding: 6px 10px;
+}
+
+.inlineMetrics {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+
+.inlineMetric {
+  align-items: baseline;
+  display: inline-flex;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.inlineLabel {
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.inlineValue {
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.metricsGrid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+}
+
+.metricCard {
+  background: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 10px;
+}
+
+.metricValue {
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metricLabel,
+.sectionLabel {
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.section {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sectionHeader {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: space-between;
+}
+
+.sectionHeaderLeft {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sectionMeta {
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
+}
+
+.fields {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.fieldValue {
+  background: var(--muted);
+  border-radius: 6px;
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  padding: 8px 10px;
+}
+
+.commandBlock {
+  background: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--foreground);
+  direction: ltr;
+  font-family: var(--font-mono);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.5;
+  margin: 0;
+  max-height: 180px;
+  overflow: auto;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+}
+
+.copyButton {
+  color: var(--muted-foreground);
+  flex: 0 0 auto;
+}
+
+.copyButton:hover,
+.copyButton:focus-visible {
+  color: var(--foreground);
+}
+
+/* Health strip */
+.healthCard {
+  background: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.healthBadgesRow {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.healthPill {
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  display: inline-flex;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
+  gap: 5px;
+  line-height: 1.5;
+  padding: 1px 8px;
+}
+
+.healthDot {
+  background: currentColor;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  height: 6px;
+  width: 6px;
+}
+
+.healthPill[data-tone='active'] {
+  background: color-mix(in srgb, var(--success-color) 12%, transparent);
+  border-color: color-mix(in srgb, var(--success-color) 35%, transparent);
+  color: var(--success-color);
+}
+
+.healthPill[data-tone='idle'] {
+  background: var(--background);
+  border-color: var(--border);
+  color: var(--muted-foreground);
+}
+
+.healthPill[data-tone='warning'] {
+  background: color-mix(in srgb, var(--warning-color) 12%, transparent);
+  border-color: color-mix(in srgb, var(--warning-color) 35%, transparent);
+  color: var(--warning-color);
+}
+
+.healthPill[data-tone='danger'] {
+  background: color-mix(in srgb, var(--error-color) 12%, transparent);
+  border-color: color-mix(in srgb, var(--error-color) 35%, transparent);
+  color: var(--error-color);
+}
+
+.childProcessList {
+  display: grid;
+  gap: 4px;
+}
+
+.childProcessRow {
+  align-items: center;
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  display: flex;
+  font-family: var(--font-mono);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 8px;
+}
+
+.childPid {
+  color: var(--muted-foreground);
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.childState {
+  background: color-mix(in srgb, var(--agent-blue-500) 14%, transparent);
+  border-radius: 4px;
+  color: var(--agent-blue-500);
+  flex: 0 0 auto;
+  font-weight: 600;
+  padding: 0 4px;
+}
+
+.childCommand {
+  color: var(--foreground);
+  direction: ltr;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.infoBanner {
+  background: color-mix(in srgb, var(--agent-blue-500) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--agent-blue-500) 30%, var(--border));
+  border-radius: 6px;
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  padding: 8px 10px;
+}
+
+.warningBanner {
+  background: color-mix(in srgb, var(--warning-color) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warning-color) 34%, var(--border));
+  border-radius: 6px;
+  color: var(--warning-color);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
+  padding: 7px 10px;
+}
+
+/* Output & event viewers */
+.viewerToolbar {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.filterInputWrap {
+  align-items: center;
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  display: inline-flex;
+  flex: 1 1 150px;
+  gap: 4px;
+  min-width: 120px;
+  padding: 0 6px;
+}
+
+.filterInputWrap:focus-within {
+  border-color: var(--agent-blue-500);
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--agent-blue-500) 28%, transparent);
+}
+
+.filterInput {
+  background: transparent;
+  border: 0;
+  color: var(--foreground);
+  flex: 1 1 auto;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  min-height: calc(26px * var(--web-shell-font-scale, 1));
+  height: auto;
+  padding-block: 3px;
+  min-width: 0;
+  outline: none;
+}
+
+.filterInput::placeholder {
+  color: var(--muted-foreground);
+}
+
+.filterClearBtn {
+  background: transparent;
+  border: 0;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  display: inline-flex;
+  padding: 2px;
+}
+
+.filterClearBtn:hover {
+  color: var(--foreground);
+}
+
+.toolbarActions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.toolbarButton {
+  align-items: center;
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--foreground);
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  gap: 4px;
+  min-height: calc(26px * var(--web-shell-font-scale, 1));
+  height: auto;
+  padding: 3px 8px;
+  white-space: nowrap;
+}
+
+.toolbarButton:hover:not(:disabled) {
+  background: var(--secondary);
+}
+
+.toolbarButton:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.toolbarButton[data-active='true'] {
+  background: color-mix(in srgb, var(--agent-blue-500) 12%, transparent);
+  border-color: color-mix(in srgb, var(--agent-blue-500) 40%, var(--border));
+  color: var(--agent-blue-500);
+}
+
+.outputPre {
+  background: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--foreground);
+  direction: ltr;
+  font-family: var(--font-mono);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.5;
+  margin: 0;
+  max-height: 280px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 10px;
+  white-space: pre-wrap;
+}
+
+.outputHint {
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.highlightMark {
+  background: color-mix(in srgb, var(--warning-color) 32%, transparent);
+  border-radius: 2px;
+  color: inherit;
+  padding: 0 1px;
+}
+
+/* Monitor quota + idle countdown + events */
+.quotaCard {
+  background: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.quotaBarRow {
+  display: grid;
+  gap: 4px;
+}
+
+.quotaHeader {
+  align-items: baseline;
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.quotaTrack {
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+  border-radius: 999px;
+  height: 6px;
+  overflow: hidden;
+}
+
+.quotaFill {
+  background: var(--agent-blue-500);
+  border-radius: 999px;
+  height: 100%;
+  transition: width 200ms ease;
+}
+
+.quotaFill[data-tone='warning'] {
+  background: var(--warning-color);
+}
+
+.quotaFill[data-tone='danger'] {
+  background: var(--error-color);
+}
+
+.eventsList {
+  background: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 260px;
+  overflow: auto;
+  padding: 6px;
+}
+
+.eventRow {
+  align-items: baseline;
+  border-radius: 4px;
+  display: flex;
+  font-family: var(--font-mono);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  gap: 8px;
+  line-height: 1.45;
+  padding: 3px 6px;
+}
+
+.eventRow:hover {
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+}
+
+.eventTime {
+  color: var(--muted-foreground);
+  flex: 0 0 auto;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
+}
+
+.eventLine {
+  color: var(--foreground);
+  direction: ltr;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.errorBox {
+  background: color-mix(in srgb, var(--error-color) 7%, transparent);
+  border-radius: 6px;
+  color: var(--error-color);
+  display: grid;
+  gap: 6px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  margin-top: 12px;
+  padding: 8px 10px;
+}

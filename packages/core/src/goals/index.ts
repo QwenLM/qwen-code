@@ -46,6 +46,7 @@ export {
 } from './goal-continuation-prompt.js';
 export type {
   GoalContinuationPromptInput,
+  GoalContinuationStages,
   GoalContinuationTurn,
   GoalContinuationUsage,
 } from './goal-continuation-prompt.js';

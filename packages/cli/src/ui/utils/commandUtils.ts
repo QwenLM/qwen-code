@@ -6,7 +6,7 @@
 
 import type { SpawnOptions } from 'node:child_process';
 import { spawn } from 'node:child_process';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   isStackedSkillCompletableCommand,
   isValidStackedSkillPrefix,
@@ -82,13 +82,32 @@ export const SLASH_COMMANDS_SKIP_RECORDING: ReadonlySet<string> = new Set([
 export const getSlashCommandFirstToken = (query: string): string =>
   query.slice(1).trimStart().split(/\s+/u)[0] ?? '';
 
-export const hasSlashCommandPathSeparator = (query: string): boolean =>
+export function isPrivateBuiltinSlashCommand(
+  query: string,
+  command: string,
+): boolean {
+  return (
+    command === 'advisor' ||
+    (command === 'memory' &&
+      /^[/?]\s*memory\s+migrate-worktree(?:\s|$)/u.test(query.trimStart()))
+  );
+}
+
+const hasSlashCommandPathSeparator = (query: string): boolean =>
   SLASH_PATH_SEPARATOR_RE.test(getSlashCommandFirstToken(query));
+
+/**
+ * Slash-led input that is prose rather than a command: a path such as
+ * `/tmp/x`, or a slash followed by whitespace such as `/ no spaces here`.
+ */
+export const isSlashLedPlainText = (query: string): boolean =>
+  /^\/\s/u.test(query) || hasSlashCommandPathSeparator(query);
 
 /**
  * Checks if a query string potentially represents an '/' command.
  * It triggers if the query starts with '/' but excludes code comments like '//'
- * and '/*', and file paths where the first token contains a path separator.
+ * and '/*', a slash followed by whitespace, and file paths where the first
+ * token contains a path separator.
  *
  * WARNING: This lexical classifier is also used as the legacy fallback for
  * UI history items that do not have explicit sentToModel metadata. Coordinate
@@ -112,7 +131,7 @@ export const isSlashCommand = (query: string): boolean => {
     return false;
   }
 
-  if (hasSlashCommandPathSeparator(query)) {
+  if (isSlashLedPlainText(query)) {
     return false;
   }
 

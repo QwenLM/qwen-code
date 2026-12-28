@@ -986,4 +986,27 @@ describe('workflow agent details', () => {
     act(() => node('dispatch-2').click());
     expect(onOpen).not.toHaveBeenCalled();
   });
+
+  it('renders the token metric unit cleanly in zh-CN without duplicating "数" after the numeral', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    act(() => {
+      root.render(
+        <I18nProvider language="zh-CN">
+          <WorkflowExecutionView
+            task={workflowTask({
+              tokensSpent: 1_200,
+              tokenBudgetTotal: undefined,
+            })}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.textContent).toContain('1.2k Token');
+    expect(container.textContent).not.toContain('Token 数');
+  });
 });

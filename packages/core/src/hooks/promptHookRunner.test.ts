@@ -169,6 +169,23 @@ describe('PromptHookRunner', () => {
       );
     });
 
+    it.each([HookEventName.Stop, HookEventName.SubagentStop])(
+      'drops the additionalContext of ok:true on %s, which lets the agent stop',
+      async (eventName) => {
+        mockGenerateContent.mockResolvedValue(
+          createMockResponse('{"ok": true, "additionalContext": "Looks done"}'),
+        );
+        const result = await promptRunner.execute(
+          createMockConfig(),
+          eventName,
+          createMockInput(),
+        );
+
+        expect(result.output?.decision).toBe('allow');
+        expect(result.output?.hookSpecificOutput).toBeUndefined();
+      },
+    );
+
     it('should handle blocking response with additionalContext', async () => {
       const result = await runWith(
         '{"ok": false, "reason": "Blocked", "additionalContext": "Context info"}',

@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
+import styles from '../sidebar/WebShellSidebar.module.css';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
 
 describe('Managed session navigation row', () => {
@@ -62,6 +63,33 @@ describe('Managed session navigation row', () => {
     return container.querySelector<HTMLElement>('[role="button"]')!;
   }
 
+  it('shows both reasons only on inactive rows and drops stale reasons on reuse', async () => {
+    const session = props.session;
+    props.session = {
+      ...session,
+      pendingApproval: true,
+      pendingQuestion: true,
+    };
+    await render();
+    expect(row().textContent).toBe('Task one');
+    expect(row().classList.contains(styles.sessionRowTwoLine)).toBe(false);
+    props.active = false;
+    await render();
+    expect(row().textContent).toContain(
+      'Waiting for approval · User input needed',
+    );
+    expect(row().classList.contains(styles.sessionRowTwoLine)).toBe(true);
+    props.session = { ...props.session, pendingApproval: false };
+    await render();
+    expect(row().textContent).not.toContain('Waiting for approval');
+    expect(row().textContent).toContain('User input needed');
+    expect(row().classList.contains(styles.sessionRowTwoLine)).toBe(true);
+    props.session = session;
+    await render();
+    expect(row().textContent).toBe('Task one');
+    expect(row().classList.contains(styles.sessionRowTwoLine)).toBe(false);
+  });
+
   async function hover() {
     await act(async () => {
       row().dispatchEvent(new Event('pointerover', { bubbles: true }));
@@ -71,6 +99,8 @@ describe('Managed session navigation row', () => {
 
   it('keeps mouse and keyboard actions independent from opening the session', async () => {
     const action = vi.fn();
+    const rowDoubleClick = vi.fn();
+    document.body.addEventListener('dblclick', rowDoubleClick);
     props.actions = <button onClick={action}>Action</button>;
     await render();
     await act(async () => {
@@ -80,9 +110,14 @@ describe('Managed session navigation row', () => {
         .dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
         );
+      container
+        .querySelector('button')!
+        .dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     });
+    document.body.removeEventListener('dblclick', rowDoubleClick);
     expect(action).toHaveBeenCalledOnce();
     expect(props.onSelect).not.toHaveBeenCalled();
+    expect(rowDoubleClick).not.toHaveBeenCalled();
     expect(row().getAttribute('aria-current')).toBe('page');
     await act(async () => {
       row().click();
@@ -114,6 +149,7 @@ describe('Managed session navigation row', () => {
     };
     await render();
     expect(container.textContent).not.toContain('worktree-managed-a');
+    expect(container.querySelector('[class*="sessionGitIcon"]')).toBeNull();
     await hover();
     const details = portal.querySelector('[role="dialog"]')!;
     expect(details.textContent).toContain('Task one');
@@ -147,4 +183,37 @@ describe('Managed session navigation row', () => {
     expect(details.textContent).not.toContain('Completed');
     expect(details.textContent).not.toContain('clients');
   });
+
+  it.each([
+    ['agent_running', 'Thinking / responding', true],
+    ['admitted', 'Accepted', true],
+    ['cancelling', 'Cancelling', true],
+    ['completed', 'Completed', false],
+    ['created', 'Created', false],
+  ] as const)(
+    'hover popover dot mirrors the row dot for phase %s',
+    async (phase, label, live) => {
+      props.session = { ...props.session, phase };
+      await render();
+      expect(!!row().querySelector('[class*="sessionStatusDotRunning"]')).toBe(
+        live,
+      );
+      await hover();
+      const details = portal.querySelector('[role="dialog"]')!;
+      expect(details.textContent).toContain(label);
+      const dot = details.querySelector('[class*="sessionDetailsStatusDot"]');
+      expect(!!dot).toBe(live);
+      if (live) {
+        expect(
+          dot!.querySelector('[class*="sessionStatusDotRunning"]'),
+        ).not.toBeNull();
+        expect(
+          dot!.querySelector('[class*="sessionBackgroundRunning"]'),
+        ).toBeNull();
+        expect(details.querySelector('svg.lucide-radio-tower')).toBeNull();
+      } else {
+        expect(details.querySelector('svg.lucide-radio-tower')).not.toBeNull();
+      }
+    },
+  );
 });

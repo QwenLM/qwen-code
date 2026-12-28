@@ -2,8 +2,17 @@
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
+import {
+  createDaemonTranscriptState,
+  reduceDaemonTranscriptEvents,
+} from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionArtifact,
+  DaemonTranscriptBlock,
+} from '@qwen-code/sdk/daemon';
+import type { ArtifactActionsRenderInfo } from '../customization';
 import { WebShellTranscript } from './WebShellTranscript';
+import { formatTimestamp } from './MessageTimestamp';
 
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
 
@@ -53,6 +62,156 @@ afterEach(() => {
 });
 
 describe('WebShellTranscript DOM integration', () => {
+  it('renders host actions in read-only mode and ignores artifacts in document mode', () => {
+    const workspaceArtifact: DaemonSessionArtifact = {
+      id: 'workspace-artifact',
+      title: 'report.html',
+      kind: 'html',
+      storage: 'workspace',
+      status: 'available',
+      workspacePath: 'report.html',
+    } as DaemonSessionArtifact;
+    const linkArtifact: DaemonSessionArtifact = {
+      id: 'link-artifact',
+      title: 'External docs',
+      kind: 'link',
+      storage: 'external_url',
+      status: 'available',
+      url: 'https://example.com/docs',
+    } as DaemonSessionArtifact;
+    const renderActions = vi.fn((info: ArtifactActionsRenderInfo) => (
+      <>
+        <button type="button">Share {info.artifact.title}</button>
+        {info.defaultOpenAction}
+      </>
+    ));
+    const props = {
+      language: 'en' as const,
+      blocks: [
+        block({ id: 'prompt', kind: 'user', text: 'Make a report' }),
+        block({ id: 'answer', kind: 'assistant', text: 'Done' }, 2),
+      ],
+      sourceSessionId: 'saved-session',
+      turnArtifacts: new Map([['prompt', [workspaceArtifact, linkArtifact]]]),
+      artifact: { renderActions },
+    };
+    const { container } = render(<WebShellTranscript {...props} />);
+
+    expect(container.textContent).toContain('Share report.html');
+    expect(container.querySelector('button:disabled')).toBeNull();
+    expect(
+      container.querySelector('a[href="https://example.com/docs"]')
+        ?.textContent,
+    ).toBe('Open');
+    expect(renderActions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        artifact: workspaceArtifact,
+        turnId: 'prompt',
+        sourceSessionId: 'saved-session',
+        canOpen: false,
+        open: undefined,
+        openBlockedReason: undefined,
+        isPreview: true,
+        defaultOpenAction: null,
+        canDownload: false,
+      }),
+    );
+    expect(renderActions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        artifact: linkArtifact,
+        canOpen: true,
+        open: expect.any(Function),
+      }),
+    );
+
+    renderActions.mockClear();
+    const { container: documentContainer } = render(
+      <WebShellTranscript {...props} renderMode="document" />,
+    );
+    expect(documentContainer.textContent).toContain('Make a report');
+    expect(documentContainer.textContent).not.toContain('report.html');
+    expect(renderActions).not.toHaveBeenCalled();
+  });
+
+  function statusBlocks(servers: unknown[], tasks: unknown[]) {
+    return [
+      block({
+        id: 'mcp',
+        kind: 'status',
+        text:
+          'web-shell:mcp-status:v1:' + JSON.stringify({ status: { servers } }),
+      }),
+      block(
+        {
+          id: 'tasks',
+          kind: 'status',
+          text:
+            'web-shell:tasks-status:v1:' +
+            JSON.stringify({ snapshot: { tasks } }),
+        },
+        2,
+      ),
+    ];
+  }
+
+  it.each(['readonly', 'document'] as const)(
+    'shows saved status without daemon providers in %s mode',
+    (renderMode) => {
+      const { container } = render(
+        <WebShellTranscript
+          blocks={statusBlocks(
+            [
+              { name: 'example-server', mcpStatus: 'connected' },
+              { name: 'booting-server', mcpStatus: 'connecting' },
+            ],
+            // Payload order differs from panel order on purpose: the saved
+            // list must render active-first, like the live panel.
+            [
+              {
+                id: 'done',
+                kind: 'agent',
+                label: 'Finished job',
+                status: 'completed',
+              },
+              {
+                id: 'job',
+                kind: 'agent',
+                label: 'Review docs',
+                status: 'running',
+              },
+            ],
+          )}
+          renderMode={renderMode}
+          language="en"
+        />,
+      );
+      expect(
+        Array.from(container.querySelectorAll('li'), (row) => row.textContent),
+      ).toEqual([
+        'example-server — connected',
+        'booting-server — Starting... (first startup may take longer)',
+        'Review docs — Running',
+        'Finished job — Completed',
+      ]);
+    },
+  );
+
+  it.each(['readonly', 'document'] as const)(
+    'shows empty saved status lists without daemon providers in %s mode',
+    (renderMode) => {
+      const { container } = render(
+        <WebShellTranscript
+          blocks={statusBlocks([], [])}
+          renderMode={renderMode}
+          language="en"
+        />,
+      );
+      expect(container.querySelector('ul')).toBeNull();
+      expect(container.textContent).toContain('No MCP servers configured.');
+      expect(container.textContent).toContain('No tasks currently running');
+    },
+  );
+
   it('renders representative transcript blocks without daemon providers', () => {
     const blocks: DaemonTranscriptBlock[] = [
       block({ id: 'u1', kind: 'user', text: 'Inspect the project' }, 1),
@@ -122,7 +281,7 @@ describe('WebShellTranscript DOM integration', () => {
     expect(container.textContent).toContain('Verify the design');
     expect(container.textContent).toContain('Historical status');
     expect(container.textContent).toContain('Historical error');
-    expect(container.textContent).toContain('You cancelled this request');
+    expect(container.textContent).toContain('Request stopped');
   });
 
   it('derives task detail from todo_write transcript snapshots', () => {
@@ -298,6 +457,48 @@ describe('WebShellTranscript DOM integration', () => {
     expect(container.textContent).not.toContain('Where should this deploy?');
     expect(container.textContent).not.toContain('Production');
     expect(container.querySelector('button[type="submit"]')).toBeNull();
+  });
+
+  it('timestamps each answer at completion even when commands share its tool group', () => {
+    const command = {
+      type: 'tool.update',
+      toolName: 'run_shell_command',
+      status: 'completed',
+    } as const;
+    const question = {
+      type: 'tool.update',
+      toolName: 'ask_user_question',
+      status: 'in_progress',
+    } as const;
+    const answer = {
+      ...question,
+      status: 'completed',
+      rawOutput: {
+        type: 'ask_user_question_answers',
+        text: 'Continue',
+        answers: [{ question: 'Run this step?', answer: 'Continue' }],
+      },
+    };
+    const { blocks } = reduceDaemonTranscriptEvents(
+      createDaemonTranscriptState(),
+      [
+        { ...command, toolCallId: 'cmd-1', serverTimestamp: 1000 },
+        { ...question, toolCallId: 'ask-1', serverTimestamp: 2000 },
+        { ...answer, toolCallId: 'ask-1', serverTimestamp: 3000 },
+        { ...command, toolCallId: 'cmd-2', serverTimestamp: 4000 },
+        { ...question, toolCallId: 'ask-2', startedAt: 5000 },
+        { ...answer, toolCallId: 'ask-2', durationMs: 2000 },
+      ],
+      { now: 9000 },
+    );
+    const { container } = render(<WebShellTranscript blocks={blocks} />);
+    const times = container.querySelectorAll(
+      '[data-message-chat-actions] > span[aria-hidden="true"]',
+    );
+    expect(Array.from(times, (el) => el.textContent)).toEqual([
+      formatTimestamp(3000),
+      formatTimestamp(7000),
+    ]);
   });
 
   it('renders the historical result when AskUserQuestion has a tool block', () => {
@@ -639,6 +840,22 @@ describe('WebShellTranscript DOM integration', () => {
     expect(
       document.body.querySelector('[data-web-shell-portal-root]'),
     ).toBeNull();
+  });
+
+  it('applies dir="rtl" and lang="ar" to both root and portal root for Arabic', () => {
+    const { container, unmount } = render(
+      <WebShellTranscript blocks={[]} theme="light" language="ar" />,
+    );
+    const root = container.querySelector<HTMLElement>('[data-web-shell-root]');
+    const portal = document.body.querySelector<HTMLElement>(
+      '[data-web-shell-portal-root]',
+    );
+    expect(root?.lang).toBe('ar');
+    expect(root?.dir).toBe('rtl');
+    expect(portal?.lang).toBe('ar');
+    expect(portal?.dir).toBe('rtl');
+
+    unmount();
   });
 
   it('falls back to the built-in Markdown renderer when customization throws', () => {

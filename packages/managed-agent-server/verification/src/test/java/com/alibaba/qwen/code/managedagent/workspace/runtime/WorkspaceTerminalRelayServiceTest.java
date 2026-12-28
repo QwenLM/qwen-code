@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.workspace.runtime;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
@@ -19,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -87,6 +89,29 @@ class WorkspaceTerminalRelayServiceTest {
     }
 
     @Test
+    void upgradeReReadsTheBindingWithoutSessionAdmission() {
+        RuntimeBindingRecord ready = binding(
+                WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST,
+                RuntimeBindingRecord.State.READY, false);
+        when(broker.findLatestBindingByHarnessSession(TENANT, SESSION))
+                .thenReturn(ready);
+        assertThat(relay.terminalBinding(TENANT, SESSION)).isSameAs(ready);
+        verifyNoInteractions(sessions);
+    }
+
+    @Test
+    void upgradeRefusesOnceTheOptInIsOff() {
+        when(brokerSettings.isWebTerminal()).thenReturn(false);
+        when(broker.findLatestBindingByHarnessSession(TENANT, SESSION))
+                .thenReturn(binding(
+                        WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST,
+                        RuntimeBindingRecord.State.READY, false));
+        assertThatThrownBy(() -> relay.terminalBinding(TENANT, SESSION))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getStatus()).isEqualTo(409));
+    }
+
+    @Test
     void nonTerminalDigestRefuses() {
         when(broker.findLatestBindingByHarnessSession(TENANT, SESSION))
                 .thenReturn(binding(
@@ -118,5 +143,100 @@ class WorkspaceTerminalRelayServiceTest {
                 .thenReturn(null);
         assertThatThrownBy(() -> relay.admit(TENANT, ACTOR, SESSION))
                 .isInstanceOf(ManagedAgentException.class);
+    }
+
+    @Test
+    void userShellRefusesWhenNeitherOptInIsEnabled() {
+        when(brokerSettings.isWebTerminal()).thenReturn(false);
+        when(brokerSettings.isExternalUserShell()).thenReturn(false);
+        assertThatThrownBy(() -> relay.admitUserShell(TENANT, ACTOR, SESSION))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getStatus()).isEqualTo(409));
+        verifyNoInteractions(sessions);
+        verifyNoInteractions(broker);
+    }
+
+    @Test
+    void userShellAcceptsTerminalDigestViaWebTerminal() {
+        RuntimeBindingRecord ready = binding(
+                WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST,
+                RuntimeBindingRecord.State.READY, false);
+        when(broker.findLatestBindingByHarnessSession(TENANT, SESSION))
+                .thenReturn(ready);
+        assertThat(relay.admitUserShell(TENANT, ACTOR, SESSION)).isSameAs(ready);
+    }
+
+    @Test
+    void userShellAcceptsExternalShellDigestViaExternalOptIn() {
+        when(brokerSettings.isWebTerminal()).thenReturn(false);
+        when(brokerSettings.isExternalUserShell()).thenReturn(true);
+        RuntimeBindingRecord ready = binding(
+                WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST,
+                RuntimeBindingRecord.State.READY, false);
+        when(broker.findLatestBindingByHarnessSession(TENANT, SESSION))
+                .thenReturn(ready);
+        assertThat(relay.admitUserShell(TENANT, ACTOR, SESSION)).isSameAs(ready);
+    }
+
+    @Test
+    void userShellAcceptsDeveloperCapabilityDigestViaExternalOptIn() {
+        when(brokerSettings.isWebTerminal()).thenReturn(false);
+        when(brokerSettings.isExternalUserShell()).thenReturn(true);
+        RuntimeBindingRecord ready = binding(
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST,
+                RuntimeBindingRecord.State.READY, false);
+        when(broker.findLatestBindingByHarnessSession(TENANT, SESSION))
+                .thenReturn(ready);
+        assertThat(relay.admitUserShell(TENANT, ACTOR, SESSION)).isSameAs(ready);
+    }
+
+    @Test
+    void userShellRefusesTerminalDigestWhenOnlyExternalOptInIsEnabled() {
+        when(brokerSettings.isWebTerminal()).thenReturn(false);
+        when(brokerSettings.isExternalUserShell()).thenReturn(true);
+        when(broker.findLatestBindingByHarnessSession(TENANT, SESSION))
+                .thenReturn(binding(
+                        WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST,
+                        RuntimeBindingRecord.State.READY, false));
+        assertThatThrownBy(() -> relay.admitUserShell(TENANT, ACTOR, SESSION))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getStatus()).isEqualTo(409));
+    }
+
+    @Test
+    void userShellRefusesExternalShellDigestWhenOnlyWebTerminalIsEnabled() {
+        // web-terminal defaults to enabled in setUp; external-user-shell stays off.
+        when(broker.findLatestBindingByHarnessSession(TENANT, SESSION))
+                .thenReturn(binding(
+                        WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST,
+                        RuntimeBindingRecord.State.READY, false));
+        assertThatThrownBy(() -> relay.admitUserShell(TENANT, ACTOR, SESSION))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getStatus()).isEqualTo(409));
+    }
+
+    @Test
+    void userShellRefusesNonShellDigestWhenExternalOptInIsEnabled() {
+        when(brokerSettings.isWebTerminal()).thenReturn(false);
+        when(brokerSettings.isExternalUserShell()).thenReturn(true);
+        when(broker.findLatestBindingByHarnessSession(TENANT, SESSION))
+                .thenReturn(binding(
+                        WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST,
+                        RuntimeBindingRecord.State.READY, false));
+        assertThatThrownBy(() -> relay.admitUserShell(TENANT, ACTOR, SESSION))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getStatus()).isEqualTo(409));
+    }
+
+    @Test
+    void isExternalUserShellDigestRecognizesOnlyExternalAndDeveloperDigests() {
+        assertThat(WorkspaceTerminalRelayService.isExternalUserShellDigest(
+                WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST)).isTrue();
+        assertThat(WorkspaceTerminalRelayService.isExternalUserShellDigest(
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST)).isTrue();
+        assertThat(WorkspaceTerminalRelayService.isExternalUserShellDigest(
+                WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST)).isFalse();
+        assertThat(WorkspaceTerminalRelayService.isExternalUserShellDigest(
+                WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST)).isFalse();
     }
 }

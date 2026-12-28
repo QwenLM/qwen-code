@@ -20,9 +20,15 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
   <WebShellWithProviders
     baseUrl={window.location.origin}
     sessionId={params.get('sessionId')!}
+    workspaceCwd={params.get('workspaceCwd') ?? undefined}
+    showHookStatisticsManageButton={
+      params.get('showHookStatisticsManageButton') === 'false'
+        ? false
+        : undefined
+    }
     theme={theme}
     language={params.get('language') === 'zh-CN' ? 'zh-CN' : 'en'}
-    shellRef={(value) => {
+    shellRef={(value: WebShellApi | null) => {
       api = value;
     }}
   />,

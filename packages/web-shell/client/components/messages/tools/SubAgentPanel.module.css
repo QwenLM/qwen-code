@@ -29,7 +29,11 @@
 }
 
 .desc {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   color: var(--muted-foreground);
   flex: 1;
   overflow: hidden;
@@ -38,20 +42,28 @@
 }
 
 .toggle {
-  font-size: 10px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   color: var(--muted-foreground);
   flex-shrink: 0;
 }
 
 .meta {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   color: var(--muted-foreground);
   flex-shrink: 0;
 }
 
 .body {
   margin-top: 8px;
-  padding-left: 10px;
+  padding-inline-start: 10px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -61,7 +73,10 @@
 }
 
 .content {
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.6;
   min-width: 0;
   max-width: 100%;
@@ -71,14 +86,20 @@
 .content pre {
   white-space: pre-wrap;
   word-break: break-word;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   color: var(--foreground);
 }
 
 .stream {
   white-space: pre-wrap;
   word-break: break-word;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   color: var(--foreground);
   max-height: 400px;
   overflow-y: auto;
@@ -106,11 +127,16 @@
 
 .expandToggle {
   display: block;
-  margin: 2px 0 0 auto;
+  margin-block: 2px 0;
+  margin-inline: auto 0;
   background: none;
   border: none;
   color: color-mix(in srgb, var(--muted-foreground) 60%, transparent);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   cursor: pointer;
   padding: 0 4px;
 }
@@ -126,7 +152,11 @@
   align-items: center;
   gap: 6px;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--muted-foreground);
@@ -146,7 +176,7 @@
 }
 
 .tools .panel {
-  border-left-width: 2px;
+  border-inline-start-width: 2px;
 }
 
 /* Step rail: a dot per step plus per-step segments of vertical line, so
@@ -155,13 +185,13 @@
    height is the scrollport, not the content. */
 .step {
   position: relative;
-  padding-left: 16px;
+  padding-inline-start: 16px;
 }
 
 .step::before {
   content: '';
   position: absolute;
-  left: 2px;
+  inset-inline-start: 2px;
   top: 7px;
   width: 7px;
   height: 7px;
@@ -173,7 +203,7 @@
 .step:not(:last-child)::after {
   content: '';
   position: absolute;
-  left: 5px;
+  inset-inline-start: 5px;
   top: 16px;
   bottom: -8px;
   width: 1px;
@@ -220,11 +250,14 @@
 .toolTimeRow > .toolTimeTip {
   position: absolute;
   top: 2px;
-  right: 4px;
+  inset-inline-end: 4px;
   z-index: 5;
   color: var(--muted-foreground);
   background: var(--background);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.4;
   white-space: nowrap;
   pointer-events: none;

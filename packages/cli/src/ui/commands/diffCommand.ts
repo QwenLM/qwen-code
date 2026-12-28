@@ -4,11 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  fetchGitDiff,
-  type GitDiffResult,
-  type PerFileStats,
-} from '@qwen-code/qwen-code-core';
+import type { GitDiffResult, PerFileStats } from '@qwen-code/qwen-code-core';
+import { fetchGitDiff } from '@qwen-code/qwen-code-core/utils/gitDiff.js';
 import {
   CommandKind,
   type CommandContext,

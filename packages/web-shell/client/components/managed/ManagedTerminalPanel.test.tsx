@@ -369,6 +369,9 @@ describe('ManagedTerminalPanel', () => {
     );
     // Input is re-armed on the restored terminal (initial arm + restore arm).
     expect(terminalMock.onData.mock.calls.length).toBeGreaterThanOrEqual(2);
+    // The replayed screen is laid out at the live terminal's geometry, not the
+    // xterm default (removing the restore resize leaves it un-resized).
+    expect(terminalMock.resize).toHaveBeenCalledWith(80, 24);
   });
 
   it('releases the terminal and disposes xterm on unmount', async () => {
@@ -394,6 +397,78 @@ describe('ManagedTerminalPanel', () => {
     });
     expect(FakeWebSocket.instances).toHaveLength(1);
     expect(ticketFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('resets the reconnect backoff once a snapshot is delivered', async () => {
+    const ticketFn = vi
+      .fn()
+      .mockResolvedValue({ ticket: 'ticket-one', expiresInSeconds: 30 });
+    await render(ticketFn);
+    const ws1 = FakeWebSocket.instances[0]!;
+    ws1.open();
+    ws1.closeWith(1006); // backoff 500 -> 1000
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    const ws2 = FakeWebSocket.instances[1]!;
+    ws2.open();
+    ws2.onmessage?.({
+      data: '\x00{"type":"snapshot","replay":false,"handlesPrimaryDa":false}',
+    } as MessageEvent);
+    ws2.closeWith(1006); // delivered snapshot resets backoff to 500
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(FakeWebSocket.instances).toHaveLength(3);
+  });
+
+  it('releases the previous PTY when the session changes', async () => {
+    const ticketFn = vi
+      .fn()
+      .mockResolvedValueOnce({ ticket: 'ticket-one', expiresInSeconds: 30 })
+      .mockResolvedValueOnce({ ticket: 'ticket-two', expiresInSeconds: 30 });
+    const terminal = await render(ticketFn);
+    const first = FakeWebSocket.instances[0]!;
+    first.open();
+
+    await act(async () => {
+      root!.render(
+        <ManagedTerminalPanel
+          terminal={terminal}
+          sessionId="s2"
+          terminalId="t2"
+          clientId="c1"
+          onClose={onClose}
+          restoreFocus={restoreFocus}
+        />,
+      );
+    });
+    await flush();
+
+    // The old live socket carries the release frame exactly once, and before
+    // the close (a close-then-send swap would drop the frame on the wire).
+    const releaseIndex = first.send.mock.calls.findIndex(
+      ([frame]) => frame === '\x00{"type":"release"}',
+    );
+    expect(
+      first.send.mock.calls.filter(
+        ([frame]) => frame === '\x00{"type":"release"}',
+      ),
+    ).toHaveLength(1);
+    expect(first.send.mock.invocationCallOrder[releaseIndex]).toBeLessThan(
+      first.close.mock.invocationCallOrder[0],
+    );
+    expect(ticketFn).toHaveBeenCalledTimes(2);
+    expect(ticketFn).toHaveBeenLastCalledWith(
+      's2',
+      't2',
+      expect.objectContaining({ clientId: 'c1' }),
+    );
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(FakeWebSocket.instances[1]!.protocols).toEqual([
+      'qwen-ws',
+      'qwen-bearer.ticket-two',
+    ]);
   });
 
   it('keeps the dialog open when Escape reaches the terminal', async () => {
@@ -437,6 +512,15 @@ describe('ManagedTerminalPanel', () => {
     act(() => ws.open());
     expect(ws.send).toHaveBeenCalledWith('\x00{"type":"release"}');
     expect(ws.close).toHaveBeenCalled();
+    // The handshake-delivered release must not ALSO start a dedicated release
+    // connection (which would mint a second ticket and re-create a PTY under
+    // the reused terminal id). Drain the fallback timers to expose it.
+    await act(async () => {
+      await vi.runAllTimersAsync();
+    });
+    await flush();
+    expect(ticketFn).toHaveBeenCalledTimes(1);
+    expect(FakeWebSocket.instances).toHaveLength(1);
   });
 
   it('releases through a dedicated connection when unmounted during reconnect backoff', async () => {

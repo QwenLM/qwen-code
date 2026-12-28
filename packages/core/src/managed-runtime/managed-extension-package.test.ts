@@ -181,7 +181,7 @@ describe('Managed extension apply commands', () => {
           byteLength: 4096,
           digest: 'a'.repeat(64),
         },
-        degradedComponents: ['mcp', 'hooks'],
+        degradedComponents: ['agents', 'mcp', 'hooks'],
       })),
       mcpServers: Array.from({ length: 32 }, (_, index) =>
         pin(widestId('live-', index)),
@@ -190,6 +190,7 @@ describe('Managed extension apply commands', () => {
     });
     expect(JSON.stringify(bundle)).not.toContain('mcpChange');
     const bytes = Buffer.byteLength(JSON.stringify(bundle));
+    expect(bytes).toBe(65395);
     expect(bytes).toBeLessThanOrEqual(
       managedSessionInlineResourceBytes('managed-extension-config-bundle'),
     );
@@ -232,7 +233,9 @@ describe('Managed extension apply commands', () => {
           byteLength: 4096,
           digest: 'a'.repeat(64),
         },
-        degradedComponents: ['mcp', 'hooks'],
+        degradedComponents: contentOnly
+          ? ['agents', 'mcp', 'hooks', 'workflows']
+          : ['agents', 'mcp', 'hooks'],
       })),
       mcpServers: contentOnly
         ? []
@@ -249,13 +252,13 @@ describe('Managed extension apply commands', () => {
     // publish-time capacity guard rejects that corner fail-closed, as it did
     // before this field existed for other oversized shapes.
     const fullyOptioned = parseManagedExtensionEffectiveBundle(bundle(false));
-    expect(Buffer.byteLength(JSON.stringify(fullyOptioned))).toBe(66259);
-    expect(66259).toBeGreaterThan(limit);
+    expect(Buffer.byteLength(JSON.stringify(fullyOptioned))).toBe(66547);
+    expect(66547).toBeGreaterThan(limit);
     // Content-only always prepares an empty effective MCP list, so its
     // reachable worst case stays inside the bound.
     const contentOnly = parseManagedExtensionEffectiveBundle(bundle(true));
-    expect(Buffer.byteLength(JSON.stringify(contentOnly))).toBe(57812);
-    expect(57812).toBeLessThanOrEqual(limit);
+    expect(Buffer.byteLength(JSON.stringify(contentOnly))).toBe(58484);
+    expect(58484).toBeLessThanOrEqual(limit);
   });
 });
 
@@ -288,9 +291,13 @@ describe('Managed extension package degradation', () => {
 
   it('normalizes degraded components to canonical order', () => {
     const bundle = parseManagedExtensionEffectiveBundle(
-      bundleWith([packageView(['hooks', 'mcp'])]),
+      bundleWith([packageView(['workflows', 'hooks', 'mcp'])]),
     );
-    expect(bundle.packages[0]!.degradedComponents).toEqual(['mcp', 'hooks']);
+    expect(bundle.packages[0]!.degradedComponents).toEqual([
+      'mcp',
+      'hooks',
+      'workflows',
+    ]);
     expect(
       parseManagedExtensionEffectiveBundle(bundleWith([packageView(['hooks'])]))
         .packages[0]!.degradedComponents,

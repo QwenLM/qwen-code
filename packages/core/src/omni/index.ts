@@ -4,12 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import type { Config } from '../config/config.js';
 import { ToolErrorType } from '../tools/tool-error.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { captureFixedPolicyHookStopReporter } from './policy/fixed-policy-hook-stop.js';
 import { isAbortError } from '../utils/errors.js';
 import { isFfmpegAvailable, isFfprobeAvailable } from './ffmpeg.js';
 import {
@@ -397,6 +399,8 @@ export async function processMediaForOmniDelivery(
     /** Provenance for fixed-policy origin matching. Defaults to 'user';
      * the tool-result funnel passes 'tool'. */
     origin?: 'user' | 'tool';
+    /** Only tool reads and tool results can end an owning tool batch. */
+    onHookStop?: (reason: string) => boolean;
     /**
      * The URL this media was downloaded from. Set by the URL funnel, whose
      * `filePath` is a staging download it deletes in its `finally` THIS
@@ -694,6 +698,7 @@ export async function processMediaForOmniDelivery(
           store,
           policies,
           signal,
+          onHookStop: options?.onHookStop,
           limits: processingConfig?.limits,
           conditionContext,
           memory: memoryService
@@ -920,6 +925,7 @@ export async function processMediaForOmniDelivery(
             store,
             policies: guardPolicies,
             signal,
+            onHookStop: options?.onHookStop,
             limits: processingConfig.limits,
             conditionContext,
             // The guard pass derives FROM the current final resource, so
@@ -1034,6 +1040,7 @@ export async function processMediaForOmniDelivery(
  * media Parts (structurally mirrors ProcessedFileReadResult's media case
  * without importing fileUtils, which would create a cycle). */
 export interface OmniMediaReadResult {
+  codeModeData?: import('../tools/tools.js').ToolResult['codeModeData'];
   llmContent:
     | string
     | Array<
@@ -1081,6 +1088,7 @@ export async function readMediaViaOmniDelivery(params: {
     const delivery = await processMediaForOmniDelivery(filePath, config, {
       expectedModality,
       signal,
+      onHookStop: captureFixedPolicyHookStopReporter(),
     });
     // §6.2/D8 ordering contract documented on buildTranscriptParts.
     const transcriptParts = buildTranscriptParts(
@@ -1105,6 +1113,7 @@ export async function readMediaViaOmniDelivery(params: {
     // still recovers the handle from the path (resolveByFileRef). Path-less
     // sources (tool/URL media, whose fileRef is an internal object-store
     // locator) keep the handle form — no usable path exists to show.
+    let visibleResourceId: string | undefined;
     const handleParts: Array<{ text: string }> = (() => {
       if (!delivery.resourceId) return [];
       const binding = config
@@ -1118,6 +1127,7 @@ export async function readMediaViaOmniDelivery(params: {
         // can tell it from a byte-identical user paste.
         return [harnessPathAnnotationPart(filePath)];
       }
+      visibleResourceId = delivery.resourceId;
       return [
         { text: formatResourceHandleText(displayName, delivery.resourceId) },
       ];
@@ -1141,6 +1151,8 @@ export async function readMediaViaOmniDelivery(params: {
                 ...transcriptParts,
               ]
             : omissionPart.text,
+        ...(visibleResourceId &&
+          codeModeFields(() => ({ resourceId: visibleResourceId }))),
         returnDisplay: `Media omitted by the omni transport guard: ${relativePathForDisplay}`,
         tokenEstimate: delivery.tokenEstimate,
       };
@@ -1161,6 +1173,8 @@ export async function readMediaViaOmniDelivery(params: {
           ...additionalParts,
           ...transcriptParts,
         ],
+        ...(visibleResourceId &&
+          codeModeFields(() => ({ resourceId: visibleResourceId }))),
         returnDisplay: `Read ${delivery.recognized.modality} as transcript (omni policy): ${relativePathForDisplay}`,
         tokenEstimate: delivery.tokenEstimate,
       };
@@ -1209,6 +1223,8 @@ export async function readMediaViaOmniDelivery(params: {
     const llmContent = parts.length === 1 ? fileDataPart : parts;
     return {
       llmContent,
+      ...(visibleResourceId &&
+        codeModeFields(() => ({ resourceId: visibleResourceId }))),
       returnDisplay: `Read ${delivery.recognized.modality} file (omni upload): ${relativePathForDisplay}`,
       tokenEstimate: delivery.tokenEstimate,
     };

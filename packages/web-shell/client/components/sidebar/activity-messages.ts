@@ -36,8 +36,50 @@ export const ACTIVITY_MESSAGES_EN: Record<string, Message> = {
   'activity.more': 'Show more',
   'activity.previewFailed': 'Preview unavailable',
   'activity.previewRetry': 'Retry preview',
+  'activity.previewTooLarge': 'Preview unavailable: transcript too large',
   'activity.today': 'Today',
   'activity.yesterday': 'Yesterday',
+};
+export const ACTIVITY_MESSAGES_JA: Record<string, Message> = {
+  'activity.title': 'アクティビティ',
+  'activity.open': 'アクティビティを表示',
+  'activity.close': 'アクティビティ表示を閉じる',
+  'activity.options': 'アクティビティオプション',
+  'activity.display': '表示',
+  'activity.priority': '優先度',
+  'activity.priorityOption': '優先セクション',
+  'activity.pinned': 'ピン留め済み',
+  'activity.scheduled': 'スケジュールタスク',
+  'activity.reset': '表示オプションをリセット',
+  'activity.clearRead': '既読のチャットをクリア',
+  'activity.markRead': 'すべて既読にする',
+  'activity.archive': 'チャットをアーカイブ',
+  'activity.archiveTitle': '会話をアーカイブしますか?',
+  'activity.archiveDescription': (v) =>
+    `アーカイブ ${v?.count ?? 0} 件の優先会話。最近の会話および個別にピン留めされた会話は含まれません。`,
+  'activity.archiveRunning':
+    'これらの会話で実行中の作業は停止します。元に戻すと会話は復元されますが、作業は再開されません。',
+  'activity.confirmArchive': 'アーカイブ',
+  'activity.confirmStopArchive': '停止してアーカイブ',
+  'activity.cancel': 'キャンセル',
+  'activity.undo': '元に戻す',
+  'activity.result': (v) =>
+    `${v?.succeeded ?? 0} 成功 · ${v?.failed ?? 0} 失敗`,
+  'activity.actionFailed':
+    '操作に失敗しました。会話は引き続き利用できます。もう一度お試しください。',
+  'activity.readDone': '優先度の会話を既読にしました。',
+  'activity.loading': '会話を確認しています…',
+  'activity.unavailable': '一部の会話を利用できません。',
+  'activity.retry': '再試行',
+  'activity.empty': '対応が必要な会話はありません。',
+  'activity.recentEmpty': '最近の会話はありません。',
+  'activity.more': 'もっと見る',
+  'activity.previewFailed': 'プレビューできません',
+  'activity.previewRetry': 'プレビューを再試行',
+  'activity.previewTooLarge':
+    'プレビューできません: トランスクリプトが大きすぎます',
+  'activity.today': '今日',
+  'activity.yesterday': '昨日',
 };
 
 export const ACTIVITY_MESSAGES_ZH: Record<string, Message> = {
@@ -75,6 +117,7 @@ export const ACTIVITY_MESSAGES_ZH: Record<string, Message> = {
   'activity.more': '展开显示',
   'activity.previewFailed': '预览暂时不可用',
   'activity.previewRetry': '重试预览',
+  'activity.previewTooLarge': '预览不可用：会话记录过大',
   'activity.today': '今天',
   'activity.yesterday': '昨天',
 };
@@ -115,6 +158,8 @@ export const ACTIVITY_MESSAGES_RU: Record<string, Message> = {
   'activity.more': 'Показать ещё',
   'activity.previewFailed': 'Предпросмотр недоступен',
   'activity.previewRetry': 'Повторить предпросмотр',
+  'activity.previewTooLarge':
+    'Предпросмотр недоступен: журнал сеанса слишком велик',
   'activity.today': 'Сегодня',
   'activity.yesterday': 'Вчера',
 };

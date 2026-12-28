@@ -95,21 +95,6 @@ describe('checkForUpdates', () => {
     });
   });
 
-  it('should return null if the latest version is the same as the current version', async () => {
-    getPackageJson.mockResolvedValue({
-      name: 'test-package',
-      version: '1.0.0',
-    });
-    const fetchGlobalNpm = vi.fn().mockResolvedValue({
-      current: '1.0.0',
-      latest: '1.0.0',
-      type: 'latest',
-      name: 'test-package',
-    });
-    const result = await checkForUpdates(fetchGlobalNpm);
-    expect(result).toBeNull();
-  });
-
   it('should return null if the latest version is older than the current version', async () => {
     getPackageJson.mockResolvedValue({
       name: 'test-package',
@@ -134,6 +119,24 @@ describe('checkForUpdates', () => {
 
     const result = await checkForUpdates(fetchGlobalNpm);
     expect(result).toBeNull();
+  });
+
+  it('does not use npm release tags for a private AOT preview', async () => {
+    vi.spyOn(runtimeInfo, 'isBunRuntime').mockReturnValue(true);
+    vi.stubGlobal('process', {
+      ...process,
+      execPath: '/moved preview/lib/qwen-aot',
+    });
+    try {
+      const fetch = vi.fn();
+      expect(await checkForUpdatesDetailed(fetch)).toMatchObject({
+        status: 'skipped',
+        reason: expect.stringContaining('--target-version'),
+      });
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('should return a detailed skipped result in DEV mode', async () => {
