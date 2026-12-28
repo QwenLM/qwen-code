@@ -31,7 +31,7 @@
 
 ## OSS 目标
 
-在数组中追加目标，使用独立 `id`、`type: "oss"` 和相同的公共字段。将 `directory` 换成 `region`（如 `cn-hangzhou`）、`bucket`、`prefix`（空串表示桶根）和 `credentialsFile`。使用独立私有 JSON 文件，路径和权限规则与 `keyFile` 相同，包含非空字符串 `accessKeyId`、`accessKeySecret` 和 `securityToken`。外部负责轮换，每轮重新读取。拒绝内联凭据和 `endpoint`，仅使用 `https://<bucket>.oss-<region>.aliyuncs.com`，禁止重定向。
+在数组中追加目标，使用独立 `id`、`type: "oss"` 和相同的公共字段。将 `directory` 换成 `region`（如 `cn-hangzhou`）、`bucket`、`prefix` 和 `credentialsFile`。启动时要求 CLI 可寻址的 `oss://bucket/prefix`：前缀须为 1–906 个 ASCII 字节，以 `/` 分隔，每段非空且匹配 `[a-zA-Z0-9_-][a-zA-Z0-9_.-]*`。这样在对象名 1,023 字节的限制内可为最长块后缀预留 117 字节。使用独立私有 JSON 文件，路径和权限规则与 `keyFile` 相同，包含非空字符串 `accessKeyId`、`accessKeySecret` 和 `securityToken`。外部负责轮换，每轮重新读取。拒绝内联凭据和 `endpoint`，仅使用 `https://<bucket>.oss-<region>.aliyuncs.com`，禁止重定向。
 
 使用从未启用版本控制且配置稳定的私有桶，STS 授权范围须受限，包含 GetBucketVersioning，不含删除权限。适配器每次 PUT 均检查版本控制并禁止覆盖。断网模拟 OSS，验证轮换、取消、告警脱敏和目录独立运行。元数据缺失、密钥错误、启用版本控制或来源异常减少时不得发布快照。
 

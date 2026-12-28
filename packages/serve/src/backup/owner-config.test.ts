@@ -214,6 +214,28 @@ describe.skipIf(!process.geteuid)('private owner schedules', () => {
     securityToken: 'first',
   };
 
+  it('accepts only CLI-addressable OSS prefixes at startup', async () => {
+    const load = async (prefix: string) => {
+      await writeFile(
+        file,
+        JSON.stringify({ targets: [target(), { ...cloud(), prefix }] }),
+      );
+      return loadOwnerBackupTargets(file, [home]);
+    };
+    const limit = 'a'.repeat(906);
+    for (const prefix of ['', '/a', 'a/', 'a//b', 'a/.b', 'a b', `${limit}b`]) {
+      await expect(load(prefix)).rejects.toThrow(
+        /^Invalid or inaccessible private --backup-config file$/,
+      );
+    }
+    for (const prefix of [limit, 'A_1/-daily.v2']) {
+      await expect(load(prefix)).resolves.toMatchObject([
+        { type: 'directory', directory },
+        { type: 'oss', prefix },
+      ]);
+    }
+  });
+
   it('rejects endpoint overrides and rechecks private STS files across targets', async () => {
     for (const extra of [
       { endpoint: 'https://example.invalid' },

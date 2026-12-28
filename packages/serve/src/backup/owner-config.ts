@@ -41,7 +41,15 @@ const config = z.strictObject({
           type: z.literal('oss'),
           bucket: z.string(),
           region: z.string(),
-          prefix: z.string(),
+          // ASCII only; reserve 117 bytes for the longest CLI block suffix.
+          prefix: z
+            .string()
+            .max(906)
+            .refine((prefix) =>
+              prefix
+                .split('/')
+                .every((part) => /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(part)),
+            ),
           credentialsFile: absolute,
         }),
       ]),
