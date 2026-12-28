@@ -11,7 +11,10 @@ import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { applyModelReasoningEffort } from '../../config/model-preferences.js';
 import { MessageType, type HistoryItemWithoutId } from '../types.js';
-import { formatEffortChangeMessage } from '../commands/effort-utils.js';
+import {
+  formatEffortChangeMessage,
+  formatEffortPolicyLockedMessage,
+} from '../commands/effort-utils.js';
 
 interface UseEffortCommandReturn {
   isEffortDialogOpen: boolean;
@@ -37,7 +40,11 @@ export const useEffortCommand = (
           // User cancelled the dialog — leave the current effort unchanged.
           return;
         }
-        applyModelReasoningEffort(config, loadedSettings, effort);
+        const { policyLocked, applied } = applyModelReasoningEffort(
+          config,
+          loadedSettings,
+          effort,
+        );
         // Report the outcome in-chat instead of silently closing (the status
         // line is the only other signal). The setter no-ops when thinking is
         // explicitly disabled (`reasoning: false`): the tier is still persisted
@@ -46,7 +53,9 @@ export const useEffortCommand = (
         if (addItem) {
           const feedbackItem: HistoryItemWithoutId & Record<string, unknown> = {
             type: MessageType.INFO,
-            text: formatEffortChangeMessage(config, effort),
+            text: policyLocked
+              ? formatEffortPolicyLockedMessage(effort, applied)
+              : formatEffortChangeMessage(config, effort),
           };
           addItem(feedbackItem, Date.now());
           config.getChatRecordingService?.()?.recordSlashCommand({

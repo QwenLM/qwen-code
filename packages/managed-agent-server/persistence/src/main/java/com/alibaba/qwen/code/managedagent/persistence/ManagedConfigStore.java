@@ -45,7 +45,7 @@ final class ManagedConfigStore {
             return false;
         }
         Map<String, Object> initial = creation.initialSelection(tenantId, sessionId);
-        // A second Turn row would keep the install from ever settling (beforeInitialTurnSubmission).
+        // Only the first Turn may arrive while the install activates; a later one waits until it settles.
         return initial != null && json.valueToTree(initial).equals(install.path("command"))
                 && jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE tenant_id=? AND session_id=? LIMIT 1",
                         tenantId, sessionId).isEmpty();

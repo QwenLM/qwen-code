@@ -989,6 +989,7 @@ describe('ChannelEventsPage', () => {
     // renders a bare "列出" / "连续 次绑定扫描" / "会话 " on every row. A key
     // comparison cannot see that; the shape can.
     const interpolating = [
+      'channelEvents.window',
       'channelEvents.session',
       'channelEvents.streak',
       'channelEvents.sessions',

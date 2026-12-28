@@ -10,9 +10,11 @@ import { rm, writeFile } from 'node:fs/promises';
 import express from 'express';
 import request from 'supertest';
 import { startDaemonInboxAgent } from './daemon-agent.js';
+import { createInboxKnowledgePreferenceStore } from './knowledge-preference-store.js';
 import { join } from 'node:path';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import {
+  DEFAULT_INBOX_AGENT_LEARNING,
   DEFAULT_INBOX_AGENT_SETTINGS,
   type InboxAgentSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
@@ -458,6 +460,55 @@ async function daemonFixture(create = false) {
   }
   return { f, start, route, refresh, events, notify: () => notify() };
 }
+
+it('wires persisted maintenance advice through daemon case execution', async () => {
+  const { f, start, route, events, notify } = await daemonFixture();
+  const workspaceId = f.rt.workspaceId;
+  const store = createInboxKnowledgePreferenceStore({
+    file: join(f.base, 'agent.knowledge.json'),
+    canAccess: (id) => id === workspaceId,
+  });
+  const scope = {
+    workspaceId,
+    eventKind: 'pr_attention',
+    prSignal: 'conflict',
+  } as const;
+  expect(
+    store.save(
+      workspaceId,
+      [
+        { ...scope, routine: 'development', preference: 'high_capability' },
+        { ...scope, routine: 'maintenance', preference: 'flash' },
+      ],
+      'empty',
+    ),
+  ).toBe(true);
+  const inboxAgent = {
+    ...f.settings,
+    mode: 'assist',
+    modelServiceId: route.id,
+    learning: { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: true },
+  };
+  await writeFile(
+    join(f.base, 'settings.json'),
+    JSON.stringify({ serve: { inboxAgent } }),
+  );
+  const agent = start();
+  try {
+    events.push(f.facts[0]!.event);
+    notify();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000);
+    notify();
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalled());
+    const [selected, prompt] = f.run.mock.calls[0]!;
+    expect(selected.id).toBe(route.id);
+    expect(prompt).toContain('"preference":"flash"');
+    expect(prompt).not.toContain('high_capability');
+    expect(f.admit).not.toHaveBeenCalled();
+  } finally {
+    await agent.stop();
+  }
+});
 
 it.each([false, true])(
   'charges creation only with current approval and fresh evidence (restart: %s)',

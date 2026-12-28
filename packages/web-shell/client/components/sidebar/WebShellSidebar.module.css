@@ -3026,6 +3026,8 @@ button.livePendingSession:hover {
     position: static;
     transform: none;
     visibility: visible;
+    opacity: 1;
+    pointer-events: auto;
     background: transparent;
     gap: 2px;
   }
@@ -3199,6 +3201,8 @@ button.livePendingSession:hover {
   position: static;
   transform: none;
   visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
   background: transparent;
   gap: 2px;
 }
@@ -4438,7 +4442,8 @@ button.livePendingSession:hover {
 .moreMenu
   [data-web-shell-more-section='appearance']:has(
     button,
-    [data-web-shell-font-scale-switcher]
+    [data-web-shell-font-scale-switcher],
+    [data-web-shell-language-switcher]
   ),
 .moreMenu [data-web-shell-more-section='meta']:has(.version, button) {
   display: flex;
@@ -4456,14 +4461,16 @@ button.livePendingSession:hover {
     [data-web-shell-more-section='bridge']:has(button),
     [data-web-shell-more-section='appearance']:has(
       button,
-      [data-web-shell-font-scale-switcher]
+      [data-web-shell-font-scale-switcher],
+      [data-web-shell-language-switcher]
     )
   )
   ~ :is(
     [data-web-shell-more-section='bridge']:has(button),
     [data-web-shell-more-section='appearance']:has(
       button,
-      [data-web-shell-font-scale-switcher]
+      [data-web-shell-font-scale-switcher],
+      [data-web-shell-language-switcher]
     ),
     [data-web-shell-more-section='meta']:has(.version, button)
   ) {
@@ -4547,7 +4554,13 @@ button.livePendingSession:hover {
 
 .moreMenu:not(.navigationSheet)
   .moreMenuDivider:has(
-    + .footer :is(button, .version, [data-web-shell-font-scale-switcher])
+    + .footer
+      :is(
+        button,
+        .version,
+        [data-web-shell-font-scale-switcher],
+        [data-web-shell-language-switcher]
+      )
   ) {
   display: block;
 }
