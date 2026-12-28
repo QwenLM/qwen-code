@@ -13206,7 +13206,7 @@ describe('runQwenServe runtime startup failures', () => {
       const daemonDir = path.join(logBaseDir, 'daemon');
       const [logFile] = fs
         .readdirSync(daemonDir)
-        .filter((fileName) => fileName.endsWith('.log'));
+        .filter((fileName) => fileName === 'daemon.log');
       expect(logFile).toBeDefined();
       const logContent = fs.readFileSync(
         path.join(daemonDir, logFile!),
@@ -15095,7 +15095,7 @@ describe('runQwenServe runtime startup failures', () => {
     const daemonDir = path.join(logBaseDir, 'daemon');
     const [logFile] = fs
       .readdirSync(daemonDir)
-      .filter((fileName) => fileName.endsWith('.log'));
+      .filter((fileName) => fileName === 'daemon.log');
     expect(logFile).toBeDefined();
     const logContent = fs.readFileSync(path.join(daemonDir, logFile!), 'utf8');
     expect(logContent).toContain(
@@ -15551,7 +15551,7 @@ describe('runQwenServe runtime startup failures', () => {
       const daemonDir = path.join(tmpDir, 'debug', 'daemon');
       const logFile = fs
         .readdirSync(daemonDir)
-        .find((file) => file.endsWith('.log'));
+        .find((file) => file === 'daemon.log');
       expect(logFile).toBeDefined();
       const logContent = fs.readFileSync(
         path.join(daemonDir, logFile!),
@@ -25362,7 +25362,7 @@ describe('runQwenServe startup observability', () => {
       if (fs.existsSync(daemonDir)) {
         const logFile = fs
           .readdirSync(daemonDir)
-          .find((file) => file.endsWith('.log'));
+          .find((file) => file === 'daemon.log');
         if (logFile) {
           const content = fs.readFileSync(
             path.join(daemonDir, logFile),

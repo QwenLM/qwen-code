@@ -51,7 +51,7 @@ export class AuditActivity {
     const failed = auth === 'rejected';
     if (!failed && outcome !== 'opened' && outcome !== 'allowed') {
       const existing = this.peers.get(sourceIp);
-      if (existing && transport === 'http') existing.failures = [];
+      if (existing) existing.failures = [];
       return;
     }
     const peer: Peer = this.peers.get(sourceIp) ?? {

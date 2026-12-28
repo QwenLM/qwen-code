@@ -62,6 +62,30 @@ it('breaks the failure streak on authenticated 404 without claiming successful u
   expect(activity.alerts.map((alert) => alert.kind)).toEqual(['new_remote']);
 });
 
+it('breaks the failure streak on a rejected WebSocket handshake with valid auth', () => {
+  const activity = new AuditActivity();
+  for (let i = 0; i < 4; i++) activity.observe(failure);
+  activity.observe({
+    ...failure,
+    kind: 'websocket',
+    transport: 'websocket',
+    auth: 'bearer',
+    outcome: 'rejected',
+    status: 503,
+  });
+  activity.observe(failure);
+  expect(activity.alerts).toEqual([]);
+  activity.observe({
+    ...failure,
+    kind: 'websocket',
+    transport: 'websocket',
+    auth: 'bearer',
+    outcome: 'opened',
+    status: 101,
+  });
+  expect(activity.alerts.map((alert) => alert.kind)).toEqual(['new_remote']);
+});
+
 it('ignores local and unauthenticated traffic and limits alert history', () => {
   const a = new AuditActivity();
   const success = { ...failure, auth: 'bearer', outcome: 'allowed' } as const;

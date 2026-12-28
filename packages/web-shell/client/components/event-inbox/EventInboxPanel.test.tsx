@@ -1354,7 +1354,9 @@ describe('EventInboxPanel', () => {
     let clearedDuringRequest = false;
     mocks.archiveSessionsData.mockImplementationOnce(async () => {
       mocks.outerConnection.sessionId = undefined;
-      rerender(ui());
+      await act(async () => {
+        rerender(ui());
+      });
       clearedDuringRequest = true;
       return {
         archived: ['live-current'],

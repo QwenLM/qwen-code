@@ -7,8 +7,29 @@
 import type { Application } from 'express';
 import { requestHasOperatorAuthority } from '../auth.js';
 import { listenerIdentityOf } from '../local-control/listener-identity.js';
+import { isLoopbackAddress } from '../loopback-binds.js';
 import type { AccessAuditSink } from '../server/access-audit.js';
 import { detectFromLoopback } from '../server/request-helpers.js';
+
+function isLocalAuditHost(host: string): boolean {
+  try {
+    const parsed = new URL(`http://${host}`);
+    if (
+      parsed.username ||
+      parsed.password ||
+      parsed.pathname !== '/' ||
+      parsed.search ||
+      parsed.hash
+    )
+      return false;
+    return (
+      parsed.hostname.toLowerCase() === 'localhost' ||
+      isLoopbackAddress(parsed.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
 
 export function registerDaemonAuditRoute(
   app: Application,
@@ -24,7 +45,7 @@ export function registerDaemonAuditRoute(
       listenerIdentityOf(req).kind !== 'primary' ||
       !detectFromLoopback(req) ||
       !requestHasOperatorAuthority(req, trustedLoopbackMode) ||
-      !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host) ||
+      !isLocalAuditHost(host) ||
       (site !== undefined && site !== 'same-origin' && site !== 'none') ||
       (origin !== undefined && origin !== `${req.protocol}://${host}`) ||
       Object.keys(req.headers).some(

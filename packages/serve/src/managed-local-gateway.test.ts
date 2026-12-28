@@ -12,7 +12,7 @@ import {
   type ServerResponse,
 } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Duplex } from 'node:stream';
@@ -286,6 +286,7 @@ describe('managed-local pure gateway', () => {
       '/health',
       '/capabilities',
       '/daemon/status',
+      '/daemon/audit',
       '/managed/boot',
       '/managed/local/ops/status',
       '/managed/local/ops/logs?source=server',
@@ -412,6 +413,7 @@ describe('managed-local pure gateway', () => {
       web: true,
       requireAuth: true,
       logPath: path.join(dataDir, 'logs', 'server.log'),
+      auditLogPath: path.join(dataDir, 'logs', 'audit.log'),
       managedLocal: {
         enabled: true,
         dataDirectory: dataDir,
@@ -423,6 +425,108 @@ describe('managed-local pure gateway', () => {
     await gateway.close();
     gateway = undefined;
     expect(readDaemonDiscoveries(discoveryDir).entries).toEqual([]);
+  });
+
+  it('records access history and WebSocket decisions for the managed-only gateway', async () => {
+    gateway = await startGateway({
+      allowOrigins: ['https://allowed.example'],
+    });
+    const auditPath = path.join(dataDir, 'logs', 'audit.log');
+
+    expect((await fetch(`${gateway.url}/capabilities`)).status).toBe(401);
+    expect((await authedFetch('/capabilities')).status).toBe(200);
+
+    const acpUpgrade = await sendRawUpgrade({
+      protocol: 'http',
+      port: gateway.port,
+      targetPath: '/acp',
+      headers: {
+        Host: `127.0.0.1:${gateway.port}`,
+        Origin: `http://127.0.0.1:${gateway.port}`,
+        'Sec-WebSocket-Protocol': 'qwen-bearer.ticket-audit',
+      },
+    });
+    expect(acpUpgrade.status).toBe(101);
+
+    const unknownUpgrade = await sendRawUpgrade({
+      protocol: 'http',
+      port: gateway.port,
+      targetPath: '/managed/acp',
+      headers: {
+        Host: `127.0.0.1:${gateway.port}`,
+        'Sec-WebSocket-Protocol': 'qwen-bearer.ticket-unknown',
+      },
+    });
+    expect(unknownUpgrade.status).toBe(404);
+
+    const badOriginUpgrade = await sendRawUpgrade({
+      protocol: 'http',
+      port: gateway.port,
+      targetPath: '/acp',
+      headers: {
+        Host: `127.0.0.1:${gateway.port}`,
+        Origin: 'https://evil.example',
+        'Sec-WebSocket-Protocol': 'qwen-bearer.ticket-origin',
+      },
+    });
+    expect(badOriginUpgrade.status).toBe(403);
+    for (const socket of javaUpgradeSockets) socket.destroy();
+
+    await vi.waitFor(async () => {
+      const snapshotRes = await authedFetch('/daemon/audit');
+      expect(snapshotRes.status).toBe(200);
+      const snapshot = await snapshotRes.json();
+      expect(snapshot.active).toEqual([]);
+      expect(snapshot.records).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            route: '/capabilities',
+            auth: 'bearer',
+            status: 200,
+            outcome: 'allowed',
+          }),
+          expect.objectContaining({
+            route: '/capabilities',
+            auth: 'rejected',
+            status: 401,
+            outcome: 'rejected',
+          }),
+          expect.objectContaining({
+            transport: 'websocket',
+            route: '/acp',
+            auth: 'managed-ticket',
+            status: 101,
+            outcome: 'opened',
+          }),
+          expect.objectContaining({
+            transport: 'websocket',
+            route: '/acp',
+            auth: 'managed-ticket',
+            outcome: 'closed',
+          }),
+          expect.objectContaining({
+            transport: 'websocket',
+            route: 'unknown',
+            status: 404,
+            outcome: 'rejected',
+          }),
+          expect.objectContaining({
+            transport: 'websocket',
+            route: '/acp',
+            status: 403,
+            outcome: 'rejected',
+          }),
+        ]),
+      );
+      expect(JSON.stringify(snapshot)).not.toContain(BROWSER_TOKEN);
+    });
+
+    await gateway.close();
+    gateway = undefined;
+    const file = await readFile(auditPath, 'utf8');
+    expect(file).toContain('"route":"/capabilities"');
+    expect(file).not.toContain(BROWSER_TOKEN);
+    expect(file).not.toContain('ticket-audit');
   });
 
   it('forwards /acp and terminal WebSocket upgrades while enforcing Host and CSWSH Origin checks', async () => {

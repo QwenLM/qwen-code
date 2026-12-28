@@ -121,6 +121,7 @@ it.each(['local-control', 'remote-access'] as const)(
 
 it.each([
   ['Host', 'example.org'],
+  ['Host', 'host.docker.internal:4170'],
   ['Origin', 'https://example.org'],
   ['Sec-Fetch-Site', 'cross-site'],
   ['X-Forwarded-For', '127.0.0.1'],
@@ -131,6 +132,16 @@ it.each([
     .set(header, value)
     .expect(403);
 });
+
+it.each(['localhost:4170', '127.0.0.2:4170', '[::1]:4170'])(
+  'accepts loopback Host %s',
+  async (host) => {
+    await request(fixture().app)
+      .get('/daemon/audit')
+      .set('Host', host)
+      .expect(200);
+  },
+);
 
 it('distinguishes disabled audit from empty history', async () => {
   await request(fixture(undefined, true).app).get('/daemon/audit').expect(503);

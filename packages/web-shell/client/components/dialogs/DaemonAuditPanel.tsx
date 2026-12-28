@@ -136,11 +136,47 @@ function AuditOverview({ records, active }: AuditSnapshot) {
 
 const PAGE_SIZE = 10;
 
-export function DaemonAuditPanel() {
-  const { t } = useI18n();
+type AuditRequest = (path: string, init?: RequestInit) => Promise<Response>;
+
+export function DaemonAuditPanel(
+  props: { baseUrl?: string; request?: AuditRequest } = {},
+) {
+  if (props.request) {
+    return (
+      <DaemonAuditPanelSection
+        baseUrl={props.baseUrl ?? window.location.origin}
+        request={props.request}
+      />
+    );
+  }
+  return <DaemonAuditPanelWithWorkspace />;
+}
+
+function DaemonAuditPanelWithWorkspace() {
   const workspace = useWorkspace();
+  return (
+    <DaemonAuditPanelSection
+      baseUrl={workspace.baseUrl}
+      token={workspace.token}
+      client={workspace.client}
+    />
+  );
+}
+
+function DaemonAuditPanelSection({
+  baseUrl,
+  token,
+  client,
+  request,
+}: {
+  baseUrl: string;
+  token?: string;
+  client?: ReturnType<typeof useWorkspace>['client'];
+  request?: AuditRequest;
+}) {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
-  if (!isLocalAuditTarget(workspace.baseUrl)) return null;
+  if (!isLocalAuditTarget(baseUrl)) return null;
   const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon;
   return (
     <section className={styles.collapsibleSection}>
@@ -155,18 +191,30 @@ export function DaemonAuditPanel() {
           {t('daemon.audit.title')}
         </span>
       </button>
-      {expanded && <AuditRecords workspace={workspace} />}
+      {expanded && (
+        <AuditRecords
+          baseUrl={baseUrl}
+          token={token}
+          client={client}
+          request={request}
+        />
+      )}
     </section>
   );
 }
 
 function AuditRecords({
-  workspace,
+  baseUrl,
+  token,
+  client,
+  request: injectedRequest,
 }: {
-  workspace: ReturnType<typeof useWorkspace>;
+  baseUrl: string;
+  token?: string;
+  client?: ReturnType<typeof useWorkspace>['client'];
+  request?: AuditRequest;
 }) {
   const { t, language } = useI18n();
-  const { baseUrl, token, client } = workspace;
   const [snapshot, setSnapshot] = useState<
     AuditSnapshot | 'failed' | 'forbidden'
   >();
@@ -181,7 +229,8 @@ function AuditRecords({
     const { signal } = controller;
     setSnapshot(undefined);
     setPage(0);
-    const request = createDaemonRestRequest(baseUrl, token, client);
+    const request =
+      injectedRequest ?? createDaemonRestRequest(baseUrl, token, client);
     void request('/daemon/audit', { signal, cache: 'no-store' })
       .then(async (response) => {
         if (signal.aborted) return;
@@ -197,7 +246,7 @@ function AuditRecords({
         if (!signal.aborted) setSnapshot('failed');
       });
     return () => controller.abort();
-  }, [baseUrl, token, client, refresh]);
+  }, [baseUrl, token, client, injectedRequest, refresh]);
 
   const query = ip.trim().toLowerCase();
   const data = typeof snapshot === 'object' ? snapshot : undefined;
@@ -315,7 +364,7 @@ function AuditRecords({
             disabled={!page}
             onClick={() => setPage(page - 1)}
           >
-            {t('pdf.previousPage')}
+            {t('daemon.audit.previousPage')}
           </Button>
           <bdi dir="ltr">
             {page + 1} / {pages}
@@ -327,7 +376,7 @@ function AuditRecords({
             disabled={page + 1 >= pages}
             onClick={() => setPage(page + 1)}
           >
-            {t('pdf.nextPage')}
+            {t('daemon.audit.nextPage')}
           </Button>
         </div>
       )}

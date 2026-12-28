@@ -4,12 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { bearerAuth } from '../auth.js';
 import { AuditActivity } from './audit-activity.js';
 import {
+  createAccessAuditSink,
   installAccessAuditMiddleware,
   type AccessAuditRecord,
 } from './access-audit.js';
@@ -87,5 +91,41 @@ describe('front-door access audit', () => {
       },
     ]);
     expect(JSON.stringify(events)).not.toContain('private');
+  });
+
+  it('excludes successful GET /health from recent history and the JSONL file', async () => {
+    const directory = await mkdtemp(
+      path.join(tmpdir(), 'access-audit-health-'),
+    );
+    const sink = createAccessAuditSink(path.join(directory, 'daemon.log'));
+    const app = express();
+    installAccessAuditMiddleware(app, sink);
+    app.use(bearerAuth('valid'));
+    app.get('/health', (_req, res) => {
+      res.json({ status: 'ok' });
+    });
+    try {
+      await request(app)
+        .get('/health')
+        .auth('valid', { type: 'bearer' })
+        .expect(200);
+      expect(sink.recent()).toEqual([]);
+      await request(app).get('/health').expect(401);
+      await sink.close();
+      expect(sink.recent()).toMatchObject([
+        { method: 'GET', route: '/health', status: 401, auth: 'rejected' },
+      ]);
+      const lines = (await readFile(path.join(directory, 'audit.log'), 'utf8'))
+        .trim()
+        .split('\n');
+      expect(lines).toHaveLength(1);
+      expect(JSON.parse(lines[0])).toMatchObject({
+        route: '/health',
+        status: 401,
+      });
+    } finally {
+      await sink.close();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });

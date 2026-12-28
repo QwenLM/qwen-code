@@ -4,7 +4,7 @@
 
 ## Problem and scope
 
-Diagnostic logs aggregate requests. In local Managed mode Java sees the Node proxy. S1 records direct peers at the Node front door of `qwen serve` and `qwen serve --managed`. This is access history, not proof of employee identity or business actions. Shared tokens cannot distinguish people. Reverse proxies appear as peers; forwarded headers are ignored.
+Diagnostic logs aggregate requests. In local Managed mode Java sees the Node proxy. S1 records direct peers at the Node front door of `qwen serve`, `qwen serve --managed`, and the pure `qwen serve --managed --managed-only` gateway. This is access history, not proof of employee identity or business actions. Shared tokens cannot distinguish people. Reverse proxies appear as peers; forwarded headers are ignored.
 
 ## Events
 
@@ -16,7 +16,7 @@ Records include `timestamp`, server-generated `requestId`, `method`, `route`, `t
 
 Local discovery publishes `auditLogPath` alongside `logPath`. Disabling file logging disables audit storage. The asynchronous writer creates `audit.log` beside the active daemon log, including fallback runs, with mode `0600` on POSIX. At 10 MiB it rotates to one `audit.log.1`. A 4 MiB queue bounds pending data. Overflow and disk failures count dropped records and warn on stderr at most once per minute without failing requests. Local history is neither lossless nor tamper-proof.
 
-`qwen daemon audit --port <port> --lines 50` reads the active file; add `--follow` to track rotation. S2/S3 add a process-global `GET /daemon/audit` snapshot and an on-demand Daemon Status panel for both front doors. The endpoint requires operator authority on the primary listener, a direct loopback peer and local Host, and rejects forwarding and cross-site requests. Do not proxy this route: a local proxy that strips headers can look local. Never cache responses. Return only the latest 500 events of this run, newest first, plus the file drop count. Disabled file logging disables this view. No disk paths, correlation IDs or prior runs are exposed. Filter by IP, remote peer or rejected authentication and paginate locally. Verify denial from other listeners and nonlocal peers, isolation across restarts, and UI refresh, empty and error states.
+`qwen daemon audit --port <port> --lines 50` reads the active file; add `--follow` to track rotation. S2/S3 add a process-global `GET /daemon/audit` snapshot and an on-demand Daemon Status panel for both front doors; in pure managed-only mode the same panel is mounted in the Local service status dialog, and that gateway's discovery record also publishes `auditLogPath`. The endpoint requires operator authority on the primary listener, a direct loopback peer and local Host (including `127/8` loopback aliases), and rejects forwarding and cross-site requests. Do not proxy this route: a local proxy that strips headers can look local. Never cache responses. Return only the latest 500 events of this run, newest first, plus the file drop count. Disabled file logging disables this view. No disk paths, correlation IDs or prior runs are exposed. Filter by IP, remote peer or rejected authentication and paginate locally. Verify denial from other listeners and nonlocal peers, isolation across restarts, and UI refresh, empty and error states.
 
 ## Live access and local alerts
 

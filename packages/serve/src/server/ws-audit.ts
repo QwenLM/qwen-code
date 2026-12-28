@@ -26,7 +26,7 @@ export function startWsAudit(
   const startedAt = performance.now();
   const requestId = randomUUID();
   const method = req.method ?? 'GET';
-  const sourceIp = req.socket.remoteAddress?.replace(/^::ffff:/, '');
+  const sourceIp = req.socket.remoteAddress?.replace(/^::ffff:(?=\d+\.)/i, '');
   const traceId = extractInboundTraceId(req.headers);
   let state: 'pending' | 'opened' | 'done' = 'pending';
   function record(outcome: AccessAuditRecord['outcome'], status?: number) {
