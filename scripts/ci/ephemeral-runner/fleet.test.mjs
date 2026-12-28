@@ -162,6 +162,26 @@ test('failed startup and post-stop cleanup block grants until verified clean', a
   assert.equal(attempts, 6);
 });
 
+test('shutdown retries failed cleanup without restarting the manager', async () => {
+  let attempts = 0;
+  const f = fixture(async () => {
+    if (++attempts === 2) throw new Error('temporary failure');
+  });
+  await f.run([true]);
+  assert.equal(attempts, 3);
+  assert.deepEqual(f.events, ['start', 'stop']);
+});
+
+test('shutdown fails if the final cleanup retry cannot clear the slot', async () => {
+  let attempts = 0;
+  const f = fixture(async () => {
+    if (++attempts > 1) throw new Error('slot remains');
+  });
+  await assert.rejects(f.run([true]), /slot remains/);
+  assert.equal(attempts, 3);
+  assert.deepEqual(f.events, ['start', 'stop']);
+});
+
 test('fleet refuses remote Docker before recovery', async () => {
   await assert.rejects(
     runFleet(

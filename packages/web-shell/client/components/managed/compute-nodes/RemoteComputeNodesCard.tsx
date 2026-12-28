@@ -465,14 +465,25 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     setError(null);
     setNotice(null);
     try {
+      let result;
       if (fleet.enabled) {
-        await client.setRunnerEnabled(nodeId, { enabled: false });
+        result = await client.setRunnerEnabled(nodeId, { enabled: false });
       } else if (fleet.report && fleet.revision) {
-        await client.setRunnerEnabled(nodeId, {
+        result = await client.setRunnerEnabled(nodeId, {
           enabled: true,
           revision: fleet.revision,
         });
+      } else {
+        return;
       }
+      const { enabled } = result;
+      setNodes((prev) =>
+        prev.map((node) =>
+          node.nodeId === nodeId && node.fleet
+            ? { ...node, fleet: { ...node.fleet, enabled } }
+            : node,
+        ),
+      );
       await loadData();
     } catch (failure) {
       setError(formatWorkerGatewayError(failure, copy));

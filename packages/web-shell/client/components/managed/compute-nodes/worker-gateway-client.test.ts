@@ -370,6 +370,33 @@ describe('worker-gateway-client', () => {
     ]);
   });
 
+  it('keeps drain available but discards reports missing runner labels', async () => {
+    const client = createWorkerGatewayClient({
+      request: async () =>
+        jsonResponse({
+          nodes: [true, false].map((enabled) => ({
+            nodeId: String(enabled),
+            fleet: {
+              enabled,
+              revision: 'r1',
+              report: {
+                runner: { repo: 'org/repo', poolId: 'ci', state: 'running' },
+                resources: {
+                  cpuCount: 1,
+                  memoryBytes: 1,
+                  freeDiskBytes: 0,
+                  slots: 1,
+                },
+              },
+            },
+          })),
+        }),
+    });
+    const { nodes } = await client.listNodes();
+    expect(nodes[0].fleet).toEqual({ enabled: true });
+    expect(nodes[1].fleet).toBeUndefined();
+  });
+
   it('gracefully degrades listNodes and listWorkspaces on 404 or non-gateway JSON', async () => {
     const fetch404 = vi.fn(
       async () => new Response('Not Found', { status: 404 }),

@@ -45,9 +45,9 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
           }>,
       };
     };
-    const a = await enroll(),
-      b = await enroll(),
-      c = await enroll();
+    const a = await enroll();
+    const b = await enroll();
+    const c = await enroll();
     const body = {
       resources: {
         cpuCount: 4,

@@ -2254,10 +2254,12 @@ describe('platform lanes — the retired sensitivity classifier', () => {
 });
 
 describe('GitHub helper tests', () => {
-  it('includes the precheck production and real-workflow suites on both lanes', () => {
+  it('includes the precheck and ephemeral runner suites on both lanes', () => {
     for (const suite of [
       '.github/scripts/pr-safety-precheck.test.mjs',
       '.github/scripts/pr-safety-precheck.workflow.test.mjs',
+      'scripts/ci/ephemeral-runner/manager.test.mjs',
+      'scripts/ci/ephemeral-runner/fleet.test.mjs',
     ]) {
       expect(ci.env.HELPER_TESTS).toContain(suite);
       expect(ci.env.HELPER_TESTS_DEP_FREE).toContain(suite);

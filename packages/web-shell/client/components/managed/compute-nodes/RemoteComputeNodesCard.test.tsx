@@ -152,6 +152,7 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
 
   it('enables the reviewed runner independently of node presence and drains stale reports', async () => {
     const updates: unknown[] = [];
+    let failRefresh = true;
     const request: WorkerGatewayRequester = async (path, init) => {
       if (
         path === '/v1/personal-workers/nodes/node%2Fci/runner' &&
@@ -162,6 +163,10 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
       }
       if (path !== '/v1/personal-workers/nodes')
         return jsonResponse({ workspaces: [] });
+      if (updates.length && failRefresh) {
+        failRefresh = false;
+        return jsonResponse({}, 502);
+      }
       const fleet = [
         {
           enabled: false,
@@ -207,6 +212,12 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
       findButtonByText(container, 'Enable runner')!.click(),
     );
     expect(updates).toEqual([{ enabled: true, revision: 'reviewed' }]);
+    expect(container.textContent).toContain('502');
+    expect(container.textContent).toContain('Runner enabled');
+    expect(findButtonByText(container, 'Drain runner')?.disabled).toBe(false);
+    await act(async () =>
+      findButtonByText(container, 'Refresh nodes')!.click(),
+    );
     expect(container.textContent).toContain('Runner enabled');
     expect(container.textContent).toContain('Report expired');
     expect(container.textContent).not.toContain('team/code');

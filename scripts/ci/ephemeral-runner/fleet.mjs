@@ -46,6 +46,7 @@ export async function runFleet(
     throw new Error('Fleet requires local Docker');
   let manager = makeManager(config);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  if (signal.aborted) return;
   let state = 'draining';
   let completion;
   let lease;
@@ -140,6 +141,8 @@ export async function runFleet(
     signal.removeEventListener('abort', drain);
     drain();
     await completion;
+    // The reporting loop can no longer retry a failed reconciliation.
+    if (state === 'draining') await manager.start({ cleanupOnly: true });
   }
 }
 
@@ -166,7 +169,9 @@ if (
     }
   } catch {
     console.error(
-      'fleet: startup failed; check manager and paired worker configuration',
+      shutdown.signal.aborted
+        ? 'fleet: shutdown cleanup failed; check remaining runner resources'
+        : 'fleet: startup failed; check manager and paired worker configuration',
     );
     process.exitCode = 1;
   }

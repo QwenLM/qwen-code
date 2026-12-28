@@ -418,6 +418,31 @@ function optionalNumber(value: unknown): number | null | undefined {
   return undefined;
 }
 
+function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
+  const fleet = value as WorkerGatewayNode['fleet'];
+  if (typeof fleet?.enabled !== 'boolean') return undefined;
+  const { runner, resources } = fleet.report ?? {};
+  if (
+    typeof fleet.revision !== 'string' ||
+    !fleet.revision ||
+    !runner ||
+    typeof runner.repo !== 'string' ||
+    typeof runner.poolId !== 'string' ||
+    !Array.isArray(runner.labels) ||
+    !runner.labels.length ||
+    !runner.labels.every((label) => typeof label === 'string') ||
+    !['running', 'draining', 'stopped'].includes(runner.state) ||
+    !resources ||
+    !Number.isFinite(resources.cpuCount) ||
+    !Number.isFinite(resources.memoryBytes) ||
+    !Number.isFinite(resources.freeDiskBytes) ||
+    !Number.isFinite(resources.slots)
+  ) {
+    return fleet.enabled ? { enabled: true } : undefined;
+  }
+  return fleet;
+}
+
 function normalizeWorkerNode(raw: Record<string, unknown>): WorkerGatewayNode {
   const readString = (key: string): string =>
     typeof raw[key] === 'string' ? (raw[key] as string) : '';
@@ -453,6 +478,7 @@ function normalizeWorkerNode(raw: Record<string, unknown>): WorkerGatewayNode {
     typeof rawOnline === 'boolean' ? rawOnline : onlineState === 'ONLINE';
   return {
     ...(raw as unknown as WorkerGatewayNode),
+    fleet: normalizeFleet(raw['fleet']),
     nodeId,
     displayName: readString('displayName') || nodeId,
     status: readString('status') || 'ACTIVE',

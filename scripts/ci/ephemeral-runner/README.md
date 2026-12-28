@@ -391,8 +391,10 @@ Disable the node to drain. A rejected, invalid or timed-out report (5 seconds)
 also stops replenishment. In-flight jobs get the existing `drainTimeoutSeconds`
 plus `shutdownGraceSeconds` window, followed by cleanup. Reports continue
 while draining; re-enabling requires a fresh grant after cleanup. SIGTERM or
-SIGINT drains and exits without changing the saved enablement. Restart after
-changing either configuration or rotating the device token.
+SIGINT drains and exits without changing the saved enablement. If cleanup
+verification fails during shutdown, fleet retries once and exits nonzero if
+resources still cannot be verified clean. Restart after changing either
+configuration or rotating the device token.
 
 ## Install and operate
 
