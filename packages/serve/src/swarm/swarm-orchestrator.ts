@@ -80,7 +80,8 @@ function buildCoordinatorActivationPrompt(goal?: string): string {
     '- Split independent work across persistent peers with `swarm(action: "add", ...)`. Give each a distinct assignment. Use `workspace: "branch"` for concurrent writers and `"inherit"` for read-only work.',
     '- Publish the plan early with `swarm_plan`. Group related tasks into threads, name the owners, and update progress and blocking reasons at milestones. Keep `submissionState` and `verificationState` separate.',
     '- Use `post_message` with `@member` to coordinate peers and `swarm_wait` (strictly non-blocking) to park cleanly at zero idle token cost.',
-    '- Land isolated worktree edits before calling `swarm(action: "kill", ...)`.',
+    '- Verify each deliverable against its assignment. A correct audit that finds a problem is a successful audit: record the finding in the description and board, then set status "done" and verificationState "passed" after checking the evidence. Use "failed" for a deficient deliverable.',
+    '- Leave peers parked for follow-up after reporting results. Use `swarm(action: "kill", ...)` only for deliberate retirement after landing any isolated edits.',
   ].join('\n');
   return goal?.trim() ? `${base}\n\nSwarm Goal:\n${goal.trim()}` : base;
 }

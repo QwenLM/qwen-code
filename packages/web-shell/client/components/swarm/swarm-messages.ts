@@ -175,7 +175,7 @@ export const SWARM_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
   'swarm.overview.noRunning': '当前没有正在执行的工作项。',
   'swarm.overview.progressLabel': (v) =>
     `已完成 ${v?.['done'] ?? 0} / ${v?.['total'] ?? 0} 项任务`,
-  'swarm.overview.openThreads': (v) => `${v?.['count'] ?? 0} 个进行中工作流`,
+  'swarm.overview.openThreads': (v) => `${v?.['count'] ?? 0} 个未完成工作流`,
   'swarm.overview.metricInReview': (v) => `${v?.['count'] ?? 0} 待验证`,
   'swarm.overview.metricFailed': (v) => `${v?.['count'] ?? 0} 验证失败`,
   'swarm.overview.metricBlocked': (v) => `${v?.['count'] ?? 0} 已阻塞`,
@@ -296,7 +296,7 @@ export const SWARM_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'swarm.overview.noRunning': '目前沒有正在執行的工作項。',
   'swarm.overview.progressLabel': (v) =>
     `已完成 ${v?.['done'] ?? 0} / ${v?.['total'] ?? 0} 項任務`,
-  'swarm.overview.openThreads': (v) => `${v?.['count'] ?? 0} 個進行中工作流`,
+  'swarm.overview.openThreads': (v) => `${v?.['count'] ?? 0} 個未完成工作流`,
   'swarm.overview.metricInReview': (v) => `${v?.['count'] ?? 0} 待驗證`,
   'swarm.overview.metricFailed': (v) => `${v?.['count'] ?? 0} 驗證失敗`,
   'swarm.overview.metricBlocked': (v) => `${v?.['count'] ?? 0} 已阻塞`,
@@ -421,7 +421,7 @@ export const SWARM_PANEL_MESSAGES_JA: Record<string, MessageEntry> = {
   'swarm.overview.noRunning': '現在実行中のワーク項目はありません。',
   'swarm.overview.progressLabel': (v) =>
     `${v?.['done'] ?? 0} / ${v?.['total'] ?? 0} タスク完了`,
-  'swarm.overview.openThreads': (v) => `進行中スレッド ${v?.['count'] ?? 0}`,
+  'swarm.overview.openThreads': (v) => `未完了のスレッド ${v?.['count'] ?? 0}`,
   'swarm.overview.metricInReview': (v) => `レビュー中 ${v?.['count'] ?? 0}`,
   'swarm.overview.metricFailed': (v) => `検証失敗 ${v?.['count'] ?? 0}`,
   'swarm.overview.metricBlocked': (v) => `ブロック中 ${v?.['count'] ?? 0}`,

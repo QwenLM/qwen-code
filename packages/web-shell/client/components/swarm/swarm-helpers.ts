@@ -557,7 +557,7 @@ export function projectOverview(
   return {
     goalTitle: snapshot.plan?.goal || snapshot.swarm.title,
     goalSummary: snapshot.plan?.goalSummary,
-    hasPlan: snapshot.plan !== null,
+    hasPlan: allWorkItems.length > 0 || threads.length > 0,
     totalTasks: visibleWorkItems.length,
     verifiedDoneTasks,
     inReviewTasks,

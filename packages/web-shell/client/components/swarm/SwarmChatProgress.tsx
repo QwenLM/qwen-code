@@ -22,6 +22,8 @@ import {
   getSwarmMemberColor,
   isEffectiveSwarmMember,
   isWorkItemVerifiedDone,
+  isWorkItemInReview,
+  isWorkItemVerificationFailed,
   dedupeWorkItems,
 } from './swarm-helpers';
 import type {
@@ -85,6 +87,9 @@ function workerStatus(member: SwarmMemberRecord, tasks: SwarmWorkItem[]) {
   )
     return 'swarm.overview.threadStatus.blocked';
   if (member.state === 'working') return 'swarm.members.state.working';
+  if (tasks.some(isWorkItemVerificationFailed))
+    return 'swarm.overview.badgeVerificationFailed';
+  if (tasks.some(isWorkItemInReview)) return 'swarm.overview.badgeInReview';
   if (tasks.length && tasks.every(isWorkItemVerifiedDone))
     return 'swarm.overview.threadStatus.done';
   return 'swarm.members.state.waiting';
@@ -98,6 +103,7 @@ function ProgressSummary({ snapshot, connectionHealth }: Progress) {
   );
   const items = dedupeWorkItems(snapshot.plan);
   if (!workers.length && !items.length) return null;
+  const failed = items.filter(isWorkItemVerificationFailed).length;
   return (
     <div
       className="flex w-full flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs text-muted-foreground"
@@ -107,15 +113,22 @@ function ProgressSummary({ snapshot, connectionHealth }: Progress) {
       {connectionHealth !== 'live' && (
         <span>{t(`swarm.connection.${connectionHealth}`)}</span>
       )}
-      <span className="font-medium text-foreground">
-        {t('swarm.chat.workers', { count: workers.length })}
-      </span>
+      {workers.length > 0 && (
+        <span className="font-medium text-foreground">
+          {t('swarm.chat.workers', { count: workers.length })}
+        </span>
+      )}
       {items.length > 0 && (
         <span className="tabular-nums">
           {t('swarm.overview.progressLabel', {
             done: items.filter(isWorkItemVerifiedDone).length,
             total: items.length,
           })}
+        </span>
+      )}
+      {failed > 0 && (
+        <span className="text-destructive">
+          {t('swarm.overview.metricFailed', { count: failed })}
         </span>
       )}
       {workers.map((member) => {

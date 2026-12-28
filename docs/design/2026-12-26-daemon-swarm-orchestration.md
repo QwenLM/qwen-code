@@ -64,7 +64,7 @@ Swarm state is persisted strictly inside the workspace runtime's `sessionRuntime
 - **Workspace modes**:
   - `inherit` (default): Worker runs in the workspace root (`runtime.workspaceCwd`). Best for read-only investigators and verifiers.
   - `branch`: Older requests and stored records using `share` are treated as `branch`. Workers use an isolated checkout on branch `swarm/<swarmId>/<memberName>` under the workspace's configured worktree root (default `.qwen/worktrees`). This keeps the recorded working directory recognizable to the transcript reader after cleanup. Non-Git workspaces reject this mode with a clear error. The session stays bound to its original workspace and enters the verified worktree through its initial working directory. Failed spawns release the checkout after child teardown. Stopping a Swarm preserves modified checkouts and unmerged commits.
-- **Separation of submission and verification**: `plan.json` work items maintain `submissionState` (`not_submitted | submitted | rejected`) independently of `verificationState` (`unverified | pending | in_progress | passed | failed`).
+- **Separation of submission and verification**: `plan.json` work items maintain `submissionState` (`not_submitted | submitted | rejected`) independently of `verificationState` (`unverified | pending | in_progress | passed | failed`). Verification evaluates the assigned deliverable. A verified audit can recommend against a release. Record its findings in the task and board, and leave idle peers available for follow-up.
 
 ## 4. Zero-Token Park & Bidirectional Wake
 

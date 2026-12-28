@@ -96,7 +96,7 @@ export function SwarmOverviewTab({
           <span className={styles.sectionEyebrow}>
             {t('swarm.overview.goalLabel')}
           </span>
-          {overview.hasPlan && (
+          {overview.totalTasks > 0 && (
             <span className={styles.progressPct}>{completionPct}%</span>
           )}
         </div>
@@ -105,7 +105,7 @@ export function SwarmOverviewTab({
           <p className={styles.goalSummary}>{overview.goalSummary}</p>
         )}
 
-        {overview.hasPlan && (
+        {overview.totalTasks > 0 && (
           <div
             className={styles.sectionBlock}
             data-testid="swarm-progress-card"

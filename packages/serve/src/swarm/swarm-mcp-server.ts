@@ -228,6 +228,9 @@ const planPatch = z.strictObject({
           .optional(),
         verificationState: z
           .enum(['unverified', 'pending', 'in_progress', 'passed', 'failed'])
+          .describe(
+            'Verification of the assigned deliverable. A checked review that correctly reports defects passes. Put the findings in description and on the board. Use failed when the work itself needs correction.',
+          )
           .optional(),
         blockedReason: z.string().optional(),
       }),
@@ -239,7 +242,7 @@ const planPatch = z.strictObject({
 const SWARM_PLAN_TOOL_DEF = {
   name: 'swarm_plan',
   description:
-    'Coordinator-only tool for atomic partial updates to the Swarm plan (plan.json) powering Overview and workstream progress. Keep submissionState and verificationState separate.',
+    'Coordinator-only tool for atomic partial updates to the Swarm plan (plan.json) powering Overview and workstream progress. Set submissionState when a member hands off work. Set verificationState after evaluating the deliverable against its assignment. A negative review verdict can be a verified success.',
   inputSchema: z.toJSONSchema(planPatch, { target: 'draft-7' }),
 };
 

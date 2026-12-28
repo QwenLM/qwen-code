@@ -552,6 +552,9 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
     const getSwarm = vi
       .fn<(q?: SwarmSnapshotQuery) => Promise<SwarmSnapshotResponse>>()
       .mockResolvedValueOnce(makeSnapshot({ plan: null }))
+      .mockResolvedValueOnce(
+        makeSnapshot({ plan: { ...makePlan(), threads: [], workItems: {} } }),
+      )
       .mockResolvedValueOnce(doneSnap);
 
     const { rerenderPanel } = renderPanel({ getSwarm });
@@ -563,6 +566,11 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
       'live',
     );
 
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('swarm-refresh-button'));
+    });
+    expect(screen.queryByTestId('swarm-progress-label')).toBeNull();
+    expect(screen.getByTestId('swarm-running-member:api')).toBeTruthy();
     rerenderPanel({ swarmId: 'swarm-done' });
     await waitFor(() =>
       expect(screen.getByTestId('swarm-progress-label').textContent).toBe(

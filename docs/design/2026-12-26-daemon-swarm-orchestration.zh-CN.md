@@ -64,7 +64,7 @@ Swarm 状态严格持久化在所属工作区运行时的 `sessionRuntimeBaseDir
 - **工作区隔离模式**：
   - `inherit`（默认）：共享工作区根目录（`runtime.workspaceCwd`），适合只读调研与验证角色。
   - `branch`：旧请求和历史记录中的 `share` 仍按 `branch` 处理。在工作区配置的 worktree 根目录（默认 `.qwen/worktrees`）下创建独立 Git worktree 与分支 `swarm/<swarmId>/<memberName>`。目录回收后，历史记录仍能通过会话记录中的工作目录确认所属项目。非 Git 仓库直接返回明确错误。Worker 会话仍归属原工作区，启动时通过受校验的初始目录进入 worktree。创建失败时在确认子进程退出后回收目录。停止 Swarm 时保留有改动或未合并提交的目录。
-- **提交态与验证态分离**：`plan.json` 的工作项分别记录 `submissionState`（`not_submitted | submitted | rejected`）与 `verificationState`（`unverified | pending | in_progress | passed | failed`）。
+- **提交态与验证态分离**：`plan.json` 的工作项分别记录 `submissionState`（`not_submitted | submitted | rejected`）与 `verificationState`（`unverified | pending | in_progress | passed | failed`）。验证针对成员的交付物。证据核实后，即使复核结论为禁止上线，复核任务也可以验收通过。将发现记录在任务和留言板中，空闲成员保留待命以便后续追问。
 
 ## 4. 零 Token 休眠与双向唤醒
 
