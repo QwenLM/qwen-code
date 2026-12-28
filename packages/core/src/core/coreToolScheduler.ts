@@ -1895,6 +1895,7 @@ export class CoreToolScheduler {
   private isScheduling = false;
   private validationRetryCounts: Map<string, number>;
   private autoModeFallbackCallIds = new Set<string>();
+  private readonly ideDiffAborts = new Map<string, AbortController>();
   // Tool span lifecycle now spans validating → awaiting_approval → executing
   // → terminal, so we hold the span across method boundaries by callId.
   // Decoupling from ToolCall identity is intentional — setStatusInternal
@@ -2386,6 +2387,9 @@ export class CoreToolScheduler {
       ) {
         return currentCall;
       }
+
+      this.ideDiffAborts.get(targetCallId)?.abort();
+      this.ideDiffAborts.delete(targetCallId);
 
       // currentCall is a non-terminal state here and should have startTime and tool.
       const existingStartTime = currentCall.startTime;
@@ -5871,7 +5875,7 @@ export class CoreToolScheduler {
    *
    * Uses confirmationDetails.filePath / newContent (the same data shown in
    * CLI diff) rather than ModifyContext so that the IDE diff is always
-   * consistent with the CLI and with resolveDiffFromCli.
+   * consistent with the CLI.
    */
   private async openIdeDiffIfEnabled(
     confirmationDetails: ToolCallConfirmationDetails,
@@ -5912,13 +5916,20 @@ export class CoreToolScheduler {
         return denyIfUnavailable();
       }
 
+      const approval = ideClient.supportsDiffRequestIds()
+        ? new AbortController()
+        : undefined;
+      if (approval) this.ideDiffAborts.set(callId, approval);
+      const diffSignal = approval
+        ? AbortSignal.any([signal, approval.signal])
+        : signal;
       resolution = await ideClient.openDiff(
         confirmationDetails.filePath,
         confirmationDetails.newContent,
-        { isCurrent, signal },
+        { isCurrent, signal: diffSignal },
       );
     } catch (error) {
-      if (!signal.aborted) {
+      if (isCurrent()) {
         debugLogger.warn(
           `IDE diff open failed for ${callId}: ${error instanceof Error ? error.message : String(error)}`,
         );

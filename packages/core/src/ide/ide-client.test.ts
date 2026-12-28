@@ -50,6 +50,8 @@ import { ideContextStore } from './ideContext.js';
 import {
   IdeContextNotificationSchema,
   IdeDiffAcceptedNotificationSchema,
+  IdeDiffResolvedNotificationSchema,
+  OpenDiffRequestSchema,
 } from './types.js';
 import * as fs from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
@@ -1010,6 +1012,196 @@ describe('IdeClient', () => {
         content: 'current response',
       });
     });
+
+    const diffIdTools = mockedTools.map((tool) => ({
+      ...tool,
+      inputSchema: {
+        type: 'object',
+        properties: { diffRequestId: { type: 'string' } },
+      },
+    }));
+
+    const enableDiffIds = (client: Mocked<Client>) => {
+      client.request
+        .mockReset()
+        .mockResolvedValue({ content: [] })
+        .mockResolvedValueOnce({ tools: diffIdTools });
+    };
+
+    const reconnectWithDiffIds = async (ide: IdeClient) => {
+      const next = {
+        ...mockClient,
+        request: vi.fn(),
+        setNotificationHandler: vi.fn(),
+      } as unknown as Mocked<Client>;
+      enableDiffIds(next);
+      vi.mocked(Client).mockReturnValue(next);
+      await ide.connect();
+      return next;
+    };
+
+    const lastOpenedId = (client: Mocked<Client>) => {
+      const request = client.request.mock.calls.findLast(
+        ([request]) =>
+          request.method === 'tools/call' &&
+          request.params?.['name'] === 'openDiff',
+      )?.[0];
+      if (request?.method !== 'tools/call') return undefined;
+      return OpenDiffRequestSchema.parse(request.params?.['arguments'])
+        .diffRequestId;
+    };
+
+    const acceptDiffRequest = (
+      client: Mocked<Client>,
+      diffRequestId: string,
+      content: string,
+    ) => {
+      const onResolved = client.setNotificationHandler.mock.calls.findLast(
+        ([schema]) => schema === IdeDiffResolvedNotificationSchema,
+      )?.[1];
+      if (!onResolved)
+        throw new Error('Expected the IDE diff resolution handler');
+      return onResolved({
+        jsonrpc: '2.0',
+        method: 'ide/diffResolved',
+        params: { filePath, diffRequestId, outcome: 'accepted', content },
+      });
+    };
+
+    it.each(['disconnect', 'cancel'] as const)(
+      'reopens the same file after a confirmed close during %s',
+      async (exit) => {
+        enableDiffIds(mockClient);
+        const ide = await connectDiffIde();
+        const controller = new AbortController();
+        let acknowledgeOpen!: () => void;
+        let acknowledgeClose!: () => void;
+        mockClient.request
+          .mockReturnValueOnce(
+            new Promise<{ content: [] }>((resolve) => {
+              acknowledgeOpen = () => resolve({ content: [] });
+            }),
+          )
+          .mockReturnValueOnce(
+            new Promise((resolve) => {
+              acknowledgeClose = () =>
+                resolve({
+                  content: [{ type: 'text', text: '{"content":""}' }],
+                });
+            }),
+          );
+        const previous = diffResult(
+          ide.openDiff(filePath, 'first', { signal: controller.signal }),
+        );
+        await vi.waitFor(() =>
+          expect(lastOpenedId(mockClient)).toEqual(expect.any(String)),
+        );
+        const firstId = lastOpenedId(mockClient);
+        if (!firstId) throw new Error('Expected the original request ID');
+
+        const stopping = exit === 'disconnect' ? ide.disconnect() : undefined;
+        if (exit === 'cancel') controller.abort();
+        expect(await previous).toMatchObject({
+          message:
+            exit === 'cancel'
+              ? 'IDE diff request was cancelled.'
+              : 'IDE connection ended before diff confirmation.',
+        });
+        if (exit === 'cancel') {
+          await expect(ide.openDiff(filePath, 'still waiting')).rejects.toThrow(
+            'An earlier IDE diff for this file could not be confirmed closed.',
+          );
+        }
+        expect(mockClient.request).toHaveBeenCalledTimes(2);
+        acknowledgeOpen();
+        await vi.waitFor(() =>
+          expect(mockClient.request).toHaveBeenCalledWith(
+            expect.objectContaining({
+              params: {
+                name: 'closeDiff',
+                arguments: {
+                  filePath,
+                  diffRequestId: firstId,
+                  suppressNotification: true,
+                },
+              },
+            }),
+            expect.anything(),
+            expect.anything(),
+          ),
+        );
+        if (exit === 'cancel') {
+          await expect(ide.openDiff(filePath, 'still closing')).rejects.toThrow(
+            'An earlier IDE diff for this file could not be confirmed closed.',
+          );
+        }
+        acknowledgeClose();
+        await stopping;
+        if (exit === 'cancel') {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+
+        const current =
+          exit === 'disconnect' ? await reconnectWithDiffIds(ide) : mockClient;
+        const next = diffResult(ide.openDiff(filePath, 'second'));
+        await vi.waitFor(() => {
+          expect(lastOpenedId(current)).toEqual(expect.any(String));
+          expect(lastOpenedId(current)).not.toBe(firstId);
+        });
+        const secondId = lastOpenedId(current);
+        if (!secondId) throw new Error('Expected a new request ID');
+
+        await ide.resolveDiffFromCli(filePath, 'accepted');
+        await accept(current, 'legacy response');
+        await acceptDiffRequest(mockClient, firstId, 'old response');
+        await acceptDiffRequest(current, firstId, 'rebroadcast old response');
+        await acceptDiffRequest(current, secondId, 'second');
+        expect(await next).toEqual({ status: 'accepted', content: 'second' });
+      },
+    );
+
+    it.each(['connection loss', 'no matching diff', 'close error'] as const)(
+      'keeps this file waiting for a verified closure after %s',
+      async (exit) => {
+        enableDiffIds(mockClient);
+        const ide = await connectDiffIde();
+        const previous = diffResult(ide.openDiff(filePath, 'first'));
+        await vi.waitFor(() =>
+          expect(lastOpenedId(mockClient)).toEqual(expect.any(String)),
+        );
+        const firstId = lastOpenedId(mockClient);
+        if (!firstId) throw new Error('Expected the original request ID');
+
+        if (exit === 'connection loss') mockClient.onclose?.();
+        else {
+          mockClient.request.mockResolvedValueOnce({
+            content: [],
+            isError: exit === 'close error',
+          });
+          await ide.disconnect();
+        }
+        expect(await previous).toMatchObject({
+          message: 'IDE connection ended before diff confirmation.',
+        });
+
+        const current = await reconnectWithDiffIds(ide);
+        await acceptDiffRequest(current, firstId, 'old response');
+        await expect(ide.openDiff(filePath, 'second')).rejects.toThrow(
+          'An earlier IDE diff for this file could not be confirmed closed.',
+        );
+        expect(current.request).toHaveBeenCalledTimes(1);
+
+        await acceptDiffRequest(mockClient, firstId, 'confirmed old closure');
+        const next = diffResult(ide.openDiff(filePath, 'second'));
+        await vi.waitFor(() =>
+          expect(lastOpenedId(current)).toEqual(expect.any(String)),
+        );
+        const secondId = lastOpenedId(current);
+        if (!secondId) throw new Error('Expected a new request ID');
+        await acceptDiffRequest(current, secondId, 'second');
+        expect(await next).toEqual({ status: 'accepted', content: 'second' });
+      },
+    );
   });
 
   describe('authentication', () => {

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import * as dns from 'node:dns';
 import * as fs from 'node:fs';
 import { isSubpath } from '../utils/paths.js';
@@ -15,6 +16,7 @@ import {
   IdeDiffAcceptedNotificationSchema,
   IdeDiffClosedNotificationSchema,
   IdeDiffRejectedNotificationSchema,
+  IdeDiffResolvedNotificationSchema,
 } from './types.js';
 import { getIdeProcessInfo } from './process-utils.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -67,6 +69,11 @@ type ParsedConnectionLockFile = {
   parsed: IdeConnectionConfig;
 };
 
+interface DiffIdentity {
+  diffRequestId?: string;
+  connection: symbol;
+}
+
 function getRealPath(path: string): string {
   try {
     return fs.realpathSync(path);
@@ -96,18 +103,20 @@ export class IdeClient {
   private connectionConfig: IdeConnectionConfig | undefined;
   private workspaceRejectedPorts = new Set<string>();
   private authToken: string | undefined;
+  private diffConnection = Symbol();
   private diffResponses = new Map<
     string,
-    {
+    DiffIdentity & {
+      close: () => Promise<void>;
       resolve: (result: DiffUpdateResult) => void;
       reject: (error: Error) => void;
     }
   >();
-  // Legacy IDE notifications are broadcast and identify a diff only by path.
-  private abandonedDiffPaths = new Set<string>();
+  private abandonedDiffPaths = new Map<string, DiffIdentity>();
   private statusListeners = new Set<(state: IDEConnectionState) => void>();
   private trustChangeListeners = new Set<(isTrusted: boolean) => void>();
   private availableTools: string[] = [];
+  private diffRequestIdsSupported = false;
   /**
    * A mutex to ensure that only one diff view is open in the IDE at a time.
    * This prevents race conditions and UI issues in IDEs like VSCode that
@@ -303,26 +312,54 @@ export class IdeClient {
     };
     checkAvailability();
     const release = await this.acquireMutex();
-    const cancel = () =>
-      this.abandonDiff(filePath, new Error('IDE diff request was cancelled.'));
+    let cancel: (() => void) | undefined;
     try {
       checkAvailability();
+      const diffRequestId = this.diffRequestIdsSupported
+        ? randomUUID()
+        : undefined;
+      const connection = this.diffConnection;
       return await new Promise<DiffUpdateResult>((resolve, reject) => {
-        const pending = { resolve, reject };
+        const close = async () => {
+          // A request-scoped close can only match once the IDE has opened it.
+          if (diffRequestId) await opening.catch(() => undefined);
+          if (this.client !== client) return;
+          const content = await this.closeDiff(filePath, {
+            diffRequestId,
+            suppressNotification: diffRequestId ? true : undefined,
+          });
+          if (diffRequestId && content !== undefined) {
+            this.confirmDiffClosure(filePath, diffRequestId, connection);
+          }
+        };
+        const pending = { diffRequestId, connection, close, resolve, reject };
         this.diffResponses.set(filePath, pending);
-        signal?.addEventListener('abort', cancel, { once: true });
-        client
-          .request(
-            {
-              method: 'tools/call',
-              params: {
-                name: 'openDiff',
-                arguments: { filePath, newContent },
+        const opening = client.request(
+          {
+            method: 'tools/call',
+            params: {
+              name: 'openDiff',
+              arguments: {
+                filePath,
+                newContent,
+                ...(diffRequestId && { diffRequestId }),
               },
             },
-            CallToolResultSchema,
-            { timeout: IDE_REQUEST_TIMEOUT_MS },
-          )
+          },
+          CallToolResultSchema,
+          { timeout: IDE_REQUEST_TIMEOUT_MS },
+        );
+        cancel = () => {
+          if (this.diffResponses.get(filePath) !== pending) return;
+          this.abandonDiff(
+            filePath,
+            new Error('IDE diff request was cancelled.'),
+          );
+          if (diffRequestId) void close();
+        };
+        signal?.addEventListener('abort', cancel, { once: true });
+        if (signal?.aborted) cancel();
+        void opening
           .then((result) => {
             if (result.isError) {
               const textPart = result.content.find(
@@ -347,7 +384,7 @@ export class IdeClient {
           });
       });
     } finally {
-      signal?.removeEventListener('abort', cancel);
+      if (cancel) signal?.removeEventListener('abort', cancel);
       this.diffResponses.delete(filePath);
       release();
     }
@@ -356,9 +393,28 @@ export class IdeClient {
   private abandonDiff(filePath: string, error: Error): void {
     const pending = this.diffResponses.get(filePath);
     if (!pending) return;
-    this.abandonedDiffPaths.add(path.normalize(filePath));
+    const { diffRequestId, connection } = pending;
+    this.abandonedDiffPaths.set(path.normalize(filePath), {
+      diffRequestId,
+      connection,
+    });
     this.diffResponses.delete(filePath);
     pending.reject(error);
+  }
+
+  private confirmDiffClosure(
+    filePath: string,
+    diffRequestId: string,
+    connection: symbol,
+  ): void {
+    const normalizedPath = path.normalize(filePath);
+    const abandoned = this.abandonedDiffPaths.get(normalizedPath);
+    if (
+      abandoned?.diffRequestId === diffRequestId &&
+      abandoned.connection === connection
+    ) {
+      this.abandonedDiffPaths.delete(normalizedPath);
+    }
   }
 
   /**
@@ -390,7 +446,7 @@ export class IdeClient {
 
   async closeDiff(
     filePath: string,
-    options?: { suppressNotification?: boolean },
+    options?: { suppressNotification?: boolean; diffRequestId?: string },
   ): Promise<string | undefined> {
     try {
       if (!this.client) {
@@ -404,6 +460,9 @@ export class IdeClient {
             arguments: {
               filePath,
               suppressNotification: options?.suppressNotification,
+              ...(options?.diffRequestId && {
+                diffRequestId: options.diffRequestId,
+              }),
             },
           },
         },
@@ -456,7 +515,8 @@ export class IdeClient {
   // manually resolves the diff resolver as the desired outcome.
   async resolveDiffFromCli(filePath: string, outcome: 'accepted' | 'rejected') {
     const pending = this.diffResponses.get(filePath);
-    if (!pending) return;
+    // The scheduler retires request-scoped diffs when their own approval ends.
+    if (!pending || pending.diffRequestId) return;
     const content = await this.closeDiff(filePath, {
       // Suppress notification to avoid race where closing the diff rejects the
       // request.
@@ -477,16 +537,16 @@ export class IdeClient {
     if (this.state.status === IDEConnectionStatus.Disconnected) {
       return;
     }
-    const filePaths = [...this.diffResponses.keys()];
+    const diffs = [...this.diffResponses.values()];
     const client = this.client;
     this.setState(
       IDEConnectionStatus.Disconnected,
       'IDE integration disabled. To enable it again, run /ide enable.',
     );
     this.availableTools = [];
-    for (const filePath of filePaths) {
+    for (const { close } of diffs) {
       if (this.client !== client) break;
-      await this.closeDiff(filePath);
+      await close();
     }
     if (this.client === client) this.client = undefined;
     client?.close();
@@ -513,6 +573,10 @@ export class IdeClient {
     );
   }
 
+  supportsDiffRequestIds(): boolean {
+    return this.diffRequestIdsSupported;
+  }
+
   private async discoverTools(): Promise<void> {
     if (!this.client) {
       return;
@@ -525,6 +589,13 @@ export class IdeClient {
       );
 
       this.availableTools = response.tools.map((tool) => tool.name);
+      this.diffRequestIdsSupported = ['openDiff', 'closeDiff'].every((name) =>
+        response.tools.some(
+          (tool) =>
+            tool.name === name &&
+            Object.hasOwn(tool.inputSchema?.properties ?? {}, 'diffRequestId'),
+        ),
+      );
 
       if (this.availableTools.length > 0) {
         debugLogger.debug(
@@ -546,6 +617,7 @@ export class IdeClient {
         debugLogger.debug('IDE does not support tool discovery.');
       }
       this.availableTools = [];
+      this.diffRequestIdsSupported = false;
     }
   }
 
@@ -555,6 +627,7 @@ export class IdeClient {
     logToConsole = false,
   ) {
     if (status !== IDEConnectionStatus.Connected) {
+      this.diffRequestIdsSupported = false;
       for (const filePath of this.diffResponses.keys()) {
         this.abandonDiff(
           filePath,
@@ -917,6 +990,7 @@ export class IdeClient {
     if (!client) {
       return;
     }
+    const connection = this.diffConnection;
 
     const realpath = fs.realpathSync.native ?? fs.realpathSync;
     const workspaceRoots =
@@ -972,10 +1046,17 @@ export class IdeClient {
         true,
       );
     };
-    const settleDiff = (filePath: string, result: DiffUpdateResult) => {
+    const settleDiff = (
+      filePath: string,
+      result: DiffUpdateResult,
+      diffRequestId?: string,
+    ) => {
+      if (diffRequestId) {
+        this.confirmDiffClosure(filePath, diffRequestId, connection);
+      }
       if (this.client !== client) return;
       const pending = this.diffResponses.get(filePath);
-      if (pending) {
+      if (pending && pending.diffRequestId === diffRequestId) {
         this.diffResponses.delete(filePath);
         pending.resolve(result);
       } else {
@@ -1009,6 +1090,20 @@ export class IdeClient {
           status: 'rejected',
           content: undefined,
         });
+      },
+    );
+    client.setNotificationHandler(
+      IdeDiffResolvedNotificationSchema,
+      (notification) => {
+        const { filePath, diffRequestId, outcome, content } =
+          notification.params;
+        settleDiff(
+          filePath,
+          outcome === 'accepted'
+            ? { status: outcome, content }
+            : { status: outcome, content: undefined },
+          diffRequestId,
+        );
       },
     );
   }
@@ -1062,6 +1157,7 @@ export class IdeClient {
         // TODO(#3487): use the CLI version here.
         version: '1.0.0',
       });
+      this.diffConnection = Symbol();
 
       transport = new StreamableHTTPClientTransport(
         new URL(`http://${host}:${port}/mcp`),

@@ -63,6 +63,7 @@ describe('execution environment IDE boundary', () => {
       const openDiff = vi.fn().mockResolvedValue({ status: 'rejected' });
       vi.spyOn(IdeClient, 'getInstance').mockResolvedValue({
         isDiffingEnabled: () => true,
+        supportsDiffRequestIds: () => false,
         openDiff,
       } as unknown as IdeClient);
       const scheduler = new CoreToolScheduler({
@@ -116,6 +117,7 @@ describe('execution environment IDE boundary', () => {
         .spyOn(IdeClient, 'getInstance')
         .mockResolvedValue({
           isDiffingEnabled: () => true,
+          supportsDiffRequestIds: () => false,
           openDiff,
         } as unknown as IdeClient);
 

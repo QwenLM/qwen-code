@@ -7,6 +7,7 @@
 import {
   IdeDiffAcceptedNotificationSchema,
   IdeDiffClosedNotificationSchema,
+  IdeDiffResolvedNotificationSchema,
 } from '@qwen-code/qwen-code-core';
 import { type JSONRPCNotification } from '@modelcontextprotocol/sdk/types.js';
 import * as path from 'node:path';
@@ -56,6 +57,16 @@ export interface ShowDiffOptions {
   readOnly?: boolean;
   /** WebShell permission request represented by this native diff. */
   permissionRequestId?: string;
+  ideRequest?: IdeDiffRequest;
+}
+
+interface IdeDiffRequest {
+  id: string;
+  notify: (notification: JSONRPCNotification) => void;
+}
+
+function sameIdeRequest(a?: IdeDiffRequest, b?: IdeDiffRequest): boolean {
+  return a?.id === b?.id && a?.notify === b?.notify;
 }
 
 // Information about a diff view that is currently open.
@@ -75,6 +86,7 @@ interface DiffInfo {
   leftDocUri: vscode.Uri;
   rightDocUri: vscode.Uri;
   permissionRequestId?: string;
+  ideRequest?: IdeDiffRequest;
   /**
    * Whether the right-hand side was opened read-only. Reuse must match on
    * this too: refocusing a writable twin for a read-only approval (or vice
@@ -103,12 +115,13 @@ export class DiffManager {
    * decision on an edit the user can no longer see (#10557). `qwen.diff.accept`
    * and `qwen.diff.cancel` do not reach here for a request-bound diff — they
    * route the vote through `respondToPendingPermission` instead — and
-   * `closeDiffEditor` drops the entry before the tab closes, so a close the
-   * chat surface asked for does not echo back as a dismissal.
+   * `closeDiffEditor` suppresses the document-close event during a requested
+   * close, so the chat surface does not receive its own dismissal.
    */
   readonly onDidClosePermissionDiff =
     this.onDidClosePermissionDiffEmitter.event;
   private diffDocuments = new Map<string, DiffInfo>();
+  private closingDiffs = new Set<string>();
   private readonly subscriptions: vscode.Disposable[] = [];
   // Dedupe: remember recent showDiff calls keyed by (file+content)
   private recentlyShown = new Map<string, number>();
@@ -194,6 +207,7 @@ export class DiffManager {
     newContent: string,
     readOnly: boolean,
     permissionRequestId?: string,
+    ideRequest?: IdeDiffRequest,
   ): boolean {
     for (const diffInfo of this.diffDocuments.values()) {
       if (
@@ -201,7 +215,8 @@ export class DiffManager {
         diffInfo.oldContent === oldContent &&
         diffInfo.newContent === newContent &&
         diffInfo.readOnly === readOnly &&
-        diffInfo.permissionRequestId === permissionRequestId
+        diffInfo.permissionRequestId === permissionRequestId &&
+        sameIdeRequest(diffInfo.ideRequest, ideRequest)
       ) {
         return true;
       }
@@ -219,13 +234,15 @@ export class DiffManager {
     filePath: string,
     readOnly: boolean,
     permissionRequestId?: string,
+    ideRequest?: IdeDiffRequest,
   ): Promise<boolean> {
     const resolvedPath = resolveWorkspacePath(path.normalize(filePath));
     for (const [, diffInfo] of this.diffDocuments.entries()) {
       if (
         diffInfo.resolvedFilePath === resolvedPath &&
         diffInfo.readOnly === readOnly &&
-        diffInfo.permissionRequestId === permissionRequestId
+        diffInfo.permissionRequestId === permissionRequestId &&
+        sameIdeRequest(diffInfo.ideRequest, ideRequest)
       ) {
         const rightDocUri = diffInfo.rightDocUri;
         const leftDocUri = diffInfo.leftDocUri;
@@ -299,6 +316,7 @@ export class DiffManager {
         newContent,
         readOnly,
         resolvedOptions?.permissionRequestId,
+        resolvedOptions?.ideRequest,
       )
     ) {
       const last = this.recentlyShown.get(key) || 0;
@@ -315,6 +333,7 @@ export class DiffManager {
         resolvedPath,
         readOnly,
         resolvedOptions?.permissionRequestId,
+        resolvedOptions?.ideRequest,
       );
       this.recentlyShown.set(key, now);
       return;
@@ -344,6 +363,7 @@ export class DiffManager {
       rightDocUri,
       readOnly,
       permissionRequestId: resolvedOptions?.permissionRequestId,
+      ideRequest: resolvedOptions?.ideRequest,
     });
 
     const diffTitle = `${path.basename(resolvedPath)} (Before ↔ After)`;
@@ -390,6 +410,7 @@ export class DiffManager {
     filePath: string,
     suppressNotification = false,
     permissionRequestId?: string,
+    ideRequest?: IdeDiffRequest,
   ) {
     const normalizedPath = path.normalize(filePath);
     const resolvedPath = resolveWorkspacePath(normalizedPath);
@@ -408,6 +429,7 @@ export class DiffManager {
     for (const [, diffInfo] of this.diffDocuments.entries()) {
       if (
         diffInfo.resolvedFilePath === resolvedPath &&
+        sameIdeRequest(diffInfo.ideRequest, ideRequest) &&
         (permissionRequestId === undefined ||
           diffInfo.permissionRequestId === permissionRequestId)
       ) {
@@ -424,13 +446,11 @@ export class DiffManager {
       const uriToClose = openDiff.rightDocUri;
       const rightDoc = await vscode.workspace.openTextDocument(uriToClose);
       const modifiedContent = rightDoc.getText();
-      await this.closeDiffEditor(uriToClose);
+      if (!(await this.closeDiffEditor(uriToClose))) return;
       // An id-less close matches by path alone: that caller does not know an
       // approval owns this diff, so it cannot tell the surface holding the
-      // request. Fire the dismissal here, because closeDiffEditor already
-      // dropped the entry and the onDidCloseTextDocument -> cancelDiff hop that
-      // follows finds nothing (#10557 through a second door: an IDE-mode CLI
-      // closing the tab leaves the shell locked on a diff that is gone). A
+      // request. Fire the dismissal here because closeDiffEditor handles the
+      // tab closure without going through cancelDiff (#10557). A
       // caller that passed the id *is* that surface and has cleared its own
       // state, so its close must not echo back.
       if (permissionRequestId === undefined && openDiff.permissionRequestId) {
@@ -439,19 +459,7 @@ export class DiffManager {
         });
       }
       if (!suppressNotification) {
-        this.onDidChangeEmitter.fire(
-          IdeDiffClosedNotificationSchema.parse({
-            jsonrpc: '2.0',
-            method: 'ide/diffClosed',
-            params: {
-              // Echo the path the diff was opened with, not the one we were
-              // asked to close: the CLI keys its pending promise by the former
-              // and the two can now legitimately differ in form.
-              filePath: openDiff.originalFilePath,
-              content: modifiedContent,
-            },
-          }),
-        );
+        this.notifyDiffResult(openDiff, 'rejected', modifiedContent);
       }
       return modifiedContent;
     }
@@ -470,18 +478,9 @@ export class DiffManager {
 
     const rightDoc = await vscode.workspace.openTextDocument(rightDocUri);
     const modifiedContent = rightDoc.getText();
-    await this.closeDiffEditor(rightDocUri);
+    if (!(await this.closeDiffEditor(rightDocUri))) return;
 
-    this.onDidChangeEmitter.fire(
-      IdeDiffAcceptedNotificationSchema.parse({
-        jsonrpc: '2.0',
-        method: 'ide/diffAccepted',
-        params: {
-          filePath: diffInfo.originalFilePath,
-          content: modifiedContent,
-        },
-      }),
-    );
+    this.notifyDiffResult(diffInfo, 'accepted', modifiedContent);
   }
 
   getPermissionRequestId(rightDocUri: vscode.Uri): string | undefined {
@@ -496,7 +495,9 @@ export class DiffManager {
    * Called when a user cancels a diff view.
    */
   async cancelDiff(rightDocUri: vscode.Uri) {
-    const diffInfo = this.diffDocuments.get(rightDocUri.toString());
+    const key = rightDocUri.toString();
+    if (this.closingDiffs.has(key)) return;
+    const diffInfo = this.diffDocuments.get(key);
     if (!diffInfo) {
       this.log(`No diff info found for ${rightDocUri.toString()}`);
       // Even if we don't have diff info, we should still close the editor.
@@ -506,23 +507,47 @@ export class DiffManager {
 
     const rightDoc = await vscode.workspace.openTextDocument(rightDocUri);
     const modifiedContent = rightDoc.getText();
-    await this.closeDiffEditor(rightDocUri);
+    if (!(await this.closeDiffEditor(rightDocUri))) return;
 
-    this.onDidChangeEmitter.fire(
-      IdeDiffClosedNotificationSchema.parse({
-        jsonrpc: '2.0',
-        method: 'ide/diffClosed',
-        params: {
-          filePath: diffInfo.originalFilePath,
-          content: modifiedContent,
-        },
-      }),
-    );
+    this.notifyDiffResult(diffInfo, 'rejected', modifiedContent);
 
     if (diffInfo.permissionRequestId) {
       this.onDidClosePermissionDiffEmitter.fire({
         permissionRequestId: diffInfo.permissionRequestId,
       });
+    }
+  }
+
+  private notifyDiffResult(
+    diff: DiffInfo,
+    outcome: 'accepted' | 'rejected',
+    content?: string,
+  ): void {
+    const params = { filePath: diff.originalFilePath, content };
+    if (diff.ideRequest) {
+      diff.ideRequest.notify(
+        IdeDiffResolvedNotificationSchema.parse({
+          jsonrpc: '2.0',
+          method: 'ide/diffResolved',
+          params: { ...params, diffRequestId: diff.ideRequest.id, outcome },
+        }),
+      );
+    } else if (outcome === 'accepted') {
+      this.onDidChangeEmitter.fire(
+        IdeDiffAcceptedNotificationSchema.parse({
+          jsonrpc: '2.0',
+          method: 'ide/diffAccepted',
+          params,
+        }),
+      );
+    } else {
+      this.onDidChangeEmitter.fire(
+        IdeDiffClosedNotificationSchema.parse({
+          jsonrpc: '2.0',
+          method: 'ide/diffClosed',
+          params,
+        }),
+      );
     }
   }
 
@@ -550,43 +575,51 @@ export class DiffManager {
     this.diffDocuments.set(uri.toString(), diffInfo);
   }
 
-  private async closeDiffEditor(rightDocUri: vscode.Uri) {
-    const diffInfo = this.diffDocuments.get(rightDocUri.toString());
-    await vscode.commands.executeCommand(
-      'setContext',
-      'qwen.diff.isVisible',
-      false,
-    );
-
-    if (diffInfo) {
-      this.diffDocuments.delete(rightDocUri.toString());
-      this.diffContentProvider.deleteContent(rightDocUri);
-    }
-
-    // Find and close the tab corresponding to the diff view
-    for (const tabGroup of vscode.window.tabGroups.all) {
-      for (const tab of tabGroup.tabs) {
-        const input = tab.input as {
-          modified?: vscode.Uri;
-          original?: vscode.Uri;
-        };
-        if (input && input.modified?.toString() === rightDocUri.toString()) {
-          await vscode.window.tabGroups.close(tab);
-          return;
+  private async closeDiffEditor(rightDocUri: vscode.Uri): Promise<boolean> {
+    const key = rightDocUri.toString();
+    if (this.closingDiffs.has(key)) return false;
+    this.closingDiffs.add(key);
+    try {
+      const diffInfo = this.diffDocuments.get(key);
+      await vscode.commands.executeCommand(
+        'setContext',
+        'qwen.diff.isVisible',
+        false,
+      );
+      const tabs = vscode.window.tabGroups.all
+        .flatMap((group) => group.tabs)
+        .filter((tab) => {
+          const input = tab.input as { modified?: vscode.Uri } | undefined;
+          return input?.modified?.toString() === key;
+        });
+      if (tabs.length > 0) {
+        const closed = await vscode.window.tabGroups.close(
+          diffInfo?.ideRequest ? tabs : tabs[0],
+        );
+        if (!closed && diffInfo?.ideRequest) {
+          await this.onActiveEditorChange(vscode.window.activeTextEditor);
+          return false;
         }
       }
+      if (diffInfo) {
+        this.diffDocuments.delete(key);
+        this.diffContentProvider.deleteContent(rightDocUri);
+      }
+      return true;
+    } finally {
+      this.closingDiffs.delete(key);
     }
   }
 
   /** Close all open qwen-diff editors */
   async closeAll(): Promise<void> {
-    // Collect keys first to avoid iterator invalidation while closing
-    const uris = Array.from(this.diffDocuments.keys()).map((k) =>
-      vscode.Uri.parse(k),
-    );
-    for (const uri of uris) {
+    for (const diff of [...this.diffDocuments.values()]) {
+      if (!this.hasDiff(diff.rightDocUri)) continue;
       try {
-        await this.closeDiffEditor(uri);
+        const closed = await this.closeDiffEditor(diff.rightDocUri);
+        if (closed && diff.ideRequest) {
+          this.notifyDiffResult(diff, 'rejected');
+        }
       } catch (err) {
         this.log(`Failed to close diff editor: ${err}`);
       }

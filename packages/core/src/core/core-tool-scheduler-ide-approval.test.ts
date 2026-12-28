@@ -29,6 +29,7 @@ vi.mock('../ide/ide-client.js', () => ({
 
 const openDiff = vi.fn<IdeClient['openDiff']>();
 const isDiffingEnabled = vi.fn<() => boolean>();
+const supportsDiffRequestIds = vi.fn<() => boolean>();
 type DiffResult = Awaited<ReturnType<IdeClient['openDiff']>>;
 
 function deferred<T>() {
@@ -44,24 +45,27 @@ function deferred<T>() {
 function makeScheduler({
   modToolCheck,
   ideOnly = false,
+  terminal = false,
   ideMode = true,
   infoOnly = false,
   skipIdeDiff = false,
 }: {
   modToolCheck?: ModToolCheck;
   ideOnly?: boolean;
+  terminal?: boolean;
   ideMode?: boolean;
   infoOnly?: boolean;
   skipIdeDiff?: boolean;
 } = {}) {
+  const textInput = ideOnly || terminal;
   const config = makeFakeConfig({
     approvalMode: ApprovalMode.DEFAULT,
     chatRecording: false,
     disableAllHooks: true,
     ideMode,
-    inputFormat: ideOnly ? InputFormat.TEXT : InputFormat.STREAM_JSON,
-    sdkMode: !ideOnly,
-    interactive: ideOnly,
+    inputFormat: textInput ? InputFormat.TEXT : InputFormat.STREAM_JSON,
+    sdkMode: !textInput,
+    interactive: textInput,
     targetDir: '/tmp',
     cwd: '/tmp',
   });
@@ -146,9 +150,11 @@ describe('IDE approval for the current tool call', () => {
   beforeEach(() => {
     openDiff.mockReset();
     isDiffingEnabled.mockReturnValue(true);
+    supportsDiffRequestIds.mockReturnValue(false);
     vi.mocked(IdeClient.getInstance).mockResolvedValue({
       isDiffingEnabled,
       openDiff,
+      supportsDiffRequestIds,
     } as unknown as IdeClient);
   });
 
@@ -258,6 +264,38 @@ describe('IDE approval for the current tool call', () => {
     await vi.waitFor(() => expect(completed).toHaveBeenCalledOnce());
     expect(execute.mock.calls).toEqual([[{ value: 'replacement' }]]);
   });
+
+  it.each([
+    ToolConfirmationOutcome.Cancel,
+    ToolConfirmationOutcome.ProceedOnce,
+  ])(
+    'ends the IDE diff wait when the host responds with %s',
+    async (outcome) => {
+      supportsDiffRequestIds.mockReturnValue(true);
+      const diff = deferred<DiffResult>();
+      openDiff.mockReturnValueOnce(diff.promise);
+      const { schedule, current, completed, ideTask, execute } = makeScheduler({
+        terminal: true,
+      });
+      await schedule('edit');
+      await vi.waitFor(() => expect(openDiff).toHaveBeenCalledOnce());
+      const signal = openDiff.mock.calls[0][2]?.signal;
+      expect(signal?.aborted).toBe(false);
+      const waiting = current();
+      if (waiting.status !== 'awaiting_approval') {
+        throw new Error('Expected the edit to await approval');
+      }
+
+      await waiting.confirmationDetails.onConfirm(outcome);
+      expect(signal?.aborted).toBe(true);
+      diff.reject(new Error('IDE diff request was cancelled.'));
+      await ideTask.mock.results[0].value;
+      await vi.waitFor(() => expect(completed).toHaveBeenCalledOnce());
+      expect(execute).toHaveBeenCalledTimes(
+        outcome === ToolConfirmationOutcome.ProceedOnce ? 1 : 0,
+      );
+    },
+  );
 
   it.each(['accepted', 'rejected', 'unavailable'] as const)(
     'ignores an older %s IDE outcome after the call ID is reused',

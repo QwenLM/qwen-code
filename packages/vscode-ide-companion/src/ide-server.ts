@@ -11,7 +11,10 @@ import {
   IdeContextNotificationSchema,
   OpenDiffRequestSchema,
 } from '@qwen-code/qwen-code-core';
-import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
+import {
+  isInitializeRequest,
+  type JSONRPCNotification,
+} from '@modelcontextprotocol/sdk/types.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import express, {
@@ -270,7 +273,14 @@ export class IDEServer {
             }
           }, 30000); // 30 sec
 
-          const mcpServer = createMcpServer(this.diffManager);
+          const mcpServer = createMcpServer(
+            this.diffManager,
+            (notification) => {
+              void transport.send(notification).catch((error: unknown) => {
+                this.log(`Failed to send IDE diff response: ${String(error)}`);
+              });
+            },
+          );
 
           transport.onclose = () => {
             clearInterval(keepAlive);
@@ -450,7 +460,11 @@ export class IDEServer {
   }
 }
 
-const createMcpServer = (diffManager: DiffManager) => {
+const createMcpServer = (
+  diffManager: DiffManager,
+  notify: (notification: JSONRPCNotification) => void,
+) => {
+  const getDiffRequest = (id?: string) => (id ? { id, notify } : undefined);
   const server = new McpServer(
     {
       name: 'qwen-code-companion-mcp-server',
@@ -465,9 +479,14 @@ const createMcpServer = (diffManager: DiffManager) => {
         '(IDE Tool) Open a diff view to create or modify a file. Returns a notification once the diff has been accepted or rejected.',
       inputSchema: OpenDiffRequestSchema.shape,
     },
-    async ({ filePath, newContent }: z.infer<typeof OpenDiffRequestSchema>) => {
-      // Minimal call site: only pass newContent; DiffManager reads old content itself
-      await diffManager.showDiff(filePath, newContent);
+    async ({
+      filePath,
+      newContent,
+      diffRequestId,
+    }: z.infer<typeof OpenDiffRequestSchema>) => {
+      await diffManager.showDiff(filePath, newContent, {
+        ideRequest: getDiffRequest(diffRequestId),
+      });
       return { content: [] };
     },
   );
@@ -480,10 +499,13 @@ const createMcpServer = (diffManager: DiffManager) => {
     async ({
       filePath,
       suppressNotification,
+      diffRequestId,
     }: z.infer<typeof CloseDiffRequestSchema>) => {
       const content = await diffManager.closeDiff(
         filePath,
         suppressNotification,
+        undefined,
+        getDiffRequest(diffRequestId),
       );
       const response = { content: content ?? undefined };
       return {
