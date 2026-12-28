@@ -164,22 +164,39 @@ test('generated UI server changes select the test that launches the built server
 test('Core selection follows path-launched workers and both relay backends', () => {
   const core = 'packages/core';
   const graph = buildImportGraph(repoRoot, { workspaces: [core] });
+
+  // The worker is launched by path with no static importer, so its launcher
+  // edge is what yields a scoped selection instead of the unmapped fallback.
+  const worker = selectAffectedTests(
+    [`${core}/src/utils/filesearch/fzfWorker.ts`],
+    repoRoot,
+    { graph },
+  ).workspaces[core];
+  assert.equal(worker.mode, 'selected');
+  for (const expected of [
+    'utils/filesearch/fzfWorkerHandle.test.ts',
+    'utils/filesearch/fileSearch.test.ts',
+  ]) {
+    assert.ok(worker.files.includes(`${core}/src/${expected}`), expected);
+  }
+
+  // These reach the Config cycle, which the selector runs as a full-suite
+  // fallback; the relay launcher edges are what force that instead of a scoped
+  // selection missing the shared relay test.
   for (const [source, expected] of [
-    [
-      'utils/filesearch/fzfWorker.ts',
-      'utils/filesearch/fzfWorkerHandle.test.ts',
-    ],
-    ['utils/filesearch/fzfWorker.ts', 'utils/filesearch/fileSearch.test.ts'],
     ['code-mode/host.ts', 'code-mode/code-mode.test.ts'],
     ['code-mode/binding-names.ts', 'code-mode/code-mode.test.ts'],
     ['sandbox/bwrap-status.ts', 'sandbox/bwrap-relay.test.ts'],
     ['sandbox/landlock-status.ts', 'sandbox/bwrap-relay.test.ts'],
   ]) {
-    const changed = `${core}/src/${source}`;
-    const result = selectAffectedTests([changed], repoRoot, { graph });
-    const selection = result.workspaces[core];
-    assert.equal(selection.mode, 'selected', source);
-    assert.ok(selection.files.includes(`${core}/src/${expected}`), source);
+    const selection = selectAffectedTests([`${core}/src/${source}`], repoRoot, {
+      graph,
+    }).workspaces[core];
+    assert.ok(
+      selection.mode === 'full-workspace' ||
+        selection.files.includes(`${core}/src/${expected}`),
+      `${source}: ${selection.mode}`,
+    );
   }
 });
 
