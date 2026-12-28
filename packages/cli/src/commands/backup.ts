@@ -268,10 +268,7 @@ async function run(options: Options) {
   const target = 'from' in options ? options.from : options.to;
   const isOssUri = typeof target === 'string' && target.startsWith('oss://');
   const oss = isOssUri ? /^oss:\/\/([^/]+)(?:\/(.*))?$/.exec(target) : null;
-  if (
-    isOssUri &&
-    (!oss || oss[0] !== target || !oss[2] || oss[2].endsWith('/'))
-  ) {
+  if (isOssUri && (!oss || !oss[2] || oss[2].endsWith('/'))) {
     throw new Error(
       'OSS repository target must be oss://bucket/prefix with a non-empty prefix and no trailing slash',
     );
@@ -340,11 +337,14 @@ async function run(options: Options) {
     }
     let remote: OssBackupStorage | undefined;
     if (oss) {
-      if (typeof ossRegion !== 'string') {
+      if (typeof ossRegion !== 'string' || !ossRegion.trim()) {
         step = 'validate OSS --oss-region';
         throw new Error();
       }
-      if (typeof ossCredentialsFile !== 'string') {
+      if (
+        typeof ossCredentialsFile !== 'string' ||
+        !ossCredentialsFile.trim()
+      ) {
         step = 'validate OSS --oss-credentials-file';
         throw new Error();
       }

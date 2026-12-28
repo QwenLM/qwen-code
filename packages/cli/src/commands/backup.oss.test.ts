@@ -8,7 +8,9 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import yargs from 'yargs';
 import { openManagedLocalState } from '@qwen-code/serve/managed-local-state.js';
+import { backupCommand } from './backup.js';
 import {
   repository,
   runBackup,
@@ -25,6 +27,20 @@ beforeEach(async () => {
 });
 
 const run = (...args: string[]) => runBackup(key, ...args);
+
+describe('OSS help and directory option diagnostics', () => {
+  it('documents default public endpoint data access in --oss-region help', async () => {
+    const help = await yargs(['backup', 'init', '--help'])
+      .command(backupCommand)
+      .exitProcess(false)
+      .wrap(null)
+      .help()
+      .getHelp();
+    expect(help).toEqual(expect.stringContaining('default public endpoint'));
+    expect(help).toEqual(expect.stringContaining('data access'));
+    expect(help).toEqual(expect.stringContaining('mainland China'));
+  });
+});
 
 it.each(['--oss-region', '--oss-credentials-file'])(
   'explains why %s conflicts with a directory repository',
@@ -247,6 +263,34 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     ).rejects.toThrow(
       /^Backup failed to validate OSS credential and key file separation\.$/,
     );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('treats empty, blank or valueless OSS flags as missing in their stage', async () => {
+    const cases: Array<[string[], RegExp]> = [
+      [['--oss-region', ''], /^Backup failed to validate OSS --oss-region\.$/],
+      [
+        ['--oss-region', '   ', '--oss-credentials-file', file],
+        /^Backup failed to validate OSS --oss-region\.$/,
+      ],
+      [
+        ['--oss-region', '--oss-credentials-file', file],
+        /^Backup failed to validate OSS --oss-region\.$/,
+      ],
+      [
+        ['--oss-region', 'cn-hangzhou', '--oss-credentials-file', ''],
+        /^Backup failed to validate OSS --oss-credentials-file\.$/,
+      ],
+      [
+        ['--oss-region', 'cn-hangzhou', '--oss-credentials-file'],
+        /^Backup failed to validate OSS --oss-credentials-file\.$/,
+      ],
+    ];
+    for (const [args, expected] of cases) {
+      await expect(run('list', '--from', uri, ...args)).rejects.toThrow(
+        expected,
+      );
+    }
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -504,5 +548,38 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     expect(closeAttempts).toBe(2);
     expect(captured?.every((byte) => byte === 0)).toBe(true);
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('closes each private file handle exactly once on success', async () => {
+    mockOss();
+    await run('init', '--to', uri, ...flags());
+    const sizes = [(await fs.stat(file)).size, (await fs.stat(key)).size];
+    const prototype = await fileHandlePrototype();
+    const originalRead = prototype.read;
+    const tracked: Array<{ handle: fs.FileHandle; closes: number }> = [];
+    vi.spyOn(prototype, 'read').mockImplementation(async function (
+      this: fs.FileHandle,
+      buffer,
+      offset,
+      length,
+      position,
+    ) {
+      if (
+        sizes.some((size) => buffer.length === size + 1) &&
+        !tracked.some((entry) => entry.handle === this)
+      ) {
+        const entry = { handle: this, closes: 0 };
+        tracked.push(entry);
+        const close = this.close.bind(this);
+        this.close = async () => {
+          entry.closes++;
+          await close();
+        };
+      }
+      return originalRead.call(this, buffer, offset, length, position);
+    });
+    await run('list', '--from', uri, ...flags());
+    expect(tracked).toHaveLength(2);
+    expect(tracked.map((entry) => entry.closes)).toEqual([1, 1]);
   });
 });
