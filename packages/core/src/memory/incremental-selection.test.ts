@@ -337,6 +337,13 @@ describe('incremental statement selection', () => {
 
   it.each([
     ['Only if approved.', 'approved'],
+    ['The options are red/green/blue.', 'options'],
+    ['可选项为甲组、乙组、综合组。', '可选项'],
+    ['Ask an admin for staging access for 30 days.', 'staging access'],
+    ['请管理员为部署开通权限，有效期默认 30 天。', '有效期'],
+    ['删除临时构建目录。', '删除'],
+    ['新建发布分支。', '新建'],
+    ['I always use dark mode in all projects.', 'always use'],
     ['仅限财务复核。', '仅限'],
     ['原规则不再适用。', '不再适用'],
     ['Options: red/green/blue.', 'Options:'],
@@ -456,6 +463,108 @@ describe('incremental statement selection', () => {
       ).resolves.toBeUndefined();
     },
   );
+
+  it.each([
+    [
+      'Always use the blue checklist for staging.',
+      'Never use the blue checklist for staging.',
+    ],
+    [
+      'Release blue checklist for staging builds.',
+      'Staging builds use a green checklist for release.',
+    ],
+  ])('rechecks conflicting instructions: %s / %s', async (first, second) => {
+    await expect(
+      select(
+        [first, second],
+        { signal: 'blue' },
+        { id: 2, signal: second.includes('blue') ? 'blue' : 'green' },
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it('checks conflicting predicates even with the same leading polarity', async () => {
+    await expect(
+      select(
+        [
+          'Always enable remote logging for production services.',
+          'Always disable remote logging for production services.',
+        ],
+        { signal: 'enable' },
+        { id: 2, signal: 'disable' },
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it.each([
+    'Always log staging errors, warnings, etc.',
+    'Always retain logs in the U.S.',
+    'Always report latency in ms.',
+    'Always ship returns to 28 Lakeview Dr.',
+    'Never page Martin Luther King Jr.',
+  ])(
+    'keeps a temporary operation out of a rule ending in an abbreviation: %s',
+    async (fact) => {
+      await expect(
+        select([fact + ' Delete the temporary build directory.'], {
+          signal: fact.split(' ')[1],
+          first: 1,
+          last: 1,
+        }),
+      ).resolves.toMatchObject([{ fact }]);
+    },
+  );
+
+  it('rechecks a selector boundary between a title and a name', async () => {
+    const fact = 'Never page Mr. Lee during releases.';
+    await expect(
+      select([fact], { signal: 'Never page', first: 1, last: 1 }),
+    ).resolves.toBeUndefined();
+  });
+
+  it('rechecks a standing instruction selected with a one-off operation', async () => {
+    await expect(
+      select(
+        [
+          'Always run tests before merging. Delete the temporary build directory.',
+        ],
+        { signal: 'Always run', first: 1, last: 2 },
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it('checks a personal cross-project scope across a one-off task', async () => {
+    await expect(
+      select(
+        [
+          'I work across every project.',
+          'Check the build.',
+          'Monthly reports always hide prices.',
+        ],
+        { id: 3, signal: 'always hide' },
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it('retains the previous message scope when the rule follows an introduction', async () => {
+    await expect(
+      select(
+        [
+          'I work across all projects.',
+          'For our billing process, there are two standing rules. Monthly reports always hide prices.',
+        ],
+        { id: 2, signal: 'always hide', first: 2, last: 2 },
+      ),
+    ).resolves.toBeUndefined();
+  });
+  it('does not treat the duration of a one-time grant as a rule', async () => {
+    await expect(
+      select(
+        ['Allow me read access to the repository.', 'Valid for 30 days.'],
+        { id: 2, signal: 'Valid for' },
+      ),
+    ).resolves.toEqual([]);
+  });
 
   it('rechecks overlapping keywords only within the same scope', async () => {
     const facts = [

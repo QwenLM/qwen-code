@@ -394,6 +394,32 @@ describe('incremental memory extraction', () => {
       'must use',
     ],
     [
+      '所有发布都必须使用蓝色检查单。紧急发布例外。',
+      '所有发布都必须使用蓝色检查单。',
+      '必须使用',
+    ],
+    [
+      'All releases require approval. It must be an exception.',
+      'It must be an exception.',
+      'must be',
+    ],
+    [
+      'All releases require approval. Test releases are an exception.',
+      'All releases require approval.',
+      'require',
+    ],
+    ['Do not page Dr. lee during releases.', 'lee during releases.', 'during'],
+    [
+      'Every release must use blue. Hotfix releases are not covered.',
+      'Every release must use blue.',
+      'must use',
+    ],
+    [
+      'Always use UTC for timestamps. The UTC rule no longer applies.',
+      'Always use UTC for timestamps.',
+      'Always use',
+    ],
+    [
       'All builds require review. Test builds are excluded.',
       'All builds require review.',
       'require review',
@@ -441,6 +467,11 @@ describe('incremental memory extraction', () => {
     ],
     ['**Always use UTC.** Next task.', '**Always use UTC.**', 'Always use'],
     ['- Always use UTC.', 'Always use UTC.', 'Always use'],
+    ['Remember, always use UTC.', 'always use UTC.', 'always use'],
+    ['**Remember:** Always use UTC.', 'Always use UTC.', 'Always use'],
+    ['请记住，所有变更都要复核。', '所有变更都要复核。', '都要'],
+    ['Always log an exception.', 'Always log an exception.', 'Always log'],
+    ['记录每个例外。', '记录每个例外。', '记录'],
     ['Remember that: Always use UTC.', 'Always use UTC.', 'Always use'],
     ['只有主管批准后才允许发版。', '只有主管批准后才允许发版。', '允许'],
     [
@@ -594,6 +625,10 @@ describe('incremental memory extraction', () => {
     'Only if explicitly approved, use green.',
     'Unless explicitly approved, use green.',
     '旧规则作废。',
+    'Please update the README. The old rule is obsolete.',
+    '虽然假期也适用。',
+    '而假期改用绿色。',
+    'Although it is a holiday use green.',
     'The old rule was formally dropped.',
   ])(
     'hands an ambiguous reference to the legacy extractor: %s',

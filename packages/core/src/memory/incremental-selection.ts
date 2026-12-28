@@ -173,12 +173,23 @@ function splitSentences(text: string): string[] {
   return Array.from(sentences.segment(text), ({ segment }) => segment);
 }
 
+const taskStart =
+  /^(?:please\b|(?:also )?(?:update|check|write|run|fix|add|delete|remove)\b|删除|新建|请你|帮我|先(?:导出|查|看)|再给我)/iu;
+
+export function splitsTitle(before: string, after: string): boolean {
+  return (
+    /\b(?:Mr|Mrs|Ms|Dr|Prof)\.\s*$/u.test(before) &&
+    /^\s*\p{L}/u.test(after) &&
+    !taskStart.test(after.trimStart())
+  );
+}
+
 const qualificationStart =
-  /^(?:但|除非|除[^。！？]*外|只有|仅限|例外[：:]|否则|前提[：:]|unless\b|except\b|only if\b|however\b)/iu;
+  /^(?:但|虽然|而(?=.+改用)|除非|除[^。！？]*外|只有|仅限|例外[：:]|否则|前提[：:]|unless\b|except\b|only if\b|however\b|although\b|instead\b|that rule does not apply\b)/iu;
 const qualificationEnd =
-  /(?:除外|例外|不适用|\b(?:are|is) (?:exempt(?:ed)?|excluded)|\ban exception)[.!。！]?$/iu;
+  /(?:除外|例外|不适用|\b(?:are|is) (?:exempt(?:ed)?|excluded|not covered)|\ban exception)[.!。！]?$/iu;
 const revocation =
-  /^(旧|原先|原(?=规则|要求)|这个|该|(?:the (?:old|previous)|this|that|it)\b)(.*?)(?:失效|废止|不再|作废|取消|废除|停用|obsolete\b|no longer\b|deprecated\b|dropped\b)/iu;
+  /^(旧|原先|原(?=规则|要求)|这条|这个|该|(?:the (?:(?:old|previous)\b|(?=[\w -]*\b(?:rule|policy|practice|requirement)\b))|this\b|that\b|it\b))(.*?)(?:失效|废止|不再|作废|取消|废除|停用|过时|弃用|不适用|obsolete\b|no longer\b|deprecated\b|dropped\b)/iu;
 
 function unparsedQualification(text: string): true | 'needs_context' {
   // Without a clear closing marker, a qualification can contain a complete policy.
@@ -198,13 +209,25 @@ export function omitsQualification(
   after: string,
   fact: string,
 ): boolean | 'needs_context' {
+  const singleSentence = splitSentences(fact).length === 1;
   if (
-    splitSentences(fact).length === 1 &&
+    singleSentence &&
+    (revocation.test(fact) ||
+      /^(?:however\b|although\b|instead\b|但|否则|前提[：:]|虽然|而(?=.+改用))/iu.test(
+        fact,
+      ))
+  )
+    return 'needs_context';
+  if (
+    singleSentence &&
     !/[,，:：]/u.test(fact) &&
     (/^(?:except\b|unless\b|除非|除[^。！？]*外|仅限)/iu.test(fact) ||
       (/^only if\b/iu.test(fact) &&
         !/\b(?:can|may|shall|should|will|must)\s+\p{L}/iu.test(fact)) ||
-      qualificationEnd.test(fact))
+      (qualificationEnd.test(fact) &&
+        !/(?:\b(?:always|never|must|should)\s+(?:log|record)\s+an exception|每个例外)[.!。！]?$/iu.test(
+          fact,
+        )))
   )
     return unparsedQualification(fact);
   const following = [after, ...statements.slice(index + 1)].flatMap(
@@ -213,7 +236,7 @@ export function omitsQualification(
   const alternatives: string[] = [];
   const elidedConsequences: string[] = [];
   const revoked = revocation.exec(
-    following.find((s) => s.trim())?.trim() ?? '',
+    following.find((s) => s.trim() && !taskStart.test(s.trim()))?.trim() ?? '',
   );
   if (revoked) {
     const subject = revoked[2]
@@ -225,7 +248,9 @@ export function omitsQualification(
       .trim();
     // An unnamed old rule could refer to the candidate or to its predecessor.
     if (!subject)
-      return /^(?:it|this|that|这个|该)$/iu.test(revoked[1]) || 'needs_context';
+      return (
+        /^(?:it|this|that|这条|这个|该)$/iu.test(revoked[1]) || 'needs_context'
+      );
     alternatives.push(subject);
   }
   const omitted = [...statements.slice(0, index), before]
@@ -254,9 +279,10 @@ export function omitsQualification(
         );
       if (
         !hasSubject &&
-        /^(?:only if\b|unless\s+(?:[\w-]+[,，]|(?:[\w-]+ly\s+)*[\w-]+(?:ed|en)\b))/iu.test(
-          text,
-        )
+        (/^除非/u.test(text) ||
+          /^(?:only if\b|unless\s+(?:[\w-]+[,，]|(?:[\w-]+ly\s+)*[\w-]+(?:ed|en)\b))/iu.test(
+            text,
+          ))
       )
         return 'needs_context';
       if (hasSubject) alternatives.push(clause);
@@ -349,6 +375,11 @@ function locate(text: string, entry: Selection) {
     !parts.slice(start, end).join('').includes(signal.trim())
   )
     invalidSource();
+  if (
+    (start > 0 && splitsTitle(parts[start - 1], parts[start])) ||
+    (end < parts.length && splitsTitle(parts[end - 1], parts[end]))
+  )
+    return undefined;
   return { ...entry, start, end, parts };
 }
 
@@ -356,13 +387,30 @@ function mayConflict(a: Change, b: Change) {
   if (a.scope !== b.scope) return false;
   const left = a.fact.normalize('NFKC').toLowerCase();
   const right = b.fact.normalize('NFKC').toLowerCase();
-  if (left === right) return true;
+  const polarity =
+    /^(?:(?:always|never|must(?: not)?|should(?: not)?)\s+|必须|禁止|不得)/u;
+  const leftSubject = left.replace(polarity, '');
+  const rightSubject = right.replace(polarity, '');
+  if (leftSubject === rightSubject) return true;
   const words = new Set(a.keywords.map((w) => w.toLowerCase()));
-  const common = b.keywords.filter((w) => words.has(w.toLowerCase())).length;
+  const shared = b.keywords
+    .map((term) => term.toLowerCase())
+    .filter((term) => words.has(term));
+  const common = shared.length;
+  if (
+    left.slice(0, 4) === right.slice(0, 4) ||
+    leftSubject.slice(0, 4) === rightSubject.slice(0, 4)
+  )
+    return (
+      a.evidence === b.evidence ||
+      common >= Math.min(2, a.keywords.length, b.keywords.length)
+    );
+  // Reordered rules may start with different words from the same subject.
   return (
-    left.slice(0, 4) === right.slice(0, 4) &&
-    (a.evidence === b.evidence ||
-      common >= Math.min(2, a.keywords.length, b.keywords.length))
+    common >= 3 &&
+    [leftSubject, rightSubject].every((subject) =>
+      shared.some((word) => subject.startsWith(word + ' ')),
+    )
   );
 }
 
@@ -379,7 +427,13 @@ export async function selectIncrementalChanges(
   docs: ScannedAutoMemoryDocument[],
   abortSignal: AbortSignal,
 ): Promise<Change[] | undefined> {
-  if (statements.some((s) => /^(?:correction\b|更正|纠正)/iu.test(s)))
+  if (
+    statements.some((s) =>
+      splitSentences(s).some((part) =>
+        /^(?:correction\b|更正|纠正)/iu.test(part.trim()),
+      ),
+    )
+  )
     return defer('correction');
   const keep = await selectMemoryStatements(config, statements, abortSignal);
   abortSignal.throwIfAborted();
@@ -396,11 +450,16 @@ export async function selectIncrementalChanges(
   for (const item of picked) {
     const text = item.parts.slice(item.start, item.end).join('').trim();
     const options =
-      /^(?:选项[为是有]|(?:options?|choices?)\s*[:：])\s*(.+?)[.。]?$/iu.exec(
+      /(?:选项\s*[为是有]|\b(?:options?|choices?)\s*(?:[:：]|are\b|is\b))\s*(.+?)[.。]?$/iu.exec(
         text,
       );
     if (!options && !/[^\s/]+\/[^\s/]+\/[^\s/]+/u.test(item.signal)) continue;
-    if (picked.length === 1 && options?.[1] === item.signal.trim()) return [];
+    if (
+      picked.length === 1 &&
+      options?.index === 0 &&
+      options[1] === item.signal.trim()
+    )
+      return [];
     return defer('ambiguous list');
   }
   // 相邻入选区间可能是同一条约定与补充条件。仅在同一消息、同类型且无间隙时合并。
@@ -422,7 +481,7 @@ export async function selectIncrementalChanges(
     previous.end = current.end;
   }
   const hasPermissionRequest = statements.some((text) =>
-    /(?:申请|请求).{0,12}(?:权限|授权)|\b(?:request|grant)\s+(?:[\w-]+\s+){0,2}(?:access|permission)\b/iu.test(
+    /(?:申请|请求|开通|授予).{0,12}(?:权限|授权)|\b(?:request|grant|allow|ask)\b[^.!?\n]*\b(?:access|permissions?)\b/iu.test(
       text,
     ),
   );
@@ -487,35 +546,34 @@ export async function selectIncrementalChanges(
     // 不把当前任务的操作指令、反馈或跨行清单写成默认规则。明确的长期约束仍需走后续校验。
     if (
       /[\r\n]/u.test(fact) ||
-      passage.some((s) =>
-        /^(?:["“‘「『]|please\b|(?:also )?(?:update|check|write|run|fix|add)\b|\d+[.)、]|只要(?!是)|请你|帮我|下次可以|先(?:导出|查)|再给我)|不能碰|能不能|这份文件|当前任务|接下来|这次|这一次|本次|今天先|这回|\b(?:this time|for now|today only)\b/iu.test(
-          s.trim(),
-        ),
+      passage.some(
+        (s) =>
+          taskStart.test(s.trim()) ||
+          /^(?:["“‘「『]|\d+[.)、]|只要(?!是)|下次可以)|不能碰|能不能|这份文件|当前任务|接下来|这次|这一次|本次|今天先|这回|\b(?:this time|for now|today only)\b/iu.test(
+            s.trim(),
+          ),
       )
     )
       return defer('mixed task');
     // A revocation can edit an existing topic. Never splice an unselected antecedent into a new one.
     if (passage.some((s) => revocation.test(s.trim())))
       return defer('revocation');
-    if (
-      scope === 'project' &&
-      [parts[start - 1], statements[item.id - 2]].some(
-        (s) =>
-          s &&
-          /^(?:我(?!们)|I\b).*(?:跨项目|不同项目|所有项目|across (?:all )?projects)/iu.test(
-            s.trim(),
-          ),
-      )
-    )
-      return defer('ambiguous personal scope');
     // 附件引用和本次操作可能与长期规则混在一起。不能删除目录后直接将剩余操作写为约定。
     if (/(?:^|\s)@[^\s/]+\//u.test(fact)) return defer('attachment context');
     // 跨项目的个人陈述不应静默缩为当前项目，也不能在本地扩大可见范围。
     if (
       scope === 'project' &&
-      /^(?:我(?!们)|I\b)/iu.test(fact) &&
-      /(?:跨项目|所有项目|不同项目|各个?项目|across (?:all )?projects|in every project)/iu.test(
-        fact,
+      [
+        ...passage,
+        statements[item.id - 2] ?? '',
+        [
+          ...statements.slice(0, item.id - 1).flatMap(splitSentences),
+          ...parts.slice(0, start),
+        ].findLast((s) => !taskStart.test(s.trim())) ?? '',
+      ].some((s) =>
+        /^(?:我(?!们)|I\b).*(?:跨项目|所有项目|不同项目|各个?项目|\bacross projects\b|\b(?:across|in|for|on) (?:all|different|every) projects?\b)/iu.test(
+          s.trim(),
+        ),
       )
     )
       return defer('ambiguous personal scope');

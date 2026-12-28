@@ -19,6 +19,7 @@ import type { AutoMemoryExtractionExecutionResult } from './extractionAgentPlann
 import {
   claimKindInstruction,
   hasGroundedValue,
+  splitsTitle,
   memoryClaimKinds,
   omitsQualification,
   matchesTopic,
@@ -182,12 +183,14 @@ function hasCompleteBoundaries(
       match = text.indexOf(fact, first.index + first.segment.length);
       const prefix = text
         .slice(first.index, start)
+        .trim()
+        .replace(/^(\*{1,2}|_{1,2})([^*_]+?)\1(?=\s*[,，:：]|$)/u, '$2')
         .replace(/[\s\p{Ps}\p{Pi}"'*`_]+$/u, '')
         .trimStart();
       // 只允许略去包装符、更正标签或独立的当次任务，不能从条件中间截取。
       if (
         prefix &&
-        !/^(?:[-+*#]+|\d+[.)、]|(?:correction|更正|纠正|(?:请)?记住)\s*[:：]|(?:please\s+)?remember(?:\s+that(?:\s*[:：])?|\s*[:：])|(?:这次|本次|这回|今天)先[^，,]+[，,])$/iu.test(
+        !/^(?:[-+*#]+|\d+[.)、]|(?:correction|更正|纠正|(?:请)?记住)\s*[,，:：]|(?:please\s+)?remember(?:\s+that(?:\s*[,，:：])?|\s*[,，:：])|(?:这次|本次|这回|今天)先[^，,]+[，,])$/iu.test(
           prefix,
         )
       )
@@ -195,6 +198,13 @@ function hasCompleteBoundaries(
       const end = last.index + last.segment.length;
       const rest = text.slice(start + body.length, end);
       if (!/^[\s\p{Pe}\p{Pf}"'*`_.!?。！？;；]*$/u.test(rest)) continue;
+      if (
+        splitsTitle(text.slice(0, start), fact) ||
+        splitsTitle(fact, text.slice(start + fact.length))
+      ) {
+        needsContext = true;
+        continue;
+      }
       const omitted = omitsQualification(
         statements,
         index,
