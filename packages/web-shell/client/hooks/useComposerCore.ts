@@ -5601,6 +5601,7 @@ export function useComposerCore(
       !targetHasStoredDraft;
 
     if (draftStorageChanged) resetImageIngestion(true, keepUploads);
+    if (sessionChanged) previewTextsRef.current.clear();
     endBrowseAndSearch();
 
     if (draftStorageChanged && !wasBrowsingHistory && !wasSearchingHistory) {

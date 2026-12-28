@@ -12,6 +12,7 @@ import {
   hasPossibleTablePreview,
   hasTablePreview,
   TABLE_PREVIEW_PREFIX,
+  tableValuesTails,
 } from '../utils/table-preview';
 
 export function sameComposerTags(
@@ -162,7 +163,11 @@ function collectMarkerPositions(text: string) {
   const strongMarkers: number[] = [];
   const pattern =
     /("rowBasis"\s*:\s*"|"omitted"\s*:\s*\{\s*"rows"\s*:)|"(?:columns|rows)"\s*:\s*\[/g;
-  for (const match of text.matchAll(pattern)) {
+  // Match split keys like the parser does, retaining offsets into the draft.
+  const scan = text.replace(/"\w*[\r\n\t][\w\r\n\t]*"(?=\s*:)/g, (key) =>
+    key.replace(/[\r\n\t]/g, '').padEnd(key.length),
+  );
+  for (const match of scan.matchAll(pattern)) {
     markers.push(match.index);
     if (match[1]) strongMarkers.push(match.index);
   }
@@ -192,7 +197,7 @@ function isLineLeading(text: string, index: number): boolean {
 function isJsonKeyAt(text: string, index: number): boolean {
   return (
     text[index] === '"' &&
-    /^"[^"\n\\]{1,64}"\s*:/.test(text.slice(index, index + 72))
+    /^"[^"\\]{1,64}"\s*:/.test(text.slice(index, index + 72))
   );
 }
 
@@ -486,10 +491,14 @@ function stripPreviewSpans(
   removed: ReadonlySet<string>,
   knownPreviews: readonly string[],
 ): string {
-  const { markers, strongMarkers } = collectMarkerPositions(text);
+  const possible = hasPossibleTablePreview(text);
+  if (!possible && !knownPreviews.length) return text;
   // A matching suffix can also be the closing line of a complete preview.
   // Parse the original text and remove all overlapping ranges together.
   const ranges = knownPreviewSuffixRanges(text, knownPreviews, removed);
+  if (!possible) return removeRanges(text, ranges);
+  for (const tail of tableValuesTails(text)) ranges.push(tail);
+  const { markers, strongMarkers } = collectMarkerPositions(text);
   let from = 0;
   while (from < text.length) {
     const span = findNextPreviewSpan(text, from, markers, strongMarkers);
@@ -677,9 +686,6 @@ export function withoutRestoredSnapshots(
   }
   const remaining = (body + text.slice(cursor)).trim();
   if (!remaining) return remaining;
-  if (!hasPossibleTablePreview(remaining) && !knownPreviews.length) {
-    return remaining;
-  }
 
   // Edits invalidate individual ranges and can insert newlines in a sample.
   // A literal copy of an intact reference in the question stays user text.

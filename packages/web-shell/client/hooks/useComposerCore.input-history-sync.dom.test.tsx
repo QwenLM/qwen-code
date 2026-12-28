@@ -305,6 +305,39 @@ describe('useComposerCore cross-device input history sync', () => {
       preview.indexOf('"rowBasis"'),
       preview.indexOf(',"rowCount"'),
     );
+    const splitKey = preview
+      .slice(TABLE_PREVIEW_PREFIX.length, preview.indexOf(',"omitted"'))
+      .replace('rowBasis', 'row\nBasis');
+
+    it('forgets preview suffixes when switching sessions', async () => {
+      const recordInputHistory = vi.fn().mockResolvedValue(undefined);
+      const loadInputHistory = vi.fn().mockResolvedValue({
+        notModified: false,
+        kind: 'prompt',
+        entries: [],
+        revision: 'rev1',
+      });
+      currentWorkspace = {
+        workspaceCwd: '/repo/primary',
+        capabilities: { features: ['workspace_input_history'] },
+        actions: { loadInputHistory, recordInputHistory },
+        client: makeFakeClient(),
+      };
+      await mount({ sessionId: 'a' });
+      act(() => {
+        latest!.handle.setText(original);
+        latest!.handle.restoreInputAnnotations?.(
+          createInputAnnotationsFromComposerTags(original, [tag]),
+        );
+      });
+      await mount({ sessionId: 'b' });
+      const entry = 'compare\n' + preview.slice(preview.lastIndexOf('filters'));
+      act(() => latest!.handle.setText(entry));
+      act(() => latest!.handle.saveCurrentDraftToHistory());
+      expect(recordInputHistory).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ entry }),
+      );
+    });
 
     for (const action of ['submit', 'save draft']) {
       it.each([
@@ -312,6 +345,8 @@ describe('useComposerCore cross-device input history sync', () => {
         ['row suffix', row, false],
         ['row suffix after remount', row, true],
         ['cell suffix', cell, false],
+        ['split key after remount', splitKey + '}', true],
+        ['short values tail after remount', '"values":["Bob",27]}]}', true],
         ['question above a partial cell', cell.slice(2), false, true],
         ['question above a remounted partial cell', cell.slice(2), true, true],
         [

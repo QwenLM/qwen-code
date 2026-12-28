@@ -85,6 +85,9 @@ it.each([
   ['"rows":[{"row":1,"values":["sample"]}],"omitted":{"rows":0}}', true],
   ['{"row":1,"values":["sample"]}], "omitted" : { "rows" : 0 }}', true],
   ['"rowBasis" : "worksheet", "rows" : [{"row":1}]}', true],
+  ['"row\nBasis":"worksheet","rows":[{"row":1}]}', true],
+  ['compare\n"values":["Bob",27]}]}', true],
+  ['Why "values":["Bob",27]}]}', false],
   ['"rowBasis":"worksheet","rowCount":1,"rows":[{"row":1}]}', true],
   [
     '"rowBasis":"worksheet","rowCount":1,"columns":[{"column":"A","name":"heading"}],"rows":[{"row":1}]}',

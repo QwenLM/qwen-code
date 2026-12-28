@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { selectionTag } from '../components/table-selection/selection';
 import { createInputAnnotationsFromComposerTags } from '../utils/composerTag';
 import { TABLE_PREVIEW_PREFIX } from '../utils/table-preview';
@@ -409,4 +409,43 @@ it('strips a space-edited banner-less preview without cached previews', () => {
     .replace('"rowBasis":', '"rowBasis": ')
     .replace('"omitted":', '"omitted": ')}\n\ncompare`;
   expect(withoutRestoredSnapshots(edited, [])).toBe('compare');
+});
+
+it('recognizes a split key even when the preview lost its last field', () => {
+  const preview = previewTag('Bob').serialized!;
+  const body = preview
+    .slice(TABLE_PREVIEW_PREFIX.length, preview.indexOf(',"omitted"'))
+    .replace('rowBasis', 'row\nBasis');
+  for (const close of ['}', '']) {
+    expect(withoutRestoredSnapshots(body + close + '\ncompare', [])).toBe(
+      'compare',
+    );
+  }
+});
+
+it('removes a standalone values tail but keeps quoted examples', () => {
+  const tail = '"values":["Bob",27]}]}';
+  expect(withoutRestoredSnapshots('compare\n' + tail, [])).toBe('compare');
+  for (const text of [
+    'Why ' + tail,
+    '{"values":["Bob",27]}',
+    '"values":[1]',
+    '{"rows":[{\n' + tail,
+    '{"rows":[{"row":2,\n' + tail,
+  ]) {
+    expect(withoutRestoredSnapshots(text, [])).toBe(text);
+  }
+});
+
+it('skips structural parsing for unrelated rows after restoring a preview', () => {
+  const preview = previewTag().serialized!;
+  const text = '{"rows":[1,2,3]}'.repeat(3);
+  const parse = vi.spyOn(JSON, 'parse');
+  try {
+    const result = withoutRestoredSnapshots(text, [], [preview]);
+    expect(parse).not.toHaveBeenCalled();
+    expect(result).toBe(text);
+  } finally {
+    parse.mockRestore();
+  }
 });
