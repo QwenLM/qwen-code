@@ -47,6 +47,8 @@ export interface SessionStackInfo {
   stackSize: number;
   /** The stack's session ids, bottom → top. */
   stackChain: readonly string[];
+  /** Keep each member's workspace when two catalogs reuse a session ID. */
+  stackMembers: readonly DaemonSessionSummary[];
 }
 
 interface StackEdge {
@@ -369,6 +371,7 @@ export function deriveSessionStacks(
       .filter((s) => memberSet.has(s.sessionId))
       .map((s) => s.sessionId);
     const chain = topologicalOrder(ordered, upstreamOf, downstreamOf);
+    const stackMembers = chain.map((id) => byId.get(id)!);
     chain.forEach((id, position) => {
       stacks.set(id, {
         upstreamSessionIds: upstreamOf.get(id) ?? [],
@@ -376,6 +379,7 @@ export function deriveSessionStacks(
         stackPosition: position + 1,
         stackSize: chain.length,
         stackChain: chain,
+        stackMembers,
       });
     });
   }
