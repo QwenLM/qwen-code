@@ -150,23 +150,21 @@ public final class JdbcToolExecutionRepository
     @Override
     public ToolExecutionRecord findOrCreate(ToolExecutionRecord candidate) {
         requireCandidate(candidate);
-        ToolExecutionRecord existing = findByIdempotencyKey(
-                candidate.getIdempotencyKey());
-        if (existing != null) {
-            return existing;
-        }
         try {
-            return JdbcRepositorySupport.transaction(dataSource,
-                    connection -> {
-                        insertExecution(connection, candidate);
-                        return candidate;
-                    });
+            return JdbcRepositorySupport.transaction(dataSource, connection -> {
+                ToolExecutionRecord existing = RuntimeAdmissionFences.admittedReceipt(connection, candidate);
+                if (existing != null) {
+                    return existing;
+                }
+                RuntimeAdmissionFences.requireBindingStorage(connection, candidate.getBindingId());
+                insertExecution(connection, candidate);
+                return candidate;
+            });
         } catch (IllegalStateException failure) {
             if (!JdbcRepositorySupport.isConstraintViolation(failure)) {
                 throw failure;
             }
-            ToolExecutionRecord winner = findByIdempotencyKey(
-                    candidate.getIdempotencyKey());
+            ToolExecutionRecord winner = RuntimeAdmissionFences.admittedReceipt(dataSource, candidate);
             if (winner != null) {
                 return winner;
             }

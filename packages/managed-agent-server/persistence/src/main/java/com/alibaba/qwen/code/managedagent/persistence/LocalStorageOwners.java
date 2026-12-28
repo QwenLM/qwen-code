@@ -193,7 +193,7 @@ final class LocalStorageOwners {
                 || !(alias.get("physical_id") instanceof String physical)) {
             throw WorkspaceExecutionStore.unavailable();
         }
-        var owners = WorkspaceOperations.rows(jdbc, "SELECT physical_id, storage_kind, mount_state FROM ma_storage_owner WHERE physical_id = ?"
+        var owners = WorkspaceOperations.rows(jdbc, "SELECT physical_id, storage_kind, mount_state, holder_id FROM ma_storage_owner WHERE physical_id = ?"
                 + lock, physical);
         if (owners.size() != 1 || !physical.equals(owners.getFirst().get("physical_id"))
                 || !"LOCAL".equals(owners.getFirst().get("storage_kind"))) {

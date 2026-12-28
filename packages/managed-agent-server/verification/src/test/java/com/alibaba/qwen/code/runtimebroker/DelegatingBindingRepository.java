@@ -18,6 +18,11 @@ public abstract class DelegatingBindingRepository implements RuntimeBindingRepos
     }
 
     @Override
+    public Runnable beginControlDispatch(RuntimeBindingRecord binding) {
+        return delegate.beginControlDispatch(binding);
+    }
+
+    @Override
     public void requestStorageFence(String tenant, String storage, String operation) {
         delegate.requestStorageFence(tenant, storage, operation);
     }

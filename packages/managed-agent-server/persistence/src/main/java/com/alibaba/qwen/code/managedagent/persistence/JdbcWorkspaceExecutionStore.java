@@ -611,6 +611,7 @@ public class JdbcWorkspaceExecutionStore
         transaction.executeWithoutResult(status -> {
             WorkspaceStorageKindGuard.lockDomain(jdbc, binding.getTenantId());
             String key = storageKey(binding);
+            StorageOwnerMembership.rejectGitHolder(jdbc, key, " FOR UPDATE");
             if (!WorkspaceMaintenanceRecovery.recordReturned(jdbc, binding, maintenanceId, claimGeneration, executionId)) {
                 return;
             }

@@ -116,6 +116,7 @@ public final class WorkspaceMigrationStore {
         transaction.executeWithoutResult(status -> {
             lockAuthority();
             guard.migrationSource(tenant, storage, revision, fence);
+            StorageOwnerMembership.rejectGitHolder(jdbc, LocalStorageOwners.key(jdbc, tenant, storage), " FOR UPDATE");
             requireCommittedAdmissionState();
             var raced = row(true);
             if (raced != null) {

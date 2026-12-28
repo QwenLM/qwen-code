@@ -1,15 +1,21 @@
 package com.alibaba.qwen.code.runtimebroker.persistence;
 
+import com.alibaba.qwen.code.managedagent.persistence.StorageOwnerMembership;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+
+import javax.sql.DataSource;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -18,6 +24,7 @@ import java.sql.SQLException;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 import static com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository.REQUEST_COLUMNS_AS_B;
 import static com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository.sharesRuntimeSessions;
@@ -69,11 +76,12 @@ public final class RuntimeAdmissionFences {
     }
 
     static void requirePhysicalStorageAdmission(Connection connection, RuntimeProvisionRequest request) throws SQLException {
+        String tenant = request.getScope().getTenantId();
         String storage = request.getStorageId();
         if (storage == null) {
+            requireWorkspaceOwner(connection, tenant, request.getScope().getWorkspaceId());
             return;
         }
-        String tenant = request.getScope().getTenantId();
         String shareLock = JdbcLockClauses.share(connection);
         String key;
         try (PreparedStatement statement =
@@ -105,7 +113,7 @@ public final class RuntimeAdmissionFences {
         }
         try (PreparedStatement statement =
                 connection.prepareStatement(
-                        "SELECT physical_id, mount_state, storage_kind"
+                        "SELECT physical_id, mount_state, storage_kind, holder_id"
                                 + " FROM ma_storage_owner WHERE physical_id = ?" + shareLock)) {
             JdbcRepositorySupport.setIdentity(statement, 1, key);
             try (ResultSet row = statement.executeQuery()) {
@@ -116,8 +124,87 @@ public final class RuntimeAdmissionFences {
                     throw new RuntimeBrokerException(
                             409, "workspace_migrating", "Storage is under maintenance.", false);
                 }
+                StorageOwnerMembership.rejectGitHolder(ManagedSchemaRows.identity(row, "holder_id"));
             }
         }
+    }
+
+    static void requireWorkspaceOwner(Connection connection, String tenant, String workspace) throws SQLException {
+        requireGitAdmission(connection, "SELECT o.holder_id, o.physical_id FROM ma_workspace w"
+                + " JOIN ma_storage s ON s.tenant_id = w.tenant_id AND s.storage_id = w.storage_id"
+                + " JOIN ma_storage_owner o ON o.physical_id = s.physical_id WHERE w.tenant_id = ? AND w.workspace_id = ?",
+                tenant, workspace);
+    }
+
+    static byte[] requireBindingStorage(Connection connection, String bindingId) throws SQLException {
+        return requireGitAdmission(connection, "SELECT o.holder_id, o.physical_id FROM ma_runtime_binding b LEFT JOIN ma_workspace w"
+                + " ON w.tenant_id = b.tenant_id AND w.workspace_id = b.workspace_id"
+                + " JOIN ma_storage s ON s.tenant_id = b.tenant_id AND s.storage_id = COALESCE(b.storage_id, w.storage_id)"
+                + " JOIN ma_storage_owner o ON o.physical_id = s.physical_id WHERE b.binding_id = ?", bindingId);
+    }
+
+    private static byte[] requireGitAdmission(Connection connection, String sql, String... keys) throws SQLException {
+        try (var statement = connection.prepareStatement(sql + JdbcLockClauses.share(connection))) {
+            for (int index = 0; index < keys.length; index++) {
+                statement.setString(index + 1, keys[index]);
+            }
+            try (var rows = statement.executeQuery()) {
+                if (!rows.next()) {
+                    return null;
+                }
+                StorageOwnerMembership.rejectGitHolder(ManagedSchemaRows.identity(rows, "holder_id"));
+                return rows.getBytes("physical_id");
+            }
+        }
+    }
+
+    static Runnable reserveControl(Connection connection, DataSource source, RuntimeBindingRecord binding) throws SQLException {
+        byte[] physical = requireBindingStorage(connection, binding.getBindingId());
+        if (physical == null) {
+            return () -> {};
+        }
+        // Publish under the owner lock, but never hold a JDBC transaction across a Worker call.
+        String tenant = binding.getRequest().getScope().getTenantId();
+        byte[] ref = ManagedSchemaKeys.identity(ManagedIdentityRefs.tenantOperationRef(
+                "CONTROL_DISPATCH", tenant, UUID.randomUUID().toString()));
+        byte[] target = ManagedSchemaKeys.identity(binding.getBindingId());
+        String now = ManagedSchemaTime.SQL_NOW;
+        try (var insert = connection.prepareStatement("INSERT INTO ma_operation_work"
+                + " (operation_ref, work_kind, target_id, tenant_id, physical_id, state, revision, payload_json, gmt_create, gmt_modified)"
+                + " VALUES (?, 'RUNTIME_BINDING', ?, ?, ?, 'CONTROL_DISPATCH', ?, '{}', " + now + ", " + now + ")")) {
+            insert.setBytes(1, ref);
+            insert.setBytes(2, target);
+            insert.setString(3, tenant);
+            insert.setBytes(4, physical);
+            insert.setLong(5, binding.getGeneration());
+            insert.executeUpdate();
+        }
+        return () -> JdbcRepositorySupport.transaction(source, cleanup -> {
+            try (var delete = cleanup.prepareStatement("DELETE FROM ma_operation_work WHERE operation_ref = ?"
+                    + " AND work_kind = 'RUNTIME_BINDING' AND target_id = ? AND physical_id = ?"
+                    + " AND state = 'CONTROL_DISPATCH' AND revision = ?")) {
+                delete.setBytes(1, ref);
+                delete.setBytes(2, target);
+                delete.setBytes(3, physical);
+                delete.setLong(4, binding.getGeneration());
+                if (delete.executeUpdate() != 1) {
+                    throw admissionClosed();
+                }
+            }
+            return null;
+        });
+    }
+
+    static ToolExecutionRecord admittedReceipt(DataSource source, ToolExecutionRecord candidate) {
+        return JdbcRepositorySupport.transaction(source, connection -> admittedReceipt(connection, candidate));
+    }
+
+    static ToolExecutionRecord admittedReceipt(Connection connection, ToolExecutionRecord candidate) throws SQLException {
+        var receipt = ToolExecutionRows.selectByIdempotencyKey(connection, candidate.getIdempotencyKey());
+        if (receipt != null && !receipt.isTerminal()) {
+            requireBindingStorage(connection, receipt.getBindingId());
+        }
+        return receipt;
     }
 
     static RuntimeBrokerException unverifiedWorkspaceHolder() {

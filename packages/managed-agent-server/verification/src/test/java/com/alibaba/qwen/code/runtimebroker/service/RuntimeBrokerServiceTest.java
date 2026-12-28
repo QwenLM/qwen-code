@@ -990,6 +990,20 @@ class RuntimeBrokerServiceTest {
     }
 
     @Test
+    void gitAdmissionRefusalStopsSessionAndRecoveryControlsBeforeTransport() throws Exception {
+        try (Fixture fixture = new Fixture(WORKSPACE_SCOPE, captureVerifier())) {
+            join(fixture.service.acquire("holder", "holder", "bootstrap", null, MOUNT_CLAIM));
+            startDetachedShell(fixture, "call");
+            fixture.bindingRepository.rejectControls = true;
+            assertEquals("workspace_busy", failure(fixture.service.control("holder", "holder",
+                    Map.of("kind", "manifest"))).getCode());
+            assertEquals("runtime_session_busy", failure(fixture.service.drain(
+                    "holder", "holder", MOUNT_CLAIM, null)).getCode());
+            assertTrue(fixture.transport.controls.isEmpty());
+        }
+    }
+
+    @Test
     void detachDrainRejectsAReplacedBindingGenerationBeforeWorkerControl() throws Exception {
         try (Fixture fixture = new Fixture(WORKSPACE_SCOPE, captureVerifier())) {
             var owner = join(fixture.service.acquire("holder", "holder", "bootstrap", null, MOUNT_CLAIM));
@@ -3422,12 +3436,14 @@ class RuntimeBrokerServiceTest {
                     Map.of("kind", "monitor-stop", "sessionKey", Map.of("tenantId", "tenant",
                             "workspaceId", "workspace", "sessionId", "harness"),
                             "operationId", invocation.getExecutionCallId(), "targetOperationId", "call"));
+            assertEquals(1, fixture.bindingRepository.controlsInFlight.get());
             assertEquals("runtime_session_held",
                     failure(fixture.service.release("harness", "runtime")).getCode());
             Map<String, Object> exited = Map.of("operationId", "call", "state", "exited",
                     "unitName", "qwen-mon-call", "evidence", Map.of("exitSignal", "SIGTERM"));
             answer.complete(exited);
             assertEquals(exited, join(stop));
+            assertEquals(0, fixture.bindingRepository.controlsInFlight.get());
             assertTrue(join(fixture.service.release("harness", "runtime")));
             assertEquals(1, fixture.transport.releaseCalls.get());
         }
@@ -8224,7 +8240,7 @@ class RuntimeBrokerServiceTest {
         final AtomicInteger bindingIds = new AtomicInteger();
         final AtomicInteger executionIds = new AtomicInteger();
         final DataSource dataSource;
-        final RuntimeBindingRepository bindingRepository;
+        final NativeAdmissionBindings bindingRepository;
         final CountingSessionRepository sessionRepository;
         final JdbcToolExecutionRepository executionRepository;
         final FakeResolver resolver;
@@ -8359,6 +8375,22 @@ class RuntimeBrokerServiceTest {
             extends DelegatingBindingRepository {
         private final RuntimeSessionRepository nativeSessions;
         private final ToolExecutionRepository nativeExecutions;
+
+        final AtomicInteger controlsInFlight = new AtomicInteger();
+        volatile boolean rejectControls;
+
+        @Override
+        public Runnable beginControlDispatch(RuntimeBindingRecord binding) {
+            if (rejectControls) {
+                throw new RuntimeBrokerException(409, "workspace_busy", "busy", false);
+            }
+            Runnable release = super.beginControlDispatch(binding);
+            controlsInFlight.incrementAndGet();
+            return () -> {
+                release.run();
+                controlsInFlight.decrementAndGet();
+            };
+        }
 
         NativeAdmissionBindings(RuntimeBindingRepository delegate,
                 RuntimeSessionRepository nativeSessions,

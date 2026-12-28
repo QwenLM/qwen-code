@@ -124,28 +124,12 @@ public final class JdbcRuntimeSessionRepository
             RuntimeSessionRecord candidate) {
         requireCandidate(candidate);
         RuntimeScope scope = candidate.getSession().getScope();
-        RuntimeSessionRecord existing = findById(scope,
-                candidate.getRuntimeSessionId());
-        if (existing != null) {
-            return requireSameIdentity(existing, candidate);
-        }
-        try {
-            return JdbcRepositorySupport.transaction(dataSource,
-                    connection -> {
-                        insertSession(connection, candidate);
-                        return candidate;
-                    });
-        } catch (IllegalStateException failure) {
-            if (!JdbcRepositorySupport.isConstraintViolation(failure)) {
-                throw failure;
-            }
-            RuntimeSessionRecord winner = findById(scope,
-                    candidate.getRuntimeSessionId());
-            if (winner == null) {
-                throw failure;
-            }
-            return requireSameIdentity(winner, candidate);
-        }
+        return JdbcRepositorySupport.transaction(dataSource, connection -> {
+            RuntimeAdmissionFences.requireWorkspaceOwner(connection, scope.getTenantId(), scope.getWorkspaceId());
+            RuntimeAdmissionFences.requireBindingStorage(connection, candidate.getBindingId());
+            RuntimeSessionRecord existing = selectSession(connection, scope, candidate.getRuntimeSessionId(), false);
+            return existing == null ? insertOrFindShared(connection, candidate) : requireSameIdentity(existing, candidate);
+        });
     }
 
     @Override

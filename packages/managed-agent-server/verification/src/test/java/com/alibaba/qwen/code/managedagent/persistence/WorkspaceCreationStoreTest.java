@@ -21,7 +21,6 @@ import javax.sql.DataSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Clock;
 import java.util.List;
@@ -62,9 +61,13 @@ class WorkspaceCreationStoreTest {
         properties.getRuntimeBroker().setVerifiedWorkspaceRecoveryEnabled(true);
         registry = new JdbcManagedWorkspaceRegistry(jdbc);
         guard = new WorkspaceStorageGuard(jdbc, new DataSourceTransactionManager(source), properties,
-                path -> new StorageIdentityReader.Identity(path.toString(), "test-host", "device",
-                        Files.readAttributes(path, BasicFileAttributes.class).fileKey().toString(),
-                        "2026-10-15T00:00:00.123456789Z"));
+                path -> {
+                    var attributes = Files.readAttributes(path, "unix:dev,ino");
+                    return new StorageIdentityReader.Identity(path.toString(), "a".repeat(64),
+                            Long.toUnsignedString(((Number) attributes.get("dev")).longValue()),
+                            Long.toUnsignedString(((Number) attributes.get("ino")).longValue()),
+                            "2026-10-15T00:00:00.123456789Z");
+                });
     }
 
     protected WorkspaceCreationStore store(WorkspaceStorageGuard storage) {
