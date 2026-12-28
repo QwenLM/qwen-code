@@ -633,3 +633,81 @@ it('drops a legacy dialog from the committed DOM on provider swap before passive
   expect(layoutDialogPresence.at(-1)).toBe(false);
   expect(document.querySelector('[role=dialog]')).toBeNull();
 });
+
+it('does not treat two distinct invalid cwd strings as equal for embedded inspect', async () => {
+  const badSummary = makeManagedSessionSummary('s', {
+    workspace: { workspaceId: 'ws', cwdRelative: '/a', state: 'ready' },
+    worktree: {
+      workspaceId: 'ws',
+      cwdRelative: '/b',
+      sessionId: 's',
+      id: 't',
+      revision: 1,
+      branch: 'main',
+      baseCommit: 'a'.repeat(40),
+      state: 'ready',
+      operationId: 'op',
+      gitInspect: true,
+    },
+  });
+  const base = customProvider({
+    capabilities: vi.fn(),
+    readWorkspaceGit: vi.fn(),
+  });
+  const { gitDiscovery: _omit, ...rest } = base;
+  const inspectWorkspaceGit = vi.fn().mockReturnValue(new Promise(() => {}));
+  const provider: ManagedAgentProvider = {
+    ...rest,
+    workspaceGit: {
+      readWorkspaceGit: vi.fn().mockResolvedValue({
+        operation: 'status',
+        data: {
+          v: 2,
+          branch: 'main',
+          detached: false,
+          hasHead: true,
+          staged: 0,
+          unstaged: 0,
+          untracked: 0,
+          conflicted: 0,
+        },
+      }),
+      inspectWorkspaceGit,
+      getWorkspaceGitHubCredentialStatus: vi.fn(),
+      setWorkspaceGitHubCredential: vi.fn(),
+    },
+  };
+  let open:
+    | ((target: ManagedGitTarget, trigger: HTMLButtonElement | null) => void)
+    | undefined;
+  function Probe() {
+    const git = useManagedGitDialog({
+      provider,
+      interactive: true,
+      findSession: () => badSummary,
+    });
+    open = git.openGit;
+    return <>{git.gitDialog}</>;
+  }
+  const m = mount(
+    <I18nProvider language="en">
+      <Probe />
+    </I18nProvider>,
+  );
+  await m.initial();
+  const trigger = document.body.appendChild(document.createElement('button'));
+  await act(async () => open?.({ sessionId: 's' }, trigger));
+  trigger.remove();
+  await act(flush);
+  expect(document.querySelector('[role=dialog]')).not.toBeNull();
+  expect(
+    [
+      ...document.querySelectorAll<HTMLButtonElement>('[role=dialog] button'),
+    ].some((b) => b.textContent === 'Session changes'),
+  ).toBe(false);
+  expect(inspectWorkspaceGit).not.toHaveBeenCalled();
+});
+
+async function flush() {
+  await new Promise((done) => setTimeout(done, 20));
+}

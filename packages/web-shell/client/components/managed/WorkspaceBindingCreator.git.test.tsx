@@ -16,6 +16,22 @@ import { useManagedGitDialog } from './use-managed-git-dialog';
 
 vi.mock('../ChatEditor', () => ({ ChatEditor: () => null }));
 
+const pendingReadControl = vi.hoisted(() => ({
+  override: undefined as undefined | ((key: string) => Promise<unknown>),
+}));
+
+vi.mock('./managed-pending-storage', async (importOriginal) => {
+  const mod =
+    await importOriginal<typeof import('./managed-pending-storage')>();
+  return {
+    ...mod,
+    readManagedPending: (key: string) =>
+      pendingReadControl.override
+        ? pendingReadControl.override(key)
+        : mod.readManagedPending(key),
+  };
+});
+
 const workspace = {
   workspaceId: 'ws-a',
   displayName: 'A',
@@ -469,3 +485,163 @@ it.each([
     );
   },
 );
+
+it('emits no probe or status read before an async pending record finishes restoring', async () => {
+  const pendingKey = 'qwen-managed-workspace-create:git-creator';
+  sessionStorage.setItem(
+    pendingKey,
+    JSON.stringify({ storage: 'indexeddb', pendingId: 'p-idb-1' }),
+  );
+  const record = Promise.withResolvers<unknown>();
+  pendingReadControl.override = () => record.promise;
+  onTestFinished(() => {
+    pendingReadControl.override = undefined;
+    sessionStorage.removeItem(pendingKey);
+  });
+  const { root, provider } = setup();
+  const capabilities = vi.fn().mockResolvedValue({ gitInspect: false });
+  const readWorkspaceGit = vi.fn().mockResolvedValue({
+    operation: 'status',
+    data: {
+      v: 2,
+      branch: 'main',
+      detached: false,
+      hasHead: true,
+      staged: 0,
+      unstaged: 0,
+      untracked: 0,
+      conflicted: 0,
+    },
+  });
+  provider.gitDiscovery = { capabilities, readWorkspaceGit };
+  let sidebarTarget: { workspaceId: string; cwdRelative: string } | undefined;
+  let openGit:
+    | ((target: { workspaceId: string; cwdRelative: string }) => void)
+    | undefined;
+  function Harness() {
+    const git = useManagedGitDialog({ provider, interactive: true });
+    sidebarTarget = git.gitWorkspace;
+    openGit = git.openGit ? (target) => git.openGit?.(target, null) : undefined;
+    return (
+      <>
+        <WorkspaceBindingCreator
+          provider={provider}
+          clientId="client"
+          onCreated={vi.fn()}
+          onGitSelection={git.onGitSelection}
+        />
+        {git.gitDialog}
+      </>
+    );
+  }
+  await act(async () =>
+    root.render(
+      <I18nProvider language="en">
+        <Harness />
+      </I18nProvider>,
+    ),
+  );
+  await act(flush);
+  expect(capabilities).not.toHaveBeenCalled();
+  expect(sidebarTarget).toBeUndefined();
+  await act(async () =>
+    record.resolve({
+      agentId: 'agent',
+      workspaceId: 'ws-a',
+      cwdRelative: 'services/api',
+      input: [{ type: 'text', text: 'hi' }],
+      clientId: 'client',
+      idempotencyKey: 'idem-idb-1',
+    }),
+  );
+  await act(flush);
+  expect(capabilities.mock.calls.length).toBeGreaterThan(0);
+  expect(
+    capabilities.mock.calls.every(
+      ([scope]) =>
+        scope.workspaceId === 'ws-a' && scope.cwdRelative === 'services/api',
+    ),
+  ).toBe(true);
+  await act(async () =>
+    openGit?.({ workspaceId: 'ws-a', cwdRelative: 'services/api' }),
+  );
+  await act(flush);
+  expect(readWorkspaceGit).toHaveBeenCalledWith(
+    {
+      workspaceId: 'ws-a',
+      cwdRelative: 'services/api',
+      operation: 'status',
+    },
+    expect.any(AbortSignal),
+  );
+  expect(
+    readWorkspaceGit.mock.calls.every(
+      ([request]) => request.cwdRelative === 'services/api',
+    ),
+  ).toBe(true);
+});
+
+it('keeps Git closed on failed pending restore until the user discards the record', async () => {
+  const pendingKey = 'qwen-managed-workspace-create:git-creator';
+  sessionStorage.setItem(
+    pendingKey,
+    JSON.stringify({ storage: 'indexeddb', pendingId: 'p-idb-err' }),
+  );
+  pendingReadControl.override = () =>
+    Promise.reject(new Error('indexeddb unavailable'));
+  onTestFinished(() => {
+    pendingReadControl.override = undefined;
+    sessionStorage.removeItem(pendingKey);
+  });
+  const { root, container, provider } = setup();
+  const capabilities = vi.fn().mockResolvedValue({ gitInspect: false });
+  provider.gitDiscovery = {
+    capabilities,
+    readWorkspaceGit: vi.fn().mockResolvedValue({
+      operation: 'status',
+      data: {
+        v: 2,
+        branch: 'main',
+        detached: false,
+        hasHead: true,
+        staged: 0,
+        unstaged: 0,
+        untracked: 0,
+        conflicted: 0,
+      },
+    }),
+  };
+  let sidebarTarget: { workspaceId: string; cwdRelative: string } | undefined;
+  function Harness() {
+    const git = useManagedGitDialog({ provider, interactive: true });
+    sidebarTarget = git.gitWorkspace;
+    return (
+      <>
+        <WorkspaceBindingCreator
+          provider={provider}
+          clientId="client"
+          onCreated={vi.fn()}
+          onGitSelection={git.onGitSelection}
+        />
+        {git.gitDialog}
+      </>
+    );
+  }
+  await act(async () =>
+    root.render(
+      <I18nProvider language="en">
+        <Harness />
+      </I18nProvider>,
+    ),
+  );
+  await act(flush);
+  expect(container.querySelector('[role=alert]')).not.toBeNull();
+  expect(capabilities).not.toHaveBeenCalled();
+  expect(sidebarTarget).toBeUndefined();
+  const discard = [...container.querySelectorAll('button')].find((b) =>
+    /discard/i.test(b.textContent || ''),
+  )!;
+  await act(async () => discard.click());
+  await act(flush);
+  expect(sidebarTarget).toEqual({ workspaceId: 'ws-a', cwdRelative: '.' });
+});

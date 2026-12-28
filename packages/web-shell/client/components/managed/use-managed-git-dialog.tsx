@@ -5,6 +5,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { sameRelativeCwd } from './managed-git-session';
 import { isNonRetryableClientError } from './managed-request-error';
 import { ManagedGitCredentialsDialog } from './ManagedGitCredentialsDialog';
 import { ManagedWorkspaceGitDialog } from './ManagedWorkspaceGitDialog';
@@ -330,7 +331,7 @@ export function useManagedGitDialog({
       ? tree.gitInspect !== false &&
         access?.scope.sessionId === tree.sessionId &&
         access.scope.workspaceId === tree.workspaceId &&
-        access.scope.cwdRelative === normalizedGitCwd(tree.cwdRelative) &&
+        sameRelativeCwd(access.scope.cwdRelative, tree.cwdRelative) &&
         access.scope.worktreeId === tree.id &&
         access.scope.worktreeRevision === tree.revision
       : tree.gitInspect === true) &&
@@ -340,8 +341,7 @@ export function useManagedGitDialog({
     workspace &&
     (!workspace.state || workspace.state === 'ready') &&
     tree.workspaceId === workspace.workspaceId &&
-    normalizedGitCwd(tree.cwdRelative) ===
-      normalizedGitCwd(workspace.cwdRelative)
+    sameRelativeCwd(tree.cwdRelative, workspace.cwdRelative)
       ? tree
       : undefined;
   const dialog =
