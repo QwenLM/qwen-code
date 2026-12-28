@@ -14,6 +14,7 @@ import {
 } from './use-ci-guard-inbox-alerts';
 import {
   makeCiGuardConfig,
+  makeCiGuardPr,
   makeCiGuardStatus,
 } from './test-utils/ciGuardFixtures';
 const BASE_CONFIG = makeCiGuardConfig({ enabled: true });
@@ -36,22 +37,37 @@ describe('mapCiGuardStatusToAlert', () => {
       health: 'failing' as const,
     };
     const runUrl = 'https://github.com/acme/app/actions/runs/10';
+    const probeFailure: NonNullable<DaemonAutofixCiStatus['lastProbe']> = {
+      action: 'fix',
+      actionable: true,
+      branch: 'main',
+      tipSha: 'probe-tip-sha',
+      lastGreenSha: 'def456',
+      checkedAt: '2026-12-19T06:00:00Z',
+      reason: 'Unit tests failed',
+      failure: {
+        runId: 10,
+        runAttempt: 1,
+        runUrl,
+        workflowName: 'CI',
+        headSha: 'probe-tip-sha',
+        signatureKey: 'ci::unit::test:foo',
+        sig12: 'deadbeef1234',
+        allInfra: false,
+        failedJobs: [],
+      },
+    };
     expect(
       mapCiGuardStatusToAlert(
         '/repo/app',
-        makeStatus({
-          ...base,
-          lastProbe: {
-            reason: 'Unit tests failed',
-            failure: { sig12: 'deadbeef1234', runUrl },
-          } as never,
-        }),
+        makeStatus({ ...base, lastProbe: probeFailure }),
       ),
     ).toMatchObject({
       workspaceCwd: '/repo/app',
       repoLabel: 'acme/app',
       branch: 'main',
       sig12: 'deadbeef1234',
+      tipSha: 'probe-tip-sha',
       severity: 'p0',
       runUrl,
     });
@@ -61,10 +77,18 @@ describe('mapCiGuardStatusToAlert', () => {
         '/repo/app',
         makeStatus({
           ...base,
-          openFixPrs: [{ number: 77, url: prUrl } as never],
+          lastProbe: null,
+          openFixPrs: [
+            makeCiGuardPr({ number: 77, url: prUrl, baseSha: 'pr-base-sha' }),
+          ],
         }),
       ),
-    ).toMatchObject({ severity: 'p1', prNumber: 77, prUrl });
+    ).toMatchObject({
+      severity: 'p1',
+      prNumber: 77,
+      prUrl,
+      tipSha: 'pr-base-sha',
+    });
   });
 });
 
@@ -118,23 +142,30 @@ describe('useCiGuardInboxAlerts', () => {
     expect(result.current.loadedCwds).toEqual(['/repo/alpha']);
     await tick(CI_GUARD_ALERT_REFRESH_MS);
     expect(restFetch).toHaveBeenCalledTimes(4);
+    restFetch.mockRejectedValueOnce(new Error('down'));
+    await tick(CI_GUARD_ALERT_REFRESH_MS);
+    expect(restFetch).toHaveBeenCalledTimes(6);
+    expect([
+      result.current.alerts.map((a) => a.workspaceCwd),
+      result.current.loadedCwds,
+    ]).toEqual([['/repo/alpha'], ['/repo/alpha']]);
     visibility = 'hidden';
     await tick(CI_GUARD_ALERT_REFRESH_MS);
-    expect(restFetch).toHaveBeenCalledTimes(4);
+    expect(restFetch).toHaveBeenCalledTimes(6);
     visibility = 'visible';
     await tick(0, () => document.dispatchEvent(new Event('visibilitychange')));
     await tick(0, () => window.dispatchEvent(new Event('focus')));
-    expect(restFetch).toHaveBeenCalledTimes(8);
+    expect(restFetch).toHaveBeenCalledTimes(10);
     let signal: AbortSignal | undefined;
-    restFetch.mockImplementationOnce(((_url: string, init?: RequestInit) => {
+    restFetch.mockImplementationOnce((_url: string, init?: RequestInit) => {
       signal = init?.signal ?? undefined;
       return new Promise<Response>(() => {});
-    }) as never);
+    });
     await tick(0, () => window.dispatchEvent(new Event('focus')));
     unmount();
     expect(signal?.aborted).toBe(true);
     await tick(CI_GUARD_ALERT_REFRESH_MS);
-    expect(restFetch).toHaveBeenCalledTimes(10);
+    expect(restFetch).toHaveBeenCalledTimes(12);
     vi.useRealTimers();
   });
 });

@@ -184,6 +184,63 @@ function containsWildcard(node: AstNode): boolean {
   }
 }
 
+function normalizeAst(node: AstNode): AstNode {
+  switch (node.kind) {
+    case 'seq': {
+      const items = node.items
+        .map(normalizeAst)
+        .filter((item) => item.kind !== 'empty');
+      if (items.length === 0) return { kind: 'empty' };
+      return items.length === 1 ? items[0]! : { kind: 'seq', items };
+    }
+    case 'alt': {
+      const branches = node.branches.map(normalizeAst);
+      const nonEmpty = branches.filter((b) => b.kind !== 'empty');
+      if (nonEmpty.length === 0) return { kind: 'empty' };
+      const hasEmpty = nonEmpty.length < branches.length;
+      if (nonEmpty.length === 1) {
+        return hasEmpty
+          ? { kind: 'repeat', body: nonEmpty[0]!, min: 0, max: 1 }
+          : nonEmpty[0]!;
+      }
+      return hasEmpty
+        ? {
+            kind: 'repeat',
+            body: { kind: 'alt', branches: nonEmpty },
+            min: 0,
+            max: 1,
+          }
+        : { kind: 'alt', branches: nonEmpty };
+    }
+    case 'repeat': {
+      let body = node.body;
+      let min = node.min;
+      if (body.kind === 'alt') {
+        const branches = body.branches.map(normalizeAst);
+        const nonEmpty = branches.filter((b) => b.kind !== 'empty');
+        if (nonEmpty.length === 0) return { kind: 'empty' };
+        if (nonEmpty.length < branches.length) {
+          body =
+            nonEmpty.length === 1
+              ? nonEmpty[0]!
+              : { kind: 'alt', branches: nonEmpty };
+          // `(?:x|)+` is equivalent to `(?:x)*`: an empty iteration can
+          // satisfy the minimum, so the repeated form is zero-or-more.
+          min = 0;
+        } else {
+          body = normalizeAst(body);
+        }
+      } else {
+        body = normalizeAst(body);
+      }
+      if (body.kind === 'empty') return { kind: 'empty' };
+      return { ...node, body, min };
+    }
+    default:
+      return node;
+  }
+}
+
 function hasUnsafeAst(ast: AstNode): boolean {
   let quantifiers = 0;
   let wildcardRepeats = 0;
@@ -335,22 +392,11 @@ function compileLinearNfa(pattern: string): LinearNfa | null {
       }
       return negated ? !matched : matched;
     };
-    const probes = [
-      '\n',
-      '\r',
-      ' ',
-      'a',
-      'A',
-      '0',
-      '_',
-      '!',
-      '\u0000',
-      '\u00a0',
-      '\u2028',
-      '\u{1f600}',
-    ];
-    const wildcard = probes.every((c) => test(c));
-    return { kind: 'pred', test, wildcard };
+    const hasComplementPair =
+      (seenShorthands.has('\\s') && seenShorthands.has('\\S')) ||
+      (seenShorthands.has('\\d') && seenShorthands.has('\\D')) ||
+      (seenShorthands.has('\\w') && seenShorthands.has('\\W'));
+    return { kind: 'pred', test, wildcard: negated || hasComplementPair };
   };
 
   const parseAtom = (): AstNode | null => {
@@ -399,7 +445,11 @@ function compileLinearNfa(pattern: string): LinearNfa | null {
       const res = escapeCharPred(pattern, i + 1, false);
       if (!res) return null;
       i = res.nextPos;
-      return { kind: 'pred', test: res.test };
+      return {
+        kind: 'pred',
+        test: res.test,
+        wildcard: next === 'S' || next === 'D' || next === 'W',
+      };
     }
     if (ch === '*' || ch === '+' || ch === '?') return null;
     i++;
@@ -477,7 +527,8 @@ function compileLinearNfa(pattern: string): LinearNfa | null {
 
   const ast = parseAlt();
   if (!ast || i !== pattern.length) return null;
-  if (hasUnsafeAst(ast)) return null;
+  const normalizedAst = normalizeAst(ast);
+  if (hasUnsafeAst(normalizedAst)) return null;
 
   // Build Thompson NFA from AST with strict state cap so runtime is O(states * len).
   const states: NfaState[] = [];
@@ -544,7 +595,7 @@ function compileLinearNfa(pattern: string): LinearNfa | null {
   };
 
   const match = addState({ kind: 'match' });
-  const start = emit(ast, match);
+  const start = emit(normalizedAst, match);
   if (start < 0) return null;
   return { states, start, match };
 }

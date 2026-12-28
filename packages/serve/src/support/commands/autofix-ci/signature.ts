@@ -490,11 +490,18 @@ export function matchGlobPath(filePath: string, pattern: string): boolean {
 
 const UNDER_TEST_DIR_RE = /(?:^|\/)(?:__tests__|tests?|specs?)\//i;
 const JS_TS_EXT_RE = /\.[cm]?[jt]sx?$/i;
-const JS_TS_TEST_FILE_RE =
+const JS_TS_STRONG_TEST_FILE_RE =
   /(?:^|\/)(?:test\.[cm]?[jt]sx?|[^/]+\.(?:test|spec)\.[cm]?[jt]sx?)$/i;
+const JS_TS_TEST_FILE_RE =
+  /(?:^|\/)(?:test\.[cm]?[jt]sx?|test-[^/]+\.[cm]?[jt]sx?|[^/]+[-_]test\.[cm]?[jt]sx?|[^/]+\.(?:test|spec)\.[cm]?[jt]sx?)$/i;
 const isJsTsTestFile = (file: string): boolean =>
   JS_TS_EXT_RE.test(file) &&
   (JS_TS_TEST_FILE_RE.test(file) || UNDER_TEST_DIR_RE.test(file));
+const isStrongJsTsTestFile = (file: string): boolean =>
+  JS_TS_EXT_RE.test(file) &&
+  (JS_TS_STRONG_TEST_FILE_RE.test(file) || UNDER_TEST_DIR_RE.test(file));
+const TEST_ROOT_CALL_RE =
+  /(?:^|[^.\w$])(?:it|test|describe|suite)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/;
 
 const BRACKET_SKIP_KEYS = new Set(['skip', 'todo', 'skipIf', 'runIf']);
 const REGEX_START_PREV_RE =
@@ -811,7 +818,15 @@ const JS_SKIP_ALIAS_RE =
   /(?:^|[;\s{(=!:,&?>)[\]}])(?:(?:const|let|var)\s*\{\s*(?:[^{}]*,\s*)?(?:skip|todo|fixme)\b[^{}]*\}\s*(?::\s*[A-Za-z_$][\w$]*)?\s*=\s*\(?\s*(?:it|test|describe|suite|t|ctx|context|this)\b|(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|suite|t|ctx|context|this)(?:\s+(?:as|satisfies)\s+(?:\([^()\n]*\)|[^;()\n])+)?\s*\)*\s*!*\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\]))(?!\s*\(\s*[+-]?(?:\d|\.\d))/;
 
 const JS_SKIP_ASSIGN_RE =
-  /(?:^|[;\s{])(?:(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf|fixme)\b|(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf|fixme)['"`]?)\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!\{[^;{}]*\})(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|void\s+0\b|NaN\b|!\s*1|[+-]?(?:0(?:[xX]0[0_]*|[bB]0[0_]*|[oO]0[0_]*|[0_]*[0_])?(?:\.0[0_]*)?(?:[eE][+-]?0[0_]*)?n?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^&|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
+  /(?:^|[;\s{])(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf|fixme)['"`]?\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!\{[^;{}]*\})(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|void\s+0\b|NaN\b|!\s*1|[+-]?(?:0(?:[xX]0[0_]*|[bB]0[0_]*|[oO]0[0_]*|[0_]*[0_])?(?:\.0[0_]*)?(?:[eE][+-]?0[0_]*)?n?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^&|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
+
+const JS_SKIP_BARE_ASSIGN_RE =
+  /(?:^|[;\s{])(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf|fixme)\b\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!\{[^;{}]*\})(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|void\s+0\b|NaN\b|!\s*1|[+-]?(?:0(?:[xX]0[0_]*|[bB]0[0_]*|[oO]0[0_]*|[0_]*[0_])?(?:\.0[0_]*)?(?:[eE][+-]?0[0_]*)?n?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^&|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
+
+const JS_SKIP_BARE_NUMERIC_ASSIGN_RE =
+  /(?:^|[;\s{])(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf|fixme)\b\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*[+-]?(?:\d|\.\d)/;
+const isBareNumericSkipAssignment = (line: string): boolean =>
+  JS_SKIP_BARE_NUMERIC_ASSIGN_RE.test(line);
 
 const PENDING_TEST_ROOT_RE =
   /(?:^|[;\s{(=!:,&?>)[\]}])(?:it|test|describe|suite)(?:\s*\??\.\s*(?:concurrent|sequential|describe))*\s*\??\.?\s*$/;
@@ -3012,6 +3027,11 @@ const ADDED_SKIP_PATTERNS: ReadonlyArray<{
     matchesFile: isJsTsTestFile,
   },
   {
+    label: 'js_ts_test_skip',
+    re: JS_SKIP_BARE_ASSIGN_RE,
+    matchesFile: isJsTsTestFile,
+  },
+  {
     label: 'pytest_skip',
     re: /(?:^|[;\s:])(?:@pytest\.mark\.skip(?:if)?\b|@unittest\.skip(?:If|Unless)?\b|pytest\.skip\s*\()/,
     matchesFile: (file) =>
@@ -3107,6 +3127,8 @@ function detectJsTestSkipsInSource(
   let pendingAliasReceiver: string | null = null;
   let pendingAliasDot = false;
   const lines = prepareSourceLines(source, testRootAliases);
+  const sourceHasTestRootContext =
+    testRootAliases.size > 0 || TEST_ROOT_CALL_RE.test(source);
   for (
     let idx = 0;
     idx < lines.length &&
@@ -3769,6 +3791,15 @@ function detectJsTestSkipsInSource(
             continue;
           }
         }
+        if (
+          re === JS_SKIP_BARE_ASSIGN_RE &&
+          isBareNumericSkipAssignment(sanitized) &&
+          !isStrongJsTsTestFile(file) &&
+          !sourceHasTestRootContext &&
+          !TEST_ROOT_CALL_RE.test(sanitized)
+        ) {
+          continue;
+        }
         if (addedSkipPatternMatches(re, sanitized)) hits.add(label);
       }
     }
@@ -3788,6 +3819,7 @@ export function detectAddedTestSkips(
   // `undefined` means a headerless diff (callers may pass a hunk alone);
   // once a `+++` file header is seen, non-test files are skipped per language.
   let currentFile: string | null | undefined = undefined;
+  let fileHasTestRootContext = false;
   let inHunk = false;
   let expectPlusHeader = false;
   let lineNumber = 1;
@@ -3917,6 +3949,7 @@ export function detectAddedTestSkips(
     const line = lines[idx]!;
     if (line.startsWith('diff --git ')) {
       flushSourceFile();
+      fileHasTestRootContext = false;
       inHunk = false;
       expectPlusHeader = false;
       resetLineState();
@@ -3945,6 +3978,7 @@ export function detectAddedTestSkips(
         raw = raw.slice(1, -1);
       }
       flushSourceFile();
+      fileHasTestRootContext = false;
       currentFile =
         raw === '/dev/null' ? null : raw.replace(/^b\//, '') || null;
       if (options.readSource && currentFile && isJsTsTestFile(currentFile)) {
@@ -4007,6 +4041,9 @@ export function detectAddedTestSkips(
         testRootAliases,
         jsBraceDepth,
       );
+      if (TEST_ROOT_CALL_RE.test(sanitized)) {
+        fileHasTestRootContext = true;
+      }
     }
     inJsTemplate = isJsTs && sanitizedState.inTemplate;
     jsTemplateBraceDepths = isJsTs ? sanitizedState.templateBraceDepths : [];
@@ -4645,6 +4682,17 @@ export function detectAddedTestSkips(
             if (re.test(sanitized)) pendingParenShorthandHit = true;
             continue;
           }
+        }
+        if (
+          re === JS_SKIP_BARE_ASSIGN_RE &&
+          isBareNumericSkipAssignment(sanitized) &&
+          currentFile !== undefined &&
+          !isStrongJsTsTestFile(currentFile) &&
+          !fileHasTestRootContext &&
+          !TEST_ROOT_CALL_RE.test(sanitized) &&
+          testRootAliases.size === 0
+        ) {
+          continue;
         }
         if (addedSkipPatternMatches(re, sanitized)) {
           hits.add(label);

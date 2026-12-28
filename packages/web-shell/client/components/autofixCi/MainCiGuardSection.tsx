@@ -326,7 +326,8 @@ export function MainCiGuardSection({
   const [expanded, setExpanded] = useState(false);
   const [intervalResetNonce, setIntervalResetNonce] = useState(0);
   const [reloadNonce, setReloadNonce] = useState(0);
-  const requestEpochRef = useRef(0);
+  const reloadEpochRef = useRef(0);
+  const contentVersionRef = useRef(0);
   const probeEpochRef = useRef(0);
   const saveEpochRef = useRef(0);
   const savingRef = useRef(false);
@@ -337,7 +338,7 @@ export function MainCiGuardSection({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      requestEpochRef.current += 1;
+      reloadEpochRef.current += 1;
       probeEpochRef.current += 1;
       saveEpochRef.current += 1;
     };
@@ -347,10 +348,11 @@ export function MainCiGuardSection({
     enabledCapability && typeof actions.getAutofixCiStatus === 'function';
 
   useEffect(() => {
-    requestEpochRef.current += 1;
+    reloadEpochRef.current += 1;
     probeEpochRef.current += 1;
     saveEpochRef.current += 1;
-    const epoch = requestEpochRef.current;
+    const reloadEpoch = reloadEpochRef.current;
+    const contentVersion = contentVersionRef.current;
     setProbing(false);
     setSaving(false);
     savingRef.current = false;
@@ -360,19 +362,25 @@ export function MainCiGuardSection({
     setStatus(null);
     setLoadError(false);
     setLoading(true);
+    const isCurrent = () =>
+      !cancelled &&
+      reloadEpoch === reloadEpochRef.current &&
+      contentVersion === contentVersionRef.current;
     void actions
       .getAutofixCiStatus(workspaceId)
       .then((next) => {
-        if (!cancelled && epoch === requestEpochRef.current) setStatus(next);
+        if (isCurrent()) setStatus(next);
       })
       .catch((err) => {
-        if (!cancelled && epoch === requestEpochRef.current) {
+        if (isCurrent()) {
           setLoadError(true);
           onError?.(err, copy.loadFailed);
         }
       })
       .finally(() => {
-        if (!cancelled && epoch === requestEpochRef.current) setLoading(false);
+        if (!cancelled && reloadEpoch === reloadEpochRef.current) {
+          setLoading(false);
+        }
       });
     return () => {
       cancelled = true;
@@ -384,10 +392,10 @@ export function MainCiGuardSection({
   const handlePatch = async (patch: DaemonAutofixCiConfigPatch) => {
     if (!actions.updateAutofixCiConfig) return;
     patchQueueRef.current.push(patch);
+    contentVersionRef.current += 1;
     if (savingRef.current) return;
-    requestEpochRef.current += 1;
+    const reloadEpoch = reloadEpochRef.current;
     saveEpochRef.current += 1;
-    const epoch = requestEpochRef.current;
     const saveEpoch = saveEpochRef.current;
     savingRef.current = true;
     setSaving(true);
@@ -395,8 +403,10 @@ export function MainCiGuardSection({
     try {
       while (patchQueueRef.current.length > 0) {
         inFlight = patchQueueRef.current.shift()!;
+        contentVersionRef.current += 1;
         const next = await actions.updateAutofixCiConfig(inFlight, workspaceId);
-        if (mountedRef.current && epoch === requestEpochRef.current) {
+        contentVersionRef.current += 1;
+        if (mountedRef.current && reloadEpoch === reloadEpochRef.current) {
           setStatus(next);
           if (
             inFlight.pollIntervalMinutes !== undefined &&
@@ -408,39 +418,41 @@ export function MainCiGuardSection({
       }
     } catch (err) {
       patchQueueRef.current = [];
-      if (mountedRef.current && epoch === requestEpochRef.current) {
+      contentVersionRef.current += 1;
+      if (mountedRef.current && reloadEpoch === reloadEpochRef.current) {
         if (inFlight?.pollIntervalMinutes !== undefined) {
           setIntervalResetNonce((n) => n + 1);
         }
         onError?.(err, copy.saveFailed);
       }
     } finally {
-      savingRef.current = false;
-      if (mountedRef.current && saveEpoch === saveEpochRef.current) {
-        setSaving(false);
+      if (saveEpoch === saveEpochRef.current) {
+        savingRef.current = false;
+        if (mountedRef.current) setSaving(false);
       }
     }
   };
 
   const handleProbe = async () => {
     if (!actions.probeAutofixCi || probing || !status?.config.enabled) return;
-    requestEpochRef.current += 1;
+    contentVersionRef.current += 1;
+    const reloadEpoch = reloadEpochRef.current;
+    const contentVersion = contentVersionRef.current;
     probeEpochRef.current += 1;
-    const epoch = requestEpochRef.current;
     const probeEpoch = probeEpochRef.current;
     setProbing(true);
+    const isCurrent = () =>
+      mountedRef.current &&
+      reloadEpoch === reloadEpochRef.current &&
+      contentVersion === contentVersionRef.current;
     try {
       const res = await actions.probeAutofixCi(
         { applyRerun: false },
         workspaceId,
       );
-      if (mountedRef.current && epoch === requestEpochRef.current) {
-        setStatus(res.status);
-      }
+      if (isCurrent()) setStatus(res.status);
     } catch (err) {
-      if (mountedRef.current && epoch === requestEpochRef.current) {
-        onError?.(err, copy.probeFailed);
-      }
+      if (isCurrent()) onError?.(err, copy.probeFailed);
     } finally {
       if (mountedRef.current && probeEpoch === probeEpochRef.current) {
         setProbing(false);

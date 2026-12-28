@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DaemonAutofixCiStatus } from '@qwen-code/sdk/daemon';
 import {
   cleanup,
   fireEvent,
@@ -13,7 +14,11 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { MainCiGuardSection } from './MainCiGuardSection';
-import { makeCiGuardPr, makeCiGuardStatus } from './test-utils/ciGuardFixtures';
+import {
+  makeCiGuardConfig,
+  makeCiGuardPr,
+  makeCiGuardStatus,
+} from './test-utils/ciGuardFixtures';
 afterEach(cleanup);
 describe('MainCiGuardSection', () => {
   const expectHealth = async (text: string) =>
@@ -111,5 +116,64 @@ describe('MainCiGuardSection', () => {
     fireEvent.click(screen.getByTestId('main-ci-guard-probe'));
     await expectHealth('Healthy');
     expect(probeAutofixCi).toHaveBeenCalledWith({ applyRerun: false }, 'ws-1');
+  });
+  it('applies the latest queued save when a probe overlaps in-flight patches', async () => {
+    const config = makeCiGuardConfig({ enabled: true });
+    const initial = makeCiGuardStatus({ config, health: 'healthy' });
+    const a = Promise.withResolvers<DaemonAutofixCiStatus>();
+    const b = Promise.withResolvers<DaemonAutofixCiStatus>();
+    const p = Promise.withResolvers<{
+      v: 1;
+      probe: NonNullable<DaemonAutofixCiStatus['lastProbe']>;
+      status: DaemonAutofixCiStatus;
+    }>();
+    const update = vi
+      .fn()
+      .mockReturnValueOnce(a.promise)
+      .mockReturnValueOnce(b.promise);
+    render(
+      <MainCiGuardSection
+        enabledCapability
+        locale="en"
+        actions={{
+          getAutofixCiStatus: vi.fn().mockResolvedValue(initial),
+          updateAutofixCiConfig: update,
+          probeAutofixCi: vi.fn().mockReturnValueOnce(p.promise),
+        }}
+      />,
+    );
+    await expectHealth('Healthy');
+    fireEvent.click(screen.getByTestId('main-ci-guard-expand'));
+    fireEvent.click(screen.getByTestId('main-ci-guard-toggle'));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByTestId('main-ci-guard-probe'));
+    fireEvent.change(screen.getByLabelText('Mode'), {
+      target: { value: 'draft_pr_and_watch' },
+    });
+    a.resolve(makeCiGuardStatus({ config: { ...config, enabled: false } }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    b.resolve(
+      makeCiGuardStatus({
+        config: { ...config, enabled: false, mode: 'draft_pr_and_watch' },
+      }),
+    );
+    p.resolve({
+      v: 1,
+      probe: {
+        action: 'healthy',
+        actionable: false,
+        branch: 'main',
+        tipSha: 'abc',
+        lastGreenSha: 'abc',
+        checkedAt: '2026-12-19T06:05:00Z',
+        reason: 'ok',
+      },
+      status: initial,
+    });
+    await waitFor(() =>
+      expect((screen.getByLabelText('Mode') as HTMLSelectElement).value).toBe(
+        'draft_pr_and_watch',
+      ),
+    );
   });
 });

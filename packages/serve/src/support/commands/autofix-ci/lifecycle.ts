@@ -47,6 +47,7 @@ import {
   parseGitHubRemoteUrl,
   readCiState,
   readCiStateForRepo,
+  readCiStateForRepoOrRefuse,
   resolveGitHubRepo,
   resolveWorkspaceRoot,
   withCiGuardLock,
@@ -80,6 +81,31 @@ import {
   type RecordedAttempt,
 } from './types.js';
 
+/**
+ * Every daemon-invoked git call in this module passes `-c core.fsmonitor=false`
+ * and `-c core.hooksPath=/dev/null`: fix agents run in a linked worktree that
+ * shares the user's repo config, so a planted fsmonitor or hooksPath must not
+ * execute when publish/cleanup inspects the agent worktree.
+ */
+const HARDENED_GIT_CONFIG_ARGS = [
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'core.hooksPath=/dev/null',
+] as const;
+
+function safeGit(...args: string[]): string {
+  return git(...HARDENED_GIT_CONFIG_ARGS, ...args);
+}
+
+function safeGitOpt(...args: string[]): string | null {
+  return gitOpt(...HARDENED_GIT_CONFIG_ARGS, ...args);
+}
+
+function safeGitRaw(...args: string[]): Buffer {
+  return gitRaw(...HARDENED_GIT_CONFIG_ARGS, ...args);
+}
+
 function collectSuspectCommits(
   root: string,
   baseSha: string,
@@ -91,7 +117,7 @@ function collectSuspectCommits(
       ? lastGreenSha
       : null;
   const range = safeLastGreen ? `${safeLastGreen}..${baseSha}` : baseSha;
-  const out = gitOpt(
+  const out = safeGitOpt(
     '-C',
     root,
     'log',
@@ -101,7 +127,7 @@ function collectSuspectCommits(
     '--',
   );
   if (!out) {
-    const single = gitOpt(
+    const single = safeGitOpt(
       '-C',
       root,
       'log',
@@ -221,7 +247,7 @@ function parseNumstatZ(output: string): {
 
 function pruneRegisteredWorktrees(root: string): void {
   try {
-    git('-C', root, 'worktree', 'prune');
+    safeGit('-C', root, 'worktree', 'prune');
   } catch {
     // Best-effort prune.
   }
@@ -234,7 +260,7 @@ function removeWorktreeSafely(root: string, worktreePath: string): void {
     return;
   }
   try {
-    git('-C', root, 'worktree', 'remove', '--force', safePath);
+    safeGit('-C', root, 'worktree', 'remove', '--force', safePath);
   } catch {
     rmSync(safePath, { recursive: true, force: true });
   }
@@ -245,7 +271,7 @@ function worktreeRefusalReason(
   safePath: string,
   recordedBase: string | undefined,
 ): string | null {
-  const head = gitOpt('-C', safePath, 'rev-parse', 'HEAD');
+  const head = safeGitOpt('-C', safePath, 'rev-parse', 'HEAD');
   if (head === null) {
     return `Existing worktree at ${safePath} could not be read; refusing to remove it.`;
   }
@@ -254,7 +280,7 @@ function worktreeRefusalReason(
       ? null
       : `Existing worktree at ${safePath} has commits that are not its prepared base; refusing to remove it and discard unfinished work.`;
   }
-  const unkept = gitOpt(
+  const unkept = safeGitOpt(
     '-C',
     safePath,
     'rev-list',
@@ -314,7 +340,7 @@ export async function runPrepare(options: {
   const paths = autofixCiPaths(root, branch);
 
   return withCiGuardLock(paths, async () => {
-    const state: AutofixCiState = readCiStateForRepo(
+    const state: AutofixCiState = readCiStateForRepoOrRefuse(
       paths.statePath,
       repoInfo,
       branch,
@@ -390,7 +416,9 @@ export async function runPrepare(options: {
       );
     }
     // Ensure baseSha exists locally; fetch branch from remote if missing.
-    if (gitOpt('-C', root, 'cat-file', '-e', `${baseSha}^{commit}`) === null) {
+    if (
+      safeGitOpt('-C', root, 'cat-file', '-e', `${baseSha}^{commit}`) === null
+    ) {
       try {
         networkGit([
           '-C',
@@ -407,7 +435,7 @@ export async function runPrepare(options: {
       }
     }
     const resolvedBase =
-      gitOpt('-C', root, 'rev-parse', '--verify', `${baseSha}^{commit}`) !==
+      safeGitOpt('-C', root, 'rev-parse', '--verify', `${baseSha}^{commit}`) !==
       null
         ? baseSha
         : null;
@@ -432,7 +460,7 @@ export async function runPrepare(options: {
         if (submoduleProblem) {
           throw new AutofixCiRefusal('worktree_untrusted', submoduleProblem);
         }
-        const dirty = gitOpt(
+        const dirty = safeGitOpt(
           '-C',
           safePrevious,
           'status',
@@ -472,7 +500,7 @@ export async function runPrepare(options: {
       if (destinationSubmodules) {
         throw new AutofixCiRefusal('worktree_untrusted', destinationSubmodules);
       }
-      const destinationStatus = gitOpt(
+      const destinationStatus = safeGitOpt(
         '-C',
         safeDestination,
         'status',
@@ -505,7 +533,15 @@ export async function runPrepare(options: {
       removeWorktreeSafely(root, safeDestination);
     }
     mkdirSync(paths.tmpDir, { recursive: true });
-    git('-C', root, 'worktree', 'add', '--detach', worktreePath, resolvedBase);
+    safeGit(
+      '-C',
+      root,
+      'worktree',
+      'add',
+      '--detach',
+      worktreePath,
+      resolvedBase,
+    );
 
     const gitfileProblem = untrustedGitfile(worktreePath, root);
     if (gitfileProblem) {
@@ -606,13 +642,19 @@ function inspectRemotePushDestinations(
           .filter(Boolean)
       : [];
   const resolvedPushUrls = splitLines(
-    gitOpt('-C', root, 'remote', 'get-url', '--push', '--all', remoteName),
+    safeGitOpt('-C', root, 'remote', 'get-url', '--push', '--all', remoteName),
   );
   const rawPushUrls = splitLines(
-    gitOpt('-C', root, 'config', '--get-all', `remote.${remoteName}.pushurl`),
+    safeGitOpt(
+      '-C',
+      root,
+      'config',
+      '--get-all',
+      `remote.${remoteName}.pushurl`,
+    ),
   );
   const rawFetchUrls = splitLines(
-    gitOpt('-C', root, 'config', '--get-all', `remote.${remoteName}.url`),
+    safeGitOpt('-C', root, 'config', '--get-all', `remote.${remoteName}.url`),
   );
   const rawEffective = rawPushUrls.length > 0 ? rawPushUrls : rawFetchUrls;
   const effectiveUrls =
@@ -865,7 +907,7 @@ function createVerificationTree(
   label: string,
 ): { gitDir: string; fingerprint: string } {
   try {
-    git(
+    safeGit(
       '-C',
       root,
       'clone',
@@ -876,7 +918,7 @@ function createVerificationTree(
       root,
       targetPath,
     );
-    git('-C', targetPath, 'checkout', '--detach', rev);
+    safeGit('-C', targetPath, 'checkout', '--detach', rev);
   } catch (err) {
     throw new AutofixCiRefusal(
       'verification_failed',
@@ -995,7 +1037,7 @@ function changedPathsBetween(
   fromRev: string,
   toRev: string,
 ): string[] | null {
-  const out = gitOpt(
+  const out = safeGitOpt(
     '-C',
     worktreePath,
     'diff',
@@ -1027,7 +1069,7 @@ export function computeRevertTreeInDisposableWorktree(
   );
   try {
     if (
-      gitOpt(
+      safeGitOpt(
         '-C',
         worktreePath,
         'worktree',
@@ -1040,7 +1082,7 @@ export function computeRevertTreeInDisposableWorktree(
       return null;
     }
     if (
-      gitOpt(
+      safeGitOpt(
         '-C',
         tempPath,
         '-c',
@@ -1052,11 +1094,11 @@ export function computeRevertTreeInDisposableWorktree(
     ) {
       return null;
     }
-    return gitOpt('-C', tempPath, 'write-tree');
+    return safeGitOpt('-C', tempPath, 'write-tree');
   } finally {
-    gitOpt('-C', worktreePath, 'worktree', 'remove', '--force', tempPath);
+    safeGitOpt('-C', worktreePath, 'worktree', 'remove', '--force', tempPath);
     rmSync(tempPath, { recursive: true, force: true });
-    gitOpt('-C', worktreePath, 'worktree', 'prune');
+    safeGitOpt('-C', worktreePath, 'worktree', 'prune');
   }
 }
 
@@ -1066,7 +1108,7 @@ function validateRevertCandidate(
   branchSlug: string,
 ): { ok: boolean; revertedSha?: string; reason?: string } {
   if (
-    gitOpt(
+    safeGitOpt(
       '-C',
       worktreePath,
       'merge-base',
@@ -1080,7 +1122,7 @@ function validateRevertCandidate(
       reason: `HEAD does not descend from prepared base ${baseSha.slice(0, 12)}`,
     };
   }
-  const rangeParents = gitOpt(
+  const rangeParents = safeGitOpt(
     '-C',
     worktreePath,
     'rev-list',
@@ -1109,7 +1151,7 @@ function validateRevertCandidate(
       reason: 'candidate commit must have exactly one parent (not a merge)',
     };
   }
-  const message = gitOpt(
+  const message = safeGitOpt(
     '-C',
     worktreePath,
     'log',
@@ -1130,8 +1172,13 @@ function validateRevertCandidate(
   }
   const revertedSha = match[1]!.toLowerCase();
   if (
-    gitOpt('-C', worktreePath, 'cat-file', '-e', `${revertedSha}^{commit}`) ===
-    null
+    safeGitOpt(
+      '-C',
+      worktreePath,
+      'cat-file',
+      '-e',
+      `${revertedSha}^{commit}`,
+    ) === null
   ) {
     return {
       ok: false,
@@ -1139,7 +1186,7 @@ function validateRevertCandidate(
     };
   }
   if (
-    gitOpt(
+    safeGitOpt(
       '-C',
       worktreePath,
       'merge-base',
@@ -1153,7 +1200,7 @@ function validateRevertCandidate(
       reason: `reverted commit ${revertedSha.slice(0, 12)} is not an ancestor of base ${baseSha.slice(0, 12)}`,
     };
   }
-  const revertedParentsRaw = gitOpt(
+  const revertedParentsRaw = safeGitOpt(
     '-C',
     worktreePath,
     'rev-list',
@@ -1197,7 +1244,7 @@ function validateRevertCandidate(
   // onto baseSha in isolation (3-way merge with merge-base=revertedSha,
   // ours=baseSha, theirs=revertedParent) so later unrelated edits survive
   // while any extra edits, mode drift, or conflict edits are rejected.
-  let expectedTreeRaw = gitOpt(
+  let expectedTreeRaw = safeGitOpt(
     '-C',
     worktreePath,
     'merge-tree',
@@ -1224,13 +1271,13 @@ function validateRevertCandidate(
       reason: `reverted commit ${revertedSha.slice(0, 12)} does not apply cleanly onto base ${baseSha.slice(0, 12)}`,
     };
   }
-  const baseTree = gitOpt(
+  const baseTree = safeGitOpt(
     '-C',
     worktreePath,
     'rev-parse',
     `${baseSha}^{tree}`,
   )?.toLowerCase();
-  const candidateTree = gitOpt(
+  const candidateTree = safeGitOpt(
     '-C',
     worktreePath,
     'rev-parse',
@@ -1384,7 +1431,7 @@ export async function runPublish(options: {
         'triage_only',
       );
     }
-    const state = readCiStateForRepo(paths.statePath, repoInfo, branch);
+    const state = readCiStateForRepoOrRefuse(paths.statePath, repoInfo, branch);
     const active = state?.activeWorktree;
     if (!state || !active) {
       throw new AutofixCiRefusal(
@@ -1416,7 +1463,7 @@ export async function runPublish(options: {
       throw new AutofixCiRefusal('worktree_untrusted', submoduleProblem);
     }
 
-    const statusOut = git(
+    const statusOut = safeGit(
       '-C',
       safeWorktreePath,
       'status',
@@ -1432,7 +1479,7 @@ export async function runPublish(options: {
     }
 
     if (
-      gitOpt(
+      safeGitOpt(
         '-C',
         safeWorktreePath,
         'merge-base',
@@ -1454,7 +1501,7 @@ export async function runPublish(options: {
       );
     }
 
-    const commitCountRaw = git(
+    const commitCountRaw = safeGit(
       '-C',
       safeWorktreePath,
       'rev-list',
@@ -1469,9 +1516,9 @@ export async function runPublish(options: {
         `Worktree HEAD has no commits ahead of base ${active.baseSha.slice(0, 12)}.`,
       );
     }
-    const candidateHead = git('-C', safeWorktreePath, 'rev-parse', 'HEAD');
+    const candidateHead = safeGit('-C', safeWorktreePath, 'rev-parse', 'HEAD');
 
-    const numstat = gitRaw(
+    const numstat = safeGitRaw(
       '-C',
       safeWorktreePath,
       '-c',
@@ -1493,7 +1540,7 @@ export async function runPublish(options: {
         `Worktree HEAD has no file changes ahead of base ${active.baseSha.slice(0, 12)}.`,
       );
     }
-    const patch = gitRaw(
+    const patch = safeGitRaw(
       '-C',
       safeWorktreePath,
       '-c',
@@ -1518,13 +1565,13 @@ export async function runPublish(options: {
       }
       try {
         const spec = `${candidateHead}:${rel}`;
-        const size = gitOpt('-C', safeWorktreePath, 'cat-file', '-s', spec);
+        const size = safeGitOpt('-C', safeWorktreePath, 'cat-file', '-s', spec);
         if (size === null) return null;
         const bytes = Number.parseInt(size, 10);
         if (!Number.isFinite(bytes) || bytes > 2 * 1024 * 1024) return null;
-        const type = gitOpt('-C', safeWorktreePath, 'cat-file', '-t', spec);
+        const type = safeGitOpt('-C', safeWorktreePath, 'cat-file', '-t', spec);
         if (type !== 'blob') return null;
-        return gitRaw(
+        return safeGitRaw(
           '-C',
           safeWorktreePath,
           'cat-file',
@@ -1540,7 +1587,7 @@ export async function runPublish(options: {
       if (!rel || rel.startsWith('/') || rel.split('/').includes('..')) {
         return false;
       }
-      const mode = gitOpt(
+      const mode = safeGitOpt(
         '-C',
         safeWorktreePath,
         'ls-tree',
@@ -1727,7 +1774,7 @@ export async function runPublish(options: {
       if (postSubmodules) {
         throw new AutofixCiRefusal('worktree_untrusted', postSubmodules);
       }
-      const headAfter = gitOpt(
+      const headAfter = safeGitOpt(
         '-C',
         safeWorktreePath,
         '-c',
@@ -1744,7 +1791,7 @@ export async function runPublish(options: {
           'triage_only',
         );
       }
-      const statusAfter = gitOpt(
+      const statusAfter = safeGitOpt(
         '-C',
         safeWorktreePath,
         '-c',
@@ -1797,7 +1844,7 @@ export async function runPublish(options: {
           'triage_only',
         );
       }
-      const headAfter = gitOpt(
+      const headAfter = safeGitOpt(
         '-C',
         worktreePath,
         '-c',
@@ -1814,7 +1861,7 @@ export async function runPublish(options: {
           'triage_only',
         );
       }
-      const statusAfter = gitOpt(
+      const statusAfter = safeGitOpt(
         '-C',
         worktreePath,
         '-c',
@@ -1853,7 +1900,7 @@ export async function runPublish(options: {
       throw err;
     };
     await assertPublishRace();
-    const headBeforeVerification = gitOpt(
+    const headBeforeVerification = safeGitOpt(
       '-C',
       safeWorktreePath,
       'rev-parse',
@@ -1895,7 +1942,7 @@ export async function runPublish(options: {
         active.baseSha,
         'base',
       );
-      const checkedOutBase = gitOpt(
+      const checkedOutBase = safeGitOpt(
         '-C',
         verificationWorktreePath,
         'rev-parse',
@@ -1942,7 +1989,7 @@ export async function runPublish(options: {
         candidateHead,
         'candidate',
       );
-      const checkedOutCandidate = gitOpt(
+      const checkedOutCandidate = safeGitOpt(
         '-C',
         candidateVerifyPath,
         'rev-parse',
@@ -2221,7 +2268,7 @@ export async function runReconcile(options: {
 
     const closedPrs: ReconcileResult['closedPrs'] = [];
     const skippedPrs: ReconcileResult['skippedPrs'] = [];
-    const state = readCiStateForRepo(paths.statePath, repoInfo, branch);
+    const state = readCiStateForRepoOrRefuse(paths.statePath, repoInfo, branch);
     const persistedOpenFixPrs = state?.openFixPrs ?? [];
     const persistedOpenNumbers = new Set(
       persistedOpenFixPrs.map((entry) => entry.number),
@@ -2712,7 +2759,7 @@ export async function runCleanup(options: {
 
   return withCiGuardLock(paths, () => {
     const state = repoInfo
-      ? readCiStateForRepo(paths.statePath, repoInfo, branch)
+      ? readCiStateForRepoOrRefuse(paths.statePath, repoInfo, branch)
       : readCiState(paths.statePath);
     let removedWorktree = false;
     const candidatePaths = new Set<string>();
@@ -2765,7 +2812,7 @@ export async function runCleanup(options: {
           'report',
         );
       }
-      const statusOut = gitOpt(
+      const statusOut = safeGitOpt(
         '-C',
         safePath,
         'status',
@@ -2792,7 +2839,7 @@ export async function runCleanup(options: {
         throw new AutofixCiRefusal('worktree_dirty', refusal, 'report');
       }
       try {
-        git('-C', root, 'worktree', 'remove', safePath);
+        safeGit('-C', root, 'worktree', 'remove', safePath);
       } catch (err) {
         throw new AutofixCiRefusal(
           'worktree_dirty',

@@ -32,5 +32,6 @@ export const makeCiGuardPr = (
   ({
     number: 42,
     url: 'https://github.com/acme/demo/pull/42',
+    baseSha: 'abc123',
     ...over,
   }) as NonNullable<DaemonAutofixCiStatus['openFixPrs']>[number];

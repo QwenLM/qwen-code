@@ -368,16 +368,12 @@ describe('autofix-ci daemon routes', () => {
         isWorkspaceTrusted: () => true,
       }),
     );
-    expect(
-      (await fetch(`${baseUrl}/autofix-ci/status?branch=--evil`)).status,
-    ).toBe(400);
     const configUrl = `${baseUrl}/autofix-ci/config`;
-    expect(
+    expect([
+      (await fetch(`${baseUrl}/autofix-ci/status?branch=--evil`)).status,
       await putStatus(configUrl, { infraFailurePatterns: ['(a+)+$'] }),
-    ).toBe(400);
-    expect(
       await putStatus(configUrl, { pushRemote: '--upload-pack=evil' }),
-    ).toBe(400);
+    ]).toEqual([400, 400, 400]);
     mkdirSync(join(primaryDir, '.qwen'), { recursive: true });
     const settingsPath = join(primaryDir, '.qwen', 'settings.json');
     writeFileSync(
@@ -413,9 +409,9 @@ describe('autofix-ci daemon routes', () => {
     expect(
       await (await fetch(`${subUrl}/autofix-ci/status`)).json(),
     ).toMatchObject({ available: false, reason: 'workspace-not-repo-root' });
-    expect(
+    expect([
       await putStatus(`${subUrl}/autofix-ci/config`, { enabled: true }),
-    ).toBe(422);
-    expect(await postStatus(`${subUrl}/autofix-ci/probe`, {})).toBe(422);
+      await postStatus(`${subUrl}/autofix-ci/probe`, {}),
+    ]).toEqual([422, 422]);
   });
 });

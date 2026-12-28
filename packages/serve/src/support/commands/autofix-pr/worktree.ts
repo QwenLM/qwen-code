@@ -58,7 +58,16 @@ export function untrustedGitfile(
   }
   const pointer = gitfilePointer(text);
   if (typeof pointer !== 'string') return `${dotGit} ${pointer.refused}`;
-  const common = gitOpt('-C', root, 'rev-parse', '--git-common-dir');
+  const common = gitOpt(
+    '-c',
+    'core.fsmonitor=false',
+    '-c',
+    'core.hooksPath=/dev/null',
+    '-C',
+    root,
+    'rev-parse',
+    '--git-common-dir',
+  );
   if (common === null) return `git cannot find the git directory of ${root}`;
   try {
     const entry = asGitNames(worktreePath, pointer);
@@ -101,7 +110,16 @@ export function untrustedCheckoutGit(
   if (!kind.isDirectory()) {
     return `${dotGit} is neither a gitfile nor a git directory`;
   }
-  const common = gitOpt('-C', root, 'rev-parse', '--git-common-dir');
+  const common = gitOpt(
+    '-c',
+    'core.fsmonitor=false',
+    '-c',
+    'core.hooksPath=/dev/null',
+    '-C',
+    root,
+    'rev-parse',
+    '--git-common-dir',
+  );
   if (common === null) return `git cannot find the git directory of ${root}`;
   try {
     if (
@@ -128,7 +146,16 @@ export function untrustedSubmodules(
   worktreePath: string,
   root: string,
 ): string | null {
-  const common = gitOpt('-C', root, 'rev-parse', '--git-common-dir');
+  const common = gitOpt(
+    '-c',
+    'core.fsmonitor=false',
+    '-c',
+    'core.hooksPath=/dev/null',
+    '-C',
+    root,
+    'rev-parse',
+    '--git-common-dir',
+  );
   if (common === null) return `git cannot find the git directory of ${root}`;
   try {
     return untrustedSubmodulesIn(
@@ -193,7 +220,19 @@ function untrustedSubmodulesIn(
   // index runs past the default 1 MiB of output in a large repository.
   let listed: string;
   try {
-    listed = STRICT_UTF8.decode(gitRaw('-C', dir, 'ls-files', '--stage', '-z'));
+    listed = STRICT_UTF8.decode(
+      gitRaw(
+        '-C',
+        dir,
+        '-c',
+        'core.fsmonitor=false',
+        '-c',
+        'core.hooksPath=/dev/null',
+        'ls-files',
+        '--stage',
+        '-z',
+      ),
+    );
   } catch {
     return `git cannot list the files of ${dir} as paths this check reads exactly`;
   }

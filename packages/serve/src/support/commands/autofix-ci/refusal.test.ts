@@ -23,20 +23,13 @@ afterEach(() => {
 });
 describe('autofix-ci refusal reporting', () => {
   it('bounds messages, strips controls, maps refusal codes, masks gh auth errors, and reports via exitCode', async () => {
-    const capped = ciRefusalLine(
-      new AutofixCiRefusal(
-        'failed',
-        `\u0007\u200b\u202e${'a'.repeat(100_000)}`,
-      ),
-    );
-    expect(JSON.stringify(capped).length).toBeLessThanOrEqual(
-      MAX_REFUSAL_MESSAGE + 128,
-    );
+    const message = `\u0007\u200b\u202e${'a'.repeat(100_000)}`;
+    const capped = ciRefusalLine(new AutofixCiRefusal('failed', message));
+    const cap = MAX_REFUSAL_MESSAGE + 128;
+    expect(JSON.stringify(capped).length).toBeLessThanOrEqual(cap);
+    const unsafeCode = (c: number) => c < 0x20 || c === 0x200b || c === 0x202e;
     expect(
-      [...capped.message].some((ch) => {
-        const c = ch.codePointAt(0)!;
-        return c < 0x20 || c === 0x200b || c === 0x202e;
-      }),
+      [...capped.message].some((ch) => unsafeCode(ch.codePointAt(0)!)),
     ).toBe(false);
     expect(capped.message.length).toBeLessThanOrEqual(MAX_REFUSAL_MESSAGE);
     for (const code of CI_REFUSAL_CODES) {

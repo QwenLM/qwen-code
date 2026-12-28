@@ -27,12 +27,10 @@ import {
 import {
   assertValidGitRefName,
   autofixCiPaths,
-  ciStateIdentityMatches,
   detectLocalDefaultBranch,
   detectPersistedStateBranch,
   loadCiGuardConfig,
-  readCiState,
-  readCiStateForRepo,
+  readCiStateForRepoOrRefuse,
   resolveGitHubRepo,
   resolveWorkspaceRoot,
   withCiGuardLock,
@@ -658,7 +656,11 @@ export async function runProbe(
         'main',
     );
     const paths = autofixCiPaths(root, branch);
-    const existing = readCiStateForRepo(paths.statePath, repoInfo, branch);
+    const existing = readCiStateForRepoOrRefuse(
+      paths.statePath,
+      repoInfo,
+      branch,
+    );
     return {
       action: 'waiting',
       actionable: false,
@@ -685,14 +687,7 @@ export async function runProbe(
 
   return withCiGuardLock(paths, async () => {
     const checkedAt = new Date(now()).toISOString();
-    const rawExisting = readCiState(paths.statePath);
-    if (rawExisting && !ciStateIdentityMatches(rawExisting, repoInfo)) {
-      throw new AutofixCiRefusal(
-        'invalid_config',
-        `State file ${paths.statePath} belongs to ${rawExisting.host}/${rawExisting.owner}/${rawExisting.repo}; refusing to overwrite it for ${repoInfo.host}/${repoInfo.owner}/${repoInfo.repo}.`,
-      );
-    }
-    const existingState: AutofixCiState = readCiStateForRepo(
+    const existingState: AutofixCiState = readCiStateForRepoOrRefuse(
       paths.statePath,
       repoInfo,
       branch,
@@ -1354,7 +1349,7 @@ export async function runRerunCi(options: {
   );
   const paths = autofixCiPaths(root, branch);
   return withCiGuardLock(paths, async () => {
-    const state = readCiStateForRepo(paths.statePath, repoInfo, branch);
+    const state = readCiStateForRepoOrRefuse(paths.statePath, repoInfo, branch);
     if (state?.rerunRunIds.includes(options.runId)) {
       throw new AutofixCiRefusal(
         'rerun_failed',

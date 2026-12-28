@@ -963,6 +963,28 @@ export function readCiStateForRepo(
 }
 
 /**
+ * Like `readCiStateForRepo`, but refuses to silently replace a state file that
+ * belongs to another GitHub host/owner/repo. Every command that may write
+ * state must load through this path so one repository cannot overwrite
+ * another's attempts, cooldowns, open PRs, or active worktree pointer.
+ */
+export function readCiStateForRepoOrRefuse(
+  statePath: string,
+  identity: Pick<ResolvedGitHubRepo, 'host' | 'owner' | 'repo'>,
+  branch: string,
+): AutofixCiState | null {
+  const state = readCiState(statePath);
+  if (!state) return null;
+  if (!ciStateIdentityMatches(state, identity)) {
+    throw new AutofixCiRefusal(
+      'invalid_config',
+      `State file ${statePath} belongs to ${state.host}/${state.owner}/${state.repo}; refusing to overwrite it for ${identity.host}/${identity.owner}/${identity.repo}.`,
+    );
+  }
+  return state.branch === branch ? state : null;
+}
+
+/**
  * Finds the most recently updated persisted branch state matching `identity`
  * without touching the network or creating `.qwen/tmp`.
  */

@@ -25,6 +25,7 @@ import {
   runCleanup,
   runPrepare,
   runPublish,
+  runReconcile,
 } from '../../packages/serve/src/support/commands/autofix-ci/lifecycle.js';
 import {
   probeCommand,
@@ -655,6 +656,21 @@ describe('autofix-ci hardening round verification', () => {
     expect(
       detectAddedTestSkips(diffFor('review/test-plan.ts', ['let skip = 3;'])),
     ).toEqual([]);
+    for (const file of ['src/math_test.ts', 'src/test-math.ts']) {
+      expect(
+        detectAddedTestSkips(diffFor(file, ["it.skip('x', () => {});"])),
+      ).toEqual(['js_ts_test_skip']);
+      expect(
+        detectAddedTestSkips(
+          diffFor(file, ["test('x', { skip: true }, () => {});"]),
+        ),
+      ).toEqual(['js_ts_test_skip']);
+      expect(
+        detectAddedTestSkips(
+          diffFor(file, ['const { skip } = it;', "skip('x');"]),
+        ),
+      ).toEqual(['js_ts_test_skip']);
+    }
     expect(
       detectAddedTestSkips(
         diffFor('src/a.test.js', ['it.skip.failing("x", () => {});']),
@@ -675,13 +691,17 @@ describe('autofix-ci hardening round verification', () => {
       '[^]*[^]*XYZ',
       '[\\d\\D]*[\\d\\D]*XYZ',
       '[\\s\\S]+[\\s\\S]{0,99}X',
+      '[^\\0]*[^\\0]*XYZ',
+      '[^\\^@]*[^\\^@]*XYZ',
     ]) {
       expect(isSafeCustomRegex(bad)).toBe(false);
     }
     expect([
       isSafeCustomRegex('(?:error|fatal)+'),
       isSafeCustomRegex('(?:a)(?:b)(?:c)(?:d)(?:e)(?:f)(?:g)'),
-    ]).toEqual([true, true]);
+      isSafeCustomRegex('(?:foo|)+bar'),
+      isSafeCustomRegex('(?:foo)?bar'),
+    ]).toEqual([true, true, true, true]);
     expect(
       extractFailureLocus(
         [
@@ -793,6 +813,68 @@ describe('autofix-ci hardening round verification', () => {
           'git config --local core.fsmonitor "sh -c \'touch fsmonitor-ran\'" && echo x > .git/hooks/pre-push',
       }),
     ).rejects.toMatchObject({ code: 'verification_failed' });
+  });
+
+  it('neutralizes shared linked-worktree fsmonitor config during publish', async () => {
+    const repo = setupRepo();
+    const provider = makeProvider(repo.brokenSha);
+    const prepared = await runPrepare({
+      cwd: repo.cloneDir,
+      ...REPO,
+      provider,
+    });
+    writeCalc(prepared.worktreePath, ADD, 'fix add');
+    const marker = join(repo.root, 'publish-fsmonitor-ran');
+    gitIn(
+      prepared.worktreePath,
+      'config',
+      '--local',
+      'core.fsmonitor',
+      `sh -c 'touch ${marker}'`,
+    );
+    const published = await runPublish({
+      cwd: repo.cloneDir,
+      ...REPO,
+      provider,
+      reproCommand: CALC_CHECK,
+      verifyCommand: CALC_CHECK,
+    });
+    expect(published.published).toBe(true);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('refuses cross-repo state overwrites in sibling commands', async () => {
+    const repo = setupRepo();
+    const provider = makeProvider(repo.brokenSha);
+    const prepared = await runPrepare({
+      cwd: repo.cloneDir,
+      ...REPO,
+      provider,
+    });
+    const statePath = autofixCiPaths(repo.cloneDir, 'main').statePath;
+    const state = JSON.parse(readFileSync(statePath, 'utf8'));
+    state.owner = 'other';
+    writeFileSync(statePath, JSON.stringify(state));
+    for (const run of [
+      () => runPrepare({ cwd: repo.cloneDir, ...REPO, provider }),
+      () =>
+        runPublish({
+          cwd: repo.cloneDir,
+          ...REPO,
+          provider,
+          reproCommand: CALC_CHECK,
+          verifyCommand: CALC_CHECK,
+        }),
+      () => runReconcile({ cwd: repo.cloneDir, ...REPO, provider }),
+      () => runCleanup({ cwd: repo.cloneDir, ...REPO }),
+    ]) {
+      await expect(run()).rejects.toMatchObject({
+        code: 'invalid_config',
+        message: expect.stringContaining('belongs to'),
+      });
+    }
+    expect(JSON.parse(readFileSync(statePath, 'utf8')).owner).toBe('other');
+    expect(existsSync(prepared.worktreePath)).toBe(true);
   });
 
   it('closes PRs before commenting, sweeps with all, and keys CI guard acks by tipSha', async () => {
