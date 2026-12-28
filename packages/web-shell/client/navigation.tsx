@@ -9,6 +9,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -30,6 +31,9 @@ import {
 } from './utils/navigationUrl';
 
 export type { SettingsScope, WebShellPage } from './utils/navigationUrl';
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 export interface WebShellSettingsRouteOptions {
   category?: string;
   scope?: SettingsScope;
@@ -346,7 +350,10 @@ export function WebShellNavigationBoundary({
     }
   }, [commit, enabled, externalKey, externalTarget]);
 
-  useEffect(() => {
+  const popStateHandlerRef = useRef<(event: PopStateEvent) => void>(
+    () => undefined,
+  );
+  const handlePopState = (event: PopStateEvent) => {
     if (!enabled) return;
     const applyPopState = () => {
       const url = new URL(window.location.href);
@@ -379,36 +386,44 @@ export function WebShellNavigationBoundary({
         state: window.history.state as unknown,
       };
     };
-    const handlePopState = (event: PopStateEvent) => {
-      if (replayingHistory.current) {
-        replayingHistory.current = false;
+    if (replayingHistory.current) {
+      replayingHistory.current = false;
+      applyPopState();
+      return;
+    }
+    const previous = lastLocationRef.current;
+    let replayByTraversal = false;
+    let proceeded = false;
+    const proceed = () => {
+      proceeded = true;
+      if (!replayByTraversal) {
         applyPopState();
         return;
       }
-      const previous = lastLocationRef.current;
-      let replayByTraversal = false;
-      let proceeded = false;
-      const proceed = () => {
-        proceeded = true;
-        if (!replayByTraversal) {
-          applyPopState();
-          return;
-        }
-        replayingHistory.current = true;
-        window.history.back();
-      };
-      const intercepted = runNavigationWithGuard(proceed);
-      if (intercepted && !proceeded && previous) {
-        event.stopImmediatePropagation();
-        replayByTraversal = true;
-        window.history.pushState(previous.state, '', previous.href);
-        lastLocationRef.current = previous;
-      }
+      replayingHistory.current = true;
+      window.history.back();
     };
-    window.addEventListener('popstate', handlePopState, { capture: true });
+    const intercepted = runNavigationWithGuard(proceed);
+    if (intercepted && !proceeded && previous) {
+      event.stopImmediatePropagation();
+      replayByTraversal = true;
+      window.history.pushState(previous.state, '', previous.href);
+      lastLocationRef.current = previous;
+    }
+  };
+  useIsomorphicLayoutEffect(() => {
+    popStateHandlerRef.current = handlePopState;
+  });
+  // Register once in the layout phase so this listener is attached before
+  // App's passive popstate listener; Chromium runs same-target listeners in
+  // registration order even when one of them is registered for capture.
+  useIsomorphicLayoutEffect(() => {
+    const listener = (event: PopStateEvent) =>
+      popStateHandlerRef.current(event);
+    window.addEventListener('popstate', listener, { capture: true });
     return () =>
-      window.removeEventListener('popstate', handlePopState, { capture: true });
-  }, [basePath, commit, enabled, readReturnTarget, resolveMovedRoute]);
+      window.removeEventListener('popstate', listener, { capture: true });
+  }, []);
 
   const handleSessionChange = useCallback<
     NonNullable<WebShellProps['onSessionIdChange']>
