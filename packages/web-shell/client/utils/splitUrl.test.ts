@@ -12,6 +12,7 @@ import {
   loadSplitReturnTarget,
   loadSplitSessions,
   parseSplitSessionIds,
+  removeSplitSessions,
   saveSplitReturnTarget,
   saveSplitSessions,
 } from './splitUrl';
@@ -181,5 +182,32 @@ describe('split session persistence (sessionStorage)', () => {
     expect(
       sessionStorage.getItem('qwen-webshell-split-return-target'),
     ).toBeNull();
+  });
+
+  it('removes deleted session ids from persisted split storage and clears when empty', () => {
+    saveSplitSessions(['s1', 's2']);
+    saveSplitReturnTarget('chat');
+
+    removeSplitSessions(['s1']);
+    expect(loadSplitSessions()).toEqual(['s2']);
+    expect(loadSplitReturnTarget()).toBe('chat');
+
+    removeSplitSessions(['s2']);
+    expect(loadSplitSessions()).toEqual([]);
+    expect(loadSplitReturnTarget()).toBeUndefined();
+    expect(
+      sessionStorage.getItem('qwen-webshell-split-sessions-for'),
+    ).toBeNull();
+  });
+
+  it('does not touch split storage belonging to another daemon target', () => {
+    setDaemonParam('http://dev-box:4170');
+    saveSplitSessions(['d1']);
+    setDaemonParam(null);
+
+    removeSplitSessions(['d1']);
+
+    setDaemonParam('http://dev-box:4170');
+    expect(loadSplitSessions()).toEqual(['d1']);
   });
 });

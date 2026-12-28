@@ -473,6 +473,11 @@ const EN: Messages = {
   'managed.result.emptyStream': 'Empty output (0 bytes)',
   'managed.result.close': 'Close output',
   'managed.result.refresh': 'Refresh output',
+  'managed.result.catalog.itemId': 'Item ID',
+  'managed.result.catalog.turnId': 'Turn ID',
+  'managed.result.catalog.reasonCode': 'Reason code',
+  'managed.result.catalog.stdoutArtifact': 'stdout artifact',
+  'managed.result.catalog.noStdoutArtifact': 'No stdout artifact',
   'managed.phase.created': 'Created',
   'managed.creationSkillsFromSettings':
     'Enabled Skills on the Skills page are added to new Managed sessions. Existing sessions keep their original Skills.',
@@ -742,6 +747,18 @@ const EN: Messages = {
   'branchSelect.retry': 'Retry',
   'branchSelect.local': 'local',
   'gitDiff.title': 'Changes',
+  'managed.gitChanges.title': 'Session changes',
+  'managed.gitChanges.download': 'Download patch',
+  'managed.gitChanges.preparing': 'Preparing patch…',
+  'managed.gitChanges.summary': (v) =>
+    `Net changes since ${v?.base} · ${v?.count} ${v?.count === 1 ? 'file' : 'files'}`,
+  'managed.gitChanges.empty': 'No net changes',
+  'managed.gitChanges.tooLarge':
+    'The result is too large. Reduce the changes and refresh.',
+  'managed.gitChanges.binary': 'Patch unavailable for binary changes.',
+  'managed.gitChanges.error':
+    'Session changes unavailable. Refresh to try again.',
+  'managed.gitChanges.exportError': 'Patch unavailable. Refresh to try again.',
   'gitDiff.summary': (v) =>
     `${v?.count ?? 0} files · +${v?.added ?? 0} −${v?.removed ?? 0}`,
   'gitDiff.loading': 'Loading changes…',
@@ -1333,6 +1350,8 @@ const EN: Messages = {
   'approval.option.rejectOnce': 'Reject',
   'approval.option.allowAllEdits': 'Allow All Edits',
   'approval.option.allowAlwaysProject': 'Always allow in this project',
+  'approval.option.sessionWorkspace': 'Allow this workspace for this session',
+  'approval.option.sessionDirectory': 'Allow this directory for this session',
   'approval.option.allowAlwaysUser': 'Always allow for this user',
   'approval.option.allowAlwaysServer': 'Always allow for this server',
   'approval.option.allowAlwaysTool': 'Always allow for this tool',
@@ -2390,6 +2409,62 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.never': 'Never run',
   'scheduledTasks.repeats': 'Repeats',
   'scheduledTasks.runsOnce': 'Runs once',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'scheduledTasks.list.search': 'Name, prompt, workspace or #PR',
+        'scheduledTasks.list.filters': 'Filters',
+        'scheduledTasks.list.clear': 'Clear filters',
+        'scheduledTasks.list.empty': 'No matching tasks',
+        'scheduledTasks.list.all': 'All',
+        'scheduledTasks.list.enabled': 'Enabled',
+        'scheduledTasks.list.paused': 'Paused',
+        'scheduledTasks.list.attention': 'Needs attention',
+        'scheduledTasks.list.mode': 'Session mode',
+        'scheduledTasks.list.feature': 'Feature',
+        'scheduledTasks.list.gate': 'Gate',
+        'scheduledTasks.list.webhook': 'Webhook',
+        'scheduledTasks.list.watch': 'PR Watch',
+        'scheduledTasks.list.created': 'Newest first',
+        'scheduledTasks.list.next': 'Next run',
+        'scheduledTasks.list.recent': 'Last triggered',
+        'scheduledTasks.list.first': 'Needs attention first',
+        'scheduledTasks.more': 'More task actions',
+        'scheduledTasks.triggered': 'Triggered',
+        'scheduledTasks.noTrigger': 'No trigger recorded',
+        'scheduledTasks.dispatchFailed': 'Dispatch failed · no session',
+        'scheduledTasks.fallback': 'Fell back to task session',
+        'scheduledTasks.quiet': 'Gate quiet · no prompt sent',
+        'scheduledTasks.delivered': 'Gate delivered',
+        'scheduledTasks.runDiag.withheld':
+          'Skipped. Check the task preconditions.',
+        'scheduledTasks.runDiag.gateFailed':
+          'gate failed — check the gate command and its dependencies.',
+        'scheduledTasks.runDiag.gateBlocked':
+          'gate blocked — check workspace trust and command permissions.',
+        'scheduledTasks.runKind.catchUp': 'Catch-up (late)',
+        'scheduledTasks.runKind.manual': 'Manual',
+        'scheduledTasks.runKind.withheld': 'Skipped',
+        'scheduledTasks.runKind.gateFailed': 'Gate failed',
+        'scheduledTasks.runKind.gateBlocked': 'Gate blocked',
+        'scheduledTasks.runKind.sessionDispatchFailed':
+          'New session failed, not dispatched. Check the model and group before retrying.',
+        'scheduledTasks.runKind.sessionDispatchFallback':
+          'New session failed. Fell back to the task session. Check it before retrying.',
+        'scheduledTasks.summary': 'Configuration summary',
+        'scheduledTasks.advanced': 'Advanced settings',
+        'scheduledTasks.sessionModel': 'Use session model',
+        'scheduledTasks.oneShotSchedule': (v) =>
+          `Runs once at the next match (${v?.schedule})`,
+        'scheduledTasks.previousCheck': (v) => `Previous check · ${v?.result}`,
+        'scheduledTasks.confirmOneShot': (v) =>
+          `Run “${v?.name}” now? This uses its only run. It will not run at its scheduled time.`,
+        'scheduledTasks.nextRunLocal': (v) =>
+          `Next run: ${v?.when} (browser local time)`,
+        'scheduledTasks.dailyTriggers': (v) =>
+          `${v?.count} scheduled triggers per day (24 hours).`,
+        'scheduledTasks.gateTip': 'Gate can skip runs when nothing changes.',
+      }),
   'scheduledTasks.lastFired': (v) => `Last run: ${v?.when ?? ''}`,
   'scheduledTasks.lastChecked': (v) => `Last checked: ${v?.when ?? ''}`,
   'scheduledTasks.runNow': 'Run now',
@@ -2427,13 +2502,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.viewHistory': (v) => `View conversation (${v?.count ?? 0})`,
   'scheduledTasks.viewHistoryEmpty': 'View conversation',
   'scheduledTasks.viewHistoryHint': "Open the task's session to see its runs",
-  'scheduledTasks.runKind.catchUp': 'late',
-  'scheduledTasks.runKind.manual': 'manual',
-  'scheduledTasks.runKind.withheld': 'skipped',
-  'scheduledTasks.runKind.sessionDispatchFailed':
-    'new session failed, nothing ran',
-  'scheduledTasks.runKind.sessionDispatchFallback':
-    'new session failed, ran in the task session',
   'scheduledTasks.openRunSession': 'Open this run session',
   'scheduledTasks.runContext.title': 'Scheduled task run',
   'scheduledTasks.runContext.taskId': 'Task ID',
@@ -2445,7 +2513,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.error.oneShotConsumedButFailed':
     'The task was deleted but the prompt could not be delivered — it never ran. Recreate it to try again.',
   'scheduledTasks.dueNow': 'Due now',
-  'scheduledTasks.nextRunTooltip': (v) => `Next run: ${v?.when ?? ''}`,
   'scheduledTasks.dur.d': 'd',
   'scheduledTasks.dur.h': 'h',
   'scheduledTasks.dur.m': 'm',
@@ -2685,8 +2752,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.gate.lastBlocked': 'blocked',
   'scheduledTasks.gate.status': (v) =>
     `quiet ×${v?.quiet ?? 0} · last delivered ${v?.delivered ?? 'never'} · ${v?.failures ?? 0} ${v?.failures === 1 ? 'failure' : 'failures'}`,
-  'scheduledTasks.runKind.gateFailed': 'gate failed',
-  'scheduledTasks.runKind.gateBlocked': 'gate blocked',
   'turnOutputs.filesEdited': (v) => `Edited ${v?.count ?? 0} files`,
   'turnOutputs.imagePreview': 'Image Preview',
   'turnOutputs.viewChanges': 'View changes',
@@ -2840,67 +2905,103 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'terminal.notice.lost': 'This terminal is no longer available.',
   'terminal.notice.protocolMismatch':
     'Terminal protocol changed; restart the daemon and reload this page.',
-  'localFiles.title': 'Local files',
-  'localFiles.trigger': 'Local files',
-  'localFiles.hint':
-    'Lets this session read and write one directory on your own machine. Files stay on your computer; only what the agent asks for is sent to it.',
-  'localFiles.connect': 'Connect a directory…',
-  'localFiles.reconnect': 'Reconnect',
-  'localFiles.disconnect': 'Disconnect',
-  'localFiles.openInNewTab': 'Open in a new tab',
-  'localFiles.directory': 'Directory',
-  'localFiles.tools': (v) => `${v?.count ?? 0} tools`,
-  'localFiles.status.idle': 'Not connected',
-  'localFiles.status.connecting': 'Connecting…',
-  'localFiles.status.registering': 'Registering…',
-  'localFiles.status.connected': 'Connected',
-  'localFiles.status.reconnecting': 'Reconnecting…',
-  'localFiles.status.heldElsewhere': 'Connected in another tab',
-  'localFiles.status.needsSession': 'Waiting for a session',
-  'localFiles.status.needsGesture': 'Reconnect to continue',
-  'localFiles.status.failed': 'Failed',
-  'localFiles.status.unavailable': 'Unavailable here',
-  'localFiles.status.resolving': 'Resolving…',
-  'localFiles.needsSessionHint':
-    'Start a session first. The bridge binds to exactly one session, so no other session can reach your files.',
-  'localFiles.blocker.insecureContext': (v) =>
-    v?.localPort !== undefined
-      ? `This page is not a secure context, so the browser will not grant local file access. Serve the Web Shell over https, or run the copied SSH tunnel command and open http://localhost:${v.localPort}.`
-      : 'This page is not a secure context, so the browser will not grant local file access. Serve the Web Shell over https, or forward the daemon port with SSH and open http://localhost:<port>.',
-  'localFiles.blocker.crossOriginFrame':
-    'Local file access is blocked inside a cross-origin frame. Open the Web Shell in its own browser tab to connect a directory.',
-  'localFiles.blocker.unsupportedBrowser':
-    'This browser has no File System Access API. Use Chrome or Edge to connect a local directory.',
+  'localFiles.device': 'On device',
+  'localFiles.workspace': 'Workspace',
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'localFiles.title': 'Local files',
+        'localFiles.trigger': 'Local files',
+        'localFiles.hint':
+          'Lets this session read and write one directory on your own machine. Files stay on your computer; only what the agent asks for is sent to it.',
+        'localFiles.connect': 'Connect a directory…',
+        'localFiles.reconnect': 'Reconnect',
+        'localFiles.disconnect': 'Disconnect',
+        'localFiles.openInNewTab': 'Open in a new tab',
+        'localFiles.directory': 'Directory',
+        'localFiles.browser.title': 'Browse local files',
+        'localFiles.browser.description':
+          'Browse files in the connected local directory.',
+        'localFiles.browser.search': 'Search files',
+        'localFiles.browser.close': 'Close file browser',
+        'localFiles.browser.copyPath': 'Copy path',
+        'localFiles.browser.pathCopied': 'Path copied',
+        'localFiles.browser.pathCopyFailed': 'Could not copy the path',
+        'localFiles.browser.reference': 'Reference',
+        'localFiles.staleReference':
+          'A local file reference is no longer connected. Remove it and select the file again.',
+        'localFiles.browser.selectFile':
+          'Select a file to preview its contents.',
+        'localFiles.browser.loading': 'Loading…',
+        'localFiles.browser.empty': 'No files found.',
+        'localFiles.browser.noMatches': 'No matching files.',
+        'localFiles.browser.retry': 'Retry',
+        'localFiles.browser.emptyDirectory': 'Empty directory',
+        'localFiles.browser.truncated':
+          'Some entries are hidden because this directory is truncated.',
+        'localFiles.browser.previewLoading': 'Loading file…',
+        'localFiles.browser.previewTruncated':
+          'Preview truncated; the file has more content.',
+        'localFiles.browser.emptyFile': '(empty file)',
+        'localFiles.browser.lines': (v) =>
+          `${v?.count ?? 0} ${Number(v?.count ?? 0) === 1 ? 'line' : 'lines'}`,
+        'localFiles.browser.expand': 'Expand',
+        'localFiles.browser.collapse': 'Collapse',
+        'localFiles.examples': 'Insert a prompt',
+        'localFiles.analyze':
+          'Explain the structure of the connected local directory.',
+        'localFiles.search': 'Search the connected local directory for: ',
+        'localFiles.readme':
+          'Draft a README for the connected local directory.',
+        'localFiles.tools': (v) => `${v?.count ?? 0} tools`,
+        'localFiles.status.idle': 'Not connected',
+        'localFiles.status.connecting': 'Connecting…',
+        'localFiles.status.registering': 'Registering…',
+        'localFiles.status.connected': 'Connected',
+        'localFiles.status.reconnecting': 'Reconnecting…',
+        'localFiles.status.heldElsewhere': 'Connected in another tab',
+        'localFiles.status.needsSession': 'Waiting for a session',
+        'localFiles.status.needsGesture': 'Reconnect to continue',
+        'localFiles.status.failed': 'Failed',
+        'localFiles.status.unavailable': 'Unavailable here',
+        'localFiles.status.resolving': 'Resolving…',
+        'localFiles.needsSessionHint':
+          'Start a session first. The bridge binds to exactly one session, so no other session can reach your files.',
+        'localFiles.blocker.insecureContext': (v) =>
+          v?.localPort !== undefined
+            ? `This page is not a secure context, so the browser will not grant local file access. Serve the Web Shell over https, or run the copied SSH tunnel command and open http://localhost:${v.localPort}.`
+            : 'This page is not a secure context, so the browser will not grant local file access. Serve the Web Shell over https, or forward the daemon port with SSH and open http://localhost:<port>.',
+        'localFiles.blocker.crossOriginFrame':
+          'Local file access is blocked inside a cross-origin frame. Open the Web Shell in its own browser tab to connect a directory.',
+        'localFiles.blocker.unsupportedBrowser':
+          'This browser has no File System Access API. Use Chrome or Edge to connect a local directory.',
         'localFiles.blocker.mobileUnsupported':
           'This mobile browser cannot mount a local directory. Use the Web Shell on a desktop computer with Chrome or Edge.',
         'localFiles.blocker.mobileInsecureContext':
           'This page is not a secure context, so the browser will not grant local file access. Open Web Shell over https in Chrome 132+ on Android, or use Chrome or Edge on desktop (iOS browsers do not support directory access).',
+        'localFiles.blocker.workspaceIneligible':
+          "This conversation's workspace cannot host a local directory (untrusted or live workspace). Use a session in a trusted, regular workspace instead.",
+        'localFiles.blocker.workspaceResolving':
+          'Which workspace this conversation belongs to is not known yet.',
+        'localFiles.blocker.unsupportedDaemon':
+          'This daemon does not advertise the client filesystem bridge (client_mcp_over_ws). Start the daemon with QWEN_SERVE_CLIENT_MCP_OVER_WS=1 to enable local files.',
+        'localFiles.changeDirectory': 'Change directory…',
+        'localFiles.session': 'Session',
+        'localFiles.newSession': 'New session',
+        'localFiles.retry': 'Retry',
+        'localFiles.copyStartupCommand': 'Copy startup command',
+        'localFiles.copyTunnelCommand': 'Copy SSH tunnel command',
+        'localFiles.copied': 'Command copied',
+        'localFiles.copyFailed': 'Could not copy the command',
+        'localFiles.changeDirectoryFailed':
+          'Could not change the directory. The current directory is still connected.',
+        'localFiles.changeDirectoryDeferred':
+          'Directory change saved. It takes effect once the workspace finishes resolving; until then the current directory stays connected.',
+        'localFiles.gestureToast': (v) =>
+          v?.name
+            ? `Local directory "${v.name}" needs to be reconnected. Open Local files to grant access again.`
+            : 'Local files need to be reconnected. Open Local files to grant access again.',
       } satisfies Messages)),
-  'localFiles.blocker.workspaceIneligible':
-    "This conversation's workspace cannot host a local directory (untrusted or live workspace). Use a session in a trusted, regular workspace instead.",
-  'localFiles.blocker.workspaceResolving':
-    'Which workspace this conversation belongs to is not known yet.',
-  'localFiles.blocker.unsupportedDaemon':
-    'This daemon does not advertise the client filesystem bridge (client_mcp_over_ws). Start the daemon with QWEN_SERVE_CLIENT_MCP_OVER_WS=1 to enable local files.',
-  'localFiles.changeDirectory': 'Change directory…',
-  'localFiles.session': 'Session',
-  'localFiles.newSession': 'New session',
-  'localFiles.retry': 'Retry',
-  'localFiles.copyStartupCommand': 'Copy startup command',
-  'localFiles.copyTunnelCommand': 'Copy SSH tunnel command',
-  'localFiles.copied': 'Command copied',
-  'localFiles.copyFailed': 'Could not copy the command',
-  'localFiles.changeDirectoryFailed':
-    'Could not change the directory. The current directory is still connected.',
-  'localFiles.changeDirectoryDeferred':
-    'Directory change saved. It takes effect once the workspace finishes resolving; until then the current directory stays connected.',
-  'localFiles.gestureToast': (v) =>
-    v?.name
-      ? `Local directory "${v.name}" needs to be reconnected. Open Local files to grant access again.`
-      : 'Local files need to be reconnected. Open Local files to grant access again.',
   ...FILES_MESSAGES_EN,
   ...ACTIVITY_MESSAGES_EN,
   ...(import.meta.env.MODE === 'transcript'
@@ -3538,6 +3639,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'queue.insertTip': 'Insert into the current turn',
   'queue.insertCommandDisabled': 'Commands cannot be inserted mid-turn',
   'queue.sendNow': 'Send now',
+  'queue.sendingNow': 'Sending...',
+  'queue.sendNowPending':
+    'Send now requested — waiting for the current step before delivering.',
   'queue.sendAll': 'Send all now',
   'queue.thisTurn': 'This turn',
   'queue.midTurnCount': (v) => `${v?.count} queued for this turn`,
@@ -4403,6 +4507,30 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'goals.notYetEvaluated': 'not yet evaluated',
   'goals.openSessionHint': "Open this goal's session",
   'goals.viewAll': 'View all goals',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'goals.filterAll': 'All',
+        'goals.filterActive': 'In progress',
+        'goals.attention': 'Needs attention',
+        'goals.search': 'Search goals or sessions',
+        'goals.allWorkspaces': 'All workspaces',
+        'goals.sort': 'Sort goals',
+        'goals.newest': 'Newest first',
+        'goals.budgetSort': 'Highest budget usage',
+        'goals.reset': 'Reset filters',
+        'goals.noMatches': 'No goals match these filters.',
+        'goals.confirmClear':
+          'Clear this goal? This stops autonomous continuation and keeps the conversation.',
+        'goals.confirmRenew':
+          'Resuming authorizes another budget window for autonomous execution.',
+        'goals.renew': 'Authorize and resume',
+        'goals.details': 'Goal details',
+        'goals.blockedHint':
+          'Open the session to resolve the blocker before resuming.',
+        'goals.limitedHint': 'Check the session for the cause before retrying.',
+        'goals.error.goalChanged': 'The goal changed. Review it and try again.',
+      }),
   'goals.budget.turns': 'Turns',
   'goals.budget.tokens': 'Tokens',
   'goals.budget.time': 'Active time',
@@ -4496,7 +4624,31 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'plan.toggle.on': 'Plan before executing',
   'plan.toggle.off': (v) =>
     `Planning; execute with ${v?.mode} after approval. Click to exit planning.`,
+  'toolName.exit_plan_mode': 'Confirm plan execution',
   'approval.option.executePlan': (v) => `Approve and execute · ${v?.mode}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'approval.option.executeHere': (v) =>
+          `Run in this session · ${v?.mode}`,
+        'approval.option.executeHereShort': 'Run in this session',
+        'approval.planSubSessionFailed':
+          'Could not confirm the sub-session launch. Check the tool result before retrying.',
+        'approval.option.executeInSubSession': (v) =>
+          `Run in new sub-session (plan only) · ${v?.mode}`,
+        'approval.option.executeInSubSessionShort': 'Run in new sub-session',
+        'approval.plan.hereDescription':
+          'Keep planning context and exit Plan mode here',
+        'approval.plan.subSessionDescription':
+          'Plan only; leaves this session in Plan mode',
+        'approval.plan.chooseDestination': 'Choose execution target',
+        'approval.plan.chooseMode': 'Execution approval mode',
+        'approval.plan.chooseModel': 'Model and reasoning effort',
+        'approval.plan.switchedToSubSession':
+          'Switched to a new sub-session to keep this session model unchanged.',
+        'approval.plan.resetModel': 'Reset',
+        'approval.plan.noReasoning': 'Not supported',
+      } satisfies Messages)),
   'mode.label.plan': 'Plan',
   'mode.label.default': 'Ask Approval',
   'mode.label.auto-edit': 'Auto Edit',

@@ -6,6 +6,7 @@
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core';
+import { PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV } from '@qwen-code/acp-bridge/standbyChannelPool';
 import { start_sandbox } from '@qwen-code/serve/sandbox.js';
 import { type CliArgs, loadCliConfig } from './config/config.js';
 import { parseArguments } from './config/parse-arguments.js';
@@ -190,7 +191,13 @@ function expectAllWarningsOnce() {
 
 it('reports settings before rejecting the execution sandbox selection', async () => {
   process.env['QWEN_SANDBOX'] = 'bwrap';
+  const settings = loadSettings();
+  vi.mocked(loadSettings).mockImplementationOnce(() => {
+    process.env[PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV] = 'from-settings';
+    return settings;
+  });
   await expect(main()).rejects.toThrow('Whole-CLI bwrap has been removed');
+  expect(process.env[PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV]).toBeUndefined();
   expect(loadSandboxConfig).not.toHaveBeenCalled();
   expectAllWarningsOnce();
 });
@@ -443,6 +450,7 @@ it('scrubs reintroduced markers after settings and sandbox authentication', asyn
     getModelsConfig: () => ({
       getCurrentAuthType: () => {
         process.env[REPORTED_MIGRATIONS_ENV] = 'from-auth';
+        process.env[PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV] = 'from-auth';
         return null;
       },
     }),
@@ -451,6 +459,8 @@ it('scrubs reintroduced markers after settings and sandbox authentication', asyn
   vi.mocked(start_sandbox).mockImplementationOnce(async (...args) => {
     expect(process.env[REPORTED_MIGRATIONS_ENV]).toBeUndefined();
     expect(args[4]?.[REPORTED_MIGRATIONS_ENV]).toBeUndefined();
+    expect(process.env[PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV]).toBeUndefined();
+    expect(args[4]?.[PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV]).toBeUndefined();
     return 0;
   });
   await expect(main()).rejects.toThrow('exit 0');

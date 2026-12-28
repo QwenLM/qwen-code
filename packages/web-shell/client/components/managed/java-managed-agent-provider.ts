@@ -5,14 +5,18 @@ import {
   JavaManagedAgentClient,
   JavaManagedAgentHttpError,
   type JavaAgentAction,
+  type JavaAgentActionPage,
   type JavaAgentSession,
   type JavaManagedAgentClientOptions,
+  type ManagedWorkspaceGitHubPrListRaw,
 } from './java-managed-agent-client';
+import { ManagedPrListTimeout } from './managed-pr-list-timeout';
 import {
   projectJavaAgentEvent,
   projectJavaAgentItem,
 } from './java-managed-agent-event-projector';
 import { managedRequestId } from './managed-session-storage';
+import { recordExpiredDecisions } from './managed-response-guard';
 import {
   isManagedApprovalMode,
   MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH,
@@ -20,6 +24,7 @@ import {
 import { resolveBrowserArtifactSave } from './managed-artifact-download';
 import { validateManagedComponentTimingsSnapshot } from './managed-component-timings-client';
 import { MAX_SAFE_TIMESTAMP_MS } from './managed-usage-timeline';
+import { MANAGED_TOOL_DETAILS_MAX_BATCH_ITEMS } from './managed-tool-details';
 import { validateManagedTurnTimelineSnapshot } from './managed-usage-timeline-client';
 import type { ManagedArtifactSave } from './managed-tool-result-types';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
@@ -28,6 +33,7 @@ import { createPersonalWorkerBinding } from './compute-nodes/personal-worker-bin
 import { createWorkerGatewayClient } from './compute-nodes/worker-gateway-client';
 import type {
   ManagedAgentCommandOptions,
+  ManagedAgentOperationObserver,
   ManagedAgentPendingAction,
   ManagedAgentProvider,
   ManagedAgentRequestOptions,
@@ -49,6 +55,8 @@ export interface JavaManagedAgentProviderOptions
   /** Include tenant and actor identity; replace this scope/provider when either changes. Token refresh alone can use getHeaders. */
   productScope?: string;
   enableWorkspaceBinding?: boolean;
+  /** Opt in only when the server and workers support Managed Git reads. */
+  enableWorkspaceGit?: boolean;
   /** Set to false when targeting a server that does not mount session-turn-timings/query. Defaults to true. */
   enableTurnTimings?: boolean;
   /**
@@ -74,6 +82,116 @@ function rethrowGitHubPrError(err: unknown): never {
     });
   }
   throw err;
+}
+
+function listCacheMetadata(
+  raw: ManagedWorkspaceGitHubPrListRaw,
+  displayed?: string,
+  requestedLimit = 30,
+) {
+  const {
+    cacheState,
+    entryId,
+    remainingMs,
+    retryAfterMs,
+    fetchedAt,
+    retainEntryId,
+  } = raw;
+  const reusable =
+    typeof remainingMs === 'number' &&
+    Number.isInteger(remainingMs) &&
+    remainingMs > 0 &&
+    remainingMs <= 600_000;
+  const retry =
+    typeof retryAfterMs === 'number' &&
+    Number.isInteger(retryAfterMs) &&
+    retryAfterMs >= 0 &&
+    retryAfterMs <= 30_000;
+  if (
+    raw.kind === 'revalidationTimeout' &&
+    displayed &&
+    retainEntryId === displayed &&
+    reusable &&
+    retry &&
+    raw.pullRequests === undefined &&
+    entryId === undefined &&
+    cacheState === undefined &&
+    fetchedAt === undefined &&
+    raw.truncated === undefined &&
+    raw.limit === undefined
+  ) {
+    throw new ManagedPrListTimeout(displayed, remainingMs, retryAfterMs);
+  }
+  const live =
+    cacheState === 'live' &&
+    entryId === undefined &&
+    remainingMs === undefined &&
+    retryAfterMs === undefined;
+  const expectedLimit = live ? requestedLimit : 30;
+  const validLimit =
+    Number.isInteger(expectedLimit) &&
+    expectedLimit >= 1 &&
+    expectedLimit <= 100;
+  if (
+    raw.kind !== 'ok' ||
+    !Array.isArray(raw.pullRequests) ||
+    !validLimit ||
+    raw.pullRequests.length > expectedLimit ||
+    raw.limit !== expectedLimit ||
+    typeof raw.truncated !== 'boolean' ||
+    typeof fetchedAt !== 'number' ||
+    !Number.isSafeInteger(fetchedAt) ||
+    fetchedAt <= 0 ||
+    retainEntryId !== undefined ||
+    (cacheState !== 'live' && cacheState !== 'fresh' && cacheState !== 'stale')
+  )
+    throw new Error('Invalid Managed GitHub list response');
+  if (live) return { cacheState, fetchedAt };
+  if (
+    typeof entryId !== 'string' ||
+    !entryId.trim() ||
+    entryId.length > 128 ||
+    !reusable ||
+    (retryAfterMs !== undefined && (!retry || cacheState !== 'stale'))
+  )
+    throw new Error('Invalid Managed GitHub cache metadata');
+  const seen = new Set<number>();
+  let repository: string | undefined;
+  for (const row of raw.pullRequests) {
+    const url =
+      typeof row.url === 'string' &&
+      /^https:\/\/github\.com\/([\w-]+\/(?!\.{1,2}\/)[\w.-]+)\/pull\/([1-9]\d*)$/.exec(
+        row.url,
+      );
+    if (
+      !url ||
+      (repository && repository !== url[1]) ||
+      !Number.isSafeInteger(row.number) ||
+      String(row.number) !== url[2] ||
+      seen.has(row.number) ||
+      typeof row.title !== 'string' ||
+      typeof row.author !== 'string' ||
+      typeof row.headRefName !== 'string' ||
+      typeof row.headSha !== 'string' ||
+      !/^[a-f0-9]{40}$/.test(row.headSha) ||
+      !Number.isSafeInteger(row.updatedAt) ||
+      !['open', 'draft'].includes(row.state) ||
+      !['passing', 'failing', 'pending', 'none'].includes(row.checks) ||
+      ![null, 'approved', 'changes_requested', 'review_required'].includes(
+        row.reviewDecision,
+      )
+    )
+      throw new Error('Invalid cached pull request');
+    repository = url[1];
+    seen.add(row.number);
+  }
+  return {
+    cacheState,
+    fetchedAt,
+    entryId,
+    remainingMs,
+    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+  };
 }
 
 function requireDiagnosticSnapshot<
@@ -348,6 +466,29 @@ export function createJavaManagedAgentProvider(
   if (options.enableWorkspaceBinding && !options.productScope?.trim()) {
     throw new Error('Workspace binding requires an explicit productScope');
   }
+  async function followResponse(
+    sessionId: string,
+    accepted: JavaCommandOperation,
+    command: ManagedAgentRequestOptions & ManagedAgentOperationObserver,
+  ) {
+    command.onAccepted?.({ ...accepted, sessionId });
+    const result = await settleActionResponse(
+      client,
+      sessionId,
+      accepted,
+      command.signal,
+    );
+    command.onSettlement?.({ ...result, sessionId });
+    // Only completion proves delivery; preserve failure codes for ended Actions.
+    if (result.status !== 'completed') {
+      throw Object.assign(
+        new Error(
+          `Managed Agent approval answer ${result.status} (${result.failureCode ?? 'unknown'})`,
+        ),
+        { code: result.failureCode ?? 'unknown' },
+      );
+    }
+  }
   async function createWorkspaceSession(
     request: {
       agentId: string;
@@ -360,6 +501,7 @@ export function createJavaManagedAgentProvider(
       input?: import('./managed-agent-provider').ManagedInputBlock[];
       approvalMode?: ManagedApprovalMode;
       planMode?: boolean;
+      askUserQuestionEnabled?: boolean;
       skills?: import('./managed-agent-provider').ManagedSessionSkill[];
       extensionPins?: import('./managed-extension-types').ManagedExtensionPin[];
       worktree?: { baseRef?: string };
@@ -397,6 +539,9 @@ export function createJavaManagedAgentProvider(
         ...(request.planMode === undefined
           ? {}
           : { planMode: request.planMode }),
+        ...(request.askUserQuestionEnabled === undefined
+          ? {}
+          : { askUserQuestionEnabled: request.askUserQuestionEnabled }),
         input:
           request.input ??
           (request.text === undefined
@@ -417,7 +562,7 @@ export function createJavaManagedAgentProvider(
     return { sessionId: result.sessionId };
   }
   let contentSearchUnsupported = false;
-  return {
+  const provider: ManagedAgentProvider = {
     status: {
       getSummary: (query, request) =>
         client.getStatusSummary(query, request.signal),
@@ -1065,6 +1210,10 @@ export function createJavaManagedAgentProvider(
               !modelId(item.modelId) ||
               typeof item.label !== 'string' ||
               !item.label.trim() ||
+              (item.contextWindowSize !== undefined &&
+                (typeof item.contextWindowSize !== 'number' ||
+                  !Number.isSafeInteger(item.contextWindowSize) ||
+                  item.contextWindowSize < 1)) ||
               (item.reasoningEfforts !== undefined &&
                 (!Array.isArray(item.reasoningEfforts) ||
                   item.reasoningEfforts.some(
@@ -1083,11 +1232,14 @@ export function createJavaManagedAgentProvider(
             ? { reasoningEffortSupported: result.reasoningEffortSupported }
             : {}),
           modelSelection: selection,
-          models: result.models.map(({ modelId, label, reasoningEfforts }) => ({
-            modelId,
-            label,
-            ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
-          })),
+          models: result.models.map(
+            ({ modelId, label, contextWindowSize, reasoningEfforts }) => ({
+              modelId,
+              label,
+              ...(contextWindowSize !== undefined ? { contextWindowSize } : {}),
+              ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+            }),
+          ),
         };
       },
       async submit(sessionId, request, command) {
@@ -1146,8 +1298,18 @@ export function createJavaManagedAgentProvider(
       },
     },
     actions: {
+      responseScope: {
+        key: JSON.stringify([
+          normalizeProviderBaseUrl(options.baseUrl),
+          options.productScope?.trim() || null,
+        ]),
+        identity: options.productScope?.trim()
+          ? options.productScope
+          : Symbol(),
+      },
       async listPending(sessionId, request) {
-        const actions: ManagedAgentPendingAction[] = [];
+        request.signal?.throwIfAborted();
+        const actions = new Map<string, ManagedAgentPendingAction>();
         const cursors = new Set<string>();
         let cursor: string | undefined;
         do {
@@ -1160,20 +1322,101 @@ export function createJavaManagedAgentProvider(
             },
             request.signal,
           );
-          actions.push(...page.data.flatMap(toPendingAction));
-          cursor = page.hasMore ? (page.nextCursor ?? undefined) : undefined;
-          if (cursor && cursors.has(cursor))
-            throw new Error('Action cursor repeated');
-          if (cursor) cursors.add(cursor);
+          request.signal?.throwIfAborted();
+          cursor = collectPendingPage(
+            page,
+            {
+              sessionId,
+              ...(request.includeChildren ? { includeChildren: true } : {}),
+            },
+            cursors,
+            actions,
+          );
         } while (cursor && !request.signal?.aborted);
-        return [
-          ...new Map(
-            actions.map((action) => [
-              `${action.sessionId}:${action.actionId}`,
-              action,
-            ]),
-          ).values(),
-        ];
+        request.signal?.throwIfAborted();
+        const rows = [...actions.values()];
+        recordExpiredDecisions(provider, rows);
+        return rows;
+      },
+      async listPendingBatch(targets, { signal }) {
+        signal?.throwIfAborted();
+        const complete = new Map<string, ManagedAgentPendingAction[]>();
+        let pending = targets.map((target) => ({
+          target: { ...target, cursor: undefined as string | undefined },
+          cursors: new Set<string>(),
+          actions: new Map<string, ManagedAgentPendingAction>(),
+        }));
+        while (pending.length) {
+          signal?.throwIfAborted();
+          let results;
+          try {
+            ({ results } = await client.queryActionsBatch(
+              { targets: pending.map(({ target }) => target), limit: 20 },
+              signal,
+            ));
+            signal?.throwIfAborted();
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason ?? error;
+            if (error instanceof Error && error.name === 'AbortError')
+              throw error;
+            break;
+          }
+          if (
+            !Array.isArray(results) ||
+            results.length !== pending.length ||
+            results.some(
+              (result, i) => result?.sessionId !== pending[i]!.target.sessionId,
+            )
+          )
+            break;
+          const next: typeof pending = [];
+          // Consume validated batch pages before any single fallback can suspend the loop.
+          const ordered = [...results.entries()].sort(
+            ([, left], [, right]) =>
+              Number('error' in left) - Number('error' in right),
+          );
+          for (const [i, result] of ordered) {
+            const state = pending[i]!;
+            const { target, cursors, actions } = state;
+            const { sessionId } = target;
+            try {
+              const single = 'error' in result;
+              if (
+                single &&
+                ('page' in result || result.error !== 'page_too_large')
+              )
+                continue;
+              do {
+                signal?.throwIfAborted();
+                const page = single
+                  ? await client.queryActions({ ...target, limit: 20 }, signal)
+                  : result.page;
+                signal?.throwIfAborted();
+                const nextCursor = collectPendingPage(
+                  page,
+                  target,
+                  cursors,
+                  actions,
+                );
+                if (nextCursor === undefined) {
+                  const rows = [...actions.values()];
+                  recordExpiredDecisions(provider, rows);
+                  complete.set(sessionId, rows);
+                  break;
+                }
+                target.cursor = nextCursor;
+                if (!single) next.push(state);
+              } while (single);
+            } catch (error) {
+              if (signal?.aborted) throw signal.reason ?? error;
+              if (error instanceof Error && error.name === 'AbortError')
+                throw error;
+            }
+          }
+          pending = next;
+        }
+        signal?.throwIfAborted();
+        return complete;
       },
       async respond(action, response, command) {
         if ((action.kind === 'question') !== (typeof response !== 'string')) {
@@ -1204,41 +1447,29 @@ export function createJavaManagedAgentProvider(
         ) {
           throw new Error('Managed Agent action response identity mismatch');
         }
-        command.onAccepted?.({
-          ...accepted,
-          sessionId: accepted.sessionId ?? action.sessionId,
-        });
-        const result = await settleActionResponse(
-          client,
-          action.sessionId,
-          accepted,
+        await followResponse(action.sessionId, accepted, command);
+      },
+      async confirmResponse(sessionId, operationId, command) {
+        const operation = await client.queryOperation(
+          { sessionId, operationId },
           command.signal,
         );
-        command.onSettlement?.({
-          ...result,
-          sessionId: result.sessionId ?? action.sessionId,
-        });
-        // A cancelled or recovery-blocked operation did not apply the answer,
-        // so the card must stay rather than hide as if it had. The failure
-        // code rides the error so the hook can tell an ended Action (no
-        // retry can succeed) from a delivery failure worth retrying.
         if (
-          result.status === 'failed' ||
-          result.status === 'cancelled' ||
-          result.status === 'recovery_blocked'
-        ) {
-          throw Object.assign(
-            new Error(
-              `Managed Agent approval answer ${result.status} (${result.failureCode ?? 'unknown'})`,
-            ),
-            { code: result.failureCode ?? 'unknown' },
-          );
-        }
+          operation.operationId !== operationId ||
+          operation.type !== 'action_response' ||
+          (operation.sessionId !== undefined &&
+            operation.sessionId !== sessionId)
+        )
+          throw new Error('Managed Agent action response identity mismatch');
+        await followResponse(sessionId, operation, command);
       },
     },
     toolDetails: {
       get: (sessionId, itemId, request) =>
         client.getToolDetails(sessionId, itemId, request.signal),
+      getBatch: (sessionId, itemIds, request) =>
+        client.getToolDetailsBatch(sessionId, itemIds, request.signal),
+      maxBatchItems: MANAGED_TOOL_DETAILS_MAX_BATCH_ITEMS,
     },
     terminal: {
       ticket: (sessionId, terminalId, request) =>
@@ -1358,6 +1589,12 @@ export function createJavaManagedAgentProvider(
                   page.capabilities?.localDirectoryImport === true,
                 supportsApprovalModeSelection:
                   page.capabilities?.approvalModeSelection === true,
+                ...(page.capabilities?.githubPrListCache === 1
+                  ? { githubPrListCache: true }
+                  : {}),
+                ...(page.capabilities?.githubPrCiPreview === 1
+                  ? { githubPrCiPreview: true }
+                  : {}),
                 artifactLibrary:
                   page.capabilities?.workspaceArtifactLibrary === true,
               };
@@ -1384,6 +1621,7 @@ export function createJavaManagedAgentProvider(
                 cwdRelative,
                 approvalMode,
                 planMode,
+                askUserQuestionEnabled,
                 skills,
                 extensionPins,
                 worktree,
@@ -1400,6 +1638,7 @@ export function createJavaManagedAgentProvider(
                   cwdRelative,
                   approvalMode,
                   planMode,
+                  askUserQuestionEnabled,
                   skills,
                   extensionPins,
                   worktree,
@@ -1431,7 +1670,23 @@ export function createJavaManagedAgentProvider(
           },
         }
       : {}),
+    ...(options.enableWorkspaceGit === true
+      ? {
+          workspaceGit: {
+            readWorkspaceGit: client.readWorkspaceGit.bind(client),
+            inspectWorkspaceGit: client.inspectWorkspaceGit.bind(client),
+            getWorkspaceGitHubCredentialStatus:
+              client.getWorkspaceGitHubCredentialStatus.bind(client),
+            setWorkspaceGitHubCredential:
+              client.setWorkspaceGitHubCredential.bind(client),
+          },
+        }
+      : {}),
     githubPrs: {
+      preview: {
+        list: (request, signal) => client.previewPrs(request, signal),
+        checks: (request, signal) => client.previewChecks(request, signal),
+      },
       bindSessionPr: (request, options) =>
         client.bindSessionPr(request, options.signal),
       unbindSessionPr: (request, options) =>
@@ -1449,20 +1704,33 @@ export function createJavaManagedAgentProvider(
               ...(query?.author ? { author: query.author } : {}),
               ...(query?.search ? { search: query.search } : {}),
               ...(query?.limit ? { limit: query.limit } : {}),
+              ...(query?.cacheMode
+                ? {
+                    cacheMode: query.cacheMode,
+                    ...(query.refresh ? { refresh: true } : {}),
+                    ...(query.ifEntryId ? { ifEntryId: query.ifEntryId } : {}),
+                  }
+                : {}),
             },
             query?.signal,
           );
         } catch (err) {
           rethrowGitHubPrError(err);
         }
-        if (raw.kind === 'ok') {
+        if (
+          raw.kind === 'ok' ||
+          (query?.cacheMode && raw.kind === 'revalidationTimeout')
+        ) {
+          const metadata = query?.cacheMode
+            ? listCacheMetadata(raw, query.ifEntryId, query?.limit ?? 30)
+            : { fetchedAt: Date.now() };
           return {
             v: 1,
             workspaceCwd: workspaceId,
             available: true,
             pullRequests: raw.pullRequests ?? [],
             truncated: Boolean(raw.truncated),
-            fetchedAt: Date.now(),
+            ...metadata,
             limit: raw.limit ?? query?.limit ?? 30,
           };
         }
@@ -1718,6 +1986,9 @@ export function createJavaManagedAgentProvider(
           ...(request.memoryStoreId === undefined
             ? {}
             : { memoryStoreId: request.memoryStoreId }),
+          ...(request.askUserQuestionEnabled === undefined
+            ? {}
+            : { askUserQuestionEnabled: request.askUserQuestionEnabled }),
           input: request.input ?? [{ type: 'input_text', text: request.text }],
           metadata: { clientId: command.clientId },
         },
@@ -1797,6 +2068,7 @@ export function createJavaManagedAgentProvider(
       }
     },
   };
+  return provider;
 }
 
 function toSessionSummary(
@@ -1927,6 +2199,9 @@ function toSessionSummary(
         ? { approvalModeChange: true }
         : {}),
       ...(session.capabilities?.actions === true ? { actions: true } : {}),
+      ...(session.capabilities?.actionQueryBatch === true
+        ? { actionQueryBatch: true }
+        : {}),
       ...(session.capabilities?.childAgents === true
         ? { childAgents: true }
         : {}),
@@ -2031,6 +2306,119 @@ function requireContextCompressionOperation(
   )
     throw new Error('Context compression operation identity mismatch');
   return operation;
+}
+
+function isNonBlankString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isValidActionOption(option: unknown): boolean {
+  if (!option || typeof option !== 'object') return false;
+  const value = option as Record<string, unknown>;
+  return (
+    isNonBlankString(value['id']) &&
+    isNonBlankString(value['label']) &&
+    (value['description'] === undefined ||
+      typeof value['description'] === 'string') &&
+    (value['recommended'] === undefined ||
+      typeof value['recommended'] === 'boolean')
+  );
+}
+
+function isValidActionSource(source: unknown): boolean {
+  if (!source || typeof source !== 'object') return false;
+  const value = source as Record<string, unknown>;
+  const kind = value['kind'];
+  return (
+    typeof kind === 'string' &&
+    ['tool_call', 'automation_run', 'team_plan', 'user_operation'].includes(
+      kind,
+    ) &&
+    isNonBlankString(value['id'])
+  );
+}
+
+function collectPendingPage(
+  page: JavaAgentActionPage,
+  scope: { sessionId: string; includeChildren?: boolean },
+  cursors: Set<string>,
+  actions: Map<string, ManagedAgentPendingAction>,
+): string | undefined {
+  if (
+    !Array.isArray(page?.data) ||
+    page.data.length > 20 ||
+    typeof page.hasMore !== 'boolean'
+  ) {
+    throw new Error('Invalid Action page');
+  }
+  for (const action of page.data) {
+    if (
+      action?.state === 'decided' ||
+      action?.state === 'cancelled' ||
+      action?.state === 'expired'
+    ) {
+      continue;
+    }
+    if (
+      !isNonBlankString(action?.sessionId) ||
+      !isNonBlankString(action?.actionId) ||
+      (!scope.includeChildren && action.sessionId !== scope.sessionId) ||
+      (action.turnId !== undefined && !isNonBlankString(action.turnId)) ||
+      !isValidActionSource(action.source) ||
+      !['permission', 'question'].includes(action.kind) ||
+      !['requested', 'decided', 'cancelled', 'expired'].includes(
+        action.state,
+      ) ||
+      !Number.isFinite(action.createdAt) ||
+      !Number.isFinite(action.expiresAt) ||
+      !Number.isSafeInteger(action.inputRevision) ||
+      !isNonBlankString(action.functionCallId) ||
+      !isNonBlankString(action.policyRevision) ||
+      !isNonBlankString(action.toolName) ||
+      (action.kind === 'question'
+        ? !Array.isArray(action.questions) ||
+          (action.state === 'requested' && action.questions.length === 0) ||
+          action.questions.some(
+            (question) =>
+              !question ||
+              !isNonBlankString(question.id) ||
+              !isNonBlankString(question.prompt) ||
+              typeof question.required !== 'boolean' ||
+              typeof question.multiple !== 'boolean' ||
+              typeof question.allowText !== 'boolean' ||
+              !Array.isArray(question.options) ||
+              question.options.length === 0 ||
+              question.options.some((option) => !isValidActionOption(option)),
+          )
+        : !Array.isArray(action.options) ||
+          action.options.length === 0 ||
+          action.options.some((option) => !isValidActionOption(option)) ||
+          ('inputPreview' in action &&
+            action.inputPreview !== undefined &&
+            (typeof action.inputPreview !== 'object' ||
+              action.inputPreview === null ||
+              typeof action.inputPreview.text !== 'string' ||
+              typeof action.inputPreview.truncated !== 'boolean' ||
+              !Number.isFinite(action.inputPreview.byteLength))))
+    ) {
+      throw new Error('Invalid Action');
+    }
+    for (const item of toPendingAction(action)) {
+      actions.set(`${item.sessionId}:${item.actionId}`, item);
+    }
+  }
+  if (!page.hasMore) return undefined;
+  const cursor = page.nextCursor;
+  if (
+    typeof cursor !== 'string' ||
+    !cursor.trim() ||
+    cursor.length > 512 ||
+    cursors.has(cursor)
+  ) {
+    throw new Error('Invalid Action cursor');
+  }
+  cursors.add(cursor);
+  return cursor;
 }
 
 function toPendingAction(action: JavaAgentAction): ManagedAgentPendingAction[] {

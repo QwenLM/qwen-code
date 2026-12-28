@@ -347,9 +347,13 @@ vi.mock('./acp-integration/acpAgent.js', () => ({
   runAcpAgent: (...args: unknown[]) => mockRunAcpAgent(...args),
 }));
 
-const standbyBindStub = vi.hoisted(() => ({ value: undefined as unknown }));
+const standbyBindStub = vi.hoisted(() => ({
+  value: undefined as unknown,
+  coldDirectBind: undefined as unknown,
+}));
 vi.mock('./acp-integration/acp-standby-handoff.js', () => ({
   maybeAwaitAcpStandbyBind: async () => standbyBindStub.value,
+  consumeColdDirectBindBootstrapEnv: () => standbyBindStub.coldDirectBind,
 }));
 
 vi.mock('./services/housekeeping/scheduler.js', async (importOriginal) => {
@@ -3345,6 +3349,7 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
 
   afterEach(() => {
     standbyBindStub.value = undefined;
+    standbyBindStub.coldDirectBind = undefined;
     for (const listener of process.listeners('SIGINT')) {
       if (
         !initialSigintListeners.includes(listener as NodeJS.SignalsListener)
@@ -3530,6 +3535,30 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
     vi.mocked(parse.parseArguments).mockResolvedValue(managed);
     standbyBindStub.value = { ...bind, conversationsRuntime: true };
     await expect(main()).rejects.toThrow('reserved for hosts spawned');
+  });
+
+  it('forwards cold-direct-bind options to runAcpAgent when parent capability is set', async () => {
+    await interactiveMainSetup(false, 'acp');
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new MockProcessExitError(code);
+    });
+    vi.stubEnv('QWEN_CODE_PRIVATE_ACP_CAPABILITY', 'private-capability');
+    const pin = { name: 'ext-a', version: '1.0.0', sha256: '1'.repeat(64) };
+    standbyBindStub.coldDirectBind = {
+      standbyOnlyLightweightBootstrap: true,
+      compiledIndexPath: '/store/compiled-index.rev1.json',
+      extensionPins: [pin],
+    };
+    try {
+      await expect(main()).rejects.toBeInstanceOf(MockProcessExitError);
+      expect(mockRunAcpAgent.mock.calls.at(-1)?.[3]).toMatchObject({
+        compiledIndexPath: '/store/compiled-index.rev1.json',
+        extensionPins: [pin],
+        standbyOnlyLightweightBootstrap: true,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it.each(['acp', 'experimentalAcp'] as const)(

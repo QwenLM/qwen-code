@@ -234,10 +234,10 @@ Output (streaming as events occur):
 
 #### Terminal Reasons (`terminal_reason`)
 
-JSON and stream-JSON `result` messages include an optional `terminal_reason` string identifying why the turn ended. It is absent on results from older CLIs and on exit paths that do not emit a `result` message; callers should tolerate missing or unfamiliar values.
+JSON and stream-JSON `result` messages include an optional `terminal_reason` string identifying why the turn ended. It can be absent, for example on results from older CLIs; callers should tolerate missing or unfamiliar values.
 
 - **Non-error completions (`is_error: false`):** `completed`, `model_refusal`, `hook_stopped`, `tool_ended_turn`, `session_token_limit`, `user_prompt_blocked`
-- **Error terminations (`is_error: true`):** `max_tokens`, `loop_detected`, `prompt_too_long`, `api_error`, `budget_exceeded`, `cancelled`, `structured_output_missing`, `execution_error`
+- **Error terminations (`is_error: true`):** `max_tokens`, `max_turns`, `loop_detected`, `prompt_too_long`, `api_error`, `budget_exceeded`, `cancelled`, `structured_output_missing`, `execution_error`
 
 For one-shot runs, an unrecovered output limit on the final foreground answer sets `terminal_reason` to `max_tokens` and `is_error` to `true`. A content-filtered response uses `model_refusal` and keeps `is_error` set to `false`.
 
@@ -254,6 +254,14 @@ session, JSONL event, tool input, or partial message.
 ```bash
 qwen -p "Write a Python script" --output-format stream-json --include-partial-messages
 ```
+
+### The last message is the result
+
+Once a one-shot run has started, its JSON or stream-JSON output ends with its `result`, also when the run does not finish. Errors during startup, such as an invalid setting, are only on stderr. The turn limit has the subtype `error_max_turns`; an exceeded run budget and an interruption (Ctrl-C or SIGTERM) have `error_during_execution`. The reason is also on stderr, and the [exit code](../support/troubleshooting.md#exit-codes) tells these endings apart.
+
+Read the output to the end, because a `result` can also appear earlier: for a subagent that failed or, in stream-JSON output, for a message that a `SessionStart` hook put before the prompt. Only the last one is the result of the run. A signal that arrives after it was written, while the run waits for [memory work](#managed-memory-completion), changes only the exit code.
+
+If the model returned no text at all, the run says so on stderr. The exit code stays `0`, because the work may have been done with tools.
 
 ### Truncated responses
 

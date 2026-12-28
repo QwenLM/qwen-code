@@ -36,7 +36,29 @@ public record SessionCreationCommand(
         Set<String> extensionLifecycleProfiles,
         SessionWorktreeStore.Plan worktree, SessionModelConfig modelConfig, String memoryStoreId,
         String requestedToolProfile, String sessionId,
-        String reasoningEffort, boolean reasoningEffortSupported) {
+        String reasoningEffort, boolean reasoningEffortSupported,
+        boolean askUserQuestionEnabled, boolean hostModelCatalogSupported) {
+    public SessionCreationCommand(
+            String tenantId, String actorId, String idempotencyKey,
+            String requestDigest, String agentId, String requestedRevision,
+            String title, List<Map<String, Object>> input, String payloadDigest,
+            WorkspaceSelection selection, String requestedApprovalMode,
+            boolean approvalSelectionSupported, Boolean requestedPlanMode,
+            boolean planModeSupported, List<Map<String, Object>> skills,
+            boolean publicChildrenSupported, boolean sessionSkillsSupported, String modelId,
+            List<ManagedExtensionPackages.Pin> extensionPins,
+            ExtensionPackages.Selection extensionSelection,
+            Set<String> extensionLifecycleProfiles,
+            SessionWorktreeStore.Plan worktree, SessionModelConfig modelConfig, String memoryStoreId,
+            String requestedToolProfile, String sessionId,
+            String reasoningEffort, boolean reasoningEffortSupported) {
+        this(tenantId, actorId, idempotencyKey, requestDigest, agentId, requestedRevision, title,
+                input, payloadDigest, selection, requestedApprovalMode, approvalSelectionSupported,
+                requestedPlanMode, planModeSupported, skills, publicChildrenSupported,
+                sessionSkillsSupported, modelId, extensionPins, extensionSelection,
+                extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
+                requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported, true, false);
+    }
     public SessionCreationCommand(
             String tenantId, String actorId, String idempotencyKey,
             String requestDigest, String agentId, String requestedRevision,
@@ -55,7 +77,7 @@ public record SessionCreationCommand(
                 requestedPlanMode, planModeSupported, skills, publicChildrenSupported,
                 sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                 extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
-                requestedToolProfile, sessionId, null, false);
+                requestedToolProfile, sessionId, null, false, true, false);
     }
     public static Builder builder() {
         return new Builder();
@@ -91,6 +113,8 @@ public record SessionCreationCommand(
         private String sessionId;
         private String reasoningEffort;
         private boolean reasoningEffortSupported;
+        private boolean askUserQuestionEnabled = true;
+        private boolean hostModelCatalogSupported;
 
         public Builder tenantId(String value) {
             this.tenantId = value;
@@ -238,6 +262,16 @@ public record SessionCreationCommand(
             return this;
         }
 
+        public Builder askUserQuestionEnabled(boolean value) {
+            this.askUserQuestionEnabled = value;
+            return this;
+        }
+
+        public Builder hostModelCatalogSupported(boolean value) {
+            this.hostModelCatalogSupported = value;
+            return this;
+        }
+
         public SessionCreationCommand build() {
             return new SessionCreationCommand(tenantId, actorId, idempotencyKey,
                     requestDigest, agentId, requestedRevision, title, input,
@@ -245,7 +279,8 @@ public record SessionCreationCommand(
                     approvalSelectionSupported, requestedPlanMode, planModeSupported,
                     skills, publicChildrenSupported, sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                     extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
-                    requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported);
+                    requestedToolProfile, sessionId, reasoningEffort, reasoningEffortSupported,
+                    askUserQuestionEnabled, hostModelCatalogSupported);
         }
     }
 }

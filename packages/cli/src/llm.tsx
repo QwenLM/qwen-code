@@ -39,6 +39,7 @@ import {
   PRIVATE_EXTERNAL_TOOL_GUARD_ENV,
   PRIVATE_EXTERNAL_TOOL_GUARD_PROVIDER_ENV,
 } from '@qwen-code/acp-bridge/externalToolGuard';
+import { PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV } from '@qwen-code/acp-bridge/standbyChannelPool';
 import dns from 'node:dns';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -107,7 +108,10 @@ import {
   markAcpStartup,
   recordAcpConfigStartupEvent,
 } from './utils/acp-startup-profiler.js';
-import { maybeAwaitAcpStandbyBind } from './acp-integration/acp-standby-handoff.js';
+import {
+  consumeColdDirectBindBootstrapEnv,
+  maybeAwaitAcpStandbyBind,
+} from './acp-integration/acp-standby-handoff.js';
 import {
   exitWhenSupervisorExits,
   relaunchAppInChildProcess,
@@ -499,9 +503,15 @@ export async function main() {
       ? EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE
       : undefined;
   delete process.env[PRIVATE_EXTERNAL_TOOL_GUARD_PROVIDER_ENV];
+  const coldDirectBind = consumeColdDirectBindBootstrapEnv();
   const updateCompleteExitCode = resolveUpdateCompleteExitCode();
 
   const standbyBind = await maybeAwaitAcpStandbyBind();
+  const directBind =
+    standbyBind ??
+    (privateAcpParentCapability !== undefined ? coldDirectBind : undefined);
+  const lightweightStandbyBootstrap =
+    directBind?.standbyOnlyLightweightBootstrap === true;
   if (standbyBind) {
     privateAcpParentCapability = standbyBind.privateParentCapability;
     conversationsRuntimeMarkerSeen = standbyBind.conversationsRuntime;
@@ -613,6 +623,7 @@ export async function main() {
   markAcpStartup('settingsLoadEnd');
   // Settings loads must never supply launcher provenance.
   delete process.env[PRIVATE_CONVERSATIONS_RUNTIME_ENV];
+  delete process.env[PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV];
   delete process.env[REPORTED_MIGRATIONS_ENV];
   const warningEnv = diagnostics.reportSettings(settings, reportedWarnings);
   const executionSandboxSettings = validateExecutionSandboxSelection(
@@ -636,7 +647,12 @@ export async function main() {
     process.env[ENV_CORRUPTED_PATH] = settings.corruptedPath;
     process.env[ENV_WAS_RECOVERED] = settings.wasRecovered ? '1' : '0';
   }
-  if (!executionSandboxSettings) await cleanupCheckpoints();
+  if (
+    !executionSandboxSettings &&
+    !(isAcpMode && lightweightStandbyBootstrap)
+  ) {
+    await cleanupCheckpoints();
+  }
   // Performance checkpoint
   profileCheckpoint('after_load_settings');
 
@@ -895,6 +911,7 @@ export async function main() {
       // validation above re-runs the environment load, and the accepted
       // provenance travels in `relaunchChildEnv`, which is spread last.
       delete process.env[PRIVATE_CONVERSATIONS_RUNTIME_ENV];
+      delete process.env[PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV];
       delete process.env[REPORTED_MIGRATIONS_ENV];
 
       // The container mounts only the user settings dir and builds its env
@@ -1153,10 +1170,11 @@ export async function main() {
   }
 
   {
-    // Start settings file watcher (skip in bare mode)
-    const settingsWatcher = isBareMode(argv.bare)
-      ? undefined
-      : new SettingsWatcher(settings);
+    // Start settings file watcher (skip in bare mode and standby-only lightweight ACP boot)
+    const settingsWatcher =
+      isBareMode(argv.bare) || (isAcpMode && lightweightStandbyBootstrap)
+        ? undefined
+        : new SettingsWatcher(settings);
     settingsWatcher?.startWatching();
 
     markAcpStartup('configConstructionStart');
@@ -1226,17 +1244,21 @@ export async function main() {
 
     // Subscribe the running Config to settings changes so MCP servers
     // reconnect / disconnect / restart without a session restart (#3696,
-    // sub-task 3). Skipped in bare mode (no watcher).
-    if (settingsWatcher && !config.getShellExecutionSandbox?.()) {
+    // sub-task 3). Skipped in bare mode (no watcher) and deferred until after
+    // ACP `initialize` in standby-only lightweight ACP boot.
+    const attachSettingsWatcherHotReload = (watcher: SettingsWatcher) => {
+      if (config.getShellExecutionSandbox?.()) {
+        return;
+      }
       registerCleanup(
-        settingsWatcher.addChangeListener(() => {
+        watcher.addChangeListener(() => {
           config.setWorkflowKeywordTriggerEnabled(
             settings.merged.ui?.disableWorkflowKeywordTrigger !== true,
           );
         }),
       );
       const disposeMcpHotReload = registerMcpHotReload(
-        settingsWatcher,
+        watcher,
         settings,
         config,
         config.getTopTierMcpServers(),
@@ -1247,7 +1269,7 @@ export async function main() {
       // registry in place so `/model` picks up new providers without a
       // session restart.
       const disposeModelProvidersHotReload = registerModelProvidersHotReload(
-        settingsWatcher,
+        watcher,
         settings,
         config,
       );
@@ -1259,12 +1281,17 @@ export async function main() {
       // so live sessions reconcile before the bootstrap config flips.
       if (!config.getExperimentalZedIntegration()) {
         const disposeDisableAllHooksHotReload =
-          registerDisableAllHooksHotReload(settingsWatcher, settings, config);
+          registerDisableAllHooksHotReload(watcher, settings, config);
         registerCleanup(disposeDisableAllHooksHotReload);
       }
+    };
+    if (settingsWatcher) {
+      attachSettingsWatcherHotReload(settingsWatcher);
     }
 
-    registerLspHotReload(config, registerCleanup);
+    if (!lightweightStandbyBootstrap) {
+      registerLspHotReload(config, registerCleanup);
+    }
 
     const extensionRefreshState = new ExtensionRefreshState();
     const extensionFileWatcher =
@@ -1468,6 +1495,32 @@ export async function main() {
             privateExternalToolGuardProvider ===
               EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE,
           settingsWatcher,
+          ...(directBind?.compiledIndexPath
+            ? { compiledIndexPath: directBind.compiledIndexPath }
+            : {}),
+          ...(directBind?.extensionPins
+            ? { extensionPins: directBind.extensionPins }
+            : {}),
+          ...(lightweightStandbyBootstrap
+            ? {
+                standbyOnlyLightweightBootstrap: true,
+                onFirstTurnSettled: () => {
+                  registerLspHotReload(config, registerCleanup);
+                  if (
+                    isBareMode(argv.bare) ||
+                    config.getShellExecutionSandbox?.()
+                  ) {
+                    return undefined;
+                  }
+                  const deferredWatcher = new SettingsWatcher(settings);
+                  deferredWatcher.startWatching();
+                  config.setSettingsWatcher(deferredWatcher);
+                  registerCleanup(() => deferredWatcher.stopWatching());
+                  attachSettingsWatcherHotReload(deferredWatcher);
+                  return deferredWatcher;
+                },
+              }
+            : {}),
         });
       } finally {
         // Clean up child processes even when ACP setup or shutdown fails.
@@ -1815,9 +1868,9 @@ export async function main() {
       ?.takeInitialUserMessage();
     if (!input && !sessionStartMessage) {
       writeStderrLine(
-        `No input provided via stdin. Input can be provided by piping data into gemini or using the --prompt option.`,
+        'No input provided. Pass a prompt with qwen -p "<prompt>" or pipe it into qwen.',
       );
-      process.exit(1);
+      process.exit(42);
     }
 
     const { nextPromptId, runWithSessionStartMessage } = await import(

@@ -2695,20 +2695,15 @@ describe('package scripts', () => {
   it('bounds the CI unit step so a hang fails instead of stalling', () => {
     // #10490's run 3 was cancelled at ~60 minutes, leaving behind
     // orphaned test processes; a stall reads as a timeout, not a failure.
-    // The cap is 55, not the earlier 45: the coverage-bearing post-merge main
-    // lane measured 41.1min honest on the two-leg lane of that date, so 45 left
-    // under four minutes of headroom and contended push runs timed out with
-    // zero assertion failures.
-    // Coverage is not the only route there — a pull_request run with coverage
-    // off timed out at 45 too, its CLI leg alone at 34.8min. Both events need
-    // the headroom; the measurements are in docs/developers/development/
-    // ci-variables.md.
+    // A recent main shard finished in 54m58s. The 60-minute step cap leaves
+    // five more minutes for loaded hosts, while the 75-minute job cap reserves
+    // time for setup and diagnostics. See docs/developers/development/ci-variables.md.
     const job = getWorkflowJob(
       readWorkflow('.github/workflows/ci.yml'),
       'test',
     );
     const step = getWorkflowStep(job, 'Run tests and generate reports');
-    expect(step).toContain('timeout-minutes: 55');
+    expect(step).toContain('timeout-minutes: 60');
     // The step cap is the one that must fire: it fails the step and leaves
     // the job alive for the diagnostic steps below it, while a job timeout
     // cancels the job and skips them.
@@ -3769,7 +3764,6 @@ describe('package scripts', () => {
     }
 
     for (const packageDirectory of [
-      'integrations/external-context-mem0',
       'packages/audio-capture',
       'packages/cli',
       'packages/channels/base',
