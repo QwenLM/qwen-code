@@ -635,12 +635,12 @@ it('drops a legacy dialog from the committed DOM on provider swap before passive
   expect(document.querySelector('[role=dialog]')).toBeNull();
 });
 
-it('does not treat two distinct invalid cwd strings as equal for embedded inspect', async () => {
-  const badSummary = makeManagedSessionSummary('s', {
-    workspace: { workspaceId: 'ws', cwdRelative: '/a', state: 'ready' },
+it('matches lexically different but equivalent valid cwd strings for embedded inspect', async () => {
+  const eqSummary = makeManagedSessionSummary('s', {
+    workspace: { workspaceId: 'ws', cwdRelative: './src/', state: 'ready' },
     worktree: {
       workspaceId: 'ws',
-      cwdRelative: '/b',
+      cwdRelative: 'src/',
       sessionId: 's',
       id: 't',
       revision: 1,
@@ -685,7 +685,7 @@ it('does not treat two distinct invalid cwd strings as equal for embedded inspec
     const git = useManagedGitDialog({
       provider,
       interactive: true,
-      findSession: () => badSummary,
+      findSession: () => eqSummary,
     });
     open = git.openGit;
     return <>{git.gitDialog}</>;
@@ -705,7 +705,7 @@ it('does not treat two distinct invalid cwd strings as equal for embedded inspec
     [
       ...document.querySelectorAll<HTMLButtonElement>('[role=dialog] button'),
     ].some((b) => b.textContent === 'Session changes'),
-  ).toBe(false);
+  ).toBe(true);
   expect(inspectWorkspaceGit).not.toHaveBeenCalled();
 });
 

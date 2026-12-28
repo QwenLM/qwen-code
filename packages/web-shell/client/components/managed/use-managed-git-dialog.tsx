@@ -101,9 +101,11 @@ export function useManagedGitDialog({
     setWasSelectionInactive(selectionInactive);
     if (selectionInactive) setSelection(undefined);
   }
-  const [prevProvider, setPrevProvider] = useState(provider);
-  if (prevProvider !== provider) {
-    setPrevProvider(provider);
+  const discoverySource = discovery ?? provider.storageKey;
+  const [prevDiscoverySource, setPrevDiscoverySource] =
+    useState(discoverySource);
+  if (prevDiscoverySource !== discoverySource) {
+    setPrevDiscoverySource(discoverySource);
     setSelection(undefined);
   }
   const selected: GitScope | undefined =

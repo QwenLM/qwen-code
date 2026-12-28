@@ -60,8 +60,13 @@ function setup() {
   onTestFinished(async () => {
     await act(async () => root.unmount());
     container.remove();
-    sessionStorage.removeItem('qwen-managed-workspace-selection:git-creator');
-    sessionStorage.removeItem(pendingKey);
+    for (const key of Object.keys(sessionStorage)) {
+      if (
+        key.startsWith('qwen-managed-workspace-create:') ||
+        key.startsWith('qwen-managed-workspace-selection:')
+      )
+        sessionStorage.removeItem(key);
+    }
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
@@ -675,4 +680,57 @@ it('hides Git entry and skips probes when pending banner workspace is not active
   });
   expect(sidebarTarget).toBeUndefined();
   expect(capabilities).not.toHaveBeenCalled();
+});
+
+it('keeps selection on a shallow provider copy and republishes when the discovery source changes', async () => {
+  const capA = vi.fn().mockResolvedValue({ gitInspect: false });
+  const capB = vi.fn().mockResolvedValue({ gitInspect: false });
+  const p1 = makeDiscoveryProvider('same-storage', capA);
+  const { root } = setup();
+  let sidebarTarget: { workspaceId: string; cwdRelative: string } | undefined;
+  function Harness({ p }: { p: ManagedAgentProvider }) {
+    const git = useManagedGitDialog({ provider: p, interactive: true });
+    sidebarTarget = git.gitWorkspace;
+    return (
+      <>
+        <WorkspaceBindingCreator
+          provider={p}
+          clientId="client"
+          onCreated={vi.fn()}
+          onGitSelection={git.onGitSelection}
+        />
+        {git.gitDialog}
+      </>
+    );
+  }
+  const view = (p: ManagedAgentProvider) => (
+    <I18nProvider language="en">
+      <Harness p={p} />
+    </I18nProvider>
+  );
+  await act(async () => root.render(view(p1)));
+  await vi.waitFor(() =>
+    expect(sidebarTarget).toEqual({ workspaceId: 'ws-a', cwdRelative: '.' }),
+  );
+  const shallow = { ...p1 } as ManagedAgentProvider;
+  await act(async () => root.render(view(shallow)));
+  await act(async () => {
+    await new Promise((done) => setTimeout(done, 10));
+  });
+  expect(sidebarTarget).toEqual({ workspaceId: 'ws-a', cwdRelative: '.' });
+  const swapped: ManagedAgentProvider = {
+    ...shallow,
+    gitDiscovery: {
+      ...shallow.gitDiscovery!,
+      capabilities: capB,
+    },
+  };
+  await act(async () => root.render(view(swapped)));
+  await vi.waitFor(() =>
+    expect(capB).toHaveBeenCalledWith(
+      { workspaceId: 'ws-a', cwdRelative: '.' },
+      expect.any(AbortSignal),
+    ),
+  );
+  expect(sidebarTarget).toEqual({ workspaceId: 'ws-a', cwdRelative: '.' });
 });
