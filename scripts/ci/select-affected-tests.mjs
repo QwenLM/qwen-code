@@ -18,6 +18,7 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
 export const DEFAULT_SCOPED_WORKSPACES = [
+  'packages/core',
   'packages/cli',
   'packages/serve',
   'packages/web-shell',
@@ -979,12 +980,7 @@ function walkWorkspaceFiles(root, wsDir) {
   const stack = [wsDir];
   while (stack.length > 0) {
     const relDir = stack.pop();
-    let entries;
-    try {
-      entries = readdirSync(join(root, relDir), { withFileTypes: true });
-    } catch {
-      continue;
-    }
+    const entries = readdirSync(join(root, relDir), { withFileTypes: true });
     for (const ent of entries) {
       if (ent.isDirectory()) {
         if (SKIP_DIRS.has(ent.name)) continue;
@@ -1556,12 +1552,8 @@ export function buildImportGraph(root = process.cwd(), options = {}) {
   };
 
   for (const filePath of codeFiles) {
-    let source;
-    try {
-      source = readFileSync(join(absRoot, filePath), 'utf8');
-    } catch {
-      continue;
-    }
+    // A partial graph can omit a consumer. CI runs full suites on selector errors.
+    const source = readFileSync(join(absRoot, filePath), 'utf8');
     const ownerDir = fileOwner.get(filePath);
     const parsed = parseValueImports(source);
     for (const spec of parsed.specifiers) {
@@ -1947,6 +1939,7 @@ export function selectAffectedTests(
   };
 
   const reverseTraverse = (startNodes, triggerFile) => {
+    let coreCovered = false;
     const visited = new Set();
     const queue = [];
     for (const node of startNodes) {
@@ -1963,6 +1956,7 @@ export function selectAffectedTests(
       // that workspace's runner only (downstream workspaces do not load it).
       const setupWs = graph.setupFileOwner.get(current);
       if (setupWs) {
+        if (setupWs === 'packages/core') coreCovered = true;
         markFullWorkspace(
           setupWs,
           `transitive dependency of setup file ${current} (via ${triggerFile})`,
@@ -1971,6 +1965,7 @@ export function selectAffectedTests(
 
       // Reaching packages/core runtime SCC fails closed for all core dependents.
       if (graph.coreRuntimeSccNodes.has(current)) {
+        coreCovered = true;
         markWorkspaceAndDependentsFull(
           'packages/core',
           `touches packages/core runtime SCC (${graph.coreRuntimeSccNodes.size} modules) via ${triggerFile}`,
@@ -1982,6 +1977,7 @@ export function selectAffectedTests(
         const testWs = graph.fileOwner.get(current);
         if (testWs && wsSelectedTests.has(testWs)) {
           wsSelectedTests.get(testWs).add(current);
+          if (testWs === 'packages/core') coreCovered = true;
         }
       }
 
@@ -1994,6 +1990,7 @@ export function selectAffectedTests(
         }
       }
     }
+    return coreCovered;
   };
 
   for (const filePath of normalized.paths) {
@@ -2051,7 +2048,23 @@ export function selectAffectedTests(
           continue;
         }
         if (graph.allFiles.has(filePath)) {
-          reverseTraverse([filePath], filePath);
+          const coreCovered = reverseTraverse([filePath], filePath);
+          // Check each source independently: a covered edit in the same PR
+          // must not hide a missing runtime edge for another Core file.
+          if (ownerWs === 'packages/core' && scopedSet.has(ownerWs)) {
+            if (!coreCovered) {
+              return makeGlobalFullResult(
+                graph,
+                `no Core test reaches ${filePath}`,
+              );
+            }
+            // This contract scans production sources without importing them.
+            const envelopeTest =
+              'packages/core/src/managed-runtime/managed-event-envelope.test.ts';
+            if (graph.testFileSet.has(envelopeTest)) {
+              wsSelectedTests.get(ownerWs).add(envelopeTest);
+            }
+          }
           continue;
         }
         // Excluded E2E test/helper files inside packages/web-shell/client/e2e/

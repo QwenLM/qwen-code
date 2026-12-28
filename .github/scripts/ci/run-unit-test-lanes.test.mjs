@@ -419,6 +419,30 @@ test(
         ]);
       }
 
+      // Alpha's manifest omits Core, so its warm cache entry cannot veto
+      // the import graph or the full fallback if the selector failed.
+      for (const selection of [affectedFile, '']) {
+        const res = runLane(selection ? 'core-selected' : 'core-fallback', {
+          GITHUB_EVENT_NAME: 'pull_request',
+          QWEN_CI_AFFECTED_WORKSPACES: 'packages/alpha,packages/core',
+          QWEN_CI_UNIT_TEST_ONLY: '',
+          QWEN_CI_SKIP_STANDALONE_RUNTIMES: '',
+          QWEN_CI_SKIP_WORKFLOW_TESTS: '',
+          QWEN_CI_AFFECTED_TESTS_FILE: selection,
+          QWEN_CI_TEST_CACHE_FILE: cacheFile,
+        });
+        assert.equal(res.status, 0, res.stdout + res.stderr);
+        assert.ok(res.calls.includes('npm run test:standalone:runtimes:ci'));
+        assert.ok(
+          res.calls.includes(
+            selection
+              ? 'npm run test:ci --workspace=packages/alpha -- src/a.test.ts --passWithNoTests --retry=2'
+              : 'npm run test:ci --workspace=packages/alpha -- --shard=1/2 --passWithNoTests --retry=2',
+          ),
+          res.calls.join('\n'),
+        );
+      }
+
       // 4. Corrupt cache file fails closed and runs workspace normally.
       const badCache = join(dir, 'bad-cache.json');
       writeFileSync(badCache, '{not json');

@@ -56,18 +56,28 @@ PR changes a single package or a few unit tests:
     reverse-dependency closure from trusted workspace manifests plus audited
     non-manifest runtime edges (`packages/web-shell -> cli/serve`). Instead of
     adding `packages/core` to `EXTRA_REVERSE_EDGES['packages/web-shell']`
-    (which previously tripped `FULL_SUITE_TRIGGER_WORKSPACES` for every
+    (which previously triggered the full suite for every
     `acp-bridge`, `acp-protocol`, `sdk-typescript`, `channels/*`, and
     `web-shell+serve` PR), emits the single cross-package core contract test
     (`packages/core:src/managed-runtime/managed-event-envelope.test.ts`) via
-    `extra_tests` (`QWEN_CI_EXTRA_TESTS`). Foundation changes touching
-    `packages/core` production sources keep the full unit suite. Pure
+    `extra_tests` (`QWEN_CI_EXTRA_TESTS`). Pure
     unit-test-only PRs (`*.test.*`, `*.spec.*`, `__snapshots__/`) restrict unit
     tests to only the directly touched workspace(s). Test-free Markdown outside
     `docs/` (such as `packages/web-shell/README.md`) is treated as inert in both
     `isolated-workspace.mjs` and `pr-test-scope.mjs`, and pure `java_only` or
     satellite files are ignored when scoping TypeScript workspaces on mixed PRs
     (while keeping `run_ci_meta_tests: true`).
+  - **Core production edits**. For additions and modifications confined to
+    ordinary JS/TS files in `packages/core/src/`, the trusted classifier sends
+    every workspace with `test:ci` to the reverse-import selector. This includes
+    consumers without a manifest dependency, so these runs bypass the
+    manifest-based pass cache. The managed event envelope source scan,
+    standalone runtime checks and no-AK integration stay enabled. Root exports,
+    declarations, assets, deletions, renames, mixed production changes and
+    indirect dependencies on Core retain full suites. An unmapped Core source
+    or a selector error also
+    runs all suites. Setup dependencies, large runtime cycles and selections
+    above 65% retain the existing workspace fallbacks.
   - `skip_unit_tests` & `skip_no_ak_integration`: Dedicated lightweight scopes
     handle `integration-tests/**`-only PRs (`skip_unit_tests: true`,
     `run_ci_meta_tests: true`, keeping `test_build` + `integration_no_ak` +
@@ -152,6 +162,8 @@ PR changes a single package or a few unit tests:
 
 ## Acceptance & Verification
 
+- A covered Core leaf schedules each matching Core and downstream test once
+  across three shards. Adding an unmapped source to that PR runs all suites.
 - Unit tests cover `pr-test-scope.mjs`, `select-scripts-tests.mjs`, and the
   tightened `classify-web-shell-smoke.mjs` rules (including fail-closed cases).
 - CI workflow contract tests (`ci-platform-lanes.test.js`,
