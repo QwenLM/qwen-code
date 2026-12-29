@@ -1,10 +1,10 @@
-# S5.5a · Local Hosted Harness baseline
+# S5.5a · Local Hosted Harness session-route baseline
 
 [中文](managed-s55.zh-CN.md)
 
-This small sample measures the whole Node process, not the Hosted Harness alone or production costs. The real session routes, synthetic Store adapter, simulated model and HTTP driver shared one PID. Each tenant configuration ran once, with five turns across four sessions.
+This small sample measures the whole Node process, not the complete Hosted Harness server or production costs. The real Hosted Harness session routes ran on a minimal Express app; the synthetic Store adapter, simulated model and HTTP driver shared one PID. The probe set `maxSessions`, `coldOpenLimit` and `maxTurns` to 4. Each tenant configuration ran once, with five turns across four sessions.
 
-On 2026-12-29 four synthetic text calls overlapped in each run. All four sessions detached, but 30 s later PSS was still 11.85 / 11.00 MiB above idle (one / two tenants). This short observation establishes neither a leak nor the cost of adding a tenant.
+On 2026-12-29 four synthetic text calls overlapped in each run. All four sessions were closed and released, but 30 s later PSS was still 11.85 / 11.00 MiB above idle (one / two tenants). This short observation establishes neither a leak nor the cost of adding a tenant.
 
 ## Memory
 
@@ -29,9 +29,9 @@ From unrounded medians, first resident minus idle (RSS/PSS): +2.61/1.71 and +2.1
 | 1       | 1257     | 1309.5 [1296–1312]           | 1193                | 255.869 / 765.043    | 5 / 0            |
 | 2       | 1251     | 1272.5 [1272–1274]           | 1196                | 242.434 / 755.538    | 5 / 0            |
 
-Loopback HTTP prompt to first inactive status (25 ms polling), checked against transcript completion. Session 0 ran twice (second: 1296 / 1272 ms); the other three ran once. Model entry/exit intervals intersected across four distinct sessions for all five active samples. Same workspace, no tools, `ping` → `OK` (2 UTF-8 bytes, 1200 ms synthetic delay). CPU is process user + system through transcript checks, including sampling.
+Loopback HTTP prompt to first inactive status (25 ms polling), checked against transcript completion. Session 0 ran twice (second: 1296 / 1272 ms); the other three ran once. Model entry/exit intervals intersected across four distinct sessions for all five samples in the four-active window. Same workspace, no tools, `ping` → model text `OK` (2 UTF-8 bytes; 1200 ms synthetic delay). CPU is process user + system through transcript checks, including sampling.
 
-- Target `d62532582e26e57fb42f4a8bc5c8492c68da5e36`; reused local dist from `d33e5f7b05639325fe4ffc7c92e58edb8949f63d` (identical tracked packages and lockfile, no fresh build). Node v26.12.1, 64 available CPUs; visible cgroup v1 root CPU quota −1, memory limit 9223372036854771712 bytes. No dedicated resource reservation.
-- The session routes used a local JSONL journal. RSS is not exclusive memory, and the contributions of the individual components cannot be separated. The full CLI, work polling, control plane/JDK, Broker and Worker did not run.
-- Each run used a fresh process in a separate Bubblewrap namespace with an empty temporary HOME, synthetic identifiers and loopback networking only. The Store factory confirmed that all four sessions shared a PID within each run (one tenant or two alternating tenants). Free slots and drained state verified release. Both processes exited.
+- Build source `df604f8edcbbf71ad1bfbf0f954ff793282433ea`: the run used a pre-existing local dist without rebuilding. The checkout target was `d62532582e26e57fb42f4a8bc5c8492c68da5e36`; the directly exercised session-route modules were unchanged, and newer extension-prewarm and local-orchestration code was not part of the mounted probe. The later `d33e5f7b05639325fe4ffc7c92e58edb8949f63d` checkout had identical tracked packages and lockfile to the target, but occurred after the build and did not supply the measured dist. Node v26.12.1, 64 available CPUs; visible cgroup v1 root CPU quota −1, memory limit 9223372036854771712 bytes. No dedicated resource reservation.
+- The session routes used a local JSONL journal. RSS is not exclusive memory, and the contributions of the individual components cannot be separated. The full CLI, work polling, Hosted Harness profile and instance orchestration, control plane/JDK, Broker and Worker did not run.
+- Each run used a fresh process in a separate Bubblewrap namespace with an empty temporary HOME, synthetic identifiers and loopback networking only. The Store factory recorded the same PID for all four sessions within each run (one tenant or two alternating tenants). An empty resident-session table and four free claim slots confirmed release. Both processes exited.
 - These observations cover neither real providers nor physical tenant isolation. Do not extrapolate to large-scale concurrency or unit prices.
