@@ -89,7 +89,10 @@ function detail(
 describe('PR layer diff', () => {
   it('keeps full, snapshot and live links distinct and host scoped', () => {
     const view = detail()!;
-    expect(view.textContent).toContain('#1 → #2');
+    expect(view.textContent).toContain('Upstream vs. downstream #1 → #2');
+    expect(view.textContent).toContain('merge base');
+    expect(view.textContent).toContain('may include other changes');
+    expect(view.textContent).not.toMatch(/current layer|rebase/i);
     expect(view.textContent).not.toContain('stale');
     const links = Array.from(view.querySelectorAll('a'));
     expect(links.map((a) => a.href)).toEqual([
@@ -133,6 +136,8 @@ describe('PR layer diff', () => {
       detail([up, down], { ...pr, headSha: 'c'.repeat(40) }),
     ]) {
       expect(view?.textContent).toContain('may be stale');
+      expect(view?.textContent).toContain('may include other changes');
+      expect(view?.textContent).not.toMatch(/rebase/i);
       expect(view?.querySelector(`a[href$="${base}...${head}"]`)).toBeTruthy();
     }
   });
@@ -163,6 +168,7 @@ describe('PR layer diff', () => {
       down,
     ]);
     expect(view?.textContent).toContain('Not enough evidence');
+    expect(view?.textContent).toContain('may include other changes');
     expect(view?.querySelectorAll('a')).toHaveLength(2);
     expect(view?.querySelector('a[href*="refs/pull/"]')).toBeTruthy();
   });
@@ -186,7 +192,9 @@ describe('PR layer diff', () => {
     ).toHaveLength(1);
   });
   it('does not expose daemon comparisons in read-only detail', () => {
-    expect(detail([up, down], pr, true)?.querySelectorAll('a')).toHaveLength(1);
+    const view = detail([up, down], pr, true);
+    expect(view?.querySelectorAll('a')).toHaveLength(1);
+    expect(view?.textContent).not.toContain('merge base');
   });
   it.each([
     'http://github.com/o/r/pull/2',

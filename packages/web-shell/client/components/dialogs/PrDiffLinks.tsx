@@ -197,7 +197,7 @@ export function PrDiffLinks({
       {layer && (
         <>
           <span>
-            {t('githubPrDetail.layer')}{' '}
+            {t('githubPrDetail.comparison')}{' '}
             <bdi dir="ltr">
               #{layer.number} → #{pr.number}
             </bdi>
@@ -212,6 +212,7 @@ export function PrDiffLinks({
             `${compare}refs/pull/${layer.number}/head...refs/pull/${pr.number}/head`,
             t('githubPrDetail.latest'),
           )}
+          <span>{t('githubPrDetail.compareScope')}</span>
         </>
       )}
       {stale && <span>{t('githubPrDetail.stale')}</span>}
