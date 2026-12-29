@@ -92,6 +92,7 @@ export interface DaemonInboxAgentState {
 }
 
 export interface DaemonInboxEvent {
+  eventNumber?: number;
   id: string;
   version: string;
   kind: string;
@@ -277,6 +278,44 @@ export function validateInboxState(value: unknown): DaemonInboxAgentState {
   return state;
 }
 
+function isEventNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function isInboxEvent(e: unknown): e is DaemonInboxEvent {
+  return (
+    isRecord(e) &&
+    typeof e['id'] === 'string' &&
+    typeof e['summary'] === 'string' &&
+    typeof e['kind'] === 'string' &&
+    typeof e['version'] === 'string' &&
+    typeof e['occurredAt'] === 'number' &&
+    Number.isFinite(e['occurredAt']) &&
+    isOptionalString(e['workspaceId']) &&
+    isOptionalString(e['sessionId']) &&
+    (e['eventNumber'] === undefined || isEventNumber(e['eventNumber']))
+  );
+}
+
+export function getInboxEventRequest(
+  eventNumber: number,
+  signal?: AbortSignal,
+) {
+  if (!isEventNumber(eventNumber))
+    throw new RangeError('Invalid inbox event number');
+  function validate(value: unknown) {
+    const event = isRecord(value) ? value['event'] : undefined;
+    if (!isInboxEvent(event) || event.eventNumber !== eventNumber)
+      throw new Error('Invalid inbox event');
+    return { event: { ...event, eventNumber } };
+  }
+  return [
+    `/daemon/inbox/events/${eventNumber}`,
+    'GET /daemon/inbox/events/:eventNumber',
+    { mode: 'rest' as const, signal, validate },
+  ] as const;
+}
+
 export function validateInboxAnalysis(value: unknown): DaemonInboxAnalysis {
   const result = value as DaemonInboxAnalysis;
   if (
@@ -295,19 +334,7 @@ export function validateInboxAnalysis(value: unknown): DaemonInboxAnalysis {
         g['eventIds'].every((id) => typeof id === 'string'),
     ) ||
     !Array.isArray(result.events) ||
-    !result.events.every(
-      (e) =>
-        isRecord(e) &&
-        typeof e['id'] === 'string' &&
-        typeof e['summary'] === 'string' &&
-        typeof e['kind'] === 'string' &&
-        typeof e['version'] === 'string' &&
-        typeof e['occurredAt'] === 'number' &&
-        Number.isFinite(e['occurredAt']) &&
-        (e['workspaceId'] === undefined ||
-          typeof e['workspaceId'] === 'string') &&
-        (e['sessionId'] === undefined || typeof e['sessionId'] === 'string'),
-    ) ||
+    !result.events.every(isInboxEvent) ||
     new Set(result.events.map((e) => e.id)).size !== result.events.length ||
     (result.actions !== undefined &&
       (!Array.isArray(result.actions) ||

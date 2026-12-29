@@ -13,7 +13,8 @@ export const commandMetadata = {
   },
   backup: {
     command: 'backup',
-    describe: 'Back up and restore Qwen data or offline Managed H2',
+    describe:
+      'Back up and restore Qwen data or offline Managed H2 using a directory or OSS',
   },
   memory: {
     command: 'memory',

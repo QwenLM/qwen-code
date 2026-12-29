@@ -81,6 +81,14 @@ const child: ChildUnderTest = {
       [SERVE_STATUS_EXT_METHODS.sessionMessageGroups]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionMessagesDelete]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionBranch]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionTitleSuggest]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionTitleSuggestCancel]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionChapterTitle]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionGenerationStart]:
+        'only answers side questions yet',
+      [SERVE_CONTROL_EXT_METHODS.workspaceGenerationStart]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceGenerationCancel]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionSideTask]: NOT_YET,
     },
     childToDaemonRequests: {
       [MID_TURN_GOAL_HANDOFF_METHOD]: NOT_YET,
@@ -92,6 +100,7 @@ const child: ChildUnderTest = {
       [CHILD_NOTIFICATIONS.recordingDegraded]: NOT_YET,
       [CHILD_NOTIFICATIONS.terminalSequence]: NOT_YET,
       [CHILD_NOTIFICATIONS.mcpBudgetEvent]: NOT_YET,
+      [CHILD_NOTIFICATIONS.workspaceGenerationEvent]: NOT_YET,
       [RETRY_STATUS_NOTIFICATION_METHOD]:
         'upstream harness does not emit RetryAttempt/api_retry on initial HTTP 429 retries yet',
       [MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD]: NOT_YET,

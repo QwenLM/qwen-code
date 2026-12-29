@@ -171,6 +171,7 @@ it('records an observation for a daemon-driven observe suggestion', async () => 
     },
     inbox: {
       current: () => events,
+      lookup: () => undefined,
       prBinding: () => undefined,
       subscribe(fn) {
         notify = fn;
