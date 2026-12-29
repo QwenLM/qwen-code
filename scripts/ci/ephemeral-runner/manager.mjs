@@ -509,7 +509,7 @@ export function createManager(config, dependencies = {}) {
       reset !== undefined &&
       rawResetAt > 0 &&
       rawResetAt <= now &&
-      (requestStartedAt < rawResetAt || retryDelayMs === 0)
+      requestStartedAt < rawResetAt
     )
       return;
     const replacesReset =

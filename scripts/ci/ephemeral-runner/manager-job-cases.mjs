@@ -281,10 +281,11 @@ test('does not scan jobs when remaining calls are within the cleanup reserve', a
 test('allows a job list call just above the cleanup reserve', async (t) => {
   const quota = {};
   const { read, calls } = await busy(t, { quota });
-  Object.assign(quota, { left: 4, resetAt: Date.now() + 60_000 });
+  Object.assign(quota, { left: 4, resetAt: 1_800_000_000_000 });
   read();
   await flush();
-  assert.ok(calls.length >= 1);
+  assert.equal(calls.length, 1);
+  assert.equal(quota.left, 3);
 });
 
 test('leaves cleanup reserve untouched', async (t) => {

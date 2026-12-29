@@ -221,7 +221,7 @@ test('parallel cleanups share only in-flight pages and discard a failed scan', a
 
 test('a stale previous-hour response cannot lower the current budget', async (t) => {
   const f = await managerFixture(t);
-  clock(t);
+  const advance = clock(t);
   const quota = {};
   let posts = 0;
   const manager = createManager(
@@ -234,7 +234,11 @@ test('a stale previous-hour response cannot lower the current budget', async (t)
           posts++;
           if (posts === 1)
             return response(4999, Date.now() / 1000 + 3600, result);
-          if (posts === 2) return response(2, Date.now() / 1000 - 100, result);
+          if (posts === 2) {
+            const reset = (Date.now() + 1000) / 1000;
+            advance(2000);
+            return response(2, reset, result);
+          }
         }
         return result;
       },
@@ -251,7 +255,7 @@ test('a stale previous-hour response cannot lower the current budget', async (t)
 
 test('a stale previous-hour response arriving first cannot poison a new window', async (t) => {
   const f = await managerFixture(t);
-  clock(t);
+  const advance = clock(t);
   const quota = {};
   let posts = 0;
   const manager = createManager(
@@ -262,7 +266,11 @@ test('a stale previous-hour response arriving first cannot poison a new window',
         const result = await f.command(program, args, options);
         if (program === 'gh' && args.includes('POST')) {
           posts++;
-          if (posts === 1) return response(2, Date.now() / 1000 - 100, result);
+          if (posts === 1) {
+            const reset = (Date.now() + 1000) / 1000;
+            advance(2000);
+            return response(2, reset, result);
+          }
           if (posts === 2)
             return response(4999, Date.now() / 1000 + 3600, result);
         }
@@ -281,13 +289,37 @@ test('a stale previous-hour response arriving first cannot poison a new window',
 
 test('a stale previous-window rate-limit response does not start a cooldown', async (t) => {
   const f = await managerFixture(t);
+  const advance = clock(t);
+  const quota = {};
+  const manager = createManager(f.config, {
+    quota,
+    async command(program, args, options) {
+      if (program === 'gh' && args.includes('POST')) {
+        const reset = (Date.now() + 1000) / 1000;
+        advance(2000);
+        throw Object.assign(new Error('old limit'), {
+          status: 429,
+          remaining: 0,
+          reset,
+        });
+      }
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1));
+  assert.equal(quota.until, undefined);
+});
+
+test('a fresh 429 with an expired reset header still pauses the shared budget', async (t) => {
+  const f = await managerFixture(t);
   clock(t);
+  t.mock.method(Math, 'random', () => 0);
   const quota = {};
   const manager = createManager(f.config, {
     quota,
     async command(program, args, options) {
       if (program === 'gh' && args.includes('POST'))
-        throw Object.assign(new Error('old limit'), {
+        throw Object.assign(new Error('fresh limit'), {
           status: 429,
           remaining: 0,
           reset: Date.now() / 1000 - 100,
@@ -296,7 +328,8 @@ test('a stale previous-window rate-limit response does not start a cooldown', as
     },
   });
   await assert.rejects(manager.cycle(1));
-  assert.equal(quota.until, undefined);
+  assert.ok(quota.until > Date.now());
+  assert.ok(quota.until <= Date.now() + 30_000);
 });
 
 test('an explicit Retry-After is honored even when the response reset has passed', async (t) => {
