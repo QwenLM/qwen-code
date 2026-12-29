@@ -16,6 +16,7 @@ import {
 } from '../services/execution-environment.js';
 import { SchemaValidator } from '../utils/schemaValidator.js';
 import { ToolNames } from './tool-names.js';
+import { globPatternLeavesSearchRoots } from './file-read-permission.js';
 import {
   ARTIFACT_REGISTRATION_UNAVAILABLE,
   WRITE_FILE_ARTIFACT_DESCRIPTION,
@@ -136,6 +137,20 @@ class ExecutionToolInvocation extends BaseToolInvocation<object, ToolResult> {
 
   getPermissionMatchParams(): Record<string, unknown> {
     return this.params as Record<string, unknown>;
+  }
+
+  override requiresAutoReviewOnAllow(): boolean {
+    if (this.owner.name !== ToolNames.GLOB) return false;
+    const { pattern, path } = this.getPermissionMatchParams();
+    return (
+      typeof pattern === 'string' &&
+      globPatternLeavesSearchRoots(
+        this.owner.config,
+        pattern,
+        typeof path === 'string' ? path : undefined,
+        this.getRemoteWorkspaceRoot(),
+      )
+    );
   }
 
   private async prepare(signal: AbortSignal): Promise<void> {

@@ -341,9 +341,11 @@ function resolveSafeLocalReadRoot(
   workspaceAnchors: ReadonlyArray<{ resolved: string; canonical: string }>,
   root: string,
 ): string | undefined {
-  if (!root || isNetworkReadPath(root)) return undefined;
+  if (!root) return undefined;
+  const walk = walkPathSafely(root);
+  if (walk.touchedNetwork || walk.tooManySymlinks) return undefined;
   const resolved = path.resolve(root);
-  const canonical = realpathNearestExisting(resolved);
+  const canonical = realpathNearestExisting(walk.resolvedPath);
   const escapesWorkspace = workspaceAnchors.some(
     (anchor) =>
       (isSubpathCaseAware(anchor.resolved, resolved) ||
@@ -364,6 +366,7 @@ function getManagedReadRoots(
   const anchors = getWorkspaceAnchors(config);
   return [
     storage?.getProjectTempDir?.(),
+    config.getExecutionEnvironment?.()?.outputDirectory,
     projectDir ? path.join(projectDir, 'subagents') : undefined,
     ...(storage?.getUserSkillsDirs?.() ?? []),
     Storage.getUserExtensionsDir(),
@@ -394,7 +397,9 @@ function checkWorkspaceContainment(
 ): { allowed: boolean; localCanonical?: string } {
   const networkCheck = isPathWithinTrustedNetworkWorkspace(config, candidate);
   if (networkCheck.touchedNetwork) return { allowed: networkCheck.allowed };
-  const localCanonical = realpathNearestExisting(path.resolve(candidate));
+  // A link target can itself contain a directory link followed by '..'.
+  // Preserve the walk's expansion order when checking the local boundary.
+  const localCanonical = realpathNearestExisting(networkCheck.resolvedPath);
   return {
     allowed:
       config.getWorkspaceContext?.()?.isPathWithinWorkspace?.(localCanonical) ??
@@ -445,7 +450,7 @@ export function resolveAuthorizedGlobSearchDir(
       : undefined;
   }
   const resolved = path.resolve(candidatePath);
-  const canonical = realpathNearestExisting(resolved);
+  const canonical = realpathNearestExisting(networkCheck.resolvedPath);
   const wsAnchor = getWorkspaceAnchors(config).find((anchor) =>
     isSubpathCaseAware(anchor.canonical, canonical),
   )?.canonical;

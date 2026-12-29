@@ -21,6 +21,12 @@ vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
 describe('loadCliConfig AUTO external read approval policy', () => {
   const originalArgv = process.argv;
   const originalStdinIsTTY = process.stdin.isTTY;
+  const streamArgs = [
+    '--input-format',
+    'stream-json',
+    '--output-format',
+    'stream-json',
+  ];
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -40,6 +46,22 @@ describe('loadCliConfig AUTO external read approval policy', () => {
       expected: false,
     },
     { label: 'ACP default AUTO (non-TTY)', args: ['--acp'], expected: false },
+    {
+      label: 'stream-json default AUTO with a TTY',
+      args: streamArgs,
+      tty: true,
+      expected: true,
+    },
+    {
+      label: 'stream-json parent explicitly in default mode',
+      args: [...streamArgs, '--approval-mode', 'default'],
+      expected: true,
+    },
+    {
+      label: 'stream-json parent explicitly in AUTO',
+      args: [...streamArgs, '--approval-mode', 'auto'],
+      expected: false,
+    },
     {
       label: 'headless CLI --approval-mode auto',
       args: ['-p', 'read', '--approval-mode', 'auto'],
@@ -66,7 +88,8 @@ describe('loadCliConfig AUTO external read approval policy', () => {
     },
   ])(
     'computes requireExternalReadApprovalInAuto=$expected for $label',
-    async ({ args, userMode, workspaceMode, expected }) => {
+    async ({ args, userMode, workspaceMode, tty, expected }) => {
+      process.stdin.isTTY = tty ?? false;
       const scope = (filePath: string, settings: Settings = {}) => ({
         path: filePath,
         settings,

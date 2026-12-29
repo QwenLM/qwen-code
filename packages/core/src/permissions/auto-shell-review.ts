@@ -1665,6 +1665,10 @@ export function isProtectedExternalRead(
   const recursive = toolName === ToolNames.GREP || toolName === ToolNames.GLOB;
   const homes = getCanonicalHomes();
   const qwenRoots = getCanonicalPathAliases(Storage.getGlobalQwenDir());
+  if (recursive || toolName === ToolNames.LS) {
+    // A runtime directory outside QWEN_HOME can contain other projects' output.
+    qwenRoots.push(...getCanonicalPathAliases(Storage.getGlobalTempDir()));
+  }
   return getCanonicalPathAliases(path.resolve(expandHomePrefix(filePath))).some(
     (target) => {
       const lower = target.toLowerCase();

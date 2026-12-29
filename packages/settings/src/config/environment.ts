@@ -872,21 +872,24 @@ function reportRejectedSettingsEnv(
       `qwen: ${source} cannot set ${entry[0]}; ignored. Set verifyPr.${setting} at user scope in settings.json, or export it in the launch environment.`,
     );
   }
-  // The streaming tool dispatch switch is operator-only. The merged
-  // settings.env map carries a workspace entry indistinguishably from an
-  // operator one, so it is dropped at every settings scope (a home-scoped .env
-  // still applies). Say so instead of dropping the entry silently, and name
-  // the channel that works. The gate folds case, so report whichever spelling
-  // was written.
-  const dispatch = Object.entries(env).find(
-    ([candidate, value]) =>
-      candidate.toUpperCase() === 'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH' &&
-      typeof value === 'string' &&
-      value.trim() !== '',
-  );
-  if (dispatch) {
+  // A merged settings.env cannot distinguish operator and workspace entries.
+  // Name the rejected spelling and the supported source for each override.
+  const operatorKeys = [
+    'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH',
+    'QWEN_CODE_MEMORY_BASE_DIR',
+    'QWEN_CODE_MEMORY_LOCAL',
+    'QWEN_ACP_LOCAL_READ_ROOTS',
+  ];
+  for (const [key, value] of Object.entries(env)) {
+    if (
+      !operatorKeys.includes(key.toUpperCase()) ||
+      typeof value !== 'string' ||
+      !value.trim()
+    ) {
+      continue;
+    }
     writeStderrLineSafe(
-      `qwen: ${source} cannot set ${dispatch[0]}; ignored. Export it in the launch environment instead.`,
+      `qwen: ${source} cannot set ${key}; ignored. Export it in the launch environment instead.`,
     );
   }
 }

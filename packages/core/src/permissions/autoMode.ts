@@ -872,7 +872,8 @@ export async function evaluateAutoMode(
       : undefined;
     if (
       filePath &&
-      !isWithinInvocationWorkspace(input.ctx, input.config, filePath) &&
+      (input.ctx.remoteWorkspaceRoot !== undefined ||
+        !input.config.getWorkspaceContext().isPathWithinWorkspace(filePath)) &&
       !(await input.hasSessionAccess?.(filePath))
     ) {
       return { via: 'fallback', reason: 'external_write' };

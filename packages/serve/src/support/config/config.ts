@@ -1610,13 +1610,6 @@ export async function loadCliConfig(
     approvalMode = ApprovalMode.AUTO;
   }
 
-  // Whether an operator (CLI flag or User/System settings) explicitly selected
-  // the approval mode, as opposed to the built-in AUTO default or a repository's
-  // workspace settings.
-  const operatorApprovalModeRequested =
-    Boolean(argv.approvalMode || argv.yolo) ||
-    (approvalModeRequested && !isWorkspaceOnlyApprovalMode(settings));
-
   // Force approval mode to default if the folder is not trusted.
   if (
     !trustedFolder &&
@@ -1630,6 +1623,13 @@ export async function loadCliConfig(
     }
     approvalMode = ApprovalMode.DEFAULT;
   }
+
+  // An agent can select AUTO even when the parent script started in another
+  // mode. Only an explicit operator selection of AUTO opts the script in.
+  const operatorSelectedAuto =
+    approvalMode === ApprovalMode.AUTO &&
+    approvalModeRequested &&
+    (Boolean(argv.approvalMode) || !isWorkspaceOnlyApprovalMode(settings));
 
   let telemetrySettings;
   try {
@@ -2430,7 +2430,9 @@ export async function loadCliConfig(
       // A script that inherited AUTO (or only got it from workspace settings)
       // never opted into reading external files.
       requireExternalReadApprovalInAuto:
-        !interactive && !isAcpMode && !operatorApprovalModeRequested,
+        !isAcpMode &&
+        (!interactive || inputFormat === InputFormat.STREAM_JSON) &&
+        !operatorSelectedAuto,
       blockReadsOutsideWorkingDirectories:
         settings.permissions?.blockReadsOutsideWorkingDirectories,
       autoMode:

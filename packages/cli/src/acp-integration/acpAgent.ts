@@ -1163,6 +1163,7 @@ function defaultAcpOnlyLocalReadRoots(): string[] {
 }
 
 function buildAcpLocalReadRoots(config: Config): string[] {
+  const outputDirectory = config.getExecutionEnvironment?.()?.outputDirectory;
   return [
     // SYNC: The first group mirrors ReadFileTool's default allowed local roots,
     // including auto-memory roots, filtered through the same workspace-symlink
@@ -1170,6 +1171,7 @@ function buildAcpLocalReadRoots(config: Config): string[] {
     // local read fallback, not read_file's default permission.
     ...filterSafeLocalReadRoots(config, [
       config.storage.getProjectTempDir(),
+      ...(outputDirectory ? [outputDirectory] : []),
       path.join(config.storage.getProjectDir(), 'subagents'),
       path.join(config.getSessionRuntimeBaseDir(), 'tmp'),
       config.getProjectAutoMemoryRoot?.() ??

@@ -16,6 +16,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import type { Config } from '../config/config.js';
+import { ApprovalMode } from '../config/approval-mode.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { WorkspaceContext } from '../utils/workspaceContext.js';
 import { tildeifyPath } from '../utils/paths.js';
@@ -914,6 +915,23 @@ describe('GlobTool', () => {
       const reported = String(result.llmContent);
       expect(reported).not.toContain(path.join(tempRootDir, 'web'));
       expect(reported).not.toContain(path.join(session, 'peek', 'secret.txt'));
+    });
+
+    it('contains an ordinary external AUTO glob with a literal symlink branch', async () => {
+      const workspace = path.join(tempRootDir, 'workspace');
+      await mkdirp('workspace');
+      const tool = toolWith({
+        getApprovalMode: () => ApprovalMode.AUTO,
+        getTargetDir: () => workspace,
+        getWorkspaceContext: () => new WorkspaceContext(workspace),
+      });
+      const result = await run(
+        { path: session, pattern: '{src,peek}/*' },
+        tool,
+      );
+      expect(result.collectedFilePaths).toEqual([
+        path.join(session, 'src/index.ts'),
+      ]);
     });
 
     it('contains an implicit search root when external reads are blocked', async () => {

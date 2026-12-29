@@ -146,6 +146,11 @@ plans, and runtime outputs, stay available. This setting covers the five
 built-in file tools and `lsp`. Shell commands, hooks, and MCP servers have
 separate permissions.
 
+To set custom memory or ACP read roots, export `QWEN_CODE_MEMORY_BASE_DIR`,
+`QWEN_CODE_MEMORY_LOCAL`, or `QWEN_ACP_LOCAL_READ_ROOTS` before starting Qwen
+Code. Project environment files and the merged `settings.env` block at every
+scope ignore these overrides.
+
 ## Hard rules still win
 
 Auto Mode does **not** replace hard permission rules. Before the classifier

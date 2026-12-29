@@ -830,7 +830,7 @@ describe('SshExecutionEnvironment', () => {
       }
     }
 
-    it('allows SSH-wrapped reads and writes inside the remote workspace under read-block and Auto mode', async () => {
+    it('allows SSH workspace reads under the external read block and keeps write approval separate', async () => {
       const config = makeLocalConfig();
       const autoConfig = Object.assign(Object.create(config), {
         requireExternalReadApprovalInAuto: true,
@@ -862,7 +862,7 @@ describe('SshExecutionEnvironment', () => {
         { file_path: 'new-file.txt', content: 'updated\n' },
         { autoConfig: config },
       );
-      expect(writeAuto).toEqual({ via: 'fast-path:non-shell' });
+      expect(writeAuto).toEqual({ via: 'fallback', reason: 'external_write' });
 
       const { flow: escGlob } = await evalWrapped(
         environment,

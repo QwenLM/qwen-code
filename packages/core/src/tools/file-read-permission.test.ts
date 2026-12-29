@@ -210,7 +210,7 @@ beforeAll(() => {
     workspace: path.join(base, 'workspace'),
     projectTempDir: path.join(qwenHome, 'projects', 'p1', 'tmp'),
     projectDir: path.join(qwenHome, 'projects', 'p1'),
-    globalTempDir: path.join(qwenHome, 'tmp'),
+    globalTempDir: path.join(base, 'separate-runtime', 'tmp'),
     userSkillsDir: path.join(qwenHome, 'skills'),
     userExtensionsDir: path.join(qwenHome, 'extensions'),
     plansDir: path.join(qwenHome, 'plans'),
@@ -555,6 +555,19 @@ describe('AUTO read targets', () => {
     },
   );
 
+  it.skipIf(skipOnWindows)(
+    'checks the actual file reached through a relative link containing a directory link and ..',
+    () => {
+      const nested = path.join(layout.secretsDir, 'nested');
+      fs.mkdirSync(nested);
+      fs.symlinkSync(nested, path.join(layout.projectTempDir, 'hop'), 'dir');
+      const link = path.join(layout.projectTempDir, 'report');
+      fs.symlinkSync('hop/../credentials', link);
+      expect(fs.readFileSync(link, 'utf8')).toBe('SENTINEL-SECRET');
+      expect(permissionFor(link)).toBe('ask');
+    },
+  );
+
   it('reviews a glob leaving a directory covered by a scoped allow rule', async () => {
     const config = withRules({ allow: ['Read(/allowed)'] });
     fs.mkdirSync(path.join(layout.workspace, 'allowed'), { recursive: true });
@@ -620,6 +633,22 @@ describe('blockReadsOutsideWorkingDirectories', () => {
     );
   const decision = async (name: string, params: Record<string, unknown>) =>
     (await check(name, params)).finalPermission;
+
+  it('allows the active execution output directory but blocks its parent', async () => {
+    const outputDirectory = path.join(layout.base, 'container', 'output');
+    const config = Object.assign(makeConfig(), {
+      blockReadsOutsideWorkingDirectories: true,
+      getExecutionEnvironment: () => ({ outputDirectory }),
+    });
+    const output = path.join(outputDirectory, 'result.txt');
+    expect((await evalReadFlow(config, output)).finalPermission).toBe('allow');
+    expect(getSearchDefaultPermission(config, outputDirectory)).toBe('allow');
+    expect(
+      getSearchDefaultPermission(config, path.dirname(outputDirectory)),
+    ).toBe('ask');
+    const sibling = path.join(outputDirectory, '..', 'unrelated.txt');
+    expect((await evalReadFlow(config, sibling)).finalPermission).toBe('deny');
+  });
 
   it('blocks external paths even when the tool allows them in YOLO', async () => {
     for (const name of [ToolNames.READ_FILE, ToolNames.ZOOM_IMAGE]) {

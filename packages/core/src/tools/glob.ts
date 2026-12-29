@@ -23,6 +23,7 @@ import {
   resolveAuthorizedGlobSearchDir,
 } from './file-read-permission.js';
 import type { Config } from '../config/config.js';
+import { ApprovalMode } from '../config/approval-mode.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import {
   DEFAULT_FILE_FILTERING_OPTIONS,
@@ -176,6 +177,22 @@ class GlobToolInvocation extends BaseToolInvocation<
     );
   }
 
+  private getContainmentRoot(searchDir: string): string | undefined {
+    if (this.containmentRoot !== undefined) return this.containmentRoot;
+    if (this.config.blockReadsOutsideWorkingDirectories) return searchDir;
+    if (this.requiresAutoReviewOnAllow()) return undefined;
+    // A literal directory symlink can escape even with follow: false. Auto
+    // can approve ordinary external directories as well as managed ones.
+    if (this.config.getApprovalMode?.() === ApprovalMode.AUTO) return searchDir;
+    if (
+      !this.config.getWorkspaceContext().isPathWithinWorkspace(searchDir) &&
+      getSearchDefaultPermission(this.config, searchDir) === 'allow'
+    ) {
+      return searchDir;
+    }
+    return undefined;
+  }
+
   private async globInDirectory(
     searchDir: string,
     pattern: string,
@@ -188,17 +205,7 @@ class GlobToolInvocation extends BaseToolInvocation<
       entryLimit,
       projectRoot: this.config.getTargetDir(),
       fileFilteringOptions: this.getFileFilteringOptions(),
-      // A pattern can leave its search directory even without a path argument.
-      // Also contain L3-allowed managed roots outside the workspace so planted
-      // symlinks cannot enumerate files outside the managed root.
-      containmentRoot:
-        this.containmentRoot ??
-        (this.config.blockReadsOutsideWorkingDirectories ||
-        (!this.config.getWorkspaceContext().isPathWithinWorkspace(searchDir) &&
-          !this.requiresAutoReviewOnAllow() &&
-          getSearchDefaultPermission(this.config, searchDir) === 'allow')
-          ? searchDir
-          : undefined),
+      containmentRoot: this.getContainmentRoot(searchDir),
     };
     const timeoutMs = this.executionTimeoutMs;
     if (timeoutMs === undefined) {
