@@ -1,0 +1,190 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import type {
+  DaemonSessionPrInfo,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
+import { evaluateStackDependencies } from './session-stack-dependencies';
+import { assembleStackDependencyEdges } from './session-stack-dependency-edges';
+
+function pr(
+  number: number,
+  state: DaemonSessionPrInfo['state'] = 'merged',
+): DaemonSessionPrInfo {
+  return {
+    number,
+    state,
+    source: 'create',
+    url: `https://github.com/acme/widgets/pull/${number}`,
+  };
+}
+function session(
+  sessionId: string,
+  ...prs: DaemonSessionPrInfo[]
+): DaemonSessionSummary {
+  return { sessionId, workspaceCwd: '/repo', prs };
+}
+const first = pr(1);
+const second = pr(2, 'open');
+const parent = session('a', first, second);
+const sibling = session('b', pr(3));
+const child = {
+  ...pr(4),
+  dependsOnPrs: [
+    { number: 1, url: first.url.toUpperCase().replace('PULL', 'pull') },
+  ],
+};
+const target = {
+  ...session('t', child),
+  dependsOnSessionIds: ['b', 'a', 'b', 't'],
+};
+
+function summary(
+  rows: DaemonSessionSummary[],
+  down: DaemonSessionSummary = target,
+) {
+  return evaluateStackDependencies(assembleStackDependencyEdges(rows, down));
+}
+
+describe('assembleStackDependencyEdges', () => {
+  it('refines only the matching parent and keeps the other parent once', () => {
+    const rows = [target, sibling, parent];
+    expect(summary(rows)).toMatchObject({
+      state: 'satisfied',
+      edges: [
+        { upstreamSessionId: 'a', candidates: [first] },
+        { upstreamSessionId: 'b', reason: 'merged' },
+      ],
+    });
+    expect(summary([parent, session('b', pr(3, 'open'))])?.state).toBe(
+      'blocked',
+    );
+    expect(summary([parent])).toMatchObject({
+      state: 'unknown',
+      edges: [
+        { reason: 'merged' },
+        { upstreamSessionId: 'b', reason: 'missing-pr' },
+      ],
+    });
+  });
+
+  it('keeps fork decisions local to the child and distinct exact PRs per owner', () => {
+    const other = {
+      ...pr(5),
+      source: 'worktree' as const,
+      dependsOnPrs: [second],
+    };
+    const fork = session('fork', other);
+    const rows = [target, fork, parent, sibling];
+    expect(summary(rows, fork)?.state).toBe('blocked');
+    expect(summary(rows)?.state).toBe('satisfied');
+    const duplicate = { ...pr(6), dependsOnPrs: [first] };
+    expect(
+      summary(rows, session('both', child, other, duplicate))?.edges.map(
+        (e) => e.reason,
+      ),
+    ).toEqual(['merged', 'open']);
+  });
+
+  it('does not use another workspace, repository, or session ID as an exact fallback', () => {
+    const remote = { ...parent, workspaceCwd: '/elsewhere' };
+    const wrong = session('x', {
+      ...first,
+      url: first.url.replace('widgets', 'different'),
+    });
+    const rows = [remote, wrong, sibling];
+    expect(summary(rows)).toMatchObject({
+      state: 'unknown',
+      edges: [
+        {
+          upstreamSessionId: '',
+          upstreamPrRef: child.dependsOnPrs[0],
+          reason: 'missing-pr',
+        },
+        { upstreamSessionId: 'b', reason: 'merged' },
+        { upstreamSessionId: 'a', reason: 'missing-pr' },
+      ],
+    });
+    expect(summary([...rows, parent])?.state).toBe('satisfied');
+    expect(
+      summary([parent, sibling], { ...target, workspaceCwd: undefined })?.state,
+    ).toBe('unknown');
+  });
+
+  it('does not assume an owner for duplicate PR claims or duplicate local rows', () => {
+    expect(
+      summary([parent, session('other', first)], session('t', child))?.edges,
+    ).toMatchObject([{ upstreamSessionId: '', reason: 'ambiguous-pr' }]);
+    expect(summary([parent, sibling, session('b')])?.state).toBe('unknown');
+  });
+
+  it.each(['review', 'verify'] as const)(
+    'excludes %s on both sides even without source',
+    (role) => {
+      const down = { ...child, role };
+      expect(summary([parent], session('t', down))).toBeUndefined();
+      const ignored = [
+        { ...first, role },
+        { ...first, role, source: undefined },
+      ];
+      expect(
+        summary([session('a', ...ignored), sibling])?.edges.map(
+          (e) => e.reason,
+        ),
+      ).toEqual(['missing-pr', 'merged', 'missing-pr']);
+      expect(summary([parent, session('b', pr(3), ...ignored)])?.state).toBe(
+        'satisfied',
+      );
+    },
+  );
+
+  it('counts equivalent stored URLs once but keeps conflicting snapshots unknown', () => {
+    const alias = { ...first, url: `${first.url}/?view=1` };
+    for (const prs of [[alias], [first, alias]]) {
+      expect(summary([session('a', ...prs), sibling])?.edges).toMatchObject([
+        { upstreamSessionId: 'a', reason: 'merged' },
+        { upstreamSessionId: 'b', reason: 'merged' },
+      ]);
+    }
+    const conflict = session('a', first, { ...alias, state: 'open' });
+    expect(summary([conflict, sibling])?.edges).toMatchObject([
+      { upstreamSessionId: 'a', reason: 'ambiguous-pr' },
+      { upstreamSessionId: 'b', reason: 'merged' },
+    ]);
+  });
+
+  it('ignores malformed exact declarations without losing session edges', () => {
+    for (const dependsOnPrs of [
+      [first, second],
+      [{ ...first, number: 9 }],
+      [{ ...first, url: `${first.url}?tab=files` }],
+      [{ ...first, url: first.url.replace('https:', 'http:') }],
+      [pr(4)],
+    ]) {
+      const delivery = { ...pr(4), dependsOnPrs };
+      const down = { ...session('t', delivery), dependsOnSessionIds: ['b'] };
+      expect(summary([parent, sibling], down)?.edges).toMatchObject([
+        { upstreamSessionId: 'b', reason: 'merged' },
+      ]);
+    }
+  });
+
+  it('requires delivery provenance for exact edges but counts legacy candidates before repository checks', () => {
+    const legacy = { ...first, source: undefined };
+    const wrong = { ...second, url: second.url.replace('widgets', 'other') };
+    expect(summary([session('a', legacy)], session('t', child))?.state).toBe(
+      'unknown',
+    );
+    const down = { ...session('t', pr(4)), dependsOnSessionIds: ['a'] };
+    expect(summary([session('a', legacy)], down)?.state).toBe('satisfied');
+    expect(summary([session('a', wrong)], down)?.state).toBe('unknown');
+    expect(summary([session('a', legacy, wrong)], down)?.edges[0]?.reason).toBe(
+      'ambiguous-pr',
+    );
+  });
+});

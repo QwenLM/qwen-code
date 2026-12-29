@@ -7,7 +7,9 @@
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 
 export interface StackDependencyEdge {
+  /** Empty only when an exact PR reference has no unique session owner. */
   upstreamSessionId: string;
+  upstreamPrRef?: Pick<DaemonSessionPrInfo, 'number' | 'url'>;
   /** Only candidates scoped to this edge; keep unresolved edges with []. */
   candidates: readonly DaemonSessionPrInfo[];
 }
@@ -20,11 +22,12 @@ type Verdict =
       reason: 'missing-pr' | 'ambiguous-pr' | 'missing-state';
     };
 
+export function isStackDelivery(pr: DaemonSessionPrInfo): boolean {
+  return pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify';
+}
+
 function evaluateEdge({ candidates }: StackDependencyEdge): Verdict {
-  const delivered = candidates.filter(
-    (pr) =>
-      pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify',
-  );
+  const delivered = candidates.filter(isStackDelivery);
   const [pr] = delivered;
   if (!pr) return { state: 'unknown', reason: 'missing-pr' };
   if (delivered.length > 1) return { state: 'unknown', reason: 'ambiguous-pr' };
