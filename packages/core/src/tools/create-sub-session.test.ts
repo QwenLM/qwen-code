@@ -1195,7 +1195,7 @@ describe('CreateSubSessionTool', () => {
       expect(res.returnDisplay).toBe('[sub-3](qwen-session://sub-3) timed out');
       expect(res.llmContent).toBe(
         'Timed out waiting for [sub-3](qwen-session://sub-3). The original prompt may still be queued or running.\n' +
-          'First use list_sub_sessions in this session to match the request, then check the matching taskId with wait_sub_sessions (timeoutMs: 0). ' +
+          'First use list_sub_sessions in this session to match the request, then check the matching taskId with wait_sub_sessions ({"taskIds":["<matching-taskId>"],"timeoutMs":0}). ' +
           'A missing or unavailable result does not prove the prompt was not sent. Do not resend while uncertain. Using sessionId sends a new follow-up, not a status query.' +
           (result ? `\n\nPartial output:\n\n${result}` : ''),
       );

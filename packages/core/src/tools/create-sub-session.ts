@@ -96,7 +96,7 @@ const DAEMON_ONLY_MESSAGE =
 function recoveryGuidance(taskId?: string): string {
   const check = taskId
     ? `First take a wait_sub_sessions snapshot with ${JSON.stringify({ taskIds: [taskId], timeoutMs: 0 })}.`
-    : 'First use list_sub_sessions in this session to match the request, then check the matching taskId with wait_sub_sessions (timeoutMs: 0).';
+    : 'First use list_sub_sessions in this session to match the request, then check the matching taskId with wait_sub_sessions ({"taskIds":["<matching-taskId>"],"timeoutMs":0}).';
   return `${check} A missing or unavailable result does not prove the prompt was not sent. Do not resend while uncertain. Using sessionId sends a new follow-up, not a status query.`;
 }
 
