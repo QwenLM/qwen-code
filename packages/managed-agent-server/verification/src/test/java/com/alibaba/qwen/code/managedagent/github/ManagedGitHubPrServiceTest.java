@@ -224,6 +224,73 @@ class ManagedGitHubPrServiceTest {
     }
 
     @Test
+    void enforcesOpenApiLengthBoundsOnNegotiatedListRequests() {
+        String maxWorkspace = "w".repeat(128);
+        String overWorkspace = "w".repeat(129);
+        String maxCwd = "a".repeat(1024);
+        String overCwd = "a".repeat(1025);
+        String unicodeCwd512 = "\uD834\uDD1E".repeat(512);
+        String unicodeCwd600 = "\uD834\uDD1E".repeat(600);
+        String unicodeCwd1025 = "\uD834\uDD1E".repeat(1025);
+        for (var invalid : List.of(
+                Map.<String, Object>of("workspaceId", "", "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", " ", "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", overWorkspace, "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "cwdRelative", overCwd, "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "cwdRelative", unicodeCwd600,
+                        "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "cwdRelative", unicodeCwd1025,
+                        "cacheMode", "prefer"))) {
+            assertThatThrownBy(() -> service.listWorkspacePrs(TENANT, ACTOR, invalid))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(400);
+                        assertThat(error.getCode()).isEqualTo("invalid_request");
+                        assertThat(error.getMessage()).isEqualTo("Invalid GitHub list request.");
+                    });
+        }
+        verifyNoInteractions(executor);
+        when(workspaces.canRead(TENANT, ACTOR, maxWorkspace)).thenReturn(true);
+        var ok = Map.<String, Object>of("kind", "ok");
+        when(executor.list(eq(TENANT), eq(ACTOR), any(), any(), eq(true), eq(30), any(), any())).thenReturn(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", maxWorkspace, "cacheMode", "prefer"))).isSameAs(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", WORKSPACE, "cwdRelative", maxCwd, "cacheMode", "prefer"))).isSameAs(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", WORKSPACE, "cwdRelative", unicodeCwd512, "cacheMode", "prefer"))).isSameAs(ok);
+    }
+
+    @Test
+    void enforcesConsistentLengthBoundsForSearchAndIfEntryId() {
+        String searchMaxUtf16 = "s".repeat(256);
+        String entryId128 = "\uD834\uDD1E".repeat(128);
+        for (var invalid : List.of(
+                Map.<String, Object>of("workspaceId", WORKSPACE, "search", "s".repeat(257), "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "search", "\uD834\uDD1E".repeat(129), "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "ifEntryId", "i".repeat(129),
+                        "refresh", true, "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "ifEntryId", "\uD834\uDD1E".repeat(129),
+                        "refresh", true, "cacheMode", "prefer"))) {
+            assertThatThrownBy(() -> service.listWorkspacePrs(TENANT, ACTOR, invalid))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(400);
+                        assertThat(error.getCode()).isEqualTo("invalid_request");
+                        assertThat(error.getMessage()).isEqualTo("Invalid GitHub list request.");
+                    });
+        }
+        verifyNoInteractions(executor);
+        when(workspaces.canRead(TENANT, ACTOR, WORKSPACE)).thenReturn(true);
+        var ok = Map.<String, Object>of("kind", "ok");
+        when(executor.list(eq(TENANT), eq(ACTOR), any(), any(), eq(false), eq(30), any(), any())).thenReturn(ok);
+        when(executor.list(eq(TENANT), eq(ACTOR), any(), any(), eq(true), eq(30), any(), any())).thenReturn(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", WORKSPACE, "search", searchMaxUtf16, "cacheMode", "prefer"))).isSameAs(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", WORKSPACE, "ifEntryId", entryId128,
+                        "refresh", true, "cacheMode", "prefer"))).isSameAs(ok);
+    }
+
+    @Test
     void localModeAllowsHostGhFallbackWhenExplicitlyEnabled() {
         properties.getRuntimeBroker().setLocalGithubAuthEnabled(true);
         AtomicReference<Map<String, Object>> captured = new AtomicReference<>();
