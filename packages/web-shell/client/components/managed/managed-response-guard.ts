@@ -445,11 +445,7 @@ export async function sendManagedResponse(
     } else if (
       attempt.inboxTarget &&
       !attempt.operationId &&
-      (code === 'action_forbidden' ||
-        (typeof error === 'object' &&
-          error !== null &&
-          'status' in error &&
-          error.status === 403))
+      code === 'action_forbidden'
     ) {
       attempt.forbidden = true;
     } else if (code === 'action_response_decision_expired') {

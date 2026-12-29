@@ -290,11 +290,40 @@ it('warns when Check status cannot verify a completion receipt', async () => {
   expect(respond).toHaveBeenCalledTimes(1);
 });
 
-it('keeps 403 disabled after closing and reopening', async () => {
+it('keeps a bare transport 403 retryable across chat and reopening', async () => {
   const { open, respond, provider } = setup();
   respond.mockRejectedValue({ status: 403 });
   await open();
   await press();
+  expect(respond).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).not.toContain('Workspace operator');
+  expect(document.body.textContent).not.toContain(
+    'The request you opened is unavailable.',
+  );
+  expect(button('Reject').disabled).toBe(false);
+  await press('back');
+  await click('[data-web-shell-managed-pending-open]');
+  expect(button('Reject').disabled).toBe(false);
+  await press();
+  expect(respond).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    await expect(
+      sendManagedResponse(provider, action, 'allow', {
+        clientId: 'client',
+        idempotencyKey: 'a:allow',
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+  expect(respond).toHaveBeenCalledTimes(3);
+});
+
+it('keeps action_forbidden disabled after closing and reopening', async () => {
+  const { open, respond, provider } = setup();
+  respond.mockRejectedValue({ status: 403, code: 'action_forbidden' });
+  await open();
+  await press();
+  expect(button('Reject').disabled).toBe(true);
+  expect(document.body.textContent).toContain('Workspace operator');
   await press('back');
   await click('[data-web-shell-managed-pending-open]');
   expect(button('Reject').disabled).toBe(true);

@@ -53,7 +53,8 @@ it.each(['forbidden', 'unknown', 'accepted', 'remount'])(
     listPending.mockResolvedValue([question]);
     respond
       .mockImplementationOnce(async (_, __, options) => {
-        if (failure === 'forbidden') throw { status: 403 };
+        if (failure === 'forbidden')
+          throw { status: 403, code: 'action_forbidden' };
         if (failure === 'accepted') options.onAccepted?.(op);
         throw Error('offline');
       })
@@ -200,14 +201,24 @@ it('stops the open detail draft timer after a question expires', async () => {
     },
   ]);
   vi.useFakeTimers({ now: Date.now() });
-  await open();
   const set = vi.spyOn(globalThis, 'setTimeout');
+  const clear = vi.spyOn(globalThis, 'clearTimeout');
+  const longHandles = () =>
+    set.mock.calls
+      .map(([, delay], index) =>
+        typeof delay === 'number' && delay > 1000
+          ? (set.mock.results[index]?.value as ReturnType<typeof setTimeout>)
+          : undefined,
+      )
+      .filter(
+        (handle): handle is ReturnType<typeof setTimeout> =>
+          handle !== undefined,
+      );
   try {
-    const longTimers = () =>
-      set.mock.calls.filter(
-        ([, delay]) => typeof delay === 'number' && delay > 1000,
-      ).length;
-    const beforeDraft = longTimers();
+    await open();
+    const detailHandle = longHandles().at(-1);
+    expect(detailHandle).toBeDefined();
+    const beforeDraft = longHandles().length;
     await press('Other answer');
     const input = document.querySelector<
       HTMLInputElement | HTMLTextAreaElement
@@ -221,19 +232,25 @@ it('stops the open detail draft timer after a question expires', async () => {
       )?.set?.call(input, 'draft text');
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    expect(longTimers()).toBeGreaterThan(beforeDraft);
+    expect(longHandles().length).toBeGreaterThan(beforeDraft);
+    const draftHandle = longHandles().at(-1);
+    expect(draftHandle).not.toBe(detailHandle);
     await act(async () => {
       vi.advanceTimersByTime(action.expiresAt - Date.now() + 10);
     });
     expect(document.body.textContent).toContain(
       'The request you opened is unavailable.',
     );
+    expect(clear).toHaveBeenCalledWith(draftHandle);
     const afterExpiry = set.mock.calls.length;
     await act(async () => {
       vi.advanceTimersByTime(5000);
     });
     expect(set.mock.calls.length).toBe(afterExpiry);
+    await press('back');
+    expect(clear).toHaveBeenCalledWith(detailHandle);
   } finally {
+    clear.mockRestore();
     set.mockRestore();
   }
 });
@@ -268,28 +285,47 @@ it('stops the retry-answer expiry timer after the detail closes', async () => {
   ]);
   respond.mockRejectedValueOnce(Error('offline'));
   vi.useFakeTimers({ now: Date.now() });
-  await open();
   const set = vi.spyOn(globalThis, 'setTimeout');
+  const clear = vi.spyOn(globalThis, 'clearTimeout');
+  const longHandles = () =>
+    set.mock.calls
+      .map(([, delay], index) =>
+        typeof delay === 'number' && delay > 1000
+          ? (set.mock.results[index]?.value as ReturnType<typeof setTimeout>)
+          : undefined,
+      )
+      .filter(
+        (handle): handle is ReturnType<typeof setTimeout> =>
+          handle !== undefined,
+      );
   try {
-    const longTimers = () =>
-      set.mock.calls.filter(
-        ([, delay]) => typeof delay === 'number' && delay > 1000,
-      ).length;
+    await open();
+    const detailHandle = longHandles().at(-1);
+    expect(detailHandle).toBeDefined();
     await press('Red');
-    const beforeRetry = longTimers();
+    const beforeSubmit = longHandles();
+    const draftHandle = beforeSubmit.at(-1);
+    expect(draftHandle).not.toBe(detailHandle);
     await press('Submit');
     expect(respond).toHaveBeenCalledTimes(1);
-    expect(longTimers()).toBeGreaterThan(beforeRetry);
+    const retryHandle = longHandles()
+      .filter((handle) => !beforeSubmit.includes(handle))
+      .at(-1);
+    expect(retryHandle).toBeDefined();
+    expect(clear).toHaveBeenCalledWith(draftHandle);
     await press('back');
+    expect(clear).toHaveBeenCalledWith(detailHandle);
     await act(async () => {
       vi.advanceTimersByTime(action.expiresAt - Date.now() + 10);
     });
+    expect(clear).toHaveBeenCalledWith(retryHandle);
     const afterExpiry = set.mock.calls.length;
     await act(async () => {
       vi.advanceTimersByTime(5000);
     });
     expect(set.mock.calls.length).toBe(afterExpiry);
   } finally {
+    clear.mockRestore();
     set.mockRestore();
   }
 });
@@ -323,14 +359,24 @@ it('stops the parent draft expiry timer after the detail closes', async () => {
     },
   ]);
   vi.useFakeTimers({ now: Date.now() });
-  await open();
   const set = vi.spyOn(globalThis, 'setTimeout');
+  const clear = vi.spyOn(globalThis, 'clearTimeout');
+  const longHandles = () =>
+    set.mock.calls
+      .map(([, delay], index) =>
+        typeof delay === 'number' && delay > 1000
+          ? (set.mock.results[index]?.value as ReturnType<typeof setTimeout>)
+          : undefined,
+      )
+      .filter(
+        (handle): handle is ReturnType<typeof setTimeout> =>
+          handle !== undefined,
+      );
   try {
-    const longTimers = () =>
-      set.mock.calls.filter(
-        ([, delay]) => typeof delay === 'number' && delay > 1000,
-      ).length;
-    const beforeDraft = longTimers();
+    await open();
+    const detailHandle = longHandles().at(-1);
+    expect(detailHandle).toBeDefined();
+    const beforeDraft = longHandles().length;
     await press('Other answer');
     const input = document.querySelector<
       HTMLInputElement | HTMLTextAreaElement
@@ -344,20 +390,31 @@ it('stops the parent draft expiry timer after the detail closes', async () => {
       )?.set?.call(input, 'draft text');
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    expect(longTimers()).toBeGreaterThan(beforeDraft);
+    expect(longHandles().length).toBeGreaterThan(beforeDraft);
+    const draftHandle = longHandles().at(-1);
+    expect(draftHandle).not.toBe(detailHandle);
     await press('back');
+    expect(clear).toHaveBeenCalledWith(detailHandle);
+    const beforeReopen = longHandles().length;
     await click('[data-web-shell-managed-pending-open]');
     expect(document.body.textContent).toContain('draft text');
+    const reopenedHandle = longHandles().at(-1);
+    expect(longHandles().length).toBeGreaterThan(beforeReopen);
+    expect(reopenedHandle).not.toBe(draftHandle);
+    expect(clear).not.toHaveBeenCalledWith(reopenedHandle);
     await press('back');
+    expect(clear).toHaveBeenCalledWith(reopenedHandle);
     await act(async () => {
       vi.advanceTimersByTime(action.expiresAt - Date.now() + 10);
     });
+    expect(clear).toHaveBeenCalledWith(draftHandle);
     const afterExpiry = set.mock.calls.length;
     await act(async () => {
       vi.advanceTimersByTime(5000);
     });
     expect(set.mock.calls.length).toBe(afterExpiry);
   } finally {
+    clear.mockRestore();
     set.mockRestore();
   }
 });
