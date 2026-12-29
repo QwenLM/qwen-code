@@ -147,6 +147,7 @@ function createFixtureRepo(root) {
   );
   writeText(root, 'scripts/build.js', '// fixture build entry\n');
   writeText(root, 'scripts/managed-build.js', '// fixture managed build\n');
+  writeText(root, 'scripts/managed-maven.js', '// fixture maven repository\n');
   writeText(root, 'patches/fixture.patch', '+fixture\n');
   writeText(
     root,
@@ -783,9 +784,16 @@ describe('computeInputsDigest and resolveCoreDistImports', () => {
     writeText(tmp, 'scripts/build.js', '// rewritten build entry\n');
     const afterBuildEntry = computeGlobalBuildDigest(tmp);
     expect(afterBuildEntry).not.toBe(afterManagedBuild);
+    writeText(
+      tmp,
+      'scripts/managed-maven.js',
+      '// rewritten maven repository\n',
+    );
+    const afterManagedMaven = computeGlobalBuildDigest(tmp);
+    expect(afterManagedMaven).not.toBe(afterBuildEntry);
     writeText(tmp, 'patches/fixture.patch', '+changed\n');
     const afterPatch = computeGlobalBuildDigest(tmp);
-    expect(afterPatch).not.toBe(afterBuildEntry);
+    expect(afterPatch).not.toBe(afterManagedMaven);
     writeText(tmp, 'README.unrelated.md', '# unrelated\n');
     expect(computeGlobalBuildDigest(tmp)).toBe(afterPatch);
   });

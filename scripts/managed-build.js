@@ -49,6 +49,7 @@ export const GLOBAL_BUILD_INPUT_PATHS = [
   '.pnpmfile.mjs',
   'scripts/build.js',
   'scripts/managed-build.js',
+  'scripts/managed-maven.js',
   'scripts/build_package.js',
   'scripts/copy_files.js',
   'patches',
