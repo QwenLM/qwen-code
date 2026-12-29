@@ -411,11 +411,7 @@ import {
 } from './components/ToastHost';
 import { ReportedArtifactRegistration } from './components/ReportedArtifactRegistration';
 import { TodoPanel } from './components/panels/TodoPanel';
-import {
-  ChannelSessionProvider,
-  ChannelLogsButton,
-  type ChannelSessionLink,
-} from './components/channels/ChannelSessionNavigation';
+import * as ChannelSessions from './components/channels/ChannelSessionNavigation';
 import {
   EnvironmentPanel,
   isTaskInProgress,
@@ -4391,8 +4387,8 @@ export function App({
   const [pluginNavigationRequest, setPluginNavigationRequest] = useState<
     number | undefined
   >(undefined);
-  const [channelLink, setChannelLink] = useState<ChannelSessionLink>();
-  const [channelLogs, setChannelLogs] = useState<ChannelSessionLink>();
+  const { hubKey, channelLink, setChannelLink, channelLogs, setChannelLogs } =
+    ChannelSessions.useChannelSessionNavigation(workspace.client);
   const [channelsWorkspaceCwd, setChannelsWorkspaceCwd] = useState<
     string | undefined
   >(undefined);
@@ -12014,7 +12010,7 @@ export function App({
       setChannelsWorkspaceCwd(undefined);
       setChannelsNavigationRequest(undefined);
     }
-  }, [activePanel]);
+  }, [activePanel, setChannelLogs]);
   const closePanel = useCallback(() => {
     pendingCustomPanelRef.current = null;
     splitClassificationGenerationRef.current += 1;
@@ -20389,6 +20385,7 @@ export function App({
       closePanel,
       isKnownLiveWorkspaceCwd,
       sessionActions,
+      setChannelLink,
       setPendingJumpArtifactOpen,
       setPendingSessionContext,
     ],
@@ -28927,7 +28924,8 @@ export function App({
       case 'channels':
       case 'channel-events':
         return (
-          <ChannelSessionProvider
+          <ChannelSessions.ChannelSessionProvider
+            key={hubKey}
             workspaces={recoveryWorkspaceCwds}
             openSession={handleOpenSessionFromOverview}
             remember={setChannelLink}
@@ -28951,7 +28949,7 @@ export function App({
               initialChannel={channelLogs?.channel}
               navigationRequest={channelsNavigationRequest}
             />
-          </ChannelSessionProvider>
+          </ChannelSessions.ChannelSessionProvider>
         );
       case 'live':
         return (
@@ -31309,7 +31307,7 @@ export function App({
               >
                 {daemonAvailable && channelEventsRouteAllowed &&
                   channelLink && !sidebarSwitchingSessionId && (
-                    <ChannelLogsButton
+                    <ChannelSessions.ChannelLogsButton
                       link={channelLink}
                       workspaces={recoveryWorkspaceCwds}
                       inset={showFloatingCompactSidebarToggle && compactShell}

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useContext, useState, type ReactNode } from 'react';
 import {
   useConnection,
   useWorkspace,
@@ -15,11 +15,29 @@ import { useDaemonAvailability } from '../../daemon/availability-context';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 
-export interface ChannelSessionLink {
+interface ChannelSessionLink {
   channel: string;
   channelCwd: string;
   sessionId: string;
   owner: string;
+}
+
+export function useChannelSessionNavigation(client: object) {
+  const [host, setHost] = useState({ client, key: 0 });
+  const [link, setLink] = useState<ChannelSessionLink>();
+  const [logs, setLogs] = useState<ChannelSessionLink>();
+  if (host.client !== client) {
+    setHost({ client, key: host.key + 1 });
+    setLink(undefined);
+    setLogs(undefined);
+  }
+  return {
+    hubKey: host.key,
+    channelLink: link,
+    setChannelLink: setLink,
+    channelLogs: logs,
+    setChannelLogs: setLogs,
+  };
 }
 
 export const ChannelSessionNavigation = createContext<{

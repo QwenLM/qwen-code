@@ -14,9 +14,43 @@ import { I18nProvider } from '../../i18n';
 import {
   ChannelSessionButton,
   ChannelSessionNavigation,
+  useChannelSessionNavigation,
 } from './ChannelSessionNavigation';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+it('forgets the chat and mounted journal when the host changes even if paths and IDs match', () => {
+  const root = createRoot(document.createElement('div'));
+  const a = {};
+  const b = {};
+  const link = {
+    channel: 'bot',
+    channelCwd: '/a',
+    owner: '/b',
+    sessionId: 'same',
+  };
+  let state!: ReturnType<typeof useChannelSessionNavigation>;
+  function Probe({ client }: { client: object }) {
+    state = useChannelSessionNavigation(client);
+    return null;
+  }
+  act(() => root.render(<Probe client={a} />));
+  act(() => {
+    state.setChannelLink(link);
+    state.setChannelLogs(link);
+  });
+  const key = state.hubKey;
+  act(() => root.render(<Probe client={a} />));
+  expect(state.channelLink).toBe(link);
+  expect(state.channelLogs).toBe(link);
+  for (const client of [b, a]) {
+    act(() => root.render(<Probe client={client} />));
+    expect(state.hubKey).not.toBe(key);
+    expect(state.channelLink).toBeUndefined();
+    expect(state.channelLogs).toBeUndefined();
+  }
+  act(() => root.unmount());
+});
 
 const row: DaemonChannelEvent = {
   channel: 'bot',

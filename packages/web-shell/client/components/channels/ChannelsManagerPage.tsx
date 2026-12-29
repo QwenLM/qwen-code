@@ -1130,14 +1130,6 @@ export function ChannelsManagerPage({
                       </div>
                       <CardAction className={styles.cardActionGroup}>
                         {renderPrimaryAction(channel)}
-                        {showActivity && journal && !journalError ? (
-                          <ChannelSessionButton
-                            channel={channel.name}
-                            events={journal.events}
-                            loading={journalLoading}
-                            workspaceCwd={activeWorkspaceCwd}
-                          />
-                        ) : null}
                         {onInspectLogs ? (
                           <Button
                             size="sm"
@@ -1153,6 +1145,14 @@ export function ChannelsManagerPage({
                             <ActivityIcon />
                             {t('channels.action.viewLogs')}
                           </Button>
+                        ) : null}
+                        {showActivity && journal && !journalError ? (
+                          <ChannelSessionButton
+                            channel={channel.name}
+                            events={journal.events}
+                            loading={journalLoading}
+                            workspaceCwd={activeWorkspaceCwd}
+                          />
                         ) : null}
                         {descriptor ? (
                           <Button

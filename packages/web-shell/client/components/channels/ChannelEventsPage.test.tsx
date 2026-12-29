@@ -1157,5 +1157,11 @@ describe('ChannelEventsPage', () => {
     const lastCall = eventsMock.mock.calls.at(-1)?.[0];
     expect(lastCall).toMatchObject({ workspaceCwd: '/workspace/a' });
     expect(lastCall?.channel).toBeUndefined();
+    expect(eventsMock).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceCwd: '/workspace/a',
+        channel: 'fresh-bot',
+      }),
+    );
   });
 });

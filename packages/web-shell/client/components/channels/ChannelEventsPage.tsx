@@ -278,9 +278,14 @@ export function ChannelEventsPage({
           (entry) => entry.cwd === effectiveWorkspaceCwd,
         );
   const workspaceCwd = activeWorkspace?.cwd;
-  const [channel, setChannel] = useState<string>(
-    () => initialChannel || ALL_CHANNELS,
-  );
+  const [selection, setSelection] = useState({
+    workspaceCwd,
+    channel: initialChannel || ALL_CHANNELS,
+  });
+  const channel =
+    selection.workspaceCwd === workspaceCwd ? selection.channel : ALL_CHANNELS;
+  if (selection.workspaceCwd !== workspaceCwd)
+    setSelection({ workspaceCwd, channel });
   const [type, setType] = useState<EventTypeFilter>('all');
   const [result, setResult] = useState('all');
   const [copyState, setCopyState] = useState<{
@@ -290,7 +295,6 @@ export function ChannelEventsPage({
   const copyTokenRef = useRef(0);
   const copyTimerRef = useRef<number | undefined>(undefined);
   const mountedRef = useRef(true);
-  const prevWorkspaceCwdRef = useRef<string | undefined>(workspaceCwd);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -325,12 +329,6 @@ export function ChannelEventsPage({
       setCopyState({ key, status: 'failed' });
     }
   }, []);
-
-  useEffect(() => {
-    if (prevWorkspaceCwdRef.current === workspaceCwd) return;
-    prevWorkspaceCwdRef.current = workspaceCwd;
-    setChannel(ALL_CHANNELS);
-  }, [workspaceCwd]);
 
   const handleSelectWorkspace = useCallback(
     (cwd: string) => {
@@ -459,7 +457,12 @@ export function ChannelEventsPage({
                     </SelectContent>
                   </Select>
                 )}
-                <Select value={channel} onValueChange={setChannel}>
+                <Select
+                  value={channel}
+                  onValueChange={(channel) =>
+                    setSelection({ workspaceCwd, channel })
+                  }
+                >
                   <SelectTrigger
                     className={styles.channelSelect}
                     aria-label={t('channelEvents.filterChannel')}
