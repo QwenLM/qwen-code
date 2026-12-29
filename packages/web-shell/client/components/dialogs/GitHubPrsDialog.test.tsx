@@ -1346,7 +1346,21 @@ describe('GitHubPrsContent', () => {
   });
 
   it('opens the in-app detail view when clicking a PR row and returns without re-fetching the list', async () => {
-    workspaceGitHubPullRequests.mockResolvedValue(listPayload([pr()]));
+    const upper = pr({ baseRefName: 'lower' });
+    const lower = pr({
+      number: 41,
+      url: 'https://github.com/o/r/pull/41',
+      headRefName: 'lower',
+      baseRefName: 'main',
+    });
+    listWorkspaceSessions.mockResolvedValueOnce(
+      [lower, upper].map((bound) => ({
+        sessionId: bound.headRefName,
+        workspaceCwd: '/repo',
+        prs: [{ ...bound, source: 'create' }],
+      })),
+    );
+    workspaceGitHubPullRequests.mockResolvedValue(listPayload([upper]));
     workspaceGitHubPullRequestFiles.mockResolvedValue({
       v: 1,
       workspaceCwd: '/repo',
@@ -1373,6 +1387,17 @@ describe('GitHubPrsContent', () => {
       document.querySelector('[data-testid="pr-detail-view"]'),
     ).toBeTruthy();
     expect(document.body.textContent).toContain('src/flaky.test.ts');
+    expect(
+      container
+        .querySelector('[data-testid="pr-detail-diffs"] a')
+        ?.getAttribute('href'),
+    ).toBe('https://github.com/o/r/pull/42/files');
+    expect(
+      container.querySelector('a[href*="/compare/"]')?.getAttribute('href'),
+    ).toBe(
+      'https://github.com/o/r/compare/refs/pull/41/head...refs/pull/42/head',
+    );
+    expect(listWorkspaceSessions).toHaveBeenCalledTimes(1);
     expect(onSubtitleChange).toHaveBeenLastCalledWith('#42');
     expect(document.activeElement).toBe(
       document.querySelector('[data-testid="pr-detail-back"]'),

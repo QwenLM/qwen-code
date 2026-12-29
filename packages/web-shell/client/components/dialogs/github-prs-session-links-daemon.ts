@@ -5,7 +5,10 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { DaemonSessionPrActivity } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionPrActivity,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { canonicalSessionPrUrl } from '../../utils/pr-command';
 import {
@@ -35,6 +38,11 @@ export function useWorkspacePrSessionLinks(workspaceCwd: string) {
   const [activityByPrUrl, setActivityByPrUrl] = useState<
     ReadonlyMap<string, DaemonSessionPrActivity>
   >(() => new Map());
+  const [snapshot, setSnapshot] = useState<{
+    client: typeof client;
+    workspaceCwd: string;
+    sessions: readonly DaemonSessionSummary[];
+  }>();
   const sessionTitlesRef = useRef<Map<string, string>>(new Map());
 
   useEffect(() => {
@@ -63,6 +71,11 @@ export function useWorkspacePrSessionLinks(workspaceCwd: string) {
             }
           }
         }
+        setSnapshot({
+          client,
+          workspaceCwd,
+          sessions: Array.isArray(sessions) ? sessions : [],
+        });
         sessionTitlesRef.current = titles;
         const fromLinks = prLinksRes
           ? indexPrSessionLinks(prLinksRes.links, titles)
@@ -108,5 +121,9 @@ export function useWorkspacePrSessionLinks(workspaceCwd: string) {
     });
   }, []);
 
-  return { linksByPrUrl, activityByPrUrl, recordBoundSession };
+  const stackSessions =
+    snapshot?.client === client && snapshot.workspaceCwd === workspaceCwd
+      ? snapshot.sessions
+      : undefined;
+  return { linksByPrUrl, activityByPrUrl, recordBoundSession, stackSessions };
 }

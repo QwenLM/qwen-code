@@ -45,7 +45,7 @@ export function GitHubPrsContent(props: DaemonGitHubPrsContentProps) {
     capabilities?.features?.includes(
       WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
     ) === true;
-  const { linksByPrUrl, activityByPrUrl, recordBoundSession } =
+  const { linksByPrUrl, activityByPrUrl, recordBoundSession, stackSessions } =
     useWorkspacePrSessionLinks(props.workspaceCwd);
   const listPullRequests = useCallback(
     (query: DaemonGitHubPullRequestsQuery) =>
@@ -76,6 +76,7 @@ export function GitHubPrsContent(props: DaemonGitHubPrsContentProps) {
       renderPrRowActions={(args) => <GitHubPrRowActions {...args} />}
       supportsRefresh={supportsRefresh}
       readOnly={false}
+      stackSessions={stackSessions}
       linksByPrUrl={linksByPrUrl}
       activityByPrUrl={activityByPrUrl}
       recordBoundSession={recordBoundSession}

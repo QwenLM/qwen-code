@@ -12,6 +12,13 @@ type MessageEntry =
 
 export const WORKSPACE_PRS_S3_MESSAGES_EN: Record<string, MessageEntry> = {
   'githubPrDetail.back': 'Back to list',
+  'githubPrDetail.fullDiff': 'Full PR diff',
+  'githubPrDetail.layer': 'Current layer',
+  'githubPrDetail.pinned': 'Compare pinned SHAs',
+  'githubPrDetail.latest': 'Compare latest heads',
+  'githubPrDetail.stale':
+    'Snapshot may be stale: head or recorded base differs.',
+  'githubPrDetail.unknown': 'Not enough evidence for a pinned layer diff.',
   'githubPrDetail.openOnGitHub': 'Open on GitHub',
   'githubPrDetail.state.open': 'Open',
   'githubPrDetail.state.draft': 'Draft',
@@ -57,6 +64,14 @@ export const WORKSPACE_PRS_S3_MESSAGES_EN: Record<string, MessageEntry> = {
 export const WORKSPACE_PRS_S3_MESSAGES_JA: Record<string, MessageEntry> = {
   'githubPrDetail.back': '一覧に戻る',
   'githubPrDetail.openOnGitHub': 'GitHub で開く',
+  'githubPrDetail.fullDiff': 'PR 全体の差分',
+  'githubPrDetail.layer': '現在のレイヤー',
+  'githubPrDetail.pinned': '固定 SHA を比較',
+  'githubPrDetail.latest': '最新のコミットを比較',
+  'githubPrDetail.stale':
+    '先頭または記録されたベースが異なるため、古い可能性があります。',
+  'githubPrDetail.unknown':
+    'このレイヤーを固定 SHA で比較する情報が不足しています。',
   'githubPrDetail.state.open': '開く',
   'githubPrDetail.state.draft': '下書き',
   'githubPrDetail.state.merged': 'マージ済み',
@@ -102,6 +117,12 @@ export const WORKSPACE_PRS_S3_MESSAGES_JA: Record<string, MessageEntry> = {
 export const WORKSPACE_PRS_S3_MESSAGES_ZH: Record<string, MessageEntry> = {
   'githubPrDetail.back': '返回列表',
   'githubPrDetail.openOnGitHub': '在 GitHub 打开',
+  'githubPrDetail.fullDiff': '完整 PR 差异',
+  'githubPrDetail.layer': '当前层',
+  'githubPrDetail.pinned': '比较固定 SHA',
+  'githubPrDetail.latest': '比较最新提交',
+  'githubPrDetail.stale': '快照可能已过期：最新提交或记录的基线不一致。',
+  'githubPrDetail.unknown': '证据不足，无法按固定 SHA 比较当前层。',
   'githubPrDetail.state.open': '开放',
   'githubPrDetail.state.draft': '草稿',
   'githubPrDetail.state.merged': '已合并',
@@ -141,6 +162,12 @@ export const WORKSPACE_PRS_S3_MESSAGES_ZH: Record<string, MessageEntry> = {
 export const WORKSPACE_PRS_S3_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'githubPrDetail.back': '返回清單',
   'githubPrDetail.openOnGitHub': '在 GitHub 開啟',
+  'githubPrDetail.fullDiff': '完整 PR 差異',
+  'githubPrDetail.layer': '目前層級',
+  'githubPrDetail.pinned': '比較固定 SHA',
+  'githubPrDetail.latest': '比較最新提交',
+  'githubPrDetail.stale': '快照可能已過期：最新提交或記錄的基準不一致。',
+  'githubPrDetail.unknown': '證據不足，無法按固定 SHA 比較目前層級。',
   'githubPrDetail.state.open': '開啟中',
   'githubPrDetail.state.draft': '草稿',
   'githubPrDetail.state.merged': '已合併',
@@ -180,6 +207,13 @@ export const WORKSPACE_PRS_S3_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 export const WORKSPACE_PRS_S3_MESSAGES_RU: Record<string, MessageEntry> = {
   'githubPrDetail.back': 'К списку',
   'githubPrDetail.openOnGitHub': 'Открыть на GitHub',
+  'githubPrDetail.fullDiff': 'Все изменения PR',
+  'githubPrDetail.layer': 'Текущий слой',
+  'githubPrDetail.pinned': 'Сравнить по SHA',
+  'githubPrDetail.latest': 'Сравнить последние коммиты',
+  'githubPrDetail.stale':
+    'Снимок мог устареть: отличается последний коммит или исходная база.',
+  'githubPrDetail.unknown': 'Недостаточно данных для сравнения слоя по SHA.',
   'githubPrDetail.state.open': 'Открыт',
   'githubPrDetail.state.draft': 'Черновик',
   'githubPrDetail.state.merged': 'Слит',
@@ -229,6 +263,14 @@ export const WORKSPACE_PRS_S3_MESSAGES_RU: Record<string, MessageEntry> = {
 export const WORKSPACE_PRS_S3_MESSAGES_AR: Record<string, MessageEntry> = {
   'githubPrDetail.back': 'العودة إلى القائمة',
   'githubPrDetail.openOnGitHub': 'فتح على GitHub',
+  'githubPrDetail.fullDiff': 'كامل تغييرات الطلب',
+  'githubPrDetail.layer': 'الطبقة الحالية',
+  'githubPrDetail.pinned': 'مقارنة معرّفات SHA المثبتة',
+  'githubPrDetail.latest': 'مقارنة أحدث التغييرات',
+  'githubPrDetail.stale':
+    'قد تكون اللقطة قديمة لاختلاف الرأس أو القاعدة المسجّلة.',
+  'githubPrDetail.unknown':
+    'لا تتوفر أدلة كافية لمقارنة الطبقة بمعرّفات SHA مثبتة.',
   'githubPrDetail.state.open': 'مفتوح',
   'githubPrDetail.state.draft': 'مسودة',
   'githubPrDetail.state.merged': 'مدمج',

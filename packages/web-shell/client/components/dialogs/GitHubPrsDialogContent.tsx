@@ -32,6 +32,7 @@ import type {
   DaemonGitHubPullRequestList,
   DaemonGitHubPullRequestsQuery,
   DaemonSessionPrActivity,
+  DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { ManagedPrListTimeout } from '../managed/managed-pr-list-timeout';
@@ -573,6 +574,7 @@ export function GitHubPrsContentInner({
   supportsRefresh,
   readOnly,
   linksByPrUrl,
+  stackSessions,
   activityByPrUrl = EMPTY_ACTIVITY_MAP,
   recordBoundSession,
 }: Omit<GitHubPrsContentProps, 'adapter'> & {
@@ -584,6 +586,7 @@ export function GitHubPrsContentInner({
   renderPrRowActions?: (args: PrRowActionsRenderArgs) => ReactNode;
   supportsRefresh: boolean;
   readOnly: boolean;
+  stackSessions?: readonly DaemonSessionSummary[];
   linksByPrUrl: ReadonlyMap<string, readonly LinkedPrSession[]>;
   activityByPrUrl?: ReadonlyMap<string, DaemonSessionPrActivity>;
   recordBoundSession?: (prUrl: string, sessionId: string) => void;
@@ -1165,6 +1168,10 @@ export function GitHubPrsContentInner({
         {notice}
         <GitHubPrDetailViewContent
           pr={selectedPr}
+          stackSessions={stackSessions}
+          listedPrs={
+            list?.workspaceCwd === workspaceCwd ? list.pullRequests : undefined
+          }
           workspaceCwd={workspaceCwd}
           repo={selectedPrRepo}
           now={now}
