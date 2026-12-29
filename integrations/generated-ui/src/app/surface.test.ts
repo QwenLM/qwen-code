@@ -59,6 +59,7 @@ describe('technical diagrams', () => {
     const fit = vi.spyOn(h.surface, 'fit');
     tabs[1].click();
     expect(fit).toHaveBeenCalledOnce();
+    expect(tabs[1].matches(':focus')).toBe(true);
     expect(panels[0].hidden).toBe(true);
     expect(panels[1].hidden).toBe(false);
     expect(tabs[1].getAttribute('aria-selected')).toBe('true');
@@ -73,6 +74,37 @@ describe('technical diagrams', () => {
     expect(h.onEvent).toHaveBeenCalledOnce();
     expect(h.onEvent.mock.calls[0][0].id).toBe('run');
   });
+
+  it.each(['tab', 'input'])(
+    'keeps the active panel and %s focus when its tab buttons are replaced',
+    (focused) => {
+      const { content, surface } = harness(`<div class="gu-tabs">
+        <div id="bar"><button>Paths</button><button>Details</button></div>
+        <section>Paths</section><section id="details"><input id="query"></section>
+      </div>`);
+      const oldTab =
+        content.querySelectorAll<HTMLButtonElement>('[role=tab]')[1];
+      const input = content.querySelector<HTMLInputElement>('input')!;
+      oldTab.click();
+      (focused === 'tab' ? oldTab : input).focus();
+      input.value = 'queue';
+      surface.apply([
+        {
+          kind: 'html',
+          id: 'bar',
+          value: '<button>Paths</button><button>New details</button>',
+        },
+      ]);
+      const newTab = content.querySelector('[role=tab][aria-selected=true]');
+      expect(newTab?.textContent).toBe('New details');
+      expect(content.querySelector('section:not([hidden])')?.id).toBe(
+        'details',
+      );
+      expect(content.querySelector('input')).toBe(input);
+      expect(input.value).toBe('queue');
+      expect(content.activeElement).toBe(focused === 'tab' ? newTab : input);
+    },
+  );
 
   it('keeps keyboard selection inside the group after a markup update', () => {
     const h = harness('<div id="host"></div>' + diagram);
@@ -107,6 +139,19 @@ describe('technical diagrams', () => {
     );
     expect(content.querySelector('section[hidden]')).toBeNull();
     expect(content.querySelector('[role=tablist]')).toBeNull();
+  });
+
+  it('leaves diagrams readable when the frame blocks tab events', () => {
+    const { content, surface } = harness('<div id="host"></div>');
+    const dispatch = vi
+      .spyOn(content.body, 'dispatchEvent')
+      .mockReturnValue(true);
+    surface.apply([{ kind: 'html', id: 'host', value: diagram }]);
+    expect(content.querySelectorAll('section:not([hidden])')).toHaveLength(2);
+    expect(content.querySelector('[role=tablist]')).toBeNull();
+    surface.apply([{ kind: 'text', id: 'first', value: 'Updated' }]);
+    expect(content.querySelectorAll('section:not([hidden])')).toHaveLength(2);
+    expect(dispatch).toHaveBeenCalledOnce();
   });
 
   it('skips disabled tabs on initial selection and keyboard navigation', () => {

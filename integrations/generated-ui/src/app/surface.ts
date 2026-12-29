@@ -8,8 +8,11 @@ import {
   DIAGRAM_STYLE,
   clearIcons,
   drawIcons,
+  findTab,
+  interactiveTabGroups,
   selectTab,
   syncTabs,
+  type TabSelection,
 } from './diagrams.js';
 import type { InputValues, UiEvent, UiPatch } from './runtime-contract.js';
 
@@ -143,7 +146,10 @@ export class ViewSurface {
   /** Applies the host theme now and to any document mounted later. */
   setHostStyle(style: HostStyle): void {
     this.hostStyle = style;
-    if (this.content) this.applyHostStyle(this.content);
+    if (this.content) {
+      this.applyHostStyle(this.content);
+      if (this.content.body.querySelector('.gu-tabs')) this.fit();
+    }
   }
 
   private applyHostStyle(doc: Document): void {
@@ -175,22 +181,19 @@ export class ViewSurface {
     doc.head.append(style);
     doc.body.replaceChildren(this.markup(html));
     this.validate(doc.body);
-    for (const group of doc.body.querySelectorAll('.gu-tabs')) syncTabs(group);
-    drawIcons(doc.body, MAX_NODES);
-    this.fit();
+    this.fit({ redrawIcons: true });
     // Content reflows with width, never with the height fit() writes, so a
     // resize that keeps the width is the frame's own and needs no refit.
     const resize = () => {
-      if (this.frame.clientWidth !== this.fittedWidth) this.fit();
+      if (this.layoutWidth() !== this.fittedWidth) this.fit();
     };
     const refit = () => this.fit();
     doc.defaultView?.addEventListener('resize', resize);
     doc.body.addEventListener('toggle', refit, true);
     const navigate = (event: Event) => {
-      if (!selectTab(event)) return false;
-      clearIcons(doc.body);
-      drawIcons(doc.body, MAX_NODES);
-      this.fit();
+      const selection = selectTab(event, this.layoutWidth() > 0);
+      if (!selection) return false;
+      this.fit({ selection });
       return true;
     };
     doc.body.addEventListener('keydown', navigate);
@@ -368,12 +371,12 @@ export class ViewSurface {
       });
       if (superseded) return { kind: 'superseded', inputs: current };
     }
+    const redrawIcons = patches.some((patch) => patch.kind !== 'value');
+    const focusGroup = redrawIcons
+      ? findTab(body.ownerDocument.activeElement)?.group
+      : undefined;
     this.applyTo(body, patches);
-    if (patches.some((patch) => patch.kind !== 'value')) {
-      for (const group of body.querySelectorAll('.gu-tabs')) syncTabs(group);
-      drawIcons(body, MAX_NODES);
-    }
-    this.fit();
+    this.fit({ redrawIcons, focusGroup });
     return { kind: 'applied', inputs: this.inputs() };
   }
 
@@ -419,19 +422,57 @@ export class ViewSurface {
     }
   }
 
-  /** Sizes the frame to its content within the view height bounds. */
-  fit(): void {
+  private layoutWidth(): number {
+    return this.frame.hidden ? 0 : this.frame.clientWidth;
+  }
+
+  /** Updates the diagrams and sizes the frame to its content within the view height bounds. */
+  fit({
+    redrawIcons = false,
+    focusGroup,
+    selection,
+  }: {
+    redrawIcons?: boolean;
+    focusGroup?: Element;
+    selection?: TabSelection;
+  } = {}): void {
     const body = this.content?.body;
     const view = this.content?.defaultView;
+    if (!body || !view || this.stopped) return;
+    this.fittedWidth = this.layoutWidth();
+    const laidOut = this.fittedWidth > 0;
+    if (!laidOut && !redrawIcons && !selection) return;
+
+    const focus =
+      selection?.group ??
+      focusGroup ??
+      findTab(body.ownerDocument.activeElement)?.group;
+    for (const group of interactiveTabGroups(body)) {
+      const { button, visibilityChanged } = syncTabs(
+        group,
+        laidOut,
+        selection?.group === group ? selection.button : undefined,
+      );
+      redrawIcons ||= visibilityChanged;
+      if (
+        group === focus &&
+        button &&
+        button !== body.ownerDocument.activeElement
+      ) {
+        button.focus();
+      }
+    }
+    if (redrawIcons) {
+      clearIcons(body);
+      drawIcons(body, MAX_NODES);
+    }
     // A hidden or zero-width frame lays its text out one character per line;
     // measuring then would flash a card thousands of pixels tall.
-    if (!body || !view || this.frame.hidden || this.frame.clientWidth === 0)
-      return;
+    if (!laidOut) return;
     // The root's scroll height never drops below the frame, so measure the
     // body and its margins to let the frame shrink as well as grow. Measure at
     // the minimum height so content sized by the viewport (100vh, height:100%)
     // cannot grow the frame on every fit.
-    this.fittedWidth = this.frame.clientWidth;
     this.frame.style.height = `${MIN_VIEW_HEIGHT}px`;
     const style = view.getComputedStyle(body);
     const content =

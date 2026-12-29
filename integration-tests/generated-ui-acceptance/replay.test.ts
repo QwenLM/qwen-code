@@ -158,6 +158,79 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     expect(await visible()).toEqual(['paths']);
   }, 600_000);
 
+  it('keeps diagram tabs reachable across edits and responsive styles', async () => {
+    const script = singleCard({
+      title: 'Request paths',
+      summary: 'Compare the paths, details and timeouts.',
+      html: `<div class="gu-tabs">
+        <div id="tab-bar"><button>Paths</button><button>Details</button><button>Timeouts</button></div>
+        <section id="paths">Request paths</section>
+        <section id="details"><label for="query">Filter</label><input id="query"></section>
+        <section id="timeouts">Timeouts</section>
+      </div>`,
+      css: `#tab-bar { width: 160px; overflow-x: auto; flex-wrap: nowrap }
+        #tab-bar > button { flex: none; width: 100px }
+        @media (max-width: 600px) { #tab-bar > [role=tab]:first-child { display: none } }
+        @media (max-width: 420px) { #tab-bar[role=tablist] { display: none } }`,
+      javascript: `ui.on('query', 'input', function () {
+        var count = ui.input('query').value.length;
+        ui.html('tab-bar', '<button>Paths</button><button>Updated details (' + count + ')</button><button>Timeouts</button>');
+      });`,
+    });
+    env = await startAcceptanceEnv({ mode: { kind: 'replay', script } });
+    await env.startSession('Compare request paths and timeouts.');
+    const { app, view } = await env.waitForCard(0);
+    await env.waitForIdle();
+    const visible = () =>
+      view
+        .locator('section:visible')
+        .evaluateAll((panels) => panels.map((panel) => panel.id));
+    const resizeCard = async (width: number) => {
+      await app.locator('#view').evaluate((frame, width) => {
+        (frame as HTMLIFrameElement).style.width = `${width}px`;
+      }, width);
+      await expect
+        .poll(() => view.evaluate(() => window.innerWidth))
+        .toBe(width);
+    };
+
+    await resizeCard(560);
+    await expect.poll(visible).toEqual(['details']);
+    const query = view.getByRole('textbox', { name: 'Filter' });
+    await query.fill('queue');
+    await view.getByRole('tab', { name: 'Updated details (5)' }).waitFor();
+    expect(await visible()).toEqual(['details']);
+    expect(await query.evaluate((input) => input.matches(':focus'))).toBe(true);
+
+    const timeouts = view.getByRole('tab', { name: 'Timeouts' });
+    // A DOM click has no implicit focus, like a native button click in Safari.
+    await timeouts.evaluate((button) => (button as HTMLButtonElement).click());
+    expect(await timeouts.evaluate((button) => button.matches(':focus'))).toBe(
+      true,
+    );
+    await env.page.keyboard.press('Home');
+    await expect.poll(visible).toEqual(['details']);
+
+    await resizeCard(380);
+    await expect.poll(visible).toEqual(['paths', 'details', 'timeouts']);
+    await query.fill('smaller');
+    await view.getByRole('button', { name: 'Updated details (7)' }).waitFor();
+    expect(await visible()).toEqual(['paths', 'details', 'timeouts']);
+    await resizeCard(760);
+    await expect.poll(visible).toEqual(['details']);
+    await view.getByRole('tab', { name: 'Paths' }).click();
+    await expect.poll(visible).toEqual(['paths']);
+    await env.page.keyboard.press('End');
+    await expect.poll(visible).toEqual(['timeouts']);
+    await expect
+      .poll(() => view.locator('#tab-bar').evaluate((bar) => bar.scrollLeft))
+      .toBeGreaterThan(0);
+    await env.page.keyboard.press('Home');
+    await expect.poll(visible).toEqual(['paths']);
+    await resizeCard(560);
+    await expect.poll(visible).toEqual(['details']);
+  }, 600_000);
+
   it('bill splitter', async () => {
     const result = await run('bill', billSplitterReplay, (e) =>
       runBillSplitter(e, BILL_SPLITTER_PROMPT),
