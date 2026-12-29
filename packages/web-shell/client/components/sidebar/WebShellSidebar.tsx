@@ -9058,8 +9058,14 @@ export function WebShellSidebar({
       {primaryNavOptions?.render?.()}
     </SidebarPrimaryNav>
   );
+  // The top-row toggle stops rendering once the sidebar collapses, so a host
+  // whose footer has no collapse item would be stranded collapsed without this
+  // footer affordance.
   const collapsedExpandFallback =
-    collapsed && !mobileOpen && footer === false && showTopCollapseToggle;
+    collapsed &&
+    !mobileOpen &&
+    showTopCollapseToggle &&
+    !footerItems.has('collapse');
   const collapseControl = (mobileOpen ||
     footerItems.has('collapse') ||
     collapsedExpandFallback) && (
@@ -9071,6 +9077,17 @@ export function WebShellSidebar({
       onCollapsedChange={onCollapsedChange}
     />
   );
+  const topRowCollapseControl = showTopCollapseToggle &&
+    (railLayout || !collapsed || mobileOpen || homePreviewOpen) && (
+      <SidebarCollapseButton
+        topRow
+        railLayout={railLayout}
+        mobileOpen={mobileOpen}
+        navigationExpanded={navigationExpanded}
+        onMobileClose={onMobileClose}
+        onCollapsedChange={onCollapsedChange}
+      />
+    );
   const slots = footerOptions?.slots;
   const moreExtra =
     railLayout && !phoneNav && resolveSidebarSlot(slots?.moreExtra);
@@ -10322,25 +10339,22 @@ export function WebShellSidebar({
                   )}
                   {topRowSearchVisible &&
                     renderSearchToggle(styles.searchToggle)}
-                  {showTopCollapseToggle &&
-                    (railLayout ||
-                      !collapsed ||
-                      mobileOpen ||
-                      homePreviewOpen) && (
-                      <SidebarCollapseButton
-                        topRow
-                        railLayout={railLayout}
-                        mobileOpen={mobileOpen}
-                        navigationExpanded={navigationExpanded}
-                        onMobileClose={onMobileClose}
-                        onCollapsedChange={onCollapsedChange}
-                      />
-                    )}
+                  {topRowCollapseControl}
                   {phoneDrawerClose}
                 </>
               }
             />
           )}
+          {!sectionView &&
+            !railLayout &&
+            branding === false &&
+            topRowCollapseControl && (
+              <div className={styles.topRow}>
+                <div className={styles.topRowActions}>
+                  {topRowCollapseControl}
+                </div>
+              </div>
+            )}
           {!sectionView &&
             !selectionMode &&
             sidebarResources.hasStrips &&

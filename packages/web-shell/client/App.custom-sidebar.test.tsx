@@ -1194,4 +1194,79 @@ describe('App custom left-sidebar entries and main-area views', () => {
       container.querySelector('[data-web-shell-sidebar-top-collapse]'),
     ).not.toBeNull();
   });
+
+  it('keeps an expand affordance when a visible footer omits the collapse item', async () => {
+    renderApp({
+      sidebar: {
+        hideProjectHeader: true,
+        showTopCollapseToggle: true,
+        footer: { items: [] },
+      },
+    });
+    await flushSidebar();
+
+    const topCollapseBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-top-collapse]',
+    );
+    expect(topCollapseBtn).not.toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-sidebar-collapse]'),
+    ).toBeNull();
+
+    act(() => {
+      clickSidebarElement(topCollapseBtn!);
+    });
+    await flushSidebar();
+
+    const expandBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-collapse]',
+    );
+    expect(expandBtn).not.toBeNull();
+    expect(expandBtn?.getAttribute('aria-label')).toBe('Expand');
+
+    act(() => {
+      clickSidebarElement(expandBtn!);
+    });
+    await flushSidebar();
+
+    expect(
+      container.querySelector('[data-web-shell-sidebar-top-collapse]'),
+    ).not.toBeNull();
+  });
+
+  it('renders the top collapse toggle when the brand header is hidden', async () => {
+    renderApp({
+      sidebar: {
+        branding: false,
+        showTopCollapseToggle: true,
+        footer: false,
+      },
+    });
+    await flushSidebar();
+
+    const topCollapseBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-top-collapse]',
+    );
+    expect(topCollapseBtn).not.toBeNull();
+
+    act(() => {
+      clickSidebarElement(topCollapseBtn!);
+    });
+    await flushSidebar();
+
+    const expandBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-sidebar-collapse]',
+    );
+    expect(expandBtn).not.toBeNull();
+    expect(expandBtn?.getAttribute('aria-label')).toBe('Expand');
+
+    act(() => {
+      clickSidebarElement(expandBtn!);
+    });
+    await flushSidebar();
+
+    expect(
+      container.querySelector('[data-web-shell-sidebar-top-collapse]'),
+    ).not.toBeNull();
+  });
 });
