@@ -49,7 +49,7 @@ Preflight 仅验证配置，不证明网络连通、worker 身份或 Hosted 工�
 3. `WorkspaceRuntimeTransport` 在 claim 前验证外部存储，再安装 context 和激活；结果不确定时保留所有权。不能大范围绕过现有的 local/SSH/CSI 分支。
 4. CLI worker 增加明确的远程 managed container 启动路径。当前 container 模式拒绝普通 boot-v2。worker 和控制面都必须验证预期存储身份，保留路径范围与进程所有权检查。
 5. 前台 shell 需要 worker 可访问的中心 publication/capture 地址和相应控制限制。文件浏览、MCP、本地目录导入、子 Workspace、快照、迁移，未实现前继续拒绝。
-6. 声称自动关闭或恢复前，必须定义针对原 worker 的 stopDrained 证明。release、探测失败、GONE 或沙箱过期均不足以释放存储持有者。provider 的[终止记录](2026-12-27-managed-external-worker-termination.zh-CN.md)是单独的声明，足以释放。
+6. 声称自动关闭或恢复前，必须定义针对原 worker 的 stopDrained 证明。release、探测失败、GONE 或沙箱过期均不足以释放存储持有者。对持久存储上的共享 Workspace，provider 的[终止记录](2026-12-27-managed-external-worker-termination.zh-CN.md)是单独的声明，足以释放。
 7. 完全动态创建 Workspace 还需要持久、幂等的存储分配与注册操作，然后创建 Workspace 和权限；provision 时创建沙箱本身不完成这个生命周期。
 
 Aone SDK、分配、入口地址、挂载和进程监管留在独立适配服务。通用实现不要求 Kubernetes 或 SSH。

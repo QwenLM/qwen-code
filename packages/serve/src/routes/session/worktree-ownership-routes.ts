@@ -67,7 +67,11 @@ import {
 import { parseVirtualSubagentSessionId } from '../../virtual-subagent-sessions.js';
 import * as path from 'node:path';
 import { realpathAsync } from '../../workspace-route-runtime.js';
-import { requireSessionId, safeBody } from '../../server/request-helpers.js';
+import {
+  parseClientIdHeader,
+  requireSessionId,
+  safeBody,
+} from '../../server/request-helpers.js';
 import * as wtInit from '../worktree-initial-cwd.js';
 import {
   isSessionNotFoundError,
@@ -255,6 +259,8 @@ export function registerSessionWorktreeOwnershipRoutes(
     if (approvalMode === null) return;
     const source = parseRequestedSessionSource(body, res);
     if (source === null) return;
+    const clientId = parseClientIdHeader(req, res);
+    if (clientId === null) return;
     const modelServiceId =
       typeof body['modelServiceId'] === 'string'
         ? (body['modelServiceId'] as string)
@@ -643,6 +649,7 @@ export function registerSessionWorktreeOwnershipRoutes(
                   workspaceCwd,
                   modelServiceId,
                   sessionScope: 'thread',
+                  ...(clientId !== undefined ? { clientId } : {}),
                   ...(priorStart ? { baseCommit: priorStart } : {}),
                   ...(approvalMode !== undefined ? { approvalMode } : {}),
                   ...(source.sourceType !== undefined

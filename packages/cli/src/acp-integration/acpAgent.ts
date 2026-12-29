@@ -493,6 +493,10 @@ import {
   type ChildHeapProbe,
 } from './child-heap-probe.js';
 import {
+  bindShellSession,
+  sampleShellRoots,
+} from '@qwen-code/qwen-code-core/services/shell-root-samples.js';
+import {
   captureReasoningSnapshot,
   hasGenericEffortMapping,
   resolveReasoningForModel,
@@ -539,6 +543,10 @@ import {
   commitSessionReasoningPersistence,
   withReasoningEffortChangeMeta,
 } from './session/reasoning-preference-persistence.js';
+import {
+  extractTrustedTurnModelOverride,
+  runWithOptionalTurnModelOverride,
+} from './session/turn-model-override.js';
 import {
   deleteManagedSkill,
   installManagedSkill,
@@ -8207,6 +8215,11 @@ class QwenAgent implements Agent {
     const suppliedChannelDelivery = meta[DAEMON_CHANNEL_DELIVERY_META_KEY];
     delete meta[INVOCATION_CONTEXT_META_KEY];
     delete meta[DAEMON_MODEL_PROMPT_META_KEY];
+    const effectiveTurnModelOverride = extractTrustedTurnModelOverride(
+      this.privateParentState,
+      meta,
+      restricted?.modelOverride,
+    );
     delete meta[DAEMON_EXPECTED_APPROVAL_MODE_META_KEY];
     delete meta[DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY];
     delete meta[PRIVATE_PARENT_CAPABILITY_META_KEY];
@@ -8352,23 +8365,39 @@ class QwenAgent implements Agent {
       this.activePromptCalls.set(sessionId, calls);
     }
     calls.add(call);
+    const runWithOverride = <T>(fn: () => Promise<T>): Promise<T> =>
+      runWithOptionalTurnModelOverride(
+        effectiveTurnModelOverride,
+        session,
+        {
+          buildConfigOptions: (cfg, def) => this.buildConfigOptions(cfg, def),
+          getModelReasoningConfiguration: (cfg) =>
+            this.getModelReasoningConfiguration(cfg),
+          resolveReasoningForModel,
+        },
+        fn,
+      );
     try {
       if (restricted) {
-        return await session.prompt(
-          sanitizedParams,
-          undefined,
-          call.controller.signal,
-          undefined,
-          undefined,
-          restricted,
+        return await runWithOverride(() =>
+          session.prompt(
+            sanitizedParams,
+            undefined,
+            call.controller.signal,
+            undefined,
+            undefined,
+            restricted,
+          ),
         );
       }
       const execute = () =>
-        session.prompt(
-          sanitizedParams,
-          invocationContext,
-          call.controller.signal,
-          modelPrompt,
+        runWithOverride(() =>
+          session.prompt(
+            sanitizedParams,
+            invocationContext,
+            call.controller.signal,
+            modelPrompt,
+          ),
         );
       if (!skillLeaseKey) return await execute();
       const lease = this.turnSkillLeases.claim(sessionId, skillLeaseKey);
@@ -11552,6 +11581,13 @@ class QwenAgent implements Agent {
           rssBytes,
           cpuPercent,
           ...(childHeap ? { heap: childHeap } : {}),
+          ...(this.childHeapProbe
+            ? {
+                shellRoots: sampleShellRoots((id) =>
+                  this.sessions.get(id)?.getConfig(),
+                ),
+              }
+            : {}),
         });
       }
       case SERVE_STATUS_EXT_METHODS.sessionContext: {
@@ -19428,6 +19464,7 @@ class QwenAgent implements Agent {
       );
       this.assertHostedSessionIdAvailable(sessionId);
       this.sessions.set(sessionId, session);
+      if (this.childHeapProbe) bindShellSession(config, sessionId);
       this.standbyWatcherLifecycle?.armSessionIfSettled(config);
       session.bindWorkflowModeUpdates?.(
         () =>
