@@ -5,7 +5,6 @@
  */
 
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
 import { test } from 'node:test';
 import { managerFixture } from './manager-test-fixture.mjs';
 import { createManager } from './manager.mjs';
