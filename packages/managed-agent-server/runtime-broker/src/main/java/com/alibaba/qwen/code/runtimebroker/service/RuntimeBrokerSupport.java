@@ -23,6 +23,8 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.ProviderRuntimeProtocol;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -42,6 +44,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 final class RuntimeBrokerSupport {
+    private static final Logger LOG = LoggerFactory.getLogger(RuntimeBrokerSupport.class);
+
     private RuntimeBrokerSupport() { }
 
     static final int MAX_CAS_ATTEMPTS = 16;
@@ -443,6 +447,34 @@ final class RuntimeBrokerSupport {
             }
         }
         return true;
+    }
+
+    static Map<String, Object> dispatchReference(ToolExecutionRecord record) {
+        if (!isProtocolV3(record.getReference())) {
+            return record.getReference();
+        }
+        Map<String, Object> reference = new LinkedHashMap<>(record.getReference());
+        reference.put("executionCallId", record.getExecutionCallId());
+        return Map.copyOf(reference);
+    }
+
+    static Map<String, Object> skippedDispatch(ToolExecutionRecord execution) {
+        return notStarted(execution, conflict("runtime_execution_conflict",
+                "Runtime execution changed before dispatch"));
+    }
+
+    static RuntimeException failedToSettle(ToolExecutionRecord execution, RuntimeException failure) {
+        LOG.error("Failed to settle unstarted dispatch {}", execution.getExecutionCallId(), failure);
+        return failure;
+    }
+
+    static boolean settleDispatch(RuntimeExecutionState state, ToolExecutionRecord execution,
+            Map<String, Object> result) {
+        boolean settled = state.settleExecution(execution, result);
+        if (settled) {
+            state.settleUnstartedBackgroundSiblings(execution.getExecutionCallId(), result);
+        }
+        return settled;
     }
 
     static Map<String, Object> notStarted(ToolExecutionRecord execution, RuntimeBrokerException denied) {

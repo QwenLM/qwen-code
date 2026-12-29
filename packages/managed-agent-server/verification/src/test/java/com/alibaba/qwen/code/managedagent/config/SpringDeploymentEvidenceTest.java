@@ -33,7 +33,10 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class SpringDeploymentEvidenceTest {
@@ -132,19 +135,18 @@ class SpringDeploymentEvidenceTest {
 
     @Test
     void failedAttachmentClosesConstructedBroker() {
-        var closed = new AtomicReference<EmbeddedRuntimeBroker>();
-        RuntimeBrokerConfiguration.observeClosedBrokers(closed::set);
-        try {
+        try (var construction = mockConstruction(EmbeddedRuntimeBroker.class, (broker, context) -> {
+            var service = mock(RuntimeBrokerService.class);
+            when(broker.service()).thenReturn(service);
+            when(service.requireDeploymentEvidence(any())).thenReturn(mock(DeploymentEvidence.class));
+        })) {
             context(null).withBean(DeploymentEvidenceHost.class,
                     () -> new DeploymentEvidenceHost(SCOPE, evidence -> {
                         throw new IllegalStateException("attachment failed");
                     })).run(ctx -> assertThat(ctx.getStartupFailure()).hasRootCauseMessage("attachment failed"));
-        } finally {
-            RuntimeBrokerConfiguration.observeClosedBrokers(broker -> {});
+            assertThat(construction.constructed()).hasSize(1);
+            verify(construction.constructed().get(0)).close();
         }
-        assertThat(closed.get()).isNotNull();
-        assertThatThrownBy(() -> closed.get().service().warm(SESSION))
-                .isInstanceOf(IllegalStateException.class).hasMessage("Runtime Broker is closed");
     }
 
     @ParameterizedTest

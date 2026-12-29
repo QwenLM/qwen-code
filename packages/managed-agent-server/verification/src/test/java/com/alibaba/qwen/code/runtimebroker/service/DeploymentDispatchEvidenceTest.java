@@ -1,12 +1,17 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimePublicationGrant;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
+import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
+import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
@@ -16,6 +21,7 @@ import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionReposito
 import com.alibaba.qwen.code.runtimebroker.service.DeploymentEvidence.Scope;
 import com.alibaba.qwen.code.runtimebroker.service.DeploymentEvidence.Snapshot;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -31,6 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -41,7 +48,7 @@ import static org.mockito.Mockito.when;
 class DeploymentDispatchEvidenceTest {
     @ParameterizedTest
     @CsvSource({"2,valid", "3,valid", "4,valid", "2,lost", "2,withdraw", "3,withdraw", "4,withdraw",
-            "2,validity", "3,revocation", "4,scope", "2,payload"})
+            "2,validity", "3,revocation", "4,scope"})
     void handoffAfterAuthorization(int protocol, String scenario) {
         var source = LocalProcessV2AcknowledgementTest.newH2("handoff");
         ManagedSchema.initialize(source);
@@ -64,8 +71,6 @@ class DeploymentDispatchEvidenceTest {
             reference.put("publicationId", "publication");
         } else if (protocol == 4) {
             reference.put("resultProtocol", 4);
-        } else if (scenario.equals("payload")) {
-            reference.put("dispatchMode", "deferred");
         }
         var prepared = bindings.admitExecution(sessions, executions, new ToolExecutionRecord("exec", "idem",
                 binding.getBindingId(), binding.getGeneration(), "harness", "runtime", "turn", "call", digest,
@@ -74,7 +79,7 @@ class DeploymentDispatchEvidenceTest {
                 Map.of("sessionKey", Map.of("tenantId", "tenant", "sessionId", "runtime"), "turnId", "turn",
                         "executionCallId", "exec", "bindingGeneration", binding.getGeneration()),
                 System.currentTimeMillis() + 60000) : null;
-        Map<String, Object> payload = protocol == 3 || scenario.equals("payload") ? Map.of("toolName", "read_file") : null;
+        Map<String, Object> payload = protocol == 3 ? Map.of("toolName", "read_file") : null;
         var provider = mock(RuntimeProvisioner.class);
         var transport = mock(RuntimeTransport.class);
         var clock = mock(Clock.class);
@@ -95,7 +100,7 @@ class DeploymentDispatchEvidenceTest {
                 case "validity", "revocation" -> when(clock.instant()).thenReturn(edge);
                 case "scope" -> evidence.replace(2, new Snapshot(
                         new Scope("provider", "other", "build", "policy", "trust"), end, end));
-                case "withdraw", "payload" -> evidence.replace(2, null);
+                case "withdraw" -> evidence.replace(2, null);
                 default -> { }
             }
             return true;
@@ -142,6 +147,44 @@ class DeploymentDispatchEvidenceTest {
         } finally {
             scheduler.shutdownNow();
             answer.cancel(false);
+        }
+    }
+
+    @Test
+    void deferredPayloadConflictIsRefusedBeforeDispatch() {
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
+        var context = mock(SessionContext.class);
+        var binding = mock(RuntimeBindingRecord.class);
+        var session = mock(RuntimeSession.class);
+        when(context.binding()).thenReturn(binding);
+        when(context.session()).thenReturn(session);
+        when(binding.getRequest()).thenReturn(new RuntimeProvisionRequest(scope, "harness", "local-process", "storage"));
+        when(session.getScope()).thenReturn(scope);
+        when(session.getHarnessSessionId()).thenReturn("harness");
+        var prepared = mock(ToolExecutionRecord.class);
+        when(prepared.getExecutionCallId()).thenReturn("exec");
+        when(prepared.getReference()).thenReturn(Map.of("sessionId", "runtime", "promptId", "turn",
+                "callId", "call", "argsDigest", "sha256:" + "a".repeat(64), "dispatchMode", "deferred"));
+        when(prepared.isCancelRequested()).thenReturn(false);
+        var bindings = mock(RuntimeBindingRepository.class);
+        var executions = mock(ToolExecutionRepository.class);
+        var scheduler = Executors.newSingleThreadScheduledExecutor();
+        try {
+            var registry = new RuntimeBindingRegistry(bindings, mock(RuntimeProvisioner.class),
+                    mock(RuntimeSessionRepository.class), null, "broker",
+                    Duration.ofMinutes(1), Clock.systemUTC());
+            var dispatcher = new RuntimeExecutionDispatcher(registry, mock(RuntimeExecutionState.class),
+                    bindings, mock(RuntimeSessionRepository.class), executions,
+                    mock(RuntimeProvisioner.class), mock(RuntimeTransport.class), null, "broker",
+                    Duration.ofMinutes(1), Duration.ofMinutes(1), Clock.systemUTC(), scheduler, scheduler,
+                    new AtomicBoolean());
+            var refused = assertThrows(RuntimeBrokerException.class,
+                    () -> dispatcher.beginDispatch(context, prepared));
+            assertEquals("runtime_execution_conflict", refused.getCode());
+            verifyNoInteractions(executions);
+        } finally {
+            scheduler.shutdownNow();
         }
     }
 }

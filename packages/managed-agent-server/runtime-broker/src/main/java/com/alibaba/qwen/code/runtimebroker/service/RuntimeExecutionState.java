@@ -88,7 +88,7 @@ final class RuntimeExecutionState {
         }
     }
 
-    void settleExecution(ToolExecutionRecord original, Map<String, Object> result) {
+    boolean settleExecution(ToolExecutionRecord original, Map<String, Object> result) {
         String executionCallId = original.getExecutionCallId();
         long dispatchGeneration = original.getDispatchGeneration();
         ToolExecutionRecord current = executionRepository
@@ -99,7 +99,7 @@ final class RuntimeExecutionState {
                             == ToolExecutionRecord.State.UNKNOWN
                     || !ownsDispatch(current, dispatchGeneration)
                     || !current.sameIdentity(original) || !current.sameAuthorization(original)) {
-                return;
+                return false;
             }
             ToolExecutionRecord replacement = current.withResult(result,
                     current.getLastSequence(), clock.instant());
@@ -107,7 +107,7 @@ final class RuntimeExecutionState {
                     current, replacement, brokerOwnerId,
                     dispatchGeneration);
             if (updated != null) {
-                return;
+                return true;
             }
             current = executionRepository.findByExecutionCallId(
                     executionCallId);

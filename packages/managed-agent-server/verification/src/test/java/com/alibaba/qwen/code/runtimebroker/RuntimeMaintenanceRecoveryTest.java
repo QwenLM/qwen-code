@@ -5,7 +5,6 @@ import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingReposit
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
-import com.alibaba.qwen.code.runtimebroker.service.DeploymentEvidence;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import org.h2.jdbcx.JdbcDataSource;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -199,10 +198,6 @@ public class RuntimeMaintenanceRecoveryTest {
             return CompletableFuture.completedFuture(null);
         });
         try (var service = service(bindings, sessions, executions, provisioner, Duration.ofSeconds(10))) {
-            var scope = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
-            var evidence = service.requireDeploymentEvidence(scope);
-            evidence.replace(1, new DeploymentEvidence.Snapshot(scope, Instant.MAX, Instant.MAX));
-            evidence.replace(2, null);
             var stale = assertThrows(java.util.concurrent.ExecutionException.class,
                     () -> service.recoverBinding(lost.getBindingId(), lost.getGeneration() + 1)
                             .toCompletableFuture().get(5, TimeUnit.SECONDS));
