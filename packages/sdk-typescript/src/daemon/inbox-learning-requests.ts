@@ -38,6 +38,8 @@ import {
   type DaemonInboxManageResponse,
   type DaemonInboxMineProposalsRequest,
   type DaemonInboxMineProposalsResult,
+  type DaemonInboxObservationPage,
+  type DaemonInboxObservationsQuery,
   type DaemonInboxProposalDecideRequest,
   type DaemonInboxProposalDecideResult,
   type DaemonInboxProposalList,
@@ -114,6 +116,22 @@ export function makeInboxLearning(
           limit,
         }),
         learningValidators().episodePage,
+        signal,
+      );
+    },
+
+    listInboxObservations(
+      { workspaceId, cursor, limit }: DaemonInboxObservationsQuery = {},
+      signal?: AbortSignal,
+    ): Promise<DaemonInboxObservationPage> {
+      return sendInboxLearning(
+        send,
+        withQuery('learning/observations', {
+          workspaceId,
+          cursor,
+          limit,
+        }),
+        learningValidators().observationPage(workspaceId),
         signal,
       );
     },
