@@ -397,8 +397,9 @@ describe('AgentCore usage of a round that outlived the time limit', () => {
     try {
       // Two text chunks, each with a listener that takes some of the clock:
       // 2 ms after the first, 3 ms after the second, which is read on the
-      // limit. The usage chunk behind them is read 3 ms past it, 2 ms past
-      // it in the second listener's time alone.
+      // limit. The usage chunk behind them is read 3 ms past it; with only
+      // the second listener's time taken off it sits on the limit, which
+      // ends the run, so the first listener's time has to come off too.
       const { result } = await runWithTimeLimit(
         chatAnsweringInParts(59_990, 8),
         1,
