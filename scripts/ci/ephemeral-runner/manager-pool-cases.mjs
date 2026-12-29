@@ -55,6 +55,22 @@ test('rejects a runner list that omits rows from total_count', async (t) => {
   );
 });
 
+test('rejects a runner list without total_count', async (t) => {
+  const f = await stateFixture(t);
+  const command = (program, args, options) => {
+    if (
+      program === 'gh' &&
+      args.some((arg) => arg.includes('/actions/runners?'))
+    )
+      return `HTTP/2 200 OK\n\n{"runners":[{"id":42,"name":"${runnerName}"}]}`;
+    return f.command(program, args, options);
+  };
+  await assert.rejects(
+    createManager(f.config, { command }).cycle(1),
+    /Invalid GitHub runner list/,
+  );
+});
+
 test('a deterministic JIT rejection stays recoverable after failed cleanup', async (t) => {
   const f = await fixture(t);
   let rejectJit = true;

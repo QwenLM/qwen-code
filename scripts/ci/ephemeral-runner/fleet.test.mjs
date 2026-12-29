@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readdir } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cpus, tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { runFleet } from './fleet.mjs';
 import { createManager } from './manager.mjs';
@@ -443,10 +443,9 @@ test('reports only local capacity and selectors; no overlapping restart during d
   assert.equal(samples[0].idle, 2);
   assert.equal(samples[2].unknown, 2);
   assert.equal(samples[4].draining, 2);
+  assert.equal(body.resources.cpuCount, cpus().length);
   assert.ok(
-    body.resources.cpuCount > 0 &&
-      body.resources.memoryBytes > 0 &&
-      body.resources.freeDiskBytes >= 0,
+    body.resources.memoryBytes > 0 && body.resources.freeDiskBytes >= 0,
   );
   assert.doesNotMatch(first.body, /device_secret|local-only/);
   assert.deepEqual(

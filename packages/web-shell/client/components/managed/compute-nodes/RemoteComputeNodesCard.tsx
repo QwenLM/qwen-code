@@ -74,6 +74,14 @@ type NodeDisplayState = 'ONLINE' | 'DRAINING' | 'OFFLINE' | 'REVOKED';
 const ALERT_CLASS =
   'rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive';
 
+const NODE_LOAD_TIMEOUT_MS = 30_000;
+
+function encodeHostLabel(nodeId: string): string {
+  return Array.from(nodeId, (char) => char.codePointAt(0)!.toString(16)).join(
+    '-',
+  );
+}
+
 function resolveNodeDisplayState(node: WorkerGatewayNode): NodeDisplayState {
   if (node.status === 'REVOKED') return 'REVOKED';
   if (node.draining === true) return 'DRAINING';
@@ -316,7 +324,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   const copy = useComputeNodesMessages();
   const hostLabelPrefix = useId();
   const hostLabelId = (nodeId: string) =>
-    `${hostLabelPrefix}-${encodeURIComponent(nodeId)}`;
+    `${hostLabelPrefix}-${encodeHostLabel(nodeId)}`;
   const [supported, setSupported] = useState<boolean | null>(
     alwaysVisible ? true : null,
   );
@@ -390,6 +398,11 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
+      let timedOut = false;
+      const timeoutTimer = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, NODE_LOAD_TIMEOUT_MS);
       if (!background) {
         setLoading(true);
         setError(null);
@@ -456,15 +469,13 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         }
       } catch (failure) {
         if (
-          controller.signal.aborted ||
+          (controller.signal.aborted && !timedOut) ||
           mutationVersionRef.current !== mutationVersion
         )
           return;
-        const formatted = formatWorkerGatewayError(
-          failure,
-          copy,
-          copy.loadFailed,
-        );
+        const formatted = timedOut
+          ? copy.loadFailed
+          : formatWorkerGatewayError(failure, copy, copy.loadFailed);
         if (isWorkerGatewayClientError(failure) && failure.isUnsupported) {
           if (background) {
             setRefreshError(formatted);
@@ -493,7 +504,8 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           setSupported(false);
         }
       } finally {
-        if (!controller.signal.aborted) setLoading(false);
+        window.clearTimeout(timeoutTimer);
+        if (!controller.signal.aborted || timedOut) setLoading(false);
       }
     },
     [client, copy, alwaysVisible, fleetOnly, pruneExpiredReports],

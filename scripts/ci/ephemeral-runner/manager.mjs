@@ -857,7 +857,12 @@ export function createManager(config, dependencies = {}) {
         `/repos/${config.repo}/actions/runners?per_page=100&page=${page}`,
       ]);
       const { runners, total_count: total } = parseJson(body) ?? {};
-      if (!Array.isArray(runners) || (next && !runners.length))
+      if (
+        !Array.isArray(runners) ||
+        !Number.isSafeInteger(total) ||
+        total < 0 ||
+        (next && !runners.length)
+      )
         throw new Error('Invalid GitHub runner list');
       for (const runner of runners) {
         if (
@@ -871,7 +876,7 @@ export function createManager(config, dependencies = {}) {
         all.push(runner);
       }
       if (!next) {
-        if (total !== undefined && total !== all.length)
+        if (total !== all.length)
           throw new Error('Incomplete GitHub runner list');
         return all;
       }

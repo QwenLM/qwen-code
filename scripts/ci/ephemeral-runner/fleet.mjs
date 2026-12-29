@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { mkdir, readFile, statfs } from 'node:fs/promises';
-import { availableParallelism, cpus, totalmem } from 'node:os';
+import { cpus, totalmem } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { createManager } from './manager.mjs';
@@ -282,7 +282,7 @@ export async function runFleet(
           body: encodeReport({
             sampledAt: now,
             resources: {
-              cpuCount: availableParallelism(),
+              cpuCount: cpu.count,
               cpuUsagePercent,
               memoryBytes,
               ...(available <= memoryBytes && {

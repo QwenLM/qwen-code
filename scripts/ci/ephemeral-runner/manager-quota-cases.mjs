@@ -194,7 +194,7 @@ test('parallel cleanups share only in-flight pages and discard a failed scan', a
           if (args.at(-1).endsWith('&page=2')) throw new Error('page failed');
           if (++scans === 1) {
             await new Promise((resolve) => setImmediate(resolve));
-            return 'HTTP/2 200 OK\nLink: <ignored>; rel="next"\n\n{"runners":[{"id":1,"name":"slot1"}]}';
+            return 'HTTP/2 200 OK\nLink: <ignored>; rel="next"\n\n{"runners":[{"id":1,"name":"slot1"}],"total_count":2}';
           }
         }
         return f.command(program, args, options);

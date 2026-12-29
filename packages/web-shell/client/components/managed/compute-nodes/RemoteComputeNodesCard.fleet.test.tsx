@@ -357,6 +357,56 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     }
   });
 
+  it('times out a hung background refresh and resumes polling', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    let calls = 0;
+    let hang = false;
+    const request: WorkerGatewayRequester = async (path, init) => {
+      if (path !== '/v1/personal-workers/nodes')
+        return jsonResponse({ workspaces: [] });
+      calls += 1;
+      if (hang)
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(new DOMException('timeout', 'TimeoutError')),
+          );
+        });
+      return jsonResponse({ nodes: [] });
+    };
+    try {
+      await act(async () => {
+        render(
+          <I18nProvider language="en">
+            <RemoteComputeNodesCard request={request} fleetOnly />
+          </I18nProvider>,
+        );
+      });
+      expect(calls).toBe(1);
+      hang = true;
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(calls).toBe(2);
+      hang = false;
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(calls).toBe(3);
+    } finally {
+      cleanup();
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('renders a lone-surrogate node id without crashing', async () => {
+    const request: WorkerGatewayRequester = async () =>
+      jsonResponse({
+        nodes: [{ nodeId: '\ud800', displayName: 'Odd Host' }],
+      });
+    const container = await renderCard(request);
+    expect(container.textContent).toContain('Odd Host');
+    expect(button('Refresh nodes')).toBeTruthy();
+  });
+
   it('keeps nodes and polling when a background refresh is temporarily unsupported', async () => {
     let mode: 'ok' | 'unsupported' | 'malformed' = 'ok';
     const request = vi.fn(async (path: string) => {
