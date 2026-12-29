@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
+import com.alibaba.qwen.code.runtimebroker.RuntimeToolMeasurements;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
@@ -23,6 +24,7 @@ import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.Sessio
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
@@ -254,9 +256,15 @@ class LocalProcessV2AcknowledgementTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"runtimeProtocol", "deferred_v3"})
-    void sshMeasuredV4NotStartedDrainSkipsLegacyWorkerAcknowledgement(String mode) {
-        JdbcDataSource source = newH2("ssh-v4-skip-ack-" + mode);
+    @CsvSource({
+            "runtimeProtocol,false",
+            "runtimeProtocol,true",
+            "deferred_v3,false",
+            "deferred_v3,true"
+    })
+    void sshMeasuredV4NotStartedDrainSkipsLegacyWorkerAcknowledgement(
+            String mode, boolean withDiagnostics) {
+        JdbcDataSource source = newH2("ssh-v4-skip-ack-" + mode + "-" + withDiagnostics);
         ManagedSchema.initialize(source);
         RuntimeBindingRepository bindings = new JdbcRuntimeBindingRepository(source, PROTECTOR);
         RuntimeSessionRepository sessions = new JdbcRuntimeSessionRepository(source);
@@ -285,6 +293,13 @@ class LocalProcessV2AcknowledgementTest {
         result.put("executionStatus", "not_started");
         result.put("responseParts", List.of());
         result.put("capture", null);
+        if (withDiagnostics) {
+            result.put(RuntimeToolMeasurements.FIELD, Map.of(
+                    "protocolVersion", 4,
+                    "executionProtocol", 3,
+                    "measurements", Map.of(),
+                    "resultDigest", "0".repeat(64)));
+        }
         ToolExecutionRecord settled = new ToolExecutionRecord(
                 "exec-ssh", "idem-ssh", binding.getBindingId(), binding.getGeneration(),
                 "harness-ssh", "rt-sess-ssh", "prompt-ssh", "call-ssh",
