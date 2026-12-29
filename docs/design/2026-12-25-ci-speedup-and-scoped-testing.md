@@ -111,8 +111,11 @@ PR changes a single package or a few unit tests:
   - Introduces `ci_meta_only` (strictly fail-closed) for PRs confined to
     non-core-CI `.github/workflows/*.yml` (excluding `ci.yml`, `e2e.yml`,
     `codeql.yml`, `build-*.yml`, and `qwen-autofix.yml`), non-core-CI
-    `.github/scripts/**` (excluding `ci.yml`'s own gate/classifier/runner
-    scripts and product-read scripts), non-`dist` CI-meta `scripts/tests`,
+    `.github/scripts/**` (including pure PR classifier and scope-selection
+    scripts whose `classify_pr` execution always runs the trusted base copy and
+    whose coverage lives entirely in `HELPER_TESTS` and `scripts/tests`, while
+    still excluding `ci.yml`'s build/runner/full-lint-gate scripts and
+    product-read scripts), non-`dist` CI-meta `scripts/tests`,
     `CI_META_READ_MARKDOWN` (the 30 verified Markdown files read only by
     `scripts/tests` / `.github/scripts`), and audited non-workspace satellite
     trees (`packages/sdk-python/`, `packages/mobile-shell/` excluding

@@ -168,7 +168,7 @@ describe('classifyPrTestScope', () => {
       '.github/ci-base-images.json',
       '.github/workflows/ci.yml',
       '.github/workflows/e2e.yml',
-      '.github/scripts/ci/classify-comment-only.mjs',
+      '.github/scripts/ci/run-unit-test-lanes.sh',
       'packages/cli/src/app.ts',
       'packages/sdk-java/client/pom.xml',
       'scripts/tests/../build.js',
