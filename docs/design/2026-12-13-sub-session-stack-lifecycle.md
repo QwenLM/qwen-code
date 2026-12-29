@@ -136,11 +136,13 @@ Three rules keep the signal honest:
   stale verdict therefore still lists the upstream blockers in the panel.
 - **Every actionable state requires work in flight.** "In flight" means an
   `open` downstream PR (or a legacy binding without state), or no PR at all
-  but a checkout still on the upstream branch. A landed or closed downstream is
-  finished, so it never gets a stale warning or another sync offer; it keeps
-  only the non-actionable verdicts (`up-to-date` or `unknown`). A retarget
-  request is likewise satisfied once the downstream PR targets a different
-  base.
+  but a checkout still on the upstream branch. On a dependency-only edge, a
+  declared upstream whose sole delivery contributes blockers can also produce
+  `upstream-blocked` without a downstream PR or branch; that state offers no
+  sync action. A landed or closed downstream is finished, so it never gets a
+  stale warning or another sync offer; it keeps only the non-actionable
+  verdicts (`up-to-date` or `unknown`). A retarget request is likewise
+  satisfied once the downstream PR targets a different base.
 
 The base is the downstream's **creation** commit: `worktree.baseCommit`, then
 `branch.baseCommit`, then the top-level `baseCommit` a plain session carries.

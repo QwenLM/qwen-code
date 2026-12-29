@@ -8,6 +8,7 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import { prRepoKey } from './session-stack';
 
 /**
  * Stack lifecycle derivation for sibling sessions whose delivery units form a
@@ -48,6 +49,8 @@ export interface StackLifecycle {
   targetPr?: StackPrInfo;
   upstreamHeadSha?: string;
   targetBaseCommit?: string;
+  /** The evidence is an explicit dependency, so blockers never carry a sync action. */
+  dependencyOnly?: boolean;
   blockedReasons: readonly StackBlockedReason[];
 }
 
@@ -57,10 +60,6 @@ export interface StackDownstream {
 }
 
 const SHA_PATTERN = /^[0-9a-f]{7,64}$/;
-// A binding may carry a `/files` or `/commits` suffix; anything else after
-// the PR number is malformed and must not resolve to a repository.
-const PR_PATH_PATTERN =
-  /^\/[\w.-]+\/[\w.-]+\/pull\/\d+(?:\/(?:files|commits))?$/;
 const TRUNK_BRANCH_NAMES = new Set([
   'main',
   'master',
@@ -107,22 +106,6 @@ function stackPr(session: StackSession): StackPrInfo | undefined {
     if (pr.source !== 'review') return pr;
   }
   return undefined;
-}
-
-/** `host/owner/repo` for a GitHub PR URL, so same-named branches in different repos never match. */
-function prRepository(url: string): string | undefined {
-  try {
-    const parsed = new URL(url.trim());
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return undefined;
-    }
-    const path = parsed.pathname.replace(/\/+$/, '');
-    const match = PR_PATH_PATTERN.exec(path);
-    if (!match) return undefined;
-    return `${parsed.host}${match[0].slice(0, match[0].lastIndexOf('/pull/'))}`.toLowerCase();
-  } catch {
-    return undefined;
-  }
 }
 
 function ownBranch(session: StackSession): string | undefined {
@@ -193,7 +176,7 @@ function matchingUpstreamPr(
     const head = pr.headRefName?.trim();
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) !== targetBase) continue;
-    if (prRepository(pr.url) !== targetRepo) continue;
+    if (prRepoKey(pr.url) !== targetRepo) continue;
     return pr;
   }
   return undefined;
@@ -238,9 +221,9 @@ function dependencyPr(
   const deliveries = deliveryPrs(upstream);
   if (deliveries.length !== 1) return undefined;
   const pr = deliveries[0]!;
-  const repo = prRepository(pr.url);
+  const repo = prRepoKey(pr.url);
   if (!repo) return undefined;
-  if (deliveryPrs(target).some((other) => prRepository(other.url) !== repo)) {
+  if (deliveryPrs(target).some((other) => prRepoKey(other.url) !== repo)) {
     return undefined;
   }
   return pr;
@@ -281,7 +264,7 @@ function baseNamingPr(session: StackSession): StackPrInfo | undefined {
     const pr = prs[i]!;
     if (pr.source === 'review') continue;
     if (!pr.baseRefName?.trim()) continue;
-    if (!prRepository(pr.url)) continue;
+    if (!prRepoKey(pr.url)) continue;
     return pr;
   }
   return undefined;
@@ -312,7 +295,7 @@ function resolveUpstreamEdge(
 ): UpstreamEdge | undefined {
   const targetPr = baseNamingPr(target);
   const targetBase = targetPr?.baseRefName?.trim();
-  const targetRepo = targetPr ? prRepository(targetPr.url) : undefined;
+  const targetRepo = targetPr ? prRepoKey(targetPr.url) : undefined;
   const candidates = sessions.filter(
     (session) =>
       session.sessionId !== target.sessionId &&
@@ -440,6 +423,7 @@ export function deriveStackLifecycle(
     ...(targetPr ? { targetPr } : {}),
     ...(upstreamHeadSha ? { upstreamHeadSha } : {}),
     ...(targetBaseCommit ? { targetBaseCommit } : {}),
+    ...(edge.dependencyOnly ? { dependencyOnly: true } : {}),
     blockedReasons: reasons,
   };
 

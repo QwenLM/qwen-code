@@ -12,6 +12,7 @@ import {
   type StackPrInfo,
   type StackSession,
 } from './session-stack-lifecycle';
+import { deriveSessionStacks } from './session-stack';
 
 const EDGE_SHA = '1234567890abcdef1234567890abcdef12345678';
 const OTHER_SHA = 'fedcba0987654321fedcba0987654321fedcba09';
@@ -580,5 +581,53 @@ describe('the merged prompt matches the downstream it addresses', () => {
     expect(prompt).toContain(
       "Rebase this branch onto origin/main, then retarget this PR's base to main.",
     );
+  });
+});
+
+describe('shared PR repository parsing', () => {
+  it.each([
+    'https://github.com/acme/widgets/pull/1',
+    'https://github.com/acme/widgets/pull/1/files',
+    'https://github.com/acme/widgets/pull/1/commits',
+    'https://github.com/acme/widgets/pull/1/',
+    'http://github.com/Acme/Widgets/pull/1/files',
+    'https://github.com/acme/widgets/pull/1?diff=split',
+    'https://github.com/acme/widgets/pull/1junk',
+    'https://github.com/acme/widgets/pull/1/bogus',
+    'https://github.com/acme/widgets/pull/1/files/extra',
+    'ftp://github.com/acme/widgets/pull/1',
+    'not-a-url',
+  ])('accepts the same repository URLs in both derivations: %s', (url) => {
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [
+        pr(1, {
+          url,
+          headRefName: 'feat/up',
+          baseRefName: 'main',
+          activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'main',
+      },
+      prs: [
+        pr(2, {
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+          activity: { observedAt: OBSERVED_AT, headSha: OTHER_SHA },
+        }),
+      ],
+    });
+
+    const stacked = deriveSessionStacks([upstream, target]).size > 0;
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle !== undefined).toBe(stacked);
+    if (lifecycle) expect(lifecycle.upstreamPr?.url).toBe(url);
   });
 });

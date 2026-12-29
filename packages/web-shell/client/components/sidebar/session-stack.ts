@@ -57,8 +57,8 @@ interface StackEdge {
   source: SessionStackRelationSource;
 }
 
-/** `host/owner/repo` of a PR url, or undefined when it names no repository. */
-function prRepoKey(url: string): string | undefined {
+/** `host/owner/repo` of a PR url, shared by stack derivation and lifecycle matching. */
+export function prRepoKey(url: string): string | undefined {
   let parsed: URL;
   try {
     parsed = new URL(url);
