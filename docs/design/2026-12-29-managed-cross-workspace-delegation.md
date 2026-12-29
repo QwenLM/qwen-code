@@ -61,6 +61,8 @@ children to a later slice. The daemon behavior to match is described in
   to B can open the new Session and continue it from Slice 1 on.
 - Delegating from a Session that was itself created by a delegation.
 - Personal (`owner_only`) Sessions as the source.
+- Delegating from a Turn that a loop, a monitor or another wake started. The wake
+  caused by a delegation's own result is the only exception.
 - Worktree or snapshot isolation across Workspaces, `@agent` binding (#17419),
   and linked daemons (#20137, #21471).
 - Showing B's pending Actions in A's Action list.
@@ -166,17 +168,17 @@ work. The launch envelope is `{ schemaVersion, sourcePromptId, targetWorkspaceId
 name, prompt }`. The names `childRunId` and `ownerScopeId` are the ones the
 acceptance record already checks.
 
-| Event                      | `run.state` | `run.execution`      | `stopReason`                    |
-| -------------------------- | ----------- | -------------------- | ------------------------------- |
-| A commits the intent       | `admitted`  | `intent`             |                                 |
-| Dispatch starts            | `admitted`  | `dispatch_started`   |                                 |
-| B exists                   | `running`   | `running_attached`   |                                 |
-| Result copied              | `settled`   | `settled`            | `completed`                     |
-| Refused                    | `failed`    | `not_started_proven` | `target_refused`                |
-| Target Turn did not finish | `failed`    | `settled`            | `target_failed`                 |
-| Result over the limit      | `failed`    | `settled`            | `quota_exceeded` (`byte_limit`) |
-| Cancelled before B existed | `cancelled` | `not_started_proven` | `stop_requested`                |
-| Cancelled while B ran      | `cancelled` | `settled`            | `stop_requested`                |
+| Event                                               | `run.state` | `run.execution`      | `stopReason`                    |
+| --------------------------------------------------- | ----------- | -------------------- | ------------------------------- |
+| A commits the intent                                | `admitted`  | `intent`             |                                 |
+| Dispatch starts                                     | `admitted`  | `dispatch_started`   |                                 |
+| B exists                                            | `running`   | `running_attached`   |                                 |
+| Result copied                                       | `settled`   | `settled`            | `completed`                     |
+| Refused                                             | `failed`    | `not_started_proven` | `target_refused`                |
+| Target Turn did not finish, or access to B was lost | `failed`    | `settled`            | `target_failed`                 |
+| Result over the limit                               | `failed`    | `settled`            | `quota_exceeded` (`byte_limit`) |
+| Cancelled before B existed                          | `cancelled` | `not_started_proven` | `stop_requested`                |
+| Cancelled while B ran                               | `cancelled` | `settled`            | `stop_requested`                |
 
 `managed-child_acceptance` keeps its schema. Its check of the referenced run
 accepts the new kind in both languages.
@@ -209,10 +211,11 @@ from A's committed record, not from the request.
 4. It checks the conditions of §4.1, that no stop was requested, who is acting
    (§4.5) and the approval mode (§4.6).
 5. It calls the standard Workspace creation with the acting person as creator, the
-   built-in `qwen-code` Agent (a Workspace has no Agent of its own), the destination
-   Workspace at its root, `name`, `prompt`, the effective approval mode, and an
-   idempotency key derived from A's Session ID and `childRunId`. B's default Skill pins, platform packages, model
-   and instructions are resolved as for any new Session.
+   built-in `qwen-code` Agent (a Workspace has no Agent of its own), the
+   destination Workspace at its root, `name`, `prompt`, the effective approval
+   mode, and an idempotency key derived from A's Session ID and `childRunId`. B's
+   default Skill pins, platform packages, model and instructions are resolved as
+   for any new Session.
 6. The creation transaction also checks the second person's access and inserts the
    ledger row. Both happen after the transaction's first Workspace lock, which
    keeps the InnoDB read-view rule that `insertWorkspaceSessionCommand` documents.
@@ -302,8 +305,11 @@ creator of B's Session, exactly as if they had created it by hand.
 
 One refusal, `delegation_target_unavailable`, covers a destination that does not
 exist, belongs to another tenant, is not active, or is closed to either person.
-Its text does not say which. Other refusals, such as an incompatible approval mode,
-are reported only after both people passed the access check.
+Its text does not say which, and it does not list the Workspaces the caller could
+use, as the daemon does: the names would be visible to everyone who can read A.
+The model gets the Workspace ID from the person or from A's instructions. Other
+refusals, such as an incompatible approval mode, are reported only after both
+people passed the access check.
 
 `owner_only` Sessions are excluded because their context must stay with the same
 owner's private Sessions (`ManagedSessionMessageRoutes.requirePrivateRoute`), and
@@ -347,12 +353,18 @@ ledger rows. It claims existing rows with the claim columns the child relay uses
 No claim is needed before a row exists, because the unique key makes a repeated
 dispatch harmless. The two durations are proposed constants.
 
-When the target Turn completes, the relay copies its newest assistant message and a
-receipt into A. For `sent`, one journal transaction commits the acceptance and the
-notification input that wakes A. For `first-turn`, the waiting tool call reads the
-accepted result, and nothing wakes A. The acceptance record exists once per
-delegation, so a repeated delivery changes nothing. A result that finds A closing
-or closed is marked `orphaned`.
+When the target Turn completes, the relay checks access once more. The owner of A's
+Session and the acting person must both still be able to read B. `READER` is enough
+here, because such a person can open the result in B. If either cannot, no text from
+B reaches A, and the delegation ends as `target_failed` with a message that says only
+that the result is not available.
+
+Otherwise the relay copies the Turn's newest assistant message and a receipt into
+A. For `sent`, one journal transaction commits the acceptance and the notification
+input that wakes A. For `first-turn`, the waiting tool call reads the accepted
+result, and nothing wakes A. The acceptance record exists once per delegation, so
+a repeated delivery changes nothing. A result that finds A closing or closed is
+marked `orphaned`.
 
 A completed Turn without text is delivered as a fixed sentence that says so. A
 failed Turn, a Turn cancelled by someone in B, and a deleted Session all end the
@@ -460,11 +472,10 @@ specification:
 - The access check of §4.5 stays, and B's Session must also be visible to both
   people. A Session that is closed, missing or in another Workspace is refused and
   never replaced.
-- **Refuse or narrow.** An existing Session has its own approval mode. Narrowing a
-  single Turn needs a mode that live approval updates cannot widen, on the Turn and
-  in the Harness. The recommendation is to refuse a follow-up whose effective mode
-  differs from the Session's own mode, and to add narrowing only if that proves too
-  strict.
+- **Refuse, never narrow.** An existing Session has its own approval mode. A
+  follow-up is refused when the effective mode of §4.6 differs from that mode, so no
+  Turn ever needs a mode of its own. As in Slice 1, people with access to B can still
+  change the Session's mode while the Turn runs, and the Turn follows it.
 - Recursion has to be decided for a Turn, not only for a Session: a follow-up may
   target a Session that is itself allowed to delegate.
 - If a queue or a new column turns out to be necessary, the migration belongs to
@@ -479,7 +490,8 @@ specification:
    row names it, and A's record agrees. Simultaneous A to B and B to A dispatches
    finish without a deadlock. A query plan check covers the lookup by target.
 3. **Access.** Each row of the table in §4.5, with each person missing access in
-   turn. Every hidden destination produces the same refusal. The approval matrix is
+   turn. Every hidden destination produces the same refusal. If either person
+   loses read access to B during the run, no text from B reaches A. The approval matrix is
    tested cell by cell, together with Plan mode and an `owner_only` source.
 4. **Existing readers.** Resource collection, external Workspace retirement and
    worktree removal hold off while a row is open and proceed after a terminal one.
@@ -504,6 +516,7 @@ Slice 1 is complete when all of these hold with the setting on:
 - If the owner of A's Session or the submitter of the Turn lacks access to B, the call
   gets the same refusal as for a Workspace that does not exist, and nothing is
   created.
+- If either person can no longer read B when the Turn ends, A gets no text from B.
 - B's Session never starts with a wider approval mode than A's.
 - After any single crash, lost answer or retry there is one target Turn and one
   delivered result.
@@ -512,15 +525,11 @@ Slice 1 is complete when all of these hold with the setting on:
 - With the setting off, no Session is offered the tool and existing behavior is
   unchanged.
 
-## Open Questions
+## Deferred Work
 
-1. **Access revoked during the run.** If one of the two people loses access to B
-   while the Turn runs, should the result still reach A? The recommendation is no:
-   the relay checks both again before it copies the result, and otherwise ends the
-   delegation as `target_failed`.
-2. **Delegation from wakes.** Should loops and monitors be able to delegate as the
-   person who set them up? Slice 1 refuses. Allowing it needs that person recorded
-   on the wake.
-3. **Finding Workspace IDs.** The model gets the ID from the person or from A's
-   instructions. The daemon lists usable Workspaces in a refusal. Doing the same
-   here would show the names of B to everyone who can read A.
+No question is open for Slice 1. Two extensions wait for a concrete need:
+
+- **Delegation from wakes.** Loops and monitors could delegate as the person who set
+  them up. That person would have to be recorded on the wake first.
+- **Narrowing a single Turn.** Slice 2 refuses instead. Narrowing would need a mode on
+  the Turn and in the Harness that live approval updates cannot widen.

@@ -34,6 +34,7 @@
 - 由模型发起、对已有 Session 的跟进（Slice 2）。从 Slice 1 起，有 B 权限的人就可以打开新 Session 继续对话。
 - 从一个本身由委托创建的 Session 再次委托。
 - 以个人（`owner_only`）Session 作为发起方。
+- 从循环、监视器或其他唤醒启动的 Turn 中委托。唯一的例外是由委托自身结果触发的唤醒。
 - 跨 Workspace 的 worktree 或 snapshot 隔离、`@agent` 绑定（#17419）、关联 daemon（#20137、#21471）。
 - 在 A 的 Action 列表里显示 B 的待处理 Action。
 
@@ -106,17 +107,17 @@ Slice 2 完成后才能关闭该 Issue。
 
 `run.runtime` 和 `run.definition` 始终为 `null`，因为 A 在这项工作上两者都不持有。启动信封为 `{ schemaVersion, sourcePromptId, targetWorkspaceId, name, prompt }`。`childRunId` 和 `ownerScopeId` 沿用接受记录现有校验所用的名字。
 
-| 事件                 | `run.state` | `run.execution`      | `stopReason`                     |
-| -------------------- | ----------- | -------------------- | -------------------------------- |
-| A 提交意图           | `admitted`  | `intent`             |                                  |
-| 开始派发             | `admitted`  | `dispatch_started`   |                                  |
-| B 已存在             | `running`   | `running_attached`   |                                  |
-| 结果已复制           | `settled`   | `settled`            | `completed`                      |
-| 被拒绝               | `failed`    | `not_started_proven` | `target_refused`                 |
-| 目标 Turn 未正常完成 | `failed`    | `settled`            | `target_failed`                  |
-| 结果超过上限         | `failed`    | `settled`            | `quota_exceeded`（`byte_limit`） |
-| B 存在之前被取消     | `cancelled` | `not_started_proven` | `stop_requested`                 |
-| B 运行期间被取消     | `cancelled` | `settled`            | `stop_requested`                 |
+| 事件                                  | `run.state` | `run.execution`      | `stopReason`                     |
+| ------------------------------------- | ----------- | -------------------- | -------------------------------- |
+| A 提交意图                            | `admitted`  | `intent`             |                                  |
+| 开始派发                              | `admitted`  | `dispatch_started`   |                                  |
+| B 已存在                              | `running`   | `running_attached`   |                                  |
+| 结果已复制                            | `settled`   | `settled`            | `completed`                      |
+| 被拒绝                                | `failed`    | `not_started_proven` | `target_refused`                 |
+| 目标 Turn 未正常完成，或失去 B 的权限 | `failed`    | `settled`            | `target_failed`                  |
+| 结果超过上限                          | `failed`    | `settled`            | `quota_exceeded`（`byte_limit`） |
+| B 存在之前被取消                      | `cancelled` | `not_started_proven` | `stop_requested`                 |
+| B 运行期间被取消                      | `cancelled` | `settled`            | `stop_requested`                 |
 
 `managed-child_acceptance` 的 schema 不变。它对所引用运行的校验在两种语言中都接受新种类。
 
@@ -189,7 +190,7 @@ Workspace 的 operator 可以向别人拥有的共享 Session 提交 Turn。只�
 
 这些人都由服务从 A 已提交的记录中得出，无法确定就拒绝。**操作人**是该 Turn 的提交人，并成为 B 的 Session 的创建者，与其本人手工创建完全一样。
 
-目标不存在、属于其他租户、不是 active，或对两人中任何一人不开放，都返回同一个拒绝 `delegation_target_unavailable`，文案不说明是哪一种。审批模式不兼容等其他拒绝，只有在两人都通过权限检查后才会报告。
+目标不存在、属于其他租户、不是 active，或对两人中任何一人不开放，都返回同一个拒绝 `delegation_target_unavailable`，文案不说明是哪一种，也不像 daemon 那样列出调用方可用的 Workspace，因为所有能读 A 的人都会看到这些名称。模型从用户或 A 的指令中得到 Workspace ID。审批模式不兼容等其他拒绝，只有在两人都通过权限检查后才会报告。
 
 `owner_only` Session 被排除在外，因为它的上下文必须留在同一所有者的私有 Session 中（`ManagedSessionMessageRoutes.requirePrivateRoute`），而 B 是普通 Session。
 
@@ -223,7 +224,9 @@ Plan 模式与 daemon 不同：daemon 的函数可能返回 Plan；这里从 Pla
 
 账本行出现之前不需要认领，因为唯一键保证重复派发无害。两个时长为建议常量。
 
-目标 Turn 完成后，中继把它最新的 assistant 消息和一份回执复制到 A。`sent` 模式下，同一个 journal 事务提交接受记录和唤醒 A 的通知输入；`first-turn` 模式下，等待中的工具调用读取已接受的结果，不唤醒 A。每次委托只有一条接受记录，重复投递不会改变任何内容。结果到达时如果 A 正在关闭或已关闭，则标为 `orphaned`。
+目标 Turn 完成后，中继再检查一次权限：A 的 Session 所有者和操作人都必须仍能读 B。这里有 `READER` 即可，因为这样的人本来就能在 B 中打开结果。只要有一人不能读，B 的任何文本都不会送到 A，委托以 `target_failed` 结束，提示只说明结果不可用。
+
+否则，中继把该 Turn 最新的 assistant 消息和一份回执复制到 A。`sent` 模式下，同一个 journal 事务提交接受记录和唤醒 A 的通知输入；`first-turn` 模式下，等待中的工具调用读取已接受的结果，不唤醒 A。每次委托只有一条接受记录，重复投递不会改变任何内容。结果到达时如果 A 正在关闭或已关闭，则标为 `orphaned`。
 
 Turn 完成但没有文本时，投递一句说明这一情况的固定文案。Turn 失败、被 B 中其他人取消，或 Session 被删除，都让委托以 `target_failed` 结束。处于 `RECOVERY_BLOCKED` 的 Turn 尚未结束，中继会继续观察。
 
@@ -291,7 +294,7 @@ Slice 2 为工具增加 `sessionId`。以下是当前方向，不是规格：
 - `turn_active`、`user_message_queue_pending` 和 `session_context_busy` 表示"稍后重试"。委托在 A 中等待，由中继重复派发。prompt 绝不放进 B 的用户消息队列，否则会被注入到别人正在运行的 Turn 中。
 - 记录不需要新的键：跟进记录在开始时就已设置 `targetSessionId`。
 - 保留 §4.5 的权限检查，并且 B 的 Session 也必须对两人可见。已关闭、不存在或属于其他 Workspace 的 Session 会被拒绝，绝不用新 Session 代替。
-- **拒绝还是收紧。** 已有 Session 自带审批模式。要收紧单个 Turn，就需要在 Turn 和 Harness 中都有一个不会被实时审批更新放宽的模式。建议是：生效模式与该 Session 自身模式不同时拒绝跟进，只有事实证明过于严格时再增加收紧能力。
+- **只拒绝，不收紧。** 已有 Session 自带审批模式。§4.6 得出的生效模式与它不同时，跟进会被拒绝，因此任何 Turn 都不需要自己的模式。与 Slice 1 一样，有 B 权限的人仍可在 Turn 运行期间修改该 Session 的模式，Turn 随之变化。
 - 递归需要按 Turn 判断，而不能只按 Session 判断：跟进的目标可能是一个本身允许委托的 Session。
 - 如果最终确实需要队列或新列，迁移属于这一 Slice。
 
@@ -299,7 +302,7 @@ Slice 2 为工具增加 `sessionId`。以下是当前方向，不是规格：
 
 1. **契约。** 共享 fixtures 覆盖合法记录体、每一种错误的键和每一个被禁止的步骤，并由两种语言分别重放。
 2. **账本顺序（MySQL）。** 派发与提前取消并发、派发与派发并发，分别让每一方先提交：恰好只有一行，只有该行指明 B 时 B 才存在，且 A 的记录与之一致。同时进行的 A 到 B 与 B 到 A 派发能够完成且不死锁。对按目标查询做一次执行计划检查。
-3. **权限。** 覆盖 §4.5 表格的每一行，并依次让每个人缺少权限。所有不可见的目标产生相同的拒绝。审批矩阵逐格测试，并覆盖 Plan 模式和 `owner_only` 发起方。
+3. **权限。** 覆盖 §4.5 表格的每一行，并依次让每个人缺少权限。所有不可见的目标产生相同的拒绝。运行期间任何一人失去 B 的读权限时，B 的文本都不会送到 A。审批矩阵逐格测试，并覆盖 Plan 模式和 `owner_only` 发起方。
 4. **现有读取方。** 存在未结束的行时，资源回收、外部 Workspace 退役和 worktree 移除暂缓；进入终态后继续。
 5. **真实进程端到端。** A 和 B 有不同的指令、Skills 和文件。两种模式都返回正确的结果和 ID。B 中的 Action 让 A 的任务显示 `waiting`，并在 B 中回答。运行期间取消不影响 B 的 Workspace 中的另一个 Turn，且 B 的 Session 保持 `ACTIVE`。Turn 名额上限为 1 时，同一 Harness 上的 `first-turn` 委托能够完成。
 6. **故障。** Slice 1 中丢弃端点的应答，并在运行期间重启 Java 和两个 Harness。Slice 3 中在每两次提交之间的每一步停止。
@@ -312,13 +315,15 @@ Slice 2 为工具增加 `sessionId`。以下是当前方向，不是规格：
 - 来自 A 的委托在 B 中执行，使用 B 的目录、指令、Skills 和工具，A 的绑定不变。
 - `first-turn` 返回它启动的 Turn 的结果。`sent` 立即返回任务 ID 和目标 ID，其结果之后恰好唤醒 A 一次。
 - 如果 A 的 Session 所有者或该 Turn 的提交人没有 B 的权限，调用得到的拒绝与目标 Workspace 不存在时相同，且不创建任何内容。
+- 如果 Turn 结束时两人中有任何一人已不能读 B，A 得不到 B 的任何文本。
 - B 的 Session 启动时的审批模式绝不比 A 的更宽。
 - 经历任意一次崩溃、应答丢失或重试之后，只有一个目标 Turn 和一次结果投递。
 - 任意时刻取消，结果要么是 B 中没有 Session，要么是 B 的目标 Turn 已被取消或早已结束，且 B 的 Session 保持打开。
 - 配置项关闭时，没有 Session 提供该工具，现有行为不变。
 
-## 未决问题
+## 延后的工作
 
-1. **运行期间权限被收回。** 如果 Turn 运行期间两人之一失去了 B 的权限，结果还应该送到 A 吗？建议是不送：中继在复制结果前再次检查两人的权限，不通过则让委托以 `target_failed` 结束。
-2. **从唤醒中委托。** 循环和监视器是否应能以设置者的身份委托？Slice 1 拒绝。要允许，就需要在唤醒上记录设置者。
-3. **如何得知 Workspace ID。** 模型从用户或 A 的指令中得到 ID。daemon 会在拒绝时列出可用的 Workspace。在这里这样做，会把 B 的名称透露给所有能读 A 的人。
+Slice 1 没有未决问题。以下两项扩展等有具体需求时再做：
+
+- **从唤醒中委托。** 循环和监视器可以用设置者的身份委托，但要先在唤醒上记录设置者。
+- **收紧单个 Turn。** Slice 2 改为拒绝。若要收紧，需要在 Turn 和 Harness 中都有一个不会被实时审批更新放宽的模式。
