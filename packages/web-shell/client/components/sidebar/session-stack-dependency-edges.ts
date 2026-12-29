@@ -8,7 +8,6 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import { canonicalPrUrl } from '../../utils/pr-command';
 import {
   isStackDelivery,
   type StackDependencyEdge,
@@ -17,30 +16,71 @@ import {
 type PrRef = Pick<DaemonSessionPrInfo, 'url' | 'number'>;
 type Delivery = DaemonSessionPrInfo & { dependsOnPrs?: readonly PrRef[] };
 
+const DECLARATION_URL =
+  /^https:\/\/[\w.-]+(?::\d+)?\/[\w.-]+\/[\w.-]+\/pull\/([1-9]\d*)$/;
+const BINDING_PATH =
+  /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)(?:\/|\.(?:diff|patch)$|$)/i;
+
+function isValidHostname(hostname: string): boolean {
+  return (
+    hostname.length <= 253 &&
+    hostname
+      .split('.')
+      .every(
+        (label) =>
+          label.length > 0 &&
+          label.length <= 63 &&
+          /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label),
+      )
+  );
+}
+
 function exactKey(pr: PrRef): string | undefined {
-  if (typeof pr?.url !== 'string' || !/^https:\/\//i.test(pr.url))
+  if (typeof pr?.url !== 'string' || pr.url.length > 2048) return undefined;
+  const match = DECLARATION_URL.exec(pr.url);
+  if (!match) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(pr.url);
+  } catch {
     return undefined;
-  const ref = canonicalPrUrl(pr.url);
-  if (!ref || ref.number !== pr.number) return undefined;
-  return ref.url.toLowerCase();
+  }
+  if (parsed.href !== pr.url || !isValidHostname(parsed.hostname))
+    return undefined;
+  const number = Number(match[1]);
+  if (!Number.isSafeInteger(number) || number !== pr.number) return undefined;
+  return pr.url.toLowerCase();
 }
 
 function bindingKey(pr: PrRef): string | undefined {
   if (typeof pr?.url !== 'string') return undefined;
-  const ref = canonicalPrUrl(pr.url.toLowerCase());
-  if (!ref || ref.number !== pr.number) return undefined;
-  return ref.url.replace(/^http:/, 'https:').toLowerCase();
+  let parsed: URL;
+  try {
+    parsed = new URL(pr.url);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+    return undefined;
+  const match = BINDING_PATH.exec(parsed.pathname);
+  if (!match || Number(match[3]) !== pr.number) return undefined;
+  return `https://${parsed.host}/${match[1]}/${match[2]}/pull/${match[3]}`.toLowerCase();
 }
 
 function repository(pr: PrRef): string | undefined {
-  const ref = canonicalPrUrl(pr.url);
-  if (!ref || ref.number !== pr.number) return undefined;
-  const { host, pathname } = new URL(pr.url);
+  let parsed: URL;
+  try {
+    parsed = new URL(pr.url);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+    return undefined;
+  const path = parsed.pathname.replace(/\/+$/, '');
   const match =
-    /^\/([\w.-]+\/[\w.-]+)\/pull\/\d+(?:\/(?:files|commits))?\/*$/.exec(
-      pathname,
-    );
-  return match ? `${host}/${match[1]}`.toLowerCase() : undefined;
+    /^\/([\w.-]+)\/([\w.-]+)\/pull\/\d+(?:\/(?:files|commits))?$/.exec(path);
+  if (!match) return undefined;
+  return `${parsed.host.toLowerCase()}/${match[1]}/${match[2]}`.toLowerCase();
 }
 
 export function assembleStackDependencyEdges(
@@ -68,15 +108,7 @@ export function assembleStackDependencyEdges(
     const own = exactKey(pr);
     const ref: PrRef = pr.dependsOnPrs[0];
     const key = exactKey(ref);
-    if (
-      own &&
-      key &&
-      key !== own &&
-      pr.url.toLowerCase().replace(/\/+$/, '') === own &&
-      ref.url.toLowerCase().replace(/\/+$/, '') === key
-    ) {
-      refs.set(key, ref);
-    }
+    if (own && key && key !== own) refs.set(key, ref);
   }
   if (!ids.size && !refs.size) return [];
 

@@ -35,9 +35,7 @@ const parent = session('a', first, second);
 const sibling = session('b', pr(3));
 const child = {
   ...pr(4),
-  dependsOnPrs: [
-    { number: 1, url: first.url.toUpperCase().replace('PULL', 'pull') },
-  ],
+  dependsOnPrs: [{ number: 1, url: first.url }],
 };
 const target = {
   ...session('t', child),
@@ -230,6 +228,16 @@ describe('assembleStackDependencyEdges', () => {
       const invalid = { ...pr(4), dependsOnPrs: [{ number: 1, url }] };
       expect(summary(rows, session('t', invalid))).toBeUndefined();
     }
+    const leadingZero = {
+      ...first,
+      url: 'https://github.com/acme/widgets/pull/01',
+    };
+    expect(
+      summary([session('a', leadingZero)], session('t', child)),
+    ).toMatchObject({
+      state: 'unknown',
+      edges: [{ upstreamPrRef: child.dependsOnPrs[0], reason: 'missing-pr' }],
+    });
   });
 
   it('ignores malformed session dependency metadata like A1', () => {
@@ -244,9 +252,15 @@ describe('assembleStackDependencyEdges', () => {
   });
 
   it('requires an identifiable HTTPS delivery to declare an exact edge', () => {
+    expect(
+      summary([parent], session('t', { ...child, source: undefined })),
+    ).toBeUndefined();
     for (const url of [
       child.url.replace('https:', 'http:'),
+      child.url.replace('github.com', 'GITHUB.COM'),
       child.url.replace('/pull/', '/pulls/'),
+      `${child.url}/`,
+      child.url.replace('/pull/4', '/pull/04'),
       `${child.url}/not-a-pr-path`,
       `${child.url}?tab=files`,
     ]) {
@@ -262,6 +276,10 @@ describe('assembleStackDependencyEdges', () => {
       [{ ...first, number: 9 }],
       [{ ...first, url: `${first.url}?tab=files` }],
       [{ ...first, url: first.url.replace('https:', 'http:') }],
+      [{ ...first, url: `${first.url}/` }],
+      [{ ...first, url: first.url.replace('github.com', 'GITHUB.COM') }],
+      [{ ...first, url: 'https://github.com/acme/widgets/pull/01' }],
+      [{ ...first, url: 'https://github..com/acme/widgets/pull/1' }],
       [pr(4)],
     ]) {
       const delivery = { ...pr(4), dependsOnPrs };
