@@ -304,6 +304,9 @@ for (const width of [1440, 390, 320]) {
         })
         .click();
       await expect(page).toHaveURL(/\/channel-events/);
+      await expect(
+        page.getByRole('combobox', { name: 'Channel', exact: true }),
+      ).toHaveText(channelName);
       await expect(rows).toHaveCount(events.length);
       await expect(
         rows.getByRole('button', { name: /open session/i }),

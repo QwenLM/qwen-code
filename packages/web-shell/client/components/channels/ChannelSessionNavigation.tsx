@@ -205,7 +205,10 @@ export function ChannelLogsButton({
       className="max-w-full shrink-0 self-start"
       style={
         inset
-          ? { marginInlineStart: 56, maxWidth: 'calc(100% - 56px)' }
+          ? {
+              marginInlineStart: 'var(--compact-toggle-clearance)',
+              maxWidth: 'calc(100% - var(--compact-toggle-clearance))',
+            }
           : undefined
       }
       title={label}

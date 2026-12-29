@@ -548,7 +548,14 @@ export function ChannelEventsPage({
               </div>
             ) : null}
 
-            {!loading && !error && emptyJournal ? (
+            {!workspaceCwd && effectiveWorkspaceCwd ? (
+              <Alert role="alert">
+                <AlertCircleIcon />
+                <AlertTitle>
+                  {t('capacityChoice.blocked.runtime_unavailable')}
+                </AlertTitle>
+              </Alert>
+            ) : !loading && !error && emptyJournal ? (
               <Empty>
                 <EmptyHeader>
                   <EmptyMedia variant="icon">

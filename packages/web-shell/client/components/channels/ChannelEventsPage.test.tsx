@@ -618,6 +618,10 @@ describe('ChannelEventsPage', () => {
     expect(useChannelsMock).toHaveBeenLastCalledWith(
       expect.objectContaining({ enabled: false, autoLoad: false }),
     );
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'Workspace unavailable or untrusted',
+    );
+    expect(container.textContent).not.toContain('No events yet');
   });
 
   it('does not guess the owner for old records', async () => {
