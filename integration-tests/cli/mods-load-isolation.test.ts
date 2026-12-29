@@ -63,6 +63,7 @@ describe('a faulty Mod beside a healthy one', () => {
       experimental: { mods: true },
       general: { enableAutoUpdate: false },
       memory: E2E_MEMORY_SETTINGS_DEFAULTS,
+      privacy: { usageStatisticsEnabled: false },
       security: {
         folderTrust: { enabled: false },
         auth: { selectedType: 'openai' },
@@ -79,6 +80,7 @@ describe('a faulty Mod beside a healthy one', () => {
       QWEN_SANDBOX: 'false',
       QWEN_CODE_DISABLE_CRON: '1',
       QWEN_CODE_DISABLE_UPDATE_CHECK: '1',
+      QWEN_USAGE_STATISTICS_ENABLED: 'false',
     };
     for (const [name, source] of Object.entries(mods)) {
       const plugin = join(scratch, name);
