@@ -1761,6 +1761,7 @@ describe('post-merge push lane', () => {
       [
         'check:desktop-isolation',
         'check:tui-dep-direction',
+        'check:core-scc',
         'check:serve-boundary',
       ],
     ],
@@ -1813,6 +1814,7 @@ ${run}`;
       'Generate Web Shell and VS Code companion notices',
       'Check Web Shell and VS Code companion notices are up-to-date',
       'Run .github/scripts helper tests',
+      'Run test-scope drift guard',
     ];
     const steps = ci.jobs.lint_and_static.steps ?? [];
     const stepByName = new Map(steps.map((x) => [x.name, x]));
@@ -1980,6 +1982,8 @@ ${run}`;
         'git status --porcelain packages/vscode-ide-companion/NOTICES.txt',
       'Run .github/scripts helper tests':
         'node --test --test-concurrency=4 ${{ env.HELPER_TESTS }}',
+      'Run test-scope drift guard':
+        'node --test --test-concurrency=1 .github/scripts/ci/pr-test-scope.test.mjs',
     };
     expect(
       Object.keys(LOAD_BEARING_RUN).sort(),

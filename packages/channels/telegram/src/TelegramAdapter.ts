@@ -496,8 +496,15 @@ export class TelegramChannel extends ChannelBase {
 
   private buildEnvelope(
     msg: {
-      from: { id: number; first_name: string; last_name?: string };
+      from: {
+        id: number;
+        first_name: string;
+        last_name?: string;
+        is_bot?: boolean;
+      };
       chat: { id: number; type: string; title?: string };
+      sender_chat?: { id: number };
+      is_automatic_forward?: boolean;
       message_thread_id?: number;
       reply_to_message?: { from?: { id: number }; text?: string };
     },
@@ -537,6 +544,12 @@ export class TelegramChannel extends ChannelBase {
     // Extract referenced message text (when user replies to a message)
     const referencedText = msg.reply_to_message?.text || undefined;
 
+    // Telegram may report a fake bot user in `from` for an anonymous admin
+    // or a person posting on behalf of a chat.
+    const automated =
+      msg.is_automatic_forward === true ||
+      (!msg.sender_chat && msg.from.is_bot === true);
+
     return {
       channelName: this.name,
       senderId: String(msg.from.id),
@@ -550,6 +563,7 @@ export class TelegramChannel extends ChannelBase {
           ? String(msg.message_thread_id)
           : undefined,
       text: cleanText,
+      ...(automated ? { inputSource: 'automated' as const } : {}),
       ...(syntheticText ? { syntheticText: true as const } : {}),
       isGroup,
       isMentioned,

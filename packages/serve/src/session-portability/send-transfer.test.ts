@@ -608,15 +608,27 @@ async function setupMove(
 
 describe('cross-daemon moves', () => {
   it.each([
-    [false, false],
-    [true, false],
-    [false, true],
-    [true, true],
+    [false, false, false, false],
+    [true, false, false, false],
+    [false, true, true, false],
+    [true, true, true, false],
+    [true, false, false, true],
   ])(
-    'moves a live idle session after flushing (includeArtifacts=%s, replyQueued=%s)',
-    async (includeArtifacts, replyQueued) => {
-      const { move, source, transcript, targetHistory, destination, traffic } =
-        await setupMove(includeArtifacts);
+    'moves a live idle session after flushing (files=%s, replyQueued=%s, lostReply=%s, changedDuringClose=%s)',
+    async (includeArtifacts, replyQueued, lostReply, changedDuringClose) => {
+      const {
+        deps,
+        move,
+        status,
+        source,
+        transcript,
+        targetHistory,
+        destination,
+        traffic,
+      } = await setupMove(
+        includeArtifacts,
+        lostReply ? 'after-commit' : undefined,
+      );
       const summary = {
         sessionId,
         workspaceCwd: source.workspaceCwd,
@@ -632,9 +644,34 @@ describe('cross-daemon moves', () => {
         if (!live || id !== sessionId) throw new SessionNotFoundError(id);
         return summary;
       });
-      vi.spyOn(source.bridge, 'closeSession').mockImplementation(async () => {
-        live = false;
-      });
+      const title = {
+        type: 'system',
+        subtype: 'custom_title',
+        sessionId,
+        uuid: 'title',
+        parentUuid: 'assistant',
+        cwd: source.workspaceCwd,
+        timestamp: summary.createdAt,
+        version: 'test',
+        systemPayload: { customTitle: 'Monthly report' },
+      };
+      const close = vi
+        .spyOn(source.bridge, 'closeSession')
+        .mockImplementation(async (_id, _context, options) => {
+          if (changedDuringClose || !options?.skipTitleReanchor) {
+            await appendFile(
+              transcript,
+              JSON.stringify({
+                ...title,
+                uuid: 'close-title',
+                systemPayload: changedDuringClose
+                  ? { customTitle: 'Renamed at source' }
+                  : title.systemPayload,
+              }) + '\n',
+            );
+          }
+          live = false;
+        });
       const event = JSON.parse(
         registeredHistory(source.workspaceCwd).trimEnd().split('\n').at(-1)!,
       );
@@ -654,6 +691,8 @@ describe('cross-daemon moves', () => {
         await appendFile(
           transcript,
           queuedHistory +
+            JSON.stringify(title) +
+            '\n' +
             JSON.stringify({
               type: 'system',
               subtype: 'turn_result',
@@ -676,8 +715,48 @@ describe('cross-daemon moves', () => {
       });
       source.bridge.flushSessionTranscript = flush;
 
-      expect((await move().expect(200)).body.status).toBe('completed');
+      if (lostReply) {
+        expect((await move().expect(200)).body.status).toBe(
+          'awaiting_confirmation',
+        );
+        expect((await status().expect(200)).body.status).toBe(
+          'cleanup_pending',
+        );
+        expect(close).not.toHaveBeenCalled();
+        expect(existsSync(transcript)).toBe(true);
+      }
+      if (changedDuringClose) {
+        expect((await move().expect(200)).body.status).toBe('source_changed');
+        expect(await readFile(transcript, 'utf8')).toContain(
+          'Renamed at source',
+        );
+        expect(await readFile(targetHistory, 'utf8')).toContain(resultText);
+        expect(traffic.uploads).toBe(1);
+        return;
+      }
+      const read = new AbortController();
+      const confirm = transferClient.confirm;
+      const confirmWithRead = vi.spyOn(transferClient, 'confirm');
+      confirmWithRead.mockImplementation(async (...args) => {
+        if (!live) {
+          void deps.archiveCoordinator
+            .runSharedMany([sessionId], () => once(read.signal, 'abort'))
+            .catch(() => {});
+        }
+        return confirm(...args);
+      });
+      try {
+        expect((await move().expect(200)).body.status).toBe('completed');
+      } finally {
+        read.abort();
+        confirmWithRead.mockRestore();
+      }
       expect(flush).toHaveBeenCalledExactlyOnceWith(sessionId);
+      expect(close).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, {
+        requireAgentClose: true,
+        requireIdle: true,
+        skipTitleReanchor: true,
+      });
       expect(traffic.uploads).toBe(1);
       expect(await readFile(targetHistory, 'utf8')).toContain(resultText);
       expect(existsSync(transcript)).toBe(false);
@@ -1540,22 +1619,22 @@ describe('cross-daemon moves', () => {
   });
 
   it('restores the source when the target is deleted after the last confirmation before cleanup', async () => {
-    const { deps, move, targetHistory, checkSource } = await setupMove(false);
-    const run = deps.archiveCoordinator.runExclusiveMany.bind(
-      deps.archiveCoordinator,
-    );
-    const beforeRemoval = vi
-      .spyOn(deps.archiveCoordinator, 'runExclusiveMany')
-      .mockImplementationOnce(async (ids, cleanup) => {
+    const { move, targetHistory, checkSource } = await setupMove(false);
+    const confirm = transferClient.confirm;
+    const receipt = vi.spyOn(transferClient, 'confirm');
+    receipt
+      .mockImplementationOnce(confirm)
+      .mockImplementationOnce(async (...args) => {
+        const status = await confirm(...args);
         await rm(targetHistory);
-        return run(ids, cleanup);
+        return status;
       });
     try {
       expect((await move().expect(200)).body.status).toBe('target_changed');
-      expect(beforeRemoval).toHaveBeenCalledOnce();
+      expect(receipt).toHaveBeenCalledTimes(3);
       await checkSource();
     } finally {
-      beforeRemoval.mockRestore();
+      receipt.mockRestore();
     }
   });
 

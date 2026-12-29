@@ -239,7 +239,7 @@ class SessionRecoveryInitialStateTest {
         }
         String prompt = promptOf(admitted ? latest : settled);
         when(harness.recheckRecoveryCleanup(TENANT, sessionId, prompt)).thenAnswer(call -> {
-            when(harness.inspectRecovery(TENANT, sessionId, null))
+            when(harness.confirmRecovery(TENANT, sessionId, null))
                     .thenReturn(new RecoveryStatus("ready", null, prompt, true, true, true));
             return true;
         });
