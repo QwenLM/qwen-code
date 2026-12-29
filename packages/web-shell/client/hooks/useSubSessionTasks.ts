@@ -384,6 +384,7 @@ export function useEnvironmentSubSessions(deps: {
       },
       fleet: {
         subSessions: tasks.filter((task) => !acknowledged.has(task)),
+        hasOverviewHistory: tasks.length > 0,
         onAcknowledge: acknowledge,
         baseWorkspaceCwd: workspaceCwd,
         catalogSummaries,

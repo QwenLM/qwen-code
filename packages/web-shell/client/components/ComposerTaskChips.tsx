@@ -85,6 +85,7 @@ export interface ComposerSubSessionFleetProps {
   cancellingSubSessionIds?: ReadonlySet<string>;
   onOpenPanel?: () => void;
   onOpenOverview?: (trigger: HTMLButtonElement) => void;
+  hasOverviewHistory?: boolean;
   onAcknowledge?: (tasks: readonly DaemonSessionSubSessionTaskStatus[]) => void;
 }
 
@@ -395,6 +396,11 @@ export const ComposerTaskChips = forwardRef<
   const fleetActive = Boolean(
     subSessionFleet && fleetSummary.shouldShowFleetChip,
   );
+  const showOverviewChip = Boolean(
+    !fleetActive &&
+      subSessionFleet?.hasOverviewHistory &&
+      subSessionFleet?.onOpenOverview,
+  );
   const baseGroups = useMemo(
     () => getComposerTaskChipGroups(tasks, { includeAgents }),
     [includeAgents, tasks],
@@ -450,9 +456,10 @@ export const ComposerTaskChips = forwardRef<
   const kinds = useMemo(() => {
     const keys: string[] = groups.map((group) => group.kind);
     if (showScheduledChip) keys.push('scheduled');
+    if (showOverviewChip) keys.push('session-overview');
     if (intents) keys.push(...intents.items.map((item) => item.kind));
     return keys;
-  }, [groups, showScheduledChip, intents]);
+  }, [groups, showOverviewChip, showScheduledChip, intents]);
   const firstKind = kinds[0];
   const rootRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -516,7 +523,7 @@ export const ComposerTaskChips = forwardRef<
       observer.disconnect();
       toolbar.removeEventListener('scroll', update);
     };
-  }, [groups, showScheduledChip]);
+  }, [groups, showOverviewChip, showScheduledChip]);
 
   // A list whose group shrank to one task (or vanished) closes for good,
   // rather than popping back open if the group grows again.
@@ -619,11 +626,15 @@ export const ComposerTaskChips = forwardRef<
       focused.element.getAttribute('data-explain-kind') ??
       focused.element.getAttribute('data-stop-kind') ??
       focused.element.getAttribute('data-kind');
+    const fallbackChip =
+      firstKind && firstKind !== 'session-overview'
+        ? chipRefs.current.get(firstKind)
+        : undefined;
     const chip =
       (focusedKind &&
         chipRefs.current.get(focusedKind as ComposerTaskChipKind)) ||
       (openKind && chipRefs.current.get(openKind)) ||
-      (firstKind && chipRefs.current.get(firstKind));
+      fallbackChip;
     if (chip) chip.focus({ preventScroll: true });
     else onReturnToInput?.();
   }, [fleetEntries, kinds, firstKind, openKind, onReturnToInput]);
@@ -1675,6 +1686,36 @@ export const ComposerTaskChips = forwardRef<
               </span>
               <span className={styles.chipLabel}>
                 {t('tasks.pill.scheduled', { count: activeScheduledCount })}
+              </span>
+            </button>
+          </span>
+        )}
+        {showOverviewChip && (
+          <span className={styles.chipWrap}>
+            <button
+              ref={chipRef('session-overview')}
+              type="button"
+              className={styles.chip}
+              data-kind="session-overview"
+              data-testid="composer-fleet-open-overview"
+              aria-haspopup="dialog"
+              title={t('sessionsOverview.title')}
+              onKeyDown={(event) =>
+                handleChipKeyDown(
+                  event,
+                  groups.length + (showScheduledChip ? 1 : 0),
+                )
+              }
+              onClick={(event) => {
+                setOpenKind(null);
+                subSessionFleet?.onOpenOverview?.(event.currentTarget);
+              }}
+            >
+              <span className={styles.state} aria-hidden="true">
+                <GitForkIcon />
+              </span>
+              <span className={styles.chipLabel}>
+                {t('sessionsOverview.title')}
               </span>
             </button>
           </span>

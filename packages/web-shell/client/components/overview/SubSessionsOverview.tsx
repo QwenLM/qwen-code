@@ -100,6 +100,11 @@ export interface SubSessionOpenTarget {
   workspaceGeneration?: string;
 }
 
+export interface SubSessionOpenOptions {
+  onOpened?: () => void;
+  isCurrent?: () => boolean;
+}
+
 export interface SubSessionsOverviewProps {
   parentScope?: {
     workspaceCwd: string;
@@ -470,9 +475,13 @@ export function SubSessionsOverview({
   );
 
   const canOpenRow = useCallback(
-    (row: SubSessionRow) =>
-      Boolean(row.card && !row.daemonLink) || Boolean(onOpenInPanel),
-    [onOpenInPanel],
+    (row: SubSessionRow) => {
+      if (parentScope && !row.daemonLink && !row.card) {
+        return Boolean(onOpenInPanel) && !catalogLoading && !catalogError;
+      }
+      return Boolean(row.card && !row.daemonLink) || Boolean(onOpenInPanel);
+    },
+    [catalogError, catalogLoading, onOpenInPanel, parentScope],
   );
 
   const openRow = useCallback(

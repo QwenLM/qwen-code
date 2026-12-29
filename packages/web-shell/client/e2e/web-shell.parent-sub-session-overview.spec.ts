@@ -276,6 +276,15 @@ for (const mobile of [false, true]) {
               canRestore: true,
             },
           },
+          {
+            sessionId: 'launch-other',
+            workspaceCwd,
+            displayName: 'Other child',
+            parentSessionId: 'web-shell-e2e-session',
+            clientCount: 0,
+            hasActivePrompt: false,
+            updatedAt: '2026-07-01T12:00:00.000Z',
+          },
         ],
       });
       const daemon = await installMockDaemon(page, scenario, {
@@ -344,6 +353,101 @@ for (const mobile of [false, true]) {
       );
       await expect(page).toHaveURL(url);
       await expect(dialog).toBeVisible();
+
+      const openPanel = dialog.locator(
+        '[data-web-shell-subsession-open-panel="launch-other"]',
+      );
+      if (mobile) await openPanel.tap();
+      else await openPanel.click();
+      await expect(dialog).toHaveCount(0);
+      await expect(page).toHaveURL(url);
+      await expect(
+        page.getByRole('tab', { name: /Other child/i }),
+      ).toBeVisible();
+    });
+
+    test('keeps the overview reachable after acknowledging all issues', async ({
+      page,
+    }, testInfo) => {
+      const events = [
+        userTextEvent('Review launches', { id: 1 }),
+        turnCompleteEvent('done', { id: 2 }),
+      ];
+      const workspaceCwd = '/tmp/qwen-web-shell-e2e';
+      const scenario = createWebShellDaemonScenario({
+        events,
+        capabilities: {
+          features: [
+            ...DEFAULT_DAEMON_CAPABILITIES_FEATURES,
+            'session_sub_session_send',
+          ],
+        },
+        sessions: [
+          {
+            sessionId: 'web-shell-e2e-session',
+            workspaceCwd,
+            displayName: 'Parent',
+            clientCount: 1,
+            hasActivePrompt: false,
+            updatedAt: '2026-07-01T12:00:00.000Z',
+          },
+        ],
+      });
+      const daemon = await installMockDaemon(page, scenario, {
+        baseURL: String(testInfo.project.use.baseURL),
+      });
+      const { sessionId } = scenario;
+      const subSessions = ['failed-1', 'failed-2'].map((id, index) => ({
+        kind: 'session',
+        id,
+        sessionId: id,
+        label: `Failed child ${index + 1}`,
+        workspaceCwd,
+        status: 'failed',
+        startTime: index + 1,
+        runtimeMs: 10,
+        byPerson: false,
+      }));
+      await page.route(
+        (url) =>
+          url.pathname.endsWith(`/session/${sessionId}/tasks`) &&
+          url.searchParams.get('includeSubSessions') === 'true',
+        (route) =>
+          route.fulfill({
+            json: { v: 1, sessionId, now: Date.now(), tasks: [], subSessions },
+          }),
+      );
+      await page.goto(
+        `/session/${sessionId}?theme=${mobile ? 'dark' : 'light'}`,
+      );
+      await daemon.sse.waitForConnection(sessionId);
+      await daemon.sendEvent(
+        replayCompleteEvent({ sessionId, replayedCount: events.length }),
+      );
+      await page
+        .getByTestId('composer-task-chips')
+        .locator('button[data-kind="session"][data-fleet="true"]')
+        .click();
+      await page
+        .getByRole('button', { name: 'Acknowledge all issues' })
+        .click();
+      await expect(
+        page
+          .getByTestId('composer-task-chips')
+          .locator('button[data-kind="session"][data-fleet="true"]'),
+      ).toHaveCount(0);
+      const overviewChip = page
+        .getByTestId('composer-task-chips')
+        .locator('button[data-kind="session-overview"]');
+      await expect(overviewChip).toBeVisible();
+      if (mobile) await overviewChip.tap();
+      else await overviewChip.click();
+      const dialog = page
+        .getByRole('dialog')
+        .filter({ has: page.locator('[data-web-shell-subsessions]') });
+      await expect(
+        dialog.locator('[data-web-shell-subsession-row]'),
+      ).toHaveCount(2);
     });
   });
 }

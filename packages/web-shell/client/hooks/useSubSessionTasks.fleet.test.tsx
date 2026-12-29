@@ -200,8 +200,10 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
       });
     await act(async () => root!.render(<Probe />));
     expect(ref.current?.hasTaskSnapshot).toBe(false);
+    expect(ref.current?.fleet.hasOverviewHistory).toBe(false);
     await act(async () => root!.render(<Probe refreshKey={1} />));
     expect(ref.current?.hasTaskSnapshot).toBe(true);
+    expect(ref.current?.fleet.hasOverviewHistory).toBe(true);
     expect(ref.current?.tasks).toEqual([localTask]);
   });
   it('withdraws recommendations but keeps panel rows after a failed refresh', async () => {

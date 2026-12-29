@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState, type ComponentProps } from 'react';
+import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import {
   useConnection,
   useDaemonSessionOwnerGuard,
@@ -78,6 +78,13 @@ export function ParentSubSessionOverview({
     onReturnFocus?: () => void;
   }) {
   const { t } = useI18n();
+  const openRef = useRef(true);
+  useEffect(() => {
+    openRef.current = true;
+    return () => {
+      openRef.current = false;
+    };
+  }, []);
   return (
     <Dialog open onOpenChange={close}>
       <DialogContent
@@ -121,8 +128,10 @@ export function ParentSubSessionOverview({
             onOpenSessionInPanel={
               onOpenSessionInPanel &&
               ((target) => {
-                close();
-                onOpenSessionInPanel(target);
+                onOpenSessionInPanel(target, {
+                  isCurrent: () => openRef.current,
+                  onOpened: close,
+                });
               })
             }
           />

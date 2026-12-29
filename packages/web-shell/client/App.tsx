@@ -7194,7 +7194,7 @@ export function App({
       const locked = !task.remote && !task.repliedHere && lockedWorkspaceCwd;
       if (locked && task.workspaceCwd !== lockedWorkspaceCwd) {
         pushToast('error', t('send.workspaceLocked'));
-        return;
+        return false;
       }
       const tab: ArtifactPanelTab = {
         id: sessionTabId(task),
@@ -7213,6 +7213,7 @@ export function App({
         artifactPanelOpenRef.current ? width : getDefaultReviewPanelWidth(),
       );
       setArtifactPanelOpen(true);
+      return true;
     },
     [getDefaultReviewPanelWidth, lockedWorkspaceCwd, pushToast, t],
   );

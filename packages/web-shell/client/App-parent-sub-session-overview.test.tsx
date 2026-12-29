@@ -31,7 +31,29 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
 }));
 
 vi.mock('./components/LazyPages', () => ({
-  SessionOverviewPanel: () => <div data-testid="overview-body">Overview</div>,
+  SessionOverviewPanel: (props: {
+    onOpenSessionInPanel?: (
+      target: { sessionId: string; workspaceCwd: string; label: string },
+      options?: { onOpened?: () => void; isCurrent?: () => boolean },
+    ) => void;
+  }) => (
+    <div data-testid="overview-body">
+      Overview
+      <button
+        data-testid="mock-open-panel"
+        type="button"
+        onClick={() =>
+          props.onOpenSessionInPanel?.({
+            sessionId: 'child-a1',
+            workspaceCwd: '/ws/a',
+            label: 'Child A1',
+          })
+        }
+      >
+        Open child
+      </button>
+    </div>
+  ),
 }));
 
 const { ParentSubSessionOverview, useParentSubSessionOverview } = await import(
@@ -95,6 +117,33 @@ describe('useParentSubSessionOverview', () => {
     act(() => root.render(<Probe />));
     expect(latest?.dialog).toBeUndefined();
   });
+
+  it('closes for a stale owner or a changed workspace', () => {
+    let latest: ReturnType<typeof useParentSubSessionOverview> | undefined;
+    function Probe() {
+      latest = useParentSubSessionOverview(false);
+      return null;
+    }
+    const trigger = document.createElement('button');
+    act(() => root.render(<Probe />));
+    act(() => latest!.open!(trigger));
+    expect(latest?.dialog).toBeDefined();
+    mocks.connection = { ...mocks.connection, workspaceCwd: '/ws/b' };
+    act(() => root.render(<Probe />));
+    expect(latest?.dialog).toBeUndefined();
+
+    mocks.connection = { ...mocks.connection, workspaceCwd: '/ws/a' };
+    act(() => root.render(<Probe />));
+    expect(latest?.dialog).toBeUndefined();
+    const reopened = document.createElement('button');
+    act(() => latest!.open!(reopened));
+    expect(latest?.dialog).toBeDefined();
+    act(() => root.render(<Probe />));
+    expect(latest?.dialog).toBeDefined();
+    mocks.ownerCurrent = false;
+    act(() => root.render(<Probe />));
+    expect(latest?.dialog).toBeUndefined();
+  });
 });
 
 describe('ParentSubSessionOverview focus', () => {
@@ -111,6 +160,45 @@ describe('ParentSubSessionOverview focus', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+  });
+
+  it('defers closing until the side-panel open succeeds', () => {
+    const close = vi.fn();
+    const onOpenSessionInPanel = vi.fn();
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ParentSubSessionOverview
+            parent={{
+              owner: { isCurrent: () => true },
+              sessionId: 'parent-1',
+              workspaceCwd: '/ws/a',
+              trigger: document.createElement('button'),
+            }}
+            close={close}
+            tasks={[]}
+            refresh={vi.fn()}
+            workspaceCwd={undefined}
+            onOpenSession={vi.fn()}
+            onOpenSessionInPanel={onOpenSessionInPanel}
+            onReturnFocus={vi.fn()}
+          />
+        </I18nProvider>,
+      ),
+    );
+    const open = document.querySelector<HTMLButtonElement>(
+      '[data-testid="mock-open-panel"]',
+    )!;
+    act(() => open.click());
+    expect(onOpenSessionInPanel).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+    const options = onOpenSessionInPanel.mock.calls[0]![1] as {
+      onOpened: () => void;
+      isCurrent: () => boolean;
+    };
+    expect(options.isCurrent()).toBe(true);
+    act(() => options.onOpened());
+    expect(close).toHaveBeenCalledTimes(1);
   });
 
   it('returns focus to the fallback when the owner is stale on close', async () => {

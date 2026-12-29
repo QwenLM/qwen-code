@@ -225,6 +225,7 @@ import { useStandaloneOverviewSessions } from './overview/use-standalone-overvie
 import { OverviewSidePanelToggle } from './overview/OverviewSideSessionPane';
 import {
   SubSessionsOverview,
+  type SubSessionOpenOptions,
   type SubSessionOpenTarget,
   type SubSessionsOverviewProps,
 } from './overview/SubSessionsOverview';
@@ -277,7 +278,10 @@ interface SessionOverviewPanelProps {
     options?: { historyMode?: 'replace' },
   ) => void;
   parentScope?: SubSessionsOverviewProps['parentScope'];
-  onOpenSessionInPanel?: (target: SubSessionOpenTarget) => void;
+  onOpenSessionInPanel?: (
+    target: SubSessionOpenTarget,
+    options?: SubSessionOpenOptions,
+  ) => void;
   onOpenSplit?: (sessionIds: string[]) => void;
   onCurrentSessionRemoved?: (
     session: SessionIdentity,
@@ -1522,6 +1526,14 @@ function SessionOverviewPanelInner({
   const openParentSubSession = useCallback(
     (card: SessionCard) => {
       if (card.worktree?.worktreeRemoved === undefined) {
+        if (onOpenSessionInPanel) {
+          onOpenSessionInPanel({
+            sessionId: card.sessionId,
+            workspaceCwd: card.workspaceCwd,
+            label: card.label,
+          });
+          return;
+        }
         openSessionFullScreen(card);
         return;
       }
@@ -1531,7 +1543,13 @@ function SessionOverviewPanelInner({
       }
       restoreWorktree(card);
     },
-    [openSessionFullScreen, restoreWorktree, restoreWorktreeEnabled, t],
+    [
+      onOpenSessionInPanel,
+      openSessionFullScreen,
+      restoreWorktree,
+      restoreWorktreeEnabled,
+      t,
+    ],
   );
 
   const openSession = useCallback(
@@ -3154,6 +3172,11 @@ function SessionOverviewPanelInner({
     setPendingTabFocus(next);
   };
 
+  const parentCatalogLoading = loading || otherLoading;
+  const parentCatalogError =
+    error?.message ??
+    (otherErroredCwds.length > 0 ? otherErroredCwds.join(', ') : undefined);
+  const parentCatalogHasError = Boolean(error || otherErroredCwds.length > 0);
   const subSessionsOverview = (
     <SubSessionsOverview
       parentScope={parentScope}
@@ -3162,8 +3185,8 @@ function SessionOverviewPanelInner({
       workspaceOptions={workspaceOptions}
       searchQuery={searchQuery}
       workspaceCwd={workspaceCwd}
-      catalogLoading={loading}
-      catalogError={error?.message}
+      catalogLoading={parentScope ? parentCatalogLoading : loading}
+      catalogError={parentScope ? parentCatalogError : error?.message}
       canCancelCard={canCancelCard}
       isCurrentCard={isCurrentCard}
       onOpenLocalSession={parentScope ? openParentSubSession : openSession}
@@ -3185,9 +3208,22 @@ function SessionOverviewPanelInner({
           value={searchQuery}
           onChange={(event) => setSearchQuery(event.target.value)}
         />
-        {actionError && (
+        {(actionError || parentCatalogHasError) && (
           <div className={styles.notice} role="alert">
-            {actionError}
+            <span>
+              {actionError ??
+                `${t('sessionsOverview.loadFailed')}: ${parentCatalogError ?? ''}`}
+            </span>
+            {parentCatalogHasError && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void reloadData()}
+              >
+                {t('common.retry')}
+              </Button>
+            )}
           </div>
         )}
         <div className="min-h-0 overflow-auto">{subSessionsOverview}</div>
