@@ -486,6 +486,55 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     }
   });
 
+  it('ignores a paused background request that resolves after its timeout window', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    let calls = 0;
+    let release: (() => void) | undefined;
+    const request: WorkerGatewayRequester = async (path) => {
+      if (path !== '/v1/personal-workers/nodes')
+        return jsonResponse({ workspaces: [] });
+      calls += 1;
+      if (calls === 1) return jsonResponse({ nodes: [] });
+      return new Promise<Response>((resolve) => {
+        release = () =>
+          resolve(jsonResponse({ nodes: [fleetHost('a', 30_000)] }));
+      });
+    };
+    try {
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(
+          <I18nProvider language="en">
+            <RemoteComputeNodesCard request={request} />
+          </I18nProvider>,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(calls).toBe(2);
+      await act(async () => {
+        view.rerender(
+          <I18nProvider language="en">
+            <RemoteComputeNodesCard request={request} pollingPaused />
+          </I18nProvider>,
+        );
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+        release?.();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      cleanup();
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('renders a lone-surrogate node id without crashing', async () => {
     const request: WorkerGatewayRequester = async () =>
       jsonResponse({

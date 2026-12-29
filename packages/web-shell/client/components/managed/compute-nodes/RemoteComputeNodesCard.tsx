@@ -400,7 +400,8 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       abortRef.current = controller;
       let timedOut = false;
       const timeoutTimer = window.setTimeout(() => {
-        if (abortRef.current !== controller) return;
+        if (abortRef.current !== controller || controller.signal.aborted)
+          return;
         timedOut = true;
         controller.abort();
       }, NODE_LOAD_TIMEOUT_MS);
