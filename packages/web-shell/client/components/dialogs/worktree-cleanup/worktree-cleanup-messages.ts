@@ -9,6 +9,16 @@ type MessageEntry =
   | ((vars?: Record<string, string | number>) => string);
 
 export const WORKTREE_CLEANUP_MESSAGES_EN: Record<string, MessageEntry> = {
+  'worktreeOps.filter.blocked': 'Protected',
+  'worktreeOps.filter.occupied': 'In use',
+  'worktreeOps.filter.ahead': 'Ahead',
+  'worktreeOps.block.ahead': 'Batch blocked: ahead of upstream',
+  'worktreeOps.activity': 'Session activity',
+  'worktreeOps.unknown': 'Unknown',
+  'worktreeOps.pushUnknown': 'Push status unknown',
+  'worktreeOps.candidate': 'Candidate',
+  'worktreeOps.openPr': 'Open PR',
+  'worktreeOps.search': 'Path, branch, session, Agent or #PR',
   'worktreeOps.action.forceRemove': (v) =>
     `Force remove (${v?.['count'] ?? 0})`,
   'worktreeOps.action.forceRemoveHint':
@@ -24,6 +34,16 @@ export const WORKTREE_CLEANUP_MESSAGES_EN: Record<string, MessageEntry> = {
   'worktreeOps.wizard.statForced': (v) => `Force-removed: ${v?.['count'] ?? 0}`,
 };
 export const WORKTREE_CLEANUP_MESSAGES_JA: Record<string, MessageEntry> = {
+  'worktreeOps.filter.blocked': '保護対象',
+  'worktreeOps.filter.occupied': '使用中',
+  'worktreeOps.filter.ahead': '上流より先行',
+  'worktreeOps.block.ahead': '一括削除不可：上流より先行',
+  'worktreeOps.activity': '最終セッション活動',
+  'worktreeOps.unknown': '不明',
+  'worktreeOps.pushUnknown': 'プッシュ状態不明',
+  'worktreeOps.candidate': '削除候補',
+  'worktreeOps.openPr': 'オープン PR',
+  'worktreeOps.search': 'パス、ブランチ、セッション、Agent、#PR',
   'worktreeOps.action.forceRemove': (v) => `強制削除 (${v?.['count'] ?? 0})`,
   'worktreeOps.action.forceRemoveHint':
     'ダーティ、ロック済み、または利用不可のステータスチェックによりブロックされた回収可能なワークツリー',
@@ -39,6 +59,16 @@ export const WORKTREE_CLEANUP_MESSAGES_JA: Record<string, MessageEntry> = {
 };
 
 export const WORKTREE_CLEANUP_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'worktreeOps.filter.blocked': '受保护',
+  'worktreeOps.filter.occupied': '占用中',
+  'worktreeOps.filter.ahead': '领先上游',
+  'worktreeOps.block.ahead': '禁止批量清理：领先上游',
+  'worktreeOps.activity': '最近会话活动',
+  'worktreeOps.unknown': '未知',
+  'worktreeOps.pushUnknown': '推送状态未知',
+  'worktreeOps.candidate': '清理候选',
+  'worktreeOps.openPr': '未关闭 PR',
+  'worktreeOps.search': '路径、分支、会话、Agent 或 #PR',
   'worktreeOps.action.forceRemove': (v) => `强制清理 (${v?.['count'] ?? 0})`,
   'worktreeOps.action.forceRemoveHint':
     '可回收但被未提交改动、锁定或状态检查拦截的工作树',
@@ -54,6 +84,16 @@ export const WORKTREE_CLEANUP_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const WORKTREE_CLEANUP_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  'worktreeOps.filter.blocked': '受保護',
+  'worktreeOps.filter.occupied': '使用中',
+  'worktreeOps.filter.ahead': '領先上游',
+  'worktreeOps.block.ahead': '禁止批次清理：領先上游',
+  'worktreeOps.activity': '最近工作階段活動',
+  'worktreeOps.unknown': '未知',
+  'worktreeOps.pushUnknown': '推送狀態未知',
+  'worktreeOps.candidate': '清理候選',
+  'worktreeOps.openPr': '未關閉 PR',
+  'worktreeOps.search': '路徑、分支、工作階段、Agent 或 #PR',
   'worktreeOps.action.forceRemove': (v) => `強制清理 (${v?.['count'] ?? 0})`,
   'worktreeOps.action.forceRemoveHint':
     '可回收但被未提交變更、鎖定或狀態檢查攔截的工作樹',
@@ -69,6 +109,16 @@ export const WORKTREE_CLEANUP_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 };
 
 export const WORKTREE_CLEANUP_MESSAGES_RU: Record<string, MessageEntry> = {
+  'worktreeOps.filter.blocked': 'Защищены',
+  'worktreeOps.filter.occupied': 'Заняты',
+  'worktreeOps.filter.ahead': 'Впереди',
+  'worktreeOps.block.ahead': 'Групповое удаление запрещено: впереди upstream',
+  'worktreeOps.activity': 'Активность сессии',
+  'worktreeOps.unknown': 'Неизвестно',
+  'worktreeOps.pushUnknown': 'Статус отправки неизвестен',
+  'worktreeOps.candidate': 'Кандидат',
+  'worktreeOps.openPr': 'Открытый PR',
+  'worktreeOps.search': 'Путь, ветка, сессия, Agent или #PR',
   'worktreeOps.action.forceRemove': (v) =>
     `Принудительное удаление (${v?.['count'] ?? 0})`,
   'worktreeOps.action.forceRemoveHint':
@@ -86,6 +136,16 @@ export const WORKTREE_CLEANUP_MESSAGES_RU: Record<string, MessageEntry> = {
 };
 
 export const WORKTREE_CLEANUP_MESSAGES_AR: Record<string, MessageEntry> = {
+  'worktreeOps.filter.blocked': 'محمية',
+  'worktreeOps.filter.occupied': 'قيد الاستخدام',
+  'worktreeOps.filter.ahead': 'متقدمة',
+  'worktreeOps.block.ahead': 'الحذف الجماعي ممنوع: متقدمة على المنبع',
+  'worktreeOps.activity': 'آخر نشاط للجلسة',
+  'worktreeOps.unknown': 'غير معروف',
+  'worktreeOps.pushUnknown': 'حالة الدفع غير معروفة',
+  'worktreeOps.candidate': 'مرشحة للحذف',
+  'worktreeOps.openPr': 'طلب سحب مفتوح',
+  'worktreeOps.search': 'المسار أو الفرع أو الجلسة أو Agent أو #PR',
   'worktreeOps.action.forceRemove': (v) => `إزالة قسرية (${v?.['count'] ?? 0})`,
   'worktreeOps.action.forceRemoveHint':
     'أشجار عمل قابلة للاستصلاح لكنها محجوبة بتغييرات أو قفل أو فحص حالة غير متاح',

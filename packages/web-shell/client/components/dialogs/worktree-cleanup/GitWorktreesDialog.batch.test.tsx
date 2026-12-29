@@ -187,6 +187,74 @@ afterEach(() => {
 });
 
 describe('GitWorktreesDialog batch governance & safe cleanup', () => {
+  it('searches linked evidence, recounts and previews without deleting ahead rows', async () => {
+    setupMixedFixture();
+    listWorkspaceSessions.mockResolvedValue([
+      {
+        sessionId: 'task-17',
+        workspaceCwd: '/repo',
+        worktree: SAFE_MERGED,
+        sourceType: 'agent',
+        sourceId: 'engineer-4',
+        updatedAt: OLD_DATE,
+        prs: [
+          {
+            number: 234,
+            source: 'review',
+            url: 'https://github.com/org/repo/pull/234',
+            state: 'open',
+          },
+        ],
+      },
+    ]);
+    workspaceGitWorktreeStatus.mockImplementation(async (path: string) =>
+      status(path, { ahead: path === SAFE_ORPHAN.path ? 2 : 0 }),
+    );
+    mount();
+    await flush();
+    await flush();
+    expect(container.textContent).toContain('Batch blocked: ahead of upstream');
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        '[aria-label="Select worktree orphan-wt"]',
+      )?.disabled,
+    ).toBe(true);
+    const input = container.querySelector('input[type="search"]')!;
+    for (const query of ['TASK-17', 'engineer-4', '#234']) {
+      act(() => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )!.set!.call(input, query);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(
+        container.querySelector('[data-testid="worktree-filter-all"]')
+          ?.textContent,
+      ).toBe('All1');
+      expect(
+        container.querySelector('[data-testid="git-worktree-row"]')
+          ?.textContent,
+      ).toContain('merged-wt');
+    }
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="worktree-safe-cleanup-trigger"]',
+        )!
+        .click(),
+    );
+    const panel = container.querySelector(
+      '[data-testid="worktree-batch-panel"]',
+    )!;
+    expect(panel.textContent).toContain('Agent: engineer-4');
+    expect(panel.textContent).toContain('#234 (review · open)');
+    expect(panel.textContent).toContain('2026-12-01 00:00 UTC');
+    expect(panel.textContent).toContain('Push status unknown');
+    expect(panel.textContent).not.toContain('orphan-wt');
+    expect(workspaceGitRemoveWorktree).not.toHaveBeenCalled();
+  });
+
   it('displays accurate governance chip counts, filters rows, and disables checkboxes on protected worktrees', async () => {
     setupMixedFixture();
     mount('en');
@@ -200,7 +268,9 @@ describe('GitWorktreesDialog batch governance & safe cleanup', () => {
     expect(chip('all').textContent).toContain('5');
     expect(chip('safe').textContent).toContain('2');
     expect(chip('terminalPr').textContent).toContain('1');
-    expect(chip('noSession').textContent).toContain('2');
+    expect(chip('noSession').textContent).toContain('0');
+    expect(chip('blocked').textContent).toContain('3');
+    expect(chip('occupied').textContent).toContain('1');
     expect(chip('clean').textContent).toContain('4');
     expect(chip('dirty').textContent).toContain('1');
     expect(chip('stale7d').textContent).toContain('1');

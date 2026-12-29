@@ -1,3 +1,12 @@
+.facts {
+  display: block;
+  order: 10;
+  color: var(--muted-foreground);
+  font-size: var(--web-shell-text-xs, 12px);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
 .governanceBar {
   display: flex;
   flex-direction: column;

@@ -75,6 +75,42 @@ function makeSession(
 }
 
 describe('worktree-cleanup-model', () => {
+  it('keeps ahead rows out of normal and force batches across 500 checkouts', () => {
+    const entries = Array.from({ length: 500 }, (_, i) => {
+      const path = `/repo/wt-${i}`;
+      const worktree = makeWorktree({
+        path,
+        sessionSummary: {
+          totalCount: 0,
+          activeCount: 0,
+          archivedCount: 0,
+          runningCount: 0,
+        },
+      });
+      return classifyWorktreeGovernance(
+        worktree,
+        makeReadyStatus(path, { ahead: i % 2, unstaged: i % 4 === 3 ? 1 : 0 }),
+        [],
+      );
+    });
+    expect(computeGovernanceCounts(entries)).toMatchObject({
+      all: 500,
+      ahead: 250,
+      safe: 250,
+      blocked: 250,
+      noSession: 500,
+      dirty: 125,
+    });
+    expect(entries[0].ahead).toBeNull();
+    for (const entry of entries.filter((e) =>
+      matchesGovernanceFilter(e, 'ahead'),
+    )) {
+      expect(entry.isSafeToClean).toBe(false);
+      expect(entry.isForceCleanEligible).toBe(false);
+      expect(entry.forceBlockReason).toBe('ahead');
+    }
+  });
+
   it('classifies a clean, idle, non-main worktree as safe to remove', () => {
     const wt = makeWorktree();
     const entry = classifyWorktreeGovernance(
@@ -320,7 +356,10 @@ describe('worktree-cleanup-model', () => {
       all: 5,
       safe: 2,
       terminalPr: 1,
-      noSession: 1,
+      noSession: 0,
+      blocked: 3,
+      occupied: 1,
+      ahead: 0,
       clean: 4,
       dirty: 1,
       stale7d: 1,

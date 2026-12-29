@@ -43,6 +43,7 @@ import {
   DEFAULT_CLEANUP_CONCURRENCY,
   runBatchWorktreeCleanup,
 } from './worktree-cleanup/worktree-cleanup-runner';
+import { WorktreeFacts } from './worktree-cleanup/WorktreeFacts';
 import { WorktreeCleanupBar } from './worktree-cleanup/WorktreeCleanupBar';
 import {
   WorktreeCleanupWizard,
@@ -627,6 +628,7 @@ const WorktreeRow = memo(function WorktreeRow({
         )}
       </div>
       <div className={styles.path}>{worktree.path}</div>
+      <WorktreeFacts entry={governance} />
       {hasSessionRow && (
         <div className={styles.sessions}>
           {sessionDisplay.chips.map((chip) => (
@@ -1273,29 +1275,39 @@ export function GitWorktreesContent({
     return map;
   }, [governanceEntries]);
 
-  const governanceCounts = useMemo(
-    () => computeGovernanceCounts(governanceEntries),
-    [governanceEntries],
-  );
-
   const q = filter.trim().toLowerCase();
+  const searchedEntries = useMemo(() => {
+    if (!q) return governanceEntries;
+    const matches = (text?: string | null) => text?.toLowerCase().includes(q);
+    return governanceEntries.filter(
+      ({ worktree, sessions, agentSources }) =>
+        matches(worktree.path) ||
+        matches(worktree.branch) ||
+        matches(worktree.slug) ||
+        matches(worktree.ownerWorkspaceCwd) ||
+        matches(worktree.sessionSummary?.primarySessionTitle) ||
+        matches(worktree.sessionSummary?.primarySessionId) ||
+        agentSources.some(matches) ||
+        sessions.some(
+          (session) =>
+            matches(session.sessionId) ||
+            matches(session.displayName) ||
+            session.prs?.some(
+              (pr) => matches(`#${pr.number}`) || matches(pr.url),
+            ),
+        ),
+    );
+  }, [governanceEntries, q]);
+  const governanceCounts = useMemo(
+    () => computeGovernanceCounts(searchedEntries),
+    [searchedEntries],
+  );
   const visibleEntries = useMemo(
     () =>
-      governanceEntries.filter(
-        (entry) =>
-          matchesGovernanceFilter(entry, governanceFilter) &&
-          (!q ||
-            entry.worktree.path.toLowerCase().includes(q) ||
-            (entry.worktree.branch ?? '').toLowerCase().includes(q) ||
-            (entry.worktree.slug ?? '').toLowerCase().includes(q) ||
-            (entry.worktree.ownerWorkspaceCwd ?? '')
-              .toLowerCase()
-              .includes(q) ||
-            (entry.worktree.sessionSummary?.primarySessionTitle ?? '')
-              .toLowerCase()
-              .includes(q)),
+      searchedEntries.filter((entry) =>
+        matchesGovernanceFilter(entry, governanceFilter),
       ),
-    [governanceEntries, governanceFilter, q],
+    [searchedEntries, governanceFilter],
   );
   const visible = useMemo(
     () => visibleEntries.map((entry) => entry.worktree),
@@ -1613,8 +1625,8 @@ export function GitWorktreesContent({
           <input
             className={styles.filterInput}
             type="search"
-            placeholder={t('gitWorktrees.filter')}
-            aria-label={t('gitWorktrees.filter')}
+            placeholder={t('worktreeOps.search')}
+            aria-label={t('worktreeOps.search')}
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
           />
@@ -1657,7 +1669,7 @@ export function GitWorktreesContent({
       <WorktreeCleanupWizard
         state={wizard}
         entryByPath={entryByPath}
-        protectedCount={governanceCounts.all - governanceCounts.safe}
+        protectedCount={governanceCounts.blocked}
         onTogglePreviewPath={togglePreviewPath}
         onToggleForceOptIn={toggleForceOptIn}
         onCancelPreview={cancelPreview}
