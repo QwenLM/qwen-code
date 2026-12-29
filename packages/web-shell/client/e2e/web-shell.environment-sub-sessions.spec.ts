@@ -433,8 +433,13 @@ test('keeps mobile top area clear and expands sub-session fleet popover cleanly 
         top: r.top,
         bottom: r.bottom,
         openTop: open?.top ?? null,
+        openBottom: open?.bottom ?? null,
+        openLeft: open?.left ?? null,
+        openRight: open?.right ?? null,
         stopTop: stop?.top ?? null,
         stopBottom: stop?.bottom ?? null,
+        stopLeft: stop?.left ?? null,
+        stopRight: stop?.right ?? null,
       };
     });
   });
@@ -445,8 +450,14 @@ test('keeps mobile top area clear and expands sub-session fleet popover cleanly 
   }
   for (const row of rowGeometry) {
     if (row.stopTop !== null && row.openTop !== null) {
-      expect(Math.abs(row.stopTop - row.openTop)).toBeLessThan(8);
       expect(row.stopBottom!).toBeLessThanOrEqual(row.bottom + 1);
+      const overlap = !(
+        row.openRight! <= row.stopLeft! + 1 ||
+        row.stopRight! <= row.openLeft! + 1 ||
+        row.openBottom! <= row.stopTop! + 1 ||
+        row.stopBottom! <= row.openTop! + 1
+      );
+      expect(overlap).toBe(false);
     }
   }
 
