@@ -214,6 +214,9 @@ process.exit(result.status ?? 1);
 // Emitted into dist/ by prepare-package.js for npm publishing only;
 // standalone archives must not copy them into lib/.
 const DIST_NPM_PACKAGE_ONLY_ENTRIES = new Set(['postinstall.js', 'patches']);
+// Bundled into dist/ by esbuild.config.js for the managed-agent sandbox
+// image only; standalone archives must not copy them into lib/.
+const DIST_SANDBOX_IMAGE_ONLY_ENTRIES = new Set(['clone.mjs']);
 // The delegated export renderer pair no longer ships. A dist/ left over from a
 // build that still emitted it is stale output, not an unexpected asset: skip it
 // so a dirty working tree does not abort the archive build.
@@ -652,6 +655,7 @@ function copyRuntimeAssets(packageRoot, outDir, runtime, aotTarget) {
       entry === 'node_modules' ||
       (entry === 'opentui-assets' && runtime !== 'bun') ||
       DIST_NPM_PACKAGE_ONLY_ENTRIES.has(entry) ||
+      DIST_SANDBOX_IMAGE_ONLY_ENTRIES.has(entry) ||
       DIST_RETIRED_ENTRIES.has(entry)
     ) {
       continue;

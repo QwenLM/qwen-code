@@ -1,0 +1,180 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+
+const tempDirs = [];
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop(), { recursive: true, force: true });
+  }
+});
+
+function makeTempDir(prefix) {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function createMinimalPackageFixture() {
+  const fixtureRoot = makeTempDir('qwen-standalone-dist-fixture-');
+  for (const file of [
+    'package.json',
+    'README.md',
+    'LICENSE',
+    'scripts/create-standalone-package.js',
+    'scripts/managed-local-package.js',
+    'scripts/release-packages.mjs',
+    'scripts/workspaces.js',
+  ]) {
+    cpSync(file, path.join(fixtureRoot, file));
+  }
+
+  const distPath = path.join(fixtureRoot, 'dist');
+  for (const relPath of [
+    'mem0/main.js',
+    'mem0/write-confirmation.js',
+    'worker-gateway/cli.js',
+    'generated-ui/main.js',
+    'generated-ui/app.html',
+    'generated-ui/skills/generated-ui/SKILL.md',
+    'generated-ui/THIRD_PARTY_NOTICES.txt',
+    'cli.js',
+    'cli-entry.js',
+    'codeModeHost.js',
+    'mod-worker.js',
+    'execution-worker.js',
+    'managed-workspace-github-identity.mjs',
+    'sandboxBwrapRelay.js',
+    'sandboxLandlockRelay.js',
+    'sandboxFileWorker.js',
+    'chunks/index.js',
+  ]) {
+    const fullPath = path.join(distPath, relPath);
+    mkdirSync(path.dirname(fullPath), { recursive: true });
+    writeFileSync(fullPath, 'export {};\n');
+  }
+  mkdirSync(path.join(distPath, 'vendor'), { recursive: true });
+  mkdirSync(path.join(distPath, 'bundled/qc-helper/docs'), { recursive: true });
+  writeFileSync(
+    path.join(distPath, 'package.json'),
+    JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.0.0' }),
+  );
+  return fixtureRoot;
+}
+
+function createFakeLinuxNodeArchive(rootDir) {
+  const archiveStage = path.join(rootDir, 'node-stage');
+  const nodeDir = path.join(archiveStage, 'node-v22.0.0-linux-x64');
+  const binDir = path.join(nodeDir, 'bin');
+  mkdirSync(binDir, { recursive: true });
+  const nodeBin = path.join(binDir, 'node');
+  writeFileSync(nodeBin, '#!/bin/sh\nexit 0\n');
+  if (process.platform !== 'win32') {
+    chmodSync(nodeBin, 0o755);
+  }
+  const archivePath = path.join(rootDir, 'node-v22.0.0-linux-x64.tar.gz');
+  execFileSync(
+    'tar',
+    ['-czf', archivePath, '-C', archiveStage, 'node-v22.0.0-linux-x64'],
+    { stdio: 'pipe' },
+  );
+  return archivePath;
+}
+
+describe('standalone packaging dist entries', () => {
+  it('accounts for every esbuild dist entry in standalone packaging', () => {
+    const esbuildScript = readFileSync('esbuild.config.js', 'utf8');
+    const packageScript = readFileSync(
+      'scripts/create-standalone-package.js',
+      'utf8',
+    );
+    const distOutputs = [
+      ...new Set(
+        [
+          ...esbuildScript.matchAll(/(?:outfile|outdir):\s*'dist\/([^'/]+)'/g),
+        ].map((match) => match[1]),
+      ),
+    ];
+    expect(distOutputs).toContain('clone.mjs');
+
+    const allowedBlock =
+      /DIST_ALLOWED_ENTRIES = new Set\(\[([\s\S]*?)\]\)/.exec(packageScript);
+    const npmOnlyBlock =
+      /DIST_NPM_PACKAGE_ONLY_ENTRIES = new Set\(\[([\s\S]*?)\]\)/.exec(
+        packageScript,
+      );
+    const sandboxOnlyBlock =
+      /DIST_SANDBOX_IMAGE_ONLY_ENTRIES = new Set\(\[([\s\S]*?)\]\)/.exec(
+        packageScript,
+      );
+    expect(allowedBlock).not.toBeNull();
+    expect(npmOnlyBlock).not.toBeNull();
+    expect(sandboxOnlyBlock).not.toBeNull();
+
+    for (const entry of distOutputs) {
+      const known =
+        allowedBlock[1].includes(`'${entry}'`) ||
+        npmOnlyBlock[1].includes(`'${entry}'`) ||
+        sandboxOnlyBlock[1].includes(`'${entry}'`);
+      expect(known, `esbuild dist output '${entry}' unknown to packager`).toBe(
+        true,
+      );
+    }
+
+    expect(sandboxOnlyBlock[1]).toContain("'clone.mjs'");
+    expect(allowedBlock[1]).not.toContain("'clone.mjs'");
+  });
+
+  it('skips sandbox-image-only clone.mjs when packaging a standalone archive', () => {
+    const fixtureRoot = createMinimalPackageFixture();
+    const tmpDir = makeTempDir('qwen-standalone-clone-skip-');
+    writeFileSync(path.join(fixtureRoot, 'dist/clone.mjs'), 'export {};\n');
+
+    const outDir = path.join(tmpDir, 'out');
+    execFileSync(
+      process.execPath,
+      [
+        path.join(fixtureRoot, 'scripts/create-standalone-package.js'),
+        '--target',
+        'linux-x64',
+        '--node-archive',
+        createFakeLinuxNodeArchive(tmpDir),
+        '--out-dir',
+        outDir,
+        '--skip-checksums',
+        '--version',
+        '0.0.0-test',
+      ],
+      { stdio: 'pipe' },
+    );
+
+    const archiveEntries = execFileSync(
+      'tar',
+      ['-tzf', path.join(outDir, 'qwen-code-linux-x64.tar.gz')],
+      { encoding: 'utf8' },
+    )
+      .split(/\r?\n/)
+      .map((line) => line.replace(/\\/g, '/'))
+      .filter(Boolean);
+
+    expect(archiveEntries).toContain('qwen-code/lib/cli.js');
+    expect(archiveEntries).not.toContain('qwen-code/lib/clone.mjs');
+  });
+});
