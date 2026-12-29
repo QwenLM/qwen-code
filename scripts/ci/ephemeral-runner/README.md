@@ -444,6 +444,17 @@ repository so a replacement can retire crash leftovers before taking over.
 If upgrading from a version without this file, finish cleanup under the old
 pairing first. Also finish standalone cleanup before switching to fleet.
 
+To switch back to standalone mode, drain the fleet and stop its service first.
+Keep the same local Docker daemon, state directory and repository access.
+The standalone manager retires resources recorded in `fleet-pool.json`
+before removing that marker. A failed cleanup leaves the marker for retry.
+Finish this step locally before switching to remote Docker.
+
+If cleanup reports an invalid `slot-N.json`, the manager stays in drain.
+Stop it and compare that slot's Docker containers, networks and GitHub runner
+registration with the recorded pool. Reconcile the resources and move the
+invalid file aside only after confirming no job or registration remains.
+
 ## Install and operate
 
 Install `manager.mjs` in `/opt/qwen-ephemeral-runner/`, install the supplied

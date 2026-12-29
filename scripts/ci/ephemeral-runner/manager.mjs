@@ -389,13 +389,17 @@ export function createManager(config, dependencies = {}) {
   const save = (slot, state) => writeState(slotPath(slot), state);
 
   async function load(slot) {
+    const invalidState = () =>
+      new Error(
+        `Invalid slot state in ${slotPath(slot)}; manual reconciliation required`,
+      );
     try {
       const raw = await readFile(slotPath(slot), 'utf8');
       let state;
       try {
         state = JSON.parse(raw);
       } catch {
-        throw new Error('Invalid slot state; manual reconciliation required');
+        throw invalidState();
       }
       // Reconcile identities created before the ECS-compatible name prefix.
       const name =
@@ -412,9 +416,10 @@ export function createManager(config, dependencies = {}) {
       // another rejects is either leaked or deleted by guesswork — so change
       // all three together (or lift them into one predicate) rather than one.
       const validRunnerName = (value) =>
-        value === runnerName(slot) ||
-        (value.startsWith(`${runnerName(slot)}-`) &&
-          /^[0-9a-f]{8}$/.test(value.slice(runnerName(slot).length + 1)));
+        typeof value === 'string' &&
+        (value === runnerName(slot) ||
+          (value.startsWith(`${runnerName(slot)}-`) &&
+            /^[0-9a-f]{8}$/.test(value.slice(runnerName(slot).length + 1))));
       if (
         !name.startsWith(prefix) ||
         !/^[0-9a-f-]{36}$/.test(name.slice(prefix.length)) ||
@@ -426,7 +431,7 @@ export function createManager(config, dependencies = {}) {
         (state.runnerId !== undefined &&
           (!Number.isSafeInteger(state.runnerId) || state.runnerId < 1))
       )
-        throw new Error('Invalid slot state; manual reconciliation required');
+        throw invalidState();
       return state;
     } catch (error) {
       if (error.code === 'ENOENT') return null;
@@ -1419,8 +1424,14 @@ export function createManager(config, dependencies = {}) {
       if (error.code !== 'ENOENT') throw error;
     });
     // A recovery probe must not claim an unmarked directory with legacy slots.
-    if (saved === undefined && cleanupOnly) return;
+    if (saved === undefined && (cleanupOnly || !dependencies.fleetNodeId))
+      return;
     if (saved !== undefined) {
+      if (remoteSsh) {
+        throw new Error(
+          'Reconcile the previous fleet on its local Docker daemon before switching to remote Docker',
+        );
+      }
       let previous;
       try {
         previous = JSON.parse(saved);
@@ -1435,6 +1446,7 @@ export function createManager(config, dependencies = {}) {
         throw new Error('Invalid fleet pool state');
       const { repo, poolId } = previous;
       if (
+        dependencies.fleetNodeId &&
         poolId === config.poolId &&
         repo.toLowerCase() === config.repo.toLowerCase()
       )
@@ -1451,6 +1463,10 @@ export function createManager(config, dependencies = {}) {
       }
     }
     await assertStillOwner();
+    if (!dependencies.fleetNodeId) {
+      await rm(path);
+      return;
+    }
     await writeState(path, { repo: config.repo, poolId: config.poolId });
   }
 
@@ -1577,8 +1593,7 @@ export function createManager(config, dependencies = {}) {
       if (held !== lock.token.trim()) {
         throw new Error('Could not acquire manager lock');
       }
-      if (dependencies.fleetNodeId)
-        await recoverFleetPool(runSlots, options.cleanupOnly);
+      await recoverFleetPool(runSlots, options.cleanupOnly);
       if (singleSlot !== undefined) return await cycle(singleSlot);
       await runSlots(options.cleanupOnly);
     } finally {

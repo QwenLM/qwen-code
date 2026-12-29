@@ -141,6 +141,41 @@ async function leaveFleetSlot(t) {
   return f;
 }
 
+test('a local standalone manager retires a previous fleet before taking over', async (t) => {
+  const f = await leaveFleetSlot(t);
+  await assert.rejects(
+    createManager({ ...f.config, dockerHost: 'ssh://runner@host' }, f).start({
+      cleanupOnly: true,
+    }),
+    /local Docker daemon/,
+  );
+  assert.deepEqual(f.calls, []);
+  const recover = () => createManager(f.config, f).start({ cleanupOnly: true });
+  await assert.rejects(recover(), /docker unavailable/);
+  assert.ok((await readdir(f.config.stateDir)).includes('fleet-pool.json'));
+  f.setFailRemove(false);
+  await recover();
+  assert.deepEqual(f.runnerList(), []);
+  assert.deepEqual(f.networkIds(), []);
+  assert.equal(await f.command('docker', ['ps']), '');
+  const files = await readdir(f.config.stateDir);
+  assert.ok(!files.includes('slot-1.json'));
+  assert.ok(!files.includes('fleet-pool.json'));
+});
+
+test('cleanup identifies and preserves a slot requiring manual reconciliation', async (t) => {
+  const f = await managerFixture(t);
+  const slot = join(f.config.stateDir, 'slot-2.json');
+  for (const text of ['{', '{"name":"foreign"}']) {
+    await writeFile(slot, text);
+    await assert.rejects(
+      createManager(f.config, f).start({ cleanupOnly: true }),
+      /Invalid slot state.*slot-2\.json.*manual reconciliation/,
+    );
+    assert.equal(await readFile(slot, 'utf8'), text);
+  }
+});
+
 test('a replacement pairing retries cleanup of its predecessor before taking over', async (t) => {
   const f = await leaveFleetSlot(t);
   const recover = () =>
