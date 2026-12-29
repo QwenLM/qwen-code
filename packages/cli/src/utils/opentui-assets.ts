@@ -5,7 +5,7 @@
  */
 
 /**
- * OpenTUI runtime asset relocation for bundled builds.
+ * OpenTUI runtime asset lookup for bundled builds.
  *
  * @opentui/core resolves its tree-sitter assets (parser worker, grammar
  * wasm/scm files, `web-tree-sitter/tree-sitter.wasm`, the native render
@@ -18,22 +18,15 @@
  *
  * The bundle step (`scripts/copy_bundle_assets.js`) therefore ships the
  * assets next to the bundle under `<bundleDir>/opentui-assets/<asset key>`,
- * and THIS module points `OTUI_ASSET_ROOT` at that directory — but only when
- * the directory is complete for the current platform. Setting the variable
- * with any key missing would make @opentui/core throw on every lookup
- * (including the native library), so an incomplete tree falls back to the
- * package-relative behavior instead.
- *
- * This module must initialize before `@opentui/core` is imported anywhere:
- * the native-library path is resolved during @opentui/core's own module
- * evaluation. `start-opentui-ui.tsx` imports it ahead of its own
- * `@opentui/core` import for exactly that reason; keep this file free of
- * `@opentui/*` imports.
+ * or under the matching native package for npm installations. This module
+ * selects a single complete directory for the current platform. Both the
+ * Node launcher and renderer initialization use this check. Keep it free
+ * of side effects and `@opentui/*` imports.
  */
 
-import { statSync } from 'node:fs';
-import { join } from 'node:path';
-import { resolveBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
+import { realpathSync, statSync } from 'node:fs';
+import { join, sep } from 'node:path';
+import { resolveNativePlatformPackageRoot } from '@qwen-code/qwen-code-core/utils/native-platform-package.js';
 
 /** Directory name the bundle step writes the relocated assets into. */
 export const OPENTUI_ASSETS_DIRNAME = 'opentui-assets';
@@ -101,8 +94,11 @@ export function requiredOpenTuiAssetKeys(
   ];
 }
 
-function isFile(path: string): boolean {
+function isFile(path: string, packageRoot?: string): boolean {
   try {
+    if (packageRoot && !realpathSync(path).startsWith(packageRoot + sep)) {
+      return false;
+    }
     return statSync(path).isFile();
   } catch {
     return false;
@@ -110,11 +106,10 @@ function isFile(path: string): boolean {
 }
 
 /**
- * Points `OTUI_ASSET_ROOT` at `<bundleDir>/opentui-assets` when that tree is
- * complete for the current platform; otherwise leaves the environment alone.
- * Returns the root that is in effect afterwards (pre-existing values win).
+ * Prefer a complete bundle-local tree, then the installation's native package.
+ * An explicit override wins. Never combine files from different roots.
  */
-export function configureOpenTuiAssetRoot(
+export function resolveOpenTuiAssetRoot(
   bundleDir: string,
   env: NodeJS.ProcessEnv = process.env,
   platform: string = process.platform,
@@ -128,17 +123,12 @@ export function configureOpenTuiAssetRoot(
   if (!keys) {
     return undefined;
   }
-  const root = join(bundleDir, OPENTUI_ASSETS_DIRNAME);
-  for (const key of keys) {
-    if (!isFile(join(root, key))) {
-      return undefined;
-    }
+  let root = join(bundleDir, OPENTUI_ASSETS_DIRNAME);
+  if (!keys.every((key) => isFile(join(root, key)))) {
+    const native = resolveNativePlatformPackageRoot(bundleDir, platform, arch);
+    if (!native) return undefined;
+    root = join(native, OPENTUI_ASSETS_DIRNAME);
+    if (!keys.every((key) => isFile(join(root, key), native))) return undefined;
   }
-  env['OTUI_ASSET_ROOT'] = root;
   return root;
 }
-
-// Side effect: configure the asset root as early as possible. start-opentui-ui
-// imports this module before '@opentui/core', whose module evaluation
-// resolves the native library path exactly once.
-configureOpenTuiAssetRoot(resolveBundleDir(import.meta.url));

@@ -2454,7 +2454,6 @@ export class HostedWorkspaceToolTurn {
         ? this.publicChildren &&
           this.profile === HOSTED_WORKSPACE_SHELL_PROFILE &&
           !this.publicPlanMode &&
-          (!this.hooks || this.hooks.hasOnlyPromptHooks) &&
           this.broker.externalPackageProcessRuntime &&
           this.extensionAgents.length > 0
         : this.broker.provisionerKind !== 'external-workspace') &&
@@ -5848,9 +5847,18 @@ export class HostedWorkspaceToolTurn {
       // A Hook can move a call to a background lane, so a Hook turn picks
       // its lanes once the Hooks have decided the input that will run.
       if (!this.hooks) await startPublisher(requests);
+      // Commit before reading live approval so a rejected tool argument
+      // write in the subsequent plan cannot roll back the assistant message.
+      const holdAssistant = !this.approval?.readSettings;
       messageId =
         restored?.saved.plan.batchId ??
-        (await this.commit('assistant', parts, model, skillOrigin, true));
+        (await this.commit(
+          'assistant',
+          parts,
+          model,
+          skillOrigin,
+          holdAssistant,
+        ));
       this.nativeBatch = {
         messageId,
         model,

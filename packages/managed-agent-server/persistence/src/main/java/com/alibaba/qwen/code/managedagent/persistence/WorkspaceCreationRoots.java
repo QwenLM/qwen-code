@@ -246,13 +246,16 @@ final class WorkspaceCreationRoots {
         }
     }
 
+    static boolean validDisplayName(String name) {
+        return StringUtils.isNotBlank(name) && name.codePointCount(0, name.length()) <= 128
+                && name.codePoints().noneMatch(Character::isISOControl);
+    }
+
     static Details details(String resultJson, String receiptKey) {
         try {
             Details value = JSON.readValue(resultJson, Details.class);
             UUID.fromString(value.registrationId());
-            if (StringUtils.isBlank(value.displayName())
-                    || value.displayName().length() > 128
-                    || value.displayName().codePoints().anyMatch(Character::isISOControl)
+            if (!validDisplayName(value.displayName())
                     || !("workspace-" + receiptKey).equals(value.workspaceId())
                     || value.sourceWorkspaceId() == null && (!(("created-" + receiptKey).equals(value.storageId())
                             || (IMPORTED_PREFIX + receiptKey).equals(value.storageId()) && value.localRoot() != null)
