@@ -343,6 +343,33 @@ describe('SubSessionsOverview', () => {
       expect.objectContaining({ sessionId: 'child-a1' }),
     );
   });
+  it('blocks remote rows while the workspace is locked', () => {
+    cardsState = [];
+    workspaceCwdState = '/ws/a';
+    onOpenInPanel.mockClear();
+    renderOverview('en', {
+      workspaceCwd: '/ws/a',
+      sessionId: 'parent-a',
+      tasks: [
+        makeTask({
+          sessionId: 'remote-1',
+          workspaceCwd: '/ws/a',
+          daemonLink: 'devbox',
+        }),
+      ],
+      refresh: vi.fn(),
+    });
+    expect(
+      container!
+        .querySelector('[data-web-shell-subsession-open-title="remote-1"]')
+        ?.hasAttribute('disabled'),
+    ).toBe(true);
+    expect(
+      container!
+        .querySelector('[data-web-shell-subsession-open-panel="remote-1"]')
+        ?.hasAttribute('disabled'),
+    ).toBe(true);
+  });
   it('disables task-only local rows while the catalog request failed', () => {
     cardsState = [];
     renderOverview(

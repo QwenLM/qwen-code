@@ -476,16 +476,18 @@ export function SubSessionsOverview({
 
   const canOpenRow = useCallback(
     (row: SubSessionRow) => {
+      if (row.daemonLink && workspaceCwd) return false;
       if (parentScope && !row.daemonLink && !row.card) {
         return Boolean(onOpenInPanel) && !catalogLoading && !catalogError;
       }
       return Boolean(row.card && !row.daemonLink) || Boolean(onOpenInPanel);
     },
-    [catalogError, catalogLoading, onOpenInPanel, parentScope],
+    [catalogError, catalogLoading, onOpenInPanel, parentScope, workspaceCwd],
   );
 
   const openRow = useCallback(
     (row: SubSessionRow) => {
+      if (row.daemonLink && workspaceCwd) return;
       if (row.card && !row.daemonLink) {
         onOpenLocalSession(row.card);
         return;
@@ -503,7 +505,7 @@ export function SubSessionsOverview({
         });
       }
     },
-    [onOpenInPanel, onOpenLocalSession],
+    [onOpenInPanel, onOpenLocalSession, workspaceCwd],
   );
 
   const toggleRowSelection = useCallback((rowKey: string, checked: boolean) => {
