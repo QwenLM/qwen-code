@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import './fleet.lifecycle.test.mjs';
 import { runFleet } from './fleet.mjs';
 import { createManager } from './manager.mjs';
 import { managerFixture } from './manager-test-fixture.mjs';

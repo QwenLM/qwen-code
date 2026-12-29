@@ -744,6 +744,34 @@ test('implausible rate-limit headers fall back to bounded backoff', async (t) =>
   assert.equal(quota.until, started + 15000);
 });
 
+test('numeric Retry-After becomes a bounded wait', async (t) => {
+  const f = await managerFixture(t);
+  clock(t);
+  await writeFile(
+    join(f.config.stateDir, 'gh'),
+    `#!/bin/sh
+printf 'HTTP/2.0 429 Too Many Requests\\r\\nRetry-After: 60\\r\\n\\r\\n{}'
+exit 1
+`,
+    { mode: 0o755 },
+  );
+  let first = true;
+  const manager = createManager(f.config, {
+    async command(program, args, options) {
+      if (program === 'gh' && first) {
+        first = false;
+        return command('gh', args, { env: { PATH: f.config.stateDir } });
+      }
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.status, 429);
+    assert.equal(error.retryAt, 1_060_000);
+    return true;
+  });
+});
+
 test('HTTP-date Retry-After becomes a bounded wait', async (t) => {
   const f = await managerFixture(t);
   const date = new Date(Date.now() + 60000).toUTCString();

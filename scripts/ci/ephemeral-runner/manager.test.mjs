@@ -20,6 +20,7 @@ import {
 
 import './manager.quota-cases.test.mjs';
 import './manager.quota-review-cases.test.mjs';
+import './manager.quota-shutdown-cases.test.mjs';
 
 test('creates a new runner and container per job and keeps GitHub token out of Docker', async (t) => {
   const previousToken = process.env.GH_TOKEN;

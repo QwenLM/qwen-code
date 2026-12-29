@@ -123,6 +123,11 @@ export function command(
   });
 }
 
+const shutdownInterruptedError = () =>
+  Object.assign(new Error('Manager shutdown deadline elapsed'), {
+    shutdownInterrupted: true,
+  });
+
 function parseSshDockerHost(value) {
   if (typeof value !== 'string' || !value || /\s/.test(value)) return null;
   let url;
@@ -340,6 +345,7 @@ export function createManager(config, dependencies = {}) {
   const remotePollMs = 5000;
   let stopping = false;
   let stopAt = Infinity;
+  let cleanupOnlyMode = false;
   let lockToken = null;
   let lostOwnership = false;
   const stateDir = resolve(config.stateDir);
@@ -416,6 +422,10 @@ export function createManager(config, dependencies = {}) {
   const quota = dependencies.quota ?? {};
   const reserve = 2 * config.slots;
   let listing;
+  // In-process fallback when a filesystem error prevents persisting that a
+  // preflight intent was rejected or never sent; keeps retries from being
+  // misread as an ambiguous lost JIT response.
+  const knownRejected = dependencies.knownRejected ?? new Map();
 
   function expireWindow(now) {
     if (quota.resetAt !== undefined && quota.resetAt <= now) {
@@ -579,6 +589,12 @@ export function createManager(config, dependencies = {}) {
           (!Number.isSafeInteger(state.runnerId) || state.runnerId < 1))
       )
         throw new Error('Invalid slot state; manual reconciliation required');
+      if (
+        state.uncertain &&
+        !state.rejected &&
+        knownRejected.get(slot) === state.name
+      )
+        state.rejected = true;
       return state;
     } catch (error) {
       if (error.code === 'ENOENT') return null;
@@ -587,15 +603,21 @@ export function createManager(config, dependencies = {}) {
   }
 
   async function ownedSlotName(slot) {
-    try {
-      return (await load(slot))?.name;
-    } catch {
-      return undefined;
-    }
+    return (await load(slot))?.name;
   }
 
   async function discardPreflight(slot, state) {
-    if ((await ownedSlotName(slot)) !== state.name) return;
+    let owned;
+    try {
+      owned = await ownedSlotName(slot);
+    } catch (error) {
+      knownRejected.set(slot, state.name);
+      log(
+        `slot ${slot}: could not inspect preflight record (${error.code ?? 'error'}); keeping rejected identity`,
+      );
+      return;
+    }
+    if (owned !== state.name) return;
     try {
       await rm(slotPath(slot), { force: true });
     } catch (error) {
@@ -605,6 +627,7 @@ export function createManager(config, dependencies = {}) {
       try {
         await save(slot, { ...state, rejected: true });
       } catch {
+        knownRejected.set(slot, state.name);
         log(`slot ${slot}: could not mark preflight record rejected`);
       }
     }
@@ -728,7 +751,7 @@ export function createManager(config, dependencies = {}) {
     let expected;
     for (let page = 1; page <= MAX_RUNNER_PAGES; page++) {
       if (page > 1 && stopping && Date.now() >= stopAt)
-        throw new Error('Manager shutdown deadline elapsed');
+        throw shutdownInterruptedError();
       await assertStillOwner();
       const { body, next } = await api([
         `/repos/${config.repo}/actions/runners?per_page=100&page=${page}`,
@@ -800,9 +823,14 @@ export function createManager(config, dependencies = {}) {
     }
   }
 
-  async function cleanup(slot, state) {
+  async function cleanup(slot, state, interruptible = false) {
+    const assertNotInterrupted = () => {
+      if (interruptible && stopping) throw shutdownInterruptedError();
+    };
+    assertNotInterrupted();
     const containers = await listContainers(slot);
     const networks = await listNetworks(slot);
+    assertNotInterrupted();
     let orphanLabels = null;
     if ((containers.length || networks.length) && !state?.name) {
       orphanLabels = await collectIdentities(containers, networks);
@@ -848,6 +876,7 @@ export function createManager(config, dependencies = {}) {
         // `validRunnerName` in the slot-state validation above (bare legacy
         // display name, or that name plus a `-<8 hex>` suffix); the three
         // copies change together.
+        assertNotInterrupted();
         const owned = (await listRunners()).filter(
           (runner) =>
             typeof runner.name === 'string' &&
@@ -859,6 +888,7 @@ export function createManager(config, dependencies = {}) {
                 ))),
         );
         for (const runner of owned) {
+          assertNotInterrupted();
           if (!Number.isSafeInteger(runner.id) || runner.id < 1)
             throw new Error(
               'Ambiguous runner identity; manual reconciliation required',
@@ -889,6 +919,7 @@ export function createManager(config, dependencies = {}) {
     // Reconcile the slot's GitHub registration. Both call sites below use
     // it; each site's comment explains its placement and what a thrown
     // refusal leaves behind to retry — see `resourceAnchoredIdentity`.
+    let registrationReconciled = false;
     const reconcileRegistration = async () => {
       const all = await listRunners();
       // A recorded runnerName is exact. A label-recovered identity carries
@@ -1054,9 +1085,13 @@ export function createManager(config, dependencies = {}) {
       Boolean(state?.name) && !state.runnerName && !state.runnerId;
     if (resourceAnchoredIdentity) {
       for (const id of containers) await captureDiagnostics(id);
+      assertNotInterrupted();
       try {
         await reconcileRegistration();
+        registrationReconciled = true;
       } catch (error) {
+        if (error.ownershipLost) throw error;
+        if (interruptible && stopping) throw error;
         // No refusal keeps the CONTAINER. An online match backed by this
         // slot's OWN leftover container would otherwise never clear: the
         // retained container keeps heartbeating, so every cycle throws the
@@ -1077,19 +1112,25 @@ export function createManager(config, dependencies = {}) {
         if (!networks.length) {
           await createNetwork(slot, state.name);
         }
-        for (const id of containers) await removeContainer(id);
+        for (const id of containers) {
+          if (interruptible && stopping) throw error;
+          await removeContainer(id);
+        }
         if ((await listContainers(slot)).length)
           throw new Error('Container cleanup failed');
         throw error;
       }
     }
     for (const id of containers) {
+      if (!registrationReconciled) assertNotInterrupted();
       if (!resourceAnchoredIdentity) await captureDiagnostics(id);
+      if (!registrationReconciled) assertNotInterrupted();
       await removeContainer(id);
     }
     if ((await listContainers(slot)).length)
       throw new Error('Container cleanup failed');
     for (const id of networks) {
+      if (!registrationReconciled) assertNotInterrupted();
       await assertStillOwner();
       await run('docker', ['network', 'rm', id]);
     }
@@ -1099,9 +1140,15 @@ export function createManager(config, dependencies = {}) {
       throw new Error(
         'Orphaned resources carry no unambiguous slot identity; manual reconciliation required',
       );
-    if (state?.name && !resourceAnchoredIdentity) await reconcileRegistration();
+    if (state?.name && !resourceAnchoredIdentity) {
+      assertNotInterrupted();
+      await reconcileRegistration();
+      registrationReconciled = true;
+    }
     await assertStillOwner();
     await rm(slotPath(slot), { force: true });
+    if (state?.name && knownRejected.get(slot) === state.name)
+      knownRejected.delete(slot);
     log(`slot ${slot}: cleaned`);
   }
 
@@ -1188,6 +1235,7 @@ export function createManager(config, dependencies = {}) {
             rejectedSaved = true;
           }
         } catch (caught) {
+          knownRejected.set(slot, state.name);
           if (!ownershipError)
             log(
               `slot ${slot}: could not record rejected JIT (${caught.code ?? 'error'})`,
@@ -1202,6 +1250,7 @@ export function createManager(config, dependencies = {}) {
                 if ((await ownedSlotName(slot)) === state.name)
                   await save(slot, state);
               } catch (caught) {
+                knownRejected.set(slot, state.name);
                 log(
                   `slot ${slot}: could not record rejected JIT (${caught.code ?? 'error'})`,
                 );
@@ -1214,6 +1263,7 @@ export function createManager(config, dependencies = {}) {
             if ((await ownedSlotName(slot)) === state.name)
               await save(slot, state);
           } catch {
+            knownRejected.set(slot, state.name);
             // Preserve the ownership-loss error; the successor reconciles.
           }
         }
@@ -1576,8 +1626,8 @@ export function createManager(config, dependencies = {}) {
   async function claimManagerLock() {
     const token = `${process.pid}:${randomUUID()}\n`;
     const tempPath = `${lockPath}.${process.pid}.${randomUUID()}`;
-    await writeFile(tempPath, token, { flag: 'wx', mode: 0o600 });
     try {
+      await writeFile(tempPath, token, { flag: 'wx', mode: 0o600 });
       try {
         await link(tempPath, lockPath);
       } catch (error) {
@@ -1592,7 +1642,11 @@ export function createManager(config, dependencies = {}) {
       }
       return token;
     } finally {
-      await rm(tempPath, { force: true });
+      try {
+        await rm(tempPath, { force: true });
+      } catch {
+        // Preserve the lock outcome; a leftover temp file holds no lock.
+      }
     }
   }
 
@@ -1698,6 +1752,7 @@ export function createManager(config, dependencies = {}) {
   }
 
   async function start(options = {}) {
+    cleanupOnlyMode = Boolean(options.cleanupOnly);
     async function runSlots(cleanupOnly) {
       const slots = (
         await run('docker', [
@@ -1749,7 +1804,7 @@ export function createManager(config, dependencies = {}) {
         targetSlots.map(async (slot) => {
           if (cleanupOnly) {
             await assertStillOwner();
-            await cleanup(slot, await load(slot));
+            await cleanup(slot, await load(slot), true);
             return;
           }
           let failures = 0;
@@ -1822,8 +1877,14 @@ export function createManager(config, dependencies = {}) {
           }
         }),
       );
-      const failure = results.find((result) => result.status === 'rejected');
-      if (failure) throw failure.reason;
+      const failures = results
+        .filter((result) => result.status === 'rejected')
+        .map((result) => result.reason);
+      const failure =
+        failures.find((error) => error?.ownershipLost) ??
+        failures.find((error) => !error?.shutdownInterrupted) ??
+        failures[0];
+      if (failure) throw failure;
     }
     const lock = await acquireLock();
     lockToken = lock.token;
@@ -1848,15 +1909,15 @@ export function createManager(config, dependencies = {}) {
   }
   function stop() {
     stopping = true;
-    const drainMs = (config.drainTimeoutSeconds ?? 0) * 1000;
+    const drainMs = cleanupOnlyMode
+      ? 0
+      : (config.drainTimeoutSeconds ?? 0) * 1000;
+    const graceMs = cleanupOnlyMode ? 0 : config.shutdownGraceSeconds * 1000;
     if (drainMs > 0)
       log(
-        `draining up to ${Math.round((drainMs + config.shutdownGraceSeconds * 1000) / 1000)}s for in-flight jobs`,
+        `draining up to ${Math.round((drainMs + graceMs) / 1000)}s for in-flight jobs`,
       );
-    stopAt = Math.min(
-      stopAt,
-      Date.now() + drainMs + config.shutdownGraceSeconds * 1000,
-    );
+    stopAt = Math.min(stopAt, Date.now() + drainMs + graceMs);
   }
   return { start, stop, cycle, cleanup };
 }

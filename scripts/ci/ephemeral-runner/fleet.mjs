@@ -79,8 +79,9 @@ export async function runFleet(
   if (config.dockerHost !== undefined)
     throw new Error('Fleet requires local Docker');
   const quota = {};
+  const knownRejected = new Map();
   const newManager = () =>
-    makeManager(config, { fleetNodeId: worker.nodeId, quota });
+    makeManager(config, { fleetNodeId: worker.nodeId, quota, knownRejected });
   let manager = newManager();
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   if (signal.aborted) return;
@@ -88,30 +89,36 @@ export async function runFleet(
   let completion;
   let lease;
   let reconcileRetryAt = 0;
+  let reconciling = false;
   // A stopped manager can resolve even when its final slot cleanup failed.
   // Verify under the pool lock before advertising stopped or accepting grants.
   async function reconcile() {
+    reconciling = true;
     try {
-      await manager.start({ cleanupOnly: true });
-      state = 'stopped';
-      reconcileRetryAt = 0;
-    } catch (error) {
-      const retryAt = error.retryAt ?? error.cause?.retryAt;
-      if (retryAt) {
-        reconcileRetryAt = retryAt;
-        console.log(
-          `fleet: cleanup paused by GitHub quota until ${new Date(retryAt).toISOString()}; remaining in drain`,
-        );
-      } else {
+      try {
+        await manager.start({ cleanupOnly: true });
+        state = 'stopped';
         reconcileRetryAt = 0;
-        console.error(
-          'fleet: cleanup failed; remaining in drain',
-          error.message,
-        );
+      } catch (error) {
+        const retryAt = error.retryAt ?? error.cause?.retryAt;
+        if (retryAt) {
+          reconcileRetryAt = retryAt;
+          console.log(
+            `fleet: cleanup paused by GitHub quota until ${new Date(retryAt).toISOString()}; remaining in drain`,
+          );
+        } else if (!(signal.aborted && error.shutdownInterrupted)) {
+          reconcileRetryAt = 0;
+          console.error(
+            'fleet: cleanup failed; remaining in drain',
+            error.message,
+          );
+        }
+        manager = newManager();
       }
-      manager = newManager();
+    } finally {
+      reconciling = false;
+      completion = undefined;
     }
-    completion = undefined;
   }
   function drain() {
     clearTimeout(lease);
@@ -119,7 +126,11 @@ export async function runFleet(
     state = 'draining';
     manager.stop();
   }
-  signal.addEventListener('abort', drain, { once: true });
+  function abort() {
+    drain();
+    if (state === 'draining' && reconciling) manager.stop();
+  }
+  signal.addEventListener('abort', abort, { once: true });
   try {
     while (!signal.aborted) {
       if (state === 'draining' && !completion && Date.now() >= reconcileRetryAt)
@@ -204,8 +215,12 @@ export async function runFleet(
       });
     }
   } finally {
-    signal.removeEventListener('abort', drain);
-    drain();
+    signal.removeEventListener('abort', abort);
+    clearTimeout(lease);
+    if (state === 'running') {
+      state = 'draining';
+      manager.stop();
+    }
     await completion;
     // The reporting loop can no longer retry a failed reconciliation.
     if (state === 'draining') await manager.start({ cleanupOnly: true });
