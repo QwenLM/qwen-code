@@ -4399,6 +4399,18 @@ class QwenAgent implements Agent {
     return this.privateParentState === 'trusted';
   }
 
+  private shouldDeferRecoveredShellReports(
+    provisionalStandalone: boolean,
+  ): boolean {
+    return (
+      this.isTrustedManagedParent() &&
+      this.clientCapabilities?._meta?.[
+        RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY
+      ] === true &&
+      !provisionalStandalone
+    );
+  }
+
   private assertManagedSessionAdmission(engine?: SessionExecutionEngine): void {
     if (
       this.expectedPrivateParentCapability !== undefined &&
@@ -7223,9 +7235,7 @@ class QwenAgent implements Agent {
                 replayEnvelope,
                 maxReplayBytes,
                 shouldHideInheritedHistory(params),
-                this.clientCapabilities?._meta?.[
-                  RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY
-                ] === true && !provisionalStandalone,
+                this.shouldDeferRecoveredShellReports(provisionalStandalone),
               );
               replayEnvelope = recoveredShells.replayEnvelope;
               interruptedShellLiveNotices = recoveredShells.liveNotices;
@@ -7319,10 +7329,9 @@ class QwenAgent implements Agent {
                     ? { liveNotices: interruptedShellLiveNotices }
                     : undefined,
                   {
-                    deferReported:
-                      this.clientCapabilities?._meta?.[
-                        RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY
-                      ] === true && !provisionalStandalone,
+                    deferReported: this.shouldDeferRecoveredShellReports(
+                      provisionalStandalone,
+                    ),
                   },
                 );
               });
@@ -7631,10 +7640,9 @@ class QwenAgent implements Agent {
                   createdSession,
                   undefined,
                   {
-                    deferReported:
-                      this.clientCapabilities?._meta?.[
-                        RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY
-                      ] === true && !provisionalStandalone,
+                    deferReported: this.shouldDeferRecoveredShellReports(
+                      provisionalStandalone,
+                    ),
                   },
                 );
               });
@@ -11071,7 +11079,9 @@ class QwenAgent implements Agent {
         (method === PREPARE_SHUTDOWN_EXT_METHOD ||
           method === SERVE_CONTROL_EXT_METHODS.sessionUserMessageAccepted ||
           method === SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification ||
-          method === SERVE_CONTROL_EXT_METHODS.sessionExternalRecord) &&
+          method === SERVE_CONTROL_EXT_METHODS.sessionExternalRecord ||
+          method ===
+            SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered) &&
         this.privateParentState !== 'trusted'
       ) {
         throw RequestError.invalidParams(
