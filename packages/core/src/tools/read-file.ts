@@ -387,17 +387,41 @@ class ReadFileToolInvocation extends BaseToolInvocation<
       if (nestedRead) cache.markReadEvictedFromHistory(recordStats);
     }
 
+    const totalLines = result.originalLineCount;
+    const pageFields =
+      totalLines !== undefined && typeof result.llmContent === 'string'
+        ? codeModeFields(() => {
+            const [startLine, endLine] = result.linesShown ?? [1, totalLines];
+            return {
+              ...((result.linesShown !== undefined || !result.isTruncated) &&
+                startLine <= endLine &&
+                startLine <= totalLines && {
+                  startLine,
+                  endLine: Math.min(endLine, totalLines),
+                }),
+              totalLines,
+              totalLinesExact: result.originalLineCountExact !== false,
+              ...(result.nextLineOffset !== undefined && {
+                nextOffset: result.nextLineOffset,
+              }),
+              truncated: result.isTruncated === true,
+            };
+          })
+        : undefined;
+
     let llmContent: PartListUnion;
-    if (
-      result.isTruncated &&
-      result.linesShown &&
-      result.originalLineCount !== undefined
-    ) {
-      const [start, end] = result.linesShown!;
-      const total = result.originalLineCount!;
+    if (result.isTruncated && result.linesShown && totalLines !== undefined) {
+      const [start, end] = result.linesShown;
       const totalLabel =
-        result.originalLineCountExact === false ? `at least ${total}` : total;
-      llmContent = `Showing lines ${start}-${end} of ${totalLabel} total lines.\n\n---\n\n${result.llmContent}`;
+        result.originalLineCountExact === false
+          ? `at least ${totalLines}`
+          : totalLines;
+      // Only a clipped line has a zero-based offset pointing back to the last displayed line.
+      const hint =
+        !pageFields?.codeModeData && result.nextLineOffset === end - 1
+          ? ` Line ${end} is truncated. Continue with offset=${result.nextLineOffset} to reread it.`
+          : '';
+      llmContent = `Showing lines ${start}-${end} of ${totalLabel} total lines.${hint}\n\n---\n\n${result.llmContent}`;
     } else if (result.emptyTextRange) {
       llmContent = result.returnDisplay;
     } else {
@@ -500,29 +524,10 @@ class ReadFileToolInvocation extends BaseToolInvocation<
         };
       }
     }
-    const totalLines = result.originalLineCount;
     return {
       ...toolResult,
       ...(result.codeModeData && { codeModeData: result.codeModeData }),
-      ...(totalLines !== undefined &&
-        typeof result.llmContent === 'string' &&
-        codeModeFields(() => {
-          const [startLine, endLine] = result.linesShown ?? [1, totalLines];
-          return {
-            ...((result.linesShown !== undefined || !result.isTruncated) &&
-              startLine <= endLine &&
-              startLine <= totalLines && {
-                startLine,
-                endLine: Math.min(endLine, totalLines),
-              }),
-            totalLines,
-            totalLinesExact: result.originalLineCountExact !== false,
-            ...(result.nextLineOffset !== undefined && {
-              nextOffset: result.nextLineOffset,
-            }),
-            truncated: result.isTruncated === true,
-          };
-        })),
+      ...pageFields,
     };
   }
 
