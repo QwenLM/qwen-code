@@ -3954,6 +3954,10 @@ class ManagedAgentApiContractTest {
         assertThat(CONTRACT.validate(inspect, objectMapper.readTree(preview.replace("Jane.Doe+dev@Example.COM", "a b@c")))).isNotEmpty();
         assertThat(CONTRACT.validate(inspect, objectMapper.readTree(refs.replace("\"name\":\"main\"", "\"name\":\"‮main\"")))).isNotEmpty();
         assertThat(CONTRACT.validate(inspect, objectMapper.readTree(refs.replace("origin/topic", "origin/‮topic")))).isNotEmpty();
+        var blankBranch = objectMapper.createObjectNode();
+        var refsNode = objectMapper.readTree(refs);
+        ((com.fasterxml.jackson.databind.node.ObjectNode) refsNode.at("/data/branches/0")).put("name", " ");
+        assertThat(CONTRACT.validate(inspect, refsNode)).isNotEmpty();
     }
 
     @Test

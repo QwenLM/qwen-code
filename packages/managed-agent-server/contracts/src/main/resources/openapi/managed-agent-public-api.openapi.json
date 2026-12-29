@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.183.3",
+    "version": "1.183.4",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [{ "url": "/" }],
@@ -23267,7 +23267,7 @@
                       "properties": {
                         "name": {
                           "type": "string",
-                          "pattern": "^[^\\p{Cc}\\p{Cs}\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]+$"
+                          "pattern": "^(?!\\s+(?![\\s\\S]))[^\\p{Cc}\\p{Cs}\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]+$(?![\\s\\S])"
                         },
                         "oid": {
                           "type": "string",
@@ -23281,7 +23281,7 @@
                         },
                         "upstream": {
                           "type": "string",
-                          "pattern": "^[^\\p{Cc}\\p{Cs}\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]+$"
+                          "pattern": "^(?!\\s+(?![\\s\\S]))[^\\p{Cc}\\p{Cs}\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]+$(?![\\s\\S])"
                         },
                         "ahead": {
                           "type": "integer",
@@ -23310,7 +23310,7 @@
                         },
                         "url": {
                           "type": "string",
-                          "pattern": "^https://github\\.com/(?![^/]*--)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$"
+                          "pattern": "^https://github\\.com/(?![^/]*--)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$(?![\\s\\S])"
                         }
                       }
                     }
@@ -23606,7 +23606,7 @@
               },
               "name": {
                 "type": "string",
-                "pattern": "^(?!HEAD$)(?!.*\\.\\.)[A-Za-z0-9_](?!.*(?:/\\.|//|\\.lock(?:/|$)))(?!.*[/.]$)[A-Za-z0-9_./-]{0,199}$"
+                "pattern": "^(?!HEAD$)(?!.*\\.\\.)[A-Za-z0-9_](?!.*(?:/\\.|//|\\.lock(?:/|$)))(?!.*[/.]$)[A-Za-z0-9_./-]{0,199}$(?![\\s\\S])"
               },
               "sessionId": {
                 "type": "string",
@@ -23650,7 +23650,7 @@
               },
               "name": {
                 "type": "string",
-                "pattern": "^(?!HEAD$)(?!.*\\.\\.)[A-Za-z0-9_](?!.*(?:/\\.|//|\\.lock(?:/|$)))(?!.*[/.]$)[A-Za-z0-9_./-]{0,199}$"
+                "pattern": "^(?!HEAD$)(?!.*\\.\\.)[A-Za-z0-9_](?!.*(?:/\\.|//|\\.lock(?:/|$)))(?!.*[/.]$)[A-Za-z0-9_./-]{0,199}$(?![\\s\\S])"
               },
               "workspaceId": {
                 "type": "string",
@@ -23797,7 +23797,7 @@
               },
               "url": {
                 "type": "string",
-                "pattern": "^https://github\\.com/(?![^/]*--)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$"
+                "pattern": "^https://github\\.com/(?![^/]*--)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$(?![\\s\\S])"
               },
               "sessionId": {
                 "type": "string",
@@ -23846,7 +23846,7 @@
               },
               "url": {
                 "type": "string",
-                "pattern": "^https://github\\.com/(?![^/]*--)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$"
+                "pattern": "^https://github\\.com/(?![^/]*--)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$(?![\\s\\S])"
               },
               "workspaceId": {
                 "type": "string",
@@ -23916,11 +23916,11 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 128,
-                "pattern": "^(?!(?:\\.|\\.\\.|\\.[gG][iI][tT])$)(?![\"'.,:;<>\\s\\uFEFF\\p{Z}])(?![\\s\\S]*[\"'.,:;<>\\s\\uFEFF\\p{Z}]$)[^/\\\\\\p{Cc}\\p{Cs}\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]+$"
+                "pattern": "^(?!(?:\\.|\\.\\.|\\.[gG][iI][tT])$)(?![\"'.,:;<>\\s\\uFEFF\\p{Z}])(?![\\s\\S]*[\"'.,:;<>\\s\\uFEFF\\p{Z}](?![\\s\\S]))[^/\\\\\\p{Cc}\\p{Cs}\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]+$(?![\\s\\S])"
               },
               "url": {
                 "type": "string",
-                "pattern": "^https://github\\.com/(?![^/]*--)[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/(?!(?:\\.|\\.\\.|\\.[gG][iI][tT])(?:\\.git)?$)[A-Za-z0-9._-]{1,100}(?:\\.git)?$"
+                "pattern": "^https://github\\.com/(?![^/]*--)[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/(?!(?:\\.|\\.\\.|\\.[gG][iI][tT])(?:\\.git)?$)[A-Za-z0-9._-]{1,100}(?:\\.git)?$(?![\\s\\S])"
               }
             }
           },

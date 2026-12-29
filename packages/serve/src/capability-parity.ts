@@ -951,8 +951,8 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'MODEL_CATALOG_GET',
   'MODEL_CATALOG_PUT',
   'MODEL_CATALOG_DELETE',
-  // Admission-only partial clone route; the daemon's git_workspace_clone tag
-  // stays absent until an executor serves real clone operations.
+  // Admission-only partial clone route; the matrix's git_workspace_clone row
+  // stays absent until a Managed executor serves real clone operations.
   'WORKSPACE_GIT_CLONE',
 ]);
 

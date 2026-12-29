@@ -19,9 +19,9 @@ final class WorkspaceGitHttp {
     private static final String EDGE = "\"'.,:;<>\\";
     private static final String GITHUB = "https://github\\.com/(?![^/]*--)[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/";
     private static final String URL = GITHUB + "[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}";
-    private static final String BRANCH = "^(?!HEAD$)(?!.*\\.\\.)[A-Za-z0-9_](?!.*(?:/\\.|//|\\.lock(?:/|$)))(?!.*[/.]$)[A-Za-z0-9_./-]{0,199}$";
-    private static final String CLONE_URL = "^" + GITHUB + "(?!(?:\\.|\\.\\.|\\.[gG][iI][tT])(?:\\.git)?$)[A-Za-z0-9._-]{1,100}(?:\\.git)?$";
-    private static final String CLONE_NAME = "^(?!(?:\\.|\\.\\.|\\.[gG][iI][tT])$)(?![\"'.,:;<>\\s\\uFEFF\\p{Z}])(?![\\s\\S]*[\"'.,:;<>\\s\\uFEFF\\p{Z}]$)[^/\\\\\\p{Cc}\\p{Cs}\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]+$";
+    private static final String BRANCH = "^(?!HEAD$)(?!.*\\.\\.)[A-Za-z0-9_](?!.*(?:/\\.|//|\\.lock(?:/|$)))(?!.*[/.]$)[A-Za-z0-9_./-]{0,199}$(?![\\s\\S])";
+    private static final String CLONE_URL = "^" + GITHUB + "(?!(?:\\.|\\.\\.|\\.[gG][iI][tT])(?:\\.git)?$)[A-Za-z0-9._-]{1,100}(?:\\.git)?$(?![\\s\\S])";
+    private static final String CLONE_NAME = "^(?!(?:\\.|\\.\\.|\\.[gG][iI][tT])$)(?![\"'.,:;<>\\s\\uFEFF\\p{Z}])(?![\\s\\S]*[\"'.,:;<>\\s\\uFEFF\\p{Z}](?![\\s\\S]))[^/\\\\\\p{Cc}\\p{Cs}\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]+$(?![\\s\\S])";
     private static final Pattern UNSAFE = Pattern.compile("[\\p{Cc}\\p{Cs}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]");
 
     private WorkspaceGitHttp() {
