@@ -29,6 +29,7 @@ import com.alibaba.qwen.code.runtimebroker.service.DeploymentEvidence.Scope;
 import com.alibaba.qwen.code.runtimebroker.service.DeploymentEvidence.Snapshot;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
@@ -928,6 +929,7 @@ class DeploymentEvidenceTest {
     }
 
     @Test
+    @Timeout(15)
     void controlFenceStartsOutsideEvidenceLock() throws Exception {
         when(transport.acquire(any(), any())).thenReturn(completedFuture(null));
         when(transport.release(any(), any())).thenReturn(completedFuture(true));
@@ -952,6 +954,7 @@ class DeploymentEvidenceTest {
             }
         };
         when(clock.instant()).thenReturn(START);
+        var workers = Executors.newFixedThreadPool(2);
         try (var broker = new RuntimeBrokerService(id -> completedFuture(managedScope), provider, transport,
                 repository, new JdbcRuntimeSessionRepository(source), new JdbcToolExecutionRepository(source), "broker",
                 Duration.ofMinutes(1), Duration.ofMinutes(1), clock, () -> UUID.randomUUID().toString())) {
@@ -961,10 +964,10 @@ class DeploymentEvidenceTest {
             broker.acquire("harness", "session", "bootstrap").toCompletableFuture().join();
             var ordinary = Map.<String, Object>of("kind", "hook-execute", "operationId", "hook",
                     "sessionKey", Map.of("tenantId", "tenant", "workspaceId", "workspace", "sessionId", "harness"));
-            var control = CompletableFuture.supplyAsync(() -> broker.control("harness", "session", ordinary))
+            var control = CompletableFuture.supplyAsync(() -> broker.control("harness", "session", ordinary), workers)
                     .thenCompose(stage -> stage);
             assertTrue(entered.await(5, TimeUnit.SECONDS));
-            var replaced = CompletableFuture.runAsync(() -> evidence.replace(2, null));
+            var replaced = CompletableFuture.runAsync(() -> evidence.replace(2, null), workers);
             try {
                 replaced.get(2, TimeUnit.SECONDS);
                 proceed.countDown();
@@ -973,6 +976,8 @@ class DeploymentEvidenceTest {
             } finally {
                 proceed.countDown();
             }
+        } finally {
+            workers.shutdownNow();
         }
     }
 
