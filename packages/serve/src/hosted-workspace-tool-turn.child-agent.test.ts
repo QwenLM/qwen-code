@@ -40,6 +40,7 @@ import {
   HOSTED_TEAM_AGENT_SNAPSHOT_TOOL,
 } from './hosted-workspace-tool-turn.js';
 import { HostedChildAgentSession } from './hosted-child-agent-session.js';
+import { HostedSkillCatalog } from './hosted-skill-catalog.js';
 import { HostedApprovalWaiters } from './hosted-tool-approval.js';
 import {
   enableManagedExecutionDiagnostics,
@@ -167,6 +168,7 @@ function createTurn(
     | 'extensionConfig'
     | 'mcp'
     | 'hooks'
+    | 'skills'
     | 'clientFiles'
     | 'processChildMember'
   > = {},
@@ -2079,6 +2081,124 @@ it.each([
     }
   },
 );
+
+it('admits and launches an external package child when the parent session has command Hooks', async () => {
+  broker.capabilityDigest = MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+  const hooks = await restoredHooks({
+    eventName: HookEventName.PostToolUse,
+    config: { type: 'command' },
+  });
+  const pin = {
+    extensionId: 'review',
+    packageRevision: 1,
+    packageDigest: 'a'.repeat(64),
+  };
+  const descriptor = {
+    configRevision: 1,
+    bundleRef: await session.resources.publish(
+      'managed-extension-config-bundle',
+      Buffer.from('{}'),
+    ),
+    pin,
+    contributionsRef: await session.resources.publish(
+      'managed-extension-contributions',
+      Buffer.from('{}'),
+    ),
+    agentName: 'review:auditor',
+    toolNames: [],
+  };
+  const turn = createTurn(
+    0,
+    undefined,
+    'prompt',
+    false,
+    false,
+    true,
+    hooks,
+    'hosted-workspace-shell/1',
+    false,
+    true,
+    () => true,
+    {
+      extensionAgents: [
+        {
+          name: descriptor.agentName,
+          tools: ['read_file', 'skill'],
+          descriptor,
+        },
+      ],
+      extensionConfig: {
+        revision: 1,
+        packages: [{ pin, assetRoot: 'extension://review/' }],
+      },
+      skills: new HostedSkillCatalog([
+        {
+          name: 'guide',
+          description: 'Package guide',
+          body: 'Follow the package conventions.',
+          asset_directory: 'extension://review/skills/guide/',
+        },
+      ]),
+    },
+    true,
+  );
+  turn.setChildModelRoute('model', {
+    authType: 'openai',
+    endpointDigest: 'a'.repeat(64),
+    providerPin: 'b'.repeat(64),
+  });
+  try {
+    await hooks.acquire();
+    expect(hooks.mountHeld).toBe(true);
+    expect(hooks.hasMountableToolResultHooks).toBe(true);
+    const declarations = await turn.declarations(new AbortController().signal);
+    const agentTool = declarations.find((tool) => tool.name === 'agent');
+    expect(agentTool).toBeDefined();
+    expect(
+      (
+        agentTool?.parametersJsonSchema as {
+          properties?: { subagent_type?: { enum?: string[] } };
+        }
+      )?.properties?.subagent_type?.enum,
+    ).toEqual([descriptor.agentName]);
+
+    const completed = executeAgent(
+      turn,
+      call({
+        description: 'extension audit',
+        prompt: 'review the package',
+        subagent_type: descriptor.agentName,
+        run_in_background: false,
+      }),
+    );
+    await vi.waitFor(
+      () => expect(children.record('prompt:call-1')).toBeDefined(),
+      { timeout: 10_000 },
+    );
+    const launch = await children.publicLaunchSnapshot('prompt:call-1');
+    expect(launch?.version).toBe(2);
+    if (launch?.version === 2 && launch.extensionAgent) {
+      expect(launch.extensionAgent.toolNames).toEqual(
+        expect.arrayContaining(['read_file', 'skill']),
+      );
+      expect(launch.extensionAgent.toolNames).not.toContain('agent');
+    }
+    await children.dispatchStarted('prompt:call-1', {
+      dispatchId: 'child-dispatch',
+      runtime: { runtimeBindingId: 'child-binding', generation: '1' },
+    });
+    await children.attach('prompt:call-1', randomUUID());
+    await children.settleCompleted('prompt:call-1', {
+      result: Buffer.from('external child result'),
+      receipt: Buffer.from('{"outcome":"settled"}'),
+    });
+    await children.accept('prompt:call-1');
+    expect(JSON.stringify(await completed)).toContain('external child result');
+  } finally {
+    await turn.finish();
+    await hooks.close();
+  }
+});
 
 it('keeps generation-scoped client-files names out of the durable extension launch pin', async () => {
   // The launch pin is compared with isDeepStrictEqual on every re-drive; a

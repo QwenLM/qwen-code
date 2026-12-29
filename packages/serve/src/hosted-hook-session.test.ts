@@ -5029,3 +5029,43 @@ it.each([
   await closing.close({ terminal: false });
   expect(releaseMount).toHaveBeenCalledTimes(ownsBroker ? 1 : 0);
 });
+
+it('refuses process Hooks and admits prompt Hooks when requirePromptHooks is set for an external package child', async () => {
+  const childHooks = new HostedHookSession(
+    options,
+    session,
+    pin,
+    undefined,
+    () => false,
+    undefined,
+    true,
+  );
+  await expect(childHooks.ensureReady(signal())).rejects.toThrow(
+    'External package children cannot execute process Hooks.',
+  );
+
+  catalog = {
+    ...pin,
+    hooks: [
+      {
+        hookId: 'prompt-only',
+        eventName: HookEventName.PreToolUse,
+        sequential: false,
+        async: false,
+        failClosed: true,
+        onceKey: null,
+        config: { type: HookType.Prompt, prompt: 'Check the call.' },
+      },
+    ],
+  };
+  const promptChildHooks = new HostedHookSession(
+    options,
+    session,
+    pin,
+    undefined,
+    () => false,
+    undefined,
+    true,
+  );
+  await expect(promptChildHooks.ensureReady(signal())).resolves.toBeUndefined();
+});
