@@ -65,3 +65,12 @@ it('finds complete sample arrays through escaped quotes and brackets', () => {
     '"values":[2]',
   ]);
 });
+
+it('finds nested sample arrays and ignores unclosed openers', () => {
+  expect(
+    tablePreviewSamples('"values":[["a",1],["b[c]",2]] and "values":[1]'),
+  ).toEqual(['"values":[["a",1],["b[c]",2]]', '"values":[1]']);
+  expect(tablePreviewSamples('"values":[["a",1] "values":[2]')).toEqual([
+    '"values":[2]',
+  ]);
+});

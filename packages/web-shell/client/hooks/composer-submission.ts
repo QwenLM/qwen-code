@@ -628,7 +628,6 @@ function stripPreviewSpans(
     if (gap && /\n[ \t]*\r?\n$/.test(text.slice(0, tail.start))) {
       const samples = tablePreviewSamples(text.slice(tail.start, tail.end));
       if (
-        samples.length &&
         !samples.some((sample) =>
           knownPreviews.some((preview) => preview.includes(sample)),
         )

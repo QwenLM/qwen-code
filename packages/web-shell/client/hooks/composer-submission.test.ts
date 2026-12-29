@@ -614,13 +614,24 @@ it('removes a standalone values tail but keeps inline examples', () => {
 it('keeps an isolated example between paragraphs unless it matches a sample', () => {
   const text =
     'Explain why this row prints this way:\n\n"values":["Bob",27]}]}\n\nand why the closing braces?';
+  const nested =
+    'Explain why this row prints this way:\n\n"values":[["Bob",27],["Ann",30]]}]}\n\nand why the closing braces?';
   for (const known of [[], [previewTag().serialized!]]) {
     expect(withoutRestoredSnapshots(text, [], known)).toBe(text);
+    expect(withoutRestoredSnapshots(nested, [], known)).toBe(nested);
   }
   const sample = 'before\n\n"values":["sample"]}]}\n\nafter';
   expect(
     withoutRestoredSnapshots(sample, [], [previewTag().serialized!]),
   ).not.toContain('sample');
+  const nestedSample = 'before\n\n"values":[["sample",27]]}]}\n\nafter';
+  expect(
+    withoutRestoredSnapshots(
+      nestedSample,
+      [],
+      ['{"rows":[{"values":[["sample",27]]}]}'],
+    ),
+  ).toBe('before\n\nafter');
 });
 
 it('skips structural parsing for unrelated rows after restoring a preview', () => {
