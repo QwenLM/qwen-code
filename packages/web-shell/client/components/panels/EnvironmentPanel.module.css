@@ -322,6 +322,13 @@ button.row:disabled {
   color: var(--success-color);
 }
 
+.taskStatus[data-status='unknown'],
+.taskStatus[data-status='interrupted'],
+.taskStatus[data-status='running'][data-tracking-status='lost-contact'],
+.taskStatus[data-status='waiting'][data-tracking-status='lost-contact'] {
+  color: var(--warning-color);
+}
+
 .taskStatus[data-status='failed'] {
   color: var(--error-color);
 }
@@ -554,4 +561,20 @@ button.row:disabled {
 
 .sourceTitle:hover {
   background: transparent;
+}
+
+.fleetFilterChip {
+  min-height: 20px;
+}
+
+.fleetFilterReset {
+  display: inline-flex;
+  align-items: center;
+}
+
+@media (pointer: coarse) {
+  .fleetFilterChip,
+  .fleetFilterReset {
+    min-height: 44px;
+  }
 }

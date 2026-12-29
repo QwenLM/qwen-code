@@ -356,7 +356,7 @@ final class RuntimeExecutionCancellation {
             result = durable;
         }
         try {
-            executionState.settleExecution(requested, result);
+            RuntimeBrokerSupport.settleDispatch(executionState, requested, result);
         } catch (IllegalArgumentException exception) {
             throw unavailable("runtime_execution_cancel_failed",
                     "Runtime cancellation returned an invalid result",

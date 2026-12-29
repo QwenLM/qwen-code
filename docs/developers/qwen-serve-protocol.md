@@ -1088,6 +1088,45 @@ The list and Inbox Agent analysis may also return `eventNumber`, a positive safe
 
 Only active trusted public workspaces are visible. This sampled snapshot can miss short turns and retain last-known signals for unloaded sessions or unavailable sources. PR observations follow existing refreshes. At capacity a new identity is omitted until a slot opens or the oldest event reaches 24 hours. Storage is best effort; absence is not proof of resolution. Revalidate before acting.
 
+### `GET /daemon/logs`
+
+Process-global read-only tail of the active daemon log file, independent of the
+selected workspace. Restricted to the primary listener and its daemon runtime
+token (or the explicitly trusted loopback deployment without a token). When a
+runtime token is configured, a request with a missing or wrong bearer
+credential is rejected earlier by the global auth middleware with `401`; other
+listeners, or requests that reach the route without the primary runtime
+credential, return `403 logs_connection_unsupported`. Responses set
+`Cache-Control: no-store`.
+
+Query parameters: `tailLines` (integer 1–500, default 200), `level`
+(`INFO`/`WARN`/`ERROR`, case-insensitive), and `search` (literal,
+case-insensitive substring up to 200 characters without control characters).
+Invalid values return `400` with `invalid_tail_lines`, `invalid_log_level`, or
+`invalid_log_search`.
+
+The server reads at most the trailing `512 KiB` of the file. When the file is
+larger, the window fails closed: the partial leading line is discarded and
+parsing starts only at the first complete timestamped record header, so a window
+cut inside a multi-line record (for example a PEM private-key block) never
+serves partial body lines; a single overlong line with no newline yields no
+entries.
+
+Credential redaction runs before search filtering (Bearer/Basic/Token/Digest
+and unknown-scheme Authorization values, generic URI userinfo, sensitive
+key/value pairs, standalone token prefixes, PEM private-key blocks, and
+Cookie/Set-Cookie headers), so callers cannot probe secret values through
+`search`.
+
+`200` responses return `{ available, mode, health, logPath?, truncated,
+totalMatched, returnedCount, fileSizeBytes, generatedAt, entries }` where each
+entry is `{ timestamp, level, message, raw }`. Continuation lines are appended to
+the preceding record's `message` and `raw`; `level` is `UNKNOWN` only for
+leading lines that precede the first timestamped record. Unavailable states return `200` with `available: false` and
+`reason: 'stderr_only' | 'log_unavailable'`. An unsafe log path (symlink,
+directory, or non-regular target) returns `403 log_path_rejected` without
+reading target bytes. The TypeScript SDK exposes `DaemonClient.getDaemonLogs`.
+
 ### `GET /daemon/inbox/events/:eventNumber`
 
 Use `GET /daemon/inbox/events/123` or `DaemonClient.getInboxEvent(123)` to look up E123. The response is `200 { event: InboxEvent }` with the requested number and `Cache-Control: no-store`. This read-only route uses the list's primary credential and current workspace visibility rules. The daemon shares one sequence across workspaces and retains the last 1000 events removed from the active list. Numbers survive restarts with the same runtime directory, primary working directory, port and intact snapshot.
@@ -4116,12 +4155,13 @@ Request body (all fields optional):
 
 On success the route returns `200` with the replacement session's create-shape response — the new `sessionId`, `workspaceCwd`, `currentCwd` equal to the verified canonical worktree path, `worktree` metadata, and `worktreeState: "persisted-v1"`. Callers discard their handle on the old id and use the replacement id from then on; the old id's later restore returns `worktree_session_superseded` with `replacementSessionId`, which clients may also use to self-heal stale bookkeeping — but only once a load of that id has succeeded. The classification is decided from the sidecar link alone, and that link is written before the marker flips, so an interrupted pre-commit transfer hands back a replacement that is not the marker owner, whose own restore returns `worktree_reset_interrupted`, and that the retried reset then reaps.
 
-This route never reads `X-Qwen-Client-Id`, so the replacement spawns unattached — but the success response is not registration-free. A fresh transfer mints an owner-style `clientId` for that spawn, registers it on the replacement, and reports it in the body; an idempotent resume of a committed transfer reports none. The minted id is not an attachment (the replacement's attach count is unchanged, so `killSession` with `requireZeroAttaches` still sees it as unattached), but a live client registration is exactly what holds the daemon's idle cleanup off: detach an id you do not keep using, or the replacement stays live indefinitely — and a replacement that is still live with no marker is the shape a later reset refuses to dismantle. Treat the response as the replacement's identity, and attach it through the normal `POST /session/:id/load` or `/resume` surface when a registered client is required.
+The route accepts an optional `X-Qwen-Client-Id` client-id hint; the header value itself is never registered. A fresh transfer always mints an owner-style `clientId` (`client_<uuid>`) for the replacement spawn, registers that minted id on the replacement, and reports it in the `200` body; an idempotent resume of a committed transfer reports none. A `qwen-channel-worker:<pid>` hint marks the minted registration as a channel-worker role id, and the replacement must also carry `sourceType: "channel"` in the request body (source metadata is not inherited from the superseded session) to be treated as a channel session — without it it does not qualify for worker-only capacity eviction and a pump-bearing replacement is not idle-reapable; the in-repo channel worker sends both. The minted id is not an attachment (the replacement's attach count is unchanged, so `killSession` with `requireZeroAttaches` still sees it as unattached), but a non-empty client registration holds immediate idle cleanup off: detach the response's minted `clientId` if you do not keep using it (detaching the hint is a no-op). A channel replacement can still be reaped at the idle TTL even with its pump attached; a replacement that stays live with no marker is the shape a later reset refuses to dismantle. Treat the response as the replacement's identity — use its `clientId` for detach or reuse, not the hint — and attach it through the normal `POST /session/:id/load` or `/resume` surface when an attached client is required.
 
 The transfer is serialized per checkout against worktree restores and other resets, refuses to run while either session is busy (prompt in flight or a pending interaction), and arms an admission barrier on the superseded session: while it is armed, nine writers are refused with `worktree_reset_active` at admission — `POST /session/:id/prompt`, `/rewind`, `/cd`, `/branch`, `/fork`, `/shell`, `/goal`, `/tasks/:taskId/workflow-action`, and `/messages/delete`. The other eight are fenced because each moves the session cwd or starts work in it without passing prompt admission: a shell command runs in the session's effective cwd, which for a relocated worktree session is the checkout itself; a fork agent runs its tools in that cwd; a rewind restores files relative to it; a cd moves it, including into a subdir of the checkout; a branch mutates the superseded session's persisted history and spawns a derivative session while ownership is in flux; a goal `resume` promotes a queued turn and queues a continuation; message deletion rewrites persisted history; and a workflow action runs a saved workflow or a caller-supplied script, or restarts a live run, through the session's own tool registry. `POST /session/:id/continue` is not a tenth gate: it drives an accepted continuation through the fenced prompt admission and is refused there. That list is the whole fence, and the fence is not everything that reaches the child — the release and stop paths stay usable mid-transfer by design (cancelling a task, clearing a goal, detaching a client, killing the session), and the daemon-internal background-notification enqueue — a sub-session's completion acknowledgement to its parent, which no HTTP route calls — is unfenced as well, because it enqueues a notification rather than starting a turn. The transfer's last step severs the superseded session's client registrations, clears its in-memory worktree association, and reports whether the superseded session is actually gone. A survivor — a child that still holds background work, so the idle close the last detach triggers is refused and deferred — is surfaced rather than papered over: the daemon logs it, the barrier stays armed on that entry as the only fence left, and the `200` body carries `supersededSessionLive: true` so the caller knows the superseded id is still live and re-attachable inside the checkout whose ownership just moved. Crash safety is per window, and the write order defines the windows: the old sidecar's `supersededBy` link is written first, then the replacement's sidecar carrying `supersedes`, and the marker flips last. A crash before the flip therefore leaves the old session authoritative in one of three shapes a retry tells apart — no links at all (the replacement is an ordinary orphan and a retry simply starts a fresh transfer), the backward link alone with the replacement's sidecar missing (a retry fails closed with `worktree_reset_invalid_state` and leaves the interrupted state untouched for operator repair), or both links present (a retry rolls the partial transfer back and completes a fresh one — unless the interrupted replacement cannot be removed because a client is still attached to it, in which case the rollback fails closed with `worktree_reset_invalid_state` and keeps both links, so a later retry converges once that client is gone). A crash after the flip leaves the replacement authoritative and a retry resumes as a no-op. The old session is never deleted and the worktree checkout is never removed by reset.
 
 **Errors:**
 
+- `400` — `invalid_client_id` when `X-Qwen-Client-Id` is malformed.
 - `404` — `session_not_found` when the session record does not exist.
 - `409` — `worktree_reset_unsupported` when the session has no valid Part 4A sidecar (not a worktree session).
 - `409` — `worktree_reset_active` when a session involved in the transfer is busy; retry once it settles. Admission of any writer the barrier covers — a prompt, rewind, cwd change, branch, fork, shell command, goal control, or workflow-task action — on a session mid-transfer fails with the same code.

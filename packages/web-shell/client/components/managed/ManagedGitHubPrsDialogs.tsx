@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { RefObject } from 'react';
 import { BindSessionPrDialog } from '../dialogs/BindSessionPrDialogContent';
 import { ManagedGitHubPrsDialog } from './ManagedGitHubPrsDialog';
 import { ManagedPrPreview } from './ManagedPrPreview';
@@ -14,7 +15,9 @@ export function ManagedGitHubPrsDialogs({
   controller,
   sessions,
   onOpenSession,
+  restoreFocusRef,
 }: {
+  restoreFocusRef?: RefObject<HTMLElement | null>;
   controller: ManagedGitHubPrsController;
   sessions: readonly ManagedAgentSessionSummary[];
   onOpenSession?: (sessionId: string, workspaceId?: string) => void;
@@ -72,7 +75,9 @@ export function ManagedGitHubPrsDialogs({
           clientId={clientId}
           sessions={sessions}
           onOpenSession={onOpenSession}
-          modalRestoreFocusRef={githubPrsWorkspace.previewTrigger}
+          modalRestoreFocusRef={
+            githubPrsWorkspace.previewTrigger ?? restoreFocusRef
+          }
           onClose={closeWorkspace}
         />
       )}

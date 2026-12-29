@@ -82,6 +82,8 @@ public interface ManagedAgentSettings {
     public List<String> getDefinitionModels();
     public List<? extends ModelOption> getModelCatalog();
     public default List<String> getModelConfigBaseUrls() { return List.of(); }
+    /** The environment variable names a host may set for Shell children; empty turns the feature off. */
+    public default List<String> getShellEnvironmentKeys() { return List.of(); }
     public default boolean isMemoryEnabled() { return false; }
     public default boolean isSideQueriesEnabled() { return false; }
     public interface ModelOption {

@@ -270,8 +270,8 @@ final class RuntimeObservationCoordinator {
             }
             return safeStage(() -> {
                 bindingRegistry.requireUsableLease(context);
-                return transport.installPublisher(
-                        context.lease(), context.session(), descriptor, writerGeneration);
+                return bindingRegistry.handoffDeployment(() -> transport.installPublisher(
+                        context.lease(), context.session(), descriptor, writerGeneration));
             }).thenApply(workerResponse -> {
                 kick();
                 Map<String, Object> response = new LinkedHashMap<>();
