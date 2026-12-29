@@ -269,7 +269,8 @@ describe('TUI product evidence', () => {
     ['packages/cli/src/llm.tsx', lanes],
     ['packages/cli/src/utils/tui-runtime.ts', lanes],
     ['packages/cli/src/utils/npm-runtime.ts', lanes],
-    ['packages/cli/src/ui/opentui/opentui-assets.ts', lanes],
+    ['packages/cli/src/utils/opentui-assets.ts', lanes],
+    ['packages/cli/src/ui/opentui/opentui-assets-init.ts', lanes],
     ['scripts/tests/unrelated.test.js', ['component']],
     [
       'packages/core/src/tools/write-file.ts',
