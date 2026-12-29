@@ -4,23 +4,75 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
 import { configDefaults, defineConfig } from 'vitest/config';
+
+const CORE_DIR = path.resolve(__dirname, '../../packages/core');
+const CORE_SRC = path.join(CORE_DIR, 'src');
+const SERVE_SRC = path.resolve(__dirname, '../../packages/serve/src');
+
+// Mirror packages/core/package.json exports to TypeScript source so scripts
+// tests (notably the Java-only CI lane, which builds neither core nor serve)
+// resolve @qwen-code/qwen-code-core imports without packages/core/dist.
+function coreSourceAliases(): Array<{
+  find: RegExp;
+  replacement: string;
+}> {
+  const pkg = JSON.parse(
+    fs.readFileSync(path.join(CORE_DIR, 'package.json'), 'utf8'),
+  ) as { exports?: Record<string, string | { import?: string }> };
+  const named: Array<{ find: RegExp; replacement: string }> = [];
+  for (const [subpath, target] of Object.entries(pkg.exports ?? {})) {
+    if (
+      subpath === '.' ||
+      subpath.includes('*') ||
+      subpath === './package.json'
+    ) {
+      continue;
+    }
+    const importTarget = typeof target === 'string' ? target : target?.import;
+    if (
+      typeof importTarget === 'string' &&
+      importTarget.startsWith('./dist/') &&
+      importTarget.endsWith('.js')
+    ) {
+      const escaped = subpath
+        .slice('./'.length)
+        .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      named.push({
+        find: new RegExp(`^@qwen-code/qwen-code-core/${escaped}$`),
+        replacement: path.resolve(
+          CORE_DIR,
+          importTarget.slice('./dist/'.length).replace(/\.js$/, '.ts'),
+        ),
+      });
+    }
+  }
+  return [
+    ...named,
+    {
+      find: /^@qwen-code\/qwen-code-core\/(?!package\.json$|dist\/|src\/)(.*)$/,
+      replacement: `${CORE_SRC}/$1`,
+    },
+    {
+      find: /^@qwen-code\/qwen-code-core$/,
+      replacement: path.join(CORE_DIR, 'index.ts'),
+    },
+  ];
+}
 
 export default defineConfig({
   resolve: {
     alias: [
-      // The Java-only CI lane loads serve and its core dependencies without
-      // building either package.
+      // As in packages/cli/vitest.config.ts and packages/serve/vitest.config.ts:
+      // core and serve are read from source. The CI lane for a Java-only change
+      // runs a suite that loads serve modules (which import core subpaths) and
+      // builds neither package.
+      ...coreSourceAliases(),
       {
         find: /^@qwen-code\/serve\/(.*)$/,
-        replacement: `${path.resolve(__dirname, '../../packages/serve/src')}/$1`,
-      },
-      // Resolve core's .js subpaths from source. Leave named exports and
-      // explicit src/ and dist/ imports to the package's own export map.
-      {
-        find: /^@qwen-code\/qwen-code-core\/(?!src\/|dist\/)(.+\.js)$/,
-        replacement: `${path.resolve(__dirname, '../../packages/core/src')}/$1`,
+        replacement: `${SERVE_SRC}/$1`,
       },
     ],
   },
