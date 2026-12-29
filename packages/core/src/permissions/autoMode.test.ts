@@ -587,6 +587,9 @@ describe('evaluateAutoMode', () => {
       '../.ssh/*',
       '{,}../*.txt',
       '[.][.]/web/secret.txt',
+      // A brace hides the escaping alternative from a lexical containment
+      // check of the raw absolute pattern.
+      '/other/output/{..,secret}/*.txt',
     ]) {
       expect(await evaluate(externalRoot, { toolParams: { pattern } })).toEqual(
         { via: 'fallback', reason: 'external_read' },

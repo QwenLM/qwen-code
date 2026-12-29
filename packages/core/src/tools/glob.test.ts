@@ -1129,6 +1129,24 @@ describe('GlobTool', () => {
         .getDefaultPermission();
       expect(permission).toBe('allow');
     });
+
+    it('should return ask for an absolute pattern hiding .. in braces', async () => {
+      const root = tempRootDir.split(path.sep).join('/');
+      const permission = await globTool
+        .build({ pattern: `${root}/{..,src}/outside/*.ts` })
+        .getDefaultPermission();
+      expect(permission).toBe('ask');
+    });
+
+    it.each(['.', './src/*.ts'])(
+      'should return allow for a contained dot pattern: %s',
+      async (pattern) => {
+        const permission = await globTool
+          .build({ pattern })
+          .getDefaultPermission();
+        expect(permission).toBe('allow');
+      },
+    );
   });
 });
 

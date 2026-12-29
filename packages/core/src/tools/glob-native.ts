@@ -85,6 +85,27 @@ function segmentMatchesDotOrDotDot(segment: ParseReturnFiltered): boolean {
   return segment.test('.') || segment.test('..');
 }
 
+// Containment only needs the parent reading: a `.` segment stays put.
+function segmentCanMatchParent(segment: ParseReturnFiltered): boolean {
+  if (typeof segment === 'string') {
+    return segment === '..';
+  }
+  if (segment === GLOBSTAR) {
+    return false;
+  }
+  return segment.test('..');
+}
+
+const NATIVE_MINIMATCH_OPTIONS: MinimatchOptions = {
+  braceExpandMax: 10_000,
+  dot: true,
+  nocase: true,
+  nocomment: true,
+  nonegate: true,
+  optimizationLevel: 2,
+  platform: process.platform as MinimatchOptions['platform'],
+};
+
 export function prepareNativeGlobPattern(
   effectivePattern: string,
   platform: NodeJS.Platform = process.platform,
@@ -96,12 +117,7 @@ export function prepareNativeGlobPattern(
   }
 
   const options: MinimatchOptions = {
-    braceExpandMax: 10_000,
-    dot: true,
-    nocase: true,
-    nocomment: true,
-    nonegate: true,
-    optimizationLevel: 2,
+    ...NATIVE_MINIMATCH_OPTIONS,
     platform: platform as MinimatchOptions['platform'],
   };
 
@@ -159,16 +175,29 @@ export function prepareNativeGlobPattern(
 }
 
 /**
- * True when a pattern can match outside `root`. The native parse is the
- * authority, so every `.`/`..` spelling Minimatch itself refuses — in any
- * brace alternative — counts as escaping. An absolute pattern the parse
- * refuses is still contained when it names a path under `root`.
+ * True when a pattern can match outside `root`.
+ *
+ * The parsed rows are the authority, not the raw spelling: braces are
+ * expanded, `[.][.]` collapses to `..`, and a `..` after a `**` keeps the
+ * reading where the `**` matched nothing. A literal `.` segment stays put, so
+ * only `..` decides. An absolute pattern is still contained while it names a
+ * path under `root`, which `isPathWithinRoot` judges after normalization, so a
+ * `..` hidden inside braces (`/repo/{..,src}/x`) is not an ordinary segment.
  */
 export function globPatternLeavesRoot(pattern: string, root: string): boolean {
-  if (prepareNativeGlobPattern(pattern) !== null) {
-    return false;
+  let matcher: Minimatch;
+  try {
+    matcher = new Minimatch(pattern, NATIVE_MINIMATCH_OPTIONS);
+  } catch {
+    return true;
   }
-  return !(path.isAbsolute(pattern) && isPathWithinRoot(pattern, root));
+  if (matcher.set.some((row) => row.some(segmentCanMatchParent))) {
+    return true;
+  }
+  return matcher.globSet.some(
+    (expanded) =>
+      path.isAbsolute(expanded) && !isPathWithinRoot(expanded, root),
+  );
 }
 
 function hasSymlinkAncestorBetween(

@@ -12,6 +12,7 @@ import { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import type { FileFilteringOptions } from '../utils/file-filtering-options.js';
 import * as ripgrepUtils from '../utils/ripgrepUtils.js';
 import {
+  globPatternLeavesRoot,
   prepareNativeGlobPattern,
   searchGlobDirectoryNative,
 } from './glob-native.js';
@@ -114,6 +115,37 @@ describe('prepareNativeGlobPattern', () => {
     ).toBeNull();
     expect(prepareNativeGlobPattern('\\Windows\\*.ini', 'win32')).toBeNull();
     expect(prepareNativeGlobPattern('\\', 'win32')).toBeNull();
+  });
+});
+
+describe('globPatternLeavesRoot', () => {
+  const root = '/repo';
+
+  it.each([
+    '../.ssh/*',
+    '{**/*.ts,../web/*}',
+    '[.][.]/web/secret.txt',
+    // A `**` can match nothing, so `**/..` reaches the parent of `root`.
+    '**/../a/b/target',
+    '/etc/host*',
+    '{/etc,/tmp}/*',
+    // A brace hides the escaping alternative from a lexical check of the raw
+    // pattern, which reads `{..,src}` as one ordinary segment.
+    `${root}/{..,src}/outside/*.ts`,
+  ])('reports an escaping pattern: %s', (pattern) => {
+    expect(globPatternLeavesRoot(pattern, root)).toBe(true);
+  });
+
+  it.each([
+    'src/**/*.ts',
+    // A literal `.` segment stays inside `root`.
+    '.',
+    './src/*.ts',
+    'foo/./bar.ts',
+    'foo/../bar.ts',
+    `${root}/src/**/*.ts`,
+  ])('reports a contained pattern: %s', (pattern) => {
+    expect(globPatternLeavesRoot(pattern, root)).toBe(false);
   });
 });
 
