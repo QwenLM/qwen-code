@@ -598,7 +598,7 @@ describe('AddWorkspaceDialog', () => {
       },
     );
 
-    it('leaves focus with a host picker that claims it during the handoff', async () => {
+    it('leaves focus with a host picker', async ({ onTestFinished }) => {
       const pending = deferredPick();
       const onClose = vi.fn();
       function HostPicker() {
@@ -607,6 +607,7 @@ describe('AddWorkspaceDialog', () => {
           <>
             {open && <input id="host-picker-focus" autoFocus />}
             <AddWorkspaceDialog
+              browseDirectories
               onClose={onClose}
               onAdd={vi.fn()}
               pickerUsesHostUi
@@ -618,6 +619,11 @@ describe('AddWorkspaceDialog', () => {
           </>
         );
       }
+      const trigger = document.createElement('button');
+      document.body.appendChild(trigger);
+      trigger.textContent = 'Add workspace';
+      onTestFinished(() => trigger.remove());
+      trigger.focus();
       mount(<HostPicker />);
 
       await act(async () => browseButton().click());

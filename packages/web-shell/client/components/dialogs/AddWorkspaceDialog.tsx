@@ -545,7 +545,8 @@ export function AddWorkspaceDialog({
     setGitSuggestOpen(false);
     ++gitSuggestSeqRef.current;
     suppressNextFetchOpenRef.current = source === 'directory';
-    // During Strict Mode mount replay, Browse is not a return target yet.
+    // Keep DialogShell's restore ref stable. Attach it only after Browse
+    // so Strict Mode's initial cleanup cannot focus the button.
     setRestoreBrowseFocus(true);
     setBrowsing(true);
     setError(null);
@@ -1103,7 +1104,7 @@ export function AddWorkspaceDialog({
       }
       dismissible={!submitting}
       modal={!(pickerUsesHostUi && browsing)}
-      modalRestoreFocusRef={restoreBrowseFocus ? browseButtonRef : undefined}
+      modalRestoreFocusRef={browseButtonRef}
       aria-busy={browsing || undefined}
       onClose={handleClose}
     >
@@ -1413,7 +1414,9 @@ export function AddWorkspaceDialog({
                             )}
                           {onPick && (
                             <Button
-                              ref={browseButtonRef}
+                              ref={
+                                restoreBrowseFocus ? browseButtonRef : undefined
+                              }
                               type="button"
                               variant="outline"
                               className={touchButtonClass}
@@ -1674,7 +1677,9 @@ export function AddWorkspaceDialog({
                           </div>
                           {onPick && (
                             <Button
-                              ref={browseButtonRef}
+                              ref={
+                                restoreBrowseFocus ? browseButtonRef : undefined
+                              }
                               type="button"
                               variant="outline"
                               className={touchButtonClass}
