@@ -2210,9 +2210,14 @@ async function createSchemaConfigOverride(
   // (which may itself be a wrapper; the chain bottoms out at the
   // root Config).
   installSessionWorkflowRevisionWriteThrough(override, base);
+  // The subagent may rebuild again for its own skills or MCP servers.
+  // Keep that config as the receiver and bind this dispatch's schema each time.
+  override.createToolRegistry = async function (this: Config, ...args) {
+    const registry = await base.createToolRegistry.call(this, ...args);
+    registry.registerTool(new SyntheticOutputTool(schema, validate));
+    return registry;
+  };
   await rebuildToolRegistryOnOverride(override, base);
-  const registry = override.getToolRegistry();
-  registry.registerTool(new SyntheticOutputTool(schema, validate));
   return override;
 }
 
