@@ -175,6 +175,7 @@ async function makeHarness(onBeforeStart?: () => void, fastModel?: string) {
     inbox: {
       current: () => events,
       prBinding: () => undefined,
+      lookup: () => undefined,
       subscribe: () => () => undefined,
     },
     auditFilePath,

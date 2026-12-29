@@ -461,6 +461,7 @@ export async function runAcpToolBatch(
     let grantSessionAccess = false;
     let resolvedAnswers: Record<string, string> | undefined;
     let expectedPlanExecutionMode: string | undefined;
+    let requestedPlanExecutionMode: string | undefined;
     let planApprovalId: string | undefined;
     let responseMeta: Record<string, unknown> | null | undefined;
     try {
@@ -491,6 +492,7 @@ export async function runAcpToolBatch(
         )) as RequestPermissionResponse & {
           answers?: Record<string, string>;
           expectedPlanExecutionMode?: string;
+          planExecutionMode?: string;
         };
         ({
           outcome,
@@ -512,6 +514,7 @@ export async function runAcpToolBatch(
           }
         }
         expectedPlanExecutionMode = output.expectedPlanExecutionMode;
+        requestedPlanExecutionMode = output.planExecutionMode;
         responseMeta = output._meta;
       }
     } catch (error) {
@@ -580,6 +583,9 @@ export async function runAcpToolBatch(
         : {}),
       ...(expectedPlanExecutionMode !== undefined
         ? { expectedPlanExecutionMode }
+        : {}),
+      ...(requestedPlanExecutionMode !== undefined
+        ? { requestedPlanExecutionMode }
         : {}),
     };
     if (outcome === ToolConfirmationOutcome.ProceedOnceAndSwitchToDefault) {

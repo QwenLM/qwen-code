@@ -305,6 +305,15 @@ export class HookSystem {
     await this.refreshFileWatching();
   }
 
+  async enableFileWatching(): Promise<void> {
+    if (this.managedDispatcher || this.closed || this.fileWatchingAllowed) {
+      return;
+    }
+    this.fileWatchingAllowed = true;
+    this.fileWatchingSessionId = this.config.getSessionId();
+    await this.refreshFileWatching();
+  }
+
   private refreshFileWatchingInBackground(): void {
     void this.refreshFileWatching().catch((error: unknown) => {
       debugLogger.warn(`Failed to update FileChanged watch paths: ${error}`);

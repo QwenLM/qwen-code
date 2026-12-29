@@ -191,6 +191,7 @@ public class ManagedAgentProperties
                     .ModelOption {
         private String modelId;
         private String label;
+        private Long contextWindowSize;
         private List<String> reasoningEfforts = List.of();
 
         public void setReasoningEfforts(List<String> reasoningEfforts) {

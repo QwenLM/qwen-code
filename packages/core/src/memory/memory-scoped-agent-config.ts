@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { deriveConfig, type Config } from '../config/config.js';
+import { deriveConfig } from '../config/config-derive.js';
+import type { Config } from '../config/config.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type {
