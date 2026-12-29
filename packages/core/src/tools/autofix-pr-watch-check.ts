@@ -215,15 +215,25 @@ function execGitAsync(
     signal?: AbortSignal;
     timeoutMs?: number;
     maxBuffer?: number;
+    probeInspection?: boolean;
   },
 ): Promise<ExecGitResult> {
   if (options.signal?.aborted) {
     return Promise.resolve({ ok: false, code: null, stdout: Buffer.alloc(0) });
   }
   return new Promise((resolvePromise) => {
+    const gitArgs = options.probeInspection
+      ? ['-c', 'core.fsmonitor=false', ...args]
+      : [
+          '-c',
+          'core.fsmonitor=false',
+          '-c',
+          'core.hooksPath=/dev/null',
+          ...args,
+        ];
     execFile(
       'git',
-      ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args],
+      gitArgs,
       {
         encoding: 'buffer',
         env: options.env,
@@ -1563,7 +1573,7 @@ export async function hooksMayRunPrCode(
     const [revRes, cfgRes] = await Promise.all([
       execGitAsync(
         ['-C', worktree, 'rev-parse', '--git-dir', '--git-common-dir'],
-        { env, signal },
+        { env, signal, probeInspection: true },
       ),
       execGitAsync(
         [
@@ -1575,7 +1585,7 @@ export async function hooksMayRunPrCode(
           '--get',
           'core.hooksPath',
         ],
-        { env, signal },
+        { env, signal, probeInspection: true },
       ),
     ]);
     if (!revRes.ok) return true;

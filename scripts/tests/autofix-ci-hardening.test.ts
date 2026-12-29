@@ -41,6 +41,7 @@ import {
   classifyInfraFailure,
   computeFailureSignature,
   detectAddedTestSkips,
+  evaluateDiffGuardrails,
   extractFailureLocus,
   isSafeCustomRegex,
   matchGlobPath,
@@ -787,6 +788,49 @@ describe('autofix-ci hardening round verification', () => {
         diffFor('src/FooTest.java', ['@DisabledIf("cond")']),
       ),
     ).toEqual(['junit_disabled']);
+    expect(
+      detectAddedTestSkips(diffFor('tests/test_a.py', ['self.skipTest("x")'])),
+    ).toEqual(['pytest_skip']);
+    expect(
+      detectAddedTestSkips(
+        diffFor('tests/test_a.py', ['raise unittest.SkipTest("x")']),
+      ),
+    ).toEqual(['pytest_skip']);
+    expect(
+      detectAddedTestSkips(
+        diffFor('src/FooTest.java', ['@org.junit.jupiter.api.Disabled("x")']),
+      ),
+    ).toEqual(['junit_disabled']);
+    expect(
+      detectAddedTestSkips(
+        diffFor('src/lib.rs', ['#[cfg_attr(test, ignore)]']),
+      ),
+    ).toEqual(['rust_ignore']);
+    const guard = (patch: string, readSource?: () => string | null) =>
+      evaluateDiffGuardrails({
+        files: ['src/a.test.ts'],
+        additions: 1,
+        deletions: 1,
+        patch,
+        protectedPaths: [],
+        maxChangedFiles: 10,
+        maxNetLines: 100,
+        isRevert: false,
+        readSource,
+      });
+    expect(
+      guard(
+        '--- a/src/a.test.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-test("x", () => {});',
+      ),
+    ).toMatchObject({ code: 'test_skip_detected' });
+    expect(
+      guard(
+        "--- a/src/a.test.ts\n+++ b/src/a.test.ts\n@@ -1,2 +0,2 @@\n-test('x', () => {\n-  expect(1).toBe(1);\n+const kept = 1;",
+      ),
+    ).toMatchObject({ code: 'test_skip_detected' });
+    expect(guard('', () => null)).toMatchObject({
+      code: 'test_skip_detected',
+    });
     for (const bad of [
       '[^]*[^]*XYZ',
       '[\\d\\D]*[\\d\\D]*XYZ',
@@ -840,6 +884,11 @@ describe('autofix-ci hardening round verification', () => {
     expect(sigA.sig12).not.toBe(sigB.sig12);
     const longMarker = `<!-- qwen-autofix-ci:v1 branch=${'a'.repeat(500)} sig=deadbeef1234 run=1 -->`;
     expect(stripAutofixCiMarkers(`x${longMarker}y`)).toBe('xy');
+    expect(
+      stripAutofixCiMarkers(
+        'İ<!-- qwen-autofix-ci:v1 branch=b sig=deadbeef1234 run=1 -->',
+      ),
+    ).toBe('İ');
   });
 
   it('rejects copied worktree gitdirs before git and keeps operator layers fail-closed', () => {
