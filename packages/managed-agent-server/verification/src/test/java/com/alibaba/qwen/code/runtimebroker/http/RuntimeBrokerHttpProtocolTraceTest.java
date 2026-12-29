@@ -48,6 +48,9 @@ class RuntimeBrokerHttpProtocolTraceTest {
     void classifiesRoutesAndPropagatesInboundTraceparentAcrossAsyncBrokerThread() {
         assertThat(RuntimeBrokerHttpProtocol.classifyRoute("/internal/runtime-broker/v1/executions"))
                 .isEqualTo("/internal/runtime-broker/v1/executions");
+        assertThat(RuntimeBrokerHttpProtocol.classifyRoute(
+                "/internal/runtime-broker/v1/harness-sessions/session-1/executions/exec-9"))
+                .isEqualTo("/internal/runtime-broker/v1/harness-sessions/{id}/executions/{id}");
         assertThat(RuntimeBrokerHttpProtocol.classifyRoute("/internal/runtime-broker/v1/executions/exec-9:start"))
                 .isEqualTo("/internal/runtime-broker/v1/executions/{id}:start");
         assertThat(RuntimeBrokerHttpProtocol.classifyRoute("/internal/runtime-broker/v1/tool-sessions/rs-1:release"))

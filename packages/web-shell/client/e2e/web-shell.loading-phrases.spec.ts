@@ -7,7 +7,7 @@ import {
 import { completeReplay } from './visuals/harness';
 
 for (const theme of ['light', 'dark'] as const) {
-  test(`streaming status omits rotating loading phrases (${theme}) @smoke`, async ({
+  test(`streaming status omits rotating loading phrases (${theme})`, async ({
     page,
   }, testInfo) => {
     const phrase = 'Host loading phrase';
@@ -101,7 +101,7 @@ for (const theme of ['light', 'dark'] as const) {
   });
 }
 
-test('activating the status-line hint cancels the in-flight turn @smoke', async ({
+test('activating the status-line hint cancels the in-flight turn', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();

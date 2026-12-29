@@ -24,6 +24,21 @@ function isSystemReminderText(text: string): boolean {
 }
 
 /**
+ * Extract the full prompt text for UserPromptSubmit hooks without filtering
+ * `<system-reminder>` blocks. String prompts pass through unchanged; block
+ * prompts join all text blocks with newlines.
+ */
+export function extractHookPromptText(
+  prompt: ModelStreamUserContent,
+): string {
+  if (typeof prompt === 'string') {
+    return prompt;
+  }
+
+  return extractTextFromBlocks(prompt);
+}
+
+/**
  * Extract the user-visible prompt text for diagnostics, lifecycle metadata,
  * task routing, and hooks. String prompts are legacy/plain text and pass
  * through unchanged. For block prompts, host-injected system-reminder text

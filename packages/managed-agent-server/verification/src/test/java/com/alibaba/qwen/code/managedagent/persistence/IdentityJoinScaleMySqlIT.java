@@ -235,6 +235,42 @@ class IdentityJoinScaleMySqlIT {
         }
     }
 
+    // #21906: while its statistics still said one head per tenant, MySQL read all of a tenant's heads for each candidate.
+    @Test
+    void claimCandidatesProbeTheHeadKeyWithOutdatedStatistics() {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            ManagedSchema.initialize(database.source());
+            var jdbc = new CapturingJdbc(database.source(), "ROW_NUMBER() OVER (PARTITION BY m.tenant_id");
+            jdbc.execute("ALTER TABLE ma_session_head STATS_AUTO_RECALC = 0");
+            var others = new ArrayList<Object[]>();
+            for (int index = 0; index < 100; index++) {
+                others.add(new Object[] {"tenant-" + index, "session", "session"});
+            }
+            var heads = new ArrayList<Object[]>();
+            for (int index = 0; index < 2000; index++) {
+                heads.add(new Object[] {"tenant", "session-" + index, "session-" + index});
+            }
+            String insert = "INSERT INTO ma_session_head (tenant_id, session_id, harness_session_id, head_kind, state,"
+                    + " journal_revision, committed_sequence, writer_generation, activation_epoch, gmt_create, gmt_modified)"
+                    + " VALUES (?, ?, ?, 'MANAGED_SESSION', 'SEALED', 1, 1, 1, 1, 1, 1)";
+            jdbc.batchUpdate(insert, others);
+            jdbc.execute("ANALYZE TABLE ma_session_head");
+            jdbc.batchUpdate(insert, heads);
+            for (String session : List.of("session-0", "session-1000", "without-head")) {
+                jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create, gmt_modified,"
+                        + " harness_instance_id, harness_owner_boot_id, harness_placement_epoch, harness_placement_state,"
+                        + " harness_claim_requested_at) VALUES ('tenant', ?, 'agent', 'ACTIVE', 0, 0, 'pod', 'boot', 1,"
+                        + " 'RELEASED', 1)", session);
+            }
+
+            assertThat(new JdbcHarnessPlacementStore(jdbc).findClaimCandidates(10))
+                    .extracting(candidate -> candidate.placement().sessionId())
+                    .containsExactly("session-0", "session-1000", "without-head");
+            JsonNode plan = jsonPlan(jdbc, jdbc.captured);
+            assertThat(usedKeyParts(plan, "h")).as(plan.toString()).contains("harness_session_id");
+        }
+    }
+
     private static JsonNode jsonPlan(ManagedSchemaJdbcTemplate jdbc, Query query) {
         try {
             return new ObjectMapper().readTree(jdbc.queryForObject("EXPLAIN FORMAT=JSON " + query.sql(), String.class,

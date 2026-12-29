@@ -26,7 +26,7 @@ describe('App session title keyboard handling with /btw', () => {
     expect(btw()).not.toBeNull();
 
     const title = container.querySelector<HTMLElement>(
-      '[data-testid="chat-context-header"] [data-web-shell-pane-title]',
+      '[data-testid="chat-context-header"] button[aria-label^="Rename current session"]',
     );
     expect(title).not.toBeNull();
     act(() => {
@@ -68,7 +68,7 @@ describe('App session title keyboard handling with /btw', () => {
     expect(btw()).not.toBeNull();
 
     const title = container.querySelector<HTMLElement>(
-      '[data-testid="chat-context-header"] [data-web-shell-pane-title]',
+      '[data-testid="chat-context-header"] button[aria-label^="Rename current session"]',
     );
     expect(title).not.toBeNull();
     act(() => {
@@ -98,7 +98,7 @@ describe('App session title keyboard handling with /btw', () => {
     expect(btw()).not.toBeNull();
 
     const title = container.querySelector<HTMLElement>(
-      '[data-testid="chat-context-header"] [data-web-shell-pane-title]',
+      '[data-testid="chat-context-header"] button[aria-label^="Rename current session"]',
     );
     expect(title).not.toBeNull();
     await act(async () => {
@@ -107,7 +107,7 @@ describe('App session title keyboard handling with /btw', () => {
       );
     });
     const input = container.querySelector<HTMLInputElement>(
-      '[data-web-shell-pane-title-input]',
+      '[data-testid="chat-context-header"] input',
     );
     expect(input).not.toBeNull();
     act(() => {
@@ -139,8 +139,13 @@ describe('App session title keyboard handling with /btw', () => {
     const btw = () => container.querySelector('[class*="btwPanel"]');
     expect(btw()).not.toBeNull();
 
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-split-view"]')!
+        .click();
+    });
     const title = container.querySelector<HTMLElement>(
-      '[data-testid="chat-context-header"] [data-web-shell-pane-title]',
+      '[data-web-shell-pane-title]',
     );
     expect(title).not.toBeNull();
     act(() => {
@@ -230,34 +235,19 @@ describe('App session title rename', () => {
     container: HTMLElement,
     name: string,
   ): Promise<void> {
-    const title = container.querySelector<HTMLElement>(
-      '[data-testid="chat-context-header"] [data-web-shell-pane-title]',
+    const header = '[data-testid="chat-context-header"]';
+    const trigger = container.querySelector<HTMLButtonElement>(
+      `${header} button[aria-label^="Rename current session"]`,
     );
-    expect(title).not.toBeNull();
-    await act(async () => {
-      title!.dispatchEvent(
-        new MouseEvent('click', { bubbles: true, detail: 1 }),
-      );
-    });
-    const input = container.querySelector<HTMLInputElement>(
-      '[data-web-shell-pane-title-input]',
-    );
-    expect(input).not.toBeNull();
+    expect(trigger).not.toBeNull();
     act(() => {
-      Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        'value',
-      )!.set!.call(input, name);
-      input!.dispatchEvent(new Event('input', { bubbles: true }));
+      trigger!.click();
     });
+    const input = container.querySelector<HTMLInputElement>(`${header} input`);
+    expect(input).not.toBeNull();
+    input!.value = name;
     await act(async () => {
-      input!.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Enter',
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
+      input!.blur();
     });
     await flush();
   }

@@ -58,6 +58,7 @@ export class MockAudioContext {
     | undefined;
 
   state = 'running';
+  onstatechange: (() => void) | null = null;
   sampleRate = 16_000;
   readonly destination = {};
   createMediaStreamSource = vi.fn(() => node());
@@ -80,7 +81,11 @@ export class MockAudioContext {
 export const onFinal = vi.fn();
 export const onError = vi.fn();
 export const onUnexpectedClose = vi.fn();
-export const track = { stop: vi.fn() };
+export const track = {
+  stop: vi.fn(),
+  onended: null as (() => void) | null,
+  readyState: 'live',
+};
 
 export interface VoiceTestOptions {
   baseUrl: string;
@@ -186,6 +191,8 @@ export function resetVoiceCaptureTestHarness(): void {
   onError.mockReset();
   onUnexpectedClose.mockReset();
   track.stop.mockReset();
+  track.onended = null;
+  track.readyState = 'live';
   installVoiceCaptureTestEnvironment();
 }
 

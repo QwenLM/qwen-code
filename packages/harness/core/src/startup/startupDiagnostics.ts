@@ -8,6 +8,7 @@
 import { performance } from 'node:perf_hooks';
 import { isMainThread, threadId } from 'node:worker_threads';
 import { runLogger } from '../utils/runLogger.js';
+import { captureStartupIoQueueSnapshot } from './startupIoQueueDiagnostics.js';
 
 export const STARTUP_SLOW_THRESHOLD_MS = 5_000;
 
@@ -80,10 +81,12 @@ export class StartupDiagnostics {
       event: string,
       status?: Outcome,
       attrs?: StartupPhaseAttrs,
+      extra?: Readonly<Record<string, unknown>>,
     ): void => {
       try {
         runLogger.log('[startup.diagnostic]', {
           ...attrs,
+          ...extra,
           event,
           kind,
           name,
@@ -103,10 +106,15 @@ export class StartupDiagnostics {
     if (kind === 'phase') log('started');
     // One observation, not a deadline or periodic heartbeat. An unref'ed timer
     // must not keep a hung/background startup task's process alive.
-    const timer = setTimeout(
-      () => log('still_pending'),
-      STARTUP_SLOW_THRESHOLD_MS,
-    );
+    const timer = setTimeout(() => {
+      const ioQueueSnapshot = captureStartupIoQueueSnapshot();
+      log(
+        'still_pending',
+        undefined,
+        undefined,
+        ioQueueSnapshot ? { io_queue_snapshot: ioQueueSnapshot } : undefined,
+      );
+    }, STARTUP_SLOW_THRESHOLD_MS);
     timer.unref();
     const finish = (status: Outcome, attrs?: StartupPhaseAttrs): void => {
       clearTimeout(timer);

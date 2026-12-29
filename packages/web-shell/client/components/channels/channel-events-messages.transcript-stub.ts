@@ -14,3 +14,5 @@ export const CHANNEL_EVENTS_MESSAGES_ZH: Record<string, ChannelEventsMessage> =
   {};
 export const CHANNEL_EVENTS_MESSAGES_RU: Record<string, ChannelEventsMessage> =
   {};
+export const CHANNEL_EVENTS_MESSAGES_JA: Record<string, ChannelEventsMessage> =
+  {};

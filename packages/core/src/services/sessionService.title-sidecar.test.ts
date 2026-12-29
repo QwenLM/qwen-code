@@ -326,6 +326,7 @@ describe('SessionService - title sidecar fallback', () => {
         getDebugMode: () => false,
         getResumedSessionData: () => undefined,
         storage: {
+          getRuntimeBaseDir: () => path.join(root, '.qwen'),
           getProjectDir: () => projectDir,
           getProjectTempDir: () => path.join(root, '.qwen', 'tmp'),
         },

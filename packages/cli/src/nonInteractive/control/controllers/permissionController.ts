@@ -14,6 +14,8 @@
  * Abstracts all permission logic from the session manager to keep it clean.
  */
 
+import { isDeepStrictEqual } from 'node:util';
+import type { AgentApprovalRequestEvent } from '@qwen-code/qwen-code-core/agents/runtime/agent-events.js';
 import type { TeammateApprovalRequestEvent } from '@qwen-code/qwen-code-core/agents/team/team-events.js';
 import type { WorkflowApproval } from '@qwen-code/qwen-code-core/agents/workflow-run-registry.js';
 import type { WaitingToolCall } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
@@ -283,41 +285,36 @@ export class PermissionController extends BaseController {
   }
 
   /**
-   * Build the confirmation payload for an approved (`allow`) tool call.
+   * Build the confirmation payload for an approved (`allow`) tool call, or
+   * `undefined` for a plain confirmation.
    *
-   * `updatedInput` carries the (possibly sanitised) tool args the host
-   * wants executed. For `ask_user_question` the host also delivers the
-   * user's answers on this channel as `updatedInput.answers`; those
-   * answers must reach the tool via `payload.answers` (the tool reads
-   * them from there, not from its args). Answers are promoted only for
-   * `ask_user_question`, so a same-named `answers` field on any other
-   * tool's input can never leak into the confirmation payload.
-   *
-   * Returns `undefined` when the host sent no usable `updatedInput`, so
-   * callers fall back to a plain single-argument confirmation.
+   * `updatedInput` replaces the whole input of the call. Hosts often send the
+   * input back as it was, or an empty object, when they change nothing. For
+   * `ask_user_question` only its `answers` count: the tool reads them from the
+   * payload and the questions stay. An approved plan stays as well.
    */
   private buildAllowConfirmationPayload(
     toolName: string,
+    input: Record<string, unknown>,
     updatedInput: unknown,
   ): ToolConfirmationPayload | undefined {
-    if (
-      !updatedInput ||
-      typeof updatedInput !== 'object' ||
-      Array.isArray(updatedInput)
-    ) {
-      return undefined;
+    if (updatedInput === undefined || updatedInput === null) return undefined;
+    if (typeof updatedInput !== 'object' || Array.isArray(updatedInput)) {
+      throw new Error('The host returned an updatedInput that is no object.');
     }
-    const updatedInputObj = updatedInput as Record<string, unknown>;
-    const answers =
-      toolName === ToolNames.ASK_USER_QUESTION
-        ? updatedInputObj['answers']
-        : undefined;
-    return {
-      updatedInput: updatedInputObj,
-      ...(answers && typeof answers === 'object' && !Array.isArray(answers)
+    const replacement = updatedInput as Record<string, unknown>;
+    if (toolName === ToolNames.EXIT_PLAN_MODE) return undefined;
+    if (toolName === ToolNames.ASK_USER_QUESTION) {
+      const answers = replacement['answers'];
+      return answers && typeof answers === 'object' && !Array.isArray(answers)
         ? { answers: answers as Record<string, string> }
-        : {}),
-    };
+        : undefined;
+    }
+    return Object.keys(replacement).length === 0 ||
+      // The host saw the input as JSON, which leaves out undefined fields.
+      isDeepStrictEqual(replacement, JSON.parse(JSON.stringify(input)))
+      ? undefined
+      : { updatedInput: replacement };
   }
 
   /**
@@ -333,10 +330,38 @@ export class PermissionController extends BaseController {
   async handleTeammateApproval(
     event: TeammateApprovalRequestEvent,
   ): Promise<void> {
+    await this.askHostForAgent(
+      event,
+      `teammate-${event.teammateName}-${event.timestamp}`,
+      undefined,
+      this.context.abortSignal,
+    );
+  }
+
+  /** Handle a call that a foreground subagent waits to have approved. */
+  async handleSubagentApproval(
+    event: AgentApprovalRequestEvent,
+  ): Promise<void> {
+    await this.askHostForAgent(
+      event,
+      event.callId,
+      this.context.sdkCanUseToolTimeoutMs ?? DEFAULT_CAN_USE_TOOL_TIMEOUT_MS,
+      this.getTurnRequestAbortSignal(),
+    );
+  }
+
+  private async askHostForAgent(
+    event: TeammateApprovalRequestEvent | AgentApprovalRequestEvent,
+    toolUseId: string,
+    timeoutMs: number | undefined,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const isForegroundSubagent = 'subagentId' in event;
+    const toolName = isForegroundSubagent ? event.name : event.toolName;
     try {
-      if (this.context.abortSignal.aborted) {
+      if (signal.aborted) {
         await event.respond(ToolConfirmationOutcome.Cancel, {
-          cancelMessage: `The host approval request for "${event.toolName}" was aborted.`,
+          cancelMessage: `The host approval request for "${toolName}" was aborted.`,
         });
         return;
       }
@@ -346,31 +371,33 @@ export class PermissionController extends BaseController {
         // Should not happen under the current wiring; cancel
         // safely rather than silently auto-proceeding.
         await event.respond(ToolConfirmationOutcome.Cancel, {
-          cancelMessage: this.getInteractionUnavailableMessage(event.toolName),
+          cancelMessage: this.getInteractionUnavailableMessage(toolName),
         });
         return;
       }
 
-      // Stream-json mode: ask SDK for permission.
-      const callId = `teammate-${event.teammateName}-${event.timestamp}`;
+      // Compare against the JSON input the host sees, including omitted fields.
+      const input = isForegroundSubagent
+        ? (JSON.parse(JSON.stringify(event.args)) as Record<string, unknown>)
+        : event.toolInput;
       const response = await this.sendControlRequest(
         {
           subtype: 'can_use_tool',
-          tool_name: event.toolName,
-          tool_use_id: callId,
-          input: event.toolInput,
+          tool_name: toolName,
+          tool_use_id: toolUseId,
+          input,
           permission_suggestions: buildPermissionSuggestions(
             event.confirmationDetails,
           ),
           blocked_path: null,
         } as CLIControlPermissionRequest,
-        undefined,
-        this.context.abortSignal,
+        timeoutMs,
+        signal,
       );
 
       if (response.subtype !== 'success') {
         await event.respond(ToolConfirmationOutcome.Cancel, {
-          cancelMessage: this.getInteractionUnavailableMessage(event.toolName),
+          cancelMessage: this.getInteractionUnavailableMessage(toolName),
         });
         return;
       }
@@ -379,19 +406,9 @@ export class PermissionController extends BaseController {
       const behavior = String(payload['behavior'] || '').toLowerCase();
 
       if (behavior === 'allow') {
-        // Forward `updatedInput` (the SDK's sanitised tool args)
-        // to the teammate's scheduler so a host that approves a
-        // command-with-stripped-flag, or a write-with-rewritten-
-        // path, actually runs the sanitised version. Without
-        // this, the teammate runs the original (un-sanitised)
-        // args and the host's policy is silently bypassed. The
-        // leader's same-process path mutates `request.args`
-        // directly; teammates can't reach across process so the
-        // payload carries the override instead. For
-        // `ask_user_question` this same payload also carries the
-        // user's answers, mirroring the leader path.
         const respondPayload = this.buildAllowConfirmationPayload(
-          event.toolName,
+          toolName,
+          input,
           payload['updatedInput'],
         );
         await event.respond(
@@ -410,12 +427,12 @@ export class PermissionController extends BaseController {
       }
     } catch (error) {
       this.debugLogger.error(
-        '[PermissionController] Teammate approval failed:',
+        '[PermissionController] Agent approval failed:',
         error,
       );
-      // Best-effort: respond() can itself reject (the teammate's
-      // scheduler re-throws, or the teammate terminated mid-request).
-      // Swallow it so handleTeammateApproval never rejects out of its
+      // Best-effort: respond() can itself reject (the agent's
+      // scheduler re-throws, or the agent terminated mid-request).
+      // Swallow it so this method never rejects out of its
       // own error path — call sites fire-and-forget this method, and
       // an escaped rejection here is an unhandledRejection that can
       // take down an SDK session.
@@ -423,11 +440,11 @@ export class PermissionController extends BaseController {
         const errorMessage =
           error instanceof Error ? error.message : String(error);
         await event.respond(ToolConfirmationOutcome.Cancel, {
-          cancelMessage: `The host approval request for "${event.toolName}" failed: ${errorMessage}`,
+          cancelMessage: `The host approval request for "${toolName}" failed: ${errorMessage}`,
         });
       } catch (cancelError) {
         this.debugLogger.error(
-          '[PermissionController] Teammate approval cancel failed:',
+          '[PermissionController] Agent approval cancel failed:',
           cancelError,
         );
       }
@@ -481,6 +498,7 @@ export class PermissionController extends BaseController {
       const confirmationPayload = allowed
         ? this.buildAllowConfirmationPayload(
             approval.name,
+            rawArgs,
             payload['updatedInput'],
           )
         : typeof payload['message'] === 'string'
@@ -588,38 +606,13 @@ export class PermissionController extends BaseController {
       const behavior = String(payload['behavior'] || '').toLowerCase();
 
       if (behavior === 'allow') {
-        // exit_plan_mode approves through the dialog alone: its onConfirm
-        // takes no payload, and the approved plan must not be replaced by
-        // the host's updatedInput. Any other requiresUserInteraction tool
-        // (e.g. ask_user_question) must take the updatedInput path below —
-        // that channel carries the user's answers.
-        if (
-          requiresUserInteraction &&
-          toolCall.request.name === ToolNames.EXIT_PLAN_MODE &&
-          toolCall.invocation?.canAutoApproveOnAllow?.() !== false
-        ) {
-          await toolCall.confirmationDetails.onConfirm(
-            ToolConfirmationOutcome.ProceedOnce,
-          );
-          return;
-        }
-        // Handle updated input if provided. The SDK's `can_use_tool`
-        // callback returns `updatedInput` — the (possibly sanitised)
-        // tool args the host wants executed. For most tools this simply
-        // overrides `request.args`. For `ask_user_question` the host also
-        // uses this channel to deliver the user's answers: it returns
-        // `{ ...originalInput, answers }`, and those answers must reach the
-        // tool via the confirmation payload (`payload.answers`) — the tool
-        // reads answers from there, not from `request.args`.
         const confirmationPayload = this.buildAllowConfirmationPayload(
           toolCall.request.name,
+          toolCall.request.args,
           payload['updatedInput'],
         );
 
         if (confirmationPayload) {
-          // Override the tool's args in-process with the host's
-          // sanitised input before confirming.
-          toolCall.request.args = confirmationPayload.updatedInput ?? {};
           await toolCall.confirmationDetails.onConfirm(
             ToolConfirmationOutcome.ProceedOnce,
             confirmationPayload,

@@ -14,6 +14,7 @@ import {
   type ManagedDiagnosticActivityStats,
   type ManagedDiagnosticStats,
   type ManagedDiagnosticsProvider,
+  type ManagedSessionModelTelemetry,
 } from './managed-agent-provider';
 import { managedDiagnosticStatsToPanelSnapshot } from './managed-usage-stats';
 import { mergeManagedTimelineIntoPanelSnapshot } from './managed-usage-timeline';
@@ -119,6 +120,20 @@ export function ManagedUsageTab({
         const request = { clientId, includeChildren: true };
         const currentRevision = revisionRef.current ?? null;
         const statsPromise = diagnostics.getStatistics(sessionId, request);
+        let telemetryPromise: Promise<ManagedSessionModelTelemetry | null>;
+        if (typeof diagnostics.getModelTelemetry === 'function') {
+          try {
+            telemetryPromise = Promise.resolve(
+              diagnostics.getModelTelemetry(sessionId, { clientId }),
+            )
+              .then((value) => value ?? null)
+              .catch(() => null);
+          } catch {
+            telemetryPromise = Promise.resolve(null);
+          }
+        } else {
+          telemetryPromise = Promise.resolve(null);
+        }
         let activityPromise: Promise<ManagedDiagnosticActivityStats | null>;
         if (typeof diagnostics.getActivityStatistics === 'function') {
           try {
@@ -159,7 +174,10 @@ export function ManagedUsageTab({
         if (stats.schemaVersion !== 1 || stats.sessionId !== sessionId) {
           return { sessionId, promptCount: 0, models: {}, unavailable: true };
         }
-        const activityStats = await activityPromise;
+        const [activityStats, modelTelemetry] = await Promise.all([
+          activityPromise,
+          telemetryPromise,
+        ]);
         const latestRevision = revisionRef.current ?? null;
         const signature = timelineSignature(
           stats,
@@ -216,6 +234,7 @@ export function ManagedUsageTab({
           {
             activityStats,
             includeChildren: true,
+            modelTelemetry,
           },
         );
         return mergeManagedTimelineIntoPanelSnapshot(panelSnapshot, timeline, {

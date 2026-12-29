@@ -37,7 +37,6 @@ import {
   getBtwAnswerMaxRows,
 } from '../utils/layoutUtils.js';
 import { theme } from '../semantic-colors.js';
-import { getDialogSurfaceColor } from '../utils/theme-background.js';
 import { DialogSizeProvider } from '../contexts/DialogSizeContext.js';
 
 export const DefaultAppLayout: React.FC = () => {
@@ -322,7 +321,7 @@ export const DefaultAppLayout: React.FC = () => {
             overflow="hidden"
             // Ink fills the box with unstyled spaces for the default color,
             // keeping the overlay opaque in NO_COLOR and native themes too.
-            backgroundColor={getDialogSurfaceColor() ?? 'default'}
+            backgroundColor={theme.background.surface ?? 'default'}
           >
             <DialogSizeProvider
               value={{ columns: dialogWidth, rows: floatingDialogMaxHeight }}

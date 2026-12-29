@@ -591,19 +591,33 @@ describe('App conversation header PR entry', () => {
         resize([], {} as ResizeObserver);
       });
       await flush();
-      const chips = () => [
-        ...view.container.querySelectorAll<HTMLButtonElement>(
-          '[data-web-shell-followup-chip]',
-        ),
-      ];
+      const prBar = () =>
+        view.container.querySelector<HTMLElement>(
+          '[data-web-shell-pr-suggestion-bar]',
+        );
       await vi.waitFor(() => {
-        expect(chips()).toHaveLength(3);
+        expect(prBar()).not.toBeNull();
       });
       expect(
         view.container.querySelector('[data-web-shell-session-pr-summary]'),
       ).toBeNull();
-      expect(view.container.textContent).not.toContain('Run tests');
-      expect(chips()[0]!.textContent).toContain('#314');
+      expect(prBar()!.textContent).toContain('#314');
+      expect(
+        prBar()!.querySelector('[data-web-shell-pr-suggestion-action="all"]'),
+      ).not.toBeNull();
+      expect(
+        prBar()!.querySelector(
+          '[data-web-shell-pr-suggestion-action="analyze"]',
+        ),
+      ).not.toBeNull();
+      expect(
+        prBar()!.querySelector('[data-web-shell-pr-suggestion-more]'),
+      ).not.toBeNull();
+      expect(
+        prBar()!.querySelector('[data-web-shell-pr-suggestion-dismiss]'),
+      ).not.toBeNull();
+      // Model follow-ups beneath the reply coexist with the compact PR bar above the composer.
+      expect(view.container.textContent).toContain('Run tests');
     } finally {
       view.unmount();
       globalThis.ResizeObserver = originalResizeObserver;

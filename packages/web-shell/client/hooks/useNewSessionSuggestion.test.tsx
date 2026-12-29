@@ -35,7 +35,9 @@ vi.mock('../daemon/session/DaemonSessionProvider.js', () => ({
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 let latestSuggestion: NewSessionSuggestionState | null = null;
-let latestUpdateInput: ((inputText: string) => void) | undefined;
+let latestUpdateInput:
+  | ReturnType<typeof useNewSessionSuggestion>['updateInput']
+  | undefined;
 
 const testState = {
   enabled: true,
@@ -112,6 +114,37 @@ afterEach(async () => {
 });
 
 describe('useNewSessionSuggestion', () => {
+  it('cancels debounce and never reschedules protected input', async () => {
+    vi.useFakeTimers();
+    const text = 'Analyze the release architecture';
+    testState.inputText = text;
+    testState.contextUsageRatio = 0.4;
+    testState.generateContent.mockImplementation(async function* () {
+      yield {
+        type: 'done',
+        requestId: 'ordinary',
+        model: 'fast-model',
+        modelSource: 'fast',
+      };
+    });
+    await renderHost();
+    act(() => vi.advanceTimersByTime(699));
+    act(() => latestUpdateInput?.(`${text} SELECT private`, true));
+    act(() => vi.advanceTimersByTime(1800));
+    expect(testState.generateContent).not.toHaveBeenCalled();
+    testState.dialogOpen = true;
+    await rerenderHost();
+    testState.dialogOpen = false;
+    await rerenderHost();
+    act(() => vi.advanceTimersByTime(1800));
+    expect(testState.generateContent).not.toHaveBeenCalled();
+    act(() => latestUpdateInput?.(text));
+    act(() => vi.advanceTimersByTime(701));
+    await flush(3);
+    expect(testState.generateContent).toHaveBeenCalledOnce();
+    expect(testState.generateContent.mock.calls[0][0]).not.toContain('private');
+  });
+
   it('keeps an in-flight request on ratio-only updates and uses the latest ratio on the next edit', async () => {
     vi.useFakeTimers();
     testState.inputText = 'Analyze the release architecture';

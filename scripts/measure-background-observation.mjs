@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 const repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const core = (p) =>
   import(path.join(repo, 'packages/core/dist/src/managed-runtime', p));
-const cli = (p) => import(path.join(repo, 'packages/cli/dist/src/serve', p));
+const cli = (p) => import(path.join(repo, 'packages/serve/dist', p));
 
 const { LocalShellStreamCapture } = await core('local-shell-stream-capture.js');
 const { ResourceToolResultSegmentStore } = await core(

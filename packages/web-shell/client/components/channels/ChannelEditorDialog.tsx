@@ -297,6 +297,7 @@ export interface ChannelEditorDialogProps {
   workspaces: readonly DaemonWorkspaceCapability[];
   workspaceCwd: string;
   workspaceLoading?: boolean;
+  workspaceBusy?: boolean;
   onWorkspaceChange: (workspaceCwd: string) => void;
   onOpenChange: (open: boolean) => void;
   onSave: (
@@ -416,6 +417,7 @@ export function ChannelEditorDialog({
   workspaces,
   workspaceCwd,
   workspaceLoading = false,
+  workspaceBusy = false,
   onWorkspaceChange,
   onOpenChange,
   onSave,
@@ -498,6 +500,13 @@ export function ChannelEditorDialog({
     setSubmitError(undefined);
     setFullscreen(false);
   }, [descriptor, instance, open]);
+
+  useEffect(
+    () => () => {
+      dismissedRef.current = true;
+    },
+    [],
+  );
 
   useEffect(() => {
     setErrors({});
@@ -664,6 +673,14 @@ export function ChannelEditorDialog({
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (
+      saving ||
+      reloading ||
+      workspaceLoading ||
+      workspaceBusy ||
+      !expectedRevision
+    )
+      return;
     const validation = validateChannelEditorDraft(
       descriptor,
       draft,
@@ -716,7 +733,7 @@ export function ChannelEditorDialog({
     setReloading(true);
     try {
       await onReload();
-      onOpenChange(false);
+      if (!dismissedRef.current) onOpenChange(false);
     } catch (error) {
       setSubmitError(extractErrorDetail(error));
     } finally {
@@ -2139,7 +2156,11 @@ export function ChannelEditorDialog({
             <Button
               type="submit"
               disabled={
-                saving || reloading || workspaceLoading || !expectedRevision
+                saving ||
+                reloading ||
+                workspaceLoading ||
+                workspaceBusy ||
+                !expectedRevision
               }
             >
               {saving ? <Spinner /> : null}

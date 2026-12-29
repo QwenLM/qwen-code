@@ -20,7 +20,9 @@ import { posix } from 'node:path';
 import { parse, type ParseEntry } from 'shell-quote';
 import {
   checkReadPermissionForPath,
+  checkReadPermissionForPathAsync,
   getPathsForPermissionCheck,
+  getPathsForPermissionCheckAsync,
 } from '../filesystem-permissions/filesystem.js';
 import { expandTilde } from '../filesystem-permissions/pathValidation.js';
 import type { PathPermissionContext } from '../tool-checkers/checker-reasons.js';
@@ -46,6 +48,12 @@ export type PathConstraintResult =
       decision?: ToolPermissionResult;
     }
   | { allowed: 'skip' };
+
+/** Valid only for one shell permission check with the same context and cwd. */
+export type ShellReadPathCache = Map<
+  string,
+  { paths: readonly string[]; decision: ToolPermissionResult }
+>;
 
 const FD_PATH_FLAGS = ['--search-path', '--base-directory', '--ignore-file'];
 
@@ -489,11 +497,7 @@ function resolveShellPathArg(arg: string, executionCwd: string): string {
   return posix.resolve(executionCwd, arg);
 }
 
-function getBlockedPathForShellArg(
-  resolvedPath: string,
-  permissionCwd: string,
-): string {
-  const pathsToCheck = getPathsForPermissionCheck(resolvedPath, permissionCwd);
+function getBlockedPathForShellArg(pathsToCheck: readonly string[]): string {
   const expandedPath = expandTilde(pathsToCheck[pathsToCheck.length - 1]);
   return getPlatform() === 'windows'
     ? windowsPathToPosixPath(expandedPath)
@@ -521,6 +525,18 @@ function validatePathArg(
     context,
     permissionCwd,
   );
+  return pathConstraintForDecision(arg, decision, () =>
+    getBlockedPathForShellArg(
+      getPathsForPermissionCheck(resolvedPath, permissionCwd),
+    ),
+  );
+}
+
+function pathConstraintForDecision(
+  arg: string,
+  decision: ToolPermissionResult,
+  blockedPath: () => string,
+): PathConstraintResult | null {
   if (decision.kind !== 'allow') {
     const decisionWithBlockedPath =
       decision.kind === 'ask'
@@ -528,9 +544,7 @@ function validatePathArg(
             ...decision,
             reason: {
               ...decision.reason,
-              blockedPath:
-                decision.reason.blockedPath ??
-                getBlockedPathForShellArg(resolvedPath, permissionCwd),
+              blockedPath: decision.reason.blockedPath ?? blockedPath(),
             },
           }
         : decision;
@@ -623,6 +637,63 @@ export function checkReadOnlyShellPathConstraints(
   executionCwd: string,
   permissionCwd = executionCwd,
 ): PathConstraintResult {
+  const steps = readOnlyShellPathArgs(command);
+  let step = steps.next();
+  while (!step.done) {
+    const result = validatePathArg(
+      step.value,
+      context,
+      executionCwd,
+      permissionCwd,
+    );
+    if (result) return result;
+    step = steps.next();
+  }
+  return step.value;
+}
+
+export async function checkReadOnlyShellPathConstraintsAsync(
+  command: string,
+  context: PathPermissionContext,
+  executionCwd: string,
+  permissionCwd = executionCwd,
+  cache: ShellReadPathCache = new Map(),
+): Promise<PathConstraintResult> {
+  const steps = readOnlyShellPathArgs(command);
+  let step = steps.next();
+  while (!step.done) {
+    const arg = step.value;
+    const resolvedPath = resolveShellPathArg(arg, executionCwd);
+    let checked = cache.get(resolvedPath);
+    if (!checked) {
+      const paths = await getPathsForPermissionCheckAsync(
+        resolvedPath,
+        permissionCwd,
+      );
+      const decision = await checkReadPermissionForPathAsync(
+        resolvedPath,
+        context,
+        permissionCwd,
+        undefined,
+        paths,
+      );
+      checked = { paths, decision };
+      cache.set(resolvedPath, checked);
+    }
+    const { paths, decision } = checked;
+    const result = pathConstraintForDecision(arg, decision, () =>
+      getBlockedPathForShellArg(paths),
+    );
+    if (result) return result;
+    step = steps.next();
+  }
+  return step.value;
+}
+
+/** Share argument roles and fail-closed parsing without doing filesystem I/O. */
+function* readOnlyShellPathArgs(
+  command: string,
+): Generator<string, PathConstraintResult, void> {
   let testCommand = command.trim();
 
   // Strip trailing 2>&1
@@ -748,13 +819,7 @@ export function checkReadOnlyShellPathConstraints(
         continue;
       }
 
-      const pathResult = validatePathArg(
-        arg,
-        context,
-        executionCwd,
-        permissionCwd,
-      );
-      if (pathResult) return pathResult;
+      yield arg;
     }
   }
 
@@ -768,13 +833,7 @@ export function checkReadOnlyShellPathConstraints(
       config,
     );
     for (const flagPath of fileFlagPaths) {
-      const pathResult = validatePathArg(
-        flagPath,
-        context,
-        executionCwd,
-        permissionCwd,
-      );
-      if (pathResult) return pathResult;
+      yield flagPath;
     }
   }
 

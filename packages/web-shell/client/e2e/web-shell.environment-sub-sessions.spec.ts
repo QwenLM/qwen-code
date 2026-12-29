@@ -263,7 +263,7 @@ async function mountFleetSession(
   return { sessionId: scenario.sessionId };
 }
 
-test('unifies active sub-session fleet into the bottom composer chips with popover actions and no top banner @smoke', async ({
+test('unifies active sub-session fleet into the bottom composer chips with popover actions and no top banner', async ({
   page,
 }, testInfo) => {
   const evidenceOut = process.env['SUB_SESSION_FLEET_EVIDENCE_DIR'];
@@ -339,7 +339,7 @@ test('keeps a docked environment panel open when opening a fleet sub-session row
   await expect(panel).toContainText('Sub-sessions');
 });
 
-test('keeps mobile top area clear and expands sub-session fleet popover cleanly on 390px viewport @smoke', async ({
+test('keeps mobile top area clear and expands sub-session fleet popover cleanly on 390px viewport', async ({
   page,
 }, testInfo) => {
   const evidenceOut = process.env['SUB_SESSION_FLEET_EVIDENCE_DIR'];
@@ -433,8 +433,13 @@ test('keeps mobile top area clear and expands sub-session fleet popover cleanly 
         top: r.top,
         bottom: r.bottom,
         openTop: open?.top ?? null,
+        openBottom: open?.bottom ?? null,
+        openLeft: open?.left ?? null,
+        openRight: open?.right ?? null,
         stopTop: stop?.top ?? null,
         stopBottom: stop?.bottom ?? null,
+        stopLeft: stop?.left ?? null,
+        stopRight: stop?.right ?? null,
       };
     });
   });
@@ -445,8 +450,14 @@ test('keeps mobile top area clear and expands sub-session fleet popover cleanly 
   }
   for (const row of rowGeometry) {
     if (row.stopTop !== null && row.openTop !== null) {
-      expect(Math.abs(row.stopTop - row.openTop)).toBeLessThan(8);
       expect(row.stopBottom!).toBeLessThanOrEqual(row.bottom + 1);
+      const overlap = !(
+        row.openRight! <= row.stopLeft! + 1 ||
+        row.stopRight! <= row.openLeft! + 1 ||
+        row.openBottom! <= row.stopTop! + 1 ||
+        row.stopBottom! <= row.openTop! + 1
+      );
+      expect(overlap).toBe(false);
     }
   }
 
@@ -455,4 +466,271 @@ test('keeps mobile top area clear and expands sub-session fleet popover cleanly 
       path: resolve(evidenceOut, 'after-mobile-expanded.png'),
     });
   }
+});
+
+test('keeps task names visible and clear of status and acknowledge controls on narrow viewports', async ({
+  page,
+}, testInfo) => {
+  const now = Date.now();
+  const subSessions = [
+    launch({
+      id: 'compile',
+      sessionId: 'child-compile',
+      label: 'Compile parser',
+      status: 'failed',
+      lostContact: true,
+      daemonLink: 'production-stage',
+      endTime: now - 10_000,
+    }),
+    launch({
+      id: 'unit',
+      sessionId: 'child-unit',
+      label: 'Run unit tests',
+      status: 'failed',
+      lostContact: true,
+      daemonLink: 'production-stage',
+      endTime: now - 5_000,
+    }),
+  ];
+  await mountFleetSession(page, testInfo, {
+    subSessions,
+    viewport: { width: 390, height: 844 },
+    theme: 'light',
+  });
+
+  const chip = page
+    .getByTestId('composer-task-chips')
+    .locator('button[data-kind="session"][data-fleet="true"]');
+  await expect(chip).toBeVisible();
+  await chip.click();
+  const list = page.getByTestId('composer-task-list');
+  await expect(list).toBeVisible();
+
+  for (const width of [390, 360]) {
+    await page.setViewportSize({ width, height: 844 });
+    const rows = await list.evaluate((el) =>
+      Array.from(
+        el.querySelectorAll<HTMLElement>('[data-testid="composer-task-row"]'),
+      ).map((row) => {
+        const box = (node: Element | null | undefined) => {
+          if (!node) return null;
+          const rect = node.getBoundingClientRect();
+          return {
+            left: rect.left,
+            right: rect.right,
+            top: rect.top,
+            bottom: rect.bottom,
+            width: rect.width,
+            height: rect.height,
+          };
+        };
+        const label = row.querySelector<HTMLElement>(
+          '[title="Compile parser"], [title="Run unit tests"]',
+        );
+        const status = Array.from(
+          row.querySelectorAll<HTMLElement>('span'),
+        ).find((span) => span.textContent === 'Status unknown');
+        const ack = Array.from(
+          row.querySelectorAll<HTMLButtonElement>('button'),
+        ).find((button) => button.textContent === 'Acknowledge');
+        return {
+          labelText: label?.textContent ?? '',
+          label: box(label),
+          labelScrollWidth: label?.scrollWidth ?? 0,
+          labelClientWidth: label?.clientWidth ?? 0,
+          status: box(status),
+          ack: box(ack),
+          row: box(row),
+        };
+      }),
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.labelText).sort()).toEqual([
+      'Compile parser',
+      'Run unit tests',
+    ]);
+    const overflow = await list.evaluate(
+      (el) => el.scrollWidth - el.clientWidth,
+    );
+    expect(overflow).toBeLessThanOrEqual(1);
+    for (const row of rows) {
+      expect(row.label?.width ?? 0).toBeGreaterThanOrEqual(48);
+      expect(row.labelScrollWidth).toBeLessThanOrEqual(
+        row.labelClientWidth + 1,
+      );
+      expect(row.status).not.toBeNull();
+      expect(row.ack).not.toBeNull();
+      const noOverlap = (
+        a: NonNullable<typeof row.label>,
+        b: NonNullable<typeof row.label>,
+      ) =>
+        a.right <= b.left + 1 ||
+        b.right <= a.left + 1 ||
+        a.bottom <= b.top + 1 ||
+        b.bottom <= a.top + 1;
+      expect(noOverlap(row.label!, row.status!)).toBe(true);
+      expect(noOverlap(row.status!, row.ack!)).toBe(true);
+      expect(row.label!.bottom).toBeLessThanOrEqual(row.row!.bottom + 1);
+      expect(row.status!.bottom).toBeLessThanOrEqual(row.row!.bottom + 1);
+      expect(row.ack!.right).toBeLessThanOrEqual(row.row!.right + 1);
+    }
+  }
+});
+
+test.describe('same-name tasks on narrow touch screens', () => {
+  test.use({ isMobile: true, hasTouch: true });
+
+  const prefix = 'a'.repeat(63);
+  for (const sources of [
+    ['prod', 'preview'],
+    ['production-us-east', 'production-us-west'],
+    [`${prefix}1`, `${prefix}2`],
+  ]) {
+    test(`keeps sources distinguishable for ${sources[0]}`, async ({
+      page,
+    }, testInfo) => {
+      const label = 'Verify deployment and run smoke tests';
+      const subSessions = sources.map((daemonLink, index) =>
+        launch({
+          id: `deploy-${index}`,
+          sessionId: `child-${index}`,
+          label,
+          status: 'failed',
+          lostContact: true,
+          daemonLink,
+          endTime: Date.now() - 5_000,
+        }),
+      );
+      await mountFleetSession(page, testInfo, {
+        subSessions,
+        viewport: { width: 390, height: 844 },
+        theme: 'light',
+      });
+
+      await page.locator('button[data-fleet="true"]').tap();
+      const list = page.getByTestId('composer-task-list');
+      await expect(list.getByTestId('composer-task-row')).toHaveCount(2);
+      const acknowledge = (index: number) =>
+        list.getByRole('button', {
+          name: `Acknowledge · ${label} · ${sources[index]} · deploy-${index}`,
+          exact: true,
+        });
+
+      for (const width of [390, 360]) {
+        await page.setViewportSize({ width, height: 844 });
+        expect(
+          await list.evaluate((el) => el.scrollWidth - el.clientWidth),
+        ).toBeLessThanOrEqual(1);
+        for (const [index, source] of sources.entries()) {
+          const row = list.locator(`[data-session-id="child-${index}"]`);
+          const name = row.getByText(label, { exact: true });
+          const badge = row.getByText(source, { exact: true });
+          const status = row.getByText('Status unknown', { exact: true });
+          const ack = acknowledge(index);
+          for (const text of [name, badge]) {
+            await expect(text).toBeVisible();
+            expect(
+              await text.evaluate((el) => el.scrollWidth - el.clientWidth),
+            ).toBeLessThanOrEqual(1);
+          }
+
+          const bounds = (el: Element) => {
+            const { left, right, top, bottom, width } =
+              el.getBoundingClientRect();
+            return { left, right, top, bottom, width };
+          };
+          const task = await name.evaluate(bounds);
+          const location = await badge.evaluate(bounds);
+          const state = await status.evaluate(bounds);
+          const action = await ack.evaluate(bounds);
+          const container = await row.evaluate(bounds);
+          expect(task.width).toBeGreaterThanOrEqual(48);
+          expect(location.width).toBeGreaterThan(20);
+          const controls = [task, location, state, action];
+          for (const [i, a] of controls.entries()) {
+            expect(a.right).toBeLessThanOrEqual(container.right + 1);
+            expect(a.bottom).toBeLessThanOrEqual(container.bottom + 1);
+            for (const b of controls.slice(i + 1)) {
+              expect(
+                a.right <= b.left + 1 ||
+                  b.right <= a.left + 1 ||
+                  a.bottom <= b.top + 1 ||
+                  b.bottom <= a.top + 1,
+              ).toBe(true);
+            }
+          }
+        }
+      }
+      await acknowledge(1).tap();
+      await expect(acknowledge(1)).toHaveCount(0);
+      await expect(acknowledge(0)).toBeVisible();
+    });
+  }
+});
+
+test('keeps the status icon with a very long task label on narrow viewports', async ({
+  page,
+}, testInfo) => {
+  const now = Date.now();
+  const label =
+    'Verify the deployment pipeline and run every smoke test against the production and preview clusters';
+  await mountFleetSession(page, testInfo, {
+    subSessions: [
+      launch({
+        id: 'long-label',
+        sessionId: 'child-long-label',
+        label,
+        status: 'failed',
+        lostContact: true,
+        daemonLink: 'prod',
+        endTime: now - 5_000,
+      }),
+    ],
+    viewport: { width: 360, height: 844 },
+    theme: 'light',
+  });
+
+  const chip = page
+    .getByTestId('composer-task-chips')
+    .locator('button[data-kind="session"][data-fleet="true"]');
+  await expect(chip).toBeVisible();
+  await chip.click();
+  const row = page
+    .getByTestId('composer-task-list')
+    .locator(
+      '[data-testid="composer-task-row"][data-session-id="child-long-label"]',
+    );
+  await expect(row).toBeVisible();
+  const geometry = await row.evaluate((el, labelText) => {
+    const open = el.querySelector<HTMLElement>(
+      '[data-testid="composer-task-open"]',
+    )!;
+    const icon = open.querySelector<SVGElement>('svg')!;
+    const label = open.querySelector<HTMLElement>(`[title="${labelText}"]`)!;
+    const box = (node: Element) => {
+      const rect = node.getBoundingClientRect();
+      return {
+        left: rect.left,
+        right: rect.right,
+        top: rect.top,
+        bottom: rect.bottom,
+        width: rect.width,
+        height: rect.height,
+      };
+    };
+    return {
+      icon: box(icon),
+      label: box(label),
+      labelScrollWidth: label.scrollWidth,
+      labelClientWidth: label.clientWidth,
+      open: box(open),
+      row: box(el),
+    };
+  }, label);
+  expect(geometry.icon.top).toBeLessThan(geometry.label.bottom - 1);
+  expect(geometry.icon.bottom).toBeGreaterThan(geometry.label.top + 1);
+  expect(geometry.icon.right).toBeLessThanOrEqual(geometry.label.left + 1);
+  expect(geometry.label.width).toBeGreaterThanOrEqual(48);
+  expect(geometry.labelScrollWidth).toBeGreaterThan(geometry.labelClientWidth);
+  expect(geometry.open.right).toBeLessThanOrEqual(geometry.row.right + 1);
 });

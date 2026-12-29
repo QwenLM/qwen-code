@@ -73,8 +73,6 @@ describe('SessionRow PR badge console opener', () => {
       number: 77,
       url: 'https://github.com/o/r/pull/77',
       workspaceCwd: '/repo/feature',
-      gitCwd: '/repo/feature-worktree',
-      gitSessionId: 'sess-row-console',
     });
     expect(onClick).not.toHaveBeenCalled();
   });

@@ -598,11 +598,16 @@
 }
 
 .scroller {
+  --action-column-width: 40px;
   position: relative;
   container: table-scroller / inline-size;
   max-width: 100%;
-  max-height: min(75vh, 720px);
+  max-height: calc(min(75vh, 720px) - var(--statistics-space, 0px));
   overflow: auto;
+  scroll-padding-block-start: calc(40px * var(--web-shell-font-scale, 1));
+  scroll-padding-inline-start: calc(
+    var(--action-column-width) + var(--frozen-column-width, 0px)
+  );
   border-radius: 0 0 11px 11px;
   outline: none;
 }
@@ -934,6 +939,24 @@
   user-select: none;
 }
 
+/* Keep bottom-follow from pushing the selection offscreen when the bar
+   appears. Leave the grid at its original height during pointer drags. */
+.tableShell:not(.fullscreenTable):not(.dragging):has([data-table-statistics]) {
+  --statistics-offset: 48px;
+  --statistics-space: calc(var(--statistics-offset) + 3rem);
+  margin-bottom: var(--statistics-offset);
+}
+
+/* Leave room for the transcript's floating jump-to-bottom button. */
+.tableShell:not(.fullscreenTable) [data-table-statistics] {
+  bottom: var(--statistics-offset);
+}
+
+.dragging [data-table-statistics] {
+  position: static;
+  pointer-events: none;
+}
+
 tr:hover .cell,
 tr:hover .fillerCell {
   background: var(--table-row-hover-bg);
@@ -941,6 +964,7 @@ tr:hover .fillerCell {
 
 .selectedCell,
 tr:hover .selectedCell {
+  scroll-margin-bottom: var(--statistics-space, 0px);
   background: var(--card);
   box-shadow: inset 0 0 0 1px var(--table-selected-border);
 }
@@ -1145,8 +1169,48 @@ tr:hover .frozenCell.selectedCell {
   cursor: text;
 }
 
+.toolbar:has([data-table-add]) {
+  gap: 3px;
+  padding-inline: 6px;
+}
+
+.toolbar .selectionCopyButton svg {
+  display: none;
+}
+
+[data-table-add] ~ .selectionStatsSecondary {
+  flex: 1 1 72px;
+}
+
 @supports (container-type: inline-size) {
+  @container table-toolbar (max-width: 900px) {
+    .toolbar [data-table-add],
+    .toolbar [data-table-analysis-action],
+    [data-table-add] ~ .selectionStats .selectionCopyButton {
+      width: 28px;
+      height: 28px;
+      padding-inline: 0;
+    }
+
+    [data-table-add] ~ .selectionStats .selectionCopyButton svg {
+      display: block;
+    }
+
+    .toolbar [data-table-add] > span,
+    .toolbar [data-table-analysis-action] > span,
+    [data-table-add] ~ .selectionStats .selectionCopyButton span {
+      display: none;
+    }
+  }
+
+  @container table-toolbar (max-width: 420px) {
+    .summary:has(~ [data-table-add] ~ .selectionStats) {
+      display: none;
+    }
+  }
+
   @container table-toolbar (max-width: 720px) {
+    [data-table-add] ~ .selectionStats > .selectionMetric:not(:first-child),
     .selectionStatsSecondary {
       display: none;
     }
@@ -1181,19 +1245,22 @@ tr:hover .frozenCell.selectedCell {
 
   @container table-toolbar (max-width: 500px) {
     /* A focused field must survive the collapse: hiding it would drop focus to
-       <body>. `:has()` is inside the Web Shell browser floor (see App.module.css). */
-    .tableSearch:not(.tableSearchExpanded):not(
-        :has(.tableSearchField:focus-within)
-      )
-      .tableSearchToggle {
+       <body>. Use positive-override cascade rather than `:not(:has(...))` to
+       avoid Blink negated-:has() ancestor invalidation across the tree. */
+    .tableSearch:not(.tableSearchExpanded) .tableSearchToggle {
       display: inline-flex;
     }
 
-    .tableSearch:not(.tableSearchExpanded):not(
-        :has(.tableSearchField:focus-within)
-      )
-      .tableSearchField {
+    .tableSearch:not(.tableSearchExpanded) .tableSearchField {
       display: none;
+    }
+
+    .tableSearch:has(.tableSearchField:focus-within) .tableSearchToggle {
+      display: none;
+    }
+
+    .tableSearch:has(.tableSearchField:focus-within) .tableSearchField {
+      display: inline-flex;
     }
 
     .tableSearchExpanded .tableSearchField,
@@ -1241,6 +1308,15 @@ tr:hover .frozenCell.selectedCell {
   .toolbar {
     gap: 4px;
     padding-inline: 8px;
+  }
+}
+
+/* Analysis actions share the 28px icon budget; tighten gaps only for
+   toolbars that have it so the existing row summary and trailing copy fit. */
+@media (max-width: 420px) {
+  .toolbar:has([data-table-analysis-action]) {
+    gap: 1px;
+    padding-inline: 4px;
   }
 }
 

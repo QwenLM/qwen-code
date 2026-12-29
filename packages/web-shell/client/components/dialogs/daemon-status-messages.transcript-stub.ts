@@ -9,3 +9,4 @@ export const DAEMON_STATUS_MESSAGES_ZH = {};
 export const DAEMON_STATUS_MESSAGES_ZH_TW = {};
 export const DAEMON_STATUS_MESSAGES_RU = {};
 export const DAEMON_STATUS_MESSAGES_AR = {};
+export const DAEMON_STATUS_MESSAGES_JA = {};

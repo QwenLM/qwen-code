@@ -200,11 +200,17 @@ test('keeps search fixed while scrolling and avoids overlapping host overlays @s
     'transform',
     'none',
   );
-  const top = await search.boundingBox();
+  const header = page.locator('[data-demo-header="left"]');
+  const headerTop = (await header.boundingBox())!;
+  const top = (await search.boundingBox())!;
+  expect(headerTop.y).toBeLessThan(top.y);
+  expect(headerTop.y + headerTop.height).toBeLessThanOrEqual(top.y + 1);
   await last.scrollIntoViewIfNeeded();
   await expect(last).toBeInViewport({ ratio: 1 });
   await expect(row(page, alpha)).not.toBeInViewport();
   await expect(hoverCard).toBeHidden();
+  await expect(header).toBeInViewport({ ratio: 1 });
+  expect(await header.boundingBox()).toEqual(headerTop);
   expect(await search.boundingBox()).toEqual(top);
   await search.fill('Beta');
   await expect(search).toBeVisible();

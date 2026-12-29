@@ -23,6 +23,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeBundledSkillsManifest } from './copy_bundle_assets.js';
 
 const extensionsToCopy = ['.md', '.json', '.sb'];
 
@@ -70,8 +71,14 @@ function copyFilesRecursive(source, target, rootSourceDir) {
 }
 
 export function copyFiles({ root = process.cwd() } = {}) {
+  const packageName = path.basename(root);
   const sourceDir = path.join(root, 'src');
-  const targetDir = path.join(root, 'dist', 'src');
+  // Serve compiles src/ into dist/ rather than dist/src/, and looks for its
+  // assets beside the compiled modules.
+  const targetDir =
+    packageName === 'serve'
+      ? path.join(root, 'dist')
+      : path.join(root, 'dist', 'src');
 
   if (!fs.existsSync(sourceDir)) {
     console.error(`Source directory ${sourceDir} not found.`);
@@ -86,7 +93,11 @@ export function copyFiles({ root = process.cwd() } = {}) {
   }
   copyFilesRecursive(sourceDir, targetDir, sourceDir);
 
-  const packageName = path.basename(root);
+  const bundledSkillsTarget = path.join(targetDir, 'skills', 'bundled');
+  if (fs.existsSync(bundledSkillsTarget)) {
+    writeBundledSkillsManifest(bundledSkillsTarget);
+  }
+
   // Copy example extensions into the bundle.
   if (packageName === 'cli') {
     const examplesSource = path.join(
@@ -105,12 +116,10 @@ export function copyFiles({ root = process.cwd() } = {}) {
       fs.cpSync(examplesSource, examplesTarget, { recursive: true });
     }
   }
-  // Serve compiles src/ into dist/ rather than dist/src/, so its locale
-  // modules go beside the compiled i18n module.
   if (packageName === 'serve') {
     fs.cpSync(
       path.join(sourceDir, 'support', 'i18n', 'locales'),
-      path.join(root, 'dist', 'support', 'i18n', 'locales'),
+      path.join(targetDir, 'support', 'i18n', 'locales'),
       { recursive: true },
     );
   }

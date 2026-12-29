@@ -312,6 +312,47 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
+  it('only retries a failed video download in the trusted owning session', async () => {
+    const sessionId = '11111111-1111-1111-1111-111111111111';
+    const config = await setupSessionMocks(sessionId);
+    const retryDownload = vi
+      .fn()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValue(false);
+    const isTrustedFolder = vi.fn(() => true);
+    const task = { taskId: 'vid_1', canRetry: false };
+    Object.assign(config, {
+      isTrustedFolder,
+      getVideoTaskManager: () => ({ list: () => [task], retryDownload }),
+    });
+    const running = runAcpAgent(mockConfig, makeSessionSettings(), mockArgv);
+    try {
+      await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+      const agent = capturedAgentFactory!({
+        get closed() {
+          return mockConnectionState.promise;
+        },
+      }) as AgentLike;
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      const retry = () =>
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.retryVideoDownload, {
+          sessionId,
+          taskId: task.taskId,
+        });
+      await expect(retry()).resolves.toEqual({ retried: false });
+      task.canRetry = true;
+      isTrustedFolder.mockReturnValue(false);
+      await expect(retry()).resolves.toEqual({ retried: false });
+      isTrustedFolder.mockReturnValue(true);
+      await expect(retry()).resolves.toEqual({ retried: true });
+      expect(retryDownload).toHaveBeenCalledExactlyOnceWith(task.taskId);
+      await expect(retry()).resolves.toEqual({ retried: false });
+    } finally {
+      mockConnectionState.resolve();
+      await running;
+    }
+  });
+
   it('reads capped shell-task runtime output from the owning session registry', async () => {
     const sessionId = '11111111-1111-1111-1111-111111111111';
     const innerConfig = await setupSessionMocks(sessionId);

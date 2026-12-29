@@ -772,7 +772,6 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
         /--dep-npm-mirror must be an https:\/\/ URL/,
       );
     },
-    30_000,
   );
 
   it.skipIf(process.platform === 'win32')(
@@ -1894,7 +1893,6 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
       expect(fullCaptured.depGateway.maxTotalBytes).toBe(1536 * 1024 * 1024);
       expect(fullCaptured.depGateway.maxResponseBytes).toBe(256 * 1024 * 1024);
     },
-    30_000,
   );
   describe('macOS TMPDIR sun_path budget and symlink resolution', () => {
     const SAMPLE_RUN_ID = 'p186499-000000';

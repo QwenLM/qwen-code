@@ -293,4 +293,207 @@ describe('createDaemonTurnNavigationStore replay_complete deduplication', () => 
     await Promise.resolve();
     expect(second.getTurnIndexPage).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps initial replay_complete deduplicated for passive/heartbeat frames and pre-configure replayed frames', async () => {
+    const initial = deferred<DaemonSessionTurnIndexPage>();
+    const { client, owner, getTurnIndexPage } = createClient();
+    getTurnIndexPage.mockReturnValueOnce(initial.promise);
+    const store = createDaemonTurnNavigationStore();
+
+    // Replayed frames arriving before configure() do not poison initial coverage.
+    store.handleSessionEvent('session_update', owner, { replaying: true });
+    store.handleSessionEvent('turn_complete', owner, { replaying: true });
+
+    store.configure({ sessionId: 'session-1', supported: true, client });
+    expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
+
+    // Pure passive / heartbeat replay while initial refreshHead() is in flight.
+    store.handleSessionEvent('connected', owner, { replaying: true });
+    store.handleSessionEvent('heartbeat', owner, { replaying: true });
+    store.handleSessionEvent('session_snapshot', owner, { replaying: true });
+    store.handleSessionEvent('replay_complete', owner, { replaying: false });
+
+    initial.resolve(turnPage(['turn-0', 'turn-1']));
+    await vi.waitFor(() => expect(store.getSnapshot().mode).toBe('ready'));
+    await Promise.resolve();
+    expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().totalTurns).toBe(2);
+    expect(
+      store
+        .getSnapshot()
+        .indexPages.get(0)
+        ?.turns.map((item) => item.turnId),
+    ).toEqual(['turn-0', 'turn-1']);
+  });
+
+  it('refreshes once on replay_complete when post-configure SSE replay delivers a newer turn_complete', async () => {
+    const { client, owner, getTurnIndexPage } = createClient();
+    getTurnIndexPage
+      .mockResolvedValueOnce(turnPage(['turn-0', 'turn-1']))
+      .mockResolvedValueOnce(turnPage(['turn-0', 'turn-1', 'turn-2']));
+    const store = createDaemonTurnNavigationStore();
+
+    store.configure({ sessionId: 'session-1', supported: true, client });
+    await vi.waitFor(() => expect(store.getSnapshot().mode).toBe('ready'));
+    expect(store.getSnapshot().totalTurns).toBe(2);
+
+    // Delayed SSE replays turn 3 after initial head read already read 2 turns.
+    store.handleSessionEvent('session_update', owner, { replaying: true });
+    store.handleSessionEvent('turn_complete', owner, { replaying: true });
+    expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
+
+    store.handleSessionEvent('replay_complete', owner, { replaying: false });
+    await vi.waitFor(() => expect(getTurnIndexPage).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(store.getSnapshot().totalTurns).toBe(3));
+    expect(
+      store
+        .getSnapshot()
+        .indexPages.get(0)
+        ?.turns.map((item) => item.turnId),
+    ).toEqual(['turn-0', 'turn-1', 'turn-2']);
+  });
+
+  it('invalidates an in-flight initial head read when replay delivers session_rewound before any page is cached', async () => {
+    const staleInitial = deferred<DaemonSessionTurnIndexPage>();
+    const { client, owner, getTurnIndexPage } = createClient();
+    getTurnIndexPage
+      .mockReturnValueOnce(staleInitial.promise)
+      .mockResolvedValueOnce(turnPage([]));
+    const store = createDaemonTurnNavigationStore();
+
+    store.configure({ sessionId: 'session-1', supported: true, client });
+    expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().mode).toBe('loading');
+
+    // Rewind arrives via SSE replay while initial request is still in flight.
+    store.handleSessionEvent('session_rewound', owner, { replaying: true });
+    store.handleSessionEvent('replay_complete', owner, { replaying: false });
+
+    // Stale 2-turn response resolves afterward and must be discarded.
+    staleInitial.resolve(turnPage(['turn-0', 'turn-1']));
+    await vi.waitFor(() => expect(getTurnIndexPage).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(store.getSnapshot().mode).toBe('ready'));
+    expect(store.getSnapshot().totalTurns).toBe(0);
+    expect(store.getSnapshot().indexPages.get(0)?.turns ?? []).toEqual([]);
+  });
+
+  it('coalesces reconnect replay turn events and destructive rewinds into a single refresh on replay_complete', async () => {
+    const { client, owner, getTurnIndexPage } = createClient();
+    getTurnIndexPage
+      .mockResolvedValueOnce(turnPage(['turn-0']))
+      .mockResolvedValueOnce(turnPage(['turn-0', 'turn-1']));
+    const store = createDaemonTurnNavigationStore();
+
+    store.configure({ sessionId: 'session-1', supported: true, client });
+    await vi.waitFor(() => expect(store.getSnapshot().mode).toBe('ready'));
+    store.handleSessionEvent('replay_complete', owner, { replaying: false });
+    expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
+
+    // Reconnect replays multiple turns plus a rewind before replay_complete.
+    store.handleSessionEvent('turn_complete', owner, { replaying: true });
+    store.handleSessionEvent('turn_complete', owner, { replaying: true });
+    store.handleSessionEvent('session_rewound', owner, { replaying: true });
+    expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().mode).toBe('loading');
+
+    store.handleSessionEvent('replay_complete', owner, { replaying: false });
+    await vi.waitFor(() => expect(getTurnIndexPage).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(store.getSnapshot().mode).toBe('ready'));
+    expect(store.getSnapshot().totalTurns).toBe(2);
+    expect(
+      store
+        .getSnapshot()
+        .indexPages.get(0)
+        ?.turns.map((item) => item.turnId),
+    ).toEqual(['turn-0', 'turn-1']);
+  });
+
+  it('treats non-turn-mutating auxiliary events as passive for initial replay_complete deduplication', async () => {
+    const { client, owner, getTurnIndexPage } = createClient();
+    getTurnIndexPage.mockResolvedValue(turnPage(['turn-0']));
+    const store = createDaemonTurnNavigationStore();
+
+    store.configure({ sessionId: 'session-1', supported: true, client });
+    await vi.waitFor(() => expect(store.getSnapshot().mode).toBe('ready'));
+    expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
+
+    // Raw stream spellings — what DaemonSessionProvider actually forwards.
+    store.handleSessionEvent('artifact_changed', owner);
+    store.handleSessionEvent('source_changed', owner);
+    store.handleSessionEvent('sub_session_task_changed', owner);
+    store.handleSessionEvent('model_switched', owner);
+    store.handleSessionEvent('replay_complete', owner);
+    await Promise.resolve();
+    expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps auxiliary frames passive while they are replayed so replay_complete adds no request', async () => {
+    const { client, owner, getTurnIndexPage } = createClient();
+    getTurnIndexPage.mockResolvedValue(turnPage(['turn-0']));
+    const store = createDaemonTurnNavigationStore();
+
+    store.configure({ sessionId: 'session-1', supported: true, client });
+    await vi.waitFor(() => expect(store.getSnapshot().mode).toBe('ready'));
+    expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
+
+    store.handleSessionEvent('artifact_changed', owner, { replaying: true });
+    store.handleSessionEvent('source_changed', owner, { replaying: true });
+    store.handleSessionEvent('sub_session_task_changed', owner, {
+      replaying: true,
+    });
+    store.handleSessionEvent('replay_complete', owner, { replaying: false });
+    await Promise.resolve();
+    expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('resumes a skipped initial refresh once replay delivers a turn for a fresh session', async () => {
+    const { client, owner, getTurnIndexPage } = createClient();
+    getTurnIndexPage.mockResolvedValue(turnPage(['turn-0']));
+    const store = createDaemonTurnNavigationStore();
+
+    store.configure({
+      sessionId: 'session-1',
+      supported: true,
+      client,
+      skipInitialRefresh: true,
+    });
+    expect(getTurnIndexPage).not.toHaveBeenCalled();
+
+    store.handleSessionEvent('turn_complete', owner, { replaying: true });
+    store.handleSessionEvent('replay_complete', owner, { replaying: false });
+
+    await vi.waitFor(() => expect(getTurnIndexPage).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(store.getSnapshot().totalTurns).toBe(1));
+  });
+
+  it('deduplicates concurrent turn-index fetches while isolating includeBookmarks options', async () => {
+    const { fetchTurnIndexPageDeduped } = await import('./in-flight-dedup.js');
+    const owner = {};
+    const fetcher = vi.fn(async () => turnPage(['turn-0']));
+
+    const [a, b, c] = await Promise.all([
+      fetchTurnIndexPageDeduped(
+        owner,
+        'session-1',
+        { limit: 200, includeBookmarks: true },
+        fetcher,
+      ),
+      fetchTurnIndexPageDeduped(
+        owner,
+        'session-1',
+        { limit: 200, includeBookmarks: true },
+        fetcher,
+      ),
+      fetchTurnIndexPageDeduped(
+        owner,
+        'session-1',
+        { limit: 200, includeBookmarks: false },
+        fetcher,
+      ),
+    ]);
+
+    expect(a).toBe(b);
+    expect(c).not.toBe(a);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
 });

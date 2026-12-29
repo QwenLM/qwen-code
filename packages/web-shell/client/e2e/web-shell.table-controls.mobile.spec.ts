@@ -84,7 +84,7 @@ test.describe('Web Shell enhanced table controls on touch devices', () => {
     );
   });
 
-  test('@smoke two active filters never starve the row summary at 360px', async ({
+  test('two active filters never starve the row summary at 360px', async ({
     page,
   }, testInfo) => {
     const baseURL = String(testInfo.project.use.baseURL);
@@ -122,6 +122,10 @@ test.describe('Web Shell enhanced table controls on touch devices', () => {
     // The full row-count text must survive, not merely a non-zero box.
     await expect(summary).toContainText('rows');
 
+    await expect(
+      page.getByRole('button', { name: 'Add filtered rows to chat' }),
+    ).toBeInViewport({ ratio: 1 });
+
     // Every trailing control stays inside the toolbar's client box.
     const overflow = await page.evaluate(() => {
       const bar = document.querySelector<HTMLElement>(
@@ -142,5 +146,16 @@ test.describe('Web Shell enhanced table controls on touch devices', () => {
     await pill.click();
     await expect(pill).toHaveCount(0);
     await expect(page.locator('tbody tr')).toHaveCount(5);
+
+    await page.locator('td[data-row-index="0"][data-column-index="0"]').tap();
+    const selected = page.getByText('Selected 1', { exact: true });
+    await expect(selected).toBeVisible();
+    expect(
+      await selected.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBe(0);
+    await page.getByRole('button', { name: 'Add to chat', exact: true }).tap();
+    await expect(page.locator('[data-web-shell-composer-tag]')).toContainText(
+      'Markdown',
+    );
   });
 });

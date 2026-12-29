@@ -16,7 +16,10 @@ import {
 import type { ScopeSummary, ToolExecutionScope } from './scope.js';
 import { loadStore } from './session.js';
 import { StoreRestoreError, type CodeModeStore } from './store.js';
-import { ToolSearchIndex } from './tool-search.js';
+import {
+  ToolSearchIndex,
+  type SearchableNamespace,
+} from './tool-search.js';
 import { ScriptToolDiscovery } from './discovery.js';
 import { BoundedLruMap } from '../utils/boundedLruMap.js';
 import {
@@ -117,7 +120,7 @@ const MAX_INDEXES_PER_CATALOG = 8;
 function searchIndex(
   catalog: readonly ScriptToolDescription[],
   tools: readonly ScriptToolDescription[],
-  namespaces: readonly ScriptNamespace[],
+  namespaces: readonly SearchableNamespace[],
 ): ToolSearchIndex<ScriptToolDescription> {
   const key = JSON.stringify([
     tools.map((tool) => tool.name),
@@ -144,6 +147,7 @@ export class CodeModeHost implements ScriptHost {
     catalog: readonly ScriptToolDescription[];
     tools: ScriptToolDescription[];
     namespaces: ScriptNamespace[];
+    searchNamespaces: SearchableNamespace[];
   };
   private discovery?: ScriptToolDiscovery;
   private readonly searchStats: ScriptSearchStats = {
@@ -268,8 +272,8 @@ export class CodeModeHost implements ScriptHost {
     const admitted = this.scope.tools;
     const catalog = registry.getProgrammaticToolCatalog(this.ctx.modelKey);
     const searchable = catalog.filter((entry) => admitted.has(entry.name));
-    const namespaces = this.namespaces(searchable);
-    this.searchable = { catalog, tools: searchable, namespaces };
+    const { namespaces, searchNamespaces } = this.namespaces(searchable);
+    this.searchable = { catalog, tools: searchable, namespaces, searchNamespaces };
     return {
       tools: [...admitted.keys()],
       // Only advertise escape hatches that are actually exposed to this model.
@@ -291,13 +295,15 @@ export class CodeModeHost implements ScriptHost {
 
   discover(request: ScriptDiscoveryRequest): ToolDiscoveryResult {
     if (!this.discovery) {
-      const { catalog, tools, namespaces } = this.searchable ?? {
-        catalog: [],
-        tools: [],
-        namespaces: [],
-      };
+      const { catalog, tools, namespaces, searchNamespaces } =
+        this.searchable ?? {
+          catalog: [],
+          tools: [],
+          namespaces: [],
+          searchNamespaces: [],
+        };
       this.discovery = new ScriptToolDiscovery(tools, namespaces, () =>
-        searchIndex(catalog, tools, namespaces),
+        searchIndex(catalog, tools, searchNamespaces),
       );
     }
     if (request.kind !== 'search') return this.discovery.discover(request);
@@ -321,10 +327,16 @@ export class CodeModeHost implements ScriptHost {
     recordSearchResults(this.sessionId, found, this.ctx.promptId);
   }
 
-  /** MCP servers of the admitted tools, with the metadata describeNamespace() returns. */
-  private namespaces(
-    catalog: readonly ScriptToolDescription[],
-  ): ScriptNamespace[] {
+  /**
+   * MCP servers of the admitted tools: `namespaces` is returned by
+   * `describeNamespace()` without `instructions` (already delivered under the
+   * `mcp_instructions_delta` budget), while `searchNamespaces` retains
+   * `instructions` for local BM25 indexing.
+   */
+  private namespaces(catalog: readonly ScriptToolDescription[]): {
+    namespaces: ScriptNamespace[];
+    searchNamespaces: SearchableNamespace[];
+  } {
     const byServer = new Map<string, string[]>();
     for (const entry of catalog) {
       if (!entry.namespace) continue;
@@ -332,18 +344,25 @@ export class CodeModeHost implements ScriptHost {
       if (tools) tools.push(entry.name);
       else byServer.set(entry.namespace, [entry.name]);
     }
-    if (!byServer.size) return [];
+    if (!byServer.size) return { namespaces: [], searchNamespaces: [] };
     const manager = this.ctx.agentLoopContext!.config.getSessionMcpManager?.();
     const servers = manager?.getMcpServers?.() ?? {};
-    return [...byServer].map(([name, tools]) => {
+    const namespaces: ScriptNamespace[] = [];
+    const searchNamespaces: SearchableNamespace[] = [];
+    for (const [name, tools] of byServer) {
       const description = servers[name]?.description?.trim();
       const instructions = manager?.getClientByName?.(name)?.getInstructions();
-      return {
+      namespaces.push({
+        name,
+        ...(description ? { description } : {}),
+        tools,
+      });
+      searchNamespaces.push({
         name,
         ...(description ? { description } : {}),
         ...(instructions ? { instructions } : {}),
-        tools,
-      };
-    });
+      });
+    }
+    return { namespaces, searchNamespaces };
   }
 }

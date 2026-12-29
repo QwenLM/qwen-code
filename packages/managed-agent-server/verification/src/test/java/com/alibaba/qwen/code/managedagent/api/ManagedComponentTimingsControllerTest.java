@@ -180,6 +180,76 @@ class ManagedComponentTimingsControllerTest {
                 .andExpect(status().isNotFound());
     }
 
+    @Test
+    void diagnosticsExposeTraceIdFalseRedactsSlowCallAndRecentTurnTraceIdOnBothRoutes()
+            throws Exception {
+        properties.getTelemetry().setSessionComponentTimingsEnabled(true);
+        properties.getTelemetry().setTraceUrlTemplate("https://tracing.example.com/traces/{traceId}");
+        properties.getDiagnostics().setExposeTraceId(false);
+        TraceContext turnTrace =
+                TraceContext.parse("00-" + TRACE_ID + "-" + SPAN_ID + "-01", null);
+        when(store.listTurns(eq("tenant-1"), eq("session-1"), isNull(), isNull(), eq(20)))
+                .thenReturn(new TurnPage(List.of(
+                        new TurnSummary("session-1", "turn-2", "COMPLETED", 2000L, 2500L, null)), false));
+        when(store.findTurn("tenant-1", "session-1", "turn-2"))
+                .thenReturn(Optional.of(turn("tenant-1", "session-1", "turn-2", turnTrace)));
+
+        ComponentTimingTracer tracer = new ComponentTimingTracer(ManagedTracer.NOOP, collector);
+        try (var span = tracer.spanBuilder("managed_agent.harness.exchange")
+                .parent(turnTrace)
+                .attribute("managed_agent.tenant_id", "tenant-1")
+                .attribute("session.id", "session-1")
+                .attribute("managed_agent.turn_id", "turn-2")
+                .start()) {
+            span.setAttribute("managed_agent.harness.exchange.execution_ms", 55L);
+        }
+
+        mvc.perform(get("/v1/agents/sessions/session-1/component-timings")
+                        .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("tenant-1", "actor-1")))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store, private"))
+                .andExpect(jsonPath("$.availability").value("available"))
+                .andExpect(jsonPath("$.groups[0].phases[0].totalMs").value(55))
+                .andExpect(jsonPath("$.slowCalls.length()").value(1))
+                .andExpect(jsonPath("$.slowCalls[0].spanName").value("managed_agent.harness.exchange"))
+                .andExpect(jsonPath("$.slowCalls[0].turnId").value("turn-2"))
+                .andExpect(jsonPath("$.slowCalls[0].durationMs").isNumber())
+                .andExpect(jsonPath("$.slowCalls[0].phasesMs.execution_ms").value(55))
+                .andExpect(jsonPath("$.slowCalls[0].traceId").value(nullValue()))
+                .andExpect(jsonPath("$.recentTurns.length()").value(1))
+                .andExpect(jsonPath("$.recentTurns[0].turnId").value("turn-2"))
+                .andExpect(jsonPath("$.recentTurns[0].createdAt").value(2000))
+                .andExpect(jsonPath("$.recentTurns[0].completedAt").value(2500))
+                .andExpect(jsonPath("$.recentTurns[0].traceId").value(nullValue()))
+                .andExpect(jsonPath("$.recentTurns[0].traceUrl").value(nullValue()));
+
+        mvc.perform(post("/api/agent/web-shell/v1/session-component-timings/query")
+                        .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("tenant-1", "actor-1"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sessionId\":\"session-1\"}"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store, private"))
+                .andExpect(jsonPath("$.availability").value("available"))
+                .andExpect(jsonPath("$.groups[0].phases[0].totalMs").value(55))
+                .andExpect(jsonPath("$.slowCalls.length()").value(1))
+                .andExpect(jsonPath("$.slowCalls[0].turnId").value("turn-2"))
+                .andExpect(jsonPath("$.slowCalls[0].phasesMs.execution_ms").value(55))
+                .andExpect(jsonPath("$.slowCalls[0].traceId").value(nullValue()))
+                .andExpect(jsonPath("$.recentTurns[0].turnId").value("turn-2"))
+                .andExpect(jsonPath("$.recentTurns[0].traceId").value(nullValue()))
+                .andExpect(jsonPath("$.recentTurns[0].traceUrl").value(nullValue()));
+
+        properties.getDiagnostics().setExposeTraceId(true);
+        mvc.perform(get("/v1/agents/sessions/session-1/component-timings")
+                        .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("tenant-1", "actor-1")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.slowCalls[0].traceId").value(TRACE_ID))
+                .andExpect(jsonPath("$.slowCalls[0].turnId").value("turn-2"))
+                .andExpect(jsonPath("$.recentTurns[0].traceId").value(TRACE_ID))
+                .andExpect(jsonPath("$.recentTurns[0].traceUrl")
+                        .value("https://tracing.example.com/traces/" + TRACE_ID));
+    }
+
     private static TurnRecord turn(String tenant, String session, String turnId, TraceContext trace) {
         return new TurnRecord(tenant, session, turnId, "prompt", List.of(), "digest",
                 "COMPLETED", true, null, null, null, null, 0, 0, 0, null, null, null,

@@ -66,8 +66,6 @@ import styles from './PrDecisionConsole.module.css';
 export interface PrDecisionConsoleProps {
   pr: DaemonGitHubPullRequest;
   workspaceCwd: string;
-  gitCwd?: string;
-  gitSessionId?: string;
   repo?: string;
   now: number;
   onDecisionMutated?: () => void;
@@ -137,7 +135,9 @@ type VerificationTone = 'success' | 'warning' | 'danger' | 'info' | 'neutral';
 function isCurrentHeadVerification(
   verification: DaemonGitHubPrVerification,
   currentHeadSha: string | undefined,
+  windowTruncated = false,
 ): boolean {
+  if (windowTruncated) return false;
   // Same head identity as session-side `verificationMatchesHead` in
   // prAttention.ts: the wire contract permits 7-64 hex chars on either side,
   // so a short sha is the same commit when it prefixes the other. A payload
@@ -156,10 +156,13 @@ function isCurrentHeadVerification(
 function verificationTone(
   verification: DaemonGitHubPrVerification,
   currentHeadSha: string | undefined,
+  windowTruncated = false,
 ): VerificationTone {
-  if (verification.isStale) return 'neutral';
+  if (verification.isStale || windowTruncated) return 'neutral';
   if (verification.status === 'running') return 'info';
-  if (!isCurrentHeadVerification(verification, currentHeadSha)) {
+  if (
+    !isCurrentHeadVerification(verification, currentHeadSha, windowTruncated)
+  ) {
     return 'neutral';
   }
   switch (verification.status) {
@@ -259,8 +262,6 @@ function toDialogPrInfo(
 export function PrDecisionConsole({
   pr,
   workspaceCwd,
-  gitCwd,
-  gitSessionId,
   repo,
   now,
   onDecisionMutated,
@@ -306,14 +307,7 @@ export function PrDecisionConsole({
   const onDecisionLoadedRef = useRef(onDecisionLoaded);
   onDecisionLoadedRef.current = onDecisionLoaded;
 
-  const selector = useMemo(
-    () => ({
-      ...(gitCwd ? { cwd: gitCwd } : {}),
-      ...(gitSessionId ? { sessionId: gitSessionId } : {}),
-      ...(repo ? { repo } : {}),
-    }),
-    [gitCwd, gitSessionId, repo],
-  );
+  const selector = useMemo(() => (repo ? { repo } : {}), [repo]);
 
   const loadDecision = useCallback(
     async (refresh: boolean) => {
@@ -601,11 +595,22 @@ export function PrDecisionConsole({
       : (decision.mergeStateStatus ?? (decision.isDraft ? 'draft' : 'unknown'));
 
   const verification = decision.verification;
+  const verificationWindowTruncated = Boolean(
+    decision.verificationWindowTruncated,
+  );
   const verificationCurrentHead = verification
-    ? isCurrentHeadVerification(verification, decision.headSha)
+    ? isCurrentHeadVerification(
+        verification,
+        decision.headSha,
+        verificationWindowTruncated,
+      )
     : false;
   const verificationToneValue = verification
-    ? verificationTone(verification, decision.headSha)
+    ? verificationTone(
+        verification,
+        decision.headSha,
+        verificationWindowTruncated,
+      )
     : undefined;
   const automationReports = (response?.automationReports ?? []).filter(
     (report) => !isDuplicateVerificationReport(report, verification),
@@ -771,6 +776,15 @@ export function PrDecisionConsole({
                     </span>
                   </span>
                 )}
+                {verificationWindowTruncated && (
+                  <span
+                    className={`${styles.pill} ${styles.pillWarning}`}
+                    title={t('prDecision.verification.windowTruncatedHint')}
+                    data-testid="pr-decision-verification-window-truncated"
+                  >
+                    <span>{t('prDecision.verification.windowTruncated')}</span>
+                  </span>
+                )}
                 {verification.headSha &&
                   !verification.isStale &&
                   !decision.headSha && (
@@ -868,6 +882,17 @@ export function PrDecisionConsole({
           </div>
         )}
 
+        {!verification && verificationWindowTruncated && (
+          <div
+            className={styles.verificationCard}
+            data-testid="pr-decision-verification-window-truncated"
+          >
+            <span className={styles.sectionMeta}>
+              {t('prDecision.verification.windowTruncatedHint')}
+            </span>
+          </div>
+        )}
+
         <div className={styles.pillRow} data-testid="pr-decision-signals">
           {isOpenOrDraft && (
             <span
@@ -952,6 +977,11 @@ export function PrDecisionConsole({
               )}
             {automationReports.map((report) => {
               const expanded = expandedReportIds.has(report.id);
+              const truncatedVerificationReport =
+                verificationWindowTruncated &&
+                !verification &&
+                report.source === 'bot_comment' &&
+                report.sandboxedVerification === true;
               const findingEntries = FINDING_ORDER.filter(
                 (sev) =>
                   typeof report.findings?.[sev] === 'number' &&
@@ -966,7 +996,12 @@ export function PrDecisionConsole({
                   <div className={styles.reportHeader}>
                     <div className={styles.pillRow}>
                       <span
-                        className={`${styles.pill} ${reportToneClass(report.status)}`}
+                        className={`${styles.pill} ${
+                          truncatedVerificationReport
+                            ? styles.pillNeutral
+                            : reportToneClass(report.status)
+                        }`}
+                        data-testid={`pr-automation-report-status-${report.id}`}
                       >
                         {report.isStale && report.headSha
                           ? t('prDecision.reports.staleCommit', {
@@ -974,6 +1009,19 @@ export function PrDecisionConsole({
                             })
                           : t(`prDecision.reports.status.${report.status}`)}
                       </span>
+                      {truncatedVerificationReport && (
+                        <span
+                          className={`${styles.pill} ${styles.pillWarning}`}
+                          title={t(
+                            'prDecision.verification.windowTruncatedHint',
+                          )}
+                          data-testid={`pr-automation-report-window-truncated-${report.id}`}
+                        >
+                          <span>
+                            {t('prDecision.verification.windowTruncated')}
+                          </span>
+                        </span>
+                      )}
                       <strong>{report.name}</strong>
                       {report.verdict && (
                         <code className={styles.monoCode}>

@@ -134,6 +134,7 @@ export interface CommandContext {
     /** Reset session metrics and prompt counters for a fresh session. */
     startNewSession?: (sessionId: string) => void;
     setReasoningEffort?: (effort: ReasoningEffort) => Promise<void>;
+    recordModelChange?: () => Promise<void>;
   };
   // Flag to indicate if an overwrite has been confirmed
   overwriteConfirmed?: boolean;
@@ -255,6 +256,7 @@ export interface OpenDialogActionReturn {
     | 'voice-model'
     | 'vision-model'
     | 'compaction-model'
+    | 'video-model'
     | 'image-model'
     | 'subagent_create'
     | 'subagent_list'
@@ -271,6 +273,7 @@ export interface OpenDialogActionReturn {
     | 'hooks'
     | 'mcp'
     | 'rewind'
+    | 'artifacts'
     | 'diff'
     | 'stats';
 }

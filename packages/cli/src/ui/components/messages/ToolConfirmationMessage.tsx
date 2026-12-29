@@ -35,6 +35,7 @@ import { useLaunchEditor } from '../../hooks/useLaunchEditor.js';
 import { useSettings } from '../../contexts/SettingsContext.js';
 import { theme } from '../../semantic-colors.js';
 import { t } from '../../../i18n/index.js';
+import { localizeAutoModeMessage } from '../../../i18n/auto-mode.js';
 import { AskUserQuestionDialog } from './AskUserQuestionDialog.js';
 
 // Cap the body height of inline subagent approval banners so a
@@ -63,6 +64,8 @@ export const ToolConfirmationMessage: React.FC<
 }) => {
   const { onConfirm } = confirmationDetails;
   const autoModeFallback = confirmationDetails.autoModeFallback;
+  const fallbackMessage =
+    autoModeFallback && localizeAutoModeMessage(autoModeFallback);
   const offersSwitchToDefault =
     autoModeFallback?.reason === 'classifier_unavailable' ||
     autoModeFallback?.reason === 'consecutive_unavailable';
@@ -238,8 +241,8 @@ export const ToolConfirmationMessage: React.FC<
     const HEIGHT_OPTIONS = compactMode
       ? 2 + (offersSwitchToDefault ? 1 : 0) + (hidesAlwaysAllow ? 0 : 1)
       : options.length + (offersSwitchToDefault ? 1 : 0);
-    const AUTO_MODE_FALLBACK_HEIGHT = autoModeFallback
-      ? wrapAnsi(`⚠ ${autoModeFallback.message}`, warningContentWidth, {
+    const AUTO_MODE_FALLBACK_HEIGHT = fallbackMessage
+      ? wrapAnsi(`⚠ ${fallbackMessage}`, warningContentWidth, {
           trim: false,
           hard: true,
         }).split('\n').length + 1
@@ -740,13 +743,11 @@ export const ToolConfirmationMessage: React.FC<
     );
   }
 
-  if (autoModeFallback) {
+  if (fallbackMessage) {
     bodyContent = (
       <Box flexDirection="column">
         <Box paddingX={1} marginLeft={1} marginBottom={1}>
-          <Text color={theme.status.warning}>
-            ⚠ {autoModeFallback.message}
-          </Text>
+          <Text color={theme.status.warning}>⚠ {fallbackMessage}</Text>
         </Box>
         {bodyContent}
       </Box>

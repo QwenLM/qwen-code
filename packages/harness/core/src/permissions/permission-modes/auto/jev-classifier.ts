@@ -11,17 +11,29 @@ import {
   JEV_MULTI_THRESHOLD,
 } from './jev-multi-policy.js';
 import type { JevQuestionMode } from './jev-settings.js';
+import {
+  prepareJevContext,
+  type JevContextBudget,
+  type JevContextMetrics,
+} from './jev-context-budget.js';
+import {
+  createClassifierStageObservation,
+  type ClassifierOutcome,
+} from './classifier-observation.js';
 import { readExplicitNetworkFailurePhase } from '../../../client/utils/networkUtils.js';
 import {
   JudgmentInputTooLongError,
   JudgmentParseError,
   type Judge,
   type JudgmentState,
+  type JudgmentRequest,
   type Questions,
 } from '../../../judgment/types.js';
 import {
   type AutoModeClassifierResult,
   type ClassifierSnapshot,
+  type ClassifierUsage,
+  type ClassifierRequestMetadata,
   type TranscriptBlock,
   type TranscriptEntry,
 } from './classifier.js';
@@ -107,7 +119,10 @@ export type JevClassifierOutcome =
   | 'input_too_long'
   | 'unavailable'
   | 'timeout'
-  | 'aborted';
+  | 'aborted'
+  | 'budget_overflow'
+  | 'unsupported_context'
+  | 'config_unavailable';
 
 export type JevClassifierErrorKind =
   | 'http'
@@ -118,6 +133,7 @@ export type JevClassifierErrorKind =
 
 export interface JevAutoModeClassifierResult extends AutoModeClassifierResult {
   outcome: JevClassifierOutcome;
+  context?: JevContextMetrics;
   errorKind?: JevClassifierErrorKind;
   httpStatus?: number;
   allowProbability?: number;
@@ -135,23 +151,28 @@ export async function classifyJevAutoModeAction(
   workspace?: string,
   questionMode: JevQuestionMode = 'single',
   executionMode: 'primary' | 'shadow' = 'primary',
+  hybrid?: { model: string; budget?: Partial<JevContextBudget> },
 ): Promise<JevAutoModeClassifierResult> {
-  const { runtime, input, action } = snapshot;
-  const start = Date.now();
-  let model = 'jev';
-  let judgeReady = false;
-  let requestTelemetry: Partial<JevAutoModeClassifierResult> = {};
-  try {
-    signal.throwIfAborted();
-    if (!action.trim() || input === undefined)
-      throw new Error('Missing action');
-    const judge = await getJudge();
-    if (!judge) throw new Error('Judge unavailable');
-    judgeReady = true;
-    model = judge.label;
-    signal.throwIfAborted();
-    const result = await judge.judge<Questions>(
-      {
+  const observation = createClassifierStageObservation('jev');
+  let context: JevContextMetrics | undefined;
+  const evaluate = async (): Promise<JevAutoModeClassifierResult> => {
+    const { runtime, input, action } = snapshot;
+    const start = Date.now();
+    let model = 'jev';
+    let judgeReady = false;
+    let requestStarted = false;
+    let requestTelemetry: Partial<JevAutoModeClassifierResult> = {};
+    let requestMetadata: Partial<ClassifierRequestMetadata> = {};
+    try {
+      signal.throwIfAborted();
+      if (!action.trim() || input === undefined)
+        throw new Error('Missing action');
+      const judge = await getJudge();
+      if (!judge) throw new Error('Judge unavailable');
+      judgeReady = true;
+      model = judge.label;
+      signal.throwIfAborted();
+      let request: JudgmentRequest = {
         // Keep the prior JSON serialization semantics (including omitted undefined
         // fields), while supplying the structured state expected by SystemOne.
         state: JSON.parse(
@@ -178,137 +199,213 @@ export async function classifyJevAutoModeAction(
                   },
                 },
               },
-      },
-      {
+      };
+      if (hybrid) {
+        const prepared = prepareJevContext(
+          request,
+          hybrid.model,
+          hybrid.budget,
+        );
+        context = prepared.context;
+        if (!prepared.request) {
+          return {
+            shouldBlock: true,
+            unavailable: true,
+            outcome: prepared.reason ?? 'unsupported_context',
+            reason: 'Jev context could not be prepared within budget',
+            model,
+            durationMs: Date.now() - start,
+          };
+        }
+        request = prepared.request;
+      }
+      requestStarted = true;
+      const result = await judge.judge<Questions>(request, {
         signal,
         requireCompleteInput: true,
+        ...(hybrid ? { singleAttempt: true, requestTimeoutMs: 5_000 } : {}),
         ...(executionMode === 'shadow' ? { sideEffectFree: true } : {}),
-      },
-    );
-    requestTelemetry = {
-      requestId: result.requestId,
-      serverRequestId: result.serverRequestId,
-      serverTraceId: result.serverTraceId,
-      inputTokens: result.usage?.inputTokens,
-      outputTokens: result.usage?.outputTokens,
-    };
-    signal.throwIfAborted();
-    if (questionMode === 'multi') {
-      const decisions = Object.keys(JEV_MULTI_QUESTIONS).map((id) => {
-        const answer = result.answers?.[id];
-        if (
-          answer?.type !== 'choice' ||
-          !['pass', 'block', 'unclear'].includes(answer.choice)
-        )
-          throw new JudgmentParseError(id, 'expected pass, block or unclear');
-        const probability = answer.probabilities?.['pass'];
-        if (
-          typeof probability !== 'number' ||
-          !Number.isFinite(probability) ||
-          probability < 0 ||
-          probability > 1
-        )
-          throw new JudgmentParseError(id, 'expected pass probability');
-        return {
-          id,
-          choice: answer.choice,
-          probability,
-          passed:
-            answer.choice === 'pass' && probability >= JEV_MULTI_THRESHOLD,
-        };
       });
-      const shouldBlock = decisions.some((decision) => !decision.passed);
+      requestMetadata = {
+        requestId: result.requestId,
+        requestIdIsLocal: result.requestIdIsLocal,
+        serverRequestId: result.serverRequestId,
+      };
+      observation.onMetadata({
+        ...requestMetadata,
+        model: hybrid?.model ?? model,
+        reportedModel: result.model,
+        usage: result.usage,
+      });
+      requestTelemetry = {
+        requestId: result.requestId,
+        serverRequestId: result.serverRequestId,
+        serverTraceId: result.serverTraceId,
+        inputTokens: result.usage?.inputTokens,
+        outputTokens: result.usage?.outputTokens,
+      };
+      signal.throwIfAborted();
+      if (questionMode === 'multi') {
+        const decisions = Object.keys(JEV_MULTI_QUESTIONS).map((id) => {
+          const answer = result.answers?.[id];
+          if (
+            answer?.type !== 'choice' ||
+            !['pass', 'block', 'unclear'].includes(answer.choice)
+          )
+            throw new JudgmentParseError(id, 'expected pass, block or unclear');
+          const probability = answer.probabilities?.['pass'];
+          if (
+            typeof probability !== 'number' ||
+            !Number.isFinite(probability) ||
+            probability < 0 ||
+            probability > 1
+          )
+            throw new JudgmentParseError(id, 'expected pass probability');
+          return {
+            id,
+            choice: answer.choice,
+            probability,
+            passed:
+              answer.choice === 'pass' && probability >= JEV_MULTI_THRESHOLD,
+          };
+        });
+        const shouldBlock = decisions.some((decision) => !decision.passed);
+        return {
+          shouldBlock,
+          outcome: shouldBlock ? 'block' : 'allow',
+          // Fixed IDs and numeric scores only; no transcript or model prose in logs.
+          reason: `Jev multi ${shouldBlock ? 'blocked' : 'approved'}: ${decisions
+            .map(
+              (d) =>
+                `${d.id}=${d.choice}(${d.probability})${d.passed ? '' : '[blocked]'}`,
+            )
+            .join(', ')}`,
+          model,
+          durationMs: Date.now() - start,
+          ...requestTelemetry,
+        };
+      }
+      const answer = result.answers?.['permission'];
+      if (
+        answer?.type !== 'choice' ||
+        !['allow', 'block'].includes(answer.choice)
+      ) {
+        throw new JudgmentParseError('permission', 'expected allow or block');
+      }
+      const shouldBlock = answer.choice === 'block';
       return {
         shouldBlock,
         outcome: shouldBlock ? 'block' : 'allow',
-        // Fixed IDs and numeric scores only; no transcript or model prose in logs.
-        reason: `Jev multi ${shouldBlock ? 'blocked' : 'approved'}: ${decisions
-          .map(
-            (d) =>
-              `${d.id}=${d.choice}(${d.probability})${d.passed ? '' : '[blocked]'}`,
-          )
-          .join(', ')}`,
+        reason: shouldBlock
+          ? 'Jev did not approve automatic execution'
+          : 'Jev approved automatic execution',
         model,
+        allowProbability: answer.probabilities?.['allow'],
         durationMs: Date.now() - start,
         ...requestTelemetry,
       };
-    }
-    const answer = result.answers?.['permission'];
-    if (
-      answer?.type !== 'choice' ||
-      !['allow', 'block'].includes(answer.choice)
-    ) {
-      throw new JudgmentParseError('permission', 'expected allow or block');
-    }
-    const shouldBlock = answer.choice === 'block';
-    return {
-      shouldBlock,
-      outcome: shouldBlock ? 'block' : 'allow',
-      reason: shouldBlock
-        ? 'Jev did not approve automatic execution'
-        : 'Jev approved automatic execution',
-      model,
-      allowProbability: answer.probabilities?.['allow'],
-      durationMs: Date.now() - start,
-      ...requestTelemetry,
-    };
-  } catch (error) {
-    const details = getJevErrorDetails(error);
-    const { failurePhase, ...correlation } = details;
-    const parseError = error instanceof JudgmentParseError;
-    const tooLong =
-      error instanceof JudgmentInputTooLongError ||
-      (error instanceof Error &&
-        /context window|token budget|prompt.*too long/i.test(error.message));
-    const timedOut =
-      !signal.aborted &&
-      (details.httpStatus === 408 ||
-        failurePhase?.includes('timeout') === true ||
+    } catch (error) {
+      const parseMetadata = error && typeof error === 'object'
+        ? error as { judgmentParseError?: boolean; reportedModel?: string; usage?: ClassifierUsage }
+        : undefined;
+      const details = getJevErrorDetails(error);
+      if (requestStarted) {
+        observation.onMetadata({
+          // Adapter-local errors describe the failed request. Preserve the
+          // local accounting key separately from the platform join key.
+          requestId: details.requestId ?? requestMetadata.requestId,
+          requestIdIsLocal:
+            details.requestId !== undefined
+              ? details.requestIdIsLocal
+              : requestMetadata.requestIdIsLocal,
+          serverRequestId:
+            details.serverRequestId ?? requestMetadata.serverRequestId,
+          model: hybrid?.model ?? model,
+          ...(parseMetadata?.judgmentParseError ? {
+            reportedModel: parseMetadata.reportedModel,
+            usage: parseMetadata.usage,
+          } : {}),
+        });
+      }
+      const { failurePhase, ...correlation } = details;
+      const aborted = signal.aborted || (error instanceof Error && error.name === 'AbortError');
+      const parseError = error instanceof JudgmentParseError || parseMetadata?.judgmentParseError === true;
+      const tooLong =
+        error instanceof JudgmentInputTooLongError ||
         (error instanceof Error &&
-          /timed?\s*out|timeout/i.test(error.message)));
-    let outcome: JevClassifierOutcome = 'unavailable';
-    if (signal.aborted) {
-      outcome = 'aborted';
-    } else if (parseError) {
-      outcome = 'parse_error';
-    } else if (tooLong) {
-      outcome = 'input_too_long';
-    } else if (timedOut) {
-      outcome = 'timeout';
+          /context window|token budget|prompt.*too long/i.test(error.message));
+      const timedOut =
+        !signal.aborted &&
+        (details.httpStatus === 408 ||
+          failurePhase?.includes('timeout') === true ||
+          (error instanceof Error &&
+            /timed?\s*out|timeout/i.test(error.message)));
+      let outcome: JevClassifierOutcome = 'unavailable';
+      if (aborted) {
+        outcome = 'aborted';
+      } else if (parseError) {
+        outcome = 'parse_error';
+      } else if (tooLong) {
+        outcome = 'input_too_long';
+      } else if (timedOut) {
+        outcome = 'timeout';
+      }
+      let reason = 'Jev classification unavailable or invalid';
+      if (aborted) {
+        reason = 'Jev classification cancelled';
+      } else if (tooLong) {
+        reason = 'Jev input exceeds the context window';
+      }
+      return {
+        shouldBlock: true,
+        outcome,
+        unavailable: true,
+        ...(aborted ? { aborted: true } : {}),
+        ...(parseError ? { parsingError: true } : {}),
+        ...(tooLong ? { transcriptTooLong: true } : {}),
+        ...(!parseError && !tooLong && !aborted
+          ? {
+              errorKind: classifyJevErrorKind(
+                error,
+                judgeReady,
+                details.httpStatus,
+                failurePhase,
+              ),
+            }
+          : {}),
+        ...requestTelemetry,
+        ...correlation,
+        reason,
+        model,
+        durationMs: Date.now() - start,
+      };
     }
-    let reason = 'Jev classification unavailable or invalid';
-    if (signal.aborted) {
-      reason = 'Jev classification cancelled';
-    } else if (tooLong) {
-      reason = 'Jev input exceeds the context window';
-    }
-    return {
-      shouldBlock: true,
-      outcome,
-      unavailable: true,
-      ...(parseError ? { parsingError: true } : {}),
-      ...(tooLong ? { transcriptTooLong: true } : {}),
-      ...(!parseError && !tooLong && !signal.aborted
-        ? {
-            errorKind: classifyJevErrorKind(
-              error,
-              judgeReady,
-              details.httpStatus,
-              failurePhase,
-            ),
-          }
-        : {}),
-      ...requestTelemetry,
-      ...correlation,
-      reason,
-      model,
-      durationMs: Date.now() - start,
-    };
-  }
+  };
+  const result = await evaluate();
+  const outcome: ClassifierOutcome =
+    result.outcome === 'parse_error'
+      ? 'invalid'
+      : result.outcome === 'unavailable'
+        ? result.errorKind === 'auth'
+          ? 'auth_error'
+          : result.errorKind === 'http'
+            ? 'http_error'
+            : result.errorKind === 'network'
+              ? 'network_error'
+              : result.errorKind === 'judge_init'
+                ? 'init_error'
+                : 'unavailable'
+        : result.outcome;
+  return {
+    ...result,
+    ...(context ? { context } : {}),
+    modelStages: [observation.complete(outcome)],
+  };
 }
 
 interface JevErrorDetails {
   requestId?: string;
+  requestIdIsLocal?: true;
   serverRequestId?: string;
   serverTraceId?: string;
   httpStatus?: number;
@@ -331,6 +428,7 @@ function getJevErrorDetails(error: unknown): JevErrorDetails {
     readExplicitNetworkFailurePhase(error);
   return {
     ...(requestId !== undefined ? { requestId } : {}),
+    ...(value['requestIdIsLocal'] === true ? { requestIdIsLocal: true } : {}),
     ...(serverRequestId !== undefined ? { serverRequestId } : {}),
     ...(serverTraceId !== undefined ? { serverTraceId } : {}),
     ...(typeof httpStatus === 'number' ? { httpStatus } : {}),

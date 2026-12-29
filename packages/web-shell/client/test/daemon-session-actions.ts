@@ -23,6 +23,8 @@ import type {
   SettledPrompt,
 } from '../daemon/session/types';
 
+export { createDeferred } from './deferred';
+
 export function createActionsHarness(
   opts: {
     activePrompts?: Map<string, ActivePrompt>;
@@ -149,6 +151,7 @@ export function createActionsHarness(
       vi.fn(async (sessionId: string) =>
         createMockSession(sessionId),
       )) as () => Promise<DaemonSessionClient>,
+    loadDetachedSession: vi.fn(),
     getDefaultSessionContext:
       opts.getDefaultSessionContext ?? (() => undefined),
     getClient: opts.getClient,
@@ -350,16 +353,6 @@ export function workspaceProvidersStatus(
       },
     ],
   };
-}
-
-export function createDeferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((promiseResolve, promiseReject) => {
-    resolve = promiseResolve;
-    reject = promiseReject;
-  });
-  return { promise, resolve, reject };
 }
 
 export function commandRaw(name: string) {

@@ -30,8 +30,9 @@ Without this layer:
   - `ManagedTurnTimelineService` and `ManagedTurnTimelineController` (both `POST /api/agent/web-shell/v1/session-turn-timeline/query` and `GET /v1/agents/sessions/{sessionId}/turn-timeline`, returning `Cache-Control: no-store, private`).
   - Web Shell standalone files: `managed-usage-timeline-types.ts`, `managed-usage-timeline-client.ts`, `managed-usage-timeline.ts`, and their unit tests.
   - Java unit tests (`ManagedTurnTimelineServiceTest`), Spring Boot + H2 MockMvc integration tests (`ManagedTurnTimelineControllerTest`), `ModuleArchitectureTest`, Checkstyle, and SpotBugs.
-- **Out of scope for the S4 slice (completed by parent integration in the same PR)**:
-  - Database DDL changes (`V1__managed_schema.sql`).
+- **No database DDL changes required**:
+  - The timeline is synthesized purely from already-persisted records; `V1__managed_schema.sql` and Flyway migrations are untouched.
+- **Completed by parent integration in the same PR (outside the isolated S4 slice)**:
   - Shared contract updates (`managed-agent-public-api.openapi.json`, `ApiModels.java`, `SurfaceRegistry.java`, `capability-parity/managed-surface.txt`).
   - UI wiring into `ManagedUsageTab.tsx`, `TokenUsagePanel.tsx`, and i18n message catalogs.
 
