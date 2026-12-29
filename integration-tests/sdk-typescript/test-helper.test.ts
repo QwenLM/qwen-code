@@ -55,14 +55,28 @@ describe('SDKTestHelper settings file', () => {
   });
 
   it('lets a suite opt back into usage statistics via settings', async () => {
-    helper = new SDKTestHelper();
-    const dir = await helper.setup('sdk usage stats opted back in', {
-      settings: { privacy: { usageStatisticsEnabled: true } },
-    });
+    const previous = process.env['QWEN_USAGE_STATISTICS_ENABLED'];
+    process.env['QWEN_USAGE_STATISTICS_ENABLED'] = 'false';
+    try {
+      helper = new SDKTestHelper();
+      const dir = await helper.setup('sdk usage stats opted back in', {
+        settings: { privacy: { usageStatisticsEnabled: true } },
+      });
 
-    const written = JSON.parse(
-      await readFile(join(dir, '.qwen', 'settings.json'), 'utf-8'),
-    ) as { privacy?: Record<string, unknown> };
-    expect(written.privacy).toEqual({ usageStatisticsEnabled: true });
+      expect(process.env['QWEN_USAGE_STATISTICS_ENABLED']).toBeUndefined();
+      const written = JSON.parse(
+        await readFile(join(dir, '.qwen', 'settings.json'), 'utf-8'),
+      ) as { privacy?: Record<string, unknown> };
+      expect(written.privacy).toEqual({ usageStatisticsEnabled: true });
+
+      await helper.cleanup();
+      expect(process.env['QWEN_USAGE_STATISTICS_ENABLED']).toBe('false');
+    } finally {
+      if (previous === undefined) {
+        delete process.env['QWEN_USAGE_STATISTICS_ENABLED'];
+      } else {
+        process.env['QWEN_USAGE_STATISTICS_ENABLED'] = previous;
+      }
+    }
   });
 });

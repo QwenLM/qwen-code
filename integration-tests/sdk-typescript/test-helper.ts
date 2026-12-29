@@ -59,6 +59,8 @@ export class SDKTestHelper {
   testDir: string | null = null;
   testName?: string;
   private baseDir: string;
+  private usageStatisticsEnvBefore: string | undefined;
+  private usageStatisticsEnvCleared = false;
 
   constructor() {
     this.baseDir = process.env['E2E_TEST_FILE_DIR']!;
@@ -115,6 +117,17 @@ export class SDKTestHelper {
         optionsSettings['privacy'] !== null
           ? (optionsSettings['privacy'] as Record<string, unknown>)
           : {};
+
+      // The env var outranks settings.json, so a suite opting in via settings
+      // must clear the harness default until cleanup().
+      if (privacySettings['usageStatisticsEnabled'] === true) {
+        if (!this.usageStatisticsEnvCleared) {
+          this.usageStatisticsEnvBefore =
+            process.env['QWEN_USAGE_STATISTICS_ENABLED'];
+          this.usageStatisticsEnvCleared = true;
+        }
+        delete process.env['QWEN_USAGE_STATISTICS_ENABLED'];
+      }
 
       const settings = {
         ...optionsSettings,
@@ -208,6 +221,16 @@ export class SDKTestHelper {
    * Cleanup test directory
    */
   async cleanup(): Promise<void> {
+    if (this.usageStatisticsEnvCleared) {
+      if (this.usageStatisticsEnvBefore === undefined) {
+        delete process.env['QWEN_USAGE_STATISTICS_ENABLED'];
+      } else {
+        process.env['QWEN_USAGE_STATISTICS_ENABLED'] =
+          this.usageStatisticsEnvBefore;
+      }
+      this.usageStatisticsEnvBefore = undefined;
+      this.usageStatisticsEnvCleared = false;
+    }
     if (this.testDir && process.env['KEEP_OUTPUT'] !== 'true') {
       try {
         await rm(this.testDir, {
