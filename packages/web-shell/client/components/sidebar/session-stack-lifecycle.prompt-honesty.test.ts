@@ -204,6 +204,10 @@ describe('sync prompt ref honesty', () => {
     const lifecycle = deriveStackLifecycle([upstream, target], target);
     expect(lifecycle?.state).toBe('upstream-updated-stale');
     const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target)!;
+    expect(prompt).toContain(
+      '2. Run git fetch origin feat/up. If it fails, stop and report.',
+    );
+    expect(prompt).toContain('branch feat/up');
     expect(prompt).toContain('git rev-parse --verify FETCH_HEAD^{commit}');
     expect(prompt).not.toContain('refs/remotes/origin/origin');
     expect(prompt).not.toContain('origin/origin');
@@ -320,5 +324,38 @@ describe('sync prompt ref honesty', () => {
     );
     expect(prompt).not.toContain('origin/main');
     expect(prompt).not.toContain('base to main');
+  });
+
+  it('drops a leading-dash merged base ref', () => {
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [
+        pr(11, {
+          state: 'merged',
+          headRefName: 'feat/up',
+          baseRefName: '--prune',
+          activity: {
+            observedAt: '2026-12-14T00:00:00Z',
+            headSha: UPSTREAM_SHA,
+          },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+      },
+      prs: [pr(12, { headRefName: 'feat/down', baseRefName: 'feat/up' })],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.state).toBe('upstream-merged-retarget');
+    const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target)!;
+    expect(step(prompt)).toContain(
+      '3. Read the base branch of upstream PR #11 and rebase this branch onto it',
+    );
+    expect(prompt).not.toContain('--prune');
   });
 });

@@ -330,6 +330,7 @@ describe('explicit session dependency', () => {
       prs: [pr(22, { baseRefName: 'main' })],
     });
     expect(collectStackDownstream([a, x2, x1, d, y], a)).toEqual([]);
+    expect(collectStackDownstream([a, x1, x2, d, y], a)).toEqual([]);
   });
 
   it('does not treat a weaker-evidence upstream as a downstream', () => {
@@ -428,6 +429,19 @@ describe('explicit session dependency', () => {
     target.prs = [
       pr(22, { headRefName: 'feat/down', baseRefName: '  feat/up  ' }),
     ];
+    expect(deriveSessionStacks([upstream, target]).has('down')).toBe(true);
+    expect(
+      deriveStackLifecycle([upstream, target], target)?.upstream.sessionId,
+    ).toBe('up');
+  });
+
+  it('normalizes whitespace around worktree and plain branch fields', () => {
+    const upstream = session('up', {
+      branch: { name: '  feat/up  ', baseBranch: 'main' },
+    });
+    const target = session('down', {
+      branch: { name: ' feat/down ', baseBranch: '  feat/up  ' },
+    });
     expect(deriveSessionStacks([upstream, target]).has('down')).toBe(true);
     expect(
       deriveStackLifecycle([upstream, target], target)?.upstream.sessionId,

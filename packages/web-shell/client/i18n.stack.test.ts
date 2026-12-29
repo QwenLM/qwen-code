@@ -81,8 +81,35 @@ describe('session stack sync catalog parity', () => {
       getTranslator('zh-CN')('sidebar.stackSync.summaryDependencyBlocked'),
     ).not.toContain('同步下游');
     expect(
+      getTranslator('zh-CN')('sidebar.stackSync.summaryStale', { sha: 'abc' }),
+    ).not.toContain('领先');
+    expect(
+      getTranslator('zh-TW')('sidebar.stackSync.summaryDependencyBlocked'),
+    ).not.toContain('同步下游');
+    expect(
+      getTranslator('zh-TW')('sidebar.stackSync.summaryStale', { sha: 'abc' }),
+    ).not.toContain('領先');
+    expect(
       getTranslator('ja')('sidebar.stackSync.summaryStale', { sha: 'abc' }),
     ).not.toContain('進んでいます');
+    expect(
+      getTranslator('ja')('sidebar.stackSync.summaryDependencyBlocked'),
+    ).not.toContain('ダウンストリームを同期');
+    expect(
+      getTranslator('ru')('sidebar.stackSync.summaryStale', { sha: 'abc' }),
+    ).not.toContain('опережает');
+    expect(
+      getTranslator('ru')('sidebar.stackSync.summaryDependencyBlocked'),
+    ).not.toContain('синхронизации нижнего');
+    expect(
+      getTranslator('ar')('sidebar.stackSync.summaryStale', { sha: 'abc' }),
+    ).not.toContain('متقدم');
+    expect(
+      getTranslator('ar')('sidebar.stackSync.summaryDependencyBlocked'),
+    ).not.toContain('مزامنة المصب');
+    expect(
+      getTranslator('en')('sidebar.stackSync.summaryDependencyBlocked'),
+    ).not.toContain('syncing the downstream');
   });
 });
 
