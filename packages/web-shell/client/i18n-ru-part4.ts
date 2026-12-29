@@ -213,6 +213,9 @@ export const RU_PART4: Record<
   'queue.insertTip': 'Вставить в текущий ход',
   'queue.insertCommandDisabled': 'Команды нельзя вставить в середине хода',
   'queue.sendNow': 'Отправить сейчас',
+  'queue.sendingNow': 'Отправка...',
+  'queue.sendNowPending':
+    'Запрос на немедленную отправку принят — ожидание завершения текущего шага.',
   'queue.sendAll': 'Отправить все',
   'queue.thisTurn': 'Этот ход',
   'queue.midTurnCount': (v) => `В очереди на этот ход: ${v?.count}`,

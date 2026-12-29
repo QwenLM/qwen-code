@@ -17,6 +17,59 @@ import { briefingMessages } from './inbox-briefing-messages.js';
 import { preferenceMessages } from './inbox-preference-messages.js';
 import { outcomeMessages } from './inbox-outcome-messages.js';
 
+function numberMessages(index: number) {
+  return {
+    'eventInbox.number.title': [
+      'Numbered events',
+      '编号事件',
+      '編號事件',
+      'События по номеру',
+      'الأحداث المرقمة',
+      '番号付きイベント',
+    ][index],
+    'eventInbox.number.link': [
+      'Copy link',
+      '复制链接',
+      '複製連結',
+      'Копировать ссылку',
+      'نسخ الرابط',
+      'リンクをコピー',
+    ][index],
+    'eventInbox.number.copy': [
+      'Copy number',
+      '复制编号',
+      '複製編號',
+      'Копировать номер',
+      'نسخ الرقم',
+      '番号をコピー',
+    ][index],
+    'eventInbox.number.unavailable': [
+      'No matching record or numbering unavailable.',
+      '没有匹配的记录，或当前服务不支持编号。',
+      '沒有符合的記錄，或目前服務不支援編號。',
+      'Запись не найдена или нумерация недоступна.',
+      'لا يوجد سجل مطابق أو الترقيم غير متاح.',
+      '該当する記録がないか、番号を利用できません。',
+    ][index],
+    'eventInbox.number.loadFailed': [
+      "Couldn't load event records.",
+      '无法加载事件记录。',
+      '無法載入事件記錄。',
+      'Не удалось загрузить записи событий.',
+      'تعذّر تحميل سجلات الأحداث.',
+      'イベント記録を読み込めませんでした。',
+    ][index],
+    'eventInbox.number.readOnly': [
+      'Event record · Read only',
+      '事件记录 · 只读',
+      '事件記錄 · 唯讀',
+      'Запись события · Только чтение',
+      'سجل الحدث · للقراءة فقط',
+      'イベント記録 · 読み取り専用',
+    ][index],
+  };
+}
+
 type MessageEntry =
   | string
   | ((vars?: Record<string, string | number>) => string);
@@ -33,6 +86,7 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   ...briefingMessages(0),
   ...preferenceMessages(0),
   ...outcomeMessages(0),
+  ...numberMessages(0),
   'eventInbox.watchOverdue': 'Watch check overdue',
   'eventInbox.watchReadOnly':
     'Read-only: refresh PR watches and check the owner session and workspace access.',
@@ -249,6 +303,7 @@ export const EVENT_INBOX_MESSAGES_JA: Record<string, MessageEntry> = {
   ...briefingMessages(5),
   ...preferenceMessages(5),
   ...outcomeMessages(5),
+  ...numberMessages(5),
   'eventInbox.watchOverdue': '監視チェックが期限超過',
   'eventInbox.watchReadOnly':
     '読み取り専用: PR ウォッチを更新し、オーナーのセッションとワークスペースへのアクセスを確認します。',
@@ -473,6 +528,7 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   ...briefingMessages(1),
   ...preferenceMessages(1),
   ...outcomeMessages(1),
+  ...numberMessages(1),
   'eventInbox.watchOverdue': '监视检查已逾期',
   'eventInbox.watchReadOnly':
     '只读：请刷新 PR 监视并检查所属会话和工作区权限。',
@@ -685,6 +741,7 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   ...briefingMessages(2),
   ...preferenceMessages(2),
   ...outcomeMessages(2),
+  ...numberMessages(2),
   'eventInbox.watchOverdue': '監視檢查已逾期',
   'eventInbox.watchReadOnly':
     '唯讀：請重新整理 PR 監視並檢查所屬工作階段和工作區權限。',
@@ -898,6 +955,7 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   ...briefingMessages(3),
   ...preferenceMessages(3),
   ...outcomeMessages(3),
+  ...numberMessages(3),
   'eventInbox.watchOverdue': 'Проверка PR просрочена',
   'eventInbox.watchReadOnly':
     'Только чтение: обновите наблюдение за PR, проверьте сеанс владельца и доступ к рабочей области.',
@@ -1123,6 +1181,7 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   ...briefingMessages(4),
   ...preferenceMessages(4),
   ...outcomeMessages(4),
+  ...numberMessages(4),
   'eventInbox.watchOverdue': 'تأخر فحص المراقبة',
   'eventInbox.watchReadOnly':
     'للقراءة فقط: حدّث مراقبة طلبات السحب وتحقق من جلسة المالك وصلاحيات مساحة العمل.',
