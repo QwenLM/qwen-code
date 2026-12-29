@@ -107,9 +107,11 @@ import { ManagedPendingInbox } from './ManagedPendingInbox';
 import type { ManagedCreationSkillsSource } from './managed-creation-skills';
 import {
   ManagedGatewayContext,
+  ManagedLocalOpsContext,
   ManagedSheetContext,
   ManagedStandaloneSidebar,
 } from './ManagedStandaloneSidebar';
+import { ManagedStandalonePrimaryNav } from './ManagedStandalonePrimaryNav';
 import { ManagedStatusEmbeddedEntry } from './status/ManagedStatusLauncher';
 import {
   EMPTY_MANAGED_SEARCH_STATE,
@@ -3010,16 +3012,21 @@ function ManagedSessionsContent({
 
   discardPendingRef.current = discardPending;
 
-  function newSession() {
+  function goHome() {
     approvals.cancelInboxFocus();
     onSelectSession(undefined);
-    setText('');
     setError(undefined);
     if (gateway) {
       setSidebarOpen(false);
       setTitleQuery(undefined);
+      setNavSearchScope('all');
       setArchiveState('unarchived');
     }
+  }
+
+  function newSession() {
+    goHome();
+    setText('');
   }
 
   function openSession(id: string, targetWorkspaceId?: string) {
@@ -5042,22 +5049,67 @@ function ManagedSessionsContent({
       </div>
     </div>
   );
+  const renderLocalOps = useContext(ManagedLocalOpsContext);
+  const pendingInbox = provider.actions ? (
+    <ManagedPendingInbox
+      provider={provider}
+      clientId={clientId}
+      onOpenSession={(item) => {
+        if (item.ownerSessionId !== sessionId) openSession(item.ownerSessionId);
+        else setSidebarOpen(false);
+        approvals.focusInboxAction(item);
+      }}
+    />
+  ) : undefined;
+  const currentWorkspaceId = summary?.workspace?.workspaceId;
+  const currentWorkspaceLabel = currentWorkspaceId
+    ? (workspaceLabelMap.get(currentWorkspaceId) ?? currentWorkspaceId)
+    : undefined;
+  const canOpenArtifactLibrary = Boolean(
+    currentWorkspaceId && provider.workspaceArtifacts && provider.toolResults,
+  );
+  const canOpenGitHubPrs = Boolean(currentWorkspaceId && provider.githubPrs);
+
   return gateway ? (
     <ManagedStandaloneSidebar
       navigation={navigation}
-      pendingInbox={
-        provider.actions && (
-          <ManagedPendingInbox
-            provider={provider}
-            clientId={clientId}
-            onOpenSession={(item) => {
-              if (item.ownerSessionId !== sessionId)
-                openSession(item.ownerSessionId);
-              else setSidebarOpen(false);
-              approvals.focusInboxAction(item);
-            }}
-          />
-        )
+      primaryNavigation={
+        <ManagedStandalonePrimaryNav
+          pendingInbox={pendingInbox}
+          localOpsEntry={
+            renderLocalOps ? t('managedLocalOps.openDialogButton') : undefined
+          }
+          onHome={goHome}
+          onSessions={() => {
+            setSidebarOpen(false);
+            setTitleQuery(undefined);
+            setNavSearchScope('all');
+            setArchiveState('unarchived');
+          }}
+          onOpenArtifactLibrary={
+            canOpenArtifactLibrary
+              ? () => {
+                  setSidebarOpen(false);
+                  setArtifactLibraryWorkspace({
+                    workspaceId: currentWorkspaceId!,
+                    label: currentWorkspaceLabel!,
+                  });
+                }
+              : undefined
+          }
+          onOpenGitHubPrs={
+            canOpenGitHubPrs
+              ? () => {
+                  setSidebarOpen(false);
+                  githubPrs.openWorkspace(
+                    currentWorkspaceId!,
+                    currentWorkspaceLabel!,
+                    summary?.workspace?.cwdRelative,
+                  );
+                }
+              : undefined
+          }
+        />
       }
       busy={busy}
       onNew={newSession}
