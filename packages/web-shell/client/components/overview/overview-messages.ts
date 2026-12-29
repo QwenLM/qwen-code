@@ -236,6 +236,8 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
     `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} merged`,
   'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} ready`,
   'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} blocked`,
+  'sessionsOverview.stackUpstream': 'Upstream',
+  'sessionsOverview.stackDownstream': 'Downstream',
   'sessionsOverview.waitingUpstream': 'Waiting upstream',
   'sessionsOverview.downstreamImpactCount': (v) =>
     `${v?.['count'] ?? 0} downstream`,
@@ -245,6 +247,7 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
     `Stack ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sessionsOverview.stackMember': (v) =>
     `Open stacked session: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.openStackPr': (v) => `Open PR ${v?.['name'] ?? ''}`,
   'sessionsOverview.stackCurrent': 'current',
   'sessionsOverview.expandGroup': (v) =>
     `Expand sub-sessions for ${v?.['name'] ?? ''}`,
@@ -694,6 +697,8 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
     `${v?.['count'] ?? 0} 準備完了`,
   'sessionsOverview.groupBlockedCount': (v) =>
     `${v?.['count'] ?? 0} ブロック中`,
+  'sessionsOverview.stackUpstream': '上流',
+  'sessionsOverview.stackDownstream': '下流',
   'sessionsOverview.waitingUpstream': 'アップストリーム待機中',
   'sessionsOverview.downstreamImpactCount': (v) =>
     `${v?.['count'] ?? 0} ダウンストリーム`,
@@ -703,6 +708,7 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
     `スタック ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sessionsOverview.stackMember': (v) =>
     `スタックされたセッションを開く: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.openStackPr': (v) => `PR ${v?.['name'] ?? ''} を開く`,
   'sessionsOverview.stackCurrent': '現在',
   'sessionsOverview.expandGroup': (v) =>
     `サブセッションを展開 ${v?.['name'] ?? ''}`,
@@ -1128,6 +1134,8 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
     `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} 已合并`,
   'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} 可合并`,
   'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} 阻塞`,
+  'sessionsOverview.stackUpstream': '上游',
+  'sessionsOverview.stackDownstream': '下游',
   'sessionsOverview.waitingUpstream': '等待上游',
   'sessionsOverview.downstreamImpactCount': (v) =>
     `影响 ${v?.['count'] ?? 0} 下游`,
@@ -1136,6 +1144,7 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.stackPosition': (v) =>
     `堆叠 ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sessionsOverview.stackMember': (v) => `打开堆叠会话：${v?.['name'] ?? ''}`,
+  'sessionsOverview.openStackPr': (v) => `打开 PR ${v?.['name'] ?? ''}`,
   'sessionsOverview.stackCurrent': '当前',
   'sessionsOverview.expandGroup': (v) => `展开「${v?.['name'] ?? ''}」的子会话`,
   'sessionsOverview.collapseGroup': (v) =>
@@ -1550,6 +1559,8 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} 已合併`,
   'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} 可合併`,
   'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} 阻塞`,
+  'sessionsOverview.stackUpstream': '上游',
+  'sessionsOverview.stackDownstream': '下游',
   'sessionsOverview.waitingUpstream': '等待上游',
   'sessionsOverview.downstreamImpactCount': (v) =>
     `影響 ${v?.['count'] ?? 0} 下游`,
@@ -1559,6 +1570,7 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `堆疊 ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sessionsOverview.stackMember': (v) =>
     `開啟堆疊工作階段：${v?.['name'] ?? ''}`,
+  'sessionsOverview.openStackPr': (v) => `開啟 PR ${v?.['name'] ?? ''}`,
   'sessionsOverview.stackCurrent': '目前',
   'sessionsOverview.expandGroup': (v) =>
     `展開「${v?.['name'] ?? ''}」的子工作階段`,
@@ -1994,6 +2006,8 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
     `${v?.['count'] ?? 0} готово к слиянию`,
   'sessionsOverview.groupBlockedCount': (v) =>
     `${v?.['count'] ?? 0} заблокировано`,
+  'sessionsOverview.stackUpstream': 'Зависит от',
+  'sessionsOverview.stackDownstream': 'Зависимые сессии',
   'sessionsOverview.waitingUpstream': 'Ждёт вышестоящую',
   'sessionsOverview.downstreamImpactCount': (v) => `${v?.['count'] ?? 0} ниже`,
   'sessionsOverview.stackOnly': 'Только стек',
@@ -2002,6 +2016,7 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
     `Стек ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sessionsOverview.stackMember': (v) =>
     `Открыть сессию стека: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.openStackPr': (v) => `Открыть PR ${v?.['name'] ?? ''}`,
   'sessionsOverview.stackCurrent': 'текущая',
   'sessionsOverview.expandGroup': (v) =>
     `Развернуть подсессии для ${v?.['name'] ?? ''}`,
@@ -2443,6 +2458,8 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.groupMergeReadyCount': (v) =>
     `${v?.['count'] ?? 0} جاهز للدمج`,
   'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} محظور`,
+  'sessionsOverview.stackUpstream': 'يعتمد على',
+  'sessionsOverview.stackDownstream': 'الجلسات التابعة',
   'sessionsOverview.waitingUpstream': 'بانتظار الأعلى',
   'sessionsOverview.downstreamImpactCount': (v) => `${v?.['count'] ?? 0} لاحق`,
   'sessionsOverview.stackOnly': 'المكدس فقط',
@@ -2451,6 +2468,7 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
     `المكدس ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sessionsOverview.stackMember': (v) =>
     `فتح جلسة المكدس: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.openStackPr': (v) => `فتح طلب السحب ${v?.['name'] ?? ''}`,
   'sessionsOverview.stackCurrent': 'الحالية',
   'sessionsOverview.expandGroup': (v) =>
     `توسيع الجلسات الفرعية لـ ${v?.['name'] ?? ''}`,
