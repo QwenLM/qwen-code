@@ -169,6 +169,14 @@ describe('shell result presentation', () => {
     render(tool(warning + envelope()));
     expect(container.textContent?.split(command)).toHaveLength(2);
   });
+  it('keeps the command section when a later plain-text line merely reads like the echo', () => {
+    // Only the warning's framing may stand between the output's start and its
+    // echo; a log line that happens to read like it does not repeat the command.
+    render(tool(`step 1 done\nCommand: ${command}\nhealth OK`));
+    // Once in the header and once in the command section the card keeps;
+    // behind a real echo it shows the header's copy alone.
+    expect(container.textContent?.split(command)).toHaveLength(3);
+  });
   it('labels an empty legacy result in documents', () => {
     render(tool(''), true);
     expect(container.textContent).toContain('No output');

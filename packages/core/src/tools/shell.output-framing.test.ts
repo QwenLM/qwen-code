@@ -213,8 +213,11 @@ describe('ShellTool untrusted output framing', () => {
     } as unknown as AbortSignal;
   }
 
-  /** Starts a run whose timeout fires; settles it `aborted`. */
-  async function runTimedOut(output: string) {
+  /**
+   * Starts a run whose timeout fires; settles it `aborted`. With
+   * `originalCommand` a hook rewrote the command before it ran.
+   */
+  async function runTimedOut(output: string, originalCommand?: string) {
     const timedOut = timedOutSignal();
     const originalAbortSignal = globalThis.AbortSignal;
     vi.stubGlobal('AbortSignal', {
@@ -223,6 +226,25 @@ describe('ShellTool untrusted output framing', () => {
       any: vi.fn().mockReturnValue(timedOut),
     });
     try {
+      if (originalCommand !== undefined) {
+        const invocation = shellTool.build({
+          command: 'cat hostile.txt; sleep 30',
+          is_background: false,
+          timeout: 30_000,
+        }) as ShellToolInvocation;
+        const promise = invocation.execute(
+          new AbortController().signal,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { originalCommand },
+        );
+        settle(execution({ output, exitCode: null, aborted: true }));
+        return await promise;
+      }
       const promise = run(
         'cat hostile.txt; sleep 30',
         {
@@ -315,7 +337,7 @@ describe('ShellTool untrusted output framing', () => {
 
     expect(
       text.startsWith(
-        `${SHELL_OUTPUT_UNTRUSTED_FRAMING[0]}: Command timed out after 30000ms`,
+        `${SHELL_OUTPUT_UNTRUSTED_FRAMING[0]} Command timed out after 30000ms`,
       ),
     ).toBe(true);
     expect(
@@ -331,7 +353,7 @@ describe('ShellTool untrusted output framing', () => {
 
     expect(
       text.startsWith(
-        `${SHELL_OUTPUT_UNTRUSTED_FRAMING[0]}: Command was cancelled`,
+        `${SHELL_OUTPUT_UNTRUSTED_FRAMING[0]} Command was cancelled`,
       ),
     ).toBe(true);
     // The warning's position is the claim, so a missing warning (index -1)
@@ -351,7 +373,7 @@ describe('ShellTool untrusted output framing', () => {
 
     expect(
       text.startsWith(
-        `${SHELL_OUTPUT_UNTRUSTED_FRAMING[0]}: Command finished before the background-promote`,
+        `${SHELL_OUTPUT_UNTRUSTED_FRAMING[0]} Command finished before the background-promote`,
       ),
     ).toBe(true);
     expect(text.indexOf('Output:')).toBeGreaterThan(
@@ -376,7 +398,7 @@ describe('ShellTool untrusted output framing', () => {
     expect(text.startsWith(TRUNCATED)).toBe(true);
     const { head, tail } = keptParts(text);
     expect(head).toBe(
-      `${SHELL_OUTPUT_UNTRUSTED_FRAMING[0]}: Command timed out after 30000ms before it could complete.`,
+      `${SHELL_OUTPUT_UNTRUSTED_FRAMING[0]} Command timed out after 30000ms before it could complete.`,
     );
     expect(tail).toMatch(/^\.+x+$/);
   });
@@ -405,6 +427,61 @@ describe('ShellTool untrusted output framing', () => {
     );
   });
 
+  // A rewritten command's echo is as long as the command, so it took the
+  // head of a truncated result on its own when it went ahead of the framing,
+  // and the warning and the reason went with it (#17325). The interrupted
+  // result states its status on the headline, so the echo has to see past
+  // that line to find the framing it goes behind.
+  it('keeps the warning and the reason ahead of a rewritten command\u2019s echo when it times out on one long line', async () => {
+    limitOutput();
+    const text = String(
+      (await runTimedOut('x'.repeat(60_000), 'echo short')).llmContent,
+    );
+
+    expect(text.startsWith(TRUNCATED)).toBe(true);
+    const { head } = keptParts(text);
+    expect(head).toBe(
+      `${SHELL_OUTPUT_UNTRUSTED_FRAMING[0]} Command timed out after 30000ms before it could complete.`,
+    );
+  });
+
+  it('puts a rewritten command\u2019s echo behind the framing of a timed-out run', async () => {
+    const text = String(
+      (await runTimedOut('partial', 'echo short')).llmContent,
+    );
+
+    expect(text.startsWith(SHELL_OUTPUT_UNTRUSTED_FRAMING[0])).toBe(true);
+    const echoAt = text.indexOf(
+      'Executed Command: "cat hostile.txt; sleep 30"',
+    );
+    expect(text.indexOf(SHELL_OUTPUT_UNTRUSTED_FRAMING[2])).toBeLessThan(
+      echoAt,
+    );
+    expect(echoAt).toBeLessThan(
+      text.indexOf('Below is the output before it timed out:\npartial'),
+    );
+  });
+
+  it('carries the warning and the timeout reason past a rewritten command\u2019s echo into the response the model reads', async () => {
+    limitOutput();
+    const result = await runTimedOut('x'.repeat(60_000), 'echo short');
+    const [part] = convertToFunctionErrorResponse(
+      ShellTool.Name,
+      'call-1',
+      result.llmContent,
+      'fallback',
+    );
+    const error = String(part.functionResponse?.response?.['error']);
+
+    expect(error).toContain(SHELL_OUTPUT_UNTRUSTED_FRAMING[0]);
+    expect(error).toContain(
+      'Command timed out after 30000ms before it could complete.',
+    );
+    expect(error.indexOf('Command timed out after 30000ms')).toBeLessThan(
+      error.indexOf('xxxxx'),
+    );
+  });
+
   it('keeps the warning and the reason ahead of a long single-line output a cancelled run leaves', async () => {
     limitOutput();
     const text = String((await runCancelled('x'.repeat(60_000))).llmContent);
@@ -412,7 +489,7 @@ describe('ShellTool untrusted output framing', () => {
     expect(text.startsWith(TRUNCATED)).toBe(true);
     const { head, tail } = keptParts(text);
     expect(head).toBe(
-      `${SHELL_OUTPUT_UNTRUSTED_FRAMING[0]}: Command was cancelled by user before it could complete.`,
+      `${SHELL_OUTPUT_UNTRUSTED_FRAMING[0]} Command was cancelled by user before it could complete.`,
     );
     expect(tail).toMatch(/^\.+x+$/);
   });
@@ -426,7 +503,7 @@ describe('ShellTool untrusted output framing', () => {
     expect(text.startsWith(TRUNCATED)).toBe(true);
     const { head, tail } = keptParts(text);
     expect(head).toBe(
-      `${SHELL_OUTPUT_UNTRUSTED_FRAMING[0]}: Command finished before the background-promote request could be honoured (the child had already exited).`,
+      `${SHELL_OUTPUT_UNTRUSTED_FRAMING[0]} Command finished before the background-promote request could be honoured (the child had already exited).`,
     );
     expect(tail).toMatch(/^\.+x+$/);
   });

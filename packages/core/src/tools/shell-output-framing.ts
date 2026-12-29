@@ -79,25 +79,39 @@ export function abortedShellOutput(options: {
   }
   if (!output.trim()) return status + noOutput;
   const [headline, ...guidance] = SHELL_OUTPUT_UNTRUSTED_FRAMING;
-  return `${headline}: ${status}\n${guidance.join('\n')}\n${leadIn}\n${output}`;
+  return `${headline} ${status}\n${guidance.join('\n')}\n${leadIn}\n${output}`;
+}
+
+/**
+ * The framing at the start of `result`, as a length: its three lines, the
+ * first of them whole or carrying an interrupted run's status behind its
+ * colon. Zero when the result opens with anything else.
+ */
+function framingLength(result: string): number {
+  const [headline, ...guidance] = SHELL_OUTPUT_UNTRUSTED_FRAMING;
+  if (!result.startsWith(headline)) return 0;
+  const headlineEnd = result.indexOf('\n');
+  if (headlineEnd < 0) return 0;
+  const guidancePrefix = `${guidance.join('\n')}\n`;
+  if (!result.startsWith(guidancePrefix, headlineEnd + 1)) return 0;
+  return headlineEnd + 1 + guidancePrefix.length;
 }
 
 /**
  * A result with its command echo placed behind the framing. The echo quotes
  * the command, so it is as long as the command is; ahead of the framing it
  * took the head of a truncated result on its own and the warning went with it
- * (#17325). The attribution parser reads the echo behind the framing. A
- * result that opens with no framing — an aborted run that printed nothing —
- * has no untrusted content ahead of the echo to keep, and takes it first.
+ * (#17325). An interrupted result states its status on the framing's first
+ * line, so the echo looks for that line rather than for the framing spelled
+ * whole, and a timed-out rewritten command keeps the warning and the reason
+ * ahead of its echo too. The attribution parser reads the echo behind the
+ * framing. A result that opens with no framing — an aborted run that printed
+ * nothing — has no untrusted content ahead of the echo to keep, and takes it
+ * first.
  */
 export function withShellCommandEcho(result: string, echo: string): string {
   if (!echo) return result;
-  if (!result.startsWith(SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX)) {
-    return echo + result;
-  }
-  return (
-    SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX +
-    echo +
-    result.slice(SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX.length)
-  );
+  const framing = framingLength(result);
+  if (framing === 0) return echo + result;
+  return result.slice(0, framing) + echo + result.slice(framing);
 }
