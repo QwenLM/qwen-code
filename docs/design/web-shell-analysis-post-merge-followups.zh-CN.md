@@ -80,6 +80,7 @@ daemon 和输入框也会识别被换行拆开的键名，以及独占一行且�
 - `packages/web-shell/client/hooks/composer-preview-texts.ts`
 - `packages/web-shell/client/hooks/composer-preview-texts.test.ts`
 - `packages/web-shell/client/hooks/composer-draft-storage.ts`
+- `packages/web-shell/client/hooks/composer-draft-storage.test.ts`
 - `packages/web-shell/client/hooks/composer-draft-session.ts`
 - `packages/web-shell/client/utils/composerTag.ts`
 - `packages/web-shell/client/hooks/useComposerCore.ts`

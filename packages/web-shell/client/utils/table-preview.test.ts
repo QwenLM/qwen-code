@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { expect, it } from 'vitest';
 import { selectionTag } from '../components/table-selection/selection';
 import {
@@ -46,6 +52,8 @@ it('recognizes intact and edited table previews without matching quoted prose', 
     hasPossibleTablePreview('What does "rowBasis":"worksheet" mean?'),
   ).toBe(true);
   expect(hasPossibleTablePreview('What does "rowBasis": mean?')).toBe(true);
+  expect(hasPossibleTablePreview('"cell"]}],')).toBe(true);
+  expect(hasPossibleTablePreview('Why does "cell"]}], appear?')).toBe(false);
   expect(hasPossibleTablePreview('@report.csv')).toBe(false);
 });
 

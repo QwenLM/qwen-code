@@ -107,6 +107,7 @@ export function hasPossibleTablePreview(text: string): boolean {
     /"rowBasis"\s*:|"omitted"\s*:\s*\{\s*"rows"\s*:/.test(
       text.replace(/[\r\n\t]/g, ''),
     ) ||
+    /^"(?:[^"\\\r\n]|\\.)*"(?=\s*]\s*}\s*]\s*,)/m.test(text) ||
     !tableValuesTails(text).next().done
   );
 }

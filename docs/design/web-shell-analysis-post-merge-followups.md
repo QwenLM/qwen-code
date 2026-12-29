@@ -80,6 +80,7 @@ A complete JSON object needs evidence beyond row and column counts; a row sample
 - `packages/web-shell/client/hooks/composer-preview-texts.ts`
 - `packages/web-shell/client/hooks/composer-preview-texts.test.ts`
 - `packages/web-shell/client/hooks/composer-draft-storage.ts`
+- `packages/web-shell/client/hooks/composer-draft-storage.test.ts`
 - `packages/web-shell/client/hooks/composer-draft-session.ts`
 - `packages/web-shell/client/utils/composerTag.ts`
 - `packages/web-shell/client/hooks/useComposerCore.ts`
