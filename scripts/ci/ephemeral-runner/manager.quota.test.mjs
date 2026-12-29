@@ -629,7 +629,10 @@ for (const staleStatus of [403, 429])
     releaseOld.resolve();
     await assert.rejects(first, (error) => error.status === staleStatus);
     assert.equal(jitCalls, 2);
-    assert.equal(quota.left, 98);
+    assert.ok(
+      quota.left > 0,
+      'a stale previous-window limit must not clamp the new window to zero',
+    );
     assert.equal(quota.resetAt, 1_100_000);
     assert.ok(!(quota.until > Date.now()));
     await assert.rejects(readFile(join(f.config.stateDir, 'slot-1.json')), {

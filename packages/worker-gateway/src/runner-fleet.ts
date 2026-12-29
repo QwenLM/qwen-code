@@ -230,7 +230,7 @@ export class RunnerFleet {
         throw new GatewayError(
           409,
           'runner_pool_unavailable',
-          'Runner pool unavailable.',
+          'Runner pool unavailable. First enable permanently binds this node to its repository/pool ID, even after revocation; to replace it or switch pools, use a new pairing and a new pool ID.',
         );
       }
     } else {

@@ -247,14 +247,20 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect(await c.read()).not.toHaveProperty('fleet');
     await b.report(body);
     expect(
-      (
-        await postJson(
-          b.url() + '/runner',
-          { enabled: true, revision: (await b.read()).fleet?.revision },
-          owner,
-        )
-      ).status,
-    ).toBe(409);
+      await postJson(
+        b.url() + '/runner',
+        { enabled: true, revision: (await b.read()).fleet?.revision },
+        owner,
+      ),
+    ).toMatchObject({
+      status: 409,
+      json: {
+        error: {
+          code: 'runner_pool_unavailable',
+          message: expect.stringMatching(/permanently binds.*new pool ID/s),
+        },
+      },
+    });
     expect((await a.report(body)).json).toEqual({ enabled: true });
     const other = { ...body, runner: { ...body.runner, poolId: 'host-c' } };
     await c.report(other);
