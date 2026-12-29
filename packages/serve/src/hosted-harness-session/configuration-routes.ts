@@ -276,7 +276,7 @@ export function createHostedExtensionsManager(
             session.mcp = undefined;
           }
         },
-        enable: async (bundle, packages, operationId) => {
+        enable: async (bundle, packages, operationId, hookCatalogSnapshot) => {
           const ownerId = hostedConfigScopedOwnerId(
             session.managed.authority.sessionHeader.sessionKey,
             bundle.configRevision,
@@ -361,6 +361,8 @@ export function createHostedExtensionsManager(
               session.managed.authority.extensionRecordsInDomain(
                 'hook_registration',
               ).length,
+              undefined,
+              hookCatalogSnapshot,
             );
           await session.mcp?.enableExtensionConfiguration(
             bundle.mcpServers,

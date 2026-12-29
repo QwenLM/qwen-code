@@ -8,9 +8,14 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   AgentSideConnection,
   PROTOCOL_VERSION,
+  RequestError,
   type Agent,
 } from '@agentclientprotocol/sdk';
-import { CHILD_NOTIFICATIONS } from '@qwen-code/acp-protocol/child/methods.js';
+import {
+  CHILD_NOTIFICATIONS,
+  MOD_LOG_NOTIFICATION,
+  SERVE_CONTROL_EXT_METHODS,
+} from '@qwen-code/acp-protocol/child/methods.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { createHttpAcpBridge } from '../bridge.js';
 import { BridgeClient } from '../bridgeClient.js';
@@ -131,6 +136,15 @@ describe('PromptDispatchWaiter', () => {
 
   it('keeps suppressStartupEvents active across spawnOrAttach until sendPrompt admission', async () => {
     let agentConn: AgentSideConnection | undefined;
+    const sessionId = 'sess-suppress-1';
+    const earlyWarning = 'This Mod did not load: earlier invalid option';
+    const lateWarning = 'This Mod did not load: later invalid option';
+    const sendWarning = (text: string) =>
+      agentConn?.extNotification(MOD_LOG_NOTIFICATION, {
+        sessionId,
+        plugin: 'fixture',
+        text,
+      });
     const bridge = createHttpAcpBridge({
       boundWorkspace: '/tmp/ws-suppress-test',
       channelFactory: async () => {
@@ -141,9 +155,18 @@ describe('PromptDispatchWaiter', () => {
             agentCapabilities: {},
           }),
           authenticate: async () => ({}),
-          newSession: async () => ({ sessionId: 'sess-suppress-1' }),
+          newSession: async () => {
+            await sendWarning(earlyWarning);
+            return { sessionId };
+          },
           unstable_setSessionModel: async () => ({}),
           extMethod: async (method: string) => {
+            if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+              throw RequestError.invalidParams(
+                undefined,
+                'Fixture refused close',
+              );
+            }
             if (method.endsWith('approval_mode')) {
               return { previous: 'default', current: 'yolo' };
             }
@@ -153,7 +176,7 @@ describe('PromptDispatchWaiter', () => {
             await agentConn?.extNotification(
               CHILD_NOTIFICATIONS.llmRequestDispatched,
               {
-                sessionId: 'sess-suppress-1',
+                sessionId,
                 promptId: 'bp-real-1',
                 dispatchedAtMs: 1766000000555,
               },
@@ -178,6 +201,7 @@ describe('PromptDispatchWaiter', () => {
     try {
       const session = await bridge.spawnOrAttach({
         workspaceCwd: '/tmp/ws-suppress-test',
+        sessionId,
         sessionScope: 'thread',
         modelServiceId: 'qwen3-coder-plus',
         approvalMode: ApprovalMode.YOLO,
@@ -186,6 +210,7 @@ describe('PromptDispatchWaiter', () => {
       });
 
       // Late startup updates arriving AFTER spawnOrAttach returns must still be suppressed.
+      await sendWarning(lateWarning);
       await agentConn?.sessionUpdate({
         sessionId: session.sessionId,
         update: {
@@ -196,15 +221,29 @@ describe('PromptDispatchWaiter', () => {
       await new Promise((r) => setTimeout(r, 15));
       expect(bridge.getSessionLastEventId(session.sessionId)).toBe(0);
 
+      await expect(bridge.closeSession(sessionId)).rejects.toThrow(
+        'Fixture refused close',
+      );
+      const prompt = {
+        sessionId,
+        prompt: [{ type: 'text' as const, text: 'hi' }],
+      };
+      const context = {
+        promptId: 'bp-real-1',
+        clientId: session.clientId,
+        userPrompt: true as const,
+      };
+      await expect(async () =>
+        bridge.sendPrompt(sessionId, prompt, AbortSignal.abort(), context),
+      ).rejects.toThrow('Prompt aborted');
+      expect(bridge.getSessionLastEventId(sessionId)).toBe(0);
+
       // Admission clears suppression immediately and publishes turn frames + t4 IPC.
       const promptDone = bridge.sendPrompt(
-        session.sessionId,
-        {
-          sessionId: session.sessionId,
-          prompt: [{ type: 'text', text: 'hi' }],
-        },
+        sessionId,
+        prompt,
         undefined,
-        { promptId: 'bp-real-1', clientId: session.clientId, userPrompt: true },
+        context,
       );
       const t4 = await bridge.waitForPromptLlmDispatch!(
         session.sessionId,
@@ -213,9 +252,20 @@ describe('PromptDispatchWaiter', () => {
       );
       await promptDone;
       expect(t4).toBe(1766000000555);
-      expect(bridge.getSessionLastEventId(session.sessionId)).toBeGreaterThan(
-        0,
-      );
+      const lastEventId = bridge.getSessionLastEventId(sessionId);
+      expect(lastEventId).toBeGreaterThan(0);
+      const warnings: unknown[] = [];
+      for await (const event of bridge.subscribeEvents(sessionId, {
+        lastEventId: 0,
+        signal: AbortSignal.timeout(1_000),
+      })) {
+        if (event.type === 'mod_log') warnings.push(event.data);
+        if (event.id === lastEventId) break;
+      }
+      expect(warnings).toEqual([
+        { sessionId, plugin: 'fixture', text: earlyWarning },
+        { sessionId, plugin: 'fixture', text: lateWarning },
+      ]);
     } finally {
       await bridge.shutdown();
     }
