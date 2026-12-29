@@ -14,8 +14,8 @@ Two events break a stack silently:
 
 1. The upstream PR merges. The downstream PR now targets a branch that no
    longer carries the work.
-2. The upstream PR receives new commits. The downstream base commit is behind
-   the upstream head.
+2. The upstream PR's observed head differs from the downstream's recorded
+   creation base; the snapshot alone cannot establish ancestry.
 
 A person sees neither event. An agent that rebases without a check can also
 force-push over review work.
