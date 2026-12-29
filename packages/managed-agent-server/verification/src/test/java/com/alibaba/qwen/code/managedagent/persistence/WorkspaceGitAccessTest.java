@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.Locator;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Plan;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.provisioning.NativeStorageIdentityReader;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -213,6 +214,32 @@ class WorkspaceGitAccessTest extends WorkspaceFileStoreFixture {
     }
 
     @Test
+    void refusesHardLinkedMetadataAlternatesAndCommonDir() throws Exception {
+        var metadata = repo.resolve(".git");
+        Files.createLink(metadata.resolve("config-hard"), metadata.resolve("config"));
+        denied(main, "preview");
+        Files.delete(metadata.resolve("config-hard"));
+        resolve(main, "preview");
+        Files.createDirectories(metadata.resolve("objects/info"));
+        Files.writeString(metadata.resolve("objects/info/alternates"), "/tmp/other\n");
+        denied(main, "preview");
+        Files.delete(metadata.resolve("objects/info/alternates"));
+        resolve(main, "preview");
+        Files.writeString(metadata.resolve("commondir"), "../other\n");
+        denied(main, "preview");
+        Files.delete(metadata.resolve("commondir"));
+        resolve(main, "preview");
+    }
+
+    @Test
+    void refusesAmbientTransaction() {
+        new TransactionTemplate(manager).executeWithoutResult(status ->
+                assertThatThrownBy(() -> access.resolve("tenant", "actor", main, "preview"))
+                        .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                                error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable")));
+    }
+
+    @Test
     void readyWorktreeSharesCommonIdentityButCannotSwitchOrReuseOldRevision() throws Exception {
         String cwd = readySessionWorktree();
         Locator session = new Locator("session", null, null);
@@ -230,8 +257,12 @@ class WorkspaceGitAccessTest extends WorkspaceFileStoreFixture {
                 operation, 1, ignored -> {});
         Runnable held = () -> access.recheckHeld("tenant", "actor", session, "createBranch", checkout.target(), operation, 1, execution);
         held.run();
-        denied(session, "refs");
-        stale(session, "createBranch", checkout.target());
+        assertThatThrownBy(() -> resolve(session, "refs"))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_busy"));
+        assertThatThrownBy(() -> access.recheck("tenant", "actor", session, "createBranch", checkout.target()))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_busy"));
         assertThatThrownBy(() -> access.recheckHeld("tenant", "actor", session, "createBranch", checkout.target(), operation, 2, execution))
                 .isInstanceOf(ManagedAgentException.class);
         assertThatThrownBy(() -> access.recheckHeld("tenant", "actor", session, "createBranch", checkout.target(), operation, 1, "0".repeat(32)))

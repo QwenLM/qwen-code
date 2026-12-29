@@ -114,7 +114,11 @@ public final class WorkspaceGitAccess {
                 }
             });
         } catch (RuntimeBrokerException error) {
-            throw WorkspaceGitProtocol.invalidScope();
+            if (error.isRetryable()) {
+                throw error;
+            }
+            throw new ManagedAgentException(409, "workspace_git_scope_invalid",
+                    "Git checkout is no longer valid.", error);
         }
     }
 

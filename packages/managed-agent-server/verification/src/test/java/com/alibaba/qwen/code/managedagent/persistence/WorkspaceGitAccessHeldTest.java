@@ -4,7 +4,9 @@ import com.alibaba.qwen.code.managedagent.adapters.workspace.LocalWorktreeFiles;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.Locator;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.provisioning.NativeStorageIdentityReader;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 
@@ -42,7 +44,22 @@ class WorkspaceGitAccessHeldTest extends WorkspaceFileStoreFixture {
         assertThatThrownBy(() -> refuseExclusive.recheckHeld("tenant", "actor", locator, "stage", t.target(), OP, 2, execution))
                 .isInstanceOfSatisfying(ManagedAgentException.class,
                         error -> assertThat(error.getCode()).isEqualTo("workspace_git_unsupported"));
-        denied(() -> access.recheck("tenant", "actor", locator, "stage", t.target()));
+        assertThatThrownBy(() -> access.recheck("tenant", "actor", locator, "stage", t.target()))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_busy"));
+        assertThat(jdbc.update("UPDATE ma_storage_owner SET member_count = 1 WHERE physical_id = ?",
+                ManagedSchemaKeys.identity(t.physicalId()))).isOne();
+        assertThatThrownBy(held::run).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid"));
+        assertThat(jdbc.update("UPDATE ma_storage_owner SET member_count = 0 WHERE physical_id = ?",
+                ManagedSchemaKeys.identity(t.physicalId()))).isOne();
+        assertThat(jdbc.update("UPDATE ma_storage_owner SET mount_operation_id = ? WHERE physical_id = ?",
+                "b".repeat(32), ManagedSchemaKeys.identity(t.physicalId()))).isOne();
+        assertThatThrownBy(held::run).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid"));
+        assertThat(jdbc.update("UPDATE ma_storage_owner SET mount_operation_id = NULL WHERE physical_id = ?",
+                ManagedSchemaKeys.identity(t.physicalId()))).isOne();
+        held.run();
         denied(() -> access.recheckHeld("tenant", "actor", locator, "stage", t.target(), "b".repeat(32), 2, execution));
         denied(() -> access.recheckHeld("tenant", "actor", locator, "stage", t.target(), OP, 3, execution));
         denied(() -> access.recheckHeld("tenant", "actor", locator, "stage", t.target(), OP, 2, "0".repeat(32)));
