@@ -6224,21 +6224,14 @@ export function createSessionControlPlane(
         baseCommit,
         Boolean(branch || worktree),
       );
-      const sessionEvents = suppressStartup
-        ? entryBus(
-            newSessionResp.sessionId,
-            pendingRestoreEvents,
-            createSessionEventBus,
-          )
-        : undefined;
-      if (sessionEvents) sessionEvents.setPublishSuppressed(true);
       const entry = createSessionEntry(
         ci,
         newSessionResp.sessionId,
         boundWorkspace,
-        sessionEvents,
+        undefined,
         {
           freshZeroTurn: true,
+          suppressEvents: suppressStartup,
           effectiveCwd: harness.extractAppliedInitialCwd(
             newSessionResp,
             initialCwd,
@@ -7784,8 +7777,10 @@ export function createSessionControlPlane(
       branch?: BridgeSpawnRequest['branch'];
       baseCommit?: string;
       freshZeroTurn?: boolean;
+      suppressEvents?: boolean;
     } = {},
   ): SessionEntry => {
+    if (options.suppressEvents) events.setPublishSuppressed(true);
     const childSnapshot = ci.harness.activeWork?.snapshot;
     const reportedChildHolds = childSnapshot?.sessions.get(sessionId);
     const createdAt = new Date().toISOString();
