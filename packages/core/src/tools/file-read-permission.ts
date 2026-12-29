@@ -44,6 +44,9 @@ function getManagedReadRoots(
     canonical: realpathNearestExisting(path.resolve(dir)),
   }));
 
+  // SYNC: AcpAgent.buildAcpLocalReadRoots still mirrors the pre-PR ReadFileTool
+  // root group (no outputDirectory, no workspace-escape filter); the ACP mirror
+  // is reconciled with these roots in #22937.
   const rawRoots = [
     storage?.getProjectTempDir?.(),
     config.getExecutionEnvironment?.()?.outputDirectory,
@@ -93,6 +96,10 @@ export function isAllowedManagedReadPath(
   const targetDir = config.getTargetDir?.() ?? config.getCwd?.() ?? '';
   return (
     isSubpaths(getManagedReadRoots(config, options), filePath) ||
+    // Asymmetric on purpose: filePath is canonicalized, the memory roots stay
+    // lexical. In local-memory mode that root sits under a repo-tracked
+    // `.qwen/`, so canonicalizing it would let a checked-in `.qwen -> /outside`
+    // relocate the allowed root (see getAutoMemoryTrustedAnchor).
     (Boolean(targetDir) &&
       isAnyAutoMemPath(filePath, targetDir, config.getProjectMemoryOwner?.()))
   );
