@@ -4614,7 +4614,6 @@ export function createSessionControlPlane(
           channelSubscribers,
         ),
       }),
-    hasSubscribers: (entry) => entry.events.subscriberCount > 0,
     hasLocalBlocker: (entry, ignoreParkedDeferredRestore) =>
       hasLocalIdleEvictionBlocker(entry, retiringSessions, {
         ignoreParkedDeferredRestore,

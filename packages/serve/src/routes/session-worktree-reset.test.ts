@@ -196,7 +196,11 @@ function makeBridge(
   const spawnOrAttach = vi.fn(async () => {
     const sessionId = randomUUID();
     spawnedIds.push(sessionId);
-    return { sessionId, attached: false };
+    return {
+      sessionId,
+      attached: false,
+      clientId: `client_${randomUUID()}`,
+    };
   });
   const changeSessionCwd = vi.fn(
     async (sessionId: string, req: { path: string }) => ({
@@ -488,18 +492,21 @@ describe('POST /session/:id/worktree-reset', () => {
     fixture.writeTranscript(oldId);
     await fixture.writeSidecar(oldId);
     await fixture.createMarker(oldId);
+    const hint = 'qwen-channel-worker:4242';
 
     const res = await request(fixture.app)
       .post(`/session/${oldId}/worktree-reset`)
-      .set('x-qwen-client-id', 'qwen-channel-worker:4242')
+      .set('x-qwen-client-id', hint)
       .send({});
 
     expect(res.status).toBe(200);
     expect(fixture.fake.spawnOrAttach).toHaveBeenCalledWith(
       expect.objectContaining({
-        clientId: 'qwen-channel-worker:4242',
+        clientId: hint,
       }),
     );
+    expect(res.body.clientId).toBeDefined();
+    expect(res.body.clientId).not.toBe(hint);
   });
 
   it('rejects a malformed x-qwen-client-id before any reset work (R2-7)', async () => {

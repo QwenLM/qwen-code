@@ -540,17 +540,21 @@ export class DaemonSessionClient {
   /**
    * Transfer a worktree session's checkout ownership to a fresh replacement
    * session and return a client bound to the replacement's identity. Only a
-   * channel-worker hint is forwarded as `X-Qwen-Client-Id`; a fresh transfer
-   * registers the supplied hint (or mints an owner-style id) for the spawn it
-   * performs, while an idempotent resume of a committed transfer returns
-   * none. That client carries whatever `clientId` the response had. The
+   * channel-worker hint is forwarded as `X-Qwen-Client-Id`. A fresh transfer
+   * always mints and registers an owner-style `clientId` for the replacement
+   * and returns that minted id in the body; the hint is not registered itself
+   * (an idempotent resume of a committed transfer returns none). Callers must
+   * also pass `sourceType: 'channel'` in `req` — the route does not inherit
+   * source metadata — for the replacement to qualify for capacity eviction.
+   * That client carries whatever minted `clientId` the response had. The
    * registration is not an attachment (the replacement's attach count is
-   * unaffected), but it is a client registration, and a non-empty one is what
-   * holds the daemon's idle cleanup off — so detach a minted id you do not
-   * keep using, or the replacement stays live indefinitely. A registered
-   * attachment still requires the normal restore surface: load or resume the
-   * replacement, passing the minted id to reuse that registration instead of
-   * adding a second one. The replacement is a brand-new conversation; the
+   * unaffected), but a non-empty client registration holds immediate idle
+   * cleanup off, so detach the response's minted id if you do not keep using
+   * it; the idle TTL reaper can still reclaim a channel replacement even with
+   * its pump attached. A registered attachment still requires the normal
+   * restore surface: load or resume the replacement, passing the minted id to
+   * reuse that registration instead of adding a second one. The replacement is
+   * a brand-new conversation; the
    * superseded session keeps its transcript on the daemon and is never
    * restored again (its restore surfaces `worktree_session_superseded`). The
    * existing reattach identity guard applies to the replacement client

@@ -601,7 +601,6 @@ export function createSessionIdleControls<
     reason: string,
     options?: { recheckCapacitySubscribers?: boolean },
   ) => Promise<void>;
-  readonly hasSubscribers: (entry: T) => boolean;
   readonly reclaimDetachedForCapacity: (
     excludeSessionId?: string,
     shouldStop?: () => boolean,
@@ -646,9 +645,8 @@ export function createSessionIdleControls<
         deps.isAutoCloseCandidate(entry, 'worker-only') &&
         !deps.hasLocalBlocker(entry),
       evictCandidate: async (entry) => {
-        const recheckCapacitySubscribers = deps.hasSubscribers(entry);
         await deps.closeForReason(entry, 'max_sessions_eviction', {
-          recheckCapacitySubscribers,
+          recheckCapacitySubscribers: true,
         });
         return deps.getEntries().get(entry.sessionId) !== entry;
       },

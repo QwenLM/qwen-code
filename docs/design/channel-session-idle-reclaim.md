@@ -75,7 +75,8 @@ Detach keeps the original guard against closing a session with subscribers.
 At `maxSessions`, the [capacity LRU](2026-12-10-daemon-housekeeping-and-idle-eviction.md)
 uses a shorter grace period and permits only a single worker stream. On
 create, resume, or worktree reset the worker sends `qwen-channel-worker:<pid>`
-as its client ID hint (the reset replacement spawn carries the same hint).
+as its client ID hint; at worktree reset it also sends `sourceType: "channel"`
+in the request body because the replacement inherits no source metadata.
 The bridge records the worker role on the entry and tracks every issued ID
 minted for that role; each detaching registration removes only its own ID.
 A registration without this hint never arms the role, so a foreground

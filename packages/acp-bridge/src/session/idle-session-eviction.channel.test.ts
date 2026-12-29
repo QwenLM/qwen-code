@@ -97,6 +97,8 @@ describe('maxSessions LRU eviction for channel sessions', () => {
 
     try {
       const chOld = await bridge.spawnOrAttach(workerRequest);
+      expect(chOld.clientId).toBeDefined();
+      expect(chOld.clientId).not.toBe(workerRequest.clientId);
       await vi.advanceTimersByTimeAsync(5_000);
       const chNew = await bridge.spawnOrAttach(workerRequest);
       await sendActiveWorkSnapshot(handle, 1, [
@@ -650,6 +652,177 @@ describe('maxSessions LRU eviction for channel sessions', () => {
       await pumpA.close();
       await pumpB.close();
     } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('re-checks the worker-only policy after the child probe when the candidate had no subscribers at selection (R3-1)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-28T06:00:00.000Z'));
+    const probeStarted = deferred<undefined>();
+    const probeRelease = deferred<undefined>();
+    let probeTarget = '';
+    const handle = makeChannel({
+      sessionIdPrefix: 'probe0',
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: async (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionSource) {
+          return { persisted: true };
+        }
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          const sessionId = String(params['sessionId']);
+          if (
+            params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true &&
+            sessionId === probeTarget
+          ) {
+            probeStarted.resolve(undefined);
+            await probeRelease.promise;
+          }
+          return { closed: true, holds: [] };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 2,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const chA = await bridge.spawnOrAttach(workerRequest);
+      probeTarget = chA.sessionId;
+      await vi.advanceTimersByTimeAsync(5_000);
+      const chB = await bridge.spawnOrAttach(workerRequest);
+      const pumpB = openSseCollector(bridge, chB);
+      await vi.waitFor(() =>
+        expect(
+          bridge
+            .getDaemonStatusSnapshot()
+            .sessions.find((s) => s.sessionId === chB.sessionId)
+            ?.subscriberCount,
+        ).toBe(1),
+      );
+      expect(
+        bridge
+          .getDaemonStatusSnapshot()
+          .sessions.find((s) => s.sessionId === chA.sessionId)?.subscriberCount,
+      ).toBe(0);
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+
+      const admission = bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await probeStarted.promise;
+      const viewerSub = openSseCollector(bridge, {
+        sessionId: chA.sessionId,
+        clientId: 'client_probe_viewer',
+      });
+      await vi.waitFor(() =>
+        expect(
+          bridge
+            .getDaemonStatusSnapshot()
+            .sessions.find((s) => s.sessionId === chA.sessionId)
+            ?.subscriberCount,
+        ).toBe(1),
+      );
+      probeRelease.resolve(undefined);
+      const admitted = await admission;
+
+      const liveIds = bridge
+        .getDaemonStatusSnapshot()
+        .sessions.map((s) => s.sessionId);
+      expect(liveIds).toEqual(
+        expect.arrayContaining([chA.sessionId, admitted.sessionId]),
+      );
+      expect(liveIds).not.toContain(chB.sessionId);
+      expect(viewerSub.events.some((e) => e.type === 'session_closed')).toBe(
+        false,
+      );
+      expect(pumpB.events).toContainEqual(
+        expect.objectContaining({
+          type: 'session_closed',
+          data: { sessionId: chB.sessionId, reason: 'max_sessions_eviction' },
+        }),
+      );
+
+      await viewerSub.close();
+      await pumpB.close();
+    } finally {
+      probeRelease.resolve(undefined);
+      await bridge.shutdown();
+    }
+  });
+
+  it('proceeds with capacity eviction when the worker pump aborts during the child close probe (R3-2)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-28T06:00:00.000Z'));
+    const probeStarted = deferred<undefined>();
+    const probeRelease = deferred<undefined>();
+    let probeTarget = '';
+    const handle = makeChannel({
+      sessionIdPrefix: 'probe-abort',
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: async (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionSource) {
+          return { persisted: true };
+        }
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          const sessionId = String(params['sessionId']);
+          if (
+            params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true &&
+            sessionId === probeTarget
+          ) {
+            probeStarted.resolve(undefined);
+            await probeRelease.promise;
+          }
+          return { closed: true, holds: [] };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 1,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const chA = await bridge.spawnOrAttach(workerRequest);
+      probeTarget = chA.sessionId;
+      const pump = openSseCollector(bridge, chA);
+      await vi.waitFor(() =>
+        expect(
+          bridge
+            .getDaemonStatusSnapshot()
+            .sessions.find((s) => s.sessionId === chA.sessionId)
+            ?.subscriberCount,
+        ).toBe(1),
+      );
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+
+      const admission = bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await probeStarted.promise;
+      await pump.close();
+      await vi.waitFor(() =>
+        expect(
+          bridge
+            .getDaemonStatusSnapshot()
+            .sessions.find((s) => s.sessionId === chA.sessionId)
+            ?.subscriberCount,
+        ).toBe(0),
+      );
+      probeRelease.resolve(undefined);
+      const admitted = await admission;
+
+      expect(admitted.sessionId).not.toBe(chA.sessionId);
+      expect(
+        bridge.getDaemonStatusSnapshot().sessions.map((s) => s.sessionId),
+      ).toEqual([admitted.sessionId]);
+    } finally {
+      probeRelease.resolve(undefined);
       await bridge.shutdown();
     }
   });

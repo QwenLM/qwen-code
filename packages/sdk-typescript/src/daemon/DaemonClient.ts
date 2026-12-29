@@ -4598,18 +4598,20 @@ export class DaemonClient {
    * Transfer a worktree session's checkout ownership to a fresh replacement
    * session (`POST /session/:id/worktree-reset`, capability
    * `session_worktree_reset_v1`). Resolves 200 with the replacement
-   * session's create-shape response. The route reads an optional
-   * `X-Qwen-Client-Id` and, when present, uses it as the replacement spawn's
-   * registered client id — pass the channel-worker hint when the transfer
-   * runs on a worker's behalf, so the replacement is reclaimable at capacity.
-   * Without it the daemon mints an owner-style `clientId` for the spawn it
-   * performs, as before — but the response is not registration-free: a fresh
-   * transfer registers that id on the replacement and returns it in the body,
-   * while an idempotent resume of a committed transfer returns none. That
-   * registration is not an attachment (the replacement's attach count is
-   * unaffected), and nothing detaches it for you — pass a minted id you do
-   * not keep using to `detachSession`, or the replacement never reaches the
-   * daemon's idle cleanup. Typed 409 bodies carry the reset
+   * session's create-shape response. The route accepts an optional
+   * `X-Qwen-Client-Id` client-id hint; the hint is not registered itself. A
+   * fresh transfer always mints an owner-style `clientId` for the replacement
+   * and returns that minted id in the body (an idempotent resume of a
+   * committed transfer returns none). Pass a `qwen-channel-worker:<pid>` hint
+   * to mark the minted registration with the channel-worker role, and set
+   * `sourceType: "channel"` in `req` as well — source metadata is not
+   * inherited from the superseded session — for the replacement to qualify
+   * for worker-only capacity eviction. The minted registration is not an
+   * attachment (the replacement's attach count is unaffected), but it holds
+   * immediate idle cleanup off: detach the response's minted `clientId` if
+   * you do not keep using it (detaching the hint is a no-op). A channel
+   * replacement may still be reclaimed at the idle TTL even with its pump
+   * attached. Typed 409 bodies carry the reset
    * taxonomy: `worktree_reset_unsupported` (not a worktree session),
    * `worktree_reset_active` (a session involved is busy), and
    * `worktree_reset_invalid_state` (corrupt or ambiguous ownership state; a
