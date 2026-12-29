@@ -27,6 +27,7 @@ import { subSessionSummaryKey } from '../components/panels/sub-session-fleet-mod
 // The daemon pushes a change event; this only backs it up if one is missed.
 const RUNNING_POLL_INTERVAL_MS = 10_000;
 const EMPTY_SUMMARIES: ReadonlyMap<string, DaemonSessionSummary> = new Map();
+const EMPTY_TASKS: DaemonSessionSubSessionTaskStatus[] = [];
 
 function sameFleetSummary(
   left: DaemonSessionSummary,
@@ -176,9 +177,16 @@ function useSubSessionTasks(
         : tasks,
     [lockedWorkspaceCwd, tasks],
   );
+  const hasTaskSnapshot =
+    enabled &&
+    successfulRequest !== undefined &&
+    successfulRequest.owner === owner &&
+    successfulRequest.sessionId === sessionId;
+  const snapshotTasks = hasTaskSnapshot ? visible : EMPTY_TASKS;
   return {
-    tasks: visible,
-    currentTasks: successfulRequest === request ? visible : undefined,
+    tasks: snapshotTasks,
+    currentTasks: successfulRequest === request ? snapshotTasks : undefined,
+    hasTaskSnapshot,
   };
 }
 
@@ -250,7 +258,7 @@ export function useEnvironmentSubSessions(deps: {
     setEnvironmentPanelOpen,
     persistEnvironmentPanelOpen,
   } = deps;
-  const { tasks, currentTasks } = useSubSessionTasks(
+  const { tasks, currentTasks, hasTaskSnapshot } = useSubSessionTasks(
     connection.sessionId,
     tasksSupported &&
       connection.status === 'connected' &&
@@ -446,6 +454,7 @@ export function useEnvironmentSubSessions(deps: {
     () => ({
       tasks,
       currentTasks,
+      hasTaskSnapshot,
       acknowledgedTasks: acknowledged,
       props: {
         subSessions: tasks,
@@ -458,6 +467,7 @@ export function useEnvironmentSubSessions(deps: {
       },
       fleet: {
         subSessions: tasks.filter((task) => !acknowledged.has(task)),
+        hasOverviewHistory: tasks.length > 0,
         onAcknowledge: acknowledge,
         baseWorkspaceCwd: workspaceCwd,
         catalogSummaries,
@@ -473,6 +483,7 @@ export function useEnvironmentSubSessions(deps: {
       cancellingIds,
       catalogSummaries,
       currentTasks,
+      hasTaskSnapshot,
       onCancelSubSession,
       onOpenPanel,
       onOpenSubSession,
