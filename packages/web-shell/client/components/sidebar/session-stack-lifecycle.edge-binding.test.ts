@@ -446,6 +446,30 @@ describe('explicit session dependency', () => {
     expect(
       deriveStackLifecycle([upstream, target], target)?.upstream.sessionId,
     ).toBe('up');
+
+    const worktreeUpstream = session('up', {
+      worktree: {
+        slug: 'up',
+        path: '/wt/up',
+        branch: '  feat/up  ',
+        baseBranch: 'main',
+      },
+    });
+    const worktreeTarget = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: ' feat/down ',
+        baseBranch: '  feat/up  ',
+      },
+    });
+    expect(
+      deriveSessionStacks([worktreeUpstream, worktreeTarget]).has('down'),
+    ).toBe(true);
+    expect(
+      deriveStackLifecycle([worktreeUpstream, worktreeTarget], worktreeTarget)
+        ?.upstream.sessionId,
+    ).toBe('up');
   });
 
   it('stops PR base lookup when the latest delivery URL is unrecognized', () => {
