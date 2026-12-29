@@ -763,6 +763,7 @@ describe('Mod session ownership', () => {
     uiTelemetryService.setLastPromptTokenCount(304);
     expect(facts()).toEqual({
       id: 'session-1',
+      generation: 0,
       cwd: '/workspace',
       root: '/project',
       model: 'qwen-max',
@@ -801,6 +802,7 @@ describe('Mod session ownership', () => {
     await session.syncSession('clear');
     expect(ending).toMatchObject({
       id: 'session-1',
+      generation: 0,
       turns: 2,
       usage: {
         startedAt: Date.parse('2026-10-20T08:00:00.000Z'),
@@ -810,6 +812,7 @@ describe('Mod session ownership', () => {
     const next = facts();
     expect(next).toMatchObject({
       id: 'session-2',
+      generation: 1,
       turns: 0,
       usage: { context: { tokens: 0, window: 1_000, percent: 0 } },
     });

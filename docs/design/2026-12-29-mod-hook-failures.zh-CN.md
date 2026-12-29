@@ -26,9 +26,9 @@ Mod 的 hook 如果抛错、超时或返回了错误的形状，会被跳过，�
 
 ### 什么算失败
 
-失败是指 hook 因为抛错、超时或返回了错误的形状而被跳过，并且它的 `.catch` 没有代为作答。因用户取消而结束的 hook 不算失败。worker 原本就会为这样的 hook 写一行日志，现在给这行日志加上标记，宿主不需要第二条通道。加载结果还会给出每个 Mod 中永远不会运行的事件 pattern。
+失败是指 hook 因为抛错、超时或返回了错误的形状而被跳过，并且它的 `.catch` 没有代为作答。因用户取消而结束的 hook 不算失败。worker 给这类 hook 原本就会写的日志加上标记。加载时，worker 单独发送每个 Mod 中永远不会运行的注册项，其中包括匹配不到当前宿主提供的任何渲染位置的 hook。
 
-`ui.render` hook 每秒会运行很多次。worker 原本就对它的每种原因在一次加载中只报告一次，这一点保持不变，所以它按每种原因计一次。
+`ui.render` hook 每秒会运行很多次。同一种原因在每个会话里计一次，执行 `/clear` 或 `/resume` 后沿用原 worker 时也一样。
 
 ### 在哪里显示
 
@@ -40,14 +40,14 @@ Mod 的 hook 如果抛错、超时或返回了错误的形状，会被跳过，�
 | `Skipped:`  | 有 hook 永远不会运行        | `hooks for ui.key (unknown name), ui.scroll`                |
 | `Failures:` | 本会话有 hook 失败          | `3 in this session, last: tool.call hook skipped: Error: …` |
 
-`not running` 包括：Mod 没有加载、worker 已停止，以及本会话中另一个 Mod 被禁用或移除，因为链在加载时就固定了。处于这种状态时，不显示另外两行。
+`not running` 涵盖 Mod 未加载、worker 已停止、会话关闭了 hooks，以及同一条链上的 Mod 被禁用或移除。此时详情页只显示运行状态和原因。
 
 有两类读者会被直接告知，走 transcript 日志的同一条路径：
 
 - 链接扩展（`qwen extensions link`）的作者，在任何类型的会话中；
 - headless 运行，针对所有 Mod，文本模式写到 stderr，JSON 模式输出 `system/ui_log`。
 
-每种不同的失败只告知一次，每个 Mod 最多十次，因为内容里带有变化部分的消息否则会一直重复。计数和这十次额度在新会话（`/clear`、`/resume`）开始时重新计算。调试日志保留每一次失败。
+每种不同的失败只告知一次，每个 Mod 最多十次，因为内容里带有变化部分的消息否则会一直重复。计数和这十次额度在新会话（`/clear`、`/resume`）开始时重新计算。传统 `SessionStart` hook 提供初始消息时，headless 的两轮处理共用这十次额度。批量 JSON 会同时输出首轮的 Mod 日志和最后一轮的回答。调试日志也记录这些失败。
 
 ## 风险
 

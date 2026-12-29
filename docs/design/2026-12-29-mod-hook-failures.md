@@ -26,9 +26,9 @@ Non-goals:
 
 ### What counts
 
-A failure is a hook that was skipped because it threw, timed out or answered in the wrong shape, and whose `.catch` did not answer for it. A hook that ends because the person cancelled is not a failure. The worker marks the log line it already writes for such a hook, so the host needs no second channel. The load result also names, for each Mod, the event patterns that never run.
+A failure is a hook that was skipped because it threw, timed out or answered in the wrong shape, and whose `.catch` did not answer for it. A hook that ends because the person cancelled is not a failure. The worker marks the log line it already writes for such a hook. At load it sends each Mod's skipped registrations separately from the result. That includes render hooks whose matchers cannot match any site the host draws.
 
-A `ui.render` hook runs many times a second. The worker already reports each of its reasons once per load, and that stays, so it counts once per reason.
+A `ui.render` hook runs many times a second. It counts once per reason in each session, including when the same worker is reused across `/clear` or `/resume`.
 
 ### Where it shows
 
@@ -40,14 +40,14 @@ The terminal stays calm: a failure writes nothing into the conversation. The det
 | `Skipped:`  | some hooks never run                    | `hooks for ui.key (unknown name), ui.scroll`                |
 | `Failures:` | a hook failed in this session           | `3 in this session, last: tool.call hook skipped: Error: …` |
 
-`not running` covers a Mod that did not load, a worker that stopped, and a session in which another Mod was disabled or removed, because the chain is fixed at load. In that state the other two rows are left out.
+`not running` covers a Mod that did not load, a worker that stopped, a session where hooks were turned off, and a chain whose Mod was disabled or removed. In that state the other two rows are left out.
 
 Two readers are told directly, on the path transcript logs use:
 
 - the author of a linked extension (`qwen extensions link`), in every kind of session;
 - a headless run, for every Mod, on stderr in text mode and as `system/ui_log` in JSON modes.
 
-Each different failure is told once, and at most ten per Mod, because a message with a changing part would otherwise repeat forever. The count and the ten start again with a new session (`/clear`, `/resume`). The debug log keeps every failure.
+Each different failure is told once, and at most ten per Mod, because a message with a changing part would otherwise repeat forever. The count and the ten start again with a new session (`/clear`, `/resume`). The two headless turns share that allowance when a classic `SessionStart` hook supplies an initial message. Batch JSON includes the first turn's Mod logs along with the final answer. Failures are also recorded in the debug log.
 
 ## Risks
 

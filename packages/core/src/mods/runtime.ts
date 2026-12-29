@@ -169,8 +169,10 @@ export class ModRuntime {
   private tools = false;
   /** Why each Mod that did not load was left out, by plugin id. */
   failed: ReadonlyMap<string, string> = new Map();
+  private readonly skippedByPlugin = new Map<string, readonly string[]>();
   /** The patterns of each Mod's hooks that never run, by plugin id. */
-  skipped: ReadonlyMap<string, readonly string[]> = new Map();
+  readonly skipped: ReadonlyMap<string, readonly string[]> =
+    this.skippedByPlugin;
   private turns: { start: boolean; complete: string[] } = {
     start: false,
     complete: [],
@@ -282,6 +284,8 @@ export class ModRuntime {
             ? undefined
             : reply.operation;
         root.refresh();
+      } else if (reply.type === 'skipped') {
+        this.skippedByPlugin.set(reply.pluginId, reply.patterns);
       } else if (reply.type === 'log') {
         if (this.failure) return;
         try {
@@ -422,7 +426,6 @@ export class ModRuntime {
       )
         throw new Error('Invalid Mod declarations.');
       runtime.failed = new Map(result['failed'] as Array<[string, string]>);
-      runtime.skipped = new Map(result['skipped'] as Array<[string, string[]]>);
       const commands = result['commands'];
       if (
         !Array.isArray(commands) ||

@@ -615,15 +615,16 @@ the rest of the chain continues, as described in
 interrupt the conversation for it. Open `/extensions` and select the extension
 to see its Mod:
 
-- `Mod:` says whether it runs, or why it does not.
-- `Skipped:` names the events its hooks ask for that never run in this session.
+- `Mod:` says whether it runs, or why it does not, including when all hooks are disabled.
+- `Skipped:` names the events its hooks ask for that never run in this session, including render hooks that match none of the sites the terminal draws.
 - `Failures:` counts the hooks that failed since the session began and shows the
-  last one. A `ui.render` hook that keeps failing for the same reason counts once.
+  last one. A `ui.render` hook that keeps failing for the same reason counts once
+  in each session.
 
 Two readers are told directly, once for each different failure and up to ten for one
 Mod in a session, as `tool.call hook skipped: <reason>` where transcript logs
 appear: the author of a Mod installed with `qwen extensions link`, and whoever
-reads the output of a headless run. The debug log has every failure.
+reads the output of a headless run. Failures are also recorded in the debug log.
 
 ## Session facts and clock
 

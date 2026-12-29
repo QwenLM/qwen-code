@@ -7,7 +7,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
-import type { ModLog } from '@qwen-code/qwen-code-core/mods/types.js';
+import type {
+  ModLog,
+  ModSessionFacts,
+} from '@qwen-code/qwen-code-core/mods/types.js';
 import { ModSession } from './mod-session.js';
 
 const mocks = vi.hoisted(() => ({ load: vi.fn(), create: vi.fn() }));
@@ -35,6 +38,7 @@ describe('Mod hook failures', () => {
     crash = false,
   } = {}) {
     const sessionId = vi.fn(() => 'session-1');
+    const disableAllHooks = vi.fn(() => false);
     const extension = {
       id: 'id',
       name: 'example',
@@ -46,13 +50,15 @@ describe('Mod hook failures', () => {
     const config = {
       getSessionId: sessionId,
       getTargetDir: () => '/workspace',
+      getProjectRoot: () => '/workspace',
+      getModel: () => 'model',
       getCliVersion: () => '1.2.3',
       getOutputFormat: () => OutputFormat.JSON,
       getExtensions: () => [extension],
       isInteractive: () => terminal,
       getExperimentalZedIntegration: () => false,
       isTrustedFolder: () => true,
-      getDisableAllHooks: () => false,
+      getDisableAllHooks: disableAllHooks,
       getBareMode: () => false,
       isSafeMode: () => false,
       getExecutionEnvironment: () => undefined,
@@ -110,6 +116,8 @@ describe('Mod hook failures', () => {
     return {
       session,
       sessionId,
+      facts: mocks.create.mock.lastCall![7] as () => ModSessionFacts,
+      disableAllHooks,
       extension,
       runtime,
       told,
@@ -163,11 +171,37 @@ describe('Mod hook failures', () => {
     expect(told).toEqual(['tool.call hook skipped: Error: one']);
   });
 
+  it('advances the worker conversation even when hooks are disabled', async () => {
+    const { session, sessionId, facts, disableAllHooks, runtime } = await start(
+      {
+        terminal: true,
+      },
+    );
+    const initial = facts();
+    disableAllHooks.mockReturnValue(true);
+    sessionId.mockReturnValue('session-2');
+    await session.syncSession('resume');
+    sessionId.mockReturnValue(initial.id);
+    await session.syncSession('resume');
+
+    expect(runtime.end).not.toHaveBeenCalled();
+    expect(facts()).toMatchObject({
+      id: initial.id,
+      generation: (initial.generation ?? 0) + 2,
+    });
+  });
+
   it('says why a Mod does not run', async () => {
     const left = await start({ failed: [['id', 'Error: BROKEN']] });
     expect(left.status()!.problem).toBe('Error: BROKEN');
 
     const running = await start();
+    expect(running.status()!.problem).toBeUndefined();
+    running.disableAllHooks.mockReturnValue(true);
+    expect(running.status()!.problem).toBe(
+      'All hooks are disabled by disableAllHooks.',
+    );
+    running.disableAllHooks.mockReturnValue(false);
     expect(running.status()!.problem).toBeUndefined();
     running.runtime.stopped = 'Mod worker exited (1).';
     expect(running.status()!.problem).toBe('Mod worker exited (1).');

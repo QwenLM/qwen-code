@@ -95,6 +95,8 @@ export interface ModSessionUsage {
 /** Read on the main thread when a dispatch starts; `$.session` answers from it. */
 export interface ModSessionFacts {
   id: string;
+  /** Changes on conversation adoption even if no Mod hook runs. */
+  generation?: number;
   cwd: string;
   root: string;
   model: string;
@@ -376,6 +378,7 @@ export type ModReply =
     }
   | { type: 'read'; id: number; read: ModHostRead }
   | { type: 'invalidate'; plugin: string; event: string }
+  | { type: 'skipped'; pluginId: string; patterns: string[] }
   | ({ type: 'log'; plugin: string } & ModLog);
 
 export type ModWorkerRequest = ModRequest & {

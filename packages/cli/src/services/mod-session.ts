@@ -217,7 +217,7 @@ export class ModSession implements ICommandLoader {
   // By extension name, which is what a log line carries.
   private readonly statuses = new Map<
     string,
-    ModStatus & { isLinked: boolean; told: Set<string> }
+    ModStatus & { isLinked: boolean }
   >();
   private toolQueue: Promise<unknown> = Promise.resolve();
   private readonly lifetime = new AbortController();
@@ -237,6 +237,7 @@ export class ModSession implements ICommandLoader {
   private commandSignal?: AbortSignal;
   private toolSignal?: AbortSignal;
   private sessionId: string;
+  private sessionGeneration = 0;
   // What `$.session` reports describes `sessionId`. The config switches first
   // on /clear and /resume, so these stay with the old session until its end.
   private adoptedAt = Date.now();
@@ -330,6 +331,7 @@ export class ModSession implements ICommandLoader {
     // What Mods read of the environment and settings; absent, neither, and
     // no transcript either.
     private readonly reads?: Omit<ModHostReads, 'messages'>,
+    private readonly reportedFailures = new Map<string, Set<string>>(),
   ) {
     this.sessionId = config.getSessionId();
     allowTelemetryListener(1);
@@ -345,6 +347,7 @@ export class ModSession implements ICommandLoader {
     config: Config,
     settings: LoadedSettings,
     output: ModOutput,
+    reportedFailures?: Map<string, Set<string>>,
   ): ModSession | undefined {
     const extensions = settings.merged.experimental?.mods === true;
     // Only a host that draws rows has rows to translate.
@@ -361,6 +364,7 @@ export class ModSession implements ICommandLoader {
           ],
           { extensions, translation },
           modHostReads(settings),
+          reportedFailures,
         )
       : undefined;
   }
@@ -441,7 +445,6 @@ export class ModSession implements ICommandLoader {
         skipped: [],
         hookFailures: 0,
         isLinked: false,
-        told: new Set(),
       });
       log(
         { text: `This Mod did not load: ${problem}`, to: 'transcript' },
@@ -556,7 +559,6 @@ export class ModSession implements ICommandLoader {
           skipped: [],
           hookFailures: 0,
           isLinked: extension.installMetadata?.type === 'link',
-          told: new Set(),
         });
       if (mods.length) {
         this.runtime = await ModRuntime.createGroup(
@@ -622,19 +624,23 @@ export class ModSession implements ICommandLoader {
   status(name: string): ModStatus | undefined {
     const status = this.statuses.get(name);
     if (!status) return undefined;
-    const { problem, skipped, hookFailures, lastHookFailure } = status;
-    return {
-      problem:
-        problem ??
-        // The chain is fixed at load, so one Mod gone stops them all, and the
-        // next command ends the worker for it.
-        (this.active()
-          ? this.runtime?.stopped
-          : t('another Mod was disabled or removed; restart to run the rest')),
-      skipped,
-      hookFailures,
-      lastHookFailure,
-    };
+    const { skipped, hookFailures, lastHookFailure } = status;
+    let problem = status.problem;
+    if (problem === undefined) {
+      if (!this.allowed()) {
+        problem = this.config.getDisableAllHooks()
+          ? t('All hooks are disabled by disableAllHooks.')
+          : t('Mods are no longer permitted in this session.');
+      } else if (!this.active()) {
+        // The chain is fixed at load, so losing one Mod stops the rest.
+        problem = t(
+          'another Mod was disabled or removed; restart to run the rest',
+        );
+      } else {
+        problem = this.runtime?.stopped;
+      }
+    }
+    return { problem, skipped, hookFailures, lastHookFailure };
   }
 
   // Counts a hook failure, and says whether the person is told of it: the
@@ -645,13 +651,11 @@ export class ModSession implements ICommandLoader {
     if (!status) return false;
     status.hookFailures++;
     status.lastHookFailure = text;
-    if (
-      (this.host && !status.isLinked) ||
-      status.told.has(text) ||
-      status.told.size >= TOLD_HOOK_FAILURES
-    )
-      return false;
-    status.told.add(text);
+    if (this.host && !status.isLinked) return false;
+    const reported = this.reportedFailures.get(plugin) ?? new Set<string>();
+    if (reported.has(text) || reported.size >= TOLD_HOOK_FAILURES) return false;
+    reported.add(text);
+    this.reportedFailures.set(plugin, reported);
     return true;
   }
 
@@ -768,6 +772,7 @@ export class ModSession implements ICommandLoader {
       if (current === this.sessionId || this.closing) return;
       await this.end(reason);
       this.sessionId = current;
+      this.sessionGeneration++;
       // Rows are the old session's transcript.
       this.rows.clear();
       // A transcript that took the new session's id before this adoption
@@ -780,8 +785,8 @@ export class ModSession implements ICommandLoader {
       for (const status of this.statuses.values()) {
         status.hookFailures = 0;
         status.lastHookFailure = undefined;
-        status.told.clear();
       }
+      this.reportedFailures.clear();
       this.adoptedAt = Date.now();
       this.startedAt = undefined;
       this.recorder = undefined;
@@ -1592,6 +1597,7 @@ export class ModSession implements ICommandLoader {
     const { tokens, window } = this.context;
     return {
       id: this.sessionId,
+      generation: this.sessionGeneration,
       cwd: this.config.getTargetDir(),
       root: this.config.getProjectRoot(),
       model: this.config.getModel(),
