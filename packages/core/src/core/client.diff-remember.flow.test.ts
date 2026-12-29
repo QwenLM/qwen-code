@@ -34,7 +34,7 @@ vi.mock('../utils/nextSpeakerChecker.js', () => ({
 import { LlmClient, SendMessageType } from './client.js';
 import { LlmEventType, type ServerLlmStreamEvent } from './turn.js';
 
-function makeConfig(service: unknown): Config {
+function makeConfig(service: unknown, enabled = true): Config {
   return {
     assertCanStartTurn: vi.fn(async () => undefined),
     getUsageStatisticsEnabled: vi.fn(() => false),
@@ -100,14 +100,14 @@ function makeConfig(service: unknown): Config {
       getSnapshots: vi.fn(() => []),
     })),
     getCommitAttributionService: vi.fn(() => new CommitAttributionService()),
-    getDiffRememberEnabled: vi.fn(() => true),
+    getDiffRememberEnabled: vi.fn(() => enabled),
     getDiffRememberService: vi.fn(() => service),
     getFileReadCache: vi.fn(() => ({})),
   } as unknown as Config;
 }
 
-function makeClient(service: unknown) {
-  const config = makeConfig(service);
+function makeClient(service: unknown, enabled = true) {
+  const config = makeConfig(service, enabled);
   const client = new LlmClient(config);
   const chat = {
     getUserContentPushCount: vi.fn(() => 0),
@@ -159,8 +159,6 @@ describe('LlmClient.sendMessageStream diff-remember integration', () => {
     );
 
     expect(service.preparePromptReminder).toHaveBeenCalledWith(
-      'status?',
-      '/tmp',
       expect.anything(),
     );
     expect(chat.addHistory).toHaveBeenCalledWith({
@@ -190,6 +188,24 @@ describe('LlmClient.sendMessageStream diff-remember integration', () => {
         new AbortController().signal,
         'p3',
         { type: SendMessageType.UserQuery, isConcurrentSideQuery: true },
+      ),
+    );
+
+    expect(service.preparePromptReminder).not.toHaveBeenCalled();
+    expect(chat.addHistory).not.toHaveBeenCalled();
+  });
+  it('does not inject when opt-in is disabled', async () => {
+    const service = {
+      preparePromptReminder: vi.fn(async () => undefined),
+    };
+    const { client, chat } = makeClient(service, false);
+
+    await drainStream(
+      client.sendMessageStream(
+        [{ text: 'status?' }],
+        new AbortController().signal,
+        'p-disabled',
+        { type: SendMessageType.UserQuery },
       ),
     );
 

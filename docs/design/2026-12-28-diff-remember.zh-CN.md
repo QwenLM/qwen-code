@@ -41,11 +41,13 @@
 
 ### 有界文本快照
 
-`DiffRememberService` 只保存以 `FileReadCache` 的 `inodeKey` 为键的有界文本快照：
+`DiffRememberService` 只保存按规范化路径索引的有界文本快照，每个条目带有当前 `FileReadCache` 的 `inodeKey` 和 `(mtimeMs, sizeBytes, dev, ino)` 指纹：
 
 - 最多 `100` 个快照，按 `lastAccess` 进行 LRU 淘汰；
 - 单个文件最大 `1 MB`；
-- 规范化 UTF-8 内容（CRLF → LF）、`path`，以及仅用于避免重复发送已投递 diff 的 `lastSeen` 指纹。
+- 规范化后的解码文本（CRLF → LF）、`path`，以及仅用于避免重复发送已投递 diff 的 stat 指纹。
+- 通过临时文件+rename 替换文件时会将快照重新绑定到新 inode，并与旧内容比较；智能体自己的原子编辑会替换同一路径的快照，不产生错误提醒。
+- 编码感知解码复用读取管线辅助函数（在支持范围内处理 UTF-16/GB18030/Shift_JIS）；二进制检测不会把 UTF-16 中的 NUL 字节视为二进制。
 
 外部编辑后，快照层不会提升 `FileReadCache` 的读取基线：缓存保持 `stale`，从而保留 prior-read 保护。`FileReadCache` 的失效/清空/淘汰会同时删除对应快照。
 
@@ -53,11 +55,11 @@
 
 提醒在 `LlmClient.sendMessageStream` 中通过现有的逐轮尾部 drain 块添加（与 `drainPendingMcpServerInstructionsReminder`、`ImageGenerationReminder.drain` 等并列）。`DiffRememberService.preparePromptReminder()` 计算提醒和 commit 回调；在 `chat.addHistory({ role: 'user', parts: [{ text: reminder }] })` 成功后，再由回调提交快照更新。这样会在历史尾部追加纯 system-reminder 记录，保持系统/工具/启动前缀的可缓存性不变。
 
-仅 `SendMessageType.UserQuery` 会注入；`Cron`、`ToolResult`、`Steer`、`Stop`、`Notification`、`Teammate` 和子智能体不会注入。
+仅 `SendMessageType.UserQuery` 会注入；`ToolResult`、`Steer`、`Retry`、`Hook`、`Cron`、`Notification`、`Teammate`、`Goal` 和子智能体不会注入。
 
 ### `@path`
 
-`readManyFiles` 通过 `FileReadCache.recordRead` 记录 `@path` 附件；传入快照提示会在本轮提前刷新快照，因此不会在同一轮产生 diff。`preparePromptReminder` 也会刷新提示中已跟踪的 `@path` 快照，但不会读取未跟踪路径（避免绕过权限检查）。
+`readManyFiles` 通过 `FileReadCache.recordRead` 记录 `@path` 附件；传入快照提示会在本轮提前刷新快照，因此不会在同一轮产生 diff。附件通过正常的 `FileReadCache.recordRead` 快照提示刷新快照；提醒从不扫描组装后的提示文本，因此未真正附加的文本 `@path` 既不会刷新快照也不会抑制提醒。如果无法观察到附件路径，则 fail-open（宁可多一条提醒，也不丢失变更）。
 
 ## 限制与消息
 
@@ -79,11 +81,11 @@
 
 ## 验证
 
-- `diffRemember.test.ts`：通过 `FileReadCache` 捕获快照、紧凑 `cat -n` diff、单次发送、保持读取缓存为 stale、`@path` 刷新、删除/大文件、单文件与提示限制、LRU 淘汰、`</system-reminder>` 转义，以及缓存失效/staging 时的清理。
-- `fileReadCache.test.ts`：现有缓存行为保持通过；observer/staging 行为在 `diffRemember.test.ts` 中断言。
+- `diff-remember.test.ts`：通过 `FileReadCache` 捕获快照、紧凑 `cat -n` diff、单次发送、保持读取缓存为 stale、原子 inode 替换与自身写入抑制、纯删除/多 hunk/超限场景、有界 diff 降级、UTF-16 捕获、显式 `@path` 附件处理、单文件与硬性提示预算、LRU 淘汰、标签/路径转义，以及缓存失效/staging 时的清理。
+- `fileReadCache.test.ts`：现有缓存行为保持通过；observer/staging 与淘汰行为在 `diff-remember.test.ts` 中断言。
 - `at-path-mentions.test.ts` 与 CLI `atCommandProcessor.test.ts`：共享的 `@path` 解析规则。
 - `client.diff-remember.test.ts` 与 `client.diff-remember.flow.test.ts`：尾部历史追加顺序、先写历史后 commit、无提醒路径、历史写入失败时不 commit，以及完整 `sendMessageStream` 中 UserQuery 注入与 Cron/并发副查询排除。
-- `read-file.test.ts`、`write-file.test.ts`、`edit.test.ts` 中的工具测试：完整读取/写入/编辑向 observer 传递快照。
+- `read-file.test.ts`、`read-file.diff-remember.test.ts`、`readManyFiles.test.ts`、`write-file.test.ts`、`edit.test.ts` 中的工具测试：完整/分片读取、`@path` 附件、写入、编辑以及 LRU fast path 重新挂载的快照交接。
 - `config.test.ts` 与 `diff-remember-settings.test.ts`：opt-in 默认值、缓存禁用与执行环境行为、新会话时清理快照。
 - E2E 场景：`.qwen/e2e-tests/2026-12-28-diff-remember.md`（本地计划：开启设置、编辑被跟踪文件、验证提醒与 stale 读取缓存行为）。
 

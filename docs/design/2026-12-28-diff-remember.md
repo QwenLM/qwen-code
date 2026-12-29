@@ -41,11 +41,13 @@ No parallel path/fingerprint tracker is introduced. When `fileReadCacheDisabled`
 
 ### Bounded text snapshots
 
-`DiffRememberService` owns only bounded text snapshots keyed by `FileReadCache`'s `inodeKey`:
+`DiffRememberService` owns only bounded text snapshots indexed by normalized path, with the current `FileReadCache` `inodeKey` and `(mtimeMs, sizeBytes, dev, ino)` fingerprint on each entry:
 
 - up to `100` snapshots, LRU by `lastAccess`;
 - maximum `1 MB` per file;
-- normalized UTF-8 content (CRLF → LF), `path`, and a `lastSeen` fingerprint used only to avoid repeating an already-delivered diff.
+- normalized decoded text (CRLF → LF), `path`, and the stat fingerprint used only to avoid repeating an already-delivered diff.
+- Replacing a file via temp+rename rebinds the snapshot to the new inode and diffs against the old content; the agent's own atomic edits replace the same-path snapshot without a false reminder.
+- Encoding-aware decoding reuses the read pipeline helpers (UTF-16/GB18030/Shift_JIS where supported) and binary detection does not treat NUL bytes in UTF-16 as binary.
 
 The snapshot layer never upgrades `FileReadCache`'s read baseline after an external edit: the cache remains `stale`, preserving prior-read enforcement. `FileReadCache` invalidation/clear/eviction drops the matching snapshot.
 
@@ -53,11 +55,11 @@ The snapshot layer never upgrades `FileReadCache`'s read baseline after an exter
 
 The reminder is added in `LlmClient.sendMessageStream` using the existing per-turn tail drain block (next to `drainPendingMcpServerInstructionsReminder`, `ImageGenerationReminder.drain`, and others). `DiffRememberService.preparePromptReminder()` computes the reminder and a commit callback; after `chat.addHistory({ role: 'user', parts: [{ text: reminder }] })` succeeds, the callback commits snapshot updates. This appends a pure system-reminder history entry at the tail and keeps the cached system/tools/startup prefix unchanged.
 
-Only `SendMessageType.UserQuery` turns inject; `Cron`, `ToolResult`, `Steer`, `Stop`, `Notification`, `Teammate`, and subagents do not.
+Only `SendMessageType.UserQuery` turns inject; `ToolResult`, `Steer`, `Retry`, `Hook`, `Cron`, `Notification`, `Teammate`, `Goal`, and subagents do not.
 
 ### `@path`
 
-`readManyFiles` records `@path` attachments through `FileReadCache.recordRead`; passing the snapshot hint refreshes the snapshot before the turn, so the file is not diffed in the same turn. `preparePromptReminder` also refreshes already-tracked snapshots mentioned by `@path` in the prompt, without reading untracked paths (avoiding permission bypass).
+`readManyFiles` records `@path` attachments through `FileReadCache.recordRead`; passing the snapshot hint refreshes the snapshot before the turn, so the file is not diffed in the same turn. Attachments refresh snapshots through the normal `FileReadCache.recordRead` snapshot hint; the reminder never scans the assembled prompt text, so a textual `@path` that was not actually attached neither refreshes a snapshot nor suppresses its reminder. If an attachment path cannot be observed, the reminder fails open (an extra reminder is safer than a missed change).
 
 ## Limits and messages
 
@@ -79,11 +81,11 @@ A top-level `diffRemember.enabled` setting (boolean, default `false`, requires r
 
 ## Validation
 
-- `diffRemember.test.ts`: snapshot capture through `FileReadCache`, compact `cat -n` diffs, single-delivery behavior, stale read-cache preservation, `@path` refresh, deleted/large files, per-file and prompt limits, LRU eviction, `</system-reminder>` escaping, and cleanup on cache invalidation/staging.
-- `fileReadCache.test.ts`: existing cache behavior remains green; observer/staging behavior is asserted in `diffRemember.test.ts`.
+- `diff-remember.test.ts`: snapshot capture through `FileReadCache`, compact `cat -n` diffs, single-delivery behavior, stale read-cache preservation, atomic inode replacement and self-write suppression, deletion-only/multi-hunk/over-limit cases, bounded diff fallback, UTF-16 capture, explicit `@path` attachment handling, per-file and hard prompt limits, LRU eviction, tag/path escaping, and cleanup on cache invalidation/staging.
+- `fileReadCache.test.ts`: existing cache behavior remains green; observer/staging and eviction behavior is asserted in `diff-remember.test.ts`.
 - `at-path-mentions.test.ts` and the CLI `atCommandProcessor.test.ts`: shared `@path` parser rules.
 - `client.diff-remember.test.ts` and `client.diff-remember.flow.test.ts`: tail history append ordering, commit-after-history, no reminder path, no commit on history failure, and full `sendMessageStream` UserQuery injection with Cron/side-query exclusion.
-- Tool tests in `read-file.test.ts`, `write-file.test.ts`, and `edit.test.ts`: full-read/write/edit snapshot handoff to the observer.
+- Tool tests in `read-file.test.ts`, `read-file.diff-remember.test.ts`, `readManyFiles.test.ts`, `write-file.test.ts`, and `edit.test.ts`: snapshot handoff for full/ranged reads, `@path` attachments, writes, edits, and the LRU fast-path re-arm.
 - `config.test.ts` and `diff-remember-settings.test.ts`: opt-in default, cache-disabled and execution-environment behavior, snapshot cleanup on new session.
 - E2E scenarios: `.qwen/e2e-tests/2026-12-28-diff-remember.md` (local plan; enable the setting, edit a tracked file, verify reminder and stale read-cache behavior).
 

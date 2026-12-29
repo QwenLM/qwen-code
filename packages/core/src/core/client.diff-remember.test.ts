@@ -22,7 +22,7 @@ function makeHarness(prepared: unknown) {
     config: Config;
     chat: typeof chat;
     getChat(): typeof chat;
-    drainDiffRememberReminder(promptText: string): Promise<void>;
+    drainDiffRememberReminder(): Promise<void>;
   };
   client.config = config;
   client.chat = chat;
@@ -39,11 +39,9 @@ describe('LlmClient tail diff-remember drain', () => {
     const { client, chat, service } = makeHarness({ reminder, commit });
     chat.addHistory.mockImplementation(() => events.push('addHistory'));
 
-    await client.drainDiffRememberReminder('status?');
+    await client.drainDiffRememberReminder();
 
     expect(service.preparePromptReminder).toHaveBeenCalledWith(
-      'status?',
-      '/workspace',
       expect.anything(),
     );
     expect(chat.addHistory).toHaveBeenCalledWith({
@@ -60,7 +58,7 @@ describe('LlmClient tail diff-remember drain', () => {
       commit,
     });
 
-    await client.drainDiffRememberReminder('status?');
+    await client.drainDiffRememberReminder();
 
     expect(chat.addHistory).not.toHaveBeenCalled();
     expect(commit).toHaveBeenCalledOnce();
@@ -76,7 +74,7 @@ describe('LlmClient tail diff-remember drain', () => {
       throw new Error('history failed');
     });
 
-    await expect(client.drainDiffRememberReminder('status?')).rejects.toThrow(
+    await expect(client.drainDiffRememberReminder()).rejects.toThrow(
       'history failed',
     );
     expect(commit).not.toHaveBeenCalled();

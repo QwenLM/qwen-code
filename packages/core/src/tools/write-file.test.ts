@@ -37,7 +37,7 @@ import os from 'node:os';
 import { LlmClient } from '../core/client.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { FileReadCache } from '../services/fileReadCache.js';
-import { DiffRememberService } from '../services/diffRemember.js';
+import { DiffRememberService } from '../services/diff-remember.js';
 import { StandardFileSystemService } from '../services/fileSystemService.js';
 import type { TextFileIo } from '../services/fileSystemService.js';
 import { CommitAttributionService } from '../services/commitAttribution.js';

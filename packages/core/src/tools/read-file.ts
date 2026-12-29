@@ -275,6 +275,11 @@ class ReadFileToolInvocation extends BaseToolInvocation<
             entry.lastReadRange.offset === (this.params.offset ?? 0) &&
             entry.lastReadRange.limit === (this.params.limit ?? undefined);
         if (hit) {
+          if (this.config.getDiffRememberEnabled?.()) {
+            this.config
+              .getDiffRememberService?.()
+              .rearmSnapshot(absPath, stats);
+          }
           debugLogger.debug('hit', { path: absPath });
           return this.unchangedResult(absPath);
         }

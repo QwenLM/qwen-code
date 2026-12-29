@@ -261,7 +261,7 @@ import {
   type WorkflowSizeGuidelineSetting,
 } from '../agents/runtime/workflow-size.js';
 import { FileReadCache } from '../services/fileReadCache.js';
-import { DiffRememberService } from '../services/diffRemember.js';
+import { DiffRememberService } from '../services/diff-remember.js';
 import { resolveStopHookBlockingCap } from '../hooks/stopHookCap.js';
 import {
   DEFAULT_OTLP_ENDPOINT,

@@ -6273,13 +6273,11 @@ describe('Server Config (config.ts)', () => {
           fileReadCacheDisabled: true,
         }).getDiffRememberEnabled(),
       ).toBe(false);
-      expect(
-        makeConfig({
-          diffRememberEnabled: true,
-          executionEnvironment: {} as never,
-        }).getDiffRememberEnabled(),
-      ).toBe(false);
-
+      const executionConfig = makeConfig({
+        diffRememberEnabled: true,
+        executionEnvironment: {} as never,
+      });
+      expect(executionConfig.getDiffRememberEnabled()).toBe(false);
       const config = makeConfig({ diffRememberEnabled: true });
       expect(config.getDiffRememberEnabled()).toBe(true);
       config
@@ -6291,6 +6289,8 @@ describe('Server Config (config.ts)', () => {
         );
       const service = config.getDiffRememberService();
       expect(service.size()).toBe(1);
+      const child = deriveConfig(config);
+      expect(child.getDiffRememberService()).not.toBe(service);
       config.startNewSession();
       expect(service.size()).toBe(0);
     });

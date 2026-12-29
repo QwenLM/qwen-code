@@ -593,7 +593,7 @@ export async function isBinaryFile(
   }
 }
 
-function isBinarySample(bytes: Buffer): boolean {
+export function isBinarySample(bytes: Buffer): boolean {
   if (bytes.length === 0 || detectBOM(bytes.subarray(0, 4))) return false;
   let nonPrintableCount = 0;
   for (const byte of bytes) {

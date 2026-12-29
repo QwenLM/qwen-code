@@ -20,11 +20,21 @@ describe('parseAtMentions', () => {
     expect(parseAtMentions('@data.txt @data.txt')).toEqual(['data.txt']);
   });
 
-  it('handles escaped spaces, tilde paths and punctuation boundaries', () => {
-    expect(parseAtMentions('@my\\ notes.txt')).toEqual(['my notes.txt']);
-    expect(parseAtMentions('@~/my_data.txt.')).toEqual(['~/my_data.txt']);
-    expect(parseAtMentions('(@a.txt; @b.txt)')).toEqual(['a.txt', 'b.txt']);
-  });
+  it.skipIf(process.platform === 'win32')(
+    'handles escaped spaces, tilde paths and punctuation boundaries',
+    () => {
+      expect(parseAtMentions('@my\\ notes.txt')).toEqual(['my notes.txt']);
+      expect(parseAtMentions('@~/my_data.txt.')).toEqual(['~/my_data.txt']);
+      expect(parseAtMentions('(@a.txt; @b.txt)')).toEqual(['a.txt', 'b.txt']);
+    },
+  );
+
+  it.skipIf(process.platform !== 'win32')(
+    'keeps backslashes unescaped on Windows',
+    () => {
+      expect(parseAtMentions('@my\\ notes.txt')).toEqual(['my\\ notes.txt']);
+    },
+  );
 });
 
 describe('parseAtCommands', () => {

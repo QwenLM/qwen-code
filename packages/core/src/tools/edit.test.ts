@@ -44,7 +44,7 @@ import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/config.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { FileReadCache } from '../services/fileReadCache.js';
-import { DiffRememberService } from '../services/diffRemember.js';
+import { DiffRememberService } from '../services/diff-remember.js';
 import { getAutoMemoryRoot } from '../memory/paths.js';
 import { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import { PermissionManager } from '../permissions/permission-manager.js';

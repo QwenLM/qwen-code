@@ -17,7 +17,7 @@ import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
 import { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import { FileReadCache } from '../services/fileReadCache.js';
-import { DiffRememberService } from '../services/diffRemember.js';
+import { DiffRememberService } from '../services/diff-remember.js';
 import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { StandardFileSystemService } from '../services/fileSystemService.js';
 import type {
@@ -2494,7 +2494,7 @@ describe('ReadFileTool', () => {
     );
     await fsp.writeFile(filePath, 'alpha\nchanged\n', 'utf8');
     await expect(
-      service.collectPromptReminder('?', tempRootDir, fileReadCache),
+      service.collectPromptReminder(fileReadCache),
     ).resolves.toContain('2\tchanged');
   });
 });

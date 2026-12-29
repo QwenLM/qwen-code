@@ -53,6 +53,10 @@ export function parseAtCommands(
       });
     }
 
+    // URL refs are delimited by RFC 3986 characters, not prose punctuation:
+    // `?`/`&`/`,`/`;` are structural in presigned URLs, and prose written
+    // without spaces after a URL (for example CJK punctuation) must not be
+    // swallowed into the URL.
     const isUrlRef = /^https?:\/\//i.test(query.slice(atIndex + 1));
     const isSessionRef =
       splitAdjacentSessionReferences &&
@@ -81,8 +85,11 @@ export function parseAtCommands(
       ) {
         break;
       } else if (/[,\s;!?()[\]{}]/.test(char)) {
+        // Path ends at the first unescaped whitespace or punctuation.
         break;
       } else if (char === '.') {
+        // A dot ends the path only at a sentence boundary, not before an
+        // extension such as `.txt` or `.json`.
         const nextChar =
           pathEndIndex + 1 < query.length ? query[pathEndIndex + 1] : '';
         if (nextChar === '' || /\s/.test(nextChar)) {

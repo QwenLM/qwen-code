@@ -3141,11 +3141,9 @@ export class LlmClient {
     this.rememberAgents(agents);
   }
 
-  private async drainDiffRememberReminder(promptText: string): Promise<void> {
+  private async drainDiffRememberReminder(): Promise<void> {
     const service = this.config.getDiffRememberService();
     const prepared = await service.preparePromptReminder(
-      promptText,
-      this.config.getTargetDir(),
       this.config.getFileReadCache(),
     );
     if (!prepared?.reminder) {
@@ -5419,9 +5417,7 @@ export class LlmClient {
           this.config.getDiffRememberEnabled?.()
         ) {
           try {
-            await this.drainDiffRememberReminder(
-              preHookUserPromptText ?? partToString(request),
-            );
+            await this.drainDiffRememberReminder();
           } catch (error) {
             debugLogger.warn('drainDiffRememberReminder failed', error);
           }

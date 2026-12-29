@@ -18,6 +18,7 @@ import { StandardFileSystemService } from '../services/fileSystemService.js';
 import type { Config } from '../config/config.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { FileReadCache } from '../services/fileReadCache.js';
+import { DiffRememberService } from '../services/diff-remember.js';
 import { checkPriorRead } from './priorReadEnforcement.js';
 import { getPDFPageCount, isPdftotextAvailable } from '../utils/pdf.js';
 
@@ -1177,5 +1178,17 @@ describe('readManyFiles', () => {
         expect(status.entry.lastReadCacheable).toBe(true);
       }
     });
+  });
+  it('hands @-attached reads to the diff-remember snapshot observer', async () => {
+    const { relativePath, absolutePath } = await createTestFile(
+      'remember-attached.ts',
+    );
+    const cache = new FileReadCache();
+    const service = new DiffRememberService(cache);
+    await read([relativePath], createMockConfigWithCache(tempRootDir, cache));
+
+    await fs.writeFile(absolutePath, 'changed content');
+    const reminder = await service.collectPromptReminder(cache);
+    expect(reminder).toContain('changed content');
   });
 });
