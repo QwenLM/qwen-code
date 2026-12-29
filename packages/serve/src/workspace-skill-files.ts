@@ -543,12 +543,9 @@ async function resolveContainedFilePath(
 }
 
 const FD_ANCHOR_ROOT =
-  process.platform === 'linux'
-    ? '/proc/self/fd'
-    : process.platform === 'darwin'
-      ? '/dev/fd'
-      : undefined;
+  process.platform === 'linux' ? '/proc/self/fd' : undefined;
 const FD_ANCHOR_SUPPORTED = FD_ANCHOR_ROOT !== undefined;
+const PATH_DELETE_FALLBACK_SUPPORTED = process.platform === 'darwin';
 
 interface AnchoredDirectory {
   handle?: FileHandle;
@@ -1352,7 +1349,7 @@ export async function deleteWorkspaceSkillFile(
 
   const root = await resolveSkillRoot(workspaceCwd, skill);
   assertWritableSkillRoot(root, scope);
-  if (!FD_ANCHOR_SUPPORTED) {
+  if (!FD_ANCHOR_SUPPORTED && !PATH_DELETE_FALLBACK_SUPPORTED) {
     fileError(
       'unsafe_skill_path',
       'Skill file deletion requires a filesystem with directory handle anchors',
@@ -1375,7 +1372,7 @@ export async function deleteWorkspaceSkillFile(
   );
   try {
     await assertDirectoryWithinRoot(root.realRoot, parent);
-    const { handle, leafPath } = await openExistingLeafAtParent(
+    const { handle, stats, leafPath } = await openExistingLeafAtParent(
       root.realRoot,
       parent,
       normalizedPath,
@@ -1388,12 +1385,22 @@ export async function deleteWorkspaceSkillFile(
     try {
       assertGenerationOpen?.();
       await assertDirectoryWithinRoot(root.realRoot, parent);
-      await assertVisiblePathWithinRoot(
-        root.realRoot,
-        leafPath,
-        normalizedPath,
-      );
-      await fs.unlink(leafPath);
+      if (FD_ANCHOR_SUPPORTED) {
+        await assertVisiblePathWithinRoot(
+          root.realRoot,
+          leafPath,
+          normalizedPath,
+        );
+        await fs.unlink(leafPath);
+      } else {
+        await removeFileIfIdentityMatches(leafPath, stats);
+        if (await fs.lstat(leafPath).catch(() => undefined)) {
+          fileError(
+            'unsafe_skill_path',
+            `Skill file changed during operation: ${normalizedPath}`,
+          );
+        }
+      }
     } finally {
       await handle.close().catch(() => undefined);
     }
@@ -1563,6 +1570,24 @@ export async function createWorkspaceSkill(
     assertGenerationOpen?.();
     await fs.writeFile(path.join(staging, 'SKILL.md'), manifestContent, 'utf8');
     assertGenerationOpen?.();
+    await ensureDirectoryWithoutSymlinks(baseDir, assertGenerationOpen);
+    if (
+      request.scope === 'workspace' &&
+      !(await pathWithoutSymlinksBelow(baseDir, workspaceCwd))
+    ) {
+      fileError(
+        'unsafe_skill_path',
+        'Refusing to create a skill through a symbolic link in the workspace',
+        403,
+      );
+    }
+    if (await fs.lstat(destination).catch(() => undefined)) {
+      fileError(
+        'skill_already_exists',
+        `Skill "${skillName}" already exists in this scope`,
+        409,
+      );
+    }
     await fs.rename(staging, destination);
   } catch (error) {
     await fs

@@ -125,10 +125,8 @@ export function createDaemonSkillFilesClient(
           method: 'POST',
           body: payload,
           mode: 'rest',
+          timeoutMs: options?.timeoutMs ?? SKILL_SOURCE_REFRESH_TIMEOUT_MS,
           ...(options?.signal ? { signal: options.signal } : {}),
-          ...(options?.timeoutMs !== undefined
-            ? { timeoutMs: options.timeoutMs }
-            : {}),
         },
       );
     },
@@ -141,10 +139,8 @@ export function createDaemonSkillFilesClient(
           method: 'PUT',
           body: payload,
           mode: 'rest',
+          timeoutMs: options?.timeoutMs ?? SKILL_SOURCE_REFRESH_TIMEOUT_MS,
           ...(options?.signal ? { signal: options.signal } : {}),
-          ...(options?.timeoutMs !== undefined
-            ? { timeoutMs: options.timeoutMs }
-            : {}),
         },
       );
     },
@@ -157,10 +153,8 @@ export function createDaemonSkillFilesClient(
         {
           method: 'DELETE',
           mode: 'rest',
+          timeoutMs: options?.timeoutMs ?? SKILL_SOURCE_REFRESH_TIMEOUT_MS,
           ...(options?.signal ? { signal: options.signal } : {}),
-          ...(options?.timeoutMs !== undefined
-            ? { timeoutMs: options.timeoutMs }
-            : {}),
         },
       );
     },

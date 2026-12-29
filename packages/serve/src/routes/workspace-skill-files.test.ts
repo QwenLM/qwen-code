@@ -14,6 +14,7 @@ import express, {
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ServeWorkspaceSkillsStatus } from '@qwen-code/acp-bridge/status';
+import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import { sendBridgeError } from '../server/error-response.js';
 import { SkillInstallAttemptStore } from '../skill-install-attempts.js';
 import {
@@ -720,5 +721,44 @@ describe('workspace-skill-files routes & ownership', () => {
     expect(
       workspaceFiles.body.files.map((file: { path: string }) => file.path),
     ).toContain('SKILL.md');
+  });
+  it('passes a request-close abort signal into the skill mutation lock', async () => {
+    const primaryCwd = await makeTempDir('qwen-abort-primary-');
+    const secondaryCwd = await makeTempDir('qwen-abort-secondary-');
+    const harness = createRouteHarness({
+      primaryCwd,
+      secondaryCwd,
+      skillsByCwd: { [primaryCwd]: [], [secondaryCwd]: [] },
+    });
+    let capturedSignal: AbortSignal | undefined;
+    let fnCalled = false;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => (markStarted = resolve));
+    vi.spyOn(PathMutexRegistry.prototype, 'runExclusive').mockImplementation(
+      async (_key, fn, signal) => {
+        capturedSignal = signal;
+        markStarted();
+        await new Promise<void>((resolve) => {
+          if (signal?.aborted) return resolve();
+          signal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+        signal?.throwIfAborted();
+        fnCalled = true;
+        return fn();
+      },
+    );
+    const encoded = encodeURIComponent(secondaryCwd);
+    const req = request(harness.app)
+      .put(`/workspaces/${encoded}/config/skills/abort-skill/file`)
+      .send({ scope: 'workspace', path: 'notes.md', content: 'hello' });
+    const responsePromise = req.then(
+      () => undefined,
+      () => undefined,
+    );
+    await started;
+    req.abort();
+    await responsePromise;
+    await vi.waitFor(() => expect(capturedSignal?.aborted).toBe(true));
+    expect(fnCalled).toBe(false);
   });
 });

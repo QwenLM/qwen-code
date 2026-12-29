@@ -149,11 +149,7 @@ describe('workspace-skill-files', () => {
       }),
     ).rejects.toMatchObject({ code: 'skill_file_binary', statusCode: 415 });
     await expect(
-      createWorkspaceSkill(workspace, {
-        name: 'Review-Bot',
-        description: 'Duplicate case-insensitive name',
-        scope: 'workspace',
-      }),
+      mkSkill(workspace, 'Review-Bot', 'Duplicate case-insensitive name'),
     ).rejects.toMatchObject({
       code: 'skill_already_exists',
       statusCode: 409,
@@ -411,11 +407,7 @@ describe('workspace-skill-files', () => {
       'utf8',
     );
     await expect(
-      createWorkspaceSkill(workspace, {
-        name: 'shared',
-        description: 'Duplicate across providers',
-        scope: 'workspace',
-      }),
+      mkSkill(workspace, 'shared', 'Duplicate across providers'),
     ).rejects.toMatchObject({
       code: 'skill_already_exists',
       statusCode: 409,
@@ -428,11 +420,7 @@ describe('workspace-skill-files', () => {
       'utf8',
     );
     await expect(
-      createWorkspaceSkill(workspace, {
-        name: 'frontmatter-name',
-        description: 'Duplicate from manifest name',
-        scope: 'workspace',
-      }),
+      mkSkill(workspace, 'frontmatter-name', 'Duplicate from manifest name'),
     ).rejects.toMatchObject({
       code: 'skill_already_exists',
       statusCode: 409,
@@ -449,11 +437,7 @@ describe('workspace-skill-files', () => {
       path.join(workspace, '.qwen', 'skills', 'linked-dir'),
     );
     await expect(
-      createWorkspaceSkill(workspace, {
-        name: 'linked-name',
-        description: 'Duplicate from symlinked manifest',
-        scope: 'workspace',
-      }),
+      mkSkill(workspace, 'linked-name', 'Duplicate from symlinked manifest'),
     ).rejects.toMatchObject({
       code: 'skill_already_exists',
       statusCode: 409,
@@ -470,11 +454,7 @@ describe('workspace-skill-files', () => {
       path.join(workspace, '.qwen'),
     );
     await expect(
-      createWorkspaceSkill(workspace, {
-        name: 'escaped-create',
-        description: 'Should not escape workspace',
-        scope: 'workspace',
-      }),
+      mkSkill(workspace, 'escaped-create', 'Should not escape workspace'),
     ).rejects.toMatchObject({ code: 'unsafe_skill_path', statusCode: 403 });
     expect(
       await fs
@@ -538,6 +518,36 @@ describe('workspace-skill-files', () => {
       vi.restoreAllMocks();
       await fs.rm(subDir, { force: true }).catch(() => undefined);
       await fs.rename(swappedDir, subDir).catch(() => undefined);
+    }
+  });
+  it('rejects create when the workspace skills directory is swapped for a symlink before rename', async () => {
+    const workspace = await makeTempDir('qwen-skill-create-race-');
+    const outside = await makeTempDir('qwen-skill-create-outside-');
+    const skillsDir = path.join(workspace, '.qwen', 'skills');
+    const realWriteFile = fs.writeFile.bind(fs);
+    let swapped = false;
+    const writeSpy = vi
+      .spyOn(fs, 'writeFile')
+      .mockImplementation(async (file, data, options) => {
+        await realWriteFile(file, data as never, options as never);
+        if (
+          !swapped &&
+          String(file).includes('.skills-race-skill') &&
+          String(file).endsWith('SKILL.md')
+        ) {
+          swapped = true;
+          await fs.rename(skillsDir, `${skillsDir}-moved`);
+          await fs.symlink(outside, skillsDir);
+        }
+      });
+    try {
+      await expect(
+        mkSkill(workspace, 'race-skill', 'Race test'),
+      ).rejects.toMatchObject({ code: 'unsafe_skill_path' });
+      expect(swapped).toBe(true);
+      expect(await fs.readdir(outside)).toEqual([]);
+    } finally {
+      writeSpy.mockRestore();
     }
   });
   it('rejects refreshing a skill installed outside the managed Qwen base', async () => {
@@ -656,15 +666,8 @@ describe('workspace-skill-files', () => {
   );
   it('rejects create-only overwrites and concurrent create collisions', async () => {
     const workspace = await makeTempDir('qwen-skill-create-only-');
-    const created = await mkSkill(
-      workspace,
-      'create-only-skill',
-      'Create test',
-    );
-    const descriptor = descriptorFor(
-      'create-only-skill',
-      created.installedPath,
-    );
+    const created = await mkSkill(workspace, 'create-skill', 'Create test');
+    const descriptor = descriptorFor('create-skill', created.installedPath);
     await writeSkillFile(workspace, descriptor, 'notes.md', 'existing');
     await expect(
       writeSkillFile(workspace, descriptor, 'notes.md', 'overwrite', {
@@ -887,5 +890,59 @@ describe('workspace-skill-files', () => {
     expect(await fs.readFile(path.join(skillDir, 'extra.md'), 'utf8')).toBe(
       'hello',
     );
+  });
+  it('uses identity-checked path fallbacks on darwin instead of /dev/fd anchors', async () => {
+    const originalPlatform = process.platform;
+    const realOpen = fs.open.bind(fs);
+    const openedPaths: string[] = [];
+    vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+      if (typeof file === 'string') openedPaths.push(file);
+      return realOpen(file, flags, mode);
+    });
+    const setPlatform = (value: string) =>
+      Object.defineProperty(process, 'platform', {
+        value,
+        configurable: true,
+      });
+    setPlatform('darwin');
+    vi.resetModules();
+    try {
+      const darwin = await import('./workspace-skill-files.js');
+      const workspace = await makeTempDir('qwen-skill-darwin-');
+      const created = await darwin.createWorkspaceSkill(workspace, {
+        name: 'darwin-skill',
+        description: 'Darwin test',
+        scope: 'workspace',
+      });
+      const descriptor = descriptorFor('darwin-skill', created.installedPath);
+      const read = await darwin.readWorkspaceSkillFile(
+        workspace,
+        descriptor,
+        'SKILL.md',
+      );
+      expect(read.content).toContain('darwin-skill');
+      await darwin.writeWorkspaceSkillFile(
+        workspace,
+        descriptor,
+        'workspace',
+        'dev.txt',
+        'hello',
+      );
+      await expect(
+        darwin.deleteWorkspaceSkillFile(
+          workspace,
+          descriptor,
+          'workspace',
+          'dev.txt',
+        ),
+      ).resolves.toMatchObject({ deleted: true });
+      expect(
+        openedPaths.some((file) => /^\/(dev|proc\/self)\/fd/.test(file)),
+      ).toBe(false);
+    } finally {
+      setPlatform(originalPlatform);
+      vi.resetModules();
+      vi.restoreAllMocks();
+    }
   });
 });

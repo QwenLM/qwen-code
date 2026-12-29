@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   continueGuardedNavigation,
   registerUnsavedNavigationGuard,
 } from './unsaved-navigation-guard';
 import {
+  clickSubmit,
   flush,
+  makePendingPermissionBlock,
+  mockConnection,
   mockSessionActions,
   mockWorkspace,
   mockWorkspaceActions,
@@ -171,6 +174,87 @@ describe('App Plugins sidebar navigation', () => {
       });
       await flush();
       expect(toasts).toEqual([]);
+    } finally {
+      unregister();
+    }
+  });
+  it('captures the carried autofix title when a guard defers new-session creation', async () => {
+    vi.useFakeTimers();
+    setAutofixCapabilities();
+    mockConnection.sessionId = 'stuck-session';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
+    const toasts: Array<[string, string]> = [];
+    const { container, rerender } = renderApp({
+      onToast: (tone, message) => toasts.push([tone, message]),
+    });
+    await flush();
+    const startInNewSession = testState.autofixCtx?.startInNewSession;
+    const { guarded, unregister } = installGuard();
+    try {
+      await act(async () => {
+        const pending = startInNewSession!({
+          prompt: '/autofix-pr https://github.com/o/r/pull/77',
+          workspaceCwd: '/tmp/project',
+          sessionTitle: 'Autofix PR #77',
+        });
+        await Promise.resolve();
+        expect(guarded).toHaveLength(1);
+        continueGuardedNavigation(guarded[0]!);
+        for (let i = 0; i < 10; i += 1) await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(31_000);
+        await pending;
+      });
+      expect(toasts.map(([, message]) => message)).toContain(
+        'Could not start /autofix-pr',
+      );
+      vi.clearAllTimers();
+      vi.useRealTimers();
+      mockConnection.sessionId = undefined;
+      mockSessionActions.createSession.mockResolvedValue({
+        sessionId: 'ordinary-session',
+      });
+      mockSessionActions.renameSession.mockClear();
+      rerender();
+      await flush();
+      testState.prompt = 'ordinary question';
+      await clickSubmit(container);
+      await flush();
+      expect(mockSessionActions.renameSession).not.toHaveBeenCalledWith(
+        'Autofix PR #77',
+      );
+    } finally {
+      unregister();
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+  it('keeps a dirty Skills panel mounted behind a pending approval', async () => {
+    const { container, rerender } = renderApp();
+    await flush();
+    testState.prompt = '/skills';
+    await clickSubmit(container);
+    await flush();
+    const panel = () => container.querySelector('[data-testid="inline-panel"]');
+    expect(panel()).not.toBeNull();
+    const { unregister } = installGuard();
+    try {
+      await act(async () => {
+        testState.blocks = [makePendingPermissionBlock()];
+        rerender();
+        await Promise.resolve();
+      });
+      expect(panel()).not.toBeNull();
+      expect(panel()?.getAttribute('aria-hidden')).toBe('true');
+      expect(
+        container.querySelector('[data-testid="approval-overlay"]'),
+      ).not.toBeNull();
+      await act(async () => {
+        testState.blocks = [];
+        rerender();
+        await Promise.resolve();
+      });
+      expect(panel()?.getAttribute('aria-hidden')).toBeNull();
     } finally {
       unregister();
     }

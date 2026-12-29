@@ -58,6 +58,7 @@ import {
   useNavigateToPlugins,
 } from './app-guarded-navigation';
 import {
+  hasUnsavedNavigationGuard,
   runNavigationWithGuard,
   runNavigationWithGuardAsync,
 } from './unsaved-navigation-guard';
@@ -9833,6 +9834,11 @@ export function App({
     (!managedMode &&
       canActOnPendingApproval &&
       transcriptSummary.rawPendingApproval !== null);
+  const preserveSkillsPanel =
+    approvalOverlayActive &&
+    activePanel === 'skills' &&
+    hasUnsavedNavigationGuard();
+  const panelCoveringChat = activePanel !== null && !preserveSkillsPanel;
   const floatingTodosState = useMemo(
     () => getFloatingTodos(toolActivityMessages),
     [toolActivityMessages],
@@ -11994,12 +12000,12 @@ export function App({
   }, [managedAgentProvider, managedMode, managedSessionId]);
   const chatActive =
     !managedMode &&
-    !activePanel &&
+    !panelCoveringChat &&
     mainView === 'chat' &&
     !artifactPanelFullscreen;
   const managedChatVisible =
     managedMode &&
-    !activePanel &&
+    !panelCoveringChat &&
     mainView === 'chat' &&
     !artifactPanelFullscreen;
   const navigateToMessage = useMessageNavigation(messageListRef, chatActive);
@@ -13327,7 +13333,7 @@ export function App({
     // is also a security hole: the user could pick "yolo" and silently
     // auto-approve a tool call they never saw (handleSetMode auto-approves
     // pendingApprovalRef.current).
-    if (activePanel) setActivePanel(null);
+    if (activePanel && !preserveSkillsPanel) setActivePanel(null);
     if (modelDialogMode) setModelDialogMode(null);
     if (showApprovalModeDialog) setShowApprovalModeDialog(false);
     // The fullscreen artifact panel hides the chat (display:none +
@@ -13361,6 +13367,7 @@ export function App({
     showApprovalModeDialog,
     mainView,
     artifactPanelFullscreen,
+    preserveSkillsPanel,
   ]);
   // Whether each approval overlay is the topmost (visible, uncovered) one. The
   // overlay components consume this as `keyboardActive`: when it flips true — on
@@ -13371,7 +13378,7 @@ export function App({
   const toolApprovalOverlayVisible =
     !managedMode &&
     pendingToolApproval !== null &&
-    !activePanel &&
+    !panelCoveringChat &&
     modelDialogMode === null &&
     !showApprovalModeDialog &&
     mainView === 'chat' &&
@@ -13379,7 +13386,7 @@ export function App({
   const askUserOverlayVisible =
     !managedMode &&
     pendingAskUserApproval !== null &&
-    !activePanel &&
+    !panelCoveringChat &&
     modelDialogMode === null &&
     !showApprovalModeDialog &&
     mainView === 'chat' &&
@@ -21843,23 +21850,22 @@ export function App({
           new DOMException('New session run was superseded', 'AbortError'),
         );
       }
-      const prevTitleBeforeCreate = pendingManualTitleRef.current;
-      const createPromise = runNavigationWithGuardAsync(() =>
-        createNewSessionInner(
+      let carriedManualTitleToken: { displayName: string } | undefined;
+      const createPromise = runNavigationWithGuardAsync(() => {
+        const prevTitleBeforeCreate = pendingManualTitleRef.current;
+        const createResult = createNewSessionInner(
           { kind: 'workspace', cwd: targetCwd },
           request.sessionTitle
             ? { carryManualTitle: request.sessionTitle }
             : undefined,
-        ),
-      );
-      // Capture the exact object identity that `createNewSession` synchronously
-      // installed before its first `await`, so an overlapping run can neither
-      // claim nor clear another run's title object.
-      const carriedManualTitleToken =
-        request.sessionTitle &&
-        pendingManualTitleRef.current !== prevTitleBeforeCreate
-          ? pendingManualTitleRef.current
-          : undefined;
+        );
+        carriedManualTitleToken =
+          request.sessionTitle &&
+          pendingManualTitleRef.current !== prevTitleBeforeCreate
+            ? pendingManualTitleRef.current
+            : undefined;
+        return createResult;
+      });
       const created = await createPromise;
       if (autofixNewSessionAttemptRef.current !== startAttempt) {
         disarmCarriedAutofixTitle(carriedManualTitleToken);
@@ -30608,6 +30614,7 @@ export function App({
                 )}
               <InlinePanelHost
                 activePanel={activePanel}
+                suspended={preserveSkillsPanel}
                 activeCustomPanel={activeCustomPanel}
                 projectFeaturesAvailable={projectFeaturesAvailable}
                 settingsAvailable={settingsAvailable}
@@ -31309,7 +31316,7 @@ export function App({
                   isChatEmptyState && effectiveComposerCollapsed
                     ? styles.chatViewCollapsedEmpty
                     : undefined,
-                  managedMode || activePanel ||
+                  managedMode || panelCoveringChat ||
                   mainView !== 'chat' ||
                   artifactPanelFullscreen
                     ? styles.chatViewHidden
@@ -31324,7 +31331,7 @@ export function App({
                 // reach the outer composer/toolbar behind the covering surface.
                 // State is preserved (the node stays mounted).
                 aria-hidden={
-                  managedMode || activePanel ||
+                  managedMode || panelCoveringChat ||
                   mainView !== 'chat' ||
                   artifactPanelFullscreen
                     ? true

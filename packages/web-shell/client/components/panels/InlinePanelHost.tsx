@@ -42,6 +42,7 @@ export interface InlinePanelHostProps {
   selectedTheme: WebShellTheme;
   compactShell: boolean;
   approvalOverlayActive: boolean;
+  suspended?: boolean;
   onReturnToChat: () => void;
   onBack: () => void;
   onFocusChatAfterNavigation: () => void;
@@ -90,6 +91,7 @@ export function InlinePanelHost({
   selectedTheme,
   compactShell,
   approvalOverlayActive,
+  suspended = false,
   onReturnToChat,
   onBack,
   onFocusChatAfterNavigation,
@@ -119,6 +121,7 @@ export function InlinePanelHost({
     const wasApprovalActive = prevApprovalOverlayRef.current;
     prevActivePanelRef.current = activePanel;
     prevApprovalOverlayRef.current = approvalOverlayActive;
+    if (suspended) return;
     if (activePanel) {
       if (isCustomSidebarPageKey(activePanel)) {
         customPanelRef.current?.focus();
@@ -150,6 +153,7 @@ export function InlinePanelHost({
   }, [
     activePanel,
     approvalOverlayActive,
+    suspended,
     onFocusChatAfterNavigation,
     panelInitialFocusRef,
   ]);
@@ -210,8 +214,14 @@ export function InlinePanelHost({
 
   return (
     <section
-      className={styles.panelHost}
+      className={[
+        styles.panelHost,
+        suspended ? styles.chatViewHidden : undefined,
+      ]
+        .filter(Boolean)
+        .join(' ')}
       role="region"
+      aria-hidden={suspended || undefined}
       data-testid="inline-panel"
       aria-label={
         activeCustomPanel

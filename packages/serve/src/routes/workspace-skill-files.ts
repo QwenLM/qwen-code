@@ -171,6 +171,21 @@ function parseOptionalLevelQuery(
   return { ok: false };
 }
 
+function abortableMutationGuard(
+  res: Response,
+  assertOpen: () => void,
+): { signal: AbortSignal; assertOpen: () => void } {
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  return {
+    signal: controller.signal,
+    assertOpen: () => {
+      controller.signal.throwIfAborted();
+      assertOpen();
+    },
+  };
+}
+
 function parseRequiredScope(
   value: unknown,
   res: Response,
@@ -429,11 +444,16 @@ export function registerWorkspaceSkillFilesRoutes(
       if (!input || deps.rejectSingularWorkspaceScope(input.scope, res)) return;
       const route = 'POST /workspace/config/skills/create';
       try {
-        const assertOpen = resolvePrimaryGenerationGuard();
+        const guard = abortableMutationGuard(
+          res,
+          resolvePrimaryGenerationGuard(),
+        );
+        const assertOpen = guard.assertOpen;
         const skillName = validateWorkspaceSkillName(input.name);
         const result = await deps.locks.runExclusive(
           deps.lockKey(owner.workspaceCwd, 'global', skillName),
           () => createWorkspaceSkill(owner.workspaceCwd, input, assertOpen),
+          guard.signal,
         );
         deps.invalidateGlobalConfigStatus(owner.workspaceCwd);
         const runtimes = deps.workspaceRegistry?.listManaged() ?? [
@@ -523,7 +543,11 @@ export function registerWorkspaceSkillFilesRoutes(
       if (!input || deps.rejectSingularWorkspaceScope(input.scope, res)) return;
       const route = 'PUT /workspace/config/skills/:name/file';
       try {
-        const assertOpen = resolvePrimaryGenerationGuard();
+        const guard = abortableMutationGuard(
+          res,
+          resolvePrimaryGenerationGuard(),
+        );
+        const assertOpen = guard.assertOpen;
         const result = await deps.locks.runExclusive(
           deps.lockKey(owner.workspaceCwd, 'global', skillName),
           async () => {
@@ -545,6 +569,7 @@ export function registerWorkspaceSkillFilesRoutes(
               { createOnly: input.createOnly === true },
             );
           },
+          guard.signal,
         );
         deps.invalidateGlobalConfigStatus(owner.workspaceCwd);
         const runtimes = deps.workspaceRegistry?.listManaged() ?? [
@@ -580,7 +605,11 @@ export function registerWorkspaceSkillFilesRoutes(
       if (!filePath) return;
       const route = 'DELETE /workspace/config/skills/:name/file';
       try {
-        const assertOpen = resolvePrimaryGenerationGuard();
+        const guard = abortableMutationGuard(
+          res,
+          resolvePrimaryGenerationGuard(),
+        );
+        const assertOpen = guard.assertOpen;
         const result = await deps.locks.runExclusive(
           deps.lockKey(owner.workspaceCwd, 'global', skillName),
           async () => {
@@ -600,6 +629,7 @@ export function registerWorkspaceSkillFilesRoutes(
               assertOpen,
             );
           },
+          guard.signal,
         );
         deps.invalidateGlobalConfigStatus(owner.workspaceCwd);
         const runtimes = deps.workspaceRegistry?.listManaged() ?? [
@@ -633,7 +663,11 @@ export function registerWorkspaceSkillFilesRoutes(
       if (!scope || deps.rejectSingularWorkspaceScope(scope, res)) return;
       const route = 'POST /workspace/config/skills/:name/refresh-source';
       try {
-        const assertOpen = resolvePrimaryGenerationGuard();
+        const guard = abortableMutationGuard(
+          res,
+          resolvePrimaryGenerationGuard(),
+        );
+        const assertOpen = guard.assertOpen;
         const result = await deps.locks.runExclusive(
           deps.lockKey(owner.workspaceCwd, 'global', skillName),
           async () => {
@@ -656,6 +690,7 @@ export function registerWorkspaceSkillFilesRoutes(
               assertOpen,
             );
           },
+          guard.signal,
         );
         deps.invalidateGlobalConfigStatus(owner.workspaceCwd);
         const runtimes = deps.workspaceRegistry?.listManaged() ?? [
@@ -696,11 +731,11 @@ export function registerWorkspaceQualifiedSkillFilesRoutes(
       const entry = deps.workspaceRegistry.getEntryByWorkspaceId(
         runtime.workspaceId,
       );
-      const assertOpen = deps.bindGeneration(
-        deps.workspaceRegistry,
-        entry,
-        runtime,
+      const guard = abortableMutationGuard(
+        res,
+        deps.bindGeneration(deps.workspaceRegistry, entry, runtime),
       );
+      const assertOpen = guard.assertOpen;
       const route = 'POST /workspaces/:workspace/config/skills/create';
       try {
         const skillName = validateWorkspaceSkillName(input.name);
@@ -710,6 +745,7 @@ export function registerWorkspaceQualifiedSkillFilesRoutes(
             coordinator.runManagementOperation(() =>
               createWorkspaceSkill(runtime.workspaceCwd, input, assertOpen),
             ),
+          guard.signal,
         );
         deps.invalidateSkillsConfigStatus(runtime.workspaceCwd);
         res.status(200).json({
@@ -819,11 +855,11 @@ export function registerWorkspaceQualifiedSkillFilesRoutes(
       const entry = deps.workspaceRegistry.getEntryByWorkspaceId(
         runtime.workspaceId,
       );
-      const assertOpen = deps.bindGeneration(
-        deps.workspaceRegistry,
-        entry,
-        runtime,
+      const guard = abortableMutationGuard(
+        res,
+        deps.bindGeneration(deps.workspaceRegistry, entry, runtime),
       );
+      const assertOpen = guard.assertOpen;
       const route = 'PUT /workspaces/:workspace/config/skills/:name/file';
       try {
         const result = await deps.locks.runExclusive(
@@ -848,6 +884,7 @@ export function registerWorkspaceQualifiedSkillFilesRoutes(
                 { createOnly: input.createOnly === true },
               );
             }),
+          guard.signal,
         );
         deps.invalidateSkillsConfigStatus(runtime.workspaceCwd);
         res.status(200).json({
@@ -884,11 +921,11 @@ export function registerWorkspaceQualifiedSkillFilesRoutes(
       const entry = deps.workspaceRegistry.getEntryByWorkspaceId(
         runtime.workspaceId,
       );
-      const assertOpen = deps.bindGeneration(
-        deps.workspaceRegistry,
-        entry,
-        runtime,
+      const guard = abortableMutationGuard(
+        res,
+        deps.bindGeneration(deps.workspaceRegistry, entry, runtime),
       );
+      const assertOpen = guard.assertOpen;
       const route = 'DELETE /workspaces/:workspace/config/skills/:name/file';
       try {
         const result = await deps.locks.runExclusive(
@@ -911,6 +948,7 @@ export function registerWorkspaceQualifiedSkillFilesRoutes(
                 assertOpen,
               );
             }),
+          guard.signal,
         );
         deps.invalidateSkillsConfigStatus(runtime.workspaceCwd);
         res.status(200).json({
@@ -945,11 +983,11 @@ export function registerWorkspaceQualifiedSkillFilesRoutes(
       const entry = deps.workspaceRegistry.getEntryByWorkspaceId(
         runtime.workspaceId,
       );
-      const assertOpen = deps.bindGeneration(
-        deps.workspaceRegistry,
-        entry,
-        runtime,
+      const guard = abortableMutationGuard(
+        res,
+        deps.bindGeneration(deps.workspaceRegistry, entry, runtime),
       );
+      const assertOpen = guard.assertOpen;
       const route =
         'POST /workspaces/:workspace/config/skills/:name/refresh-source';
       try {
@@ -978,6 +1016,7 @@ export function registerWorkspaceQualifiedSkillFilesRoutes(
                 assertOpen,
               );
             }),
+          guard.signal,
         );
         deps.invalidateSkillsConfigStatus(runtime.workspaceCwd);
         res.status(200).json({

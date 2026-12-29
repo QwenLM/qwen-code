@@ -140,12 +140,50 @@ describe('DaemonClient.workspaceConfigSkillFiles', () => {
       expect(restFetch.mock.calls[5]?.[1]?.method).toBe('POST');
     },
   );
-  it('uses a 130s timeout for source refresh and honors caller overrides', async () => {
+  it('uses a 130s timeout for mutating calls and source refresh and honors overrides', async () => {
     const request = vi.fn().mockResolvedValue({});
     const filesClient = createDaemonSkillFilesClient(
       request,
       '/workspace/config/skills',
     );
+    const mutations = [
+      [
+        () =>
+          filesClient.create({
+            name: 'new-skill',
+            description: 'Desc',
+            scope: 'global',
+          }),
+        '/workspace/config/skills/create',
+        'POST /workspace/config/skills/create',
+        'POST',
+      ],
+      [
+        () =>
+          filesClient.writeFile('my-skill', {
+            scope: 'global',
+            path: 'SKILL.md',
+            content: 'x',
+          }),
+        '/workspace/config/skills/my-skill/file',
+        'PUT /workspace/config/skills/:name/file',
+        'PUT',
+      ],
+      [
+        () => filesClient.deleteFile('my-skill', 'notes.md', 'global'),
+        '/workspace/config/skills/my-skill/file?scope=global&path=notes.md',
+        'DELETE /workspace/config/skills/:name/file',
+        'DELETE',
+      ],
+    ] as const;
+    for (const [run, url, label, method] of mutations) {
+      await run();
+      expect(request).toHaveBeenLastCalledWith(
+        url,
+        label,
+        expect.objectContaining({ method, timeoutMs: 130_000 }),
+      );
+    }
     await filesClient.refreshFromSource('my-skill', 'global');
     expect(request).toHaveBeenLastCalledWith(
       '/workspace/config/skills/my-skill/refresh-source',
@@ -163,6 +201,16 @@ describe('DaemonClient.workspaceConfigSkillFiles', () => {
     expect(request).toHaveBeenLastCalledWith(
       '/workspace/config/skills/my-skill/refresh-source',
       'POST /workspace/config/skills/:name/refresh-source',
+      expect.objectContaining({ timeoutMs: 5_000 }),
+    );
+    await filesClient.writeFile(
+      'my-skill',
+      { scope: 'global', path: 'SKILL.md', content: 'x' },
+      { timeoutMs: 5_000 },
+    );
+    expect(request).toHaveBeenLastCalledWith(
+      '/workspace/config/skills/my-skill/file',
+      'PUT /workspace/config/skills/:name/file',
       expect.objectContaining({ timeoutMs: 5_000 }),
     );
   });
