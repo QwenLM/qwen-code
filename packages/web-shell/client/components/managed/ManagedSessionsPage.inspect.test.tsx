@@ -3,6 +3,8 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { createDeferred } from '../../test/deferred';
+import { getShadowAwareActiveElement } from '../../utils/dom';
 import { ManagedSessionsPage } from './ManagedSessionsPage';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
 import type {
@@ -59,11 +61,28 @@ async function open(
   supported = true,
   list?: Promise<{ sessions: ReturnType<typeof makeManagedSessionSummary>[] }>,
   selected = 's1',
+  grant?: boolean,
 ) {
   stubMatchMedia(true);
   root = createRoot(document.body.appendChild(container));
+  fetch.mockReset();
+  if (grant !== undefined) {
+    fetch.mockResolvedValueOnce(
+      Response.json({
+        operation: 'capabilities',
+        data: {
+          ...workspace,
+          v: 1,
+          gitRead: true,
+          gitInspect: grant,
+          sessionId: 's1',
+          worktreeId: ready.id,
+          worktreeRevision: ready.revision,
+        },
+      }),
+    );
+  }
   fetch
-    .mockReset()
     .mockResolvedValueOnce(
       Response.json({
         operation: 'status',
@@ -82,19 +101,31 @@ async function open(
     .mockResolvedValueOnce(
       Response.json({
         operation: 'diff',
-        data: { v: 1, available: true, filesCount: 0, files: [] },
+        data: {
+          v: 1,
+          available: true,
+          filesCount: 0,
+          files: [],
+          linesAdded: 0,
+          linesRemoved: 0,
+          hiddenCount: 0,
+        },
       }),
     );
   const summary = makeManagedSessionSummary('s1', { workspace, worktree });
-  const git = createJavaManagedAgentProvider({
+  const { workspaceGit, gitDiscovery } = createJavaManagedAgentProvider({
     baseUrl: 'https://managed.test',
-    enableWorkspaceGit: true,
+    enableWorkspaceGit: grant === undefined,
+    discoverWorkspaceGit: grant !== undefined,
     fetch,
-  }).workspaceGit!;
+  });
   const provider: ManagedAgentProvider = {
     storageKey: 'git',
     canCancel: false,
-    workspaceGit: supported ? git : { ...git, inspectWorkspaceGit: undefined },
+    gitDiscovery,
+    workspaceGit: supported
+      ? workspaceGit
+      : { ...workspaceGit!, inspectWorkspaceGit: undefined },
     listSessions: vi.fn().mockResolvedValue(list ?? { sessions: [summary] }),
     getSession: vi
       .fn()
@@ -136,8 +167,65 @@ async function open(
   ].find((item) => item.textContent === 'Git')!;
   await act(async () => gitItem.click());
   expect(button('History')).toBeTruthy();
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenCalledTimes(grant === undefined ? 2 : 3);
 }
+const unflagged = { ...ready, gitInspect: undefined };
+it('routes explicit controls only to the ready session and withdraws them on denial', async () => {
+  await open(
+    { ...ready, gitInspect: false, gitOperations: ['preview', 'stage'] },
+    true,
+    undefined,
+    's1',
+    false,
+  );
+  expect(button('Session changes')).toBeUndefined();
+  expect(button('Branches and remotes')).toBeUndefined();
+  fetch
+    .mockResolvedValueOnce(new Response(null, { status: 403 }))
+    .mockResolvedValueOnce(
+      Response.json({
+        operation: 'status',
+        data: {
+          v: 2,
+          branch: 'main',
+          hasHead: true,
+          detached: false,
+          staged: 0,
+          unstaged: 0,
+          untracked: 0,
+          conflicted: 0,
+        },
+      }),
+    );
+  await click('Stage and commit');
+  const previewCalls = fetch.mock.calls
+    .map(([, init]) => JSON.parse(String(init?.body)))
+    .filter((body) => body.operation === 'preview');
+  expect(previewCalls.at(-1)).toEqual({
+    operation: 'preview',
+    sessionId: 's1',
+  });
+  expect(button('Stage and commit')).toBeUndefined();
+  expect(button('History')).toBeTruthy();
+});
+it('uses discovery rather than a positive list flag to authorize inspection', async () => {
+  await open(ready, true, undefined, 's1', false);
+  expect(button('Session changes')).toBeUndefined();
+});
+it('opens inspection with a scoped grant and no summary flags', async () => {
+  await open(unflagged, true, undefined, 's1', true);
+  fetch.mockResolvedValueOnce(Response.json(changes));
+  await click('Session changes');
+  expect(button('Download patch')).toBeTruthy();
+  expect(
+    fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body))),
+  ).toEqual([
+    { operation: 'capabilities', sessionId: 's1' },
+    { operation: 'status', sessionId: 's1' },
+    { operation: 'diff', sessionId: 's1' },
+    { operation: 'changes', sessionId: 's1' },
+  ]);
+});
 it('uses the menu target and displayed snapshot, requiring refresh after a stale patch', async () => {
   await open(ready, true, undefined, 's2');
   fetch
@@ -173,23 +261,30 @@ it('uses the menu target and displayed snapshot, requiring refresh after a stale
   ]);
 });
 it.each([
-  { ...ready, revision: 2, gitInspect: false },
-  { ...ready, gitInspect: undefined },
-  { ...ready, cwdRelative: 'different' },
+  { worktree: { ...ready, revision: 2, gitInspect: false } },
+  { worktree: unflagged },
+  { worktree: { ...ready, cwdRelative: 'different' } },
+  { grant: true, worktree: { ...unflagged, revision: 2 } },
+  { grant: true, worktree: { ...unflagged, id: 'other' } },
+  { grant: true, worktree: { ...unflagged, baseCommit: 'c'.repeat(40) } },
+  { grant: true, worktree: { ...unflagged, gitInspect: false } },
+  { grant: true, worktree: null },
 ])(
   'cancels pending export when the list invalidates old detail %j',
-  async (worktree) => {
+  async ({ worktree, grant }) => {
     const revoked = makeManagedSessionSummary('s1', {
       workspace,
       worktree,
     });
     let resolve!: (page: { sessions: (typeof revoked)[] }) => void;
     await open(
-      ready,
+      grant ? unflagged : ready,
       true,
       new Promise((done) => {
         resolve = done;
       }),
+      's1',
+      grant,
     );
     let finish!: (response: Response) => void;
     fetch.mockResolvedValueOnce(Response.json(changes)).mockImplementationOnce(
@@ -200,7 +295,13 @@ it.each([
     );
     await click('Session changes');
     await click('Download patch');
-    const signal = fetch.mock.calls[3][1]?.signal;
+    const [, request] = fetch.mock.calls.at(-1)!;
+    expect(JSON.parse(String(request?.body))).toEqual({
+      operation: 'patch',
+      sessionId: 's1',
+      snapshot: changes.data.snapshot,
+    });
+    const signal = request?.signal;
     expect(signal?.aborted).toBe(false);
     await act(async () => resolve({ sessions: [revoked] }));
     expect(signal?.aborted).toBe(true);
@@ -265,6 +366,112 @@ it('requires an inspection method', async () => {
   await open(ready, false);
   expect(button('Session changes')).toBeUndefined();
 });
+it.each([503, 409])(
+  'keeps inspection entry on non-permission inspect failure (%s)',
+  async (status) => {
+    await open(unflagged, true, undefined, 's1', true);
+    expect(button('Session changes')).toBeTruthy();
+    fetch.mockResolvedValueOnce(
+      Response.json({ error: { code: 'failure' } }, { status }),
+    );
+    await click('Session changes');
+    await act(async () => new Promise((done) => setTimeout(done, 30)));
+    expect(document.querySelector('[role=dialog]')).not.toBeNull();
+    expect(button('Session changes')).toBeTruthy();
+  },
+);
+
+it('drops inspection without closing the read dialog when inspect returns 403', async () => {
+  await open(unflagged, true, undefined, 's1', true);
+  expect(button('Session changes')).toBeTruthy();
+  fetch.mockImplementation((input) => {
+    const url = String(input);
+    if (url.includes('/workspaces/git/inspect'))
+      return Promise.resolve(
+        Response.json({ error: { code: 'forbidden' } }, { status: 403 }),
+      );
+    if (url.includes('/workspaces/git/read'))
+      return Promise.resolve(
+        Response.json({
+          operation: 'status',
+          data: {
+            v: 2,
+            branch: 'main',
+            detached: false,
+            hasHead: true,
+            staged: 0,
+            unstaged: 0,
+            untracked: 0,
+            conflicted: 0,
+          },
+        }),
+      );
+    return new Promise(() => {});
+  });
+  await click('Session changes');
+  await act(async () => new Promise((done) => setTimeout(done, 30)));
+  expect(document.querySelector('[role=dialog]')).not.toBeNull();
+  expect(button('Session changes')).toBeUndefined();
+  expect(button('Changes')).toBeTruthy();
+});
+
+it.each(['tab', 'panel control'] as const)(
+  'moves focus to Changes when inspect 403 unmounts the focused %s',
+  async (target) => {
+    await open(ready, true, undefined, 's1', true);
+    const denied = createDeferred<Response>();
+    fetch.mockImplementation((input) =>
+      String(input).includes('/workspaces/git/inspect')
+        ? denied.promise
+        : Promise.resolve(
+            Response.json({
+              operation: 'status',
+              data: {
+                v: 2,
+                branch: 'main',
+                detached: false,
+                hasHead: true,
+                staged: 0,
+                unstaged: 0,
+                untracked: 0,
+                conflicted: 0,
+              },
+            }),
+          ),
+    );
+    const inDialog = (text: string) =>
+      [
+        ...document.querySelectorAll<HTMLButtonElement>('[role=dialog] button'),
+      ].find((b) => b.textContent === text)!;
+    const tab = inDialog('Session changes');
+    await act(async () => {
+      tab.focus();
+      tab.click();
+    });
+    await vi.waitFor(() =>
+      expect(
+        fetch.mock.calls.some(([url]) =>
+          String(url).includes('/workspaces/git/inspect'),
+        ),
+      ).toBe(true),
+    );
+    const focusTarget = target === 'panel control' ? inDialog('Refresh') : tab;
+    await act(async () => focusTarget.focus());
+    expect(getShadowAwareActiveElement(focusTarget)).toBe(focusTarget);
+    await act(async () => {
+      denied.resolve(
+        Response.json({ error: { code: 'forbidden' } }, { status: 403 }),
+      );
+      await denied.promise;
+      await new Promise((done) => setTimeout(done, 20));
+    });
+    const dialog = document.querySelector('[role=dialog]');
+    expect(dialog).not.toBeNull();
+    expect(button('Session changes')).toBeUndefined();
+    expect(getShadowAwareActiveElement(dialog)).toBe(inDialog('Changes'));
+  },
+);
+
 it.each([
   { ...changes.data, v: 2 },
   { ...changes.data, v: '1' },
