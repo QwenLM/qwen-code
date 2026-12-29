@@ -275,14 +275,21 @@ describe('InboxScheduler', () => {
     expect(panel.scrollTop).toBe(120);
   });
 
-  it('keeps the saved notice and restores focus after a normal settings save refresh fails', async () => {
+  it('keeps save confirmation and reports a failed In progress refresh with retry', async () => {
+    const running = makeCase({
+      id: 'running',
+      state: 'running',
+      title: 'Running task',
+    });
     const { client, listInboxCases, updateInboxAgentSettings } = makeClient([
-      makeCase(),
+      running,
     ]);
     const refresh = deferred<never>();
     updateInboxAgentSettings.mockResolvedValueOnce({ ...view, revision: 2 });
     renderScheduler(client);
-    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    await waitFor(() => expect(button('In progress').disabled).toBe(false));
+    fireEvent.click(button('In progress'));
+    expect(await screen.findByText('Running task')).toBeTruthy();
     fireEvent.click(button('Settings'));
     const callsBeforeSave = listInboxCases.mock.calls.length;
     listInboxCases.mockReturnValueOnce(refresh.promise);
@@ -300,7 +307,123 @@ describe('InboxScheduler', () => {
     await act(async () => refresh.reject(new Error('offline')));
     await waitFor(() => expect(button('Refresh').disabled).toBe(false));
     expect(screen.getByText('Settings saved')).toBeTruthy();
-    expect(screen.queryByText(/Request failed/)).toBeNull();
+    expect(
+      screen.getByText('Request failed. Refresh to check the current state.'),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByTestId('event-inbox-scheduler-list')
+        .contains(screen.getByTestId('event-inbox-scheduler-list-retry')),
+    ).toBe(false);
+    expect(screen.queryByText('Running task')).toBeNull();
+    const callsBeforeRetry = listInboxCases.mock.calls.length;
+    listInboxCases.mockResolvedValueOnce({ items: [running] });
+    fireEvent.click(screen.getByTestId('event-inbox-scheduler-list-retry'));
+    expect(await screen.findByText('Running task')).toBeTruthy();
+    expect(listInboxCases.mock.calls.length).toBe(callsBeforeRetry + 1);
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
+    expect(screen.queryByTestId('event-inbox-scheduler-list-retry')).toBeNull();
+    expect(updateInboxAgentSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a list error when pausing from a direct settings entry fails to refresh', async () => {
+    const running = makeCase({
+      id: 'running',
+      state: 'running',
+      title: 'Running task',
+    });
+    const {
+      client,
+      getInboxAgentSettings,
+      listInboxCases,
+      updateInboxAgentSettings,
+    } = makeClient([running]);
+    getInboxAgentSettings.mockResolvedValue({
+      ...view,
+      settings: { ...settings, mode: 'assist' },
+    });
+    updateInboxAgentSettings.mockResolvedValue({ ...view, revision: 2 });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open
+          start="settings"
+          onOpen={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    await waitFor(() => expect(button('In progress').disabled).toBe(false));
+    fireEvent.click(button('In progress'));
+    expect(await screen.findByText('Running task')).toBeTruthy();
+    await waitFor(() => expect(button('Pause').disabled).toBe(false));
+    const calls = listInboxCases.mock.calls.length;
+    listInboxCases.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(button('Pause'));
+    await waitFor(() =>
+      expect(updateInboxAgentSettings).toHaveBeenCalledTimes(1),
+    );
+    await waitFor(() =>
+      expect(listInboxCases.mock.calls.length).toBeGreaterThan(calls),
+    );
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText('Settings saved')).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-scheduler-list-retry')).toBeTruthy();
+  });
+
+  it('clears a list error when switching to a snapshot-backed decision view', async () => {
+    const running = makeCase({
+      id: 'running',
+      state: 'running',
+      title: 'Running task',
+    });
+    const { client, listInboxCases, updateInboxAgentSettings } = makeClient([
+      running,
+    ]);
+    const snapshot = {
+      cases: [],
+      available: true,
+      refresh: vi.fn(),
+      revalidate: vi.fn(),
+    };
+    updateInboxAgentSettings.mockResolvedValueOnce({ ...view, revision: 2 });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={snapshot}
+          open
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    await waitFor(() => expect(button('In progress').disabled).toBe(false));
+    fireEvent.click(button('In progress'));
+    expect(await screen.findByText('Running task')).toBeTruthy();
+    fireEvent.click(button('Settings'));
+    listInboxCases.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(button('Save settings'));
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    fireEvent.click(button('Needs my decision'));
+    await waitFor(() =>
+      expect(
+        screen.queryByText(
+          'Request failed. Refresh to check the current state.',
+        ),
+      ).toBeNull(),
+    );
+    expect(snapshot.revalidate).toHaveBeenCalledTimes(1);
   });
 
   it('does not show another bucket page after the decision snapshot becomes unavailable', async () => {

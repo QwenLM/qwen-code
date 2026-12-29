@@ -334,6 +334,7 @@ export function InboxScheduler({
     value: DaemonInboxAgentPreview;
   }>();
   const [notice, setNotice] = useState('');
+  const [listError, setListError] = useState(false);
   const preferenceSettings = useMemo(() => {
     const viewSettings = view?.settings;
     const viewWorkspaceIds = view?.workspaceIds;
@@ -520,7 +521,17 @@ export function InboxScheduler({
     const settle = () => {
       const doc = target.ownerDocument;
       const active = doc.activeElement;
-      if (active && (target.contains(active) || active !== doc.body)) return;
+      const disabledInside =
+        busy &&
+        active &&
+        target.contains(active) &&
+        active.matches(':disabled');
+      if (
+        active &&
+        !disabledInside &&
+        (target.contains(active) || active !== doc.body)
+      )
+        return;
       target.focus({ preventScroll: true });
     };
     settle();
@@ -614,6 +625,7 @@ export function InboxScheduler({
         closeDetail();
       }
       setPreview(undefined);
+      setListError(false);
       const useSnapshot =
         state === 'decisions' && Boolean(decisionsRef.current?.available);
       setPage(undefined);
@@ -668,6 +680,7 @@ export function InboxScheduler({
     setStatus(undefined);
     closeDetail();
     setNotice('');
+    setListError(false);
     setBucket(start);
     setFilter(start);
     setPendingDraftPolicy(undefined);
@@ -772,11 +785,24 @@ export function InboxScheduler({
         try {
           await load(signal, filter, item, false, saved);
         } catch {
-          if (!signal.aborted) setNotice('saved');
+          if (!signal.aborted) {
+            setNotice('saved');
+            setListError(true);
+          }
         }
       },
       { refreshDecisions: true },
     );
+  }
+
+  function retryList() {
+    void run(async (signal) => {
+      try {
+        await load(signal, filter, item);
+      } catch {
+        if (!signal.aborted) setListError(true);
+      }
+    });
   }
 
   function decide(choice: DaemonInboxCaseChoice['choice'], sessionId?: string) {
@@ -1191,6 +1217,7 @@ export function InboxScheduler({
             setPendingDraftPolicy(undefined);
             setTab('cases');
             if (key !== bucket || (!useSnapshotDecisions && !page)) {
+              setListError(false);
               setBucket(key);
               setFilter(key);
               closeDetail();
@@ -1485,6 +1512,20 @@ export function InboxScheduler({
                     <option value={bucket}>{t('eventInbox.filter.all')}</option>
                   </select>
                 </details>
+              )}
+              {listError && (
+                <div className="shrink-0 space-y-1" role="alert">
+                  <p>{label('failed')}</p>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    data-testid="event-inbox-scheduler-list-retry"
+                    onClick={retryList}
+                  >
+                    {label('retry')}
+                  </Button>
+                </div>
               )}
               <InboxCaseLayout
                 list={caseList}

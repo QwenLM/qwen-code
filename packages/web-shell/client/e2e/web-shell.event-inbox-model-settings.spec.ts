@@ -51,12 +51,12 @@ async function setupInbox(
     width,
     height,
     failCasesAfterSave = false,
-    delaySaveMs = 0,
+    holdSave,
   }: {
     width: number;
     height: number;
     failCasesAfterSave?: boolean;
-    delaySaveMs?: number;
+    holdSave?: Promise<void>;
   },
 ) {
   await page.setViewportSize({ width, height });
@@ -85,6 +85,10 @@ async function setupInbox(
   let revision = 1;
   let patches = 0;
   let saved = structuredClone(baseSettings);
+  let patchFinished!: () => void;
+  const patchDone = new Promise<void>((resolve) => {
+    patchFinished = resolve;
+  });
   const view = () => ({
     revision,
     settings: saved,
@@ -112,16 +116,20 @@ async function setupInbox(
       return route.fulfill({ json: view() });
     }
     if (sub === '/settings' && method === 'PATCH') {
-      if (delaySaveMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, delaySaveMs));
+      try {
+        if (holdSave) await holdSave;
+        const payload = request.postDataJSON() as {
+          settings: typeof baseSettings;
+        };
+        saved = structuredClone(payload.settings);
+        revision += 1;
+        patches += 1;
+        return await route.fulfill({ json: view() });
+      } catch {
+        return;
+      } finally {
+        patchFinished();
       }
-      const payload = request.postDataJSON() as {
-        settings: typeof baseSettings;
-      };
-      saved = structuredClone(payload.settings);
-      revision += 1;
-      patches += 1;
-      return route.fulfill({ json: view() });
     }
     if (sub === '/status' && method === 'GET') {
       return route.fulfill({
@@ -147,6 +155,7 @@ async function setupInbox(
   });
   return {
     patchCount: () => patches,
+    patchDone,
   };
 }
 
@@ -365,10 +374,14 @@ test('Model settings does not move a label control when clicking its text @smoke
 test('Model settings keeps focus and Escape inside the agent while a save is pending @smoke', async ({
   page,
 }, testInfo) => {
-  await setupInbox(page, testInfo, {
+  let releaseSave!: () => void;
+  const holdSave = new Promise<void>((resolve) => {
+    releaseSave = resolve;
+  });
+  const { patchDone } = await setupInbox(page, testInfo, {
     width: 390,
     height: 844,
-    delaySaveMs: 900,
+    holdSave,
   });
   await openModelSettings(page);
   const save = page.getByRole('button', {
@@ -381,19 +394,24 @@ test('Model settings keeps focus and Escape inside the agent while a save is pen
       request.url().endsWith('/daemon/inbox/agent/settings') &&
       request.method() === 'PATCH',
   );
-  await page.keyboard.press('Enter');
-  await patchRequest;
-  await page.waitForFunction(
-    () =>
-      document
-        .querySelector('[data-testid="event-inbox-agent"]')
-        ?.contains(document.activeElement) ?? false,
-    undefined,
-    { timeout: 500 },
-  );
-  await page.keyboard.press('Escape');
-  await expect(page.getByTestId('event-inbox-agent')).toHaveCount(0);
-  await expect(page).toHaveURL(/\/event-inbox$/);
+  try {
+    await page.keyboard.press('Enter');
+    await patchRequest;
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-testid="event-inbox-agent"]')
+          ?.contains(document.activeElement) ?? false,
+      undefined,
+      { timeout: 500 },
+    );
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('event-inbox-agent')).toHaveCount(0);
+    await expect(page).toHaveURL(/\/event-inbox$/);
+  } finally {
+    releaseSave();
+  }
+  await patchDone;
 });
 
 test('Model settings keeps its save confirmation when refresh fails and clears it on edit @smoke', async ({
