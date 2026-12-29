@@ -8,6 +8,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { realpath } from 'node:fs/promises';
 import type { Request, Response } from 'express';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { FsError } from '../fs/errors.js';
 import { parseCallerSuppliedSessionId } from '../support/config/session-id.js';
 import {
@@ -49,7 +50,6 @@ export async function resolveFileScope(
   )
     return reject();
 
-  const worktree = cwd !== runtime.workspaceCwd;
   try {
     const sessions =
       sessionId === 'draft'
@@ -59,6 +59,14 @@ export async function resolveFileScope(
       'permission_denied',
       'File scope is no longer active',
     );
+    let worktree = false;
+    if (sessions) {
+      const owner = registry.resolveLiveSessionOwner(sessionId);
+      if (owner.kind !== 'found' || owner.runtime !== runtime) throw stale;
+      worktree = Boolean(
+        runtime.bridge.getSessionExecutionSnapshot(sessionId).worktree,
+      );
+    }
     const assertOwner = () => {
       const entry = registry.getEntryByWorkspaceId(runtime.workspaceId);
       if (
@@ -68,7 +76,7 @@ export async function resolveFileScope(
       )
         throw stale;
       if (!sessions) {
-        if (worktree) throw stale;
+        if (cwd !== runtime.workspaceCwd) throw stale;
         return;
       }
       const owner = registry.resolveLiveSessionOwner(sessionId);
@@ -91,6 +99,7 @@ export async function resolveFileScope(
     };
     assertOwner();
     const cwdStat = lstatSync(cwd, { bigint: true });
+    if (!cwdStat.isDirectory()) return reject();
     const evidence =
       worktree && sessions
         ? [
@@ -123,7 +132,16 @@ export async function resolveFileScope(
     if (worktree) {
       if ((await resolveSessionManagedGitCwd(req, runtime, true)) !== cwd)
         return reject();
-    } else if ((await realpath(runtime.workspaceCwd)) !== cwd) return reject();
+    } else {
+      const realWorkspace = await realpath(runtime.workspaceCwd);
+      if (!sessions) {
+        if (realWorkspace !== cwd) return reject();
+      } else {
+        const realCwd = await realpath(cwd);
+        if (realCwd !== cwd || !isWithinRoot(realCwd, realWorkspace))
+          return reject();
+      }
+    }
     assertCurrent();
     setWorkspaceRouteContext(req, {
       runtime,

@@ -5,10 +5,15 @@
  */
 
 import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { readWorktreeSessionMarkerStrict } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
+  readSessionCwdSidecar,
+  sessionCwdSidecarPath,
+} from '@qwen-code/qwen-code-core/services/session-cwd-sidecar.js';
 import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { readSessionBranchSidecar } from '@qwen-code/qwen-code-core/services/session-branch-sidecar.js';
 import {
@@ -324,6 +329,65 @@ async function resolveInitialWorktreeCwdForRestore(params: {
       return undefined;
     }
     return { path: realTarget, allowedRoots };
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveInitialSubdirectoryCwdForRestore({
+  runtime,
+  workspaceCwd,
+  sessionService,
+  restoredStorageSessionId,
+  restoreSourceType,
+}: {
+  runtime: WorkspaceRuntime;
+  workspaceCwd: string;
+  sessionService: Partial<
+    Pick<
+      ReturnType<typeof createWorkspaceRuntimeSessionService>,
+      'getChatsDirForArchiveState'
+    >
+  >;
+  restoredStorageSessionId: string;
+  restoreSourceType: string | undefined;
+}): { path: string; allowedRoots: string[] } | undefined {
+  if (
+    !runtime.trusted ||
+    runtime.provenance === 'live-conversation' ||
+    runtime.routeFileSystemFactory?.sshWorkspace ||
+    typeof sessionService.getChatsDirForArchiveState !== 'function'
+  ) {
+    return undefined;
+  }
+  if (
+    restoreSourceType !== undefined &&
+    (isReservedStandaloneSessionSource({ sourceType: restoreSourceType }) ||
+      restoreSourceType === AGENT_HOST_SESSION_SOURCE_TYPE)
+  ) {
+    return undefined;
+  }
+  const sidecar = readSessionCwdSidecar(
+    sessionCwdSidecarPath(
+      sessionService.getChatsDirForArchiveState('active'),
+      restoredStorageSessionId,
+    ),
+  );
+  if (!sidecar?.projectRoot) return undefined;
+  try {
+    const realWorkspace = fs.realpathSync.native(workspaceCwd);
+    const realProjectRoot = fs.realpathSync.native(sidecar.projectRoot);
+    if (realProjectRoot !== realWorkspace) return undefined;
+    const realTarget = fs.realpathSync.native(sidecar.cwd);
+    if (
+      realTarget === realWorkspace ||
+      !isWithinRoot(realTarget, realWorkspace) ||
+      isWithinRoot(realTarget, path.join(realWorkspace, '.qwen', 'worktrees'))
+    ) {
+      return undefined;
+    }
+    if (!fs.statSync(realTarget).isDirectory()) return undefined;
+    return { path: realTarget, allowedRoots: [realWorkspace] };
   } catch {
     return undefined;
   }
@@ -920,11 +984,14 @@ export async function restoreSessionCore(options: {
           restoreRequestMetadata.sourceType === 'channel';
         let isPart4AWorktreeRestore = false;
         let part4AWorktreeKey: string | undefined;
+        let hasWorktreeSidecarBeforeRestore = false;
         if (!isLiveConversation) {
           if (sidecarBeforeRestoreResult.status === 'rejected') {
             throw sidecarBeforeRestoreResult.reason;
           }
           const sidecarBeforeRestore = sidecarBeforeRestoreResult.value!;
+          hasWorktreeSidecarBeforeRestore =
+            sidecarBeforeRestore.state !== 'missing';
           if (executionSandbox && sidecarBeforeRestore.state !== 'missing') {
             throw Object.assign(
               new Error(
@@ -1069,6 +1136,24 @@ export async function restoreSessionCore(options: {
             });
           }
         }
+        let subdirInitialCwd:
+          | { path: string; allowedRoots: string[] }
+          | undefined;
+        if (
+          initialCwd === undefined &&
+          !isLiveConversation &&
+          !isPart4AWorktreeRestore &&
+          !hasWorktreeSidecarBeforeRestore
+        ) {
+          subdirInitialCwd = resolveInitialSubdirectoryCwdForRestore({
+            runtime,
+            workspaceCwd,
+            sessionService,
+            restoredStorageSessionId,
+            restoreSourceType: restoreRequestMetadata.sourceType,
+          });
+          initialCwd = subdirInitialCwd;
+        }
         deferAutomaticWorkUntilCwdRestore =
           isPart4AWorktreeRestore &&
           sidecarStrictUnderLock &&
@@ -1212,6 +1297,31 @@ export async function restoreSessionCore(options: {
               // Preserve the relocation error.
             }
             throw error;
+          }
+        }
+        if (
+          subdirInitialCwd !== undefined &&
+          !restored.attached &&
+          !restored.hasActivePrompt &&
+          restored.currentCwd !== subdirInitialCwd.path
+        ) {
+          try {
+            const changed = await runtime.bridge.changeSessionCwd(sessionId, {
+              path: subdirInitialCwd.path,
+              allowedRoots: subdirInitialCwd.allowedRoots,
+            });
+            if (changed.newCwd === subdirInitialCwd.path) {
+              restored.currentCwd = changed.newCwd;
+            }
+          } catch (error) {
+            daemonLog?.warn(
+              'restored subdirectory cwd relocation failed, keeping workspace root',
+              {
+                sessionId,
+                targetCwd: subdirInitialCwd.path,
+                error: error instanceof Error ? error.message : String(error),
+              },
+            );
           }
         }
         // Prompt terminal ledger: reconcile prompts left in_flight by

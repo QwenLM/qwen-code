@@ -11,6 +11,10 @@ import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { ChatRecordingService } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import {
+  readSessionCwdSidecar,
+  sessionCwdSidecarPath,
+} from '@qwen-code/qwen-code-core/services/session-cwd-sidecar.js';
 import type { BridgeSpawnRequest } from '../acp-session-bridge.js';
 import {
   authed,
@@ -160,6 +164,15 @@ describe('GET /session/:id/transcript for subdirectory workingDir sessions', () 
       },
     );
     expect(bootRes.status).toBe(202);
+    expect(wsRuntime.bridge.spawnOrAttach).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: SESSION_BOOTSTRAP,
+        workspaceCwd: wsDir,
+        initialCwd: expect.objectContaining({
+          path: fs.realpathSync.native(workingDir),
+        }),
+      }),
+    );
 
     await vi.waitFor(async () => {
       const res = await authed(
@@ -173,6 +186,19 @@ describe('GET /session/:id/transcript for subdirectory workingDir sessions', () 
         'hello from subdirectory',
       );
       expect(JSON.stringify(res.body.events)).toContain('hi back');
+    });
+
+    const sidecarPath = sessionCwdSidecarPath(
+      path.join(
+        new Storage(wsDir, wsRuntime.sessionRuntimeBaseDir).getProjectDir(),
+        'chats',
+      ),
+      SESSION_BOOTSTRAP,
+    );
+    expect(readSessionCwdSidecar(sidecarPath)).toEqual({
+      version: 1,
+      cwd: fs.realpathSync.native(workingDir),
+      projectRoot: path.resolve(wsDir),
     });
 
     const workspaceScopedRes = await authed(

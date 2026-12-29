@@ -13,6 +13,10 @@ import {
   GitWorktreeService,
   writeWorktreeSessionMarker,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
+  sessionCwdSidecarPath,
+  writeSessionCwdSidecar,
+} from '@qwen-code/qwen-code-core/services/session-cwd-sidecar.js';
 import type { SessionArchiveCoordinator } from './session-archive.js';
 import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
@@ -37,6 +41,7 @@ const mocks = vi.hoisted(() => ({
   readDanglingPromptReconciliationTarget: vi.fn(),
   readRecentPromptTerminals: vi.fn(),
   sidecarPath: '',
+  chatsDir: '',
   readCreationMetadata: vi.fn(),
 }));
 
@@ -52,6 +57,7 @@ vi.mock('../workspace-runtime-storage.js', () => ({
   ) => fn(),
   createWorkspaceRuntimeSessionService: () => ({
     getWorktreeSessionPath: () => mocks.sidecarPath,
+    getChatsDirForArchiveState: () => mocks.chatsDir,
     readCreationMetadata: mocks.readCreationMetadata,
   }),
 }));
@@ -220,6 +226,7 @@ const requestedSessionIdAdmission = {
 beforeEach(() => {
   vi.clearAllMocks();
   clearRepoTopLevelCacheForTesting();
+  mocks.chatsDir = '';
   mocks.resolveSessionIdForRestore.mockResolvedValue(SESSION_ID);
   mocks.assertSessionRestorable.mockResolvedValue(undefined);
   mocks.readCreationMetadata.mockResolvedValue({});
@@ -749,4 +756,118 @@ describe('session-restore worktree initialCwd, same-dir skip, and repoTop cache'
       acquireSpy.mockRestore();
     }
   });
+
+  it.each(['load', 'resume'] as const)(
+    'restores non-worktree subdirectory sessions with initialCwd and falls back to changeSessionCwd (%s)',
+    async (action) => {
+      const root = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'session-restore-subdir-cwd-')),
+      );
+      tempDirs.push(root);
+      const workspaceDir = path.join(root, 'repo');
+      const subdir = path.join(workspaceDir, 'sessions', SESSION_ID);
+      const chatsDir = path.join(root, 'chats');
+      await fs.mkdir(subdir, { recursive: true });
+      await fs.mkdir(chatsDir, { recursive: true });
+      mocks.sidecarPath = path.join(root, 'absent.worktree.json');
+      mocks.chatsDir = chatsDir;
+      writeSessionCwdSidecar(
+        sessionCwdSidecarPath(chatsDir, SESSION_ID),
+        subdir,
+        workspaceDir,
+      );
+
+      const honored = createFakeBridge({ honorInitialCwd: true });
+      const res1 = await restoreSessionCore({
+        action,
+        runtime: makeRuntime(workspaceDir, honored.bridge),
+        workspaceCwd: workspaceDir,
+        sessionId: SESSION_ID,
+        archiveCoordinator,
+        requestedSessionIdAdmission,
+        assertRuntimeGenerationOpen: undefined,
+        daemonLog: undefined,
+        materializeLiveConversationDirectory: undefined,
+        historyPageSize: undefined,
+        liveReplayMode: undefined,
+        compactedReplayMode: undefined,
+        clientId: 'client-1',
+        approvalMode: undefined,
+        restoreSource: {},
+        isCancelled: () => false,
+      });
+      expect(res1.kind).toBe('restored');
+      if (res1.kind !== 'restored') return;
+      expect(res1.session.currentCwd).toBe(subdir);
+      const calls1 =
+        action === 'load' ? honored.loadCalls : honored.resumeCalls;
+      expect(calls1[0]).toMatchObject({
+        initialCwd: { path: subdir, allowedRoots: [workspaceDir] },
+      });
+      expect(honored.bridge.changeSessionCwd).toHaveBeenCalledTimes(0);
+
+      // Older child ignoring initialCwd falls back to changeSessionCwd.
+      const fallback = createFakeBridge({ honorInitialCwd: false });
+      const res2 = await restoreSessionCore({
+        action,
+        runtime: makeRuntime(workspaceDir, fallback.bridge),
+        workspaceCwd: workspaceDir,
+        sessionId: SESSION_ID,
+        archiveCoordinator,
+        requestedSessionIdAdmission,
+        assertRuntimeGenerationOpen: undefined,
+        daemonLog: undefined,
+        materializeLiveConversationDirectory: undefined,
+        historyPageSize: undefined,
+        liveReplayMode: undefined,
+        compactedReplayMode: undefined,
+        clientId: 'client-2',
+        approvalMode: undefined,
+        restoreSource: {},
+        isCancelled: () => false,
+      });
+      expect(res2.kind).toBe('restored');
+      if (res2.kind !== 'restored') return;
+      expect(res2.session.currentCwd).toBe(subdir);
+      expect(fallback.bridge.changeSessionCwd).toHaveBeenCalledWith(
+        SESSION_ID,
+        { path: subdir, allowedRoots: [workspaceDir] },
+      );
+
+      // Sidecar escaping workspace via symlink or foreign projectRoot is ignored.
+      const outside = path.join(root, 'outside');
+      await fs.mkdir(outside, { recursive: true });
+      const linkSub = path.join(workspaceDir, 'sessions', 'escape');
+      await fs.symlink(outside, linkSub, 'junction');
+      writeSessionCwdSidecar(
+        sessionCwdSidecarPath(chatsDir, SESSION_ID),
+        linkSub,
+        workspaceDir,
+      );
+      const escaped = createFakeBridge({ honorInitialCwd: true });
+      const res3 = await restoreSessionCore({
+        action,
+        runtime: makeRuntime(workspaceDir, escaped.bridge),
+        workspaceCwd: workspaceDir,
+        sessionId: SESSION_ID,
+        archiveCoordinator,
+        requestedSessionIdAdmission,
+        assertRuntimeGenerationOpen: undefined,
+        daemonLog: undefined,
+        materializeLiveConversationDirectory: undefined,
+        historyPageSize: undefined,
+        liveReplayMode: undefined,
+        compactedReplayMode: undefined,
+        clientId: 'client-3',
+        approvalMode: undefined,
+        restoreSource: {},
+        isCancelled: () => false,
+      });
+      expect(res3.kind).toBe('restored');
+      const calls3 =
+        action === 'load' ? escaped.loadCalls : escaped.resumeCalls;
+      expect(calls3[0]?.['initialCwd']).toBeUndefined();
+      expect(escaped.bridge.changeSessionCwd).toHaveBeenCalledTimes(0);
+    },
+  );
 });

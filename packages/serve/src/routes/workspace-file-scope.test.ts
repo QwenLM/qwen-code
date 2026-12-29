@@ -301,6 +301,35 @@ describe('scoped Files REST', () => {
     await save('a'.repeat(262144), bytes.hash, filename, scope).expect(200);
     expect(fs.statSync(primary).size).toBe(262144);
   });
+  it('allows scoped file operations for a non-worktree subdirectory session while refusing escape or draft', async () => {
+    const { query, read, save, sidecar, snapshot, workspaceCwd, primary } = h;
+    fs.unlinkSync(sidecar);
+    const subdir = path.join(workspaceCwd, 'sessions', sessionId);
+    fs.mkdirSync(subdir, { recursive: true });
+    const subFile = path.join(subdir, filename);
+    fs.writeFileSync(subFile, 'sub-initial');
+    Object.assign(snapshot, {
+      worktree: undefined,
+      effectiveCwd: subdir,
+    });
+    const scope = { ...query, cwd: subdir };
+    const bytes = (await read('file/bytes', filename, scope).expect(200)).body;
+    expect(bytes.hash).toBe(hash('sub-initial'));
+    await save('sub-updated', bytes.hash, filename, scope).expect(200);
+    expect(fs.readFileSync(subFile, 'utf8')).toBe('sub-updated');
+    expect(fs.readFileSync(primary, 'utf8')).toBe('workspace');
+
+    // Draft sessions stay pinned to workspace root.
+    await read('list', '.', { ...scope, sessionId: 'draft' }).expect(403);
+
+    // Symlinked subdirectory outside workspace is rejected.
+    const outside = path.join(root, 'outside-dir');
+    fs.mkdirSync(outside, { recursive: true });
+    const linkSub = path.join(workspaceCwd, 'sessions', 'escape-link');
+    fs.symlinkSync(outside, linkSub, 'junction');
+    Object.assign(snapshot, { effectiveCwd: linkSub });
+    await read('list', '.', { ...query, cwd: linkSub }).expect(403);
+  });
   it('supports the explicit workspace draft but refuses new files, oversized documents and lost trust', async () => {
     const { query, read, save, primary, runtime, workspaceCwd, app } = h;
     const scope = { ...query, sessionId: 'draft', cwd: workspaceCwd };

@@ -394,6 +394,36 @@ it('projects only visible worktree dialogue across multi-block UTF-8 records', a
   expect((await read()).lastReply).toBeUndefined();
 });
 
+it('projects subdirectory session dialogue while rejecting unattached worktree paths', async () => {
+  const subdir = join(row.workspaceCwd, 'sessions', row.sessionId);
+  await writeFile(
+    file,
+    record('user', 'sub goal', { cwd: subdir }) +
+      record('assistant', 'sub reply', { cwd: subdir }),
+  );
+  const snapshot = await readSelectedSnapshot('secondary', chats, row);
+  expect(snapshot).toMatchObject({
+    incomplete: false,
+    goal: 'sub goal',
+    lastReply: 'sub reply',
+  });
+
+  const detachedWorktree = join(
+    row.workspaceCwd,
+    '.qwen',
+    'worktrees',
+    'detached',
+  );
+  await writeFile(
+    file,
+    record('user', 'wt goal', { cwd: detachedWorktree }) +
+      record('assistant', 'wt reply', { cwd: detachedWorktree }),
+  );
+  expect(
+    (await readSelectedSnapshot('secondary', chats, row)).lastReply,
+  ).toBeUndefined();
+});
+
 it('does not reuse a reply across boundaries, invalid sources, unfinished turns or corruption', async () => {
   const start =
     record('tool_result', 'x'.repeat(70000)) +

@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
 import { openSyncNoFollow } from '../utils/no-follow-open.js';
+import { isSubpath } from '../utils/paths.js';
 
 /**
  * Durable evidence of a session's current working directory, stored beside
@@ -106,18 +107,13 @@ export function readSessionCwdSidecar(
   return { version: 1, cwd };
 }
 
-function isLexicalSubpath(child: string, root: string): boolean {
-  const rel = path.relative(path.resolve(root), path.resolve(child));
-  return (
-    rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
-  );
-}
-
 /**
  * Checks whether a persisted cwd sidecar anchors `recordCwd` to the project
  * identified by `projectHash`. Accepts an exact match on the sidecar's `cwd`
- * or a `recordCwd` contained under `sidecar.projectRoot` (after an in-place
- * subdirectory relocation) while rejecting cross-workspace collisions.
+ * or a `recordCwd` contained under the sidecar's project anchor
+ * (`sidecar.projectRoot ?? sidecar.cwd`, covering both in-place subdirectory
+ * relocation and `/cd` back to the workspace root) while rejecting
+ * cross-workspace collisions and unanchored subdirectory sidecars.
  */
 export function cwdSidecarMatchesProject(
   sidecar: SessionCwdSidecar | undefined,
@@ -125,15 +121,18 @@ export function cwdSidecarMatchesProject(
   projectHash: string,
   hashOf: (dir: string) => string,
 ): boolean {
-  if (!sidecar?.projectRoot) return false;
-  if (hashOf(sidecar.projectRoot) !== projectHash) return false;
+  if (!sidecar) return false;
+  const anchor = sidecar.projectRoot ?? sidecar.cwd;
+  if (hashOf(anchor) !== projectHash) return false;
   if (hashOf(sidecar.cwd) === hashOf(recordCwd)) return true;
   if (!path.isAbsolute(recordCwd)) return false;
-  if (isLexicalSubpath(recordCwd, sidecar.projectRoot)) return true;
+  const resolvedAnchor = path.resolve(anchor);
+  const resolvedRecord = path.resolve(recordCwd);
+  if (isSubpath(resolvedAnchor, resolvedRecord)) return true;
   try {
-    const realRoot = fs.realpathSync(sidecar.projectRoot);
-    if (realRoot !== sidecar.projectRoot) {
-      return isLexicalSubpath(recordCwd, realRoot);
+    const realRoot = fs.realpathSync(anchor);
+    if (realRoot !== resolvedAnchor) {
+      return isSubpath(realRoot, resolvedRecord);
     }
   } catch {
     // Non-existent project root falls back to lexical check above.

@@ -103,9 +103,34 @@ describe('SessionService subdirectory workingDir ownership', () => {
     const subRelocated = path.join(workingDir, 'nested');
     await fs.mkdir(subRelocated, { recursive: true });
     recorder.writeWorkingDirectoryMarker(subRelocated);
+    expect(readSessionCwdSidecar(sidecarPath)).toEqual({
+      version: 1,
+      cwd: path.resolve(subRelocated),
+      projectRoot: path.resolve(workspaceRoot),
+    });
     expect(await service.getSessionLocation(sessionId)).toBe('active');
 
-    // Archiving and unarchiving preserve projectRoot sidecar ownership.
+    // Relocating back to the workspace root (e.g. `/cd <workspace>`) omits
+    // projectRoot from the compact sidecar while keeping ownership intact.
+    recorder.writeWorkingDirectoryMarker(workspaceRoot);
+    expect(readSessionCwdSidecar(sidecarPath)).toEqual({
+      version: 1,
+      cwd: path.resolve(workspaceRoot),
+    });
+    expect(await service.getSessionLocation(sessionId)).toBe('active');
+    expect(await service.readSessionHeadOwnership(sessionId, 'active')).toBe(
+      true,
+    );
+    expect(
+      (await service.listSessions()).items.map((item) => item.sessionId),
+    ).toContain(sessionId);
+    expect((await service.loadSession(sessionId))?.conversation.sessionId).toBe(
+      sessionId,
+    );
+
+    // Archiving and unarchiving preserve ownership both after `/cd` to root and
+    // when anchored by projectRoot in a subdirectory.
+    recorder.writeWorkingDirectoryMarker(subRelocated);
     const archived = await service.archiveSessions([sessionId]);
     expect(archived.archived).toEqual([sessionId]);
     expect(await service.getSessionLocation(sessionId)).toBe('archived');
@@ -144,7 +169,8 @@ describe('SessionService subdirectory workingDir ownership', () => {
     // must not claim dashService's active transcript whose recordCwd is outside workspaceSlash.
     const slashArchivedChats = path.join(
       new Storage(workspaceSlash, runtimeBaseDir).getProjectDir(),
-      'archived',
+      'chats',
+      'archive',
     );
     writeSessionCwdSidecar(
       sessionCwdSidecarPath(slashArchivedChats, sessionId),

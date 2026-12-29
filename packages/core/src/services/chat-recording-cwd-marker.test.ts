@@ -173,4 +173,54 @@ describe('syncSessionCwdMarker', () => {
       cwd,
     });
   });
+
+  it('invalidates the cache key and rewrites the sidecar when only getProjectRoot changes', () => {
+    const filePath = sessionCwdSidecarPath(path.join(dir, 'chats'), sessionId);
+    const subCwd = '/workspace/demo/sessions/s1';
+    const keyNoRoot = syncSessionCwdMarker({
+      storage: { getProjectDir: () => dir },
+      sessionId,
+      cwd: subCwd,
+      cachedKey: undefined,
+      managed: false,
+    });
+    expect(readSessionCwdSidecar(filePath)).toEqual({
+      version: 1,
+      cwd: subCwd,
+    });
+
+    const keyRootA = syncSessionCwdMarker({
+      storage: {
+        getProjectDir: () => dir,
+        getProjectRoot: () => '/workspace/demo',
+      },
+      sessionId,
+      cwd: subCwd,
+      cachedKey: keyNoRoot,
+      managed: false,
+    });
+    expect(keyRootA).not.toBe(keyNoRoot);
+    expect(readSessionCwdSidecar(filePath)).toEqual({
+      version: 1,
+      cwd: subCwd,
+      projectRoot: '/workspace/demo',
+    });
+
+    const keyRootB = syncSessionCwdMarker({
+      storage: {
+        getProjectDir: () => dir,
+        getProjectRoot: () => '/workspace/demo-other',
+      },
+      sessionId,
+      cwd: subCwd,
+      cachedKey: keyRootA,
+      managed: false,
+    });
+    expect(keyRootB).not.toBe(keyRootA);
+    expect(readSessionCwdSidecar(filePath)).toEqual({
+      version: 1,
+      cwd: subCwd,
+      projectRoot: '/workspace/demo-other',
+    });
+  });
 });

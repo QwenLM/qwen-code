@@ -292,5 +292,75 @@ describe('session cwd sidecar', () => {
         getProjectHash,
       ),
     ).toBe(false);
+
+    // Compact root sidecar (e.g. after `/cd` back to projectRoot) still anchors
+    // subdirectory transcripts while rejecting sibling workspaces.
+    expect(
+      cwdSidecarMatchesProject(
+        { version: 1, cwd: projectRoot },
+        subA,
+        projectHash,
+        getProjectHash,
+      ),
+    ).toBe(true);
+    expect(
+      cwdSidecarMatchesProject(
+        { version: 1, cwd: projectRoot },
+        sibling,
+        projectHash,
+        getProjectHash,
+      ),
+    ).toBe(false);
+
+    // Exact match on sidecar.cwd outside projectRoot is accepted when anchored;
+    // relative recordCwd is rejected.
+    expect(
+      cwdSidecarMatchesProject(
+        { version: 1, cwd: sibling, projectRoot },
+        sibling,
+        projectHash,
+        getProjectHash,
+      ),
+    ).toBe(true);
+    expect(
+      cwdSidecarMatchesProject(
+        { version: 1, cwd: subB, projectRoot },
+        'sessions/a',
+        projectHash,
+        getProjectHash,
+      ),
+    ).toBe(false);
+
+    // Symlinked projectRoot resolves via realpathSync so transcripts recorded
+    // under the canonical target directory still match.
+    const realRoot = path.join(dir, 'real-ws');
+    const linkRoot = path.join(dir, 'link-ws');
+    mkdirSync(path.join(realRoot, 'sessions', 'a'), { recursive: true });
+    symlinkSync(realRoot, linkRoot, 'junction');
+    const realSubA = path.join(fs.realpathSync(realRoot), 'sessions', 'a');
+    expect(
+      cwdSidecarMatchesProject(
+        {
+          version: 1,
+          cwd: path.join(linkRoot, 'sessions', 'b'),
+          projectRoot: linkRoot,
+        },
+        realSubA,
+        getProjectHash(linkRoot),
+        getProjectHash,
+      ),
+    ).toBe(true);
+    expect(
+      cwdSidecarMatchesProject(
+        {
+          version: 1,
+          cwd: path.join(linkRoot, 'sessions', 'b'),
+          projectRoot: linkRoot,
+        },
+        sibling,
+        getProjectHash(linkRoot),
+        getProjectHash,
+      ),
+    ).toBe(false);
   });
 });

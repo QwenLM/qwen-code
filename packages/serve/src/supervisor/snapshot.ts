@@ -8,8 +8,9 @@ import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import { lstat, opendir, type FileHandle } from 'node:fs/promises';
 import { projectUserTranscriptForDisplay } from '@qwen-code/qwen-code-core/utils/transcript-records.js';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { BridgeSessionSummary } from '@qwen-code/acp-bridge/bridgeTypes';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   isTurnResultRecordPayload,
@@ -191,6 +192,24 @@ function visibleText(record: ChatRecord, evidence: { analysisOnly: boolean }) {
   return /<\/?(?:qwen:|system-reminder)/i.test(text) ? '' : text;
 }
 
+function recordCwdMatchesRow(
+  recordCwd: string,
+  row: BridgeSessionSummary,
+): boolean {
+  if (recordCwd === row.workspaceCwd || recordCwd === row.worktree?.path) {
+    return true;
+  }
+  if (
+    row.worktree ||
+    !isAbsolute(recordCwd) ||
+    resolve(recordCwd) !== recordCwd ||
+    !isWithinRoot(recordCwd, row.workspaceCwd)
+  ) {
+    return false;
+  }
+  return !isWithinRoot(recordCwd, join(row.workspaceCwd, '.qwen', 'worktrees'));
+}
+
 async function scan(
   file: FileHandle,
   size: number,
@@ -210,7 +229,7 @@ async function scan(
     if (
       record.sessionId !== row.sessionId ||
       !record.cwd ||
-      (record.cwd !== row.workspaceCwd && record.cwd !== row.worktree?.path) ||
+      !recordCwdMatchesRow(record.cwd, row) ||
       !['system', 'user', 'assistant', 'tool_result'].includes(record.type)
     )
       throw new Error('Unrelated transcript record');
