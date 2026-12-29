@@ -8,7 +8,7 @@ export const CLAUDE_CODE_EVENTS_VERSION = '2.1.332';
 
 // Claude Code's engine events, `$` API events and `classic.*` settings hook
 // events, so registrations for events Qwen does not run yet can be skipped
-// while misspelled names are still rejected.
+// and names outside the list reported as unknown.
 const eventsByNamespace: Record<string, readonly string[]> = {
   agent: ['call', 'limits', 'list', 'offer', 'register', 'report', 'spawn'],
   attribution: ['text'],

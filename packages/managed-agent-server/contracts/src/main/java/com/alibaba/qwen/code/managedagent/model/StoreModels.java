@@ -28,7 +28,25 @@ public final class StoreModels {
             String approvalMode, String toolProfile,
             String agentDefinitionDigest, int publicChildAgentsVersion, String modelConfigDigest,
             String memoryStoreId, boolean ownerOnly, String preview, Long lastActivity,
-            boolean modelConfigReasoningEffort, boolean askUserQuestionEnabled, boolean confirmedNonPlanRoot) {
+            boolean modelConfigReasoningEffort, boolean askUserQuestionEnabled, boolean confirmedNonPlanRoot,
+            boolean shellEnvironment) {
+        public SessionRecord(String tenantId, String sessionId,
+                String agentId, String agentRevision, String title,
+                String status, String harnessBootId, String harnessEventEpoch,
+                long harnessLastEventId, long lastSequence,
+                long replayFloorSequence, long createdAt, long updatedAt,
+                Long deletedAt, long version, ContextBinding workspace,
+                String approvalMode, String toolProfile,
+                String agentDefinitionDigest, int publicChildAgentsVersion, String modelConfigDigest,
+                String memoryStoreId, boolean ownerOnly, String preview, Long lastActivity,
+                boolean modelConfigReasoningEffort, boolean askUserQuestionEnabled, boolean confirmedNonPlanRoot) {
+            this(tenantId, sessionId, agentId, agentRevision, title, status, harnessBootId,
+                    harnessEventEpoch, harnessLastEventId, lastSequence, replayFloorSequence,
+                    createdAt, updatedAt, deletedAt, version, workspace, approvalMode, toolProfile,
+                    agentDefinitionDigest, publicChildAgentsVersion, modelConfigDigest, memoryStoreId,
+                    ownerOnly, preview, lastActivity, modelConfigReasoningEffort, askUserQuestionEnabled,
+                    confirmedNonPlanRoot, false);
+        }
         public SessionRecord(String tenantId, String sessionId,
                 String agentId, String agentRevision, String title,
                 String status, String harnessBootId, String harnessEventEpoch,
@@ -43,7 +61,7 @@ public final class StoreModels {
                     harnessEventEpoch, harnessLastEventId, lastSequence, replayFloorSequence,
                     createdAt, updatedAt, deletedAt, version, workspace, approvalMode, toolProfile,
                     agentDefinitionDigest, publicChildAgentsVersion, modelConfigDigest, memoryStoreId,
-                    ownerOnly, preview, lastActivity, modelConfigReasoningEffort, askUserQuestionEnabled, false);
+                    ownerOnly, preview, lastActivity, modelConfigReasoningEffort, askUserQuestionEnabled, false, false);
         }
         public SessionRecord(String tenantId, String sessionId,
                 String agentId, String agentRevision, String title,
@@ -59,7 +77,7 @@ public final class StoreModels {
                     harnessEventEpoch, harnessLastEventId, lastSequence, replayFloorSequence,
                     createdAt, updatedAt, deletedAt, version, workspace, approvalMode, toolProfile,
                     agentDefinitionDigest, publicChildAgentsVersion, modelConfigDigest, memoryStoreId,
-                    ownerOnly, preview, lastActivity, modelConfigReasoningEffort, true);
+                    ownerOnly, preview, lastActivity, modelConfigReasoningEffort, true, false, false);
         }
         public SessionRecord(String tenantId, String sessionId,
                 String agentId, String agentRevision, String title,
@@ -138,7 +156,8 @@ public final class StoreModels {
                     replayFloorSequence, createdAt, updatedAt, deletedAt,
                     version, workspace, approvalMode, toolProfile,
                     agentDefinitionDigest, publicChildAgentsVersion, modelConfigDigest, memoryStoreId, ownerOnly,
-                    preview, lastActivity, modelConfigReasoningEffort, askUserQuestionEnabled, confirmedNonPlanRoot);
+                    preview, lastActivity, modelConfigReasoningEffort, askUserQuestionEnabled, confirmedNonPlanRoot,
+                    shellEnvironment);
         }
     }
 
@@ -192,8 +211,30 @@ public final class StoreModels {
         }
     }
 
+    /** The model and the Shell environment frozen for a Turn; null for each that the Turn does not have. */
+    public record TurnSelection(TurnModelSelection model, Map<String, String> shellEnvironment) {
+    }
+
     /** A Turn and whether its dispatch lease was live by database time when it was read. */
     public record LeasedTurn(TurnRecord turn, boolean leaseLive) {
+    }
+
+    /** Frozen catalog model metadata persisted on a Session or Turn for Hosted execution. */
+    public record TurnModelSelection(
+            String modelId,
+            long revision,
+            String reasoningEffort,
+            Long contextWindowSize,
+            List<String> reasoningEfforts,
+            boolean hostCatalog) {
+        public TurnModelSelection {
+            reasoningEfforts = reasoningEfforts == null || reasoningEfforts.isEmpty()
+                    ? null : List.copyOf(reasoningEfforts);
+        }
+
+        public boolean requiresHostModelCatalog() {
+            return hostCatalog || contextWindowSize != null;
+        }
     }
 
     public record EventRecord(String tenantId, String sessionId,
@@ -241,9 +282,15 @@ public final class StoreModels {
     /**
      * H4b: a child Session's ancestry (V54). v1 children run at depth 1;
      * the tree root for a first-level child is the parent Session itself.
+     * At creation it also hands over the Shell environment of the parent's
+     * Turn; a lineage read back never has one.
      */
     public record SessionLineage(String parentSessionId, String rootSessionId,
-            String parentChildRunId, int depth) {
+            String parentChildRunId, int depth, Map<String, String> shellEnvironment) {
+        public SessionLineage(String parentSessionId, String rootSessionId,
+                String parentChildRunId, int depth) {
+            this(parentSessionId, rootSessionId, parentChildRunId, depth, null);
+        }
     }
 
     public enum SessionMutationKind {

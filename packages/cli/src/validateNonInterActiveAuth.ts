@@ -85,7 +85,9 @@ export async function validateNonInteractiveAuth(
         numTurns: 0,
         usage: undefined,
       });
-      recordUsageStatisticsNoticeShown();
+      if (usageStatisticsNotice && outputFormat === OutputFormat.STREAM_JSON) {
+        recordUsageStatisticsNoticeShown();
+      }
       await runExitCleanup();
       process.exit(1);
     }

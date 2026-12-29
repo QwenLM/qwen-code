@@ -23,6 +23,7 @@ vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   clearScreen: vi.fn(),
 }));
 
+const mockRecordUsageStatisticsNoticeShown = vi.hoisted(() => vi.fn());
 const mockTakeUsageStatisticsNotice = vi.hoisted(() =>
   vi.fn().mockReturnValue(null),
 );
@@ -33,6 +34,7 @@ vi.mock(
       typeof import('./nonInteractive/usage-statistics-notice.js')
     >()),
     takeUsageStatisticsNotice: mockTakeUsageStatisticsNotice,
+    recordUsageStatisticsNoticeShown: mockRecordUsageStatisticsNoticeShown,
   }),
 );
 
@@ -379,6 +381,7 @@ describe('validateNonInterActiveAuth', () => {
       expect(emitSystemMessageMock.mock.invocationCallOrder[0]).toBeLessThan(
         emitResultMock.mock.invocationCallOrder[0],
       );
+      expect(mockRecordUsageStatisticsNoticeShown).not.toHaveBeenCalled();
     });
 
     it('emits error result and exits when validateAuthMethod fails', async () => {
@@ -545,6 +548,10 @@ describe('validateNonInterActiveAuth', () => {
       );
       expect(emitSystemMessageMock.mock.invocationCallOrder[0]).toBeLessThan(
         emitResultMock.mock.invocationCallOrder[0],
+      );
+      expect(mockRecordUsageStatisticsNoticeShown).toHaveBeenCalledTimes(1);
+      expect(emitResultMock.mock.invocationCallOrder[0]).toBeLessThan(
+        mockRecordUsageStatisticsNoticeShown.mock.invocationCallOrder[0],
       );
     });
 

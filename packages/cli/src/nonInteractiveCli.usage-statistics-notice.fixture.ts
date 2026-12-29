@@ -31,6 +31,7 @@ export function registerUsageStatisticsNoticeTests(
     processStderrSpy: MockInstance;
     processStdoutSpy: MockInstance;
     mockTakeUsageStatisticsNotice: Mock;
+    mockRecordUsageStatisticsNoticeShown: Mock;
     setupMetricsMock: () => void;
     createStreamFromEvents: (
       events: ServerLlmStreamEvent[],
@@ -59,13 +60,40 @@ export function registerUsageStatisticsNoticeTests(
         mockSettings,
         mockTakeUsageStatisticsNotice,
         processStderrSpy,
+        mockRecordUsageStatisticsNoticeShown,
       } = getContext();
       await runNonInteractive(mockConfig, mockSettings, 'test', 'notice-none');
       expect(mockTakeUsageStatisticsNotice).toHaveBeenCalled();
       expect(processStderrSpy).not.toHaveBeenCalledWith(
         expect.stringContaining('usage statistics'),
       );
+      expect(processStderrSpy).not.toHaveBeenCalledWith('null\n');
+      expect(mockRecordUsageStatisticsNoticeShown).not.toHaveBeenCalled();
     });
+
+    it.each([OutputFormat.JSON, OutputFormat.STREAM_JSON])(
+      'does not emit or record a suppressed notice in %s mode',
+      async (format) => {
+        const {
+          mockConfig,
+          mockSettings,
+          processStdoutSpy,
+          mockRecordUsageStatisticsNoticeShown,
+        } = getContext();
+        vi.mocked(mockConfig.getOutputFormat).mockReturnValue(format);
+        await runNonInteractive(
+          mockConfig,
+          mockSettings,
+          'test',
+          'notice-suppressed',
+        );
+        const stdout = processStdoutSpy.mock.calls
+          .map((call) => String(call[0]))
+          .join('');
+        expect(stdout).not.toContain('usage_statistics_notice');
+        expect(mockRecordUsageStatisticsNoticeShown).not.toHaveBeenCalled();
+      },
+    );
 
     it('emits the notice before the error result when Mod startup fails', async () => {
       const {
@@ -135,6 +163,7 @@ export function registerUsageStatisticsNoticeTests(
           mockTakeUsageStatisticsNotice,
           processStderrSpy,
           processStdoutSpy,
+          mockRecordUsageStatisticsNoticeShown,
         } = getContext();
         vi.mocked(mockConfig.getOutputFormat).mockReturnValue(format);
         mockTakeUsageStatisticsNotice.mockReturnValueOnce(notice);
@@ -168,6 +197,16 @@ export function registerUsageStatisticsNoticeTests(
         expect(initIndex).toBe(0);
         expect(noticeIndex).toBeGreaterThan(initIndex);
         expect(messages[noticeIndex].data).toEqual({ notice });
+        expect(mockRecordUsageStatisticsNoticeShown).toHaveBeenCalledTimes(1);
+        const noticeWriteIndex = processStdoutSpy.mock.calls.findIndex((call) =>
+          String(call[0]).includes('usage_statistics_notice'),
+        );
+        expect(noticeWriteIndex).toBeGreaterThanOrEqual(0);
+        expect(
+          processStdoutSpy.mock.invocationCallOrder[noticeWriteIndex],
+        ).toBeLessThan(
+          mockRecordUsageStatisticsNoticeShown.mock.invocationCallOrder[0],
+        );
       },
     );
   });

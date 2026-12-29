@@ -925,6 +925,7 @@ export async function* livePromptEvents(
       options,
     );
   } finally {
+    config.getGeminiClient().clearToolCallCap?.(promptId);
     await references.close();
   }
 }

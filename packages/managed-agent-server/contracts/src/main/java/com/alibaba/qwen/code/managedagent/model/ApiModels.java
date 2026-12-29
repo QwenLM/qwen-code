@@ -81,19 +81,33 @@ public final class ApiModels {
             @JsonProperty("model_config") JsonNode modelConfig,
             @JsonProperty("memory_store_id") @Size(min = 1, max = 128) String memoryStoreId,
             @JsonProperty("tool_profile") @Size(max = 128) String toolProfile,
-            @JsonProperty("ask_user_question_enabled") Boolean askUserQuestionEnabled) {
+            @JsonProperty("ask_user_question_enabled") Boolean askUserQuestionEnabled,
+            JsonNode environment) {
         public CreateSessionRequest(String agentId, String agentRevision, List<InputBlock> input,
                 Map<String, Object> metadata, Boolean stream, JsonNode workspace,
                 List<Map<String, Object>> skills, List<Pin> extensionPins, JsonNode worktree,
                 JsonNode modelConfig, String memoryStoreId, String toolProfile) {
             this(agentId, agentRevision, input, metadata, stream, workspace, skills, extensionPins,
-                    worktree, modelConfig, memoryStoreId, toolProfile, null);
+                    worktree, modelConfig, memoryStoreId, toolProfile, null, null);
         }
     }
 
     public record SessionEventRequest(@NotBlank String type,
             @Size(max = 100) List<@Valid InputBlock> input,
-            @JsonProperty("turn_id") String turnId) {
+            @JsonProperty("turn_id") String turnId, JsonNode environment) {
+        public SessionEventRequest(String type, List<InputBlock> input, String turnId) {
+            this(type, input, turnId, null);
+        }
+    }
+
+    /** The host-supplied environment of a Session's Shell children. */
+    public record PublicShellEnvironment(String object, @JsonProperty("session_id") String sessionId,
+            long revision, Map<String, String> environment) {
+    }
+
+    public record UpdateShellEnvironmentRequest(
+            @JsonProperty("expected_revision") @NotNull @Min(0) Long expectedRevision,
+            @NotNull JsonNode environment) {
     }
 
     public record UpdateSessionRequest(
@@ -538,12 +552,22 @@ public final class ApiModels {
 
     public record WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
             boolean planModeSupported, boolean inputAttachments, boolean skillsSupported,
-            boolean modelSelectionSupported, boolean reasoningEffortSupported) {
+            boolean modelSelectionSupported, boolean reasoningEffortSupported,
+            List<WebShellModelOption> models) {
+        public WebShellSessionOptions {
+            models = models == null ? List.of() : List.copyOf(models);
+        }
+        public WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
+                boolean planModeSupported, boolean inputAttachments, boolean skillsSupported,
+                boolean modelSelectionSupported, boolean reasoningEffortSupported) {
+            this(approvalMode, availableApprovalModes, planModeSupported, inputAttachments, skillsSupported,
+                    modelSelectionSupported, reasoningEffortSupported, List.of());
+        }
         public WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
                 boolean planModeSupported, boolean inputAttachments, boolean skillsSupported,
                 boolean modelSelectionSupported) {
             this(approvalMode, availableApprovalModes, planModeSupported, inputAttachments, skillsSupported,
-                    modelSelectionSupported, false);
+                    modelSelectionSupported, false, List.of());
         }
         public WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
                 boolean planModeSupported, boolean inputAttachments, boolean skillsSupported) {
@@ -595,9 +619,13 @@ public final class ApiModels {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record WebShellModelOption(String modelId, String label,
-            List<String> reasoningEfforts) {
+            List<String> reasoningEfforts, Long contextWindowSize) {
+        public WebShellModelOption(String modelId, String label,
+                List<String> reasoningEfforts) {
+            this(modelId, label, reasoningEfforts, null);
+        }
         public WebShellModelOption(String modelId, String label) {
-            this(modelId, label, null);
+            this(modelId, label, null, null);
         }
     }
 

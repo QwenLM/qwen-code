@@ -20,6 +20,7 @@ const KEYS_ON_THE_WIRE = {
   DESKTOP_PROJECT_CAPABILITY: 'qwen.desktopProject',
   MOD_ROWS_CLIENT_CAPABILITY: 'qwen.modRows',
   SAME_HOST_STAGING_CAPABILITY_META_KEY: 'qwenSameHostStaging',
+  RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY: 'qwen.recoveredShellReportsAck',
   EXTERNAL_TOOL_GUARD_READY_META_KEY: 'qwen-code/external-tool-guard-ready',
   SESSION_SOURCE_META_KEY: 'qwen.session.source',
   SESSION_EXECUTION_ENGINE_META_KEY: 'qwen.session.executionEngine',
@@ -50,6 +51,7 @@ const KEYS_ON_THE_WIRE = {
   TURN_SKILL_LEASE_META_KEY: 'qwen.daemon.turnSkillLease',
   TURN_TIMING_REQUEST_META_KEY: 'qwen.includeTurnTiming',
   DAEMON_MODEL_PROMPT_META_KEY: 'qwen.daemon.modelPrompt',
+  DAEMON_TURN_MODEL_OVERRIDE_META_KEY: 'qwen.daemon.turnModelOverride',
   DAEMON_EXPECTED_APPROVAL_MODE_META_KEY: 'qwen.daemon.expectedApprovalMode',
   DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY:
     'qwen.daemon.approvalModeBeforeStart',
@@ -59,6 +61,7 @@ const KEYS_ON_THE_WIRE = {
   DAEMON_PROMPT_SOURCE_META_KEY: 'qwen.daemon.promptSource',
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY: 'qwen.daemon.promptDisplayText',
   DAEMON_INPUT_ANNOTATIONS_META_KEY: 'inputAnnotations',
+  CHANNEL_ATTENDANCE_META_KEY: 'qwen.channel.attendance',
   CHANNEL_PROMPT_META_KEY: 'qwen.channel.prompt',
   CHANNEL_OUTPUT_MODE_META_KEY: 'qwen.channel.outputMode',
   CHANNEL_WORKFLOW_ORIGIN_META_KEY: 'qwen.channel.workflowOrigin',

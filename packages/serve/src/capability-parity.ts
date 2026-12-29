@@ -166,9 +166,10 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:USER_MESSAGE_QUERY',
   },
-  session_mid_turn_send_now: NO_MANAGED_EQUIVALENT(
-    'Managed consumes queued guidance automatically at safe model boundaries',
-  ),
+  session_mid_turn_send_now: {
+    standing: 'managed',
+    evidence: 'surface:USER_MESSAGE_COMMAND',
+  },
   session_mid_turn_reorder: NO_MANAGED_EQUIVALENT(
     'Managed does not support reordering queued guidance',
   ),
@@ -892,6 +893,7 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'PUB_STREAM_SEAL',
   'STORE_APPROVAL_QUERY',
   'STORE_MODEL_CONFIG_QUERY',
+  'STORE_SHELL_ENVIRONMENT_QUERY',
   'STORE_SKILL_GRANTS_QUERY',
   'STORE_MEMORY_QUERY',
   'STORE_USER_MESSAGE_CLAIM',
@@ -946,6 +948,14 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'OPS_UI_INDEX',
   'OPS_UI_SCRIPT',
   'OPS_UI_STYLES',
+  // Internal operator host model-catalog routes on the isolated internal
+  // listener (operator credential required), never a client capability.
+  'MODEL_CATALOG_GET',
+  'MODEL_CATALOG_PUT',
+  'MODEL_CATALOG_DELETE',
+  // Admission-only partial clone route; the matrix's git_workspace_clone row
+  // stays absent until a Managed executor serves real clone operations.
+  'WORKSPACE_GIT_CLONE',
 ]);
 
 /**
@@ -991,6 +1001,8 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'SESSION_ACTIVITY_STATS',
   'SESSION_COMPONENT_TIMINGS',
   'SESSION_CONTEXT_COMPRESSION',
+  'SESSION_ENVIRONMENT_GET',
+  'SESSION_ENVIRONMENT_REPLACE',
   'SESSION_PR_BIND',
   'SESSION_RECOVERY_CONFIRM_REATTACH',
   'SESSION_RECOVERY_QUERY',
@@ -1017,6 +1029,7 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'WORKSPACE_GITHUB_PRS_PREVIEW',
   'WORKSPACE_GITHUB_PRS_PREVIEW_CHECKS',
   'WORKSPACE_GIT_INSPECT',
+  'WORKSPACE_GIT_MUTATE',
   'WORKSPACE_GIT_READ',
   'WORKSPACE_INSTRUCTIONS_GET',
   'WORKSPACE_INSTRUCTIONS_SET',

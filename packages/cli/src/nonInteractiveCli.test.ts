@@ -121,6 +121,7 @@ import { cleanupReviewWorktreeLeases } from './services/review-worktree-lease.js
 import { AlreadyReportedError } from './utils/errors.js';
 import { expectWithinLatencyBudget } from './test-utils/latency-budget.js';
 
+const mockRecordUsageStatisticsNoticeShown = vi.hoisted(() => vi.fn());
 const mockTakeUsageStatisticsNotice = vi.hoisted(() =>
   vi.fn().mockReturnValue(null),
 );
@@ -131,6 +132,7 @@ vi.mock(
       typeof import('./nonInteractive/usage-statistics-notice.js')
     >()),
     takeUsageStatisticsNotice: mockTakeUsageStatisticsNotice,
+    recordUsageStatisticsNoticeShown: mockRecordUsageStatisticsNoticeShown,
   }),
 );
 
@@ -983,6 +985,7 @@ describe('runNonInteractive', () => {
     processStderrSpy,
     processStdoutSpy,
     mockTakeUsageStatisticsNotice,
+    mockRecordUsageStatisticsNoticeShown,
     setupMetricsMock,
     createStreamFromEvents,
   }));
@@ -2459,6 +2462,9 @@ describe('runNonInteractive', () => {
         sendOptions: { goalPermit?: GoalTurnPermit },
       ) =>
         createStreamFromEvents([
+          { type: LlmEventType.Content, value: 'Abandoned by a retry.' },
+          { type: LlmEventType.Retry },
+          { type: LlmEventType.Content, value: 'The goal is reached.' },
           {
             type: LlmEventType.ToolCallRequest,
             value: {
@@ -2481,6 +2487,7 @@ describe('runNonInteractive', () => {
     );
 
     expect(exitCode).toBe(0);
+    expect(processStdoutSpy).toHaveBeenLastCalledWith('The goal is reached.\n');
     expect(mockLlmClient.sendMessageStream).toHaveBeenCalledOnce();
     expect(mockLlmClient.addHistory).toHaveBeenCalledWith({
       role: 'user',
