@@ -26,11 +26,13 @@ const sleep = (ms) =>
 function quotaRefused(error) {
   // Image pulls can fail during create. A repository path containing
   // "storage-opt" is not a diagnostic about the daemon's quota support.
-  const message = (error.stderr || error.message || '').trim();
+  const message = (error.stderr || error.message || '')
+    .trim()
+    .replace(/^(?:docker:\s*)?(?:Error response from daemon:\s*)?/i, '');
   return (
-    /^unsupported size$/i.test(message) ||
+    /\bunsupported size\b/i.test(message) ||
     /(?:^|[\s'"])--storage-opt\b/i.test(message) ||
-    /(?:^|[\s'"])(?:storage[- ]?opt(?:ion)?s?|prjquota|pquota|project quota)(?=$|[\s'"])/i.test(
+    /(?:^|[\s'"])(?:storage[- ]?opt(?:ion)?s?|prjquota|pquota|project quotas?)(?=$|[\s'".,:;])/i.test(
       message,
     )
   );

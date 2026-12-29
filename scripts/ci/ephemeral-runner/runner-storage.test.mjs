@@ -175,8 +175,21 @@ test('missing Docker reserve drains the pool before registration', async (t) => 
 
 for (const failure of [
   { reject: 'unsupported size' },
+  { reject: 'Error response from daemon: unsupported size: 1048576' },
+  {
+    reject:
+      "docker: Error response from daemon: unsupported size\nSee 'docker create --help'.",
+  },
   { reject: '--storage-opt is supported only for overlay over xfs' },
+  { reject: 'Error response from daemon: unsupported storage-opt.' },
   { reject: 'XFS is missing the pquota mount option' },
+  {
+    reject: 'Error response from daemon: XFS project quotas are not enabled',
+  },
+  {
+    reject:
+      'Error response from daemon: failed to set project quota: Invalid argument',
+  },
   { readback: '1' },
   { readback: '' },
 ])
@@ -192,10 +205,18 @@ for (const failure of [
 
 for (const [step, stderr] of [
   ['create', 'Cannot connect to the Docker daemon'],
+  [
+    'create',
+    'Error response from daemon: Cannot connect to the Docker daemon at unix:///var/run/docker.sock',
+  ],
   ['create', 'Error pulling image: 502 Bad Gateway'],
   [
     'create',
     'Error pulling registry.example/ci/storage-opt:latest: 502 Bad Gateway',
+  ],
+  [
+    'create',
+    'Error response from daemon: Error pulling registry.example/ci/storage-opt:latest: 502 Bad Gateway',
   ],
   ['inspect', 'connection reset by peer'],
 ])

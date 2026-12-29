@@ -475,7 +475,7 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   errRunnerChanged:
     'The runner report expired or changed. Refresh nodes and review the settings before enabling.',
   errRunnerPoolUnavailable:
-    'This node or pool is already paired elsewhere. Disable the node and wait for it to report stopped with the original repository and pool ID, or pair a new node with a new pool ID.',
+    'This node or pool is already paired elsewhere. Disable the node, restore the original repository and pool ID if needed, and wait for it to report stopped; or pair a new node with a new pool ID.',
   errWorkerRevoked: 'This worker has been revoked. Refresh nodes.',
   errLocalPolicyDenied: 'The worker host policy rejected this directory path.',
   errManagementUnauthorized:
@@ -732,7 +732,7 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   errWorkerOffline: '目标 Worker 设备当前离线。',
   errRunnerChanged: 'Runner 报告已过期或已变更。请刷新节点并核对配置后再启用。',
   errRunnerPoolUnavailable:
-    '节点或资源池已有其他绑定。请停用原节点，等待它以原仓库和池 ID 上报已停止，或使用新池 ID 配对新节点。',
+    '节点或资源池已有其他绑定。请停用节点，必要时恢复原仓库和池 ID，并等待它上报已停止；或使用新池 ID 配对新节点。',
   errWorkerRevoked: '该 Worker 已被撤销，请刷新节点。',
   errLocalPolicyDenied: '远端设备本地安全策略拒绝访问该目录。',
   errManagementUnauthorized: '访问 Worker 网关管理接口需要有效的管理凭据。',
