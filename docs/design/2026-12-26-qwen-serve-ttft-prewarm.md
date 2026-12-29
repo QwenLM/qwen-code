@@ -2,7 +2,7 @@
 
 [English](2026-12-26-qwen-serve-ttft-prewarm.md) | [简体中文](2026-12-26-qwen-serve-ttft-prewarm.zh-CN.md)
 
-**Status**: Proposed (PR-1 & PR-2 in progress; Tracking Issue [#22491](https://github.com/QwenLM/qwen-code/issues/22491))  
+**Status**: Proposed (PR-1 through PR-4 in progress; Tracking Issue [#22491](https://github.com/QwenLM/qwen-code/issues/22491))  
 **Date**: 2026-12-26
 
 ## Problem Statement
@@ -26,7 +26,7 @@ In containerized `qwen serve` deployments (2 vCPU / 4 GiB memory, loading multip
 ## Non-Goals & Constraints
 
 - `POST /workspaces/:workspace/bootstrap-and-prompt` must always return HTTP `202 Accepted` (never upgrade to SSE).
-- `qwen serve` must never mutate external host/container management configuration or bypass external configuration receipts.
+- `qwen serve` must never mutate external host/container management configuration.
 - Standby workspace binding is strictly one-way and irreversible per process to prevent cross-workspace or cross-tenant state leakage.
 - All new control routes must enforce verified primary-listener Bearer authentication (never open-loopback unauthenticated bypass).
 - All workspace-scoped routes must stay inside the resolved trusted runtime and never fall back to the primary runtime.
@@ -65,23 +65,22 @@ In containerized `qwen serve` deployments (2 vCPU / 4 GiB memory, loading multip
 
 ### PR-2: L1 Precompiled Extension Catalog & `POST /qwen/control/compiled-index/reload`
 
-- Add read-only `SharedCompiledExtensionCatalog` (`packages/core/src/extension/compiled-extension-catalog.ts`) parsing schema v1 `compiled-index.current.json` (handling relative symlinks, `realpath` root containment, `null` `staticToolSchemas`, and hydrating full MCP/hook configs from `casPath`).
+- Add read-only `SharedCompiledExtensionCatalog` (`packages/core/src/extension/compiled-extension-catalog.ts`) parsing schema v1 `compiled-index.current.json` with pure CAS-pointer entries `{ name, version, sha256, casPath }` (handling relative symlinks, `realpath` root containment, and `basename === sha256`). Index fields `skills`, `mcpServers`, and `hooks` are optional: when omitted or `null`, `hydrateExt()` parses `qwen-extension.json`, `hooks/hooks.json`, and `<cas>/skills` (matching `ExtensionManager` with install-artifact filtering, per-skill parse-error skip + `skillsDiscoveryHasErrors` parity, `O_NOFOLLOW`, and `attachLazySkillBody`) directly inside `qwen-code` and derives `hookSummaries` and MCP server entries from the loaded hooks/manifest (eliminating dual-parser drift while staying backward-compatible with pre-populated index entries).
 - Add verified primary-listener Bearer-authenticated `POST /qwen/control/compiled-index/reload` (ownership: **process-global**) that validates before atomic pointer swap, stores the active index path for parked standby bind payloads, fans out reload notification to live ACP children via `SERVE_CONTROL_EXT_METHODS` without restarting ACP (rolling back notified children on failure), and returns `200 { accepted: true, rev }`.
 - Hydrate `ExtensionManager`, `SkillManager`, hooks, and static MCP metadata from the L1 catalog into `workspaceSessionCache` when extension pins match; set `features.compiledExtensionIndexV1 = true` in `--standby-only`.
 
 ### PR-3: Fast `POST /session` & Non-Worktree `workingDir`/`initialCwd`
 
-- Accept `workingDir` / `initialCwd` on `POST /session` strictly contained within `allowedRoots: [workspaceCwd]` (and blocked under `tools.executionSandbox`), eliminating a separate `POST /session/:id/cd` hop.
-- Eliminate the 3 `git` subprocess probes (including synchronous `execFileSync('git')` in `session-control-plane.ts`) on plain `POST /session`.
-- Defer all 6 `chokidar` watchers until after Turn 1 in fast-start/standby mode; skip redundant history/archive/curator/folder scans on fresh empty UUID sessions while keeping caller-supplied UUID duplicate admission intact; remove per-prompt synchronous settings reads and `${ENV}`-triggered redundant re-auth/reloads.
+- Accept `workingDir` / `initialCwd` on `POST /session` strictly contained within `allowedRoots: [workspaceCwd]` (validated before spawn with `statSync` + `realpathSync.native` + `isWithinRoot`, forced to `sessionScope = 'thread'` when differing from `workspaceCwd`, post-spawn `changeSessionCwd` fallback with orphan rollback for older ACP children, ACP child rejection mapping, and blocked under `tools.executionSandbox` and SSH workspaces), eliminating a separate `POST /session/:id/cd` hop.
+- Eliminate the 3 `git` subprocess probes (including synchronous `execFileSync('git')` in `session-control-plane.ts`) on plain `POST /session` via subprocess-free `readHeadCommitFast` (`packages/core/src/utils/git-head-fast.ts`) and `baseCommit: null` sentinel propagation, falling back to `git` only for reftable/exotic repositories.
+- Defer all 6 `chokidar` watchers (`SettingsWatcher`, `registerLspHotReload`, `startAcpHooksSettingsWatcher`, per-session `SkillManager` watchers, `HookSystem` `FileChangedWatcher`, and daemon `WorkspaceSkillsStatusProvider` watchers) plus auto-skill curator and stale agent worktree scans until after Turn 1 settles in fast-start/standby mode (arming via unref'd `setImmediate` and cancelling cleanly on early shutdown); skip `prefetchBridgeTranscriptTailUuid` / sync `readTranscriptTailUuid` and sync `initializeSessionRecencyAt` archive lock on fresh 0-turn sessions while keeping `requestedSessionIdAdmission` duplicate checks intact; allow `${ENV}` settings cache reuse when no workspace env is pending and `envGeneration` / env stamps are unchanged; deduplicate `setTools()` across initial `refreshAuth` and post-session tool registration; and stamp-cache per-prompt `disableWorkflowKeywordTrigger` reads.
 
 ### PR-4: Single-Hop `POST /workspaces/:workspace/bootstrap-and-prompt` (`202`) & `GET /session/:id/turns/:promptAttemptId`
 
 - Add `POST /workspaces/:workspace/bootstrap-and-prompt` (ownership: **selected-runtime**):
-  - Validate `:workspace` (`workspaceCwd`) and body (`sessionId`, `promptAttemptId`, `workingDir` within `workspaceCwd`, 64-hex `expectedConfigDigest`, `bootstrapWaitMs` `0..300`, `model`, `mode`, `deferMcpDiscovery`, `prompt: { text, attachments }`).
-  - Before workspace registry lookup, issue loopback-only `GET http://127.0.0.1:${BOOTSTRAP_COORDINATOR_PORT:-8090}/internal/bootstrap/await` (configurable via the loopback bootstrap coordinator port environment variable, default `8090`) with Bearer token, `redirect: 'error'`, and bounded timeout/size (scrubbing token env from ACP children).
-  - On `READY` proceed with `bootstrapHit: true`; on `SKIPPED`/`TIMEOUT`/error verify the workspace configuration receipt file (`O_NOFOLLOW`, regular file, `<= 512 KiB`, field `configurationDigest`) + active trusted workspace for `bootstrapHit: false`, else return `409 { code: "BOOTSTRAP_DIGEST_MISMATCH", actualConfigDigest }` (64-hex or `"0".repeat(64)`).
-  - Enforce atomic attempt conflicts (`409 ATTEMPT_IN_FLIGHT`, `409 SESSION_ALREADY_EXISTS`), mint `promptId` strictly distinct from `promptAttemptId`, suppress pre-prompt early events so pre-enqueue cursor is strictly `"0"` under `eventEpoch` (preserving `QWEN_SERVE_SSE_COALESCE_MS=0` sequential replay), include `clientId`, and surface integer epoch ms `t3_container_in_ms` and `t4_llm_request_sent_ms` (wired via ACP `extNotification` from `wrapFetchForRequestDispatch`, raced against early settle/error/bounded timeout — never waiting for LLM first token).
+  - Validate `:workspace` (`workspaceCwd`) and body (`sessionId`, `promptAttemptId`, `workingDir` within `workspaceCwd`, `model`, `mode`, `deferMcpDiscovery`, `prompt: { text, attachments }`).
+  - Require `:workspace` to already be registered, active, and trusted (returning standard workspace resolution / trust error codes otherwise, never falling back to the primary runtime).
+  - Enforce atomic attempt conflicts (`409 ATTEMPT_IN_FLIGHT`, `409 SESSION_ALREADY_EXISTS`), mint `promptId` strictly distinct from `promptAttemptId`, suppress pre-prompt startup events (`suppressStartupEvents: true`) so pre-enqueue cursor is strictly `"0"` under `eventEpoch` (preserving `QWEN_SERVE_SSE_COALESCE_MS=0` sequential replay), include `clientId`, and surface integer epoch ms `t3_container_in_ms` and `t4_llm_request_sent_ms` (wired via `CHILD_NOTIFICATIONS.llmRequestDispatched` from chained `observeRequestDispatch` / `wrapFetchForRequestDispatch` without publishing to the SSE event bus, raced against early settle/error/bounded timeout — never waiting for LLM first token).
 - Extend `GET /session/:id/turns/:promptId` (ownership: **live-session-owner** + bounded fused-attempt receipt store) to check fused-attempt receipts before `withOwnerReadSession` (never returning `404` while in-flight; preserving trust/draining guards and existing `promptId` turn-status behavior).
 - Set `features.bootstrapAndPromptV1 = true` in `--standby-only`.
 
@@ -99,7 +98,7 @@ In containerized `qwen serve` deployments (2 vCPU / 4 GiB memory, loading multip
 ## Validation Plan & Acceptance Criteria
 
 1. Per-PR `npm run build && npm run typecheck` and targeted `vitest` suites across `packages/core`, `packages/acp-bridge`, `packages/serve`, and `packages/cli`.
-2. Local protocol integration harness with a loopback mock bootstrap coordinator (`127.0.0.1`) + fake streaming OpenAI-compatible LLM gateway (verifying `t4` clock accuracy within `<= 5 ms` of gateway receipt and loopback HTTPS TLS socket reuse with `0` handshakes during prompt).
+2. Local protocol integration harness with a fake streaming OpenAI-compatible LLM gateway (verifying `t4` clock accuracy within `<= 5 ms` of gateway receipt and loopback HTTPS TLS socket reuse with `0` handshakes during prompt).
 3. Linux x86_64 Docker 2-vCPU / 4 GiB benchmark using bundled `dist/cli.js` (with `dist/chunks/`), 7 realistic extensions, empty and populated git workspaces, reporting fresh-container and warm-page-cache P50/P90 separately alongside `standbyBindMs`:
    - Overlapped: P50 `<= 160 ms`, P90 `<= 250 ms`.
    - Fully serial: P50 `<= 220 ms`, P90 `<= 380 ms`.

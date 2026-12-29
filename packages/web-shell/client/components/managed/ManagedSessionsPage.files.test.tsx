@@ -362,4 +362,24 @@ describe('Managed session Files contribution', () => {
     expect(folder()).toBeNull();
     expect(provider.workspaceFiles?.query).not.toHaveBeenCalled();
   });
+  it('skips file-reference probing for unsupported storage even when input attachments are enabled', async () => {
+    const enabled = { ...capabilities, inputAttachments: true };
+    const external = makeManagedSessionSummary('s1', {
+      workspace: { ...workspace, filesSupported: false },
+      capabilities: enabled,
+    });
+    const provider = makeProvider(external);
+    await render(provider, true);
+    expect(provider.workspaceFiles?.query).not.toHaveBeenCalled();
+  });
+  it('probes file references when input attachments and files are supported', async () => {
+    const enabled = { ...capabilities, inputAttachments: true };
+    const local = makeManagedSessionSummary('s1', {
+      workspace,
+      capabilities: enabled,
+    });
+    const provider = makeProvider(local);
+    await render(provider, true);
+    expect(provider.workspaceFiles?.query).toHaveBeenCalled();
+  });
 });

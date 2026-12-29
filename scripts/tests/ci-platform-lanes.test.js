@@ -1761,6 +1761,7 @@ describe('post-merge push lane', () => {
       [
         'check:desktop-isolation',
         'check:tui-dep-direction',
+        'check:core-scc',
         'check:serve-boundary',
       ],
     ],

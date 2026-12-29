@@ -40,6 +40,8 @@ import {
 
 const MARKER = '.qwen-managed-storage.json';
 const MAX_BYTES = 64 * 1024;
+// workspaceGitRefsPlan rides gitPlan with refsVersion; gitClone is refused on ordinary probes.
+const gitKeys = ['gitIndex', 'gitPlan', 'gitRefs', 'gitClone'] as const;
 const MAX_UPLOAD_REQUEST_BYTES = 12 * 1024 * 1024;
 const READY_WAIT_STEPS_MS = [10, 25, 50];
 const DEFAULT_READY_WAIT_MS = 5_000;
@@ -904,6 +906,10 @@ export async function executeSshBootstrap(
   const nodeId = text(request['nodeId']);
   const stateDirectory = absolute(request['stateDirectory']);
   const operation = text(request['operation']);
+  if (request['inspect'] !== undefined && operation !== 'probe')
+    refuse('Inspect requires a probe.');
+  const gitKey = gitKeys.find((key) => key in request);
+  if (gitKey && operation !== 'probe') refuse('Git requires a probe.');
   if (operation === 'probe' || operation === 'ensure') {
     if (Number(process.versions.node.split('.')[0]) < 22) {
       throw new SshBootstrapError(
@@ -927,10 +933,73 @@ export async function executeSshBootstrap(
       refuse('Probe accepts files or github, not both.');
     }
     if (
-      request['git'] !== undefined &&
-      (request['files'] !== undefined || request['github'] !== undefined)
+      ['files', 'github', 'git', 'inspect', ...gitKeys].filter(
+        (key) => key in request,
+      ).length > 1
     ) {
-      refuse('Probe accepts only one of files, github or git.');
+      refuse('Probe accepts only one workspace operation.');
+    }
+    if (gitKey) {
+      const { runGitProbe } = await import('./managed-workspace-git.js');
+      const qwenVersion = await getServeHost().getVersion();
+      const reply = await runGitProbe(gitKey, request, root);
+      return boundedGitResult(qwenVersion, gitKey, reply);
+    }
+    if (request['inspect'] !== undefined) {
+      const qwenVersion = await getServeHost().getVersion();
+      const fail = (code: string) => ({
+        qwenVersion,
+        inspect: { protocolVersion: 1, error: { code } },
+      });
+      if (
+        nodeId !== 'local-files' ||
+        request['identity'] !== undefined ||
+        request['marker'] !== undefined
+      )
+        return fail('workspace_git_unsupported');
+      const allowed = [
+        'protocolVersion',
+        'operation',
+        'nodeId',
+        'stateDirectory',
+        'root',
+        'allowedRoots',
+        'cwdRelative',
+        'localRootIdentity',
+        'sessionFileScope',
+        'inspect',
+      ];
+      if (Object.keys(request).some((key) => !allowed.includes(key)))
+        return fail('invalid_request');
+      const { inspectSessionGit } = await import('./managed-workspace-git.js');
+      try {
+        const expected = object(request['localRootIdentity']);
+        if (
+          Object.keys(expected).length !== 2 ||
+          !('device' in expected) ||
+          !('inode' in expected)
+        )
+          return fail('invalid_request');
+        const cwd = text(request['cwdRelative']);
+        const inspect = await inspectSessionGit(
+          root,
+          cwd,
+          request['inspect'],
+          { device: text(expected['device']), inode: text(expected['inode']) },
+          sessionWorkspaceFileScope(request['sessionFileScope'], cwd),
+        );
+        return boundedGitResult(qwenVersion, 'inspect', inspect);
+      } catch (error) {
+        if (error instanceof WorkspaceFileError)
+          return fail(
+            error.code === 'ssh_runtime_file_invalid_request' ||
+              error.code === 'ssh_runtime_file_invalid_path'
+              ? 'invalid_request'
+              : 'workspace_git_scope_invalid',
+          );
+        if (error instanceof SshBootstrapError) return fail('invalid_request');
+        throw error;
+      }
     }
     if (request['files'] !== undefined) {
       const fileOperation = object(request['files'])['operation'];
@@ -1058,7 +1127,11 @@ export async function executeSshBootstrap(
         !(await fs.stat(cwd)).isDirectory()
       )
         refuse('Working directory is unavailable.');
-      await fs.access(cwd, constants.R_OK | constants.W_OK | constants.X_OK);
+      const access = constants.R_OK | constants.X_OK;
+      await fs.access(
+        cwd,
+        request['readOnlyCwd'] === true ? access : access | constants.W_OK,
+      );
     }
     return {
       platform: process.platform,
@@ -1221,6 +1294,19 @@ export async function executeSshBootstrap(
 
 declare const __QWEN_GITHUB_IDENTITY_WORKER__: boolean;
 
+function successLine(result: Record<string, unknown>) {
+  return `${JSON.stringify({ protocolVersion: 1, ok: true, result })}\n`;
+}
+
+function boundedGitResult(qwenVersion: string, key: string, reply: unknown) {
+  const result = { qwenVersion, [key]: reply };
+  if (Buffer.byteLength(successLine(result)) > 2 * 1024 * 1024) {
+    const error = { code: 'workspace_git_too_large' };
+    result[key] = { protocolVersion: 1, error };
+  }
+  return result;
+}
+
 export async function runManagedRuntimeBootstrap(
   help = false,
   workspaceFileUpload = false,
@@ -1234,6 +1320,11 @@ export async function runManagedRuntimeBootstrap(
           workspaceFileUpload: 1,
           workspaceGitHub: 1,
           workspaceGit: 1,
+          workspaceGitInspect: 1,
+          workspaceGitIndex: 1,
+          workspaceGitPlan: 1,
+          workspaceGitRefs: 1,
+          workspaceGitRefsPlan: 1,
           workspaceGitHubCiPreview: 1,
           workspaceFileSave: 1,
           ...(typeof __QWEN_GITHUB_IDENTITY_WORKER__ !== 'undefined' &&
@@ -1260,6 +1351,13 @@ export async function runManagedRuntimeBootstrap(
       Buffer.concat(chunks),
     );
     const request = object(JSON.parse(source) as unknown);
+    if (gitKeys.some((key) => key in request)) {
+      // JSON.parse drops duplicate members, including nested and escaped keys.
+      const members = (json: string) =>
+        json.replace(/"(?:[^"\\]|\\.)*"/g, '').split(':').length;
+      if (members(source) !== members(JSON.stringify(request)))
+        refuse('Duplicate Git request fields.');
+    }
     const files = request['files'];
     const upload =
       files && typeof files === 'object' && !Array.isArray(files)
@@ -1272,11 +1370,7 @@ export async function runManagedRuntimeBootstrap(
       (upload && request['operation'] !== 'probe')
     )
       refuse('Workspace upload requires its dedicated bootstrap entry.');
-    response = {
-      protocolVersion: 1,
-      ok: true,
-      result: await executeSshBootstrap(request),
-    };
+    response = successLine(await executeSshBootstrap(request));
   } catch (error) {
     const known =
       error instanceof SshBootstrapError
@@ -1285,7 +1379,7 @@ export async function runManagedRuntimeBootstrap(
             'ssh_runtime_state_unavailable',
             'Runtime bootstrap state is unavailable.',
           );
-    response = {
+    response = `${JSON.stringify({
       protocolVersion: 1,
       ok: false,
       error: {
@@ -1293,9 +1387,9 @@ export async function runManagedRuntimeBootstrap(
         message: known.message,
         retryable: known.retryable,
       },
-    };
+    })}\n`;
   }
-  process.stdout.write(`${JSON.stringify(response)}\n`);
+  process.stdout.write(response);
 }
 
 export function sshResourcePath(record: SshRuntimeRecord): string {

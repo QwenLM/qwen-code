@@ -9,11 +9,8 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { GitWorktreeService } from '../../services/gitWorktreeService.js';
 import { Storage } from '../../config/storage.js';
-import {
-  APPROVAL_MODES,
-  type ApprovalMode,
-  type Config,
-} from '../../config/config.js';
+import { APPROVAL_MODES } from '../../config/approval-mode.js';
+import type { ApprovalMode, Config } from '../../config/config.js';
 import {
   assembleSystemPrompt,
   getCoreSystemPrompt,

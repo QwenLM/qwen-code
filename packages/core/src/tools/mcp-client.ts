@@ -31,7 +31,10 @@ import {
 } from '@modelcontextprotocol/core';
 import { parse } from 'shell-quote';
 import type { Config, MCPServerConfig } from '../config/config.js';
-import { AuthProviderType, isSdkMcpServerConfig } from '../config/config.js';
+import {
+  AuthProviderType,
+  isSdkMcpServerConfig,
+} from '../config/mcp-server-config.js';
 import { MCP_SERVER_COMMAND_NAME } from '../config/mcp-server-config.js';
 import { validateAgentPluginStdioRuntimePaths } from '../extension/agent-plugins-v1/mcp.js';
 import { DiscoveredMCPTool } from './mcp-tool.js';

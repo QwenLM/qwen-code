@@ -81,6 +81,11 @@ describe('managed runtime bootstrap bundled capabilities', () => {
         workspaceFileUpload: 1,
         workspaceGitHub: 1,
         workspaceGit: 1,
+        workspaceGitInspect: 1,
+        workspaceGitIndex: 1,
+        workspaceGitPlan: 1,
+        workspaceGitRefs: 1,
+        workspaceGitRefsPlan: 1,
         workspaceGitHubCiPreview: 1,
         workspaceFileSave: 1,
         ...(enabled
