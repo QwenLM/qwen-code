@@ -380,7 +380,13 @@ export function SubSessionFleetPanel({
                     disabled={cancelling}
                     data-testid="sub-session-fleet-stop"
                     aria-label={t('subSessionFleet.stopAction', {
-                      name: [entry.displayLabel, entry.location, entry.task.id]
+                      name: [
+                        entry.displayLabel,
+                        entry.location,
+                        ...(entry.displayLabel.includes(entry.task.id)
+                          ? []
+                          : [entry.task.id]),
+                      ]
                         .filter(Boolean)
                         .join(' · '),
                     })}

@@ -168,7 +168,7 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
       container.querySelectorAll<HTMLButtonElement>('button'),
     ).find((button) => button.textContent === 'Acknowledge')!;
     expect(ack.getAttribute('aria-label')).toBe(
-      'Acknowledge · Worker r · preview · r',
+      'Acknowledge · Worker r · preview',
     );
   });
 

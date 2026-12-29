@@ -1272,7 +1272,9 @@ export const ComposerTaskChips = forwardRef<
                       t('subSessionFleet.ack'),
                       entry.displayLabel,
                       entry.location,
-                      entry.task.id,
+                      ...(entry.displayLabel.includes(entry.task.id)
+                        ? []
+                        : [entry.task.id]),
                     ]
                       .filter(Boolean)
                       .join(' · ')}
@@ -1289,7 +1291,13 @@ export const ComposerTaskChips = forwardRef<
                     data-testid="composer-fleet-stop"
                     aria-disabled={cancelling || undefined}
                     aria-label={t('subSessionFleet.stopAction', {
-                      name: [entry.displayLabel, entry.location, entry.task.id]
+                      name: [
+                        entry.displayLabel,
+                        entry.location,
+                        ...(entry.displayLabel.includes(entry.task.id)
+                          ? []
+                          : [entry.task.id]),
+                      ]
                         .filter(Boolean)
                         .join(' · '),
                     })}
