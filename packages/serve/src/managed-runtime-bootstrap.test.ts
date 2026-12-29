@@ -582,6 +582,34 @@ setInterval(() => {}, 1000);
     }
   });
 
+  it('keeps SSH Git discovery read-only without relaxing ordinary probes', async () => {
+    await mkdir(path.join(workspace, 'src'), { mode: 0o555 });
+    const probe = {
+      ...gitProbe(),
+      git: undefined,
+      cwdRelative: 'src',
+    };
+    if (process.getuid?.() !== 0) {
+      await expect(executeSshBootstrap(probe)).rejects.toMatchObject({
+        code: 'EACCES',
+      });
+      for (const readOnlyCwd of [1, 'true', 'false']) {
+        await expect(
+          executeSshBootstrap({ ...probe, readOnlyCwd }),
+        ).rejects.toMatchObject({ code: 'EACCES' });
+      }
+    }
+    const discovery = { ...probe, readOnlyCwd: true };
+    await expect(executeSshBootstrap(discovery)).resolves.toMatchObject({
+      identity,
+      marker,
+      qwenVersion: expectedQwenVersion,
+    });
+    await expect(
+      executeSshBootstrap({ ...discovery, cwdRelative: 'missing' }),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('rejects invalid SSH identity instead of falling back to local', async () => {
     await expect(
       executeSshBootstrap({
