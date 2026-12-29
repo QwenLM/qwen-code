@@ -21,7 +21,7 @@ The four-active column uses a separate window before release in the same cycle. 
 
 ## Method and evidence
 
-- Same baseline as S5.5a: target `d62532582e26e57fb42f4a8bc5c8492c68da5e36`, read-only local dist from `d33e5f7b05639325fe4ffc7c92e58edb8949f63d` (tracked packages and lockfile matched; no rebuild). PID, start time and start ticks matched across all windows.
+- Same baseline as S5.5a: target `d62532582e26e57fb42f4a8bc5c8492c68da5e36`, read-only local dist from `d33e5f7b05639325fe4ffc7c92e58edb8949f63d` (tracked packages and lockfile matched; no rebuild). One HTTP listener served all five cycles. The Store factory recorded the same process ID for all 20 sessions.
 - Real Hosted Harness session routes and local JSONL journals. Four new sessions per cycle in one workspace, ABAB verified at the Store factory. Session 0 ran alone, then all four ran together. Synthetic model: 1200 ms wait, `ping` → `OK`, no tools. All five four-active samples in each cycle fell within the intersection of the four model calls.
 - Immediately after deletion in each cycle, `isDrained()` was true and `freeClaimSlots()` was 4. All 35 post-release readings also met both conditions with zero active calls. Without an instance ID the drain check directly tests whether the session map is empty.
 - Each cycle removed temporary transcripts, cleared sessions and prompt mappings, streamed cycle records out of process and reset collections before post-release sampling. The HTTP driver, synthetic Store, model and sampler still shared the process. Allocations and uncollected objects cannot be attributed to individual components. No full control plane, real provider or capacity test.
