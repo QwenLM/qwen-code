@@ -17,6 +17,7 @@
 
 import type {
   Client,
+  JSONRPCMessage,
   McpSubscription,
   ServerCapabilities,
 } from '@modelcontextprotocol/client';
@@ -32,6 +33,8 @@ import type { McpAuthorizationRequiredError } from '../authorization.js';
 import {
   findAuthRequiredError,
   findAuthorizationActionError,
+  findReauthenticationError,
+  McpOAuthMissingIssuerError,
 } from '../authError.js';
 import type { McpConnector } from '../connector/types.js';
 import { connectToMcpServer } from '../connector/connectMcpServer.js';
@@ -84,16 +87,16 @@ export enum MCPServerStatus {
   DISABLED = 'disabled',
 }
 
-export type McpClientTransportType =
+export type McpTransportTelemetryType =
   | 'sse'
   | 'streamable_http'
   | 'websocket'
   | 'stdio'
   | 'unknown';
 
-export function inferMcpTransportType(
+export function inferMcpTransportTelemetryType(
   config: MCPServerConfig,
-): McpClientTransportType {
+): McpTransportTelemetryType {
   const type =
     config.type ??
     (config.httpUrl
@@ -198,6 +201,7 @@ export class McpClient implements McpToolCaller {
   private readonly clientVersion: string;
   private readonly debugMode: boolean;
   private readonly hostContext: McpClientContext;
+  private readonly poolShutdownSignal?: AbortSignal;
   private readonly listener: McpClientListener;
   private callMetadataProvider: McpClientCallMetadataProvider | undefined;
   private readonly requestMetaProvider:
@@ -214,6 +218,8 @@ export class McpClient implements McpToolCaller {
   private connectPromise: Promise<void> | undefined;
   /** The transport of the attempt in flight, closable while it is starting. */
   private connectingTransport: Transport | undefined;
+  /** The live transport of the active connection, used for inbound push delivery. */
+  private activeTransport: Transport | undefined;
   /** Bumped by every attempt and by disconnect; stale attempts stand down. */
   private connectGeneration = 0;
   /** Orders this client's outward events; status must not overtake an attempt. */
@@ -259,12 +265,13 @@ export class McpClient implements McpToolCaller {
     this.clientVersion = init.clientVersion;
     this.debugMode = init.debugMode;
     this.hostContext = init.hostContext;
+    this.poolShutdownSignal = init.poolShutdownSignal;
     this.listener = init.listener;
     this.callMetadataProvider = init.callMetadataProvider;
     this.requestMetaProvider = init.requestMetaProvider;
     this.elicitationHandler = init.elicitationHandler;
     runLogger.log(
-      `[mcp-client] created server=${this.serverName} source=${this.serverKey.source} transport=${inferMcpTransportType(this.serverConfig)}`,
+      `[mcp-client] created server=${this.serverName} source=${this.serverKey.source} transport=${inferMcpTransportTelemetryType(this.serverConfig)}`,
     );
   }
 
@@ -388,6 +395,7 @@ export class McpClient implements McpToolCaller {
     connector: McpConnector,
     request: McpClientConnectRequest = {},
   ): Promise<void> {
+    this.poolShutdownSignal?.throwIfAborted();
     if (this.connectPromise) return this.connectPromise;
     if (this.status !== MCPServerStatus.DISCONNECTED) {
       throw new Error(
@@ -409,7 +417,7 @@ export class McpClient implements McpToolCaller {
   ): Promise<void> {
     const startedAt = Date.now();
     const generation = ++this.connectGeneration;
-    const transport = inferMcpTransportType(this.serverConfig);
+    const transport = inferMcpTransportTelemetryType(this.serverConfig);
     // An action belongs to one connection attempt; a new attempt must not let
     // callers read the previous attempt's authorization.
     this.authorizationError = undefined;
@@ -420,6 +428,10 @@ export class McpClient implements McpToolCaller {
     this.connector = connector;
     this.setStatus(MCPServerStatus.CONNECTING);
     this.connectAbortController = new AbortController();
+    const signals = [this.connectAbortController.signal];
+    if (this.poolShutdownSignal) signals.push(this.poolShutdownSignal);
+    if (request.signal) signals.push(request.signal);
+    const signal = AbortSignal.any(signals);
     runLogger.log(
       `[mcp-client] connect started server=${this.serverName} transport=${transport} allowAuthentication=${request.allowAuthentication !== false}`,
     );
@@ -434,7 +446,7 @@ export class McpClient implements McpToolCaller {
         cliConfig: this.hostContext,
         connector,
         timeoutMs: resolveMcpRequestTimeoutMs(),
-        signal: request.signal ?? this.connectAbortController.signal,
+        signal,
         allowAuthentication: request.allowAuthentication,
         elicitationHandler: this.elicitationHandler,
         onTransport: (transport) => {
@@ -443,14 +455,16 @@ export class McpClient implements McpToolCaller {
           }
         },
       });
-      if (generation !== this.connectGeneration || this.intentionalDisconnect) {
+      if (signal.aborted || generation !== this.connectGeneration || this.intentionalDisconnect) {
         // A disconnect (or a newer attempt) owns the state now; never let this
         // attempt resurrect a connection it no longer owns.
         await client.close().catch(() => {});
+        signal.throwIfAborted();
         throw new Error(
           `MCP server '${this.serverName}' connection attempt was superseded`,
         );
       }
+      this.activeTransport = this.connectingTransport;
       this.connectingTransport = undefined;
       this.client = client;
       this.authorizationError = undefined;
@@ -465,6 +479,7 @@ export class McpClient implements McpToolCaller {
     } catch (error) {
       const failed = this.client;
       this.client = undefined;
+      this.activeTransport = undefined;
       this.closeSubscription();
       this.lastConnectError = error;
       if (failed) {
@@ -526,6 +541,7 @@ export class McpClient implements McpToolCaller {
     }
     const client = this.client;
     this.client = undefined;
+    this.activeTransport = undefined;
     runLogger.log(
       `[mcp-client] disconnect started server=${this.serverName} status=${previousStatus}`,
     );
@@ -563,8 +579,30 @@ export class McpClient implements McpToolCaller {
     );
     const client = this.client;
     this.client = undefined;
+    this.activeTransport = undefined;
     this.setStatus(MCPServerStatus.DISCONNECTED, reason);
     void client?.close().catch(() => {});
+  }
+
+  /**
+   * Delivers an unsolicited JSON-RPC message (such as a server-initiated
+   * notification) into the live transport when the transport supports inbound
+   * push delivery (e.g. `SdkControlClientTransport.receive`).
+   */
+  deliverInboundMessage(message: JSONRPCMessage): boolean {
+    if (!this.isConnected()) return false;
+    const transport = this.activeTransport as
+      | (Transport & { receive?: (msg: JSONRPCMessage) => void })
+      | undefined;
+    if (typeof transport?.receive === 'function') {
+      transport.receive(message);
+      return true;
+    }
+    if (typeof this.activeTransport?.onmessage === 'function') {
+      this.activeTransport.onmessage(message);
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -588,7 +626,7 @@ export class McpClient implements McpToolCaller {
     }
     const startedAt = Date.now();
     runLogger.log(
-      `[mcp-client] lazy reconnect started server=${this.serverName} transport=${inferMcpTransportType(this.serverConfig)}`,
+      `[mcp-client] lazy reconnect started server=${this.serverName} transport=${inferMcpTransportTelemetryType(this.serverConfig)}`,
     );
     const reconnect = this.connect(this.connector).then(async () => {
       if (this.isConnected()) await this.discover();
@@ -740,10 +778,14 @@ export class McpClient implements McpToolCaller {
    * passed back for the next page. Unlike {@link listResources} this does not
    * walk the whole catalog or touch the cached one.
    */
-  async listResourcesPage(cursor?: string): Promise<ListResourcesResult> {
+  async listResourcesPage(
+    cursor?: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<ListResourcesResult> {
     this.assertConnected();
     return this.client!.listResources(cursor ? { cursor } : {}, {
       timeout: resolveMcpRequestTimeoutMs(),
+      ...options,
     });
   }
 
@@ -802,6 +844,7 @@ export class McpClient implements McpToolCaller {
     if (!this.connector || !this.isNetworkTransport()) return false;
     const stale = this.client;
     this.client = undefined;
+    this.activeTransport = undefined;
     this.closeSubscription();
     this.setStatus(MCPServerStatus.DISCONNECTED, 'session_expired');
     await stale?.close().catch((error: unknown) => {
@@ -864,6 +907,9 @@ export class McpClient implements McpToolCaller {
       );
       return result;
     } catch (error) {
+      if (findReauthenticationError(error)) {
+        this.markAuthRequired(client, error);
+      }
       runLogger.log(
         `[mcp-client] tool call failed server=${this.serverName} tool=${params.name} durationMs=${Date.now() - startedAt}`,
       );
@@ -960,6 +1006,50 @@ export class McpClient implements McpToolCaller {
     return this.getResource(uri, options);
   }
 
+  async subscribeResource(
+    uri: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<void> {
+    this.assertConnected();
+    const startedAt = Date.now();
+    try {
+      await this.client!.subscribeResource(
+        { uri },
+        { timeout: resolveMcpRequestTimeoutMs(), ...options },
+      );
+      runLogger.log(
+        `[mcp-client] resource subscribed server=${this.serverName} uri=${uri} durationMs=${Date.now() - startedAt}`,
+      );
+    } catch (error) {
+      runLogger.log(
+        `[mcp-client] resource subscribe failed server=${this.serverName} uri=${uri} durationMs=${Date.now() - startedAt}`,
+      );
+      throw error;
+    }
+  }
+
+  async unsubscribeResource(
+    uri: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<void> {
+    this.assertConnected();
+    const startedAt = Date.now();
+    try {
+      await this.client!.unsubscribeResource(
+        { uri },
+        { timeout: resolveMcpRequestTimeoutMs(), ...options },
+      );
+      runLogger.log(
+        `[mcp-client] resource unsubscribed server=${this.serverName} uri=${uri} durationMs=${Date.now() - startedAt}`,
+      );
+    } catch (error) {
+      runLogger.log(
+        `[mcp-client] resource unsubscribe failed server=${this.serverName} uri=${uri} durationMs=${Date.now() - startedAt}`,
+      );
+      throw error;
+    }
+  }
+
   // ── internals ────────────────────────────────────────────────────────────
 
   private applyCallMetadata(
@@ -972,7 +1062,7 @@ export class McpClient implements McpToolCaller {
       return params;
     return {
       ...params,
-      _meta: { ...params._meta, ...sessionMeta, ...contributed },
+      _meta: { ...sessionMeta, ...params._meta, ...contributed },
     };
   }
 
@@ -980,6 +1070,17 @@ export class McpClient implements McpToolCaller {
     if (this.status !== MCPServerStatus.CONNECTED || !this.client) {
       throw new Error(`MCP server '${this.serverName}' is not connected`);
     }
+  }
+
+  private markAuthRequired(client: Client, error: unknown): void {
+    if (this.client !== client || this.status !== MCPServerStatus.CONNECTED) {
+      return;
+    }
+    this.lastConnectError = error;
+    this.authorizationError = findAuthorizationActionError(error);
+    this.closeSubscription();
+    this.clearToolDiscoveryRetry();
+    this.setStatus(MCPServerStatus.AUTH_REQUIRED, 'auth_required');
   }
 
   private wrapClientLifetimeHandlers(client: Client): void {
@@ -994,12 +1095,18 @@ export class McpClient implements McpToolCaller {
           this.status === MCPServerStatus.CONNECTING)
       ) {
         this.client = undefined;
+        this.activeTransport = undefined;
         this.setStatus(MCPServerStatus.DISCONNECTED, 'network');
       }
     };
     const previousError = client.onerror;
     client.onerror = (error: Error) => {
       previousError?.(error);
+      // An optional SSE GET can fail to refresh while tool POSTs still work.
+      // Only legacy credentials missing an issuer require action here.
+      if (findReauthenticationError(error) instanceof McpOAuthMissingIssuerError) {
+        this.markAuthRequired(client, error);
+      }
       runLogger.debug(
         `[mcp-client] transport error on '${this.serverName}': ${getMcpErrorMessage(error)}`,
       );
@@ -1042,6 +1149,23 @@ export class McpClient implements McpToolCaller {
             `[mcp-client] resources/list_changed received server=${this.serverName}`,
           );
           await this.refreshResources();
+        },
+      );
+      client.setNotificationHandler(
+        'notifications/resources/updated',
+        async (notification) => {
+          const uri = (notification.params as { uri?: unknown } | undefined)
+            ?.uri;
+          if (typeof uri !== 'string' || !uri) return;
+          runLogger.log(
+            `[mcp-client] resources/updated received server=${this.serverName} uri=${uri}`,
+          );
+          this.resourceDetails.delete(uri);
+          await this.emit({
+            type: 'resource_updated',
+            uri,
+            generation: this.connectGeneration,
+          });
         },
       );
     }

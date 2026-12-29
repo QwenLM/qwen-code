@@ -10,13 +10,13 @@ import { theme } from '../../../semantic-colors.js';
 import { useKeypress } from '../../../hooks/useKeypress.js';
 import { RadioButtonSelect } from '../../shared/RadioButtonSelect.js';
 import { t } from '../../../../i18n/index.js';
-import {
-  type Config,
-  type Extension,
-  type ExtensionScope,
-  SettingScope,
-  checkForExtensionUpdate,
+import type {
+  Config,
+  Extension,
+  ExtensionScope,
 } from '@qwen-code/qwen-code-core';
+import { SettingScope } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { checkForExtensionUpdate } from '@qwen-code/qwen-code-core/extension/github.js';
 import { getErrorMessage } from '../../../../utils/errors.js';
 import { ExtensionUpdateState } from '../../../state/extensions.js';
 import {
@@ -198,8 +198,11 @@ export const ExtensionActionsView = ({
               type: 'info',
               text: t('Checking "{{name}}" for updates...', { name }),
             });
+            const target =
+              manager.getExtensionsForUpdate?.().find((e) => e.name === name) ??
+              extension;
             const checked = (await checkForExtensionUpdate(
-              extension,
+              target,
               manager,
             )) as string;
             setCheckedUpdateState(checked);
@@ -220,7 +223,7 @@ export const ExtensionActionsView = ({
                 // no git remote, so there's nothing to diff against — spell out
                 // the reason and the workaround.
                 text:
-                  extension.installMetadata?.originSource === 'Claude'
+                  target.installMetadata?.originSource === 'Claude'
                     ? t(
                         '"{{name}}" cannot be update-checked (Claude marketplace plugins update by reinstalling).',
                         { name },
@@ -248,8 +251,12 @@ export const ExtensionActionsView = ({
               // An aborted run rejects instead of emitting a terminal state, so
               // nothing is adopted and the "Update Now" row stays.
               let settledState: ExtensionUpdateState | undefined;
+              const target =
+                manager
+                  .getExtensionsForUpdate?.()
+                  .find((e) => e.name === name) ?? extension;
               const result = await manager.updateExtension(
-                extension,
+                target,
                 ExtensionUpdateState.UPDATE_AVAILABLE,
                 (_extensionName, state) => {
                   settledState = state;

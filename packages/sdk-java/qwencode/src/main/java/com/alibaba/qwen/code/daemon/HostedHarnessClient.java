@@ -49,6 +49,8 @@ public final class HostedHarnessClient implements AutoCloseable {
 
     private static final int PROTOCOL_VERSION = 1;
     private static final Duration UNATTACHED_STATUS_TIMEOUT = Duration.ofSeconds(2);
+    private static final String PACKAGE_RELEASE_OPERATION = "Release managed package preparation";
+    private static final Duration PACKAGE_RELEASE_TIMEOUT = Duration.ofSeconds(5);
     private static final Pattern UUID_PATTERN = Pattern.compile(
             "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-"
                     + "[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -144,15 +146,19 @@ public final class HostedHarnessClient implements AutoCloseable {
                 daemonThreadFactory(
                         "qwencode-hosted-harness-" + number + "-timer-"));
         this.scheduler.setRemoveOnCancelPolicy(true);
-        HttpClient.Builder transport = HttpClient.newBuilder()
-                .connectTimeout(builder.connectTimeout)
-                .executor(httpExecutor)
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .version(HttpClient.Version.HTTP_1_1);
-        if (builder.sslContext != null) {
-            transport.sslContext(builder.sslContext);
+        if (builder.httpClient != null) {
+            this.httpClient = builder.httpClient;
+        } else {
+            HttpClient.Builder transport = HttpClient.newBuilder()
+                    .connectTimeout(builder.connectTimeout)
+                    .executor(httpExecutor)
+                    .followRedirects(HttpClient.Redirect.NEVER)
+                    .version(HttpClient.Version.HTTP_1_1);
+            if (builder.sslContext != null) {
+                transport.sslContext(builder.sslContext);
+            }
+            this.httpClient = transport.build();
         }
-        this.httpClient = transport.build();
         try {
             this.capabilities = negotiateCapabilities(expectedDigest);
         } catch (RuntimeException e) {
@@ -181,6 +187,19 @@ public final class HostedHarnessClient implements AutoCloseable {
      */
     public void onAttachmentRetirement(Consumer<HarnessSessionRef> listener) {
         this.attachmentRetirementListener = listener;
+    }
+
+    /**
+     * Locally retires a cached attachment reference without issuing a network request, cancelling its
+     * scheduled heartbeat if this client still tracks that exact client id.
+     */
+    public void retireAttachment(HarnessSessionRef session) {
+        if (session == null
+                || session.getHarnessSessionId() == null
+                || session.getHarnessClientId() == null) {
+            return;
+        }
+        removeAttachment(session);
     }
 
     public Map<String, Object> prepareManagedPackage(Map<String, Object> metadata, InputStream source) {
@@ -268,6 +287,45 @@ public final class HostedHarnessClient implements AutoCloseable {
             Thread.currentThread().interrupt();
             throw new DaemonTransportException("Prepared package archive was interrupted", error);
         }
+    }
+
+    /** Releases an owned preparation after persistence or abandonment; repeat calls are safe. */
+    public void releaseManagedPackage(String preparationId, Map<String, Object> scope) {
+        ensureOpen();
+        try {
+            requirePackageReleased(send(packageReleasePath(preparationId, scope), "DELETE", null, null,
+                    PACKAGE_RELEASE_TIMEOUT, new AtomicBoolean(), true));
+        } catch (IOException error) {
+            throw new DaemonTransportException(PACKAGE_RELEASE_OPERATION + " transport failed", error);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new DaemonTransportException(PACKAGE_RELEASE_OPERATION + " was interrupted", error);
+        }
+    }
+
+    /** Releases an owned preparation without blocking the caller on the response. */
+    public CompletableFuture<Void> releaseManagedPackageAsync(String preparationId, Map<String, Object> scope) {
+        ensureOpen();
+        var request = sendAsync(packageReleasePath(preparationId, scope), "DELETE", null, null,
+                PACKAGE_RELEASE_TIMEOUT);
+        var released = request.thenAccept(this::requirePackageReleased);
+        released.orTimeout(PACKAGE_RELEASE_TIMEOUT.toNanos(), TimeUnit.NANOSECONDS).whenComplete((ignored, error) -> {
+            if (error != null) {
+                request.cancel(true);
+            }
+        });
+        return released;
+    }
+
+    private static String packageReleasePath(String preparationId, Map<String, Object> scope) {
+        return "/internal/hosted-harness/v1/managed-packages/" + requireUuid(preparationId, "preparationId")
+                + "?scope=" + encodeQuery(JsonSupport.encode(scope));
+    }
+
+    private void requirePackageReleased(HttpResponse<HttpSupport.Body> raw) {
+        validateGeneration(raw.headers(), raw.statusCode());
+        var response = HttpSupport.consume(raw, PACKAGE_RELEASE_OPERATION);
+        DaemonClient.requireStatus(response, 204, PACKAGE_RELEASE_OPERATION);
     }
 
     private static final class PackageInputStream extends java.io.FilterInputStream {
@@ -406,10 +464,11 @@ public final class HostedHarnessClient implements AutoCloseable {
             throw new IllegalArgumentException("request must not be null");
         }
         ensureOpen();
-        requireSessionConfigurationCapabilities(request.toJson());
+        Map<String, Object> body = request.toJson();
+        requireSessionConfigurationCapabilities(body);
         HttpResponse<HttpSupport.Body> raw;
         try {
-            raw = send("/session", "POST", request.toJson(), null);
+            raw = send("/session", "POST", body, null);
         } catch (IOException | InterruptedException e) {
             restoreInterrupt(e);
             throw new SessionCreationOutcomeUnknownException(e);
@@ -462,6 +521,17 @@ public final class HostedHarnessClient implements AutoCloseable {
         if (request.containsKey("modelConfigDigest")
                 && !capabilities.getFeatures().contains("session-model-config/1")) {
             throw new DaemonProtocolException("Hosted Session model configuration capability is required");
+        }
+        if (Boolean.FALSE.equals(request.get("askUserQuestionEnabled"))
+                && !capabilities.getFeatures().contains("ask-user-question-control/1")) {
+            throw new DaemonProtocolException("Hosted ask_user_question control capability is required");
+        }
+        if (Boolean.TRUE.equals(request.get("externalPackageChildren"))
+                && (!capabilities.getFeatures().contains("external-workspace-package-children/1")
+                        || !capabilities.getFeatures().contains("public-child-agents/1")
+                        || !capabilities.getFeatures().contains("approval-selection/1")
+                        || !capabilities.getLifecycleV2Profiles().contains("hosted-workspace-shell/1"))) {
+            throw new DaemonProtocolException("Hosted external package child capability is required");
         }
     }
 
@@ -586,6 +656,16 @@ public final class HostedHarnessClient implements AutoCloseable {
         if (request.getModelSelection() != null
                 && !capabilities().getFeatures().contains("model-selection/1")) {
             throw new DaemonException("Hosted model selection is unavailable");
+        }
+        if (request.getModelSelection() != null
+                && request.getModelSelection().containsKey("reasoningEffort")
+                && !capabilities().getFeatures().contains("reasoning-effort/1")) {
+            throw new DaemonException("Hosted reasoning effort is unavailable");
+        }
+        if (request.getModelSelection() != null
+                && requiresHostModelCatalog(request.getModelSelection())
+                && !capabilities().getFeatures().contains("host-model-catalog/1")) {
+            throw new DaemonException("Hosted host model catalog is unavailable");
         }
         if (request.getApprovalSelection() != null
                 && !capabilities().getFeatures().contains("approval-selection/1")) {
@@ -1170,6 +1250,18 @@ public final class HostedHarnessClient implements AutoCloseable {
         if (!capabilities().getFeatures().contains("context-compression/1")) {
             throw new DaemonProtocolException("Hosted context compression capability is required");
         }
+        Object selection = body == null ? null : body.get("modelSelection");
+        if (selection instanceof Map<?, ?>) {
+            Map<?, ?> selectionMap = (Map<?, ?>) selection;
+            if (selectionMap.get("reasoningEffort") != null
+                    && !capabilities().getFeatures().contains("reasoning-effort/1")) {
+                throw new DaemonProtocolException("Hosted reasoning effort capability is required");
+            }
+            if (requiresHostModelCatalog(selectionMap)
+                    && !capabilities().getFeatures().contains("host-model-catalog/1")) {
+                throw new DaemonProtocolException("Hosted host model catalog capability is required");
+            }
+        }
         String operation = "POST /session/:id/context/compress";
         HttpSupport.Response response = sendMutation(sessionPath(ref.getHarnessSessionId()) + "/context/compress",
                 body, ref.getHarnessSessionId(), ref.getHarnessClientId(), operation);
@@ -1189,6 +1281,12 @@ public final class HostedHarnessClient implements AutoCloseable {
                 + "/context/compressions/" + java.net.URLEncoder.encode(id, StandardCharsets.UTF_8), ref, operation);
         DaemonClient.requireStatus(response, 200, operation);
         return contextCompressionResponse(response, id);
+    }
+
+    private static boolean requiresHostModelCatalog(Map<?, ?> selection) {
+        return Boolean.TRUE.equals(selection.get("hostCatalog"))
+                || selection.get("contextWindowSize") != null
+                || selection.get("reasoningEfforts") != null;
     }
 
     private static Map<String, Object> contextCompressionResponse(HttpSupport.Response response, Object operationId) {
@@ -1521,6 +1619,40 @@ public final class HostedHarnessClient implements AutoCloseable {
         requireMutationStatus(response, 204, operation);
     }
 
+    public boolean sendUserMessagesNow(HarnessSessionRef session) {
+        HarnessSessionRef ref = requireSessionRef(session);
+        return doSendUserMessagesNow(ref.getHarnessSessionId(),
+                ref.getHarnessClientId());
+    }
+
+    public boolean sendUserMessagesNow(String harnessSessionId) {
+        ensureOpen();
+        return doSendUserMessagesNow(
+                requireUuid(harnessSessionId, "harnessSessionId"), null);
+    }
+
+    private boolean doSendUserMessagesNow(String sessionId, String clientId) {
+        if (!capabilities().getFeatures().contains("user-message-send-now/1")) {
+            throw new DaemonException(
+                    "Hosted mid-turn send-now is unavailable");
+        }
+        String operation = "POST /session/:id/user-messages:send-now";
+        HttpSupport.Response response = sendMutation(
+                sessionPath(sessionId) + "/user-messages:send-now",
+                Collections.emptyMap(), sessionId, clientId, operation);
+        DaemonClient.requireStatus(response, 200, operation);
+        Map<String, Object> json = JsonSupport.parseObject(
+                response.getBody(), "Hosted Harness send-now response");
+        String responseSessionId = parseWireUuid(
+                JsonSupport.requiredString(json, "sessionId", "sendNow"),
+                "sendNow.sessionId");
+        if (!sessionId.equals(responseSessionId)) {
+            throw new DaemonProtocolException(
+                    "Hosted Harness send-now response sessionId does not match");
+        }
+        return JsonSupport.requiredBoolean(json, "requested", "sendNow");
+    }
+
     public HarnessHeartbeat heartbeat(HarnessSessionRef session) {
         HarnessSessionRef ref = requireSessionRef(session);
         AttachmentState state = attachments.get(ref.getHarnessSessionId());
@@ -1649,6 +1781,43 @@ public final class HostedHarnessClient implements AutoCloseable {
         }
     }
 
+    /**
+     * Asks the Harness to push a Turn's committed events after {@code afterSequence} to the Session Store,
+     * in place of an event stream; the caller has already handed the Turn's dispatch lease to it.
+     */
+    public void pushEvents(HarnessSessionRef session, String turnId, String promptId, String eventEpoch,
+            long afterSequence) {
+        HarnessSessionRef ref = requireSessionRef(session);
+        doPushEvents(ref.getHarnessSessionId(), ref.getHarnessClientId(), turnId, promptId, eventEpoch, afterSequence);
+    }
+
+    /**
+     * Unattached variant of {@link #pushEvents} for a control-plane replica whose local attachment cache is cold:
+     * omits {@code X-Qwen-Client-Id} so a pull holder can restart event ingest without loading or taking over.
+     */
+    public void pushUnattachedEvents(String harnessSessionId, String turnId, String promptId, String eventEpoch,
+            long afterSequence) {
+        ensureOpen();
+        doPushEvents(requireUuid(harnessSessionId, "harnessSessionId"), null, turnId, promptId, eventEpoch,
+                afterSequence);
+    }
+
+    private void doPushEvents(String sessionId, String clientId, String turnId, String promptId, String eventEpoch,
+            long afterSequence) {
+        if (turnId == null || turnId.isEmpty() || turnId.length() > 64 || afterSequence < 0) {
+            throw new IllegalArgumentException("Invalid Hosted event push");
+        }
+        Map<String, Object> body = Map.of("turnId", turnId, "promptId", requireUuid(promptId, "promptId"),
+                "eventEpoch", requireNonBlank(eventEpoch, "eventEpoch"), "afterSequence", afterSequence);
+        if (!capabilities().getFeatures().contains("holder-channel/1")) {
+            throw new DaemonException("Hosted event push is unavailable");
+        }
+        String operation = "POST /session/:id/events/push";
+        HttpSupport.Response response = sendMutation(sessionPath(sessionId) + "/events/push",
+                body, sessionId, clientId, operation);
+        requireMutationStatus(response, 202, operation);
+    }
+
     public HarnessTranscriptPage getTranscript(GetHarnessTranscript request) {
         if (request == null) {
             throw new IllegalArgumentException("request must not be null");
@@ -1703,6 +1872,7 @@ public final class HostedHarnessClient implements AutoCloseable {
         if (v2 && !("hosted-workspace-shell/1".equals(request.get("toolProfile"))
                 || "hosted-workspace-shell/3".equals(request.get("toolProfile"))
                 || "hosted-workspace-shell/4".equals(request.get("toolProfile"))
+                || "hosted-workspace-confined-shell/1".equals(request.get("toolProfile"))
                 || "hosted-workspace-mcp/1".equals(request.get("toolProfile"))
                 || "hosted-workspace-files/1".equals(request.get("toolProfile")))) {
             throw new DaemonProtocolException("Unsupported Hosted lifecycle profile");
@@ -2185,24 +2355,48 @@ public final class HostedHarnessClient implements AutoCloseable {
                 && !"turn_error".equals(event.getType())) {
             return;
         }
+        String terminalPromptId = event.terminalPromptId();
+        if (terminalPromptId != null) {
+            retireTerminalPrompt(session.getHarnessSessionId(),
+                    terminalPromptId);
+        }
+    }
+
+    /**
+     * Records a terminal event that reached the caller without this
+     * client's event stream, such as one the Harness pushed through event
+     * ingest. The prompt's admission marker retires exactly as for a
+     * terminal event read from a stream, so the next prompt on the Session
+     * is sent without a status probe.
+     */
+    public void observeTerminal(String harnessSessionId, String promptId) {
+        retireTerminalPrompt(requireUuid(harnessSessionId, "harnessSessionId"),
+                requireUuid(promptId, "promptId"));
+    }
+
+    /** The promptId whose admission marker this client holds for the Session, or null. */
+    public String activePromptId(String harnessSessionId) {
+        ActivePrompt active = activePrompts.get(
+                requireUuid(harnessSessionId, "harnessSessionId"));
+        return active == null ? null : active.promptId;
+    }
+
+    private void retireTerminalPrompt(String sessionId,
+            String terminalPromptId) {
         // Key the terminal clear on the promptId inside the bin lock, not
         // on a snapshotted instance: a same-identity retry's 202 may have
         // republished a fresh entry since any read, and the turn that just
         // ended is the one the ledger tracks regardless of which object
         // currently represents it.
-        activePrompts.compute(session.getHarnessSessionId(),
-                (sessionId, active) -> {
-                    // Written under the same bin lock as the clear: an
-                    // owning same-identity replay answered from the journal
-                    // after this terminal event owes no future terminal
-                    // event, and its 202 arm retires the marker it planted.
-                    String terminalPromptId = event.terminalPromptId();
-                    if (terminalPromptId != null) {
-                        terminalPromptIds.put(sessionId, terminalPromptId);
-                    }
-                    return active != null && event.belongsTo(active.promptId)
-                            ? null : active;
-                });
+        activePrompts.compute(sessionId, (id, active) -> {
+            // Written under the same bin lock as the clear: an owning
+            // same-identity replay answered from the journal after this
+            // terminal event owes no future terminal event, and its 202 arm
+            // retires the marker it planted.
+            terminalPromptIds.put(id, terminalPromptId);
+            return active != null && terminalPromptId.equals(active.promptId)
+                    ? null : active;
+        });
     }
 
     void registerStream(HarnessEventStream stream) {
@@ -2497,7 +2691,8 @@ public final class HostedHarnessClient implements AutoCloseable {
                     progressCursor, outcome, status));
         }
         return new HarnessRuntimeRecovery(phase, checkpointId, activationId,
-                executions);
+                executions, JsonSupport.optionalPositiveLong(recovery,
+                        "savedReplySequence", context));
     }
 
     private static String boundedRecoveryText(Map<String, Object> value,
@@ -2643,10 +2838,14 @@ public final class HostedHarnessClient implements AutoCloseable {
         }
         DaemonHttpException http = (DaemonHttpException) error.getCause();
         String code;
+        String reason;
         try {
-            code = JsonSupport.optionalString(JsonSupport.parseObject(
-                    http.getResponseBody(), "load refusal response"),
-                    "code");
+            Map<String, Object> body = JsonSupport.parseObject(
+                    http.getResponseBody(), "load refusal response");
+            code = JsonSupport.optionalString(body, "code");
+            Object detail = body.get("reason");
+            reason = detail instanceof String && REFUSAL_CODE_PATTERN.matcher((String) detail).matches()
+                    ? (String) detail : null;
         } catch (DaemonProtocolException parseFailure) {
             return error;
         }
@@ -2654,7 +2853,7 @@ public final class HostedHarnessClient implements AutoCloseable {
             return error;
         }
         return new HarnessSessionRefusedException(error.getOperation(),
-                http.getStatusCode(), code, error);
+                http.getStatusCode(), code, reason, error);
     }
 
     private HttpResponse<HttpSupport.Body> send(String path, String method,
@@ -2682,34 +2881,7 @@ public final class HostedHarnessClient implements AutoCloseable {
             Map<String, Object> body, String clientId, Duration timeout,
             AtomicBoolean dispatched, boolean boundResponseBody)
             throws IOException, InterruptedException {
-        HttpRequest.Builder builder = sessionRequestBuilder(path, clientId)
-                .header("Accept", "application/json")
-                .header("Accept-Encoding", "identity")
-                .timeout(timeout);
-        if (body == null) {
-            builder.method(method, HttpRequest.BodyPublishers.noBody());
-        } else {
-            builder.header("Content-Type", "application/json; charset=utf-8")
-                    .method(method, HttpRequest.BodyPublishers.ofString(
-                            JsonSupport.encode(body),
-                            StandardCharsets.UTF_8));
-        }
-        HttpRequest request = builder.build();
-        CompletableFuture<HttpResponse<HttpSupport.Body>> pending;
-        try {
-            pending = httpClient.sendAsync(request, HttpSupport.bodyHandler(path.contains("/extensions/skills/")
-                    ? 8 * 1024 * 1024 : HttpSupport.MAXIMUM_JSON_BYTES));
-        } catch (RejectedExecutionException e) {
-            // sendAsync surfaces a submit-time rejection synchronously —
-            // for a saturated-but-running pool and a terminated one alike —
-            // so the request provably never left the JVM and its outcome is
-            // known, not unknown. The caller-supplied executor also runs
-            // response delivery, so a rejection reported through the future
-            // below proves nothing about dispatch and keeps its
-            // outcome-unknown classification.
-            throw new DaemonTransportException(
-                    "Hosted Harness HTTP executor is saturated", e);
-        }
+        var pending = sendAsync(path, method, body, clientId, timeout);
         // The future exists: the request was accepted for dispatch, so any
         // failure from here on is mid-flight.
         dispatched.set(true);
@@ -2731,6 +2903,37 @@ public final class HostedHarnessClient implements AutoCloseable {
                 throw (IOException) cause;
             }
             throw new IOException(cause);
+        }
+    }
+
+    private CompletableFuture<HttpResponse<HttpSupport.Body>> sendAsync(String path, String method,
+            Map<String, Object> body, String clientId, Duration timeout) {
+        HttpRequest.Builder builder = sessionRequestBuilder(path, clientId)
+                .header("Accept", "application/json")
+                .header("Accept-Encoding", "identity")
+                .timeout(timeout);
+        if (body == null) {
+            builder.method(method, HttpRequest.BodyPublishers.noBody());
+        } else {
+            builder.header("Content-Type", "application/json; charset=utf-8")
+                    .method(method, HttpRequest.BodyPublishers.ofString(
+                            JsonSupport.encode(body),
+                            StandardCharsets.UTF_8));
+        }
+        HttpRequest request = builder.build();
+        try {
+            return httpClient.sendAsync(request, HttpSupport.bodyHandler(path.contains("/extensions/skills/")
+                    ? 8 * 1024 * 1024 : HttpSupport.MAXIMUM_JSON_BYTES));
+        } catch (RejectedExecutionException e) {
+            // sendAsync surfaces a submit-time rejection synchronously —
+            // for a saturated-but-running pool and a terminated one alike —
+            // so the request provably never left the JVM and its outcome is
+            // known, not unknown. The caller-supplied executor also runs
+            // response delivery, so a rejection reported through the future
+            // below proves nothing about dispatch and keeps its
+            // outcome-unknown classification.
+            throw new DaemonTransportException(
+                    "Hosted Harness HTTP executor is saturated", e);
         }
     }
 
@@ -3155,6 +3358,7 @@ public final class HostedHarnessClient implements AutoCloseable {
         private int maximumSseFrameBytes = 16 * 1024 * 1024;
         private ExecutorService httpExecutorOverride;
         private SSLContext sslContext;
+        private HttpClient httpClient;
 
         private Builder() {
         }
@@ -3169,6 +3373,20 @@ public final class HostedHarnessClient implements AutoCloseable {
         /** Uses explicit client identity and trust while retaining HTTPS hostname verification. */
         public Builder sslContext(SSLContext value) {
             this.sslContext = value;
+            return this;
+        }
+
+        /**
+         * Sends every exchange, capability negotiation included, through
+         * this client instead of one the builder creates, so {@link
+         * #connectTimeout} and {@link #sslContext} do not apply. The caller
+         * keeps ownership of it: closing this client leaves it open.
+         */
+        public Builder httpClient(HttpClient value) {
+            if (value == null) {
+                throw new IllegalArgumentException("httpClient must not be null");
+            }
+            this.httpClient = value;
             return this;
         }
 

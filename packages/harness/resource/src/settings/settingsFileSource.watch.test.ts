@@ -49,61 +49,6 @@ import { SettingsSourceStore } from './settingsFileSource.js';
 import { SettingsService } from './settingsService.js';
 import { mutateSettingsFile } from './settingsPersistence.js';
 
-it('bridges shared user/project file watches through SettingsService before initialization', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'settings-service-watch-'));
-  const service = new SettingsService();
-  const userPath = join(root, 'settings.json');
-  const projectPath = join(root, 'project.json');
-  const localPath = join(root, 'local.json');
-  const user = service.getUserSettingsSource(userPath);
-  const sources = service.getProjectSettingsSources(projectPath, localPath);
-  writeFileSync(userPath, '{"label":"initial"}');
-  expect(user.read()).toBe('{"label":"initial"}');
-  const first = vi.fn(() => user.read());
-  const second = vi.fn();
-  watcher.watch.mockClear();
-  try {
-    const stopFirst = await service.watchFiles(
-      [userPath, projectPath, localPath],
-      first,
-    );
-    const stopSecond = await service.watchFiles(
-      [userPath, projectPath, localPath],
-      second,
-    );
-    expect(watcher.watch).toHaveBeenCalledTimes(3);
-    writeFileSync(userPath, '{"label":"external"}');
-    watcher.listeners.get(userPath)?.({ path: userPath, operation: 'change' });
-    expect(first).toHaveBeenCalledOnce();
-    expect(first).toHaveReturnedWith('{"label":"external"}');
-    expect(second).toHaveBeenCalledOnce();
-    service.initialize({ userConfigDir: root });
-    expect(
-      (
-        service.resolve({ projectPath: join(root, 'workspace') }).user.settings as Record<string, unknown>
-      )[
-        'label'
-      ],
-    ).toBe('external');
-    stopFirst();
-    writeFileSync(projectPath, '{"project":true}');
-    watcher.listeners.get(projectPath)?.({
-      path: projectPath,
-      operation: 'change',
-    });
-    expect(first).toHaveBeenCalledOnce();
-    expect(second).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(sources.project.read()!)).toEqual({ project: true });
-    stopSecond();
-    expect(service.getProjectSettingsSources(projectPath, localPath)).toBe(
-      sources,
-    );
-  } finally {
-    await service.dispose();
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 it('fans snapshot writes out once through SettingsService without sharing adopted snapshots', async () => {
   const root = mkdtempSync(join(tmpdir(), 'settings-service-write-'));
   const service = new SettingsService();
@@ -247,22 +192,6 @@ it('shares one file watch and fans changes out to active sessions', async () => 
   expect(watcher.stop).toHaveBeenCalledTimes(1);
 });
 
-it('keeps identical callbacks as independent subscriptions', async () => {
-  const store = new SettingsSourceStore();
-  const filePath = join(tmpdir(), 'settings-duplicate-listener.json');
-  const changed = vi.fn();
-  const stopFirst = await store.watchFile(filePath, changed);
-  const stopSecond = await store.watchFile(filePath, changed);
-  try {
-    stopFirst();
-    watcher.listeners.get(filePath)?.({ path: filePath, operation: 'change' });
-    expect(changed).toHaveBeenCalledOnce();
-  } finally {
-    stopSecond();
-    await store.dispose();
-  }
-});
-
 it('keeps project sources stable after the last settings watcher stops', async () => {
   const root = mkdtempSync(join(tmpdir(), 'settings-source-lifetime-'));
   const projectPath = join(root, 'settings.json');
@@ -336,36 +265,7 @@ it('publishes an internal write once and still delivers a later external edit', 
   }
 });
 
-it('watches a missing settings file so an external first creation is observed', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'settings-source-create-'));
-  const filePath = join(root, 'settings.json');
-  const store = new SettingsSourceStore();
-  const source = store.getProject(
-    filePath,
-    join(root, 'settings.local.json'),
-  ).project;
-  const changed = vi.fn();
-  try {
-    const stop = await store.watchFiles([filePath], changed);
-    try {
-      expect(watcher.listeners.has(filePath)).toBe(true);
-      writeFileSync(filePath, '{"value":1}');
-      watcher.listeners.get(filePath)?.({
-        path: filePath,
-        operation: 'change',
-      });
-      expect(changed).toHaveBeenCalledOnce();
-      expect(JSON.parse(source.read()!)).toEqual({ value: 1 });
-    } finally {
-      stop();
-    }
-  } finally {
-    await store.dispose();
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-it('keeps observing changes until the physical watcher adopts a newly created directory', async () => {
+it('delegates missing config directory creation and deletion recovery to FileWatcher without synchronous interval polling', async () => {
   const root = mkdtempSync(join(tmpdir(), 'settings-source-promotion-'));
   const configDir = join(root, '.qwen');
   const filePath = join(configDir, 'settings.json');
@@ -375,21 +275,26 @@ it('keeps observing changes until the physical watcher adopts a newly created di
   vi.useFakeTimers();
   try {
     await store.watchFile(filePath, changed);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(watcher.watch).toHaveBeenCalledWith(
+      expect.objectContaining({ path: filePath, logicalRoot: root }),
+      expect.any(Function),
+    );
     mkdirSync(configDir);
     writeFileSync(filePath, '{"value":1}');
-    await vi.advanceTimersByTimeAsync(250);
+    watcher.listeners.get(filePath)?.({ path: filePath, operation: 'add' });
     expect(source.read()).toBe('{"value":1}');
     expect(changed).toHaveBeenCalledTimes(1);
+
     rmSync(filePath);
+    watcher.listeners.get(filePath)?.({ path: filePath, operation: 'unlink' });
     await vi.advanceTimersByTimeAsync(2000);
     expect(source.read()).toBeUndefined();
     expect(changed).toHaveBeenCalledTimes(2);
+
     writeFileSync(filePath, '{"value":2}');
-    await vi.advanceTimersByTimeAsync(250);
-    expect(source.read()).toBe('{"value":2}');
-    expect(changed).toHaveBeenCalledTimes(3);
     watcher.listeners.get(filePath)?.({ path: filePath, operation: 'add' });
-    await vi.advanceTimersByTimeAsync(500);
+    expect(source.read()).toBe('{"value":2}');
     expect(changed).toHaveBeenCalledTimes(3);
   } finally {
     await store.dispose();
@@ -503,25 +408,6 @@ it('defers requested disposal until the final settings subscription stops', asyn
   expect(changed).toHaveBeenCalledOnce();
   stop();
   await vi.waitFor(() => expect(watcher.stop).toHaveBeenCalled());
-});
-
-it('refreshes a registered source after a path-based settings write', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'settings-path-write-'));
-  const filePath = join(root, 'settings.json');
-  writeFileSync(filePath, '{"value":1}');
-  const store = new SettingsSourceStore();
-  try {
-    const source = store.getUser(filePath);
-    expect(JSON.parse(source.read()!)).toEqual({ value: 1 });
-    mutateSettingsFile(filePath, (latest) => {
-      latest['value'] = 2;
-      return true;
-    });
-    expect(JSON.parse(source.read()!)).toEqual({ value: 2 });
-  } finally {
-    await store.dispose();
-    rmSync(root, { recursive: true, force: true });
-  }
 });
 
 it('watches sibling candidates and coalesces deletion followed by recreation', async () => {

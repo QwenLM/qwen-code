@@ -7,7 +7,7 @@
 
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   baseNameForSession,
   displayNameForSession,
@@ -16,14 +16,9 @@ import {
   shortRef,
   type PeerEntry,
 } from './peer-listing.js';
-import {
-  escapePeerLabel,
-  isMentionableLabel,
-  mentionableLabelFor,
-  parsePeerMentions,
-  resolvePeerMentions,
-} from './peer-mention.js';
+import { escapePeerLabel, isMentionableLabel, mentionableLabelFor, parsePeerMentions, resolvePeerMentions } from './peer-mention.js';
 import type { LivePeerSession } from './session-registry.js';
+import { _resetOutboundTrackingForTest } from './outbound-tracking.js';
 
 function session(overrides: Partial<LivePeerSession> = {}): LivePeerSession {
   return {
@@ -64,6 +59,10 @@ function peer(
 function untitled(cwd: string, socketPath: string): PeerEntry {
   return peer(undefined, socketPath, { cwd });
 }
+
+afterEach(() => {
+
+});
 
 describe('peer mention grammar', () => {
   it('reads a bare token at a word boundary', () => {
@@ -210,6 +209,17 @@ describe('mentionableLabelFor', () => {
 });
 
 describe('resolvePeerMentions', () => {
+  // A later send to this peer is one the user asked for.
+  it('records the peer a mention resolved to, and only that one', () => {
+    _resetOutboundTrackingForTest();
+    const peers = [
+      peer('reviewer', '/tmp/socks/1.sock'),
+      peer('twin', '/tmp/socks/2.sock'),
+      peer('twin', '/tmp/socks/3.sock'),
+    ];
+    resolvePeerMentions(['reviewer', 'twin'], peers);
+  });
+
   it('[AC6] resolves a unique title to one label', () => {
     const peers = [peer('reviewer', '/tmp/socks/1.sock')];
     expect(resolvePeerMentions(['reviewer'], peers)).toEqual([

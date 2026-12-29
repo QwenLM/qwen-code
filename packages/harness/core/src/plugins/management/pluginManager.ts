@@ -15,6 +15,10 @@ import { homedir } from 'node:os';
 import { isAbsolute, resolve, sep } from 'node:path';
 
 import { getEffectiveBlockedMarketplaces } from '../pluginPolicy.js';
+import {
+  beginPluginLoadDiagnosticScope,
+  type PluginLoadDiagnosticScope,
+} from '../../startup/startupIoQueueDiagnostics.js';
 import { BRAND_CLI_BIN } from '../../config/brand.js';
 import {
   buildPluginId,
@@ -219,6 +223,8 @@ export interface PluginSessionLoadOptions {
 
 export interface PluginSessionLoadResult {
   plugins: LoadedPlugin[];
+  /** Distinct servers from same-name plugins, without enabling their other resources. */
+  additionalMcpPlugins?: LoadedPlugin[];
   errors: PluginError[];
 }
 
@@ -233,6 +239,69 @@ const SCOPE_PRIORITY: Record<PluginScope, number> = {
   project: 1,
   user: 2,
 };
+
+function groupByPluginName<T>(items: T[], nameOf: (item: T) => string) {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const name = nameOf(item);
+    const group = groups.get(name);
+    if (group) group.push(item);
+    else groups.set(name, [item]);
+  }
+  return [...groups.values()];
+}
+
+// Try alternatives with the same display name together. A failed or blocked
+// installation leaves its name available. Unrelated names keep their order.
+function sessionPluginOrder(
+  ids: string[],
+  priority: (id: string) => number,
+): string[] {
+  const groups = groupByPluginName(ids, (id) => parsePluginIdentifier(id).name);
+  return groups.flatMap((group) =>
+    group.sort((a, b) => priority(a) - priority(b)),
+  );
+}
+
+/**
+ * Keep a single provider of commands and hooks for each project plugin name.
+ * Select MCP servers individually, retaining the declaring plugin for config
+ * substitution, credentials and pool identity.
+ */
+function selectPluginMcpSources(plugins: LoadedPlugin[], projectOnly: boolean) {
+  const groups = groupByPluginName(plugins, (plugin) => plugin.name);
+  const selected: LoadedPlugin[] = [];
+  const additionalMcpPlugins: LoadedPlugin[] = [];
+  for (const group of groups) {
+    if (group.length === 1 || !group.some((p) => p.projectDirectory)) {
+      selected.push(...group);
+      continue;
+    }
+    // Both installed and local-marketplace candidates are now available.
+    // Within a scope, preserve the loader's order.
+    const enabled = group.filter((p) => p.enabled !== false);
+    const ordered = [
+      ...enabled.filter((p) => p.projectDirectory),
+      ...enabled.filter((p) => !p.projectDirectory),
+    ];
+    const primary = ordered[0] ?? group[0]!;
+    selected.push(primary);
+    const claimed = new Set(Object.keys(primary.mcpServers ?? {}));
+    for (const plugin of ordered.slice(1)) {
+      const unique = Object.entries(plugin.mcpServers ?? {}).filter(
+        ([name]) => !claimed.has(name),
+      );
+      if (!unique.length) continue;
+      for (const [name] of unique) claimed.add(name);
+      additionalMcpPlugins.push({ ...plugin, mcpServers: Object.fromEntries(unique) });
+    }
+  }
+  if (projectOnly) return { plugins: [...selected, ...additionalMcpPlugins] };
+  return {
+    plugins: selected,
+    ...(additionalMcpPlugins.length > 0 && { additionalMcpPlugins }),
+  };
+}
 
 const SCOPE_PRECEDENCE: Record<PluginManagementScope, number> = {
   user: 0,
@@ -561,96 +630,121 @@ export class PluginManager {
   async loadUserPlugins(
     options: Pick<PluginSessionLoadOptions, 'skipAdditionalPlugins'> = {},
   ): Promise<PluginSessionLoadResult> {
-    return this.loadPlugins(options, true);
+    return this.loadPlugins(options, 'user');
+  }
+
+  /** Resolve dependencies with the session rules, without refreshing inventory or signing in. */
+  async loadProjectPlugins(): Promise<PluginSessionLoadResult> {
+    return this.loadPlugins({ skipAdditionalPlugins: true }, 'project');
   }
 
   private async loadPlugins(
     options: PluginSessionLoadOptions,
-    userScopeOnly = false,
+    scope: 'user' | 'project' | 'session' = 'session',
   ): Promise<PluginSessionLoadResult> {
-    let plugins: LoadedPlugin[] = [];
-    const errors: PluginError[] = [];
+    const diagnosticScope = beginPluginLoadDiagnosticScope();
+    try {
+      let plugins: LoadedPlugin[] = [];
+      const errors: PluginError[] = [];
 
-    if (options.pluginDirs?.length) {
-      const loadPluginDirs = async () => {
-        const result = await loadAllPlugins(
-          options.pluginDirs!.map((dir) => resolve(this.host.cwd, dir)),
-          'flag',
-          'local',
-        );
-        plugins = result.enabled;
-        errors.push(...result.errors);
-        for (const error of result.errors) {
-          runLogger.warn(`[Plugin] Load error: ${JSON.stringify(error)}`);
-        }
-      };
+      if (options.pluginDirs?.length) {
+        diagnosticScope.update({
+          stage: 'plugin_dirs',
+          completedPlugins: 0,
+          totalCandidates: options.pluginDirs.length,
+        });
+        const loadPluginDirs = async () => {
+          const result = await loadAllPlugins(
+            options.pluginDirs!.map((dir) => resolve(this.host.cwd, dir)),
+            'flag',
+            'local',
+          );
+          plugins = result.enabled;
+          errors.push(...result.errors);
+          for (const error of result.errors) {
+            runLogger.warn(`[Plugin] Load error: ${JSON.stringify(error)}`);
+          }
+        };
 
-      if (options.collectPluginDirFailure) {
-        try {
+        if (options.collectPluginDirFailure) {
+          try {
+            await loadPluginDirs();
+          } catch (error) {
+            errors.push({
+              type: 'generic-error',
+              source: 'flag',
+              error: `Failed to reload flag plugins: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            });
+          }
+        } else {
           await loadPluginDirs();
-        } catch (error) {
-          errors.push({
-            type: 'generic-error',
-            source: 'flag',
-            error: `Failed to reload flag plugins: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          });
         }
-      } else {
-        await loadPluginDirs();
       }
-    }
 
-    const installed = await this.loadInstalledPluginsForSession(
-      plugins,
-      options.skipAdditionalPlugins === true,
-      userScopeOnly,
-    );
-    plugins = installed.plugins;
-    errors.push(...installed.errors);
-    if (installed.errors.length > 0) {
-      runLogger.warn(
-        `[Plugin] ${installed.errors.length} plugin(s) failed to load from installed state`,
+      const installed = await this.loadInstalledPluginsForSession(
+        plugins,
+        options.skipAdditionalPlugins === true,
+        scope,
+        diagnosticScope,
       );
-    }
-
-    const localMarketplace =
-      await this.loadEnabledLocalMarketplacePlugins(plugins);
-    plugins.push(...localMarketplace.plugins);
-    errors.push(...localMarketplace.errors);
-
-    const dependencyResult = verifyAndDemoteDependencies(plugins);
-    for (const plugin of plugins) {
-      if (dependencyResult.demoted.has(getLoadedPluginId(plugin))) {
-        plugin.enabled = false;
-      }
-    }
-    for (const error of dependencyResult.errors) {
-      if (error.type === 'dependency-unsatisfied') {
+      plugins = installed.plugins;
+      errors.push(...installed.errors);
+      if (installed.errors.length > 0) {
         runLogger.warn(
-          `[Plugin] "${error.plugin}" disabled for this session: dependency "${error.dependency}" is ${error.reason}`,
+          `[Plugin] ${installed.errors.length} plugin(s) failed to load from installed state`,
         );
       }
-    }
-    errors.push(...dependencyResult.errors);
 
-    // 已安装、企业和本地市场路径也要保留已检测到的 Hook 解析警告。
-    // 显式插件路径已经汇总过同一对象，避免重复上报。
-    for (const plugin of plugins) {
-      if (!plugin.enabled) continue;
-      for (const warning of plugin.warnings ?? []) {
-        if (
-          (warning.type === 'hook-load-failed' ||
-            (warning.type === 'component-load-failed' && warning.component === 'hooks')) &&
-          !errors.includes(warning)
-        ) {
-          errors.push(warning);
+      const localMarketplace = await this.loadEnabledLocalMarketplacePlugins(
+        plugins,
+        diagnosticScope,
+        scope === 'project',
+        scope === 'session' ? installed.userPlugins : undefined,
+      );
+      plugins.push(...localMarketplace.plugins);
+      errors.push(...localMarketplace.errors);
+
+      const dependencyResult = verifyAndDemoteDependencies(plugins);
+      for (const plugin of plugins) {
+        if (dependencyResult.demoted.has(getLoadedPluginId(plugin))) {
+          plugin.enabled = false;
         }
       }
-    }
+      for (const error of dependencyResult.errors) {
+        if (error.type === 'dependency-unsatisfied') {
+          runLogger.warn(
+            `[Plugin] "${error.plugin}" disabled for this session: dependency "${error.dependency}" is ${error.reason}`,
+          );
+        }
+      }
+      errors.push(...dependencyResult.errors);
 
-    return { plugins, errors };
+      // 已安装、企业和本地市场路径也要保留已检测到的 Hook 解析警告。
+      // 显式插件路径已经汇总过同一对象，避免重复上报。
+      for (const plugin of plugins) {
+        if (!plugin.enabled) continue;
+        for (const warning of plugin.warnings ?? []) {
+          if (
+            (warning.type === 'hook-load-failed' ||
+              (warning.type === 'component-load-failed' &&
+                warning.component === 'hooks')) &&
+            !errors.includes(warning)
+          ) {
+            errors.push(warning);
+          }
+        }
+      }
+
+      if (scope === 'user') return { plugins, errors };
+      const sources = scope === 'project'
+        ? plugins.filter((plugin) => plugin.projectDirectory !== undefined)
+        : plugins;
+      return { ...selectPluginMcpSources(sources, scope === 'project'), errors };
+    } finally {
+      diagnosticScope.dispose();
+    }
   }
 
   async reconcileInstalledState(options?: {
@@ -1283,9 +1377,11 @@ export class PluginManager {
 
   private async loadInstalledPluginsForSession(
     basePlugins: LoadedPlugin[],
-    skipAdditionalPlugins = false,
-    userScopeOnly = false,
-  ): Promise<PluginSessionLoadResult> {
+    skipAdditionalPlugins: boolean,
+    scope: 'user' | 'project' | 'session',
+    diagnosticScope?: PluginLoadDiagnosticScope,
+  ): Promise<PluginSessionLoadResult & { userPlugins: Set<LoadedPlugin> }> {
+    const userPlugins = new Set<LoadedPlugin>();
     const plugins = [...basePlugins];
     const errors: PluginError[] = [];
     const merged = this.host.settings.getMergedSettings();
@@ -1306,8 +1402,21 @@ export class PluginManager {
     }
 
     try {
-      const state = loadInstalledPluginsFromDisk();
-      const entries = Object.entries(state.plugins);
+      const state = loadInstalledPluginsFromDisk({ readOnly: scope === 'project' });
+      const ids = Object.keys(state.plugins);
+      const orderedIds = scope !== 'user' ? sessionPluginOrder(ids, (id) => {
+        const project = state.plugins[id]!.find(
+          (entry) => (entry.scope === 'project' || entry.scope === 'local') &&
+            this.entryAppliesToCurrentProject(entry),
+        );
+        if (!project) return SCOPE_PRIORITY.user;
+        return enabledIds.has(id) ? SCOPE_PRIORITY[project.scope] : SCOPE_PRIORITY.user + 1;
+      }) : ids;
+      diagnosticScope?.update({
+        stage: 'additional',
+        completedPlugins: 0,
+        totalCandidates: ids.length,
+      });
       const additional = skipAdditionalPlugins
         ? { plugins: [], errors: [], claimedNames: new Set<string>() }
         : await this.loadAdditionalPlugins(state, {
@@ -1317,8 +1426,15 @@ export class PluginManager {
           });
       plugins.push(...additional.plugins);
       errors.push(...additional.errors);
+      let completedInstalled = 0;
+      diagnosticScope?.update({
+        stage: 'installed',
+        completedPlugins: 0,
+        totalCandidates: ids.length,
+      });
 
-      for (const [pluginId, installations] of entries) {
+      for (const pluginId of orderedIds) {
+        const installations = state.plugins[pluginId]!;
         if (this.isPluginExcluded(pluginId)) continue;
         const { marketplace, name } = parsePluginIdentifier(pluginId);
         if (
@@ -1349,13 +1465,26 @@ export class PluginManager {
             );
             return false;
           }
-          return userScopeOnly
+          return scope === 'user'
             ? candidate.scope === 'user'
             : this.entryAppliesToCurrentProject(candidate);
         });
-        if (!entry || plugins.some((plugin) => plugin.name === name)) continue;
+        if (!entry) continue;
+        // Read enabled siblings of a project plugin for their distinct MCP servers.
+        if (
+          scope !== 'project' &&
+          plugins.some((plugin) =>
+            plugin.name === name && (!plugin.projectDirectory || !enabledIds.has(pluginId)),
+          )
+        ) continue;
 
         try {
+          diagnosticScope?.update({
+            stage: 'installed',
+            completedPlugins: completedInstalled,
+            totalCandidates: ids.length,
+            currentPath: entry.installPath,
+          });
           const source = marketplace ?? 'unknown';
           const loaded = await loadPluginFromDirectory(
             entry.installPath,
@@ -1364,13 +1493,19 @@ export class PluginManager {
             { nameOverride: name },
           );
           if (loaded.ok) {
-            this.refreshPluginDisplayName(
-              pluginId,
-              entry.installPath,
-              loaded.plugin.displayName,
-            );
+            if (scope !== 'project') {
+              this.refreshPluginDisplayName(
+                pluginId,
+                entry.installPath,
+                loaded.plugin.displayName,
+              );
+            }
+            if (entry.scope === 'project' || entry.scope === 'local') {
+              loaded.plugin.projectDirectory = this.host.cwd;
+            }
             loaded.plugin.enabled = enabledIds.has(pluginId);
             plugins.push(loaded.plugin);
+            if (entry.scope === 'user') userPlugins.add(loaded.plugin);
           } else {
             errors.push(loaded.error);
             runLogger.warn(
@@ -1391,6 +1526,8 @@ export class PluginManager {
               error instanceof Error ? error.message : String(error)
             }`,
           );
+        } finally {
+          completedInstalled++;
         }
       }
     } catch (error) {
@@ -1401,7 +1538,7 @@ export class PluginManager {
       );
     }
 
-    return { plugins, errors };
+    return { plugins, errors, userPlugins };
   }
 
   /**
@@ -1410,6 +1547,9 @@ export class PluginManager {
    */
   private async loadEnabledLocalMarketplacePlugins(
     loadedPlugins: readonly LoadedPlugin[],
+    diagnosticScope?: PluginLoadDiagnosticScope,
+    projectOnly = false,
+    sessionUsers?: ReadonlySet<LoadedPlugin>,
   ): Promise<PluginSessionLoadResult> {
     const plugins: LoadedPlugin[] = [];
     const errors: PluginError[] = [];
@@ -1417,16 +1557,34 @@ export class PluginManager {
     const blockedMarketplaces = new Set(
       getEffectiveBlockedMarketplaces(merged.blockedMarketplaces),
     );
+    const enabledIds = this.getEnabledPluginIds(merged);
+    const ids = projectOnly || sessionUsers
+      ? sessionPluginOrder(enabledIds, (id) =>
+          SCOPE_PRIORITY[this.findPluginInSettings(id)?.scope ?? 'user'],
+        )
+      : enabledIds;
+    let completedLocal = 0;
+    diagnosticScope?.update({
+      stage: 'local_marketplace',
+      completedPlugins: 0,
+      totalCandidates: enabledIds.length,
+    });
 
-    for (const configuredId of this.getEnabledPluginIds(merged)) {
+    for (const configuredId of ids) {
       const { name, marketplace } = parsePluginIdentifier(configuredId);
       if (!marketplace || blockedMarketplaces.has(marketplace.toLowerCase())) {
         continue;
       }
+      if (isPluginInstalledForCwd(configuredId, this.host.cwd, { readOnly: projectOnly })) {
+        continue;
+      }
+      const scope = this.findPluginInSettings(configuredId)?.scope;
+      const project = scope === 'project' || scope === 'local';
       if (
-        isPluginInstalledForCwd(configuredId, this.host.cwd) ||
-        loadedPlugins.some((plugin) => plugin.name === name) ||
-        plugins.some((plugin) => plugin.name === name)
+        !projectOnly &&
+        [...loadedPlugins, ...plugins].some((plugin) =>
+          plugin.name === name && !plugin.projectDirectory && !(project && sessionUsers?.has(plugin)),
+        )
       ) {
         continue;
       }
@@ -1434,14 +1592,25 @@ export class PluginManager {
       const lookup = await getPluginByIdCacheOnly(configuredId);
       if (!lookup || typeof lookup.entry.source !== 'string') continue;
 
+      diagnosticScope?.update({
+        stage: 'local_marketplace',
+        completedPlugins: completedLocal,
+        totalCandidates: enabledIds.length,
+        currentPath: lookup.entry.source,
+      });
       const loaded = await loadPluginFromDirectory(
         lookup.entry.source,
         lookup.marketplaceName,
         lookup.marketplaceName,
         { nameOverride: lookup.entry.name },
       );
+      completedLocal++;
       if (loaded.ok) {
         loaded.plugin.enabled = true;
+        // Local marketplace entries have no installation record.
+        if (project) {
+          loaded.plugin.projectDirectory = this.host.cwd;
+        }
         plugins.push(loaded.plugin);
       } else {
         errors.push(loaded.error);

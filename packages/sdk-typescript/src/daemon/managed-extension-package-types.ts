@@ -11,7 +11,14 @@ export interface ManagedPackageManifest {
   version: string;
   target: { platform: 'linux' | 'darwin'; arch: 'arm64' | 'x64' | 'any' };
   components: Array<
-    'skills' | 'commands' | 'agents' | 'context' | 'mcp' | 'hooks' | 'settings'
+    | 'skills'
+    | 'commands'
+    | 'agents'
+    | 'context'
+    | 'mcp'
+    | 'hooks'
+    | 'settings'
+    | 'workflows'
   >;
   sourceType?: string;
   sourceRevision?: string;

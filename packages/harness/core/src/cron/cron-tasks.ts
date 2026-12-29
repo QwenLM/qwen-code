@@ -116,7 +116,19 @@ export type CronTask = {
    * Never written to disk (agent crons are always session-only).
    */
   agentId?: string;
+  /**
+   * How the task was created, for telemetry only. Persisted because the fire
+   * and the creation usually happen in different processes, and the fire has no
+   * other way to recover it.
+   */
+  createdBy?: CronCreateOrigin;
 };
+
+/**
+ * `loop_command` means a `/loop` invocation asked for this task; `agent_tool`
+ * means the model scheduled it on its own initiative.
+ */
+export type CronCreateOrigin = 'loop_command' | 'agent_tool';
 
 type CronFile = { tasks: CronTask[] };
 
@@ -280,6 +292,11 @@ export async function readCronTasks(dir?: string): Promise<CronTask[]> {
         : {}),
       ...(typeof t.createdByProcStart === 'number'
         ? { createdByProcStart: t.createdByProcStart }
+        : {}),
+      // Telemetry origin. A field absent from this rebuild is silently dropped
+      // on read, which would make every fire report an unknown create source.
+      ...(t.createdBy === 'loop_command' || t.createdBy === 'agent_tool'
+        ? { createdBy: t.createdBy }
         : {}),
     });
   }
@@ -458,6 +475,8 @@ export function buildCronTask(
     expiresAt?: number;
     /** Creating session identity — persisted on durable tasks for ownership. */
     owner?: { sessionId: string; pid: number; procStart: number };
+    /** Telemetry-only creation origin, persisted so fires can report it. */
+    createdBy?: CronCreateOrigin;
     /** Stop after this many fires. */
     maxTurns?: number;
     /** Stop once this many credits have been spent. */
@@ -475,6 +494,7 @@ export function buildCronTask(
     ...(recurring ? { recurring: true } : {}),
     ...(opts?.permanent ? { permanent: true } : {}),
     ...(opts?.expiresAt !== undefined && !opts?.permanent ? { expiresAt: opts.expiresAt } : {}),
+    ...(opts?.createdBy ? { createdBy: opts.createdBy } : {}),
     ...(opts?.maxTurns !== undefined && opts.maxTurns > 0
       ? { maxTurns: opts.maxTurns }
       : {}),

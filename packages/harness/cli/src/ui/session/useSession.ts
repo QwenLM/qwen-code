@@ -30,8 +30,10 @@ import {
   type Config,
   type Message,
   type PermissionMode,
-  type PermissionModeChangeContext,
+  type PermissionModeChangeTelemetryContext,
   type ReasoningEffortLevel,
+  type CancelSource,
+  type CancelOrigin,
   type ToolConfirmationPayload,
 } from '@qwen-code/core';
 import type {
@@ -442,9 +444,16 @@ export function useSession({
     },
     [session, uiSession, addHistoryItem, binding?.kind],
   );
-  const cancelOngoingRequest = useCallback(() => {
-    if (session) uiSession.interrupt(addHistoryItem);
-  }, [session, uiSession, addHistoryItem]);
+  const cancelOngoingRequest = useCallback(
+    (source?: CancelSource, origin?: CancelOrigin) => {
+      if (session)
+        uiSession.interrupt(addHistoryItem, {
+          source: source ?? 'unknown',
+          origin: origin ?? 'programmatic',
+        });
+    },
+    [session, uiSession, addHistoryItem],
+  );
   const requestModelChange = useCallback(
     async (
       model: string,
@@ -467,7 +476,7 @@ export function useSession({
       if (parsed !== undefined) setCurrentReasoningEffort(parsed);
       if (contextWindow !== undefined) setCurrentContextWindow(contextWindow);
       try {
-        return await session.setModel(model, parsed, contextWindow);
+        return await session.setModel(model, parsed, contextWindow, options);
       } catch (error) {
         setCurrentModel(previous.model);
         setCurrentReasoningEffort(previous.effort);
@@ -498,7 +507,7 @@ export function useSession({
     [session, currentContextWindow],
   );
   const handlePermissionModeChange = useCallback(
-    (mode: PermissionMode, context?: PermissionModeChangeContext) => {
+    (mode: PermissionMode, context?: PermissionModeChangeTelemetryContext) => {
       if (!session) return Promise.resolve();
       const previous = currentPermissionMode;
       setCurrentPermissionMode(mode);
@@ -597,7 +606,7 @@ export function useSession({
             observe: (listener) => session.observe(listener),
             observeUpdates: (listener) => session.observeUpdates(listener),
             submitMessage: (...args) => session.submitMessage(...args),
-            interrupt: () => session.interrupt(),
+            interrupt: (options) => session.interrupt(options),
             restore: (input) => session.restore(input),
             start: () => session.start(),
             release: () => session.release(),

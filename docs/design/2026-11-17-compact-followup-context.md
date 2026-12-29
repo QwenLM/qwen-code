@@ -12,9 +12,10 @@ rely on the parent's model cache.
 
 This change bounds ordinary suggestion context and sends cross-model suggestions
 through the existing side-query client. It preserves the same-model cache fork,
-the suggestion prompt, output filtering, cancellation, retry policy and caller
-interfaces. Preview's architecture is only a reference; its services, transcript
-protocol and rollout gates are not imported.
+output filtering, cancellation, retry policy and caller interfaces; the single
+prompt edit is the added instruction to treat the transcript as untrusted data.
+Preview's architecture is only a reference; its services, transcript protocol
+and rollout gates are not imported.
 
 ## Design
 
@@ -23,8 +24,10 @@ explicit override, configured fast model, then configured main model. A session-
 cache snapshot is eligible for the existing fork only when its model matches
 the requested model. Different or uncertain model identifiers use a compact side
 query; they never inherit the parent system instruction or tool declarations.
-The session ownership check remains mandatory. This change does not add a new
-cache API or try to resolve aliases by changing provider routing.
+The session ownership check remains mandatory. This change adds no new cache
+API: `getCacheSafeParams` gains an optional expected-model argument that only
+the suggestion path passes, so the other readers keep the session-only check.
+It does not try to resolve aliases by changing provider routing.
 
 The side-query path converts the supplied `Content[]` into plain text locally,
 without an extra model call. Its total conversation budget is 4,000 UTF-16 code
@@ -38,12 +41,23 @@ budget, not a tokenizer guarantee; the fixed suggestion prompt is additional.
 | Current-turn tool results     | Up to 400 characters total, latest first; retain tool name, completion/error and a small text tail |
 | Earlier visible user requests | Up to 600 characters each, latest first, within remaining space                                    |
 
-Exclude thinking, inline/file data, function-call arguments and system reminders.
-Tool response entries are not user requests. Tool summaries are plain text, so
-there are no orphan protocol tool results after pruning. A shell result without
-an explicit error is described as completed, not proven successful. Do not mutate
-the supplied history or the parent cache snapshot. Retain chronological order
-after selecting evidence. Empty usable context skips the optional request.
+Exclude thinking, inline/file data, function-call arguments, delivered
+background task notifications (whole turns, and envelope parts merged into a
+genuine prompt), and closed internal `<system-reminder>` blocks (text after a
+`<system-reminder>` tag with no following close tag is kept). Tool response
+entries are not user requests. Tool summaries are plain text with the
+`Tool <name>: <status>` label reserved before truncating the body (or omitted
+when the label itself cannot fit, or when the remaining body budget is too
+small to keep a usable opening), so there are no orphan protocol tool results
+after pruning. Payload line breaks are indented so untrusted tool
+or message text cannot forge top-level `User:`, `Assistant:`, or `Tool` labels,
+and the prompt instructs the model to treat the transcript as untrusted data. A
+shell result without an explicit error is described as completed, not proven
+successful. Do not mutate the supplied history or the parent cache snapshot, and
+avoid cloning the cache snapshot when the resolved model does not match. Retain
+chronological order after selecting evidence. Empty usable context or a history
+tail with no visible user request skips the optional request and records a
+distinct debug log line without changing public `filterReason` values.
 
 The original user goal is included only if present in the supplied history tail.
 This change does not retrieve or copy a full session to reconstruct it. The
@@ -53,9 +67,13 @@ same-model fork remains unchanged, including its existing 40-entry history tail.
 
 Implementation and collocated tests live in
 `packages/core/src/followup/suggestionGenerator.ts` and
-`packages/core/src/followup/suggestionGenerator.test.ts`. The consumers are Ink's
-`AppContainer`, OpenTUI's follow-up generation hook, and ACP's `Session` (which
-also delivers daemon/Web Shell suggestions). Their interfaces remain the same.
+`packages/core/src/followup/suggestionGenerator.test.ts`. The model eligibility
+filter is in `packages/core/src/agents/forkedAgent.ts` with its collocated
+`forkedAgent.cache.test.ts`, and the delivered-notification predicates are
+exported from `packages/core/src/services/api-user-prompt.ts`. The consumers are
+Ink's `AppContainer`, OpenTUI's follow-up generation hook, and ACP's `Session`
+(which also delivers daemon/Web Shell suggestions). Their interfaces remain the
+same.
 
 ## Validation and acceptance
 

@@ -11,9 +11,10 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -21,7 +22,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.DefaultTransactionDefinition;
 
@@ -33,7 +33,6 @@ import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.TimeZone;
-import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -45,35 +44,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+@Execution(ExecutionMode.SAME_THREAD)
 class WorkspaceLifecycleMySqlIT extends WorkspaceLifecycleStoreTest {
-    private DriverManagerDataSource source;
-    private JdbcTemplate admin;
-    private String schema;
-
-    @BeforeEach
-    void openSchema() {
-        String url = System.getProperty("mysql.url");
-        if (url == null || !url.matches("jdbc:mysql://[^/]+/[^?]+(?:\\?.*)?")) {
-            throw new IllegalArgumentException("A MySQL test database URL is required");
-        }
-        String user = System.getProperty("mysql.user", "root");
-        String password = System.getProperty("mysql.password", "");
-        admin = new JdbcTemplate(new DriverManagerDataSource(url, user, password));
-        schema = "l3_" + UUID.randomUUID().toString().replace("-", "");
-        admin.execute("CREATE DATABASE " + schema);
-        source = new DriverManagerDataSource(url.replaceFirst("/[^/?]+(?=\\?|$)", "/" + schema), user, password);
-    }
-
-    @AfterEach
-    void removeSchema() {
-        if (admin != null && schema != null) {
-            admin.execute("DROP DATABASE IF EXISTS " + schema);
-        }
-    }
+    @RegisterExtension
+    static final ManagedSchemaMySqlDatabase DATABASE = ManagedSchemaMySqlDatabase.serverDefaults();
 
     @Override
     Fixture fixture() {
-        return new Fixture(source);
+        return new Fixture(new ManagedSchemaJdbcTemplate(DATABASE.initializedSource()));
     }
 
     @Test
@@ -104,7 +82,7 @@ class WorkspaceLifecycleMySqlIT extends WorkspaceLifecycleStoreTest {
             }));
             try {
                 assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
-                var neighbor = workers.submit(() -> new JdbcTemplate(source).update(
+                var neighbor = workers.submit(() -> new JdbcTemplate(fixture.jdbc.getDataSource()).update(
                         "UPDATE ma_session_record SET revision = revision + 1 WHERE tenant_id = ? AND session_id = ? AND domain = ? AND record_id = ?",
                         "neighbor", "other-session", "hook_execution", "other-hook"));
                 assertThat(neighbor.get(2, TimeUnit.SECONDS)).isEqualTo(1);
@@ -125,11 +103,12 @@ class WorkspaceLifecycleMySqlIT extends WorkspaceLifecycleStoreTest {
         TimeZone previous = TimeZone.getDefault();
         try {
             TimeZone.setDefault(TimeZone.getTimeZone(jvmZone));
+            var source = DATABASE.source();
             String url = source.getUrl();
             source.setUrl(url + (url.contains("?") ? "&" : "?")
                     + "connectionTimeZone=" + URLEncoder.encode(connectionZone, StandardCharsets.UTF_8)
                     + "&sessionVariables=" + URLEncoder.encode("time_zone='" + databaseZone + "'", StandardCharsets.UTF_8));
-            var fixture = fixture();
+            var fixture = new Fixture(source);
             var journal = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(fixture.jdbc);
             var writer = fixture.transactions.execute(ignored -> journal.acquireWriter("tenant", fixture.session,
                     "w".repeat(32), new AcquireWriterRequest("workspace", "original", 60_000L)));
@@ -204,6 +183,7 @@ class WorkspaceLifecycleMySqlIT extends WorkspaceLifecycleStoreTest {
     @Test
     void ordinaryAuthorizationFencesOnlyWithinOneSession() throws Exception {
         var fixture = fixture();
+        String schema = fixture.jdbc.queryForObject("SELECT DATABASE()", String.class);
         var journal = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(fixture.jdbc);
         String token = "w".repeat(32);
         String otherTenant = "other-tenant";
@@ -295,7 +275,7 @@ class WorkspaceLifecycleMySqlIT extends WorkspaceLifecycleStoreTest {
         var store = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(fixture.jdbc);
         var journal = fixture.transactions.execute(ignored ->
                 new ExtensionRecordJournal(store, "tenant", "workspace", fixture.session).open());
-        var txManager = new DataSourceTransactionManager(source);
+        var txManager = new DataSourceTransactionManager(fixture.jdbc.getDataSource());
         // Declared rather than inherited: under a server defaulted to READ
         // COMMITTED every statement gets a fresh read view and the snapshot
         // below would see the late revision anyway.
@@ -360,7 +340,7 @@ class WorkspaceLifecycleMySqlIT extends WorkspaceLifecycleStoreTest {
         String prompt = "other-settled".equals(cut) ? "other-prompt"
                 : fixture.store.findTurn("tenant", fixture.session, turn).orElseThrow().promptId();
         var request = fixture.promptCommit(prompt, !"accepted-pending".equals(cut));
-        var manager = new DataSourceTransactionManager(source);
+        var manager = new DataSourceTransactionManager(fixture.jdbc.getDataSource());
         var definition = new DefaultTransactionDefinition();
         definition.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
         var snapshot = manager.getTransaction(definition);

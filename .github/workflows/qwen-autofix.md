@@ -3493,14 +3493,20 @@ In `review-address` · `Triage and address`.
 ```text
 Prepare severed hooks for its PAT-bearing git ops; THIS step
 holds no PAT, so the branch's own hooks may check the agent's
-commits again. HONEST LIMIT: the model key (OPENAI_API_KEY) IS
-forwarded into the docker sandbox by the CLI, and the agent's
-job is to build/test the branch — so on a taken-over
-human-authored PR, branch-controlled scripts can read that key.
-This is an accepted, explicit consequence of takeover
-(triage+-gated, in-repo branches only, whose authors are
-write-capable collaborators); keep AUTOFIX_OPENAI_API_KEY a
-low-privilege, quota-bounded, rotatable key.
+commits again. Model calls are routed through the staged
+docker-bridge OpenAI proxy (run-with-openai-proxy.sh +
+review-openai-proxy.cjs), so the docker sandbox receives only
+an ephemeral per-run proxy token and a host.docker.internal
+endpoint — never AUTOFIX_OPENAI_API_KEY itself. HONEST LIMIT:
+branch-controlled scripts running inside the sandbox can still
+issue inference calls through that ephemeral proxy token until
+the step exits and the proxy shuts down (and on taken-over
+human-authored PRs, the host-side verification gate runs branch
+build/test commands before Repair deterministic rejection,
+which is why Repair launches inside an env -i clean child with
+stage-captured PATH/HOME/proxy settings). Keep
+AUTOFIX_OPENAI_API_KEY a low-privilege, quota-bounded,
+rotatable key.
 ```
 
 <a id="af-127"></a>

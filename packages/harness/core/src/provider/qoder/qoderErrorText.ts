@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isPaidModelConfirmationCode } from '../../protocol/provider/qoder-api-error.js';
+
 const QODER_ERROR_TEXTS: Readonly<Record<number, string>> = {
   105: 'Your authentication has expired. Please sign in again.',
   110: 'You have reached the daily usage limit. Please try again later.',
@@ -28,5 +30,8 @@ const QODER_ERROR_TEXTS: Readonly<Record<number, string>> = {
 export function getQoderErrorText(
   code: number | string | undefined,
 ): string | undefined {
+  if (isPaidModelConfirmationCode(String(code))) {
+    return 'The current model requires confirmation to continue with Credits.';
+  }
   return QODER_ERROR_TEXTS[Number(code)];
 }

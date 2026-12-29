@@ -35,14 +35,7 @@ import {
   buildCrossSessionEnvelope,
   parseCrossSessionEnvelope,
 } from './cross-session-envelope.js';
-import {
-  applyInboundPolicy,
-  decideInboundPolicy,
-  currentModeClass,
-  setPeerReceiptSink,
-  HOLD_SETTLEMENT_BUDGET_MS,
-  type PeerMessageStatus,
-} from './inbound-policy.js';
+import { applyInboundPolicy, decideInboundPolicy, currentModeClass, setPeerReceiptSink, HOLD_SETTLEMENT_BUDGET_MS, type PeerMessageStatus } from './inbound-policy.js';
 import {
   UDS_ADDRESS_PREFIX,
   hopChainContains,
@@ -189,11 +182,6 @@ function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-/**
- * Drops a frame the gate will never see, inside the drop reporter's suppression
- * window: a looping or hostile peer produces these as fast as it can write, so
- * the report is rate-limited rather than logged per frame.
- */
 function dropInbound(from: string, reason: PeerDropReason): void {
   peerDropReporter.report({ from, reason });
 }

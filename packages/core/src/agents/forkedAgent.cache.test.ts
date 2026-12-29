@@ -99,6 +99,25 @@ describe('CacheSafeParams', () => {
       expect(getCacheSafeParams('session-b')?.sessionId).toBe('session-b');
     });
 
+    it('returns null without cloning when expectedModel does not match', () => {
+      saveCacheSafeParams(
+        { systemInstruction: 'large prompt' },
+        [content('user', { text: 'hello' })],
+        'main-model',
+        'session-a',
+      );
+      const cloneSpy = vi.spyOn(globalThis, 'structuredClone');
+
+      expect(getCacheSafeParams('session-a', 'fast-model')).toBeNull();
+      expect(cloneSpy).not.toHaveBeenCalled();
+
+      expect(getCacheSafeParams('session-a', 'main-model')?.model).toBe(
+        'main-model',
+      );
+      expect(cloneSpy).toHaveBeenCalledOnce();
+      cloneSpy.mockRestore();
+    });
+
     it('returns the current session id without reading full params', () => {
       saveCacheSafeParams({}, [], 'model', 'session-a');
 
@@ -224,7 +243,9 @@ describe('createForkedChat', () => {
   });
 
   it('marks the fork so its history rewrites skip parent skill tracking', () => {
-    const forked = {} as unknown as LlmChat;
+    const forked = {
+      scopeInheritedSystemInstructionToModel: vi.fn(),
+    } as unknown as LlmChat;
     vi.mocked(LlmChat).mockImplementation(() => forked);
 
     saveCacheSafeParams({ systemInstruction: 'si' }, [], 'test-model');
@@ -234,6 +255,77 @@ describe('createForkedChat', () => {
     );
 
     expect(chat.isForkedChat).toBe(true);
+    expect(chat.scopeInheritedSystemInstructionToModel).toHaveBeenCalledOnce();
+  });
+
+  describe('past 40 history entries', () => {
+    const dashScope = {
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    };
+    const parentHistory = (firstText = 'q0') =>
+      Array.from({ length: 50 }, (_, index) =>
+        index % 2 === 0
+          ? userText(index === 0 ? firstText : `q${index}`)
+          : modelText(`a${index}`),
+      );
+    const forkedHistoryLength = (
+      generatorConfig: object,
+      history: Content[],
+      modelSelector = 'test-model',
+    ) => {
+      vi.mocked(LlmChat).mockImplementation(
+        () =>
+          ({
+            scopeInheritedSystemInstructionToModel: vi.fn(),
+          }) as unknown as LlmChat,
+      );
+      saveCacheSafeParams({}, history, 'test-model');
+      createForkedChat(
+        {
+          getContentGeneratorConfig: () => generatorConfig,
+        } as unknown as Config,
+        getCacheSafeParams()!,
+        { modelSelector },
+      );
+      return (vi.mocked(LlmChat).mock.calls[0][2] as Content[]).length;
+    };
+
+    it('keeps the whole history on DashScope for a fork on the parent model', () => {
+      expect(forkedHistoryLength(dashScope, parentHistory())).toBe(50);
+    });
+
+    it.each([
+      ['on another model', dashScope, 'fast-model'],
+      [
+        'with cache markers off',
+        { ...dashScope, enableCacheControl: false },
+        'test-model',
+      ],
+      [
+        'on the Anthropic route',
+        {
+          authType: AuthType.USE_ANTHROPIC,
+          baseUrl: 'https://dashscope.aliyuncs.com/apps/anthropic',
+        },
+        'test-model',
+      ],
+      [
+        'on another OpenAI-compatible provider',
+        { authType: AuthType.USE_OPENAI, baseUrl: 'https://api.openai.com/v1' },
+        'test-model',
+      ],
+    ])('keeps the last 40 entries %s', (_, generatorConfig, modelSelector) => {
+      expect(
+        forkedHistoryLength(generatorConfig, parentHistory(), modelSelector),
+      ).toBe(40);
+    });
+
+    it('keeps the last 40 entries once the history outweighs 12.5 tails', () => {
+      expect(
+        forkedHistoryLength(dashScope, parentHistory('x'.repeat(20_000))),
+      ).toBe(40);
+    });
   });
 });
 
@@ -262,7 +354,12 @@ function mockForkStream(chunks: GenerateContentResponse[], extra = {}) {
     ),
   );
   vi.mocked(LlmChat).mockImplementation(
-    () => ({ sendMessageStream: send, ...extra }) as unknown as LlmChat,
+    () =>
+      ({
+        scopeInheritedSystemInstructionToModel: vi.fn(),
+        sendMessageStream: send,
+        ...extra,
+      }) as unknown as LlmChat,
   );
   return send;
 }
@@ -762,6 +859,7 @@ describe('runForkedAgent (cache path)', () => {
     vi.mocked(LlmChat).mockImplementation(
       () =>
         ({
+          scopeInheritedSystemInstructionToModel: vi.fn(),
           sendMessageStream: vi.fn(async () =>
             streamOf(
               {
@@ -808,6 +906,7 @@ describe('runForkedAgent (cache path)', () => {
     vi.mocked(LlmChat).mockImplementation(
       () =>
         ({
+          scopeInheritedSystemInstructionToModel: vi.fn(),
           sendMessageStream: vi.fn(async () =>
             streamOf(
               {

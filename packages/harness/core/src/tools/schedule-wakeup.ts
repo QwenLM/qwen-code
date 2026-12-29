@@ -35,7 +35,7 @@ import { getCustomContextFromContext } from '../utils/sessionIdContext.js';
 export interface ScheduleWakeupToolParams {
   /** Seconds from now to wake up. Clamped to [60, 3600] by the cron manager. */
   delaySeconds?: number;
-  /** One short sentence explaining the chosen delay. Shown to the user. Be specific. */
+  /** One short sentence explaining the chosen delay. Goes to telemetry and is shown to the user. Be specific. */
   reason?: string;
   maxTurns?: number;
   maxCredits?: number;
@@ -158,7 +158,7 @@ export class ScheduleWakeupTool extends BaseDeclarativeTool<
           reason: {
             type: 'string',
             description:
-              'One short sentence explaining the chosen delay. Shown to the user. Be specific. Required unless stop is true.',
+              'One short sentence explaining the chosen delay. Goes to telemetry and is shown to the user. Be specific. Required unless stop is true.',
           },
           maxTurns: {
             type: 'number',

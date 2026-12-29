@@ -43,12 +43,12 @@ export const QODER_REGION_ENDPOINTS: Readonly<
 > = {
   global: {
     websiteBaseUrl: 'https://qoder.com',
-    openApiBaseUrl: 'https://openapi.qoder.sh',
-    gatewayBaseUrl: 'https://api2.qoder.sh/qsvr',
+    openApiBaseUrl: 'https://api.qoder.sh',
+    gatewayBaseUrl: 'https://api.qoder.sh/qsvr',
   },
   cn: {
     websiteBaseUrl: 'https://qoder.cn',
-    openApiBaseUrl: 'https://openapi.qoder.com.cn',
+    openApiBaseUrl: 'https://gateway.qoder.com.cn',
     gatewayBaseUrl: 'https://gateway.qoder.com.cn/qsvr',
   },
 };
@@ -117,6 +117,21 @@ export function resolveQoderRegionEndpoints(
       defaults.gatewayBaseUrl,
     ),
   };
+}
+
+export function resolveQoderRegionHeaders(
+  region: QoderAccountRegion,
+  baseUrl: string,
+): Readonly<Record<string, string>> {
+  if (region !== 'global') return {};
+  try {
+    return new URL(baseUrl).origin ===
+      QODER_REGION_ENDPOINTS.global.openApiBaseUrl
+      ? { 'X-Qoder-Region': '2' }
+      : {};
+  } catch {
+    return {};
+  }
 }
 
 function normalizeBaseUrl(

@@ -4,6 +4,8 @@
 
 The storage-lock ordering below is superseded for ordinary journal commits and inline/publication results by the [2026-11-05 design](2026-11-05-managed-publication-storage-sharing.md). Those paths use nonlocking physical-state checks under the existing offline-maintenance contract; other admission and lifecycle locks remain as described.
 
+Since #19315 the commit locks its Session row with one `SELECT ... FOR UPDATE` instead of the insert-or-update, the locking read and the second lock in `requirePlacement`. That read also returns the placement, the storage identity and the retirement state. The insert-or-update runs only when the row is missing or no writer has registered it; a writer registers it on acquire. The lock order is unchanged: the Session row is still the first row an ordinary commit locks.
+
 ## Problem and current state
 
 `JournalCommit.commit` is the hottest write path in a Managed Session. Every
@@ -46,10 +48,11 @@ Taking the head first would invert that order.
    `ToolPublicationRetentionStore.lockSessionRoot`: insert-or-update by primary
    key `(tenant_id, session_id)`, then `FOR UPDATE`. The commit already makes
    this call later through `lockCsiContinuation`. A primary-key duplicate takes
-   a record lock and no gap lock. `requirePlacement` then locks the same row
-   again, which is free. The credential check and `validateCommit` make no
-   database calls, so the transaction's first consistent read comes after the
-   Session lock.
+   a record lock and no gap lock. Since #19315 the first statement is the
+   single `SELECT ... FOR UPDATE` described above, and `requirePlacement`
+   checks the placement it returned without another query. The credential
+   check and `validateCommit` make no database calls, so the transaction's
+   first consistent read comes after the Session lock.
 2. **Fence check without the guard, after the Session row.** The commit
    checks the storage fence with `requireSessionStorageOpen`: the locking
    reads of the alias and directory rows, without the guard. This is the Turn
@@ -99,7 +102,7 @@ Taking the head first would invert that order.
 | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Lifecycle begin                                                    | It locks the Session row before writing the `CLOSE`/`ARCHIVE`/`DELETE` operation (the v2 claim). A commit holds that row from its first statement. Begin runs either before the commit's snapshot (the commit's `requireNoLifecycleClaim` sees the claim) or after the commit ends (`requireIdleJournal` locks the head and rescans with a locking read when its snapshot is behind; #13800 R2-3).                                                               |
 | Lifecycle settle and verification (`WorkspaceLifecycleStore.lock`) | Guard, then the Session row `FOR UPDATE`. Same argument.                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Harness takeover and quiesce                                       | They lock the Session row (`HarnessPlacementStore.lock`), and the commit's `requirePlacement` locks it too.                                                                                                                                                                                                                                                                                                                                                      |
+| Harness takeover and quiesce                                       | They lock the Session row (`HarnessPlacementStore.lock`), and the commit locks the same row before it checks the placement.                                                                                                                                                                                                                                                                                                                                      |
 | Migration prepare                                                  | Alias and directory rows plus the committed-read idle check (#16223). The commit locks those rows before it writes anything. The idle check's live-writer count reads writer leases, which a commit does not change.                                                                                                                                                                                                                                             |
 | Runtime retention sweep                                            | It only reads rows a commit writes (hosted cleanup references, `cleanup_head_revision`, `child_run` records, `ma_output_capture`). It only deletes rows a commit never reads (`ma_runtime_binding`, `ma_runtime_session`, `ma_tool_execution`). So every interleaving gives the same result as running the sweep first and the commit after, an order the guard already allows. `hasCsiRuntimeMarker` reads bindings, but the sweep never deletes a CSI binding. |
 | Session retirement                                                 | It locks the head row `FOR UPDATE` before it reads or deletes journal rows. The commit holds that row.                                                                                                                                                                                                                                                                                                                                                           |
@@ -109,7 +112,7 @@ Taking the head first would invert that order.
 
 - **Head row first.** Lifecycle begin, settle and Harness placement lock
   `ma_session` before `ma_session_head`. A commit that locked the head first
-  and the Session row later (`requirePlacement`) would deadlock against them.
+  and the Session row later would deadlock against them.
 - **Keep the guard only for some record kinds.** Hosted cleanup and resource
   writes are common, so too many commits would keep the guard. The
   read-and-delete argument above makes the condition unnecessary.

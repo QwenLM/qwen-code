@@ -420,12 +420,16 @@ describe('readOutboundFile', () => {
     const path = join(workspace, 'report.txt');
     writeFileSync(path, 'hello');
     const real = fsHooks.realFstatSync!;
-    fsHooks.fstatSync
-      .mockImplementationOnce(real as never)
-      .mockImplementationOnce(((fd: number) => {
-        const stat = real(fd);
-        return { ...stat, mtimeMs: stat.mtimeMs + 1 };
-      }) as never);
+    let readStats = 0;
+    fsHooks.fstatSync.mockImplementation(((
+      fd: number,
+      options?: { bigint: true },
+    ) => {
+      if (options?.bigint) return real(fd, options);
+      const stat = real(fd);
+      if (++readStats === 2) stat.mtimeMs += 1;
+      return stat;
+    }) as never);
 
     expect(() => readOutboundFile(path, workspace)).toThrow(
       /changed while it was being read/,
@@ -799,14 +803,14 @@ describe('buildFileTools', () => {
   /** Report a size the real file does not have, without writing it to disk. */
   function reportSize(size: number): void {
     const real = fsHooks.realFstatSync!;
-    fsHooks.fstatSync.mockImplementationOnce(((fd: number) => {
+    fsHooks.fstatSync.mockImplementation(((
+      fd: number,
+      options?: { bigint: true },
+    ) => {
+      if (options?.bigint) return real(fd, options);
       const stat = real(fd);
-      // Keep the Stats prototype: spreading drops isFile() and friends.
-      return Object.assign(
-        Object.create(Object.getPrototypeOf(stat)) as object,
-        stat,
-        { size },
-      );
+      stat.size = size;
+      return stat;
     }) as never);
   }
 

@@ -7,3 +7,4 @@
 export const ARTIFACT_LIBRARY_MESSAGES_EN = {};
 export const ARTIFACT_LIBRARY_MESSAGES_ZH = {};
 export const ARTIFACT_LIBRARY_MESSAGES_RU = {};
+export const ARTIFACT_LIBRARY_MESSAGES_JA = {};

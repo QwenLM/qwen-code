@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.daemon.HarnessSessionRef;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -39,10 +40,12 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.attachment;
@@ -70,6 +73,15 @@ class HostedHookFaultGatesIT {
     private final String tenant = UUID.randomUUID().toString();
     private final List<JsonNode> modelRequests = new CopyOnWriteArrayList<>();
     private final AtomicReference<Throwable> modelFailure = new AtomicReference<>();
+    private final AtomicInteger promptHookCalls = new AtomicInteger();
+    private final CompletableFuture<Void> promptHookInFlight = new CompletableFuture<>();
+    private final CompletableFuture<Void> promptHookRelease = new CompletableFuture<>();
+    private final List<String> lifecycleCalls = new CopyOnWriteArrayList<>();
+    private final CompletableFuture<Void> sessionEndArrived = new CompletableFuture<>();
+    private final CompletableFuture<Void> sessionEndRelease = new CompletableFuture<>();
+    private final CompletableFuture<Void> sessionDeleteArrived = new CompletableFuture<>();
+    private final CompletableFuture<Void> sessionDeleteRelease = new CompletableFuture<>();
+    private final AtomicReference<Throwable> lifecycleHookFailure = new AtomicReference<>();
     @TempDir(cleanup = CleanupMode.ON_SUCCESS)
     private Path temporary;
     private Path cli;
@@ -79,11 +91,13 @@ class HostedHookFaultGatesIT {
     private String node;
     private String hookDigest;
     private int port;
-    private int harnessPort;
+    private String harnessBootId;
     private int brokerPort;
     private int boots;
     private HttpServer model;
     private ExecutorService modelExecutor;
+    private HttpServer lifecycleHookServer;
+    private ExecutorService lifecycleHookExecutor;
     private ServletWebServerApplicationContext spring;
     private JdbcTemplate jdbc;
     private Process harness;
@@ -131,38 +145,7 @@ class HostedHookFaultGatesIT {
         // worker's memory. The status route is also the attachment probe —
         // a 404 means this Harness does not serve the Session yet, and only
         // then is a passive re-attach worth asking for.
-        HarnessConnector connector = spring.getBean(HarnessConnector.class);
-        long[] attachedAt = {0};
-        waitFor(() -> {
-            HarnessSessionRef attach = attachment(connector, session);
-            if (attach != null) {
-                var status = hookStatus(session, executionId, attach);
-                if (status.statusCode() == 200) {
-                    assertThat(json.readTree(status.body()).path("state").asText()).isEqualTo("settled");
-                    return;
-                }
-                // A missing Session and a stale process generation both mean
-                // this attachment cannot serve the route; anything else is a
-                // real refusal and should fail with its own body.
-                assertThat(json.readTree(status.body()).path("code").asText())
-                        .as("hook status: %s", status.body())
-                        .isIn("hosted_session_not_found", "hosted_harness_generation_mismatch");
-            }
-            // A Session the coordinator already attached is resident with a
-            // Hook-pending Turn, and a second passive load of it is refused;
-            // retry at most once a second so that attachment can win.
-            String refusal = null;
-            if (System.nanoTime() - attachedAt[0] > 1_000_000_000L) {
-                attachedAt[0] = System.nanoTime();
-                try {
-                    connector.createOrLoad(tenant, session, true, true);
-                } catch (RuntimeException refused) {
-                    refusal = refused.getMessage();
-                }
-            }
-            throw new AssertionError("no attachment is serving the Hook status route yet"
-                    + (refusal == null ? "" : ": " + refusal));
-        });
+        awaitHookStatus(session, executionId, "settled", null);
         waitFor(() -> assertThat(hookExecution(session).at("/run/state").asText()).isEqualTo("settled"));
         assertThat(worker(session)).isEqualTo(worker);
         assertThat(generation(session)).isEqualTo(generation);
@@ -251,7 +234,248 @@ class HostedHookFaultGatesIT {
         assertThat(modelFailure.get()).isNull();
     }
 
+    @Test
+    @Timeout(300)
+    void fg13cPromptHookHarnessKillStaysUnknownWithoutReplayingOnMySql() throws Exception {
+        Map<String, Object> promptHook = new java.util.LinkedHashMap<>(Map.of(
+                "hookId", "pre-prompt",
+                "eventName", "PreToolUse",
+                "sequential", false,
+                "failClosed", true,
+                "async", false,
+                "config", Map.of(
+                        "type", "prompt",
+                        "prompt", "FG13_PROMPT_HOOK_EVAL Check whether read_file may run: $ARGUMENTS",
+                        "timeout", 60)));
+        promptHook.put("onceKey", null);
+        bootHooks(List.of(promptHook), "prompt-hook", false);
+        JsonNode definition = api("POST", "/v1/agents", definition(), "definition", 202);
+        String session = createSession(definition.path("id").asText(), "initial");
+        submit(session, "FG13_PROMPT_HOOK_KILL");
+        waitFor(() -> {
+            assertThat(promptHookInFlight.isDone()).as("prompt Hook call in flight").isTrue();
+            assertThat(promptHookCalls.get()).isEqualTo(1);
+            JsonNode execution = hookExecution(session);
+            assertThat(execution.at("/run/state").asText()).isEqualTo("running");
+            assertThat(execution.at("/run/execution").asText()).isEqualTo("dispatch_started");
+            assertThat(execution.at("/run/runtime").isNull()).isTrue();
+        });
+        String executionId = hookExecution(session).path("hookExecutionId").asText();
+
+        // A prompt Hook runs inside the Harness with runtime=null, so once
+        // this Harness is SIGKILLed no worker holds a receipt for it.
+        try {
+            replaceHarness();
+        } finally {
+            promptHookRelease.complete(null);
+        }
+        submitRefused(session, "FG13_AFTER");
+        awaitHookStatus(session, executionId, "recovery_blocked", "outcome_unknown");
+        waitFor(() -> {
+            JsonNode execution = hookExecution(session);
+            assertThat(execution.at("/run/state").asText()).isEqualTo("recovery_blocked");
+            assertThat(execution.at("/run/execution").asText()).isEqualTo("outcome_unknown");
+            assertThat(execution.at("/run/reason").asText()).isEqualTo("outcome_unknown");
+            assertThat(execution.at("/run/runtime").isNull()).isTrue();
+            assertThat(execution.path("resultRef").isNull()).isTrue();
+        });
+        assertThat(promptHookCalls.get()).as("prompt Hook must not replay after Harness SIGKILL").isEqualTo(1);
+        assertThat(modelRequests.toString()).doesNotContain(PROOF);
+        JsonNode refused = api("POST", "/v1/agents/sessions/" + session + "/close", null, "close", 409, 503);
+        assertThat(refused.toString()).containsAnyOf(
+                "turn_active", "runtime_reconciliation_required", "hosted_lifecycle_recovery_required");
+        assertThat(jdbc.queryForObject("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, session)).isNotEqualTo("CLOSED");
+        assertThat(promptHookCalls.get()).isEqualTo(1);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    @Test
+    @Timeout(300)
+    void fg13cDeleteHarnessKillDuringLifecycleHooksResumesOnceOnMySql() throws Exception {
+        String baseUrl = startLifecycleHookServer();
+        Map<String, Object> sessionEnd = new java.util.LinkedHashMap<>(Map.of(
+                "hookId", "session-end",
+                "eventName", "SessionEnd",
+                "sequential", false,
+                "failClosed", true,
+                "async", false,
+                "config", Map.of("type", "http", "url", baseUrl + "/lifecycle/session-end", "timeout", 60000)));
+        sessionEnd.put("onceKey", null);
+        Map<String, Object> sessionDelete = new java.util.LinkedHashMap<>(Map.of(
+                "hookId", "session-delete",
+                "eventName", "SessionDelete",
+                "sequential", false,
+                "failClosed", true,
+                "async", false,
+                "config", Map.of("type", "http", "url", baseUrl + "/lifecycle/session-delete", "timeout", 60000)));
+        sessionDelete.put("onceKey", null);
+        bootHooks(List.of(sessionEnd, sessionDelete), "lifecycle-delete:" + baseUrl, false);
+        JsonNode definition = api("POST", "/v1/agents", definition(), "definition", 202);
+        String session = createSession(definition.path("id").asText(), "initial");
+        String turn = submit(session, "FG13_DELETE_CRASH_SETUP");
+        waitFor(() -> assertThat(api("GET", "/v1/agents/sessions/" + session + "/turns/" + turn,
+                null, null, 200).path("status").asText()).isEqualTo("completed"));
+
+        String operation = api("DELETE", "/v1/agents/sessions/" + session, null, "delete-" + session, 202)
+                .path("id").asText();
+        waitFor(() -> {
+            assertThat(sessionEndArrived.isDone()).as("SessionEnd in flight").isTrue();
+            assertThat(lifecycleCalls).containsExactly("SessionEnd");
+            JsonNode endExecution = hookExecution(session, "SessionEnd");
+            assertThat(endExecution.at("/run/state").asText()).isEqualTo("running");
+            assertThat(endExecution.at("/run/execution").asText()).isEqualTo("dispatch_started");
+        });
+        assertThat(hookExecutions(session, "SessionDelete")).isEmpty();
+        JsonNode worker = worker(session);
+        int generation = generation(session);
+
+        // Kill Harness #1 while SessionEnd is held in the durable worker, then
+        // let the worker settle SessionEnd's receipt in memory so Harness #2
+        // must settle from that receipt instead of calling SessionEnd twice.
+        try {
+            replaceHarness();
+        } finally {
+            sessionEndRelease.complete(null);
+        }
+        waitFor(() -> {
+            assertThat(sessionDeleteArrived.isDone()).as("SessionDelete in flight after resume").isTrue();
+            assertThat(lifecycleCalls).containsExactly("SessionEnd", "SessionDelete");
+            JsonNode endExecution = hookExecution(session, "SessionEnd");
+            assertThat(endExecution.at("/run/state").asText()).isEqualTo("settled");
+            assertThat(endExecution.at("/run/execution").asText()).isEqualTo("settled");
+            assertThat(endExecution.path("resultRef").isNull()).isFalse();
+            JsonNode deleteExecution = hookExecution(session, "SessionDelete");
+            assertThat(deleteExecution.at("/run/state").asText()).isEqualTo("running");
+            assertThat(deleteExecution.at("/run/execution").asText()).isEqualTo("dispatch_started");
+        });
+        assertThat(worker(session)).isEqualTo(worker);
+        assertThat(generation(session)).isEqualTo(generation);
+
+        // Kill Harness #2 while SessionDelete is held in the durable worker,
+        // then let the worker settle SessionDelete so Harness #3 completes
+        // DELETE without re-running either lifecycle Hook.
+        try {
+            replaceHarness();
+        } finally {
+            sessionDeleteRelease.complete(null);
+        }
+        waitFor(() -> assertThat(api("GET", "/v1/agents/sessions/" + session + "/operations/" + operation,
+                null, null, 200).path("status").asText()).isEqualTo("completed"));
+        assertThat(jdbc.queryForObject("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, session)).isEqualTo("DELETED");
+        assertThat(lifecycleCalls).containsExactly("SessionEnd", "SessionDelete");
+        for (String eventName : List.of("SessionEnd", "SessionDelete")) {
+            JsonNode settled = hookExecution(session, eventName);
+            assertThat(settled.at("/run/state").asText()).isEqualTo("settled");
+            assertThat(settled.at("/run/execution").asText()).isEqualTo("settled");
+            assertThat(settled.path("resultRef").isNull()).isFalse();
+        }
+        assertThat(generation(session)).isEqualTo(generation);
+        assertThat(lifecycleHookFailure.get()).isNull();
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    private void awaitHookStatus(String session, String executionId, String expectedState, String expectedExecution) {
+        HarnessConnector connector = spring.getBean(HarnessConnector.class);
+        long[] attachedAt = {0};
+        waitFor(() -> {
+            HarnessSessionRef attach = attachment(connector, session, harnessBootId);
+            if (attach != null) {
+                var status = hookStatus(session, executionId, attach);
+                if (status != null) {
+                    String statusBody = status.body() == null ? ""
+                            : new String(status.body(), StandardCharsets.UTF_8);
+                    if (status.status() == 200) {
+                        JsonNode body = json.readTree(statusBody);
+                        assertThat(body.path("state").asText()).isEqualTo(expectedState);
+                        if (expectedExecution != null) {
+                            assertThat(body.path("execution").asText()).isEqualTo(expectedExecution);
+                        }
+                        return;
+                    }
+                    // A missing Session and a stale process generation both mean
+                    // this attachment cannot serve the route; anything else is a
+                    // real refusal and should fail with its own body.
+                    assertThat(json.readTree(statusBody).path("code").asText())
+                            .as("hook status: %s", statusBody)
+                            .isIn("hosted_session_not_found", "hosted_harness_generation_mismatch");
+                }
+            }
+            // A Session the coordinator already attached is resident with a
+            // Hook-pending Turn, and a second passive load of it is refused;
+            // retry at most once a second so that attachment can win.
+            String refusal = null;
+            if (System.nanoTime() - attachedAt[0] > 1_000_000_000L) {
+                attachedAt[0] = System.nanoTime();
+                try {
+                    HarnessClaimWait.awaiting(() -> connector.createOrLoad(tenant, session, true, true));
+                } catch (RuntimeException refused) {
+                    refusal = refused.getMessage();
+                }
+            }
+            throw new AssertionError("no attachment is serving the Hook status route yet"
+                    + (refusal == null ? "" : ": " + refusal));
+        });
+    }
+
+    private String startLifecycleHookServer() throws Exception {
+        lifecycleHookServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        lifecycleHookExecutor = Executors.newVirtualThreadPerTaskExecutor();
+        lifecycleHookServer.setExecutor(lifecycleHookExecutor);
+        lifecycleHookServer.createContext("/lifecycle/session-end",
+                exchange -> handleLifecycleHook(exchange, "SessionEnd", sessionEndArrived, sessionEndRelease));
+        lifecycleHookServer.createContext("/lifecycle/session-delete",
+                exchange -> handleLifecycleHook(exchange, "SessionDelete", sessionDeleteArrived, sessionDeleteRelease));
+        lifecycleHookServer.start();
+        return "http://127.0.0.1:" + lifecycleHookServer.getAddress().getPort();
+    }
+
+    private void handleLifecycleHook(HttpExchange exchange, String eventName,
+            CompletableFuture<Void> arrived, CompletableFuture<Void> release) throws IOException {
+        try {
+            JsonNode body = json.readTree(exchange.getRequestBody());
+            assertThat(body.path("hook_event_name").asText()).isEqualTo(eventName);
+            lifecycleCalls.add(eventName);
+            arrived.complete(null);
+            release.get(60, TimeUnit.SECONDS);
+            byte[] response = "{}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+        } catch (Exception | AssertionError failure) {
+            lifecycleHookFailure.compareAndSet(null, failure);
+            try {
+                exchange.sendResponseHeaders(500, -1);
+            } catch (IOException ignored) {
+                // Worker connection may already be closed during teardown.
+            }
+        } finally {
+            exchange.close();
+        }
+    }
+
     private void boot(String holdMs, String signalMode) throws Exception {
+        String nodeExecutable = System.getProperty("node.executable");
+        assertThat(nodeExecutable).isNotBlank();
+        temporary = temporary.toRealPath();
+        evidence = temporary.resolve("processes.jsonl");
+        Path program = temporary.resolve("hook-fault-process.mjs");
+        try (var resource = getClass().getResourceAsStream("/hosted-hook-fault-process.mjs")) {
+            assertThat(resource).isNotNull();
+            Files.copy(resource, program);
+        }
+        Map<String, Object> hook = new java.util.LinkedHashMap<>(Map.of("hookId", "pre", "eventName", "PreToolUse",
+                "sequential", false, "failClosed", true, "async", false, "config", Map.of("type", "command", "command",
+                        quote(nodeExecutable) + " " + quote(program.toString())
+                                + " hook " + quote(evidence.toString())
+                                + " " + quote(holdMs) + " " + quote(signalMode), "timeout", 60000)));
+        hook.put("onceKey", null);
+        bootHooks(List.of(hook), Files.readString(program), true);
+    }
+
+    private void bootHooks(List<Map<String, Object>> hooks, String digestSource, boolean requireCgroup)
+            throws Exception {
         assertThat(System.getProperty("mysql.url")).as("Hook fault gates require disposable MySQL 8.4")
                 .startsWith("jdbc:mysql:");
         node = System.getProperty("node.executable");
@@ -265,32 +489,27 @@ class HostedHookFaultGatesIT {
         Files.createDirectory(temporary.resolve("decoy"));
         Files.createDirectory(temporary.resolve("broker"),
                 PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
-        evidence = temporary.resolve("processes.jsonl");
-        String delegated = System.getenv("QWEN_MANAGED_HOOK_CGROUP_ROOT");
-        assertThat(delegated).as("Run Maven inside a delegated Linux cgroup v2 subtree").isNotBlank();
-        hookRoot = Files.createDirectory(Path.of(delegated).resolve("hook-fault-" + UUID.randomUUID()));
-        Path program = temporary.resolve("hook-fault-process.mjs");
-        try (var resource = getClass().getResourceAsStream("/hosted-hook-fault-process.mjs")) {
-            assertThat(resource).isNotNull();
-            Files.copy(resource, program);
+        if (requireCgroup) {
+            String delegated = System.getenv("QWEN_MANAGED_HOOK_CGROUP_ROOT");
+            assertThat(delegated).as("Run Maven inside a delegated Linux cgroup v2 subtree").isNotBlank();
+            hookRoot = Files.createDirectory(Path.of(delegated).resolve("hook-fault-" + UUID.randomUUID()));
         }
-        hookDigest = DigestUtils.sha256Hex("hook:" + Files.readString(program));
-        Map<String, Object> hook = new java.util.LinkedHashMap<>(Map.of("hookId", "pre", "eventName", "PreToolUse",
-                "sequential", false, "failClosed", true, "async", false, "config", Map.of("type", "command", "command",
-                        quote(node) + " " + quote(program.toString()) + " hook " + quote(evidence.toString())
-                                + " " + quote(holdMs) + " " + quote(signalMode), "timeout", 60000)));
-        hook.put("onceKey", null);
+        hookDigest = DigestUtils.sha256Hex("hook:" + digestSource);
         json.writeValue(temporary.resolve("hooks.json").toFile(), Map.of("version", 1, "catalogs", List.of(
                 Map.of("tenantId", tenant, "workspaceId", "workspace", "catalogId", "fg13-hooks",
-                        "catalogRevision", 1, "definitionDigest", catalogDigest(), "hooks", List.of(hook)))));
+                        "catalogRevision", 1, "definitionDigest", catalogDigest(), "hooks", hooks))));
         Path worker = temporary.resolve("worker.mjs");
-        Files.writeString(worker, "process.env.QWEN_MANAGED_HOOK_CONFIG="
-                + json.writeValueAsString(temporary.resolve("hooks.json").toString())
-                + "; process.env.QWEN_MANAGED_HOOK_CGROUP_ROOT=" + json.writeValueAsString(hookRoot.toString())
-                + "; process.argv[1]=" + json.writeValueAsString(cli.toString())
-                + "; await import(" + json.writeValueAsString(cli.toUri().toString()) + ");\n");
+        StringBuilder workerSource = new StringBuilder();
+        workerSource.append("process.env.QWEN_MANAGED_HOOK_CONFIG=")
+                .append(json.writeValueAsString(temporary.resolve("hooks.json").toString()));
+        if (hookRoot != null) {
+            workerSource.append("; process.env.QWEN_MANAGED_HOOK_CGROUP_ROOT=")
+                    .append(json.writeValueAsString(hookRoot.toString()));
+        }
+        workerSource.append("; process.argv[1]=").append(json.writeValueAsString(cli.toString()))
+                .append("; await import(").append(json.writeValueAsString(cli.toUri().toString())).append(");\n");
+        Files.writeString(worker, workerSource.toString());
         port = reservePort();
-        harnessPort = reservePort();
         brokerPort = port;
         model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         modelExecutor = Executors.newVirtualThreadPerTaskExecutor();
@@ -307,11 +526,11 @@ class HostedHookFaultGatesIT {
                         "--qwen.managed-agent.definition-tool-profiles=" + PROFILE,
                         "--qwen.managed-agent.session-store.enabled=true",
                         "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + port,
+                        "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                         "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                         "--qwen.managed-agent.session-store.writer-lease-duration=3s",
                         "--qwen.managed-agent.harness.enabled=true",
                         "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                        "--qwen.managed-agent.harness.base-url=http://127.0.0.1:" + harnessPort,
                         "--qwen.managed-agent.harness.token=" + TOKEN,
                         "--qwen.managed-agent.harness.capability-digest=" + CAPABILITY,
                         "--qwen.managed-agent.runtime-broker.enabled=true",
@@ -368,11 +587,19 @@ class HostedHookFaultGatesIT {
     }
 
     private JsonNode hookExecution(String session) {
-        List<JsonNode> records = HostedGateTestSupport.extensionRecords(jdbc, tenant, session, "hook_execution").stream()
+        return hookExecution(session, "PreToolUse");
+    }
+
+    private List<JsonNode> hookExecutions(String session, String eventName) {
+        return HostedGateTestSupport.extensionRecords(jdbc, tenant, session, "hook_execution").stream()
                 .filter(record -> !"__plan__".equals(record.path("hookId").asText()))
+                .filter(record -> eventName.equals(record.path("eventName").asText()))
                 .toList();
-        assertThat(records).as("hook execution records").hasSize(1);
-        assertThat(records.getFirst().path("eventName").asText()).isEqualTo("PreToolUse");
+    }
+
+    private JsonNode hookExecution(String session, String eventName) {
+        List<JsonNode> records = hookExecutions(session, eventName);
+        assertThat(records).as("hook execution records for %s", eventName).hasSize(1);
         return records.getFirst();
     }
 
@@ -386,14 +613,14 @@ class HostedHookFaultGatesIT {
         return json.readTree(body);
     }
 
-    private HttpResponse<String> hookStatus(String session, String executionId, HarnessSessionRef attach) throws Exception {
-        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + harnessPort
-                        + "/session/" + session + "/hooks/operations/" + executionId))
-                .timeout(Duration.ofSeconds(10)).header("Authorization", "Bearer " + TOKEN)
-                .header("X-Qwen-Client-Id", attach.getHarnessClientId())
-                .header("X-Qwen-Harness-Protocol-Version", "1")
-                .header("X-Qwen-Harness-Boot-Id", attach.getHarnessBootId()).GET().build();
-        return http.send(request, HttpResponse.BodyHandlers.ofString());
+    private com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Reply hookStatus(
+            String session, String executionId, HarnessSessionRef attach) throws Exception {
+        return HostedGateTestSupport.sendPullSessionRequest(spring, tenant, session, harnessBootId,
+                "GET", "/session/" + session + "/hooks/operations/" + executionId,
+                Map.of("X-Qwen-Client-Id", attach.getHarnessClientId(),
+                        "X-Qwen-Harness-Protocol-Version", "1",
+                        "X-Qwen-Harness-Boot-Id", attach.getHarnessBootId()),
+                null, Duration.ofSeconds(10));
     }
 
     private int generation(String session) {
@@ -417,35 +644,45 @@ class HostedHookFaultGatesIT {
         json.writeValue(config.resolve("settings.json").toFile(), Map.of("security", Map.of("auth", Map.of("selectedType", "openai")),
                 "telemetry", Map.of("enabled", false), "model", Map.of("name", "hook-fault-fixture"),
                 "modelProviders", Map.of("openai", List.of(Map.of("id", "hook-fault-fixture", "envKey", "OPENAI_API_KEY", "baseUrl", modelUrl)))));
+        Path healthFile = home.resolve("runtime").resolve("hosted-harness-health.json");
+        Path harnessLog = temporary.resolve("harness-" + boots + ".log");
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(), "serve", "--profile", "hosted-harness",
-                "--http-bridge", "--hostname", "127.0.0.1", "--port", Integer.toString(harnessPort), "--require-auth",
+                "--http-bridge", "--require-auth",
                 "--no-web", "--workspace", temporary.resolve("decoy").toString(), "--managed-runtime-broker-url",
                 "http://127.0.0.1:" + brokerPort, "--managed-runtime-broker-token", TOKEN)
                 .directory(temporary.resolve("decoy").toFile()).redirectErrorStream(true)
-                .redirectOutput(temporary.resolve("harness-" + boots + ".log").toFile());
+                .redirectOutput(harnessLog.toFile());
         var env = builder.environment();
         env.clear();
         env.put("PATH", System.getenv("PATH"));
-        env.putAll(Map.of("HOME", home.toString(), "QWEN_HOME", config.toString(), "QWEN_RUNTIME_DIR", home.resolve("runtime").toString(),
+        env.putAll(Map.of("HOME", home.toString(), "QWEN_HOME", config.toString(),
+                "QWEN_RUNTIME_DIR", home.resolve("runtime").toString(),
+                "QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString(),
                 "OPENAI_API_KEY", "fixture-only", "OPENAI_BASE_URL", modelUrl, "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", CAPABILITY,
                 "QWEN_CODE_MODELS_DEV_REFRESH", "off"));
+        env.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        env.put("QWEN_MANAGED_HARNESS_WORK_URL", "http://127.0.0.1:" + port);
         for (String key : List.of("QWEN_CODE_SYSTEM_SETTINGS_PATH", "QWEN_CODE_SYSTEM_DEFAULTS_PATH", "QWEN_CODE_TRUSTED_FOLDERS_PATH")) {
             env.put(key, home.resolve(key + ".json").toString());
         }
         harness = builder.start();
-        waitFor(() -> {
-            assertThat(harness.isAlive()).as("Harness log: %s", temporary.resolve("harness-" + boots + ".log")).isTrue();
-            assertThat(http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + harnessPort + "/capabilities"))
-                    .timeout(Duration.ofSeconds(2)).header("Authorization", "Bearer " + TOKEN).build(),
-                    HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(200);
-        });
+        JsonNode health = HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, harnessLog);
+        harnessBootId = health.path("bootId").asText();
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     private void modelReply(HttpExchange exchange) throws IOException {
         try {
             JsonNode request = json.readTree(exchange.getRequestBody());
             modelRequests.add(request);
+            if (request.path("messages").toString().contains("FG13_PROMPT_HOOK_EVAL")) {
+                promptHookCalls.incrementAndGet();
+                promptHookInFlight.complete(null);
+                promptHookRelease.get(60, TimeUnit.SECONDS);
+                writePromptHookReply(exchange, request.path("stream").asBoolean(false));
+                return;
+            }
             String prompt = "";
             List<JsonNode> results = new ArrayList<>();
             for (JsonNode message : request.path("messages")) {
@@ -466,7 +703,8 @@ class HostedHookFaultGatesIT {
             request.path("tools").forEach(tool -> names.add(tool.at("/function/name").asText()));
             assertThat(names).contains("read_file");
             boolean call = results.isEmpty()
-                    && List.of("FG13_HARNESS_KILL", "FG13_WORKER_KILL", "FG13_COMMAND_KILL").contains(prompt);
+                    && List.of("FG13_HARNESS_KILL", "FG13_WORKER_KILL", "FG13_COMMAND_KILL",
+                            "FG13_PROMPT_HOOK_KILL").contains(prompt);
             var chunk = json.createObjectNode().put("id", "hook-fault").put("object", "chat.completion.chunk")
                     .put("created", 0).put("model", "hook-fault-fixture");
             var choice = chunk.putArray("choices").addObject().put("index", 0);
@@ -491,6 +729,37 @@ class HostedHookFaultGatesIT {
             modelFailure.compareAndSet(null, failure);
         } finally {
             exchange.close();
+        }
+    }
+
+    private void writePromptHookReply(HttpExchange exchange, boolean stream) {
+        try {
+            if (stream) {
+                var chunk = json.createObjectNode().put("id", "hook-prompt").put("object", "chat.completion.chunk")
+                        .put("created", 0).put("model", "hook-fault-fixture");
+                var choice = chunk.putArray("choices").addObject().put("index", 0);
+                choice.putObject("delta").put("role", "assistant").put("content", "{\"ok\":true}");
+                choice.putNull("finish_reason");
+                String first = "data: " + json.writeValueAsString(chunk) + "\n\n";
+                choice.putObject("delta");
+                choice.put("finish_reason", "stop");
+                byte[] response = (first + "data: " + json.writeValueAsString(chunk) + "\n\ndata: [DONE]\n\n")
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            } else {
+                var reply = json.createObjectNode().put("id", "hook-prompt").put("object", "chat.completion")
+                        .put("created", 0).put("model", "hook-fault-fixture");
+                var choice = reply.putArray("choices").addObject().put("index", 0).put("finish_reason", "stop");
+                choice.putObject("message").put("role", "assistant").put("content", "{\"ok\":true}");
+                byte[] response = json.writeValueAsBytes(reply);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            }
+        } catch (IOException ignored) {
+            // The Harness was SIGKILLed while holding this request, so its peer socket is gone.
         }
     }
 
@@ -535,17 +804,7 @@ class HostedHookFaultGatesIT {
     }
 
     private List<JsonNode> events(String kind) throws Exception {
-        if (!Files.exists(evidence)) {
-            return List.of();
-        }
-        List<JsonNode> result = new ArrayList<>();
-        for (String line : Files.readAllLines(evidence)) {
-            JsonNode event = json.readTree(line);
-            if (kind.equals(event.path("event").asText())) {
-                result.add(event);
-            }
-        }
-        return result;
+        return HostedGateTestSupport.evidenceEvents(evidence, kind);
     }
 
     private JsonNode api(String method, String path, Object body, String key, int... expected) throws Exception {
@@ -569,13 +828,25 @@ class HostedHookFaultGatesIT {
                     if (modelFailure.get() != null) {
                         throw new AssertionError("Model fixture: " + temporary, modelFailure.get());
                     }
+                    if (lifecycleHookFailure.get() != null) {
+                        throw new AssertionError("Lifecycle Hook fixture: " + temporary, lifecycleHookFailure.get());
+                    }
                 })
                 .untilAsserted(assertion::execute);
     }
 
     @AfterEach
     void stop() {
+        promptHookRelease.complete(null);
+        sessionEndRelease.complete(null);
+        sessionDeleteRelease.complete(null);
         assertAll(this::saveEvidence,
+                () -> { if (lifecycleHookServer != null) {
+                    lifecycleHookServer.stop(0);
+                } },
+                () -> { if (lifecycleHookExecutor != null) {
+                    lifecycleHookExecutor.close();
+                } },
                 () -> { if (model != null) {
                     model.stop(0);
                 } },
@@ -626,8 +897,14 @@ class HostedHookFaultGatesIT {
         Path destination = Files.createDirectories(Path.of("target/failsafe-reports/hosted-hook-fault-evidence", tenant));
         System.out.println("HOSTED_HOOK_FAULT_EVIDENCE " + destination.toAbsolutePath());
         json.writeValue(destination.resolve("model-requests.json").toFile(), modelRequests);
-        for (String name : List.of("processes.jsonl", "harness-1.log", "harness-2.log")) {
+        for (String name : List.of("processes.jsonl")) {
             Path source = temporary.resolve(name);
+            if (Files.exists(source)) {
+                Files.copy(source, destination.resolve(source.getFileName()));
+            }
+        }
+        for (int index = 1; index <= boots; index++) {
+            Path source = temporary.resolve("harness-" + index + ".log");
             if (Files.exists(source)) {
                 Files.copy(source, destination.resolve(source.getFileName()));
             }

@@ -2,10 +2,12 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.List;
 import java.util.function.Function;
 
 /**
@@ -39,29 +41,12 @@ public class FaultingExtensionRecordStore
             long firstSequence,
             int eventCount,
             byte[] recordBytes,
+            List<JsonNode> records,
             Function<String, StoredResource> resources,
             long committedAt) {
         gate.inspect(recordBytes, resources);
         ApplyResult result = super.apply(tenantId, workspaceId, sessionId,
-                firstSequence, eventCount, recordBytes, resources,
-                committedAt);
-        loseAckAfterCommit(recordBytes, resources);
-        return result;
-    }
-
-    @Override
-    public ApplyResult applyNative(
-            String tenantId,
-            String workspaceId,
-            String sessionId,
-            long firstSequence,
-            int eventCount,
-            byte[] recordBytes,
-            Function<String, StoredResource> resources,
-            long committedAt) {
-        gate.inspect(recordBytes, resources);
-        ApplyResult result = super.applyNative(tenantId, workspaceId,
-                sessionId, firstSequence, eventCount, recordBytes, resources,
+                firstSequence, eventCount, recordBytes, records, resources,
                 committedAt);
         loseAckAfterCommit(recordBytes, resources);
         return result;

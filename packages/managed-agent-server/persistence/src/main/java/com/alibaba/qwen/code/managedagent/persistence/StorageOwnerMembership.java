@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -15,14 +17,40 @@ public final class StorageOwnerMembership {
     private StorageOwnerMembership() {
     }
 
+    private static final String GIT_PREFIX = "workspace-git:";
+
+    static String gitHolder(String digest) {
+        return GIT_PREFIX + digest;
+    }
+
+    static void rejectGitHolder(JdbcTemplate jdbc, String physical, String lock) {
+        rejectGitHolder(jdbc.queryForObject("SELECT holder_id FROM ma_storage_owner WHERE physical_id = ?" + lock,
+                (row, index) -> ManagedSchemaRows.identity(row, "holder_id"), ManagedSchemaKeys.identity(physical)));
+    }
+
+    public static void rejectGitHolder(String holder) {
+        if (holder != null && holder.startsWith(GIT_PREFIX)) {
+            throw JdbcWorkspaceExecutionStore.busy();
+        }
+    }
+
     static boolean membersAllowed(JdbcTemplate jdbc, String key) {
-        return Boolean.TRUE.equals(jdbc.execute((ConnectionCallback<Boolean>) connection -> membersAllowed(connection, key,
-                TransactionSynchronizationManager.isActualTransactionActive())));
+        return membersAllowed(jdbc, key,
+                TransactionSynchronizationManager.isActualTransactionActive() ? LockMode.UPDATE : LockMode.NONE);
+    }
+
+    static boolean membersAllowed(JdbcTemplate jdbc, String key, LockMode mode) {
+        return Boolean.TRUE.equals(jdbc.execute((ConnectionCallback<Boolean>) connection ->
+                membersAllowed(connection, key, mode)));
     }
 
     public static boolean membersAllowed(Connection connection, String key, boolean lock) throws SQLException {
+        return membersAllowed(connection, key, lock ? LockMode.UPDATE : LockMode.NONE);
+    }
+
+    public static boolean membersAllowed(Connection connection, String key, LockMode mode) throws SQLException {
         try (var statement = connection.prepareStatement("SELECT storage_kind, holder_id, maintenance_id, maintenance_generation"
-                + " FROM ma_storage_owner WHERE physical_id = ?" + (lock ? " FOR UPDATE" : ""))) {
+                + " FROM ma_storage_owner WHERE physical_id = ?" + JdbcLockClauses.clause(connection, mode))) {
             statement.setBytes(1, ManagedSchemaKeys.identity(key));
             try (var rows = statement.executeQuery()) {
                 if (!rows.next() || !Set.of("LOCAL", "SSH_LOCAL").contains(rows.getString("storage_kind"))) {
@@ -34,7 +62,8 @@ public final class StorageOwnerMembership {
                     return true;
                 }
                 long generation = rows.getLong("maintenance_generation");
-                return "LOCAL".equals(rows.getString("storage_kind")) && maintenance != null && generation > 0
+                return Set.of("LOCAL", "SSH_LOCAL").contains(rows.getString("storage_kind"))
+                        && maintenance != null && generation > 0
                         && maintenanceHolderKey(maintenance, generation).equals(holder)
                         && isWorktreePreparation(connection, key, maintenance, generation);
             }

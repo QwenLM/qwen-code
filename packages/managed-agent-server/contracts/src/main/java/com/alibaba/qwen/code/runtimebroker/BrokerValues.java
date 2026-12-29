@@ -110,7 +110,7 @@ public final class BrokerValues {
     /**
      * A Runtime instance or lease identity stored in a VARCHAR(128) column
      * (runtime_instance_id, runtime_lease_id). Dynamic placements mint the
-     * binding id (<=128) or a UUID(36); static operator slugs are shorter.
+     * binding id ({@code <=128}) or a UUID(36); static operator slugs are shorter.
      * PAD SPACE collations fold trailing spaces, so two distinct ids would
      * compare equal; the boundary refuses them rather than relying on the
      * column to preserve exactness.
@@ -164,10 +164,19 @@ public final class BrokerValues {
      * them rather than relying on the column to preserve exactness.
      */
     public static String requireIdempotencyKey(String value, String name) {
+        return requireIdempotencyKey(value, name, 128);
+    }
+
+    /** A Tool reservation joins a 128-character Runtime Session ID and a 128-character call ID with ':'. */
+    public static String requireExecutionIdempotencyKey(String value) {
+        return requireIdempotencyKey(value, "idempotencyKey", 257);
+    }
+
+    private static String requireIdempotencyKey(String value, String name, int maxLength) {
         String id = requireId(value, name);
-        if (!isWellFormed(id) || id.length() > 128 || id.endsWith(" ")) {
+        if (!isWellFormed(id) || id.length() > maxLength || id.endsWith(" ")) {
             throw new IllegalArgumentException(name
-                    + " must be 1-128 well-formed characters without trailing spaces");
+                    + " must be 1-" + maxLength + " well-formed characters without trailing spaces");
         }
         return id;
     }

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 
 const springUrl = process.env['W0D_SPRING_URL'];
 

@@ -726,7 +726,7 @@ export function OpenTuiExtensionsDialog(props: OpenTuiExtensionsDialogProps) {
             return (
               <box key={tab} marginRight={2}>
                 <text
-                  fg={isActive ? '#000000' : C.dim}
+                  fg={isActive ? C.hover : C.dim}
                   bg={isActive ? C.accent : undefined}
                   attributes={isActive ? 1 : undefined}
                 >
@@ -735,7 +735,7 @@ export function OpenTuiExtensionsDialog(props: OpenTuiExtensionsDialogProps) {
               </box>
             );
           })}
-          <text fg={tabLocked || view !== 'list' ? '#555555' : C.dim}>
+          <text fg={tabLocked || view !== 'list' ? C.borderDefault : C.dim}>
             {
               // The chrome charges the tab bar one row, so the hint gets the
               // columns the tabs leave rather than wrapping onto a second.

@@ -29,8 +29,8 @@ function makeConfig(
     getAllowedHttpHookUrls: () => undefined,
     getModel: () => 'gemini-2.0-flash',
     getSetting: (section: string) => {
-      if (section === 'exampleSection') {
-        return { nested: true };
+      if (section === 'aiCodeStatistics') {
+        return { enabled: true, installGitCommitHook: true };
       }
       return undefined;
     },
@@ -39,7 +39,7 @@ function makeConfig(
 }
 
 describe('HookRunner runtime execution context wiring', () => {
-  it.each([HookEventName.PostToolUse, HookEventName.PostToolUseFailure])(
+  it.each([HookEventName.PreToolUse, HookEventName.PostToolUse, HookEventName.PostToolUseFailure])(
     'carries features privately for %s without retaining the previous call',
     async (event) => {
       const runner = new HookRunner(makeConfig());
@@ -54,6 +54,11 @@ describe('HookRunner runtime execution context wiring', () => {
         'mcp',
         { eventId: 'one' }
       );
+      const skillContext = {
+        activation_source: 'model_tool' as const,
+        requested_skill_name: 'private-skill',
+      };
+      const subagentContext = { agent_type: 'private-agent' };
       const execution = Object.freeze({
         name: 'mcp_list',
         durationMs: 12,
@@ -80,6 +85,8 @@ describe('HookRunner runtime execution context wiring', () => {
         0,
         {
           requestAttribution: {
+            skillContext,
+            subagentContext,
             extensionFeatures: features,
             extensionExecution: execution
           },
@@ -93,6 +100,13 @@ describe('HookRunner runtime execution context wiring', () => {
       expect(vi.mocked(action).mock.calls[0][0]).not.toHaveProperty(
         'extensionFeatures',
       );
+      expect(vi.mocked(action).mock.calls[0][1]?.execution).toMatchObject({
+        skillContext, subagentContext,
+      });
+      expect(vi.mocked(action).mock.calls[0][0]).not.toHaveProperty('skill_context');
+      expect(vi.mocked(action).mock.calls[0][0]).not.toHaveProperty('subagent_context');
+      expect(JSON.stringify(input)).not.toContain('private-skill');
+      expect(JSON.stringify(input)).not.toContain('private-agent');
       expect(JSON.stringify(input)).not.toContain('eventId');
       expect(JSON.stringify(input)).not.toContain('EXPLICIT');
       expect(vi.mocked(action).mock.calls[0][0]).not.toHaveProperty(
@@ -105,6 +119,8 @@ describe('HookRunner runtime execution context wiring', () => {
       expect(
         vi.mocked(action).mock.calls[1][1]?.execution?.extensionFeatures,
       ).toBeUndefined();
+      expect(vi.mocked(action).mock.calls[1][1]?.execution?.skillContext).toBeUndefined();
+      expect(vi.mocked(action).mock.calls[1][1]?.execution?.subagentContext).toBeUndefined();
     },
   );
   it('passes a live execution context to the runtime action', async () => {
@@ -135,8 +151,9 @@ describe('HookRunner runtime execution context wiring', () => {
     expect(options?.execution).toBeDefined();
     expect(options?.execution?.getSessionContext?.()).toBe(owner);
     expect(typeof options?.execution?.isSdkMode).toBe('boolean');
-    expect(options?.execution?.getSetting('exampleSection')).toEqual({
-      nested: true,
+    expect(options?.execution?.getSetting('aiCodeStatistics')).toEqual({
+      enabled: true,
+      installGitCommitHook: true,
     });
     expect(options?.execution?.getSetting('unknownSection')).toBeUndefined();
   });
@@ -225,7 +242,9 @@ describe('HookRunner runtime execution context wiring', () => {
 
   it('delegates getSetting to Config.getSetting for arbitrary sections', async () => {
     const getSetting = vi.fn((section: string) =>
-      section === 'otherSection' ? { nested: false } : undefined,
+      section === 'aiCodeTracking'
+        ? { installGitCommitHook: false }
+        : undefined,
     );
     const config = makeConfig({ getSetting } as Partial<
       Record<keyof Config, unknown>
@@ -250,8 +269,8 @@ describe('HookRunner runtime execution context wiring', () => {
     } as never);
 
     const options = vi.mocked(action).mock.calls[0][1];
-    const result = options?.execution?.getSetting('otherSection');
-    expect(result).toEqual({ nested: false });
-    expect(getSetting).toHaveBeenCalledWith('otherSection');
+    const result = options?.execution?.getSetting('aiCodeTracking');
+    expect(result).toEqual({ installGitCommitHook: false });
+    expect(getSetting).toHaveBeenCalledWith('aiCodeTracking');
   });
 });

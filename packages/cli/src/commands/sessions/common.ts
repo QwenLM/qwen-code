@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Storage, SessionService } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { loadSettings } from '../../config/settings.js';
 
 export function initSessionService(): SessionService {
@@ -13,5 +14,8 @@ export function initSessionService(): SessionService {
     settings.merged.advanced?.runtimeOutputDir,
     process.cwd(),
   );
-  return new SessionService(process.cwd());
+  const worktreeRoot = settings.merged.worktree?.root;
+  return worktreeRoot !== undefined
+    ? new SessionService(process.cwd(), { worktreeRoot })
+    : new SessionService(process.cwd());
 }

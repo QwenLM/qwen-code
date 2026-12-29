@@ -1,11 +1,8 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`DenseToolMessage > Toggleable Diff View (Alternate Buffer) > renders inline diff while alternate buffer rendering is disabled 1`] = `
+exports[`DenseToolMessage > Toggleable Diff View (Alternate Buffer) > collapses the diff until expanded in alternate buffer mode 1`] = `
 " ▪ test-tool(Test description)
    └ Accepted test.ts
-
-      1 -old line
-      1 +new line
 "
 `;
 

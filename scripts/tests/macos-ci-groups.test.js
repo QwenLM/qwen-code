@@ -15,6 +15,7 @@ describe('macOS CI groups', () => {
         status: 0,
         stdout: JSON.stringify({
           '@qwen-code/qwen-code': 'vitest run',
+          '@qwen-code/serve': 'vitest run',
           '@qwen-code/qwen-code-core': 'vitest run',
           '@qwen-code/new-package': 'vitest run',
           '@qwen-code/sdk': 'npm run typecheck && vitest run',
@@ -33,9 +34,9 @@ describe('macOS CI groups', () => {
   });
 
   it('shards both heavy groups by workspace path and keeps their heap cap', () => {
-    for (const [group, shard] of [
-      ['cli', '2/3'],
-      ['core', '1/2'],
+    for (const [group, shard, workspaces] of [
+      ['cli', '2/3', ['packages/cli', 'packages/serve']],
+      ['core', '1/2', ['packages/core']],
     ]) {
       const spawn = vi.fn().mockReturnValue({ status: 0 });
       expect(runMacOsGroup(group, shard, spawn)).toBe(0);
@@ -44,7 +45,7 @@ describe('macOS CI groups', () => {
       expect(spawn.mock.calls[0][1]).toEqual([
         'run',
         'test:ci',
-        `--workspace=packages/${group}`,
+        ...workspaces.map((workspace) => `--workspace=${workspace}`),
         '--',
         `--shard=${shard}`,
       ]);

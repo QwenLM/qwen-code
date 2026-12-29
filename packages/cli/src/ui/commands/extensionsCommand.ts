@@ -14,14 +14,16 @@ import {
 import { t, getCurrentLanguage } from '../../i18n/index.js';
 import {
   ExtensionManager,
-  openBrowserSecurely,
-  parseInstallSource,
-  createDebugLogger,
-  redactUrlCredentials,
+  isExtensionCommittedWithWarningsError,
+} from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import {
   getExtensionDisplayName,
   getExtensionDescription,
-  isExtensionCommittedWithWarningsError,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/extension/i18n.js';
+import { parseInstallSource } from '@qwen-code/qwen-code-core/extension/marketplace.js';
+import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { openBrowserSecurely } from '@qwen-code/qwen-code-core/utils/secure-browser-launcher.js';
 
 const debugLogger = createDebugLogger('EXTENSIONS_COMMAND');
 const EXTENSION_EXPLORE_URL = {
@@ -157,6 +159,7 @@ async function listTextAction(context: CommandContext, _args: string) {
   for (const ext of extensions) {
     const status = ext.isActive ? '✓' : '✗';
     const displayLabel = getExtensionDisplayName(ext, locale);
+    const nameSuffix = displayLabel !== ext.name ? ` (${ext.name})` : '';
     const description = getExtensionDescription(ext, locale);
 
     const caps: string[] = [];
@@ -188,7 +191,7 @@ async function listTextAction(context: CommandContext, _args: string) {
       );
     }
     const capsStr = caps.length > 0 ? ` [${caps.join(', ')}]` : '';
-    output += `- [${status}] **${displayLabel}**${capsStr}\n`;
+    output += `- [${status}] **${displayLabel}**${nameSuffix}${capsStr}\n`;
     if (description) {
       const maxLen = 80;
       const truncated =

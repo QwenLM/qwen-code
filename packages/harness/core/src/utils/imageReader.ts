@@ -27,7 +27,7 @@ import { join } from 'node:path';
 import { repairBunNativesRuntime } from '../bootstrap/bunNativesBootstrap.js';
 import { BRAND_CLI_NAME } from '../config/brand.js';
 import { runLogger } from './runLogger.js';
-import { pngStructureError } from './pngValidation.js';
+import { validatePngContainer } from './pngValidation.js';
 import {
   IMAGE_MAX_WIDTH,
   IMAGE_MAX_HEIGHT,
@@ -152,6 +152,7 @@ interface PhotonImage {
 
 interface PhotonModule {
   PhotonImage: {
+    new (pixels: Uint8Array, width: number, height: number): PhotonImage;
     new_from_byteslice(input: Uint8Array): PhotonImage;
   };
   SamplingFilter: {
@@ -831,6 +832,28 @@ function encodePhotonJpeg(image: PhotonImage, quality: number): Buffer {
   return encodeObservedPhoton(() => photonBytesToBuffer(image.get_bytes_jpeg(quality)));
 }
 
+/** PDF 子进程的 RGBA 像素入口；编码后复用既有图片预算和后处理。 */
+export async function encodePDFPageImage(
+  pixels: Uint8Array,
+  width: number,
+  height: number,
+): Promise<Buffer> {
+  const photon = getPhoton();
+  const image = new photon.PhotonImage(pixels, width, height);
+  let jpeg: Buffer;
+  try {
+    jpeg = encodePhotonJpeg(image, 80);
+  } finally {
+    freePhotonImage(image);
+  }
+  const normalized = await maybeResizeAndDownsampleImageBuffer(
+    jpeg,
+    jpeg.length,
+    'jpeg',
+  );
+  return normalized.buffer;
+}
+
 function resizePhotonImage(
   photon: PhotonModule,
   image: PhotonImage,
@@ -1104,12 +1127,18 @@ export async function maybeResizeAndDownsampleImageBuffer(
   }
 
   if (detectedMediaType === 'image/png') {
-    const reason = pngStructureError(imageBuffer);
-    if (reason) {
+    const png = validatePngContainer(imageBuffer);
+    if ('error' in png) {
       throw new ImageResizeError(
-        `Unable to read image: invalid PNG structure (${reason}). ` +
+        `Unable to read image: invalid PNG structure (${png.error}). ` +
           'Use a valid image file before retrying.',
       );
+    }
+    if (png.byteLength < imageBuffer.length) {
+      // Normalize only this in-memory input. Preserve image chunks and avoid
+      // carrying clipboard/file suffixes into any decoder or model request.
+      imageBuffer = imageBuffer.subarray(0, png.byteLength);
+      originalSize = imageBuffer.length;
     }
   }
 

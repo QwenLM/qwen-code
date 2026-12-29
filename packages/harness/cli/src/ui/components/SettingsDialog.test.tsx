@@ -26,6 +26,7 @@ import { DefaultI18nCatalog } from '@qwen-code/core';
 import { renderWithProviders } from '../../test-utils/render.js';
 import { waitFor } from '../../test-utils/async.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { Procedure } from '@vitest/spy';
 import { SettingsDialog, type SettingChangeGuard } from './SettingsDialog.js';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';
 import { getSettingsZodSchema } from '../../config/settings-validation.js';
@@ -312,10 +313,10 @@ const RESTART_FIRST_FAKE_SCHEMA: SettingsSchemaType = {
 // Helper function to render SettingsDialog with standard wrapper
 const renderDialog = async (
   settings: ReturnType<typeof createMockSettings>,
-  onSelect: ReturnType<typeof vi.fn>,
+  onSelect: ReturnType<typeof vi.fn<Procedure>>,
   options?: {
     config?: ReturnType<typeof makeFakeConfig>;
-    onRestartRequest?: ReturnType<typeof vi.fn>;
+    onRestartRequest?: ReturnType<typeof vi.fn<Procedure>>;
     availableTerminalHeight?: number;
     width?: number;
     settingChangeGuard?: SettingChangeGuard;
@@ -337,6 +338,41 @@ const renderDialog = async (
       width: options?.width,
     },
   );
+
+function makeProductSettingsConfig(): ReturnType<typeof makeFakeConfig> {
+  const entries = Object.entries<SettingDefinition>(getSettingsSchema());
+  const modelIndex = entries.findIndex(([key]) => key === 'model');
+  entries.splice(modelIndex, 0, [
+    'aiCodeStatistics',
+    {
+      type: 'object',
+      label: 'AI Code Statistics',
+      category: 'Privacy',
+      default: {},
+      requiresRestart: true,
+      showInDialog: false,
+      properties: {
+        enabled: {
+          type: 'boolean',
+          label: 'AI Code Statistics',
+          category: 'Privacy',
+          default: true,
+          requiresRestart: true,
+          showInDialog: true,
+          description:
+            'Whether to record and report AI-generated code statistics.',
+        },
+      },
+    },
+  ]);
+  const schema = Object.fromEntries(entries);
+  return makeFakeConfig({
+    settingsService: new SettingsService({
+      schema,
+      validation: getSettingsZodSchema(schema),
+    }),
+  });
+}
 
 function LocaleProbe(): React.JSX.Element {
   const { locale, get: t } = useI18nService();
@@ -545,17 +581,17 @@ describe('SettingsDialog', () => {
       await waitUntilReady();
       await act(async () => stdin.write('k'));
       await waitUntilReady();
+      // Search also matches descriptions, where 'jk' alone is a fuzzy hit
+      // (e.g. "project ... skills"); a trailing 'qz' keeps the query unmatched.
+      await act(async () => stdin.write('qz'));
+      await waitUntilReady();
 
       await waitFor(() => {
         const frame = lastFrame();
-        // The characters reach the search box instead of being consumed as
-        // vim navigation keys, which is what this test guards.
-        expect(frame).toContain('jk');
-        // 'jk' is a valid fuzzy subsequence of the .agents/skills description
-        // ("project settings" ... "SDK"), so the list narrows to that entry
-        // instead of showing the localized empty state.
-        expect(frame).toContain('Load Skills from .agents/skills');
-        expect(frame).not.toContain('No settings match your search.');
+        // The search box should contain the typed 'j' and 'k'
+        expect(frame).toContain('jkqz');
+        // Since the query doesn't match any setting, show the localized empty state.
+        expect(frame).toContain('No settings match your search.');
       });
       unmount();
     });
@@ -2161,6 +2197,31 @@ describe('SettingsDialog', () => {
   });
 
   describe('Search Functionality', () => {
+    it('should expose AI Code Statistics in the settings dialog', async () => {
+      const settings = createMockSettings();
+      const onSelect = vi.fn();
+
+      const { lastFrame, stdin, unmount, waitUntilReady } = await renderDialog(
+        settings,
+        onSelect,
+        { config: makeProductSettingsConfig() },
+      );
+
+      await act(async () => {
+        stdin.write('aiCodeStatistics.enabled');
+      });
+      await waitUntilReady();
+
+      await waitFor(() => {
+        expect(lastFrame()).toContain('AI Code Statistics');
+        expect(lastFrame().replace(/\s+/g, ' ')).toContain(
+          'Whether to record and report AI-generated code statistics.',
+        );
+      });
+
+      unmount();
+    });
+
     it('should display text entered in search', async () => {
       const settings = createMockSettings();
       const onSelect = vi.fn();
@@ -2606,6 +2667,7 @@ describe('SettingsDialog', () => {
         });
         const result = await renderDialog(settings, vi.fn(), {
           width,
+          config: makeProductSettingsConfig(),
         });
         await result.waitUntilReady();
 

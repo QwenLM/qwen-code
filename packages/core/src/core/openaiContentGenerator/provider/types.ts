@@ -6,6 +6,7 @@ import type { OpenAIResponseParsingOptions } from '../responseParsingOptions.js'
 export type OpenAIRequestContextOverrides = {
   splitToolMedia?: boolean;
   toolResultContentFormat?: ContentGeneratorConfig['toolResultContentFormat'];
+  useAudioDataUri?: boolean;
 };
 
 // Extended types to support cache_control for DashScope
@@ -26,6 +27,7 @@ export interface OpenAICompatibleProvider {
     request: OpenAI.Chat.ChatCompletionCreateParams,
     userPromptId: string,
     reattachBlockCount?: number,
+    promptCacheSystemOnly?: boolean,
   ): OpenAI.Chat.ChatCompletionCreateParams;
   getDefaultGenerationConfig(): GenerateContentConfig;
   getResponseParsingOptions?(model?: string): OpenAIResponseParsingOptions;

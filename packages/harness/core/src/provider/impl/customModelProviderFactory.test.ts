@@ -18,6 +18,7 @@ import { CustomModelProvider } from './customModelProvider.js';
 import { registerCustomProviderComposer } from './customProviderComposers.js';
 import {
   createCustomModelProviders,
+  createCustomModelProvidersFromSettingsTexts,
   customProviderConfigFromRuntime,
 } from './customModelProviderFactory.js';
 
@@ -28,6 +29,61 @@ const settingsService = {} as SettingsService;
 
 afterEach(() => {
   registerCustomProviderComposer('reserved', undefined);
+  vi.unstubAllEnvs();
+});
+
+describe('createCustomModelProvidersFromSettingsTexts', () => {
+  const settingsText = JSON.stringify({
+    providers: {
+      gateway: {
+        type: 'openai-compatible',
+        baseUrl: 'https://gateway.example/v1',
+        apiKey: '${CUSTOM_PROVIDER_TEST_KEY}',
+        model: 'model-1',
+      },
+    },
+  });
+
+  it('resolves ${VAR} in user settings', () => {
+    vi.stubEnv('CUSTOM_PROVIDER_TEST_KEY', 'secret');
+
+    const providers = createCustomModelProvidersFromSettingsTexts(
+      [settingsText],
+      transportManager,
+      settingsService,
+      'user',
+    );
+
+    expect(providers.map((provider) => provider.providerId)).toEqual([
+      'gateway',
+    ]);
+  });
+
+  it('drops a user provider whose variable is unset', () => {
+    vi.stubEnv('CUSTOM_PROVIDER_TEST_KEY', undefined);
+
+    const providers = createCustomModelProvidersFromSettingsTexts(
+      [settingsText],
+      transportManager,
+      settingsService,
+      'user',
+    );
+
+    expect(providers).toEqual([]);
+  });
+
+  it('does not resolve ${VAR} in project settings', () => {
+    vi.stubEnv('CUSTOM_PROVIDER_TEST_KEY', 'secret');
+
+    const providers = createCustomModelProvidersFromSettingsTexts(
+      [settingsText],
+      transportManager,
+      settingsService,
+      'project',
+    );
+
+    expect(providers).toEqual([]);
+  });
 });
 
 describe('createCustomModelProviders', () => {

@@ -51,7 +51,7 @@ The fields are optional, so older CLIs still read the record and the record vers
 - A start failure has three outcomes, which are `daemon start`'s:
   - `daemon start` refused before spawning (invalid workspace, missing token, duplicate daemon, spawn failure): the daemon is stopped, and retrying is safe.
   - No discovery record within 30 seconds: the detached child may still start. Check `qwen daemon status` before retrying.
-  - The record was published but the runtime did not report ready within 30 seconds: the daemon is usually running but not ready, though it may have exited during startup. Check `qwen daemon status`, and use `qwen daemon stop --port <port>` before starting again; a bare `qwen daemon start` is refused while it runs.
+  - The record was published but the daemon exited during runtime startup, or the runtime did not report ready within 30 seconds with `--wait`: `daemon start` exits non-zero and prints the startup-log tail. Check `qwen daemon status`, and use `qwen daemon stop --port <port>` before starting again; a bare `qwen daemon start` is refused while it runs.
 - `serve` moves to the next free port when the recorded one is in use. Restart then exits non-zero, because the daemon did not come back on its recorded port; the start summary prints the actual URL.
 - The restart command never persists or prints the bearer token.
 

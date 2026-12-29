@@ -145,14 +145,16 @@ claim to mirror the gate's full trigger:
    `<r>` is this round's positive number. Keep an existing in-flight
    registration when changing from container to host; do not release it merely
    to prepare again. Local trust uses `--trust-pr-head` without a state root.
-   Another fork instead registers the current head/round first and uses a
-   maintainer comment whose marker carries that current registration's nonce;
-   prepare revalidates that registration under the watch-state lock. Its
-   `--approval` and `--state-root` therefore travel together, and the eventual
-   `--complete` (or a genuinely abandoned round's `--release`) uses the same
-   trusted root and repeats that exact start's nonce as
-   `--registration-nonce <nonce>`. A seed gate is not authorization to run the independent
-   battery. If approval fails, no PR plugin, seed or battery may run.
+   It covers own, same-repository, and external-fork PR heads without requiring
+   a public approval comment. When opting into the optional `--approval` path
+   instead, register the current head/round first and use a maintainer comment
+   whose marker carries that current registration's nonce; prepare revalidates
+   that registration under the watch-state lock. Its `--approval` and
+   `--state-root` therefore travel together, and the eventual `--complete` (or
+   a genuinely abandoned round's `--release`) uses the same trusted root and
+   repeats that exact start's nonce as `--registration-nonce <nonce>`. A seed
+   gate is not authorization to run the independent battery. If approval fails,
+   no PR plugin, seed or battery may run.
 
 4. **Offline Maven repository, seeded inside a boundary.** No host step runs
    a Maven goal against the PR's poms: `mvn install` walks the whole default

@@ -25,7 +25,7 @@ export function captureMcpToolIdentity(
   let identity: McpInfo | undefined;
   if (name === MCP_CALL_TOOL_NAME && typeof lazyToolName === 'string') {
     const entry = config
-      .getMcpClientManager?.()
+      .getSessionMcpManager?.()
       ?.getLazyDiscoveredMcpToolByQualifiedName(lazyToolName);
     if (entry)
       identity = { serverName: entry.serverName, toolName: entry.toolName };

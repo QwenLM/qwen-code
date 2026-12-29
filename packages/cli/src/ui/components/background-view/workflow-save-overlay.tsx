@@ -19,12 +19,11 @@
 import type React from 'react';
 import { useState } from 'react';
 import { Box, Text } from 'ink';
+import type { Config, SavedWorkflowScope } from '@qwen-code/qwen-code-core';
 import {
-  type Config,
-  type SavedWorkflowScope,
   saveWorkflowScript,
   validateWorkflowName,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/agents/runtime/workflow-saved.js';
 import { useKeypress, type Key } from '../../hooks/useKeypress.js';
 import { theme } from '../../semantic-colors.js';
 import { t } from '../../../i18n/index.js';

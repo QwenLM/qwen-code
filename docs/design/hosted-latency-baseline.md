@@ -28,9 +28,19 @@ forwarding it to the Harness. Reject acquisition or execution before readiness.
 All elapsed values use one Node monotonic clock, starting immediately before
 prompt submission. Observe first model text as a nonempty `delta.content` in the
 provider SSE stream at the proxy, excluding headers, role and reasoning chunks.
-Separately observe first visible text and completion from the Harness SSE stream
-after SQL commit. Tool-call text currently becomes a journal record, not a
-visible message chunk; visible tool-Turn text may therefore follow readiness.
+The Harness SSE stream polls committed events every 250 ms. For the tool Turn,
+the first assistant text chunk must come from the first round's preamble and
+reach the client before Runtime readiness. The poll can observe that chunk
+after the provider has finished the round. The separate model-round failover
+gate holds the provider stream open until its prefix appears in the public feed.
+
+A pure timing relation cannot distinguish streaming from a projection that only
+commits text at round finish, because both can show the preamble before
+readiness. The fixture provider therefore splits the preamble into two ordered
+deltas. The public SSE client must receive two ordered `agent_message_chunk`
+frames whose concatenation is the preamble; a commit-at-finish projection emits
+one frame and fails. The readiness relation above remains as an additional
+check.
 
 Record the tool-request finish, readiness wait (tool-request finish to warm
 response), acquisition, execution start, resumed model request and completion
@@ -45,10 +55,13 @@ history growth and cache selection remain separate work.
 
 Check in an actual local capture with base Git commit, dirty-tree status, fixture
 source hashes, capture time, platform, Node and database versions, measurement
-definitions and scope notes. Each run reads that artifact and compares the exact
-scenario set, measurement version, delay and ordering invariants. Missing,
-duplicate or invalid measurements fail. Absolute millisecond differences are
-reported, never used as shared-runner performance thresholds.
+definitions and scope notes. The tool sample records the public
+`agent_message_chunk` frames of the preamble, and validation requires exactly
+two ordered, nonempty frames that concatenate to it. Each run reads that
+artifact and compares the exact scenario set, measurement version, delay and
+ordering invariants. Missing, duplicate or invalid measurements fail. Absolute
+millisecond differences are reported, never used as shared-runner performance
+thresholds.
 
 The fixed local provider makes this an unconditional ordering gate; its timings
 are infrastructure measurements, not real-model latency. No credential-dependent
@@ -70,18 +83,21 @@ workflow path filters so driver-only changes run the gate.
 Build, typecheck and bundle the repository. Run focused validator tests, the
 existing Workspace tool test, and the new latency test against Spring with SQL.
 Run the same test in the existing MySQL CI profile. Negative validator cases
-must reject missing scenarios, reversed ordering, absent or nonfinite timestamps
-and invalid continuation evidence. Inspect the recorded artifact against the
-raw run before checking it in.
+must reject missing scenarios, reversed ordering, absent or nonfinite timestamps,
+invalid continuation evidence, and a tool preamble collapsed into one
+commit-at-finish frame. Inspect the recorded artifact against the raw run before
+checking it in.
 
 ## Acceptance criteria and open questions
 
 Both scenarios produce model text before Runtime readiness. No-tool completion
 precedes readiness with no tool acquisition. The tool request precedes readiness,
 waits for it, performs one write and resumes with the same model context before
-successful completion. The report contains actual measurements and the test
-consumes the checked-in baseline. No unresolved design questions remain within
-this fixture scope; real-provider and public-entry latency are separate probes.
+successful completion. Its preamble reaches the public client as two ordered
+frames, which a commit-at-finish projection cannot produce. The report contains
+actual measurements and the test consumes the checked-in baseline. No unresolved
+design questions remain within this fixture scope; real-provider and public-entry
+latency are separate probes.
 
 ## Reproduce and refresh
 

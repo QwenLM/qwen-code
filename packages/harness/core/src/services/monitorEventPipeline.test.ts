@@ -101,6 +101,25 @@ describe('MonitorEventPipeline', () => {
     expect(emitEvent).toHaveBeenLastCalledWith('event-11');
   });
 
+  it('starts a new overload period after the stream goes quiet between bursts', () => {
+    let now = 0;
+    const { pipeline, stopForOverload } = createPipeline(() => now);
+    const burst = () => {
+      for (let i = 0; i < 12; i++) {
+        pipeline.onData('event\n');
+        pipeline.flush(false);
+      }
+    };
+    burst();
+    now = 2_000;
+    pipeline.onData('recovered token\n');
+    pipeline.flush(false);
+    for (now = 10_000; now <= 40_000; now += 1_000) burst();
+    expect(stopForOverload).not.toHaveBeenCalled();
+    burst();
+    expect(stopForOverload).toHaveBeenCalledOnce();
+  });
+
   it('stops after more than 30 seconds of continuous overload', () => {
     let currentTime = 0;
     const { pipeline, emitHousekeeping, stopForOverload } = createPipeline(
@@ -116,10 +135,23 @@ describe('MonitorEventPipeline', () => {
     }
 
     expect(stopForOverload).toHaveBeenCalledOnce();
+    expect(pipeline.isClosed()).toBe(true);
     expect(emitHousekeeping).toHaveBeenLastCalledWith(
       expect.stringMatching(
-        /^\[Monitor stopped — your script produced too much output \(\d+ events suppressed over \d+s\)\./,
+        /^\[Monitor stopped — too much output \(\d+ events suppressed over \d+s\)\./,
       ),
     );
+  });
+
+  it('tracks closed state across close and dispose', () => {
+    const a = createPipeline(() => 0);
+    expect(a.pipeline.isClosed()).toBe(false);
+    a.pipeline.close();
+    expect(a.pipeline.isClosed()).toBe(true);
+
+    const b = createPipeline(() => 0);
+    expect(b.pipeline.isClosed()).toBe(false);
+    b.pipeline.dispose();
+    expect(b.pipeline.isClosed()).toBe(true);
   });
 });

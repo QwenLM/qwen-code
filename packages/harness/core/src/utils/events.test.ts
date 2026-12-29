@@ -378,7 +378,7 @@ describe('CoreEventEmitter', () => {
       progress: 0,
     };
 
-    let listener: ReturnType<typeof vi.fn>;
+    let listener: ReturnType<typeof vi.fn<(payload: McpProgressPayload) => void>>;
 
     afterEach(() => {
       if (listener) {

@@ -1,0 +1,55 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { readFileSync } from 'node:fs';
+import postcss from 'postcss';
+import { describe, expect, it } from 'vitest';
+
+const css = postcss.parse(
+  readFileSync(
+    new URL('./DaemonResourcePills.module.css', import.meta.url),
+    'utf8',
+  ),
+);
+
+function declsOf(selector: string): Map<string, string> {
+  const decls = new Map<string, string>();
+  css.walkRules((rule) => {
+    if (rule.parent?.type === 'atrule') return;
+    if (!rule.selectors.some((s) => s.replace(/\s+/g, ' ').trim() === selector))
+      return;
+    rule.walkDecls((decl) => {
+      if (decl.parent === rule) decls.set(decl.prop, decl.value);
+    });
+  });
+  return decls;
+}
+
+function coarseDeclsOf(selector: string): Map<string, string> {
+  const decls = new Map<string, string>();
+  css.walkAtRules('media', (media) => {
+    if (!/pointer:\s*coarse/.test(media.params)) return;
+    media.walkRules((rule) => {
+      if (
+        !rule.selectors.some((s) => s.replace(/\s+/g, ' ').trim() === selector)
+      )
+        return;
+      rule.walkDecls((decl) => decls.set(decl.prop, decl.value));
+    });
+  });
+  return decls;
+}
+
+describe('DaemonResourcePills stylesheet', () => {
+  it('enlarges pill touch targets under a coarse pointer without changing compact desktop geometry', () => {
+    const coarseMinHeight = coarseDeclsOf('.pill').get('min-height');
+    const pxMatch = coarseMinHeight?.match(/^(\d+(?:\.\d+)?)px$/);
+    expect(pxMatch).not.toBeNull();
+    expect(Number(pxMatch![1])).toBeGreaterThanOrEqual(32);
+    expect(declsOf('.pill').get('height')).toBe('24px');
+    expect(declsOf('.groupSidebar .pill').get('height')).toBe('22px');
+  });
+});

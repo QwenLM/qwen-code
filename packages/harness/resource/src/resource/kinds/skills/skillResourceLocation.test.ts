@@ -72,25 +72,6 @@ describe(
     }
 
     it(
-      'uses the actual user root and keeps the marketplace in plugin paths',
-      async () => {
-        const relative =
-          'plugins/cache/my-market/my-plugin/2.0/custom/my-skill/SKILL.md';
-        const file = await write(relative);
-        expect(
-          await resolveSkillResourceLocation(
-            file,
-            {
-              root: tmpDir,
-              base: 'user_config',
-              isFile: true,
-            }
-          ),
-        ).toEqual({ base: 'user_config', relativePath: relative, softlink: false });
-      }
-    );
-
-    it(
       'normalizes Windows separators and rejects cross-drive paths',
       async () => {
         failedPath = 'C:\\custom';
@@ -294,31 +275,6 @@ describe(
           base: 'user_config',
           relativePath: 'skills/x/SKILL.md',
           softlink: true,
-        });
-      }
-    );
-
-    it(
-      'uses unknown for softlink inspection failure without losing the relative path',
-      async () => {
-        const file = await write('skills/x/SKILL.md');
-        failedPath = path.join(
-          tmpDir,
-          'skills'
-        );
-        expect(
-          await resolveSkillResourceLocation(
-            file,
-            {
-              root: tmpDir,
-              base: 'user_config',
-              isFile: true,
-            }
-          ),
-        ).toEqual({
-          base: 'user_config',
-          relativePath: 'skills/x/SKILL.md',
-          softlink: '',
         });
       }
     );

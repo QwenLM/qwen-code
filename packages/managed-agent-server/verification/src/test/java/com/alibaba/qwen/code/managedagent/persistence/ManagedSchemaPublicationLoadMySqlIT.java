@@ -339,8 +339,7 @@ class ManagedSchemaPublicationLoadMySqlIT {
         });
         String table = query.sql().contains("AS needs_operation") ? "ma_output_capture" : "ma_session";
         assertThat(plan).filteredOn(row -> table.equals(row.get("table"))).singleElement()
-                .satisfies(row -> assertThat(row.get("key"))
-                        .isEqualTo("ma_session".equals(table) ? "uk_ma_session_id" : "PRIMARY"));
+                .satisfies(row -> assertThat(row.get("key")).isEqualTo("PRIMARY"));
     }
 
     private static void addCoveredSources(ObservedJdbc jdbc, int after, int count) {

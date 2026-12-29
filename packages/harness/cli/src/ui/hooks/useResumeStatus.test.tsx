@@ -27,7 +27,10 @@ import { useResumeStatus } from './useResumeStatus.js';
 import { createMockSettings } from '../../test-utils/settings.js';
 
 describe('useResumeStatus', () => {
-  let listener: ((clients?: Map<string, McpClient>) => void) | undefined;
+  // The event payload is session-scoped: `{ clients }`, not a bare map.
+  let listener:
+    | ((payload?: { clients?: Map<string, McpClient> }) => void)
+    | undefined;
   let onSpy: MockInstance<EventEmitter['on']>;
   let offSpy: MockInstance<EventEmitter['off']>;
 
@@ -37,9 +40,7 @@ describe('useResumeStatus', () => {
       .spyOn(coreEvents as EventEmitter, 'on')
       .mockImplementation((event, eventListener) => {
         if (event === CoreEvent.McpClientUpdate) {
-          listener = eventListener as (
-            clients?: Map<string, McpClient>,
-          ) => void;
+          listener = eventListener as typeof listener;
         }
         return coreEvents;
       });
@@ -91,15 +92,15 @@ describe('useResumeStatus', () => {
     } as McpClient;
 
     act(() => {
-      listener?.(
-        new Map([
+      listener?.({
+        clients: new Map([
           ['connected', connected],
           ['alpha', connecting],
           ['beta', connecting],
           ['gamma', connecting],
           ['delta', connecting],
         ]),
-      );
+      });
     });
 
     expect(result.current).toBe(
@@ -107,7 +108,7 @@ describe('useResumeStatus', () => {
     );
 
     act(() => {
-      listener?.(new Map([['connected', connected]]));
+      listener?.({ clients: new Map([['connected', connected]]) });
     });
     expect(result.current).toBe(
       'Resuming session... (Connecting to MCP servers... (1/1))',
@@ -136,15 +137,15 @@ describe('useResumeStatus', () => {
     } as McpClient;
 
     act(() => {
-      listener?.(
-        new Map([
+      listener?.({
+        clients: new Map([
           ['connected', connected],
           ['alpha', connecting],
           ['beta', connecting],
           ['gamma', connecting],
           ['delta', connecting],
         ]),
-      );
+      });
     });
 
     expect(result.current).toBe(
@@ -163,13 +164,13 @@ describe('useResumeStatus', () => {
     } as McpClient;
     const clients = new Map([['shared-client', client]]);
 
-    act(() => listener?.(clients));
+    act(() => listener?.({ clients }));
     expect(result.current).toBe(
       'Resuming session... (Connecting to MCP servers... (0/1) - Waiting for: shared-client)',
     );
 
     status = MCPServerStatus.CONNECTED;
-    act(() => listener?.(clients));
+    act(() => listener?.({ clients }));
     expect(result.current).toBe(
       'Resuming session... (Connecting to MCP servers... (1/1))',
     );

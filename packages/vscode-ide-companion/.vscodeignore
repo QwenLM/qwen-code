@@ -5,6 +5,8 @@
 ../../
 !LICENSE
 !NOTICES.txt
+!package.nls.json
+!package.nls.*.json
 !assets/
 !schemas/
 !schemas/**

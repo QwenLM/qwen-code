@@ -1,0 +1,625 @@
+// @vitest-environment jsdom
+import { describe, expect, it } from 'vitest';
+import type {
+  DaemonSessionPrInfo,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
+import {
+  deriveSessionStacks,
+  sortSessionStackSiblings,
+  type SessionStackInfo,
+} from './session-stack';
+import { sessionStackEntryLabel } from './SessionTreeControls';
+
+const REPO = 'https://github.com/o/r';
+
+function pr(
+  number: number,
+  refs: { head?: string; base?: string; repo?: string } = {},
+): DaemonSessionPrInfo {
+  return {
+    number,
+    url: `${refs.repo ?? REPO}/pull/${number}`,
+    ...(refs.head ? { headRefName: refs.head } : {}),
+    ...(refs.base ? { baseRefName: refs.base } : {}),
+  };
+}
+
+function session(
+  sessionId: string,
+  patch: Partial<DaemonSessionSummary> = {},
+): DaemonSessionSummary {
+  return {
+    sessionId,
+    workspaceCwd: '/w',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    displayName: sessionId,
+    ...patch,
+  };
+}
+
+const chainOf = (stacks: Map<string, SessionStackInfo>, id: string) =>
+  stacks.get(id)?.stackChain;
+
+describe('deriveSessionStacks — PR branch evidence', () => {
+  it('stacks a PR whose base is another session PR head', () => {
+    const stacks = deriveSessionStacks([
+      session('a', { prs: [pr(101, { head: 'feat/a', base: 'main' })] }),
+      session('b', { prs: [pr(102, { head: 'feat/b', base: 'feat/a' })] }),
+    ]);
+
+    expect(chainOf(stacks, 'a')).toEqual(['a', 'b']);
+    expect(stacks.get('a')).toMatchObject({
+      stackPosition: 1,
+      stackSize: 2,
+      downstreamSessionIds: ['b'],
+    });
+    expect(stacks.get('b')).toMatchObject({
+      stackPosition: 2,
+      upstreamSessionIds: ['a'],
+    });
+  });
+
+  it('orders a three-link chain bottom to top regardless of page order', () => {
+    const stacks = deriveSessionStacks([
+      session('c', { prs: [pr(103, { head: 'feat/c', base: 'feat/b' })] }),
+      session('a', { prs: [pr(101, { head: 'feat/a', base: 'main' })] }),
+      session('b', { prs: [pr(102, { head: 'feat/b', base: 'feat/a' })] }),
+    ]);
+
+    expect(chainOf(stacks, 'b')).toEqual(['a', 'b', 'c']);
+    expect(stacks.get('a')!.stackPosition).toBe(1);
+    expect(stacks.get('b')!.stackPosition).toBe(2);
+    expect(stacks.get('c')!.stackPosition).toBe(3);
+    expect(stacks.get('c')!.stackSize).toBe(3);
+  });
+
+  it('does not match across repositories', () => {
+    const stacks = deriveSessionStacks([
+      session('a', {
+        prs: [pr(101, { head: 'feat/a', repo: 'https://github.com/o/other' })],
+      }),
+      session('b', { prs: [pr(102, { head: 'feat/b', base: 'feat/a' })] }),
+    ]);
+
+    expect(stacks.size).toBe(0);
+  });
+
+  it('matches an enterprise host case-insensitively', () => {
+    const stacks = deriveSessionStacks([
+      session('a', {
+        prs: [pr(101, { head: 'feat/a', repo: 'https://GH.Example.com/o/r' })],
+      }),
+      session('b', {
+        prs: [
+          pr(102, {
+            head: 'feat/b',
+            base: 'feat/a',
+            repo: 'https://gh.example.com/o/r',
+          }),
+        ],
+      }),
+    ]);
+
+    expect(chainOf(stacks, 'b')).toEqual(['a', 'b']);
+  });
+
+  it('ignores a trunk base so the whole workspace does not chain', () => {
+    const stacks = deriveSessionStacks([
+      session('a', { prs: [pr(101, { head: 'main', base: 'release' })] }),
+      session('b', { prs: [pr(102, { head: 'feat/b', base: 'main' })] }),
+      session('c', { prs: [pr(103, { head: 'feat/c', base: 'master' })] }),
+    ]);
+
+    expect(stacks.size).toBe(0);
+  });
+
+  it('ignores empty and absent refs', () => {
+    const stacks = deriveSessionStacks([
+      session('a', { prs: [pr(101, { head: '' })] }),
+      session('b', { prs: [pr(102, { base: '' })] }),
+      session('c', { prs: [pr(103)] }),
+    ]);
+
+    expect(stacks.size).toBe(0);
+  });
+
+  it('never stacks a session on itself', () => {
+    const stacks = deriveSessionStacks([
+      session('a', { prs: [pr(101, { head: 'feat/a', base: 'feat/a' })] }),
+    ]);
+
+    expect(stacks.size).toBe(0);
+  });
+
+  it('reads the latest bound PR that names a base', () => {
+    const stacks = deriveSessionStacks([
+      session('a', { prs: [pr(101, { head: 'feat/a' })] }),
+      session('b', {
+        prs: [
+          pr(102, { head: 'feat/b', base: 'main' }),
+          pr(103, { head: 'feat/c', base: 'feat/a' }),
+        ],
+      }),
+    ]);
+
+    expect(chainOf(stacks, 'b')).toEqual(['a', 'b']);
+  });
+
+  it('matches any of an upstream session PRs, not only its latest', () => {
+    const stacks = deriveSessionStacks([
+      session('a', {
+        prs: [pr(101, { head: 'feat/a' }), pr(104, { head: 'feat/d' })],
+      }),
+      session('b', { prs: [pr(102, { head: 'feat/b', base: 'feat/a' })] }),
+    ]);
+
+    expect(chainOf(stacks, 'b')).toEqual(['a', 'b']);
+  });
+
+  it('ignores a PR url that names no repository', () => {
+    const stacks = deriveSessionStacks([
+      session('a', { prs: [{ number: 101, url: 'not-a-url' }] }),
+      session('b', { prs: [pr(102, { head: 'feat/b', base: 'feat/a' })] }),
+    ]);
+
+    expect(stacks.size).toBe(0);
+  });
+});
+
+describe('deriveSessionStacks — branch evidence', () => {
+  it('stacks a worktree cut from another session worktree branch', () => {
+    const stacks = deriveSessionStacks([
+      session('a', { worktree: { slug: 'a', path: '/w/a', branch: 'feat/a' } }),
+      session('b', {
+        worktree: {
+          slug: 'b',
+          path: '/w/b',
+          branch: 'feat/b',
+          baseBranch: 'feat/a',
+        },
+      }),
+    ]);
+
+    expect(chainOf(stacks, 'b')).toEqual(['a', 'b']);
+  });
+
+  it('stacks a plain branch cut from another plain branch', () => {
+    const stacks = deriveSessionStacks([
+      session('a', { branch: { name: 'feat/a', baseBranch: 'main' } }),
+      session('b', { branch: { name: 'feat/b', baseBranch: 'feat/a' } }),
+    ]);
+
+    expect(chainOf(stacks, 'b')).toEqual(['a', 'b']);
+  });
+
+  it('stacks a worktree cut from a plain branch session', () => {
+    const stacks = deriveSessionStacks([
+      session('a', { branch: { name: 'feat/a', baseBranch: 'main' } }),
+      session('b', {
+        worktree: {
+          slug: 'b',
+          path: '/w/b',
+          branch: 'feat/b',
+          baseBranch: 'feat/a',
+        },
+      }),
+    ]);
+
+    expect(chainOf(stacks, 'b')).toEqual(['a', 'b']);
+  });
+
+  it('does not chain two worktrees cut from the trunk', () => {
+    const stacks = deriveSessionStacks([
+      session('a', {
+        worktree: { slug: 'a', path: '/w/a', branch: 'main' },
+      }),
+      session('b', {
+        worktree: {
+          slug: 'b',
+          path: '/w/b',
+          branch: 'feat/b',
+          baseBranch: 'main',
+        },
+      }),
+    ]);
+
+    expect(stacks.size).toBe(0);
+  });
+
+  it('keeps two workspaces that share a branch name apart', () => {
+    const stacks = deriveSessionStacks([
+      session('a', {
+        workspaceCwd: '/w1',
+        branch: { name: 'feat/a', baseBranch: 'main' },
+      }),
+      session('b', {
+        workspaceCwd: '/w2',
+        branch: { name: 'feat/b', baseBranch: 'feat/a' },
+      }),
+    ]);
+
+    expect(stacks.size).toBe(0);
+  });
+
+  it('ignores a detached worktree with an empty branch', () => {
+    const stacks = deriveSessionStacks([
+      session('a', { worktree: { slug: 'a', path: '/w/a', branch: '' } }),
+      session('b', {
+        worktree: { slug: 'b', path: '/w/b', branch: 'feat/b', baseBranch: '' },
+      }),
+    ]);
+
+    expect(stacks.size).toBe(0);
+  });
+});
+
+describe('deriveSessionStacks — explicit dependencies', () => {
+  const withDeps = (
+    sessionId: string,
+    dependsOnSessionIds: unknown,
+  ): DaemonSessionSummary =>
+    ({
+      ...session(sessionId),
+      dependsOnSessionIds,
+    }) as DaemonSessionSummary;
+
+  it('honours an explicit upstream id', () => {
+    const stacks = deriveSessionStacks([session('a'), withDeps('b', ['a'])]);
+
+    expect(chainOf(stacks, 'b')).toEqual(['a', 'b']);
+  });
+
+  it('ignores an upstream that is not on the page', () => {
+    expect(deriveSessionStacks([withDeps('b', ['gone'])]).size).toBe(0);
+  });
+
+  it('ignores a malformed dependency field', () => {
+    expect(deriveSessionStacks([session('a'), withDeps('b', 'a')]).size).toBe(
+      0,
+    );
+    expect(
+      deriveSessionStacks([session('a'), withDeps('b', [1, null, ''])]).size,
+    ).toBe(0);
+    expect(deriveSessionStacks([withDeps('b', ['b'])]).size).toBe(0);
+  });
+
+  it('prefers PR evidence over an explicit label for the same pair', () => {
+    const stacks = deriveSessionStacks([
+      session('a', { prs: [pr(101, { head: 'feat/a' })] }),
+      {
+        ...session('b', { prs: [pr(102, { head: 'feat/b', base: 'feat/a' })] }),
+        dependsOnSessionIds: ['a'],
+      } as DaemonSessionSummary,
+    ]);
+
+    expect(stacks.get('b')!.upstreamSessionIds).toEqual(['a']);
+  });
+});
+
+describe('deriveSessionStacks — cycle safety', () => {
+  it('drops the edge that would close a PR cycle', () => {
+    const stacks = deriveSessionStacks([
+      session('a', { prs: [pr(101, { head: 'feat/a', base: 'feat/b' })] }),
+      session('b', { prs: [pr(102, { head: 'feat/b', base: 'feat/a' })] }),
+    ]);
+
+    expect(stacks.size).toBe(2);
+    const chain = chainOf(stacks, 'a')!;
+    expect(chain).toHaveLength(2);
+    expect(new Set(chain).size).toBe(2);
+    // Exactly one direction survives, so the chain still drains.
+    const a = stacks.get('a')!;
+    const b = stacks.get('b')!;
+    expect(a.upstreamSessionIds.length + b.upstreamSessionIds.length).toBe(1);
+  });
+
+  it('drops a mutual explicit dependency', () => {
+    const stacks = deriveSessionStacks([
+      { ...session('a'), dependsOnSessionIds: ['b'] } as DaemonSessionSummary,
+      { ...session('b'), dependsOnSessionIds: ['a'] } as DaemonSessionSummary,
+    ]);
+
+    expect(stacks.size).toBe(2);
+    expect(
+      stacks.get('a')!.upstreamSessionIds.length +
+        stacks.get('b')!.upstreamSessionIds.length,
+    ).toBe(1);
+  });
+
+  it('drops the closing edge of a three-session cycle', () => {
+    const stacks = deriveSessionStacks([
+      session('a', { prs: [pr(101, { head: 'feat/a', base: 'feat/c' })] }),
+      session('b', { prs: [pr(102, { head: 'feat/b', base: 'feat/a' })] }),
+      session('c', { prs: [pr(103, { head: 'feat/c', base: 'feat/b' })] }),
+    ]);
+
+    expect(stacks.size).toBe(3);
+    for (const id of ['a', 'b', 'c']) {
+      expect(stacks.get(id)!.stackChain).toHaveLength(3);
+    }
+  });
+});
+
+describe('deriveSessionStacks — shape', () => {
+  it('leaves unrelated sessions out of the map', () => {
+    const stacks = deriveSessionStacks([
+      session('a', { prs: [pr(101, { head: 'feat/a' })] }),
+      session('b', { prs: [pr(102, { head: 'feat/b', base: 'feat/a' })] }),
+      session('lonely'),
+    ]);
+
+    expect([...stacks.keys()].sort()).toEqual(['a', 'b']);
+  });
+
+  it('keeps a diamond in one topological chain', () => {
+    const stacks = deriveSessionStacks([
+      session('base', { prs: [pr(100, { head: 'feat/base' })] }),
+      session('left', {
+        prs: [pr(101, { head: 'feat/left', base: 'feat/base' })],
+      }),
+      session('right', {
+        prs: [pr(102, { head: 'feat/right', base: 'feat/base' })],
+      }),
+      {
+        ...session('top', {
+          prs: [pr(103, { head: 'feat/top', base: 'feat/left' })],
+        }),
+        dependsOnSessionIds: ['right'],
+      } as DaemonSessionSummary,
+    ]);
+
+    const chain = chainOf(stacks, 'top')!;
+    expect(chain).toHaveLength(4);
+    expect(chain[0]).toBe('base');
+    expect(chain[3]).toBe('top');
+    expect(chain.indexOf('left')).toBeLessThan(chain.indexOf('top'));
+    expect(chain.indexOf('right')).toBeLessThan(chain.indexOf('top'));
+    expect(stacks.get('top')!.upstreamSessionIds).toEqual(['left', 'right']);
+  });
+
+  it('returns an empty map for an empty page', () => {
+    expect(deriveSessionStacks([]).size).toBe(0);
+  });
+});
+
+describe('sortSessionStackSiblings', () => {
+  const children = [
+    session('c', {
+      parentSessionId: 'p',
+      prs: [pr(103, { head: 'feat/c', base: 'feat/b' })],
+    }),
+    session('plain', { parentSessionId: 'p' }),
+    session('b', {
+      parentSessionId: 'p',
+      prs: [pr(102, { head: 'feat/b', base: 'feat/a' })],
+    }),
+    session('a', { parentSessionId: 'p', prs: [pr(101, { head: 'feat/a' })] }),
+  ];
+
+  it('orders stacked siblings bottom to top and keeps the rest in place', () => {
+    const stacks = deriveSessionStacks(children);
+    const sorted = sortSessionStackSiblings(children, stacks);
+
+    expect(sorted.map((s) => s.sessionId)).toEqual(['a', 'plain', 'b', 'c']);
+  });
+
+  it('returns the input array itself when nothing moves', () => {
+    const page = [
+      session('a', { parentSessionId: 'p' }),
+      session('b', { parentSessionId: 'p' }),
+    ];
+    const stacks = deriveSessionStacks(page);
+
+    expect(sortSessionStackSiblings(page, stacks)).toBe(page);
+  });
+
+  it('returns the input array itself when the page is already ordered', () => {
+    const page = [
+      session('a', {
+        parentSessionId: 'p',
+        prs: [pr(101, { head: 'feat/a' })],
+      }),
+      session('b', {
+        parentSessionId: 'p',
+        prs: [pr(102, { head: 'feat/b', base: 'feat/a' })],
+      }),
+    ];
+    const stacks = deriveSessionStacks(page);
+
+    expect(sortSessionStackSiblings(page, stacks)).toBe(page);
+  });
+
+  it('ignores an upstream outside the sibling set', () => {
+    const page = [
+      session('parent', { prs: [pr(101, { head: 'feat/a' })] }),
+      session('b', {
+        parentSessionId: 'parent',
+        prs: [pr(102, { head: 'feat/b', base: 'feat/a' })],
+      }),
+      session('c', {
+        parentSessionId: 'parent',
+        prs: [pr(103, { head: 'feat/c', base: 'feat/b' })],
+      }),
+    ];
+    const stacks = deriveSessionStacks(page);
+    const siblings = page.filter((s) => s.parentSessionId === 'parent');
+
+    expect(sortSessionStackSiblings(siblings, stacks)).toBe(siblings);
+  });
+
+  it('ignores review-provenance PR bindings when deriving a stack', () => {
+    const page = [
+      session('a', {
+        parentSessionId: 'p',
+        prs: [pr(101, { head: 'feat/a' })],
+      }),
+      session('reviewer', {
+        parentSessionId: 'p',
+        prs: [
+          {
+            ...pr(102, { head: 'feat/b', base: 'feat/a' }),
+            source: 'review',
+          },
+        ],
+      }),
+      session('reviewed-base', {
+        parentSessionId: 'p',
+        prs: [
+          {
+            ...pr(103, { head: 'feat/c' }),
+            source: 'review',
+          },
+        ],
+      }),
+      session('d', {
+        parentSessionId: 'p',
+        prs: [pr(104, { head: 'feat/d', base: 'feat/c' })],
+      }),
+    ];
+
+    expect(deriveSessionStacks(page).size).toBe(0);
+  });
+});
+
+describe('deriveSessionStacks — evidence scope and determinism', () => {
+  it('links a base recorded from a remote-tracking ref to the short branch', () => {
+    const stacks = deriveSessionStacks([
+      session('a', {
+        worktree: { slug: 'a', path: '/wt/a', branch: 'feat/a' },
+      }),
+      session('b', {
+        worktree: {
+          slug: 'b',
+          path: '/wt/b',
+          branch: 'feat/b',
+          baseBranch: 'origin/feat/a',
+        },
+      }),
+    ]);
+
+    expect(chainOf(stacks, 'b')).toEqual(['a', 'b']);
+  });
+
+  it('keeps a local branch whose name contains a slash intact', () => {
+    const stacks = deriveSessionStacks([
+      session('a', {
+        worktree: { slug: 'a', path: '/wt/a', branch: 'lower' },
+      }),
+      session('b', {
+        worktree: {
+          slug: 'b',
+          path: '/wt/b',
+          branch: 'feat/b',
+          baseBranch: 'feat/lower',
+        },
+      }),
+      session('c', {
+        worktree: { slug: 'c', path: '/wt/c', branch: 'feat/lower' },
+      }),
+    ]);
+
+    // `feat/lower` must match the session on `feat/lower`, not the one on
+    // `lower`: stripping at the first slash would rename the branch.
+    expect(chainOf(stacks, 'b')).toEqual(['c', 'b']);
+  });
+
+  it('resolves contradictory explicit dependencies identically on any page order', () => {
+    const a = session('a', { dependsOnSessionIds: ['b'] });
+    const b = session('b', { dependsOnSessionIds: ['a'] });
+
+    const forward = deriveSessionStacks([a, b]);
+    const reversed = deriveSessionStacks([b, a]);
+
+    // Pin the direction, not just the equality: two undefined lookups would
+    // compare equal while proving nothing. The lowest downstream id wins the
+    // first edge, so `a` builds on `b` and the cycle guard drops the reverse.
+    expect(forward.get('a')?.upstreamSessionIds).toEqual(['b']);
+    expect(forward.get('b')?.upstreamSessionIds).toEqual([]);
+    expect(chainOf(forward, 'b')).toEqual(['b', 'a']);
+    expect(reversed.get('a')?.upstreamSessionIds).toEqual(['b']);
+    expect(reversed.get('b')?.upstreamSessionIds).toEqual([]);
+    expect(chainOf(reversed, 'b')).toEqual(['b', 'a']);
+  });
+
+  it('lists several upstreams in the same order on any page order', () => {
+    const a = session('a');
+    const b = session('b');
+    const c = session('c', { dependsOnSessionIds: ['b', 'a'] });
+
+    expect(deriveSessionStacks([a, b, c]).get('c')?.upstreamSessionIds).toEqual(
+      deriveSessionStacks([c, b, a]).get('c')?.upstreamSessionIds,
+    );
+    expect(deriveSessionStacks([a, b, c]).get('c')?.upstreamSessionIds).toEqual(
+      ['a', 'b'],
+    );
+  });
+
+  it.each([
+    'main',
+    'master',
+    'HEAD',
+    'origin/main',
+    'origin/master',
+    'origin/HEAD',
+  ])('never chains on the trunk spelling %s', (trunk) => {
+    const page = [
+      session('a', {
+        worktree: { slug: 'a', path: '/wt/a', branch: trunk },
+      }),
+      session('b', {
+        worktree: {
+          slug: 'b',
+          path: '/wt/b',
+          branch: 'feat/b',
+          baseBranch: trunk,
+        },
+      }),
+    ];
+
+    expect(deriveSessionStacks(page).size).toBe(0);
+  });
+
+  it('keeps an explicit dependency inside one workspace', () => {
+    const upstream = session('a', { workspaceCwd: '/other' });
+    const downstream = session('b', {
+      workspaceCwd: '/w',
+      dependsOnSessionIds: ['a'],
+    });
+
+    expect(deriveSessionStacks([upstream, downstream]).size).toBe(0);
+    expect(
+      deriveSessionStacks([
+        { ...upstream, workspaceCwd: '/w' },
+        downstream,
+      ]).get('b')?.upstreamSessionIds,
+    ).toEqual(['a']);
+  });
+});
+
+describe('sessionStackEntryLabel', () => {
+  it('names the latest delivered PR, skipping ones the session only reviewed', () => {
+    const member = session('a', {
+      prs: [
+        pr(101, { head: 'feat/a' }),
+        { ...pr(999, { head: 'feat/other' }), source: 'review' },
+      ],
+    });
+
+    expect(sessionStackEntryLabel(member, 'Untitled')).toBe('#101');
+  });
+
+  it('falls back to the name when every binding is a reviewed PR', () => {
+    const member = session('a', {
+      displayName: 'Payment retry',
+      prs: [{ ...pr(999, { head: 'feat/other' }), source: 'review' }],
+    });
+
+    expect(sessionStackEntryLabel(member, 'Untitled')).toBe('Payment retry');
+  });
+
+  it('falls back to the name when the session holds no PR', () => {
+    expect(sessionStackEntryLabel(session('a'), 'Untitled')).toBe('a');
+  });
+});

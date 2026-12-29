@@ -7,7 +7,7 @@
 
 import { randomUUID } from 'node:crypto';
 import {
-  sessionStatsService,
+  uiTelemetryService,
   refreshSessionRegistryEntry,
   getOriginalCwd,
   setCwdAndNotify,
@@ -43,8 +43,9 @@ export async function resetConversationSession(
 
   // The topic title/intent is session-scoped state (see TopicState). A fresh
   // /clear or /new session must not inherit the previous session's topic,
-  // otherwise session-identity consumers (agent-team naming, StatusLine session
-  // name) keep reporting the old session's title after the reset.
+  // otherwise session-identity consumers (engine telemetry sessionTitle,
+  // agent-team naming, StatusLine session name) keep reporting the old
+  // session's title after the reset.
   config?.topicState.reset();
 
   // Shell cwd cleanup: the Bash tool's persistent cwd lives as module-level
@@ -65,12 +66,18 @@ export async function resetConversationSession(
     cause: 'session_reset',
   });
 
+  // Plan state is session-scoped like goal/topic. The same Config serves the
+  // next session, so an approved plan or plan-mode flags left behind would
+  // otherwise be re-injected by auto-compaction into the fresh conversation.
+  config?.resetPlanSession();
+
   config?.resetPermissionSession();
 
   let newSessionId: string | undefined;
   if (config) {
     newSessionId = randomUUID();
     config.setSessionId(newSessionId);
+    config.getSkillManager().resetSessionSkillActivations();
     // The process keeps the same peer socket across `/clear` and `/new`, so
     // replace its published identity in place instead of leaving peers with
     // the outgoing session's id and name.
@@ -94,7 +101,7 @@ export async function resetConversationSession(
 
   await new Promise((resolve) => setImmediate(resolve));
 
-  sessionStatsService.clear(newSessionId);
+  uiTelemetryService.clear(newSessionId);
   context.ui.clear();
 
   if (result?.systemMessage) {

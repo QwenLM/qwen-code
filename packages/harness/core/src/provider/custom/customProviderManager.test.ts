@@ -6,7 +6,12 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createServer, type Server, type RequestListener } from 'node:http';
+import {
+  createServer,
+  type Server,
+  type ServerResponse,
+  type RequestListener,
+} from 'node:http';
 import { inspect } from 'node:util';
 import {
   resolveEnvVarsInObject,
@@ -215,6 +220,98 @@ async function successfulEndpoint(
 }
 
 describe('CustomProviderManager', () => {
+  it('exports visible providers with the original credential reference and model settings', async () => {
+    vi.stubEnv('LOCAL_KEY', 'source-key');
+    const provider = {
+      baseUrl: gatewayInput.baseUrl,
+      apiKey: '${LOCAL_KEY}',
+      model: 'b',
+      models: [
+        { model: 'a', maxTokensField: 'max_completion_tokens' },
+        { model: 'b', capabilities: { vision: true } },
+      ],
+      routing: { summary: 'b' },
+      protocol: 'anthropic',
+      anthropic: { version: false, cache: { mode: 'auto', ttl: '5m' } },
+      streamIdleTimeoutMs: 4000,
+      firstPayloadTimeoutMs: 6000,
+    };
+    const { manager } = createHarness({
+      providers: { lab: provider, broken: { apiKey: 'incomplete' } },
+    });
+    const [summary] = await manager.list();
+    expect(summary).not.toHaveProperty('config');
+    expect(summary).not.toHaveProperty('apiKey');
+    const [{ config, ...display }] = await manager.listPortable();
+    expect(display).toStrictEqual(summary);
+    expect(config).toStrictEqual({ ...provider, providerId: 'lab' });
+
+    vi.stubEnv('LOCAL_KEY', undefined);
+    expect(await manager.list()).toEqual([]);
+    expect(await manager.listPortable()).toEqual([]);
+    const target = createHarness();
+    await expect(target.manager.create(config)).rejects.toHaveProperty(
+      'code',
+      'BYOK_CONFIG_INVALID',
+    );
+    expect(target.disk()).toEqual({});
+
+    vi.stubEnv('LOCAL_KEY', 'target-key');
+    await target.manager.create(config);
+    vi.stubEnv('LOCAL_KEY', undefined);
+    await expect(
+      target.manager.create({ ...config, model: 'a' }, 'sync', true),
+    ).rejects.toHaveProperty('code', 'BYOK_CONFIG_INVALID');
+    expect(target.disk().providers?.['lab']).toEqual(provider);
+    await target.manager.create(
+      { ...config, apiKey: '', models: [{ model: 'b' }] },
+      'sync',
+      true,
+    );
+    expect(target.disk().providers?.['lab']).toEqual({
+      ...provider,
+      apiKey: '',
+      models: [{ model: 'b' }],
+    });
+  });
+
+  it('exports a literal key as stored and trims it on creation', async () => {
+    const raw = {
+      baseUrl: gatewayInput.baseUrl,
+      model: 'model-1',
+      apiKey: ' test-key ',
+    };
+    const source = createHarness({ providers: { gateway: raw } });
+    const [{ config }] = await source.manager.listPortable();
+    expect(config.apiKey).toBe(raw.apiKey);
+    const target = createHarness();
+    await target.manager.create(config);
+    expect(target.disk().providers?.['gateway']?.['apiKey']).toBe('test-key');
+  });
+
+  it('reports malformed settings on export and preserves summary errors', async () => {
+    const h = createHarness();
+    h.source.read.mockReturnValue('{"providers":');
+    await expect(h.manager.listPortable()).rejects.toMatchObject({
+      code: CUSTOM_MODEL_PROVIDER_CONFIG_ERROR.invalid,
+    });
+    await expect(h.manager.list()).rejects.toThrow(SyntaxError);
+    await expect(h.manager.listCached('uid')).rejects.toThrow(SyntaxError);
+  });
+
+  it('distinguishes missing providers from a malformed providers section on export', async () => {
+    const h = createHarness();
+    await expect(h.manager.listPortable()).resolves.toEqual([]);
+    h.source.read.mockReturnValue('{"providers":[]}');
+    await expect(h.manager.listPortable()).rejects.toMatchObject({
+      code: CUSTOM_MODEL_PROVIDER_CONFIG_ERROR.invalid,
+    });
+    await expect(h.manager.list()).resolves.toEqual([]);
+    await expect(
+      h.manager.list(undefined, { reportSettingsErrors: true }),
+    ).resolves.toEqual([]);
+  });
+
   it('saves and clears output preferences without changing defaults or other model preferences', async () => {
     const h = createHarness({
       model: {
@@ -387,6 +484,7 @@ describe('CustomProviderManager', () => {
   });
 
   beforeEach(() => {
+    vi.stubEnv('QODER_BYOK_CHECK_ENABLED', undefined);
     for (const level of ['log', 'warn', 'error'] as const) {
       vi.spyOn(runLogger, level).mockImplementation(() => {});
     }
@@ -655,6 +753,20 @@ describe('CustomProviderManager', () => {
     expect(h.config.reloadModelConfigFromDisk).not.toHaveBeenCalled();
   });
 
+  it('preserves the summary read error and sanitizes the same failure on export', async () => {
+    const h = createHarness();
+    const readError = new Error('test settings read failure');
+    h.source.read.mockImplementation(() => {
+      throw readError;
+    });
+    await expect(h.manager.list()).rejects.toBe(readError);
+    await expect(h.manager.listCached('uid')).rejects.toBe(readError);
+    await expect(h.manager.listPortable()).rejects.toMatchObject({
+      code: CUSTOM_MODEL_PROVIDER_CONFIG_ERROR.invalid,
+      message: 'Unable to read user settings',
+    });
+  });
+
   it('rejects writes when the shared user source is unavailable', async () => {
     const h = createHarness();
     h.state.sourceAvailable = false;
@@ -901,6 +1013,12 @@ describe('CustomProviderManager', () => {
     });
 
     await expect(
+      manager.create({ ...input, apiKey: '   ' }, 'sync', true),
+    ).rejects.toMatchObject({
+      code: CUSTOM_MODEL_PROVIDER_CONFIG_ERROR.invalid,
+      message: 'apiKey must be a non-empty string',
+    });
+    await expect(
       manager.check({ ...input, apiKey: '   ' }),
     ).rejects.toMatchObject({
       code: CUSTOM_MODEL_PROVIDER_CONFIG_ERROR.invalid,
@@ -954,20 +1072,62 @@ describe('CustomProviderManager', () => {
     });
   });
 
-  it('rejects invalid Custom Provider model capabilities at the control boundary', async () => {
-    const h = createHarness();
-    await expect(
-      h.manager.create({
-        providerId: 'gateway',
-        baseUrl: 'https://gateway.example/v1',
-        apiKey: 'secret',
-        models: [{ model: 'model-1', capabilities: { vision: 'yes' } }],
-      }),
-    ).rejects.toMatchObject({
-      code: CUSTOM_MODEL_PROVIDER_CONFIG_ERROR.invalid,
-      field: 'models[0].capabilities.vision',
-    });
-    expect(h.source.mutate).not.toHaveBeenCalled();
+  it('keeps tolerated settings on import while the model list uses runtime defaults', async () => {
+    const raw = {
+      baseUrl: gatewayInput.baseUrl,
+      apiKey: gatewayInput.apiKey,
+      firstPayloadTimeoutMs: -1,
+      models: [
+        {
+          model: 'model-1',
+          contextWindow: -1,
+          capabilities: { vision: 'yes' },
+        },
+      ],
+    };
+    const source = createHarness({ providers: { lab: raw } });
+    const [{ config }] = await source.manager.listPortable();
+    const target = createHarness();
+    await target.manager.create(config);
+    expect(target.disk().providers?.['lab']).toEqual(raw);
+    expect(await target.manager.list()).toMatchObject([
+      { providerId: 'lab', models: [{ id: 'model-1', vision: false }] },
+    ]);
+  });
+
+  it('uses normal creation rules when overwrite finds no matching provider', async () => {
+    vi.stubEnv('LOCAL_KEY', undefined);
+    const target = createHarness();
+    const input = { ...gatewayInput, apiKey: '$LOCAL_KEY' };
+    await target.manager.create(input, 'sync', true);
+    expect(target.disk().providers?.['gateway']?.['apiKey']).toBe('$LOCAL_KEY');
+  });
+
+  it('rejects invalid provider settings before overwrite', async () => {
+    vi.stubEnv('LOCAL_KEY', undefined);
+    vi.stubEnv('constructor', undefined);
+    const raw = {
+      baseUrl: gatewayInput.baseUrl,
+      apiKey: gatewayInput.apiKey,
+      model: 'a',
+      protocol: 'anthropic',
+    };
+    const target = createHarness({ providers: { lab: raw } });
+    const config = { ...raw, providerId: 'lab' };
+    for (const invalid of [
+      { apiKey: '$LOCAL_KEY' },
+      { apiKey: 'prefix-$LOCAL_KEY' },
+      { apiKey: '$constructor' },
+      { routing: { summary: '' } },
+      { anthropic: { cache: { ttl: 'forever' } } },
+    ]) {
+      await expect(
+        target.manager.create({ ...config, ...invalid }, 'sync', true),
+      ).rejects.toMatchObject({
+        code: CUSTOM_MODEL_PROVIDER_CONFIG_ERROR.invalid,
+      });
+    }
+    expect(target.disk().providers?.['lab']).toStrictEqual(raw);
   });
 
   it('checks Custom Provider candidates over HTTP without persisting them', async () => {
@@ -1023,7 +1183,7 @@ describe('CustomProviderManager', () => {
   ] as const)(
     '$protocol real check',
     ({ protocol, path, authType, authHeader }) => {
-      it('sends the candidate default model, authentication and output limit through the real protocol', async () => {
+      it('sends the candidate model, authentication, system and user messages, and output limit through the real protocol', async () => {
         const h = createHarness({
           model: {
             preferences: { 'gateway/vendor/model': { maxTokens: 9000 } },
@@ -1071,7 +1231,10 @@ describe('CustomProviderManager', () => {
         expect(request.body).not.toHaveProperty('tools');
         if (protocol === 'gemini') {
           expect(request.body).toMatchObject({
-            contents: [{ role: 'user', parts: [{ text: 'Reply with OK.' }] }],
+            systemInstruction: { parts: [{ text: 'Reply with OK.' }] },
+            contents: [
+              { role: 'user', parts: [{ text: 'Connection check.' }] },
+            ],
             generationConfig: { maxOutputTokens: 16 },
           });
         } else {
@@ -1087,18 +1250,25 @@ describe('CustomProviderManager', () => {
             ],
           ).toBe(16);
           if (protocol === 'openai-responses') {
+            expect(request.body).not.toHaveProperty('instructions');
             expect(request.body['input']).toEqual([
-              { type: 'message', role: 'user', content: 'Reply with OK.' },
+              { type: 'message', role: 'developer', content: 'Reply with OK.' },
+              { type: 'message', role: 'user', content: 'Connection check.' },
+            ]);
+          } else if (protocol === 'anthropic') {
+            expect(request.body['system']).toMatchObject([
+              { type: 'text', text: 'Reply with OK.' },
+            ]);
+            expect(request.body['messages']).toMatchObject([
+              {
+                role: 'user',
+                content: [{ type: 'text', text: 'Connection check.' }],
+              },
             ]);
           } else {
             expect(request.body['messages']).toEqual([
-              {
-                role: 'user',
-                content:
-                  protocol === 'anthropic'
-                    ? [{ type: 'text', text: 'Reply with OK.' }]
-                    : 'Reply with OK.',
-              },
+              { role: 'system', content: 'Reply with OK.' },
+              { role: 'user', content: 'Connection check.' },
             ]);
           }
         }
@@ -1279,12 +1449,55 @@ describe('CustomProviderManager', () => {
     expect(h.source.mutate).not.toHaveBeenCalled();
   });
 
-  it('times out a stalled real HTTP check after 30 seconds', async () => {
+  it.each([undefined, '1', '', 'false'])(
+    'keeps upstream checks enabled for QODER_BYOK_CHECK_ENABLED=%s',
+    async (value) => {
+      vi.stubEnv('QODER_BYOK_CHECK_ENABLED', value);
+      let requests = 0;
+      const baseUrl = await endpoint((_req, res) => {
+        requests++;
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Invalid API key' } }));
+      });
+      await expect(
+        createHarness().manager.check({ ...gatewayInput, baseUrl }),
+      ).rejects.toMatchObject({ status: 401 });
+      expect(requests).toBe(1);
+    },
+  );
+
+  it('skips upstream HTTP when disabled while preserving validation and cancellation', async () => {
+    vi.stubEnv('QODER_BYOK_CHECK_ENABLED', '0');
+    let requests = 0;
+    const baseUrl = await endpoint((_req, res) => {
+      requests++;
+      res.end();
+    });
+    const h = createHarness();
+    await expect(
+      h.manager.check({ ...gatewayInput, baseUrl }),
+    ).resolves.toBeUndefined();
+    await expect(
+      h.manager.check({ ...gatewayInput, baseUrl, protocol: 'invalid' }),
+    ).rejects.toMatchObject({
+      code: CUSTOM_MODEL_PROVIDER_CONFIG_ERROR.invalid,
+    });
+    const reason = new DOMException('Cancelled', 'AbortError');
+    await expect(
+      h.manager.check({ ...gatewayInput, baseUrl }, AbortSignal.abort(reason)),
+    ).rejects.toBe(reason);
+    expect(requests).toBe(0);
+    expect(h.source.mutate).not.toHaveBeenCalled();
+  });
+
+  it('accepts a real HTTP check that completes after 30 seconds', async () => {
     let started!: () => void;
     const received = new Promise<void>((resolve) => {
       started = resolve;
     });
-    const baseUrl = await endpoint((_req, _res) => {
+    let response!: ServerResponse;
+    const baseUrl = await endpoint((_req, res) => {
+      response = res;
       started();
     });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -1292,11 +1505,44 @@ describe('CustomProviderManager', () => {
     const pending = h.manager.check({ ...gatewayInput, baseUrl });
     const settled = pending.catch((error: unknown) => error);
     await received;
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(await settled).toMatchObject({
-      name: 'TimeoutError',
-      message: 'Custom Provider check timed out',
-    });
+    await vi.advanceTimersByTimeAsync(31_000);
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    response.end(completion('openai'));
+    expect(await settled).toBeUndefined();
     expect(h.source.mutate).not.toHaveBeenCalled();
+  });
+
+  it('retries after the normal 180-second first-payload timeout', async () => {
+    let started!: () => void;
+    const received = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let disconnected!: () => void;
+    const closed = new Promise<void>((resolve) => {
+      disconnected = resolve;
+    });
+    let attempts = 0;
+    const baseUrl = await endpoint((_req, res) => {
+      attempts++;
+      if (attempts === 1) {
+        res.on('close', disconnected);
+        started();
+      } else {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end(completion('openai'));
+      }
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const settled = createHarness()
+      .manager.check({ ...gatewayInput, baseUrl })
+      .catch((error: unknown) => error);
+    await received;
+    await vi.advanceTimersByTimeAsync(179_999);
+    expect(attempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await closed;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await settled).toBeUndefined();
+    expect(attempts).toBe(2);
   });
 });

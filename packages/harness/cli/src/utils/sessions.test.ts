@@ -38,6 +38,7 @@ vi.mock('@qwen-code/core', async () => {
   const actual = await vi.importActual('@qwen-code/core');
   return {
     ...actual,
+    deleteFileCheckpointSession: vi.fn().mockResolvedValue(undefined),
     writeToStdout: mocks.writeToStdout,
     writeToStderr: mocks.writeToStderr,
     releasePersistedWorktreeOwnerHandoff:
@@ -65,10 +66,9 @@ describe('listSessions', () => {
 
     // Mock SessionSelector constructor to return object with listSessions method
     vi.mocked(SessionSelector).mockImplementation(
-      () =>
-        ({
+      function Mock () { return ({
           listSessions: mockListSessions,
-        }) as unknown as InstanceType<typeof SessionSelector>,
+        }) as unknown as InstanceType<typeof SessionSelector>; },
     );
   });
 
@@ -373,10 +373,9 @@ describe('deleteSession', () => {
 
     // Mock SessionSelector constructor
     vi.mocked(SessionSelector).mockImplementation(
-      () =>
-        ({
+      function Mock () { return ({
           findSession: mockFindSession,
-        }) as unknown as InstanceType<typeof SessionSelector>,
+        }) as unknown as InstanceType<typeof SessionSelector>; },
     );
   });
 

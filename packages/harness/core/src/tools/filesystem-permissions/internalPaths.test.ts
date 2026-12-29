@@ -696,6 +696,9 @@ describe('internalPaths · isUserConfigPath', () => {
 
   it('rejects ~/.qwen/ root files (must be in a listed subdir)', () => {
     expect(isUserConfigPath(`${home}/settings.json`, contextFor())).toBe(false);
+    expect(isUserConfigPath(`${home}/installation_id`, contextFor())).toBe(
+      false,
+    );
   });
 
   it('rejects unlisted subdirectories (e.g. tmp, projects)', () => {
