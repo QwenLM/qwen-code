@@ -460,3 +460,17 @@ itPosix('rejects raw gitlink modes before checkout', async () => {
     code: 'ENOENT',
   });
 });
+
+itPosix('rejects a default branch that is not a valid local name', async () => {
+  git(
+    '-C',
+    'source',
+    'update-ref',
+    'refs/heads/-bad',
+    git('-C', 'source', 'rev-parse', 'HEAD').toString().trim(),
+  );
+  git('-C', 'source', 'symbolic-ref', 'HEAD', 'refs/heads/-bad');
+  await expect(run(ctx(), input)).rejects.toThrow('Clone failed');
+  expect(progress).toHaveBeenLastCalledWith(10);
+  await expect(requests).toHaveBeenCalledTimes(1);
+});
