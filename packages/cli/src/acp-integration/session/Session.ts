@@ -437,6 +437,7 @@ import { readChannelAttendance } from '@qwen-code/acp-protocol/child/channel-att
 import { observeFirstLlmRequestDispatch } from './llm-dispatch-notifier.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type { BridgeMcpAppToolCall } from '@qwen-code/acp-protocol/child/families/mcp.js';
+import type { CurrentSessionScheduledTaskCreateResult } from '@qwen-code/acp-protocol/child/families/tasks.js';
 import type { SessionContinueResult } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { getCommandSubcommandNames } from '../../services/commandMetadata.js';
 import { cleanupReviewWorktreeLeases } from '../../services/review-worktree-lease.js';
@@ -3737,9 +3738,12 @@ export class Session implements SessionContext {
       }
     };
     this.config.setCurrentSessionScheduledTaskCreator(async (req) => {
-      let resp: Record<string, unknown>;
+      let resp: Partial<
+        Record<keyof CurrentSessionScheduledTaskCreateResult, unknown>
+      >;
       try {
-        resp = await this.client.extMethod(
+        resp = await requestDaemon(
+          this.client,
           SERVE_CONTROL_EXT_METHODS.createCurrentSessionScheduledTask,
           {
             callerSessionId: this.sessionId,
@@ -3773,22 +3777,17 @@ export class Session implements SessionContext {
         }
         throw error;
       }
-      if (
-        typeof resp['id'] !== 'string' ||
-        resp['id'].length === 0 ||
-        typeof resp['cron'] !== 'string' ||
-        resp['cron'].length === 0
-      ) {
+      const { id, cron, gate } = resp;
+      if (typeof id !== 'string' || !id || typeof cron !== 'string' || !cron) {
         throw new Error(
           'cron_create: bridge returned an invalid scheduled-task result',
         );
       }
       // A daemon that predates gated tasks echoes no `gate`; cron_create
       // reads the absence as a dropped gate.
-      const gate = resp['gate'];
       return {
-        id: resp['id'],
-        cron: resp['cron'],
+        id,
+        cron,
         ...(typeof gate === 'string' || gate === null ? { gate } : {}),
       };
     });
@@ -11202,12 +11201,13 @@ export class Session implements SessionContext {
     this.config
       .getSessionService()
       .setSessionGoalChangedCallback((sessionId) => {
-        void this.client
-          .extNotification(CHILD_NOTIFICATIONS.goalChanged, { v: 1, sessionId })
-          .catch(() => {
-            // Best-effort: a dropped notification only delays the marker
-            // until the client's next catalog refresh.
-          });
+        void notifyDaemon(this.client, CHILD_NOTIFICATIONS.goalChanged, {
+          v: 1,
+          sessionId,
+        }).catch(() => {
+          // Best-effort: a dropped notification only delays the marker
+          // until the client's next catalog refresh.
+        });
       });
 
     if (typeof this.config.onChatRecordingFailure === 'function') {
