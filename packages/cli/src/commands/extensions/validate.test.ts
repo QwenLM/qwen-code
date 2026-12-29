@@ -24,7 +24,9 @@ vi.mock('@qwen-code/qwen-code-core/mods/inspect.js', () => ({
 }));
 vi.mock('@qwen-code/settings/config/settings.js', () => ({
   readSettingsSnapshot: mocks.settings,
-  getHomeEnvFallbackVars: () => ({}),
+  resolveOperatorModPluginConfigs: (
+    scopes: Array<{ pluginConfigs?: unknown }>,
+  ) => scopes.map(({ pluginConfigs }) => pluginConfigs),
 }));
 vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   ignoreBrokenPipe: vi.fn(),

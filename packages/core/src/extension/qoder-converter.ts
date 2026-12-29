@@ -6,7 +6,6 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { MCPServerConfig } from '../config/config.js';
 import type { ExtensionConfig } from './extensionManager.js';
 import {
   buildQwenExtensionFromPlugin,
@@ -15,6 +14,7 @@ import {
   type ClaudePluginConfig,
 } from './claude-converter.js';
 import { realPathWithin } from './gemini-converter.js';
+import { readQoderMcpServers } from './qoder-mcp-config.js';
 import {
   EXTENSIONS_CONFIG_FILENAME,
   QODER_PLUGIN_MANIFEST,
@@ -28,26 +28,6 @@ type QoderPluginConfig = Omit<ClaudePluginConfig, 'version'> & {
   displayName?: string;
   contextFileName?: string | string[];
 };
-
-function normalizeMcpServers(
-  servers: Record<string, MCPServerConfig>,
-  configPath: string,
-): Record<string, MCPServerConfig> {
-  return Object.fromEntries(
-    Object.entries(servers).map(([name, server]) => {
-      if (
-        typeof server !== 'object' ||
-        server === null ||
-        Array.isArray(server)
-      ) {
-        throw new Error(
-          `Invalid Qoder MCP configuration at ${configPath}: server entries must be JSON objects`,
-        );
-      }
-      return [name, normalizeClaudeMcpServer(server)];
-    }),
-  );
-}
 
 function loadQoderConfig(extensionDir: string): QoderPluginConfig {
   const configPath = path.join(extensionDir, QODER_PLUGIN_MANIFEST);
@@ -93,71 +73,14 @@ function loadQoderConfig(extensionDir: string): QoderPluginConfig {
   };
 }
 
-function loadMcpServersFile(
+async function readMcpFile(
   extensionDir: string,
   relativePath: string,
-  requireWrapper: boolean,
-): Record<string, MCPServerConfig> | undefined {
+): Promise<string | undefined> {
   const mcpPath = resolvePluginRelativeFile(extensionDir, relativePath);
-  if (!mcpPath || !fs.existsSync(mcpPath)) {
-    return undefined;
-  }
-  const safeMcpPath = stripAnsiAndControl(mcpPath);
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(fs.readFileSync(mcpPath, 'utf-8'));
-  } catch (error) {
-    throw new Error(
-      stripAnsiAndControl(
-        `Invalid Qoder MCP configuration at ${safeMcpPath}: ${error instanceof Error ? error.message : String(error)}`,
-      ),
-    );
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new Error(
-      `Invalid Qoder MCP configuration at ${safeMcpPath}: expected a JSON object`,
-    );
-  }
-  const hasWrapper = Object.prototype.hasOwnProperty.call(parsed, 'mcpServers');
-  const servers = hasWrapper
-    ? (parsed as { mcpServers?: unknown }).mcpServers
-    : requireWrapper
-      ? undefined
-      : parsed;
-  if (
-    typeof servers !== 'object' ||
-    servers === null ||
-    Array.isArray(servers)
-  ) {
-    throw new Error(
-      `Invalid Qoder MCP configuration at ${safeMcpPath}: expected an "mcpServers" object`,
-    );
-  }
-
-  return normalizeMcpServers(
-    servers as Record<string, MCPServerConfig>,
-    safeMcpPath,
-  );
-}
-
-function resolveMcpServers(
-  extensionDir: string,
-  configured: QoderPluginConfig['mcpServers'],
-): Record<string, MCPServerConfig> | undefined {
-  if (typeof configured === 'string') {
-    return loadMcpServersFile(extensionDir, configured, false);
-  }
-  if (configured !== undefined && configured !== null) {
-    if (typeof configured !== 'object' || Array.isArray(configured)) {
-      throw new Error('Qoder plugin mcpServers must be an object or file path');
-    }
-    return normalizeMcpServers(
-      configured,
-      path.join(extensionDir, QODER_PLUGIN_MANIFEST),
-    );
-  }
-  return loadMcpServersFile(extensionDir, '.mcp.json', true);
+  return mcpPath && fs.existsSync(mcpPath)
+    ? fs.promises.readFile(mcpPath, 'utf-8')
+    : undefined;
 }
 
 function resolveContextFiles(
@@ -201,7 +124,19 @@ export async function convertQoderPlugin(
   extensionDir: string,
 ): Promise<{ config: ExtensionConfig; convertedDir: string }> {
   const config = loadQoderConfig(extensionDir);
-  config.mcpServers = resolveMcpServers(extensionDir, config.mcpServers);
+  const servers = await readQoderMcpServers(
+    extensionDir,
+    config.mcpServers,
+    (relativePath) => readMcpFile(extensionDir, relativePath),
+  );
+  config.mcpServers =
+    servers &&
+    Object.fromEntries(
+      Object.entries(servers).map(([name, server]) => [
+        name,
+        normalizeClaudeMcpServer(server),
+      ]),
+    );
   const converted = await buildQwenExtensionFromPlugin(
     extensionDir,
     config as ClaudePluginConfig,

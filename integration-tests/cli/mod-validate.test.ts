@@ -74,11 +74,19 @@ describe('qwen extensions validate on the built CLI', () => {
   it('reads configured options without writing settings on either exit status', async () => {
     const userPath = join(qwenHome, 'settings.json');
     const workspacePath = join(workspace, '.qwen/settings.json');
+    const defaultsPath = join(scratch, 'defaults.json');
+    const policyPath = join(scratch, 'policy.json');
+    const homeEnvPath = join(qwenHome, '.env');
+    const defaults = JSON.stringify({
+      env: { MOD_VALIDATE_EVENT: 'turn.complete' },
+    });
+    const policy = JSON.stringify({ env: { MOD_VALIDATE_POLICY: 'reject' } });
     const user = JSON.stringify({
+      env: { MOD_VALIDATE_EVENT: 'turn.start', MOD_VALIDATE_POLICY: 'skip' },
       pluginConfigs: {
         strict: {
           options: { event: '${MOD_VALIDATE_EVENT}' },
-          unsupportedEvents: 'reject',
+          unsupportedEvents: '${MOD_VALIDATE_POLICY}',
         },
       },
     });
@@ -86,7 +94,10 @@ describe('qwen extensions validate on the built CLI', () => {
     await Promise.all([
       writeFile(userPath, user),
       writeFile(workspacePath, workspaceSettings),
-      writeFile(join(qwenHome, '.env'), 'MOD_VALIDATE_EVENT=classic.Stop\n'),
+      writeFile(defaultsPath, defaults),
+      writeFile(policyPath, policy),
+      writeFile(homeEnvPath, 'MOD_VALIDATE_EVENT=classic.Stop\n'),
+      writeFile(join(workspace, '.env'), 'MOD_VALIDATE_EVENT=classic.Stop\n'),
     ]);
     const directory = await mod(
       'strict',
@@ -102,7 +113,11 @@ describe('qwen extensions validate on the built CLI', () => {
     );
     const args = [bundle, 'extensions', 'validate', directory];
     await expect(
-      exec(process.execPath, args, { cwd: workspace, env, timeout: 30_000 }),
+      exec(process.execPath, args, {
+        cwd: workspace,
+        env: { ...env, MOD_VALIDATE_EVENT: '' },
+        timeout: 30_000,
+      }),
     ).rejects.toMatchObject({
       code: 1,
       stdout: expect.stringContaining('is refused in every listed host'),
@@ -114,10 +129,46 @@ describe('qwen extensions validate on the built CLI', () => {
         timeout: 30_000,
       }),
     ).resolves.toMatchObject({
-      stdout: expect.stringContaining('Mod "strict" loads.'),
+      stdout: expect.stringContaining('refuses it in: Web Shell (legacy ACP)'),
     });
+    await writeFile(homeEnvPath, '');
+    await expect(
+      exec(process.execPath, args, { cwd: workspace, env, timeout: 30_000 }),
+    ).resolves.toMatchObject({ stdout: expect.stringContaining('turn.start') });
     expect(await readFile(userPath, 'utf8')).toBe(user);
     expect(await readFile(workspacePath, 'utf8')).toBe(workspaceSettings);
+    expect(await readFile(defaultsPath, 'utf8')).toBe(defaults);
+    expect(await readFile(policyPath, 'utf8')).toBe(policy);
+  });
+
+  it('fails on a Qoder MCP declaration the installer rejects', async () => {
+    const directory = join(scratch, 'invalid-qoder');
+    const manifest = join(directory, '.qoder-plugin');
+    const hooks = join(directory, 'hooks');
+    await Promise.all([
+      mkdir(manifest, { recursive: true }),
+      mkdir(hooks, { recursive: true }),
+    ]);
+    await Promise.all([
+      writeFile(
+        join(manifest, 'plugin.json'),
+        '{"name":"qoder","mcpServers":[]}',
+      ),
+      writeFile(join(hooks, 'hooks.json'), '{"modules":["./register.js"]}'),
+      writeFile(join(hooks, 'register.js'), 'export function register() {}'),
+    ]);
+    await expect(
+      exec(process.execPath, [bundle, 'extensions', 'validate', directory], {
+        cwd: workspace,
+        env,
+        timeout: 30_000,
+      }),
+    ).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining(
+        'mcpServers must be an object or file path',
+      ),
+    });
   });
 
   it('drains a full report when stdout waits for its reader', async () => {

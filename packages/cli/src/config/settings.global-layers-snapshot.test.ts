@@ -190,6 +190,62 @@ describe('Settings global layers snapshot', () => {
     vi.restoreAllMocks();
   });
 
+  it('resolves operator Mod settings on the first load of a workspace', () => {
+    vi.stubEnv('MOD_COLD_BOOT_POLICY', undefined);
+    vi.stubEnv('MOD_COLD_BOOT_EVENT', '');
+    const userPath = getUserSettingsPath();
+    const files = new Map([
+      [
+        getSystemSettingsPath(),
+        JSON.stringify({
+          [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+          env: {
+            MOD_COLD_BOOT_POLICY: 'reject',
+            MOD_COLD_BOOT_EVENT: 'classic.Stop',
+          },
+        }),
+      ],
+      [
+        userPath,
+        JSON.stringify({
+          [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+          pluginConfigs: {
+            example: {
+              unsupportedEvents: '${MOD_COLD_BOOT_POLICY}',
+              options: { event: '${MOD_COLD_BOOT_EVENT}' },
+            },
+          },
+        }),
+      ],
+      [
+        path.join(path.dirname(userPath), '.env'),
+        'MOD_COLD_BOOT_EVENT=tool.call\n',
+      ],
+      [
+        path.join(MOCK_WORKSPACE_DIR, '.env'),
+        'MOD_COLD_BOOT_EVENT=turn.start\n',
+      ],
+    ]);
+    vi.mocked(fs.existsSync).mockImplementation((file) =>
+      files.has(String(file)),
+    );
+    (fs.readFileSync as Mock).mockImplementation(
+      (file: fs.PathLike) => files.get(String(file)) ?? '{}',
+    );
+
+    try {
+      const loaded = loadSettings(MOCK_WORKSPACE_DIR);
+      expect(loaded.user.settings.pluginConfigs).toEqual({
+        example: {
+          unsupportedEvents: 'reject',
+          options: { event: 'tool.call' },
+        },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   describe('readGlobalSettingsLayersSnapshot & globalLayersSnapshot reuse', () => {
     it('matches uncached loadSettings across multiple workspaces while avoiding repeated global file reads', () => {
       const wsA = '/mock/workspace-a';

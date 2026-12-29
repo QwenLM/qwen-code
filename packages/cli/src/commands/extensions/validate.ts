@@ -6,7 +6,6 @@
 
 import type { Writable } from 'node:stream';
 import type { CommandModule } from 'yargs';
-import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/envVarResolver';
 import {
   inspectMod,
   MOD_HOST_NAMES,
@@ -15,8 +14,8 @@ import {
   type ModSupport,
 } from '@qwen-code/qwen-code-core/mods/inspect.js';
 import {
-  getHomeEnvFallbackVars,
   readSettingsSnapshot,
+  resolveOperatorModPluginConfigs,
 } from '@qwen-code/settings/config/settings.js';
 import { ignoreBrokenPipe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { t } from '../../i18n/index.js';
@@ -100,15 +99,11 @@ export async function handleValidate(directory: string): Promise<0 | 1> {
       workspaceTrusted: false,
       tolerateUnsupportedVersion: true,
     });
-    // Resolve operator options using home .env too, without using it to locate policy files.
-    const fallback = getHomeEnvFallbackVars();
-    const scopes = [
-      settings.systemDefaults,
-      settings.user,
-      settings.system,
-    ].map(({ originalSettings }) =>
-      resolveEnvVarsInObject(originalSettings.pluginConfigs, fallback),
-    );
+    const scopes = resolveOperatorModPluginConfigs([
+      settings.systemDefaults.originalSettings,
+      settings.user.originalSettings,
+      settings.system.originalSettings,
+    ]);
     const report = await inspectMod(directory, scopes);
     if (report) {
       message = formatModReport(report);

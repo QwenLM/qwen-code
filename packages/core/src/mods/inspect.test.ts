@@ -139,7 +139,7 @@ describe('inspecting a Mod', () => {
       'hooks/register.ts': `export function register(on) {
         const pass = ($, e, next) => next(e);
         on('ui.*', { component: 'AbovePrompt' }, pass);
-        on('!ui.render', { component: 'AbovePrompt' }, pass);
+        on('!tool.call', { component: 'AbovePrompt' }, pass);
         on('ui.render', { component: 'AssistantMessage', surface: /^desktop$/ }, pass);
         on('ui.render', { component: 'AssistantMessage', surface: 'terminal' }, pass);
         on('session.start', { surface: null, isInteractive: false }, pass);
@@ -147,7 +147,7 @@ describe('inspecting a Mod', () => {
     });
     const hooks = (await inspectMod(directory))!.hooks;
     expect(hooks).toEqual([
-      { name: '!ui.render', runs: hosts(false, false, false) },
+      { name: '!tool.call (AbovePrompt)', runs: hosts(true, false, false) },
       {
         name: 'session.start (surface=null, isInteractive=false)',
         runs: hosts(false, true, false),
@@ -162,6 +162,32 @@ describe('inspecting a Mod', () => {
         runs: hosts(true, false, false, false),
       },
     ]);
+  });
+
+  it('keeps native tool argument matchers separate from host fields', async () => {
+    const directory = await mod({
+      'hooks/register.ts': `export function register(on) {
+        const pass = ($, e, next) => next(e);
+        on('tool.call', { component: 'menu', surface: 'service', isInteractive: true }, pass);
+        on('tool.*', { component: 'menu' }, pass);
+        on('!ui.render', { surface: 'service' }, pass);
+        on('tool.check', { component: 'menu' }, pass);
+      }`,
+    });
+
+    const native = await inspectMod(directory);
+    expect(native?.hooks).toEqual([
+      { name: '!ui.render', runs: hosts(true, true, false) },
+      { name: 'tool.*', runs: hosts(true, true, false) },
+      { name: 'tool.call', runs: hosts(true, true, false) },
+      { name: 'tool.check', runs: hosts(false, false, false) },
+    ]);
+    const claude = await inspectMod(directory, [
+      { example: { toolDialect: 'claude' } },
+    ]);
+    expect(claude?.hooks.map(({ runs }) => runs)).toEqual(
+      Array.from({ length: 4 }, () => hosts(false, false, false)),
+    );
   });
 
   it('says where the operator setting refuses the Mod', async () => {
@@ -373,6 +399,60 @@ describe('inspecting a Mod', () => {
       { name: 'turn.start', runs: hosts(true, true, true) },
     ]);
   });
+
+  it.each<{
+    name: string;
+    mcpServers?: unknown;
+    files?: Record<string, string>;
+    reason: string;
+  }>([
+    {
+      name: 'an inline array',
+      mcpServers: [],
+      reason: 'mcpServers must be an object or file path',
+    },
+    {
+      name: 'an invalid inline server entry',
+      mcpServers: { sample: null },
+      reason: 'server entries must be JSON objects',
+    },
+    {
+      name: 'an explicit file with malformed JSON',
+      mcpServers: 'servers.json',
+      files: { 'servers.json': '{' },
+      reason: 'Invalid Qoder MCP configuration',
+    },
+    {
+      name: 'an explicit file with an invalid wrapper',
+      mcpServers: 'servers.json',
+      files: { 'servers.json': '{"mcpServers":[]}' },
+      reason: 'expected an "mcpServers" object',
+    },
+    {
+      name: 'a default file without a wrapper',
+      files: { '.mcp.json': '{"sample":{"command":"sample"}}' },
+      reason: 'expected an "mcpServers" object',
+    },
+    {
+      name: 'an invalid default server entry with a null inline value',
+      mcpServers: null,
+      files: { '.mcp.json': '{"mcpServers":{"sample":[]}}' },
+      reason: 'server entries must be JSON objects',
+    },
+  ])(
+    'rejects $name before evaluating the Qoder Mod',
+    async ({ mcpServers, files, reason }) => {
+      const directory = await mod({
+        ...files,
+        '.qoder-plugin/plugin.json': JSON.stringify({
+          name: 'qoder',
+          mcpServers,
+        }),
+        'hooks/register.ts': `throw new Error('module was evaluated');`,
+      });
+      await expect(inspectMod(directory)).rejects.toThrow(reason);
+    },
+  );
 
   it('throws the reason a session would report', async () => {
     const reason = async (source: string) =>

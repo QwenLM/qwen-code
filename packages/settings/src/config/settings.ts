@@ -39,7 +39,10 @@ import {
   getSettingsSchema,
 } from './settingsSchema.js';
 import { applyVerifyPrCoordinateEnv } from './verify-pr-coordinates.js';
-import { resolveEnvVarsInObjectWithHooks } from '@qwen-code/qwen-code-core/envVarResolver';
+import {
+  resolveEnvVarsInObject,
+  resolveEnvVarsInObjectWithHooks,
+} from '@qwen-code/qwen-code-core/envVarResolver';
 import { setMcpEnvSourceFilter } from '@qwen-code/qwen-code-core/tools/mcp-env-resolver.js';
 import {
   deleteNestedPropertySafe,
@@ -65,6 +68,7 @@ import {
   isWorkspaceSourcedEnvKey,
   loadEnvironment,
   preResolveHomeEnvOverrides,
+  readOperatorEnvironment,
   recordWorkspaceSettingsEnv,
 } from './environment.js';
 import {
@@ -1350,6 +1354,26 @@ export function loadSettings(
   return readSettingsLayers(workspaceDir, opts);
 }
 
+export function resolveOperatorModPluginConfigs([
+  defaults,
+  user,
+  system,
+]: readonly [Settings, Settings, Settings]): Array<Settings['pluginConfigs']> {
+  const scopes = [defaults, user, system];
+  if (scopes.every(({ pluginConfigs }) => pluginConfigs === undefined))
+    return [];
+  const environment = readOperatorEnvironment({
+    ...defaults.env,
+    ...user.env,
+    ...system.env,
+  });
+  return scopes.map(({ pluginConfigs }) =>
+    resolveEnvVarsInObject(pluginConfigs, environment, {
+      processEnvFallback: false,
+    }),
+  );
+}
+
 /**
  * Reads every settings layer with the merge, migration, trust and variable
  * rules of `loadSettings`, but writes nothing: no migration, version
@@ -1913,8 +1937,20 @@ function readSettingsLayers(
     });
   }
 
-  const cloneScope = (scope: GlobalSettingsScopeSnapshot) =>
-    reusedGlobalSnapshot
+  // A CLI can start a session without a relaunch. Resolve Mod settings from
+  // operator values before the workspace environment is applied.
+  const [defaultsMods, userMods, systemMods] = snapshot
+    ? []
+    : resolveOperatorModPluginConfigs([
+        globalLayers.systemDefaults.originalSettings,
+        globalLayers.user.originalSettings,
+        globalLayers.system.originalSettings,
+      ]);
+  const cloneScope = (
+    scope: GlobalSettingsScopeSnapshot,
+    pluginConfigs: Settings['pluginConfigs'],
+  ) => {
+    const resolved = reusedGlobalSnapshot
       ? {
           // Re-resolve from the unresolved originals so placeholders see the
           // live fallback rather than the values frozen at capture time.
@@ -1929,9 +1965,16 @@ function readSettingsLayers(
           settings: scope.settings,
           originalSettings: scope.originalSettings,
         };
-  const systemScope = cloneScope(globalLayers.system);
-  const systemDefaultsScope = cloneScope(globalLayers.systemDefaults);
-  const userScope = cloneScope(globalLayers.user);
+    return pluginConfigs === undefined
+      ? resolved
+      : { ...resolved, settings: { ...resolved.settings, pluginConfigs } };
+  };
+  const systemScope = cloneScope(globalLayers.system, systemMods);
+  const systemDefaultsScope = cloneScope(
+    globalLayers.systemDefaults,
+    defaultsMods,
+  );
+  const userScope = cloneScope(globalLayers.user, userMods);
   const systemSettings = systemScope.settings;
   const systemOriginalSettings = systemScope.originalSettings;
   const systemRawJson = globalLayers.system.rawJson;

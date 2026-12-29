@@ -15,6 +15,7 @@ import {
   resolveQwenExtensionManifest,
   validateName,
 } from '../extension/extension-manifest.js';
+import { readQoderMcpServers } from '../extension/qoder-mcp-config.js';
 import {
   EXTENSIONS_CONFIG_FILENAME,
   INSTALL_METADATA_FILENAME,
@@ -22,7 +23,12 @@ import {
   type JsonValue,
 } from '../extension/variables.js';
 import { CLAUDE_CODE_EVENTS } from './claude-events.js';
-import { loadModSource, readManifest, readModJson } from './discovery.js';
+import {
+  loadModSource,
+  readManifest,
+  readModFile,
+  readModJson,
+} from './discovery.js';
 import {
   isModMethod,
   MOD_READS,
@@ -34,7 +40,7 @@ import {
 import { resolveModConfiguration } from './options.js';
 import { MOD_RENDER_SITES, MOD_ROW_SITES } from './render-tree.js';
 import { ModRuntime } from './runtime.js';
-import type { ModInspection } from './types.js';
+import type { ModInspection, ModToolDialect } from './types.js';
 
 // The sidecar can contain a whole marketplace catalog, unlike a Mod manifest.
 const MAX_INSTALL_METADATA_BYTES = 64 * 1024 * 1024;
@@ -95,44 +101,44 @@ function hookCanRun(
   { pattern, sites, surfaces, interactive }: ModInspection['hooks'][number],
   event: ModEvent,
   host: Host,
+  toolDialect: ModToolDialect,
 ): boolean {
   if (!patternMatches(pattern, event)) return false;
-  const onSurface = !surfaces || surfaces.includes(host.surface);
-  if (event === 'ui.render') {
-    return (
-      onSurface &&
-      !interactive &&
-      host.sites.some((site) => !sites || sites.includes(site))
-    );
-  }
-  if (event === 'session.start') {
-    return (
-      !sites &&
-      onSurface &&
-      (!interactive || interactive.includes(host.surface !== null))
-    );
-  }
+  // Native tool arguments share the event's top level. The same field names
+  // describe the tool's input when matched on that event.
+  if (event === 'tool.call' && toolDialect === 'native') return true;
+  const renders = event === 'ui.render';
+  const startsSession = event === 'session.start';
   return (
-    !sites &&
-    !surfaces &&
-    !interactive &&
+    (!sites || (renders && host.sites.some((site) => sites.includes(site)))) &&
+    (!surfaces ||
+      ((renders || startsSession) && surfaces.includes(host.surface))) &&
+    (!interactive ||
+      (startsSession && interactive.includes(host.surface !== null))) &&
     (event !== 'command.run' || host.commands)
   );
 }
 
-function hookSupport(hook: ModInspection['hooks'][number]): ModSupport {
+function hookSupport(
+  hook: ModInspection['hooks'][number],
+  toolDialect: ModToolDialect,
+): ModSupport {
   const { pattern, sites, surfaces, interactive } = hook;
   const matchers: string[] = [];
-  if (sites && patternMatches(pattern, 'ui.render'))
-    matchers.push(sites.join(', ') || 'other components');
-  if (surfaces)
-    matchers.push(`surface=${surfaces.map(String).join('|') || 'none'}`);
-  if (interactive)
-    matchers.push(`isInteractive=${interactive.join('|') || 'none'}`);
+  if (toolDialect !== 'native' || !patternMatches(pattern, 'tool.call')) {
+    if (sites && patternMatches(pattern, 'ui.render'))
+      matchers.push(sites.join(', ') || 'other components');
+    if (surfaces)
+      matchers.push(`surface=${surfaces.map(String).join('|') || 'none'}`);
+    if (interactive)
+      matchers.push(`isInteractive=${interactive.join('|') || 'none'}`);
+  }
   return {
     name: matchers.length ? `${pattern} (${matchers.join(', ')})` : pattern,
     runs: perHost((host) =>
-      eventsOf(host).some((event) => hookCanRun(hook, event, host)),
+      eventsOf(host).some((event) =>
+        hookCanRun(hook, event, host, toolDialect),
+      ),
     ),
     ...(!pattern.endsWith('*') &&
       !CLAUDE_CODE_EVENTS.includes(pattern.replace(/^!/, '')) && {
@@ -161,19 +167,37 @@ function ignoreUnrecognizedJson(error: unknown): undefined {
   throw error;
 }
 
-async function readFormatProbe(
+async function readFormatFile(
   root: string,
   relative: string,
   { ignoreOutside = false } = {},
+): Promise<string | undefined> {
+  const candidate = path.resolve(root, relative);
+  if (
+    ignoreOutside &&
+    (path.isAbsolute(relative) || !isPathWithin(root, candidate))
+  )
+    return undefined;
+  try {
+    const entry = await realpath(candidate);
+    if (ignoreOutside && !isPathWithin(root, entry)) return undefined;
+    return (await readModFile(root, entry)).source;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+    throw error;
+  }
+}
+
+async function readFormatProbe(
+  root: string,
+  relative: string,
+  options?: { ignoreOutside?: boolean },
 ): Promise<unknown> {
-  const entry = await realpath(path.join(root, relative)).catch(
-    (error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined;
-      throw error;
-    },
-  );
-  if (!entry || (ignoreOutside && !isPathWithin(root, entry))) return undefined;
-  return readModJson(root, path.relative(root, entry));
+  const source = await readFormatFile(root, relative, options);
+  return source === undefined
+    ? undefined
+    : (JSON.parse(source.replace(/^\uFEFF/, '')) as unknown);
 }
 
 /**
@@ -232,6 +256,11 @@ export async function inspectMod(
   if (typeof name !== 'string' || !name)
     throw new Error('Extension manifest must have a name.');
   if (!qwenManifest) validateName(name);
+  if (qoder) {
+    await readQoderMcpServers(root, qoder['mcpServers'], (relative) =>
+      readFormatFile(root, relative, { ignoreOutside: true }),
+    );
+  }
   const source = await loadModSource(
     root,
     qoder ? QODER_PLUGIN_MANIFEST : undefined,
@@ -263,7 +292,9 @@ export async function inspectMod(
   });
   return {
     name,
-    hooks: hooks.map(hookSupport).sort((a, b) => a.name.localeCompare(b.name)),
+    hooks: hooks
+      .map((hook) => hookSupport(hook, configuration.toolDialect))
+      .sort((a, b) => a.name.localeCompare(b.name)),
     calls: calls.map(callSupport),
     refusedOn:
       configuration.unsupportedEvents === 'reject'

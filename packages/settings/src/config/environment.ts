@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import * as dotenv from 'dotenv';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/envVarResolver';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { QWEN_DIR } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { isWorkspaceTrusted } from './trustedFolders.js';
@@ -38,6 +39,7 @@ import {
   captureEnvironmentBeforeLoad,
   resetEnvironmentSnapshotForTesting,
 } from './environment-snapshot.js';
+import { spawnedEnvironmentView } from './storage-paths-lite.js';
 export {
   DEFAULT_EXCLUDED_ENV_VARS,
   ENV_CORRUPTED_PATH,
@@ -835,6 +837,61 @@ function setRuntimeEnvIfUnset(
   }
 }
 
+function canApplySettingsEnvKey(
+  key: string,
+  isExcluded?: (name: string) => boolean,
+): boolean {
+  return (
+    !isExcludedManagedEnvKey(key, isExcluded) &&
+    !isLoaderEnvKey(key) &&
+    !isReloadExcludedKey(key)
+  );
+}
+
+/** Resolves the operator's launch environment without loading workspace files or writing to process.env. */
+export function readOperatorEnvironment(
+  settingsEnv: Settings['env'],
+): Readonly<Record<string, string>> {
+  const envName = (name: string) =>
+    process.platform === 'win32' ? name.toUpperCase() : name;
+  const environment: NodeJS.ProcessEnv = Object.fromEntries(
+    Object.entries(process.env)
+      .filter(([key]) => !isWorkspaceSourcedEnvKey(key))
+      .map(([key, value]) => [envName(key), value]),
+  );
+  const isExcluded = readManagedLocalEnvExclusionsPredicate();
+  const userLevelPaths = getUserLevelEnvPaths();
+  const { files } = parseEnvFiles(
+    findEnvFiles({}, os.homedir(), userLevelPaths, false),
+    userLevelPaths,
+  );
+  if (environment['CLOUD_SHELL'] === 'true') {
+    setUpCloudShellEnvironmentInEnv(environment, files);
+  }
+  for (const file of files) {
+    for (const [key, value] of Object.entries(file.parsedEnv)) {
+      if (isExcludedManagedEnvKey(key, isExcluded)) continue;
+      if (!canApplyParsedEnvKey(file, key, DEFAULT_EXCLUDED_ENV_VARS)) continue;
+      const name = envName(key);
+      if (keepsEmptyHomeEnvValue(name) && Object.hasOwn(environment, name))
+        continue;
+      setRuntimeEnvIfUnset(environment, name, value);
+    }
+  }
+  const resolvedEnv = resolveEnvVarsInObject(
+    settingsEnv,
+    spawnedEnvironmentView(environment),
+    { processEnvFallback: false },
+  );
+  for (const [key, value] of Object.entries(resolvedEnv ?? {})) {
+    if (typeof value !== 'string' || !canApplySettingsEnvKey(key, isExcluded)) {
+      continue;
+    }
+    setRuntimeEnvIfUnset(environment, envName(key), value);
+  }
+  return spawnedEnvironmentView(environment);
+}
+
 function reportRejectedSettingsEnv(
   env: Record<string, unknown>,
   startDir: string,
@@ -974,10 +1031,7 @@ export function buildRuntimeEnvironment(
     const excludedVars =
       settings?.advanced?.excludedEnvVars || DEFAULT_EXCLUDED_ENV_VARS;
     for (const [key, value] of Object.entries(settings.env)) {
-      if (isExcludedManagedEnvKey(key, isExcluded)) continue;
-      if (isLoaderEnvKey(key)) continue;
-      if (isReloadExcludedKey(key)) continue;
-      if (isHardcodedProjectEnvExclusion(key)) continue;
+      if (!canApplySettingsEnvKey(key, isExcluded)) continue;
       if (excludedVars.includes(key)) continue;
       if (typeof value !== 'string') continue;
       if (isEffectivelyUnset(effectiveEnv, key)) {
@@ -1088,18 +1142,7 @@ export function loadEnvironment(
   // settings.json could otherwise redirect global state after path bootstrap.
   if (settings.env) {
     for (const [key, value] of Object.entries(settings.env)) {
-      if (isExcludedManagedEnvKey(key, isExcluded)) {
-        continue;
-      }
-      if (isLoaderEnvKey(key)) {
-        continue;
-      }
-      if (isReloadExcludedKey(key)) {
-        continue;
-      }
-      if (isHardcodedProjectEnvExclusion(key)) {
-        continue;
-      }
+      if (!canApplySettingsEnvKey(key, isExcluded)) continue;
       // Allow settings.env to fill in when process.env has the key but its
       // value is empty string — an empty export (e.g. `DASHSCOPE_API_KEY=`
       // in a Docker env file) is functionally missing yet blocks the normal
@@ -1226,10 +1269,7 @@ export function reloadEnvironment(
 
   if (settings.env) {
     for (const [key, value] of Object.entries(settings.env)) {
-      if (isExcludedManagedEnvKey(key, isExcluded)) continue;
-      if (isLoaderEnvKey(key)) continue;
-      if (isReloadExcludedKey(key)) continue;
-      if (isHardcodedProjectEnvExclusion(key)) continue;
+      if (!canApplySettingsEnvKey(key, isExcluded)) continue;
       if (typeof value !== 'string') continue;
       const dotEnvValue = newDotEnvKeys.get(key);
       if (dotEnvValue !== undefined && dotEnvValue !== '') continue;
