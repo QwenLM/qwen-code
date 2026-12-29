@@ -883,12 +883,12 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     CompletionStage<Object> result;
                     try {
                         bindingRegistry.requireUsableLease(context);
-                        result = bindingRegistry.handoffDeployment(!recovery, () -> mapFailure(bindingRegistry.dispatchControl(context.binding(), () ->
-                                transport.control(context.lease(),
+                        result = mapFailure(bindingRegistry.handoffDeployment(!recovery, () ->
+                                bindingRegistry.dispatchControl(context.binding(), () -> transport.control(context.lease(),
                                         authority == null && context.session().getScope().getLifecycleAuthority() == null ? context.session()
                                                 : new RuntimeSession(context.session().getHarnessSessionId(), context.session().getRuntimeSessionId(),
-                                                        context.session().getTurnKind(), context.session().getScope().withLifecycleAuthority(authority)), immutable)),
-                                "runtime_control_failed", "Runtime control operation failed"));
+                                                        context.session().getTurnKind(), context.session().getScope().withLifecycleAuthority(authority)), immutable))),
+                                "runtime_control_failed", "Runtime control operation failed");
                     } catch (RuntimeException | Error failure) {
                         if (fenced) {
                             context.endControl();
