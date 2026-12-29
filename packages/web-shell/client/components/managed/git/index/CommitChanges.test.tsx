@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, it, expect, vi } from 'vitest';
 import {
   CommitChanges,
+  isValidPreviewSnapshot,
   type Request,
   type Result,
   type Locator,
@@ -394,7 +395,11 @@ it('keeps an in-flight stage and draft when unrelated stage permission is remove
 it('hides an ungranted retry and sanitizes bidi and control characters in staged text', async () => {
   call.mockResolvedValueOnce({
     operation: 'preview',
-    data: { ...data, stagedPatch: '\u202eevil\u001b\n' },
+    data: {
+      ...data,
+      head: '\u202eevilhead12',
+      stagedPatch: '\u202eevil\u001b\n',
+    },
   });
   await render();
   const text = container.querySelector('pre')?.textContent ?? '';
@@ -406,4 +411,15 @@ it('hides an ungranted retry and sanitizes bidi and control characters in staged
   expect(button('Retry request')).toBeDefined();
   await render(session, ['preview']);
   expect(button('Retry request')).toBeUndefined();
+});
+
+it('rejects duplicate preview file paths', () => {
+  expect(isValidPreviewSnapshot(data)).toBe(true);
+  const file = data.files[0];
+  expect(
+    isValidPreviewSnapshot({
+      ...data,
+      files: [file, { ...file, version: 'other' }],
+    }),
+  ).toBe(false);
 });

@@ -95,6 +95,7 @@ export function ManagedWorkspaceGitDialog({
       worktree.workspaceId,
       normalizeGitCwd(worktree.cwdRelative),
       worktree.baseCommit,
+      worktree.branch,
     ]);
   // A grant refresh can temporarily omit the worktree. Remember only its identity.
   const [lastTreeKey, setLastTreeKey] = useState(treeKey);

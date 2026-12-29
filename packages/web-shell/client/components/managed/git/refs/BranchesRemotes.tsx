@@ -122,8 +122,10 @@ export function isValidRefsSnapshot(data: unknown): boolean {
         typeof b.current === 'boolean' &&
         typeof b.occupied === 'boolean' &&
         (b.upstream === undefined || typeof b.upstream === 'string') &&
-        (b.ahead === undefined || typeof b.ahead === 'number') &&
-        (b.behind === undefined || typeof b.behind === 'number'),
+        (b.ahead === undefined ||
+          (Number.isSafeInteger(b.ahead) && b.ahead >= 0)) &&
+        (b.behind === undefined ||
+          (Number.isSafeInteger(b.behind) && b.behind >= 0)),
     ) &&
     s.remotes.every(
       (r) =>
@@ -377,7 +379,7 @@ function Panel({
                 <div className="min-w-0 break-all">
                   <strong>{sanitizeControlChars(b.name)}</strong>{' '}
                   <span className="text-muted-foreground">
-                    {b.oid.slice(0, 8)}
+                    {sanitizeControlChars(b.oid.slice(0, 8))}
                   </span>
                   <p className="tabular-nums text-muted-foreground">
                     {b.upstream

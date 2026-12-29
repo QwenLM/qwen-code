@@ -154,6 +154,7 @@ describe('ManagedWorkspaceGitDialog session target remount boundaries', () => {
     { workspaceId: 'another' },
     { cwdRelative: 'another' },
     { baseCommit: 'b'.repeat(40) },
+    { branch: 'other-branch' },
   ])(
     'cancels an old write when the same session changes binding %j',
     async (patch) => {

@@ -101,6 +101,7 @@ export function isValidPreviewSnapshot(data: unknown): boolean {
     p.head.length > 0 &&
     typeof p.stagedPatch === 'string' &&
     Array.isArray(p.files) &&
+    new Set(p.files.map((file) => file?.path)).size === p.files.length &&
     p.files.every(
       (file) =>
         !!file &&
@@ -322,7 +323,7 @@ function Checkout({
               <>
                 <strong>
                   {t('managed.gitIndex.allStaged')} ·{' '}
-                  {preview.head.slice(0, 12)}
+                  {sanitizeControlChars(preview.head.slice(0, 12))}
                 </strong>
                 {!canCommit ? (
                   <p>{t('managed.gitIndex.previewRequired')}</p>

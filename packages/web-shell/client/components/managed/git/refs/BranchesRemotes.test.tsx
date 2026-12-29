@@ -8,7 +8,12 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { BranchesRemotes, type Request, type Result } from './BranchesRemotes';
+import {
+  BranchesRemotes,
+  isValidRefsSnapshot,
+  type Request,
+  type Result,
+} from './BranchesRemotes';
 import { I18nProvider, type WebShellLanguage } from '@/i18n';
 
 const locator = { workspaceId: 'workspace', cwdRelative: 'repo' };
@@ -308,6 +313,7 @@ it('sanitizes branch and confirmation text and suppresses deterministic retries'
         {
           ...data.branches[0],
           name: 'feat/\u202e\u200e\u061cevil',
+          oid: '\u202e12345678',
           upstream: 'origin/\u202e\u200fup',
         },
         data.branches[1],
@@ -336,6 +342,23 @@ it('sanitizes branch and confirmation text and suppresses deterministic retries'
   await click('Create branch');
   await click('Confirm');
   expect(buttonIfPresent('Retry request')).toBeUndefined();
+});
+
+it('rejects negative or fractional ahead and behind counts', () => {
+  for (const bad of [-1, 1.5, NaN]) {
+    expect(
+      isValidRefsSnapshot({
+        ...data,
+        branches: [{ ...data.branches[0], ahead: bad }],
+      }),
+    ).toBe(false);
+  }
+  expect(
+    isValidRefsSnapshot({
+      ...data,
+      branches: [{ ...data.branches[0], ahead: 0, behind: 2 }],
+    }),
+  ).toBe(true);
 });
 
 it('keeps branch form state when an unrelated switch grant is removed', async () => {
