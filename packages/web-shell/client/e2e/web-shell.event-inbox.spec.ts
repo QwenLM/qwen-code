@@ -543,17 +543,49 @@ for (const width of [390, 1360]) {
               display: style.display,
               visibility: style.visibility,
               contentVisibility: style.contentVisibility,
+              flexDirection: style.flexDirection,
+              height: style.height,
+              overflow: style.overflow,
+              contain: style.contain,
+              containerType: style.containerType,
+              clientRects: node.getClientRects().length,
+              animations: node.getAnimations?.().length ?? 0,
               check: node.checkVisibility?.(),
               rect: [Math.round(rect.width), Math.round(rect.height)],
             });
           }
           const active = document.activeElement;
+          const tabs = document.querySelector('[data-slot="tabs"]');
+          const tabsStyle = tabs ? getComputedStyle(tabs) : null;
+          const firstChild = tabs?.firstElementChild;
+          const firstRect = firstChild?.getBoundingClientRect();
           return {
             activeTag: active?.tagName,
             activeSlot: active?.getAttribute?.('data-slot'),
             activeLabel:
               active?.getAttribute?.('aria-label') ||
               active?.getAttribute?.('data-focus'),
+            tabs: tabs
+              ? {
+                  flexDirection: tabsStyle?.flexDirection,
+                  height: tabsStyle?.height,
+                  contain: tabsStyle?.contain,
+                  containerType: tabsStyle?.containerType,
+                  children: tabs.children.length,
+                  firstChild: firstChild
+                    ? {
+                        tag: firstChild.tagName,
+                        slot: firstChild.getAttribute('data-slot'),
+                        display: getComputedStyle(firstChild).display,
+                        check: firstChild.checkVisibility?.(),
+                        rect: [
+                          Math.round(firstRect?.width ?? 0),
+                          Math.round(firstRect?.height ?? 0),
+                        ],
+                      }
+                    : null,
+                }
+              : null,
             chain,
           };
         });
