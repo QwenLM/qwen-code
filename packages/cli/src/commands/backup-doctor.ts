@@ -19,13 +19,18 @@ async function scan(
   restore: boolean,
   seen?: ReadonlySet<string>,
 ) {
-  if (process.platform !== 'linux') return 'unsupported';
+  // Residue scanning pins each component through /proc/self/fd and is
+  // implemented and verified on Linux only. Elsewhere report it and keep the
+  // snapshot verdict, which does not depend on the platform.
+  if (process.platform !== 'linux') return 'unsupported-platform';
   const counts = { candidates: 0, incompleteMarkers: 0 };
   let orphanCandidates = 0;
   try {
-    if (!path.isAbsolute(root) || root === '/' || path.resolve(root) !== root)
+    if (!path.isAbsolute(root) || root.split(path.sep).includes('..'))
       return 'unsafe';
-    const home = await stat(homedir());
+    const target = path.resolve(root);
+    if (target === path.parse(target).root) return 'unsafe';
+    const home = await stat(homedir()).catch(() => undefined);
     async function visit(
       parent: string,
       parts: string[],
@@ -40,7 +45,7 @@ async function scan(
         const dir = `/proc/self/fd/${handle.fd}`;
         if (parts.length > 1) return await visit(dir, parts.slice(1), kind);
         const current = await handle.stat();
-        if (current.dev === home.dev && current.ino === home.ino)
+        if (home && current.dev === home.dev && current.ino === home.ino)
           throw new Error();
         let unreferenced = kind === 'blocks' && !!seen && !seen.has(parts[0]);
         let hasBlock = false;
@@ -82,7 +87,7 @@ async function scan(
     }
     await visit(
       '/',
-      root.slice(1).split('/'),
+      target.slice(1).split('/'),
       restore ? 'parent' : 'repository',
     );
     return {
@@ -99,14 +104,13 @@ async function scan(
 }
 
 export async function diagnoseBackup(
-  service: BackupService,
+  service: Pick<BackupService, 'snapshotIds' | 'restoreStream'>,
   repository?: string,
   restoreParent?: string,
 ) {
   let verified = 0;
   const failedSnapshotIds: string[] = [];
-  const seen =
-    repository && process.platform === 'linux' ? new Set<string>() : undefined;
+  const seen = repository ? new Set<string>() : undefined;
   let listingComplete = false;
   try {
     for await (const id of service.snapshotIds(true)) {
@@ -139,14 +143,17 @@ export async function diagnoseBackup(
       : verified
         ? 'verified'
         : 'empty';
+  // An unavailable scan is reported, never mistaken for a finding; an unsafe
+  // or incomplete scan still fails closed.
   const ok =
     integrity === 'verified' &&
     (typeof publication === 'object'
       ? !publication.candidates && publication.orphanCandidates === 0
-      : publication === 'unsupported-oss') &&
+      : publication === 'unsupported-oss' ||
+        publication === 'unsupported-platform') &&
     (typeof restore === 'object'
       ? !restore.candidates
-      : restore === 'not-requested');
+      : restore === 'not-requested' || restore === 'unsupported-platform');
   return {
     ok,
     integrity,
@@ -157,6 +164,6 @@ export async function diagnoseBackup(
     publication,
     restore,
     scope:
-      'Visible snapshots only. Missing history not checked. Staging and orphan candidates may be active or interrupted; do not assume safe deletion.',
+      'Visible snapshots only. Missing history not checked. Staging and orphan candidates may be active or interrupted; do not assume safe deletion. Residue scanning is Linux-only for directories and absent for OSS; an unsupported scan never gates the verdict.',
   };
 }

@@ -294,6 +294,19 @@ async function run(options: Options) {
       throw new Error(
         '--oss-region and --oss-credentials-file are only valid for oss:// repositories',
       );
+    if (action === 'doctor' && options.restoreParent !== undefined) {
+      // Rejected before the verification pass, which can read gigabytes.
+      step = 'validate --restore-parent';
+      const parent = options.restoreParent;
+      if (
+        typeof parent !== 'string' ||
+        !path.isAbsolute(parent) ||
+        parent.split(path.sep).includes('..')
+      )
+        throw new Error(
+          `--restore-parent must be an absolute directory without ".." segments: ${parent}`,
+        );
+    }
     step = 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)';
     const { roots: sources, settings } = await sourceRoots(
       action === 'create' && options.managedDataDir === undefined,

@@ -299,6 +299,8 @@ export class OssBackupStorage implements BackupStorage {
     return response === undefined ? undefined : readBounded(response, maxBytes);
   }
 
+  /** BackupStorage's candidatesOnly is inert here: unlike the directory
+   *  backend, an OSS page carries no per-entry regular-file check to skip. */
   async list(
     prefix: string,
     cursor?: string,

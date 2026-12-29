@@ -4,15 +4,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { DirectoryBackupStorage } from '@qwen-code/serve/backup/directory.js';
+import type { BackupService } from '@qwen-code/serve/backup/engine.js';
+import { diagnoseBackup } from './backup-doctor.js';
 import {
   repository,
   runBackup,
   setupBackup,
 } from '../test-utils/backup-fixture.js';
+
+/** A snapshot set that verifies, without touching a real repository. */
+const verifier = (): Pick<BackupService, 'snapshotIds' | 'restoreStream'> => ({
+  async *snapshotIds() {
+    yield '2'.repeat(32);
+  },
+  async *restoreStream() {},
+});
 
 async function fixture() {
   const previous = process.exitCode;
@@ -24,6 +35,8 @@ async function fixture() {
   return {
     root,
     home,
+    target,
+    key,
     repo: path.join(target, 'qwen-code', repository),
     create: () => runBackup(key, 'create', '--to', target),
     doctor: (...args: string[]) =>
@@ -108,6 +121,54 @@ it('does not certify an empty repository', async () => {
   expect(process.exitCode).toBe(1);
 });
 
+it('refuses to report health without the right recovery key', async () => {
+  const { root, target } = await fixture();
+  const wrong = path.join(root, 'wrong-key');
+  await fs.writeFile(wrong, randomBytes(32), { mode: 0o600 });
+  await expect(runBackup(wrong, 'doctor', '--from', target)).rejects.toThrow(
+    /^Backup failed to open repository with recovery key\./,
+  );
+});
+
+it('keeps the verdict of a verified repository where residue scanning is unavailable', async () => {
+  const { repo } = await fixture();
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  for (const value of ['darwin', 'win32']) {
+    Object.defineProperty(process, 'platform', { value, configurable: true });
+    try {
+      expect(await diagnoseBackup(verifier(), repo, repo)).toMatchObject({
+        ok: true,
+        integrity: 'verified',
+        verified: 1,
+        publication: 'unsupported-platform',
+        restore: 'unsupported-platform',
+      });
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  }
+});
+
+it.skipIf(process.platform !== 'linux')(
+  'still scans when HOME cannot be resolved',
+  async () => {
+    const { root, repo } = await fixture();
+    expect((await diagnoseBackup(verifier(), repo)).ok).toBe(true);
+    vi.stubEnv('HOME', path.join(root, 'no-such-home'));
+    expect(await diagnoseBackup(verifier(), repo)).toMatchObject({
+      ok: true,
+      publication: { candidates: 0, orphanCandidates: 0 },
+    });
+  },
+);
+
+it('rejects a relative --restore-parent before reading the repository', async () => {
+  const { doctor } = await fixture();
+  await expect(doctor('--restore-parent', 'parent')).rejects.toThrow(
+    /^Backup failed to validate --restore-parent\. \(--restore-parent must be an absolute directory without "\.\." segments: parent\)$/,
+  );
+});
+
 it.skipIf(process.platform !== 'linux')(
   'continues past linked and corrupt manifests and detects a damaged last block',
   async () => {
@@ -156,15 +217,23 @@ it.skipIf(process.platform !== 'linux')(
     const { root, repo, create, doctor } = await fixture();
     await create();
     const parent = path.join(root, 'parent');
-    const staging = path.join(parent, '.qwen-restore-abc123');
-    await fs.mkdir(staging, { recursive: true });
-    const marker = path.join(staging, 'INCOMPLETE');
-    await fs.writeFile(marker, 'secret destination');
+    await fs.mkdir(parent);
     const check = (dir: string) => doctor('--restore-parent', dir);
     expect(await doctor()).toMatchObject({
       ok: true,
       restore: 'not-requested',
     });
+    // A clean parent passes the restore arm, and a harmless spelling of the
+    // same directory must not fail the whole diagnosis.
+    for (const dir of [parent, `${parent}/`])
+      expect(await check(dir)).toMatchObject({
+        ok: true,
+        restore: { candidates: 0, incompleteMarkers: 0 },
+      });
+    const staging = path.join(parent, '.qwen-restore-abc123');
+    await fs.mkdir(staging);
+    const marker = path.join(staging, 'INCOMPLETE');
+    await fs.writeFile(marker, 'secret destination');
     const pending = path.join(
       repo,
       'snapshots',
