@@ -524,6 +524,34 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     );
   });
 
+  it('reserves stronger desktop tree titles for current and waiting sessions', () => {
+    const running = declsOf(
+      '.compactTreeRow.sessionTreeRow.runningSession:not(.currentSession)',
+    );
+    expect(running.get('color')).toBe('var(--sidebar-foreground)');
+    expect(running.has('font-weight')).toBe(false);
+    expect(
+      declsOf('.compactTreeRow.currentSession .sessionText').get('font-weight'),
+    ).toBe('500');
+    expect(
+      declsOf('.compactTreeRow:has(.sessionAttention) .sessionText').get(
+        'font-weight',
+      ),
+    ).toBe('600');
+  });
+
+  it('only adds a directional cue to desktop child previews', () => {
+    const preview =
+      '.sidebar:not([data-action-sheet]) .showAllSessions[data-web-shell-child-preview]';
+    expect(declsOf(preview).get('min-height')).toBe('24px');
+    const chevron = declsOf(`${preview}::after`);
+    expect(chevron.get('direction')).toBe('ltr');
+    expect(chevron.get('transform')).toBe('rotate(45deg)');
+    expect(
+      declsOf(`${preview}[aria-expanded='true']::after`).get('transform'),
+    ).toBe('rotate(225deg)');
+  });
+
   it('keeps the busy marker margin compact on both narrow bands, not just ultra-narrow', () => {
     // A 320/390px phone drawer is data-narrow without being data-ultra-narrow.
     // Falling back to the base `margin: 0 10px` there costs ~12px of title
