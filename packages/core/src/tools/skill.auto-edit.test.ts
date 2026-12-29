@@ -4,12 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import type { SkillManager } from '../skills/skill-manager.js';
 import type { SkillConfig } from '../skills/types.js';
 import { partToString } from '../utils/partUtils.js';
+import { logSkillLaunch, recordSkillInvocation } from '../telemetry/index.js';
 import { SkillTool } from './skill.js';
+
+vi.mock('../telemetry/index.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../telemetry/index.js')>()),
+  logSkillLaunch: vi.fn(),
+  recordSkillInvocation: vi.fn(),
+}));
 
 const text: SkillConfig = {
   name: 'helper',
@@ -23,6 +30,10 @@ const hooks = { PreToolUse: [] };
 const otherHooks = { Stop: [] };
 
 describe('the confirmation of a skill load in an interactive session', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
   const confirm = async (
     skill: SkillConfig | null,
     overrides: Partial<Config> = {},
@@ -146,6 +157,14 @@ describe('the confirmation of a skill load in an interactive session', () => {
       const result = await invocation.execute(new AbortController().signal);
       expect(partToString(result.llmContent)).toContain('was not loaded');
       expect(addSessionAllowRule).not.toHaveBeenCalled();
+      expect(logSkillLaunch).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ skill_name: 'helper', success: false }),
+      );
+      expect(recordSkillInvocation).toHaveBeenCalledWith(expect.anything(), {
+        skillName: 'helper',
+        success: false,
+      });
     },
   );
 });

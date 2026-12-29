@@ -706,8 +706,9 @@ export function canApplySkillSideEffects(
 export type SkillEffects = Pick<SkillConfig, 'hooks' | 'allowedTools'>;
 
 /**
- * The hooks and `allowedTools` that take effect when this session loads a
- * user's skill, i.e. those that `applySkillSideEffects` does not drop.
+ * The hooks and `allowedTools` that take effect when this session loads the
+ * skill, i.e. those that `applySkillSideEffects` does not drop. Empty for a
+ * bundled skill, which needs no confirmation.
  */
 export function activeSkillEffects(
   skill: SkillConfig | null,

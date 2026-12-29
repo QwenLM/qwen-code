@@ -389,7 +389,8 @@ export function isPlanModeBlocked(
  *
  * This must be called AFTER getting confirmationDetails because it needs
  * `confirmationDetails.type`. It approves edits and, without `editsOnly` (for
- * one-shot runs), calls that only inform, such as a web fetch.
+ * one-shot runs), calls that only inform, such as a web fetch, unless they set
+ * `autoEditAsks`.
  */
 export function isAutoEditApproved(
   approvalMode: ApprovalMode,

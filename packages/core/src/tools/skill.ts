@@ -1308,7 +1308,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
           skillName: this.skillName,
           success: false,
         });
-        const msg = `Skill "${this.skillName}" was not loaded: its hooks or allowedTools changed after this call was checked. Call it again to use the current version.`;
+        const msg = `Skill "${this.skillName}" was not loaded: its hooks or allowedTools now apply differently than when this call was checked. Call it again to use the current version.`;
         return { llmContent: msg, returnDisplay: msg };
       }
 
