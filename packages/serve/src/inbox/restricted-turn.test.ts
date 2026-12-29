@@ -202,6 +202,66 @@ it('refuses unreadable or corrupt state even after successful settlement', async
   await expect(run()).rejects.toThrow();
 });
 
+it.each([
+  ['error', true],
+  ['error', false],
+  ['cancelled', true],
+  ['cancelled', false],
+] as const)(
+  'retains %s and requires positive non-delivery evidence (sideEffectFree=%s)',
+  async (state, sideEffectFree) => {
+    const { input, rt, open, run, ledger, reply } = await fixture();
+    const extMethod = vi.fn(async () => ({
+      ...reply(),
+      turnId: undefined,
+      terminal: state,
+      sideEffectFree,
+    }));
+    const row = await open().run(
+      input,
+      'inspect',
+      rt,
+      { extMethod },
+      () => {},
+      {
+        modelOverride: { modelServiceId: 'primary' },
+        allowSideEffectFreeRetry: true,
+      },
+    );
+    expect(open().failedTurn(input.workspaceId, input.key)).toEqual(row);
+    await expect(run()).rejects.toMatchObject({ code: 'EEXIST' });
+    const terminal = (await readPromptLedgerRecordsAsync(ledger)).at(-1);
+    expect(terminal).toMatchObject({
+      terminal: state,
+      promptId: row.promptId,
+    });
+    if (sideEffectFree) {
+      expect(terminal).toHaveProperty('code', 'inbox_not_delivered');
+      expect(() =>
+        open().assertLedgerTurnIds(
+          input.sessionId,
+          new Map(),
+          new Map([[row.promptId, state]]),
+        ),
+      ).not.toThrow();
+      expect(() =>
+        open().assertLedgerTurnIds(
+          input.sessionId,
+          new Map(),
+          new Map([
+            [row.promptId, state === 'cancelled' ? 'error' : 'cancelled'],
+          ]),
+        ),
+      ).toThrow();
+    } else {
+      expect(terminal).not.toHaveProperty('code');
+    }
+    expect(() =>
+      open().assertLedgerTurnIds(input.sessionId, new Map()),
+    ).toThrow();
+  },
+);
+
 it('does not send on stale authorization or admission write failure', async () => {
   const { run, ledger, extMethod, input } = await fixture();
   await expect(
