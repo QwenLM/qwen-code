@@ -1130,6 +1130,7 @@ export async function restoreSessionCore(options: {
                   : {}),
                 ...(initialCwd !== undefined ? { initialCwd } : {}),
                 historyReplay: 'response',
+                deferShellAck: true,
                 ...(historyPageSize !== undefined ? { historyPageSize } : {}),
                 ...(liveReplayMode !== undefined ? { liveReplayMode } : {}),
                 ...(compactedReplayMode !== undefined
@@ -1434,6 +1435,10 @@ export async function restoreSessionCore(options: {
       ),
       restoredFollowupSuggestion,
     );
+    if (action === 'load' && isCancelled()) {
+      await cleanupRestoredSession();
+      return { kind: 'cancelled' };
+    }
     return { kind: 'restored', session: responseSession };
   } finally {
     sessionIdReservation?.release();

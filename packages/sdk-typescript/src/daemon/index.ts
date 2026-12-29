@@ -76,6 +76,15 @@ export type {
   DaemonInboxManagementProposal,
   DaemonInboxMineProposalsRequest,
   DaemonInboxMineProposalsResult,
+  DaemonInboxObservation,
+  DaemonInboxObservationModelSummary,
+  DaemonInboxObservationPage,
+  DaemonInboxObservationPlaybook,
+  DaemonInboxObservationPrSignal,
+  DaemonInboxObservationsQuery,
+  DaemonInboxObservationSummary,
+  DaemonInboxObservationTokenTotals,
+  DaemonInboxObservationUsage,
   DaemonInboxPolicyProposal,
   DaemonInboxProposalDecideRequest,
   DaemonInboxProposalDecideResult,
@@ -107,6 +116,19 @@ export type {
   DaemonInboxKnowledgePreviewResponse,
 } from './inbox-knowledge-client.js';
 export type {
+  DaemonInboxManagedSkillDriftStatus,
+  DaemonInboxManagedSkillRecord,
+  DaemonInboxManagedSkillSourceStatus,
+  DaemonInboxSkillDraftBlockReason,
+  DaemonInboxSkillDraftSummary,
+  DaemonInboxSkillInstallRequest,
+  DaemonInboxSkillInstallResponse,
+  DaemonInboxSkillsListResponse,
+  DaemonInboxSkillsQuery,
+  DaemonInboxSkillUninstallRequest,
+  DaemonInboxSkillUninstallResponse,
+} from './inbox-learning-skills.js';
+export type {
   DaemonCleanupCategory,
   DaemonCleanupCategoryReport,
   DaemonCleanupLastRunSummary,
@@ -117,6 +139,14 @@ export type {
   DaemonCleanupSnapshot,
   DaemonCleanupStatusResponse,
 } from './cleanup-types.js';
+export type {
+  DaemonLogEntry,
+  DaemonLogEntryLevel,
+  DaemonLogLevelFilter,
+  DaemonLogsQuery,
+  DaemonLogsResponse,
+  DaemonLogsUnavailableReason,
+} from './logs-types.js';
 export type {
   DaemonModelHealthResponse,
   DaemonModelRouteHealth,
@@ -908,6 +938,8 @@ export type {
   DaemonSessionPrVerification,
   DaemonSessionPrVerificationReason,
   DaemonSessionPrVerificationStatus,
+  PrAttention,
+  PrAttentionReason,
   DaemonSessionGoalInfo,
   DaemonBranchPoint,
   DaemonSessionExportFormat,

@@ -543,15 +543,18 @@ it('keeps the focused request while a retryable list failure backs off', async (
   await act(async () => flush());
   listPending
     .mockRejectedValueOnce(Object.assign(new Error('busy'), { status: 503 }))
+    .mockRejectedValueOnce(Object.assign(new Error('busy'), { status: 503 }))
+    .mockRejectedValueOnce(Object.assign(new Error('busy'), { status: 503 }))
     .mockResolvedValue([first, child]);
   act(() => state.focusInboxAction(target));
   await act(async () => flush());
-  expect(state.inboxStatus).toBe('loading');
-  expect(state.action).toBeUndefined();
-
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(2_000);
-  });
+  for (const delay of [2_000, 5_000, 10_000]) {
+    expect(state.inboxStatus).toBe('loading');
+    expect(state.action).toBeUndefined();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(delay);
+    });
+  }
   expect(state.inboxStatus).toBeUndefined();
   expect(state.action).toBe(child);
 });

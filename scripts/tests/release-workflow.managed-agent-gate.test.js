@@ -77,6 +77,7 @@ describe.skipIf(process.platform === 'win32')(
       releaseSha = '1111111111111111111111111111111111111111',
       shaRuns = [],
       polledRun,
+      pendingPolls = 0,
       runAfterJobs,
       mainRuns = [],
       runsBySha = {},
@@ -135,6 +136,12 @@ describe.skipIf(process.platform === 'win32')(
           join(fxDir, 'polled-run.json'),
           JSON.stringify(polledRun),
         );
+        if (pendingPolls > 0 && shaRuns[0]) {
+          writeFileSync(
+            join(fxDir, 'pending-run.json'),
+            JSON.stringify(shaRuns[0]),
+          );
+        }
         writeExecutable(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n');
       }
       if (runAfterJobs) {
@@ -206,6 +213,13 @@ case "$url" in
   */actions/runs/[0-9]*)
     if [[ -f "${fxDir}/run-after-jobs.json" ]] && grep -Fq '/jobs?' "${ghLog}"; then
       cat "${fxDir}/run-after-jobs.json"
+    elif [[ -f "${fxDir}/pending-run.json" ]]; then
+      poll_count="$(grep -Ec '/actions/runs/[0-9]+$' "${ghLog}" || true)"
+      if (( poll_count <= ${pendingPolls} )); then
+        cat "${fxDir}/pending-run.json"
+      else
+        cat "${fxDir}/polled-run.json"
+      fi
     else
       cat "${fxDir}/polled-run.json"
     fi
@@ -347,6 +361,51 @@ cat "${join(dir, 'commit-msg.txt')}"
       });
       expect(rerun.status).toBe(1);
       expect(rerun.stdout).toContain('changed while verifying Java jobs');
+    });
+
+    it('waits past 10 minutes up to the 25-minute cap for queued scheduled gates and still fails closed past 50 polls', () => {
+      const sha = '1111111111111111111111111111111111111111';
+      const pending = mkRun(
+        12,
+        sha,
+        'in_progress',
+        null,
+        '2026-12-29T16:57:30Z',
+      );
+      const green = { ...pending, status: 'completed', conclusion: 'success' };
+
+      const pastTenMin = runGateCheck({
+        eventName: 'schedule',
+        shaRuns: [pending],
+        polledRun: green,
+        pendingPolls: 20,
+      });
+      expect(pastTenMin.status, pastTenMin.stderr + pastTenMin.stdout).toBe(0);
+      expect(pastTenMin.stdout).toContain('Managed Agent Java gate passed');
+
+      const onFinalPoll = runGateCheck({
+        eventName: 'schedule',
+        shaRuns: [pending],
+        polledRun: green,
+        pendingPolls: 49,
+      });
+      expect(onFinalPoll.status, onFinalPoll.stderr + onFinalPoll.stdout).toBe(
+        0,
+      );
+
+      const timedOut = runGateCheck({
+        eventName: 'schedule',
+        shaRuns: [pending],
+        polledRun: green,
+        pendingPolls: 50,
+      });
+      expect(timedOut.status).toBe(1);
+      expect(timedOut.stdout).toContain('status=in_progress');
+      expect(timedOut.calls).not.toContain('/jobs?');
+      const pollCalls = timedOut.calls
+        .split('\n')
+        .filter((line) => /\/actions\/runs\/12$/.test(line));
+      expect(pollCalls).toHaveLength(50);
     });
 
     it.each([

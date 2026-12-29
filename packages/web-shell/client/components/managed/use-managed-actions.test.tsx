@@ -10,6 +10,7 @@ import type {
 } from './managed-agent-provider';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { useManagedActions } from './use-managed-actions';
+import { sendManagedResponse } from './managed-response-guard';
 import { webcrypto } from 'node:crypto';
 import { pendingQuestion } from './managed-question.test-fixtures';
 
@@ -694,11 +695,20 @@ describe('useManagedActions', () => {
     expect(hook.latest?.answerError).toEqual(new Error('offline'));
     expect(hook.latest?.loadError).toBeUndefined();
 
-    await act(() => hook.latest!.respond(pending, 'allow'));
-    expect(respond).toHaveBeenLastCalledWith(pending, 'allow', {
-      clientId: 'client-1',
-      idempotencyKey: 'tool_approval_1:allow',
+    await act(async () => {
+      expect(await hook.latest!.respond(pending, 'allow')).toBe('skipped');
     });
+    expect(respond).toHaveBeenCalledTimes(1);
+    await act(() => hook.latest!.respond(pending, 'deny'));
+    expect(respond).toHaveBeenCalledTimes(2);
+    expect(respond).toHaveBeenLastCalledWith(
+      pending,
+      'deny',
+      expect.objectContaining({
+        clientId: 'client-1',
+        idempotencyKey: 'tool_approval_1:deny',
+      }),
+    );
     await vi.waitFor(() => expect(listPending).toHaveBeenCalledTimes(2));
     expect(hook.latest?.action).toBeUndefined();
     hook.rerender({ events: [update(8)] });
@@ -1298,6 +1308,84 @@ describe('useManagedActions', () => {
     expect(respond).not.toHaveBeenCalled();
   });
 
+  it('re-shows an approval when another mount confirms failed delivery after a dropped read', async () => {
+    let listed: ManagedAgentPendingAction[] = [pending];
+    let rejectFirst!: (failure: Error) => void;
+    const op = { sessionId: 'session-1', operationId: 'op-1' };
+    const listPending = vi.fn(async () => listed);
+    const respond = vi
+      .fn()
+      .mockImplementationOnce(async (_action, _response, options) => {
+        options.onAccepted?.(op);
+        await new Promise<void>((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      })
+      .mockResolvedValue(undefined);
+    const confirmResponse = vi.fn(async (_sessionId, _operationId, options) => {
+      options.onAccepted?.(op);
+      options.onSettlement?.({ ...op, status: 'failed' });
+      throw Object.assign(new Error('delivery'), {
+        code: 'action_response_delivery_failed',
+      });
+    });
+    const provider = {
+      actions: { listPending, respond, confirmResponse },
+    } as unknown as ManagedAgentProvider;
+    const hook = mount(provider, { enabled: true, events: [] });
+    await vi.waitFor(() => expect(hook.latest?.action).toEqual(pending));
+    const abort = new AbortController();
+    let answer!: Promise<string>;
+    act(() => {
+      answer = hook.latest!.respond(pending, 'allow', {
+        signal: abort.signal,
+        onSettlement: vi.fn(),
+      });
+    });
+    expect(hook.latest?.action).toBeUndefined();
+
+    listed = [];
+    await act(async () => {
+      hook.rerender({ events: [update(1)] });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(listPending).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      rejectFirst(new Error('not confirmed'));
+      await expect(answer).rejects.toThrow('not confirmed');
+    });
+
+    listed = [pending];
+    await act(async () => {
+      hook.rerender({ events: [update(2)] });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(listPending).toHaveBeenCalledTimes(3));
+    expect(hook.latest?.action).toBeUndefined();
+
+    await act(async () => {
+      await expect(
+        sendManagedResponse(provider, pending, 'allow', {
+          clientId: 'client-1',
+          idempotencyKey: 'tool_approval_1:allow',
+          signal: new AbortController().signal,
+        }),
+      ).rejects.toMatchObject({ code: 'action_response_delivery_failed' });
+    });
+    expect(confirmResponse).toHaveBeenCalledTimes(1);
+    expect(hook.latest?.action).toEqual(pending);
+    await act(async () => {
+      expect(await hook.latest!.respond(pending, 'allow')).toBe('responded');
+    });
+    expect(respond).toHaveBeenCalledTimes(2);
+    expect(respond.mock.calls.map((call) => call[2].idempotencyKey)).toEqual([
+      'tool_approval_1:allow',
+      'tool_approval_1:allow',
+    ]);
+  });
+
   it('re-shows an answered approval the settle window left latched once the service certifies delivery failure', async () => {
     let listed: ManagedAgentPendingAction[] = [pending];
     const listPending = vi.fn(async () => listed);
@@ -1374,6 +1462,12 @@ describe('useManagedActions', () => {
       code: 'action_response_delivery_failed',
     });
 
+    await act(async () => {
+      expect(await hook.latest!.respond(failedPending, 'deny')).toBe('skipped');
+    });
+    expect(respond).toHaveBeenCalledTimes(1);
+    expect(hook.latest?.action).toEqual(failedPending);
+
     // Clicking again starts a retry and hides the card; a concurrent poll that
     // still carries the old failure code does not flicker the card back.
     let retryPromise!: Promise<string>;
@@ -1399,6 +1493,45 @@ describe('useManagedActions', () => {
     });
     expect(respond).toHaveBeenCalledTimes(2);
     expect(hook.latest?.action).toBeUndefined();
+  });
+
+  it('preserves the draft and newer disconnect when a pre-retry failure read lands late', async () => {
+    const q = pendingQuestion();
+    const failed = {
+      ...q,
+      responseFailureCode: 'action_response_delivery_failed',
+    };
+    const stale = Promise.withResolvers<ManagedAgentPendingAction[]>();
+    const listPending = vi
+      .fn()
+      .mockResolvedValueOnce([failed])
+      .mockReturnValueOnce(stale.promise);
+    const respond = vi.fn().mockRejectedValue(new Error('offline'));
+    const provider = {
+      actions: { listPending, respond },
+    } as unknown as ManagedAgentProvider;
+    const hook = mount(provider, { enabled: true, events: [] });
+    await vi.waitFor(() => expect(hook.latest?.action).toEqual(failed));
+    const draft = { q1: { optionIds: ['q1o2'], text: '' } };
+    act(() => hook.latest!.setQuestionDraft(q, draft));
+    hook.rerender({ events: [update(5)] });
+    await vi.waitFor(() => expect(listPending).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      await expect(
+        hook.latest!.respond(q, {
+          kind: 'question',
+          answers: [
+            { questionId: 'q1', optionIds: ['q1o2'] },
+            { questionId: 'q2', text: 'test' },
+          ],
+        }),
+      ).rejects.toThrow('offline');
+    });
+    await act(async () => stale.resolve([failed]));
+    expect(hook.latest?.action?.actionId).toBe(q.actionId);
+    expect(hook.latest?.questionDraft).toEqual(draft);
+    expect(hook.latest?.answerError).toMatchObject({ message: 'offline' });
+    expect(respond).toHaveBeenCalledTimes(1);
   });
 
   it('keeps an answered approval hidden when the latest response failed with a non-readmissible code', async () => {
@@ -1447,7 +1580,7 @@ describe('useManagedActions', () => {
     await vi.waitFor(() => expect(listPending).toHaveBeenCalledTimes(2));
   });
 
-  it('shows an ended approval again when the next read still lists it', async () => {
+  it('keeps a cancelled approval hidden when a stale read still lists it', async () => {
     const ended = Object.assign(new Error('Action cancelled'), {
       status: 409,
       code: 'action_cancelled',
@@ -1462,8 +1595,15 @@ describe('useManagedActions', () => {
 
     await act(() => hook.latest!.respond(pending, 'allow'));
     await vi.waitFor(() => expect(listPending).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() => expect(hook.latest?.action).toEqual(pending));
+    await act(async () => Promise.resolve());
+    expect(hook.latest?.action).toBeUndefined();
     expect(hook.latest?.answerError).toBeUndefined();
+    act(() => root?.unmount());
+    const again = mount(provider, { enabled: true, events: [] });
+    await vi.waitFor(() => expect(again.latest?.loaded).toBe(true));
+    expect(listPending).toHaveBeenCalledTimes(3);
+    expect(again.latest?.actions).toEqual([]);
+    expect(respond).toHaveBeenCalledTimes(1);
   });
 
   it('does not retry a read the service answered definitively', async () => {
