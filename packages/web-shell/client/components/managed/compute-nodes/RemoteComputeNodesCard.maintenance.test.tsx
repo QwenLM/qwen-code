@@ -116,9 +116,25 @@ describe('RemoteComputeNodesCard maintenance edges', () => {
       await Promise.resolve();
     });
     expect(nodeCalls).toBe(2);
-    expect(workspaceCalls).toBeGreaterThanOrEqual(1);
-    expect(policyCalls).toBeGreaterThanOrEqual(1);
+    expect(workspaceCalls).toBe(1);
+    expect(policyCalls).toBe(1);
     expect(screen.getByText(/Bound external workspaces \(1\)/)).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(nodeCalls).toBe(3);
+    expect(workspaceCalls).toBe(1);
+    expect(policyCalls).toBe(1);
+    await act(async () => {
+      button('Refresh nodes')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(nodeCalls).toBe(4);
+    expect(workspaceCalls).toBe(2);
+    expect(policyCalls).toBe(1);
   });
 
   it('localizes timeout errors without a raw duration suffix', async () => {

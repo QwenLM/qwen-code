@@ -397,14 +397,15 @@ test('weights CPU by sampled processors and resets the baseline on hotplug', asy
   });
   const samples = [
     [cpu(100, 0), cpu(100, 0)],
-    [cpu(125, 75), cpu(150, 50)],
-    [cpu(200, 100)],
-    [cpu(400, 200)],
+    [cpu(1000, 500)],
+    [cpu(1200, 600)],
+    [cpu(1000, 900)],
+    [],
   ];
   t.mock.method(os, 'cpus', () => samples.shift());
   t.mock.method(os, 'availableParallelism', () => 1);
   const f = fixture();
-  await f.run([false, false, false, false]);
+  await f.run([false, false, false, false, false]);
   assert.deepEqual(
     f.requests.map(({ body }) => {
       const { cpuCount, cpuUsagePercent } = JSON.parse(body).resources;
@@ -412,9 +413,10 @@ test('weights CPU by sampled processors and resets the baseline on hotplug', asy
     }),
     [
       [2, undefined],
-      [2, 37.5],
       [1, undefined],
       [1, 66.7],
+      [1, undefined],
+      [1, undefined],
     ],
   );
 });

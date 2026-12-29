@@ -78,16 +78,20 @@ describe('RemoteComputeNodesCard runner hosts', () => {
   });
 
   it('keeps a slow background poll alive and aborts it on manual refresh', async () => {
-    const pending = createDeferred<Response>();
     const signals: (AbortSignal | null | undefined)[] = [];
     const request: WorkerGatewayRequester = async (path, init) => {
       if (!path.endsWith('/nodes')) return jsonResponse({ workspaces: [] });
       signals.push(init?.signal);
-      return signals.length === 2
-        ? pending.promise
-        : jsonResponse({
-            nodes: [makeWorkerNode({ fleet: { enabled: true } })],
-          });
+      if (signals.length === 2) {
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(new DOMException('Aborted', 'AbortError')),
+          );
+        });
+      }
+      return jsonResponse({
+        nodes: [makeWorkerNode({ fleet: { enabled: true } })],
+      });
     };
     await renderTimed(request);
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
@@ -97,8 +101,7 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     expect(signals).toHaveLength(3);
     expect(signals[1]?.aborted).toBe(true);
     expect(button('Drain runner')).toBeTruthy();
-    await act(async () => pending.resolve(jsonResponse({ nodes: [] })));
-    expect(button('Drain runner')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
     expect(signals).toHaveLength(4);
     expect(signals[2]?.aborted).toBe(false);

@@ -1180,8 +1180,22 @@ export function createManager(config, dependencies = {}) {
       await assertStillOwner();
     } finally {
       // No JIT request was sent. Never unlink a successor's slot record.
-      if (stopping && (await load(slot))?.name === state.name)
-        await rm(slotPath(slot), { force: true });
+      if (stopping && (await load(slot))?.name === state.name) {
+        try {
+          await removeEntry(slotPath(slot), { force: true });
+        } catch (cleanupError) {
+          try {
+            await save(slot, { ...state, rejected: true });
+          } catch (saveError) {
+            log(
+              `slot ${slot}: failed to mark preflight intent rejected (${saveError.code})`,
+            );
+          }
+          log(
+            `slot ${slot}: failed to remove preflight intent (${cleanupError.code})`,
+          );
+        }
+      }
     }
     if (stopping) return;
     let result;

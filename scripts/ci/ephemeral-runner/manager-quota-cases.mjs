@@ -135,6 +135,44 @@ test('a refused JIT-intent unlink records rejection so the slot can replenish', 
   await assert.rejects(readFile(file), { code: 'ENOENT' });
 });
 
+test('a refused preflight unlink records rejection so the slot can replenish', async (t) => {
+  const f = await managerFixture(t);
+  const file = join(f.config.stateDir, 'slot-1.json');
+  let failRemove = true;
+  let jitCalls = 0;
+  const manager = createManager(f.config, {
+    ...f,
+    async statfs() {
+      manager.stop();
+      return { bavail: 100, bsize: 4096, blocks: 200 };
+    },
+    async rm(path, options) {
+      if (failRemove && path === file) {
+        failRemove = false;
+        throw Object.assign(new Error('busy'), { code: 'EACCES' });
+      }
+      return rm(path, options);
+    },
+  });
+  await manager.cycle(1);
+  const pending = JSON.parse(await readFile(file, 'utf8'));
+  assert.equal(pending.uncertain, true);
+  assert.equal(pending.rejected, true);
+  const next = createManager(f.config, {
+    ...f,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.includes('/repos/owner/repo/actions/runners/generate-jitconfig')
+      )
+        jitCalls++;
+      return f.command(program, args, options);
+    },
+  });
+  await next.cycle(1);
+  assert.equal(jitCalls, 1);
+});
+
 test('403 with only a secondary limit message pauses other requests', async (t) => {
   const f = await managerFixture(t);
   clock(t);
@@ -652,7 +690,6 @@ test('fresh 429 replaces a synthetic fallback window and honors Retry-After', as
   const secondStarted = Promise.withResolvers();
   const releaseFirst = Promise.withResolvers();
   const releaseSecond = Promise.withResolvers();
-  let jitCalls = 0;
   const manager = createManager(
     { ...f.config, slots: 2 },
     {
@@ -662,13 +699,15 @@ test('fresh 429 replaces a synthetic fallback window and honors Retry-After', as
           program === 'gh' &&
           args.includes('/repos/owner/repo/actions/runners/generate-jitconfig')
         ) {
-          jitCalls++;
-          if (jitCalls === 1) {
+          const slot = Number(
+            /-(\d{2})-[0-9a-f]{8}$/.exec(JSON.parse(options.input).name)?.[1],
+          );
+          if (slot === 1) {
             firstStarted.resolve();
             await releaseFirst.promise;
             return `HTTP/2 201 Created\nX-RateLimit-Remaining: 1\n\n${await f.command(program, args, options)}`;
           }
-          if (jitCalls === 2) {
+          if (slot === 2) {
             secondStarted.resolve();
             await releaseSecond.promise;
             throw Object.assign(new Error('gh failed (exit 1, HTTP 429)'), {
@@ -1021,7 +1060,6 @@ test('a later shorter failure cannot lower an existing quota pause', async (t) =
   const secondStarted = Promise.withResolvers();
   const releaseFirst = Promise.withResolvers();
   const releaseSecond = Promise.withResolvers();
-  let jitCalls = 0;
   const manager = createManager(
     { ...f.config, slots: 2 },
     {
@@ -1031,8 +1069,10 @@ test('a later shorter failure cannot lower an existing quota pause', async (t) =
           program === 'gh' &&
           args.includes('/repos/owner/repo/actions/runners/generate-jitconfig')
         ) {
-          jitCalls++;
-          if (jitCalls === 1) {
+          const slot = Number(
+            /-(\d{2})-[0-9a-f]{8}$/.exec(JSON.parse(options.input).name)?.[1],
+          );
+          if (slot === 1) {
             firstStarted.resolve();
             await releaseFirst.promise;
             throw Object.assign(new Error('limited'), {
@@ -1041,7 +1081,7 @@ test('a later shorter failure cannot lower an existing quota pause', async (t) =
               limitMessage: true,
             });
           }
-          if (jitCalls === 2) {
+          if (slot === 2) {
             secondStarted.resolve();
             await releaseSecond.promise;
             throw Object.assign(new Error('limited'), {
