@@ -166,7 +166,7 @@ export interface PermissionFlowResult {
   pmExplicitAllow?: boolean;
   /** Deny message (only set when finalPermission === 'deny') */
   denyMessage?: string;
-  /** Permission check context (needed for injectPermissionRulesIfMissing) */
+  /** Permission context with the working directory supplied by the invocation. */
   pmCtx: ReturnType<typeof buildPermissionCheckContext>;
   /** Whether automatic approval paths must be bypassed for this invocation. */
   requiresUserInteraction: boolean;
@@ -222,7 +222,13 @@ export async function evaluatePermissionFlow(
     invocation.permissionAliases,
     invocation.mcpIdentity,
   );
-  const shellReadCheck = scopeShellPermissionCheck(config, pmCtx, targetDir);
+  const shellReadCheck = scopeShellPermissionCheck(config, pmCtx);
+  // AUTO checks whether a supplied directory needs approval. Only rule
+  // evaluation needs to fill in the executing agent's default directory here.
+  const ruleCtx =
+    shellReadCheck === undefined
+      ? pmCtx
+      : { ...pmCtx, cwd: pmCtx.cwd ?? targetDir };
   const {
     finalPermission: ruled,
     pmForcedAsk,
@@ -230,7 +236,7 @@ export async function evaluatePermissionFlow(
   } = await evaluatePermissionRules(
     pm,
     allowPlanRead ? 'allow' : defaultPermission,
-    pmCtx,
+    ruleCtx,
     shellReadCheck,
   );
   // The manager answers `deny` for a write inside a command, for callers that
@@ -240,7 +246,7 @@ export async function evaluatePermissionFlow(
     defaultPermission !== 'deny' &&
     (await (
       pm as Partial<UnattendedWriteRules> | undefined
-    )?.refusesOnlyForWrite?.(pmCtx, shellReadCheck)) === true &&
+    )?.refusesOnlyForWrite?.(ruleCtx, shellReadCheck)) === true &&
     hookMayApproveWrite(config);
   const finalPermission = isUnattendedCommandWrite ? 'ask' : ruled;
   const requiresUserInteraction =
@@ -282,7 +288,7 @@ export async function evaluatePermissionFlow(
     if (defaultPermission === 'deny') {
       result.denyMessage = `Tool "${toolName}" is denied: the tool's default permission is 'deny'.`;
     } else {
-      const matchingRule = pm?.findMatchingDenyRule(pmCtx);
+      const matchingRule = pm?.findMatchingDenyRule(ruleCtx);
       const ruleInfo = matchingRule
         ? ` Matching deny rule: "${matchingRule}".`
         : '';

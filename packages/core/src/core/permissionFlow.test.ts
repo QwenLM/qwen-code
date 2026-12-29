@@ -897,6 +897,7 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
         });
         const pm = createSessionPermissionManager(parent);
         pm.initialize();
+        const evaluate = vi.spyOn(pm, 'evaluate');
         vi.mocked(parent.getPermissionManager).mockReturnValue(pm);
         const child =
           kind === 'agent'
@@ -919,7 +920,11 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
             params,
           );
           expect(flow.finalPermission).toBe('allow');
-          expect(structuredClone(flow.pmCtx).cwd).toBe(childDir);
+          expect(flow.pmCtx.cwd).toBe(directory);
+          expect(evaluate).toHaveBeenLastCalledWith(
+            expect.objectContaining({ cwd: childDir }),
+            expect.any(Function),
+          );
         }
       },
     );

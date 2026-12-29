@@ -76,7 +76,7 @@ export async function evaluateCronGatePermission(
   const pm = config.getPermissionManager?.();
   if (!pm) return undefined;
   const ctx = { toolName: ToolNames.MONITOR, command: gate, cwd };
-  const canRead = scopeShellPermissionCheck(config, ctx, cwd);
+  const canRead = scopeShellPermissionCheck(config, ctx);
   return pm.evaluate(ctx, canRead);
 }
 
