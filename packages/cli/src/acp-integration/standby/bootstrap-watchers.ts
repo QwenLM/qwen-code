@@ -32,6 +32,21 @@ export interface AcpHooksSettingsWatcherLifecycle {
   stop(): void;
 }
 
+export function deferBehindFirstTurnGate(
+  config: Config,
+  fallback: () => void,
+  task: () => void,
+): void {
+  const gate = config.getFirstTurnYieldGate?.();
+  if (gate?.isArmed()) {
+    gate.runAfterDispatch(() => {
+      if (!config.isShutdownRequested?.()) task();
+    });
+    return;
+  }
+  fallback();
+}
+
 export function applyStandbyDeferredInitOptions(
   initializeOptions: ConfigInitializeOptions,
   deferWatchers: boolean,

@@ -68,6 +68,7 @@ import {
   loadSettings,
   preResolveHomeEnvOverrides,
 } from './config/settings.js';
+import { loadSettingsCached } from './config/settings-cache.js';
 import { SettingsWatcher } from './config/settingsWatcher.js';
 import {
   registerDisableAllHooksHotReload,
@@ -601,9 +602,11 @@ export async function main() {
     settings = createMinimalSettings();
   } else if (argv.acp || argv.experimentalAcp) {
     try {
-      settings = loadSettings(undefined, {
-        preserveInvalidWorkspaceSettings: true,
-      });
+      settings = standbyBind
+        ? loadSettingsCached(process.cwd())
+        : loadSettings(undefined, {
+            preserveInvalidWorkspaceSettings: true,
+          });
     } catch {
       settings = loadSettings(undefined, {
         skipWorkspaceSettings: true,

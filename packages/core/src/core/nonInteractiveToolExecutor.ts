@@ -16,6 +16,7 @@ import {
   type ToolCallsUpdateHandler,
   type CompletedToolCall,
 } from './coreToolScheduler.js';
+import { flushDeferredRecordingBarrier } from '../services/chat-recording-async-init.js';
 
 export interface ExecuteToolCallOptions {
   modToolCall?: ModToolCall;
@@ -39,6 +40,7 @@ export async function executeToolCall(
   abortSignal: AbortSignal,
   options: ExecuteToolCallOptions = {},
 ): Promise<ToolCallResponseInfo> {
+  await flushDeferredRecordingBarrier(config.getChatRecordingService());
   const execution =
     options.modToolCall && (await modToolRequest(config, toolCallRequest));
   if (execution && options.modToolCall) {
