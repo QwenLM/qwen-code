@@ -60,7 +60,10 @@ export function ManagedInboxResponse({
     action?: ManagedAgentPendingAction,
   ) => void;
   draft?: AskUserQuestionDraft;
-  onDraftChange?: (draft: AskUserQuestionDraft | undefined) => void;
+  onDraftChange?: (
+    draft: AskUserQuestionDraft | undefined,
+    action?: ManagedAgentPendingAction,
+  ) => void;
 }) {
   const { t } = useI18n();
   const [action, setAction] = useState<ManagedAgentPendingAction>();
@@ -334,7 +337,7 @@ export function ManagedInboxResponse({
               keyboardActive={false}
               customInputLabel={t('managed.question.other')}
               initialDraft={draft}
-              onDraftChange={onDraftChange}
+              onDraftChange={(next) => onDraftChange?.(next, action)}
               disabled={disabled}
               onError={() => setAnswerError(true)}
               onConfirm={async (id, option, _, answers) => {

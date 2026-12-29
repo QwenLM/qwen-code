@@ -69,9 +69,16 @@ export function ManagedPendingInbox({
       }
     >
   >({});
-  const [drafts, setDrafts] = useState<Record<string, AskUserQuestionDraft>>(
-    {},
-  );
+  const [drafts, setDrafts] = useState<
+    Record<
+      string,
+      {
+        draft: AskUserQuestionDraft;
+        action: ManagedAgentPendingAction;
+        expiresAt: number;
+      }
+    >
+  >({});
   const searchRef = useRef<HTMLInputElement>(null);
   const lastDetail = useRef<ManagedFleetPendingItem | undefined>(undefined);
   const detail =
@@ -110,6 +117,26 @@ export function ManagedPendingInbox({
           }
           return changed ? next : current;
         });
+        setDrafts((current) => {
+          let changed = false;
+          const next = { ...current };
+          for (const [locator, entry] of Object.entries(current)) {
+            const state = inboxResponseState(
+              provider,
+              clientId,
+              entry.action,
+              locator,
+            );
+            if (
+              entry.expiresAt <= Date.now() ||
+              (state !== 'ready' && state !== 'busy')
+            ) {
+              delete next[locator];
+              changed = true;
+            }
+          }
+          return changed ? next : current;
+        });
       }),
     [provider, clientId],
   );
@@ -136,6 +163,28 @@ export function ManagedPendingInbox({
     );
     return () => clearTimeout(timer);
   }, [retryAnswers]);
+  useEffect(() => {
+    const entries = Object.values(drafts);
+    if (entries.length === 0) return;
+    const delay =
+      Math.min(...entries.map((entry) => entry.expiresAt)) - Date.now();
+    if (!Number.isFinite(delay)) return;
+    const timer = setTimeout(
+      () => {
+        setDrafts((current) => {
+          let changed = false;
+          const next: typeof current = {};
+          for (const [locator, entry] of Object.entries(current)) {
+            if (entry.expiresAt > Date.now()) next[locator] = entry;
+            else changed = true;
+          }
+          return changed ? next : { ...current };
+        });
+      },
+      Math.min(2147483647, Math.max(0, delay) + 1),
+    );
+    return () => clearTimeout(timer);
+  }, [drafts]);
   useEffect(() => {
     if (!open) {
       lastDetail.current = undefined;
@@ -181,15 +230,23 @@ export function ManagedPendingInbox({
       };
     });
   }
-  function setDraft(locator: string, draft: AskUserQuestionDraft | undefined) {
+  function setDraft(
+    locator: string,
+    draft: AskUserQuestionDraft | undefined,
+    action?: ManagedAgentPendingAction,
+  ) {
     setDrafts((current) => {
-      if (draft === undefined) {
+      if (draft === undefined || !action) {
         if (!(locator in current)) return current;
         const next = { ...current };
         delete next[locator];
         return next;
       }
-      return { ...current, [locator]: draft };
+      if (action.expiresAt <= Date.now()) return current;
+      return {
+        ...current,
+        [locator]: { draft, action, expiresAt: action.expiresAt },
+      };
     });
   }
   function jump(item: ManagedFleetPendingItem) {
@@ -277,8 +334,12 @@ export function ManagedPendingInbox({
             onRetryAnswer={(response, action) =>
               setRetryAnswer(detail.inboxTarget ?? '', response, action)
             }
-            draft={detail.inboxTarget ? drafts[detail.inboxTarget] : undefined}
-            onDraftChange={(draft) => setDraft(detail.inboxTarget ?? '', draft)}
+            draft={
+              detail.inboxTarget ? drafts[detail.inboxTarget]?.draft : undefined
+            }
+            onDraftChange={(draft, action) =>
+              setDraft(detail.inboxTarget ?? '', draft, action)
+            }
             onBack={() => setSelected(undefined)}
             onOpen={() => jump(detail)}
             onComplete={() => {
