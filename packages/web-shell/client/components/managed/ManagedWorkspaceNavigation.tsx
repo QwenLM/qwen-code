@@ -88,7 +88,10 @@ export function ManagedWorkspaceNavigation({
   revision: number;
   onSelectWorkspace?: (workspaceId: string) => void;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
-  onWorkspacesChange?: (workspaces: ManagedAgentWorkspace[]) => void;
+  onWorkspacesChange?: (
+    workspaces: ManagedAgentWorkspace[],
+    canCreateWorkspace: boolean,
+  ) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
   onOpenGit?: (
     target: ManagedGitTarget,
@@ -109,8 +112,10 @@ export function ManagedWorkspaceNavigation({
   const [workspaces, setWorkspaces] = useState<ManagedAgentWorkspace[]>([]);
   const [nextCursor, setNextCursor] = useState<string>();
   const [loading, setLoading] = useState(true);
-  const [supported, setSupported] = useState(false);
-  const [artifactLibrary, setArtifactLibrary] = useState(false);
+  const [workspacePage, setWorkspacePage] =
+    useState<Awaited<ReturnType<typeof binding.list>>>();
+  const supported = workspacePage?.supported === true;
+  const artifactLibrary = workspacePage?.artifactLibrary === true;
   const [prScope, setPrScope] = useState<{
     provider: ManagedAgentProvider;
     clientId: string;
@@ -167,8 +172,7 @@ export function ManagedWorkspaceNavigation({
           ).values(),
         ]);
         setNextCursor(page.nextCursor);
-        setSupported(page.supported);
-        setArtifactLibrary(page.artifactLibrary === true);
+        setWorkspacePage(page);
         setPrScope({
           provider,
           clientId,
@@ -179,8 +183,7 @@ export function ManagedWorkspaceNavigation({
       },
       (failure: unknown) => {
         if (abort.signal.aborted) return;
-        setSupported(false);
-        setArtifactLibrary(false);
+        setWorkspacePage(undefined);
         setError(failure instanceof Error ? failure.message : String(failure));
         setLoading(false);
       },
@@ -188,9 +191,24 @@ export function ManagedWorkspaceNavigation({
     return () => abort.abort();
   }, [binding, provider, clientId, revision, externalRevision]);
 
+  const canChooseDirectory =
+    binding.directories &&
+    (workspacePage?.canImportLocalDirectory ||
+      (workspacePage?.canSelectDirectory &&
+        workspaces.some((workspace) => workspace.canSelectDirectory)));
+  const canUseWorker =
+    binding.personalWorker &&
+    personalWorkerCatalog.nodes.some(
+      (node) => node.online && !node.draining && node.status === 'ACTIVE',
+    );
+  const canCreateWorkspace =
+    supported &&
+    Boolean(
+      workspacePage.canCreateWorkspace || canChooseDirectory || canUseWorker,
+    );
   useEffect(() => {
-    onWorkspacesChange?.(supported ? workspaces : []);
-  }, [onWorkspacesChange, supported, workspaces]);
+    onWorkspacesChange?.(supported ? workspaces : [], canCreateWorkspace);
+  }, [onWorkspacesChange, supported, workspaces, canCreateWorkspace]);
 
   async function loadMore() {
     const abort = lifetime.current;
@@ -212,8 +230,7 @@ export function ManagedWorkspaceNavigation({
         ).values(),
       ]);
       setNextCursor(page.nextCursor);
-      setSupported(page.supported);
-      setArtifactLibrary(page.artifactLibrary === true);
+      setWorkspacePage(page);
       setPrScope({
         provider,
         clientId,

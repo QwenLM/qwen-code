@@ -147,6 +147,7 @@ async function buildCleanMemorySystemPrompt(
       /* userSection */ undefined,
       /* teamSection */ undefined,
       {
+        explicitRemember: true,
         keywordVocabularySnapshot: renderWriterKeywordVocabularySnapshot(
           // The vocabulary is advisory prompt context: an unreadable user
           // root must not fail the run, but the failure is logged so a
@@ -201,6 +202,7 @@ async function buildCleanMemorySystemPrompt(
     userMemory,
     /* teamSection */ undefined,
     {
+      explicitRemember: true,
       projectContextWindowSize: contextWindowSize,
       keywordVocabularySnapshot: renderWriterKeywordVocabularySnapshot(
         [...userDocs, ...projectDocs],
