@@ -10,6 +10,8 @@ import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -74,9 +76,10 @@ class ManagedUserMessageSendNowTest {
                 new JdbcManagedUserMessageStore(jdbc, json, digests, queueAgents));
     }
 
-    @Test
-    void sendNowWakesActiveTurnOnceAndReplaysIdempotently() {
-        insertTurn("RUNNING");
+    @ParameterizedTest
+    @ValueSource(strings = {"ACCEPTED", "RUNNING"})
+    void sendNowWakesActiveTurnOnceAndReplaysIdempotently(String turnStatus) {
+        insertTurn(turnStatus);
         messages.command(TENANT, ACTOR, session, "submit-1",
                 new Command("submit", null, null, List.of(new InputBlock("input_text", "steer"))));
 
@@ -87,6 +90,19 @@ class ManagedUserMessageSendNowTest {
         assertThat(first.messages()).hasSize(1);
         assertThat(replay).isEqualTo(first);
         verify(queueAgents, times(1)).requestUserMessageSendNow(TENANT, session);
+    }
+
+    @Test
+    void sendNowDoesNotWakeATurnThatAlreadyFinished() {
+        insertTurn("COMPLETED");
+        messages.command(TENANT, ACTOR, session, "submit-completed",
+                new Command("submit", null, null, List.of(new InputBlock("input_text", "steer"))));
+
+        Snapshot snapshot = messages.command(TENANT, ACTOR, session, "send-now-completed",
+                new Command("send_now", null, null, null));
+
+        assertThat(snapshot.messages()).hasSize(1);
+        verify(queueAgents, never()).requestUserMessageSendNow(any(), any());
     }
 
     @Test

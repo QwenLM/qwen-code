@@ -206,7 +206,7 @@ public class ManagedUserMessagePolicy implements UserMessagePolicy {
         try {
             return harness.sendUserMessagesNow(tenantId, sessionId);
         } catch (RuntimeException failure) {
-            LOG.debug("User message send-now wake skipped for Session {}", sessionId, failure);
+            LOG.warn("user_message_send_now_wake_skipped tenant={} session={}", tenantId, sessionId, failure);
             return false;
         }
     }
