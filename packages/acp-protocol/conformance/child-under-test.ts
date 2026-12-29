@@ -55,6 +55,8 @@ export interface Actions {
   readSession: { sessionId: string; cursor?: string };
   /** Ends the watch of a pull request, after a prompt with `/autofix-pr`. */
   endWatch: { pr: number };
+  /** Adds the link to the references of the session. */
+  addSource: { title: string; url: string };
 }
 
 export interface ToolCall {
@@ -95,6 +97,8 @@ export interface ChildUnderTest {
      * `{"terminalSequence": "…"}`.
      */
     promptHook: string;
+    /** One for a hook that runs after each tool call that worked. */
+    toolHook: string;
     env: Record<string, string>;
   }): Launch | Promise<Launch>;
   /** The child's tool call for each action; leave out what it has no tool for. */

@@ -700,7 +700,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'gitWorktrees.unavailable': '此工作區不可用 Git',
   'gitWorktrees.empty': '沒有 worktree',
   'gitWorktrees.noMatches': '沒有匹配的 worktree',
-  'gitWorktrees.filter': '按路徑或分支過濾',
   'gitWorktrees.newSession': '新建 worktree 會話…',
   'gitWorktrees.main': '主工作樹',
   'gitWorktrees.current': '當前工作區',

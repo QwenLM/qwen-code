@@ -728,7 +728,6 @@ export const RU_PART1: Record<
   'gitWorktrees.unavailable': 'Git недоступен для этой рабочей области',
   'gitWorktrees.empty': 'Нет worktrees',
   'gitWorktrees.noMatches': 'Нет подходящих worktrees',
-  'gitWorktrees.filter': 'Фильтр по пути или ветке',
   'gitWorktrees.newSession': 'Новая сессия worktree…',
   'gitWorktrees.main': 'основной',
   'gitWorktrees.current': 'эта рабочая область',
