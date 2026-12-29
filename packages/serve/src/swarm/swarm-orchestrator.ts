@@ -463,7 +463,9 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       let updated = false;
       await active.store.updateRoster((members) => {
         const m = members.find((x) => x.name === memberName);
-        if (m && m.state !== 'killed' && m.state !== 'stopped') {
+        // A queued prompt promoted past a `turn_error` really is running, so
+        // `stopped` must be revivable; only `killed` is terminal here.
+        if (m && m.state !== 'killed') {
           m.state = 'working';
           m.updatedAt = Date.now();
           if (memberName === SWARM_COORDINATOR_NAME) {
@@ -1753,7 +1755,13 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       throw new Error(`Unknown swarm member "${callerName}".`);
     }
 
-    const waitSince = params.since ?? member.lastDeliveredSeq ?? head;
+    // Clamped to the head this call read: the park path persists `waitSince`
+    // as the wake cursor, so a `since` past the head would deafen the member
+    // to every later post, mentions included.
+    const waitSince = Math.min(
+      params.since ?? member.lastDeliveredSeq ?? head,
+      head,
+    );
     const mentionsOnly = params.mentionsOnly ?? true;
     const probeMember: SwarmMemberRecord = {
       ...member,

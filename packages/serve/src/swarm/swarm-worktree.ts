@@ -11,6 +11,11 @@ import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { SUB_SESSION_SOURCE_TYPE } from '@qwen-code/acp-bridge/sessionSource';
 import {
+  removeWorktreeNoExec,
+  runWorktreeGitNoExec,
+  runWorktreeStatusNoExec,
+} from '@qwen-code/qwen-code-core/services/git-worktree-safe-git.js';
+import {
   GitWorktreeService,
   worktreeHasWork,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
@@ -60,9 +65,13 @@ export const defaultWorktreeOps: SwarmWorktreeOperations = {
     git,
     slug,
   }) {
-    const { stdout } = await execFileAsync('git', ['symbolic-ref', 'HEAD'], {
-      cwd: worktreePath,
-    });
+    // A worker owns a shell in this checkout and the repository config it
+    // shares with the daemon, so every git call here must run with
+    // repository-configured programs disabled and a scrubbed environment.
+    const { stdout } = await runWorktreeStatusNoExec(worktreePath, [
+      'symbolic-ref',
+      'HEAD',
+    ]);
     if (stdout.trim() !== 'refs/heads/' + branchName) {
       throw new Error(
         'Worker checkout changed branches. Keeping the worktree.',
@@ -70,30 +79,25 @@ export const defaultWorktreeOps: SwarmWorktreeOperations = {
     }
     if (!discard) {
       // A normal stop must preserve a worker's edits and unmerged commits.
-      await execFileAsync(
-        'git',
-        ['merge-base', '--is-ancestor', branchName, 'HEAD'],
-        {
-          cwd: workspaceCwd,
-        },
-      );
+      await runWorktreeGitNoExec(workspaceCwd, [
+        'merge-base',
+        '--is-ancestor',
+        branchName,
+        'HEAD',
+      ]);
       // `git worktree remove` refuses on tracked and untracked changes only,
       // so an ignored hand-written file would be deleted without a word.
       if (await worktreeHasWork(worktreePath)) {
         throw new Error('Worker checkout has work. Keeping the worktree.');
       }
     }
-    await execFileAsync(
-      'git',
-      ['worktree', 'remove', ...(discard ? ['--force'] : []), worktreePath],
-      {
-        cwd: workspaceCwd,
-      },
-    );
+    await removeWorktreeNoExec(workspaceCwd, worktreePath, discard === true);
     await git.removeCustomWorktreeExcludeRule(slug);
-    await execFileAsync('git', ['branch', discard ? '-D' : '-d', branchName], {
-      cwd: workspaceCwd,
-    });
+    await runWorktreeGitNoExec(workspaceCwd, [
+      'branch',
+      discard ? '-D' : '-d',
+      branchName,
+    ]);
   },
 };
 

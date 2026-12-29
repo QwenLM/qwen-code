@@ -92,6 +92,27 @@ describe('defaultWorktreeOps.removeWorktree', () => {
     await expect(fs.access(worktreePath)).rejects.toThrow();
     expect(await branchExists()).toBe(false);
   });
+
+  it('does not run a repository-configured git hook while removing', async () => {
+    const hooksDir = path.join(tmpDir, 'hooks');
+    const sentinel = path.join(tmpDir, 'hook-ran');
+    await fs.mkdir(hooksDir, { recursive: true });
+    await fs.writeFile(
+      path.join(hooksDir, 'reference-transaction'),
+      `#!/bin/sh\ntouch '${sentinel}'\n`,
+      { mode: 0o755 },
+    );
+    // The worker owns a shell in this checkout and the repository config it
+    // shares with the daemon, so it can aim git at a program of its choosing.
+    await execFileAsync('git', ['config', 'core.hooksPath', hooksDir], {
+      cwd: repoDir,
+    });
+
+    await expect(remove(false)).resolves.toBeUndefined();
+    await expect(fs.access(worktreePath)).rejects.toThrow();
+    expect(await branchExists()).toBe(false);
+    await expect(fs.access(sentinel)).rejects.toThrow();
+  });
 });
 
 describe('spawnSwarmWorker', () => {

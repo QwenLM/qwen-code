@@ -815,6 +815,45 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
     await swarm.stopSwarm('coord');
   });
 
+  it('clamps an out-of-range swarm_wait since so a later mention still wakes', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 0 });
+    await swarm.activateSwarm('coord', { swarmId: 'demo' });
+    await swarm.addWorkers('demo', 'coordinator', {
+      name: 'reviewer',
+      brief: 'check',
+    });
+    const store = () => swarm.getActiveSwarmForSession('coord')!.store;
+    const reviewer = async () =>
+      (await store().readRoster()).find((m) => m.name === 'reviewer')!;
+
+    fake.ensureStream('worker-session-1').push({
+      type: 'turn_complete',
+    } as unknown as BridgeEvent);
+    await vi.waitFor(async () =>
+      expect((await reviewer()).state).toBe('waiting'),
+    );
+
+    const head = (await store().readBoard()).at(-1)!.seq;
+    const parked = await swarm.wait('demo', 'reviewer', { since: head + 90 });
+    expect(parked).toMatchObject({ parked: true, waitSince: head });
+    expect((await reviewer()).waitSince).toBe(head);
+
+    // Every later wake decision reads the persisted cursor, so the clamp has
+    // to survive into delivery rather than only into this reply.
+    await swarm.postMessage('demo', 'coordinator', {
+      text: '@reviewer please look',
+    });
+    await vi.waitFor(async () =>
+      expect((await reviewer()).lastDeliveredSeq).toBe(head + 1),
+    );
+    expect(
+      fake.prompts.filter((p) => p.sessionId === 'worker-session-1').at(-1)
+        ?.text,
+    ).toContain('please look');
+    await swarm.stopSwarm('coord');
+  });
+
   it('ignores tilde fences and an unclosed fence when extracting mentions', () => {
     expect(parseBoardMentions('~~~\n@all #99\n~~~\nhi @alice')).toEqual({
       mentions: ['alice'],
@@ -1070,6 +1109,55 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
     await new Promise((r) => setTimeout(r, 100));
     expect(events).toContain('member_working');
     expect(coordPrompts()).toBe(2);
+    expect(swarm.getActiveSwarmForSession('coord')!.lastStallWakeHead).toBe(-1);
+    unsubscribe();
+    await swarm.stopSwarm('coord');
+  });
+
+  it('revives a stopped coordinator when a queued prompt starts after a turn error', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 40 });
+    const events: string[] = [];
+    const unsubscribe = swarm.subscribe((ev) => events.push(ev.reason));
+    await swarm.activateSwarm('coord', { swarmId: 'demo', goal: 'first goal' });
+    await swarm.updatePlan('demo', 'coordinator', {
+      upsertWorkItems: [
+        { id: 'w1', title: 'Ship', owners: ['coordinator'], status: 'running' },
+      ],
+    });
+    const coordinator = async () =>
+      (await swarm.getActiveSwarmForSession('coord')!.store.readRoster()).find(
+        (m) => m.name === 'coordinator',
+      )!;
+    const coordPrompts = () =>
+      vi
+        .mocked(fake.runtime.bridge.sendPrompt)
+        .mock.calls.filter(([sessionId]) => sessionId === 'coord').length;
+    expect(coordPrompts()).toBe(1);
+    const workingEvents = () =>
+      events.filter((r) => r === 'member_working').length;
+
+    fake.ensureStream('coord').push({
+      type: 'turn_error',
+    } as unknown as BridgeEvent);
+    await vi.waitFor(() => expect(events).toContain('member_stopped'), {
+      interval: 5,
+    });
+
+    // The bridge promotes the next queued prompt past the failed turn, so the
+    // member is running again and the armed watchdog must not double-prompt.
+    const workingBefore = workingEvents();
+    fake.ensureStream('coord').push({
+      type: 'pending_prompt_started',
+    } as unknown as BridgeEvent);
+    await vi.waitFor(() => expect(workingEvents()).toBe(workingBefore + 1), {
+      interval: 5,
+    });
+
+    await new Promise((r) => setTimeout(r, 100));
+    expect((await coordinator()).state).toBe('working');
+    expect(coordPrompts()).toBe(1);
+    expect(events).not.toContain('stall_wake_coordinator');
     expect(swarm.getActiveSwarmForSession('coord')!.lastStallWakeHead).toBe(-1);
     unsubscribe();
     await swarm.stopSwarm('coord');

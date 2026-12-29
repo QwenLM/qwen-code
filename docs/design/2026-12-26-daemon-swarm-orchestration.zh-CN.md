@@ -104,6 +104,6 @@ Swarm 状态严格持久化在所属工作区运行时的 `sessionRuntimeBaseDir
   - 单机非 daemon CLI TUI（`SwarmBoardView` / `SwarmStatusLine` / 内置 `/swarm` CLI 命令）——有意排除以保证 `packages/core`、`packages/cli` 与 `packages/harness` 零侵入。
   - `packages/qwen` 薄 `AppPlugin` 代理——待新 CLI 全面替代 0.x 且需要无前缀工具名或原生命令时再按需叠加。
 - **验收标准**：
-  1. `git diff origin/main` 对 `packages/harness/`、`packages/core/`、`packages/cli/`、`packages/managed-agent-server/`、`packages/settings/` 与 `packages/vscode-ide-companion/` 的改动均为 0 文件。
+  1. `git diff origin/main` 对 `packages/harness/`、`packages/core/`、`packages/cli/` 与 `packages/managed-agent-server/` 的改动均为 0 文件；`packages/settings/` 与 `packages/vscode-ide-companion/` 仅为声明约束 3 要求的 `experimental.swarm` 开关及其生成的 schema 而改动。
   2. 单元测试覆盖 `SwarmStore`、`SwarmMcpServer`（角色隔离、防身份伪造、非阻塞等待、原型键与 coordinator 切模型护栏）、`SwarmOrchestrator`（激活、Worker 创建/Sub-Session 父子谱系/worktree/终止、双向唤醒、私信、停止清理）、HTTP 路由（工作区/会话隔离 fail-closed）以及 Web Shell `SwarmPanel`。
   3. 在真实 Daemon 中验证启动、聊天快捷入口、隔离目录、私信收件人离开和停止后的历史记录。

@@ -104,6 +104,6 @@ All HTTP/SSE routes live in `packages/serve/src/routes/session-swarm.ts` (mounte
   - Standalone non-daemon CLI TUI (`SwarmBoardView` / `SwarmStatusLine` / `/swarm` built-in CLI command) — intentionally excluded to keep `packages/core`, `packages/cli`, and `packages/harness` untouched.
   - Optional `packages/qwen` `AppPlugin` thin proxy — can be added once `packages/qwen` replaces 0.x ACP if unprefixed tool names or native slash commands are desired.
 - **Acceptance criteria**:
-  1. `git diff origin/main` touches zero files in `packages/harness/`, `packages/core/`, `packages/cli/`, `packages/managed-agent-server/`, `packages/settings/`, and `packages/vscode-ide-companion/`.
+  1. `git diff origin/main` touches zero files in `packages/harness/`, `packages/core/`, `packages/cli/`, and `packages/managed-agent-server/`; `packages/settings/` and `packages/vscode-ide-companion/` change only to declare the `experimental.swarm` gate constraint 3 requires, plus its generated schema.
   2. Unit tests verify `SwarmStore`, `SwarmMcpServer` (role isolation, caller spoofing prevention, non-blocking wait, prototype-key & coordinator-model guards), `SwarmOrchestrator` (activation, worker spawn/sub-session lineage/worktree/kill, bidirectional wake, direct messaging, stop cleanup), HTTP routes (fail-closed workspace/session isolation), and Web Shell `SwarmPanel`.
   3. Verify activation, chat shortcuts, isolated working directories, recipient removal during drafting and stopped history against a running daemon.
