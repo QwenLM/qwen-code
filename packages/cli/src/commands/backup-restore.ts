@@ -31,14 +31,6 @@ export const restoreStagingPrefix = '.qwen-restore-';
  *  up. The doctor counts it, so the name is shared rather than restated. */
 export const restoreMarker = 'INCOMPLETE';
 
-/** A restore stages here, beside its destination. mkdtemp appends exactly six
- *  characters drawn from [0-9A-Za-z]. The read-only doctor counts staging
- *  directories through this pattern, so a prefix change that left the doctor
- *  behind would hide residue as a healthy repository. */
-export const restoreStaging = new RegExp(
-  `^\\${restoreStagingPrefix}[0-9A-Za-z]{6}$`,
-);
-
 export const restoreAdvice =
   'If interrupted, do not use the destination or .qwen-restore-* staging directories. Retry into a new directory and inspect leftovers before manual removal';
 

@@ -610,13 +610,13 @@ export const backupCommand: CommandModule = {
       )
       .command(
         'doctor',
-        'Verify visible snapshots read-only, not application restart',
+        'Verify visible snapshots and report interrupted residue, read-only',
         (y) =>
           common(y).option('from', location).option('restore-parent', {
             type: 'string',
             requiresArg: true,
             describe:
-              'Absolute directory that holds restore staging, i.e. the parent of a restore --to destination (Linux only)',
+              'Absolute directory that holds restore staging: the parent of a restore destination, whether --to or --managed-data-dir (Linux only)',
           }),
         (argv) => run({ ...argv, action: 'doctor' }),
       )

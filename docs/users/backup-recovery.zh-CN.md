@@ -91,6 +91,16 @@ qwen backup list --from "$target" "${opts[@]}"
 
 出现 `Skipping unreadable backup manifest: <id>` 时，即使退出码为 0，结果也可能不完整。如果存在清单但全部不可读，列举会失败。保留仓库并排查权限或损坏问题。列举只验证清单，不能证明每个数据块都可读。
 
+### 不恢复只做校验
+
+```bash
+qwen backup doctor --from "$target" "${opts[@]}"
+```
+
+它把每个已列举快照所引用的每一块数据，按恢复校验流程完整读一遍，且不写任何东西：不修复、不删除、不落盘恢复。退出 0 且 `"ok": true` 表示所有可见快照都端到端通过认证。退出 1 会在 `failedSnapshotIds` 里点名损坏的快照；空仓库、清单不可读、摘要不符或列举提前停止时，绝不会报告健康。`integrity` 表达仓库状态，而 `applicationRestart` 始终是 `"not-checked"`：校验不能证明应用能启动，通过认证的快照仍可能含当前 `restore` 拒绝的条目，历史缺失也无法被发现。
+
+再加 `--restore-parent DIR`——承载恢复目标的目录，也就是 `--to` 或 `--managed-data-dir` 的父目录——可同时以计数形式报告该处与仓库内中断的恢复残留：`publication.candidates`、`publication.orphanCandidates`（快照 ID 从未出现在列举中的对象目录），以及 `restore.candidates` 与 `restore.incompleteMarkers`。计数只是线索，可能来自仍在进行的操作，绝不等于可安全删除；孤立计数是下限，空的或混合的残留目录不会被报告。请把计数与 0 比较而不是用 `>`，因为扫描没跑完时 `orphanCandidates` 是 `"unknown"`，而 `"unknown" > 0` 为假。残留扫描对目录仓库仅在 Linux 可用，OSS 不提供。
+
 根据 `createdAt` 和 `sources` 选择事故前已知可用的快照。替换下方的示例**快照** ID，不要填仓库 ID。先在活动数据和仓库之外准备一个已存在的私有父目录，并使用规范的绝对父路径（不含符号链接或 `..`）。目标目录本身**必须不存在**，空目录也不行。Managed 恢复还要求目标位于**所有** Git 工作区之外（比守护进程启动时更严格），且不能是主目录或 Qwen 主目录本身；路径中不能包含 `.git` 路径段、`;` 或 `GIT_CEILING_DIRECTORIES` 使用的路径列表分隔符（POSIX 下为 `:`，Windows 下为 `;`），首尾也不能有空白。Managed 恢复成功后目标目录权限设为 `0700`。每次恢复只选一种模式：
 
 ```bash

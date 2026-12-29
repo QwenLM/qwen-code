@@ -5,12 +5,12 @@
  */
 
 import { constants } from 'node:fs';
-import { lstat, open, opendir } from 'node:fs/promises';
+import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { pendingStaging } from '@qwen-code/serve/backup/directory.js';
 import type { BackupService } from '@qwen-code/serve/backup/engine.js';
-import { restoreMarker, restoreStaging } from './backup-restore.js';
+import { restoreMarker, restoreStagingPrefix } from './backup-restore.js';
 
 const objectId = /^[0-9a-f]{32}$/u;
 
@@ -24,6 +24,13 @@ type PublicationScan = {
 };
 type RestoreScan = { candidates: number; incompleteMarkers: number };
 type ScanStopped = 'unsafe' | 'incomplete' | 'unsupported-platform';
+type Layer =
+  | 'parent'
+  | 'staging'
+  | 'repository'
+  | 'objects'
+  | 'snapshots'
+  | 'blocks';
 
 async function scan(
   root: string,
@@ -39,25 +46,31 @@ async function scan(
   restore: boolean,
   seen?: ReadonlySet<string>,
 ): Promise<PublicationScan | RestoreScan | ScanStopped> {
-  let target: string;
-  try {
-    if (!path.isAbsolute(root) || root.split(path.sep).includes('..'))
-      return 'unsafe';
-    target = path.resolve(root);
-  } catch {
+  if (!path.isAbsolute(root) || root.split(path.sep).includes('..'))
     return 'unsafe';
-  }
+  const target = path.resolve(root);
   if (target === path.parse(target).root) return 'unsafe';
-  // Refuse HOME by spelling. homedir() throws when HOME is unset and the uid
-  // has no passwd entry, and returns an empty string for HOME="", either of
-  // which would otherwise refuse every root or compare against the cwd.
+  // A root that is absent or not a directory is an argument to fix, not a run
+  // to repeat, so it is refused here rather than surfacing as ENOENT or ENOTDIR
+  // from the first open below.
+  if (!(await lstat(target).catch(() => undefined))?.isDirectory())
+    return 'unsafe';
+  // Refuse HOME. homedir() throws when HOME is unset and the uid has no passwd
+  // entry, and returns an empty string for HOME="", either of which would
+  // otherwise refuse every root or compare against the working directory.
   let home: string | undefined;
   try {
     home = homedir();
   } catch {
     home = undefined;
   }
-  if (home && path.isAbsolute(home) && target === path.resolve(home))
+  const spelled =
+    home && path.isAbsolute(home) ? path.resolve(home) : undefined;
+  if (spelled === target) return 'unsafe';
+  // A HOME that is itself a symlink reaches the same files under another
+  // spelling, which needs no privileges to construct. Comparing resolved forms
+  // catches that; a HOME that cannot be resolved leaves the spelling check on.
+  if (spelled && (await realpath(spelled).catch(() => undefined)) === target)
     return 'unsafe';
   // Residue scanning pins each component through /proc/self/fd and is
   // implemented and verified on Linux only. Elsewhere report it and keep the
@@ -69,7 +82,7 @@ async function scan(
     async function visit(
       parent: string,
       parts: string[],
-      kind: string,
+      kind: Layer,
     ): Promise<void> {
       // Pin each component so a concurrent rename cannot redirect the next open.
       const handle = await open(
@@ -93,12 +106,17 @@ async function scan(
             }
           }
           if (kind === 'parent') {
-            if (!restoreStaging.test(name)) continue;
+            // Prefix, not an exact shape: this is what the restore advice, the
+            // cleanup warning and the user documentation all tell operators to
+            // look for, so a leftover renamed by hand still counts.
+            if (!name.startsWith(restoreStagingPrefix)) continue;
             counts.candidates++;
-            await visit(dir, [name], 'staging');
+            // A marker can only live in a directory; a residue-shaped file has
+            // none, and descending into it would abort the whole scan.
+            if ((await lstat(path.join(dir, name))).isDirectory())
+              await visit(dir, [name], 'staging');
           } else if (kind === 'staging') {
             if (name !== restoreMarker) continue;
-            if (!entry.isFile()) throw new Error();
             counts.incompleteMarkers++;
           } else if (
             kind === 'repository' &&
@@ -108,7 +126,6 @@ async function scan(
           } else if (kind === 'objects' && objectId.test(name)) {
             await visit(dir, [name], 'blocks');
           } else if (pendingStaging.test(name)) {
-            if (!entry.isFile()) throw new Error();
             counts.candidates++;
           }
         }
@@ -132,8 +149,9 @@ async function scan(
           orphanCandidates: seen ? orphanCandidates : 'unknown',
         };
   } catch {
-    // The scan could not finish: an unreadable, vanished or link-bearing
-    // component. A root the tool refuses to scan is reported before this.
+    // The scan could not finish: a component is unreadable, vanished, or is a
+    // link where a directory was expected. A root the operator should not have
+    // named is refused above, before any counting.
     return 'incomplete';
   }
 }
@@ -220,6 +238,6 @@ export async function diagnoseBackup(
     publication,
     restore,
     scope:
-      'Read-only check of visible snapshots; missing history, restore policy and application restart are not covered, so a verified snapshot can still hold entries the current restore refuses. Staging and orphan counts are hints that may reflect an active operation and never mean safe deletion; an object directory counts only when every entry is a single-link regular block, so empty, mixed or link-bearing residue is not reported. Counts exist only where a scan ran: restore staging is scanned only with --restore-parent, publication residue only on Linux directory repositories and not on OSS. A refused ("unsafe") or unfinished ("incomplete") scan fails the verdict; an unavailable one is disclosed without gating it.',
+      'Read-only check of visible snapshots; missing history, restore policy and application restart are not covered, so a verified snapshot can still hold entries the current restore refuses. Staging and orphan counts are hints that may reflect an active operation and never mean safe deletion; an object directory counts only when every entry is a single-link regular block, so empty, mixed or link-bearing residue is not reported. Counts exist only where a scan ran: restore staging is scanned only with --restore-parent (the directory holding a restore destination, whether --to or --managed-data-dir), publication residue only on Linux directory repositories and not on OSS. Compare counts to zero rather than with greater-than, because an unfinished publication scan reports orphanCandidates as "unknown" and "unknown" > 0 is false. A refused ("unsafe") or unfinished ("incomplete") scan fails the verdict; an unavailable one is disclosed without gating it.',
   };
 }

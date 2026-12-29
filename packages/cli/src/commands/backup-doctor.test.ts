@@ -15,11 +15,7 @@ import {
 } from '@qwen-code/serve/backup/directory.js';
 import type { BackupService } from '@qwen-code/serve/backup/engine.js';
 import { diagnoseBackup } from './backup-doctor.js';
-import {
-  restoreMarker,
-  restoreStaging,
-  restoreStagingPrefix,
-} from './backup-restore.js';
+import { restoreMarker, restoreStagingPrefix } from './backup-restore.js';
 import {
   repository,
   runBackup,
@@ -254,13 +250,107 @@ it.skipIf(process.platform !== 'linux')(
     const { repo, root } = await fixture();
     const parent = path.join(root, 'parent');
     await fs.mkdir(parent);
-    const publication = (await diagnoseBackup(verifier(), repo, parent))
-      .publication;
-    const restore = (await diagnoseBackup(verifier(), repo, parent)).restore;
+    const report = await diagnoseBackup(verifier(), repo, parent);
     // An INCOMPLETE marker can only sit inside a restore staging directory,
     // and an orphan directory only inside a repository's objects/ layer.
-    expect(publication).toEqual({ candidates: 0, orphanCandidates: 0 });
-    expect(restore).toEqual({ candidates: 0, incompleteMarkers: 0 });
+    expect(report.publication).toEqual({
+      candidates: 0,
+      orphanCandidates: 0,
+    });
+    expect(report.restore).toEqual({ candidates: 0, incompleteMarkers: 0 });
+  },
+);
+
+it.skipIf(process.platform !== 'linux')(
+  'counts staging leftovers by the prefix the operator is told to inspect',
+  async () => {
+    const { root, repo } = await fixture();
+    const parent = path.join(root, 'parent');
+    await fs.mkdir(parent);
+    // The restore advice, the cleanup warning and the user documentation all
+    // say ".qwen-restore-*", so a leftover renamed by hand, shortened, or left
+    // bare still has to count. An exact mkdtemp shape would report these as
+    // healthy, which is the narrow side of the residue contract.
+    for (const name of [
+      `${restoreStagingPrefix}abcdefg`,
+      `${restoreStagingPrefix}abcd_ef`,
+      `${restoreStagingPrefix}12345`,
+      restoreStagingPrefix,
+    ])
+      await fs.mkdir(path.join(parent, name));
+    await fs.writeFile(
+      path.join(parent, restoreStagingPrefix, restoreMarker),
+      'interrupted',
+    );
+    await fs.writeFile(
+      path.join(parent, `${restoreStagingPrefix}notadir`),
+      'f',
+    );
+    expect(await diagnoseBackup(verifier(), repo, parent)).toMatchObject({
+      ok: false,
+      integrity: 'verified',
+      restore: { candidates: 5, incompleteMarkers: 1 },
+    });
+  },
+);
+
+it.skipIf(process.platform !== 'linux')(
+  'keeps the counts it already has when residue is not a regular file',
+  async () => {
+    const { root, repo, create, doctor } = await fixture();
+    await create();
+    const dir = (id: string) => path.join(repo, 'objects', id.repeat(32));
+    await fs.mkdir(dir('a'));
+    await fs.writeFile(path.join(dir('a'), '0'.repeat(32)), 'block');
+    // A staging name that is a directory, and a marker that is a directory:
+    // both are residue-shaped and worth reporting, and neither may abort the
+    // scan and discard the orphan directory already counted.
+    await fs.mkdir(path.join(repo, 'snapshots', `.pending-${'0'.repeat(36)}`));
+    const parent = path.join(root, 'parent');
+    await fs.mkdir(parent);
+    const staging = path.join(parent, `${restoreStagingPrefix}abc123`);
+    await fs.mkdir(staging);
+    await fs.mkdir(path.join(staging, restoreMarker));
+    expect((await doctor()).publication).toEqual({
+      candidates: 1,
+      orphanCandidates: 1,
+    });
+    expect((await doctor('--restore-parent', parent)).restore).toEqual({
+      candidates: 1,
+      incompleteMarkers: 1,
+    });
+  },
+);
+
+it.skipIf(process.platform !== 'linux')(
+  'refuses a root that is a file or is missing',
+  async () => {
+    const { root, repo, key } = await fixture();
+    // An argument to fix, not a run to repeat: both must be "unsafe", not the
+    // "incomplete" that the first open's ENOTDIR or ENOENT would produce.
+    for (const bad of [key, path.join(root, 'gone')])
+      expect(await diagnoseBackup(verifier(), repo, bad)).toMatchObject({
+        ok: false,
+        integrity: 'verified',
+        restore: 'unsafe',
+      });
+  },
+);
+
+it.skipIf(process.platform !== 'linux')(
+  'refuses the canonical target of a HOME that is itself a symlink',
+  async () => {
+    const { root, repo } = await fixture();
+    const real = path.join(root, 'realhome');
+    await fs.mkdir(real);
+    await fs.symlink(real, path.join(root, 'homelink'));
+    vi.stubEnv('HOME', path.join(root, 'homelink'));
+    // Comparing spellings alone lets the real home be scanned here, and this
+    // needs no privileges to construct.
+    expect(await diagnoseBackup(verifier(), repo, real)).toMatchObject({
+      ok: false,
+      restore: 'unsafe',
+    });
   },
 );
 
@@ -348,8 +438,43 @@ it.skipIf(process.platform !== 'linux')(
   },
 );
 
+it('reports a corrupt snapshot without certifying the repository', async () => {
+  // No platform gate: snapshot verification is promised on every platform, so
+  // the macOS and Windows lanes must see it fail closed too.
+  const { repo, home, create, doctor } = await fixture();
+  await fs.writeFile(path.join(home, 'QWEN.md'), Buffer.alloc(5 * 1024 * 1024));
+  await create();
+  await create();
+  const [bad, good] = (await fs.readdir(path.join(repo, 'objects'))).sort();
+  const objects = path.join(repo, 'objects', bad);
+  const last: string[] = [];
+  for (const name of await fs.readdir(objects)) {
+    const file = path.join(objects, name);
+    const { size } = await fs.stat(file);
+    if (size > 1024 * 1024 && size < 2 * 1024 * 1024) last.push(file);
+  }
+  expect(last).toHaveLength(1);
+  await fs.truncate(last[0], 1);
+  const corrupt = '1'.repeat(32);
+  const manifest = (id: string) => path.join(repo, 'snapshots', `${id}.enc`);
+  await fs.writeFile(manifest(corrupt), 'private text');
+  const report = await doctor();
+  expect(report).toMatchObject({
+    ok: false,
+    integrity: 'failed',
+    verified: 1,
+    failedSnapshotIds: [bad, corrupt].sort(),
+    applicationRestart: 'not-checked',
+    restore: 'not-requested',
+  });
+  expect(process.exitCode).toBe(1);
+  expect((await fs.stat(last[0])).size).toBe(1);
+  expect(await fs.readFile(manifest(good), 'utf8')).not.toBe('private text');
+  expect(JSON.stringify(report)).not.toContain('private text');
+});
+
 it.skipIf(process.platform !== 'linux')(
-  'continues past linked and corrupt manifests and detects a damaged last block',
+  'keeps enumerating past a manifest that is a symlink',
   async () => {
     const { repo, home, create, doctor } = await fixture();
     await fs.writeFile(
@@ -357,36 +482,20 @@ it.skipIf(process.platform !== 'linux')(
       Buffer.alloc(5 * 1024 * 1024),
     );
     await create();
-    await create();
-    const [bad, good] = (await fs.readdir(path.join(repo, 'objects'))).sort();
-    const objects = path.join(repo, 'objects', bad);
-    const blocks = await fs.readdir(objects);
-    const last = [];
-    for (const name of blocks) {
-      const file = path.join(objects, name);
-      const { size } = await fs.stat(file);
-      if (size > 1024 * 1024 && size < 2 * 1024 * 1024) last.push(file);
-    }
-    expect(last).toHaveLength(1);
-    await fs.truncate(last[0], 1);
+    const [only] = (await fs.readdir(path.join(repo, 'objects'))).sort();
     const linked = '0'.repeat(32);
     const corrupt = '1'.repeat(32);
     const manifest = (id: string) => path.join(repo, 'snapshots', `${id}.enc`);
-    await fs.symlink(manifest(good), manifest(linked));
+    await fs.symlink(manifest(only), manifest(linked));
     await fs.writeFile(manifest(corrupt), 'private text');
-    const report = await doctor();
-    expect(report).toMatchObject({
+    expect(await doctor()).toMatchObject({
       ok: false,
       integrity: 'failed',
       verified: 1,
-      failedSnapshotIds: [linked, corrupt, bad].sort(),
-      applicationRestart: 'not-checked',
-      restore: 'not-requested',
+      failedSnapshotIds: [corrupt, linked].sort(),
     });
-    expect(process.exitCode).toBe(1);
-    expect(await fs.readlink(manifest(linked))).toBe(manifest(good));
-    expect((await fs.stat(last[0])).size).toBe(1);
-    expect(JSON.stringify(report)).not.toContain('private text');
+    // Enumeration survived a linked manifest, and nothing was repaired.
+    expect(await fs.readlink(manifest(linked))).toBe(manifest(only));
   },
 );
 
@@ -418,7 +527,6 @@ it.skipIf(process.platform !== 'linux')(
     // Created the way a real restore creates it, so the doctor's pattern is
     // pinned to Node's suffix and to the producer's prefix, not to a literal.
     const staging = await fs.mkdtemp(path.join(parent, restoreStagingPrefix));
-    expect(restoreStaging.test(path.basename(staging))).toBe(true);
     const marker = path.join(staging, restoreMarker);
     await fs.writeFile(marker, 'secret destination');
     // A staging directory with no marker is still residue, just less far gone.
@@ -446,20 +554,36 @@ it.skipIf(process.platform !== 'linux')(
     expect(refused.errors).toBe(
       'Backup restore parent residue scan refused its root.\n',
     );
+    // A residue-shaped symlink is counted, not descended into: aborting here
+    // would discard every count this scan already made.
     await fs.symlink(
       staging,
       path.join(parent, `${restoreStagingPrefix}def456`),
     );
-    const unfinished = await withStderr(() => check(parent));
+    expect((await check(parent)).restore).toEqual({
+      candidates: 3,
+      incompleteMarkers: 1,
+    });
+    // An intermediate symlinked component is a scan that genuinely cannot
+    // finish, so it keeps the "incomplete" label and its stderr line. The
+    // command layer refuses that argument first, so this drives the module.
+    await fs.symlink(root, path.join(root, 'aliasdir'));
+    const unfinished = await withStderr(() =>
+      diagnoseBackup(verifier(), repo, path.join(root, 'aliasdir', 'parent')),
+    );
     expect(unfinished.value.restore).toBe('incomplete');
     expect(unfinished.errors).toBe(
       'Backup restore parent residue scan did not finish.\n',
     );
     await fs.symlink(parent, path.join(root, 'alias'));
-    // A symlinked start is refused by the command layer with a reason, rather
-    // than reaching the scan and coming back as a bare "incomplete".
+    // A symlinked root is an argument to fix: refused by the command layer with
+    // a message, and "unsafe" rather than "incomplete" at the module boundary.
     await expect(check(path.join(root, 'alias'))).rejects.toThrow(
       /Restore parent must be a canonical path without symlinks: /,
     );
+    expect(
+      (await diagnoseBackup(verifier(), repo, path.join(root, 'alias')))
+        .restore,
+    ).toBe('unsafe');
   },
 );

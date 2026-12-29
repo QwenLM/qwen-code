@@ -91,6 +91,16 @@ qwen backup list --from "$target" "${opts[@]}"
 
 `Skipping unreadable backup manifest: <id>` means results may be partial even on exit 0. If manifests exist but none are readable, listing fails. Preserve the repository and investigate access or damage. Listing authenticates manifests, not every data block.
 
+### Verify without restoring
+
+```bash
+qwen backup doctor --from "$target" "${opts[@]}"
+```
+
+Streams every referenced block of every listed snapshot through the restore verifier and writes nothing: no repair, no deletion, no restored files. Exit 0 with `"ok": true` means every visible snapshot authenticated end to end. Exit 1 names the broken snapshots in `failedSnapshotIds`, and nothing reports health for an empty repository, an unreadable manifest, a bad digest or a listing that stopped early. `integrity` states repository health while `applicationRestart` stays `"not-checked"`: verification never proves the application starts, a verified snapshot can still hold entries the current `restore` refuses, and missing history cannot be detected.
+
+Add `--restore-parent DIR` — the directory holding a restore destination, i.e. the parent of `--to` or of `--managed-data-dir` — to also report interrupted restore staging there and in the repository, as counts: `publication.candidates`, `publication.orphanCandidates` (object directories whose snapshot ID was never listed) and `restore.candidates` with `restore.incompleteMarkers`. Counts are hints that may reflect an operation still running and never mean safe deletion; an orphan count is a floor, so empty or mixed residue directories are not reported. Compare counts to zero rather than with `>`, because an unfinished scan reports `orphanCandidates` as `"unknown"` and `"unknown" > 0` is false. Residue scanning is Linux-only for directory repositories and unavailable for OSS.
+
 Choose a known-good `createdAt` and `sources` before the incident. Replace the example **snapshot** IDs below, not the repository ID. Prepare a private parent directory that already exists and use a canonical absolute parent path (no symlinks or `..`) outside live data and the repository. The destination itself must **not exist**, even as an empty directory. For the Managed restore, the destination must also be outside **every** Git worktree (stricter than daemon startup) and must not be the home or Qwen home itself; its path cannot contain `.git` segments, `;` or the platform path-list delimiter (`:` on POSIX, `;` on Windows), and cannot have leading or trailing whitespace. Successful Managed restore sets the directory mode to `0700`. Use exactly one mode:
 
 ```bash
