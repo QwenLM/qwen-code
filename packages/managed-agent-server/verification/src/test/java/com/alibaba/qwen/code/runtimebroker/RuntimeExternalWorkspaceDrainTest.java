@@ -1351,7 +1351,7 @@ class RuntimeExternalWorkspaceDrainTest {
         var fenced = fixture.bindings.compareAndSet(claim, claim.withState(
                 RuntimeBindingRecord.State.LOST, claim.getLease(), fixture.clock.instant()));
         assertNotNull(fenced);
-        assertEquals(RuntimeBindingRecord.State.LOST, fenced.getState());
+        assertEquals(RuntimeBindingRecord.State.LOST, fixture.binding().getState());
     }
 
     @Test
