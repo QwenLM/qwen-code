@@ -13,7 +13,11 @@ import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { useI18n } from '../../i18n';
 import { parseGitHubPrUrl } from '../pr-panel/pr-link';
 import { isDaemonSessionPrInfo } from '@qwen-code/sdk-protocol/session-pr';
-import { deriveSessionStacks, isDelivery } from '../sidebar/session-stack';
+import {
+  deriveSessionStacks,
+  isDelivery,
+  prBindingIdentity as bindingIdentity,
+} from '../sidebar/session-stack';
 import { deriveStackLifecycle } from '../sidebar/session-stack-lifecycle';
 import styles from './GitHubPrDetailView.module.css';
 
@@ -47,21 +51,18 @@ function branchName(value?: string) {
   return trimmed ? trimmed.replace(/^origin\//, '') : undefined;
 }
 
-function nonEmpty(value?: string) {
-  const trimmed = value?.trim();
-  return trimmed ? trimmed : undefined;
-}
-
 function staleAgainstCreationBase(
   up: { activity?: { headSha?: string } },
   target: DaemonSessionSummary,
 ) {
   const head = staleSha(up.activity?.headSha);
-  const base = staleSha(
-    nonEmpty(target.worktree?.baseCommit) ??
-      nonEmpty(target.branch?.baseCommit) ??
-      nonEmpty(target.baseCommit),
-  );
+  const base = [
+    target.worktree?.baseCommit,
+    target.branch?.baseCommit,
+    target.baseCommit,
+  ]
+    .map(staleSha)
+    .find(Boolean);
   return Boolean(
     head &&
       base &&
@@ -71,52 +72,8 @@ function staleAgainstCreationBase(
   );
 }
 
-function bindingIdentity(pr: { number: number; url: string }) {
-  const raw = pr.url;
-  // eslint-disable-next-line no-control-regex -- reject control characters in stored URLs
-  if (!raw || raw.includes('\\') || /[\u0000-\u001f\u007f]/.test(raw)) {
-    return;
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    return;
-  }
-  if (
-    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
-    parsed.username ||
-    parsed.password
-  ) {
-    return;
-  }
-  const pathname = parsed.pathname.replace(/\/+$/, '');
-  const match =
-    /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)(?:\/(?:files|commits))?$/i.exec(
-      pathname,
-    );
-  if (!match) return;
-  const [, owner, repo, numberText] = match;
-  if (
-    !owner ||
-    !repo ||
-    owner === '.' ||
-    owner === '..' ||
-    repo === '.' ||
-    repo === '..'
-  ) {
-    return;
-  }
-  const number = Number(numberText);
-  if (!Number.isSafeInteger(number) || number < 1 || number !== pr.number) {
-    return;
-  }
-  const host = parsed.host.toLowerCase();
-  const path = `/${owner.toLowerCase()}/${repo.toLowerCase()}`;
-  return {
-    url: `https://${host}${path}/pull/${number}`,
-    repoSlug: `${host}${path}`,
-  };
+function isActiveBinding(state?: string) {
+  return state === undefined || state === 'open' || state === 'draft';
 }
 
 function resolveLayer(
@@ -270,8 +227,8 @@ function resolveLayer(
   }
   const upHead = branchName(up.headRefName);
   if (
-    up.state !== 'open' ||
-    down.state !== 'open' ||
+    !isActiveBinding(up.state) ||
+    !isActiveBinding(down.state) ||
     up.number === down.number ||
     bindingIdentity(up)?.repoSlug !== slug ||
     (downHead && prHead && downHead !== prHead) ||
@@ -361,7 +318,14 @@ export function PrDiffLinks({
   const url = parsed.url.toLowerCase();
   const matchingDecision =
     decision && decisionIdentity?.url.toLowerCase() === url ? decision : null;
-  const current = matchingDecision ?? pr;
+  const current = matchingDecision
+    ? {
+        ...pr,
+        ...matchingDecision,
+        headRefName: matchingDecision.headRefName ?? pr.headRefName,
+        baseRefName: matchingDecision.baseRefName ?? pr.baseRefName,
+      }
+    : pr;
   const layer = sessions
     ? resolveLayer(
         sessions.filter((s) => s.workspaceCwd === workspaceCwd),

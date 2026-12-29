@@ -229,6 +229,40 @@ describe('PR layer diff', () => {
     expect(root.textContent).toContain('#1 → #2');
   });
 
+  it('keeps branch fields when a matching decision omits optional refs', () => {
+    const decision = {
+      ...pr,
+      url: `${repo}/pull/2`,
+      headRefName: undefined,
+      baseRefName: undefined,
+    } as unknown as DaemonGitHubPrDecision;
+    const root = document.createElement('div');
+    root.innerHTML = renderToStaticMarkup(
+      <I18nProvider language="en">
+        <PrDiffLinks
+          pr={pr}
+          workspaceCwd="/repo"
+          sessions={[up, down]}
+          decision={decision}
+        />
+      </I18nProvider>,
+    );
+    expect(root.querySelectorAll('a')).toHaveLength(3);
+    expect(root.textContent).toContain('#1 → #2');
+  });
+
+  it('treats legacy bindings without state as active', () => {
+    const stripState = (
+      session: DaemonSessionSummary,
+    ): DaemonSessionSummary => ({
+      ...session,
+      prs: session.prs?.map(({ state: _state, ...bound }) => bound),
+    });
+    expect(
+      detail([stripState(up), stripState(down)])?.querySelectorAll('a'),
+    ).toHaveLength(3);
+  });
+
   it('does not warn on a non-default base or terminal PR without a layer', () => {
     const nonDefault = { ...pr, baseRefName: 'develop' };
     const view = detail([up, down], nonDefault);

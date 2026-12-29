@@ -8,8 +8,6 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import { canonicalPrUrl } from '../../utils/pr-command';
-
 export function isDelivery(pr: DaemonSessionPrInfo): boolean {
   return (
     (pr.source === 'create' || pr.source === 'worktree') &&
@@ -18,19 +16,68 @@ export function isDelivery(pr: DaemonSessionPrInfo): boolean {
   );
 }
 
+/** Canonical browser-safe PR identity for stored binding and compare matching. */
+export function prBindingIdentity(pr: { number: number; url: string }) {
+  const raw = pr?.url;
+  if (
+    typeof raw !== 'string' ||
+    !raw ||
+    raw.includes('\\') ||
+    // eslint-disable-next-line no-control-regex -- reject control characters in stored URLs
+    /[\u0000-\u001f\u007f]/.test(raw)
+  ) {
+    return;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return;
+  }
+  if (
+    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+    parsed.username ||
+    parsed.password
+  ) {
+    return;
+  }
+  const pathname = parsed.pathname.replace(/\/+$/, '');
+  const match =
+    /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)(?:\/(?:files|commits))?$/.exec(
+      pathname,
+    );
+  if (!match) return;
+  const [, owner, repo, numberText] = match;
+  if (
+    !owner ||
+    !repo ||
+    owner === '.' ||
+    owner === '..' ||
+    repo === '.' ||
+    repo === '..'
+  ) {
+    return;
+  }
+  const number = Number(numberText);
+  if (!Number.isSafeInteger(number) || number < 1 || number !== pr.number) {
+    return;
+  }
+  const host = parsed.host.toLowerCase();
+  const path = `/${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  return {
+    url: `https://${host}${path}/pull/${number}`,
+    repoSlug: `${host}${path}`,
+  };
+}
+
 function dependencyKey(
   session: DaemonSessionSummary,
   pr: Pick<DaemonSessionPrInfo, 'url' | 'number'>,
 ): string | undefined {
-  if (
-    !session.workspaceCwd ||
-    typeof pr?.url !== 'string' ||
-    !/^https:\/\//i.test(pr.url)
-  )
-    return undefined;
-  const ref = canonicalPrUrl(pr.url);
-  if (!ref || ref.number !== pr.number) return undefined;
-  return `${session.workspaceCwd}\u0000${ref.url.toLowerCase()}`;
+  if (!session.workspaceCwd) return undefined;
+  const identity = prBindingIdentity(pr);
+  if (!identity) return undefined;
+  return `${session.workspaceCwd}\u0000${identity.url}`;
 }
 
 /**
