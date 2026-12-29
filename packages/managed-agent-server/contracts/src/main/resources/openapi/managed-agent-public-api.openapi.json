@@ -4118,8 +4118,8 @@
         "tags": ["WebShell"],
         "operationId": "webShellWorkspaceGitInspect",
         "x-qwen-implementation-status": "implemented",
-        "summary": "Inspect cumulative Session worktree changes or download a snapshot patch",
-        "description": "Requires a visible READY local Session worktree, Workspace create access and workspaceGitInspect v1. The server supplies the original base commit. SSH is not enabled.",
+        "summary": "Inspect Session changes, an index preview or repository refs",
+        "description": "Changes and patch require a visible READY local Session worktree, Workspace create access and workspaceGitInspect v1. Base commit and scope version are server-only. Preview and refs require independent write authorization and workspaceGitIndex or workspaceGitRefs v1 respectively; without command support deployed, preview and refs return 409 workspace_git_unsupported. No SSH or caching.",
         "requestBody": {
           "required": true,
           "content": {
@@ -4147,6 +4147,104 @@
           "404": { "$ref": "#/components/responses/NotFound" },
           "409": { "$ref": "#/components/responses/Conflict" },
           "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/git/mutate": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellWorkspaceGitMutate",
+        "x-qwen-implementation-status": "partial",
+        "summary": "Apply a conditional Workspace Git change",
+        "description": "Requires actor write grants, the matching preview or refs target and workspaceGitIndex or workspaceGitRefs v1. No network Git. Disabled without command support. Responses are not cacheable.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceGitMutateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Complete result for the requested operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceGitMutateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/git/clone": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellWorkspaceGitClone",
+        "x-qwen-implementation-status": "partial",
+        "summary": "Start, inspect, cancel or retry an anonymous public GitHub clone",
+        "description": "Requires actor creation rights and a deployed Worker that accepts gitClone operations (no workspaceGitClone capability is advertised). Jobs are actor scoped. Acceptance is not publication. Disabled without command support. Responses are not cacheable.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceGitCloneRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Complete result for the requested operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceGitCloneResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
         }
       }
     },
@@ -23062,6 +23160,42 @@
               },
               "snapshot": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
             }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "sessionId"],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": ["preview", "refs"]
+              },
+              "sessionId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "workspaceId", "cwdRelative"],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": ["preview", "refs"]
+              },
+              "workspaceId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+              },
+              "cwdRelative": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "description": "Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected."
+              }
+            }
           }
         ]
       },
@@ -23133,6 +23267,917 @@
                     "enum": [1]
                   },
                   "patch": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "data"],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": ["preview"]
+              },
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "v",
+                  "target",
+                  "head",
+                  "previewId",
+                  "files",
+                  "stagedPatch"
+                ],
+                "properties": {
+                  "v": {
+                    "type": "integer",
+                    "enum": [1]
+                  },
+                  "target": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "head": {
+                    "type": "string",
+                    "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                  },
+                  "previewId": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["path", "version", "staged", "unstaged"],
+                      "properties": {
+                        "path": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1024
+                        },
+                        "version": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        },
+                        "staged": {
+                          "type": "boolean"
+                        },
+                        "unstaged": {
+                          "type": "boolean"
+                        }
+                      }
+                    },
+                    "maxItems": 256
+                  },
+                  "stagedPatch": {
+                    "type": "string"
+                  },
+                  "identity": {
+                    "$ref": "#/components/schemas/WebShellWorkspaceGitIdentity"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "data"],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": ["refs"]
+              },
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "v",
+                  "target",
+                  "head",
+                  "refsVersion",
+                  "branches",
+                  "remotes"
+                ],
+                "properties": {
+                  "v": {
+                    "type": "integer",
+                    "enum": [1]
+                  },
+                  "target": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "head": {
+                    "type": "string",
+                    "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                  },
+                  "refsVersion": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "branches": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["name", "oid", "current", "occupied"],
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "pattern": "^(?![\\u0009-\\u000D\\u0020\\p{Z}\\uFEFF]+(?![\\s\\S]))[^\\p{Cc}\\p{Cs}\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]+$(?![\\s\\S])"
+                        },
+                        "oid": {
+                          "type": "string",
+                          "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                        },
+                        "current": {
+                          "type": "boolean"
+                        },
+                        "occupied": {
+                          "type": "boolean"
+                        },
+                        "upstream": {
+                          "type": "string",
+                          "pattern": "^(?![\\u0009-\\u000D\\u0020\\p{Z}\\uFEFF]+(?![\\s\\S]))[^\\p{Cc}\\p{Cs}\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]+$(?![\\s\\S])"
+                        },
+                        "ahead": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "behind": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      }
+                    },
+                    "maxItems": 1000
+                  },
+                  "remotes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["name"],
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "pattern": "^(?!.*\\.\\.)[A-Za-z0-9_][A-Za-z0-9_.-]{0,253}$"
+                        },
+                        "url": {
+                          "type": "string",
+                          "pattern": "^https://github\\.com/(?![^/]*--)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$(?![\\s\\S])"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "WebShellWorkspaceGitIdentity": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "email"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). Server-side fail-closed checks (400 invalid_request) also reject control or bidi characters, '<' or '>', and names whose first or last character is an edge quote, period, comma, colon, semicolon, angle bracket, backslash, whitespace (including Unicode space separators such as NBSP) or U+FEFF."
+          },
+          "email": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 254,
+            "pattern": "^[a-zA-Z0-9_+%-]+(?:\\.[a-zA-Z0-9_+%-]+)*@[a-zA-Z0-9-]+(?:\\.[a-zA-Z0-9-]+)*$"
+          }
+        }
+      },
+      "WebShellWorkspaceGitMutateRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "operation",
+              "requestId",
+              "target",
+              "expectedHead",
+              "previewId",
+              "files",
+              "sessionId"
+            ],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": ["stage", "unstage"]
+              },
+              "requestId": {
+                "type": "string",
+                "pattern": "^[!-~]{1,128}$"
+              },
+              "target": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "expectedHead": {
+                "type": "string",
+                "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+              },
+              "previewId": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "files": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["path", "version"],
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024,
+                      "description": "Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request on non-canonical or reserved path segments, backslashes, drive prefixes, or control, bidi or U+FFFD characters."
+                    },
+                    "version": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    }
+                  }
+                },
+                "maxItems": 256,
+                "minItems": 1
+              },
+              "sessionId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "operation",
+              "requestId",
+              "target",
+              "expectedHead",
+              "previewId",
+              "files",
+              "workspaceId",
+              "cwdRelative"
+            ],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": ["stage", "unstage"]
+              },
+              "requestId": {
+                "type": "string",
+                "pattern": "^[!-~]{1,128}$"
+              },
+              "target": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "expectedHead": {
+                "type": "string",
+                "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+              },
+              "previewId": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "files": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["path", "version"],
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024,
+                      "description": "Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request on non-canonical or reserved path segments, backslashes, drive prefixes, or control, bidi or U+FFFD characters."
+                    },
+                    "version": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    }
+                  }
+                },
+                "maxItems": 256,
+                "minItems": 1
+              },
+              "workspaceId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+              },
+              "cwdRelative": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "description": "Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "operation",
+              "requestId",
+              "target",
+              "expectedHead",
+              "previewId",
+              "identity",
+              "message",
+              "sessionId"
+            ],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": ["commit"]
+              },
+              "requestId": {
+                "type": "string",
+                "pattern": "^[!-~]{1,128}$"
+              },
+              "target": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "expectedHead": {
+                "type": "string",
+                "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+              },
+              "previewId": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "identity": {
+                "$ref": "#/components/schemas/WebShellWorkspaceGitIdentity"
+              },
+              "message": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192,
+                "description": "Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request if the message contains only whitespace or U+FEFF characters."
+              },
+              "sessionId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "operation",
+              "requestId",
+              "target",
+              "expectedHead",
+              "previewId",
+              "identity",
+              "message",
+              "workspaceId",
+              "cwdRelative"
+            ],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": ["commit"]
+              },
+              "requestId": {
+                "type": "string",
+                "pattern": "^[!-~]{1,128}$"
+              },
+              "target": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "expectedHead": {
+                "type": "string",
+                "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+              },
+              "previewId": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "identity": {
+                "$ref": "#/components/schemas/WebShellWorkspaceGitIdentity"
+              },
+              "message": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192,
+                "description": "Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request if the message contains only whitespace or U+FEFF characters."
+              },
+              "workspaceId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+              },
+              "cwdRelative": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "description": "Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "operation",
+              "requestId",
+              "target",
+              "expectedHead",
+              "refsVersion",
+              "name",
+              "sessionId"
+            ],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": ["createBranch", "switchBranch"]
+              },
+              "requestId": {
+                "type": "string",
+                "pattern": "^[!-~]{1,128}$"
+              },
+              "target": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "expectedHead": {
+                "type": "string",
+                "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+              },
+              "refsVersion": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^(?!HEAD$)(?!.*\\.\\.)[A-Za-z0-9_](?!.*(?:/\\.|//|\\.lock(?:/|$)))(?!.*[/.]$)[A-Za-z0-9_./-]{0,199}$(?![\\s\\S])"
+              },
+              "sessionId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "operation",
+              "requestId",
+              "target",
+              "expectedHead",
+              "refsVersion",
+              "name",
+              "workspaceId",
+              "cwdRelative"
+            ],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": ["createBranch", "switchBranch"]
+              },
+              "requestId": {
+                "type": "string",
+                "pattern": "^[!-~]{1,128}$"
+              },
+              "target": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "expectedHead": {
+                "type": "string",
+                "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+              },
+              "refsVersion": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^(?!HEAD$)(?!.*\\.\\.)[A-Za-z0-9_](?!.*(?:/\\.|//|\\.lock(?:/|$)))(?!.*[/.]$)[A-Za-z0-9_./-]{0,199}$(?![\\s\\S])"
+              },
+              "workspaceId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+              },
+              "cwdRelative": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "description": "Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "operation",
+              "requestId",
+              "target",
+              "expectedHead",
+              "refsVersion",
+              "name",
+              "sessionId"
+            ],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": ["removeRemote"]
+              },
+              "requestId": {
+                "type": "string",
+                "pattern": "^[!-~]{1,128}$"
+              },
+              "target": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "expectedHead": {
+                "type": "string",
+                "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+              },
+              "refsVersion": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$"
+              },
+              "sessionId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "operation",
+              "requestId",
+              "target",
+              "expectedHead",
+              "refsVersion",
+              "name",
+              "workspaceId",
+              "cwdRelative"
+            ],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": ["removeRemote"]
+              },
+              "requestId": {
+                "type": "string",
+                "pattern": "^[!-~]{1,128}$"
+              },
+              "target": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "expectedHead": {
+                "type": "string",
+                "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+              },
+              "refsVersion": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$"
+              },
+              "workspaceId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+              },
+              "cwdRelative": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "description": "Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "operation",
+              "requestId",
+              "target",
+              "expectedHead",
+              "refsVersion",
+              "name",
+              "url",
+              "sessionId"
+            ],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": ["addRemote", "setRemote"]
+              },
+              "requestId": {
+                "type": "string",
+                "pattern": "^[!-~]{1,128}$"
+              },
+              "target": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "expectedHead": {
+                "type": "string",
+                "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+              },
+              "refsVersion": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$"
+              },
+              "url": {
+                "type": "string",
+                "pattern": "^https://github\\.com/(?![^/]*--)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$(?![\\s\\S])"
+              },
+              "sessionId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "operation",
+              "requestId",
+              "target",
+              "expectedHead",
+              "refsVersion",
+              "name",
+              "url",
+              "workspaceId",
+              "cwdRelative"
+            ],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": ["addRemote", "setRemote"]
+              },
+              "requestId": {
+                "type": "string",
+                "pattern": "^[!-~]{1,128}$"
+              },
+              "target": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "expectedHead": {
+                "type": "string",
+                "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+              },
+              "refsVersion": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$"
+              },
+              "url": {
+                "type": "string",
+                "pattern": "^https://github\\.com/(?![^/]*--)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$(?![\\s\\S])"
+              },
+              "workspaceId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+              },
+              "cwdRelative": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "description": "Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected."
+              }
+            }
+          }
+        ]
+      },
+      "WebShellWorkspaceGitMutateResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["operation", "data"],
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "stage",
+              "unstage",
+              "commit",
+              "createBranch",
+              "switchBranch",
+              "removeRemote",
+              "addRemote",
+              "setRemote"
+            ]
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["v", "head"],
+            "properties": {
+              "v": {
+                "type": "integer",
+                "enum": [1]
+              },
+              "head": {
+                "type": "string",
+                "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+              }
+            }
+          }
+        }
+      },
+      "WebShellWorkspaceGitCloneRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "requestId", "name", "url"],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": ["cloneStart"]
+              },
+              "requestId": {
+                "type": "string",
+                "pattern": "^[!-~]{1,128}$"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "description": "Length is in Unicode code points (maxLength counts code points, not UTF-16 code units).",
+                "pattern": "^(?!(?:\\.|\\.\\.|\\.[gG][iI][tT])$)(?![\"'.,:;<>\\s\\uFEFF\\p{Z}])(?![\\s\\S]*[\"'.,:;<>\\s\\uFEFF\\p{Z}](?![\\s\\S]))[^/\\\\\\p{Cc}\\p{Cs}\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]+$(?![\\s\\S])"
+              },
+              "url": {
+                "type": "string",
+                "pattern": "^https://github\\.com/(?![^/]*--)[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/(?!(?:\\.|\\.\\.|\\.[gG][iI][tT])(?:\\.git)?$)[A-Za-z0-9._-]{1,100}(?:\\.git)?$(?![\\s\\S])"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "jobId"],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": ["cloneStatus"]
+              },
+              "jobId": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "jobId", "requestId"],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": ["cloneCancel", "cloneRetry"]
+              },
+              "jobId": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              "requestId": {
+                "type": "string",
+                "pattern": "^[!-~]{1,128}$"
+              }
+            }
+          }
+        ]
+      },
+      "WebShellWorkspaceGitCloneResponse": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "data"],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "cloneStart",
+                  "cloneStatus",
+                  "cloneCancel",
+                  "cloneRetry"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["v", "jobId", "state"],
+                "properties": {
+                  "v": {
+                    "type": "integer",
+                    "enum": [1]
+                  },
+                  "jobId": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{32}$"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "queued",
+                      "running",
+                      "cancelling",
+                      "cancelled",
+                      "failed",
+                      "blocked"
+                    ]
+                  },
+                  "percent": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "data"],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "cloneStart",
+                  "cloneStatus",
+                  "cloneCancel",
+                  "cloneRetry"
+                ]
+              },
+              "data": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["v", "jobId", "state", "workspaceId"],
+                "properties": {
+                  "v": {
+                    "type": "integer",
+                    "enum": [1]
+                  },
+                  "jobId": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{32}$"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": ["succeeded"]
+                  },
+                  "percent": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  "workspaceId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+                  }
                 }
               }
             }
