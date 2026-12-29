@@ -124,12 +124,16 @@ describe('PR comment activity attention evidence', () => {
     expect(parse(sample)?.rerequestedAt).toBe(
       Date.parse('2026-12-28T04:41:00Z'),
     );
-    expect(
-      parse({
-        ...sample,
-        reviewRequests: requestPage({ requestedReviewer: alice }),
-      })?.rerequestedAt,
-    ).toBeUndefined();
+    expect(parse(sample)?.reviewerRerequests).toEqual([
+      Date.parse('2026-12-28T04:10:00Z'),
+      Date.parse('2026-12-28T04:41:00Z'),
+    ]);
+    const mixed = parse({
+      ...sample,
+      reviewRequests: requestPage({ requestedReviewer: alice }),
+    });
+    expect(mixed?.rerequestedAt).toBeUndefined();
+    expect(mixed?.reviewerRerequests).toBeUndefined();
   });
 
   it('uses the newest re-request event when a reviewer was requested twice', () => {
@@ -235,19 +239,15 @@ describe('PR comment activity attention evidence', () => {
     expect(parse(sample)?.rerequestedAt).toBeUndefined();
   });
 
-  it('extracts a valid server-side head push timestamp when present', () => {
-    expect(
-      parse({
-        commits: {
-          nodes: [{ commit: { pushedDate: '2026-12-28T04:36:00Z' } }],
-        },
-      })?.headPushedAt,
-    ).toBe(Date.parse('2026-12-28T04:36:00Z'));
-    expect(
-      parse({
-        commits: { nodes: [{ commit: { pushedDate: 'not-a-date' } }] },
-      })?.headPushedAt,
-    ).toBeUndefined();
+  it('ignores null or missing commit push timestamps', () => {
+    const sample = {
+      commits: { nodes: [{ commit: { pushedDate: null } }] },
+      reviewThreads: page(),
+    };
+    for (const parsed of [parse(sample), parse({ reviewThreads: page() })]) {
+      expect(parsed).toBeDefined();
+      expect(parsed).not.toHaveProperty('headPushedAt');
+    }
   });
 
   it('distinguishes replacements and replies at identical counts', () => {

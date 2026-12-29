@@ -114,6 +114,8 @@ export interface PrWatchState {
   autofix?: AutofixWatchOwner;
   lastBoundAt?: string;
   observedAt?: string;
+  /** First observation of the current headSha; orders re-review requests against a head update. */
+  headObservedAt?: string;
   detailObservedAt?: string;
   commentsObservedAt?: string;
   commentsChangedAt?: string;
@@ -808,6 +810,12 @@ export function parsePrWatchState(
     return null;
   }
   if (
+    state.headObservedAt !== undefined &&
+    !isTimestamp(state.headObservedAt)
+  ) {
+    return null;
+  }
+  if (
     state.detailObservedAt !== undefined &&
     !isTimestamp(state.detailObservedAt)
   ) {
@@ -1129,6 +1137,9 @@ export function parsePrWatchState(
       ? { lastBoundAt: state.lastBoundAt }
       : {}),
     ...(state.observedAt !== undefined ? { observedAt: state.observedAt } : {}),
+    ...(state.headObservedAt !== undefined
+      ? { headObservedAt: state.headObservedAt }
+      : {}),
     ...(state.detailObservedAt !== undefined
       ? { detailObservedAt: state.detailObservedAt }
       : {}),

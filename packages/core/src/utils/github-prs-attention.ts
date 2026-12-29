@@ -8,11 +8,11 @@ import { createHash } from 'node:crypto';
 
 export interface GitHubPrAttentionReview {
   headSha: string;
-  headPushedAt?: number;
   requestKey?: string;
   targetsCurrentHead?: boolean;
   threadKey?: string;
   rerequestedAt?: number;
+  reviewerRerequests?: number[];
   noRequests?: true;
   noThreads?: true;
 }
@@ -26,9 +26,6 @@ export const PR_ATTENTION_COMMENT_QUERY_FIELDS = `      timelineItems(last: 20, 
       reviewRequests(first: 20) {
         pageInfo { hasNextPage }
         nodes { requestedReviewer { ... on User { login } } }
-      }
-      commits(last: 1) {
-        nodes { commit { pushedDate } }
       }`;
 
 export const PR_WATCH_ATTENTION_FINGERPRINT_FIELDS = `  reviewRequests {
@@ -37,10 +34,12 @@ export const PR_WATCH_ATTENTION_FINGERPRINT_FIELDS = `  reviewRequests {
   timelineItems(last: 1, itemTypes: [REVIEW_REQUESTED_EVENT]) {
     totalCount
     nodes {
-      createdAt
-      requestedReviewer {
-        ... on User {
-          login
+      ... on ReviewRequestedEvent {
+        createdAt
+        requestedReviewer {
+          ... on User {
+            login
+          }
         }
       }
     }
@@ -158,7 +157,8 @@ function reviewRequests(record: Record<string, unknown>, headSha: string) {
         requests.set(login, Date.parse(event.createdAt));
     }
   }
-  let rerequestedAt = -Infinity;
+  const rerequestTimes: number[] = [];
+  let allRerequested = true;
   const ids = new Set<string>();
   let targetsCurrentHead = false;
   for (const node of nodes) {
@@ -182,19 +182,25 @@ function reviewRequests(record: Record<string, unknown>, headSha: string) {
       return undefined;
     ids.add(review.id);
     const requested = requests.get(review.author?.login ?? '');
-    rerequestedAt = Math.max(
-      rerequestedAt,
-      requested !== undefined && requested > Date.parse(review.submittedAt)
-        ? requested
-        : NaN,
-    );
+    if (requested !== undefined && requested > Date.parse(review.submittedAt)) {
+      rerequestTimes.push(requested);
+    } else {
+      allRerequested = false;
+    }
     targetsCurrentHead ||= oid.toLowerCase() === headSha;
   }
+  const completeRerequests =
+    allRerequested && rerequestTimes.length === ids.size && ids.size > 0;
   return ids.size
     ? {
         requestKey: attentionKey([...ids]),
         targetsCurrentHead,
-        ...(Number.isFinite(rerequestedAt) ? { rerequestedAt } : {}),
+        ...(completeRerequests
+          ? {
+              rerequestedAt: Math.max(...rerequestTimes),
+              reviewerRerequests: rerequestTimes,
+            }
+          : {}),
       }
     : { noRequests: true as const };
 }
@@ -232,16 +238,6 @@ function unresolvedThreadEvidence(value: unknown) {
     : { noThreads: true as const };
 }
 
-function headPushedAt(record: Record<string, unknown>): number | undefined {
-  const nodes = (record['commits'] as { nodes?: unknown } | null)?.nodes;
-  if (!Array.isArray(nodes) || nodes.length !== 1) return undefined;
-  const commit = (nodes[0] as { commit?: { pushedDate?: unknown } } | null)
-    ?.commit;
-  if (typeof commit?.pushedDate !== 'string') return undefined;
-  const pushed = Date.parse(commit.pushedDate);
-  return Number.isFinite(pushed) ? pushed : undefined;
-}
-
 export function parseAttentionReview(
   record: Record<string, unknown>,
 ): GitHubPrAttentionReview | undefined {
@@ -249,10 +245,8 @@ export function parseAttentionReview(
   if (typeof head !== 'string' || !HEAD_SHA_PATTERN.test(head))
     return undefined;
   const headSha = head.toLowerCase();
-  const pushed = headPushedAt(record);
   return {
     headSha,
-    ...(pushed !== undefined ? { headPushedAt: pushed } : {}),
     ...reviewRequests(record, headSha),
     ...unresolvedThreadEvidence(record['reviewThreads']),
   };

@@ -136,6 +136,15 @@ describe('pr-watch-store verification and excerpt persistence', () => {
     expect(
       parsePrWatchState({
         ...base,
+        headObservedAt: base.observedAt,
+      }),
+    ).toEqual(expect.objectContaining({ headObservedAt: base.observedAt }));
+    expect(
+      parsePrWatchState({ ...base, headObservedAt: 'not-a-timestamp' }),
+    ).toBeNull();
+    expect(
+      parsePrWatchState({
+        ...base,
         inboxAttention: {
           ...attention,
           reasons: [

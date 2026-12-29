@@ -18,6 +18,7 @@ const current: PrWatchState = {
   headSha,
   state: 'open',
   observedAt,
+  headObservedAt: observedAt,
   commentsObservedAt: observedAt,
   detailObservedAt: observedAt,
   checks: 'pending',
@@ -201,6 +202,7 @@ it('keeps waiting across fingerprint skips and a full reread, not a new head or 
     ...previous,
     headSha: 'b'.repeat(40),
     observedAt: at,
+    headObservedAt: at,
     commentsObservedAt: at,
     detailObservedAt: at,
   };

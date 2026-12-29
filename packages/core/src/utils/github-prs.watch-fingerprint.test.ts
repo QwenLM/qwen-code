@@ -229,6 +229,10 @@ describe('github-prs watch fingerprints & workflow supplements', () => {
     expect(queries[0]).toContain('mergeQueueRemovals');
     expect(queries[0]).toContain('reviewRequests');
     expect(queries[0]).toContain('REVIEW_REQUESTED_EVENT');
+    expect(queries[0]).toMatch(
+      /timelineItems\(last: 1, itemTypes: \[REVIEW_REQUESTED_EVENT\]\)\s*\{\s*totalCount\s*nodes\s*\{\s*\.\.\. on ReviewRequestedEvent \{/,
+    );
+    expect(queries[0]).not.toContain('pushedDate');
     expect(extractAliasedNumbers(queries[0]!)).toHaveLength(25);
     expect(results.size).toBe(25);
     expect(results.get(urls[0]!)?.kind).toBe('ok');

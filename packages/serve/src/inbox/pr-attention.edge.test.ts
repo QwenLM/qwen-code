@@ -18,6 +18,7 @@ const current: PrWatchState = {
   headSha,
   state: 'open',
   observedAt,
+  headObservedAt: observedAt,
   commentsObservedAt: observedAt,
   detailObservedAt: observedAt,
   checks: 'pending',
@@ -49,7 +50,6 @@ function waitingChain() {
   const request = {
     ...review,
     rerequestedAt: Date.parse('2026-12-28T04:41:00Z'),
-    headPushedAt: Date.parse('2026-12-28T04:36:00Z'),
   };
   const waiting = derivePrAttention(
     { ...base, inboxAttention: prior },
@@ -60,13 +60,14 @@ function waitingChain() {
   return { base, prior, nextState, request, waiting };
 }
 
-it('confirms a re-review requested after a new head push on the first poll that sees both', () => {
+it('keeps a new head plus re-review request conservative until a later request covers the head', () => {
   const headA = 'a'.repeat(40);
   const headB = 'b'.repeat(40);
   const previousState: PrWatchState = {
     ...current,
     headSha: headA,
     observedAt: '2026-12-28T04:30:00Z',
+    headObservedAt: '2026-12-28T04:30:00Z',
     detailObservedAt: '2026-12-28T04:30:00Z',
     commentsObservedAt: '2026-12-28T04:30:00Z',
     inboxAttention: {
@@ -88,17 +89,44 @@ it('confirms a re-review requested after a new head push on the first poll that 
     ...previousState,
     headSha: headB,
     observedAt: '2026-12-28T04:45:00Z',
+    headObservedAt: '2026-12-28T04:45:00Z',
     detailObservedAt: '2026-12-28T04:45:00Z',
     commentsObservedAt: '2026-12-28T04:45:00Z',
   };
+  const request = {
+    headSha: headB,
+    requestKey: 'r1',
+    targetsCurrentHead: false,
+    noThreads: true as const,
+    rerequestedAt: Date.parse('2026-12-28T04:41:00Z'),
+  };
+  const first = derivePrAttention(previousState, next, interval, request);
+  expect(first).toMatchObject({
+    complete: false,
+    reasons: [
+      {
+        kind: 'review',
+        key: 'r1',
+        state: 'unknown',
+        evidence: 'head_updated',
+      },
+    ],
+  });
+  const previousLater: PrWatchState = {
+    ...next,
+    observedAt: '2026-12-28T04:50:00Z',
+    detailObservedAt: '2026-12-28T04:50:00Z',
+    commentsObservedAt: '2026-12-28T04:50:00Z',
+    inboxAttention: first,
+  };
   expect(
-    derivePrAttention(previousState, next, interval, {
-      headSha: headB,
-      requestKey: 'r1',
-      targetsCurrentHead: false,
-      noThreads: true,
-      rerequestedAt: Date.parse('2026-12-28T04:41:00Z'),
-      headPushedAt: Date.parse('2026-12-28T04:36:00Z'),
+    derivePrAttention(previousLater, previousLater, interval, request)
+      ?.reasons[0],
+  ).toMatchObject({ state: 'unknown', evidence: 'head_updated' });
+  expect(
+    derivePrAttention(previousLater, previousLater, interval, {
+      ...request,
+      rerequestedAt: Date.parse('2026-12-28T04:46:00Z'),
     }),
   ).toMatchObject({
     complete: true,
@@ -111,16 +139,100 @@ it('confirms a re-review requested after a new head push on the first poll that 
       },
     ],
   });
+});
+
+it('requires every blocking reviewer to be re-requested after the head baseline', () => {
+  const base: PrWatchState = {
+    ...current,
+    observedAt: '2026-12-28T04:45:00Z',
+    headObservedAt: '2026-12-28T04:38:00Z',
+    commentsObservedAt: '2026-12-28T04:45:00Z',
+    detailObservedAt: '2026-12-28T04:45:00Z',
+  };
+  const previous: PrWatchState = {
+    ...base,
+    observedAt: '2026-12-28T04:38:00Z',
+    detailObservedAt: '2026-12-28T04:38:00Z',
+    commentsObservedAt: '2026-12-28T04:38:00Z',
+    inboxAttention: {
+      headSha,
+      observedAt: '2026-12-28T04:38:00Z',
+      validUntil: '2026-12-28T04:48:00.000Z',
+      complete: false,
+      reasons: [
+        {
+          kind: 'review',
+          key: 'r1',
+          state: 'unknown',
+          evidence: 'head_updated',
+        },
+      ],
+    },
+  };
   expect(
-    derivePrAttention(previousState, next, interval, {
-      headSha: headB,
-      requestKey: 'r1',
-      targetsCurrentHead: false,
-      noThreads: true,
-      rerequestedAt: Date.parse('2026-12-28T04:35:00Z'),
-      headPushedAt: Date.parse('2026-12-28T04:36:00Z'),
-    })?.reasons[0],
-  ).toMatchObject({ state: 'unknown', evidence: 'head_updated' });
+    derivePrAttention(previous, base, interval, {
+      ...review,
+      rerequestedAt: Date.parse('2026-12-28T04:41:00Z'),
+      reviewerRerequests: [
+        Date.parse('2026-12-28T04:10:00Z'),
+        Date.parse('2026-12-28T04:41:00Z'),
+      ],
+    }),
+  ).toMatchObject({
+    complete: false,
+    reasons: [{ state: 'unknown', evidence: 'head_updated' }],
+  });
+  expect(
+    derivePrAttention(previous, base, interval, {
+      ...review,
+      rerequestedAt: Date.parse('2026-12-28T04:41:00Z'),
+      reviewerRerequests: [
+        Date.parse('2026-12-28T04:39:00Z'),
+        Date.parse('2026-12-28T04:41:00Z'),
+      ],
+    }),
+  ).toMatchObject({
+    complete: true,
+    reasons: [{ state: 'waiting', evidence: 'rerequested' }],
+  });
+});
+
+it('confirms requests spanning multiple same-head polls against the preserved baseline', () => {
+  const baseline: PrWatchState = {
+    ...current,
+    observedAt: '2026-12-28T04:38:00Z',
+    headObservedAt: '2026-12-28T04:38:00Z',
+    detailObservedAt: '2026-12-28T04:38:00Z',
+    commentsObservedAt: '2026-12-28T04:38:00Z',
+  };
+  const partial = derivePrAttention(undefined, baseline, interval, review)!;
+  const firstPoll: PrWatchState = {
+    ...current,
+    observedAt: '2026-12-28T04:40:00Z',
+    headObservedAt: '2026-12-28T04:38:00Z',
+    detailObservedAt: '2026-12-28T04:40:00Z',
+    commentsObservedAt: '2026-12-28T04:40:00Z',
+    inboxAttention: partial,
+  };
+  const secondPoll: PrWatchState = {
+    ...firstPoll,
+    observedAt: '2026-12-28T04:45:00Z',
+    detailObservedAt: '2026-12-28T04:45:00Z',
+    commentsObservedAt: '2026-12-28T04:45:00Z',
+  };
+  expect(
+    derivePrAttention(firstPoll, secondPoll, interval, {
+      ...review,
+      rerequestedAt: Date.parse('2026-12-28T04:41:00Z'),
+      reviewerRerequests: [
+        Date.parse('2026-12-28T04:39:00Z'),
+        Date.parse('2026-12-28T04:41:00Z'),
+      ],
+    }),
+  ).toMatchObject({
+    complete: true,
+    reasons: [{ state: 'waiting', evidence: 'rerequested' }],
+  });
 });
 
 it('reuses waiting evidence across skipped comments after an incomplete prior tick', () => {
@@ -225,7 +337,6 @@ it('derives freshness per reason on comment-only and quiet detail ticks', () => 
       targetsCurrentHead: false,
       noThreads: true,
       rerequestedAt: Date.parse('2026-12-28T04:41:00Z'),
-      headPushedAt: Date.parse('2026-12-28T04:36:00Z'),
     }),
   ).toMatchObject({
     complete: true,
@@ -413,6 +524,7 @@ it('downgrades a prior action review across a head change to unknown/head_update
     ...previous,
     headSha: headB,
     observedAt: '2026-12-28T04:45:00Z',
+    headObservedAt: '2026-12-28T04:45:00Z',
     commentsObservedAt: '2026-12-28T04:45:00Z',
     detailObservedAt: '2026-12-28T04:45:00Z',
   };
@@ -433,7 +545,6 @@ it('keeps a current-head blocking review in action when the sample targets the c
     targetsCurrentHead: true,
     noThreads: true as const,
     rerequestedAt: Date.parse('2026-12-28T04:41:00Z'),
-    headPushedAt: Date.parse('2026-12-28T04:36:00Z'),
   };
   expect(
     derivePrAttention(undefined, current, interval, sample)?.reasons[0],
@@ -504,6 +615,88 @@ it('rotates unverified CI identity when the failing check set changes', () => {
     review,
   )!;
   expect(unchanged.reasons.find((r) => r.kind === 'ci')?.key).toBe(changedKey);
+});
+
+it('rotates CI identity for a replacement Actions run while keeping repeats stable', () => {
+  const failedState: PrWatchState = {
+    ...current,
+    checks: 'failing',
+    failingChecks: ['Unit'],
+    failingChecksTotal: 1,
+  };
+  const ciKeyOf = (
+    summary: NonNullable<ReturnType<typeof derivePrAttention>>,
+  ) => summary.reasons.find((reason) => reason.kind === 'ci')?.key;
+  const first = derivePrAttention(
+    undefined,
+    failedState,
+    interval,
+    review,
+    'ci:9001:1',
+  )!;
+  expect(ciKeyOf(first)).toBe('ci:9001:1');
+  const repeatState: PrWatchState = {
+    ...failedState,
+    observedAt: '2026-12-28T04:45:00.000Z',
+    detailObservedAt: '2026-12-28T04:45:00.000Z',
+    commentsObservedAt: '2026-12-28T04:45:00.000Z',
+  };
+  const repeat = derivePrAttention(
+    { ...failedState, inboxAttention: first },
+    repeatState,
+    interval,
+    review,
+    undefined,
+    false,
+    { runId: 9001, jobId: 202 },
+  )!;
+  expect(ciKeyOf(repeat)).toBe('ci:9001:1');
+  const replacedState: PrWatchState = {
+    ...repeatState,
+    observedAt: '2026-12-28T04:50:00.000Z',
+    detailObservedAt: '2026-12-28T04:50:00.000Z',
+    commentsObservedAt: '2026-12-28T04:50:00.000Z',
+  };
+  const replaced = derivePrAttention(
+    { ...repeatState, inboxAttention: repeat },
+    replacedState,
+    interval,
+    review,
+    undefined,
+    false,
+    { runId: 9002, jobId: 303 },
+  )!;
+  expect(ciKeyOf(replaced)).toBe('ci:9002:job:303');
+  const repeatedReplacement = derivePrAttention(
+    { ...replacedState, inboxAttention: replaced },
+    {
+      ...replacedState,
+      observedAt: '2026-12-28T04:55:00.000Z',
+      detailObservedAt: '2026-12-28T04:55:00.000Z',
+      commentsObservedAt: '2026-12-28T04:55:00.000Z',
+    },
+    interval,
+    review,
+    undefined,
+    false,
+    { runId: 9002, jobId: 303 },
+  )!;
+  expect(ciKeyOf(repeatedReplacement)).toBe('ci:9002:job:303');
+  const jobChanged = derivePrAttention(
+    { ...replacedState, inboxAttention: replaced },
+    {
+      ...replacedState,
+      observedAt: '2026-12-28T05:00:00.000Z',
+      detailObservedAt: '2026-12-28T05:00:00.000Z',
+      commentsObservedAt: '2026-12-28T05:00:00.000Z',
+    },
+    interval,
+    review,
+    undefined,
+    false,
+    { runId: 9002, jobId: 404 },
+  )!;
+  expect(ciKeyOf(jobChanged)).toBe('ci:9002:job:404');
 });
 
 it('pins a first-observation changes_requested review and a cleared recurrence key', () => {

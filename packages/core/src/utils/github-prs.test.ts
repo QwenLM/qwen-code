@@ -3478,9 +3478,7 @@ describe('GitHub PR comment activity', () => {
     expect(queryArg).toMatch(
       /latestOpinionatedReviews\(last: 20\)\s*\{\s*pageInfo \{ hasPreviousPage \}/,
     );
-    expect(queryArg).toMatch(
-      /commits\(last: 1\)\s*\{\s*nodes \{ commit \{ pushedDate \} \}\s*\}/,
-    );
+    expect(queryArg).not.toContain('pushedDate');
     expect(queryArg).not.toContain('reviews(last: 100)');
     expect(queryArg).not.toContain('comments(last: 100)');
     const overlongParseableTs = `2026-12-01T12:00:00.${'0'.repeat(58)}Z`;

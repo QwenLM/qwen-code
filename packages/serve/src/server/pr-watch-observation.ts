@@ -1098,6 +1098,10 @@ export function detectPrTransitions(
       ? Math.min(rawUnresolvedThreadAuthorsTotal, 10_000)
       : undefined;
 
+  const headObservedAt =
+    previous?.headSha !== undefined && previous.headSha === observation.headSha
+      ? (previous.headObservedAt ?? previous.observedAt ?? detectedAt)
+      : detectedAt;
   const state: PrWatchState = {
     pr: {
       host: identity.host,
@@ -1109,6 +1113,7 @@ export function detectPrTransitions(
       ? { lastBoundAt: previous.lastBoundAt }
       : {}),
     observedAt: detectedAt,
+    headObservedAt,
     detailObservedAt: detectedAt,
     ...(hasCommentObservation
       ? { commentsObservedAt: detectedAt }
@@ -2303,6 +2308,12 @@ export async function observeWorkspacePrBindings(
               ? `ci:${verifiedCiFailure.runId}:${verifiedCiFailure.runAttempt}`
               : undefined,
             commentsSkipped === true,
+            viewData.singleActionsFailure?.headSha === observation.headSha
+              ? {
+                  runId: viewData.singleActionsFailure.runId,
+                  jobId: viewData.singleActionsFailure.jobId,
+                }
+              : undefined,
           );
           if (summary) detection.state.inboxAttention = summary;
         }
@@ -2667,6 +2678,10 @@ export async function observeWorkspacePrBindings(
         const nextState: PrWatchState = {
           ...previous,
           observedAt: detectedAt,
+          headObservedAt:
+            previous.headSha === fingerprint.headSha
+              ? (previous.headObservedAt ?? previous.observedAt ?? detectedAt)
+              : detectedAt,
           ...(normalizedThreads !== undefined
             ? { commentsObservedAt: detectedAt }
             : {}),

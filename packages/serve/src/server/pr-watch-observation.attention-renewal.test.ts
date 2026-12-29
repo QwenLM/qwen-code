@@ -8,12 +8,16 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  FetchGitHubPullRequestCommentActivityResult,
-  FetchGitHubPullRequestViewResult,
-  FetchGitHubPullRequestWatchFingerprintResult,
+import type { SessionPrInfo } from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  parseGhPrView,
+  type FetchGitHubActionsJobFailureResult,
+  type FetchGitHubPullRequestCommentActivityResult,
+  type FetchGitHubPullRequestViewResult,
+  type FetchGitHubPullRequestWatchFingerprintResult,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
+import { InboxEvents } from '../inbox/events.js';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
 import {
   observeWorkspacePrBindings,
@@ -292,7 +296,6 @@ describe('pr-watch attention wiring and quiet renewal', () => {
           targetsCurrentHead: false,
           noThreads: true,
           rerequestedAt: T0_MS + 60_000,
-          headPushedAt: T0_MS - 60_000,
         },
       }),
     );
@@ -332,6 +335,196 @@ describe('pr-watch attention wiring and quiet renewal', () => {
         },
       ],
     });
+  });
+
+  it('preserves the first observation time of each head across polls and resets on head change', async () => {
+    const viewFor = (headSha: string): FetchGitHubPullRequestViewResult => ({
+      kind: 'ok',
+      view: parseGhPrView(
+        JSON.stringify({
+          url: URL,
+          title: 'PR',
+          headRefOid: headSha,
+          mergeable: 'MERGEABLE',
+          state: 'OPEN',
+          reviewDecision: 'APPROVED',
+          statusCheckRollup: [
+            {
+              __typename: 'CheckRun',
+              workflowName: 'CI',
+              name: 'Unit',
+              status: 'COMPLETED',
+              conclusion: 'SUCCESS',
+              detailsUrl: 'https://github.com/o/r/actions/runs/9001/job/101',
+            },
+          ],
+        }),
+      ),
+    });
+    let currentHead = HEAD;
+    let nowMs = T0_MS;
+    const deps = {
+      watchDir,
+      locks,
+      allowedHosts: new Set(['github.com']),
+      viewPullRequest: async () => viewFor(currentHead),
+      viewCommentActivity:
+        async (): Promise<FetchGitHubPullRequestCommentActivityResult> => ({
+          kind: 'ok',
+          unresolvedReviewThreads: 0,
+          reviewDecision: 'approved',
+          attentionReview: {
+            headSha: currentHead,
+            noThreads: true,
+            noRequests: true,
+          },
+        }),
+      now: () => nowMs,
+    };
+    const readHeadObservedAt = async () => {
+      const read = await readPrWatchState(watchDir, IDENTITY);
+      if (read.kind !== 'state') throw new Error('expected state');
+      return read.state.headObservedAt;
+    };
+    await observeWorkspacePrBindings([BINDING], deps, {
+      intervalMs: INTERVAL,
+    });
+    expect(await readHeadObservedAt()).toBe(T0);
+    nowMs = T0_MS + INTERVAL;
+    await observeWorkspacePrBindings([BINDING], deps, {
+      intervalMs: INTERVAL,
+    });
+    expect(await readHeadObservedAt()).toBe(T0);
+    const nextHead = 'b'.repeat(40);
+    currentHead = nextHead;
+    nowMs = T0_MS + 2 * INTERVAL;
+    await observeWorkspacePrBindings([BINDING], deps, {
+      intervalMs: INTERVAL,
+    });
+    expect(await readHeadObservedAt()).toBe(new Date(nowMs).toISOString());
+  });
+
+  it('rotates attention CI identity when a replacement Actions run fails on the same head', async () => {
+    const viewFor = (
+      runId: number,
+      jobId: number,
+      conclusion: 'SUCCESS' | 'FAILURE',
+    ): FetchGitHubPullRequestViewResult => ({
+      kind: 'ok',
+      view: parseGhPrView(
+        JSON.stringify({
+          url: URL,
+          title: 'PR',
+          headRefOid: HEAD,
+          mergeable: 'MERGEABLE',
+          state: 'OPEN',
+          reviewDecision: 'APPROVED',
+          statusCheckRollup: [
+            {
+              __typename: 'CheckRun',
+              workflowName: 'CI',
+              name: 'Unit',
+              status: 'COMPLETED',
+              conclusion,
+              detailsUrl: `https://github.com/o/r/actions/runs/${runId}/job/${jobId}`,
+            },
+          ],
+        }),
+      ),
+    });
+    const actionsLookup = vi.fn(
+      async (): Promise<FetchGitHubActionsJobFailureResult> => ({
+        kind: 'ok',
+        failure: {
+          headSha: HEAD,
+          runId: 9001,
+          runAttempt: 1,
+          workflowName: 'CI',
+          checkName: 'Unit',
+        },
+      }),
+    );
+    let nextView = viewFor(9001, 101, 'SUCCESS');
+    let nowMs = T0_MS;
+    const deps = {
+      watchDir,
+      locks,
+      allowedHosts: new Set(['github.com']),
+      viewPullRequest: async () => nextView,
+      viewCommentActivity:
+        async (): Promise<FetchGitHubPullRequestCommentActivityResult> => ({
+          kind: 'ok',
+          unresolvedReviewThreads: 0,
+          reviewDecision: 'approved',
+          attentionReview: {
+            headSha: HEAD,
+            noThreads: true,
+            noRequests: true,
+          },
+        }),
+      viewActionsJobFailure: actionsLookup,
+      now: () => nowMs,
+    };
+    const storedCiKey = async () => {
+      const read = await readPrWatchState(watchDir, IDENTITY);
+      if (read.kind !== 'state') throw new Error('expected state');
+      return read.state.inboxAttention?.reasons.find(
+        (reason) => reason.kind === 'ci',
+      )?.key;
+    };
+    const events = new InboxEvents();
+    const visible = new Set(['a']);
+    const feedEvents = async () => {
+      const read = await readPrWatchState(watchDir, IDENTITY);
+      if (read.kind !== 'state') throw new Error('expected state');
+      const state = read.state;
+      const info: SessionPrInfo = {
+        url: URL,
+        number: 42,
+        state: 'open',
+        activity: {
+          observedAt: state.observedAt,
+          headSha: state.headSha,
+          checks: state.checks,
+          failingChecks: state.failingChecks,
+          failingChecksTotal: state.failingChecksTotal,
+          inboxAttention: state.inboxAttention,
+        },
+      };
+      events.prs('a', 's', [info]);
+      return events.current(visible, events.highWater)[0]!;
+    };
+    await observeWorkspacePrBindings([BINDING], deps, {
+      intervalMs: INTERVAL,
+    });
+    nextView = viewFor(9001, 202, 'FAILURE');
+    nowMs = T0_MS + 60_000;
+    await observeWorkspacePrBindings([BINDING], deps, {
+      intervalMs: INTERVAL,
+    });
+    expect(actionsLookup).toHaveBeenCalledTimes(1);
+    expect(await storedCiKey()).toBe('ci:9001:1');
+    const firstFailure = await feedEvents();
+    nowMs = T0_MS + 120_000;
+    await observeWorkspacePrBindings([BINDING], deps, {
+      intervalMs: INTERVAL,
+    });
+    expect(actionsLookup).toHaveBeenCalledTimes(1);
+    expect(await storedCiKey()).toBe('ci:9001:1');
+    const repeatedFailure = await feedEvents();
+    expect(repeatedFailure.version).toBe(firstFailure.version);
+    expect(events.fingerprintOf(repeatedFailure.id)).toBe(
+      events.fingerprintOf(firstFailure.id),
+    );
+    nextView = viewFor(9002, 303, 'FAILURE');
+    nowMs = T0_MS + 180_000;
+    await observeWorkspacePrBindings([BINDING], deps, {
+      intervalMs: INTERVAL,
+    });
+    expect(actionsLookup).toHaveBeenCalledTimes(1);
+    expect(await storedCiKey()).toBe('ci:9002:job:303');
+    const replacedFailure = await feedEvents();
+    expect(replacedFailure.version).not.toBe(repeatedFailure.version);
   });
 
   it('renews a complete waiting summary on a fingerprint-matched quiet tick without queries', async () => {

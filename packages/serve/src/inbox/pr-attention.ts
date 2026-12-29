@@ -19,6 +19,7 @@ export function derivePrAttention(
   review?: GitHubPullRequestCommentActivity['attentionReview'],
   ciKey?: string,
   commentsSkipped = false,
+  ciFailure?: { runId: number; jobId: number },
 ): PrAttention | undefined {
   const { headSha, observedAt, detailObservedAt, commentsObservedAt } = current;
   if (!headSha || !observedAt || !detailObservedAt || current.state !== 'open')
@@ -28,6 +29,11 @@ export function derivePrAttention(
   const old = (kind: Reason['kind']) =>
     prior?.reasons.find((r) => r.kind === kind);
   const observedMs = Date.parse(observedAt);
+  const headObservedAt =
+    current.headObservedAt ??
+    previous?.headObservedAt ??
+    (previous?.headSha === headSha ? previous.observedAt : undefined);
+  const headObservedMs = headObservedAt ? Date.parse(headObservedAt) : NaN;
   const detailExpiry = Date.parse(detailObservedAt) + 2 * intervalMs;
   const commentsExpiry = commentsObservedAt
     ? Date.parse(commentsObservedAt) + 2 * intervalMs
@@ -89,11 +95,13 @@ export function derivePrAttention(
     previous?.reviewDecision === current.reviewDecision &&
     previous?.unresolvedReviewThreads === current.unresolvedReviewThreads &&
     !current.unresolvedReviewThreadsTruncated;
-  const reviewAfterHeadPush =
-    sample?.headPushedAt !== undefined &&
-    Number.isFinite(sample.headPushedAt) &&
-    sample.rerequestedAt !== undefined &&
-    sample.rerequestedAt > sample.headPushedAt;
+  const rerequestTimes =
+    sample?.reviewerRerequests ??
+    (sample?.rerequestedAt !== undefined ? [sample.rerequestedAt] : []);
+  const requestsCoverCurrentHead =
+    rerequestTimes.length > 0 &&
+    Number.isFinite(headObservedMs) &&
+    rerequestTimes.every((at) => Number.isFinite(at) && at > headObservedMs);
   if (reuseComments && lastReview) reasons.push(lastReview);
   else if (
     current.reviewDecision === 'changes_requested' ||
@@ -104,11 +112,7 @@ export function derivePrAttention(
       sameRequest &&
       sample?.rerequestedAt &&
       sample.rerequestedAt <= observedMs &&
-      (reviewAfterHeadPush ||
-        (previous?.headSha === headSha &&
-          (lastReview.state === 'waiting' ||
-            lastReview.evidence === 'recheck_requested' ||
-            sample.rerequestedAt > Date.parse(prior!.observedAt))));
+      requestsCoverCurrentHead;
     if (!sample?.requestKey && lastReview && lastReview.state !== 'cleared') {
       incomplete('review');
     } else if (
@@ -172,12 +176,32 @@ export function derivePrAttention(
       previous.failingChecksTotal === current.failingChecksTotal &&
       JSON.stringify(previous.failingChecks) ===
         JSON.stringify(current.failingChecks);
-    record(
-      'ci',
-      'action',
-      'checks_failed',
-      ciKey ?? (sameFailure ? old('ci')?.key : undefined) ?? `ci:${observedAt}`,
-    );
+    const previousCiKey = old('ci')?.key;
+    const sameCiRun =
+      ciFailure !== undefined &&
+      (() => {
+        const match = previousCiKey
+          ? /^ci:(\d+):(.+)$/.exec(previousCiKey)
+          : null;
+        if (!match || Number(match[1]) !== ciFailure.runId) return false;
+        return match[2].startsWith('job:')
+          ? match[2] === `job:${ciFailure.jobId}`
+          : true;
+      })();
+    let key = ciKey;
+    if (!key) {
+      if (ciFailure) {
+        key =
+          sameFailure && sameCiRun && previousCiKey
+            ? previousCiKey
+            : !sameFailure && sameCiRun && previousCiKey
+              ? `ci:${observedAt}`
+              : `ci:${ciFailure.runId}:job:${ciFailure.jobId}`;
+      } else {
+        key = (sameFailure ? previousCiKey : undefined) ?? `ci:${observedAt}`;
+      }
+    }
+    record('ci', 'action', 'checks_failed', key);
   } else if (old('ci') || previous?.checks === 'failing') {
     if (current.checks === 'passing') record('ci', 'cleared', 'checks_passed');
     else if (current.checks === 'pending' && old('ci')?.state !== 'cleared')
