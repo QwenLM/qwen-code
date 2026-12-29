@@ -10,6 +10,7 @@ import { handleWorkspaceExtensionsStatus } from './workspace-extensions-status.j
 import { handleWorkspaceHooksStatus } from './workspace-hooks-status.js';
 import {
   resolveWorkspaceConfig,
+  resolveWorkspaceMcpConfig,
   type WorkspaceMcpDiscoveryOverride,
 } from './workspace-mcp-control.js';
 export { resolveWorkspaceConfig } from './workspace-mcp-control.js';
@@ -51,7 +52,7 @@ export function createWorkspaceStatusHandlers(
 ): Array<[string, WorkspaceStatusExtHandler]> {
   const mcpHost = {
     resolveSession: (params: Record<string, unknown>) => {
-      const { workspaceCwd, config } = resolveWorkspaceConfig(params, host);
+      const { workspaceCwd, config } = resolveWorkspaceMcpConfig(params, host);
       return {
         workspaceCwd,
         sessionMcpManager: config?.getSessionMcpManager?.(),

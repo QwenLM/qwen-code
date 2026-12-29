@@ -10,7 +10,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
-import { checkMcpOAuthChange, mcpEndpointId } from './mcp-authentication.js';
+import { MCPOAuthProvider } from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
+import type { MCPServerConfig } from '@qwen-code/qwen-code-core/config/config.js';
+import {
+  checkMcpOAuthChange,
+  McpAuthentication,
+  mcpEndpointId,
+} from './mcp-authentication.js';
 
 const serverName = 'fixture';
 const endpoint = 'https://mcp.example.test/mcp';
@@ -93,5 +99,76 @@ describe.each([
     await expect(
       checkMcpOAuthChange(serverName, endpointId, 'disconnect')(),
     ).rejects.toThrow(/^Token file corrupted$/);
+  });
+});
+
+describe('a login that does not provide a URL in time', () => {
+  const server = { httpUrl: endpoint } as MCPServerConfig;
+  type Login = Awaited<ReturnType<MCPOAuthProvider['authenticate']>>;
+  let finish: Array<(login: Login) => void>;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    finish = [];
+    vi.spyOn(MCPOAuthProvider.prototype, 'authenticate').mockImplementation(
+      () => new Promise((resolve) => finish.push(resolve)),
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  async function timeOut(logins: McpAuthentication, synchronize = vi.fn()) {
+    const attempt = logins.start(serverName, server, synchronize);
+    const reason = attempt.started.catch((error: unknown) => error);
+    expect(logins.getStatus(serverName, server)).toEqual({
+      authenticationState: 'pending',
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await reason).toMatchObject({
+      message: expect.stringContaining(
+        'did not provide a URL within 30 seconds',
+      ),
+    });
+    return attempt;
+  }
+
+  it('fails, and lets the user start a new one', async () => {
+    const logins = new McpAuthentication();
+    const first = await timeOut(logins);
+    expect(logins.getStatus(serverName, server)).toMatchObject({
+      authenticationState: 'failed',
+    });
+
+    const second = logins.start(serverName, server, vi.fn());
+    second.started.catch(() => {});
+    expect(second.id).not.toBe(first.id);
+    expect(logins.getOutcomes([second.id])).toEqual([
+      { id: second.id, state: 'pending' },
+    ]);
+  });
+
+  it('still counts when it is finished later, unless a new one replaced it', async () => {
+    const logins = new McpAuthentication();
+    const synchronize = vi.fn(async () => {});
+    await timeOut(logins, synchronize);
+    finish[0]!(credential.token);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(synchronize).toHaveBeenCalledTimes(1);
+    expect(logins.getStatus(serverName, server)).toEqual({
+      authenticationState: 'succeeded',
+    });
+
+    synchronize.mockClear();
+    await timeOut(logins, synchronize);
+    logins.start(serverName, server, vi.fn()).started.catch(() => {});
+    finish[1]!(credential.token);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(synchronize).not.toHaveBeenCalled();
+    expect(logins.getStatus(serverName, server)).toEqual({
+      authenticationState: 'pending',
+    });
   });
 });

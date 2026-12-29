@@ -135,6 +135,33 @@ const OAUTH_REDIRECT_HOST = '127.0.0.1';
 const REFRESH_FETCH_TIMEOUT_MS = 10_000;
 
 /**
+ * Changes the stored logins under the refresh lock, or without it when it
+ * cannot be had. The lock only keeps a refresh in another process from writing
+ * at the same moment. A login that the user just finished in the browser, or
+ * asked to clear, must not be lost over it.
+ */
+async function withRefreshLockIfAvailable<T>(
+  change: () => Promise<T>,
+): Promise<T> {
+  let locked = false;
+  try {
+    return await withMcpOAuthRefreshLock(
+      Storage.getMcpOAuthTokensPath(),
+      () => {
+        locked = true;
+        return change();
+      },
+    );
+  } catch (error) {
+    if (locked) throw error;
+    debugLogger.warn(
+      `Changing stored MCP logins without the refresh lock: ${getErrorMessage(error)}`,
+    );
+    return change();
+  }
+}
+
+/**
  * The single definition of "the store still holds the generation this attempt
  * started from". Compare-before-write and compare-before-delete must agree, or
  * adding a field to one copy silently reopens the lost-rotation race.
@@ -1521,7 +1548,7 @@ export class MCPOAuthProvider {
 
     // Save token
     try {
-      await withMcpOAuthRefreshLock(Storage.getMcpOAuthTokensPath(), () =>
+      await withRefreshLockIfAvailable(() =>
         this.tokenStorage.saveToken(
           serverName,
           token,
@@ -1620,13 +1647,8 @@ export class MCPOAuthProvider {
   ): Promise<boolean> {
     if (!mcpServerUrl) return false;
     // A new login saved while network revocation is in progress survives.
-    const credentials = await withMcpOAuthRefreshLock(
-      Storage.getMcpOAuthTokensPath(),
-      () =>
-        this.tokenStorage.deleteCredentialsForEndpoint(
-          serverName,
-          mcpServerUrl,
-        ),
+    const credentials = await withRefreshLockIfAvailable(() =>
+      this.tokenStorage.deleteCredentialsForEndpoint(serverName, mcpServerUrl),
     );
     if (!credentials) return false;
     await this.revokeStoredCredentials(

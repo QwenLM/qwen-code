@@ -1135,13 +1135,21 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
         }),
       } as unknown as Config;
       const { agent, agentPromise } = await getAgent();
-      const mockStorage = () =>
-        ({
-          getCredentials: vi.fn().mockResolvedValue({ mcpServerUrl }),
-        }) as unknown as MCPOAuthTokenStorage;
-      vi.mocked(MCPOAuthTokenStorage)
-        .mockImplementationOnce(mockStorage)
-        .mockImplementationOnce(mockStorage);
+      const { MCPOAuthTokenStorage: EndpointOAuthTokenStorage } = await import(
+        '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js'
+      );
+      const credentials = { mcpServerUrl } as Awaited<
+        ReturnType<MCPOAuthTokenStorage['getCredentials']>
+      >;
+      vi.mocked(MCPOAuthTokenStorage).mockImplementationOnce(
+        () =>
+          ({
+            getCredentials: vi.fn().mockResolvedValue(credentials),
+          }) as unknown as MCPOAuthTokenStorage,
+      );
+      const restartStorage = vi
+        .spyOn(EndpointOAuthTokenStorage.prototype, 'getCredentials')
+        .mockResolvedValue(credentials);
       const workspace = await agent.extMethod(
         SERVE_STATUS_EXT_METHODS.workspaceMcp,
         {},
@@ -1156,6 +1164,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
           serverName: 'docs',
         }),
       ).resolves.toMatchObject({ skipped: true, reason });
+      restartStorage.mockRestore();
       mockConnectionState.resolve();
       await agentPromise;
     },

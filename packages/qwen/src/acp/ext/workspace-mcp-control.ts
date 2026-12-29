@@ -187,6 +187,19 @@ function normalizeCwdKey(cwd: string): string {
   return canonicalizeCwd(cwd);
 }
 
+function servesWorkspace(config: Config, normalizedCwd: string): boolean {
+  return [
+    getSessionAdmissionRoot(config),
+    config.getTargetDir?.(),
+    config.getWorkingDir?.(),
+  ].some(
+    (dir) =>
+      typeof dir === 'string' &&
+      dir.length > 0 &&
+      normalizeCwdKey(dir) === normalizedCwd,
+  );
+}
+
 /** Prefer the ready session that owns the requested workspace's status. */
 export function resolveWorkspaceConfig(
   params: Record<string, unknown>,
@@ -212,22 +225,8 @@ export function resolveWorkspaceConfig(
     }
     if (!config) continue;
     fallback ??= config;
-    if (normalizedRequested) {
-      const candidates = [
-        getSessionAdmissionRoot(config),
-        config.getTargetDir?.(),
-        config.getWorkingDir?.(),
-      ];
-      if (
-        candidates.some(
-          (dir) =>
-            typeof dir === 'string' &&
-            dir.length > 0 &&
-            canonicalizeCwd(dir) === normalizedRequested,
-        )
-      ) {
-        return { workspaceCwd: requestedCwd!, config };
-      }
+    if (normalizedRequested && servesWorkspace(config, normalizedRequested)) {
+      return { workspaceCwd: requestedCwd!, config };
     }
   }
   const workspaceCwd =
@@ -238,6 +237,20 @@ export function resolveWorkspaceConfig(
     host.defaultCwd?.() ??
     process.cwd();
   return { workspaceCwd, config: fallback };
+}
+
+/**
+ * The session whose MCP servers the workspace shows and restarts. Without one,
+ * both use the daemon's pool, never the servers of another workspace.
+ */
+export function resolveWorkspaceMcpConfig(
+  params: Record<string, unknown>,
+  host: Parameters<typeof resolveWorkspaceConfig>[1],
+): { workspaceCwd: string; config?: Config } {
+  const { workspaceCwd, config } = resolveWorkspaceConfig(params, host);
+  return config && servesWorkspace(config, normalizeCwdKey(workspaceCwd))
+    ? { workspaceCwd, config }
+    : { workspaceCwd };
 }
 
 export function createWorkspaceMcpDiscoveryTracker(): WorkspaceMcpDiscoveryTracker {
@@ -559,22 +572,7 @@ function getWorkspaceLiveSessions(
       mcpManager: config.getSessionMcpManager?.(),
     };
     all.push(entry);
-    const admissionRoot = getSessionAdmissionRoot(config);
-    const candidates = [
-      admissionRoot,
-      config.getTargetDir?.(),
-      config.getWorkingDir?.(),
-    ];
-    if (
-      candidates.some(
-        (dir) =>
-          typeof dir === 'string' &&
-          dir.length > 0 &&
-          normalizeCwdKey(dir) === normalizedTarget,
-      )
-    ) {
-      matching.push(entry);
-    }
+    if (servesWorkspace(config, normalizedTarget)) matching.push(entry);
   }
 
   if (!filterByCwd) return all;
@@ -948,12 +946,11 @@ export async function handleWorkspaceMcpRestart(
     );
   }
 
+  const workspaceCwd = resolveTargetWorkspaceCwd(params, host);
   const configured =
     rawEntryIndex === 'configured'
-      ? resolveWorkspaceConfig(params, host)
+      ? resolveWorkspaceMcpConfig({ cwd: workspaceCwd }, host)
       : undefined;
-  const workspaceCwd =
-    configured?.workspaceCwd ?? resolveTargetWorkspaceCwd(params, host);
   const filterByCwd =
     typeof params['cwd'] === 'string' && params['cwd'].trim().length > 0;
   const sessions = getWorkspaceLiveSessions(workspaceCwd, host, filterByCwd);

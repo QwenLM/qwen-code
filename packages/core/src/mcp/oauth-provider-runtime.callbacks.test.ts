@@ -148,6 +148,79 @@ describe('MCPOAuthProvider callback binding and liveness', () => {
     );
   });
 
+  describe('when the refresh lock cannot be had', () => {
+    async function finishLogin(storage: MCPOAuthTokenStorage) {
+      await fs.writeFile(
+        path.join(tempQwenHome, 'mcp-oauth-locks'),
+        'not a directory',
+      );
+      const oauthServer = await startHttpServer(async (req, res) => {
+        await readBody(req);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({ access_token: 'fresh', token_type: 'Bearer' }),
+        );
+      });
+      cleanups.push(oauthServer.close);
+      const probe = await startHttpServer((_, res) => res.end());
+      const port = probe.port;
+      await probe.close();
+      const redirectUri = `http://127.0.0.1:${port}/oauth/callback`;
+      const events = new EventEmitter();
+      events.on(OAUTH_AUTH_URL_EVENT, (url: string) => {
+        const state = new URL(url).searchParams.get('state')!;
+        void fetch(`${redirectUri}?code=once&state=${state}`);
+      });
+      return new MCPOAuthProvider(storage).authenticate(
+        'lockless-server',
+        {
+          enabled: true,
+          clientId: 'client',
+          authorizationUrl: `${oauthServer.baseUrl}/authorize`,
+          tokenUrl: `${oauthServer.baseUrl}/token`,
+          redirectUri,
+        },
+        'https://mcp.example/mcp',
+        events,
+      );
+    }
+
+    it('still saves a login that the user finished', async () => {
+      const storage = new MCPOAuthTokenStorage();
+      await expect(finishLogin(storage)).resolves.toMatchObject({
+        accessToken: 'fresh',
+      });
+      expect(await storage.getCredentials('lockless-server')).toMatchObject({
+        token: { accessToken: 'fresh' },
+        mcpServerUrl: 'https://mcp.example/mcp',
+      });
+    });
+
+    it('reports a failed save once', async () => {
+      const storage = new MCPOAuthTokenStorage();
+      const saveToken = vi
+        .spyOn(storage, 'saveToken')
+        .mockRejectedValue(new Error('disk full'));
+      await expect(finishLogin(storage)).rejects.toThrow('disk full');
+      expect(saveToken).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('does not repeat a change that failed under the lock', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    const deletion = vi
+      .spyOn(storage, 'deleteCredentialsForEndpoint')
+      .mockRejectedValue(new Error('disk full'));
+    await expect(
+      new MCPOAuthProvider(storage).revokeAndClearCredentialsForEndpoint(
+        'locked-server',
+        undefined,
+        'https://mcp.example/mcp',
+      ),
+    ).rejects.toThrow('disk full');
+    expect(deletion).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ['localhost', 'localhost', '127.0.0.1'],
     ['a loopback alias address', '127.0.0.2', '127.0.0.2'],

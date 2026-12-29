@@ -228,8 +228,11 @@ export class McpAuthentication {
         error,
       );
     };
+    // Without this, a start that timed out would answer every later login.
+    void started.catch(fail);
     void completed.then(async () => {
-      if (!isAuthorizing()) return;
+      // The user can still finish a login whose start took too long.
+      if (this.attempts.get(key) !== attempt) return;
       const synchronizing = { state: 'synchronizing' as const };
       attempt.phase = synchronizing;
       const isCurrent = () =>

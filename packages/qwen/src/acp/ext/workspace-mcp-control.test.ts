@@ -15,6 +15,7 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { SERVE_STATUS_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import {
   Config,
   MCPServerConfig,
@@ -40,6 +41,7 @@ import {
   handleWorkspaceMcpStatus,
   type DaemonMcpServerSummaryLike,
 } from './workspace-mcp-status.js';
+import { createWorkspaceStatusHandlers } from './workspace-status.js';
 
 const tempDirs: string[] = [];
 
@@ -1068,6 +1070,103 @@ describe('workspace MCP control handlers', () => {
       ['user:docs'],
       ['user:docs'],
     ]);
+  });
+
+  it.each([
+    ['the same server name', 'docs'],
+    ['other servers', 'alpha'],
+  ])(
+    'shows and restarts its own endpoint while a session of another workspace has %s',
+    async (_label, foreignName) => {
+      const own = await makeTempWorkspace();
+      const other = await makeTempWorkspace();
+      const foreign = fakeSessionConfig({
+        cwd: other.workspaceCwd,
+        servers: {
+          [foreignName]: new MCPServerConfig(
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            'https://other.example/sse',
+          ),
+        },
+      });
+      const server = {
+        serverId: 'user:docs',
+        configKey: 'docs',
+        source: 'user',
+        writable: true,
+        transport: 'http',
+        config: { httpUrl: 'https://own.example/mcp' },
+        enabled: true,
+        status: MCPServerStatus.DISCONNECTED,
+        hasCredentials: false,
+      };
+      const reconnectMcp = vi.fn();
+      const reconnectDaemonMcpServer = vi.fn(async () => ({
+        ...server,
+        status: MCPServerStatus.CONNECTED,
+      }));
+      const host: WorkspaceMcpControlHost = {
+        getActiveSessionIds: () => ['other'],
+        getSessionConfig: () => foreign,
+        reconnectMcp,
+        toggleMcp: vi.fn(),
+        reloadMcp: vi.fn(),
+        listDaemonMcpServers: async (options) => ({
+          servers: options?.cwds ? [] : [server],
+        }),
+        reconnectDaemonMcpServer,
+        emitSessionMcpChanged: vi.fn(),
+        discovery: createWorkspaceMcpDiscoveryTracker(),
+        getUserSettingsPath: () => own.userSettingsPath,
+        getWorkspaceSettingsPath: () => own.workspaceSettingsPath,
+      };
+      const status = new Map(createWorkspaceStatusHandlers(host)).get(
+        SERVE_STATUS_EXT_METHODS.workspaceMcp,
+      )!;
+      await expect(status({ cwd: own.workspaceCwd })).resolves.toMatchObject({
+        workspaceCwd: own.workspaceCwd,
+        servers: [
+          { name: 'docs', config: { httpUrl: 'https://own.example/mcp' } },
+        ],
+      });
+      await expect(
+        handleWorkspaceMcpRestart(
+          {
+            serverName: 'docs',
+            cwd: own.workspaceCwd,
+            entryIndex: 'configured',
+          },
+          host,
+        ),
+      ).resolves.toMatchObject({ restarted: true });
+      expect(reconnectDaemonMcpServer.mock.calls).toEqual([['user:docs']]);
+      expect(reconnectMcp).not.toHaveBeenCalled();
+    },
+  );
+
+  it('asks which workspace a configured restart is for', async () => {
+    const workspaces = [await makeTempWorkspace(), await makeTempWorkspace()];
+    const configs = workspaces.map(({ workspaceCwd }) =>
+      fakeSessionConfig({ cwd: workspaceCwd, servers: {} }),
+    );
+    const host: WorkspaceMcpControlHost = {
+      getActiveSessionIds: () => ['0', '1'],
+      getSessionConfig: (sessionId) => configs[Number(sessionId)],
+      reconnectMcp: vi.fn(),
+      toggleMcp: vi.fn(),
+      reloadMcp: vi.fn(),
+      emitSessionMcpChanged: vi.fn(),
+      discovery: createWorkspaceMcpDiscoveryTracker(),
+    };
+    await expect(
+      handleWorkspaceMcpRestart(
+        { serverName: 'docs', entryIndex: 'configured' },
+        host,
+      ),
+    ).rejects.toThrow('Ambiguous workspace');
   });
 
   it('allows retrying initialize after a failed initialization attempt', async () => {

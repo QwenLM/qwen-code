@@ -17,6 +17,7 @@ import {
 import type { AcpSessionBridge } from '../bridgeTypes.js';
 import {
   BridgeChannelClosedError,
+  createIdleWorkspaceMcpStatus,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
   SessionRestoreTimeoutError,
@@ -461,9 +462,9 @@ describe('ACP child session sharding (single-factory)', () => {
     await bridge.spawnOrAttach({ workspaceCwd: WS_A });
     await bridge.spawnOrAttach({ workspaceCwd: WS_A });
 
-    const status = await bridge.queryWorkspaceStatus(statusMethod, () => ({
-      servers: [] as Array<{ name: string }>,
-    }));
+    const status = await bridge.queryWorkspaceStatus(statusMethod, () =>
+      createIdleWorkspaceMcpStatus(WS_A),
+    );
     const owner = status.servers[0]?.name === 'first' ? 0 : 1;
     await bridge.invokeWorkspaceCommand(method, {
       serverName: 'docs',
@@ -480,10 +481,7 @@ describe('ACP child session sharding (single-factory)', () => {
             .length,
       ),
     ).toEqual(owner === 0 ? [1, 0] : [0, 1]);
-    await bridge.invokeWorkspaceCommand(method, {
-      serverName: 'docs',
-      entryIndex: '*',
-    });
+    await bridge.invokeWorkspaceCommand(method, { serverName: 'docs' });
     expect(
       channels.map(
         (channel) =>
@@ -1859,9 +1857,8 @@ describe('ACP child session sharding (single-factory)', () => {
       expect(release).not.toHaveBeenCalled();
       state = terminal === 'legacy' ? undefined : terminal;
       const read = () =>
-        bridge.queryWorkspaceStatus(
-          SERVE_STATUS_EXT_METHODS.workspaceMcp,
-          () => ({ servers: [] }),
+        bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+          createIdleWorkspaceMcpStatus(WS_A),
         );
       expect(await read()).not.toHaveProperty('oauthOutcomes');
       await read();
