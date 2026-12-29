@@ -17,9 +17,11 @@ import type {
 export function ManagedUserMessageQueue({
   snapshot,
   command,
+  active = false,
 }: {
   snapshot: ManagedUserMessageSnapshot;
   command: (command: ManagedUserMessageCommand) => Promise<void>;
+  active?: boolean;
 }) {
   const { t } = useI18n();
   const [editing, setEditing] = useState<{
@@ -42,14 +44,29 @@ export function ManagedUserMessageQueue({
     }
   };
   if (!snapshot.messages.length && !snapshot.paused) return null;
+  const queuedCount = snapshot.messages.filter(
+    (message) => message.state === 'queued',
+  ).length;
+  const canSendNow = active && !snapshot.paused && queuedCount > 0;
   return (
     <section
       aria-label={t('managed.queue.title')}
       className="flex flex-col gap-2 p-2 text-sm"
     >
-      <div>
-        {t('managed.queue.title')}
-        {snapshot.paused && ` · ${t('managed.queue.paused')}`}
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          {t('managed.queue.title')}
+          {snapshot.paused && ` · ${t('managed.queue.paused')}`}
+        </div>
+        {canSendNow && (
+          <Button
+            size="sm"
+            disabled={busy || Boolean(editing)}
+            onClick={() => void run({ action: 'send_now' })}
+          >
+            {t(queuedCount > 1 ? 'queue.sendAll' : 'queue.sendNow')}
+          </Button>
+        )}
       </div>
       {snapshot.paused && (
         <Button

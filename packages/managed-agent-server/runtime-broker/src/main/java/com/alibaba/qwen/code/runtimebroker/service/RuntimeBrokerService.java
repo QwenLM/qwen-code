@@ -376,6 +376,12 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         return harnessLifecycle.retireStorageBinding(tenantId, storageId, operationId, bindingId, generation);
     }
 
+    public Long registeredLocalPid(String requestId, String handleJson) { return provisioner.registeredLocalPid(requestId, handleJson); }
+
+    public boolean isIdleBinding(String tenantId, String bindingId, long generation) { return harnessLifecycle.idleBinding(tenantId, bindingId, generation) != null; }
+
+    public CompletionStage<Boolean> releaseIdleBinding(String tenantId, String bindingId, long generation) { return harnessLifecycle.releaseIdleBinding(tenantId, bindingId, generation); }
+
     public CompletionStage<RuntimeBindingRecord> warm(String harnessSessionId) {
         return warm(harnessSessionId, null);
     }
@@ -1617,16 +1623,10 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         context.lock();
         try {
             bindingRegistry.requireReadySessionRecord(context);
-            Map<String, Object> safeReference = immutableMap(reference,
-                    "reference");
+            Map<String, Object> safeReference = immutableMap(reference, "reference");
             RuntimeBrokerSupport.requireConfinedExecutionReference(context.session().getScope(), safeReference, dispatch);
-            String referenceSessionId = referenceString(safeReference,
-                    "sessionId");
-            if (!context.session().getRuntimeSessionId().equals(
-                    referenceSessionId)) {
-                throw invalid("runtime_reference_invalid",
-                        "reference sessionId does not match the Runtime "
-                                + "Session");
+            if (!context.session().getRuntimeSessionId().equals(referenceString(safeReference, "sessionId"))) {
+                throw invalid("runtime_reference_invalid", "reference sessionId does not match the Runtime Session");
             }
             ToolExecutionRecord candidate = ToolExecutionRecord.prepared(
                     nextExecutionId(), idempotencyKey,
