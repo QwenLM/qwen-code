@@ -229,6 +229,10 @@ import {
   type HostedWorkspaceBrokerOptions,
 } from './hosted-workspace-broker.js';
 import { HostedShellPublisher } from './hosted-shell-publisher.js';
+import {
+  supervisesDetachedWork,
+  UNSUPERVISED_WORK_REFUSAL,
+} from './hosted-workspace-tool-turn-detached.js';
 import { HostedWorkerRestart } from './hosted-workspace-tool-turn-restart.js';
 import {
   hostedShellHookInputError,
@@ -5825,7 +5829,9 @@ export class HostedWorkspaceToolTurn {
           this.publication &&
           this.backgroundLane &&
           selected.some(
-            (request) => request.background || request.monitoring,
+            (request) =>
+              (request.background || request.monitoring) &&
+              supervisesDetachedWork(this.broker),
           ) &&
           !this.publisher
         ) {
@@ -5934,6 +5940,12 @@ export class HostedWorkspaceToolTurn {
           requests.filter((_, index) => decided[index] === undefined),
         );
       }
+      for (const [index, request] of requests.entries())
+        if (
+          (request.background || request.monitoring) &&
+          !supervisesDetachedWork(this.broker)
+        )
+          this.nativeBatch.refusals[index] ??= UNSUPERVISED_WORK_REFUSAL;
       refusals =
         restored?.saved.plan.stage === 'final'
           ? this.nativeBatch.refusals
