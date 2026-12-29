@@ -64,12 +64,15 @@ accepted. The server refuses to start when a name is not acceptable:
 - it must not be owned by the runtime or the shell: `PATH`, `HOME`, `SHELL`,
   `USER`, `PWD`, `TMPDIR`, `TERM`, `ENV`, `IFS`, `PS4`, `PROMPT_COMMAND`,
   `TRACEPARENT`, `QWEN_*` and similar;
-- it must not control a loader or an interpreter: `LD_*`, `DYLD_*`,
-  `BASH_ENV`, `NODE_OPTIONS`, `PYTHONPATH`, `JAVA_TOOL_OPTIONS`, `GIT_*`,
-  `NPM_CONFIG_*` and similar;
-- it must not change which TLS peers a program trusts:
-  `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`,
-  `REQUESTS_CA_BUNDLE` and similar;
+- it must not control a loader, interpreter, or build-tool injection hook:
+  `LD_*`, `DYLD_*`, `BASH_*`, `NODE_OPTIONS`, `PYTHONPATH`, `PYTHON`,
+  `PYTHONUSERBASE`, `JAVA_TOOL_OPTIONS`, `MAVEN_OPTS`, `GIT_*`, `NPM_CONFIG_*`,
+  `DOTNET_*`, `CORECLR_*` and similar;
+- it must not change which TLS peers a program trusts or redirect client/tool
+  configuration or command execution: `NODE_TLS_REJECT_UNAUTHORIZED`,
+  `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `OPENSSL_*`,
+  `PIP_*`, `CURL_*`, `WGETRC`, `XDG_*`, `EDITOR`, `VISUAL`, `BROWSER`,
+  `MANPAGER`, `*_CA_BUNDLE`, `*_CA_CERTS`, `*_ASKPASS` and similar;
 - it must not look like a credential: `TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`,
   `ACCESS_KEY` and the other names that the extension pass-through already
   refuses, alone or after a `_`.
@@ -78,9 +81,12 @@ Proxy variables such as `HTTP_PROXY` are accepted, because a host may need a
 proxy for each customer. An operator who lists one lets the host choose where
 the traffic of its commands goes.
 
-The Worker applies the same rule again to every name it receives. Java and
-TypeScript test their implementations against one shared fixture file, so the
-two rules cannot drift apart.
+The Worker composes the shared untrusted-subprocess key policy in
+`packages/core` (shared with `shared-env-keys.ts`) and applies the same rule
+again to every name it receives. Java and TypeScript test their implementations
+against one shared fixture file, and TypeScript asserts that every shared
+untrusted-subprocess key is pinned in that fixture so the two rules cannot
+drift apart.
 
 ### 2. Public API
 

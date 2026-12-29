@@ -55,18 +55,24 @@
 - 不得是运行时或 Shell 自有的变量：`PATH`、`HOME`、`SHELL`、`USER`、`PWD`、
   `TMPDIR`、`TERM`、`ENV`、`IFS`、`PS4`、`PROMPT_COMMAND`、`TRACEPARENT`、
   `QWEN_*` 等；
-- 不得控制加载器或解释器：`LD_*`、`DYLD_*`、`BASH_ENV`、`NODE_OPTIONS`、
-  `PYTHONPATH`、`JAVA_TOOL_OPTIONS`、`GIT_*`、`NPM_CONFIG_*` 等；
-- 不得改变程序信任哪些 TLS 对端：`NODE_TLS_REJECT_UNAUTHORIZED`、
-  `NODE_EXTRA_CA_CERTS`、`SSL_CERT_FILE`、`REQUESTS_CA_BUNDLE` 等；
+- 不得控制加载器、解释器或构建工具注入选项：`LD_*`、`DYLD_*`、`BASH_*`、
+  `NODE_OPTIONS`、`PYTHONPATH`、`PYTHON`、`PYTHONUSERBASE`、`JAVA_TOOL_OPTIONS`、
+  `MAVEN_OPTS`、`GIT_*`、`NPM_CONFIG_*`、`DOTNET_*`、`CORECLR_*` 等；
+- 不得改变程序信任哪些 TLS 对端，也不得重定向客户端/工具配置文件或命令执行：
+  `NODE_TLS_REJECT_UNAUTHORIZED`、`NODE_EXTRA_CA_CERTS`、`SSL_CERT_FILE`、
+  `REQUESTS_CA_BUNDLE`、`OPENSSL_*`、`PIP_*`、`CURL_*`、`WGETRC`、`XDG_*`、
+  `EDITOR`、`VISUAL`、`BROWSER`、`MANPAGER`、`*_CA_BUNDLE`、`*_CA_CERTS`、
+  `*_ASKPASS` 等；
 - 不得像凭证：`TOKEN`、`SECRET`、`PASSWORD`、`API_KEY`、`ACCESS_KEY` 以及扩展透传
   已拒绝的其他名称，无论单独出现还是位于 `_` 之后。
 
 `HTTP_PROXY` 等代理变量可以使用，因为宿主可能需要为每个客户设置代理。运维方一旦列出
 这类名称，就等于允许宿主决定其命令的流量去向。
 
-Worker 会对收到的每个名称再次应用同一规则。Java 与 TypeScript 用同一份共享
-fixture 文件测试各自的实现，因此两套规则不会产生偏差。
+Worker 复用了 `packages/core` 中与 `shared-env-keys.ts` 共享的不可信子进程变量策略，
+并对收到的每个名称再次应用同一规则。Java 与 TypeScript 用同一份共享 fixture 文件
+测试各自的实现，且 TypeScript 测试会校验所有共享不可信子进程变量名都已固定在该
+fixture 中，因此两套规则不会产生偏差。
 
 ### 2. 公共 API
 

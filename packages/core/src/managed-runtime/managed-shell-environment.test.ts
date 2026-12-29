@@ -6,6 +6,11 @@
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { INTERNAL_SECRET_ENV_VARS } from '../utils/sanitize-child-env.js';
+import {
+  INHERITED_LOADER_ENV_KEYS,
+  UNTRUSTED_SUBPROCESS_ENV_KEYS,
+} from '../utils/untrusted-env-keys.js';
 import {
   isManagedShellEnvironmentKey,
   parseManagedShellEnvironment,
@@ -58,5 +63,22 @@ describe('managed-shell-environment/1 shared contract', () => {
     expect(() =>
       parseManagedShellEnvironment({ PROJECT_ID: 'visible\nvalue' }),
     ).toThrow(/^Managed Shell environment value of PROJECT_ID is invalid\.$/);
+  });
+
+  it('refuses and pins every shared untrusted subprocess and internal secret key', () => {
+    const validIdentifier = /^[A-Za-z_][A-Za-z0-9_]*$/;
+    const pinnedRefused = new Set(
+      fixtures.refusedKeys.map((key) => key.toUpperCase()),
+    );
+    const sharedKeys = [
+      ...INHERITED_LOADER_ENV_KEYS,
+      ...UNTRUSTED_SUBPROCESS_ENV_KEYS,
+      ...INTERNAL_SECRET_ENV_VARS,
+    ].filter((key) => validIdentifier.test(key));
+
+    expect(sharedKeys.filter(isManagedShellEnvironmentKey)).toEqual([]);
+    expect(
+      sharedKeys.filter((key) => !pinnedRefused.has(key.toUpperCase())),
+    ).toEqual([]);
   });
 });

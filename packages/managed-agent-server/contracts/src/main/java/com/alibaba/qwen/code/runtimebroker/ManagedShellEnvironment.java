@@ -31,33 +31,56 @@ public final class ManagedShellEnvironment {
     private static final int MAX_VALUE_BYTES = 1024;
     private static final int MAX_TOTAL_BYTES = 8192;
     private static final Pattern NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
-    private static final Pattern SECRET = Pattern.compile("(?:.*_)?(?:API_KEY|ACCESS_KEY|ACCESS_KEY_ID|SECRET_KEY"
-            + "|PRIVATE_KEY|SIGNING_KEY|ENCRYPTION_KEY|MASTER_KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL"
-            + "|CREDENTIALS|BEARER)");
-    private static final List<String> RESERVED_PREFIXES =
-            List.of("QWEN_", "LD_", "DYLD_", "BASH_", "GIT_", "NPM_CONFIG_");
+    private static final Pattern REFUSED_SUFFIX = Pattern.compile("(?:.*_)?(?:API_KEY|ACCESS_KEY|ACCESS_KEY_ID"
+            + "|SECRET_KEY|PRIVATE_KEY|SIGNING_KEY|ENCRYPTION_KEY|MASTER_KEY|SECRET|TOKEN|PASSWORD|PASSWD"
+            + "|CREDENTIAL|CREDENTIALS|BEARER|CA_BUNDLE|CA_CERTS|ASKPASS)");
+    private static final List<String> RESERVED_PREFIXES = List.of(
+            "QWEN_", "LD_", "DYLD_", "BASH_", "GIT_", "NPM_CONFIG_", "OPENSSL_", "PIP_", "CURL_", "XDG_", "LUA_",
+            "NODE_GYP_", "DOTNET_", "CORECLR_");
     private static final Set<String> RESERVED = Set.of(
             // Owned by the shell or the runtime.
             "PATH", "HOME", "USERPROFILE", "SHELL", "USER", "LOGNAME", "PWD", "OLDPWD", "TMPDIR", "TMP", "TEMP",
-            "TERM", "PAGER", "ENV", "IFS", "CDPATH", "SHELLOPTS", "BASHOPTS", "PS0", "PS1", "PS2", "PS4",
-            "PROMPT_COMMAND", "ZDOTDIR", "TRACEPARENT", "TRACESTATE", "CLAUDE_PLUGIN_ROOT", "EXTENSIONPATH",
+            "TERM", "ENV", "IFS", "CDPATH", "SHELLOPTS", "BASHOPTS", "PS0", "PS1", "PS2", "PS4", "PROMPT_COMMAND",
+            "ZDOTDIR", "FPATH", "HISTFILE", "INPUTRC", "SANDBOX", "SANDBOX_ENFORCEMENT", "TRACEPARENT", "TRACESTATE",
+            "CLAUDE_PLUGIN_ROOT", "EXTENSIONPATH",
             // Not an ordinary property in the Worker: assigning it would lose the value.
             "__PROTO__",
-            // Load code into a program that the child starts, or change what it trusts.
-            "NODE_OPTIONS", "NODE_PATH", "NODE_REPL_EXTERNAL_MODULE", "NODE_EXTRA_CA_CERTS",
-            "NODE_TLS_REJECT_UNAUTHORIZED", "ELECTRON_RUN_AS_NODE", "BUN_OPTIONS", "OPENSSL_CONF", "OPENSSL_ENGINES",
-            "OPENSSL_MODULES", "SSL_CERT_DIR", "SSL_CERT_FILE", "SSLKEYLOGFILE", "CURL_CA_BUNDLE",
-            "REQUESTS_CA_BUNDLE", "AWS_CA_BUNDLE", "GCONV_PATH", "GLIBC_TUNABLES", "LOCPATH", "LESSOPEN", "LESSCLOSE",
-            "SSH_ASKPASS", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONDONTWRITEBYTECODE", "PERL5LIB",
-            "PERLLIB", "PERL5OPT", "RUBYLIB", "RUBYOPT", "GEM_HOME", "GEM_PATH", "LUA_INIT", "LUA_PATH", "LUA_CPATH",
-            "CLASSPATH", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "DOTNET_STARTUP_HOOKS");
+            // Exec redirects: pagers, editors, browser, askpass, preprocessors.
+            "PAGER", "MANPAGER", "EDITOR", "VISUAL", "BROWSER", "FCEDIT", "SUDO_EDITOR", "SSH_ASKPASS",
+            "SUDO_ASKPASS", "LESSOPEN", "LESSCLOSE", "VIMINIT", "EXINIT", "GVIMINIT",
+            // TLS trust anchors and client/tool configuration redirects.
+            "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_USE_SYSTEM_CA", "DENO_CERT",
+            "DENO_TLS_CA_STORE", "SSL_CERT_DIR", "SSL_CERT_FILE", "SSLKEYLOGFILE", "SSL_KEYLOG_FILE",
+            "REQUESTS_CA_BUNDLE", "AWS_CA_BUNDLE", "BOTO_CA_BUNDLE", "CARGO_HTTP_CAINFO", "CARGO_HTTP_CHECK_REVOKE",
+            "CONDA_SSL_VERIFY", "HEX_CACERTS_PATH", "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
+            "CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE", "WGETRC", "NETRC", "GNUPGHOME", "UV_CONFIG_FILE", "UV_NATIVE_TLS",
+            "UV_INSECURE_HOST", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_DEFAULT_INDEX", "UV_PYTHON",
+            "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "CONDARC", "KUBECONFIG", "DOCKER_CONFIG",
+            "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "DOCKER_HOST", "SSH_AUTH_SOCK",
+            // Load code into a program, select an interpreter, or inject build options.
+            "NODE_OPTIONS", "NODE_PATH", "NODE_REPL_EXTERNAL_MODULE", "ELECTRON_RUN_AS_NODE", "BUN_OPTIONS",
+            "GCONV_PATH", "GLIBC_TUNABLES", "LOCPATH", "HOSTALIASES", "RES_OPTIONS", "NLSPATH", "LIBPATH",
+            "SHLIB_PATH", "MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS", "CMAKE_TOOLCHAIN_FILE", "PKG_CONFIG",
+            "PKG_CONFIG_PATH", "AWKPATH", "GAWKPATH", "PYTHON", "PYTHON3", "PYTHONPATH", "PYTHONHOME",
+            "PYTHONSTARTUP", "PYTHONUSERBASE", "PYTHONEXECUTABLE", "PYTHONBREAKPOINT", "PYTHONINSPECT",
+            "PYTHONPLATLIBDIR", "PYTHONDONTWRITEBYTECODE", "CLASSPATH", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS",
+            "_JAVA_OPTIONS", "JAVA_OPTS", "JVM_OPTS", "JAVA_HOME", "MAVEN_OPTS", "MAVEN_ARGS", "GRADLE_OPTS",
+            "GRADLE_USER_HOME", "ANT_OPTS", "SBT_OPTS", "GROOVY_OPTS", "JRUBY_OPTS", "PERL5LIB", "PERLLIB",
+            "PERL5OPT", "PERLOPT", "PERL5DB", "PERL_MB_OPT", "PERL_MM_OPT", "RUBYLIB", "RUBYOPT", "RUBYPATH",
+            "GEM_HOME", "GEM_PATH", "BUNDLE_GEMFILE", "BUNDLE_APP_CONFIG", "GOENV", "GOFLAGS", "GOROOT", "GOPATH",
+            "GOBIN", "GOMODCACHE", "GOPROXY", "GONOSUMDB", "GOSUMDB", "RUSTC", "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER", "RUSTFLAGS", "CARGO_BUILD_RUSTC", "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_HOME",
+            "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "COR_PROFILER", "COR_PROFILER_PATH", "COR_ENABLE_PROFILING", "PHPRC",
+            "PHP_INI_SCAN_DIR", "R_PROFILE", "R_PROFILE_USER", "R_ENVIRON", "R_ENVIRON_USER", "R_LIBS", "R_LIBS_USER",
+            "R_LIBS_SITE", "TCLLIBPATH");
 
     private ManagedShellEnvironment() { }
 
     public static boolean isKey(String key) {
         String upper = key.toUpperCase(Locale.ROOT);
         return key.length() <= MAX_KEY_LENGTH && NAME.matcher(key).matches() && !RESERVED.contains(upper)
-                && RESERVED_PREFIXES.stream().noneMatch(upper::startsWith) && !SECRET.matcher(upper).matches();
+                && RESERVED_PREFIXES.stream().noneMatch(upper::startsWith)
+                && !REFUSED_SUFFIX.matcher(upper).matches();
     }
 
     /** The operator's names, or a refusal to start with a name that no host may set. */
