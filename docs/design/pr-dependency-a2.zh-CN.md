@@ -10,7 +10,7 @@
 
 `SessionPr`、`SessionPrInfo` 和 `DaemonSessionPrInfo` 在下游绑定上携带 `dependsOnPrs?: readonly { number: number; url: string }[]`。采用规范 HTTPS pull URL（主机、所有者、仓库及正整数编号），身份不区分大小写，禁止凭据与查询参数。A2 为每条交付写一个上游，不设置会话默认值。
 
-`/pr depends <delivery-url> <upstream-url|clear>` 在 core sidecar 锁内仅更新已有 create/worktree 绑定，并按规范 PR 身份匹配已存绑定。拒绝 review/verify、自依赖、归属歧义、交付缺失及存储不可读。绝不创建或替换绑定。`/pr` 列出依赖。忽略畸形依赖元数据，不丢失其他绑定。同 PR 重绑保留，切换仓库不继承。ACP 对账及目录摘要以磁盘依赖为准，包括清除，不取决于 GitHub 快照新旧。
+`/pr depends <delivery-url> <upstream-url|clear>` 在 core sidecar 锁内仅更新已有 create/worktree 绑定，先规范化命令输入的 token，并按规范 PR 身份匹配已存绑定。拒绝非 HTTPS 或非 pull request 路径（如 GitLab/Aone）、review/verify、自依赖、归属歧义、交付缺失及存储不可读。绝不创建或替换绑定。`/pr` 列出依赖。忽略畸形依赖元数据，不丢失其他绑定。同 PR 重绑在拼写有效时保留其已存 URL 与依赖边；切换仓库不继承二者。写入依赖会刷新独立的依赖更新时间而不改变绑定时间，因此较新的设置或清除在拆分 sidecar 合并中胜出；时间戳相同时保留已有依赖边。ACP 对账及目录摘要以磁盘依赖为准，包括清除，不取决于 GitHub 快照新旧。
 
 Web Shell 主聊天和分栏将 `depends` 交给内置 CLI，不尝试元数据重绑。Web Shell `session-stack.ts` 在同工作区索引符合条件的 PR 归属。唯一匹配才产生 Stack 边，绝不按裸编号回退。沿用现有防环机制。目录不完整可能缺边。
 

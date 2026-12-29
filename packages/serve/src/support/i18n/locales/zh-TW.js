@@ -3021,4 +3021,17 @@ export default {
     '記憶僅為建議性上下文，並非強制規則。必須強制執行的規則請使用 /permissions。',
   'advisory context only; use /permissions for enforced rules':
     '僅為建議性上下文；強制規則請使用 /permissions',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    '已設定 PR 依賴：{{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': '已清除 PR 依賴：{{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'PR 依賴僅支援 GitHub HTTPS 拉取請求 URL。',
+  'A PR cannot depend on itself.': 'PR 不能依賴自身。',
+  'Cannot set a dependency on a review or verify PR.':
+    '不能為審查或驗證 PR 設定依賴。',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'PR #{{number}} 符合多個綁定，無法選擇依賴目標。',
+  'Failed to update PR dependency: {{message}}':
+    '更新 PR 依賴失敗：{{message}}',
+  'Failed to update PR dependency.': '更新 PR 依賴失敗。',
 };

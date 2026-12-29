@@ -53,6 +53,14 @@ const PR_COMMAND_REQUIRED_KEYS = [
   'Failed to unbind PR #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.',
+  'PR dependency set: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.',
+  'A PR cannot depend on itself.',
+  'Cannot set a dependency on a review or verify PR.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.',
+  'Failed to update PR dependency: {{message}}',
+  'Failed to update PR dependency.',
 ] as const;
 
 const NON_ENGLISH_LANGUAGES = SUPPORTED_LANGUAGES.filter(

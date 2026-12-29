@@ -3273,4 +3273,18 @@ export default {
     'メモリは参考用のコンテキストであり、強制ルールではありません。必ず適用するルールには /permissions を使用してください。',
   'advisory context only; use /permissions for enforced rules':
     '参考用コンテキストのみ。強制ルールには /permissions を使用',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'PR 依存関係を設定しました: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}':
+    'PR 依存関係をクリアしました: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'PR 依存関係は GitHub の HTTPS pull request URL のみサポートされています。',
+  'A PR cannot depend on itself.': 'PR は自身に依存できません。',
+  'Cannot set a dependency on a review or verify PR.':
+    'レビューまたは検証 PR には依存関係を設定できません。',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'PR #{{number}} に複数のバインディングが一致するため、依存先を選択できません。',
+  'Failed to update PR dependency: {{message}}':
+    'PR 依存関係の更新に失敗しました: {{message}}',
+  'Failed to update PR dependency.': 'PR 依存関係の更新に失敗しました。',
 };

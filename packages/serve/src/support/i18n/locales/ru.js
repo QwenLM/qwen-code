@@ -3407,4 +3407,17 @@ export default {
     'Записи памяти — это рекомендательный контекст, а не обязательные правила. Для правил, которые должны строго соблюдаться, используйте /permissions.',
   'advisory context only; use /permissions for enforced rules':
     'только рекомендательный контекст; для обязательных правил используйте /permissions',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'Зависимость PR установлена: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': 'Зависимость PR очищена: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'Зависимости PR поддерживаются только для HTTPS URL pull request GitHub.',
+  'A PR cannot depend on itself.': 'PR не может зависеть от самой себя.',
+  'Cannot set a dependency on a review or verify PR.':
+    'Нельзя установить зависимость для PR на ревью или проверке.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'Нескольким привязкам соответствует PR #{{number}}; нельзя выбрать цель зависимости.',
+  'Failed to update PR dependency: {{message}}':
+    'Не удалось обновить зависимость PR: {{message}}',
+  'Failed to update PR dependency.': 'Не удалось обновить зависимость PR.',
 };

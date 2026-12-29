@@ -51,6 +51,13 @@ describe('isDaemonSessionPrInfo', () => {
         dependsOnPrs: [ref],
       }),
     ).toBe(false);
+    for (const invalid of [
+      { ...delivery, source: 'review', dependsOnPrs: [ref] },
+      { ...delivery, role: 'review', dependsOnPrs: [ref] },
+      { ...delivery, role: 'verify', dependsOnPrs: [ref] },
+    ]) {
+      expect(isDaemonSessionPrInfo(invalid)).toBe(false);
+    }
   });
 
   it('rejects a state outside the enum', () => {

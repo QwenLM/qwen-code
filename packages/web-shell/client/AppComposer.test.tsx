@@ -4786,6 +4786,13 @@ describe('App read-only local commands mid-turn', () => {
     > = [
       ['image', ['/pr 16865', [{ data: 'abc', media_type: 'image/png' }]]],
       [
+        'depends image',
+        [
+          '/pr depends https://github.com/o/r/pull/2 https://github.com/a/b/pull/3',
+          [{ data: 'abc', media_type: 'image/png' }],
+        ],
+      ],
+      [
         'file',
         [
           '/pr 16865',
@@ -4921,6 +4928,28 @@ describe('App read-only local commands mid-turn', () => {
         expect.anything(),
       );
     }
+  });
+
+  it('forwards /pr depends from the App call site through the daemon prompt path', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    renderApp({});
+    await flush();
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit(
+        '/pr depends https://github.com/o/r/pull/2 https://github.com/a/b/pull/3',
+      );
+      await flush();
+    });
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+      '/pr depends https://github.com/o/r/pull/2 https://github.com/a/b/pull/3',
+      expect.anything(),
+    );
   });
 
   it('forwards the session managed worktree path and sessionId from App state to workspaceGitHubResolvePullRequest', async () => {

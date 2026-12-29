@@ -3202,4 +3202,19 @@ export default {
     'Los recuerdos son contexto orientativo, no reglas obligatorias. Usa /permissions para reglas que deban aplicarse.',
   'advisory context only; use /permissions for enforced rules':
     'solo contexto orientativo; usa /permissions para reglas obligatorias',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'Dependencia de PR establecida: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}':
+    'Dependencia de PR eliminada: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'Las dependencias de PR solo admiten URL de pull request HTTPS de GitHub.',
+  'A PR cannot depend on itself.': 'Una PR no puede depender de sí misma.',
+  'Cannot set a dependency on a review or verify PR.':
+    'No se puede establecer una dependencia en una PR de revisión o verificación.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'Varias vinculaciones coinciden con la PR #{{number}}; no se puede elegir una dependencia.',
+  'Failed to update PR dependency: {{message}}':
+    'No se pudo actualizar la dependencia de PR: {{message}}',
+  'Failed to update PR dependency.':
+    'No se pudo actualizar la dependencia de PR.',
 };

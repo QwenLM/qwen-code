@@ -80,6 +80,21 @@ describe('isBuiltinPrCommand & canRunDirectPrCommand', () => {
         rawArgs: ' depends https://github.com/o/r/pull/2 clear',
       }),
     ).toBe(false);
+    for (const rawArgs of [
+      '',
+      ' 42',
+      ' unbind 42',
+      ' ~42',
+      ' https://github.com/o/r/pull/2',
+    ]) {
+      expect(
+        canRunDirectPrCommand({
+          workspaceCwd: '/work/repo',
+          commands: builtinPr,
+          rawArgs,
+        }),
+      ).toBe(true);
+    }
     expect(
       canRunDirectPrCommand({
         sessionContextKind: 'workspace',

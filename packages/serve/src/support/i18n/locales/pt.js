@@ -2605,4 +2605,18 @@ export default {
     'Espaço ou d para alternar · Esc para voltar',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'Para adicionar ou modificar hooks, edite settings.json diretamente ou pergunte ao Qwen Code.',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'Dependência de PR definida: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}':
+    'Dependência de PR limpa: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'Dependências de PR suportam apenas URLs de pull request HTTPS do GitHub.',
+  'A PR cannot depend on itself.': 'Uma PR não pode depender de si mesma.',
+  'Cannot set a dependency on a review or verify PR.':
+    'Não é possível definir uma dependência em uma PR de revisão ou verificação.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'Várias vinculações correspondem à PR #{{number}}; não é possível escolher uma dependência.',
+  'Failed to update PR dependency: {{message}}':
+    'Falha ao atualizar a dependência de PR: {{message}}',
+  'Failed to update PR dependency.': 'Falha ao atualizar a dependência de PR.',
 };

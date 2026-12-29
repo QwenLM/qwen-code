@@ -3093,4 +3093,17 @@ export default {
     '메모리는 참고용 맥락이며 강제 규칙이 아닙니다. 반드시 적용해야 하는 규칙에는 /permissions를 사용하세요.',
   'advisory context only; use /permissions for enforced rules':
     '참고용 맥락만 해당; 강제 규칙에는 /permissions 사용',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'PR 종속성 설정됨: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': 'PR 종속성 지워짐: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'PR 종속성은 GitHub HTTPS pull request URL만 지원합니다.',
+  'A PR cannot depend on itself.': 'PR은 자기 자신에 종속될 수 없습니다.',
+  'Cannot set a dependency on a review or verify PR.':
+    '리뷰 또는 검증 PR에는 종속성을 설정할 수 없습니다.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'PR #{{number}}에 여러 바인딩이 일치하여 종속 대상으로 선택할 수 없습니다.',
+  'Failed to update PR dependency: {{message}}':
+    'PR 종속성 업데이트 실패: {{message}}',
+  'Failed to update PR dependency.': 'PR 종속성 업데이트 실패.',
 };

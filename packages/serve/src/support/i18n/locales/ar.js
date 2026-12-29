@@ -3305,4 +3305,17 @@ export default {
     'الذكريات سياق استشاري فقط وليست قواعد ملزمة. استخدم /permissions للقواعد التي يجب فرضها.',
   'advisory context only; use /permissions for enforced rules':
     'سياق استشاري فقط؛ استخدم /permissions للقواعد الملزمة',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'تم تعيين تبعية PR: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': 'تم مسح تبعية PR: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'تبعيات PR مدعومة فقط لروابط pull request بنظام HTTPS على GitHub.',
+  'A PR cannot depend on itself.': 'لا يمكن أن يعتمد PR على نفسه.',
+  'Cannot set a dependency on a review or verify PR.':
+    'لا يمكن تعيين تبعية لـ PR قيد المراجعة أو التحقق.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'تطابق PR #{{number}} عدة ارتباطات؛ لا يمكن اختيار هدف التبعية.',
+  'Failed to update PR dependency: {{message}}':
+    'فشل تحديث تبعية PR: {{message}}',
+  'Failed to update PR dependency.': 'فشل تحديث تبعية PR.',
 };
