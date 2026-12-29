@@ -35,7 +35,10 @@ const mixed = {
 describe('deriveStackWatchAdvice', () => {
   it.each([
     ['none', 'none', false, 'none'],
+    ['self', 'none', true, 'none'],
     ['self', 'confirmed-inherited', true, 'none'],
+    ['self', 'independent', true, 'none'],
+    ['self', 'unattributed', true, 'none'],
     ['upstream', 'confirmed-inherited', true, 'wait-for-root'],
     ['upstream', 'independent', true, 'inspect'],
     ['upstream', 'unattributed', true, 'inspect'],
@@ -75,7 +78,17 @@ describe('deriveStackWatchAdvice', () => {
     ['different snapshot', mixed, { ...open }],
     ['missing summary', undefined, open],
     ['unknown summary', { state: 'unknown', edges: [unknown] }, open],
+    [
+      'unknown summary with open edge',
+      { state: 'unknown', edges: [open] },
+      open,
+    ],
     ['satisfied summary', { state: 'satisfied', edges: [merged] }, open],
+    [
+      'satisfied summary with open edge',
+      { state: 'satisfied', edges: [open] },
+      open,
+    ],
   ] as const)('does not defer: %s', (_, dependencies, conflictEdge) => {
     expect(
       deriveStackWatchAdvice({
