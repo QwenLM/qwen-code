@@ -428,6 +428,8 @@ introduced.
 
 Typed failures (4xx, bounded, no paths or stack traces):
 
+- `invalid_client_id` — the `X-Qwen-Client-Id` header is present but malformed.
+  Rejected before any reset work.
 - `worktree_reset_unsupported` — target session has no Part 4A sidecar or is
   not worktree-isolated.
 - `worktree_reset_active` — the session has an active prompt, a pending

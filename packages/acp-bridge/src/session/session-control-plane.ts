@@ -3539,6 +3539,15 @@ export function createSessionControlPlane(
     const graceStampAtStart = entry.promptSettledAt;
     let probeRefused = false;
     try {
+      // A granted child close destroys the child Session, so the capacity
+      // subscriber policy must block the probe before it starts rather than
+      // aborting local teardown after the child is already gone.
+      if (
+        opts.recheckCapacitySubscribers === true &&
+        !capacityCloseStillAllowed(entry)
+      ) {
+        return;
+      }
       if (!(await confirmChildUnheld(entry, opts.allowCondemnedOwnerClose))) {
         probeRefused = true;
         return;
@@ -3551,13 +3560,6 @@ export function createSessionControlPlane(
       // Without this, the stale continuation tears down the newly restored
       // Session under its just-attached client.
       if (byId.get(entry.sessionId) !== entry) return;
-      // Re-check the capacity worker-only subscriber policy after the child probe.
-      if (
-        opts.recheckCapacitySubscribers === true &&
-        !capacityCloseStillAllowed(entry)
-      ) {
-        return;
-      }
       // On a condemned channel we skipped the bounded hold probe above; the
       // agent close that follows must not be unbounded in its place, or we
       // trade one wait on a wedged child for a worse one. Bounding it routes a
@@ -3648,8 +3650,9 @@ export function createSessionControlPlane(
       );
       // The child answered, so the run of unanswered probes is over — granted
       // or refused. Hoisted above the `closed` branch because a granted close
-      // can still fail its local teardown and leave the entry registered and
-      // usable, and it must not carry a stale count into the next probe.
+      // still needs local teardown, and it must not carry a stale count into
+      // the next probe. A granted close has already destroyed the child
+      // Session, so local teardown must proceed even if a subscriber appears.
       entry.activeWorkCloseFailures = 0;
       entry.activeWorkCloseRetryAt = null;
       if (response.closed === true) {

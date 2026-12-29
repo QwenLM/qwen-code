@@ -356,6 +356,8 @@ bridge 的类型复用现有的 `DaemonSession` 接口面；不引入新的响�
 
 类型化失败（4xx、有界、不含路径或堆栈）：
 
+- `invalid_client_id`——请求携带了格式非法的 `X-Qwen-Client-Id`。在任何重置
+  工作之前拒绝。
 - `worktree_reset_unsupported`——目标会话没有 Part 4A sidecar，或者不是
   worktree 隔离的。
 - `worktree_reset_active`——该会话有一个活跃的 prompt、一个待处理的交互，或一个

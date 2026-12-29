@@ -6,7 +6,10 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PromptResponse } from '@agentclientprotocol/sdk';
-import { SessionLimitExceededError } from '../bridgeErrors.js';
+import {
+  SessionLimitExceededError,
+  SessionNotFoundError,
+} from '../bridgeErrors.js';
 import { SERVE_CONTROL_EXT_METHODS } from '../status.js';
 import type { BridgeEvent } from '../eventBus.js';
 import {
@@ -164,6 +167,7 @@ describe('maxSessions LRU eviction for channel sessions', () => {
     async (subscriptions) => {
       vi.useFakeTimers();
       const handle = makeChannel({
+        promptImpl: async () => ({ stopReason: 'end_turn' }),
         extMethodImpl: (method) =>
           method === SERVE_CONTROL_EXT_METHODS.sessionSource
             ? { persisted: true }
@@ -204,6 +208,12 @@ describe('maxSessions LRU eviction for channel sessions', () => {
             subscriberCount: worker ? 2 : 1,
           }),
         );
+        await expect(
+          bridge.sendPrompt(sessionId, {
+            sessionId,
+            prompt: [{ type: 'text', text: 'still usable after admission' }],
+          }),
+        ).resolves.toEqual({ stopReason: 'end_turn' });
         expect(pump.events).toContainEqual(
           expect.objectContaining({
             type: 'session_closed',
@@ -562,7 +572,7 @@ describe('maxSessions LRU eviction for channel sessions', () => {
     }
   });
 
-  it('re-checks the worker-only subscriber policy after the child close probe and skips to the next candidate (R2-2)', async () => {
+  it('finishes local teardown when a viewer subscribes during a granted child close probe (R2-2/R4-1)', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-28T06:00:00.000Z'));
     const probeStarted = deferred<undefined>();
@@ -571,6 +581,7 @@ describe('maxSessions LRU eviction for channel sessions', () => {
     const handle = makeChannel({
       sessionIdPrefix: 'probe',
       initializeImpl: () => activeWorkInitializeResponse(),
+      promptImpl: async () => ({ stopReason: 'end_turn' }),
       extMethodImpl: async (method, params) => {
         if (method === SERVE_CONTROL_EXT_METHODS.sessionSource) {
           return { persisted: true };
@@ -634,19 +645,33 @@ describe('maxSessions LRU eviction for channel sessions', () => {
         .getDaemonStatusSnapshot()
         .sessions.map((s) => s.sessionId);
       expect(liveIds).toEqual(
-        expect.arrayContaining([chA.sessionId, admitted.sessionId]),
+        expect.arrayContaining([chB.sessionId, admitted.sessionId]),
       );
-      expect(liveIds).not.toContain(chB.sessionId);
-      expect(pumpA.events.some((e) => e.type === 'session_closed')).toBe(false);
-      expect(viewerSub.events.some((e) => e.type === 'session_closed')).toBe(
-        false,
-      );
-      expect(pumpB.events).toContainEqual(
-        expect.objectContaining({
-          type: 'session_closed',
-          data: { sessionId: chB.sessionId, reason: 'max_sessions_eviction' },
+      expect(liveIds).not.toContain(chA.sessionId);
+      for (const events of [pumpA.events, viewerSub.events]) {
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            type: 'session_closed',
+            data: {
+              sessionId: chA.sessionId,
+              reason: 'max_sessions_eviction',
+            },
+          }),
+        );
+      }
+      expect(pumpB.events.some((e) => e.type === 'session_closed')).toBe(false);
+      expect(() =>
+        bridge.sendPrompt(chA.sessionId, {
+          sessionId: chA.sessionId,
+          prompt: [{ type: 'text', text: 'after eviction' }],
         }),
-      );
+      ).toThrow(SessionNotFoundError);
+      await expect(
+        bridge.sendPrompt(chB.sessionId, {
+          sessionId: chB.sessionId,
+          prompt: [{ type: 'text', text: 'still live' }],
+        }),
+      ).resolves.toEqual({ stopReason: 'end_turn' });
 
       await viewerSub.close();
       await pumpA.close();
@@ -656,7 +681,7 @@ describe('maxSessions LRU eviction for channel sessions', () => {
     }
   });
 
-  it('re-checks the worker-only policy after the child probe when the candidate had no subscribers at selection (R3-1)', async () => {
+  it('finishes local teardown when a zero-subscriber candidate gains a viewer during a granted child probe (R3-1/R4-1)', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-28T06:00:00.000Z'));
     const probeStarted = deferred<undefined>();
@@ -665,6 +690,7 @@ describe('maxSessions LRU eviction for channel sessions', () => {
     const handle = makeChannel({
       sessionIdPrefix: 'probe0',
       initializeImpl: () => activeWorkInitializeResponse(),
+      promptImpl: async () => ({ stopReason: 'end_turn' }),
       extMethodImpl: async (method, params) => {
         if (method === SERVE_CONTROL_EXT_METHODS.sessionSource) {
           return { persisted: true };
@@ -733,18 +759,28 @@ describe('maxSessions LRU eviction for channel sessions', () => {
         .getDaemonStatusSnapshot()
         .sessions.map((s) => s.sessionId);
       expect(liveIds).toEqual(
-        expect.arrayContaining([chA.sessionId, admitted.sessionId]),
+        expect.arrayContaining([chB.sessionId, admitted.sessionId]),
       );
-      expect(liveIds).not.toContain(chB.sessionId);
-      expect(viewerSub.events.some((e) => e.type === 'session_closed')).toBe(
-        false,
-      );
-      expect(pumpB.events).toContainEqual(
+      expect(liveIds).not.toContain(chA.sessionId);
+      expect(viewerSub.events).toContainEqual(
         expect.objectContaining({
           type: 'session_closed',
-          data: { sessionId: chB.sessionId, reason: 'max_sessions_eviction' },
+          data: { sessionId: chA.sessionId, reason: 'max_sessions_eviction' },
         }),
       );
+      expect(pumpB.events.some((e) => e.type === 'session_closed')).toBe(false);
+      expect(() =>
+        bridge.sendPrompt(chA.sessionId, {
+          sessionId: chA.sessionId,
+          prompt: [{ type: 'text', text: 'after eviction' }],
+        }),
+      ).toThrow(SessionNotFoundError);
+      await expect(
+        bridge.sendPrompt(chB.sessionId, {
+          sessionId: chB.sessionId,
+          prompt: [{ type: 'text', text: 'still live' }],
+        }),
+      ).resolves.toEqual({ stopReason: 'end_turn' });
 
       await viewerSub.close();
       await pumpB.close();

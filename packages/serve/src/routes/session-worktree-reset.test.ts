@@ -497,12 +497,13 @@ describe('POST /session/:id/worktree-reset', () => {
     const res = await request(fixture.app)
       .post(`/session/${oldId}/worktree-reset`)
       .set('x-qwen-client-id', hint)
-      .send({});
+      .send({ sourceType: 'channel' });
 
     expect(res.status).toBe(200);
     expect(fixture.fake.spawnOrAttach).toHaveBeenCalledWith(
       expect.objectContaining({
         clientId: hint,
+        sourceType: 'channel',
       }),
     );
     expect(res.body.clientId).toBeDefined();
