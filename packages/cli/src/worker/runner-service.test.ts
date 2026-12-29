@@ -43,7 +43,8 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
   let file: string;
   let failures: string[];
   let properties: Record<string, string>;
-  let failed: boolean;
+  let activeState: string;
+  let result: string;
   beforeEach(async () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'runner-service-'));
     file = path.join(root, 'systemd', 'user', unit);
@@ -51,32 +52,38 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     vi.stubEnv('GH_TOKEN', 'secret-value');
     failures = [];
     properties = {};
-    failed = false;
-    let running = false;
+    activeState = 'inactive';
+    result = 'success';
     let enabled = false;
     run
       .mockReset()
       .mockImplementation(async (command, user, action, ...rest) => {
         expect([command, user]).toEqual(['systemctl', '--user']);
         if (action !== 'daemon-reload') expect(rest.at(-1)).toBe(unit);
-        if (action === 'start') failed = failures.includes(action);
+        if (action === 'start') {
+          activeState = failures.includes(action) ? 'failed' : 'active';
+          result = failures.includes(action) ? 'exit-code' : 'success';
+        }
         if (failures.includes(action)) throw new Error(`${action} failed`);
-        if (action === 'reset-failed') failed = false;
+        if (action === 'reset-failed') result = 'success';
         if (action === 'disable') {
           enabled = false;
-          if (rest.includes('--now')) running = false;
+          if (rest.includes('--now')) {
+            activeState = 'inactive';
+            if (failures.includes('cleanup')) result = 'exit-code';
+          }
         }
         if (action === 'enable') enabled = true;
-        if (action === 'start') running = true;
         if (action !== 'show') return '';
         const fields: Record<string, string> = {
-          LoadState: 'loaded',
+          LoadState: (await fs.stat(file).catch(() => null))
+            ? 'loaded'
+            : 'not-found',
           FragmentPath: file,
           DropInPaths: '',
-          ActiveState: failed ? 'failed' : running ? 'active' : 'inactive',
+          ActiveState: activeState,
           UnitFileState: enabled ? 'enabled' : 'disabled',
-          Result:
-            failed || failures.includes('cleanup') ? 'exit-code' : 'success',
+          Result: result,
           ...properties,
         };
         return rest[0]
@@ -164,13 +171,36 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
 
   it('allows drain and removal after an earlier run failed', async () => {
     await manageRunnerService('enable', args);
-    failed = true;
+    activeState = 'failed';
+    result = 'exit-code';
     expect(await manageRunnerService('drain')).toContain('drained');
     await manageRunnerService('resume');
-    failed = true;
+    activeState = 'failed';
+    result = 'exit-code';
     expect(await manageRunnerService('disable')).toContain('removed');
     await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
   });
+
+  it.each(['activating', 'inactive'])(
+    'clears the stale result of an %s runner before uninstalling',
+    async (state) => {
+      await manageRunnerService('enable', args);
+      activeState = state;
+      result = 'exit-code';
+      run.mockClear();
+      await expect(manageRunnerService('disable')).resolves.toContain(
+        'removed',
+      );
+      expect(run.mock.calls.map((call) => call[2])).toEqual([
+        'show',
+        'reset-failed',
+        'disable',
+        'show',
+        'daemon-reload',
+      ]);
+      await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
 
   it('keeps an addressable unit if rollback cannot stop the manager', async () => {
     failures.push('enable', 'disable');
@@ -378,6 +408,14 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     );
   });
 
+  it('protects a loaded service outside the current XDG configuration', async () => {
+    await manageRunnerService('enable', args);
+    vi.stubEnv('XDG_CONFIG_HOME', path.join(root, 'other'));
+    await expect(assertRunnerDisconnected(args[6])).rejects.toThrow(
+      /cannot determine/i,
+    );
+  });
+
   it.each([
     ['Environment=PAIR=/tmp/second.json', '--config $PAIR'],
     ['Environment="FLAGS=--config /tmp/second.json"', '$FLAGS'],
@@ -406,6 +444,8 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
 
   it.each([
     '/bin/sh -c "exec /bin/qwen worker runner start --config /tmp/worker.json"',
+    '/opt/local/run-worker',
+    '/usr/bin/env -S "qwen worker runner start --config /tmp/worker.json"',
     '/usr/bin/env bash -lc "qwen worker runner start --config /tmp/worker.json"',
     '/usr/bin/env QWEN_PERSONAL_WORKER_CONFIG=/tmp/worker.json /bin/qwen worker runner start',
   ])('protects the pairing behind the command wrapper %s', async (command) => {

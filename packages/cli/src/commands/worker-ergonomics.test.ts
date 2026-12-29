@@ -639,6 +639,42 @@ describe('worker service subcommands and connect --install-service', () => {
     },
   );
 
+  it.runIf(process.platform === 'linux')(
+    'keeps the login home runner pairing when the shell redirects HOME',
+    async () => {
+      const home = await makeTempDir('qwen-worker-login-');
+      const configPath = await seedConfig(home, []);
+      const actual = await importActualService();
+      vi.spyOn(os, 'userInfo').mockReturnValue({
+        ...os.userInfo(),
+        homedir: home,
+      });
+      vi.stubEnv('XDG_CONFIG_HOME', undefined);
+      vi.stubEnv('HOME', path.join(home, 'shell'));
+      try {
+        serviceMocks.getPersonalWorkerServiceTarget.mockImplementation(
+          (options = {}) => ({
+            ...actual.getPersonalWorkerServiceTarget(options),
+            platform: 'linux',
+            manager: 'systemd',
+          }),
+        );
+        const dir = path.join(home, '.config/systemd/user');
+        await fs.mkdir(dir, { recursive: true });
+        await fs.writeFile(
+          path.join(dir, 'qwen-worker-runner.service'),
+          `[Service]\nExecStart=/bin/qwen worker runner start --config "${configPath}"\n`,
+        );
+        await expect(
+          runWorkerCli(['disconnect', '--config', configPath]),
+        ).rejects.toThrow(/runner disable/);
+        expect(await loadPersonalWorkerConfig(configPath)).not.toBeNull();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it('refuses disconnect when the installed service definition is unreadable', async () => {
     const base = await makeTempDir('qwen-worker-disconnect-unreadable-');
     const root = path.join(base, 'repo');

@@ -35,6 +35,10 @@ function marked(body: string) {
   return `# Managed by qwen worker runner: ${hash}\n${body}`;
 }
 
+function isManaged(text: string) {
+  return text === marked(text.slice(text.indexOf('\n') + 1));
+}
+
 function render(args: string[], drainSeconds: number) {
   const env = buildServicePathEnv(args[0], process.env['PATH'], 'linux');
   return marked(`[Unit]
@@ -70,11 +74,7 @@ async function readOwned(file: string, mode: 'manage' | 'inspect' = 'manage') {
       (mode === 'inspect' || stat.uid === process.getuid?.())
     ) {
       const text = await handle.readFile('utf8');
-      if (
-        mode === 'inspect' ||
-        text === marked(text.slice(text.indexOf('\n') + 1))
-      )
-        return text;
+      if (mode === 'inspect' || isManaged(text)) return text;
     }
     if (mode === 'inspect') return '';
     throw new Error(`Refusing to manage a foreign or modified ${file}`);
@@ -83,7 +83,7 @@ async function readOwned(file: string, mode: 'manage' | 'inspect' = 'manage') {
   }
 }
 
-async function state(file: string) {
+async function serviceState() {
   const output = await systemctl(
     'show',
     '--property=FragmentPath,DropInPaths,ActiveState,UnitFileState,LoadState,Result',
@@ -93,6 +93,11 @@ async function state(file: string) {
   for (const [, key, value] of output.matchAll(/^(\w+)=(.*)$/gm)) {
     fields[key] = value;
   }
+  return fields;
+}
+
+async function state(file: string) {
+  const fields = await serviceState();
   if (
     fields['LoadState'] !== 'loaded' ||
     fields['FragmentPath'] !== file ||
@@ -107,7 +112,7 @@ async function state(file: string) {
 
 async function stopService(file: string, status: Record<string, string>) {
   // Clear a previous failure before stopping so a new cleanup error still blocks removal.
-  if (status['ActiveState'] === 'failed') await systemctl('reset-failed', unit);
+  if (status['Result'] !== 'success') await systemctl('reset-failed', unit);
   await systemctl('disable', '--now', unit);
   const stopped = await state(file);
   if (
@@ -121,9 +126,24 @@ async function stopService(file: string, status: Record<string, string>) {
   }
 }
 
-function unitPath() {
-  const { servicePath } = getPersonalWorkerServiceTarget();
+function unitPath(homedir?: string) {
+  const { servicePath } = getPersonalWorkerServiceTarget({ homedir });
   return path.join(path.dirname(servicePath), unit);
+}
+
+function loginHome() {
+  try {
+    return os.userInfo().homedir;
+  } catch {
+    // A container UID may have no passwd entry.
+    return undefined;
+  }
+}
+
+function refuseAmbiguousConfig(): never {
+  throw new Error(
+    `Cannot determine the pairing used by ${unit}. Stop and remove the modified service before disconnecting.`,
+  );
 }
 
 const systemdEscapes: Record<string, string> = {
@@ -177,31 +197,40 @@ function systemdArguments(command: string): string[] {
   return args;
 }
 
-function runnerConfigPaths(command: string, definition: string): string[] {
+function runnerConfigPaths(
+  command: string,
+  definition: string,
+  managed: boolean,
+): string[] {
   const args = systemdArguments(command);
-  const refuseAmbiguousConfig = () => {
-    throw new Error(
-      `Cannot determine the pairing used by ${unit}. Stop and remove the modified service before disconnecting.`,
-    );
-  };
-  // A shell command string is not the runner's argv. Never evaluate it
-  // or infer the pairing from the shell's positional arguments.
-  if (
-    args.some((arg) => /(?:^|\/)(?:ba|da|z|k|fi)?sh$/.test(arg)) &&
-    args.some((arg) => /^-[a-zA-Z]*c/.test(arg))
-  )
-    refuseAmbiguousConfig();
+  if (!managed) {
+    // Only a direct invocation has runner arguments we can interpret.
+    // Arbitrary wrappers can select a pairing without naming it here.
+    if (!args.length || /^\/(?:usr\/)?bin\/true$/.test(args[0])) return [];
+    let index = 0;
+    if (path.basename(args[0]) === 'env') {
+      index++;
+      while (/^[A-Za-z_]\w*=/.test(args[index])) index++;
+    }
+    const program = path.basename(args[index++] ?? '');
+    if (program === 'node') {
+      if (!['cli.js', 'index.js'].includes(path.basename(args[index++] ?? '')))
+        refuseAmbiguousConfig();
+    } else if (program !== 'qwen') refuseAmbiguousConfig();
+    if (
+      args[index] !== 'worker' ||
+      args[index + 1] !== 'runner' ||
+      args[index + 2] !== 'start' ||
+      args.some((arg) => /^\$[A-Za-z_]\w*$/.test(arg))
+    )
+      refuseAmbiguousConfig();
+  }
   // The disconnecting shell can override HOME independently of systemd.
   // CLI-generated absolute paths never need this lookup.
   const serviceHome = () => {
-    let home: string;
-    try {
-      home = os.userInfo().homedir;
-    } catch {
-      // A container UID may have no passwd entry.
-      return refuseAmbiguousConfig();
-    }
+    const home = loginHome();
     if (
+      !home ||
       home !== os.homedir() ||
       /^\s*(?:EnvironmentFile\s*=|(?:Pass)?Environment\s*=.*\bHOME\b)/m.test(
         definition,
@@ -233,15 +262,8 @@ function runnerConfigPaths(command: string, definition: string): string[] {
   }
   // An edited unit may omit --config. The user manager defaults to the
   // user's home and does not inherit overrides from the disconnecting shell.
-  if (
-    !paths.length &&
-    args.some(
-      (arg, i) =>
-        arg === 'worker' && args[i + 1] === 'runner' && args[i + 2] === 'start',
-    )
-  ) {
+  if (!paths.length) {
     if (
-      args.some((arg) => /^\$[A-Za-z_]\w*$/.test(arg)) ||
       args.some((arg) => /^(?:HOME|QWEN_PERSONAL_WORKER_CONFIG)=/.test(arg)) ||
       /^\s*(?:Pass)?Environment\s*=.*\bQWEN_PERSONAL_WORKER_CONFIG\b/m.test(
         definition,
@@ -257,14 +279,40 @@ export async function assertRunnerDisconnected(
   configPath: string,
 ): Promise<void> {
   if (process.platform !== 'linux') return;
-  const file = unitPath();
+  const files = new Set([unitPath()]);
+  // A different HOME can hide the unit installed under the login home.
+  if (!path.isAbsolute(process.env['XDG_CONFIG_HOME']?.trim() ?? '')) {
+    const home = loginHome();
+    if (home && home !== os.homedir()) files.add(unitPath(home));
+  }
+  const inspected = new Set<string>();
+  for (const file of files) {
+    if (await inspectUnit(file, configPath)) inspected.add(file);
+  }
+  const manager = await serviceState().catch(() => undefined);
+  if (
+    manager?.['LoadState'] === 'loaded' &&
+    !inspected.has(manager['FragmentPath'])
+  )
+    refuseAmbiguousConfig();
+  if (manager?.['DropInPaths']) refuseDropIn();
+}
+
+function refuseDropIn(): never {
+  throw new Error(
+    `A systemd drop-in can override the pairing used by ${unit}. Stop the service and remove its overrides before disconnecting.`,
+  );
+}
+
+async function inspectUnit(file: string, configPath: string) {
   const text = await readOwned(file, 'inspect').catch(
     (error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT' && error.code !== 'ELOOP') throw error;
       return '';
     },
   );
-  if (!text) return;
+  if (!text) return false;
+  const managed = isManaged(text);
   // systemd joins continued lines with a space, skipping intervening comments.
   const definition = text
     .split(/\r?\n/)
@@ -277,7 +325,7 @@ export async function assertRunnerDisconnected(
         line,
       )?.[1];
     if (!command) continue;
-    for (const absolute of runnerConfigPaths(command, definition)) {
+    for (const absolute of runnerConfigPaths(command, definition, managed)) {
       if (
         absolute === configPath ||
         resolvePhysicalConfigPath(absolute) === configPath
@@ -297,16 +345,8 @@ export async function assertRunnerDisconnected(
       if (error.code !== 'ENOENT') throw error;
       return [];
     });
-  if (
-    local.some((name) => name.endsWith('.conf')) ||
-    /^DropInPaths=.+/m.test(
-      await systemctl('show', '--property=DropInPaths', unit).catch(() => ''),
-    )
-  ) {
-    throw new Error(
-      `A systemd drop-in can override the pairing used by ${unit}. Stop the service and remove its overrides before disconnecting.`,
-    );
-  }
+  if (local.some((name) => name.endsWith('.conf'))) refuseDropIn();
+  return true;
 }
 
 export async function manageRunnerService(
