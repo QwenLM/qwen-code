@@ -303,7 +303,7 @@ export function ManagedPendingInbox({
       <DialogContent
         className="grid-cols-1 sm:max-w-[min(42rem,calc(100%-2rem))]"
         onEscapeKeyDown={(event) => {
-          if (event.isComposing) {
+          if (event.isComposing || event.keyCode === 229) {
             event.preventDefault();
             return;
           }

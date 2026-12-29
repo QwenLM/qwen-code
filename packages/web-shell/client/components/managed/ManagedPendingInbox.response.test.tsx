@@ -513,18 +513,24 @@ it('steps back on Escape in the detail and closes the Inbox from the list', asyn
 it('ignores Escape during IME composition in the detail', async () => {
   const { open } = setup();
   await open();
-  await act(async () => {
-    document.activeElement!.dispatchEvent(
-      new KeyboardEvent('keydown', {
+  for (const configure of [
+    (event: KeyboardEvent) =>
+      Object.defineProperty(event, 'isComposing', { value: true }),
+    (event: KeyboardEvent) =>
+      Object.defineProperty(event, 'keyCode', { value: 229 }),
+  ]) {
+    await act(async () => {
+      const event = new KeyboardEvent('keydown', {
         key: 'Escape',
-        isComposing: true,
         bubbles: true,
         cancelable: true,
-      }),
-    );
-  });
-  expect(document.querySelector('[role="dialog"]')).toBeTruthy();
-  expect(button('Yes, allow once')).toBeTruthy();
+      });
+      configure(event);
+      document.activeElement!.dispatchEvent(event);
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeTruthy();
+    expect(button('Yes, allow once')).toBeTruthy();
+  }
 });
 
 it('navigates instead of opening an eligible row whose expiry has passed', async () => {
