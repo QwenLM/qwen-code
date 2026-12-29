@@ -1018,7 +1018,10 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Merged with the branch CI guard strings on Node 26.12.1, the combined tree
 // measures 2,194,736 injected JS bytes (component CSS 2,075,621), with the
 // forbidden-input guard passing and third-party inputs unchanged.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_194_736;
+// Merged with origin/main 089d431c11e86 on Node 26.12.1, the combined tree
+// measures 2,195,835 injected JS bytes (component CSS 2,075,889), with the
+// forbidden-input guard passing and third-party inputs unchanged.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_195_835;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
