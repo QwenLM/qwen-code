@@ -62,6 +62,12 @@ import {
   AutofixPrFleetBar,
   WatchFleetPrBadges,
 } from '../autofixPr/AutofixPrFleetBar';
+import { WatchStackConflictNotice } from '../autofixPr/WatchStackConflictNotice';
+import {
+  deriveWatchStackConflictAdvice,
+  type StackWatchConflictAdvice,
+  type StackWatchSession,
+} from '../autofixPr/watch-stack-conflict';
 import { useWatchFleetBatchMerge } from '../autofixPr/watch-fleet-batch-merge';
 import {
   WatchFleetBatchMergeDialog,
@@ -187,6 +193,14 @@ export function AutofixPrWatchesDialog({
   onError,
 }: AutofixPrWatchesDialogProps) {
   const { t, language } = useI18n();
+  const [stackAdviceNow, setStackAdviceNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(
+      () => setStackAdviceNow(Date.now()),
+      60_000,
+    );
+    return () => window.clearInterval(timer);
+  }, []);
   const reliabilityText =
     watchReliability[language ?? 'en'] ?? watchReliability.en;
   const actions = useWorkspaceActions();
@@ -636,6 +650,7 @@ export function AutofixPrWatchesDialog({
     classifiedFleet,
     catalogStateByCanonicalKey,
     resolvedActivityByCanonicalKey,
+    stackAdviceSessions,
   } = useMemo(() => {
     void catalogVersion;
     const inputs: OpenPrFleetInput[] = [];
@@ -913,24 +928,31 @@ export function AutofixPrWatchesDialog({
       });
     }
 
-    return {
-      classifiedFleet: classifyOpenPrFleet(
-        inputs,
-        fleet.preferences.mode === 'auto',
-      ).map((item) => {
-        if (item.bucket !== 'ready_to_merge') return item;
-        const cwds = [item.workspaceCwd, item.watchListCwd].filter(
-          (cwd): cwd is string => Boolean(cwd),
-        );
-        return cwds.length === 0 ||
-          cwds.some(
-            (cwd) => !confirmedCwds.has(cwd) || !watchStateReadyFor(cwd),
-          )
-          ? { ...item, prLinksUnconfirmed: true }
-          : item;
+    const classifiedFleet = classifyOpenPrFleet(
+      inputs,
+      fleet.preferences.mode === 'auto',
+    ).map((item) => {
+      if (item.bucket !== 'ready_to_merge') return item;
+      const cwds = [item.workspaceCwd, item.watchListCwd].filter(
+        (cwd): cwd is string => Boolean(cwd),
+      );
+      return cwds.length === 0 ||
+        cwds.some((cwd) => !confirmedCwds.has(cwd) || !watchStateReadyFor(cwd))
+        ? { ...item, prLinksUnconfirmed: true }
+        : item;
+    });
+    const adviceSessions: StackWatchSession[] = catalogSessions.map(
+      ({ session, cwd }) => ({
+        ...session,
+        workspaceCwd: session.workspaceCwd ?? cwd,
       }),
+    );
+
+    return {
+      classifiedFleet,
       catalogStateByCanonicalKey,
       resolvedActivityByCanonicalKey,
+      stackAdviceSessions: adviceSessions,
     };
   }, [
     auditByKey,
@@ -952,6 +974,30 @@ export function AutofixPrWatchesDialog({
     watchStateReadyFor,
   ]);
 
+  const stackAdviceByCanonicalKey = useMemo(() => {
+    const byKey = new Map<string, StackWatchConflictAdvice>();
+    for (const item of classifiedFleet) {
+      const key = canonicalKey(item.prKey);
+      if (byKey.has(key)) continue;
+      const advice = deriveWatchStackConflictAdvice({
+        target: {
+          prUrl: item.prUrl,
+          sessionId: item.sessionId,
+          workspaceCwd: item.workspaceCwd,
+        },
+        sessions: stackAdviceSessions,
+        activityByCanonicalKey: resolvedActivityByCanonicalKey,
+        nowMs: stackAdviceNow,
+      });
+      if (advice) byKey.set(key, advice);
+    }
+    return byKey;
+  }, [
+    classifiedFleet,
+    resolvedActivityByCanonicalKey,
+    stackAdviceNow,
+    stackAdviceSessions,
+  ]);
   const classifiedByKey = useMemo(
     () => new Map(classifiedFleet.map((item) => [item.prKey, item])),
     [classifiedFleet],
@@ -1449,6 +1495,12 @@ export function AutofixPrWatchesDialog({
     const badges = first && classified && (
       <WatchFleetPrBadges item={classified} />
     );
+    const stackAdvice = first
+      ? stackAdviceByCanonicalKey.get(canonicalKey(key))
+      : undefined;
+    const stackAdviceNode = stackAdvice ? (
+      <WatchStackConflictNotice advice={stackAdvice} />
+    ) : undefined;
     const inlineVerifyControls = first
       ? (partitionedVerify.byCardKey.get(key) ?? []).map((item) => (
           <PrWatchVerifyControlItem
@@ -1486,8 +1538,11 @@ export function AutofixPrWatchesDialog({
       const resolvedCardActivity =
         resolvedActivityByCanonicalKey.get(key) ?? card.classified?.activity;
       const cardNote =
-        inlineVerifyControls.length > 0 ? (
-          <>{inlineVerifyControls}</>
+        stackAdviceNode || inlineVerifyControls.length > 0 ? (
+          <>
+            {stackAdviceNode}
+            {inlineVerifyControls}
+          </>
         ) : undefined;
       return card.kind === 'link-only' ? (
         <WatchCompactRow
@@ -1693,6 +1748,7 @@ export function AutofixPrWatchesDialog({
         }
         note={
           <>
+            {stackAdviceNode}
             {ownerUnknown && (
               <div
                 className={styles.hint}
