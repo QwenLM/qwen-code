@@ -706,3 +706,51 @@ it('resets on directory and credential changes, ignoring late responses', async 
   expect(list.mock.calls[3]![1]).not.toHaveProperty('ifEntryId');
   expect(button('github-prs-retry')).not.toBeNull();
 });
+
+it('contains focus inside the dialog across a keyed content remount on directory change', async () => {
+  files.mockResolvedValue({ available: false });
+  const next = Promise.withResolvers<unknown>();
+  list.mockResolvedValueOnce(fresh).mockReturnValueOnce(next.promise);
+  await render();
+  await search('Previous');
+  await click('pr-row-2');
+  const back = button('pr-detail-back')!;
+  expect(back).not.toBeNull();
+  const dialog = back.closest('[data-web-shell-dialog]')!;
+  expect(dialog).not.toBeNull();
+  await act(async () => back.focus());
+  expect(document.activeElement).toBe(back);
+
+  await render('sub');
+  expect(button('pr-detail-back')).toBeNull();
+  expect(list.mock.lastCall?.[2]).toBe('sub');
+  const input = container.querySelector<HTMLInputElement>(
+    '[data-testid="github-prs-search"]',
+  );
+  expect(input?.value).toBe('');
+  expect(document.activeElement).not.toBe(document.body);
+  expect(dialog.contains(document.activeElement)).toBe(true);
+
+  await act(async () => next.resolve(fresh));
+  expect(button('pr-row-2')).not.toBeNull();
+  expect(dialog.contains(document.activeElement)).toBe(true);
+});
+
+it('keeps search focused while a debounced query replaces a loaded list', async () => {
+  const next = Promise.withResolvers<unknown>();
+  list.mockResolvedValueOnce(fresh).mockReturnValueOnce(next.promise);
+  await render();
+  const input = await search('Previous');
+  expect(button('pr-row-2')).not.toBeNull();
+  expect(document.activeElement).toBe(input);
+
+  await act(async () => vi.advanceTimersByTimeAsync(400));
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(list.mock.lastCall![1].search).toBe('Previous');
+  expect(button('pr-row-2')).toBeNull();
+  expect(document.activeElement).toBe(input);
+
+  await act(async () => next.resolve(fresh));
+  expect(button('pr-row-2')).not.toBeNull();
+  expect(document.activeElement).toBe(input);
+});

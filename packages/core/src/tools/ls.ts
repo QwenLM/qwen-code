@@ -8,25 +8,16 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { ToolInvocation, ToolResult } from './tools.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
-import {
-  makeRelative,
-  shortenPath,
-  unescapePath,
-  isSubpaths,
-  isSubpath,
-  realpathNearestExisting,
-} from '../utils/paths.js';
+import { makeRelative, shortenPath, unescapePath } from '../utils/paths.js';
+import { getSearchDefaultPermission } from './file-read-permission.js';
 import type { Config } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import { DEFAULT_FILE_FILTERING_OPTIONS } from '../utils/file-filtering-options.js';
 import { ToolErrorType } from './tool-error.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
-import { Storage } from '../config/storage.js';
-import { getMemoryBaseDir } from '../memory/paths.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import { getCurrentToolCallSource } from '../code-mode/tool-call-runtime.js';
-import { getValidatedUserSkillRoots } from './file-read-permission.js';
 
 const debugLogger = createDebugLogger('LS');
 
@@ -134,41 +125,10 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
    * so that external directory listings require user confirmation.
    */
   override async getDefaultPermission(): Promise<PermissionDecision> {
-    const dirPath = path.resolve(this.params.path);
-    const workspaceContext = this.config.getWorkspaceContext();
-    const userSkillsDirs = this.config.storage.getUserSkillsDirs();
-    const userExtensionsDir = Storage.getUserExtensionsDir();
-
-    // Canonicalize the candidate and the skill/extension roots before
-    // comparing, mirroring read_file: a lexical match would allow any
-    // path merely spelled under the skills dir, including a nested
-    // symlink escaping a skill to somewhere outside it. The memory root
-    // stays lexical, as in read_file, so a planted link cannot relocate
-    // it.
-    const canonicalDirPath = realpathNearestExisting(dirPath);
-    if (
-      workspaceContext.isPathWithinWorkspace(canonicalDirPath) ||
-      isSubpaths(
-        userSkillsDirs.map(realpathNearestExisting),
-        canonicalDirPath,
-      ) ||
-      isSubpath(realpathNearestExisting(userExtensionsDir), canonicalDirPath) ||
-      isSubpath(getMemoryBaseDir(), dirPath)
-    ) {
-      return 'allow';
-    }
-    // Mirror read_file: a discovery-validated symlinked user skill may be
-    // listed at its canonical target, not only through the link.
-    // Consulted last, as validation re-parses manifests.
-    if (
-      isSubpaths(
-        getValidatedUserSkillRoots(this.config, canonicalDirPath),
-        canonicalDirPath,
-      )
-    ) {
-      return 'allow';
-    }
-    return 'ask';
+    return getSearchDefaultPermission(
+      this.config,
+      path.resolve(this.params.path),
+    );
   }
 
   // Helper for consistent error formatting

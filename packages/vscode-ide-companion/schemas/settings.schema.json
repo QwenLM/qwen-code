@@ -394,6 +394,9 @@
                       "high"
                     ]
                   },
+                  "allowFallback": {
+                    "type": "boolean"
+                  },
                   "members": {
                     "minItems": 1,
                     "type": "array",

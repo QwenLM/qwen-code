@@ -11,6 +11,8 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionPrRole,
   DaemonSessionPrUnresolvedReviewThreadAuthor,
+  PrAttention,
+  PrAttentionReason,
 } from '../../src/daemon/index.js';
 import * as Public from '../../src/index.js';
 import * as DaemonPublic from '../../src/daemon/index.js';
@@ -268,6 +270,14 @@ import type {
   DaemonUnrecognizedDiagnostic as DaemonEntryUnrecognizedDiagnostic,
   DaemonUnrecognizedDiagnosticReason as DaemonEntryUnrecognizedDiagnosticReason,
 } from '../../src/daemon/index.js';
+
+it('exports PR attention reason and snapshot types from the daemon entry', () => {
+  expectTypeOf<DaemonPublic.PrAttention>().toEqualTypeOf<PrAttention>();
+  expectTypeOf<DaemonPublic.PrAttentionReason>().toEqualTypeOf<PrAttentionReason>();
+  expectTypeOf<
+    NonNullable<DaemonSessionPrActivity['inboxAttention']>
+  >().toEqualTypeOf<PrAttention>();
+});
 
 it('exports hook page contracts from the root and daemon entry points', () => {
   expectTypeOf<DaemonPublic.DaemonHookEntry['health']>().toEqualTypeOf<

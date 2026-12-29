@@ -73,6 +73,7 @@ import {
 } from '../tools/tool-result-boundary-diagnostics.js';
 import { compactToolResultDisplayForRecording } from '../utils/toolResultDisplayCompaction.js';
 import { slimToolResultDisplay } from '../utils/tool-result-display-envelope.js';
+import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
 import {
   TURN_RESULT_CODE_TEXT_TRUNCATED,
   TURN_RESULT_ERROR_CODE_MAX_CHARS,
@@ -4319,8 +4320,13 @@ export class ChatRecordingService {
   }
 
   private sessionModelIdFor(servingModel: string): string | undefined {
-    const sessionModelId = this.config?.getModel().trim();
-    return sessionModelId && sessionModelId !== servingModel.trim()
+    const sessionModelId = stripRuntimeSnapshotPrefix(
+      this.config?.getModel().trim() ?? '',
+    );
+    const normalizedServingModel = stripRuntimeSnapshotPrefix(
+      servingModel.trim(),
+    );
+    return sessionModelId && sessionModelId !== normalizedServingModel
       ? sessionModelId
       : undefined;
   }
