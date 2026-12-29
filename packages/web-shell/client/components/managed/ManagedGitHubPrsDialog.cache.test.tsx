@@ -63,17 +63,13 @@ const search = async (value: string) => {
   });
   return input;
 };
-const render = async (
-  cwdRelative = '.',
-  cache = true,
-  githubPrs: typeof api = api,
-) =>
+const render = async (cwdRelative = '.', cache = true) =>
   act(async () =>
     root.render(
       <I18nProvider initialLanguage="en">
         <WebShellPortalRootContext.Provider value={container}>
           <ManagedGitHubPrsDialog
-            githubPrs={githubPrs}
+            githubPrs={api}
             githubPrListCache={cache}
             workspaceId="w"
             workspaceLabel="Repo"
@@ -716,19 +712,22 @@ it('contains focus inside the dialog across a keyed content remount on directory
   const next = Promise.withResolvers<unknown>();
   list.mockResolvedValueOnce(fresh).mockReturnValueOnce(next.promise);
   await render();
+  await search('Previous');
   await click('pr-row-2');
   const back = button('pr-detail-back')!;
   expect(back).not.toBeNull();
+  const dialog = back.closest('[data-web-shell-dialog]')!;
+  expect(dialog).not.toBeNull();
   await act(async () => back.focus());
   expect(document.activeElement).toBe(back);
 
   await render('sub');
-  const dialog = container.querySelector<HTMLElement>(
-    '[data-web-shell-dialog]',
-  )!;
-  expect(dialog).not.toBeNull();
   expect(button('pr-detail-back')).toBeNull();
   expect(list.mock.lastCall?.[2]).toBe('sub');
+  const input = container.querySelector<HTMLInputElement>(
+    '[data-testid="github-prs-search"]',
+  );
+  expect(input?.value).toBe('');
   expect(document.activeElement).not.toBe(document.body);
   expect(dialog.contains(document.activeElement)).toBe(true);
 
@@ -737,25 +736,21 @@ it('contains focus inside the dialog across a keyed content remount on directory
   expect(dialog.contains(document.activeElement)).toBe(true);
 });
 
-it('keeps search input focus across an in-place scope reset over a loaded list', async () => {
+it('keeps search focused while a debounced query replaces a loaded list', async () => {
   const next = Promise.withResolvers<unknown>();
   list.mockResolvedValueOnce(fresh).mockReturnValueOnce(next.promise);
   await render();
-  expect(button('github-prs-refresh')).not.toBeNull();
+  const input = await search('Previous');
   expect(button('pr-row-2')).not.toBeNull();
-  const searchInput = container.querySelector<HTMLInputElement>(
-    '[data-testid="github-prs-search"]',
-  )!;
-  expect(searchInput).not.toBeNull();
-  await act(async () => searchInput.focus());
-  expect(document.activeElement).toBe(searchInput);
+  expect(document.activeElement).toBe(input);
 
-  // A new adapter loader identity resets scope in place without changing the content key.
-  await render('.', true, { ...api });
-  expect(document.activeElement).toBe(searchInput);
+  await act(async () => vi.advanceTimersByTimeAsync(400));
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(list.mock.lastCall![1].search).toBe('Previous');
+  expect(button('pr-row-2')).toBeNull();
+  expect(document.activeElement).toBe(input);
 
   await act(async () => next.resolve(fresh));
   expect(button('pr-row-2')).not.toBeNull();
-  expect(button('github-prs-refresh')).not.toBeNull();
-  expect(document.activeElement).toBe(searchInput);
+  expect(document.activeElement).toBe(input);
 });
