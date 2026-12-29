@@ -485,6 +485,7 @@ describe('InboxSchedulerSettings', () => {
     expect(screen.getAllByLabelText('Pool ID')).toHaveLength(2);
     fireEvent.click(remove);
     expect(document.activeElement).toBe(next);
+    expect(next?.closest('details')?.open).toBe(false);
     togglePool('Two');
     const remaining = within(screen.getByRole('group', { name: 'Pool 1' }));
     expect(

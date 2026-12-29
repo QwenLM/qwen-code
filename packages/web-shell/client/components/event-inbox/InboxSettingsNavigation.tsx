@@ -43,12 +43,13 @@ export function InboxSettingsNavigation({
     knowledge: t('eventInbox.schedulerSettings.knowledge'),
     policies,
   };
+  // Avoid @container: Chromium 149 collapses the Tabs panel on updates.
   return (
     <Tabs
       value={section}
       onValueChange={onChange}
       dir={language === 'ar' ? 'rtl' : 'ltr'}
-      className="@container min-w-0"
+      className="min-w-0"
     >
       <TabsList
         variant="line"

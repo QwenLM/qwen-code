@@ -80,7 +80,7 @@ export function InboxModelPools({
       return;
     }
     const card = target.closest('details');
-    if (card && card.tagName === 'DETAILS' && !card.open) card.open = true;
+    if (card && target.tagName !== 'SUMMARY' && !card.open) card.open = true;
     if (target.matches(':disabled')) return;
     target.focus();
     if (document.activeElement === target) {

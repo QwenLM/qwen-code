@@ -1,4 +1,3 @@
-import type { Locator } from '@playwright/test';
 import { expect, test } from './utils/test';
 import {
   assistantTextEvent,
@@ -511,110 +510,6 @@ for (const width of [390, 1360]) {
     await page.goto('/event-inbox');
     const button = (name: string) =>
       page.getByRole('button', { name, exact: true });
-    const expectFocused = async (target: Locator) => {
-      try {
-        await expect
-          .poll(() =>
-            target.evaluate((element) => ({
-              active: document.activeElement === element,
-              hasFocus: document.hasFocus(),
-            })),
-          )
-          .toEqual({ active: true, hasFocus: true });
-      } catch (error) {
-        const state = await target.evaluate((element) => {
-          const chain: Record<string, unknown>[] = [];
-          for (
-            let node: Element | null = element;
-            node && chain.length < 18;
-            node = node.parentElement
-          ) {
-            const style = getComputedStyle(node);
-            const rect = node.getBoundingClientRect();
-            chain.push({
-              tag: node.tagName,
-              slot: node.getAttribute('data-slot'),
-              role: node.getAttribute('role'),
-              label:
-                node.getAttribute('aria-label') ||
-                node.getAttribute('data-focus'),
-              hidden: node.getAttribute('hidden'),
-              style: node.getAttribute('style'),
-              display: style.display,
-              visibility: style.visibility,
-              contentVisibility: style.contentVisibility,
-              flexDirection: style.flexDirection,
-              height: style.height,
-              overflow: style.overflow,
-              contain: style.contain,
-              containerType: style.containerType,
-              clientRects: node.getClientRects().length,
-              animations: node.getAnimations?.().length ?? 0,
-              check: node.checkVisibility?.(),
-              rect: [Math.round(rect.width), Math.round(rect.height)],
-            });
-          }
-          const active = document.activeElement;
-          const tabs = document.querySelector('[data-slot="tabs"]');
-          const tabsStyle = tabs ? getComputedStyle(tabs) : null;
-          const firstChild = tabs?.firstElementChild;
-          const firstRect = firstChild?.getBoundingClientRect();
-          return {
-            activeTag: active?.tagName,
-            activeSlot: active?.getAttribute?.('data-slot'),
-            activeLabel:
-              active?.getAttribute?.('aria-label') ||
-              active?.getAttribute?.('data-focus'),
-            tabsShadow: tabs?.shadowRoot
-              ? {
-                  childCount: tabs.shadowRoot.childNodes.length,
-                  html: tabs.shadowRoot.innerHTML.slice(0, 200),
-                }
-              : null,
-            panelSlot: (() => {
-              const panel = tabs?.querySelector('[data-slot="tabs-content"]');
-              return panel
-                ? {
-                    assignedSlot: panel.assignedSlot?.tagName ?? null,
-                    parentIsTabs: panel.parentElement === tabs,
-                  }
-                : null;
-            })(),
-            tabsAttrs: tabs
-              ? Array.from(tabs.attributes).map((attr) => attr.name)
-              : [],
-            inputAssignedSlot: element.assignedSlot?.tagName ?? null,
-            inputRoot:
-              element.getRootNode() === document ? 'document' : 'other',
-            tabs: tabs
-              ? {
-                  flexDirection: tabsStyle?.flexDirection,
-                  height: tabsStyle?.height,
-                  contain: tabsStyle?.contain,
-                  containerType: tabsStyle?.containerType,
-                  children: tabs.children.length,
-                  firstChild: firstChild
-                    ? {
-                        tag: firstChild.tagName,
-                        slot: firstChild.getAttribute('data-slot'),
-                        display: getComputedStyle(firstChild).display,
-                        check: firstChild.checkVisibility?.(),
-                        rect: [
-                          Math.round(firstRect?.width ?? 0),
-                          Math.round(firstRect?.height ?? 0),
-                        ],
-                      }
-                    : null,
-                }
-              : null,
-            chain,
-          };
-        });
-        throw new Error(
-          `${(error as Error).message}\nFOCUS_STATE ${JSON.stringify(state)}`,
-        );
-      }
-    };
     const agent = page.getByRole('region', { name: 'Inbox Agent' });
     await agent.getByRole('button', { name: /PR maintenance/ }).click();
     await expect(agent).toContainText('Second case');
@@ -818,7 +713,7 @@ for (const width of [390, 1360]) {
     await button('Add pool').click();
     await expect(button('Save settings')).toBeDisabled();
     const poolId = agent.getByLabel('Pool ID');
-    await expectFocused(poolId);
+    await expect(poolId).toBeFocused();
     await expect(poolId).toHaveValue('pool-1');
     await poolId.fill('tools');
     await agent.locator('summary').filter({ hasText: 'tools' }).press('Enter');
@@ -853,11 +748,11 @@ for (const width of [390, 1360]) {
       .getByRole('button', { name: 'Move down' });
     await moved.focus();
     await page.keyboard.press('Enter');
-    await expectFocused(
+    await expect(
       agent
         .getByRole('group', { name: 'Member 2' })
         .getByRole('button', { name: 'Move down' }),
-    );
+    ).toBeFocused();
     expect(
       await agent.evaluate((el) => el.scrollWidth - el.clientWidth),
     ).toBeLessThanOrEqual(1);
