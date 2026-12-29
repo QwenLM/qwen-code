@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { expect, it } from 'vitest';
 import { inboxTarget } from './managed-inbox-target';
 import type {

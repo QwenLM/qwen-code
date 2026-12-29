@@ -1,4 +1,10 @@
 // @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
@@ -545,15 +551,16 @@ it('ignores Escape during IME composition in the detail', async () => {
     (event: KeyboardEvent) =>
       Object.defineProperty(event, 'keyCode', { value: 229 }),
   ]) {
+    const event = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    configure(event);
     await act(async () => {
-      const event = new KeyboardEvent('keydown', {
-        key: 'Escape',
-        bubbles: true,
-        cancelable: true,
-      });
-      configure(event);
       document.activeElement!.dispatchEvent(event);
     });
+    expect(event.defaultPrevented).toBe(false);
     expect(document.querySelector('[role="dialog"]')).toBeTruthy();
     expect(button('Yes, allow once')).toBeTruthy();
   }

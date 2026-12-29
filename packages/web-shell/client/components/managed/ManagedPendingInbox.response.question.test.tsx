@@ -1,4 +1,10 @@
 // @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
@@ -59,14 +65,18 @@ it.each(['forbidden', 'unknown', 'accepted', 'remount'])(
       options.onSettlement?.(decided),
     );
     await open();
-    await press('Red');
+    await press('Blue');
     expect(respond).not.toHaveBeenCalled();
     await press('Submit');
     expect(document.body.textContent).toContain('Which color?');
+    expect(
+      document.querySelector('[data-web-shell-ask-option][aria-checked="true"]')
+        ?.textContent,
+    ).toContain('Blue');
     expect(listSessions).toHaveBeenCalledTimes(1);
     expect(respond.mock.calls[0]?.[1]).toEqual({
       kind: 'question',
-      answers: [{ questionId: 'q1', optionIds: ['q1o1'] }],
+      answers: [{ questionId: 'q1', optionIds: ['q1o2'] }],
     });
     if (failure === 'forbidden') {
       expect(document.body.textContent).toContain('Workspace operator');
@@ -191,21 +201,23 @@ it('stops the open detail draft timer after a question expires', async () => {
   ]);
   vi.useFakeTimers({ now: Date.now() });
   await open();
-  await press('Other answer');
-  const input = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(
-    'textarea, input[aria-label="Other answer"]',
-  )!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(
-      input instanceof HTMLTextAreaElement
-        ? HTMLTextAreaElement.prototype
-        : HTMLInputElement.prototype,
-      'value',
-    )?.set?.call(input, 'draft text');
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
   const set = vi.spyOn(globalThis, 'setTimeout');
   try {
+    const beforeDraft = set.mock.calls.length;
+    await press('Other answer');
+    const input = document.querySelector<
+      HTMLInputElement | HTMLTextAreaElement
+    >('textarea, input[aria-label="Other answer"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        input instanceof HTMLTextAreaElement
+          ? HTMLTextAreaElement.prototype
+          : HTMLInputElement.prototype,
+        'value',
+      )?.set?.call(input, 'draft text');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(set.mock.calls.length).toBeGreaterThan(beforeDraft);
     await act(async () => {
       vi.advanceTimersByTime(action.expiresAt - Date.now() + 10);
     });
@@ -252,22 +264,27 @@ it('stops the parent draft expiry timer after the detail closes', async () => {
   ]);
   vi.useFakeTimers({ now: Date.now() });
   await open();
-  await press('Other answer');
-  const input = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(
-    'textarea, input[aria-label="Other answer"]',
-  )!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(
-      input instanceof HTMLTextAreaElement
-        ? HTMLTextAreaElement.prototype
-        : HTMLInputElement.prototype,
-      'value',
-    )?.set?.call(input, 'draft text');
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  await press('back');
   const set = vi.spyOn(globalThis, 'setTimeout');
   try {
+    const beforeDraft = set.mock.calls.length;
+    await press('Other answer');
+    const input = document.querySelector<
+      HTMLInputElement | HTMLTextAreaElement
+    >('textarea, input[aria-label="Other answer"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        input instanceof HTMLTextAreaElement
+          ? HTMLTextAreaElement.prototype
+          : HTMLInputElement.prototype,
+        'value',
+      )?.set?.call(input, 'draft text');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(set.mock.calls.length).toBeGreaterThan(beforeDraft);
+    await press('back');
+    await click('[data-web-shell-managed-pending-open]');
+    expect(document.body.textContent).toContain('draft text');
+    await press('back');
     await act(async () => {
       vi.advanceTimersByTime(action.expiresAt - Date.now() + 10);
     });

@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ListChecksIcon, RefreshCwIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { usePreserveImeEscape } from '../../hooks/usePreserveImeEscape';
 import { Button } from '../ui/button';
 import {
   Dialog,
@@ -47,6 +48,7 @@ export function ManagedPendingInbox({
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  usePreserveImeEscape(open);
   const [query, setQuery] = useState('');
   const [result, setResult] = useState<{
     provider: ManagedAgentProvider;
@@ -303,10 +305,6 @@ export function ManagedPendingInbox({
       <DialogContent
         className="grid-cols-1 sm:max-w-[min(42rem,calc(100%-2rem))]"
         onEscapeKeyDown={(event) => {
-          if (event.isComposing || event.keyCode === 229) {
-            event.preventDefault();
-            return;
-          }
           if (detail) {
             event.preventDefault();
             setSelected(undefined);
