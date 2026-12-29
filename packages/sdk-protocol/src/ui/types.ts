@@ -410,6 +410,9 @@ export interface DaemonUiPermissionResolvedEvent extends DaemonUiEventBase {
 export interface DaemonUiModelChangedEvent extends DaemonUiEventBase {
   type: 'model.changed';
   modelId: string;
+  previousModelId?: string;
+  modelLabel?: string;
+  previousModelLabel?: string;
 }
 
 /**

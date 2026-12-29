@@ -283,6 +283,10 @@ export interface DaemonPermissionForbiddenData {
 export interface DaemonModelSwitchedData {
   sessionId: string;
   modelId: string;
+  previousModelId?: string;
+  modelLabel?: string;
+  previousModelLabel?: string;
+  reconciled?: boolean;
   subscriptionSignedOut?: boolean;
   [key: string]: unknown;
 }
