@@ -2,7 +2,9 @@
 
 [中文](managed-s55.zh-CN.md)
 
-This small sample measures the whole Node process, not the complete Hosted Harness server or production costs. The real Hosted Harness session routes ran on a minimal Express app; the synthetic Store adapter, simulated model and HTTP driver shared one PID. The probe set `maxSessions`, `coldOpenLimit` and `maxTurns` to 4. Each tenant configuration ran once, with five turns across four sessions.
+This small sample measures the whole Node process, not the complete Hosted Harness server or production costs. The real Hosted Harness session routes ran on a minimal Express app; the synthetic Store adapter, simulated model and HTTP driver shared one PID. The probe set `maxSessions`, `coldOpenLimit` and `maxTurns` to 4.
+
+Each tenant configuration ran once, with five turns across four sessions. The HTTP driver sent one prompt to session 0, then sent four prompts in parallel, one per session. The probe did not test whether the routes would reject a fifth concurrent prompt.
 
 On 2026-12-29 four synthetic text calls overlapped in each run. All four sessions were closed and released, but 30 s later PSS was still 11.85 / 11.00 MiB above idle (one / two tenants). This short observation establishes neither a leak nor the cost of adding a tenant.
 

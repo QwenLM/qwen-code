@@ -2,7 +2,9 @@
 
 [English](managed-s55.md)
 
-本次小样本测量的是整个 Node 进程，不是完整的 Hosted Harness 服务本身或生产成本。真实 Hosted Harness 会话路由运行在最小 Express 应用上；合成 Store 适配器、模拟模型和 HTTP 驱动共用同一 PID。探针将 `maxSessions`、`coldOpenLimit` 和 `maxTurns` 设为 4。每种租户配置只跑一次，四个会话共五轮。
+本次小样本测量的是整个 Node 进程，不是完整的 Hosted Harness 服务本身或生产成本。真实 Hosted Harness 会话路由运行在最小 Express 应用上；合成 Store 适配器、模拟模型和 HTTP 驱动共用同一 PID。探针将 `maxSessions`、`coldOpenLimit` 和 `maxTurns` 设为 4。
+
+每种租户配置只跑一次，四个会话共五轮。HTTP 驱动先向会话 0 提交一条 prompt，随后并发提交四条 prompt，每个会话一条。探针未测试会话路由是否会拒绝第五个并发请求。
 
 2026-12-29，两组均确认四个合成文本请求在各自进程内重叠。四个会话全部关闭并释放后 30 秒，单租户、双租户的 PSS 仍分别比空载高 11.85、11.00 MiB。这个短窗口不能证明内存泄漏，也不能据此估计新增租户的成本。
 
