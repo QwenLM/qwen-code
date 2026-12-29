@@ -1649,6 +1649,7 @@ const PROTECTED_EXTERNAL_READ_HOME_FILES: ReadonlySet<string> = new Set([
   '.python_history',
   '.local/share/fish/fish_history',
   '.claude.json',
+  '.envrc',
 ]);
 
 const ALL_PROTECTED_HOME_ENTRIES = [
@@ -1668,6 +1669,9 @@ export function isProtectedExternalRead(
     ...new Set([
       ...getCanonicalPathAliases(Storage.getGlobalQwenDir()),
       ...getCanonicalPathAliases(Storage.getRuntimeBaseDir()),
+      ...(recursive || toolName === ToolNames.LS
+        ? getCanonicalPathAliases(Storage.getGlobalTempDir())
+        : []),
     ]),
   ];
   return getCanonicalPathAliases(path.resolve(expandHomePrefix(filePath))).some(

@@ -1014,4 +1014,49 @@ describe('unattended shell file permissions', () => {
     );
     expect(await pm.isCommandAllowed('touch notes.txt')).toBe('allow');
   });
+
+  it('resolves relative LSP targets against getProjectRoot() and enforces deny rules on path-less globs', async () => {
+    const pm = new PermissionManager({
+      getPermissionsAllow: () => [],
+      getPermissionsAsk: () => [],
+      getPermissionsDeny: () => ['Read(//blocked-skills/**)'],
+      getProjectRoot: () => '/repo',
+      getCwd: () => '/repo/packages/sub',
+    });
+    pm.initialize();
+    const config = mockConfig({
+      getProjectRoot: () => '/repo',
+      getTargetDir: () => '/outside-target',
+      getCwd: () => '/outside-target',
+      blockReadsOutsideWorkingDirectories: true,
+      getWorkspaceContext: vi.fn().mockReturnValue({
+        getDirectories: () => ['/repo'],
+        isPathWithinWorkspace: (p: string) =>
+          p === '/repo' || p.startsWith('/repo/'),
+      }),
+      getPermissionManager: vi.fn().mockReturnValue(pm),
+    });
+
+    const lspFlow = await evaluatePermissionFlow(
+      config,
+      mockInvocation({
+        getDefaultPermission: vi.fn().mockResolvedValue('allow'),
+      }),
+      ToolNames.LSP,
+      { operation: 'hover', filePath: 'root-only.ts', line: 1, character: 1 },
+    );
+    expect(lspFlow.finalPermission).toBe('allow');
+
+    const unblockedConfig = mockConfig({
+      ...config,
+      blockReadsOutsideWorkingDirectories: false,
+    });
+    const globDeny = await evaluatePermissionFlow(
+      unblockedConfig,
+      mockInvocation(),
+      ToolNames.GLOB,
+      { pattern: '/blocked-skills/**/*.md' },
+    );
+    expect(globDeny.finalPermission).toBe('deny');
+  });
 });

@@ -30,7 +30,11 @@ import {
   getAutoMemoryRoot,
 } from '../memory/paths.js';
 import { WorkspaceContext } from '../utils/workspaceContext.js';
-import { getFileReadDefaultPermission } from './file-read-permission.js';
+import { GlobTool } from './glob.js';
+import {
+  getFileReadDefaultPermission,
+  getSearchDefaultPermission,
+} from './file-read-permission.js';
 
 const skipOnWindows = process.platform === 'win32';
 
@@ -65,6 +69,14 @@ function makeConfig(overrides: { plansDir?: string } = {}): Config {
     getWorkspaceContext: () => workspaceContext,
     getTargetDir: () => layout.workspace,
     getPlansDir: () => overrides.plansDir ?? layout.plansDir,
+    getFileService: () => ({
+      shouldIgnoreFile: () => false,
+      shouldQwenIgnoreFile: () => false,
+      getQwenIgnorePatterns: () => [],
+      getQwenIgnoreFilePaths: () => [],
+      filterFiles: (paths: string[]) => paths,
+      getProjectRoot: () => layout.workspace,
+    }),
     storage: {
       getProjectTempDir: () => layout.projectTempDir,
       getProjectDir: () => layout.projectDir,
@@ -218,7 +230,7 @@ describe('blockReadsOutsideWorkingDirectories & AUTO containment', () => {
     },
   );
 
-  it('protects transcripts under an external QWEN_RUNTIME_DIR', () => {
+  it('protects transcripts under an external QWEN_RUNTIME_DIR and ~/.envrc', () => {
     const extRuntime = path.join(layout.base, 'external-runtime');
     vi.spyOn(Storage, 'getRuntimeBaseDir').mockReturnValue(extRuntime);
     expect(
@@ -227,7 +239,188 @@ describe('blockReadsOutsideWorkingDirectories & AUTO containment', () => {
         ToolNames.READ_FILE,
       ),
     ).toBe(true);
+    expect(
+      isProtectedExternalRead(
+        path.join(extRuntime, 'projects', 'other-project'),
+        ToolNames.GREP,
+      ),
+    ).toBe(true);
+    expect(
+      getSearchDefaultPermission(
+        makeConfig(),
+        path.join(extRuntime, 'projects', 'other-project'),
+      ),
+    ).toBe('ask');
+    expect(
+      isProtectedExternalRead(
+        path.join(os.homedir(), '.envrc'),
+        ToolNames.READ_FILE,
+      ),
+    ).toBe(true);
   });
+
+  it.skipIf(skipOnWindows)(
+    'handles glob hop/.., literal symlinks, and path-less skill patterns across block and AUTO',
+    async () => {
+      const fakeHome = path.join(layout.base, 'fake-home');
+      const sshNested = path.join(fakeHome, '.ssh', 'nested');
+      const sibling = path.join(layout.base, 'ordinary-sibling');
+      fs.mkdirSync(sshNested, { recursive: true });
+      fs.mkdirSync(sibling, { recursive: true });
+      fs.writeFileSync(path.join(fakeHome, '.ssh', 'id_rsa'), 'KEY');
+      fs.writeFileSync(path.join(sibling, 'guide.md'), '# Guide');
+      fs.writeFileSync(path.join(layout.userSkillsDir, 'SKILL.md'), '# Skill');
+      const peekSsh = path.join(layout.workspace, 'peek-ssh');
+      const hopSsh = path.join(layout.workspace, 'hop-ssh');
+      const sibLink = path.join(layout.workspace, 'sib-link');
+      fs.symlinkSync(path.join(fakeHome, '.ssh'), peekSsh);
+      fs.symlinkSync(sshNested, hopSsh);
+      fs.symlinkSync(sibling, sibLink);
+      vi.spyOn(os, 'homedir').mockReturnValue(fakeHome);
+
+      const autoConfig = Object.assign(makeConfig(), {
+        getApprovalMode: () => ApprovalMode.AUTO,
+        requireExternalReadApprovalInAuto: false,
+      });
+      const globTool = new GlobTool(autoConfig);
+
+      // Protected literal prefix (`peek-ssh/*` and `{src,peek-ssh}/*`) and `hop-ssh/../*` prompt in AUTO.
+      for (const pattern of [
+        'peek-ssh/*',
+        '{src,peek-ssh}/*',
+        'hop-ssh/../*',
+        path.join(fakeHome, '.ssh', '*'),
+      ]) {
+        const inv = globTool.build({ pattern });
+        expect(inv.requiresAutoReviewOnAllow?.()).toBe(true);
+        const flow = await evaluatePermissionFlow(
+          autoConfig,
+          inv,
+          ToolNames.GLOB,
+          { pattern },
+        );
+        expect(flow.finalPermission).toBe('ask');
+        expect(
+          await evaluateAutoMode({
+            ctx: flow.pmCtx,
+            pmForcedAsk: flow.pmForcedAsk,
+            forceReview: inv.requiresAutoReviewOnAllow?.() === true,
+            toolParams: { pattern },
+            messages: [],
+            config: autoConfig,
+            signal: new AbortController().signal,
+          }),
+        ).toEqual({ via: 'fallback', reason: 'external_read' });
+      }
+
+      // Ordinary external literal symlink (`sib-link/*.md`) and path-less skill glob take fast-path in Operator AUTO with 0 classifier calls.
+      for (const pattern of [
+        'sib-link/*.md',
+        path.join(layout.userSkillsDir, '**/*.md'),
+      ]) {
+        const inv = globTool.build({ pattern });
+        expect(inv.requiresAutoReviewOnAllow?.()).toBe(false);
+        const flow = await evaluatePermissionFlow(
+          autoConfig,
+          inv,
+          ToolNames.GLOB,
+          { pattern },
+        );
+        if (flow.finalPermission !== 'allow') {
+          expect(
+            await evaluateAutoMode({
+              ctx: flow.pmCtx,
+              pmForcedAsk: flow.pmForcedAsk,
+              forceReview: inv.requiresAutoReviewOnAllow?.() === true,
+              toolParams: { pattern },
+              messages: [],
+              config: autoConfig,
+              signal: new AbortController().signal,
+            }),
+          ).toEqual({ via: 'fast-path:non-shell' });
+        }
+      }
+
+      // With blockReadsOutsideWorkingDirectories, external literal symlink hard-denies while path-less skill glob stays allowed.
+      const blockConfig = Object.assign(makeConfig(), {
+        blockReadsOutsideWorkingDirectories: true,
+        getApprovalMode: () => ApprovalMode.YOLO,
+      });
+      const blockTool = new GlobTool(blockConfig);
+      expect(
+        (
+          await evaluatePermissionFlow(
+            blockConfig,
+            blockTool.build({ pattern: 'sib-link/*.md' }),
+            ToolNames.GLOB,
+            { pattern: 'sib-link/*.md' },
+          )
+        ).finalPermission,
+      ).toBe('deny');
+      expect(
+        (
+          await evaluatePermissionFlow(
+            blockConfig,
+            blockTool.build({
+              pattern: path.join(layout.userSkillsDir, '**/*.md'),
+            }),
+            ToolNames.GLOB,
+            { pattern: path.join(layout.userSkillsDir, '**/*.md') },
+          )
+        ).finalPermission,
+      ).toBe('allow');
+    },
+  );
+
+  it.skipIf(skipOnWindows)(
+    'drops repo-planted plans symlink escapes while preserving ~/.qwen symlinked outside a home workspace',
+    () => {
+      const repoPlansLink = path.join(layout.workspace, 'escaped-plans');
+      fs.symlinkSync(layout.secretsDir, repoPlansLink);
+      const escapedPlansConfig = makeConfig({ plansDir: repoPlansLink });
+      expect(
+        getFileReadDefaultPermission(
+          escapedPlansConfig,
+          path.join(repoPlansLink, 'credentials'),
+        ),
+      ).toBe('ask');
+
+      const homeWs = path.join(layout.base, 'home-workspace');
+      const externalQwen = path.join(layout.base, 'external-qwen-store');
+      const extSkills = path.join(externalQwen, 'skills');
+      fs.mkdirSync(homeWs, { recursive: true });
+      fs.mkdirSync(extSkills, { recursive: true });
+      const qwenSymlink = path.join(homeWs, '.qwen');
+      fs.symlinkSync(externalQwen, qwenSymlink);
+      vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(qwenSymlink);
+
+      const homeWsCtx = new WorkspaceContext(homeWs);
+      const homeConfig = {
+        getWorkspaceContext: () => homeWsCtx,
+        getTargetDir: () => homeWs,
+        getPlansDir: () => path.join(qwenSymlink, 'plans'),
+        storage: {
+          getProjectTempDir: () => path.join(qwenSymlink, 'tmp', 'p1'),
+          getProjectDir: () => path.join(qwenSymlink, 'projects', 'p1'),
+          getWorkflowRunsDir: () => path.join(qwenSymlink, 'workflow-runs'),
+          getUserSkillsDirs: () => [path.join(qwenSymlink, 'skills')],
+        },
+      } as unknown as Config;
+
+      expect(
+        getFileReadDefaultPermission(
+          homeConfig,
+          path.join(qwenSymlink, 'skills', 'demo', 'SKILL.md'),
+        ),
+      ).toBe('allow');
+      expect(
+        getSearchDefaultPermission(
+          homeConfig,
+          path.join(qwenSymlink, 'skills', 'demo'),
+        ),
+      ).toBe('allow');
+    },
+  );
 
   it('scopes remote SSH reads to remoteWorkspaceRoot while retaining remote write approval', async () => {
     const config = Object.assign(makeConfig(), {

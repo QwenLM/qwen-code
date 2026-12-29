@@ -13,6 +13,7 @@ import {
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { MCPOAuthProvider } from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
 import { recordMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/attendance.js';
+import { filterSafeLocalReadRoots } from '@qwen-code/qwen-code-core/tools/file-read-permission.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
 import * as baseUrlLayers from './base-url-layers.js';
 import { handleChapterTitle } from './chapter-title.js';
@@ -1162,25 +1163,36 @@ function defaultAcpOnlyLocalReadRoots(): string[] {
 }
 
 function buildAcpLocalReadRoots(config: Config): string[] {
-  return [
-    // SYNC: The first group mirrors ReadFileTool's default allowed local roots,
-    // including auto-memory roots. The ACP-only additions below expand only
-    // local read fallback, not read_file's default permission.
+  const outputDirectory = config.getExecutionEnvironment?.()?.outputDirectory;
+  const userOwned = filterSafeLocalReadRoots(
+    config,
+    [
+      outputDirectory,
+      path.join(config.getSessionRuntimeBaseDir(), 'tmp'),
+      getUserAutoMemoryRoot(),
+      ...config.storage.getUserSkillsDirs(),
+      Storage.getUserExtensionsDir(),
+      Storage.getUserWorkflowsDir(),
+    ],
+    { userOwned: true },
+  );
+  const projectScoped = filterSafeLocalReadRoots(config, [
     config.storage.getProjectTempDir(),
     path.join(config.storage.getProjectDir(), 'subagents'),
-    path.join(config.getSessionRuntimeBaseDir(), 'tmp'),
     config.getProjectAutoMemoryRoot?.() ??
       getAutoMemoryRoot(config.getTargetDir()),
-    getUserAutoMemoryRoot(),
-    ...config.storage.getUserSkillsDirs(),
-    Storage.getUserExtensionsDir(),
     // Saved plan files (see ReadFileTool.getDefaultPermission for why the
     // plans dir must be readable without a confirmation prompt).
     config.getPlansDir(),
-    Storage.getUserWorkflowsDir(),
     // Workflow run artifacts: resume journals, run snapshots, and persisted
     // inline scripts named by workflow results and notifications.
     config.storage.getWorkflowRunsDir(),
+  ]);
+  return [
+    // SYNC: The first two groups mirror ReadFileTool's default allowed local
+    // roots, filtered through the same workspace-symlink and network guard.
+    ...userOwned,
+    ...projectScoped,
     ...defaultAcpOnlyLocalReadRoots(),
     ...parseAcpLocalReadRootsEnv(),
   ];

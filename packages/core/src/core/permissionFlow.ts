@@ -27,6 +27,7 @@ import { ApprovalMode } from '../config/approval-mode.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {
   getFileReadDefaultPermission,
+  getSearchDefaultPermission,
   globPatternLeavesSearchRoots,
   isNetworkReadOutsideWorkspace,
   isPathWithinPosixWorkspace,
@@ -254,6 +255,16 @@ export async function evaluatePermissionFlow(
     typeof matchParams['path'] === 'string' && matchParams['path'].trim() !== ''
       ? (readPaths[0] ?? matchParams['path'])
       : undefined;
+  const globTargets =
+    globPattern !== undefined
+      ? getGlobPatternConcreteTargets(
+          globPattern,
+          readPaths[0] ?? targetDir,
+          remoteWorkspaceRoot !== undefined,
+        )
+      : [];
+  const blockCandidates =
+    globPattern !== undefined ? [...readPaths, ...globTargets] : readPaths;
   // Check the canonical target even when the host supplies file IO or a tool
   // would allow the lexical path. No rule or approval mode can lift this block.
   if (
@@ -265,10 +276,12 @@ export async function evaluatePermissionFlow(
         explicitGlobPath,
         remoteWorkspaceRoot,
       )) ||
-      readPaths.some((readPath) =>
+      blockCandidates.some((readPath) =>
         remoteWorkspaceRoot !== undefined
           ? !isPathWithinPosixWorkspace(readPath, remoteWorkspaceRoot)
-          : getFileReadDefaultPermission(config, readPath) !== 'allow',
+          : (searchTool
+              ? getSearchDefaultPermission(config, readPath)
+              : getFileReadDefaultPermission(config, readPath)) !== 'allow',
       ))
   ) {
     return {
@@ -287,14 +300,6 @@ export async function evaluatePermissionFlow(
     pmForcedAsk,
     pmExplicitAllow,
   } = await evaluatePermissionRules(pm, baseDefault, pmCtx);
-  const globTargets =
-    globPattern !== undefined
-      ? getGlobPatternConcreteTargets(
-          globPattern,
-          readPaths[0] ?? targetDir,
-          remoteWorkspaceRoot !== undefined,
-        )
-      : [];
   if (pm && !explicitGlobPath && ruled !== 'deny') {
     for (const target of globTargets) {
       if (target === pmCtx.filePath) continue;

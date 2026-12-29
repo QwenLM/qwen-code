@@ -468,7 +468,7 @@ describe('GrepTool', () => {
             () => run({ pattern: 'needle', glob: '*.js' }),
           );
           expect(unreadable).toHaveBeenCalledWith(
-            path.join(tempRootDir, 'fileB.js'),
+            await fs.realpath(path.join(tempRootDir, 'fileB.js')),
             'utf8',
           );
           expect(result.codeModeData).toEqual({ matches: [], truncated });
@@ -497,6 +497,14 @@ describe('GrepTool', () => {
       });
       expect(result.error).toBeUndefined();
       expect(result.llmContent).not.toContain('hello world');
+
+      const inRootAbs = await run({
+        path: 'sub',
+        pattern: 'world',
+        glob: path.join(tempRootDir, 'sub', '*.txt'),
+      });
+      expect(inRootAbs.error).toBeUndefined();
+      expect(inRootAbs.llmContent).toContain('another world in sub dir');
     });
 
     it('should be case-insensitive by default (JS fallback)', async () => {

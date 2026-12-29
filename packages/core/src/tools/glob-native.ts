@@ -179,9 +179,33 @@ function extractConcreteGlobPrefix(branch: string): string {
   return branch.slice(0, slash);
 }
 
+const UNOPTIMIZED_MINIMATCH_OPTIONS: MinimatchOptions = {
+  ...NATIVE_MINIMATCH_OPTIONS,
+  optimizationLevel: 0,
+};
+
+function stepPathInKernelOrder(baseDir: string, rawPath: string): string {
+  const realpath = fs.realpathSync.native ?? fs.realpathSync;
+  let step = path.isAbsolute(rawPath) ? path.parse(rawPath).root : baseDir;
+  const body = path.isAbsolute(rawPath)
+    ? rawPath.slice(path.parse(rawPath).root.length)
+    : rawPath;
+  for (const seg of body.split(/[\\/]+/)) {
+    if (!seg || seg === '.') continue;
+    try {
+      step = realpath(step);
+    } catch {
+      // Keep lexical prefix once traversal enters missing segments.
+    }
+    step = seg === '..' ? path.dirname(step) : path.join(step, seg);
+  }
+  return step;
+}
+
 export function globPatternLeavesRoots(
   pattern: string,
   roots: readonly string[],
+  allowExternalPrefix?: (prefix: string) => boolean,
 ): boolean {
   if (roots.length === 0) return true;
   let matcher: Minimatch;
@@ -196,7 +220,10 @@ export function globPatternLeavesRoots(
   return matcher.globSet.some((expanded) =>
     path.isAbsolute(expanded)
       ? LITERAL_DOT_SEGMENT_RE.test(expanded) ||
-        !roots.some((root) => isPathWithinRoot(expanded, root))
+        (!roots.some((root) => isPathWithinRoot(expanded, root)) &&
+          !(
+            allowExternalPrefix?.(extractConcreteGlobPrefix(expanded)) ?? false
+          ))
       : process.platform === 'win32' && WINDOWS_DRIVE_PREFIX_RE.test(expanded),
   );
 }
@@ -213,7 +240,7 @@ export function getGlobPatternConcreteTargets(
   const pathMod = posixPaths ? path.posix : path;
   let branches: readonly string[];
   try {
-    branches = new Minimatch(pattern, NATIVE_MINIMATCH_OPTIONS).globSet;
+    branches = new Minimatch(pattern, UNOPTIMIZED_MINIMATCH_OPTIONS).globSet;
   } catch {
     return [pattern];
   }
@@ -224,9 +251,13 @@ export function getGlobPatternConcreteTargets(
       continue;
     }
     const prefix = extractConcreteGlobPrefix(branch);
-    targets.add(
-      pathMod.isAbsolute(prefix) ? prefix : pathMod.resolve(baseDir, prefix),
-    );
+    if (!posixPaths && LITERAL_DOT_SEGMENT_RE.test(prefix)) {
+      targets.add(stepPathInKernelOrder(baseDir, prefix));
+    } else {
+      targets.add(
+        pathMod.isAbsolute(prefix) ? prefix : pathMod.resolve(baseDir, prefix),
+      );
+    }
   }
   return [...targets];
 }

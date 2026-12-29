@@ -32,9 +32,12 @@ import { resolveLspReadPaths } from '../tools/lsp-path.js';
 import {
   checkWorkspaceContainment,
   getFileReadDefaultPermission,
+  getGlobExternalTargets,
+  getSearchDefaultPermission,
   globPatternLeavesSearchRoots,
   isPathWithinPosixWorkspace,
 } from '../tools/file-read-permission.js';
+import { globPatternLeavesRoots } from '../tools/glob-native.js';
 import type {
   AnyToolInvocation,
   AutoModeFallbackConfirmation,
@@ -787,6 +790,28 @@ function isWithinInvocationWorkspace(
     : checkWorkspaceContainment(config, targetPath).allowed;
 }
 
+function resolveExplicitGlobPath(
+  ctx: PermissionCheckContext,
+  config: Config,
+  toolParams: Record<string, unknown>,
+): string | undefined {
+  const remoteRoot = ctx.remoteWorkspaceRoot;
+  const pathMod = remoteRoot !== undefined ? path.posix : path;
+  const effectiveTargetDir =
+    remoteRoot ?? config.getTargetDir?.() ?? config.getCwd?.();
+  const rawPath =
+    typeof toolParams['path'] === 'string' ? toolParams['path'].trim() : '';
+  if (rawPath) return ctx.filePath ?? rawPath;
+  if (
+    ctx.filePath &&
+    (!effectiveTargetDir ||
+      pathMod.resolve(ctx.filePath) !== pathMod.resolve(effectiveTargetDir))
+  ) {
+    return ctx.filePath;
+  }
+  return undefined;
+}
+
 function externalReadPaths({
   ctx,
   config,
@@ -796,14 +821,40 @@ function externalReadPaths({
   if (ctx.toolName === ToolNames.LSP) {
     return externalLspPaths(config, toolParams, ctx.remoteWorkspaceRoot);
   }
+  const paths: string[] = [];
   if (
     ctx.filePath &&
     toolMatchesRuleToolName(ToolNames.READ_FILE, ctx.toolName) &&
     !isWithinInvocationWorkspace(ctx, config, ctx.filePath)
   ) {
-    return [ctx.filePath];
+    const allowedManaged =
+      ctx.remoteWorkspaceRoot === undefined &&
+      (ctx.toolName === ToolNames.GREP ||
+      ctx.toolName === ToolNames.GLOB ||
+      ctx.toolName === ToolNames.LS
+        ? getSearchDefaultPermission(config, ctx.filePath) === 'allow'
+        : getFileReadDefaultPermission(config, ctx.filePath) === 'allow');
+    if (!allowedManaged) {
+      paths.push(ctx.filePath);
+    }
   }
-  return [];
+  if (
+    ctx.remoteWorkspaceRoot === undefined &&
+    ctx.toolName === ToolNames.GLOB &&
+    typeof toolParams['pattern'] === 'string'
+  ) {
+    const explicitGlobPath = resolveExplicitGlobPath(ctx, config, toolParams);
+    for (const target of getGlobExternalTargets(
+      config,
+      toolParams['pattern'],
+      explicitGlobPath,
+    )) {
+      if (!paths.includes(target)) {
+        paths.push(target);
+      }
+    }
+  }
+  return paths;
 }
 
 export function recordAutoModeAllow(
@@ -899,29 +950,21 @@ export async function evaluateAutoMode(
       typeof globPattern === 'string'
     ) {
       const remoteRoot = input.ctx.remoteWorkspaceRoot;
-      const pathMod = remoteRoot !== undefined ? path.posix : path;
-      const effectiveTargetDir =
-        remoteRoot ?? input.config.getTargetDir?.() ?? input.config.getCwd();
-      const rawPath =
-        typeof input.toolParams['path'] === 'string'
-          ? input.toolParams['path'].trim()
-          : '';
-      const explicitGlobPath = rawPath
-        ? (input.ctx.filePath ?? rawPath)
-        : input.ctx.filePath &&
-            (!effectiveTargetDir ||
-              pathMod.resolve(input.ctx.filePath) !==
-                pathMod.resolve(effectiveTargetDir))
-          ? input.ctx.filePath
-          : undefined;
-      if (
-        globPatternLeavesSearchRoots(
-          input.config,
-          globPattern,
-          explicitGlobPath,
-          remoteRoot,
-        )
-      ) {
+      const explicitGlobPath = resolveExplicitGlobPath(
+        input.ctx,
+        input.config,
+        input.toolParams,
+      );
+      const escapes =
+        remoteRoot !== undefined || explicitGlobPath !== undefined
+          ? globPatternLeavesSearchRoots(
+              input.config,
+              globPattern,
+              explicitGlobPath,
+              remoteRoot,
+            )
+          : globPatternLeavesRoots(globPattern, ['/'], () => true);
+      if (escapes) {
         return { via: 'fallback', reason: 'external_read' };
       }
     }

@@ -4,15 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Config } from '../config/config.js';
+import { evaluatePermissionFlow } from '../core/permissionFlow.js';
+import { shouldRequireAutoModeReviewForAllow } from '../permissions/autoMode.js';
+import { PermissionManager } from '../permissions/permission-manager.js';
 import { LocalExecutionEnvironment } from '../services/local-execution-environment.js';
 import { createExecutionWorkerEnvironment } from '../services/execution-worker.js';
 import { EditTool } from './edit.js';
 import { wrapExecutionTool } from './execution-tool.js';
+import { GlobTool } from './glob.js';
 import { isModifiableDeclarativeTool } from './modifiable-tool.js';
 import { NotebookEditTool } from './notebook-edit.js';
 import { ReadFileTool } from './read-file.js';
@@ -531,4 +535,54 @@ describe('execution tool facade', () => {
       await environment.release('later', signal);
     },
   );
+
+  it('reviews an escaping worker glob even when its directory is allowed', async () => {
+    await mkdir(path.join(workspace, 'allowed'));
+    vi.spyOn(config, 'getPermissionsAllow').mockReturnValue(['Read(/allowed)']);
+    const pm = new PermissionManager(config);
+    pm.initialize();
+    vi.spyOn(config, 'getPermissionManager').mockReturnValue(pm);
+    const tool = wrapExecutionTool(new GlobTool(config), environment, config);
+    const params = { path: 'allowed', pattern: '../*.txt' };
+    const invocation = tool.build(params);
+    const flow = await evaluatePermissionFlow(
+      config,
+      invocation,
+      tool.name,
+      params,
+    );
+    expect(flow.pmExplicitAllow).toBe(true);
+    expect(
+      await shouldRequireAutoModeReviewForAllow(
+        invocation,
+        flow.pmCtx,
+        tool.name,
+        config,
+        flow.pmExplicitAllow,
+      ),
+    ).toBe(true);
+  });
+
+  it('contains glob searches inside execution workers when external reads are blocked', async () => {
+    const subDir = path.join(workspace, 'sub');
+    await mkdir(subDir, { recursive: true });
+    await writeFile(path.join(workspace, 'outside.txt'), 'secret');
+    const worker = createExecutionWorkerEnvironment({
+      workspace: subDir,
+      sessionId: 'worker-block-reads',
+      truncateToolOutputLines: 100,
+      fileReadCacheDisabled: false,
+      blockReadsOutsideWorkingDirectories: true,
+    });
+    try {
+      await worker.prepare(
+        { id: 'g1', toolName: ToolNames.GLOB, params: { pattern: '../*' } },
+        signal,
+      );
+      const result = await worker.execute('g1', signal);
+      expect(String(result.llmContent)).not.toContain('outside.txt');
+    } finally {
+      await worker.dispose();
+    }
+  });
 });
