@@ -6685,6 +6685,7 @@ describe('ShellTool', () => {
       expect(pm.isCommandAllowed).toHaveBeenCalledWith(
         'git commit -m "msg"',
         '/test/dir/subdir',
+        expect.objectContaining({ canRead: expect.any(Function) }),
       );
     });
 

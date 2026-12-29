@@ -291,6 +291,7 @@ describe('plan-mode shell policy', () => {
         cwd: '/workspace',
         toolParams: args.invocationParams,
       }),
+      expect.any(Function),
     );
   });
 

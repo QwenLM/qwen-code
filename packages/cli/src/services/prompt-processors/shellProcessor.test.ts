@@ -10,6 +10,7 @@ import { createMockCommandContext } from '../../test-utils/mockCommandContext.js
 import type { CommandContext } from '../../ui/commands/types.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { PermissionManager } from '@qwen-code/qwen-code-core/permissions/permission-manager.js';
 import os from 'node:os';
 import { quote } from 'shell-quote';
 import { createPartFromText } from '@google/genai';
@@ -199,6 +200,7 @@ describe('ShellProcessor', () => {
       'git status',
       expect.any(Object),
       context.session.sessionShellAllowlist,
+      expect.objectContaining({ canRead: expect.any(Function) }),
     );
     expect(mockShellExecute).toHaveBeenCalledWith(
       'git status',
@@ -223,7 +225,11 @@ describe('ShellProcessor', () => {
     await expect(processor.process(prompt, context)).rejects.toMatchObject({
       commandsToConfirm: [command],
     });
-    expect(isCommandAllowed).toHaveBeenCalledWith(command, '/test/dir');
+    expect(isCommandAllowed).toHaveBeenCalledWith(
+      command,
+      '/test/dir',
+      expect.objectContaining({ canRead: expect.any(Function) }),
+    );
     expect(mockShellExecute).not.toHaveBeenCalled();
 
     context.session.sessionShellAllowlist.add(command);
@@ -251,6 +257,32 @@ describe('ShellProcessor', () => {
     ).rejects.toThrow('Blocked command');
     expect(mockShellExecute).not.toHaveBeenCalled();
   });
+
+  it.skipIf(os.platform() === 'win32')(
+    'runs a Bash continuation covered by an explicit rule',
+    async () => {
+      const manager = new PermissionManager({
+        getPermissionsAllow: () => ['Shell(node -v)'],
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => [],
+      });
+      manager.initialize();
+      (mockConfig.getPermissionManager as Mock).mockReturnValue(manager);
+      const command = 'node \\\n  -v';
+      await new ShellProcessor('test-command').process(
+        createPromptPipelineContent('!{' + command + '}'),
+        context,
+      );
+      expect(mockShellExecute).toHaveBeenCalledWith(
+        command,
+        '/test/dir',
+        expect.any(Function),
+        expect.any(AbortSignal),
+        false,
+        expect.any(Object),
+      );
+    },
+  );
 
   it('should process multiple valid shell injections if all are allowed', async () => {
     const processor = new ShellProcessor('test-command');
@@ -500,11 +532,13 @@ describe('ShellProcessor', () => {
       'cmd1',
       expect.any(Object),
       context.session.sessionShellAllowlist,
+      expect.any(Object),
     );
     expect(mockCheckCommandPermissions).toHaveBeenCalledWith(
       'cmd2',
       expect.any(Object),
       context.session.sessionShellAllowlist,
+      expect.any(Object),
     );
     expect(mockShellExecute).toHaveBeenCalledTimes(2);
     expect(result).toEqual([{ text: 'Run output1 and output2' }]);
@@ -536,6 +570,7 @@ describe('ShellProcessor', () => {
       expectedCommand,
       expect.any(Object),
       context.session.sessionShellAllowlist,
+      expect.any(Object),
     );
     expect(mockShellExecute).toHaveBeenCalledWith(
       expectedCommand,
@@ -849,6 +884,7 @@ describe('ShellProcessor', () => {
         expectedResolvedCommand,
         expect.any(Object),
         context.session.sessionShellAllowlist,
+        expect.any(Object),
       );
     });
 

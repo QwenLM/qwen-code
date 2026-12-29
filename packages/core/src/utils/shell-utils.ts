@@ -18,6 +18,7 @@ import {
 } from 'node:child_process';
 import { accessSync, constants as fsConstants } from 'node:fs';
 import { resolveWorkspacePath } from './workspaceContext.js';
+import type { ShellPermissionScope } from '../permissions/types.js';
 
 const SHELL_TOOL_NAMES = ['run_shell_command', 'ShellTool'];
 
@@ -2841,6 +2842,7 @@ export async function checkCommandPermissions(
   command: string,
   config: Config,
   sessionAllowlist?: Set<string>,
+  scope?: ShellPermissionScope,
 ): Promise<{
   allAllowed: boolean;
   disallowedCommands: string[];
@@ -2868,6 +2870,7 @@ export async function checkCommandPermissions(
 
   // When PermissionManager is available, use PM-based evaluation.
   if (pm) {
+    const cwd = config.getTargetDir?.();
     // When `command` is a partitioned data-sink heredoc, `splitCommands()`
     // strips newlines before per-segment checks, bypassing `PermissionManager`'s
     // heredoc prefix-allow floor and cross-line outer deny/ask checks (R3-4).
@@ -2878,8 +2881,8 @@ export async function checkCommandPermissions(
       | 'deny'
       | 'default'
       | undefined;
-    if (pm.isPartitionedDataSinkHeredoc?.(command)) {
-      fullPartitionedDecision = await pm.isCommandAllowed(command);
+    if (pm.isPartitionedDataSinkHeredoc?.(command, cwd)) {
+      fullPartitionedDecision = await pm.isCommandAllowed(command, cwd, scope);
       if (fullPartitionedDecision === 'deny') {
         return {
           allAllowed: false,
@@ -2906,7 +2909,7 @@ export async function checkCommandPermissions(
         if (isSessionAllowed) continue;
       }
 
-      const decision = await pm.isCommandAllowed(cmd);
+      const decision = await pm.isCommandAllowed(cmd, cwd, scope);
 
       if (decision === 'deny') {
         return {

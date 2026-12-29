@@ -3960,7 +3960,7 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
 
     expect(decision).toBe('ask');
     expect(resolveSpy).toHaveBeenCalledTimes(1);
-    expect(resolveSpy).toHaveBeenCalledWith(fallbackCmd, '/repo');
+    expect(resolveSpy).toHaveBeenCalledWith(fallbackCmd, '/repo', undefined);
 
     // Also verify `fullCommandDefaultDecision ??=` memoization directly when
     // `resolveDefaultPermission` returns `'allow'` (so `mostRestrictive === 'ask'`
@@ -3977,7 +3977,11 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
           cwd: '/repo',
         }),
       ).toBe('allow');
-      expect(resolveSpy).toHaveBeenCalledExactlyOnceWith(command, '/repo');
+      expect(resolveSpy).toHaveBeenCalledExactlyOnceWith(
+        command,
+        '/repo',
+        undefined,
+      );
     }
   });
 
@@ -4006,7 +4010,7 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
     // Only the first default segment (`node a.js`) invokes AST resolution;
     // `node b.js` and `node c.js` skip it once `ask`, and `rm -rf` still denies.
     expect(resolveSpy).toHaveBeenCalledTimes(1);
-    expect(resolveSpy).toHaveBeenCalledWith('node a.js', '/repo');
+    expect(resolveSpy).toHaveBeenCalledWith('node a.js', '/repo', undefined);
   });
 
   it('skips irrelevant allow-rule matches and full-body WASM parses on large data-sink heredocs while keeping L4 authoritative over L3 (R5-2)', async () => {

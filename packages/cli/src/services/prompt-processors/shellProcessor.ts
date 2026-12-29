@@ -15,6 +15,7 @@ import {
 } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 
 import { executeRuntimeShell } from '@qwen-code/qwen-code-core/sandbox/runtime-shell.js';
+import { getShellPermissionScope } from '@qwen-code/qwen-code-core/tools/file-read-permission.js';
 
 import type { CommandContext } from '../../ui/commands/types.js';
 import type { IPromptProcessor, PromptPipelineContent } from './types.js';
@@ -154,6 +155,7 @@ export class ShellProcessor implements IPromptProcessor {
     );
 
     const cwd = config.getTargetDir();
+    const scope = getShellPermissionScope(config);
     const commandsToConfirm = new Set<string>();
     for (const injection of resolvedInjections) {
       const command = injection.resolvedCommand;
@@ -162,11 +164,18 @@ export class ShellProcessor implements IPromptProcessor {
 
       // Security check on the final, escaped command string.
       const { allAllowed, disallowedCommands, blockReason, isHardDenial } =
-        await checkCommandPermissions(command, config, sessionShellAllowlist);
+        await checkCommandPermissions(
+          command,
+          config,
+          sessionShellAllowlist,
+          scope,
+        );
 
       const decision = isHardDenial
         ? 'deny'
-        : await config.getPermissionManager?.()?.isCommandAllowed(command, cwd);
+        : await config
+            .getPermissionManager?.()
+            ?.isCommandAllowed(command, cwd, scope);
       if (decision === 'deny') {
         throw new Error(
           `${this.commandName} cannot be run. Blocked command: "${command}". Reason: ${blockReason || 'Blocked by configuration.'}`,

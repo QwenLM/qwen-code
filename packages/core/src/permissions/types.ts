@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ShellType } from '../utils/shell-utils.js';
+
 /**
  * The result of a permission evaluation for a tool or command.
  * - 'allow': Auto-approved, no confirmation needed.
@@ -119,6 +121,8 @@ export interface PermissionCheckContext {
    * relative virtual file operations extracted from the command.
    */
   cwd?: string;
+  /** Shell syntax for rule matching, or null if the execution shell is unknown. */
+  shellType?: ShellType | null;
   /**
    * The file path being accessed (only for Read / Edit / Write tools).
    * Should be an absolute path for matching against path patterns.
@@ -139,6 +143,13 @@ export interface PermissionCheckContext {
    * Populated by `buildPermissionCheckContext` from the tool invocation args.
    */
   toolParams?: Record<string, unknown>;
+}
+
+export type ShellReadCheck = (filePath: string) => boolean;
+
+export interface ShellPermissionScope {
+  shellType: ShellType | null;
+  canRead: ShellReadCheck | null;
 }
 
 /** A rule with its type and source scope, used for listing rules. */

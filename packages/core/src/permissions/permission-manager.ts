@@ -17,6 +17,7 @@ import {
   hasAmbiguousMcpGrant,
   resolveToolName,
   splitCompoundCommand,
+  normalizeBashRuleContinuedCommand,
   SHELL_TOOL_NAMES,
   toolMatchesRuleToolName,
   warnDroppedPermissionRule,
@@ -46,6 +47,8 @@ import { ToolNames } from '../tools/tool-names.js';
 import { ToolMode } from '../tools/code-mode.js';
 import type {
   PermissionCheckContext,
+  ShellPermissionScope,
+  ShellReadCheck,
   PermissionDecision,
   PermissionRule,
   PermissionRuleSet,
@@ -369,7 +372,7 @@ export class PermissionManager {
    */
   constructor(
     private readonly config: PermissionManagerConfig,
-    private readonly canRead: (filePath: string) => boolean = () => false,
+    private readonly canRead: ShellReadCheck = () => false,
   ) {}
 
   /**
@@ -465,7 +468,10 @@ export class PermissionManager {
    * @param ctx - The context containing the tool name and optional command.
    * @returns A PermissionDecision indicating how to handle this tool call.
    */
-  async evaluate(ctx: PermissionCheckContext): Promise<PermissionDecision> {
+  async evaluate(
+    ctx: PermissionCheckContext,
+    shellReadCheck?: ShellReadCheck | null,
+  ): Promise<PermissionDecision> {
     // Rules see the script inside any monitor wrapper. Without a rule, only the
     // script of a plain wrapper can be judged on its own.
     const spawned =
@@ -484,6 +490,7 @@ export class PermissionManager {
         : this.resolveDefaultPermission(
             part,
             ctx.cwd ?? this.config.getCwd?.(),
+            shellReadCheck,
           );
 
     const isShellTool = command !== undefined && SHELL_TOOL_NAMES.has(toolName);
@@ -738,20 +745,32 @@ export class PermissionManager {
       toolAliases,
       mcpIdentity,
     } = ctx;
+    const continued =
+      command?.includes('\\\n') &&
+      SHELL_TOOL_NAMES.has(toolName) &&
+      (ctx.shellType === 'bash' ||
+        (ctx.shellType === undefined &&
+          !this.config.getShellExecutionSandbox?.() &&
+          getShellConfiguration().shell === 'bash'))
+        ? normalizeBashRuleContinuedCommand(command)
+        : command;
+    const spellings = continued === command ? [command] : [command, continued];
     return (rule, restrictive = false) =>
-      matchesRule(
-        rule,
-        toolName,
-        command,
-        filePath,
-        domain,
-        pathCtx,
-        specifier,
-        toolParams,
-        toolAliases,
-        restrictive ? 'canonical' : 'lexical',
-        mcpIdentity,
-        restrictive,
+      spellings.some((spelling) =>
+        matchesRule(
+          rule,
+          toolName,
+          spelling,
+          filePath,
+          domain,
+          pathCtx,
+          specifier,
+          toolParams,
+          toolAliases,
+          restrictive ? 'canonical' : 'lexical',
+          mcpIdentity,
+          restrictive,
+        ),
       );
   }
 
@@ -1237,12 +1256,11 @@ export class PermissionManager {
   private async resolveDefaultPermission(
     command: string,
     cwd?: string,
+    canRead: ShellReadCheck | null = this.canRead,
   ): Promise<'allow' | 'ask'> {
-    if (this.config.getShellExecutionSandbox?.()) return 'ask';
+    if (!canRead || this.config.getShellExecutionSandbox?.()) return 'ask';
     try {
-      if (
-        await isUnpromptedShellRead(command, cwd ?? process.cwd(), this.canRead)
-      ) {
+      if (await isUnpromptedShellRead(command, cwd ?? process.cwd(), canRead)) {
         return 'allow';
       }
     } catch (e) {
@@ -1556,17 +1574,7 @@ export class PermissionManager {
    */
   findMatchingDenyRule(ctx: PermissionCheckContext): string | undefined {
     ctx = this.normalizePermissionContext(ctx);
-    const {
-      toolName,
-      toolAliases,
-      mcpIdentity,
-      command,
-      cwd,
-      filePath,
-      domain,
-      specifier,
-      toolParams,
-    } = ctx;
+    const { toolName, command, cwd } = ctx;
 
     const pathCtx: PathMatchContext | undefined =
       this.config.getProjectRoot && this.config.getCwd
@@ -1670,19 +1678,9 @@ export class PermissionManager {
     }
 
     // ── Single-context match ─────────────────────────────────────────────
-    const matchArgs = [
-      toolName,
-      command,
-      filePath,
-      domain,
-      pathCtx,
-      specifier,
-      toolParams,
-      toolAliases,
-    ] as const;
-
+    const matches = this.createRuleMatcher(ctx, pathCtx);
     for (const rule of denyRules) {
-      if (matchesRule(rule, ...matchArgs, 'canonical', mcpIdentity, true)) {
+      if (matches(rule, true)) {
         return rule.raw;
       }
     }
@@ -1726,12 +1724,17 @@ export class PermissionManager {
   async isCommandAllowed(
     command: string,
     cwd?: string,
+    scope?: ShellPermissionScope,
   ): Promise<PermissionDecision> {
-    return this.evaluate({
-      toolName: 'run_shell_command',
-      command,
-      cwd,
-    });
+    return this.evaluate(
+      {
+        toolName: 'run_shell_command',
+        command,
+        cwd,
+        shellType: scope?.shellType,
+      },
+      scope?.canRead,
+    );
   }
 
   /**

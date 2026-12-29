@@ -8,15 +8,31 @@ import path from 'node:path';
 import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
 import { isAnyAutoMemPath } from '../memory/paths.js';
-import type { PermissionDecision } from '../permissions/types.js';
+import type {
+  PermissionDecision,
+  ShellPermissionScope,
+  ShellReadCheck,
+} from '../permissions/types.js';
 import { isSubpaths, realpathNearestExisting } from '../utils/paths.js';
+import { getShellConfiguration } from '../utils/shell-utils.js';
 
 /** Whether `read_file` may read a path without approval. */
-export function canReadWithoutApproval(
-  config: Config,
-): (filePath: string) => boolean {
+export function canReadWithoutApproval(config: Config): ShellReadCheck {
   return (filePath) =>
     getFileReadDefaultPermission(config, filePath) === 'allow';
+}
+
+export function getShellPermissionScope(config: Config): ShellPermissionScope {
+  if (config.getExecutionEnvironment?.()) {
+    return { shellType: null, canRead: null };
+  }
+  if (config.getShellExecutionSandbox?.()) {
+    return { shellType: 'bash', canRead: null };
+  }
+  return {
+    shellType: getShellConfiguration().shell,
+    canRead: canReadWithoutApproval(config),
+  };
 }
 
 export function getFileReadDefaultPermission(

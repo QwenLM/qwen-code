@@ -14,7 +14,10 @@
 
 import * as path from 'node:path';
 import type { Config } from '../config/config.js';
-import type { PermissionCheckContext } from '../permissions/types.js';
+import type {
+  PermissionCheckContext,
+  ShellReadCheck,
+} from '../permissions/types.js';
 import type { PermissionManager } from '../permissions/permission-manager.js';
 import type {
   ToolCallConfirmationDetails,
@@ -144,6 +147,7 @@ export async function evaluatePermissionRules(
   pm: PermissionManager | null | undefined,
   defaultPermission: string,
   pmCtx: PermissionCheckContext,
+  shellReadCheck?: ShellReadCheck | null,
 ): Promise<PermissionEvalResult> {
   let finalPermission = defaultPermission;
   let pmForcedAsk = false;
@@ -151,7 +155,10 @@ export async function evaluatePermissionRules(
 
   if (pm && defaultPermission !== 'deny') {
     if (pm.hasRelevantRules(pmCtx)) {
-      const pmDecision = await pm.evaluate(pmCtx);
+      const pmDecision =
+        shellReadCheck === undefined
+          ? await pm.evaluate(pmCtx)
+          : await pm.evaluate(pmCtx, shellReadCheck);
       if (pmDecision !== 'default') {
         finalPermission = pmDecision;
         // If PM explicitly forces 'ask', adding allow rules won't help

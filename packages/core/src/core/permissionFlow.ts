@@ -33,7 +33,7 @@ import {
   evaluatePermissionRules,
 } from './permission-helpers.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
-import { canReadWithoutApproval } from '../tools/file-read-permission.js';
+import { getShellPermissionScope } from '../tools/file-read-permission.js';
 import {
   parseRule,
   SHELL_TOOL_NAMES,
@@ -42,6 +42,7 @@ import {
 import type {
   PermissionCheckContext,
   PermissionDecision,
+  ShellReadCheck,
 } from '../permissions/types.js';
 import type { ToolCallConfirmationDetails } from '../tools/tools.js';
 
@@ -49,15 +50,17 @@ export type PermissionFlowPermission = PermissionDecision;
 
 interface UnattendedWriteRules {
   /** Whether nothing but the unattended write limit refuses this command. */
-  refusesOnlyForWrite(ctx: PermissionCheckContext): Promise<boolean>;
+  refusesOnlyForWrite(
+    ctx: PermissionCheckContext,
+    shellReadCheck?: ShellReadCheck | null,
+  ): Promise<boolean>;
 }
 
 export function createSessionPermissionManager(
   config: Config,
 ): PermissionManager {
-  const canRead = canReadWithoutApproval(config);
   if (!config.permissionsAllowOnly.length) {
-    return new PermissionManager(config, canRead);
+    return new PermissionManager(config);
   }
 
   // File operations inside a command never reach evaluatePermissionFlow as
@@ -80,8 +83,14 @@ export function createSessionPermissionManager(
     extends PermissionManager
     implements UnattendedWriteRules
   {
-    async refusesOnlyForWrite(ctx: PermissionCheckContext): Promise<boolean> {
-      return !!deniedWrite(ctx) && (await super.evaluate(ctx)) !== 'deny';
+    async refusesOnlyForWrite(
+      ctx: PermissionCheckContext,
+      shellReadCheck?: ShellReadCheck | null,
+    ): Promise<boolean> {
+      return (
+        !!deniedWrite(ctx) &&
+        (await super.evaluate(ctx, shellReadCheck)) !== 'deny'
+      );
     }
 
     override hasRelevantRules(ctx: PermissionCheckContext): boolean {
@@ -90,8 +99,9 @@ export function createSessionPermissionManager(
 
     override async evaluate(
       ctx: PermissionCheckContext,
+      shellReadCheck?: ShellReadCheck | null,
     ): Promise<PermissionDecision> {
-      return deniedWrite(ctx) ? 'deny' : super.evaluate(ctx);
+      return deniedWrite(ctx) ? 'deny' : super.evaluate(ctx, shellReadCheck);
     }
 
     override findMatchingDenyRule(
@@ -101,7 +111,7 @@ export function createSessionPermissionManager(
     }
   }
 
-  return new UnattendedPermissionManager(config, canRead);
+  return new UnattendedPermissionManager(config);
 }
 
 export function canUsePortableApproval(
@@ -203,14 +213,22 @@ export async function evaluatePermissionFlow(
 
   // ── L4: PermissionManager override ──────────────────────────────────
   const pm = config.getPermissionManager?.();
+  const targetDir = config.getTargetDir?.();
   const pmCtx = buildPermissionCheckContext(
     toolName,
     // Some tools scope their rules by values derived during the L3 check.
     invocation.getPermissionMatchParams?.() ?? toolParams,
-    config.getTargetDir?.() ?? '',
+    targetDir ?? '',
     invocation.permissionAliases,
     invocation.mcpIdentity,
   );
+  let shellReadCheck: ShellReadCheck | null | undefined;
+  if (pmCtx.command !== undefined && SHELL_TOOL_NAMES.has(toolName)) {
+    pmCtx.cwd ??= targetDir;
+    const scope = getShellPermissionScope(config);
+    shellReadCheck = scope.canRead;
+    pmCtx.shellType = scope.shellType;
+  }
   const {
     finalPermission: ruled,
     pmForcedAsk,
@@ -219,6 +237,7 @@ export async function evaluatePermissionFlow(
     pm,
     allowPlanRead ? 'allow' : defaultPermission,
     pmCtx,
+    shellReadCheck,
   );
   // The manager answers `deny` for a write inside a command, for callers that
   // cannot ask a hook. Here a hook still can approve it.
@@ -227,7 +246,7 @@ export async function evaluatePermissionFlow(
     defaultPermission !== 'deny' &&
     (await (
       pm as Partial<UnattendedWriteRules> | undefined
-    )?.refusesOnlyForWrite?.(pmCtx)) === true &&
+    )?.refusesOnlyForWrite?.(pmCtx, shellReadCheck)) === true &&
     hookMayApproveWrite(config);
   const finalPermission = isUnattendedCommandWrite ? 'ask' : ruled;
   const requiresUserInteraction =

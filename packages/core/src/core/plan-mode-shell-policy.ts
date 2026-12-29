@@ -21,6 +21,7 @@ import {
   type ShellCommandSafety,
 } from '../utils/shellAstParser.js';
 import { normalizeMonitorCommand } from '../utils/shell-utils.js';
+import { getShellPermissionScope } from '../tools/file-read-permission.js';
 import { getToolApprovalMode } from './permissionFlow.js';
 
 const UNKNOWN_WARNING =
@@ -247,6 +248,7 @@ export async function validatePlanModeShellContext(input: {
         () =>
           permissionManager.evaluate(
             clone(decision.snapshot.permissionContext),
+            getShellPermissionScope(input.config).canRead,
           ),
         input.signal,
       );

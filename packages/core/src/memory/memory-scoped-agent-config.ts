@@ -536,7 +536,8 @@ export function createMemoryScopedAgentConfig(
       }
       return basePm?.findMatchingDenyRule(ctx);
     },
-    async evaluate(ctx: PermissionCheckContext): Promise<PermissionDecision> {
+    async evaluate(...args): Promise<PermissionDecision> {
+      const [ctx] = args;
       const scopedDecision = await evaluateScopedDecision(
         ctx,
         projectRoot,
@@ -549,7 +550,7 @@ export function createMemoryScopedAgentConfig(
         return scopedDecision;
       }
       const baseDecision = basePm.hasRelevantRules(ctx)
-        ? await basePm.evaluate(ctx)
+        ? await basePm.evaluate(...args)
         : 'default';
       return mergePermissionDecision(scopedDecision, baseDecision, opts);
     },

@@ -248,11 +248,12 @@ export function createSkillScopedAgentConfig(
       if (scoped) return scoped;
       return basePm?.findMatchingDenyRule(ctx);
     },
-    async evaluate(ctx: PermissionCheckContext): Promise<PermissionDecision> {
+    async evaluate(...args): Promise<PermissionDecision> {
+      const [ctx] = args;
       const scopedDecision = await evaluateScopedDecision(ctx, projectRoot);
       if (!basePm) return scopedDecision;
       const baseDecision = basePm.hasRelevantRules(ctx)
-        ? await basePm.evaluate(ctx)
+        ? await basePm.evaluate(...args)
         : 'default';
       return mergePermissionDecision(scopedDecision, baseDecision);
     },

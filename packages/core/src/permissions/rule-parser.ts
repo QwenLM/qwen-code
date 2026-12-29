@@ -1251,6 +1251,36 @@ export function splitCompoundCommand(command: string): string[] {
   return commands.length > 0 ? commands : [command];
 }
 
+// Match only simple Bash words. Comments, substitutions, and redirections
+// keep the original spelling for rule matching.
+const CONTINUED_BASH_RULE_PART =
+  /\\[^\r]|'[^'\r]*'|"(?:\\[^\r]|[^"\\$`\r])*"|[ \t]+|[^\s\\'"$`#<>&|;(){}]+/gy;
+
+export function normalizeBashRuleContinuedCommand(command: string): string {
+  let normalized = '';
+  let separator = '';
+  let length = 0;
+  let joined = false;
+  for (const [part] of command.matchAll(CONTINUED_BASH_RULE_PART)) {
+    length += part.length;
+    if (part === '\\\n') {
+      joined = true;
+      continue;
+    }
+    if (/^[ \t]/.test(part)) {
+      if (normalized) separator = ' ';
+      continue;
+    }
+    const word = part.startsWith('"')
+      ? part.replace(/\\[^\r]/g, (escape) => (escape === '\\\n' ? '' : escape))
+      : part;
+    joined ||= word !== part;
+    normalized += separator + word;
+    separator = '';
+  }
+  return joined && length === command.length ? normalized : command;
+}
+
 /**
  * Match a shell command against a glob pattern.
  *

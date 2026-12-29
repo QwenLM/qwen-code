@@ -5,9 +5,16 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import type { Config } from '../index.js';
 import type { AnyToolInvocation } from '../index.js';
 import { ApprovalMode, ToolNames } from '../index.js';
+import {
+  deriveAgentConfig,
+  deriveWorktreeConfig,
+} from '../config/config-derive.js';
 import type { ToolCallConfirmationDetails } from '../tools/tools.js';
 
 import {
@@ -863,6 +870,167 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
     };
     const rule = (specifier: string) =>
       `${toolName === ToolNames.SHELL ? 'Shell' : 'Monitor'}(${specifier})`;
+
+    it.for(['agent', 'worktree'] as const)(
+      'checks the %s workspace alongside an inherited allow rule',
+      async (kind, { onTestFinished }) => {
+        const root = realpathSync(
+          mkdtempSync(path.join(tmpdir(), 'qwen-reads-')),
+        );
+        onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+        const parentDir = path.join(root, 'primary');
+        const childDir = path.join(root, 'child');
+        mkdirSync(parentDir);
+        mkdirSync(childDir);
+        const parent = mockConfig({
+          ...readableIn(parentDir),
+          getCwd: () => parentDir,
+          getProjectRoot: () => parentDir,
+          getProjectMemoryOwner: () => ({
+            cwd: parentDir,
+            memoryBaseDir: path.join(parentDir, '.qwen'),
+          }),
+          getPermissionsAllow: () => [rule('node -v')],
+          getPermissionsAsk: () => [],
+          getPermissionsDeny: () => [],
+          permissionsAllowOnly: [],
+        });
+        const pm = createSessionPermissionManager(parent);
+        pm.initialize();
+        vi.mocked(parent.getPermissionManager).mockReturnValue(pm);
+        const child =
+          kind === 'agent'
+            ? deriveAgentConfig(parent, childDir).config
+            : deriveWorktreeConfig(parent, childDir);
+        const command = 'node -v && cat package.json';
+        for (const directory of [undefined, childDir]) {
+          const params = directory ? { command, directory } : { command };
+          const invocation =
+            toolName === ToolNames.SHELL
+              ? new ShellToolInvocation(child, {
+                  ...params,
+                  is_background: false,
+                })
+              : new MonitorTool(child).build(params);
+          const flow = await evaluatePermissionFlow(
+            child,
+            invocation,
+            toolName,
+            params,
+          );
+          expect(flow.finalPermission).toBe('allow');
+          expect(structuredClone(flow.pmCtx).cwd).toBe(childDir);
+        }
+      },
+    );
+
+    it('does not use a host workspace to approve an unmatched remote read', async () => {
+      const host = mockConfig({
+        ...readableIn('/test'),
+        getCwd: () => '/test',
+        getPermissionsAllow: () => [rule('node -v')],
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => [],
+        permissionsAllowOnly: [],
+      });
+      const pm = createSessionPermissionManager(host);
+      pm.initialize();
+      const getWorkspaceContext = vi.fn(() =>
+        createMockWorkspaceContext('/test'),
+      );
+      const remote = mockConfig({
+        ...readableIn('/test'),
+        getWorkspaceContext,
+        getPermissionManager: () => pm,
+        getExecutionEnvironment: vi.fn().mockReturnValue({}),
+      });
+      const params = { command: 'node -v && cat package.json' };
+      const flow = await evaluatePermissionFlow(
+        remote,
+        mockInvocation(),
+        toolName,
+        params,
+      );
+      expect(flow.finalPermission).toBe('ask');
+      expect(getWorkspaceContext).not.toHaveBeenCalled();
+    });
+
+    it('matches continued rules in a Bash sandbox without approving host reads', async () => {
+      const config = mockConfig({
+        ...readableIn('/test'),
+        getCwd: () => '/test',
+        getPermissionsAllow: () => [rule('npm test')],
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => [],
+        getShellExecutionSandbox: vi.fn().mockReturnValue({}),
+        permissionsAllowOnly: [],
+      });
+      const pm = createSessionPermissionManager(config);
+      pm.initialize();
+      vi.mocked(config.getPermissionManager).mockReturnValue(pm);
+      const command = 'npm \\\n  test';
+      const decide = async (command: string) =>
+        (
+          await evaluatePermissionFlow(config, mockInvocation(), toolName, {
+            command,
+          })
+        ).finalPermission;
+      expect(await decide(command)).toBe('allow');
+      expect(await decide(command + ' | tail -5')).toBe('ask');
+    });
+
+    it.each([
+      'npm \\\n  test',
+      'np\\\nm test',
+      'npm \\\n\ttest | tail -5',
+      'npm \\\n  test -- "local fixture"',
+    ])(
+      'matches an allow rule across a Bash continuation: %j',
+      async (command) => {
+        expect(await decide(command, [rule('npm test')])).toBe('allow');
+      },
+    );
+
+    it('keeps a continuation inside a literal argument', async () => {
+      const command = "npm test -- 'fixture\\\nname'";
+      expect(await decide(command, [rule("npm test -- 'fixturename'")])).toBe(
+        'ask',
+      );
+    });
+
+    it.each(['cmd', 'powershell'] as const)(
+      'does not apply Bash continuation matching to %s',
+      async (shellType) => {
+        const pm = new PermissionManager({
+          getPermissionsAllow: () => [rule('npm test')],
+          getPermissionsAsk: () => [],
+          getPermissionsDeny: () => [],
+        });
+        pm.initialize();
+        const command = 'npm \\\n  test';
+        expect(await pm.evaluate({ toolName, command, shellType })).toBe('ask');
+      },
+    );
+
+    it.each(['ask', 'deny'] as const)(
+      'honors a more restrictive %s rule across a Bash continuation',
+      async (decision) => {
+        const restricted = rule('npm test');
+        const pm = new PermissionManager({
+          getPermissionsAllow: () => [rule('npm *')],
+          getPermissionsAsk: () => (decision === 'ask' ? [restricted] : []),
+          getPermissionsDeny: () => (decision === 'deny' ? [restricted] : []),
+        });
+        pm.initialize();
+        const ctx = { toolName, command: 'npm \\\n  test' };
+        expect(await pm.evaluate(ctx)).toBe(decision);
+        if (decision === 'ask') {
+          expect(pm.hasMatchingAskRule(ctx)).toBe(true);
+        } else {
+          expect(pm.findMatchingDenyRule(ctx)).toBe(restricted);
+        }
+      },
+    );
 
     it('asks, and runs reads inside the workspace', async () => {
       expect(await decide('cat notes.txt')).toBe('allow');

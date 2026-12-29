@@ -123,7 +123,10 @@ import {
   canInspectShellDirectory,
   isUnpromptedShellRead,
 } from '../permissions/shell-read-scope.js';
-import { canReadWithoutApproval } from './file-read-permission.js';
+import {
+  canReadWithoutApproval,
+  getShellPermissionScope,
+} from './file-read-permission.js';
 import type Parser from 'web-tree-sitter';
 import {
   applySedSubstitution,
@@ -3420,6 +3423,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     // Split compound command and filter out already-allowed (read-only) sub-commands
     const subCommands = splitCommands(command);
+    const scope = getShellPermissionScope(this.config);
     const confirmableSubCommands: string[] = [];
     for (const sub of subCommands) {
       if (this.config.getShellExecutionSandbox?.()) {
@@ -3443,7 +3447,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
       if (pm) {
         try {
-          if ((await pm.isCommandAllowed(sub, cwd)) === 'allow') {
+          if ((await pm.isCommandAllowed(sub, cwd, scope)) === 'allow') {
             continue;
           }
         } catch (e) {
