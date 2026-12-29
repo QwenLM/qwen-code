@@ -155,8 +155,17 @@ class WorkspaceCreationStoreTest {
     }
 
     @Test
+    void createsWorkspaceWithCodePointBoundaryDisplayName() {
+        String emojiName = "a".repeat(127) + "😀";
+        assertThat(emojiName.length()).isEqualTo(129);
+        var created = store(guard).create("tenant", "actor", emojiName, "emoji-name");
+        assertThat(created.displayName()).isEqualTo(emojiName);
+        assertThat(store(guard).create("tenant", "actor", emojiName, "emoji-name")).isEqualTo(created);
+    }
+
+    @Test
     void validatesNamesAndDisabledConfiguration() {
-        for (String name : List.of(" ", "a\nb", "x".repeat(129))) {
+        for (String name : List.of(" ", "a\nb", "x".repeat(129), "a".repeat(128) + "😀")) {
             assertThatThrownBy(() -> store(guard).create("tenant", "actor", name, UUID.randomUUID().toString()))
                     .isInstanceOf(ManagedAgentException.class);
         }

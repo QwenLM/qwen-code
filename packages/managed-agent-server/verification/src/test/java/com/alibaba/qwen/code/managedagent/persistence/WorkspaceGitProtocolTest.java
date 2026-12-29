@@ -27,6 +27,12 @@ class WorkspaceGitProtocolTest {
         String longest = "d/".repeat(511) + "ok";
         assertThat(WorkspaceGitProtocol.request(Map.of("operation", "diffFile", "path", longest)))
                 .containsEntry("path", longest);
+        String s = "a".repeat(127);
+        String astralPath = (s + "/").repeat(7) + s + "😀";
+        assertThat(WorkspaceGitProtocol.request(Map.of("operation", "diffFile", "path", astralPath)))
+                .containsEntry("path", astralPath);
+        assertThatThrownBy(() -> WorkspaceGitProtocol.request(Map.of("operation", "diffFile", "path", astralPath + "x")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> assertThat(e.getCode()).isEqualTo("invalid_request"));
         for (String path : List.of("", "a/..", "C:a", "s:a", "/a", "a//b", "a\\b", "a\0b", ".git/index",
                 ".qwen-managed-worktrees/x", "\uD800.txt", "\uDC00.txt", "a\nb", "a\u0085b", longest + "x")) {
             assertThatThrownBy(() -> WorkspaceGitProtocol.request(Map.of("operation", "diffFile", "path", path)))
@@ -47,7 +53,9 @@ class WorkspaceGitProtocolTest {
         for (String key : List.of("path", "oldPath")) {
             file.put(key, longest);
             assertThat(WorkspaceGitProtocol.result(query, reply)).containsEntry("operation", "diff");
-            for (String invalid : List.of("a\nb", "a\u0085b", longest + "x")) {
+            file.put(key, longest + "x");
+            assertThat(WorkspaceGitProtocol.result(query, reply)).containsEntry("operation", "diff");
+            for (String invalid : List.of("a\nb", "a\u0085b", longest + "xx")) {
                 file.put(key, invalid);
                 assertThatThrownBy(() -> WorkspaceGitProtocol.result(query, reply))
                         .as(key).isInstanceOfSatisfying(ManagedAgentException.class, error -> {

@@ -48,7 +48,7 @@ final class WorkspaceGitProtocol {
     }
 
     static boolean path(Object value) {
-        if (!(value instanceof String file) || file.length() > 1024 || file.indexOf('\\') >= 0
+        if (!(value instanceof String file) || file.codePointCount(0, file.length()) > 1024 || file.indexOf('\\') >= 0
                 || DRIVE_PREFIX.matcher(file).matches()
                 || file.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.SURROGATE)) {
             return false;

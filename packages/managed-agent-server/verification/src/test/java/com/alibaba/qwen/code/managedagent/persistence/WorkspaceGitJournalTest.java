@@ -325,6 +325,21 @@ class WorkspaceGitJournalTest {
                 error -> assertThat(error.getStatus()).isEqualTo(status));
     }
 
+    @Test
+    void admitsHttpBoundaryFilePathAcrossLayers() {
+        String s = "a".repeat(127);
+        String path = (s + "/").repeat(7) + s + "😀";
+        assertThat(path.codePointCount(0, path.length())).isEqualTo(1024);
+        assertThat(path.length()).isEqualTo(1025);
+        for (String operation : List.of("stage", "unstage")) {
+            var intent = stageIntent(List.of(Map.of("path", path, "version", HASH)));
+            var admitted = journal.admit("tenant", "actor", "emoji-" + operation, operation, HASH, HASH, intent, NONE);
+            assertThat(admitted.state()).isEqualTo("pending");
+            var over = stageIntent(List.of(Map.of("path", path + "x", "version", HASH)));
+            reject(400, () -> journal.admit("tenant", "actor", "over-" + operation, operation, HASH, HASH, over, NONE));
+        }
+    }
+
     private static Map<String, Object> stageIntent(Object files) {
         var intent = new HashMap<String, Object>(INTENT);
         intent.remove("previewId");

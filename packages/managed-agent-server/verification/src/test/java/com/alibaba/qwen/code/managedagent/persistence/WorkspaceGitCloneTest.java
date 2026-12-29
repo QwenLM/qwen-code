@@ -349,6 +349,21 @@ class WorkspaceGitCloneTest {
         }
     }
 
+    @Test
+    void admitsHttpBoundaryCloneNameAcrossLayers() {
+        String name = "a".repeat(127) + "😀";
+        assertThat(name.codePointCount(0, name.length())).isEqualTo(128);
+        var request = new HashMap<String, Object>(START);
+        request.put("name", name);
+        request.put("requestId", "emoji-clone");
+        assertThat(service.handle("t", "a", request, ledger)).containsEntry("state", "queued");
+        var tooLong = new HashMap<String, Object>(request);
+        tooLong.put("name", "a".repeat(128) + "😀");
+        tooLong.put("requestId", "emoji-clone-over");
+        assertThatThrownBy(() -> service.handle("t", "a", tooLong, ledger))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> assertThat(e.getStatus()).isEqualTo(400));
+    }
+
     private String start() {
         return (String) service.handle("t", "a", START, ledger).get("jobId");
     }

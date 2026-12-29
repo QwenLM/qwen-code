@@ -415,6 +415,39 @@ class ManagedWorkspaceGitControllerTest {
         verifyNoInteractions(files, inspector);
     }
 
+    @Test
+    void acceptsReviewerBoundaryVectorsForDownstreamAlignment() throws Exception {
+        MockMvc noExecutor = http(files, inspector, mapper);
+        String s = "a".repeat(127);
+        String path = (s + "/").repeat(7) + s + "😀";
+        String name = s + "😀";
+        assertThat(name.codePointCount(0, name.length())).isEqualTo(128);
+        List<List<String>> cases = List.of(
+                List.of("clone",
+                        mapper.writeValueAsString(Map.of("operation", "cloneStart", "name", name,
+                                "requestId", "r", "url", "https://github.com/o/r")),
+                        mapper.writeValueAsString(Map.of("operation", "cloneStart", "name", name + "b",
+                                "requestId", "r", "url", "https://github.com/o/r"))),
+                List.of("mutate", stageJson("stage", path), stageJson("stage", path + "x")),
+                List.of("mutate", stageJson("unstage", path), stageJson("unstage", path + "x")));
+        for (List<String> row : cases) {
+            noExecutor.perform(post(BASE + row.get(0)).requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
+                            .contentType(MediaType.APPLICATION_JSON).content(row.get(1)))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.error.code").value("workspace_git_unsupported"));
+            noExecutor.perform(post(BASE + row.get(0)).requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("t", "a"))
+                            .contentType(MediaType.APPLICATION_JSON).content(row.get(2)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.code").value("invalid_request"));
+        }
+        verifyNoInteractions(files, inspector);
+    }
+
+    private String stageJson(String op, String path) throws Exception {
+        return mapper.writeValueAsString(Map.of("operation", op, "sessionId", "s", "requestId", "r",
+                "target", HASH, "expectedHead", HEAD, "previewId", HASH, "files", List.of(Map.of("path", path, "version", HASH))));
+    }
+
     private static byte[] concat(byte[]... arrays) {
         var out = new ByteArrayOutputStream();
         for (byte[] part : arrays) {

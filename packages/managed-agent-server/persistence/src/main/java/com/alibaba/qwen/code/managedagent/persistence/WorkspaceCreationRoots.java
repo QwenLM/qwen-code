@@ -251,7 +251,7 @@ final class WorkspaceCreationRoots {
             Details value = JSON.readValue(resultJson, Details.class);
             UUID.fromString(value.registrationId());
             if (StringUtils.isBlank(value.displayName())
-                    || value.displayName().length() > 128
+                    || value.displayName().codePointCount(0, value.displayName().length()) > 128
                     || value.displayName().codePoints().anyMatch(Character::isISOControl)
                     || !("workspace-" + receiptKey).equals(value.workspaceId())
                     || value.sourceWorkspaceId() == null && (!(("created-" + receiptKey).equals(value.storageId())
