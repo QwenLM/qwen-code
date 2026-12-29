@@ -22657,6 +22657,10 @@ describe('useLlmStream', () => {
     });
 
     it('does not run host review-worktree cleanup in the tool sandbox', async () => {
+      // A turn that an earlier case cancelled may clean up only ten seconds
+      // later, during this case. Its own session tells the two apart.
+      const sessionId = 'sandbox-session-id';
+      mockConfig.getSessionId = () => sessionId;
       mockConfig.getShellExecutionSandbox = vi
         .fn()
         .mockReturnValue({ network: 'closed' });
@@ -22683,7 +22687,9 @@ describe('useLlmStream', () => {
         ),
       );
       expect(mockConfig.getShellExecutionSandbox).toHaveBeenCalled();
-      expect(mockCleanupReviewWorktreeLeases).not.toHaveBeenCalled();
+      expect(mockCleanupReviewWorktreeLeases).not.toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId }),
+      );
     });
 
     it('should clean up review lease when the stream throws', async () => {
