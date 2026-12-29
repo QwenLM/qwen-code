@@ -53,6 +53,13 @@ describe('DaemonResourcePills stylesheet', () => {
     expect(declsOf('.groupSidebar .pill').get('height')).toBe('22px');
   });
 
+  it('stacks detail pills in a column with the popover height', () => {
+    expect(declsOf('.groupSidebar.railDetails').get('flex-direction')).toBe(
+      'column',
+    );
+    expect(declsOf('.railDetails .pill').get('height')).toBe('32px');
+  });
+
   it('mutes normal-state pills in the desktop dock and detail popover selectors', () => {
     const normal =
       ":is(:global([data-web-shell-unified-footer]) .groupSidebar, .railDetails) [data-daemon-resource-level='normal']";

@@ -620,6 +620,7 @@ export function SidebarRail({
         theme={theme}
         railFooterSlot={railFooterSlot}
         statusLevel={statusLevel}
+        showStatusRing={!(collapsedHeadroom && statusLevel !== 'normal')}
         moreVisible={finalMoreVisible}
         moreActive={hasActiveOverflowNav || moreActive}
         settings={settings}

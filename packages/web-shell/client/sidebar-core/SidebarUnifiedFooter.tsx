@@ -41,6 +41,7 @@ export interface SidebarUnifiedFooterProps {
   theme: WebShellTheme;
   railFooterSlot?: ReactNode;
   statusLevel?: 'normal' | 'elevated' | 'warning' | 'critical';
+  showStatusRing?: boolean;
   settings?: ReactNode;
   moreVisible: boolean;
   moreActive?: boolean;
@@ -56,6 +57,7 @@ export function SidebarUnifiedFooter({
   theme,
   railFooterSlot,
   statusLevel = 'normal',
+  showStatusRing = true,
   settings,
   moreVisible,
   moreActive,
@@ -97,11 +99,14 @@ export function SidebarUnifiedFooter({
       {railFooterSlot ?? (
         <SidebarBrandMark theme={theme} className={styles.railBrandMark} />
       )}
-      <span
-        className={styles.railStatusRing}
-        data-level={statusLevel}
-        aria-hidden="true"
-      />
+      {showStatusRing && (
+        <span
+          className={styles.railStatusRing}
+          data-web-shell-status-ring
+          data-level={statusLevel}
+          aria-hidden="true"
+        />
+      )}
     </>
   );
 

@@ -9075,6 +9075,14 @@ export function WebShellSidebar({
   const railHealthStripCount = railHealthStripContext
     ? sidebarResources.railStripCount
     : 0;
+  const railResourceStatusLevel = overloadPaused
+    ? 'critical'
+    : sidebarResources.headroom.highestLevel;
+  const showRailResourceTrigger =
+    homeHidden &&
+    !homePreviewOpen &&
+    showResourceStrip &&
+    sidebarResources.headroom.hasAny;
   const themeControl = footerItems.has('theme')
     ? {
         theme,
@@ -10073,11 +10081,7 @@ export function WebShellSidebar({
             entries={primaryNavEntries}
             mobileOpen={mobileOpen}
             theme={theme}
-            statusLevel={
-              overloadPaused
-                ? 'critical'
-                : sidebarResources.headroom.highestLevel
-            }
+            statusLevel={railResourceStatusLevel}
             aboveFooter={
               !phoneNav &&
               !homePreviewOpen &&
@@ -10101,14 +10105,15 @@ export function WebShellSidebar({
             }
             railFooterSlot={homeHidden && resolveSidebarSlot(slots?.railFooter)}
             collapsedHeadroom={
-              homeHidden &&
-              !homePreviewOpen &&
-              showResourceStrip &&
-              sidebarResources.headroom.hasAny && (
+              showRailResourceTrigger && (
                 <DaemonResourcePills
                   variant="rail"
                   headroom={sidebarResources.headroom}
                   language={language}
+                  statusLevel={railResourceStatusLevel}
+                  statusLabel={
+                    overloadPaused ? t('sidebar.overloadPaused') : undefined
+                  }
                   onInspect={(target) =>
                     openNavigation(
                       (target === 'metrics'

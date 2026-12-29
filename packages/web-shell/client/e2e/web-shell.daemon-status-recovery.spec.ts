@@ -137,7 +137,9 @@ test('collapsed resource warnings stay above the footer with the pinned strip of
   await page.locator('[data-web-shell-sidebar-collapse]').click();
   const rail = page.locator('[data-web-shell-navigation-rail]');
   const alert = rail.locator('[data-web-shell-resource-headroom-strip]');
-  await expect(rail.locator('[data-daemon-resource-pills]')).toHaveCount(0);
+  await expect(rail.locator('[data-web-shell-resource-trigger]')).toHaveCount(
+    0,
+  );
   for (const height of [900, 360]) {
     await page.setViewportSize({ width: 1440, height });
     await expect(alert).toBeInViewport({ ratio: 1 });
@@ -192,6 +194,7 @@ test('short collapsed rail keeps warnings visible before the pinned readings', a
   const alert = rail.locator('[data-web-shell-resource-headroom-strip]');
   const reading = rail.locator('[data-web-shell-resource-trigger]');
   await expect(reading.locator('[data-level="elevated"]')).toBeVisible();
+  await expect(page.locator('[data-web-shell-status-ring]')).toHaveCount(1);
   await expect(reading).toBeAttached();
   await expect(alert).toBeInViewport({ ratio: 1 });
   await expect(
@@ -251,6 +254,11 @@ test('pinned readings fit the collapsed rail at extra-large text sizes', async (
     dock.locator('[data-web-shell-settings-shortcut]'),
   ).toBeVisible();
   await page.locator('[data-web-shell-sidebar-collapse]').click();
+  await expect(page.locator('[data-web-shell-status-ring]')).toHaveCount(1);
+  await expect(page.locator('[data-web-shell-status-ring]')).toHaveAttribute(
+    'data-level',
+    'normal',
+  );
   const trigger = page.locator('[data-web-shell-resource-trigger]');
   await trigger.hover();
   await expect(page.getByRole('tooltip')).toContainText('123ms');

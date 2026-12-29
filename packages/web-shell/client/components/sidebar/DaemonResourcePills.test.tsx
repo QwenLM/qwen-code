@@ -910,22 +910,51 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
   ])(
     'shows a %s resource status dot in the collapsed trigger',
     (level, override) => {
+      const headroom = buildDaemonResourceHeadroom({
+        ...healthySnapshots,
+        ...override,
+      });
       const el = renderNode(
         <DaemonResourcePills
           variant="rail"
-          headroom={buildDaemonResourceHeadroom({
-            ...healthySnapshots,
-            ...override,
-          })}
+          headroom={headroom}
           language="en"
           onInspect={vi.fn()}
         />,
       );
       const trigger = el.querySelector('[data-web-shell-resource-trigger]')!;
       expect(trigger.querySelector(`[data-level="${level}"]`)).not.toBeNull();
-      expect(trigger.getAttribute('aria-label')).toMatch(/^Resources tight/);
+      const copy = getDaemonResourceCopy('en');
+      const summary = formatResourceSummaryLine(headroom, 'en')!;
+      const label = trigger.getAttribute('aria-label')!;
+      expect(label).toBe(
+        `${copy.groupLabel}: ${copy.pressureLabel(level as 'elevated' | 'warning' | 'critical')} · ${summary}`,
+      );
+      expect(label).toContain(
+        `Resources ${level as 'elevated' | 'warning' | 'critical'}`,
+      );
     },
   );
+
+  it('prefers an explicit rail status level and status label', () => {
+    const headroom = buildDaemonResourceHeadroom(healthySnapshots);
+    const summary = formatResourceSummaryLine(headroom, 'en')!;
+    const el = renderNode(
+      <DaemonResourcePills
+        variant="rail"
+        headroom={headroom}
+        statusLevel="critical"
+        statusLabel="System overloaded — new tasks paused"
+        language="en"
+        onInspect={vi.fn()}
+      />,
+    );
+    const trigger = el.querySelector('[data-web-shell-resource-trigger]')!;
+    expect(trigger.querySelector('[data-level="critical"]')).not.toBeNull();
+    expect(trigger.getAttribute('aria-label')).toBe(
+      `Daemon resource headroom: System overloaded — new tasks paused · ${summary}`,
+    );
+  });
 
   it('isolates Arabic summary numerals with LRI/PDI while leaving LTR locales bare', () => {
     const headroom = buildDaemonResourceHeadroom(healthySnapshots);

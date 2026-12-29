@@ -27,6 +27,8 @@ export interface DaemonResourcePillsProps {
   readonly variant: 'toolbar' | 'sidebar' | 'rail';
   readonly onInspect: (target: DaemonResourceInspectTarget) => void;
   readonly className?: string;
+  readonly statusLevel?: ResourceHeadroomLevel;
+  readonly statusLabel?: string;
 }
 
 function levelClass(level: ResourceHeadroomLevel): string | undefined {
@@ -50,6 +52,8 @@ function clampPercent(value: number): number {
 function RailResources({
   headroom,
   language,
+  statusLevel,
+  statusLabel,
   onInspect,
 }: DaemonResourcePillsProps) {
   const { isRtl } = useI18n();
@@ -58,9 +62,12 @@ function RailResources({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const copy = getDaemonResourceCopy(language);
   const summary = formatResourceSummaryLine(headroom, language) ?? '';
-  const accessibleLabel = headroom.hasAttention
-    ? copy.elevatedStripLabel(summary)
-    : `${copy.groupLabel}: ${summary}`;
+  const attentionLevel = statusLevel ?? headroom.highestLevel;
+  const hasAttention = attentionLevel !== 'normal';
+  const accessibleLabel =
+    attentionLevel === 'normal'
+      ? `${copy.groupLabel}: ${summary}`
+      : `${copy.groupLabel}: ${statusLabel ?? copy.pressureLabel(attentionLevel)} · ${summary}`;
   return (
     <Popover
       open={open}
@@ -79,11 +86,12 @@ function RailResources({
         >
           <span className={sidebar.navIcon}>
             <ActivityIcon size={16} aria-hidden="true" />
-            {headroom.hasAttention && (
+            {hasAttention && (
               <span
                 aria-hidden="true"
+                data-web-shell-status-ring
                 className={sidebar.railStatusRing}
-                data-level={headroom.highestLevel}
+                data-level={attentionLevel}
               />
             )}
           </span>
@@ -127,6 +135,8 @@ export function DaemonResourcePills({
   variant,
   onInspect,
   className,
+  statusLevel,
+  statusLabel,
 }: DaemonResourcePillsProps) {
   if (!headroom.hasAny) return null;
   const copy = getDaemonResourceCopy(language);
@@ -136,6 +146,8 @@ export function DaemonResourcePills({
         variant={variant}
         headroom={headroom}
         language={language}
+        statusLevel={statusLevel}
+        statusLabel={statusLabel}
         onInspect={onInspect}
       />
     );

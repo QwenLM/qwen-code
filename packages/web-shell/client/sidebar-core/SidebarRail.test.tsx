@@ -361,6 +361,42 @@ describe('SidebarRail', () => {
     expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
   });
 
+  it('suppresses navigation hints on focus while the resource details popover is open', () => {
+    mount({
+      collapsedHeadroom: (
+        <button
+          type="button"
+          data-web-shell-resource-trigger
+          aria-expanded="false"
+        />
+      ),
+    });
+    const button = host!
+      .querySelector(`[data-testid="icon-1"]`)!
+      .closest('button')!;
+    act(() => button.focus());
+    expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe(
+      'Nav 1',
+    );
+    act(() => root!.unmount());
+    host!.remove();
+
+    mount({
+      collapsedHeadroom: (
+        <button
+          type="button"
+          data-web-shell-resource-trigger
+          aria-expanded="true"
+        />
+      ),
+    });
+    const openButton = host!
+      .querySelector(`[data-testid="icon-1"]`)!
+      .closest('button')!;
+    act(() => openButton.focus());
+    expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+  });
+
   it('renders the collapse control in the fixed top rail slot', () => {
     mount({ collapseControl: <button data-testid="collapse" /> });
     expect(
