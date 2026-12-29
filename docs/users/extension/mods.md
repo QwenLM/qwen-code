@@ -234,10 +234,12 @@ or for a prefix such as `classic.*` that matches none of the events above, loads
 but never runs, so the rest of the Mod keeps working. At startup each plugin
 reports its skipped patterns once, where transcript logs appear:
 `Hooks for unsupported events will not run: prompt.fill, ui.render`. A skipped
-hook never runs, including a guard and its `.catch`. Names that Claude Code does
-not define, such as `tool.calls`, still keep the Mod from loading. A prefix that
-covers a supported event, such as `prompt.*` or `*`, is not skipped: it hears
-that event.
+hook never runs, including a guard and its `.catch`. A name that Qwen Code does not
+know in a namespace it knows is skipped too and marked in that line, for example
+`tool.calls (unknown name)`: it is misspelled or newer than this version. A name
+in an unknown namespace, such as `tools.call`, and a negated unknown name, such as
+`!tool.calls`, keep the Mod from loading. A prefix that covers a supported event,
+such as `prompt.*` or `*`, is not skipped: it hears that event.
 
 To refuse such a plugin instead, set its `unsupportedEvents` to `"reject"` in user
 or system settings. The plugin then [does not load](#mods-that-do-not-load) if it
@@ -1740,16 +1742,16 @@ between Mods; ordinary providers are not registration nodes. Each Mod has a
 separate realm; events pass through their handlers in this order, allowing
 cross-plugin interception without sharing module variables.
 
-Missing, ambiguous, incompatible or cyclic dependencies reject startup before
-any Mod worker starts. Invalid Mod options also reject startup. This differs
-from Claude's selective dependency demotion and cycle-order fallback; Qwen
-retains the experimental subset's whole-session startup failure policy.
+A Mod with a missing, ambiguous, incompatible or cyclic dependency, or with
+invalid options, [does not load](#mods-that-do-not-load), and neither does a Mod
+that depends on it. The other Mods and the session continue. Claude Code instead
+loads the Mods of a dependency cycle in a fallback order.
 
 ## Resource limits
 
-The reader accepts regular files up to 256 KiB inside the installed extension and
-rejects symbolic links within that root. Graphs are limited to 64 files, 1 MiB
-of input and 1 MiB of compiled code. These bounds and symlink rejection are
+The reader accepts regular files up to 1 MiB inside the installed extension and
+rejects symbolic links within that root. A Mod can have up to 256 source files,
+2 MiB of input and 2 MiB of compiled code. These bounds and symlink rejection are
 stricter than Claude's. Each guest has a 64 MiB memory limit and 1 MiB stack limit.
 The execution budgets described above include a 60-second startup limit for all
 worker initialization, compilation and startup hooks together. The guest memory

@@ -7712,12 +7712,7 @@ export function WebShellSidebar({
                               <button
                                 key={id}
                                 type="button"
-                                className={cx(
-                                  styles.sessionActionButton,
-                                  id === 'pin' &&
-                                    session.isPinned &&
-                                    styles.activeSessionActionButton,
-                                )}
+                                className={styles.sessionActionButton}
                                 disabled={!action || action.disabled}
                                 aria-label={label}
                                 title={disabledTitle}
