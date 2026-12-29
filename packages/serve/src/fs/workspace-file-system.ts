@@ -62,6 +62,7 @@ import {
 } from './text-cursor.js';
 import {
   canonicalizeWorkspaces,
+  findContainedLinkedWorktreeForPath,
   hasSuspiciousPathPattern,
   hasWorktreeMetadataSegment,
   resolveWithinWorkspace,
@@ -910,9 +911,10 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
     p: ResolvedPath,
     kind: 'file' | 'directory' = 'file',
   ): IgnoreVerdict {
-    // For paths resolved via linked-worktree fallback, evaluate ignore rules
-    // relative to the matched worktree root so a primary `.gitignore` rule
-    // hiding `.qwen/*` does not suppress entries inside the worktree.
+    // For paths inside a contained linked worktree (whether reached via
+    // fallback or requested explicitly), evaluate ignore rules relative to
+    // that worktree root so a primary `.gitignore` rule hiding `.qwen/*`
+    // does not suppress entries inside the worktree.
     const fallbackWorktree = this.fallbackWorktreeForPath(p as string);
     if (fallbackWorktree) {
       return shouldIgnore(
@@ -958,13 +960,21 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
           'Expected a relative path without symlinks or checkout metadata',
         );
       }
+      const effectiveWorktreeRoot =
+        worktreeRoot ??
+        (!this.deps.scoped
+          ? await findContainedLinkedWorktreeForPath(
+              resolved,
+              this.deps.primaryWorkspace,
+            )
+          : undefined);
       if (
-        worktreeRoot !== undefined &&
-        !this.fallbackWorktreeRoots.has(worktreeRoot)
+        effectiveWorktreeRoot !== undefined &&
+        !this.fallbackWorktreeRoots.has(effectiveWorktreeRoot)
       ) {
-        this.fallbackWorktreeRoots.set(worktreeRoot, {
-          path: worktreeRoot,
-          ignore: this.deps.loadIgnoreForRoot(worktreeRoot),
+        this.fallbackWorktreeRoots.set(effectiveWorktreeRoot, {
+          path: effectiveWorktreeRoot,
+          ignore: this.deps.loadIgnoreForRoot(effectiveWorktreeRoot),
         });
       }
       this.deps.generationGuard?.assertOpen();

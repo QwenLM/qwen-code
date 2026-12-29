@@ -651,11 +651,18 @@ describe('resolveWithinWorkspace git worktree fallback', () => {
   });
 
   it('ignores linked worktrees outside the bound workspace root', async () => {
-    const externalWorktree = path.join(scratch, 'external-wt');
+    const externalWorktree = path.join(scratch, '000-external-wt');
     git(repo, 'worktree', 'add', '-q', '--detach', externalWorktree);
     await fsp.writeFile(
       path.join(externalWorktree, 'outside-wt.txt'),
       'secret',
+    );
+    const outsideTarget = path.join(scratch, 'outside-escape-target.txt');
+    await fsp.writeFile(outsideTarget, 'secret');
+    await fsp.symlink(
+      outsideTarget,
+      path.join(externalWorktree, 'outside-escape.txt'),
+      'file',
     );
 
     const err = await resolveWithinWorkspace('outside-wt.txt', repo, 'read', {
@@ -663,6 +670,19 @@ describe('resolveWithinWorkspace git worktree fallback', () => {
     }).catch((e: unknown) => e);
     expect(isFsError(err)).toBe(true);
     expect((err as { kind: string }).kind).toBe('path_not_found');
+
+    // Escaping symlink inside an external worktree must never be probed
+    // (must report path_not_found, not symlink_escape).
+    for (const intent of ['read', 'list'] as const) {
+      const escapeErr = await resolveWithinWorkspace(
+        'outside-escape.txt',
+        repo,
+        intent,
+        { worktreeFallback: true },
+      ).catch((e: unknown) => e);
+      expect(isFsError(escapeErr)).toBe(true);
+      expect((escapeErr as { kind: string }).kind).toBe('path_not_found');
+    }
   });
 
   it('preserves path traversal and symlink escape rejections across linked worktrees', async () => {
@@ -704,12 +724,24 @@ describe('resolveWithinWorkspace git worktree fallback', () => {
       path.join(worktree, 'git-alias'),
       'file',
     );
+    await fsp.mkdir(path.join(worktree, 'nested', '.git'), { recursive: true });
+    await fsp.writeFile(
+      path.join(worktree, 'nested', '.git', 'config'),
+      '[core]\n',
+    );
+    await fsp.symlink(
+      path.join(worktree, 'nested', '.git', 'config'),
+      path.join(worktree, 'nested-git-alias'),
+      'file',
+    );
 
     for (const candidate of [
       '.qwen-session',
       '.qwen-session.deadbeef.tmp',
       'alias.md',
       'git-alias',
+      'nested/.git/config',
+      'nested-git-alias',
     ]) {
       const readErr = await resolveWithinWorkspace(candidate, repo, 'read', {
         worktreeFallback: true,
@@ -723,6 +755,31 @@ describe('resolveWithinWorkspace git worktree fallback', () => {
         }),
       ).toBe(path.join(realpathSync.native(repo), candidate));
     }
+
+    // Even when a metadata-named symlink in a worktree points to a normal file,
+    // the pre-probe metadata segment guard must still reject it.
+    const symlinkMetaWt = path.join(repo, '.qwen', 'worktrees', 'feat-meta');
+    git(repo, 'worktree', 'add', '-q', '--detach', symlinkMetaWt);
+    await fsp.rm(path.join(worktree, '.qwen-session'));
+    await fsp.writeFile(path.join(symlinkMetaWt, 'normal.md'), 'normal');
+    await fsp.symlink(
+      path.join(symlinkMetaWt, 'normal.md'),
+      path.join(symlinkMetaWt, '.qwen-session'),
+      'file',
+    );
+    const metaSymReadErr = await resolveWithinWorkspace(
+      '.qwen-session',
+      repo,
+      'read',
+      { worktreeFallback: true },
+    ).catch((e: unknown) => e);
+    expect(isFsError(metaSymReadErr)).toBe(true);
+    expect((metaSymReadErr as { kind: string }).kind).toBe('path_not_found');
+    expect(
+      await resolveWithinWorkspace('.qwen-session', repo, 'stat', {
+        worktreeFallback: true,
+      }),
+    ).toBe(path.join(realpathSync.native(repo), '.qwen-session'));
   });
 
   it('does not mask a dangling leaf or ancestor symlink in the main checkout with a worktree file', async () => {
@@ -837,6 +894,18 @@ describe('resolveWithinWorkspace git worktree fallback', () => {
       }),
     ).toBe(realpathSync.native(earlierFile));
 
+    // Create a nested copy inside laterWorktree at the exact explicit path so
+    // removing the explicit-worktree guard would resolve it instead of failing.
+    const nestedInLater = path.join(
+      laterWorktree,
+      '.qwen',
+      'worktrees',
+      'feat-a',
+      'docs',
+    );
+    await fsp.mkdir(nestedInLater, { recursive: true });
+    await fsp.writeFile(path.join(nestedInLater, 'only-second.md'), 'nested');
+
     const explicitMissErr = await resolveWithinWorkspace(
       '.qwen/worktrees/feat-a/docs/only-second.md',
       repo,
@@ -893,10 +962,14 @@ describe('resolveWithinWorkspace git worktree fallback', () => {
       }),
     ).toBe(realpathSync.native(wtDir));
 
-    // Without worktreeFallback, ENOTDIR is still raised (not masked)
-    await expect(
-      resolveWithinWorkspace('docs/plans/foo.md', repo, 'read'),
-    ).rejects.toThrow();
+    // Without worktreeFallback, ENOTDIR is still raised as a raw errno (not masked)
+    const enotdirErr = await resolveWithinWorkspace(
+      'docs/plans/foo.md',
+      repo,
+      'read',
+    ).catch((e: unknown) => e);
+    expect(isFsError(enotdirErr)).toBe(false);
+    expect((enotdirErr as NodeJS.ErrnoException)?.code).toBe('ENOTDIR');
   });
 
   it('rejects a symlink inside a linked worktree that escapes into the main checkout', async () => {
@@ -912,5 +985,208 @@ describe('resolveWithinWorkspace git worktree fallback', () => {
     ).catch((e: unknown) => e);
     expect(isFsError(err)).toBe(true);
     expect((err as { kind: string }).kind).toBe('symlink_escape');
+  });
+
+  it('resolves relative paths with repository offset when bound to a subdirectory workspace and short-circuits for non-git primaries', async () => {
+    const sub = path.join(repo, 'sub');
+    await fsp.mkdir(sub, { recursive: true });
+    const subWt = path.join(sub, '.qwen', 'worktrees', 'feat-sub');
+    git(sub, 'worktree', 'add', '-q', '--detach', subWt);
+
+    // Git-consistent file under <worktree>/sub/docs/only-wt.md
+    const expectedFile = path.join(subWt, 'sub', 'docs', 'only-wt.md');
+    await fsp.mkdir(path.dirname(expectedFile), { recursive: true });
+    await fsp.writeFile(expectedFile, 'sub worktree file');
+
+    // Decoy file at repo root level inside the worktree must not be returned
+    const decoyFile = path.join(subWt, 'docs', 'only-wt.md');
+    await fsp.mkdir(path.dirname(decoyFile), { recursive: true });
+    await fsp.writeFile(decoyFile, 'decoy repo-root file');
+
+    expect(
+      await resolveWithinWorkspace('docs/only-wt.md', sub, 'read', {
+        worktreeFallback: true,
+      }),
+    ).toBe(realpathSync.native(expectedFile));
+    expect(
+      await resolveWithinWorkspace('docs/only-wt.md', sub, 'stat', {
+        worktreeFallback: true,
+      }),
+    ).toBe(realpathSync.native(expectedFile));
+    expect(
+      await resolveWithinWorkspace('docs', sub, 'list', {
+        worktreeFallback: true,
+      }),
+    ).toBe(realpathSync.native(path.dirname(expectedFile)));
+
+    // Non-git primary workspace short-circuits cleanly to path_not_found
+    const nonGit = path.join(scratch, 'non-git');
+    await fsp.mkdir(nonGit);
+    const nonGitErr = await resolveWithinWorkspace(
+      'docs/only-wt.md',
+      nonGit,
+      'read',
+      { worktreeFallback: true },
+    ).catch((e: unknown) => e);
+    expect(isFsError(nonGitErr)).toBe(true);
+    expect((nonGitErr as { kind: string }).kind).toBe('path_not_found');
+  });
+
+  it('resolves contained linked worktrees outside the .qwen/worktrees convention', async () => {
+    const customWt = path.join(repo, 'wt', 'feat-x');
+    git(repo, 'worktree', 'add', '-q', '--detach', customWt);
+    const customDir = path.join(customWt, 'docs', 'custom');
+    await fsp.mkdir(customDir, { recursive: true });
+    const customFile = path.join(customDir, 'note.md');
+    await fsp.writeFile(customFile, 'custom worktree');
+
+    expect(
+      await resolveWithinWorkspace('docs/custom/note.md', repo, 'read', {
+        worktreeFallback: true,
+      }),
+    ).toBe(realpathSync.native(customFile));
+    expect(
+      await resolveWithinWorkspace('docs/custom/note.md', repo, 'stat', {
+        worktreeFallback: true,
+      }),
+    ).toBe(realpathSync.native(customFile));
+    expect(
+      await resolveWithinWorkspace('docs/custom', repo, 'list', {
+        worktreeFallback: true,
+      }),
+    ).toBe(realpathSync.native(customDir));
+  });
+
+  it('rejects a contained linked worktree whose .git gitfile was replaced by a symlink', async () => {
+    const wtGitFile = path.join(worktree, '.git');
+    const movedGitFile = path.join(scratch, 'moved-gitfile');
+    await fsp.rename(wtGitFile, movedGitFile);
+    await fsp.symlink(movedGitFile, wtGitFile, 'file');
+
+    const wtDir = path.join(worktree, 'docs', 'plans');
+    await fsp.mkdir(wtDir, { recursive: true });
+    await fsp.writeFile(path.join(wtDir, 'sym-git.md'), 'should not resolve');
+
+    for (const intent of ['read', 'list'] as const) {
+      const target = intent === 'read' ? 'docs/plans/sym-git.md' : 'docs/plans';
+      const err = await resolveWithinWorkspace(target, repo, intent, {
+        worktreeFallback: true,
+      }).catch((e: unknown) => e);
+      expect(isFsError(err)).toBe(true);
+      expect((err as { kind: string }).kind).toBe('path_not_found');
+    }
+  });
+
+  it('falls back when ancestor directories exist in the primary checkout while the leaf exists only in a linked worktree', async () => {
+    await fsp.mkdir(path.join(repo, 'docs', 'plans'), { recursive: true });
+    await fsp.writeFile(path.join(repo, 'docs', 'plans', 'README.md'), 'main');
+
+    const wtSubDir = path.join(worktree, 'docs', 'plans', 'sub');
+    await fsp.mkdir(wtSubDir, { recursive: true });
+    const wtNewFile = path.join(worktree, 'docs', 'plans', 'new.md');
+    await fsp.writeFile(wtNewFile, 'worktree new');
+
+    expect(
+      await resolveWithinWorkspace('docs/plans/new.md', repo, 'read', {
+        worktreeFallback: true,
+      }),
+    ).toBe(realpathSync.native(wtNewFile));
+    expect(
+      await resolveWithinWorkspace('docs/plans/new.md', repo, 'stat', {
+        worktreeFallback: true,
+      }),
+    ).toBe(realpathSync.native(wtNewFile));
+    expect(
+      await resolveWithinWorkspace('docs/plans/sub', repo, 'list', {
+        worktreeFallback: true,
+      }),
+    ).toBe(realpathSync.native(wtSubDir));
+  });
+
+  it('never falls back for absolute paths even when they point inside the primary workspace', async () => {
+    const wtDir = path.join(worktree, 'docs', 'plans');
+    await fsp.mkdir(wtDir, { recursive: true });
+    await fsp.writeFile(path.join(wtDir, 'abs-only.md'), 'wt');
+
+    const absFile = path.join(repo, 'docs', 'plans', 'abs-only.md');
+    const absDir = path.join(repo, 'docs', 'plans');
+
+    const readErr = await resolveWithinWorkspace(absFile, repo, 'read', {
+      worktreeFallback: true,
+    }).catch((e: unknown) => e);
+    expect(isFsError(readErr)).toBe(true);
+    expect((readErr as { kind: string }).kind).toBe('path_not_found');
+
+    const listErr = await resolveWithinWorkspace(absDir, repo, 'list', {
+      worktreeFallback: true,
+    }).catch((e: unknown) => e);
+    expect(isFsError(listErr)).toBe(true);
+    expect((listErr as { kind: string }).kind).toBe('path_not_found');
+
+    expect(
+      await resolveWithinWorkspace(absFile, repo, 'stat', {
+        worktreeFallback: true,
+      }),
+    ).toBe(
+      path.join(realpathSync.native(repo), 'docs', 'plans', 'abs-only.md'),
+    );
+  });
+
+  it('allows legitimate worktree-only filenames starting with two dots', async () => {
+    const dotDotFile = path.join(worktree, '..notes.md');
+    await fsp.writeFile(dotDotFile, 'notes');
+
+    expect(
+      await resolveWithinWorkspace('..notes.md', repo, 'read', {
+        worktreeFallback: true,
+      }),
+    ).toBe(realpathSync.native(dotDotFile));
+    expect(
+      await resolveWithinWorkspace('..notes.md', repo, 'stat', {
+        worktreeFallback: true,
+      }),
+    ).toBe(realpathSync.native(dotDotFile));
+  });
+
+  it('skips kind-mismatched worktree candidates for read and list while keeping stat kind-agnostic', async () => {
+    const earlierWt = path.join(repo, '.qwen', 'worktrees', 'aaa-first');
+    const laterWt = path.join(repo, '.qwen', 'worktrees', 'zzz-last');
+    git(repo, 'worktree', 'add', '-q', '--detach', earlierWt);
+    git(repo, 'worktree', 'add', '-q', '--detach', laterWt);
+
+    // Earlier worktree has a directory at docs/plan.md; later has a regular file
+    const earlierPlanDir = path.join(earlierWt, 'docs', 'plan.md');
+    await fsp.mkdir(earlierPlanDir, { recursive: true });
+    const laterPlanFile = path.join(laterWt, 'docs', 'plan.md');
+    await fsp.mkdir(path.dirname(laterPlanFile), { recursive: true });
+    await fsp.writeFile(laterPlanFile, 'real plan');
+
+    expect(
+      await resolveWithinWorkspace('docs/plan.md', repo, 'read', {
+        worktreeFallback: true,
+      }),
+    ).toBe(realpathSync.native(laterPlanFile));
+    expect(
+      await resolveWithinWorkspace('docs/plan.md', repo, 'stat', {
+        worktreeFallback: true,
+      }),
+    ).toBe(realpathSync.native(earlierPlanDir));
+
+    // Earlier worktree has a regular file at docs/plans; later has a directory
+    const earlierPlansFile = path.join(earlierWt, 'docs', 'plans');
+    await fsp.writeFile(earlierPlansFile, 'not a dir');
+    const laterPlansDir = path.join(laterWt, 'docs', 'plans');
+    await fsp.mkdir(laterPlansDir, { recursive: true });
+
+    expect(
+      await resolveWithinWorkspace('docs/plans', repo, 'list', {
+        worktreeFallback: true,
+      }),
+    ).toBe(realpathSync.native(laterPlansDir));
+    expect(
+      await resolveWithinWorkspace('docs/plans', repo, 'stat', {
+        worktreeFallback: true,
+      }),
+    ).toBe(realpathSync.native(earlierPlansFile));
   });
 });

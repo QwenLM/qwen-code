@@ -2951,24 +2951,28 @@ Cache-Control: no-store
 X-Content-Type-Options: nosniff
 ```
 
-For unscoped read-only lookup routes (`GET /file`, `GET /file/bytes`,
-`GET /stat`, and `GET /list`, including their `/workspaces/:workspace/...`
-equivalents), if a relative path misses in the primary checkout (including when
-a non-directory occupies an ancestor segment in the primary checkout), the
-daemon probes live linked git worktrees strictly contained within the primary
-workspace in deterministic lexicographical path order and returns the first
-valid match. The main checkout always takes precedence when the path exists
-there, and successful fallback responses report the workspace-relative path
-inside the matched worktree (for example,
-`.qwen/worktrees/<slug>/docs/plans/foo.md`). Ignore rules for fallback-matched
-paths are evaluated relative to the matched worktree root so primary
-`.gitignore` rules hiding `.qwen/*` do not suppress entries inside the
-worktree. Mutating routes (`POST /file/write`, `POST /file/edit`,
-`POST /directory`, delete routes), `GET /glob`, session-scoped
-`/workspaces/:workspace/files/*` routes, absolute paths, linked worktrees
-outside the bound workspace, paths with an existing or symlinked component in
-the primary checkout, and worktree metadata entries (`.git`, `.qwen-session`,
-`.qwen-session.*.tmp`) never fall back across worktrees.
+For local workspaces on unscoped REST read-only lookup routes (`GET /file`,
+`GET /file/bytes`, `GET /stat`, and `GET /list`, including their
+`/workspaces/:workspace/...` equivalents), if a relative path misses in the
+primary checkout (including when a non-directory occupies an ancestor segment in
+the primary checkout), the daemon probes live linked git worktrees strictly
+contained within the primary workspace in deterministic lexicographical path
+order and returns the first valid match (`GET /file` and `GET /file/bytes`
+require a regular file, `GET /list` requires a directory, and `GET /stat`
+accepts any entry kind). The main checkout always takes precedence when the path
+exists there, and successful fallback responses report the workspace-relative
+path inside the matched worktree (for example,
+`.qwen/worktrees/<slug>/docs/plans/foo.md`). Ignore rules for paths inside a
+contained linked worktree (whether reached via fallback or requested directly)
+are evaluated relative to that worktree root so primary `.gitignore` rules
+hiding `.qwen/*` do not suppress entries inside the worktree. SSH-backed
+workspaces, ACP `file/*` RPC methods, mutating routes (`POST /file/write`,
+`POST /file/edit`, `POST /directory`, delete routes), `GET /glob`,
+session-scoped `/workspaces/:workspace/files/*` routes, absolute paths, linked
+worktrees outside the bound workspace, paths whose leaf entry exists or that
+have a symlinked component in the primary checkout, and worktree metadata
+entries (`.git`, `.qwen-session`, `.qwen-session.*.tmp`) never fall back across
+worktrees.
 
 Filesystem errors use this JSON shape:
 

@@ -5,7 +5,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { promises as fsp } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -28,6 +28,10 @@ const baseOpts: ServeOptions = {
 
 function loopbackHost(): string {
   return `127.0.0.1:${baseOpts.port}`;
+}
+
+function sha256(content: string): `sha256:${string}` {
+  return `sha256:${createHash('sha256').update(content).digest('hex')}`;
 }
 
 describe('linked git worktree relative path resolution (GET /stat, /file, /file/bytes, /list)', () => {
@@ -134,6 +138,78 @@ describe('linked git worktree relative path resolution (GET /stat, /file, /file/
     expect(names).toContain('foo.md');
     // Worktree's own .gitignore still applies to entries inside the worktree
     expect(names).not.toContain('ignored-wt.log');
+
+    // Requesting the returned worktree path directly still evaluates ignore
+    // rules relative to the worktree root rather than primary `.gitignore`.
+    const directListRes = await request(app)
+      .get(`/list?path=${encodeURIComponent(listRes.body.path as string)}`)
+      .set('Host', loopbackHost());
+    expect(directListRes.status).toBe(200);
+    const directNames = (
+      directListRes.body.entries as Array<{ name: string }>
+    ).map((e) => e.name);
+    expect(directNames).toContain('foo.md');
+    expect(directNames).not.toContain('ignored-wt.log');
+
+    const directFileRes = await request(app)
+      .get(
+        `/file?path=${encodeURIComponent(`${listRes.body.path as string}/foo.md`)}`,
+      )
+      .set('Host', loopbackHost());
+    expect(directFileRes.status).toBe(200);
+    expect(directFileRes.body).toMatchObject({
+      kind: 'file',
+      path: '.qwen/worktrees/feat-a/docs/plans/foo.md',
+      content: 'worktree plan\n',
+      matchedIgnore: null,
+    });
+  });
+
+  it('serves linked worktree fallback via qualified /workspaces/:workspace/... routes', async () => {
+    const wtDir = path.join(worktree, 'docs', 'plans');
+    await fsp.mkdir(wtDir, { recursive: true });
+    await fsp.writeFile(path.join(wtDir, 'foo.md'), 'qualified plan\n');
+    const prefix = `/workspaces/${encodeURIComponent(workspace)}`;
+
+    const statRes = await request(app)
+      .get(`${prefix}/stat?path=docs/plans/foo.md`)
+      .set('Host', loopbackHost());
+    expect(statRes.status).toBe(200);
+    expect(statRes.body).toMatchObject({
+      kind: 'stat',
+      path: '.qwen/worktrees/feat-a/docs/plans/foo.md',
+      type: 'file',
+    });
+
+    const fileRes = await request(app)
+      .get(`${prefix}/file?path=docs/plans/foo.md`)
+      .set('Host', loopbackHost());
+    expect(fileRes.status).toBe(200);
+    expect(fileRes.body).toMatchObject({
+      kind: 'file',
+      path: '.qwen/worktrees/feat-a/docs/plans/foo.md',
+      content: 'qualified plan\n',
+      matchedIgnore: null,
+    });
+
+    const bytesRes = await request(app)
+      .get(`${prefix}/file/bytes?path=docs/plans/foo.md`)
+      .set('Host', loopbackHost());
+    expect(bytesRes.status).toBe(200);
+    expect(bytesRes.body).toMatchObject({
+      kind: 'file_bytes',
+      path: '.qwen/worktrees/feat-a/docs/plans/foo.md',
+      contentBase64: Buffer.from('qualified plan\n').toString('base64'),
+    });
+
+    const listRes = await request(app)
+      .get(`${prefix}/list?path=docs/plans`)
+      .set('Host', loopbackHost());
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.path).toBe('.qwen/worktrees/feat-a/docs/plans');
+    expect(
+      (listRes.body.entries as Array<{ name: string }>).map((e) => e.name),
+    ).toContain('foo.md');
   });
 
   it('resolves to the main checkout when the same relative path exists in both main and a linked worktree', async () => {
@@ -206,6 +282,38 @@ describe('linked git worktree relative path resolution (GET /stat, /file, /file/
     expect(createRes.status).toBe(404);
     expect(createRes.body.errorKind).toBe('path_not_found');
     await expect(fsp.lstat(path.join(wtDir, 'new.md'))).rejects.toThrow();
+
+    // POST /file/write replace must fail path_not_found instead of overwriting worktree file
+    const replaceRes = await request(app)
+      .post('/file/write')
+      .set('Host', loopbackHost())
+      .send({
+        mode: 'replace',
+        path: 'docs/plans/existing.md',
+        content: 'should not overwrite worktree',
+        expectedHash: sha256('wt'),
+      });
+    expect(replaceRes.status).toBe(404);
+    expect(replaceRes.body.errorKind).toBe('path_not_found');
+    expect(await fsp.readFile(path.join(wtDir, 'existing.md'), 'utf8')).toBe(
+      'wt',
+    );
+
+    // POST /file/edit must fail path_not_found instead of editing worktree file
+    const editRes = await request(app)
+      .post('/file/edit')
+      .set('Host', loopbackHost())
+      .send({
+        path: 'docs/plans/existing.md',
+        oldText: 'wt',
+        newText: 'edited',
+        expectedHash: sha256('wt'),
+      });
+    expect(editRes.status).toBe(404);
+    expect(editRes.body.errorKind).toBe('path_not_found');
+    expect(await fsp.readFile(path.join(wtDir, 'existing.md'), 'utf8')).toBe(
+      'wt',
+    );
 
     // WorkspaceFileSystem.createDirectory must fail path_not_found instead of mkdir in worktree
     const fs = fsFactory.forRequest({ route: 'test' });

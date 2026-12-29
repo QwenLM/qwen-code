@@ -392,8 +392,12 @@ export function hasWorktreeMetadataSegment(relPath: string): boolean {
 /**
  * Cheap filesystem pre-check to avoid spawning `git worktree list` for
  * non-git directories or repositories that have no linked worktrees.
+ * Returns the ancestor checkout root containing `.git` when linked
+ * worktrees may exist, or `undefined` otherwise.
  */
-async function mayHaveLinkedGitWorktrees(primary: string): Promise<boolean> {
+async function findCheckoutRootWithLinkedWorktrees(
+  primary: string,
+): Promise<string | undefined> {
   let current = primary;
   for (let i = 0; i < MAX_ANCESTOR_HOPS; i++) {
     try {
@@ -402,38 +406,45 @@ async function mayHaveLinkedGitWorktrees(primary: string): Promise<boolean> {
       if (st.isDirectory()) {
         try {
           const entries = await fsp.readdir(path.join(dotGit, 'worktrees'));
-          return entries.length > 0;
+          return entries.length > 0 ? current : undefined;
         } catch {
-          return false;
+          return undefined;
         }
       }
       if (st.isFile() || st.isSymbolicLink()) {
-        return true;
+        return current;
       }
-      return false;
+      return undefined;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
       if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-        return false;
+        return undefined;
       }
     }
     const parent = path.dirname(current);
     if (parent === current) break;
     current = parent;
   }
-  return false;
+  return undefined;
+}
+
+interface DiscoveredContainedWorktrees {
+  readonly checkoutRoot: string;
+  readonly worktrees: string[];
 }
 
 /**
  * Return canonical paths of live linked git worktrees strictly contained
  * inside `primary`, sorted deterministically by canonical path (lexicographical
- * UTF-16 code-unit order). Worktrees outside `primary`, bare/prunable entries,
- * and symlinks escaping `primary` are never admitted.
+ * UTF-16 code-unit order), together with the ancestor checkout root that holds
+ * `.git`. Worktrees outside `primary`, bare/prunable entries, and symlinks
+ * escaping `primary` are never admitted.
  */
 async function listContainedLinkedWorktrees(
   primary: string,
-): Promise<string[]> {
-  if (!(await mayHaveLinkedGitWorktrees(primary))) return [];
+): Promise<DiscoveredContainedWorktrees | undefined> {
+  const checkoutRoot = await findCheckoutRootWithLinkedWorktrees(primary);
+  if (checkoutRoot === undefined) return undefined;
   const entries = await listGitWorktrees(primary).catch(() => []);
   const seen = new Set<string>();
   const contained: string[] = [];
@@ -458,7 +469,55 @@ async function listContainedLinkedWorktrees(
     contained.push(canonical);
   }
   contained.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  return contained;
+  return { checkoutRoot, worktrees: contained };
+}
+
+/**
+ * If `resolvedPath` lies inside a live linked git worktree strictly contained
+ * within `primaryWorkspace`, return that worktree's canonical root path.
+ * Uses a cheap upward `.git` gitfile check first so normal primary-checkout
+ * paths never spawn `git worktree list`.
+ */
+export async function findContainedLinkedWorktreeForPath(
+  resolvedPath: string,
+  primaryWorkspace: string,
+): Promise<string | undefined> {
+  if (
+    resolvedPath === primaryWorkspace ||
+    !isWithinRoot(resolvedPath, primaryWorkspace)
+  ) {
+    return undefined;
+  }
+  let cursor = resolvedPath;
+  let hasNestedGitFile = false;
+  while (
+    cursor !== primaryWorkspace &&
+    isWithinRoot(cursor, primaryWorkspace)
+  ) {
+    const gitFile = await fsp
+      .lstat(path.join(cursor, '.git'))
+      .catch(() => null);
+    if (gitFile?.isFile()) {
+      hasNestedGitFile = true;
+      break;
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  if (!hasNestedGitFile) return undefined;
+  const discovered = await listContainedLinkedWorktrees(primaryWorkspace);
+  if (!discovered || discovered.worktrees.length === 0) return undefined;
+  let match: string | undefined;
+  for (const worktree of discovered.worktrees) {
+    if (
+      isWithinRoot(resolvedPath, worktree) &&
+      (match === undefined || worktree.length > match.length)
+    ) {
+      match = worktree;
+    }
+  }
+  return match;
 }
 
 /**
@@ -509,7 +568,8 @@ async function resolveInContainedWorktrees(
   if (
     relFromPrimary === '' ||
     relFromPrimary === '.' ||
-    relFromPrimary.startsWith('..') ||
+    relFromPrimary === '..' ||
+    relFromPrimary.startsWith(`..${path.sep}`) ||
     path.isAbsolute(relFromPrimary) ||
     hasWorktreeMetadataSegment(relFromPrimary)
   ) {
@@ -519,30 +579,50 @@ async function resolveInContainedWorktrees(
     return undefined;
   }
 
-  const worktrees = await listContainedLinkedWorktrees(primary);
-  if (worktrees.length === 0) return undefined;
+  const discovered = await listContainedLinkedWorktrees(primary);
+  if (!discovered || discovered.worktrees.length === 0) return undefined;
+  const { checkoutRoot, worktrees } = discovered;
   // If the caller explicitly targeted a path inside one of the linked
   // worktrees and it missed, do not re-probe it under other worktrees.
   if (worktrees.some((wt) => isWithinRoot(absolute, wt))) {
     return undefined;
   }
 
+  // Linked worktrees are checkouts of the repository top (`checkoutRoot`).
+  // When the bound primary workspace is a subdirectory of `checkoutRoot`,
+  // translate `relFromPrimary` by the primary's offset from `checkoutRoot`.
+  const primaryOffset = path.relative(checkoutRoot, primary);
+  const probeRel =
+    primaryOffset && primaryOffset !== '.'
+      ? path.join(primaryOffset, relFromPrimary)
+      : relFromPrimary;
+
   const probeIntent: Intent = intent === 'list' ? 'list' : 'read';
   let firstProbeError: unknown;
   for (const worktree of worktrees) {
     try {
       const { resolved: candidate } = await resolveWithinWorkspaceInternal(
-        relFromPrimary,
+        probeRel,
         [worktree],
         probeIntent,
         { worktreeFallback: false, boundAlreadyCanonical: true },
       );
       if (
-        isWithinRoot(candidate, primary) &&
-        !hasWorktreeMetadataSegment(path.relative(worktree, candidate))
+        !isWithinRoot(candidate, primary) ||
+        hasWorktreeMetadataSegment(path.relative(worktree, candidate))
       ) {
-        return { resolved: candidate, worktreeRoot: worktree };
+        continue;
       }
+      if (intent === 'read' || intent === 'list') {
+        const candidateStat = await fsp.lstat(candidate).catch(() => null);
+        if (intent === 'read' && !candidateStat?.isFile()) {
+          continue;
+        }
+        if (intent === 'list' && !candidateStat?.isDirectory()) {
+          continue;
+        }
+      }
+      return { resolved: candidate, worktreeRoot: worktree };
     } catch (err) {
       if (err instanceof FsError && err.kind === 'path_not_found') {
         continue;
