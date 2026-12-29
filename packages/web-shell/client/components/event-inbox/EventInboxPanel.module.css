@@ -375,6 +375,33 @@
   line-height: 1.35;
 }
 
+.inboxGroupHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 12px 4px 6px;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+}
+
+.inboxGroupHeading span {
+  min-width: 1.5em;
+  text-align: end;
+}
+
+.cardAttentionEvidence {
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  color: var(--muted-foreground);
+  line-height: 1.3;
+}
+
 .cardSessionRow {
   display: flex;
   align-items: center;

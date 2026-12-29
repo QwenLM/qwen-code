@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import {
@@ -120,13 +120,15 @@ function pane(options?: {
   onLiveSessionChange?: ReturnType<typeof vi.fn>;
   onTerminalArchived?: ReturnType<typeof vi.fn>;
   cardOverride?: SessionCard;
+  itemOverride?: Partial<EventInboxItem>;
 }) {
   const activeCard = options?.cardOverride ?? card;
   const activeItem: EventInboxItem =
     activeCard === card
-      ? item
+      ? { ...item, ...options?.itemOverride }
       : {
           ...item,
+          ...options?.itemOverride,
           entityKey: `standalone\0${activeCard.sessionId}`,
           card: activeCard,
         };
@@ -278,6 +280,65 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
       workspaceCwd: undefined,
       isStandalone: true,
     });
+  });
+
+  it('shows PR attention evidence and uses the explicit handled action', () => {
+    const onAck = vi.fn();
+    const view = render(
+      <I18nProvider language="en">
+        <EventInboxSidePane
+          relations={relations}
+          onPrChange={vi.fn()}
+          item={{
+            ...item,
+            kind: 'pr_attention',
+            prAttentionReasons: [
+              {
+                kind: 'ci',
+                key: 'ci:run-1',
+                state: 'action',
+                evidence: 'checks_failed',
+              },
+              {
+                kind: 'review',
+                key: 'review:r1',
+                state: 'waiting',
+                evidence: 'rerequested',
+              },
+            ],
+          }}
+          isResolved={false}
+          narrow={false}
+          navigation={{ index: 0, total: 1 }}
+          actionCapabilities={{
+            cancel: false,
+            release: false,
+            archive: false,
+            delete: false,
+            restore: false,
+          }}
+          actionBusy={false}
+          actionError={null}
+          onSelectEventId={vi.fn()}
+          onDoneAndNext={vi.fn()}
+          onAck={onAck}
+          onSessionMutation={vi.fn()}
+          onOpenSessionFull={vi.fn()}
+          onClose={vi.fn()}
+          onLiveSessionChange={vi.fn()}
+          onTerminalArchived={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    expect(
+      screen.getByTestId('event-inbox-pr-attention-evidence').textContent,
+    ).toContain('CI failure');
+    const button = screen.getByTestId('event-inbox-side-ack');
+    expect(button.textContent).toContain('Mark this PR update handled');
+    expect(button.getAttribute('title')).toContain('does not stop the session');
+    button.click();
+    expect(onAck).toHaveBeenCalledOnce();
+    view.unmount();
   });
 
   it('pins the session-id and archive clause guards of the shared presence hook', () => {

@@ -171,8 +171,32 @@
   overscroll-behavior-x: contain;
 }
 
+.headerNarrow .contextOps[data-pr-attention] {
+  flex-wrap: wrap;
+}
+
 .headerNarrow .contextOps > * {
   flex-shrink: 0;
+}
+
+.prAttentionEvidence {
+  margin-top: 2px;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  font-size: 12px;
+  color: var(--muted-foreground);
+  background: var(--muted);
+  border: 1px solid var(--border);
+}
+
+.prAttentionEvidenceTitle {
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.prAttentionEvidence ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
 }
 
 .actionError {

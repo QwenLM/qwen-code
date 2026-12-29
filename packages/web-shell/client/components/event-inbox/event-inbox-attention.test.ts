@@ -26,6 +26,7 @@ import {
   useEventInboxAttentionCount,
   useEventInboxBadgeAttentionCount,
   type CaseWakeWorkspaceRef,
+  type EventInboxAttentionSession,
 } from './event-inbox-attention';
 import {
   getCaseEventVersions,
@@ -475,6 +476,191 @@ describe('case wake context and sidebar badge parity', () => {
       listInboxCases,
     };
   }
+
+  function prSession(state: 'waiting' | 'action' | 'unknown', key = 'run-1') {
+    return session({
+      workspaceCwd: '/repo/alpha',
+      prs: [
+        {
+          number: 77,
+          url: 'https://github.com/org/repo/pull/77',
+          state: 'open',
+          activity: {
+            checks: 'failing',
+            failingChecksTotal: 1,
+            observedAt: '2026-12-25T10:00:00.000Z',
+            headSha: 'a'.repeat(40),
+            inboxAttention: {
+              complete: state !== 'unknown',
+              headSha: 'a'.repeat(40),
+              observedAt: '2026-12-25T10:00:00.000Z',
+              validUntil: '2026-12-25T10:10:00.000Z',
+              reasons: [{ kind: 'ci', key, state, evidence: 'checks_failed' }],
+            },
+          },
+        },
+      ],
+    });
+  }
+
+  it('does not let the sidebar overwrite a newer catalog observation of the same PR', () => {
+    const client = {} as DaemonClient;
+    const row = prSession('action');
+    const fresh = {
+      ...row,
+      prs: row.prs?.map((pr) => ({
+        ...pr,
+        activity: {
+          observedAt: '2026-12-25T10:01:00Z',
+          checks: 'passing' as const,
+        },
+      })),
+    };
+    const spy = vi
+      .spyOn(getSessionCatalogStore(client), 'peekWorkspaceSessions')
+      .mockReturnValue([fresh as DaemonSessionSummary]);
+    try {
+      const { result } = renderHook(() =>
+        useEventInboxAttentionCount({
+          client,
+          enabled: true,
+          workspaces,
+          workspaceCwds: ['/repo/alpha'],
+          sessions: [row as DaemonSessionSummary],
+          daemonIssues: [],
+          prWatchNeedsHumanCount: 0,
+        }),
+      );
+      expect(result.current).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('counts the second binding even when the first has a handled baseline', () => {
+    const row = prSession('action');
+    const first = row.prs![0];
+    const second = {
+      ...first,
+      number: 78,
+      url: 'https://github.com/org/repo/pull/78',
+    };
+    const sessions = [{ ...row, prs: [first, second] }];
+    expect(deriveEventInboxAttentionCount({ sessions, ackMap: {} })).toBe(2);
+    const original = deriveEventInboxAttention({ sessions: [row], ackMap: {} });
+    const expanded = deriveEventInboxAttention({ sessions, ackMap: {} });
+    expect(original.prAlerts?.size).toBe(1);
+    expect(expanded.prAlerts?.size).toBe(2);
+    for (const [key, owner] of original.prAlerts!)
+      expect(expanded.prAlerts?.get(key)).toBe(owner);
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions,
+        ackMap: {
+          other: {
+            fingerprint: 'prior',
+            ackedAt: 1,
+            correlationKey: '["/repo/alpha","pr","github.com/org/repo#77"]',
+            handledKeys: ['ci:run-1'],
+          },
+        },
+      }),
+    ).toBe(1);
+  });
+
+  it('prioritizes an unresolved thread on another PR over a waiting review', () => {
+    const row = prSession('waiting');
+    const [first] = row.prs!;
+    const second = {
+      ...first,
+      number: 78,
+      url: 'https://github.com/org/repo/pull/78',
+      activity: {
+        observedAt: '2026-12-25T10:00:00Z',
+        unresolvedReviewThreads: 1,
+      },
+    };
+    for (const prs of [
+      [first, second],
+      [second, first],
+    ]) {
+      expect(
+        deriveEventInboxAttentionCount({
+          sessions: [{ ...row, prs }],
+          ackMap: {},
+        }),
+      ).toBe(1);
+    }
+  });
+
+  it('updates closed-panel PR attention and honors problem ACKs across sibling sessions', () => {
+    const client = {} as DaemonClient;
+    const { result, rerender } = renderHook(
+      (row: EventInboxAttentionSession) =>
+        useEventInboxBadgeAttentionCount({
+          client,
+          enabled: true,
+          workspaces,
+          workspaceCwds: ['/repo/alpha'],
+          sessions: [
+            row,
+            { ...row, sessionId: 'sibling' },
+            { ...prSession('action'), workspaceCwd: '/other' },
+          ] as DaemonSessionSummary[],
+          daemonIssues: [],
+          prWatchNeedsHumanCount: 0,
+        }),
+      { initialProps: prSession('waiting') },
+    );
+    expect(result.current).toBe(0);
+    rerender(prSession('unknown'));
+    expect(result.current).toBe(0);
+    rerender(prSession('action'));
+    expect(result.current).toBe(1);
+    act(() =>
+      writeInboxAckMap({
+        other: {
+          fingerprint: 'old',
+          ackedAt: 1,
+          correlationKey: '["/repo/alpha","pr","github.com/org/repo#77"]',
+          handledKeys: ['ci:run-1'],
+        },
+      }),
+    );
+    expect(result.current).toBe(0);
+    rerender(prSession('action', 'run-2'));
+    expect(result.current).toBe(1);
+  });
+
+  it('merges a session, watch and waiting case but keeps permissions and separate watch decisions', async () => {
+    const { client } = wakeClient([
+      [wakeCase({ correlationKey: '["alpha","pr","github.com/org/repo",77]' })],
+    ]);
+    const { result } = renderHook(() =>
+      useEventInboxBadgeAttentionCount({
+        client,
+        enabled: true,
+        workspaces,
+        workspaceCwds: ['/repo/alpha'],
+        sessions: [
+          {
+            ...prSession('action'),
+            isWaitingForPermission: true,
+          } as DaemonSessionSummary,
+        ],
+        daemonIssues: [],
+        prWatchNeedsHumanCount: 2,
+        prWatchIndex: new Map([
+          [
+            'github.com/org/repo#77',
+            { needsHumanCount: 2, workspaceCwd: '/repo/alpha' },
+          ],
+        ]),
+      }),
+    );
+    await act(async () => {});
+    expect(result.current).toBe(3);
+  });
 
   it('treats activeWorkState and background work as busy like live work', () => {
     const context = buildCaseWakeContext({

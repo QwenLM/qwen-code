@@ -13,8 +13,17 @@ import type {
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store.js';
 import { getSessionIdentity } from '../overview/overview-model.js';
 import {
+  prKeyToPrUrl,
+  type IndexedAutofixPrWatch,
+} from '../../utils/autofixPrWatches';
+import { buildInboxPrCorrelationKey } from './event-inbox-pr-sync';
+import {
   ACK_STORAGE_KEY,
   INBOX_ACKS_CHANGED_EVENT,
+  buildInboxPrAttention,
+  inboxPrSummaries,
+  buildPrAttentionCorrelationKey,
+  prAttentionHandled,
   daemonIssueInboxKey,
   isEventAcked,
   makeEventInboxId,
@@ -22,7 +31,6 @@ import {
   sessionErrorInboxKey,
   type EventInboxAckMap,
 } from './event-inbox-model.js';
-import { groupInboxCases } from './inbox-case-groups.js';
 import {
   clearResolvedCaseWakes,
   partitionSnoozedCases,
@@ -31,6 +39,10 @@ import {
   type CaseWakeSessionStatus,
 } from './inbox-case-wake.js';
 import { useInboxDecisionSnapshot } from './use-inbox-decision-snapshot.js';
+import {
+  classifyEventInboxItem,
+  selectEventInboxBadgeAttention,
+} from './event-inbox-attention-groups.js';
 
 const EMPTY_DAEMON_ISSUES: readonly DaemonStatusReportIssue[] = [];
 const EMPTY_STANDALONE_SESSIONS: readonly DaemonSessionSummary[] = [];
@@ -66,7 +78,16 @@ export interface EventInboxAttentionSession {
   hasTurnError?: boolean;
   parentSessionId?: string;
   updatedAt?: string;
+  prs?: DaemonSessionSummary['prs'];
 }
+
+type PrWatchIndex = ReadonlyMap<
+  string,
+  Pick<
+    IndexedAutofixPrWatch,
+    'needsHumanCount' | 'needsHumanByWorkspace' | 'workspaceCwd'
+  >
+>;
 
 /**
  * Counts only actionable/blocking inbox signals that the sidebar badge should
@@ -84,8 +105,12 @@ export function deriveEventInboxAttention({
   sessions,
   daemonIssues = [],
   prWatchNeedsHumanCount = 0,
+  prWatchIndex,
+  workspaces,
   ackMap,
 }: {
+  prWatchIndex?: PrWatchIndex;
+  workspaces?: readonly CaseWakeWorkspaceRef[];
   sessions: readonly EventInboxAttentionSession[];
   daemonIssues?: readonly DaemonStatusReportIssue[];
   prWatchNeedsHumanCount?: number;
@@ -93,8 +118,72 @@ export function deriveEventInboxAttention({
 }) {
   const eventIds = new Set<string>();
   const counted = new Set<string>();
+  const prKeys = new Set<string>();
+  const prAlerts = new Map<string, string>();
+  const countedPrCases = new Set<string>();
+  function recordPr(key: string, cwd: string, url?: string) {
+    prKeys.add(key);
+    const workspace = workspaces?.find(
+      (entry) => entry.trusted && entry.cwd === cwd,
+    );
+    if (!workspace || !url) return;
+    const correlation = buildInboxPrCorrelationKey(workspace.id, url);
+    if (correlation)
+      countedPrCases.add(JSON.stringify([workspace.id, correlation]));
+  }
+  let prWatchCount = Math.max(0, Math.trunc(prWatchNeedsHumanCount));
+  if (prWatchIndex?.size) {
+    prWatchCount = 0;
+    for (const [key, entry] of prWatchIndex) {
+      if (!entry.needsHumanCount) continue;
+      const url = prKeyToPrUrl(key);
+      for (const { cwd, count } of entry.needsHumanByWorkspace ?? [
+        { cwd: entry.workspaceCwd, count: entry.needsHumanCount },
+      ]) {
+        if (!cwd || !url) {
+          prWatchCount += count;
+          continue;
+        }
+        if (
+          workspaces &&
+          !workspaces.some((ws) => ws.trusted && ws.cwd === cwd)
+        )
+          continue;
+        recordPr(
+          buildPrAttentionCorrelationKey(cwd, { prUrl: url, prNumber: 0 }, ''),
+          cwd,
+          url,
+        );
+        prWatchCount += count;
+      }
+    }
+  }
   for (const session of sessions) {
     const identity = getSessionIdentity(session);
+    if (
+      session.prs?.length &&
+      session.workspaceCwd &&
+      (!workspaces ||
+        workspaces.some((ws) => ws.trusted && ws.cwd === session.workspaceCwd))
+    ) {
+      for (const prSummary of inboxPrSummaries(session)) {
+        const item = buildInboxPrAttention(session, prSummary, ackMap);
+        if (
+          classifyEventInboxItem(item) === 'needs_action' &&
+          !isEventAcked({ ...item, ackable: true }, ackMap) &&
+          !prAttentionHandled(item, ackMap) &&
+          !prKeys.has(item.prAttention.correlationKey)
+        ) {
+          recordPr(
+            item.prAttention.correlationKey,
+            session.workspaceCwd,
+            prSummary.prUrl,
+          );
+          prAlerts.set(item.prAttention.correlationKey, item.entityKey);
+          eventIds.add(item.id);
+        }
+      }
+    }
     if (counted.has(identity)) continue;
     if (session.isWaitingForPermission || session.isWaitingForUserQuestion) {
       counted.add(identity);
@@ -126,8 +215,13 @@ export function deriveEventInboxAttention({
     if (!isEventAcked({ id, ackable: true, fingerprint }, ackMap))
       eventIds.add(id);
   }
-  const prWatchCount = Math.max(0, Math.trunc(prWatchNeedsHumanCount));
-  return { eventIds, prWatchCount, count: eventIds.size + prWatchCount };
+  return {
+    eventIds,
+    ...(prAlerts.size ? { prAlerts } : {}),
+    prWatchCount,
+    count: eventIds.size + prWatchCount,
+    ...(countedPrCases.size ? { countedPrCases } : {}),
+  };
 }
 
 function attentionSession(
@@ -148,6 +242,8 @@ function attentionSession(
 }
 
 export interface EventInboxAttentionInput {
+  workspaces?: readonly CaseWakeWorkspaceRef[];
+  prWatchIndex?: PrWatchIndex;
   client: DaemonClient;
   enabled: boolean;
   workspaceCwds: readonly string[];
@@ -204,6 +300,8 @@ function useInboxAttentionDerived(
     standaloneSessions = EMPTY_STANDALONE_SESSIONS,
     daemonIssues,
     prWatchNeedsHumanCount,
+    prWatchIndex,
+    workspaces,
   }: EventInboxAttentionInput,
   { store, cwds, version: catalogVersion }: InboxCatalogStoreState,
 ) {
@@ -236,12 +334,34 @@ function useInboxAttentionDerived(
     for (const cwd of cwds) {
       for (const summary of store.peekWorkspaceSessions(cwd)) {
         const item = attentionSession(summary, cwd);
+        if (item.workspaceCwd === cwd) item.prs = summary.prs;
         byIdentity.set(getSessionIdentity(item), item);
       }
     }
+    const trusted = new Set(cwds);
     for (const summary of sessions) {
       const item = attentionSession(summary, cwds[0] ?? '');
-      byIdentity.set(getSessionIdentity(item), item);
+      const identity = getSessionIdentity(item);
+      if (trusted.has(item.workspaceCwd)) {
+        const catalogPrs = byIdentity.get(identity)?.prs;
+        item.prs =
+          summary.prs?.map((pr) => {
+            const cached = catalogPrs?.find(
+              (candidate) => candidate.url === pr.url,
+            );
+            if (!cached?.activity || pr.state !== 'open') return pr;
+            const cachedAt =
+              cached.activity.inboxAttention?.observedAt ??
+              cached.activity.observedAt;
+            const listedAt =
+              pr.activity?.inboxAttention?.observedAt ??
+              pr.activity?.observedAt;
+            return !listedAt || Date.parse(cachedAt) > Date.parse(listedAt)
+              ? cached
+              : pr;
+          }) ?? catalogPrs;
+      }
+      byIdentity.set(identity, item);
     }
     // Standalone rows mirror the inbox normalization (`workspaceCwd: ''`), so
     // their identity and turn-error ack key match the inbox's `\0<sessionId>`.
@@ -272,6 +392,8 @@ function useInboxAttentionDerived(
       sessions: [...byIdentity.values()],
       daemonIssues: stableDaemonIssues,
       prWatchNeedsHumanCount,
+      prWatchIndex,
+      workspaces,
       ackMap: readInboxAckMap(),
     });
   }, [
@@ -284,6 +406,8 @@ function useInboxAttentionDerived(
     standaloneSessions,
     stableDaemonIssues,
     prWatchNeedsHumanCount,
+    prWatchIndex,
+    workspaces,
   ]);
 }
 
@@ -428,9 +552,7 @@ export function useCaseWakeContext({
 }
 
 export function useEventInboxAttentionWithWakeContext(
-  input: EventInboxAttentionInput & {
-    workspaces?: readonly CaseWakeWorkspaceRef[];
-  },
+  input: EventInboxAttentionInput,
 ): {
   attention: ReturnType<typeof deriveEventInboxAttention>;
   wakeContext: CaseWakeContext;
@@ -445,40 +567,16 @@ export function useEventInboxAttentionWithWakeContext(
   return { attention, wakeContext };
 }
 
-export function useEventInboxBadgeAttentionCount({
-  client,
-  enabled,
-  workspaces,
-  workspaceCwds,
-  sessions,
-  standaloneSessions = EMPTY_STANDALONE_SESSIONS,
-  daemonIssues,
-  prWatchNeedsHumanCount,
-}: {
-  client: DaemonClient;
-  enabled: boolean;
-  workspaces?: readonly CaseWakeWorkspaceRef[];
-  workspaceCwds: readonly string[];
-  sessions: readonly DaemonSessionSummary[];
-  standaloneSessions?: readonly DaemonSessionSummary[];
-  daemonIssues: readonly DaemonStatusReportIssue[];
-  prWatchNeedsHumanCount: number;
-}): number {
+export function useEventInboxBadgeAttentionCount(
+  input: EventInboxAttentionInput,
+): number {
+  const { client, enabled, workspaces } = input;
   const decisions = useInboxDecisionSnapshot(
     client,
     enabled ? resolveInboxDecisionScope(workspaces) : undefined,
   );
   const { attention: manual, wakeContext } =
-    useEventInboxAttentionWithWakeContext({
-      client,
-      enabled,
-      workspaces,
-      workspaceCwds,
-      sessions,
-      standaloneSessions,
-      daemonIssues,
-      prWatchNeedsHumanCount,
-    });
+    useEventInboxAttentionWithWakeContext(input);
   const wakeMap = useCaseWakeMap(enabled && decisions.available);
   const partitioned = useMemo(() => {
     if (!enabled || !decisions.available) return undefined;
@@ -493,7 +591,12 @@ export function useEventInboxBadgeAttentionCount({
 
   return useMemo(() => {
     if (!enabled) return 0;
-    if (!partitioned) return manual.count;
-    return groupInboxCases(partitioned.active).length + manual.count;
-  }, [enabled, partitioned, manual.count]);
+    const manualCount = manual.count;
+    if (!partitioned) return manualCount;
+    return selectEventInboxBadgeAttention({
+      manualCount,
+      awaitingCases: partitioned.active,
+      countedPrCases: manual.countedPrCases,
+    }).total;
+  }, [enabled, partitioned, manual]);
 }
