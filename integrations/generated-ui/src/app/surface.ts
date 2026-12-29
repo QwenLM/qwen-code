@@ -4,6 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import createDOMPurify from 'dompurify';
+import {
+  DIAGRAM_STYLE,
+  clearIcons,
+  drawIcons,
+  selectTab,
+  syncTabs,
+} from './diagrams.js';
 import type { InputValues, UiEvent, UiPatch } from './runtime-contract.js';
 
 const MAX_NODES = 512;
@@ -63,6 +70,7 @@ export const VIEW_BASE_STYLE = [
   '.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr))}',
   '.stat{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}',
   'pre{white-space:pre-wrap}svg{max-width:100%;height:auto}',
+  DIAGRAM_STYLE,
 ].join('');
 
 const FRAME_DOCUMENT =
@@ -167,6 +175,8 @@ export class ViewSurface {
     doc.head.append(style);
     doc.body.replaceChildren(this.markup(html));
     this.validate(doc.body);
+    for (const group of doc.body.querySelectorAll('.gu-tabs')) syncTabs(group);
+    drawIcons(doc.body, MAX_NODES);
     this.fit();
     // Content reflows with width, never with the height fit() writes, so a
     // resize that keeps the width is the frame's own and needs no refit.
@@ -176,11 +186,20 @@ export class ViewSurface {
     const refit = () => this.fit();
     doc.defaultView?.addEventListener('resize', resize);
     doc.body.addEventListener('toggle', refit, true);
+    const navigate = (event: Event) => {
+      if (!selectTab(event)) return false;
+      clearIcons(doc.body);
+      drawIcons(doc.body, MAX_NODES);
+      this.fit();
+      return true;
+    };
+    doc.body.addEventListener('keydown', navigate);
     const listener = (event: Event) => {
       if (this.stopped) return;
       try {
         const target = event.target as Element | null;
         if (!target || target.nodeType !== 1) return;
+        if (event.type === 'click' && navigate(event)) return;
         const button =
           event.type === 'click' ? target.closest('button[id]') : null;
         const control = button ?? target.closest('[id]');
@@ -209,6 +228,7 @@ export class ViewSurface {
       }
       doc.defaultView?.removeEventListener('resize', resize);
       doc.body.removeEventListener('toggle', refit, true);
+      doc.body.removeEventListener('keydown', navigate);
     };
   }
 
@@ -349,11 +369,17 @@ export class ViewSurface {
       if (superseded) return { kind: 'superseded', inputs: current };
     }
     this.applyTo(body, patches);
+    if (patches.some((patch) => patch.kind !== 'value')) {
+      for (const group of body.querySelectorAll('.gu-tabs')) syncTabs(group);
+      drawIcons(body, MAX_NODES);
+    }
     this.fit();
     return { kind: 'applied', inputs: this.inputs() };
   }
 
   private applyTo(body: HTMLElement, patches: UiPatch[]): void {
+    // Reserve the element budget for authored content before adding decorations.
+    if (patches.some((patch) => patch?.kind !== 'value')) clearIcons(body);
     for (const patch of patches) {
       if (
         !patch ||

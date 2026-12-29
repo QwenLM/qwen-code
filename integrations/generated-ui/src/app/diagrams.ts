@@ -1,0 +1,211 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// Align both columns together, and only for a heading, flow and optional note.
+const FLOW_ROWS = '> h3:first-child + .gu-flow:nth-last-child(-n+2)';
+const PAIRED_FLOWS = `.gu-compare:has(> article:first-child ${FLOW_ROWS}):has(> article:nth-child(2):last-child ${FLOW_ROWS})`;
+
+export const DIAGRAM_STYLE = /* CSS */ `
+.gu-tabs > [role=tablist]{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:16px}
+.gu-tabs > [role=tablist] > button{border:0;border-radius:99px;padding:6px 11px;background:transparent;color:var(--gu-muted);font-size:13px}
+.gu-tabs > [role=tablist] > button[aria-selected=true]{background:var(--gu-surface);color:var(--gu-text);font-weight:600}
+.gu-tabs > [role=tablist] > button:focus-visible{outline:2px solid currentColor;outline-offset:1px}
+@media (pointer:coarse){.gu-tabs > [role=tablist] > button{min-height:44px}}
+.gu-compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.gu-compare > article{display:flex;flex-direction:column;min-width:0}
+@media (width > 600px){
+  @supports (grid-template-rows:subgrid){
+    ${PAIRED_FLOWS}{row-gap:0}
+    ${PAIRED_FLOWS} > article{display:grid;grid-row:span 3;grid-template-rows:subgrid}
+  }
+}
+.gu-compare > article,.gu-flow{--gu-ink:color-mix(in srgb,#3477df 72%,var(--gu-text))}
+.gu-compare > article:nth-child(2){--gu-ink:color-mix(in srgb,#e46e1a 68%,var(--gu-text))}
+.gu-compare > article > h3{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 8px;padding-bottom:8px;border-bottom:2px solid;font-size:16px;color:var(--gu-ink)}
+.gu-compare h3 small{font-weight:400;color:var(--gu-muted)}
+.gu-flow{display:grid;grid-auto-rows:1fr;flex:1;list-style:none;margin:0;padding:0;gap:24px}
+.gu-compare .gu-flow{--gu-ink:inherit}
+.gu-flow > li{position:relative;align-content:center;padding:6px 8px 6px 72px;min-height:64px;font-size:13px;color:var(--gu-muted)}
+.gu-flow > li > strong{display:block;font-size:14px;font-weight:600;color:var(--gu-text)}
+.gu-flow > li > code{color:var(--gu-ink)}
+.gu-flow > li > svg{position:absolute;left:4px;top:50%;transform:translateY(-50%);width:60px;color:var(--gu-ink)}
+.gu-flow > li:not(:last-child)::after{content:"";position:absolute;top:calc(100% + 3px);left:28px;width:12px;height:18px;background:var(--gu-ink);clip-path:polygon(43% 0,57% 0,57% 83%,90% 60%,100% 66%,50% 100%,0 66%,10% 60%,43% 83%)}
+.gu-flow > li:last-child{border-radius:var(--gu-radius);background:color-mix(in srgb,var(--gu-ink) 10%,transparent)}
+@media(max-width:600px){.gu-compare{grid-template-columns:1fr}.gu-flow{grid-auto-rows:auto}}
+`;
+
+// Fixed outlines and accent strokes in a shared 64 x 48 viewBox.
+const icons = {
+  'gu-terminal': [
+    'M6 8 52 3 58 7V36L12 41 6 37ZM6 37 52 32V3M52 32 58 36M6 15 52 10M18 39 16 43 40 46 49 38',
+    'M14 22 19 25 14 29M24 28 32 27M24 21 43 19',
+  ],
+  'gu-stack': [
+    'M16 20 29 3 62 11 49 28ZM16 20V23L49 31 62 14V11M18 24 13 30 46 38 53 29M13 30V33L46 41 51 34M15 34 11 39 44 47 49 40',
+    'M23 17 30 8 38 10 31 19ZM40 14 52 17M37 18 48 21',
+  ],
+  'gu-clock': [
+    'M50 24a20 20 0 1 1-40 0 20 20 0 1 1 40 0M30 4A21 21 0 1 1 24 43M30 7v3M30 38v3M13 24h3M44 24h3',
+    'M30 13V24L39 29M35 9A16 16 0 0 1 45 19',
+  ],
+  'gu-route': [
+    'M4 18h13v12H4zM45 4h14v12H45zM45 32h14v12H45z',
+    'M17 24H30V10H45M30 24V38H45',
+  ],
+  'gu-queue': [
+    'M4 13H48L60 19V37H16L4 31ZM4 13 16 19H60M16 19V37M19 13 31 19V37M34 13 46 19V37',
+    'M21 28h5M36 28h5M50 28h7m-3-3 3 3-3 3',
+  ],
+  'gu-server': [
+    'M6 14 25 4 59 11V33L41 44 6 37ZM6 14 41 21 59 11M41 21V44M6 25 41 32 59 22M15 12 30 15M22 9 37 12',
+    'M12 20l3 .6M22 22l12 2.4M12 31l3 .6M22 33l12 2.4',
+  ],
+};
+
+// Only the renderer can add data attributes. Leave authored SVG children alone.
+export function clearIcons(body: HTMLElement) {
+  for (const path of body.querySelectorAll('path[data-gu-icon]')) path.remove();
+}
+
+export function drawIcons(body: HTMLElement, limit: number) {
+  const slots = body.querySelectorAll('svg');
+  if (!slots.length) return;
+  let remaining = limit - body.querySelectorAll('*').length;
+  for (const svg of slots) {
+    if (
+      svg.childElementCount ||
+      svg.textContent?.trim() ||
+      svg.closest('[hidden]')
+    )
+      continue;
+    const strokes = Object.entries(icons).find(([name]) =>
+      svg.classList.contains(name),
+    )?.[1];
+    if (!strokes) continue;
+    svg.setAttribute('viewBox', '0 0 64 48');
+    svg.setAttribute('aria-hidden', 'true');
+    if (remaining < strokes.length) continue;
+    remaining -= strokes.length;
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('stroke-linecap', 'round');
+    strokes.forEach((d, index) => {
+      const path = svg.ownerDocument.createElementNS(
+        'http://www.w3.org/2000/svg',
+        'path',
+      );
+      path.setAttribute('data-gu-icon', '');
+      path.setAttribute('d', d);
+      path.setAttribute('stroke', index ? 'currentColor' : 'var(--gu-muted)');
+      path.setAttribute('stroke-width', index ? '2' : '1.2');
+      svg.append(path);
+    });
+  }
+}
+
+function tabButtons(list: Element) {
+  return Array.from(list.children).filter(
+    (el): el is HTMLButtonElement => el.tagName === 'BUTTON',
+  );
+}
+
+// A markup update can replace the buttons while keeping the list and panels.
+const originals = new WeakMap<Element, Map<string, string | null>>();
+
+function remember(element: Element, ...names: string[]) {
+  if (!originals.has(element)) {
+    originals.set(
+      element,
+      new Map(names.map((name) => [name, element.getAttribute(name)])),
+    );
+  }
+}
+
+function restoreAttribute(element: Element, name: string) {
+  const value = originals.get(element)?.get(name);
+  if (value == null) element.removeAttribute(name);
+  else element.setAttribute(name, value);
+}
+
+export function syncTabs(group: Element, selected?: Element) {
+  const list = group.firstElementChild;
+  if (!list?.matches('div')) return;
+  const buttons = tabButtons(list);
+  const panels = Array.from(group.children).filter(
+    (el): el is HTMLElement => el.tagName === 'SECTION',
+  );
+  const enabled = buttons.filter((button) => !button.matches(':disabled'));
+  const current =
+    selected ??
+    enabled.find((button) => button.getAttribute('aria-selected') === 'true') ??
+    enabled[0];
+  if (!current || buttons.length !== panels.length) {
+    for (const element of [list, ...buttons, ...panels]) {
+      for (const name of originals.get(element)?.keys() ?? []) {
+        restoreAttribute(element, name);
+      }
+      originals.delete(element);
+    }
+    return;
+  }
+  remember(list, 'role');
+  list.setAttribute('role', 'tablist');
+  buttons.forEach((button, i) => {
+    const panel = panels[i];
+    const active = button === current;
+    remember(button, 'role', 'aria-selected', 'tabindex', 'aria-controls');
+    button.setAttribute('role', 'tab');
+    button.setAttribute('aria-selected', String(active));
+    button.tabIndex = active ? 0 : -1;
+    if (panel.id) button.setAttribute('aria-controls', panel.id);
+    remember(panel, 'role', 'aria-label', 'tabindex', 'hidden', 'style');
+    panel.setAttribute('role', 'tabpanel');
+    panel.setAttribute('aria-label', button.textContent ?? '');
+    panel.tabIndex = 0;
+    panel.hidden = !active;
+    // Author CSS, including inline grid/flex, can override the browser's hidden rule.
+    if (active) restoreAttribute(panel, 'style');
+    else panel.style.setProperty('display', 'none', 'important');
+  });
+}
+
+export function selectTab(event: Event): boolean {
+  const target = event.target as Element | null;
+  const tab = target?.closest?.<HTMLButtonElement>(
+    '.gu-tabs > [role=tablist] > button[role=tab]',
+  );
+  if (!tab || !originals.has(tab) || tab.matches(':disabled')) return false;
+  const list = tab.parentElement!;
+  if (list.parentElement!.firstElementChild !== list) return false;
+  let selected = tab;
+  if ('key' in event) {
+    const tabs = tabButtons(list).filter(
+      (button) => !button.matches(':disabled'),
+    );
+    const index = tabs.indexOf(tab);
+    const count = tabs.length;
+    switch (event.key) {
+      case 'Home':
+        selected = tabs[0];
+        break;
+      case 'End':
+        selected = tabs[count - 1];
+        break;
+      case 'ArrowLeft':
+        selected = tabs[(index + count - 1) % count];
+        break;
+      case 'ArrowRight':
+        selected = tabs[(index + 1) % count];
+        break;
+      default:
+        return false;
+    }
+    event.preventDefault();
+    selected.focus();
+  }
+  syncTabs(list.parentElement!, selected);
+  return true;
+}

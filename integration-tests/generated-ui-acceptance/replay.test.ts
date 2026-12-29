@@ -47,6 +47,7 @@ import {
   billSplitterReplay,
   checklistReplay,
   comparatorReplay,
+  singleCard,
 } from './replay.js';
 import {
   renderMarkdown,
@@ -106,6 +107,57 @@ async function run(
 }
 
 describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
+  it('keeps diagram panels exclusive and steps aligned under wrapped headings', async () => {
+    const steps = '<ol class="gu-flow">' + '<li>Step</li>'.repeat(5) + '</ol>';
+    const script = singleCard({
+      title: 'Request paths',
+      summary: 'Compare two paths and check the timeout.',
+      html: `<div class="gu-tabs">
+        <div><button>Paths</button><button>Timeout</button></div>
+        <section id="paths"><div class="gu-compare">
+          <article><h3>Client<small>CLI</small></h3>${steps}</article>
+          <article><h3>Server<small style="flex-basis:100%">Local implementation</small></h3>${steps}</article>
+        </div></section>
+        <section id="timeout" style="display:flex!important"><div class="gu-compare">
+          <article><h3>Client</h3>${steps}</article>
+          <article><h3>Server</h3>${steps}<small>Timeout varies.</small></article>
+        </div></section>
+      </div>`,
+      css: '#paths {display:grid!important} .gu-compare {width:640px}',
+      javascript: '',
+    });
+    env = await startAcceptanceEnv({ mode: { kind: 'replay', script } });
+    await env.startSession('Compare request paths and timeouts.');
+    const { view } = await env.waitForCard(0);
+    await env.waitForIdle();
+    const visible = () =>
+      view
+        .locator('section:visible')
+        .evaluateAll((panels) => panels.map((p) => p.id));
+    expect.soft(await visible()).toEqual(['paths']);
+    const rows = () =>
+      view
+        .locator('section:visible article')
+        .evaluateAll((articles) =>
+          articles.map((article) =>
+            Array.from(
+              article.querySelectorAll('li'),
+              (li) => li.getBoundingClientRect().top,
+            ),
+          ),
+        );
+    const [left, right] = await rows();
+    expect(left).toHaveLength(5);
+    expect.soft(left).toEqual(right);
+    await view.getByRole('tab', { name: 'Timeout' }).click();
+    expect.soft(await visible()).toEqual(['timeout']);
+    const [plain, withNote] = await rows();
+    expect(plain).toHaveLength(5);
+    expect.soft(plain).toEqual(withNote);
+    await view.getByRole('tab', { name: 'Timeout' }).press('Home');
+    expect(await visible()).toEqual(['paths']);
+  }, 600_000);
+
   it('bill splitter', async () => {
     const result = await run('bill', billSplitterReplay, (e) =>
       runBillSplitter(e, BILL_SPLITTER_PROMPT),
