@@ -142,7 +142,7 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     expect(await doctor()).toMatchObject({
       ok: true,
       verified: 1,
-      publication: 'unsupported-oss',
+      publicationResidue: 'unsupported-oss',
     });
     expect(process.exitCode ?? 0).toBe(0);
     for (const [, init] of transport.mock.calls)
@@ -197,12 +197,46 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
       ).toMatchObject({
         ok: false,
         verified: 1,
-        publication: 'unsupported-oss',
-        restore: { candidates: 1, incompleteMarkers: 0 },
+        publicationResidue: 'unsupported-oss',
+        restoreResidue: { candidates: 1, incompleteMarkers: 0 },
       });
       expect(process.exitCode).toBe(1);
       expect(await fs.readdir(staging)).toEqual([]);
     } finally {
+      process.exitCode = previous;
+    }
+  });
+
+  it('discloses a refused restore parent beside an OSS repository', async () => {
+    // The staging arm is local and provider-independent, so the design
+    // documents promise it speaks on any location — including OSS, where the
+    // publication arm says nothing at all.
+    mockOss();
+    await run('init', '--to', uri, ...flags());
+    await run('create', '--to', uri, ...flags());
+    const previous = process.exitCode;
+    let errors = '';
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk, _encoding, callback) => {
+        errors += String(chunk);
+        callback?.();
+        return true;
+      });
+    try {
+      // root is the stubbed HOME, so the scan refuses it as a root.
+      expect(
+        await run('doctor', '--from', uri, '--restore-parent', root, ...flags()),
+      ).toMatchObject({
+        ok: false,
+        publicationResidue: 'unsupported-oss',
+        restoreResidue: 'unsafe',
+      });
+      expect(errors).toBe(
+        'Backup restore parent residue scan refused its root.\n',
+      );
+    } finally {
+      stderr.mockRestore();
       process.exitCode = previous;
     }
   });

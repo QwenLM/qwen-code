@@ -91,16 +91,6 @@ qwen backup list --from "$target" "${opts[@]}"
 
 出现 `Skipping unreadable backup manifest: <id>` 时，即使退出码为 0，结果也可能不完整。如果存在清单但全部不可读，列举会失败。保留仓库并排查权限或损坏问题。列举只验证清单，不能证明每个数据块都可读。
 
-### 不恢复只做校验
-
-```bash
-qwen backup doctor --from "$target" "${opts[@]}"
-```
-
-它把每个已列举快照所引用的每一块数据，按恢复校验流程完整读一遍，且不写任何东西：不修复、不删除、不落盘恢复。退出 0 且 `"ok": true` 表示所有可见快照都端到端通过认证。退出 1 会在 `failedSnapshotIds` 里点名损坏的快照；空仓库、清单不可读、摘要不符或列举提前停止时，绝不会报告健康。`integrity` 表达仓库状态，而 `applicationRestart` 始终是 `"not-checked"`：校验不能证明应用能启动，通过认证的快照仍可能含当前 `restore` 拒绝的条目，历史缺失也无法被发现。
-
-再加 `--restore-parent DIR`——承载恢复目标的目录，也就是 `--to` 或 `--managed-data-dir` 的父目录——可同时以计数形式报告该处与仓库内中断的恢复残留：`publication.candidates`、`publication.orphanCandidates`（快照 ID 从未出现在列举中的对象目录），以及 `restore.candidates` 与 `restore.incompleteMarkers`。计数只是线索，可能来自仍在进行的操作，绝不等于可安全删除；孤立计数是下限，空的或混合的残留目录不会被报告。请把计数与 0 比较而不是用 `>`，因为扫描没跑完时 `orphanCandidates` 是 `"unknown"`，而 `"unknown" > 0` 为假。残留扫描对目录仓库仅在 Linux 可用，OSS 不提供。
-
 根据 `createdAt` 和 `sources` 选择事故前已知可用的快照。替换下方的示例**快照** ID，不要填仓库 ID。先在活动数据和仓库之外准备一个已存在的私有父目录，并使用规范的绝对父路径（不含符号链接或 `..`）。目标目录本身**必须不存在**，空目录也不行。Managed 恢复还要求目标位于**所有** Git 工作区之外（比守护进程启动时更严格），且不能是主目录或 Qwen 主目录本身；路径中不能包含 `.git` 路径段、`;` 或 `GIT_CEILING_DIRECTORIES` 使用的路径列表分隔符（POSIX 下为 `:`，Windows 下为 `;`），首尾也不能有空白。Managed 恢复成功后目标目录权限设为 `0700`。每次恢复只选一种模式：
 
 ```bash
@@ -118,6 +108,20 @@ qwen backup restore 22222222222222222222222222222222 --from "$target" "${opts[@]
 1. 对照列表核对返回的 `snapshotId`、`sources` 和 `fileCount`，抽查代表性内容。失败时尝试更早的快照或另一份独立副本。
 2. 对普通文件，先审阅指令和会话。停止写入并保留当前文件，再按需把已审阅的文件复制回各自根目录：全局指令文件放回 Qwen 主目录；`memories/` 和 `projects/<key>/memory/` 放回记忆根目录；`imported-project-memory/` 和 `projects/<key>/chats/` 放回运行时根目录。即使通过 `QWEN_CODE_MEMORY_BASE_DIR` 将记忆根目录设在别处，它们也共存在同一个恢复目录树中。恢复会话无需额外参数。恢复不会自动合并到活动数据中。
 3. 对 H2，保持原实例离线。先用兼容运行时在隔离环境中一起验证恢复的状态和数据库，再切换启动器的 `--managed-data-dir`。不要同时运行同一身份的两个副本。定期重复演练。
+
+## 只校验仓库而不恢复
+
+```bash
+qwen backup doctor --from "$target" "${opts[@]}"
+```
+
+它把每个已列举快照所引用的每一块数据，按恢复校验流程完整读一遍，且不写任何东西：不修复、不删除、不落盘恢复。退出 0 且 `"ok": true` 表示所有可见快照都端到端通过认证。退出 1 有多种成因，由 `integrity` 说明是哪一种；`failedSnapshotIds` 只在确有快照失败时列出损坏的快照——空仓库、列举提前停止、或仅有残留发现时它都是空数组。空仓库、清单不可读、摘要不符或列举不完整，绝不会报告健康。`verified` 是通过认证的快照数；`applicationRestart` 始终是 `"not-checked"`，所以校验不能证明应用能启动，通过认证的快照仍可能含当前 `restore` 拒绝的条目，历史缺失也无法被发现。`scope` 随每次报告一同输出，说明本次覆盖与未覆盖什么。
+
+再加 `--restore-parent DIR`——承载恢复目标的目录，也就是 `--to` 或 `--managed-data-dir` 的父目录——可同时报告**该目录下**中断的恢复暂存。恢复目标不可能位于仓库之内，所以仓库那一侧只报告发布残留。
+
+两个残留臂要么是计数对象、要么是字符串。`publicationResidue` 报告 `candidates`（发布者可能仍持有的暂存名）与 `orphanCandidates`（快照 ID 从未出现在列举中的对象目录）；`restoreResidue` 报告 `candidates` 与 `incompleteMarkers`。发布残留仅在 Linux 目录仓库上扫描，OSS 仓库为 `"unsupported-oss"`、非 Linux 为 `"unsupported-platform"`；`restoreResidue` 在不传 `--restore-parent` 时是 `"not-requested"`，而在任何位置都会扫描——包括 OSS 仓库旁边——因为那一臂从不接触 provider。起点被拒是 `"unsafe"`、分量读不动是 `"incomplete"`，两者都没有计数。
+
+计数只是线索，可能来自仍在进行的操作，绝不等于可安全删除；孤立计数是下限，空的或混合的残留目录不会被报告。请把计数与 0 比较而不是用 `>`，因为快照列举提前停止时 `orphanCandidates` 会变成字符串 `"unknown"`，而 `"unknown" > 0` 为假。
 
 ## 定时备份普通数据到目录
 

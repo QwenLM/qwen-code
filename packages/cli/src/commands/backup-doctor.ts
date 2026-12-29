@@ -50,22 +50,25 @@ async function scan(
     return 'unsafe';
   const target = path.resolve(root);
   if (target === path.parse(target).root) return 'unsafe';
-  // A root that is absent or not a directory is an argument to fix, not a run
-  // to repeat, so it is refused here rather than surfacing as ENOENT or ENOTDIR
-  // from the first open below.
-  if (!(await lstat(target).catch(() => undefined))?.isDirectory())
-    return 'unsafe';
+  // Absent, or a component that is not a directory: an argument to fix, not a
+  // run to repeat. Any other read failure (unreadable ancestor, stale handle,
+  // I/O) is a scan that cannot finish, and the open below reports it as such.
+  const rootStat = await lstat(target).then(
+    (stat) => stat,
+    (error: NodeJS.ErrnoException) =>
+      error.code === 'ENOENT' || error.code === 'ENOTDIR' ? undefined : null,
+  );
+  if (rootStat !== null && !rootStat?.isDirectory()) return 'unsafe';
   // Refuse HOME. homedir() throws when HOME is unset and the uid has no passwd
-  // entry, and returns an empty string for HOME="", either of which would
-  // otherwise refuse every root or compare against the working directory.
+  // entry, and returns an empty string for HOME="", which is not a directory
+  // and must not be resolved against the working directory.
   let home: string | undefined;
   try {
     home = homedir();
   } catch {
     home = undefined;
   }
-  const spelled =
-    home && path.isAbsolute(home) ? path.resolve(home) : undefined;
+  const spelled = home ? path.resolve(home) : undefined;
   if (spelled === target) return 'unsafe';
   // A HOME that is itself a symlink reaches the same files under another
   // spelling, which needs no privileges to construct. Comparing resolved forms
@@ -124,7 +127,13 @@ async function scan(
           ) {
             await visit(dir, [name], name);
           } else if (kind === 'objects' && objectId.test(name)) {
-            await visit(dir, [name], 'blocks');
+            // Storage never stats an object directory no manifest references,
+            // so a stray entry here is invisible to it and only this scan can
+            // see it. Descend into a real directory; count anything else, since
+            // skipping it would silently clear a residue signal.
+            if ((await lstat(path.join(dir, name))).isDirectory())
+              await visit(dir, [name], 'blocks');
+            else counts.candidates++;
           } else if (pendingStaging.test(name)) {
             counts.candidates++;
           }
@@ -186,20 +195,21 @@ export async function diagnoseBackup(
     if (repository !== undefined)
       process.stderr.write('Backup snapshot listing stopped early.\n');
   }
-  const publication =
+  const publicationResidue =
     repository === undefined
       ? 'unsupported-oss'
       : await scan(repository, false, listingComplete ? seen : undefined);
-  const restore =
+  const restoreResidue =
     restoreParent === undefined
       ? 'not-requested'
       : await scan(restoreParent, true);
   // Both refusals fail the verdict but ask for different things of the
-  // operator: "unsafe" means fix the argument, "incomplete" means the
-  // filesystem moved and the run is worth repeating.
+  // operator: "unsafe" means fix the argument, "incomplete" means a component
+  // could not be read. The listing has its own line above, because
+  // "incomplete" there would collide with integrity's own use of the word.
   for (const [arm, value] of [
-    ['publication', publication],
-    ['restore parent', restore],
+    ['publication', publicationResidue],
+    ['restore parent', restoreResidue],
   ] as const)
     if (value === 'unsafe' || value === 'incomplete')
       process.stderr.write(
@@ -222,22 +232,26 @@ export async function diagnoseBackup(
   // scan fails closed.
   const ok =
     integrity === 'verified' &&
-    (typeof publication === 'object'
-      ? !publication.candidates && publication.orphanCandidates === 0
-      : publication === 'unsupported-oss' ||
-        publication === 'unsupported-platform') &&
-    (typeof restore === 'object'
-      ? !restore.candidates
-      : restore === 'not-requested' || restore === 'unsupported-platform');
+    (typeof publicationResidue === 'object'
+      ? !publicationResidue.candidates &&
+        publicationResidue.orphanCandidates === 0
+      : publicationResidue === 'unsupported-oss' ||
+        publicationResidue === 'unsupported-platform') &&
+    (typeof restoreResidue === 'object'
+      ? !restoreResidue.candidates
+      : restoreResidue === 'not-requested' ||
+        restoreResidue === 'unsupported-platform');
   return {
     ok,
     integrity,
     verified,
     failedSnapshotIds,
     applicationRestart: 'not-checked',
-    publication,
-    restore,
+    // Named apart from `publication`, which in this command family means the
+    // publish mode of a restore: these two arms are residue scans.
+    publicationResidue,
+    restoreResidue,
     scope:
-      'Read-only check of visible snapshots; missing history, restore policy and application restart are not covered, so a verified snapshot can still hold entries the current restore refuses. Staging and orphan counts are hints that may reflect an active operation and never mean safe deletion; an object directory counts only when every entry is a single-link regular block, so empty, mixed or link-bearing residue is not reported. Counts exist only where a scan ran: restore staging is scanned only with --restore-parent (the directory holding a restore destination, whether --to or --managed-data-dir), publication residue only on Linux directory repositories and not on OSS. Compare counts to zero rather than with greater-than, because an unfinished publication scan reports orphanCandidates as "unknown" and "unknown" > 0 is false. A refused ("unsafe") or unfinished ("incomplete") scan fails the verdict; an unavailable one is disclosed without gating it.',
+      'Read-only check of visible snapshots; missing history, restore policy and application restart are not covered, so a verified snapshot can still hold entries the current restore refuses. Staging and orphan counts are hints that may reflect an active operation and never mean safe deletion; an object directory counts only when every entry is a single-link regular block, so empty, mixed or link-bearing residue is not reported. Each residue arm is either an object of counts or a string: publicationResidue is "unsupported-oss" off a directory repository, both are "unsupported-platform" off Linux, restoreResidue is "not-requested" without --restore-parent, and "unsafe" or "incomplete" means no counts were produced. Publication residue is scanned only on Linux directory repositories; restore staging is scanned on any location, including beside an OSS repository, but only with --restore-parent (the directory holding a restore destination, whether --to or --managed-data-dir). Compare counts to zero rather than with greater-than: orphanCandidates is the string "unknown" when the snapshot listing stopped early, and "unknown" > 0 is false. A refused ("unsafe") or unfinished ("incomplete") arm fails the verdict; an unavailable one is disclosed without gating it.',
   };
 }

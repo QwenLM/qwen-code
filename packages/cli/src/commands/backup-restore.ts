@@ -31,8 +31,7 @@ export const restoreStagingPrefix = '.qwen-restore-';
  *  up. The doctor counts it, so the name is shared rather than restated. */
 export const restoreMarker = 'INCOMPLETE';
 
-export const restoreAdvice =
-  'If interrupted, do not use the destination or .qwen-restore-* staging directories. Retry into a new directory and inspect leftovers before manual removal';
+export const restoreAdvice = `If interrupted, do not use the destination or ${restoreStagingPrefix}* staging directories. Retry into a new directory and inspect leftovers before manual removal`;
 
 // Node rename can replace an empty directory. Only a known unsupported
 // operation or a spawn error before the child ran permits fallback; an
@@ -212,7 +211,7 @@ export async function restoreBackup(
       }
     } catch {
       process.stderr.write(
-        `Restore ${published ? 'completed' : 'failed'}; staging cleanup failed. Inspect .qwen-restore-* directories.\n`,
+        `Restore ${published ? 'completed' : 'failed'}; staging cleanup failed. Inspect ${restoreStagingPrefix}* directories.\n`,
       );
     }
   }

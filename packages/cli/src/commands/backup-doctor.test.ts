@@ -89,7 +89,7 @@ it.skipIf(process.platform !== 'linux')(
     expect(await doctor()).toMatchObject({
       ok: false,
       integrity: 'verified',
-      publication: { candidates: 0, orphanCandidates: 2 },
+      publicationResidue: { candidates: 0, orphanCandidates: 2 },
     });
     expect(process.exitCode).toBe(1);
     const broken = `${'e'.repeat(32)}.enc`;
@@ -97,14 +97,14 @@ it.skipIf(process.platform !== 'linux')(
     expect(await doctor()).toMatchObject({
       verified: 1,
       failedSnapshotIds: ['e'.repeat(32)],
-      publication: { orphanCandidates: 1 },
+      publicationResidue: { orphanCandidates: 1 },
     });
     const temp = path.join(
       dir('a'),
       '.pending-12345678-abcd-4567-8901-123456789abc',
     );
     await fs.writeFile(temp, 'active');
-    expect((await doctor()).publication).toMatchObject({
+    expect((await doctor()).publicationResidue).toMatchObject({
       candidates: 1,
       orphanCandidates: 0,
     });
@@ -138,7 +138,7 @@ it.skipIf(process.platform !== 'linux')(
       ok: false,
       verified: 1,
       integrity: 'incomplete',
-      publication: { orphanCandidates: 'unknown' },
+      publicationResidue: { orphanCandidates: 'unknown' },
     });
     expect(errors).toBe('Backup snapshot listing stopped early.\n');
   },
@@ -169,33 +169,20 @@ it('keeps the verdict of a verified repository where residue scanning is unavail
         ok: true,
         integrity: 'verified',
         verified: 1,
-        publication: 'unsupported-platform',
-        restore: 'unsupported-platform',
+        publicationResidue: 'unsupported-platform',
+        restoreResidue: 'unsupported-platform',
       });
       // An unusable root is refused identically on every platform, so a bad
       // argument cannot exit 0 just because the scan is unavailable here.
       expect(await diagnoseBackup(verifier(), repo, '/')).toMatchObject({
         ok: false,
-        restore: 'unsafe',
+        restoreResidue: 'unsafe',
       });
     } finally {
       Object.defineProperty(process, 'platform', platform);
     }
   }
 });
-
-it.skipIf(process.platform !== 'linux')(
-  'scans a repository elsewhere when HOME does not exist',
-  async () => {
-    const { root, repo } = await fixture();
-    expect((await diagnoseBackup(verifier(), repo)).ok).toBe(true);
-    vi.stubEnv('HOME', path.join(root, 'no-such-home'));
-    expect(await diagnoseBackup(verifier(), repo)).toMatchObject({
-      ok: true,
-      publication: { candidates: 0, orphanCandidates: 0 },
-    });
-  },
-);
 
 it.skipIf(process.platform !== 'linux')(
   'scans when the home directory cannot be determined at all',
@@ -209,38 +196,83 @@ it.skipIf(process.platform !== 'linux')(
     });
     expect(await diagnoseBackup(verifier(), repo)).toMatchObject({
       ok: true,
-      publication: { candidates: 0, orphanCandidates: 0 },
+      publicationResidue: { candidates: 0, orphanCandidates: 0 },
     });
   },
 );
 
 it.skipIf(process.platform !== 'linux')(
-  'does not resolve a missing or relative HOME against the working directory',
+  'refuses a relative HOME by its resolved form but never an empty one',
   async () => {
     const { root, repo } = await fixture();
     const parent = path.join(root, 'parent');
     await fs.mkdir(parent);
     const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
     try {
-      // HOME="" is falsy, so only the absoluteness check below can stop
-      // resolve() from turning it into the working directory; HOME="parent"
-      // would resolve onto the very directory the operator named.
-      for (const home of ['', 'parent', './parent']) {
+      // HOME="" is not a directory and must not become the working directory,
+      // which would refuse every root the operator names from anywhere.
+      vi.stubEnv('HOME', '');
+      expect(await diagnoseBackup(verifier(), repo, parent)).toMatchObject({
+        ok: true,
+        restoreResidue: { candidates: 0 },
+      });
+      // A relative spelling is still a home somewhere; resolving it against the
+      // working directory refuses the directory it actually points at.
+      for (const home of ['parent', './parent']) {
         vi.stubEnv('HOME', home);
         expect(await diagnoseBackup(verifier(), repo, parent)).toMatchObject({
-          ok: true,
-          restore: { candidates: 0 },
+          ok: false,
+          integrity: 'verified',
+          restoreResidue: 'unsafe',
         });
       }
-      // A real absolute HOME is still refused by spelling.
-      vi.stubEnv('HOME', parent);
-      expect(await diagnoseBackup(verifier(), repo, parent)).toMatchObject({
-        ok: false,
-        restore: 'unsafe',
+      // The same relative HOME does not refuse an unrelated directory.
+      const elsewhere = path.join(root, 'elsewhere');
+      await fs.mkdir(elsewhere);
+      vi.stubEnv('HOME', 'parent');
+      expect(await diagnoseBackup(verifier(), repo, elsewhere)).toMatchObject({
+        ok: true,
+        restoreResidue: { candidates: 0 },
       });
     } finally {
       cwd.mockRestore();
     }
+  },
+);
+
+it.skipIf(process.platform !== 'linux')(
+  'counts a stray entry under objects/ instead of losing the whole scan',
+  async () => {
+    const { repo, create, doctor } = await fixture();
+    await create();
+    const dir = (id: string) => path.join(repo, 'objects', id.repeat(32));
+    await fs.mkdir(dir('a'));
+    await fs.writeFile(path.join(dir('a'), '0'.repeat(32)), 'block');
+    await fs.mkdir(dir('b'));
+    await fs.writeFile(path.join(dir('b'), '1'.repeat(32)), 'block');
+    expect((await doctor()).publicationResidue).toEqual({
+      candidates: 0,
+      orphanCandidates: 2,
+    });
+    // Storage never stats an object directory no manifest references, so this
+    // entry is invisible to it: dropping it silently would clear the orphan
+    // count, and descending into it aborts the scan and loses that count too.
+    await fs.writeFile(dir('c'), 'stray');
+    expect((await doctor()).publicationResidue).toEqual({
+      candidates: 1,
+      orphanCandidates: 2,
+    });
+    await fs.unlink(dir('c'));
+    await fs.symlink(dir('a'), dir('c'));
+    expect((await doctor()).publicationResidue).toEqual({
+      candidates: 1,
+      orphanCandidates: 2,
+    });
+    await fs.unlink(dir('c'));
+    expect((await doctor()).publicationResidue).toEqual({
+      candidates: 0,
+      orphanCandidates: 2,
+    });
   },
 );
 
@@ -253,11 +285,14 @@ it.skipIf(process.platform !== 'linux')(
     const report = await diagnoseBackup(verifier(), repo, parent);
     // An INCOMPLETE marker can only sit inside a restore staging directory,
     // and an orphan directory only inside a repository's objects/ layer.
-    expect(report.publication).toEqual({
+    expect(report.publicationResidue).toEqual({
       candidates: 0,
       orphanCandidates: 0,
     });
-    expect(report.restore).toEqual({ candidates: 0, incompleteMarkers: 0 });
+    expect(report.restoreResidue).toEqual({
+      candidates: 0,
+      incompleteMarkers: 0,
+    });
   },
 );
 
@@ -289,7 +324,7 @@ it.skipIf(process.platform !== 'linux')(
     expect(await diagnoseBackup(verifier(), repo, parent)).toMatchObject({
       ok: false,
       integrity: 'verified',
-      restore: { candidates: 5, incompleteMarkers: 1 },
+      restoreResidue: { candidates: 5, incompleteMarkers: 1 },
     });
   },
 );
@@ -311,11 +346,11 @@ it.skipIf(process.platform !== 'linux')(
     const staging = path.join(parent, `${restoreStagingPrefix}abc123`);
     await fs.mkdir(staging);
     await fs.mkdir(path.join(staging, restoreMarker));
-    expect((await doctor()).publication).toEqual({
+    expect((await doctor()).publicationResidue).toEqual({
       candidates: 1,
       orphanCandidates: 1,
     });
-    expect((await doctor('--restore-parent', parent)).restore).toEqual({
+    expect((await doctor('--restore-parent', parent)).restoreResidue).toEqual({
       candidates: 1,
       incompleteMarkers: 1,
     });
@@ -332,7 +367,7 @@ it.skipIf(process.platform !== 'linux')(
       expect(await diagnoseBackup(verifier(), repo, bad)).toMatchObject({
         ok: false,
         integrity: 'verified',
-        restore: 'unsafe',
+        restoreResidue: 'unsafe',
       });
   },
 );
@@ -349,7 +384,7 @@ it.skipIf(process.platform !== 'linux')(
     // needs no privileges to construct.
     expect(await diagnoseBackup(verifier(), repo, real)).toMatchObject({
       ok: false,
-      restore: 'unsafe',
+      restoreResidue: 'unsafe',
     });
   },
 );
@@ -363,8 +398,48 @@ it.skipIf(process.platform !== 'linux')(
     for (const bad of ['parent', `${root}/a/../parent`])
       expect(await diagnoseBackup(verifier(), repo, bad)).toMatchObject({
         ok: false,
-        restore: 'unsafe',
+        restoreResidue: 'unsafe',
       });
+  },
+);
+
+/** Stable fingerprint of a whole tree: names, kinds, sizes and link counts. */
+async function fingerprint(dir: string) {
+  const entries: string[] = [];
+  async function walk(current: string): Promise<void> {
+    for (const name of (await fs.readdir(current)).sort()) {
+      const p = path.join(current, name);
+      const stat = await fs.lstat(p);
+      entries.push(
+        `${p.slice(dir.length)} ${
+          stat.isDirectory() ? 'd' : stat.isFile() ? 'f' : 'l'
+        } ${stat.size} ${stat.nlink}`,
+      );
+      if (stat.isDirectory()) await walk(p);
+    }
+  }
+  await walk(dir);
+  return entries.join('\n');
+}
+
+it.skipIf(process.platform !== 'linux')(
+  'changes nothing anywhere in the tree while reporting residue',
+  async () => {
+    const { root, repo, create, doctor } = await fixture();
+    await create();
+    const parent = path.join(root, 'parent');
+    await fs.mkdir(parent);
+    const staging = await fs.mkdtemp(path.join(parent, restoreStagingPrefix));
+    await fs.writeFile(path.join(staging, restoreMarker), 'interrupted');
+    await fs.writeFile(
+      path.join(repo, 'snapshots', `.pending-${'0'.repeat(36)}`),
+      'staged',
+    );
+    const before = await fingerprint(root);
+    await doctor();
+    await doctor('--restore-parent', parent);
+    await doctor('--restore-parent', root).catch(() => {});
+    expect(await fingerprint(root)).toBe(before);
   },
 );
 
@@ -391,7 +466,7 @@ it('asks for a single --restore-parent', async () => {
 });
 
 it.skipIf(process.platform !== 'linux')(
-  'recognizes every staging name storage accepts, and keeps a refused root distinct',
+  'recognizes every staging name storage accepts, at every publication layer',
   async () => {
     const { repo, create, doctor } = await fixture();
     const { snapshotId } = await create();
@@ -406,17 +481,23 @@ it.skipIf(process.platform !== 'linux')(
       ok: false,
       integrity: 'verified',
       verified: 1,
-      publication: { candidates: 1, orphanCandidates: 0 },
+      publicationResidue: { candidates: 1, orphanCandidates: 0 },
     });
     await fs.unlink(loose);
     // A staging name directly under objects/ is residue too.
     const nested = path.join(repo, 'objects', `.pending-${'f'.repeat(36)}`);
     await fs.writeFile(nested, 'staged');
-    expect((await doctor()).publication).toMatchObject({ candidates: 1 });
+    expect((await doctor()).publicationResidue).toMatchObject({
+      candidates: 1,
+    });
     await fs.unlink(nested);
-    expect((await doctor()).publication).toMatchObject({ candidates: 0 });
+    expect((await doctor()).publicationResidue).toMatchObject({
+      candidates: 0,
+    });
     // The repository directory is never a refused root.
-    expect((await doctor('--restore-parent', repo)).restore).toMatchObject({
+    expect(
+      (await doctor('--restore-parent', repo)).restoreResidue,
+    ).toMatchObject({
       candidates: 0,
     });
   },
@@ -431,7 +512,7 @@ it.skipIf(process.platform !== 'linux')(
     expect(await diagnoseBackup(verifier(), repo, missing)).toMatchObject({
       ok: false,
       integrity: 'verified',
-      restore: 'unsafe',
+      restoreResidue: 'unsafe',
     });
     // A repository elsewhere still scans.
     expect((await diagnoseBackup(verifier(), repo)).ok).toBe(true);
@@ -465,7 +546,7 @@ it('reports a corrupt snapshot without certifying the repository', async () => {
     verified: 1,
     failedSnapshotIds: [bad, corrupt].sort(),
     applicationRestart: 'not-checked',
-    restore: 'not-requested',
+    restoreResidue: 'not-requested',
   });
   expect(process.exitCode).toBe(1);
   expect((await fs.stat(last[0])).size).toBe(1);
@@ -509,7 +590,7 @@ it.skipIf(process.platform !== 'linux')(
     const check = (dir: string) => doctor('--restore-parent', dir);
     expect(await doctor()).toMatchObject({
       ok: true,
-      restore: 'not-requested',
+      restoreResidue: 'not-requested',
     });
     // The exit code is the command's contract for scripts and CI gates, so it
     // is pinned in the clean direction too: an unconditional failure would
@@ -520,7 +601,7 @@ it.skipIf(process.platform !== 'linux')(
     for (const dir of [parent, `${parent}/`, `${parent}//`, `${parent}/.`]) {
       expect(await check(dir)).toMatchObject({
         ok: true,
-        restore: { candidates: 0, incompleteMarkers: 0 },
+        restoreResidue: { candidates: 0, incompleteMarkers: 0 },
       });
       expect(process.exitCode ?? 0).toBe(0);
     }
@@ -540,8 +621,8 @@ it.skipIf(process.platform !== 'linux')(
     expect(await check(parent)).toMatchObject({
       ok: false,
       integrity: 'verified',
-      publication: { candidates: 1 },
-      restore: { candidates: 2, incompleteMarkers: 1 },
+      publicationResidue: { candidates: 1 },
+      restoreResidue: { candidates: 2, incompleteMarkers: 1 },
     });
     expect(await fs.readFile(marker, 'utf8')).toBe('secret destination');
     expect(await fs.readFile(pending, 'utf8')).toBe('pending');
@@ -550,7 +631,7 @@ it.skipIf(process.platform !== 'linux')(
     // that could not finish ('incomplete'), even though both fail closed. Each
     // also says so on stderr, because the JSON cannot carry a reason.
     const refused = await withStderr(() => check(root));
-    expect(refused.value.restore).toBe('unsafe');
+    expect(refused.value.restoreResidue).toBe('unsafe');
     expect(refused.errors).toBe(
       'Backup restore parent residue scan refused its root.\n',
     );
@@ -560,7 +641,7 @@ it.skipIf(process.platform !== 'linux')(
       staging,
       path.join(parent, `${restoreStagingPrefix}def456`),
     );
-    expect((await check(parent)).restore).toEqual({
+    expect((await check(parent)).restoreResidue).toEqual({
       candidates: 3,
       incompleteMarkers: 1,
     });
@@ -571,7 +652,7 @@ it.skipIf(process.platform !== 'linux')(
     const unfinished = await withStderr(() =>
       diagnoseBackup(verifier(), repo, path.join(root, 'aliasdir', 'parent')),
     );
-    expect(unfinished.value.restore).toBe('incomplete');
+    expect(unfinished.value.restoreResidue).toBe('incomplete');
     expect(unfinished.errors).toBe(
       'Backup restore parent residue scan did not finish.\n',
     );
@@ -583,7 +664,7 @@ it.skipIf(process.platform !== 'linux')(
     );
     expect(
       (await diagnoseBackup(verifier(), repo, path.join(root, 'alias')))
-        .restore,
+        .restoreResidue,
     ).toBe('unsafe');
   },
 );
