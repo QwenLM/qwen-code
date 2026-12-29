@@ -32,9 +32,16 @@ function quotaRefused(error) {
   return (
     /\bunsupported size\b/i.test(message) ||
     /(?:^|[\s'"])--storage-opt\b/i.test(message) ||
-    /(?:^|[\s'"])(?:storage[- ]?opt(?:ion)?s?|prjquota|pquota|project quotas?)(?=$|[\s'".,:;])/i.test(
+    /\b(?:unsupported|invalid)\s+(?:storage[- ]?opt(?:ion)?s?|pquota|prjquota)\b/i.test(
       message,
-    )
+    ) ||
+    /\b(?:pquota|prjquota)\s+(?:mount option|is not|not supported|required)\b/i.test(
+      message,
+    ) ||
+    /\bproject quotas?\s+(?:are|is)\s+not\s+(?:enabled|supported|available)\b/i.test(
+      message,
+    ) ||
+    /\bfailed to set project quota\b/i.test(message)
   );
 }
 

@@ -218,6 +218,18 @@ for (const [step, stderr] of [
     'create',
     'Error response from daemon: Error pulling registry.example/ci/storage-opt:latest: 502 Bad Gateway',
   ],
+  [
+    'create',
+    `Error response from daemon: failed to resolve reference "storage-opt.example.com/ci/image@sha256:${'a'.repeat(64)}": 502 Bad Gateway`,
+  ],
+  [
+    'create',
+    'Error response from daemon: pull access denied for storage-opt, repository does not exist',
+  ],
+  [
+    'create',
+    'Error response from daemon: failed to pull "pquota:5000/ci/image": connection refused',
+  ],
   ['inspect', 'connection reset by peer'],
 ])
   test(`hard mode retries the slot after ${stderr}`, async (t) => {
