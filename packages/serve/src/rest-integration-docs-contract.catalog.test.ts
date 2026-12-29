@@ -271,6 +271,7 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
           url: 'https://github.com/QwenLM/qwen-code/pull/19992',
         },
       ],
+      dependsOnPrsUpdatedAt: '2026-12-12T00:00:00.000Z',
       activity: fullActivity,
       issues: [
         {
@@ -297,6 +298,7 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       headRefName: true,
       baseRefName: true,
       dependsOnPrs: true,
+      dependsOnPrsUpdatedAt: true,
     };
     const emittedPr = toSessionPrInfo(prInput);
     const projectedSession = projectListSummary({

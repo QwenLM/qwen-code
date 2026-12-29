@@ -2587,6 +2587,15 @@ export default {
   'Claude plugin marketplace': 'Маркетплейс плагинов Claude',
   Commands: 'Команды',
   'Components:': 'Компоненты:',
+  'Mod:': 'Мод:',
+  'not running: {{reason}}': 'не работает: {{reason}}',
+  'Skipped:': 'Пропуск:',
+  'hooks for {{events}}': 'хуки для {{events}}',
+  'Failures:': 'Сбои:',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} в этом сеансе, последний: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'другой мод отключён или удалён; перезапустите, чтобы работали остальные',
   'Could not load this marketplace.': 'Не удалось загрузить этот маркетплейс.',
   'Current: {{scope}}': 'Текущая: {{scope}}',
   Disabled: 'Отключено',

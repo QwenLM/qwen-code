@@ -113,6 +113,116 @@ describe('mergeSessionSummary', () => {
       'status',
     );
     expect(review.prs?.[0]).not.toHaveProperty('dependsOnPrs');
+
+    const observedPrev = makeSummary('s1', {
+      prs: [
+        {
+          ...base,
+          dependsOnPrs: [upstream],
+          activity: { observedAt: '2026-12-12T06:00:00.000Z' },
+        },
+      ],
+    });
+    expect(
+      mergeSessionSummary(
+        observedPrev,
+        makeSummary('s1', { prs: [base] }),
+        'status',
+      ).prs?.[0]?.dependsOnPrs,
+    ).toEqual([upstream]);
+    expect(
+      mergeSessionSummary(
+        observedPrev,
+        makeSummary('s1', {
+          prs: [
+            {
+              ...base,
+              activity: { observedAt: '2026-12-11T06:00:00.000Z' },
+            },
+          ],
+        }),
+        'status',
+      ).prs?.[0]?.dependsOnPrs,
+    ).toEqual([upstream]);
+    expect(
+      mergeSessionSummary(
+        observedPrev,
+        makeSummary('s1', {
+          prs: [
+            {
+              ...base,
+              activity: { observedAt: '2026-12-13T06:00:00.000Z' },
+            },
+          ],
+        }),
+        'status',
+      ).prs?.[0],
+    ).not.toHaveProperty('dependsOnPrs');
+  });
+
+  it('orders dependency state by its update marker and adopts fresh role clears', () => {
+    const upstream = { number: 3, url: 'https://github.com/a/b/pull/3' };
+    const base = {
+      number: 42,
+      url: 'https://github.com/example/repo/pull/42',
+      source: 'create' as const,
+    };
+    const t1 = '2026-12-12T06:00:00.000Z';
+    const t2 = '2026-12-12T07:00:00.000Z';
+    const t3 = '2026-12-12T08:00:00.000Z';
+    const withEdge = (updatedAt: string) => ({
+      ...base,
+      dependsOnPrs: [upstream],
+      dependsOnPrsUpdatedAt: updatedAt,
+    });
+    const edge = makeSummary('s1', { prs: [withEdge(t2)] });
+    const staleNoEdge = makeSummary('s1', {
+      prs: [{ ...base, dependsOnPrsUpdatedAt: t1 }],
+    });
+    expect(
+      mergeSessionSummary(edge, staleNoEdge, 'status').prs?.[0],
+    ).toMatchObject({ dependsOnPrs: [upstream], dependsOnPrsUpdatedAt: t2 });
+
+    const cleared = makeSummary('s1', {
+      prs: [{ ...base, dependsOnPrsUpdatedAt: t2 }],
+    });
+    const staleEdge = makeSummary('s1', {
+      prs: [withEdge(t1)],
+    });
+    expect(
+      mergeSessionSummary(cleared, staleEdge, 'status').prs?.[0],
+    ).not.toHaveProperty('dependsOnPrs');
+
+    const freshClear = makeSummary('s1', {
+      prs: [{ ...base, dependsOnPrsUpdatedAt: t3 }],
+    });
+    expect(
+      mergeSessionSummary(edge, freshClear, 'status').prs?.[0],
+    ).not.toHaveProperty('dependsOnPrs');
+
+    const staleReview = makeSummary('s1', {
+      prs: [
+        {
+          ...base,
+          role: 'review',
+          activity: { observedAt: t1 },
+        },
+      ],
+    });
+    const freshClearedRole = makeSummary('s1', {
+      prs: [
+        {
+          ...base,
+          dependsOnPrs: [upstream],
+          dependsOnPrsUpdatedAt: t2,
+          activity: { observedAt: t2 },
+        },
+      ],
+    });
+    const merged = mergeSessionSummary(staleReview, freshClearedRole, 'status')
+      .prs?.[0];
+    expect(merged?.role).toBeUndefined();
+    expect(merged?.dependsOnPrs).toEqual([upstream]);
   });
 
   it('prevents frozen bind-time /status snapshots from regressing merged/activity/source, handles comment skew, and matches daemon number identity and 10-PR cap', () => {

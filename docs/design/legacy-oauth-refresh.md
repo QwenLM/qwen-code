@@ -23,6 +23,12 @@ file lock, check for rotation before choosing the token to use and preserve
 that token if the issuer does not return a replacement. Do not restore a
 deleted file from a stale cache for a new client.
 
+The next regular file check after logout invalidates even an unexpired
+cached token. Refresh always reads the file before sending the request,
+even if its timestamp is unchanged. If a read or validation fails, stop
+without publishing the response and retry the read on the next request.
+Only missing or rejected credentials prompt the user to sign in again.
+
 Keep login and logout independent of network latency. They share a short file
 lock with the final refresh update. Under this lock, reread both tokens even
 if the file timestamp is unchanged. If a newer login has replaced either
@@ -39,3 +45,5 @@ Complete a login or logout while a refresh is pending. Check both memory
 and disk after the old response, including HTTP 200, 400 and 401.
 Hold the write lock during reauthentication and verify that it fails without
 changing the account. Release the lock and retry successfully.
+Check cross-process logout, same-timestamp replacement and an unreadable
+file during refresh. Network, lock and file errors must not suggest login.

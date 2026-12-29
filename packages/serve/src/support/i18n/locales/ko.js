@@ -246,6 +246,15 @@ export default {
   'Claude plugin marketplace': 'Claude 플러그인 마켓플레이스',
   Commands: '명령',
   'Components:': '구성 요소:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': '실행되지 않음: {{reason}}',
+  'Skipped:': '건너뜀:',
+  'hooks for {{events}}': '{{events}} 훅',
+  'Failures:': '실패:',
+  '{{count}} in this session, last: {{failure}}':
+    '이 세션에서 {{count}}회, 최근: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    '다른 Mod가 비활성화되거나 제거되었습니다. 나머지를 실행하려면 다시 시작하세요',
   'Could not load this marketplace.': '이 마켓플레이스를 불러오지 못했습니다.',
   'Current: {{scope}}': '현재: {{scope}}',
   Disabled: '사용 안 함',

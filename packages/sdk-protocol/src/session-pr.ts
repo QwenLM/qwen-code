@@ -103,7 +103,10 @@ export interface SessionMetadataInput {
   displayName?: string;
   /** Best-effort initial title for a session without a custom title. */
   initialDisplayName?: string;
-  pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity' | 'dependsOnPrs'>;
+  pr?: Omit<
+    DaemonSessionPrInfo,
+    'issues' | 'activity' | 'dependsOnPrs' | 'dependsOnPrsUpdatedAt'
+  >;
   /** Remove an existing PR binding from the session. Mutually exclusive with `pr`. */
   unbindPr?: SessionPrUnbindInput;
 }
@@ -472,15 +475,21 @@ export function isDaemonSessionPrInfo(
 ): value is DaemonSessionPrInfo {
   if (typeof value !== 'object' || value === null) return false;
   const v = value as Record<string, unknown>;
+  const deliveryEntry =
+    (v['source'] === 'create' || v['source'] === 'worktree') &&
+    v['role'] !== 'review' &&
+    v['role'] !== 'verify';
+  const dependencyUpdatedAt = v['dependsOnPrsUpdatedAt'];
+  if (
+    dependencyUpdatedAt !== undefined &&
+    (!deliveryEntry ||
+      typeof dependencyUpdatedAt !== 'string' ||
+      !Number.isFinite(Date.parse(dependencyUpdatedAt)))
+  )
+    return false;
   const refs = v['dependsOnPrs'];
   if (refs !== undefined) {
-    if (
-      !Array.isArray(refs) ||
-      refs.length !== 1 ||
-      (v['source'] !== 'create' && v['source'] !== 'worktree') ||
-      v['role'] === 'review' ||
-      v['role'] === 'verify'
-    )
+    if (!Array.isArray(refs) || refs.length !== 1 || !deliveryEntry)
       return false;
     const ref = refs[0];
     if (

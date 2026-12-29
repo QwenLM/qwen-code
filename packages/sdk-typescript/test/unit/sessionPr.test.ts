@@ -55,9 +55,27 @@ describe('isDaemonSessionPrInfo', () => {
       { ...delivery, source: 'review', dependsOnPrs: [ref] },
       { ...delivery, role: 'review', dependsOnPrs: [ref] },
       { ...delivery, role: 'verify', dependsOnPrs: [ref] },
+      {
+        ...delivery,
+        role: 'review',
+        dependsOnPrsUpdatedAt: '2026-12-29T00:00:00.000Z',
+      },
+      {
+        ...delivery,
+        source: 'review',
+        dependsOnPrsUpdatedAt: '2026-12-29T00:00:00.000Z',
+      },
+      { ...delivery, dependsOnPrsUpdatedAt: 'not-a-date' },
+      { ...delivery, dependsOnPrsUpdatedAt: 123 },
     ]) {
       expect(isDaemonSessionPrInfo(invalid)).toBe(false);
     }
+    expect(
+      isDaemonSessionPrInfo({
+        ...delivery,
+        dependsOnPrsUpdatedAt: '2026-12-29T00:00:00.000Z',
+      }),
+    ).toBe(true);
   });
 
   it('rejects a state outside the enum', () => {

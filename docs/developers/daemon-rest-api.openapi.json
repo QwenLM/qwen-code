@@ -4744,6 +4744,11 @@
               "additionalProperties": false
             }
           },
+          "dependsOnPrsUpdatedAt": {
+            "description": "Last explicit dependency set/clear write time; orders dependency state across stale snapshots.",
+            "type": "string",
+            "format": "date-time"
+          },
           "headRefName": {
             "type": "string",
             "minLength": 1,
