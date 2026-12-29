@@ -351,6 +351,79 @@ describe('sse-delta-coalescer unit contract', () => {
     expect(extractText(idlessEmitted[0]!)).toBe('ab');
   });
 
+  it('preserves carried firstEventId and accumulates coalescedCount when folding already-coalesced frames', async () => {
+    vi.useFakeTimers();
+    const emitted: BridgeEvent[] = [];
+    const coalescer = createSseDeltaCoalescer({
+      windowMs: 12,
+      emit: async (event) => {
+        emitted.push(event);
+        return 'settled';
+      },
+    });
+
+    await coalescer.push(
+      makeDeltaEvent({
+        id: 5,
+        sessionId: 's1',
+        text: 'abcd',
+        serverTimestamp: 100,
+        extraEnvelopeMeta: { firstEventId: 2, coalescedCount: 4 },
+      }),
+    );
+    await coalescer.push(
+      makeDeltaEvent({
+        id: 6,
+        sessionId: 's1',
+        text: 'e',
+        serverTimestamp: 200,
+      }),
+    );
+    await coalescer.flush();
+
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]!.id).toBe(6);
+    expect(emitted[0]!._meta?.['firstEventId']).toBe(2);
+    expect(emitted[0]!._meta?.['coalescedCount']).toBe(5);
+    expect(emitted[0]!._meta?.['serverTimestamp']).toBe(200);
+    expect(extractText(emitted[0]!)).toBe('abcde');
+
+    // Folding a raw delta followed by an already-coalesced delta also preserves total count.
+    const secondEmitted: BridgeEvent[] = [];
+    const secondCoalescer = createSseDeltaCoalescer({
+      windowMs: 12,
+      emit: async (event) => {
+        secondEmitted.push(event);
+        return 'settled';
+      },
+    });
+
+    await secondCoalescer.push(
+      makeDeltaEvent({
+        id: 1,
+        sessionId: 's1',
+        text: 'a',
+        serverTimestamp: 100,
+      }),
+    );
+    await secondCoalescer.push(
+      makeDeltaEvent({
+        id: 5,
+        sessionId: 's1',
+        text: 'bcde',
+        serverTimestamp: 200,
+        extraEnvelopeMeta: { firstEventId: 2, coalescedCount: 4 },
+      }),
+    );
+    await secondCoalescer.flush();
+
+    expect(secondEmitted).toHaveLength(1);
+    expect(secondEmitted[0]!.id).toBe(5);
+    expect(secondEmitted[0]!._meta?.['firstEventId']).toBe(1);
+    expect(secondEmitted[0]!._meta?.['coalescedCount']).toBe(5);
+    expect(extractText(secondEmitted[0]!)).toBe('abcde');
+  });
+
   it('flushes immediately (0ms) on non-delta boundary events and preserves strict ordering', async () => {
     vi.useFakeTimers();
     const emitted: BridgeEvent[] = [];

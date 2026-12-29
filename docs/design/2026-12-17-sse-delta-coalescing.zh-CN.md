@@ -43,7 +43,7 @@
 相邻两条可合并事件 `prev` 与 `next` 仅在满足以下全部条件时合并进同一批次：
 
 - `prev.v === next.v`、`prev.promptId === next.promptId`、`prev.originatorClientId === next.originatorClientId`；
-- `id` 存在性一致，且存在时严格连续递增（`next.id === prev.id + 1`），确保不会跨上游空洞折叠，且 `_meta.firstEventId..id` 始终表示精确连续区间；
+- `id` 存在性一致，且存在时严格连续递增（`(next._meta.firstEventId ?? next.id) === prev.id + 1`），确保不会跨上游空洞折叠，且 `_meta.firstEventId..id` 始终表示精确连续区间；
 - 已知顶层字段之外的扩展属性满足 `isDeepStrictEqual`；
 - 顶层 `_meta` 除去 `serverTimestamp`、`firstEventId` 与 `coalescedCount` 之外的所有键满足 `isDeepStrictEqual`；
 - `data.sessionId` 以及 `data` 除去 `update` 之外的所有键满足 `isDeepStrictEqual`；

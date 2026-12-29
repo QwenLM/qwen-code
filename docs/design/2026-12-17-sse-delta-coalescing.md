@@ -43,7 +43,7 @@ An incoming `BridgeEvent` is eligible for coalescing only when **all** of the fo
 Two adjacent eligible events `prev` and `next` coalesce into one batch only when:
 
 - `prev.v === next.v`, `prev.promptId === next.promptId`, `prev.originatorClientId === next.originatorClientId`;
-- `id` presence matches and, when numeric, is strictly contiguous (`next.id === prev.id + 1`) so coalescing never folds across an upstream gap and `_meta.firstEventId..id` stays an exact contiguous range;
+- `id` presence matches and, when numeric, is strictly contiguous (`(next._meta.firstEventId ?? next.id) === prev.id + 1`) so coalescing never folds across an upstream gap and `_meta.firstEventId..id` stays an exact contiguous range;
 - Extra top-level properties outside the known envelope keys match by `isDeepStrictEqual`;
 - Envelope `_meta` properties other than `serverTimestamp`, `firstEventId`, and `coalescedCount` match by `isDeepStrictEqual`;
 - `data.sessionId` and all `data` keys other than `update` match by `isDeepStrictEqual`;

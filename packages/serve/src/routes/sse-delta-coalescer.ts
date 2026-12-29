@@ -56,6 +56,8 @@ interface PendingDelta {
   readonly base: BridgeEvent;
   latest: BridgeEvent;
   maxId: number | undefined;
+  readonly firstEventId: number | undefined;
+  coalescedCount: number;
   earliestServerTimestamp: number | undefined;
   latestServerTimestamp: number | undefined;
   readonly texts: string[];
@@ -495,8 +497,8 @@ export function createSseDeltaCoalescer(
             current.maxId,
             current.latestServerTimestamp,
             current.texts.join(''),
-            current.base.id,
-            current.texts.length,
+            current.firstEventId,
+            current.coalescedCount,
           );
     const meta: SseCoalescerEmitMeta =
       current.earliestServerTimestamp !== undefined
@@ -589,6 +591,11 @@ export function createSseDeltaCoalescer(
       base: event,
       latest: event,
       maxId: event.id,
+      firstEventId:
+        event.id !== undefined
+          ? (readPositiveInteger(event._meta?.['firstEventId']) ?? event.id)
+          : undefined,
+      coalescedCount: readPositiveInteger(event._meta?.['coalescedCount']) ?? 1,
       earliestServerTimestamp: ts,
       latestServerTimestamp: ts,
       texts: [text],
@@ -659,6 +666,8 @@ export function createSseDeltaCoalescer(
               ? Math.max(pending.maxId, event.id)
               : event.id;
         }
+        pending.coalescedCount +=
+          readPositiveInteger(event._meta?.['coalescedCount']) ?? 1;
         pending.earliestServerTimestamp = resolveEarliestServerTimestamp(
           pending.earliestServerTimestamp,
           event._meta,

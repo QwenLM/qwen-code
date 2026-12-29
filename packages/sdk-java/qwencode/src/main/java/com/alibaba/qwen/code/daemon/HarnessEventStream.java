@@ -98,7 +98,7 @@ public final class HarnessEventStream implements AutoCloseable {
                         throw new DaemonProtocolException(
                                 "Hosted Harness SSE event ID moved backward or repeated");
                     }
-                    if (!DaemonSessionClient.isContiguousEventId(event, lastEventId)) {
+                    if (eventId != lastEventId + 1) {
                         throw new DaemonProtocolException(
                                 "Hosted Harness SSE event ID gap: expected "
                                         + (lastEventId + 1) + " but received "
