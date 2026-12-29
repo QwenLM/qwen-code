@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, fstatSync, mkdirSync, readSync, type Stats } from 'node:fs';
 import { dirname } from 'node:path';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
+import { isInboxHttpModelId } from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import { openSyncNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import { z } from 'zod';
 
@@ -293,7 +294,11 @@ function normalizeOptionalModelServiceId(value: unknown): string | undefined {
     throw new InboxExecutionError('Invalid modelServiceId', 400);
   }
   const trimmed = value.trim();
-  if (trimmed.length === 0 || trimmed.length > MAX_ID_LENGTH) {
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_ID_LENGTH ||
+    isInboxHttpModelId(trimmed)
+  ) {
     throw new InboxExecutionError('Invalid modelServiceId', 400);
   }
   return trimmed;
@@ -620,6 +625,7 @@ function makeAuditEntry(
 
 export interface InboxAgentExecutor extends InboxActionExecutor {
   archiveProof(actionId: string): InboxAuditEntry | undefined;
+  onUndo?: (listener: (entry: InboxAuditEntry) => void) => () => void;
   withTargetLock(
     workspaceId: string,
     sessionId: string,
@@ -673,6 +679,7 @@ export function createInboxActionExecutor<TRuntime = unknown>(
   const activeDecisions = new Set<string>();
   const inFlightUndos = new Set<string>();
   const inFlightArchiveReservations: InboxAuditEntry[] = [];
+  const undoListeners = new Set<(entry: InboxAuditEntry) => void>();
   const restoredAudit = auditFilePath
     ? restoreAudit(
         auditFilePath,
@@ -1003,6 +1010,13 @@ export function createInboxActionExecutor<TRuntime = unknown>(
       for (const key of prevLifts) liftedSessions.add(key);
       invalidateSuppressionIndex();
       throw new InboxExecutionError('Failed to persist undo', 502);
+    }
+    for (const listener of undoListeners) {
+      try {
+        listener(structuredClone(entry));
+      } catch {
+        // A failed observer cannot undo a durable commit.
+      }
     }
   }
 
@@ -1389,6 +1403,12 @@ export function createInboxActionExecutor<TRuntime = unknown>(
   }
 
   return {
+    onUndo(listener: (entry: InboxAuditEntry) => void): () => void {
+      undoListeners.add(listener);
+      return () => {
+        undoListeners.delete(listener);
+      };
+    },
     archiveProof(actionId) {
       if (!auditFilePath) return;
       let fd: number | undefined;

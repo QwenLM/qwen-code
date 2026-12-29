@@ -9,12 +9,63 @@ type MessageEntry =
   | ((vars?: Record<string, string | number>) => string);
 
 /**
- * Interactive-only strings for `ManagedLocalOpsCard` inside the fused
- * `qwen serve --managed` Daemon Status dialog. Replaced with
+ * Interactive-only strings for `ManagedLocalOpsCard` and the local Managed
+ * workspace PR preview. Replaced with
  * `managed-local-ops-messages.transcript-stub.ts` during `--mode transcript`
  * builds so exported HTML transcripts stay lean.
  */
 export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
+  'resources.title': 'Runtime resources',
+  'resources.description': 'Bulk actions apply across all pages.',
+  'resources.shared': 'Shared process',
+  'resources.processes': 'Identified processes',
+  'resources.reclaimable': 'Estimated reclaimable memory',
+  'resources.none': 'No runtime resources yet',
+  'resources.details': 'Details',
+  'resources.unavailable':
+    'Runtime inventory unavailable. Check access and service version; diagnostics remain available.',
+  'resources.search': 'Search runtimes',
+  'resources.sort': 'Sort runtimes',
+  'resources.memory': 'Highest memory first',
+  'resources.recent': 'Most recent first',
+  'resources.active': 'Last active:',
+  'resources.showRetired': 'Show retired',
+  'resources.empty': 'No matching runtimes',
+  'resources.idle': 'Idle',
+  'resources.busy': 'Busy',
+  'resources.unknown': 'Unknown',
+  'resources.retired': 'Retired',
+  'resources.release': 'Release',
+  'resources.workspace': 'Release idle in workspace',
+  'resources.all': 'Release all matching idle',
+  'resources.preview': (v) =>
+    `Release ${v?.['count']} runtimes? Estimated RSS: ${v?.['total']}`,
+  'resources.notice':
+    'Sessions and workspace files are preserved. Runtimes restart on demand. Busy runtimes will be skipped.',
+  'resources.pending': 'Releasing…',
+  'resources.confirm': 'Confirm release',
+  'resources.released': 'Released',
+  'resources.skipped': 'Not released',
+  'managed.prListExpired': 'This list has expired. Refresh to load it again.',
+  'managed.prListTimeout':
+    'Refresh timed out. Showing the last successful result.',
+  'managed.prPreview': 'PR quick preview',
+  'managed.prPreviewFull': 'Open full list',
+  'managed.prPreviewLoad': 'Load CI',
+  'managed.prPreviewRetry': 'Retry CI',
+  'managed.prPreviewCoverage': 'Confirmed CI',
+  'managed.prPreviewLimit':
+    'Only the latest 30 PRs are shown. Open the full list for all filters and actions.',
+  'managed.prPreviewNotice':
+    'Read-only preview. Open the full list for all filters and actions.',
+  'managed.prPreviewExpired': 'Preview expired. Refresh to try again.',
+  'managed.prPreviewError':
+    'Preview unavailable. A local workspace, a public github.com repository and a workspace token are required. Open the full list to check credentials.',
+  'managed.prPreviewAll': 'All',
+  'managed.prPreviewDraft': 'Draft',
+  'managed.prPreviewNone': 'No checks',
+  'managed.prPreviewUnavailable': 'CI temporarily unavailable',
+  'managed.prPreviewEmpty': 'No matching PRs',
   'managedLocalOps.title': 'Local Managed runtime',
   'managedLocalOps.subtitle':
     'Java control plane, Hosted Harness, H2 storage, and restart lease takeover',
@@ -22,7 +73,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
     'Java control plane, Hosted Harness, MySQL storage, and restart lease takeover',
   'managedLocalOps.openDialogButton': 'Local service status',
   'managedLocalOps.dialogDescription':
-    'Read-only status, storage, durable workers, and redacted logs for this Managed Local instance.',
+    'Check local service status and manage runtime resources.',
   'managedLocalOps.refresh': 'Refresh',
   'managedLocalOps.refreshing': 'Refreshing…',
   'managedLocalOps.loading': 'Loading local Managed diagnostics…',
@@ -159,8 +210,109 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managedLocalOps.issues.title': 'Issues',
   'managedLocalOps.issues.severity.error': 'Error',
   'managedLocalOps.issues.severity.warning': 'Warning',
+  'managedLocalOps.worker.title': 'Personal Worker on this machine',
+  'managedLocalOps.worker.gatewayOffline': 'Gateway offline',
+  'managedLocalOps.worker.connecting': 'Connecting to gateway',
+  'managedLocalOps.worker.reconnecting': 'Reconnecting to gateway',
+  'managedLocalOps.worker.gatewayOnline': 'Gateway online',
+  'managedLocalOps.worker.gatewayUnverified': 'Gateway connection unverified',
+  'managedLocalOps.worker.sharingNotice':
+    'Concurrent local and remote writes to shared directories are not isolated. Use separate worktrees.',
+  'managedLocalOps.worker.invalidPairing':
+    'Invalid pairing input. Use an HTTPS origin (HTTP only on loopback). Check that directories exist and exclude the entire home and private data.',
+  'managedLocalOps.worker.pairFailed':
+    'Pairing failed. Refresh to check status, verify gateway access and directory permissions, then retry with a fresh token if still unpaired.',
+  'managedLocalOps.worker.requestFailed':
+    'Request failed. Check the local service and refresh status.',
+  'managedLocalOps.worker.tokenRequired': 'Enter a one-time enrollment token.',
+  'managedLocalOps.worker.rootsInvalid':
+    'Enter 1–32 directories, one absolute path per line.',
+  'managedLocalOps.worker.processRunning': 'Process running',
+  'managedLocalOps.worker.processStopped': 'Process stopped',
+  'managedLocalOps.worker.autoStartOn': 'Auto-start on',
+  'managedLocalOps.worker.autoStartOff': 'Auto-start off',
+  'managedLocalOps.worker.exitedHint':
+    'Process exited. Select Start to resume manually.',
+  'managedLocalOps.worker.allowedRoots': 'Read/write directories',
+  'managedLocalOps.worker.shell': 'Shell',
+  'managedLocalOps.worker.shellAllowed': 'allowed',
+  'managedLocalOps.worker.shellDenied': 'denied',
+  'managedLocalOps.worker.lifecycleNote':
+    'Start enables auto-start; Stop disables it. Disconnect removes local credentials, not the remote registration. Pairing again requires a fresh token.',
+  'managedLocalOps.worker.start': 'Start',
+  'managedLocalOps.worker.stop': 'Stop',
+  'managedLocalOps.worker.disconnect': 'Disconnect locally',
+  'managedLocalOps.worker.disconnectConfirm':
+    'Stop the process and remove local credentials? The remote registration will remain.',
+  'managedLocalOps.worker.pairAgain': 'Pair again',
+  'managedLocalOps.worker.pairAgainConfirm':
+    'Stop and delete local credentials before entering a fresh token? This cannot be undone. The remote registration will remain.',
+  'managedLocalOps.worker.pairSummary':
+    'Pair this machine (does not start the Worker)',
+  'managedLocalOps.worker.pairNotice':
+    'Only pair with a trusted gateway. Remote tasks can read and write the granted directories. Shell commands run as your local user and may access files outside those directories.',
+  'managedLocalOps.worker.gatewayUrl': 'Gateway URL',
+  'managedLocalOps.worker.enrollmentToken': 'One-time enrollment token',
+  'managedLocalOps.worker.allowedDirs':
+    'Allowed directories (one absolute path per line)',
+  'managedLocalOps.worker.allowedDirsHint':
+    'Up to 32 existing project directories. Exclude the entire home, .qwen and local service data.',
+  'managedLocalOps.worker.allowShell': 'Allow Shell commands',
+  'managedLocalOps.worker.pair': 'Pair',
 };
 export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
+  'resources.title': 'ランタイムリソース',
+  'resources.description': '一括操作は全ページが対象です。',
+  'resources.shared': '共有プロセス',
+  'resources.processes': '識別済みプロセス',
+  'resources.reclaimable': '解放可能なメモリの推定量',
+  'resources.none': '現在、ランタイムリソースはありません',
+  'resources.details': '詳細',
+  'resources.unavailable':
+    'ランタイム一覧を取得できません。権限とサービスのバージョンを確認してください。診断情報は引き続き確認できます。',
+  'resources.search': 'ランタイムを検索',
+  'resources.sort': 'ランタイムの並べ替え',
+  'resources.memory': 'メモリ使用量の多い順',
+  'resources.recent': '最近のアクティビティ順',
+  'resources.active': '最終利用：',
+  'resources.showRetired': '終了済みを表示',
+  'resources.empty': '該当するランタイムはありません',
+  'resources.idle': 'アイドル',
+  'resources.busy': '使用中',
+  'resources.unknown': '不明',
+  'resources.retired': '終了済み',
+  'resources.release': '解放',
+  'resources.workspace': 'ワークスペースのアイドル分を解放',
+  'resources.all': '該当するアイドル分をすべて解放',
+  'resources.preview': (v) =>
+    `${v?.['count']} 件を解放しますか？推定 RSS：${v?.['total']}`,
+  'resources.notice':
+    'セッションとワークスペースのファイルは保持され、必要時に再起動します。使用中のランタイムはスキップします。',
+  'resources.pending': '解放中…',
+  'resources.confirm': '解放を確定',
+  'resources.released': '解放済み',
+  'resources.skipped': '未解放',
+  'managed.prListExpired': '一覧の有効期限が切れました。更新してください。',
+  'managed.prListTimeout':
+    '更新がタイムアウトしました。前回取得した結果を表示しています。',
+  'managed.prPreview': 'PR クイックプレビュー',
+  'managed.prPreviewFull': '全件表示',
+  'managed.prPreviewLoad': 'CI を読み込む',
+  'managed.prPreviewRetry': 'CI を再試行',
+  'managed.prPreviewCoverage': '確認済みの CI',
+  'managed.prPreviewLimit':
+    '最新の 30 件のみ表示しています。すべてのフィルターと操作を使うには全件表示に切り替えてください。',
+  'managed.prPreviewNotice':
+    '読み取り専用のプレビューです。すべてのフィルターと操作を使うには全件表示に切り替えてください。',
+  'managed.prPreviewExpired':
+    'プレビューの有効期限が切れました。更新してください。',
+  'managed.prPreviewError':
+    'プレビューを利用できません。ローカルワークスペース、github.com の公開リポジトリ、ワークスペーストークンが必要です。「全件表示」で認証情報を確認してください。',
+  'managed.prPreviewAll': 'すべて',
+  'managed.prPreviewDraft': '下書き',
+  'managed.prPreviewNone': 'チェックなし',
+  'managed.prPreviewUnavailable': 'CI は一時的に利用できません',
+  'managed.prPreviewEmpty': '一致する PR はありません',
   'managedLocalOps.title': 'ローカル Managed ランタイム',
   'managedLocalOps.subtitle':
     'Java コントロールプレーン、Hosted Harness、H2 ストレージ、再起動時のリース引き継ぎ',
@@ -168,7 +320,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
     'Java コントロールプレーン、Hosted Harness、MySQL ストレージ、再起動時のリース引き継ぎ',
   'managedLocalOps.openDialogButton': 'ローカルサービスの状態',
   'managedLocalOps.dialogDescription':
-    'この Managed Local インスタンスの読み取り専用のステータス、ストレージ、永続ワーカー、およびマスキング済みログです。',
+    'ローカルサービスの状態を確認し、ランタイムリソースを管理します。',
   'managedLocalOps.refresh': '更新',
   'managedLocalOps.refreshing': '更新中…',
   'managedLocalOps.loading': 'ローカルの Managed 診断情報を読み込み中…',
@@ -308,17 +460,114 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
   'managedLocalOps.issues.title': '問題',
   'managedLocalOps.issues.severity.error': 'エラー',
   'managedLocalOps.issues.severity.warning': '警告',
+  'managedLocalOps.worker.title': 'このマシンの Personal Worker',
+  'managedLocalOps.worker.gatewayOffline': 'ゲートウェイはオフラインです',
+  'managedLocalOps.worker.connecting': 'ゲートウェイに接続しています',
+  'managedLocalOps.worker.reconnecting': 'ゲートウェイに再接続しています',
+  'managedLocalOps.worker.gatewayOnline': 'ゲートウェイはオンラインです',
+  'managedLocalOps.worker.gatewayUnverified': 'ゲートウェイ接続は未確認です',
+  'managedLocalOps.worker.sharingNotice':
+    'ローカルとリモートで同じディレクトリを共有する場合、同時書き込みは分離されません。別の worktree を使用してください。',
+  'managedLocalOps.worker.invalidPairing':
+    'ペアリング入力が無効です。HTTPS のゲートウェイルート URL を使用してください（HTTP はループバックのみ）。ディレクトリが存在し、ホーム全体やプライベートデータを含まないことを確認してください。',
+  'managedLocalOps.worker.pairFailed':
+    'ペアリングに失敗しました。状態を更新してゲートウェイとディレクトリの権限を確認し、未ペアリングの場合は新しいトークンで再試行してください。',
+  'managedLocalOps.worker.requestFailed':
+    'リクエストに失敗しました。ローカルサービスを確認し、状態を更新してください。',
+  'managedLocalOps.worker.tokenRequired':
+    'ワンタイム登録トークンを入力してください。',
+  'managedLocalOps.worker.rootsInvalid':
+    '1～32 個の絶対パスを 1 行に 1 つ入力してください。',
+  'managedLocalOps.worker.processRunning': 'プロセス実行中',
+  'managedLocalOps.worker.processStopped': 'プロセス停止中',
+  'managedLocalOps.worker.autoStartOn': '自動起動オン',
+  'managedLocalOps.worker.autoStartOff': '自動起動オフ',
+  'managedLocalOps.worker.exitedHint':
+    'プロセスが終了しました。「開始」を選択して手動で再開してください。',
+  'managedLocalOps.worker.allowedRoots': '読み書き可能なディレクトリ',
+  'managedLocalOps.worker.shell': 'シェル',
+  'managedLocalOps.worker.shellAllowed': '許可',
+  'managedLocalOps.worker.shellDenied': '禁止',
+  'managedLocalOps.worker.lifecycleNote':
+    '開始で自動起動を有効にし、停止で無効にします。切断はローカル認証情報のみを削除し、リモート登録は維持します。再ペアリングには新しいトークンが必要です。',
+  'managedLocalOps.worker.start': '開始',
+  'managedLocalOps.worker.stop': '停止',
+  'managedLocalOps.worker.disconnect': 'ローカル切断',
+  'managedLocalOps.worker.disconnectConfirm':
+    'プロセスを停止してローカル認証情報を削除しますか？リモート登録は維持されます。',
+  'managedLocalOps.worker.pairAgain': '再ペアリング',
+  'managedLocalOps.worker.pairAgainConfirm':
+    'プロセスを停止してローカル認証情報を削除してから、新しいトークンを入力しますか？元のペアリングは復元できません。リモート登録は維持されます。',
+  'managedLocalOps.worker.pairSummary':
+    'このマシンをペアリングする（Worker は自動起動しません）',
+  'managedLocalOps.worker.pairNotice':
+    '信頼できるゲートウェイとのみペアリングしてください。リモートタスクは許可されたディレクトリを読み書きできます。Shell を許可するとローカルユーザーとしてコマンドを実行でき、許可ディレクトリ外にアクセスする可能性があります。',
+  'managedLocalOps.worker.gatewayUrl': 'ゲートウェイ URL',
+  'managedLocalOps.worker.enrollmentToken': 'ワンタイム登録トークン',
+  'managedLocalOps.worker.allowedDirs':
+    '許可ディレクトリ（1 行に 1 つの絶対パス）',
+  'managedLocalOps.worker.allowedDirsHint':
+    '最大 32 個の既存プロジェクトディレクトリ。ホーム全体、.qwen、ローカルサービスのデータは指定しないでください。',
+  'managedLocalOps.worker.allowShell': 'Shell コマンドを許可',
+  'managedLocalOps.worker.pair': 'ペアリング',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'resources.title': '运行资源',
+  'resources.description': '批量操作适用于所有页面。',
+  'resources.shared': '共享进程',
+  'resources.processes': '已识别进程',
+  'resources.reclaimable': '预计可释放',
+  'resources.none': '暂无运行资源',
+  'resources.details': '详情',
+  'resources.unavailable':
+    '运行资源暂不可用。请检查访问权限和服务版本，诊断信息仍可查看。',
+  'resources.search': '搜索运行资源',
+  'resources.sort': '运行资源排序',
+  'resources.memory': '内存从高到低',
+  'resources.recent': '最近活动优先',
+  'resources.active': '最近活动：',
+  'resources.showRetired': '显示已退役进程',
+  'resources.empty': '没有符合条件的运行资源',
+  'resources.idle': '空闲',
+  'resources.busy': '忙碌',
+  'resources.unknown': '未知',
+  'resources.retired': '已退役',
+  'resources.release': '释放',
+  'resources.workspace': '释放本工作区空闲进程',
+  'resources.all': '释放全部匹配的空闲进程',
+  'resources.preview': (v) =>
+    `释放 ${v?.['count']} 个进程？预估 RSS：${v?.['total']}`,
+  'resources.notice':
+    '会话记录和工作区文件会保留，进程将在需要时重建。已转为忙碌的进程会跳过。',
+  'resources.pending': '正在释放…',
+  'resources.confirm': '确认释放',
+  'resources.released': '已释放',
+  'resources.skipped': '未释放',
+  'managed.prListExpired': '列表已过期，请刷新。',
+  'managed.prListTimeout': '刷新超时，正在显示上次成功获取的结果。',
+  'managed.prPreview': 'PR 快速预览',
+  'managed.prPreviewFull': '打开完整列表',
+  'managed.prPreviewLoad': '加载 CI',
+  'managed.prPreviewRetry': '重试 CI',
+  'managed.prPreviewCoverage': '已确认 CI',
+  'managed.prPreviewLimit': '仅显示最近 30 条，完整筛选和操作请打开完整列表',
+  'managed.prPreviewNotice': '只读预览，完整筛选和操作请打开完整列表',
+  'managed.prPreviewExpired': '预览已过期，请刷新',
+  'managed.prPreviewError':
+    '预览不可用。预览需要本地工作区、github.com 公开仓库和工作区令牌。请打开完整列表检查凭据。',
+  'managed.prPreviewAll': '全部',
+  'managed.prPreviewDraft': '草稿',
+  'managed.prPreviewNone': '无检查',
+  'managed.prPreviewUnavailable': 'CI 暂不可用',
+  'managed.prPreviewEmpty': '无匹配的 PR',
   'managedLocalOps.title': '本地 Managed 运行态运维',
   'managedLocalOps.subtitle':
     'Java 控制面、Hosted Harness、H2 存储与重启租约接管状态',
   'managedLocalOps.subtitleMysql':
     'Java 控制面、Hosted Harness、MySQL 存储与重启租约接管状态',
   'managedLocalOps.openDialogButton': '本地服务状态',
-  'managedLocalOps.dialogDescription':
-    '查看当前本地托管实例的只读状态、存储占用、持久 Worker 与脱敏日志。',
+  'managedLocalOps.dialogDescription': '查看本地服务状态，管理运行资源。',
   'managedLocalOps.refresh': '刷新',
   'managedLocalOps.refreshing': '刷新中…',
   'managedLocalOps.loading': '正在加载本地 Managed 诊断信息…',
@@ -453,17 +702,110 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managedLocalOps.issues.title': '异常与警告',
   'managedLocalOps.issues.severity.error': '错误',
   'managedLocalOps.issues.severity.warning': '警告',
+  'managedLocalOps.worker.title': '本机个人 Worker',
+  'managedLocalOps.worker.gatewayOffline': '网关离线',
+  'managedLocalOps.worker.connecting': '正在连接网关',
+  'managedLocalOps.worker.reconnecting': '正在重连网关',
+  'managedLocalOps.worker.gatewayOnline': '网关在线',
+  'managedLocalOps.worker.gatewayUnverified': '网关连接未确认',
+  'managedLocalOps.worker.sharingNotice':
+    '本地与远端共享目录时，不保证并发写入隔离。建议使用独立的 worktree。',
+  'managedLocalOps.worker.invalidPairing':
+    '配对参数无效。请使用 HTTPS 网关根地址（仅回环地址可用 HTTP），检查目录是否存在且不涉及主目录整体或私有数据。',
+  'managedLocalOps.worker.pairFailed':
+    '配对操作失败。请刷新确认状态，检查网关和目录权限，仍未配对时使用新令牌重试。',
+  'managedLocalOps.worker.requestFailed':
+    '操作失败，请检查本机服务并刷新状态。',
+  'managedLocalOps.worker.tokenRequired': '请输入一次性注册令牌。',
+  'managedLocalOps.worker.rootsInvalid':
+    '请填写 1–32 个授权目录，每行一个绝对路径。',
+  'managedLocalOps.worker.processRunning': '进程运行中',
+  'managedLocalOps.worker.processStopped': '进程已停止',
+  'managedLocalOps.worker.autoStartOn': '自动启动已开启',
+  'managedLocalOps.worker.autoStartOff': '自动启动已关闭',
+  'managedLocalOps.worker.exitedHint': '进程已退出，请点击“启动”手动恢复。',
+  'managedLocalOps.worker.allowedRoots': '可读写目录',
+  'managedLocalOps.worker.shell': 'Shell 命令',
+  'managedLocalOps.worker.shellAllowed': '允许',
+  'managedLocalOps.worker.shellDenied': '禁止',
+  'managedLocalOps.worker.lifecycleNote':
+    '启动会开启自动启动，停止会关闭自动启动。断开仅删除本机凭据，不注销远端节点。重新配对需要新令牌。',
+  'managedLocalOps.worker.start': '启动',
+  'managedLocalOps.worker.stop': '停止',
+  'managedLocalOps.worker.disconnect': '断开本机',
+  'managedLocalOps.worker.disconnectConfirm':
+    '停止进程并删除本机凭据？远端节点将保留。',
+  'managedLocalOps.worker.pairAgain': '重新配对',
+  'managedLocalOps.worker.pairAgainConfirm':
+    '先停止进程并删除本机凭据，再填写新令牌。原配对无法恢复，远端节点将保留。继续？',
+  'managedLocalOps.worker.pairSummary': '配对本机（不会自动启动）',
+  'managedLocalOps.worker.pairNotice':
+    '仅配对可信网关。远端任务可读写授权目录。允许 Shell 可用本机账户执行命令，访问范围可能超出授权目录。',
+  'managedLocalOps.worker.gatewayUrl': '网关地址',
+  'managedLocalOps.worker.enrollmentToken': '一次性注册令牌',
+  'managedLocalOps.worker.allowedDirs': '授权目录（每行一个绝对路径）',
+  'managedLocalOps.worker.allowedDirsHint':
+    '最多 32 个已存在的项目目录。不要授权整个主目录、.qwen 或本机服务数据目录。',
+  'managedLocalOps.worker.allowShell': '允许执行 Shell 命令',
+  'managedLocalOps.worker.pair': '配对',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  'resources.title': '執行資源',
+  'resources.description': '批次操作適用於所有頁面。',
+  'resources.shared': '共用程序',
+  'resources.processes': '已識別程序',
+  'resources.reclaimable': '預計可釋放',
+  'resources.none': '暫無執行資源',
+  'resources.details': '詳細資料',
+  'resources.unavailable':
+    '執行資源目前無法使用。請檢查存取權限與服務版本，診斷資訊仍可檢視。',
+  'resources.search': '搜尋執行資源',
+  'resources.sort': '執行資源排序',
+  'resources.memory': '記憶體由高到低',
+  'resources.recent': '最近活動優先',
+  'resources.active': '最近活動：',
+  'resources.showRetired': '顯示已退役程序',
+  'resources.empty': '沒有符合條件的執行資源',
+  'resources.idle': '閒置',
+  'resources.busy': '忙碌',
+  'resources.unknown': '未知',
+  'resources.retired': '已退役',
+  'resources.release': '釋放',
+  'resources.workspace': '釋放本工作區閒置程序',
+  'resources.all': '釋放所有符合條件的閒置程序',
+  'resources.preview': (v) =>
+    `釋放 ${v?.['count']} 個程序？預估 RSS：${v?.['total']}`,
+  'resources.notice':
+    '會保留工作階段記錄與工作區檔案，程序將在需要時重建。已轉為忙碌的程序會略過。',
+  'resources.pending': '正在釋放…',
+  'resources.confirm': '確認釋放',
+  'resources.released': '已釋放',
+  'resources.skipped': '未釋放',
+  'managed.prListExpired': '清單已過期，請重新整理。',
+  'managed.prListTimeout': '重新整理逾時，正在顯示上次成功取得的結果。',
+  'managed.prPreview': 'PR 快速預覽',
+  'managed.prPreviewFull': '開啟完整清單',
+  'managed.prPreviewLoad': '載入 CI',
+  'managed.prPreviewRetry': '重試 CI',
+  'managed.prPreviewCoverage': '已確認 CI',
+  'managed.prPreviewLimit': '僅顯示最近 30 筆，完整篩選和操作請開啟完整清單',
+  'managed.prPreviewNotice': '唯讀預覽，完整篩選和操作請開啟完整清單',
+  'managed.prPreviewExpired': '預覽已過期，請重新整理',
+  'managed.prPreviewError':
+    '無法使用預覽。預覽需要本機工作區、github.com 公開儲存庫和工作區權杖。請開啟完整清單檢查認證資訊。',
+  'managed.prPreviewAll': '全部',
+  'managed.prPreviewDraft': '草稿',
+  'managed.prPreviewNone': '無檢查',
+  'managed.prPreviewUnavailable': 'CI 暫時無法使用',
+  'managed.prPreviewEmpty': '沒有符合條件的 PR',
   'managedLocalOps.title': '本機 Managed 執行態維運',
   'managedLocalOps.subtitle':
     'Java 控制面、Hosted Harness、H2 儲存與重啟租約接管狀態',
   'managedLocalOps.subtitleMysql':
     'Java 控制面、Hosted Harness、MySQL 儲存與重啟租約接管狀態',
   'managedLocalOps.openDialogButton': '本機服務狀態',
-  'managedLocalOps.dialogDescription':
-    '檢視目前本機託管執行個體的唯讀狀態、儲存空間、持久 Worker 與脫敏日誌。',
+  'managedLocalOps.dialogDescription': '檢視本機服務狀態，管理執行資源。',
   'managedLocalOps.refresh': '重新整理',
   'managedLocalOps.refreshing': '重新整理中…',
   'managedLocalOps.loading': '正在載入本機 Managed 診斷資訊…',
@@ -599,9 +941,106 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managedLocalOps.issues.title': '異常與警告',
   'managedLocalOps.issues.severity.error': '錯誤',
   'managedLocalOps.issues.severity.warning': '警告',
+  'managedLocalOps.worker.title': '本機個人 Worker',
+  'managedLocalOps.worker.gatewayOffline': '閘道離線',
+  'managedLocalOps.worker.connecting': '正在連線閘道',
+  'managedLocalOps.worker.reconnecting': '正在重新連線閘道',
+  'managedLocalOps.worker.gatewayOnline': '閘道線上',
+  'managedLocalOps.worker.gatewayUnverified': '閘道連線未確認',
+  'managedLocalOps.worker.sharingNotice':
+    '本機與遠端共用目錄時，不保證並行寫入隔離。建議使用獨立的 worktree。',
+  'managedLocalOps.worker.invalidPairing':
+    '配對參數無效。請使用 HTTPS 閘道根位址（僅迴圈位址可用 HTTP），檢查目錄是否存在且不涉及主目錄整體或私有資料。',
+  'managedLocalOps.worker.pairFailed':
+    '配對操作失敗。請重新整理確認狀態，檢查閘道和目錄權限，仍未配對時使用新權杖重試。',
+  'managedLocalOps.worker.requestFailed':
+    '操作失敗，請檢查本機服務並重新整理狀態。',
+  'managedLocalOps.worker.tokenRequired': '請輸入一次性註冊權杖。',
+  'managedLocalOps.worker.rootsInvalid':
+    '請填寫 1–32 個授權目錄，每行一個絕對路徑。',
+  'managedLocalOps.worker.processRunning': '程序執行中',
+  'managedLocalOps.worker.processStopped': '程序已停止',
+  'managedLocalOps.worker.autoStartOn': '自動啟動已開啟',
+  'managedLocalOps.worker.autoStartOff': '自動啟動已關閉',
+  'managedLocalOps.worker.exitedHint': '程序已結束，請點擊「啟動」手動恢復。',
+  'managedLocalOps.worker.allowedRoots': '可讀寫目錄',
+  'managedLocalOps.worker.shell': 'Shell 指令',
+  'managedLocalOps.worker.shellAllowed': '允許',
+  'managedLocalOps.worker.shellDenied': '禁止',
+  'managedLocalOps.worker.lifecycleNote':
+    '啟動會開啟自動啟動，停止會關閉自動啟動。中斷僅刪除本機憑證，不註銷遠端節點。重新配對需要新權杖。',
+  'managedLocalOps.worker.start': '啟動',
+  'managedLocalOps.worker.stop': '停止',
+  'managedLocalOps.worker.disconnect': '中斷本機',
+  'managedLocalOps.worker.disconnectConfirm':
+    '停止程序並刪除本機憑證？遠端節點將保留。',
+  'managedLocalOps.worker.pairAgain': '重新配對',
+  'managedLocalOps.worker.pairAgainConfirm':
+    '先停止程序並刪除本機憑證，再填寫新權杖。原配對無法恢復，遠端節點將保留。繼續？',
+  'managedLocalOps.worker.pairSummary': '配對本機（不會自動啟動）',
+  'managedLocalOps.worker.pairNotice':
+    '僅配對可信閘道。遠端工作可讀寫授權目錄。允許 Shell 可用本機帳戶執行命令，存取範圍可能超出授權目錄。',
+  'managedLocalOps.worker.gatewayUrl': '閘道位址',
+  'managedLocalOps.worker.enrollmentToken': '一次性註冊權杖',
+  'managedLocalOps.worker.allowedDirs': '授權目錄（每行一個絕對路徑）',
+  'managedLocalOps.worker.allowedDirsHint':
+    '最多 32 個已存在的專案目錄。不要授權整個主目錄、.qwen 或本機服務資料目錄。',
+  'managedLocalOps.worker.allowShell': '允許執行 Shell 命令',
+  'managedLocalOps.worker.pair': '配對',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
+  'resources.title': 'Ресурсы среды выполнения',
+  'resources.description': 'Групповые действия охватывают все страницы.',
+  'resources.shared': 'Общий процесс',
+  'resources.processes': 'Распознанные процессы',
+  'resources.reclaimable': 'Можно освободить (оценка)',
+  'resources.none': 'Пока нет ресурсов среды выполнения',
+  'resources.details': 'Подробнее',
+  'resources.unavailable':
+    'Список недоступен. Проверьте права доступа и версию службы; диагностика остаётся доступной.',
+  'resources.search': 'Поиск процессов',
+  'resources.sort': 'Порядок процессов',
+  'resources.memory': 'Сначала по объёму памяти',
+  'resources.recent': 'Сначала недавние',
+  'resources.active': 'Последняя активность:',
+  'resources.showRetired': 'Показать завершённые',
+  'resources.empty': 'Подходящих процессов нет',
+  'resources.idle': 'Простаивает',
+  'resources.busy': 'Занят',
+  'resources.unknown': 'Неизвестно',
+  'resources.retired': 'Завершён',
+  'resources.release': 'Освободить',
+  'resources.workspace': 'Освободить простаивающие в области',
+  'resources.all': 'Освободить все подходящие простаивающие',
+  'resources.preview': (v) =>
+    `Освободить процессы (${v?.['count']})? Оценка RSS: ${v?.['total']}`,
+  'resources.notice':
+    'Сеансы и файлы сохранятся. Процессы запустятся снова при необходимости. Занятые процессы будут пропущены.',
+  'resources.pending': 'Освобождение…',
+  'resources.confirm': 'Подтвердить освобождение',
+  'resources.released': 'Освобождён',
+  'resources.skipped': 'Не освобождён',
+  'managed.prListExpired': 'Срок действия списка истёк. Обновите его.',
+  'managed.prListTimeout':
+    'Время обновления истекло. Показан последний успешный результат.',
+  'managed.prPreview': 'Быстрый просмотр PR',
+  'managed.prPreviewFull': 'Открыть полный список',
+  'managed.prPreviewLoad': 'Загрузить CI',
+  'managed.prPreviewRetry': 'Повторить загрузку CI',
+  'managed.prPreviewCoverage': 'Подтверждённые результаты CI',
+  'managed.prPreviewLimit':
+    'Показаны только последние 30 PR. Откройте полный список для доступа ко всем фильтрам и действиям.',
+  'managed.prPreviewNotice':
+    'Только просмотр. Откройте полный список для доступа ко всем фильтрам и действиям.',
+  'managed.prPreviewExpired': 'Срок просмотра истёк. Обновите данные.',
+  'managed.prPreviewError':
+    'Предпросмотр недоступен. Требуются локальное рабочее пространство, публичный репозиторий на github.com и токен рабочего пространства. Откройте полный список, чтобы проверить учётные данные.',
+  'managed.prPreviewAll': 'Все',
+  'managed.prPreviewDraft': 'Черновики',
+  'managed.prPreviewNone': 'Нет проверок',
+  'managed.prPreviewUnavailable': 'CI временно недоступен',
+  'managed.prPreviewEmpty': 'Нет подходящих PR',
   'managedLocalOps.title': 'Локальная среда Managed',
   'managedLocalOps.subtitle':
     'Контрольная плоскость Java, Hosted Harness, хранилище H2 и перехват аренды при перезапуске',
@@ -609,7 +1048,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
     'Контрольная плоскость Java, Hosted Harness, хранилище MySQL и перехват аренды при перезапуске',
   'managedLocalOps.openDialogButton': 'Состояние локальной службы',
   'managedLocalOps.dialogDescription':
-    'Статус только для чтения, хранилище, постоянные воркеры и очищенные журналы этого локального управляемого экземпляра.',
+    'Проверяйте состояние локальной службы и управляйте ресурсами среды выполнения.',
   'managedLocalOps.refresh': 'Обновить',
   'managedLocalOps.refreshing': 'Обновление…',
   'managedLocalOps.loading': 'Загрузка локальной диагностики Managed…',
@@ -749,9 +1188,110 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managedLocalOps.issues.title': 'Проблемы',
   'managedLocalOps.issues.severity.error': 'Ошибка',
   'managedLocalOps.issues.severity.warning': 'Предупреждение',
+  'managedLocalOps.worker.title': 'Personal Worker на этом компьютере',
+  'managedLocalOps.worker.gatewayOffline': 'Шлюз недоступен',
+  'managedLocalOps.worker.connecting': 'Подключение к шлюзу',
+  'managedLocalOps.worker.reconnecting': 'Переподключение к шлюзу',
+  'managedLocalOps.worker.gatewayOnline': 'Шлюз в сети',
+  'managedLocalOps.worker.gatewayUnverified':
+    'Подключение к шлюзу не подтверждено',
+  'managedLocalOps.worker.sharingNotice':
+    'При общем доступе к каталогам одновременная запись локально и удалённо не изолируется. Используйте отдельные worktree.',
+  'managedLocalOps.worker.invalidPairing':
+    'Недопустимые параметры привязки. Используйте HTTPS-адрес корня шлюза (HTTP только для loopback). Проверьте существование каталогов и исключите весь домашний каталог и личные данные.',
+  'managedLocalOps.worker.pairFailed':
+    'Не удалось выполнить привязку. Обновите состояние, проверьте доступ к шлюзу и права на каталоги, затем повторите с новым токеном, если привязка не завершена.',
+  'managedLocalOps.worker.requestFailed':
+    'Запрос не выполнен. Проверьте локальную службу и обновите состояние.',
+  'managedLocalOps.worker.tokenRequired':
+    'Введите одноразовый токен регистрации.',
+  'managedLocalOps.worker.rootsInvalid':
+    'Укажите от 1 до 32 каталогов, по одному абсолютному пути в строке.',
+  'managedLocalOps.worker.processRunning': 'Процесс выполняется',
+  'managedLocalOps.worker.processStopped': 'Процесс остановлен',
+  'managedLocalOps.worker.autoStartOn': 'Автозапуск включён',
+  'managedLocalOps.worker.autoStartOff': 'Автозапуск отключён',
+  'managedLocalOps.worker.exitedHint':
+    'Процесс завершён. Нажмите «Запустить», чтобы возобновить вручную.',
+  'managedLocalOps.worker.allowedRoots': 'Каталоги для чтения и записи',
+  'managedLocalOps.worker.shell': 'Оболочка',
+  'managedLocalOps.worker.shellAllowed': 'Разрешено',
+  'managedLocalOps.worker.shellDenied': 'Запрещено',
+  'managedLocalOps.worker.lifecycleNote':
+    'Запуск включает автозапуск, остановка отключает его. Отключение удаляет только локальные учётные данные, удалённая регистрация сохраняется. Для новой привязки нужен новый токен.',
+  'managedLocalOps.worker.start': 'Запустить',
+  'managedLocalOps.worker.stop': 'Остановить',
+  'managedLocalOps.worker.disconnect': 'Отключить локально',
+  'managedLocalOps.worker.disconnectConfirm':
+    'Остановить процесс и удалить локальные учётные данные? Удалённая регистрация сохранится.',
+  'managedLocalOps.worker.pairAgain': 'Привязать заново',
+  'managedLocalOps.worker.pairAgainConfirm':
+    'Остановить процесс и удалить локальные учётные данные, затем ввести новый токен? Исходную привязку восстановить нельзя. Удалённая регистрация сохранится.',
+  'managedLocalOps.worker.pairSummary':
+    'Привязать этот компьютер (Worker не запускается автоматически)',
+  'managedLocalOps.worker.pairNotice':
+    'Привязывайте только к доверенному шлюзу. Удалённые задачи могут читать и записывать разрешённые каталоги. При разрешённом Shell команды выполняются от имени локального пользователя и могут обращаться к файлам вне этих каталогов.',
+  'managedLocalOps.worker.gatewayUrl': 'Адрес шлюза',
+  'managedLocalOps.worker.enrollmentToken': 'Одноразовый токен регистрации',
+  'managedLocalOps.worker.allowedDirs':
+    'Разрешённые каталоги (по одному абсолютному пути в строке)',
+  'managedLocalOps.worker.allowedDirsHint':
+    'До 32 существующих каталогов проектов. Не указывайте весь домашний каталог, .qwen или каталог данных локальной службы.',
+  'managedLocalOps.worker.allowShell': 'Разрешить команды Shell',
+  'managedLocalOps.worker.pair': 'Привязать',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
+  'resources.title': 'موارد التشغيل',
+  'resources.description': 'تشمل الإجراءات الجماعية جميع الصفحات.',
+  'resources.shared': 'عملية مشتركة',
+  'resources.processes': 'العمليات التي تم التعرف عليها',
+  'resources.reclaimable': 'الذاكرة المتوقع تحريرها',
+  'resources.none': 'لا توجد موارد تشغيل حاليًا',
+  'resources.details': 'التفاصيل',
+  'resources.unavailable':
+    'قائمة الموارد غير متاحة. تحقق من الصلاحيات وإصدار الخدمة؛ ما زالت التشخيصات متاحة.',
+  'resources.search': 'البحث في موارد التشغيل',
+  'resources.sort': 'ترتيب موارد التشغيل',
+  'resources.memory': 'الأكثر استهلاكًا للذاكرة أولًا',
+  'resources.recent': 'الأحدث نشاطًا أولًا',
+  'resources.active': 'آخر نشاط:',
+  'resources.showRetired': 'إظهار العمليات المنتهية',
+  'resources.empty': 'لا توجد موارد مطابقة',
+  'resources.idle': 'خاملة',
+  'resources.busy': 'مشغولة',
+  'resources.unknown': 'غير معروفة',
+  'resources.retired': 'منتهية',
+  'resources.release': 'تحرير',
+  'resources.workspace': 'تحرير العمليات الخاملة في مساحة العمل',
+  'resources.all': 'تحرير كل العمليات الخاملة المطابقة',
+  'resources.preview': (v) =>
+    `تحرير العمليات (${v?.['count']})؟ تقدير RSS: ${v?.['total']}`,
+  'resources.notice':
+    'ستبقى الجلسات والملفات محفوظة. ستبدأ العمليات مجددًا عند الحاجة وسيتم تخطي العمليات المشغولة.',
+  'resources.pending': 'جارٍ التحرير…',
+  'resources.confirm': 'تأكيد التحرير',
+  'resources.released': 'تم التحرير',
+  'resources.skipped': 'لم يتم التحرير',
+  'managed.prListExpired': 'انتهت صلاحية القائمة. حدّثها لتحميلها مجددًا.',
+  'managed.prListTimeout': 'انتهت مهلة التحديث. تُعرض آخر نتيجة ناجحة.',
+  'managed.prPreview': 'معاينة سريعة لطلبات السحب',
+  'managed.prPreviewFull': 'فتح القائمة الكاملة',
+  'managed.prPreviewLoad': 'تحميل نتائج CI',
+  'managed.prPreviewRetry': 'إعادة محاولة تحميل نتائج CI',
+  'managed.prPreviewCoverage': 'نتائج CI المؤكدة',
+  'managed.prPreviewLimit':
+    'تظهر أحدث 30 طلب سحب فقط. افتح القائمة الكاملة لاستخدام جميع عوامل التصفية والإجراءات.',
+  'managed.prPreviewNotice':
+    'معاينة للقراءة فقط. افتح القائمة الكاملة لاستخدام جميع عوامل التصفية والإجراءات.',
+  'managed.prPreviewExpired': 'انتهت صلاحية المعاينة. يرجى التحديث.',
+  'managed.prPreviewError':
+    'المعاينة غير متاحة. تتطلب المعاينة مساحة عمل محلية ومستودعًا عامًا على github.com ورمز وصول لمساحة العمل. افتح القائمة الكاملة للتحقق من بيانات الاعتماد.',
+  'managed.prPreviewAll': 'الكل',
+  'managed.prPreviewDraft': 'مسودات',
+  'managed.prPreviewNone': 'لا توجد فحوصات',
+  'managed.prPreviewUnavailable': 'نتائج CI غير متاحة مؤقتًا',
+  'managed.prPreviewEmpty': 'لا توجد طلبات سحب مطابقة',
   'managedLocalOps.title': 'تشغيل Managed المحلي',
   'managedLocalOps.subtitle':
     'مستوى تحكم Java وHosted Harness وتخزين H2 وتولي عقد الإيجار بعد إعادة التشغيل',
@@ -759,7 +1299,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
     'مستوى تحكم Java وHosted Harness وتخزين MySQL وتولي عقد الإيجار بعد إعادة التشغيل',
   'managedLocalOps.openDialogButton': 'حالة الخدمة المحلية',
   'managedLocalOps.dialogDescription':
-    'حالة للقراءة فقط والتخزين والعمّال الدائمون والسجلات المنقّحة لهذا المثيل المحلي المُدار.',
+    'تحقق من حالة الخدمة المحلية وأدر موارد التشغيل.',
   'managedLocalOps.refresh': 'تحديث',
   'managedLocalOps.refreshing': 'جارٍ التحديث…',
   'managedLocalOps.loading': 'جارٍ تحميل تشخيصات Managed المحلية…',
@@ -896,4 +1436,53 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managedLocalOps.issues.title': 'المشكلات',
   'managedLocalOps.issues.severity.error': 'خطأ',
   'managedLocalOps.issues.severity.warning': 'تحذير',
+  'managedLocalOps.worker.title': 'Personal Worker على هذا الجهاز',
+  'managedLocalOps.worker.gatewayOffline': 'البوابة غير متصلة',
+  'managedLocalOps.worker.connecting': 'جارٍ الاتصال بالبوابة',
+  'managedLocalOps.worker.reconnecting': 'جارٍ إعادة الاتصال بالبوابة',
+  'managedLocalOps.worker.gatewayOnline': 'البوابة متصلة',
+  'managedLocalOps.worker.gatewayUnverified': 'اتصال البوابة غير مؤكَّد',
+  'managedLocalOps.worker.sharingNotice':
+    'عند مشاركة الدلائل محلياً وعن بُعد، لا تُعزل الكتابة المتزامنة. استخدم worktrees منفصلة.',
+  'managedLocalOps.worker.invalidPairing':
+    'مدخلات الاقتران غير صالحة. استخدم عنوان جذر HTTPS للبوابة (HTTP محلي فقط). تحقق من وجود الدلائل واستبعد مجلد المنزل بالكامل والبيانات الخاصة.',
+  'managedLocalOps.worker.pairFailed':
+    'فشل الاقتران. حدّث الحالة وتحقق من الوصول إلى البوابة وصلاحيات الدلائل، ثم أعد المحاولة برمز جديد إذا لم تكن مقترناً بعد.',
+  'managedLocalOps.worker.requestFailed':
+    'فشل الطلب. تحقق من الخدمة المحلية وحدّث الحالة.',
+  'managedLocalOps.worker.tokenRequired': 'أدخل رمز تسجيل لمرة واحدة.',
+  'managedLocalOps.worker.rootsInvalid':
+    'أدخل من 1 إلى 32 دليلاً، مساراً مطلقاً واحداً في كل سطر.',
+  'managedLocalOps.worker.processRunning': 'العملية قيد التشغيل',
+  'managedLocalOps.worker.processStopped': 'العملية متوقفة',
+  'managedLocalOps.worker.autoStartOn': 'التشغيل التلقائي مفعّل',
+  'managedLocalOps.worker.autoStartOff': 'التشغيل التلقائي متوقف',
+  'managedLocalOps.worker.exitedHint':
+    'توقفت العملية. اختر «تشغيل» للاستئناف يدوياً.',
+  'managedLocalOps.worker.allowedRoots': 'الدلائل القابلة للقراءة والكتابة',
+  'managedLocalOps.worker.shell': 'أوامر Shell',
+  'managedLocalOps.worker.shellAllowed': 'مسموح',
+  'managedLocalOps.worker.shellDenied': 'ممنوع',
+  'managedLocalOps.worker.lifecycleNote':
+    'التشغيل يفعّل التشغيل التلقائي، والإيقاف يعطّله. قطع الاتصال يحذف بيانات الاعتماد المحلية فقط ولا يلغي التسجيل البعيد. تتطلب إعادة الاقتران رمزاً جديداً.',
+  'managedLocalOps.worker.start': 'تشغيل',
+  'managedLocalOps.worker.stop': 'إيقاف',
+  'managedLocalOps.worker.disconnect': 'قطع الاتصال محلياً',
+  'managedLocalOps.worker.disconnectConfirm':
+    'إيقاف العملية وحذف بيانات الاعتماد المحلية؟ سيبقى التسجيل البعيد.',
+  'managedLocalOps.worker.pairAgain': 'إعادة الاقتران',
+  'managedLocalOps.worker.pairAgainConfirm':
+    'إيقاف العملية وحذف بيانات الاعتماد المحلية ثم إدخال رمز جديد؟ لا يمكن التراجع. سيبقى التسجيل البعيد.',
+  'managedLocalOps.worker.pairSummary':
+    'اقتران هذا الجهاز (لن يبدأ Worker تلقائياً)',
+  'managedLocalOps.worker.pairNotice':
+    'اقترن فقط ببوابة موثوقة. يمكن للمهام البعيدة قراءة الدلائل المصرّح بها وكتابتها. عند السماح بـ Shell تُنفّذ الأوامر باسم المستخدم المحلي وقد تصل إلى ملفات خارج تلك الدلائل.',
+  'managedLocalOps.worker.gatewayUrl': 'عنوان البوابة',
+  'managedLocalOps.worker.enrollmentToken': 'رمز تسجيل لمرة واحدة',
+  'managedLocalOps.worker.allowedDirs':
+    'الدلائل المصرّح بها (مسار مطلق واحد في كل سطر)',
+  'managedLocalOps.worker.allowedDirsHint':
+    'حتى 32 دليلاً لمشاريع موجودة. لا تسمح بمجلد المنزل بالكامل أو ‎.qwen‎ أو بيانات الخدمة المحلية.',
+  'managedLocalOps.worker.allowShell': 'السماح بأوامر Shell',
+  'managedLocalOps.worker.pair': 'اقتران',
 };

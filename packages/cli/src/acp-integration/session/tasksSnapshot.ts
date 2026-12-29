@@ -162,6 +162,7 @@ export function serializeShellTask(
     | 'cwd'
     | 'pid'
     | 'exitCode'
+    | 'signal'
     | 'error'
     | 'toolUseId'
   >,
@@ -181,6 +182,7 @@ export function serializeShellTask(
     ...optionalField('endTime', entry.endTime),
     ...optionalField('pid', entry.pid),
     ...optionalField('exitCode', entry.exitCode),
+    ...optionalField('signal', entry.signal),
     ...optionalField('error', entry.error),
     ...optionalField('toolUseId', entry.toolUseId),
   };
@@ -368,12 +370,16 @@ export function buildSessionTasksStatus(
     .sort((a, b) => a.createdAt - b.createdAt);
 
   const videoTasks = config.getVideoTaskManager?.().list();
+  const startingWorkflowRunIds = includeWorkflows
+    ? (config.getWorkflowRunRegistry().listStartingBackgroundRunIds?.() ?? [])
+    : [];
   return {
     v: STATUS_SCHEMA_VERSION,
     sessionId,
     now,
     tasks,
     ...(videoTasks?.length ? { videoTasks } : {}),
+    ...(startingWorkflowRunIds.length ? { startingWorkflowRunIds } : {}),
     scheduledTasks,
   };
 }

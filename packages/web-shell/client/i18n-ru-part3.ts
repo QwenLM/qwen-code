@@ -286,9 +286,53 @@ export const RU_PART3: Record<
   'scheduledTasks.never': 'Ещё не запускалась',
   'scheduledTasks.repeats': 'Повторяется',
   'scheduledTasks.runsOnce': 'Один раз',
+  'scheduledTasks.list.search': 'Название, промпт, рабочая область или #PR',
+  'scheduledTasks.list.filters': 'Фильтры',
+  'scheduledTasks.list.clear': 'Сбросить фильтры',
+  'scheduledTasks.list.empty': 'Подходящих задач нет',
+  'scheduledTasks.list.all': 'Все',
+  'scheduledTasks.list.enabled': 'Включены',
+  'scheduledTasks.list.paused': 'На паузе',
+  'scheduledTasks.list.attention': 'Требуют внимания',
+  'scheduledTasks.list.mode': 'Режим сессии',
+  'scheduledTasks.list.feature': 'Возможность',
+  'scheduledTasks.list.gate': 'Гейт',
+  'scheduledTasks.list.webhook': 'Webhook',
+  'scheduledTasks.list.watch': 'Наблюдение за PR',
+  'scheduledTasks.list.created': 'Сначала новые',
+  'scheduledTasks.list.next': 'Следующий запуск',
+  'scheduledTasks.list.recent': 'Последний запуск',
+  'scheduledTasks.list.first': 'Сначала требующие внимания',
   'scheduledTasks.lastFired': (v) => `Последний запуск: ${v?.when ?? ''}`,
   'scheduledTasks.lastChecked': (v) => `Последняя проверка: ${v?.when ?? ''}`,
   'scheduledTasks.runNow': 'Запустить сейчас',
+  'scheduledTasks.more': 'Другие действия с задачей',
+  'scheduledTasks.triggered': 'Задача сработала',
+  'scheduledTasks.noTrigger': 'Нет записей о срабатывании',
+  'scheduledTasks.dispatchFailed': 'Ошибка отправки · нет сессии',
+  'scheduledTasks.fallback': 'Переход к сессии задачи',
+  'scheduledTasks.quiet': 'Тишина гейта · запрос не отправлен',
+  'scheduledTasks.delivered': 'Гейт доставил запрос',
+  'scheduledTasks.runDiag.withheld':
+    'Пропущено. Проверьте предварительные условия.',
+  'scheduledTasks.runDiag.gateFailed':
+    'Ошибка гейта. Проверьте команду и её зависимости.',
+  'scheduledTasks.runDiag.gateBlocked':
+    'Гейт заблокирован. Проверьте доверие к рабочей области и права запуска команды.',
+  'scheduledTasks.summary': 'Сводка настроек',
+  'scheduledTasks.advanced': 'Дополнительные настройки',
+  'scheduledTasks.sessionModel': 'Модель сессии',
+  'scheduledTasks.oneShotSchedule': (v) =>
+    `Один запуск при следующем совпадении (${v?.schedule})`,
+  'scheduledTasks.previousCheck': (v) => `Предыдущая проверка · ${v?.result}`,
+  'scheduledTasks.confirmOneShot': (v) =>
+    `Запустить «${v?.name}» сейчас? Это единственный запуск. В назначенное время задача уже не запустится.`,
+  'scheduledTasks.nextRunLocal': (v) =>
+    `Следующий запуск: ${v?.when} (местное время браузера)`,
+  'scheduledTasks.dailyTriggers': (v) =>
+    `Срабатываний по расписанию за сутки (24 часа): ${v?.count}.`,
+  'scheduledTasks.gateTip':
+    'Команда-гейт может пропускать запуски, если нет изменений.',
   'scheduledTasks.enable': 'Включить',
   'scheduledTasks.disable': 'Отключить',
   'scheduledTasks.delete': 'Удалить',
@@ -329,9 +373,9 @@ export const RU_PART3: Record<
   'scheduledTasks.runKind.manual': 'вручную',
   'scheduledTasks.runKind.withheld': 'пропущено',
   'scheduledTasks.runKind.sessionDispatchFailed':
-    'новая сессия не создалась, ничего не запустилось',
+    'Не удалось создать сессию. Запрос не отправлен. Проверьте модель и группу перед повтором.',
   'scheduledTasks.runKind.sessionDispatchFallback':
-    'новая сессия не создалась, запущено в сессии задачи',
+    'Не удалось создать сессию. Использована сессия задачи. Проверьте её перед повтором.',
   'scheduledTasks.openRunSession': 'Открыть сессию этого запуска',
   'scheduledTasks.runContext.title': 'Запуск задачи по расписанию',
   'scheduledTasks.runContext.taskId': 'ID задачи',
@@ -343,7 +387,6 @@ export const RU_PART3: Record<
   'scheduledTasks.error.oneShotConsumedButFailed':
     'Задача удалена, но промпт не доставлен — она так и не запустилась. Создайте её заново.',
   'scheduledTasks.dueNow': 'Пора запускать',
-  'scheduledTasks.nextRunTooltip': (v) => `Следующий запуск: ${v?.when ?? ''}`,
   'scheduledTasks.dur.d': 'д',
   'scheduledTasks.dur.h': 'ч',
   'scheduledTasks.dur.m': 'м',
@@ -466,6 +509,7 @@ export const RU_PART3: Record<
   'prLinks.state.paused': 'Пауза',
   'prLinks.state.closed': 'Закрыт',
   'prLinks.state.merged': 'Влит',
+  'prLinks.state.disabled': 'Отключено',
   'autofixPrWatches.rowKind': 'Автоисправление',
   'watchManagement.here': 'Этот сеанс',
   'watchManagement.other': 'Другой сеанс',
@@ -703,6 +747,41 @@ export const RU_PART3: Record<
   'localFiles.disconnect': 'Отключить',
   'localFiles.openInNewTab': 'Открыть в новой вкладке',
   'localFiles.directory': 'Каталог',
+  'localFiles.browser.title': 'Просмотр локальных файлов',
+  'localFiles.browser.description':
+    'Просмотр файлов в подключённом локальном каталоге.',
+  'localFiles.browser.search': 'Поиск файлов',
+  'localFiles.browser.close': 'Закрыть просмотр файлов',
+  'localFiles.browser.copyPath': 'Копировать путь',
+  'localFiles.browser.pathCopied': 'Путь скопирован',
+  'localFiles.browser.pathCopyFailed': 'Не удалось скопировать путь',
+  'localFiles.browser.reference': 'Цитировать',
+  'localFiles.staleReference':
+    'Ссылка на локальный файл больше не действует. Удалите её и выберите файл заново.',
+  'localFiles.browser.selectFile':
+    'Выберите файл для предварительного просмотра его содержимого.',
+  'localFiles.browser.loading': 'Загрузка…',
+  'localFiles.browser.empty': 'Файлы не найдены.',
+  'localFiles.browser.noMatches': 'Подходящих файлов нет.',
+  'localFiles.browser.retry': 'Повторить',
+  'localFiles.browser.emptyDirectory': 'Каталог пуст',
+  'localFiles.browser.truncated':
+    'Некоторые элементы скрыты, поскольку содержимое этого каталога усечено.',
+  'localFiles.browser.previewLoading': 'Загрузка файла…',
+  'localFiles.browser.previewTruncated':
+    'Предварительный просмотр усечён; в файле есть ещё содержимое.',
+  'localFiles.browser.emptyFile': '(пустой файл)',
+  'localFiles.browser.lines': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'строка', 'строки', 'строк')}`,
+  'localFiles.browser.expand': 'Развернуть',
+  'localFiles.browser.collapse': 'Свернуть',
+  'localFiles.device': 'На устройстве',
+  'localFiles.workspace': 'Рабочая область',
+  'localFiles.examples': 'Вставить запрос',
+  'localFiles.analyze': 'Объясни структуру подключённого локального каталога.',
+  'localFiles.search': 'Найди в подключённом локальном каталоге: ',
+  'localFiles.readme':
+    'Подготовь черновик README для подключённого локального каталога.',
   'localFiles.tools': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'инструмент', 'инструмента', 'инструментов')}`,
   'localFiles.status.idle': 'Не подключено',

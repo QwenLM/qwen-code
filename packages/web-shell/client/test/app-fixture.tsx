@@ -136,7 +136,12 @@ vi.mock('../components/managed/ManagedSessionsPage', async () => {
       onWorkspaceCreationOpenChange?: (open: boolean) => void;
       onOpenLocalWorkspace?: () => void;
       onWorkspaceCreated?: (workspaceId: string) => void;
+      onSidebarSnapshotChange?: (snapshot: {
+        workspaces: unknown[];
+        canCreateWorkspace?: boolean;
+      }) => void;
     }) => {
+      testState.onSidebarSnapshotChange = props.onSidebarSnapshotChange;
       const [draft, setDraft] = React.useState('');
       const modelHealthEnabled = React.useContext(ModelHealthEnabledContext);
       return (
@@ -367,6 +372,7 @@ function activeGoalSnapshot(
 }
 
 type ChatEditorTestProps = {
+  continueAction?: { label: string; pending: boolean; onClick: () => void };
   slashArgumentCompleter?: import('../completions/slashCompletion').SlashArgumentCompleter;
   onDraftReplaced?: () => void;
   btwEnabled?: boolean;
@@ -1097,6 +1103,9 @@ const {
     },
     testState: {
       transcriptListeners,
+      sessionAgentListRuns: vi.fn(() =>
+        Promise.resolve({ frames: [], authoritative: true }),
+      ),
       turnChoices:
         [] as import('@qwen-code/sdk/daemon').DaemonSessionTurnIndexEntry[],
       turnLocations: new Map<
@@ -1148,6 +1157,19 @@ const {
       queuedPromptSessionHasActivePrompt: false,
       chatEditorRenderCount: 0,
       latestChatEditorProps: null as ChatEditorTestProps | null,
+      latestCommandPalette: null as
+        | import('../components/sidebar/command-palette-items').CommandPaletteContextProps
+        | null,
+      latestSidebarSelectedWorkspaceCwd: undefined as string | undefined,
+      onSidebarSnapshotChange: undefined as
+        | ((snapshot: {
+            workspaces: unknown[];
+            canCreateWorkspace?: boolean;
+          }) => void)
+        | undefined,
+      latestSidebarOnSelectWorkspace: undefined as
+        | ((workspaceCwd: string | undefined) => void)
+        | undefined,
       lastChatEditorSetTextOptions: undefined as
         | { isolateHistory?: boolean; fillToken?: string }
         | undefined,
@@ -1208,6 +1230,9 @@ const {
       capturedAssistantFeedback: undefined as
         | WebShellAssistantFeedbackOptions
         | undefined,
+      messageListIsMessageSettled: undefined as
+        | ((messageId: string) => boolean | undefined)
+        | undefined,
       latestMessageListProps: null as {
         sessionViewportComponent?: unknown;
         onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
@@ -1261,6 +1286,7 @@ const {
           sessionId: string;
           workspaceCwd: string;
         }) => Promise<boolean | void> | boolean | void;
+        onSessionsDeleted?: (sessionIds: readonly string[]) => void;
         manageLiveState?: boolean;
         onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
         hostLiveStateWorkspaceCwds?: readonly string[];
@@ -2313,6 +2339,8 @@ vi.mock('../components/TranscriptViewport', async () => {
       React.useImperativeHandle(ref, () => ({
         scrollToBottom: notificationScrollToBottom,
         scrollToMessage: messageListScrollToMessage,
+        isMessageSettled: (messageId: string) =>
+          testState.messageListIsMessageSettled?.(messageId),
       }));
       return React.createElement(
         'div',
@@ -2774,6 +2802,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
         meta?: { attachedSessionId?: string },
       ) => void;
       onOpenAddWorkspace?: () => void;
+      newWorkspaceLabeled?: boolean;
       onOpenGitDiff?: (workspaceCwd: string) => void;
       onOpenCommit?: (workspaceCwd: string) => void;
       onOpenGitPrs?: (workspaceCwd: string) => void;
@@ -2790,7 +2819,12 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       managedWorkspaces?: ReactNode;
       onSearchQueryChange?: (query: string) => void;
       currentSessionActive?: boolean;
+      selectedWorkspaceCwd?: string;
+      commandPalette?: import('../components/sidebar/command-palette-items').CommandPaletteContextProps;
     }) => {
+      testState.latestCommandPalette = props.commandPalette ?? null;
+      testState.latestSidebarSelectedWorkspaceCwd = props.selectedWorkspaceCwd;
+      testState.latestSidebarOnSelectWorkspace = props.onSelectWorkspace;
       testState.onOpenWorkspaceManagement = props.onOpenWorkspaceManagement;
       testState.onOpenGitPrs = props.onOpenGitPrs;
       // The real menu is not rendered here, so capture the context App provides
@@ -2875,6 +2909,9 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
           {
             'data-testid': 'open-add-workspace',
             'data-has-add-workspace': String(Boolean(props.onOpenAddWorkspace)),
+            'data-new-workspace-labeled': String(
+              Boolean(props.newWorkspaceLabeled),
+            ),
             type: 'button',
             onClick: props.onOpenAddWorkspace,
           },
@@ -4253,7 +4290,7 @@ vi.doMock('../components/QueuedPromptDisplay', async (importOriginal) => {
 const mentionApiSpy = vi.fn(() => Promise.resolve({ recordId: '', runs: [] }));
 vi.doMock('../components/workspace-agents/session-agents-api', () => ({
   createSessionAgentsHttpApi: () => ({
-    listRuns: () => Promise.resolve({ frames: [] }),
+    listRuns: () => testState.sessionAgentListRuns(),
     mention: mentionApiSpy,
     cancelRun: () => Promise.resolve({}),
     stopAll: () => Promise.resolve({}),
@@ -4961,6 +4998,9 @@ beforeEach(() => {
   testState.queuedPromptSessionHasActivePrompt = false;
   testState.chatEditorRenderCount = 0;
   testState.latestChatEditorProps = null;
+  testState.latestCommandPalette = null;
+  testState.latestSidebarSelectedWorkspaceCwd = undefined;
+  testState.latestSidebarOnSelectWorkspace = undefined;
   testState.latestModelPicker = undefined;
   testState.latestArtifactCustomization = undefined;
   testState.onChatEditorLayout = null;
@@ -4985,8 +5025,10 @@ beforeEach(() => {
   testState.daemonStatusCards = undefined;
   testState.capturedHostOwnsArtifactPreview = undefined;
   testState.capturedAssistantFeedback = undefined;
+  testState.messageListIsMessageSettled = undefined;
   testState.latestBtwMessageProps = null;
   testState.latestAddWorkspaceDialogProps = null;
+  testState.onSidebarSnapshotChange = undefined;
   testState.latestSessionOverviewProps = null;
   testState.latestPluginManagerProps = null;
   testState.latestChannelsManagerProps = null;

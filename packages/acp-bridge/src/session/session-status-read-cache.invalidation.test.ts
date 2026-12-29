@@ -626,7 +626,7 @@ describe('session status cache invalidation boundaries', () => {
       // Positive control: a real fan-out method does invalidate the sibling.
       await bridge.invokeWorkspaceCommand(
         SERVE_CONTROL_EXT_METHODS.workspaceReload,
-        {},
+        { cwd: WS_A },
       );
       await bridge.getSessionContextStatus(b.sessionId);
       expect(siblingCalls()).toBe(2);

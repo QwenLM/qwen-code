@@ -98,8 +98,15 @@ import {
 } from '@qwen-code/qwen-code-core';
 import type { Content, Part, PartListUnion } from '@google/genai';
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
-import type { CLIUserMessage, PermissionMode } from './nonInteractive/types.js';
-import type { JsonOutputAdapterInterface } from './nonInteractive/io/BaseJsonOutputAdapter.js';
+import type {
+  CLISystemMessage,
+  CLIUserMessage,
+  PermissionMode,
+} from './nonInteractive/types.js';
+import {
+  extractTextFromBlocks,
+  type JsonOutputAdapterInterface,
+} from './nonInteractive/io/BaseJsonOutputAdapter.js';
 import { JsonOutputAdapter } from './nonInteractive/io/JsonOutputAdapter.js';
 import { StreamJsonOutputAdapter } from './nonInteractive/io/StreamJsonOutputAdapter.js';
 import type { ControlService } from './nonInteractive/control/ControlService.js';
@@ -115,12 +122,18 @@ import { readGoalStages } from '@qwen-code/qwen-code-core/agents/team/goal-stage
 import { SessionReferenceScope } from './runtime/session-references.js';
 import {
   AlreadyReportedError,
+  CANCELLED_MESSAGE,
   handleError,
   handleToolError,
   handleCancellationError,
   handleMaxTurnsExceededError,
+  maxTurnsExceededMessage,
   handleBudgetExceededError,
 } from './utils/errors.js';
+import {
+  limitStdoutFlush,
+  setStdoutWallTimeLimit,
+} from './utils/flush-stdout.js';
 import { RunBudgetEnforcer } from './utils/runBudget.js';
 import {
   settleChatRecording,
@@ -244,6 +257,9 @@ function createFinishReasonTracker() {
       }
     },
     reasonFor,
+    get authoredText() {
+      return authoredText;
+    },
     /**
      * A drained round that authored no text leaves the adapter holding the
      * previous round's answer, so it may not classify that answer. Explicit
@@ -555,6 +571,11 @@ export interface RunNonInteractiveOptions {
    */
   fromTool?: boolean;
   modSession?: ModSession;
+  /** Diagnostics shared by the startup-message turn and the user's turn. */
+  modDiagnostics?: {
+    reported: Map<string, Set<string>>;
+    earlierLogs?: readonly CLISystemMessage[];
+  };
   abortController?: AbortController;
   adapter?: JsonOutputAdapterInterface;
   userMessage?: CLIUserMessage;
@@ -563,6 +584,7 @@ export interface RunNonInteractiveOptions {
   notificationDisplayText?: string;
   captureMonitorNotifications?: boolean;
   captureMonitorRegistrations?: boolean;
+  sessionTurn?: true;
   onResultEmitted?: () => void;
   /** Stop memory waiting at the session EOF deadline without cancelling a turn. */
   memoryWaitStopSignal?: AbortSignal;
@@ -650,8 +672,18 @@ export async function runNonInteractive(
     }
     const ownsAdapter = options.adapter === undefined;
     const modSession =
-      options.modSession ?? ModSession.create(config, settings, adapter);
+      options.modSession ??
+      ModSession.create(
+        config,
+        settings,
+        adapter,
+        options.modDiagnostics?.reported,
+      );
     const ownsModSession = options.modSession === undefined;
+    const earlierModLogs = [...(options.modDiagnostics?.earlierLogs ?? [])];
+    const emitEarlierModLogs = () => {
+      for (const log of earlierModLogs.splice(0)) adapter.emitMessage(log);
+    };
     // The prompt's turn, from its admission to its answer or its exit.
     let modTurn: ModTurn | undefined;
     const unsubscribeRecordingFailure = ownsAdapter
@@ -660,6 +692,7 @@ export async function runNonInteractive(
     let chatRecordingSettlement: Promise<void> | undefined;
     const settleBeforeTerminalOutput = (): Promise<void> => {
       chatRecordingSettlement ??= (async () => {
+        emitEarlierModLogs();
         // An exit that did not reach the answer ended the turn on its way. A
         // tripped run budget aborts the same controller, but is an error.
         await modTurn?.complete(
@@ -749,6 +782,7 @@ export async function runNonInteractive(
     let limitedTurnCount = 0;
     let totalApiDurationMs = 0;
     const startTime = Date.now();
+    const llmClient = config.getLlmClient();
     let activeInteractionPromptId = prompt_id;
     let activeInteractionOwner: ReturnType<typeof getActiveInteractionSpan>;
     let activeTurnTimingOwner: ReturnType<typeof getActiveTurnTiming>;
@@ -776,6 +810,7 @@ export async function runNonInteractive(
         errorType?: string;
       } = {},
     ) => {
+      llmClient.clearToolCallCap?.(activeInteractionPromptId);
       const owner = captureActiveInteractionOwner();
       if (activeTurnTimingOwner) {
         finishTurnTiming(activeInteractionPromptId, status, {
@@ -794,7 +829,6 @@ export async function runNonInteractive(
       });
     };
 
-    const llmClient = config.getLlmClient();
     const abortController = options.abortController ?? new AbortController();
     const references = new SessionReferenceScope(
       config,
@@ -993,9 +1027,10 @@ export async function runNonInteractive(
     // SIGINT so the existing cancellation plumbing carries the abort;
     // `routeAbort` below interprets the reason so the user sees
     // "budget exceeded" instead of a generic "cancelled" envelope.
+    const maxWallTimeSeconds = config.getMaxWallTimeSeconds();
     const budgetEnforcer = new RunBudgetEnforcer(
       {
-        maxWallTimeSeconds: config.getMaxWallTimeSeconds(),
+        maxWallTimeSeconds,
         maxToolCalls: config.getMaxToolCalls(),
       },
       abortController,
@@ -1003,6 +1038,8 @@ export async function runNonInteractive(
     const stampBudgetAbort = () => {
       const exceeded = budgetEnforcer.getExceeded();
       if (!exceeded) return;
+      // A session goes on after a turn that has already sent its result.
+      if (!options.sessionTurn) limitStdoutFlush();
       endActiveInteraction('error', {
         errorMessage: exceeded.message,
         errorType: 'run_budget_exceeded',
@@ -1011,19 +1048,57 @@ export async function runNonInteractive(
     abortController.signal.addEventListener('abort', stampBudgetAbort, {
       once: true,
     });
+    if (!options.sessionTurn) setStdoutWallTimeLimit(maxWallTimeSeconds);
     budgetEnforcer.start();
 
     /**
      * Called at every abort-detection site in place of
      * `handleCancellationError` directly. If a budget tripped, surface the
      * structured budget error (exit 55); otherwise fall through to the
-     * SIGINT / user-cancel path (exit 130) so existing behavior is
-     * preserved. Both branches call into `process.exit(...)` so the
-     * `unreachable` throw is only present to keep the type-checker honest.
+     * cancellation path (exit 130, or 143 after SIGTERM). Both branches call
+     * into `process.exit(...)` so the `unreachable` throw is only present to
+     * keep the type-checker honest.
      */
     let abortExitCommitted = false;
     const markAbortExitCommitted = (): void => {
       abortExitCommitted = true;
+    };
+    let receivedSigterm = false;
+    const isOneShot = !options.sessionTurn;
+    const emitExitResult = async (
+      errorMessage: string,
+      terminalReason: string,
+      subtype?: string,
+    ): Promise<void> => {
+      // In text output the exit handler writes the message.
+      if (!isOneShot || resultEmitted || outputFormat === OutputFormat.TEXT) {
+        return;
+      }
+      resultEmitted = true;
+      try {
+        adapter.finalizeAssistantMessage();
+      } catch {
+        // No message was started.
+      }
+      flushQueuedNotificationsToSdk(localQueue);
+      finalizeOneShotMonitors();
+      const metrics = uiTelemetryService.getMetrics();
+      try {
+        adapter.emitResult({
+          isError: true,
+          subtype,
+          terminalReason,
+          durationMs: Date.now() - startTime,
+          apiDurationMs: totalApiDurationMs,
+          numTurns: turnCount,
+          errorMessage,
+          usage: computeUsageFromMetrics(metrics),
+        });
+        await modSession?.flushOutput();
+      } catch (error) {
+        // A reader that closed stdout must not change the exit code.
+        debugLogger.error('Failed to emit the result of an ended run', error);
+      }
     };
     const cancelWorkflowRuns = () =>
       cancelAndSettleWorkflowRuns(config.getWorkflowRunRegistry());
@@ -1033,6 +1108,11 @@ export async function runNonInteractive(
       );
       await cancelWorkflowRuns();
       await settleBeforeTerminalOutput();
+      await emitExitResult(
+        maxTurnsExceededMessage(config),
+        'max_turns',
+        'error_max_turns',
+      );
       return handleMaxTurnsExceededError(config);
     };
     const routeAbort = async (): Promise<never> => {
@@ -1062,6 +1142,7 @@ export async function runNonInteractive(
       ]);
       await settleBeforeTerminalOutput();
       if (exceeded) {
+        await emitExitResult(exceeded.message, 'budget_exceeded');
         await handleBudgetExceededError(
           config,
           exceeded,
@@ -1076,8 +1157,13 @@ export async function runNonInteractive(
         throw new Error(exceeded.message);
       }
       if (recoverable) throw reason;
-      await handleCancellationError(config, markAbortExitCommitted);
-      throw new Error('Operation cancelled.');
+      await emitExitResult(CANCELLED_MESSAGE, 'cancelled');
+      await handleCancellationError(
+        config,
+        markAbortExitCommitted,
+        isOneShot && receivedSigterm ? 143 : 130,
+      );
+      throw new Error(CANCELLED_MESSAGE);
     };
 
     interface LocalQueueItem {
@@ -1166,7 +1252,7 @@ export async function runNonInteractive(
     // is also wrong: the abort path runs handleCancellationError → exit
     // 130 and re-introduces the same bypass.)
     let pipeBroken = false;
-    let approvalChannelsRegistered = false;
+    let stopInlineApprovals: (() => void) | undefined;
     const stdoutErrorHandler = (err: NodeJS.ErrnoException) => {
       if (err.code === 'EPIPE' && !pipeBroken) {
         pipeBroken = true;
@@ -1175,8 +1261,12 @@ export async function runNonInteractive(
     };
 
     // Setup signal handlers for graceful shutdown
-    const shutdownHandler = () => {
+    const shutdownHandler = (signal: NodeJS.Signals) => {
       debugLogger.debug('[runNonInteractive] Shutdown signal received');
+      limitStdoutFlush();
+      if (!abortController.signal.aborted) {
+        receivedSigterm = signal === 'SIGTERM';
+      }
       abortController.abort();
     };
 
@@ -1310,6 +1400,7 @@ export async function runNonInteractive(
         adapter.emitMessage(
           await buildSystemMessage(config, sessionId, permissionMode, settings),
         );
+        emitEarlierModLogs();
         modSession?.flushLogs();
         throw error;
       }
@@ -1325,15 +1416,14 @@ export async function runNonInteractive(
               signal,
             ),
           );
-        config
+        stopInlineApprovals = config
           .getBackgroundTaskRegistry()
-          .setInlineApprovalCallback(
+          .onInlineApproval(
             (event) =>
               void options.controlService!.permission.handleSubagentApproval(
                 event,
               ),
           );
-        approvalChannelsRegistered = true;
       }
 
       config.onTeamManagerChange(onTeamManagerChangeHandler);
@@ -1355,6 +1445,7 @@ export async function runNonInteractive(
         modSession,
       );
       adapter.emitMessage(systemMessage);
+      emitEarlierModLogs();
       modSession?.flushLogs();
 
       const resumedSessionData = config.getResumedSessionData();
@@ -1592,8 +1683,8 @@ export async function runNonInteractive(
                 slashCommandResult.messageType !== 'error' &&
                 modSession?.hasSubmittedPrompts
               ) {
-                // Text output prints only the run's last answer, which is
-                // the Mod turn's, so the reply is written as it comes.
+                // Text output prints the replies of the model, so this one is
+                // written here.
                 if (outputFormat === OutputFormat.TEXT)
                   process.stdout.write(`${slashCommandResult.content}\n`);
                 else
@@ -1873,6 +1964,9 @@ export async function runNonInteractive(
         continueSendType ??
         options.sendMessageType ??
         SendMessageType.UserQuery;
+      const tracksForegroundTruncation =
+        initialSendType === SendMessageType.UserQuery ||
+        options.continueInterrupted === true;
       if (
         !activeGoalTurn &&
         !commandReplied &&
@@ -2040,30 +2134,55 @@ export async function runNonInteractive(
       // first wins, and both paths need to surface the same structured
       // result envelope.
       let structuredSubmission: unknown = undefined;
+      // Whether the drain turn that supplied `structuredSubmission` ended
+      // truncated. The foreground truncation flag only covers the main turn,
+      // so keep the supplying drain turn's finish reason alongside the payload.
+      let structuredSubmissionTruncated = false;
+      const modelReplies = { finished: false, hasText: false };
       // Captures the first ~200 chars of model-emitted plain text across
       // turns. Used only to enrich the --json-schema "produced plain
       // text" error: the user/operator gets a hint of what the model
       // actually said instead of a static, context-free message.
       let plainTextPreview = '';
+      let foregroundRoundText = '';
+      let drainRoundText = '';
+      // `--json-schema` keeps stdout for its one value. A turn that brings its
+      // own adapter only comes before the prompt's, for a `SessionStart` hook.
+      const printsReplies =
+        ownsAdapter &&
+        outputFormat === OutputFormat.TEXT &&
+        !config.getJsonSchema();
+      let replyPrinted = false;
+      /** Text output prints each reply when its turn ends. */
+      const printReply = (text: string): void => {
+        if (!printsReplies || !text.trim()) return;
+        process.stdout.write(`${text}\n`);
+        replyPrinted = true;
+      };
+      const truncationMessage = 'Response truncated due to token limits.';
       const PLAIN_TEXT_PREVIEW_LIMIT = 200;
       let loopDetected = false;
       let terminalReason: string | undefined;
       let loopDetectedMessage = formatLoopDetectedMessage(undefined);
 
-      // Shared terminal block for the structured-output success
-      // contract. Both the main-turn loop and the drain-turn post-loop
+      // Shared terminal block when a structured submission ends the run.
+      // Both the main-turn loop and the drain-turn post-loop
       // previously reproduced this block verbatim
       // (`registry.abortAll()` → bounded holdback for in-flight
       // background-task `task_notification` events → flush localQueue →
-      // finalize one-shot monitors → `adapter.emitResult` → return 0).
+      // finalize one-shot monitors → `adapter.emitResult`).
       // `finalizeOneShotMonitors` is idempotent (the
       // `oneShotMonitorsFinalized` guard makes the second call a
       // no-op), so unconditional invocation is safe even when the drain
       // path already finalized monitors before reaching here.
-      const emitStructuredSuccess = async (): Promise<0> => {
+      const emitStructuredResult = async (
+        errorMessage?: string,
+      ): Promise<0 | 1> => {
+        const isError = errorMessage !== undefined;
         await modTurn?.complete();
         const owner = captureActiveInteractionOwner();
         if (
+          !isError &&
           owner &&
           getActiveInteractionSpan(activeInteractionPromptId) === owner
         ) {
@@ -2084,8 +2203,8 @@ export async function runNonInteractive(
         }
         endActiveInteraction('ok');
         await failClosedActiveGoalTurn(
-          'Headless Goal ended with structured output',
-          GOAL_PAUSE_REASON_HEADLESS_RUN_ENDED,
+          errorMessage ?? 'Headless Goal ended with structured output',
+          isError ? undefined : GOAL_PAUSE_REASON_HEADLESS_RUN_ENDED,
         );
         registry.abortAll();
         await cancelWorkflowRuns();
@@ -2112,16 +2231,17 @@ export async function runNonInteractive(
             ? uiTelemetryService.getMetrics()
             : undefined;
         await emitResult({
-          isError: false,
+          isError,
           durationMs: Date.now() - startTime,
           apiDurationMs: totalApiDurationMs,
           numTurns: turnCount,
           usage,
           stats,
-          structuredResult: structuredSubmission,
-          terminalReason: 'completed',
+          errorMessage,
+          structuredResult: isError ? undefined : structuredSubmission,
+          terminalReason: isError ? 'max_tokens' : 'completed',
         });
-        return 0;
+        return isError ? 1 : 0;
       };
 
       const emitLoopDetectedResult = async (): Promise<1> => {
@@ -2256,8 +2376,8 @@ export async function runNonInteractive(
        * directly (it's session-scoped on purpose: whichever turn
        * captures it terminates the run). The caller is responsible for
        * acting on a non-undefined `structuredSubmission` after the
-       * helper returns (main-turn → emitStructuredSuccess(); drain-turn
-       * → return so the post-drain code emits success).
+       * helper returns (the foreground and drain paths both use
+       * emitStructuredResult, including any foreground truncation).
        */
       // Fresh map per call today; copy so a future cached accessor cannot
       // turn this run's cross-turn recording into shared-state mutation.
@@ -2302,6 +2422,7 @@ export async function runNonInteractive(
         let planModeSiblings = new Set<ToolCallRequestInfo>();
         let roundStartedAt = 0;
         let attemptPreviewLength = 0;
+        let turnAdmitted = false;
         // Mods with tool hooks wrap each call, so those calls run one at a
         // time, as they do today. Scheduled one by one, they also skip a
         // plan-mode entry's siblings here rather than in the scheduler.
@@ -2367,6 +2488,13 @@ export async function runNonInteractive(
           },
         };
         const ended = (result: AgentLoopResult): AgentLoopResult => {
+          if (result.reason !== 'next_round') {
+            llmClient.clearToolCallCap?.(first.promptId);
+          }
+          // A continuation can hit the client's cap within an admitted turn.
+          if (result.reason === 'max_session_turns' && !turnAdmitted) {
+            turnCount--;
+          }
           if (result.reason !== 'hook_stopped') return result;
           // The turn ends here, so the results answer the calls in history.
           llmClient.addHistory({ role: 'user', parts: result.parts ?? [] });
@@ -2392,7 +2520,18 @@ export async function runNonInteractive(
               activeGoalTurn.controller.signal,
             ]),
           }),
-          first,
+          first:
+            isOneShot && config.getMaxSessionTurns() > 0
+              ? {
+                  ...first,
+                  options: {
+                    ...first.options,
+                    onSessionTurnAdmitted: () => {
+                      turnAdmitted = true;
+                    },
+                  },
+                }
+              : first,
           maxRounds: scope.maxRounds,
           duplicates: {
             handled: handledToolCallFingerprints,
@@ -2438,6 +2577,12 @@ export async function runNonInteractive(
               );
               adapter.processEvent(event);
               scope.onEvent?.(event);
+              if (event.type === LlmEventType.Finished) {
+                modelReplies.finished = true;
+              }
+              if (event.type === LlmEventType.Content && event.value.trim()) {
+                modelReplies.hasText = true;
+              }
               if (event.type === LlmEventType.UserPromptSubmitBlocked) {
                 process.stderr.write(
                   `${sanitizeTerminalText(event.value.reason)}\n`,
@@ -2506,7 +2651,13 @@ export async function runNonInteractive(
             },
             onRoundEnd: () => {
               captureActiveInteractionOwner();
-              adapter.finalizeAssistantMessage();
+              const message = adapter.finalizeAssistantMessage();
+              const text = extractTextFromBlocks(message.message.content);
+              if (scope.tracksPreview) {
+                foregroundRoundText = text;
+              } else if (text) {
+                drainRoundText = text;
+              }
               totalApiDurationMs += Date.now() - roundStartedAt;
             },
             nextRound: scope.nextRound,
@@ -2624,6 +2775,8 @@ export async function runNonInteractive(
       // teammate id would drop every later foreground send from the ledger for
       // the rest of the run (R8-F2).
       let teammateTurnActive = false;
+      let truncationError: string | undefined;
+
       while (true) {
         // Drain pending teammate messages into the conversation.
         // sendMessageStream only reads currentMessages[0].parts,
@@ -2661,10 +2814,11 @@ export async function runNonInteractive(
         // end of a turn, where the Mods' prompts start.
         const replyOnly = commandReplied;
         commandReplied = false;
-        if (!replyOnly) turnCount++;
         const goalTurn = activeGoalTurn;
-        if (!replyOnly)
+        if (!replyOnly) {
           await enforceSessionTurnLimit(goalTurn?.origin === 'runtime');
+          turnCount++;
+        }
 
         let sendType: SendMessageType;
         if (goalTurn && isFirstGoalSegment) {
@@ -2798,13 +2952,12 @@ export async function runNonInteractive(
               ledgerTurnKey: `${prompt_id}/goal/${goalTurn.turnKey}`,
             }),
         };
-        let shouldFinalizeTurn: boolean;
+        let foregroundResult: AgentLoopResult | undefined;
         if (replyOnly) {
           isFirstTurn = false;
-          shouldFinalizeTurn = true;
         } else {
           const finish = createFinishReasonTracker();
-          const result = await runOnSharedLoop(
+          foregroundResult = await runOnSharedLoop(
             {
               parts: currentMessages[0]?.parts || [],
               promptId: currentPromptId,
@@ -2839,11 +2992,23 @@ export async function runNonInteractive(
               tracksPreview: true,
             },
           );
-          terminalReason = finish.reasonFor(result.reason);
-          switch (result.reason) {
+          // A Goal continuation or teammate-triggered leader reply can
+          // replace the final answer. Tool rounds and the notification drain
+          // do not decide the exit status.
+          if (
+            tracksForegroundTruncation &&
+            foregroundResult.reason !== 'next_round'
+          ) {
+            truncationError =
+              foregroundResult.turn?.finishReason === 'MAX_TOKENS'
+                ? truncationMessage
+                : undefined;
+          }
+          terminalReason = finish.reasonFor(foregroundResult.reason);
+          switch (foregroundResult.reason) {
             case 'surface_ended':
               // Awaited, so the run's finally closes the Mods after it.
-              return await emitStructuredSuccess();
+              return await emitStructuredResult(truncationError);
             case 'duplicate_provider_call':
               loopDetectedMessage = emitLoopDetectedMessage(
                 config,
@@ -2860,43 +3025,24 @@ export async function runNonInteractive(
               // The client counts turns across the whole session (#15325).
               return await exitForSessionTurnLimit();
             case 'next_round':
-              currentMessages = [{ role: 'user', parts: result.parts ?? [] }];
+              currentMessages = [
+                { role: 'user', parts: foregroundResult.parts ?? [] },
+              ];
               hasUnsentToolResponse = true;
-              shouldFinalizeTurn = false;
               break;
-            case 'tool_ended_turn': {
-              shouldFinalizeTurn = true;
-              if (!activeGoalTurn) break;
-              await references.close();
-              await modTurn?.complete();
-              llmClient.addHistory({ role: 'user', parts: result.parts ?? [] });
-              await config.getChatRecordingService?.()?.flush();
-              await finishGoalTurn(activeGoalTurn);
-              activeGoalTurn = undefined;
-              selectActiveInteraction(currentPromptId);
-              endActiveInteraction('ok');
-              const nextGoalTurn = queuedGoalTurns.shift();
-              if (nextGoalTurn) {
-                teammateTurnActive = false;
-                activeGoalTurn = nextGoalTurn;
-                markGoalTurnDelivered(nextGoalTurn);
-                isFirstGoalSegment = true;
-                currentMessages = [
-                  {
-                    role: 'user',
-                    parts: await buildGoalTurnParts(nextGoalTurn),
-                  },
-                ];
-                hasUnsentToolResponse = false;
-                continue;
-              }
-              break;
-            }
             default:
-              shouldFinalizeTurn = true;
+              break;
           }
         }
-        if (shouldFinalizeTurn) {
+        if (foregroundResult?.reason !== 'next_round') {
+          // A tool call splits the assistant message before ending a Goal turn.
+          const reply =
+            printsReplies &&
+            foregroundResult?.reason === 'tool_ended_turn' &&
+            adapter instanceof JsonOutputAdapter
+              ? adapter.getRoundAssistantText()
+              : foregroundRoundText;
+          if (!truncationError) printReply(reply);
           await references.close();
           // The turn ended; a subsequent foreground turn must not inherit a
           // teammate turn's registered prompt id (R8-F2).
@@ -2904,6 +3050,12 @@ export async function runNonInteractive(
           await modTurn?.complete();
           if (activeGoalTurn) {
             const completedGoalTurn = activeGoalTurn;
+            if (foregroundResult?.reason === 'tool_ended_turn') {
+              llmClient.addHistory({
+                role: 'user',
+                parts: foregroundResult.parts ?? [],
+              });
+            }
             await config.getChatRecordingService?.()?.flush();
             await finishGoalTurn(completedGoalTurn);
             if (activeGoalTurn === completedGoalTurn) {
@@ -3003,6 +3155,13 @@ export async function runNonInteractive(
             continue;
           }
 
+          // Only now is it clear that no later turn replaces the cut-off reply.
+          if (truncationError) {
+            printReply(sanitizeTerminalText(reply));
+          }
+
+          let lastDrainReplyTruncated = false;
+          let lastCompleteReply = foregroundRoundText;
           // Drain-turns count toward getMaxSessionTurns() for symmetry with the main
           // loop — otherwise a looping cron or a model that keeps replying to
           // notifications could exceed the cap silently in headless runs.
@@ -3044,8 +3203,8 @@ export async function runNonInteractive(
             };
             const modPrompt = batch[0]?.modPrompt;
 
-            turnCount++;
             await enforceSessionTurnLimit(false);
+            turnCount++;
 
             const itemParts = deferredReminder
               ? (withReminder(
@@ -3091,7 +3250,9 @@ export async function runNonInteractive(
                   todoWorkChainId: item.todoWorkChainId,
                 };
 
+            drainRoundText = '';
             const itemFinish = createFinishReasonTracker();
+            const hadStructuredSubmission = structuredSubmission !== undefined;
             const result = await runOnSharedLoop(
               {
                 parts: itemParts,
@@ -3131,8 +3292,27 @@ export async function runNonInteractive(
                 tracksPreview: false,
               },
             );
-            terminalReason =
-              itemFinish.reasonForDrain(result.reason) ?? terminalReason;
+            const notificationTruncated =
+              firstOptions.type === SendMessageType.Notification &&
+              result.turn?.finishReason === 'MAX_TOKENS';
+            // Silent batches leave the adapter's previous answer in place.
+            if (itemFinish.authoredText || notificationTruncated) {
+              lastDrainReplyTruncated = notificationTruncated;
+              if (!notificationTruncated && drainRoundText) {
+                lastCompleteReply = drainRoundText;
+              }
+            }
+            if (
+              !hadStructuredSubmission &&
+              structuredSubmission !== undefined &&
+              result.turn?.finishReason === 'MAX_TOKENS'
+            ) {
+              structuredSubmissionTruncated = true;
+            }
+            if (!notificationTruncated && truncationError === undefined) {
+              terminalReason =
+                itemFinish.reasonForDrain(result.reason) ?? terminalReason;
+            }
             if (result.reason === 'duplicate_provider_call') {
               loopDetectedMessage = emitLoopDetectedMessage(
                 config,
@@ -3143,6 +3323,9 @@ export async function runNonInteractive(
               await routeAbort();
             } else if (result.reason === 'max_session_turns') {
               await exitForSessionTurnLimit();
+            }
+            if (!loopDetected && !notificationTruncated) {
+              printReply(drainRoundText);
             }
             // A duplicate provider call raises no LoopDetected event, so the
             // turn ends as an error here.
@@ -3174,9 +3357,9 @@ export async function runNonInteractive(
               }
             })();
             drainPromise = p;
-            void p.finally(() => {
+            p.finally(() => {
               if (drainPromise === p) drainPromise = null;
-            });
+            }).catch(() => {});
             return p;
           };
 
@@ -3336,7 +3519,7 @@ export async function runNonInteractive(
             if (loopDetected) return await emitLoopDetectedResult();
             // A drain-turn structured_output captured the terminal
             // contract — bail out of the holdback loop early and let the
-            // post-loop code emit the success result.
+            // post-loop code emit the terminal result.
             if (structuredSubmission !== undefined) break;
             // Wait for every background task's terminal notification, not
             // just the running ones: cancel() marks status 'cancelled'
@@ -3373,15 +3556,15 @@ export async function runNonInteractive(
               ? uiTelemetryService.getMetrics()
               : undefined;
 
-          // A drain-turn structured_output captured the terminal contract
-          // — emit the structured success envelope rather than falling
-          // through to the "Model produced plain text..." failure path.
-          // Same helper as the main-turn path; recomputes its own
-          // metrics snapshot after the holdback so any task notifications
-          // that landed during shutdown contribute to the totals.
+          // Drain submissions use the same shutdown and terminal result as
+          // foreground submissions, including any existing truncation error
+          // and truncation of the drain turn that supplied the payload.
           if (structuredSubmission !== undefined) {
             // Awaited, so the run's finally closes the Mods after it.
-            return await emitStructuredSuccess();
+            return await emitStructuredResult(
+              truncationError ??
+                (structuredSubmissionTruncated ? truncationMessage : undefined),
+            );
           }
 
           // --json-schema contract: the model MUST terminate via the
@@ -3390,7 +3573,8 @@ export async function runNonInteractive(
           // returning whatever free-form summary the adapter collected.
           // Returning a non-zero exit code (rather than throwing) avoids
           // the outer catch re-emitting the result a second time.
-          if (config.getJsonSchema()) {
+          let errorMessage = truncationError;
+          if (errorMessage === undefined && config.getJsonSchema()) {
             // Enrich the static contract message with diagnostic context:
             // turn count (how many tries the model got) + a preview of
             // what it actually said (truncated). Operators debugging a
@@ -3402,7 +3586,7 @@ export async function runNonInteractive(
                   plainTextPreview.length >= PLAIN_TEXT_PREVIEW_LIMIT ? '+' : ''
                 } chars): ${JSON.stringify(previewSnippet)}.`
               : '';
-            const errorMessage =
+            errorMessage =
               `Model produced plain text instead of calling the structured_output tool as required by --json-schema after ${turnCount} turn(s).` +
               previewSuffix;
             endActiveInteraction('error', {
@@ -3422,16 +3606,28 @@ export async function runNonInteractive(
             return 1;
           }
 
+          if (
+            ownsAdapter &&
+            errorMessage === undefined &&
+            modelReplies.finished &&
+            !modelReplies.hasText
+          ) {
+            process.stderr.write('The model returned no text.\n');
+          }
           await emitResult({
-            isError: false,
-            terminalReason,
+            isError: errorMessage !== undefined,
+            terminalReason:
+              truncationError !== undefined ? 'max_tokens' : terminalReason,
             durationMs: Date.now() - startTime,
             apiDurationMs: totalApiDurationMs,
             numTurns: turnCount,
+            errorMessage,
+            ...(lastDrainReplyTruncated ? { summary: lastCompleteReply } : {}),
+            replyPrinted,
             usage,
             stats,
           });
-          return 0;
+          return errorMessage === undefined ? 0 : 1;
         }
       }
     } catch (error) {
@@ -3581,6 +3777,7 @@ export async function runNonInteractive(
         outputFormat === OutputFormat.TEXT ? t : undefined,
       );
     } finally {
+      llmClient.clearToolCallCap?.(activeInteractionPromptId);
       await references.close();
       // A prompt a Mod submitted that this run did not start does not wait
       // for the next one, which a stream-json session runs on the same Mods.
@@ -3594,9 +3791,9 @@ export async function runNonInteractive(
       goalRuntimeUnsubscribe = undefined;
       goalHostUnbind?.();
       goalHostUnbind = undefined;
-      if (approvalChannelsRegistered) {
+      if (stopInlineApprovals) {
         config.getWorkflowRunRegistry().setApprovalRequestCallback(undefined);
-        config.getBackgroundTaskRegistry().setInlineApprovalCallback(undefined);
+        stopInlineApprovals();
       }
       cleanupReviewWorktrees();
       unregisterReviewWorktreeCleanup();

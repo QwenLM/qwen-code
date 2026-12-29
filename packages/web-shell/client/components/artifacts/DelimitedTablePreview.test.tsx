@@ -10,6 +10,8 @@ import {
   MAX_DELIMITED_PREVIEW_BYTES,
   MAX_DELIMITED_SOURCE_BYTES,
 } from './delimited-table-parser';
+import { copyTableButton } from '../../test/copy-table-button';
+import { createDeferred } from '../../test/deferred';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -210,10 +212,7 @@ describe('DelimitedTablePreview', () => {
     );
 
     // Copy filtered table writes header + filtered row as TSV.
-    const copyTableBtn = [...container.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('Copy table'),
-    )!;
-    await act(async () => copyTableBtn.click());
+    await act(async () => copyTableButton(container).click());
     expect(mockWriteClipboardText).toHaveBeenCalledWith(
       'ID\tRegion\tOwner\tRevenue\tNotes\n102\tEMEA\tMüller, Anna\t$51900\t"Line 1\nLine 2"',
     );
@@ -476,5 +475,150 @@ describe('DelimitedTablePreview', () => {
     expect(container.querySelectorAll('tbody td[tabindex="0"]')).toHaveLength(
       1,
     );
+  });
+
+  it('clears copy confirmation when switching files and ignores a delayed write', async () => {
+    await renderPreview({ workspacePath: 'reports/first.csv' });
+    const copyButton = () => copyTableButton(container);
+    await act(async () => {
+      copyButton().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(copyButton().textContent).toBe('Copied');
+
+    await renderPreview({
+      workspacePath: 'reports/second.csv',
+      previewContent: 'Code,Name\n1,Alpha',
+    });
+    expect(copyButton().textContent).toBe('Copy table');
+
+    const writeDone = createDeferred<void>();
+    mockWriteClipboardText.mockImplementationOnce(() => writeDone.promise);
+    await act(async () => {
+      copyButton().click();
+      await Promise.resolve();
+    });
+    expect(mockWriteClipboardText).toHaveBeenLastCalledWith(
+      'Code\tName\n1\tAlpha',
+    );
+    await renderPreview({
+      workspacePath: 'reports/third.csv',
+      previewContent: 'Code,Name\n2,Beta',
+    });
+    await act(async () => {
+      writeDone.resolve();
+      await writeDone.promise;
+      await Promise.resolve();
+    });
+    expect(copyButton().textContent).toBe('Copy table');
+  });
+
+  it('clears copy confirmation when only the artifact version changes', async () => {
+    await renderPreview({
+      workspacePath: 'reports/first.csv',
+      artifactVersion: 'v1',
+    });
+    await act(async () => {
+      copyTableButton(container).click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(copyTableButton(container).textContent).toBe('Copied');
+
+    await renderPreview({
+      workspacePath: 'reports/first.csv',
+      artifactVersion: 'v2',
+    });
+    expect(copyTableButton(container).textContent).toBe('Copy table');
+  });
+
+  it('clears copy confirmation when a later copy write fails', async () => {
+    await renderPreview();
+    await act(async () => {
+      copyTableButton(container).click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(copyTableButton(container).textContent).toBe('Copied');
+
+    mockWriteClipboardText.mockRejectedValueOnce(new Error('denied'));
+    await act(async () => {
+      copyTableButton(container).click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(copyTableButton(container).textContent).toBe('Copy table');
+  });
+
+  it('clears a stale copy confirmation when a later copy write never settles', async () => {
+    vi.useFakeTimers();
+    try {
+      await renderPreview();
+      await act(async () => {
+        copyTableButton(container).click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(copyTableButton(container).textContent).toBe('Copied');
+
+      const writeDone = createDeferred<void>();
+      mockWriteClipboardText.mockImplementationOnce(() => writeDone.promise);
+      await act(async () => {
+        copyTableButton(container).click();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500);
+      });
+      expect(copyTableButton(container).textContent).toBe('Copy table');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears copy confirmation when sorting, filtering, or toggling the header row changes the copied rows', async () => {
+    await renderPreview();
+    const copyAndExpectConfirmed = async () => {
+      await act(async () => {
+        copyTableButton(container).click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(copyTableButton(container).textContent).toBe('Copied');
+    };
+    const setSearch = (value: string) => {
+      const search = container.querySelector<HTMLInputElement>(
+        'input[type="search"]',
+      )!;
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(search, value);
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+      search.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+
+    await copyAndExpectConfirmed();
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Sort by Revenue"]',
+        )!
+        .click();
+    });
+    expect(copyTableButton(container).textContent).toBe('Copy table');
+
+    await copyAndExpectConfirmed();
+    act(() => setSearch('EMEA'));
+    expect(copyTableButton(container).textContent).toBe('Copy table');
+
+    await copyAndExpectConfirmed();
+    act(() => {
+      [...container.querySelectorAll<HTMLButtonElement>('button')]
+        .find((button) => button.textContent?.includes('Header row'))!
+        .click();
+    });
+    expect(copyTableButton(container).textContent).toBe('Copy table');
   });
 });

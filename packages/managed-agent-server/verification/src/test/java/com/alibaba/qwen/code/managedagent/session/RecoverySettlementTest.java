@@ -172,7 +172,7 @@ class RecoverySettlementTest {
                 eq("turn"), anyString(), anyString());
         order.verify(fixture.harness).cancelManagedRuntime("tenant", "session", "original-prompt",
                 "original-checkpoint", "original-activation");
-        order.verify(fixture.harness).inspectRecovery("tenant", "session", "original-prompt");
+        order.verify(fixture.harness).confirmRecovery("tenant", "session", "original-prompt");
         order.verify(fixture.store).recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(),
                 eq("epoch-old"), eq("harness:boot-old"), any(Duration.class));
         order.verify(fixture.harness).pushEvents(eq("tenant"), eq("session"), eq("boot-old"), eq("turn"),
@@ -253,7 +253,7 @@ class RecoverySettlementTest {
     void unreadableNativeEvidenceCannotBeConvertedIntoTerminalFailure() {
         Fixture fixture = new Fixture(0, "RUNNING", false);
         fixture.failRecovery(mock(HarnessProtocolFailure.class));
-        when(fixture.harness.inspectRecovery("tenant", "session", "original-prompt"))
+        when(fixture.harness.confirmRecovery("tenant", "session", "original-prompt"))
                 .thenThrow(new IllegalStateException("evidence store unavailable"));
 
         fixture.dispatch();
@@ -489,7 +489,7 @@ class RecoverySettlementTest {
             when(store.failRecoveryBlockedTurn(anyString(), anyString(), anyString(), anyString(),
                     anyString())).thenReturn(true);
             when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
-            when(harness.inspectRecovery("tenant", "session", "original-prompt"))
+            when(harness.confirmRecovery("tenant", "session", "original-prompt"))
                     .thenAnswer(invocation -> proof.get());
             when(harness.cachedRecoveryAttachment("tenant", "session"))
                     .thenReturn(new Attachment("boot-old", null, 6L, "epoch-old"));

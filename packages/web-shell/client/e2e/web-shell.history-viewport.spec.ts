@@ -277,7 +277,7 @@ test('fills a short replay across metadata-only history pages without scrolling 
   expect(boundaries).toEqual([66, 26, 12, 7]);
 });
 
-test('transcript keeps native arrow scrolling and text selection when the host focuses its root @smoke', async ({
+test('transcript keeps native arrow scrolling and text selection when the host focuses its root', async ({
   page,
   baseURL,
 }) => {
@@ -314,7 +314,7 @@ test('transcript keeps native arrow scrolling and text selection when the host f
   ).toContain('LIVE');
 });
 
-test('continuous history prefetches one page at a time without displaying it @smoke', async ({
+test('continuous history prefetches one page at a time without displaying it', async ({
   page,
   baseURL,
 }) => {
@@ -362,7 +362,7 @@ function observeRowPosition(message: Locator) {
 }
 
 for (const layout of ['plain', 'virtual'] as const) {
-  test(`keeps the reading position when a page extends the first tool group in a ${layout} list @smoke`, async ({
+  test(`keeps the reading position when a page extends the first tool group in a ${layout} list`, async ({
     page,
     baseURL,
   }) => {
@@ -406,7 +406,7 @@ for (const layout of ['plain', 'virtual'] as const) {
   });
 }
 
-test('keeps the answer below a long prompt still when scrolling down from the first timeline turn @smoke', async ({
+test('keeps the answer below a long prompt still when scrolling down from the first timeline turn', async ({
   page,
   baseURL,
 }) => {
@@ -454,7 +454,7 @@ for (const [mode, size, answer] of [
   ['reverse', 16, 16],
   ['regroup', 200, 203],
 ] as const) {
-  test(`keeps split steps in place without a locate flash when reversing direction across ${size}-record pages @smoke`, async ({
+  test(`keeps split steps in place without a locate flash when reversing direction across ${size}-record pages`, async ({
     page,
     baseURL,
   }) => {
@@ -520,7 +520,7 @@ for (const [mode, size, answer] of [
 }
 
 for (const pageRecords of [16, 200]) {
-  test(`global turn navigation preserves the reading row across bounded ${pageRecords}-record pages @smoke`, async ({
+  test(`global turn navigation preserves the reading row across bounded ${pageRecords}-record pages`, async ({
     page,
     baseURL,
   }) => {

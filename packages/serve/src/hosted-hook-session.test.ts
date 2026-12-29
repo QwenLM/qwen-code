@@ -1439,6 +1439,34 @@ it('rejects async prompt Hooks instead of leaving a detached model request', asy
   ).toHaveLength(0);
 });
 
+it('settles a Prompt Hook of a lost Harness only when its Turn is cancelled', async () => {
+  const config = { type: HookType.Prompt as const, prompt: 'Decide' };
+  catalog = { ...catalog, hooks: [{ ...catalog.hooks[0], config }] };
+  const prompt = vi.fn(() => new Promise<never>(() => {}));
+  void hooks
+    .fire(HookEventName.PreToolUse, 'call-1', {}, signal(), prompt)
+    .catch(() => undefined);
+  await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+
+  const replacement = new HostedHookSession(options, session, pin);
+  const run = () =>
+    session.authority
+      .extensionRecordsInDomain('hook_execution')
+      .map((entry) => parseHookExecution(entry.record))
+      .find((record) => record.hookId !== '__plan__')!.run;
+  await replacement.reconcileUnsettled();
+  expect(run()).toMatchObject({
+    state: 'recovery_blocked',
+    execution: 'outcome_unknown',
+  });
+  expect(replacement.hasPendingOperations).toBe(true);
+
+  await replacement.reconcileUnsettled(undefined, Date.now() + 1_000);
+  expect(run()).toMatchObject({ state: 'cancelled', execution: 'settled' });
+  expect(replacement.hasPendingOperations).toBe(false);
+  expect(prompt).toHaveBeenCalledOnce();
+});
+
 it('rejects a changed input while the same occurrence is still running', async () => {
   const admitted = heldHookExecution();
   let finish: ((result: ManagedHookResult) => void) | undefined;

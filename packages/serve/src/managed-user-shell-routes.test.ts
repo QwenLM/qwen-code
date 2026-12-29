@@ -100,7 +100,7 @@ describe('managed user-shell route', () => {
     const origin = await start();
     const answer = await post(origin, validBody({ cwdRelative: '../x' }));
     expect(answer.status).toBe(409);
-    expect(answer.body).toEqual({ code: 'managed_user_shell_unavailable' });
+    expect(answer.body).toEqual({ code: 'managed_user_shell_not_started' });
   });
 
   it('refuses a stale command id before starting a PTY', async () => {
@@ -108,15 +108,24 @@ describe('managed user-shell route', () => {
     const stale = `cmd-${Date.now() - 120_000}-${randomUUID()}`;
     const answer = await post(origin, validBody({ executionId: stale }));
     expect(answer.status).toBe(409);
-    expect(answer.body).toEqual({ code: 'managed_user_shell_unavailable' });
+    expect(answer.body).toEqual({ code: 'managed_user_shell_not_started' });
   });
 
-  it('refuses a second concurrent command for the same owner', async () => {
+  it('refuses a future-skewed command id before starting a PTY', async () => {
+    const origin = await start();
+    const future = `cmd-${Date.now() + 180_000}-${randomUUID()}`;
+    const answer = await post(origin, validBody({ executionId: future }));
+    expect(answer.status).toBe(409);
+    expect(answer.body).toEqual({ code: 'managed_user_shell_not_started' });
+  });
+
+  it('refuses a second concurrent command for the same owner as not started', async () => {
     const origin = await start();
     const controller = new AbortController();
+    const firstId = commandId();
     const first = terminals!.runCommand(
       'session-a',
-      commandId(),
+      firstId,
       '.',
       'sleep 30',
       controller.signal,
@@ -127,7 +136,22 @@ describe('managed user-shell route', () => {
         validBody({ sessionId: 'session-a', command: 'echo second' }),
       );
       expect(answer.status).toBe(409);
-      expect(answer.body).toEqual({ code: 'managed_user_shell_unavailable' });
+      expect(answer.body).toEqual({ code: 'managed_user_shell_not_started' });
+
+      // Duplicate delivery of an already-admitted executionId must remain
+      // managed_user_shell_unavailable so the control plane keeps the hold.
+      const duplicate = await post(
+        origin,
+        validBody({
+          sessionId: 'session-a',
+          executionId: firstId,
+          command: 'sleep 30',
+        }),
+      );
+      expect(duplicate.status).toBe(409);
+      expect(duplicate.body).toEqual({
+        code: 'managed_user_shell_unavailable',
+      });
     } finally {
       controller.abort();
       await first.catch(() => {});

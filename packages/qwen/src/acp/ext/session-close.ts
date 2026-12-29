@@ -5,6 +5,7 @@
  */
 
 import { RequestError } from '@agentclientprotocol/sdk';
+import type { ActiveWorkHoldV1 } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import { normalizeSessionId } from '../session-id.js';
 
 export interface SessionCloseHost {
@@ -12,6 +13,10 @@ export interface SessionCloseHost {
   /** Rejects when the transcript cannot be written. */
   persist(sessionId: string): Promise<void>;
   close(sessionId: string): Promise<void>;
+  collectHolds?(
+    sessionId: string,
+    options?: { includeScheduledTasks?: boolean },
+  ): ActiveWorkHoldV1[];
 }
 
 export async function handleSessionClose(
@@ -62,19 +67,39 @@ export async function handleSessionClose(
   const live = host.isLive(sessionId);
   if (operationId !== undefined) {
     if (!live) throw new Error('Retirement requires a live native session');
+    const holds =
+      host.collectHolds?.(sessionId, { includeScheduledTasks: true }) ?? [];
     return {
       sessionId,
       closed: false,
-      holds: [],
+      holds,
       retirementUnavailable: true,
       retirementOperationId: operationId,
     };
   }
-  // Active work is not tracked yet, so a live session cannot be proven idle.
-  if (live && params['onlyIfUnheld'] === true) {
-    return { sessionId, closed: false, holds: [] };
+  const onlyIfUnheld = params['onlyIfUnheld'] === true;
+  if (live && onlyIfUnheld) {
+    if (!host.collectHolds) {
+      return { sessionId, closed: false, holds: [] };
+    }
+    const holds = host.collectHolds(sessionId, { includeScheduledTasks: true });
+    if (holds.length > 0) {
+      return { sessionId, closed: false, holds };
+    }
   }
-  if (live && params['requireFlush'] === true) await host.persist(sessionId);
+  if (live && params['requireFlush'] === true) {
+    await host.persist(sessionId);
+    if (onlyIfUnheld) {
+      if (!host.isLive(sessionId)) {
+        return { sessionId, closed: true };
+      }
+      const holdsAfterFlush =
+        host.collectHolds?.(sessionId, { includeScheduledTasks: true }) ?? [];
+      if (holdsAfterFlush.length > 0) {
+        return { sessionId, closed: false, holds: holdsAfterFlush };
+      }
+    }
+  }
   await host.close(sessionId);
   return { sessionId, closed: true };
 }

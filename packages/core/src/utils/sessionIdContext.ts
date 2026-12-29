@@ -35,6 +35,20 @@ export const sessionIdContext = new AsyncLocalStorage<string>();
 export const sessionProjectDirContext = new AsyncLocalStorage<string>();
 
 /**
+ * Per-async-context model binding for an in-flight call.
+ *
+ * Keeps `QWEN_CODE_MODEL` and `QWEN_CODE_MODEL_IDENTITY` correct even when a
+ * cached session registration is evicted by LRU while its tool load or shell
+ * preparation is still in flight.
+ */
+export interface SessionModelBinding {
+  readonly model: string;
+  readonly identity?: string;
+}
+
+export const sessionModelContext = new AsyncLocalStorage<SessionModelBinding>();
+
+/**
  * Each session's project dir, keyed by its session id.
  *
  * A subprocess needs this to find the harness's records for *its* session, and

@@ -127,6 +127,38 @@ it('keeps the last good static skills and shows an error when refresh fails', as
   expect(target.extensions.query).toHaveBeenCalledTimes(2);
 });
 
+it('says in the package details that its workflows do not run', async () => {
+  const target = provider();
+  const { manifest } = catalog.extensions[0]!;
+  target.extensions.list.mockResolvedValue({
+    ...catalog,
+    selfService: { supported: true, canPublish: true },
+  });
+  Object.assign(target.extensions, {
+    inspect: vi.fn(async () => ({
+      manifest: { ...manifest, components: ['skills', 'workflows'] },
+      fileCount: 1,
+      files: ['workflows/audit.js'],
+      truncated: false,
+      skills: [],
+      mcpServers: [],
+      settings: [],
+    })),
+  });
+  await render(target.value);
+  await ready();
+  await act(async () =>
+    [...container.querySelectorAll('button')]
+      .find((entry) => entry.textContent === 'Inspect package')!
+      .click(),
+  );
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain(
+      'This package contains workflows. Managed Agent does not run them.',
+    ),
+  );
+});
+
 it('limits checkbox and saved-settings additions to 32 selected packages', async () => {
   const target = provider();
   const entries = Array.from({ length: 33 }, (_, index) => ({

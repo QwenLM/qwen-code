@@ -1444,6 +1444,7 @@ describe('Session', () => {
         content: {
           type: 'text',
           text: 'Rewriting a commit requires manual approval in AUTO mode.',
+          _meta: { autoModeFallback: { reason: 'safety_check' } },
         },
       });
       expect(onConfirm).toHaveBeenCalledWith(
@@ -4077,6 +4078,12 @@ describe('Session', () => {
                   text: expect.stringContaining(
                     "Auto Mode couldn't classify this action",
                   ),
+                  _meta: {
+                    autoModeFallback: {
+                      reason: 'classifier_unavailable',
+                      detail: 'Classifier stage 1 unavailable',
+                    },
+                  },
                 }),
               }),
             ]),

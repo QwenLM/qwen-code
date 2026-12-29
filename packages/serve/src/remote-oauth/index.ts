@@ -5,6 +5,15 @@
  */
 
 export {
+  OAUTH_ALERT_LONG_WINDOW_MS,
+  OAUTH_ALERT_MAX_RETAINED_TIMESTAMPS,
+  OAUTH_ALERT_PROBE_WINDOW_MS,
+  OAUTH_AUTH_REJECTION_SPIKE_THRESHOLD,
+  OAUTH_CALLBACK_PROBE_SPIKE_THRESHOLD,
+  OAuthAlertMonitor,
+  type OAuthAlertMonitorOptions,
+} from './alert-monitor.js';
+export {
   DEFAULT_DINGTALK_API_BASE_URL,
   DEFAULT_DINGTALK_AUTH_BASE_URL,
   DEFAULT_GITHUB_API_BASE_URL,
@@ -50,6 +59,7 @@ export {
   RemoteOAuthProviderClient,
 } from './providers.js';
 export {
+  OAUTH_ALERTS_ACK_PATH,
   OAUTH_CALLBACK_PREFIX,
   OAUTH_CONFIG_PATH,
   OAUTH_LOGIN_PREFIX,
@@ -71,11 +81,16 @@ export {
   type RemoteOAuthSessionStoreOptions,
 } from './session-store.js';
 export {
+  OAUTH_ALERT_CODES,
   REMOTE_OAUTH_PROVIDER_TYPES,
+  isOAuthAlertCode,
   isRemoteOAuthProviderType,
   type AuthenticatedBrowserSession,
+  type OAuthAlertCode,
   type OAuthBrowserSessionRecord,
   type OAuthBrowserSessionView,
+  type OAuthSecurityAlertItem,
+  type OAuthSecurityAlertsSnapshot,
   type OAuthSessionRevokeListener,
   type PublicOAuthConfigResponse,
   type PublicOAuthProviderInfo,

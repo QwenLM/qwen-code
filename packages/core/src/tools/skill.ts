@@ -21,6 +21,7 @@ import {
   SkillLaunchEvent,
 } from '../telemetry/index.js';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'path';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { escapeJsonTagCharacters } from '../utils/formatters.js';
@@ -39,6 +40,7 @@ export interface SkillParams {
 // Re-export for backward compatibility
 export { buildSkillLlmContent } from './skill-utils.js';
 import {
+  activeSkillEffects,
   buildSkillLlmContent,
   applySkillSideEffects,
   isTextOnlySkill,
@@ -49,11 +51,14 @@ import {
   MAX_SKILL_QUERY_RESULTS,
   SKILL_RESTORE_EFFECTS_METADATA,
   skillModelInvocationBlock,
+  buildMcpDependencyWarning,
   renderAvailableSkillsBlock,
   searchSkillEntries,
   type AvailableSkillEntry,
+  type SkillEffects,
 } from './skill-utils.js';
 import { isBundledAutofixPr } from './autofix-pr-grants.js';
+import { canUsePlanFullAccess } from '../core/plan-execution-policy.js';
 import { resolveInteractionMode } from '../core/prompts.js';
 
 function skillRestoreEffectsDigest(skill: SkillConfig): string {
@@ -1050,6 +1055,8 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
   // createInvocation only builds this invocation for a non-query call, where
   // validateToolParams has already guaranteed a non-empty skill name.
   private readonly skillName: string;
+  /** What the confirmation said that the skill does besides adding text. */
+  private confirmedEffects?: SkillEffects;
   /** The skill a one-shot run loads without approval, as it was checked. */
   private textSkill?: SkillConfig;
 
@@ -1091,19 +1098,44 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
    * needs to inspect the skill name and any inline args before the
    * skill loads, but the scheduler short-circuits at L4 when
    * `finalPermission === 'allow'`. The L3 default must be `'ask'` so
-   * the classifier projection added in this PR can be reached. A one-shot run
-   * checks the calls that follow instead, if the skill is only text.
+   * the classifier can review it. One-shot runs and Plan with Full Access
+   * can load text alone and check the calls that follow separately.
    */
   override async getDefaultPermission(): Promise<PermissionDecision> {
-    if (resolveInteractionMode(this.config) !== 'headless') return 'ask';
+    const headless = resolveInteractionMode(this.config) === 'headless';
+    if (!headless && !canUsePlanFullAccess(this.config, ToolNames.SKILL)) {
+      return 'ask';
+    }
     const skill = await this.loadSkill().catch(() => null);
+    // The user can change the policy while the skill loads. Pin the checked
+    // content so execution cannot pick up new hooks or tool grants.
     this.textSkill =
       skill &&
+      (headless || canUsePlanFullAccess(this.config, ToolNames.SKILL)) &&
       isTextOnlySkill(skill) &&
       !skillModelInvocationBlock(this.config, this.skillManager, skill)
         ? skill
         : undefined;
     return this.textSkill ? 'allow' : 'ask';
+  }
+
+  override async getConfirmationDetails(signal: AbortSignal) {
+    const details = await super.getConfirmationDetails(signal);
+    const skill = await this.loadSkill().catch(() => null);
+    this.confirmedEffects = activeSkillEffects(skill, this.config);
+    const { hooks, allowedTools } = this.confirmedEffects;
+    if (details.type === 'info' && (hooks || allowedTools)) {
+      const effects = [
+        ...(hooks ? ['runs hooks'] : []),
+        ...(allowedTools
+          ? [`allows ${allowedTools.join(', ')} for this session`]
+          : []),
+      ];
+      details.autoEditAsks = true;
+      details.renderPromptAsPlainText = true;
+      details.prompt += `\n\nThis skill ${effects.join(' and ')}.`;
+    }
+    return details;
   }
 
   private async loadSkill(): Promise<SkillConfig | null> {
@@ -1261,6 +1293,25 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         return this.executeDisabledSkill();
       }
 
+      if (
+        this.confirmedEffects &&
+        !isDeepStrictEqual(
+          this.confirmedEffects,
+          activeSkillEffects(skill, this.config),
+        )
+      ) {
+        logSkillLaunch(
+          this.config,
+          new SkillLaunchEvent(this.skillName, false, this.promptId),
+        );
+        recordSkillInvocation(this.config, {
+          skillName: this.skillName,
+          success: false,
+        });
+        const msg = `Skill "${this.skillName}" was not loaded: its hooks or allowedTools now apply differently than when this call was checked. Call it again to use the current version.`;
+        return { llmContent: msg, returnDisplay: msg };
+      }
+
       if (!skill) {
         // Try model-invocable command executor (e.g. MCP prompts)
         if (this.commandExecutor) {
@@ -1364,6 +1415,14 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       }
       nestedSignal?.throwIfAborted();
 
+      // MCP dependency check (#17317): a skill can declare the MCP servers
+      // it needs; surface missing/unusable ones in the activation output
+      // (before the first tool call fails with an opaque "tool not found")
+      // with how to fix each. Presence check only — installing servers
+      // stays a user action. Shared with the user-invoked paths (#17323 F3).
+      const mcpWarning = buildMcpDependencyWarning(this.config, skill);
+      const warnings = activationWarning + mcpWarning;
+
       // Prevent re-invoking an already-loaded skill from appending
       // duplicate instructions to context. The first invocation
       // returns the full skill body; subsequent invocations return a
@@ -1375,7 +1434,9 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         void this.recordAutoSkillUsageBestEffort(skill);
         const msg = `Skill "${this.skillName}" is already loaded in context.${activationWarning}`;
         return {
-          llmContent: msg,
+          // The dependency warning stays model-facing here, as on the first
+          // activation.
+          llmContent: mcpWarning ? `${msg}\n${mcpWarning.trim()}` : msg,
           returnDisplay: msg,
           skillRestoreEffects: isTextOnlySkill(skill)
             ? false
@@ -1399,7 +1460,11 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       });
 
       return {
-        llmContent: [{ text: llmContent }],
+        llmContent: [
+          {
+            text: warnings ? `${llmContent}\n${warnings.trim()}` : llmContent,
+          },
+        ],
         returnDisplay: skill.description,
         modelOverride: skill.model,
         ...(this.textSkill && { skillRestoreEffects: false as const }),

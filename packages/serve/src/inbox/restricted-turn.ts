@@ -18,6 +18,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ClientSideConnection } from '@agentclientprotocol/sdk';
+import type { RestrictedTurnParams } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { RESTRICTED_TURN_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 import { z } from 'zod';
 import { isTurnResultRecordPayload } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
@@ -125,6 +126,15 @@ export function createInboxRestrictedTurns(
         return { ...row, turnId: row.turnId, terminal: row.terminal };
       return undefined;
     },
+    failedTurn(workspaceId: string, key: string) {
+      const row = lookup(workspaceId, key);
+      if (
+        (row?.terminal === 'error' || row?.terminal === 'cancelled') &&
+        row.promptId?.trim()
+      )
+        return { ...row, terminal: row.terminal };
+      return undefined;
+    },
     assertLedgerTurnIds(
       sessionId: string,
       completedTurns: ReadonlyMap<string, string>,
@@ -216,7 +226,7 @@ export function createInboxRestrictedTurns(
           runtimeBaseDir,
           text,
           ceiling: resolvedCeiling,
-        }),
+        } satisfies RestrictedTurnParams),
       );
       guard();
       const { terminal, turnId } = result;

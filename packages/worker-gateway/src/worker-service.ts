@@ -28,12 +28,14 @@ import {
 import type { JavaWorkspaceRegistrationClient } from './java-workspace-client.js';
 import {
   buildVirtualMountRoot,
+  hasControlChars,
   isValidCanonicalHostPath,
 } from './path-mapping.js';
 import type { RelayCoordinator } from './relay-coordinator.js';
 import type { GatewayStore } from './store.js';
 import type {
   AuthenticatedWorkerNode,
+  DirectoryListResult,
   DirectoryProbeResult,
   PersonalWorkspaceRecord,
   PublicWorkerNode,
@@ -53,6 +55,8 @@ const DEFAULT_PAIRING_RETENTION_MS = 60 * 60_000;
 const DEFAULT_MAX_NODES_PER_ACTOR = 20;
 const DEFAULT_MAX_NODES_PER_TENANT = 500;
 const DEFAULT_CONTROL_TIMEOUT_MS = 30_000;
+const MAX_DIRECTORY_LIST_ENTRIES = 256;
+const MAX_DIRECTORY_ENTRY_NAME_LENGTH = 255;
 
 export interface WorkerServiceOptions {
   readonly store: GatewayStore;
@@ -148,6 +152,9 @@ export class WorkerService {
   readonly #controlTimeoutMs: number;
   readonly #now: () => number;
   readonly #revocationListeners = new Set<RevocationListener>();
+  readonly #syncedNodeShellCapability = new Map<string, boolean>();
+  readonly #activeNodeCapabilitySync = new Map<string, Promise<boolean>>();
+  readonly #bindingsChanged = new Set<string>();
 
   constructor(options: WorkerServiceOptions) {
     this.#store = options.store;
@@ -699,7 +706,87 @@ export class WorkerService {
         'Worker credential is no longer active.',
       );
     }
+    void this.#scheduleNodeShellCapabilitySync(
+      node.tenantId,
+      node.nodeId,
+    ).catch(() => {});
     return node;
+  }
+
+  /**
+   * Reconciles Java external storage `foregroundShellSupported` for all
+   * bound workspaces on a node to match its latest reported `fg-shell/1`
+   * capability. Uses a bounded single-flight runner + per-node dirty flag so
+   * burst heartbeats coalesce and shutdown after `store.close()` never emits
+   * an unhandled rejection. Driven by recordHeartbeat and bind confirmation.
+   */
+  #scheduleNodeShellCapabilitySync(
+    tenantId: string,
+    nodeId: string,
+  ): Promise<boolean> {
+    const updater = this.#javaClient?.updateExternalStorageCapabilities;
+    if (!updater) return Promise.resolve(true);
+
+    const key = `${tenantId}\0${nodeId}`;
+    const active = this.#activeNodeCapabilitySync.get(key);
+    if (active) return active;
+
+    const sync = Promise.resolve().then(async () => {
+      try {
+        for (;;) {
+          const node = this.#store.findNodeById(tenantId, nodeId);
+          if (!node || node.status === 'REVOKED') {
+            this.#syncedNodeShellCapability.delete(key);
+            return false;
+          }
+          const desired = node.capabilities.includes('fg-shell/1');
+          if (this.#syncedNodeShellCapability.get(key) === desired) return true;
+
+          this.#bindingsChanged.delete(key);
+          this.#syncedNodeShellCapability.delete(key);
+          let missing = false;
+          let failed = false;
+          for (const ws of this.#store.listWorkspacesByNode(tenantId, nodeId)) {
+            try {
+              await updater.call(this.#javaClient, {
+                tenantId,
+                providerId: this.#providerId,
+                tenantWorkspaceId: ws.workspaceId,
+                foregroundShellSupported: desired,
+                requestId: newRequestId(),
+              });
+            } catch (error) {
+              // Serve can backfill a missing registration after bind. Retry
+              // on the next heartbeat without spinning or caching success.
+              if (error instanceof GatewayError && error.status === 404) {
+                missing = true;
+              } else {
+                failed = true;
+              }
+            }
+          }
+          const latest = this.#store.findNodeById(tenantId, nodeId);
+          if (!latest || latest.status === 'REVOKED' || failed) return false;
+          if (
+            this.#bindingsChanged.has(key) ||
+            latest.capabilities.includes('fg-shell/1') !== desired
+          ) {
+            continue;
+          }
+          if (!missing) this.#syncedNodeShellCapability.set(key, desired);
+          return true;
+        }
+      } catch {
+        // Store may already be closed during gateway shutdown.
+        this.#syncedNodeShellCapability.delete(key);
+        return false;
+      } finally {
+        this.#bindingsChanged.delete(key);
+        this.#activeNodeCapabilitySync.delete(key);
+      }
+    });
+    this.#activeNodeCapabilitySync.set(key, sync);
+    return sync;
   }
 
   markConnectionOffline(
@@ -708,6 +795,29 @@ export class WorkerService {
     connectionId: string,
   ): void {
     this.#store.markNodeOffline(tenantId, nodeId, connectionId, this.#now());
+  }
+
+  getPairingNode(
+    tenantId: string,
+    actorId: string,
+    pairingId: string,
+  ): WorkerNodeRecord | null {
+    requireActor(tenantId, actorId);
+    const pairing = this.#store.findOwnedPairing(tenantId, actorId, pairingId);
+    if (pairing?.state === 'APPROVED' && pairing.expiresAt > this.#now()) {
+      return null;
+    }
+    if (pairing?.state === 'CONSUMED' && pairing.nodeId) {
+      const node = this.#store.findNodeById(tenantId, pairing.nodeId);
+      if (node && node.actorId === actorId && node.status === 'ACTIVE') {
+        return node;
+      }
+    }
+    throw new GatewayError(
+      404,
+      'personal_worker_pairing_not_found',
+      'Pairing session was not found.',
+    );
   }
 
   listNodes(
@@ -900,6 +1010,161 @@ export class WorkerService {
     };
   }
 
+  async listDirectory(
+    tenantId: string,
+    actorId: string,
+    nodeId: string,
+    targetPath: string,
+  ): Promise<DirectoryListResult> {
+    const node = this.requireOwnedNode(tenantId, actorId, nodeId);
+    if (node.status !== 'ACTIVE') {
+      throw new GatewayError(
+        404,
+        'personal_worker_not_found',
+        'Personal worker device was not found.',
+      );
+    }
+    if (
+      !this.isNodeOnline(
+        node,
+        this.#hasActiveStream(node.tenantId, node.nodeId),
+      )
+    ) {
+      throw new GatewayError(
+        503,
+        'personal_worker_offline',
+        'Personal worker device is currently offline.',
+      );
+    }
+    if (
+      node.capabilities.length > 0 &&
+      !node.capabilities.includes('files/list-dir/1')
+    ) {
+      throw new GatewayError(
+        501,
+        'personal_worker_list_directory_unsupported',
+        'Personal worker does not support directory listing.',
+      );
+    }
+    const cleanPath = requireListDirectoryPath(targetPath);
+    const reply = await this.#relay.send(tenantId, node.nodeId, {
+      kind: 'LIST_DIR',
+      method: 'POST',
+      path: '/list-directory',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: cleanPath }),
+      timeoutMs: this.#controlTimeoutMs,
+    });
+    if (!isValidWorkerSuccessStatus(reply.status)) {
+      const unsupported =
+        reply.status === 404 || reply.status === 405 || reply.status === 501;
+      throw new GatewayError(
+        clampWorkerErrorStatus(reply.status, 502),
+        unsupported
+          ? 'personal_worker_list_directory_unsupported'
+          : (reply.errorCode ?? 'personal_worker_list_directory_failed'),
+        unsupported
+          ? 'Personal worker does not support directory listing.'
+          : 'Personal worker failed to list directory.',
+      );
+    }
+    const body = parseWorkerJsonObject(reply.body);
+    if (
+      typeof body['exists'] !== 'boolean' ||
+      typeof body['isDirectory'] !== 'boolean' ||
+      typeof body['allowed'] !== 'boolean'
+    ) {
+      throw new GatewayError(
+        502,
+        'personal_worker_invalid_response',
+        'Personal worker returned an invalid directory listing response.',
+      );
+    }
+    const canonicalPath =
+      typeof body['canonicalPath'] === 'string' ? body['canonicalPath'] : '';
+    if (
+      (body['allowed'] || canonicalPath.length > 0) &&
+      !isValidCanonicalHostPath(canonicalPath)
+    ) {
+      throw new GatewayError(
+        502,
+        'personal_worker_invalid_response',
+        'Personal worker returned an invalid canonical directory path.',
+      );
+    }
+    const rawDirectories = body['directories'];
+    if (
+      !Array.isArray(rawDirectories) ||
+      typeof body['truncated'] !== 'boolean'
+    ) {
+      throw new GatewayError(
+        502,
+        'personal_worker_invalid_response',
+        'Personal worker returned an invalid directory listing response.',
+      );
+    }
+    if (rawDirectories.length > MAX_DIRECTORY_LIST_ENTRIES) {
+      throw new GatewayError(
+        502,
+        'personal_worker_invalid_response',
+        'Personal worker returned too many directory entries.',
+      );
+    }
+    const directories = rawDirectories.map((entry) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new GatewayError(
+          502,
+          'personal_worker_invalid_response',
+          'Personal worker returned an invalid directory entry.',
+        );
+      }
+      const name = (entry as Record<string, unknown>)['name'];
+      const childPath = (entry as Record<string, unknown>)['canonicalPath'];
+      if (
+        typeof name !== 'string' ||
+        name.length === 0 ||
+        name.length > MAX_DIRECTORY_ENTRY_NAME_LENGTH ||
+        name === '.' ||
+        name === '..' ||
+        name.includes('/') ||
+        name.includes('\\') ||
+        hasControlChars(name) ||
+        typeof childPath !== 'string' ||
+        !isValidCanonicalHostPath(childPath)
+      ) {
+        throw new GatewayError(
+          502,
+          'personal_worker_invalid_response',
+          'Personal worker returned an invalid directory entry.',
+        );
+      }
+      return { name, canonicalPath: childPath };
+    });
+    if (body['allowed'] && (!body['exists'] || !body['isDirectory'])) {
+      throw new GatewayError(
+        502,
+        'personal_worker_invalid_response',
+        'Personal worker returned an invalid directory listing response.',
+      );
+    }
+    if (!body['allowed'] && directories.length > 0) {
+      throw new GatewayError(
+        502,
+        'personal_worker_invalid_response',
+        'Personal worker returned directory entries for a denied path.',
+      );
+    }
+    return {
+      exists: body['exists'],
+      isDirectory: body['isDirectory'],
+      allowed: body['allowed'],
+      ...(canonicalPath ? { canonicalPath } : {}),
+      ...(typeof body['reason'] === 'string' ? { reason: body['reason'] } : {}),
+      directories,
+      truncated: body['truncated'],
+    };
+  }
+
   async registerWorkspace(params: {
     tenantId: string;
     actorId: string;
@@ -989,7 +1254,7 @@ export class WorkerService {
       canonicalRoot,
     );
     if (existing) {
-      return existing;
+      return this.#confirmWorkspaceBinding(existing);
     }
 
     const physicalKey = computePhysicalKey(
@@ -1059,12 +1324,49 @@ export class WorkerService {
       updatedAt: now,
     };
     this.#store.upsertWorkspace(record);
-    return record;
+    const key = `${params.tenantId}\0${node.nodeId}`;
+    this.#syncedNodeShellCapability.delete(key);
+    if (this.#activeNodeCapabilitySync.has(key)) this.#bindingsChanged.add(key);
+    return this.#confirmWorkspaceBinding(record);
+  }
+
+  async #confirmWorkspaceBinding(
+    workspace: PersonalWorkspaceRecord,
+  ): Promise<PersonalWorkspaceRecord> {
+    if (
+      !(await this.#scheduleNodeShellCapabilitySync(
+        workspace.tenantId,
+        workspace.nodeId,
+      ))
+    ) {
+      throw new GatewayError(
+        502,
+        'capability_sync_failed',
+        'Workspace is bound, but syncing worker Shell capability to the server failed. Retry binding this directory to complete setup.',
+      );
+    }
+    return this.#workspaceForManagement(workspace);
+  }
+
+  #workspaceForManagement(
+    workspace: PersonalWorkspaceRecord,
+  ): PersonalWorkspaceRecord {
+    if (this.#javaClient?.updateExternalStorageCapabilities) return workspace;
+    const node = this.#store.findNodeById(workspace.tenantId, workspace.nodeId);
+    return {
+      ...workspace,
+      foregroundShellSupported:
+        node?.actorId === workspace.actorId &&
+        node.status === 'ACTIVE' &&
+        node.capabilities.includes('fg-shell/1'),
+    };
   }
 
   listWorkspaces(tenantId: string, actorId: string): PersonalWorkspaceRecord[] {
     requireActor(tenantId, actorId);
-    return this.#store.listWorkspacesByOwner(tenantId, actorId);
+    return this.#store
+      .listWorkspacesByOwner(tenantId, actorId)
+      .map((workspace) => this.#workspaceForManagement(workspace));
   }
 
   requireOwnedWorkspace(
@@ -1236,6 +1538,22 @@ function sanitizeStringList(
     }
   }
   return out;
+}
+
+function requireListDirectoryPath(rawPath: string): string {
+  if (
+    typeof rawPath !== 'string' ||
+    rawPath.trim().length === 0 ||
+    rawPath.length > 1024 ||
+    hasControlChars(rawPath)
+  ) {
+    throw new GatewayError(
+      400,
+      'invalid_request',
+      'path must be a non-empty bounded filesystem path.',
+    );
+  }
+  return rawPath;
 }
 
 function requireFilesystemPath(rawPath: string): string {

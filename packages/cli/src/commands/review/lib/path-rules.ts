@@ -373,11 +373,65 @@ const UI_USABILITY: PathRule = {
 **Favour precision over recall here.** A subjective UI nit is the fastest way to make an author stop reading the entire review. Every finding needs a concrete user-facing failure scenario — the user action or state, the broken or costly outcome, and the exact code path or existing repository primitive that anchors it.`,
 };
 
+const FLYWAY_MIGRATIONS: PathRule = {
+  title: 'Flyway database migrations',
+  // Matches standard SQL/Java Flyway migration directories and this repo's
+  // managed-schema directory using a single linear-time regex, excluding
+  // vendored and fixture trees.
+  matches: (p) =>
+    !NOT_OURS.test(p) &&
+    /(?:^|\/)src\/main\/(?:resources\/db\/(?:migration|managed-schema)|java\/db\/migration)\//i.test(
+      p,
+    ),
+  checklist: `Flyway version numbers share a single global sequence, and a migration check that passed on the PR head goes stale as soon as another PR merges with the same version.
+
+**You are reviewing this diff, not auditing this file.** Do **not** run \`git checkout\`, \`git stash\`, or an in-place merge against the shared review worktree.
+
+**Blockers (Critical):**
+
+- **Version number collision against current \`origin/main\` or open PRs.** Compare every added migration version against **current** \`origin/main\` read-only (e.g. \`git ls-tree -r --name-only origin/main -- <migration-dir>\` or a read-only trial merge in a disposable scratch tree) and note open PRs claiming the same number. SQL and Java migrations in shared Flyway locations share one version sequence.
+- **Migration placed in an inactive or retired directory.** Verify the file lands in the project's active configured Flyway location rather than a retired directory where Flyway will silently ignore it.
+- **Editing an already-shipped migration in place** instead of adding a new strictly higher version, which breaks Flyway checksum validation on existing databases (unless the repository explicitly authorizes a reset).`,
+};
+
+const SDK_JAVA_RUNTIME: PathRule = {
+  title: 'Java SDK & Managed Agent Server — runtime, SQL, and serialization',
+  // Scoped to this repository's Java SDK and Managed Agent Server modules so
+  // external Java repositories do not receive MySQL/MariaDB/fastjson2/Spring
+  // rules that do not apply to their stack. Linear-time segment checks only.
+  matches: (p) =>
+    /^packages\/(?:sdk-java|managed-agent-server)\//i.test(p) &&
+    (/\.java$/i.test(p) ||
+      /(?:^|\/)application(?:-[^/]+)?\.(?:ya?ml|properties)$/i.test(p)),
+  outOfScope: isOutOfScope,
+  checklist: `These defect classes pass unit tests and H2 suites while failing under concurrency, real MySQL/MariaDB, or cross-language wire validation.
+
+**You are reviewing this diff, not auditing this file.** Only lines this diff adds or changes (and paths it newly reaches) are in scope.
+
+**Blockers (Critical) — runtime, locking, SQL, and wire correctness:**
+
+- **JDK 21 virtual-thread pinning.** Holding \`synchronized\` or \`Object.wait\` across blocking I/O, or performing blocking I/O inside \`ConcurrentHashMap.computeIfAbsent\`, pins the carrier thread. With as many concurrent callers as cores (4 on CI runners), the whole server wedges.
+- **Plain read before \`SELECT … FOR UPDATE\` under \`REPEATABLE READ\`.** Reading a row before locking fixes the snapshot, so subsequent locked updates act on stale state under concurrency while single-threaded tests stay green.
+- **Collation and index hazards.** Case-insensitive collations can allow cross-tenant reads; \`PAD SPACE\` makes \`'id'\` and \`'id '\` collide as the same key; a \`CAST\`/\`CONCAT\` predicate on an indexed column prevents index use and widens row locks (\`ERROR 1205\`).
+- **MySQL 8.4 \`CHECK\` violations raise \`UncategorizedSQLException\`, not \`DataIntegrityViolationException\`.** The CI integration lane runs MariaDB only, so catching only \`DataIntegrityViolationException\` breaks on MySQL 8.4.
+- **MariaDB with Connector/J drops fractional seconds on bound timestamps.** Do not rely on sub-second precision surviving a bound timestamp round-trip without explicit handling.
+- **Database versus JVM time-zone mismatch.** Mixing session/database local time with JVM default time zone skews TTLs, leases, and range comparisons.
+- **fastjson2 omits \`null\` map values.** The Java SDK encodes with fastjson2, which drops \`null\` map entries by default, causing TypeScript validators with closed keys to reject the payload.
+- **Spring Boot configuration binding traps.** Public setters on \`@ConfigurationProperties\` classes are bound automatically, and bare numbers in \`Duration\` properties carry an implicit unit (default milliseconds unless annotated or suffixed).
+
+**Performance & test-evidence checks (Suggestion unless unbounded/incorrect):**
+
+- **A predicate on an off-page \`BLOB\` column** materialises the LOB during scan or filter.
+- **H2 hides most of the above.** When a change touches SQL locking, collations, \`CHECK\` constraints, timestamps, time zones, or schema semantics, ask for a MySQL/MariaDB integration test rather than accepting H2 alone.`,
+};
+
 /** Every rule, in the order their checklists are appended. */
 export const PATH_RULES: PathRule[] = [
   GITHUB_ACTIONS,
   SHELL_LANES,
   JAVA,
+  SDK_JAVA_RUNTIME,
+  FLYWAY_MIGRATIONS,
   CONTRACT_DOCS,
   UI_USABILITY,
 ];

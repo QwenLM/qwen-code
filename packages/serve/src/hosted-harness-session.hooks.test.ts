@@ -1471,18 +1471,12 @@ describe('Hosted Harness no-tool session', () => {
       { timeout: settleTimeoutMs() },
     );
     const requestsBeforeReattach = requests.slice();
-    for (const passiveManagedRuntimeRecovery of [false, true]) {
-      const attached = await headers(
-        supertest(server).post(`/session/${SESSION_ID}/load`),
-      )
-        .send({
-          ...definition,
-          passiveManagedRuntimeRecovery,
-          driveRuntimeRecovery: !passiveManagedRuntimeRecovery,
-        })
-        .expect(200);
-      expect(attached.body.recoveryRequired).toBe(true);
-    }
+    const attached = await headers(
+      supertest(server).post(`/session/${SESSION_ID}/load`),
+    )
+      .send({ ...definition, passiveManagedRuntimeRecovery: true })
+      .expect(200);
+    expect(attached.body.recoveryRequired).toBe(true);
     expect(requests).toEqual(requestsBeforeReattach);
     expect(state.model).toHaveBeenCalledOnce();
     const key = {

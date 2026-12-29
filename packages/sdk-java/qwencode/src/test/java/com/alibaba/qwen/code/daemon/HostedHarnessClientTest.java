@@ -1787,6 +1787,7 @@ class HostedHarnessClientTest {
             HarnessRuntimeRecovery recovery = session.getRuntimeRecovery();
             assertNotNull(recovery);
             assertEquals("await_runtime", recovery.getPhase());
+            assertNull(recovery.getSavedReplySequence());
             assertEquals("checkpoint-1", recovery.getCheckpointId());
             assertEquals("activation-1", recovery.getActivationId());
             assertTrue(recovery.hasUnknownOutcome());
@@ -1990,7 +1991,7 @@ class HostedHarnessClientTest {
         // or a cancellation — the daemon's no-results guard would error the
         // turn instead of failing loudly at admission.
         HarnessRuntimeRecovery recovery = new HarnessRuntimeRecovery(
-                "await_agent", "checkpoint-4", "activation-4", List.of());
+                "await_agent", "checkpoint-4", "activation-4", List.of(), null);
         assertFalse(recovery.isContinuationReady());
         assertFalse(recovery.isCancellationReady());
     }
@@ -2007,7 +2008,7 @@ class HostedHarnessClientTest {
                                 "known", Map.of("state", "executing")),
                         new HarnessRuntimeExecutionRecovery("call-2", "agent",
                                 "execution-2", "runtime-session", null,
-                                "unknown", Map.of("state", "executing"))));
+                                "unknown", Map.of("state", "executing"))), null);
         assertTrue(recovery.hasUnknownOutcome());
         assertFalse(recovery.isContinuationReady());
         assertFalse(recovery.isCancellationReady());
@@ -2039,6 +2040,7 @@ class HostedHarnessClientTest {
 
             assertNotNull(recovery);
             assertEquals("results_ready", recovery.getPhase());
+            assertEquals(12L, recovery.getSavedReplySequence());
             assertFalse(recovery.hasUnknownOutcome());
             assertTrue(recovery.isContinuationReady());
             assertEquals(2, recovery.getExecutions().size());
@@ -2143,7 +2145,7 @@ class HostedHarnessClientTest {
     @Test
     void requiresAtLeastOneRuntimeExecutionForContinuation() {
         HarnessRuntimeRecovery recovery = new HarnessRuntimeRecovery(
-                "results_ready", "checkpoint-1", "activation-1", List.of());
+                "results_ready", "checkpoint-1", "activation-1", List.of(), null);
 
         assertFalse(recovery.isContinuationReady());
     }
@@ -2157,7 +2159,7 @@ class HostedHarnessClientTest {
                                 Map.of("state", "executing")),
                         new HarnessRuntimeExecutionRecovery("call-2", "tool",
                                 "execution-2", "runtime-1", null, "unknown",
-                                null)));
+                                null)), null);
 
         assertTrue(recovery.hasUnknownOutcome());
         assertFalse(recovery.isContinuationReady());
@@ -10652,6 +10654,7 @@ class HostedHarnessClientTest {
                 + "\",\"_meta\":{\"qwen.daemon.managedRuntimeRecovery\":{"
                 + "\"phase\":\"results_ready\","
                 + "\"checkpointId\":\"checkpoint-2\","
+                + "\"savedReplySequence\":12,"
                 + "\"activationId\":\"activation-2\",\"executions\":[{"
                 + "\"functionCallId\":\"function-1\","
                 + "\"toolName\":\"read_file\","

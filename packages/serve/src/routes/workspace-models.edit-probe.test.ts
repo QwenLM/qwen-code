@@ -625,4 +625,99 @@ describe('POST /workspace/models/test and /workspaces/:workspace/models/test', (
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('renames modelId alongside name and baseUrl on primary and secondary workspaces and validates collisions', async () => {
+    writeSettings(homeDir, {
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'gpt-old', baseUrl: 'https://old.example.com/v1' },
+      modelFallbacks: 'gpt-old, fallback-1',
+      modelProviders: {
+        openai: [
+          {
+            id: 'gpt-old',
+            name: 'Old Name',
+            baseUrl: 'https://old.example.com/v1',
+          },
+          { id: 'fallback-1', baseUrl: 'https://new.example.com/v1' },
+        ],
+      },
+    });
+    writeSettings(path.join(secondaryCwd, '.qwen'), {
+      modelProviders: {
+        openai: [{ id: 'sec-old', baseUrl: 'https://sec.example.com/v1' }],
+      },
+    });
+
+    const { app, broadcastSettingsChanged, secondaryPublish } = makeHarness();
+    const listed = await request(app).get('/workspace/models').expect(200);
+    const oldEntry = (
+      listed.body.models as Array<{ key: string; modelId: string }>
+    ).find((m) => m.modelId === 'gpt-old')!;
+
+    await request(app)
+      .patch('/workspace/models')
+      .send({ key: oldEntry.key, modelId: '   ' })
+      .expect(400)
+      .expect((res) => expect(res.body.code).toBe('invalid_model_id'));
+
+    await request(app)
+      .patch('/workspace/models')
+      .send({
+        key: oldEntry.key,
+        modelId: 'fallback-1',
+        baseUrl: 'https://new.example.com/v1',
+      })
+      .expect(409)
+      .expect((res) => expect(res.body.code).toBe('duplicate_model_route'));
+
+    const res = await request(app)
+      .patch('/workspace/models')
+      .send({
+        key: oldEntry.key,
+        modelId: 'gpt-new',
+        name: 'New Name',
+        baseUrl: 'https://new.example.com/v1',
+      })
+      .expect(200);
+    expect(res.body.updated).toBe(true);
+    expect(res.body.key).not.toBe(oldEntry.key);
+
+    const savedHome = readSettings(homeDir);
+    expect(savedHome.modelProviders.openai[0]).toMatchObject({
+      id: 'gpt-new',
+      name: 'New Name',
+      baseUrl: 'https://new.example.com/v1',
+    });
+    expect(savedHome.model).toMatchObject({
+      name: 'gpt-new',
+      baseUrl: 'https://new.example.com/v1',
+    });
+    expect(savedHome.modelFallbacks).toBe('gpt-new, fallback-1');
+    expect(broadcastSettingsChanged.mock.calls.map((call) => call[0])).toEqual(
+      expect.arrayContaining([
+        'modelProviders',
+        'modelFallbacks',
+        'model.name',
+        'model.baseUrl',
+      ]),
+    );
+
+    const secListed = await request(app)
+      .get('/workspaces/secondary/models')
+      .expect(200);
+    const secEntry = (
+      secListed.body.models as Array<{ key: string; modelId: string }>
+    ).find((m) => m.modelId === 'sec-old')!;
+    const secRes = await request(app)
+      .patch('/workspaces/secondary/models')
+      .send({ key: secEntry.key, modelId: 'sec-new' })
+      .expect(200);
+    expect(secRes.body.key).not.toBe(secEntry.key);
+    expect(
+      readSettings(path.join(secondaryCwd, '.qwen')).modelProviders.openai[0]
+        .id,
+    ).toBe('sec-new');
+    expect(readSettings(homeDir).model.name).toBe('gpt-new');
+    expect(secondaryPublish).toHaveBeenCalled();
+  });
 });

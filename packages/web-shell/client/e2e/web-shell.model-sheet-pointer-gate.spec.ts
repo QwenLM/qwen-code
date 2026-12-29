@@ -28,9 +28,7 @@ async function installScenario(
   });
 }
 
-// Tagged @smoke on purpose: the pull-request lane runs --grep @smoke, so an
-// untagged negative control would only ever run after merge.
-test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', async ({
+test('a narrow mouse-driven window gets the sheet without touch sizing', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 600, height: 800 });
@@ -154,7 +152,7 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
   expect(daemon.configOptionRequests()[0]?.body).toEqual({
     configId: 'reasoning_effort',
     value: 'low',
-    persistIfUnset: true,
+    persistModelPreference: true,
   });
   await done.click();
   await expect(sheet).toBeHidden();

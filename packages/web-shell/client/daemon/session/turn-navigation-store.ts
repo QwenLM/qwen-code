@@ -29,6 +29,8 @@ import {
   createConversationSearchSnippet,
   type ConversationSearchMatch,
 } from '../../utils/conversation-search-snippet.js';
+import { stripReplyQuotesForPreview } from '../../utils/reply-quote.js';
+import { isTimelineDividerAssistantBlock } from '../../utils/timeline-dividers.js';
 import {
   HistoricalTranscriptPageTooLargeError,
   HistoricalTranscriptWindowFullError,
@@ -1080,10 +1082,13 @@ export function createDaemonTurnNavigationStore(
     const activeSessionId = sessionId;
     if (!activeClient || !activeSessionId || snapshot.mode === 'legacy')
       return result;
-    const remainingLive = new Set(
-      (lastLiveBlocks ?? []).filter(
-        (block) => block.kind === 'user' || block.kind === 'assistant',
-      ),
+    const isConversationMessageBlock = (
+      block: DaemonTranscriptBlock,
+    ): block is DaemonTranscriptBlock & { kind: 'user' | 'assistant' } =>
+      block.kind === 'user' ||
+      (block.kind === 'assistant' && !isTimelineDividerAssistantBlock(block));
+    const remainingLive = new Set<DaemonTranscriptBlock>(
+      (lastLiveBlocks ?? []).filter(isConversationMessageBlock),
     );
     const liveByRecord = new Map<string, DaemonTranscriptBlock[]>();
     const liveByBlockId = new Map(
@@ -1184,11 +1189,7 @@ export function createDaemonTurnNavigationStore(
         check();
         const ids = block.sourceRecordIds ?? [];
         const messageTurn = ids.map((id) => recordTurns.get(id)).find(Boolean);
-        if (
-          (block.kind !== 'user' && block.kind !== 'assistant') ||
-          !ids.length
-        )
-          continue;
+        if (!isConversationMessageBlock(block) || !ids.length) continue;
         // 同一持久化消息可能投影为相邻块；只计一次，避免跨页重复结果。
         const recordId = ids[0]!;
         const sameMessage = recordId === lastRecordId;
@@ -1243,7 +1244,10 @@ export function createDaemonTurnNavigationStore(
           ? ids.includes(targetRecordId)
             ? { snippet: '', matchStart: 0, matchEnd: 0 }
             : undefined
-          : createConversationSearchSnippet(text, query);
+          : createConversationSearchSnippet(
+              block.kind === 'user' ? stripReplyQuotesForPreview(text) : text,
+              query,
+            );
         if (match && messageTurn && recordId !== lastMatchedRecordId) {
           lastMatchedRecordId = recordId;
           result.matchCount += 1;

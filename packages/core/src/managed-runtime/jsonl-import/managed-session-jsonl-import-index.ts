@@ -246,6 +246,24 @@ export class UuidIndexTable {
     }
   }
 
+  maxClusterLength(): number {
+    const len = this.buckets.length;
+    if (len === 0 || this.count === 0) return 0;
+    const firstEmpty = this.buckets.indexOf(-1);
+    if (firstEmpty === -1) return len;
+    let maxRun = 0;
+    let run = 0;
+    for (let offset = 1; offset <= len; offset += 1) {
+      if (this.buckets[(firstEmpty + offset) % len] !== -1) {
+        run += 1;
+        if (run > maxRun) maxRun = run;
+      } else {
+        run = 0;
+      }
+    }
+    return maxRun;
+  }
+
   clear(): void {
     this.keys = new Uint32Array(0);
     this.firstIdxs = new Int32Array(0);

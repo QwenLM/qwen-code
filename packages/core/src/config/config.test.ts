@@ -258,6 +258,7 @@ vi.mock('../tools/tool-registry', () => {
   ToolRegistryMock.prototype.registerFactory = vi.fn();
   ToolRegistryMock.prototype.unregisterTool = vi.fn();
   ToolRegistryMock.prototype.registerPermissionDeferredFactory = vi.fn();
+  ToolRegistryMock.prototype.isPermissionDeferred = vi.fn(() => false);
   ToolRegistryMock.prototype.ensureTool = vi.fn();
   ToolRegistryMock.prototype.warmAll = vi.fn();
   ToolRegistryMock.prototype.discoverAllTools = vi.fn();
@@ -4874,6 +4875,22 @@ describe('Server Config (config.ts)', () => {
       expect(config.getMcpServerUnavailableReason('ghost')).toBeUndefined();
     });
 
+    it('does not admit Object.prototype key names as configured', async () => {
+      const config = await reconciledWith({ a: srvA });
+
+      // Without an admission gate these names reach the trailing
+      // `undefined` either way; a narrowed allow-list is what makes the
+      // membership leak visible: `in` walked the prototype chain, so a
+      // skill-declared `constructor` looked configured and was reported
+      // not_allowed (#17323 R15).
+      config.setAllowedMcpServers(['a']);
+      expect(
+        config.getMcpServerUnavailableReason('constructor'),
+      ).toBeUndefined();
+      expect(config.getMcpServerUnavailableReason('toString')).toBeUndefined();
+      expect(config.getMcpServerUnavailableReason('a')).toBeUndefined();
+    });
+
     it('reinitializeMcpServers replaces config then drives incremental reconcile', async () => {
       const { config, passes } = await initializedWithA();
 
@@ -8800,6 +8817,19 @@ describe('Server Config (config.ts)', () => {
         true,
       );
 
+    it('forwards explicit Qwen OAuth login to the content generator', async () => {
+      const config = makeConfig({ authType: AuthType.QWEN_OAUTH });
+      stubContentGenerator();
+
+      await config.refreshAuth(AuthType.QWEN_OAUTH, 'qwen-oauth-login');
+
+      expect(createContentGenerator).toHaveBeenLastCalledWith(
+        expect.objectContaining({ authType: AuthType.QWEN_OAUTH }),
+        config,
+        'qwen-oauth-login',
+      );
+    });
+
     it('creates the initial generator with the model API resolved from raw OpenAI settings', async () => {
       const config = makeConfig({
         authType: AuthType.USE_OPENAI,
@@ -12685,17 +12715,15 @@ describe('Server Config (config.ts)', () => {
   });
 
   describe('getMaxToolCallsPerTurn', () => {
-    it('has no cap when unset', () => {
-      expect(makeConfig().getMaxToolCallsPerTurn()).toBe(
-        Number.POSITIVE_INFINITY,
-      );
+    it('defaults to 1000 when unset', () => {
+      expect(makeConfig().getMaxToolCallsPerTurn()).toBe(1000);
     });
 
-    it('has no cap when a settings file sets it to null', () => {
+    it('defaults to 1000 when a settings file sets it to null', () => {
       const config = makeConfig({
         maxToolCallsPerTurn: null as unknown as number,
       });
-      expect(config.getMaxToolCallsPerTurn()).toBe(Number.POSITIVE_INFINITY);
+      expect(config.getMaxToolCallsPerTurn()).toBe(1000);
     });
 
     it('should use a custom maxToolCallsPerTurn if provided', () => {

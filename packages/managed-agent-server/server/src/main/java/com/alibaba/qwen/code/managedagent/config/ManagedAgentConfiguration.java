@@ -71,6 +71,7 @@ import java.util.Optional;
 @EnableTransactionManagement(proxyTargetClass = true)
 @ImportAutoConfiguration({
     ExtensionArchiveStorageAutoConfiguration.class,
+    PlatformPackageAutoConfiguration.class,
     AliyunToolPublicationStorageAutoConfiguration.class
 })
 @Import({
@@ -85,7 +86,8 @@ import java.util.Optional;
     ToolPublicationConfiguration.class,
     SessionResourceGcConfiguration.class,
     EventTransportConfiguration.class,
-    ManagedMemoryConfiguration.class
+    ManagedMemoryConfiguration.class,
+    ManagedGitHubPrConfiguration.class
 })
 @ComponentScan(
         basePackages = {

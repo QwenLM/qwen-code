@@ -117,7 +117,7 @@ async function stopDaemon(child: ChildProcess | undefined) {
   });
 }
 
-test('real daemon hooks management and multilingual screenshots @smoke', async ({
+test('real daemon hooks management and multilingual screenshots', async ({
   page,
 }, testInfo) => {
   test.setTimeout(180_000);

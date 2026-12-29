@@ -27,12 +27,26 @@ export interface InboxPrSnapshot {
   /** Versions covered by the refresh, including events arriving mid-turn. */
   coveredRefs: InboxCase['eventRefs'];
   facts: readonly InboxFact[];
+  /** Independently confirmed closed PR snapshot awaiting manual settlement. */
+  closed?: true;
+}
+
+export function verifiedReviewReadyAllowed(c: InboxCase, verified: boolean) {
+  if (!verified) return false;
+  return (
+    c.state === 'pending' ||
+    c.state === 'analyzing' ||
+    ((c.state === 'ready' || c.state === 'dispatching') &&
+      (c.decision?.action === 'archive_session' ||
+        c.decision?.action === 'complete_case'))
+  );
 }
 
 export function inspectCaseResult(
   c: InboxCase,
   snapshot: InboxPrSnapshot,
   targets: readonly string[],
+  options?: { allowReady?: boolean },
 ) {
   const {
     workspaceId,
@@ -90,15 +104,25 @@ export function inspectCaseResult(
       const fact = matches[0]!;
       const { event, evidence } = fact;
       const p = currentPr(fact);
+      const trackingReady =
+        event.kind === 'pr_ready_to_merge' &&
+        (['running', 'verifying'].includes(c.state) ||
+          options?.allowReady === true);
+      const trackingMerged =
+        event.kind === 'pr_merged_cleanup' &&
+        ['running', 'verifying'].includes(c.state);
+      const trackingEvent = trackingReady || trackingMerged;
       return (
         event.workspaceId === workspaceId &&
         p?.number === number &&
         p.role === 'create' &&
         canonicalPrUrlKey(p.url ?? '') === pr.url &&
-        !isHardBlockerEvent(event, evidence, p) &&
+        (!isHardBlockerEvent(event, evidence, p) || trackingEvent) &&
         evidence?.state === 'idle' &&
         effectiveWatching(event, evidence, p) === false &&
-        (event.kind === 'pr_attention' || event.kind === 'pr_merged_cleanup')
+        (event.kind === 'pr_attention' ||
+          event.kind === 'pr_merged_cleanup' ||
+          trackingReady)
       );
     });
   const actionable =

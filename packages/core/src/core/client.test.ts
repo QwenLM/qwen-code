@@ -60,6 +60,7 @@ import {
   legacyRecall,
   expectLegacyReminder,
 } from '../test-utils/legacy-memory.js';
+import { TurnToolCallCap } from '../services/turn-tool-call-cap.js';
 import { getAutoMemorySnapshot } from '../memory/request-context.js';
 import { buildAgentContentGeneratorConfig } from '../models/content-generator-config.js';
 import { LlmChat, userContentPushSnapshotKey } from './llm-chat.js';
@@ -5552,14 +5553,21 @@ describe('Gemini Client (client.ts)', () => {
     });
 
     it('drops the parked cadence snapshot when a rewrite discards its timeline', async () => {
+      const liveSessionId = 'live-session-id';
+      vi.mocked(mockConfig.getSessionId).mockReturnValue(liveSessionId);
+
       setChat({ setHistory: vi.fn() });
       client.setHistory([userText('replaced')]);
-      expect(mockMemoryManager.invalidatePendingExtract).toHaveBeenCalled();
+      expect(mockMemoryManager.invalidatePendingExtract).toHaveBeenCalledWith(
+        liveSessionId,
+      );
 
       mockMemoryManager.invalidatePendingExtract.mockClear();
       client['chat'] = mockChatWithLengths(3, 2);
       client.truncateHistory(2);
-      expect(mockMemoryManager.invalidatePendingExtract).toHaveBeenCalled();
+      expect(mockMemoryManager.invalidatePendingExtract).toHaveBeenCalledWith(
+        liveSessionId,
+      );
 
       // A no-op truncate keeps the timeline the snapshot was cut from.
       mockMemoryManager.invalidatePendingExtract.mockClear();
@@ -5576,7 +5584,9 @@ describe('Gemini Client (client.ts)', () => {
         }),
       });
       await client.tryCompressChatFast();
-      expect(mockMemoryManager.invalidatePendingExtract).toHaveBeenCalled();
+      expect(mockMemoryManager.invalidatePendingExtract).toHaveBeenCalledWith(
+        liveSessionId,
+      );
 
       // A NOOP fast compression shrinks nothing and rewrites no history.
       mockMemoryManager.invalidatePendingExtract.mockClear();
@@ -7939,7 +7949,7 @@ Other open files:
         });
         return new Promise(() => {});
       });
-      vi.spyOn(client['toolCallCap'], 'check').mockReturnValue(true);
+      vi.spyOn(TurnToolCallCap.prototype, 'check').mockReturnValue(true);
       mockTurnRunFn.mockImplementation(() =>
         (async function* () {
           yield { type: 'content', value: 'Hello' };
@@ -10099,7 +10109,7 @@ Other open files:
 
     /** Makes the tool-call cap trip on the first stream event. */
     const tripToolCallCap = () =>
-      vi.spyOn(client['toolCallCap'], 'check').mockReturnValue(true);
+      vi.spyOn(TurnToolCallCap.prototype, 'check').mockReturnValue(true);
     const loopTurn = (promptId: string) => {
       mockTurnRunFn.mockReturnValue(textTurn('looping'));
       return run([{ text: 'trigger a loop' }], promptId, {
@@ -13607,7 +13617,7 @@ Other open files:
 
       it('fires the final MessageDisplay flush when the tool-call cap trips mid-stream', async () => {
         const mockMessageBus = displayBus();
-        vi.spyOn(client['toolCallCap'], 'check').mockReturnValue(true);
+        vi.spyOn(TurnToolCallCap.prototype, 'check').mockReturnValue(true);
         mockTurnRunFn.mockReturnValue(textTurn('Hello, world.'));
 
         await run([{ text: 'trigger the cap' }], 'prompt-message-display-cap');

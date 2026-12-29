@@ -20,6 +20,7 @@ const KEYS_ON_THE_WIRE = {
   DESKTOP_PROJECT_CAPABILITY: 'qwen.desktopProject',
   MOD_ROWS_CLIENT_CAPABILITY: 'qwen.modRows',
   SAME_HOST_STAGING_CAPABILITY_META_KEY: 'qwenSameHostStaging',
+  RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY: 'qwen.recoveredShellReportsAck',
   EXTERNAL_TOOL_GUARD_READY_META_KEY: 'qwen-code/external-tool-guard-ready',
   SESSION_SOURCE_META_KEY: 'qwen.session.source',
   SESSION_EXECUTION_ENGINE_META_KEY: 'qwen.session.executionEngine',
@@ -59,6 +60,7 @@ const KEYS_ON_THE_WIRE = {
   DAEMON_PROMPT_SOURCE_META_KEY: 'qwen.daemon.promptSource',
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY: 'qwen.daemon.promptDisplayText',
   DAEMON_INPUT_ANNOTATIONS_META_KEY: 'inputAnnotations',
+  CHANNEL_ATTENDANCE_META_KEY: 'qwen.channel.attendance',
   CHANNEL_PROMPT_META_KEY: 'qwen.channel.prompt',
   CHANNEL_OUTPUT_MODE_META_KEY: 'qwen.channel.outputMode',
   CHANNEL_WORKFLOW_ORIGIN_META_KEY: 'qwen.channel.workflowOrigin',
@@ -71,8 +73,14 @@ const KEYS_ON_THE_WIRE = {
   SESSION_MODEL_SWITCH_ROUTE_META_KEY: 'qwenModelSwitchRoute',
   PERSIST_REASONING_SELECTION_META_KEY: 'qwenCode/persistReasoningSelection',
   SEED_REASONING_DEFAULT_META_KEY: 'qwenCode/seedReasoningDefault',
+  PERSIST_MODEL_REASONING_PREFERENCE_META_KEY:
+    'qwenCode/persistModelReasoningPreference',
   REASONING_SELECTION_PERSISTED_META_KEY:
     'qwenCode/reasoningSelectionPersisted',
+  REASONING_SELECTION_PERSISTED_SCOPE_META_KEY:
+    'qwenCode/reasoningSelectionPersistedScope',
+  REASONING_SELECTION_PERSISTED_KEY_META_KEY:
+    'qwenCode/reasoningSelectionPersistedKey',
   QWEN_AGENT_MESSAGE_META_KEY: 'qwenAgentMessage',
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY:
     'qwen.daemon.permissionCancelReason',
@@ -98,6 +106,7 @@ const KEYS_ON_THE_WIRE = {
     discreteMessage: 'qwenDiscreteMessage',
     transcript: 'qwenTranscript',
     recordId: 'qwen.session.recordId',
+    childPermissionRequestId: 'qwen.childPermissionRequestId',
     interactionKind: 'qwenInteractionKind',
     questions: 'qwenQuestions',
     backgroundApproval: 'backgroundWorkflowApproval',

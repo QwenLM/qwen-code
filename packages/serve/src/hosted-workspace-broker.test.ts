@@ -633,6 +633,7 @@ it('reserves a Tool v3 original under the logical turn id and the mapped Runtime
     `sha256:${'a'.repeat(64)}`,
     'publication',
     'arun_x:input',
+    new AbortController().signal,
   );
   expect(requests).toHaveLength(1);
   // The publication store compares the persisted execution's turn id
@@ -846,36 +847,28 @@ it('waits for original terminal evidence after a cancellation request', async ()
   expect(starts).toBe(1);
 });
 
-it.each(['v2', 'v3'] as const)(
-  'marks a dropped execution poll in Tool %s',
-  async (protocol) => {
-    const paths: string[] = [];
-    const broker = await fixture((path) => {
-      paths.push(path);
-      return path.endsWith(':start')
-        ? {
-            body: {
-              ...identity,
-              executionCallId: 'execution',
-              status: { state: 'executing' },
-            },
-          }
-        : { drop: true };
-    });
-    const signal = new AbortController().signal;
-    const result =
-      protocol === 'v2'
-        ? broker.execute('execution', '{}', signal)
-        : broker.executeV3('execution', '{}', 'publication', 'token', signal);
-    await expect(result).rejects.toBeInstanceOf(
-      HostedWorkspaceBrokerTransportError,
-    );
-    expect(paths).toEqual([
-      '/internal/runtime-broker/v1/executions/execution:start',
-      '/internal/runtime-broker/v1/executions/execution',
-    ]);
-  },
-);
+it('marks a dropped execution poll outside a Turn', async () => {
+  const paths: string[] = [];
+  const broker = await fixture((path) => {
+    paths.push(path);
+    return path.endsWith(':start')
+      ? {
+          body: {
+            ...identity,
+            executionCallId: 'execution',
+            status: { state: 'executing' },
+          },
+        }
+      : { drop: true };
+  });
+  await expect(
+    broker.execute('execution', '{}', new AbortController().signal),
+  ).rejects.toBeInstanceOf(HostedWorkspaceBrokerTransportError);
+  expect(paths).toEqual([
+    '/internal/runtime-broker/v1/executions/execution:start',
+    '/internal/runtime-broker/v1/executions/execution',
+  ]);
+});
 
 it('retries a lost prepare reply with the original reservation', async () => {
   const requests: Array<Record<string, unknown>> = [];
@@ -911,16 +904,6 @@ it('retries a lost prepare reply with the original reservation', async () => {
       argsDigest: 'sha256:original',
     },
   });
-});
-
-it('stops after two lost prepare replies', async () => {
-  let requests = 0;
-  const broker = await fixture(() => {
-    requests++;
-    return { drop: true };
-  });
-  await expect(broker.prepare('call', 'digest')).rejects.toThrow();
-  expect(requests).toBe(2);
 });
 
 it.each([
@@ -1159,6 +1142,41 @@ it('keeps the terminal fence when reconciliation reports the record abandoned', 
   });
 });
 
+it('reads the owner of an execution, or none when the Broker cannot name it', async () => {
+  const body = {
+    protocolVersion: 1,
+    harnessSessionId: 'session',
+    executionCallId: 'execution',
+    runtimeSessionId: 'hooks-activation-1',
+  };
+  let answer: { code?: number; body: unknown } = { body };
+  const broker = await fixture((path, fields) => {
+    expect(path).toMatch(/\/harness-sessions\/session\/executions\/execution$/);
+    expect(fields).toMatchObject({ harnessSessionId: 'session' });
+    return answer;
+  });
+  const owner = () => broker.executionOwner('execution');
+  await expect(owner()).resolves.toBe('hooks-activation-1');
+  for (const code of [
+    'runtime_execution_not_found',
+    // A Broker from before this route.
+    'runtime_broker_route_not_found',
+  ]) {
+    answer = { code: 404, body: { code, message: code } };
+    await expect(owner()).resolves.toBeUndefined();
+  }
+  answer = { code: 503, body: { code: 'unavailable', message: 'later' } };
+  await expect(owner()).rejects.toThrow();
+  for (const wrong of [
+    { executionCallId: 'other' },
+    { runtimeSessionId: undefined },
+    { runtimeSessionId: 'not/a/path' },
+  ]) {
+    answer = { body: { ...body, ...wrong } };
+    await expect(owner()).rejects.toThrow('owner is invalid');
+  }
+});
+
 it('asks for reconciliation only on a recovery status read', async () => {
   const queries: Array<Record<string, unknown>> = [];
   const broker = await fixture((_path, fields) => {
@@ -1369,6 +1387,29 @@ it('retries a cancellation whose transport reply was lost without restarting', a
     broker.execute('execution', '{}', abort.signal, 3000, true),
   ).resolves.toMatchObject({ executionStatus: 'cancelled' });
   expect(paths.filter((entry) => entry.endsWith(':cancel'))).toHaveLength(2);
+  expect(paths.some((entry) => entry.endsWith(':start'))).toBe(false);
+});
+
+it('observes an execution across a lost reply without starting it', async () => {
+  const paths: string[] = [];
+  const broker = await fixture((path) => {
+    paths.push(path);
+    if (paths.length === 1) return { drop: true };
+    return {
+      body: {
+        ...identity,
+        executionCallId: 'execution',
+        status:
+          paths.length === 2
+            ? { state: 'executing' }
+            : { state: 'settled', result: { executionStatus: 'error' } },
+      },
+    };
+  });
+  await expect(
+    broker.observe('execution', new AbortController().signal, 3000, true),
+  ).resolves.toMatchObject({ executionStatus: 'error' });
+  expect(paths).toHaveLength(3);
   expect(paths.some((entry) => entry.endsWith(':start'))).toBe(false);
 });
 

@@ -14,6 +14,7 @@ import { normalizeSessionIdForLookup } from '../support/config/session-id.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import type { WorkspaceRequestContext } from '../workspace-service/index.js';
 import { requestWasAuthenticated } from '../auth.js';
+import { ipv4FromIpv4MappedAddress } from '../loopback-binds.js';
 import { listenerIdentityOf } from '../local-control/listener-identity.js';
 import { getRequestOAuthSession } from '../remote-oauth/csrf.js';
 
@@ -24,6 +25,17 @@ export function isLocalDesktopRequest(req: Request): true | undefined {
     !getRequestOAuthSession(req)
     ? true
     : undefined;
+}
+
+// Express 5 leaves req.body undefined for skipped media types. Treating that
+// as an empty request could turn a dry run into cleanup or clear every alert.
+export function hasUnparsedBody(req: Request): boolean {
+  if (req.body !== undefined) return false;
+  const length = req.headers['content-length'];
+  const transferEncoding = req.headers['transfer-encoding'];
+  return (
+    (length !== undefined && length !== '0') || transferEncoding !== undefined
+  );
 }
 
 export function sendJsonBodyParserError(res: Response, err: unknown): boolean {
@@ -281,9 +293,8 @@ export function detectFromLoopback(req: {
   if (addr === '::1') return true;
   // IPv4 loopback: 127.0.0.0/8.
   if (addr.startsWith('127.')) return true;
-  // IPv4-mapped IPv6 loopback: ::ffff:127.0.0.0/104.
-  if (addr.startsWith('::ffff:127.')) return true;
-  return false;
+  // IPv4-mapped IPv6 loopback in dotted or hex-compressed form.
+  return ipv4FromIpv4MappedAddress(addr)?.startsWith('127.') === true;
 }
 
 /**

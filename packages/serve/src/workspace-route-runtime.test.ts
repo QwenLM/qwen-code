@@ -33,6 +33,7 @@ vi.mock('./acp-session-bridge.js', async (importOriginal) => {
 });
 import {
   captureWorkspaceEntryCurrency,
+  createDaemonTelemetryWorkspaceResolver,
   resolveContainedCwd,
   resolveContainedCwdOrFail,
   resolveSessionManagedGitCwd,
@@ -559,6 +560,20 @@ describe('resolveSessionManagedGitCwd', () => {
         fs.realpathSync(worktree),
       );
       expect(readSpy.mock.calls.length).toBeGreaterThan(1);
+
+      const markerPath = path.join(worktree, '.qwen-session');
+      const markerHardlink = `${markerPath}.tmp`;
+      fs.linkSync(markerPath, markerHardlink);
+      try {
+        const legacyRequest = {
+          query: { cwd: worktree },
+        } as unknown as Request;
+        expect(await resolveSessionManagedGitCwd(legacyRequest, runtime)).toBe(
+          fs.realpathSync(worktree),
+        );
+      } finally {
+        fs.rmSync(markerHardlink, { force: true });
+      }
     } finally {
       readSpy.mockRestore();
     }
@@ -1509,6 +1524,27 @@ describe('resolveWorkspaceRuntimeWithLiveCompatibilityFromParam', () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('createDaemonTelemetryWorkspaceResolver', () => {
+  it('resolves plural workspace prefixes case-insensitively', () => {
+    const runtime = makeRuntime();
+    const registry = createSingleWorkspaceRegistry(runtime);
+    const resolve = createDaemonTelemetryWorkspaceResolver(
+      registry,
+      '/work/primary',
+    );
+    expect(
+      resolve({
+        path: `/WORKSPACES/${runtime.workspaceId}/generated-ui/EVENTS`,
+      } as unknown as Request),
+    ).toBe(runtime.workspaceCwd);
+    expect(
+      resolve({
+        path: `/WORKSPACE/${runtime.workspaceId}/SESSIONS`,
+      } as unknown as Request),
+    ).toBe(runtime.workspaceCwd);
   });
 });
 

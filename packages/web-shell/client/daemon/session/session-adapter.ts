@@ -4,15 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type {
-  CreateSessionRequest,
-  CreateStandaloneSessionOptions,
-  DaemonClient,
-  DaemonClientOptions,
+import {
   DaemonSessionClient,
-  PromptRequest,
-  RestoreSessionRequest,
-  RestoreStandaloneSessionRequest,
+  type CreateSessionRequest,
+  type CreateStandaloneSessionOptions,
+  type DaemonClient,
+  type DaemonClientOptions,
+  type PromptRequest,
+  type RestoreSessionRequest,
+  type RestoreStandaloneSessionRequest,
 } from '@qwen-code/sdk/daemon';
 
 /**
@@ -81,6 +81,57 @@ export type SessionAdapter =
   | WebShellWorkspaceSessionAdapter;
 
 export class AdapterSessionMismatch extends Error {}
+
+export async function loadDetachedSession({
+  client,
+  sessionId,
+  clientId,
+  workspaceCwd,
+  request,
+  adapter,
+  adapterOwnedSessions,
+  summaryReplay,
+}: {
+  client: DaemonClient;
+  sessionId: string;
+  clientId: string;
+  workspaceCwd: string;
+  request: RestoreSessionRequest;
+  adapter?: SessionAdapter;
+  adapterOwnedSessions: WeakSet<DaemonSessionClient>;
+  summaryReplay: boolean;
+}): Promise<DaemonSessionClient> {
+  const options = {
+    ...request,
+    workspaceCwd,
+    ...(summaryReplay
+      ? {
+          liveReplayMode: 'summary' as const,
+          compactedReplayMode: 'summary' as const,
+        }
+      : {}),
+  };
+  if (!adapter?.supportsWorkspace) {
+    return DaemonSessionClient.load(client, sessionId, options, clientId);
+  }
+
+  const session = await adapter.load(
+    client,
+    sessionId,
+    options,
+    clientId,
+    DaemonSessionClient,
+  );
+  requireWorkspaceSession(session, workspaceCwd, sessionId);
+  try {
+    await session.hydrateReplaySnapshot();
+  } catch (error) {
+    void session.detach().catch(() => {});
+    throw error;
+  }
+  adapterOwnedSessions.add(session);
+  return session;
+}
 
 export function requireWorkspaceSession(
   owner: DaemonSessionClient,

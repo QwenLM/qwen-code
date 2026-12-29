@@ -507,6 +507,15 @@ jobs:
                   | . == ["Download build artifact (retry)"]
                 ' "${jobs_json}" >/dev/null; then
                 infra=$((infra + 1))
+              # Maven runs inside `run:` steps emit only the generic exit-code
+              # annotation, so transient repository transfer errors never reach
+              # INFRA_FAILURE_SIGNATURES. Classify them from the job log already
+              # downloaded above without widening the shared signature list.
+              elif [[ -f "${RUNNER_TEMP}/failed-logs/${job_id}.log" ]] &&
+                grep -aqF 'BUILD FAILURE' "${RUNNER_TEMP}/failed-logs/${job_id}.log" &&
+                node .github/scripts/ci/maven-transfer-failure.mjs \
+                  "${jobs_json}" "${job_id}" "${RUNNER_TEMP}/failed-logs/${job_id}.log" </dev/null; then
+                infra=$((infra + 1))
               else
                 echo "Failed job ${job_id} carries no infrastructure annotation; the run gets an issue."
               fi

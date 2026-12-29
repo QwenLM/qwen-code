@@ -31,6 +31,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.net.URI;
@@ -42,6 +43,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Semaphore;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -235,8 +237,7 @@ class SshSessionWorktreeTest {
         assertThat(held).isEqualTo(1L);
     }
 
-    @Test
-    void sshSessionWorktreeForwardsSessionFileScopeToRemoteFilesAndUpload() {
+    private WorkspaceFileStore readySessionFiles() {
         var selection = new WorkspaceSelection(WORKSPACE_ID, ".");
         var plan = worktreeService.preflight(TENANT, ACTOR, selection, new SessionWorktreeService.Request("main"));
         var source = worktreeStore.source(TENANT, ACTOR, selection);
@@ -247,15 +248,175 @@ class SshSessionWorktreeTest {
 
         var fileStore = new WorkspaceFileStore(registry, guard, sshService, properties, jdbc, txManager, new ObjectMapper());
         fileStore.configureWorktreeFiles(files);
+        return fileStore;
+    }
+
+    @Test
+    void discoveryAllowsOnlyOrdinaryDirectoriesInsideTheVerifiedWorktree() {
+        var fileStore = readySessionFiles();
+        var locator = new WorkspaceFileStore.Locator(SESSION_ID, null, null);
+        String root = fileStore.scope(TENANT, ACTOR, locator).binding().getCwdRelative();
+        Map<String, Object> query = Map.of("operation", "capabilities");
+        String update = "UPDATE ma_session SET cwd_relative = ? WHERE tenant_id = ? AND session_id = ?";
+        jdbc.update(update, root + "/src/.Git/objects", TENANT, SESSION_ID);
+        assertThatThrownBy(() -> fileStore.git(TENANT, ACTOR, locator, query))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid"));
+        assertThat(connections.discoveryProbed).isFalse();
+        jdbc.update(update, root + "/src", TENANT, SESSION_ID);
+        var data = (Map<?, ?>) fileStore.git(TENANT, ACTOR, locator, query).get("data");
+        assertThat(data.get("cwdRelative")).isEqualTo(root + "/src");
+        assertThat(data.get("gitRead")).isEqualTo(true);
+    }
+
+    @Test
+    void discoveryChecksThePinnedRemoteAndNeverOffersInspect() {
+        var fileStore = readySessionFiles();
+        var locator = new WorkspaceFileStore.Locator(SESSION_ID, null, null);
+        Map<String, Object> query = Map.of("operation", "capabilities");
+        var data = (Map<?, ?>) fileStore.git(TENANT, ACTOR, locator, query).get("data");
+        assertThat(data.get("gitRead")).isEqualTo(true);
+        assertThat(data.get("gitInspect")).isEqualTo(false);
+        assertThat(data.get("sessionId")).isEqualTo(SESSION_ID);
+        assertThat(data.get("worktreeId")).isEqualTo(fileStore.scope(TENANT, ACTOR, locator).sessionFileScope().get("worktreeId"));
+        connections.gitQwenVersion = "0.31.0";
+        assertThatThrownBy(() -> fileStore.git(TENANT, ACTOR, locator, query)).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> {
+                    assertThat(error.getStatus()).isEqualTo(502);
+                    assertThat(error.getCode()).isEqualTo("workspace_git_unavailable");
+                });
+    }
+
+    @Test
+    void discoveryRechecksSshWorktreeAfterRemoteProbe() {
+        var fileStore = readySessionFiles();
+        var wt = org.mockito.Mockito.mock(com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles.class);
+        when(wt.currentBranch("ok")).thenReturn("main");
+        var postRemote = new java.util.concurrent.atomic.AtomicInteger();
+        when(wt.verify(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any())).thenAnswer(inv -> {
+            if (connections.discoveryProbed && postRemote.incrementAndGet() == 2) {
+                throw new com.alibaba.qwen.code.managedagent.exception.ManagedAgentException(409, "worktree_stale", "stale");
+            }
+            return "ok";
+        });
+        fileStore.configureWorktreeFiles(wt);
+        assertThatThrownBy(() -> fileStore.git(TENANT, ACTOR, new WorkspaceFileStore.Locator(SESSION_ID, null, null),
+                Map.of("operation", "capabilities")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(409);
+                    assertThat(e.getCode()).isEqualTo("workspace_git_scope_invalid");
+                });
+    }
+
+    @Test
+    void discoveryRejectsConfiguredNodeVersionDriftFromPinnedRegistration() {
+        var fileStore = readySessionFiles();
+        org.springframework.test.util.ReflectionTestUtils.setField(sshService, "nodes",
+                Map.of("build-01", new SshRuntimeSettings.Node("build-01", "Build 01", "dev@10.0.0.21", "/usr/bin/node", "/usr/bin/qwen",
+                        "/var/lib/qwen-state", List.of("/data/work"), 41270, "0.31.0",
+                        List.of(new SshRuntimeSettings.Access(TENANT, ACTOR)))));
+        connections.gitQwenVersion = "0.31.0";
+        assertThatThrownBy(() -> fileStore.git(TENANT, ACTOR, new WorkspaceFileStore.Locator(SESSION_ID, null, null),
+                Map.of("operation", "capabilities")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(502);
+                    assertThat(e.getCode()).isEqualTo("workspace_git_unavailable");
+                });
+    }
+
+    @Test
+    void busyGitReadsDoNotStartRemoteVerification() {
+        var fileStore = readySessionFiles();
+        var locator = new WorkspaceFileStore.Locator(SESSION_ID, null, null);
+        var reads = (Semaphore) ReflectionTestUtils.getField(fileStore, "reads");
+        int permits = reads.drainPermits();
+        assertThat(permits).isEqualTo(4);
+        connections.operations.clear();
+        assertThatThrownBy(() -> fileStore.git(TENANT, "other", locator, Map.of("operation", "log")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> assertThat(e.getStatus()).isEqualTo(404));
+        assertThatThrownBy(() -> fileStore.git(TENANT, ACTOR, locator, Map.of("operation", "log")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(503);
+                    assertThat(e.getCode()).isEqualTo("workspace_files_busy");
+                });
+        assertThatThrownBy(() -> fileStore.git(TENANT, "other", locator, Map.of("operation", "capabilities")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> assertThat(e.getStatus()).isEqualTo(404));
+        assertThatThrownBy(() -> fileStore.git(TENANT, ACTOR, locator, Map.of("operation", "capabilities")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> assertThat(e.getStatus()).isEqualTo(503));
+        assertThat(connections.operations).isEmpty();
+        reads.release(permits);
+        assertThat(fileStore.git(TENANT, ACTOR, locator, Map.of("operation", "log"))).containsEntry("operation", "log");
+        assertThat(connections.operations).containsExactly("worktree-verify", "probe", "worktree-verify");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void transientGitVerificationFailuresReturnUnavailable(boolean afterRead) {
+        var fileStore = readySessionFiles();
+        var locator = new WorkspaceFileStore.Locator(SESSION_ID, null, null);
+        connections.onVerify = () -> {
+            if (!afterRead || connections.gitRequest != null) {
+                throw new RuntimeBrokerException(503, "ssh_runtime_outcome_unknown", "lost", true);
+            }
+        };
+        assertThatThrownBy(() -> fileStore.git(TENANT, ACTOR, locator, Map.of("operation", "log")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(502);
+                    assertThat(e.getCode()).isEqualTo("workspace_git_unavailable");
+                });
+        assertThat(connections.gitRequest != null).isEqualTo(afterRead);
+        var reads = (Semaphore) ReflectionTestUtils.getField(fileStore, "reads");
+        assertThat(reads.availablePermits()).isEqualTo(4);
+    }
+
+    @Test
+    void refusesGitReplyFromDifferentWorkerVersion() {
+        var fileStore = readySessionFiles();
+        var locator = new WorkspaceFileStore.Locator(SESSION_ID, null, null);
+        connections.gitQwenVersion = "0.31.0";
+        assertThatThrownBy(() -> fileStore.git(TENANT, ACTOR, locator, Map.of("operation", "log")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(502);
+                    assertThat(e.getCode()).isEqualTo("workspace_git_unavailable");
+                });
+        assertThat(connections.gitRequest).isNotNull();
+    }
+
+    @Test
+    void sshSessionWorktreeForwardsSessionFileScopeToRemoteFilesAndUpload() {
+        var fileStore = readySessionFiles();
         var scope = fileStore.readScope(TENANT, ACTOR, new WorkspaceFileStore.Locator(SESSION_ID, null, null));
         assertThat(scope.kind()).isEqualTo("SSH_LOCAL");
         assertThat(scope.sessionFileScope()).isNotNull();
-        assertThat(scope.sessionFileScope().get("worktreeId")).isEqualTo(plan.worktreeId());
+        assertThat(scope.sessionFileScope().get("worktreeId"))
+                .isEqualTo(JdbcSessionWorktreeStore.find(jdbc, TENANT, SESSION_ID).worktreeId());
         assertThat(scope.sessionFileScope().get("worktreeRootIdentity"))
                 .isEqualTo(Map.of("device", "100", "inode", "999"));
 
         var frozen = sshService.freezeFiles(scope.binding(), scope.sessionFileScope());
         assertThat(frozen.request().get("sessionFileScope")).isEqualTo(scope.sessionFileScope());
+
+        sshService.github(scope.binding(), scope.sessionFileScope(),
+                Map.of("protocolVersion", 1, "operation", "list",
+                        "auth", Map.of("mode", "token", "token", "ghp_test")));
+        assertThat(connections.lastRequest.get("sessionFileScope")).isEqualTo(scope.sessionFileScope());
+
+        var previous = connections.lastRequest;
+        assertThatThrownBy(() -> new WorkspaceGitInspector(fileStore).inspect(TENANT, ACTOR, Map.of("sessionId", SESSION_ID, "operation", "changes")))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_git_unsupported"));
+        assertThat(connections.lastRequest).isSameAs(previous);
+        var response = fileStore.git(TENANT, ACTOR, new WorkspaceFileStore.Locator(SESSION_ID, null, null), Map.of("operation", "log"));
+        assertThat(response).containsOnlyKeys("operation", "data").containsEntry("operation", "log");
+        assertThat(connections.gitRequest).containsEntry("sessionFileScope", scope.sessionFileScope())
+                .containsKeys("identity", "marker").doesNotContainKeys("auth", "github", "files", "localRootIdentity")
+                .containsEntry("git", Map.of("protocolVersion", 1, "operation", "log", "skip", 0, "limit", 50));
+        connections.gitRequest = null;
+        connections.verifyExists = false;
+        assertThatThrownBy(() -> fileStore.git(TENANT, ACTOR, new WorkspaceFileStore.Locator(SESSION_ID, null, null),
+                Map.of("operation", "status"))).isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid"));
+        assertThat(connections.gitRequest).isNull();
     }
 
     @Test
@@ -591,10 +752,13 @@ class SshSessionWorktreeTest {
         static final String BASE_COMMIT = "0123456789abcdef0123456789abcdef01234567";
         final List<String> operations = new ArrayList<>();
         Map<String, Object> lastRequest;
+        Map<String, Object> gitRequest;
         String cleanupBlocker;
         boolean verifyExists = true;
         String verifyBranch;
         String worktreeQwenVersion = "0.30.9";
+        String gitQwenVersion = worktreeQwenVersion;
+        boolean discoveryProbed;
         Runnable onVerify;
         RuntimeException failure;
         RuntimeException verifyFailure;
@@ -690,6 +854,26 @@ class SshSessionWorktreeTest {
             if (op.startsWith("worktree-")) {
                 Map<String, Object> versioned = new LinkedHashMap<>(result);
                 versioned.put("qwenVersion", worktreeQwenVersion);
+                return versioned;
+            }
+            if (request.containsKey("git")) {
+                assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+                gitRequest = request;
+                if (Map.of("protocolVersion", 1, "operation", "capabilities").equals(request.get("git"))) {
+                    discoveryProbed = true;
+                    return Map.of("workspaceGit", 1);
+                }
+                return Map.of("qwenVersion", gitQwenVersion, "git", Map.of("protocolVersion", 1, "operation", "log",
+                        "data", Map.of("v", 1, "available", false, "entries", List.of(), "hasMore", false)));
+            }
+            if ("probe".equals(op) && gitRequest != null && !request.containsKey("github") && !request.containsKey("files")) {
+                assertThat(request).containsEntry("readOnlyCwd", true).containsEntry("cwdRelative", gitRequest.get("cwdRelative"));
+                return Map.of("qwenVersion", gitQwenVersion, "identity", gitRequest.get("identity"), "marker", gitRequest.get("marker"));
+            }
+            if (request.containsKey("github")) {
+                Map<String, Object> versioned = new LinkedHashMap<>(result);
+                versioned.put("qwenVersion", worktreeQwenVersion);
+                versioned.put("github", Map.of("protocolVersion", 1, "kind", "ok", "pullRequests", List.of()));
                 return versioned;
             }
             return result;

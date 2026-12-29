@@ -141,6 +141,12 @@ export interface CronJob {
   missed?: boolean;
   todoWorkChainId?: string;
   /**
+   * In-memory only: the work chain that created this session-only job. Unlike
+   * `todoWorkChainId` it does not make a fire continue that chain; a consumer
+   * decides whether the job still belongs to the run that created it.
+   */
+  createdByWorkChainId?: string;
+  /**
    * Shell command the scheduler runs at each fire, outside the model: silence
    * skips the fire, output delivers it with the output attached. See
    * `cron-gate.ts`.
@@ -771,7 +777,7 @@ export class CronScheduler {
     this.consumedPerRunOneShots.delete(key);
     this.consumedPerRunRemovalGenerations.delete(key);
     this.armedDurableOneShots.delete(key);
-    this.abortJobFires(key);
+    this.abortJobFires(key, job);
     return true;
   }
 
@@ -783,7 +789,7 @@ export class CronScheduler {
     if (!job || job.durable) return false;
     const deleted = this.jobs.delete(id);
     if (deleted) {
-      this.abortJobFires(id);
+      this.abortJobFires(id, job);
     }
     return deleted;
   }
@@ -833,9 +839,18 @@ export class CronScheduler {
     return this.wakeups.size > 0;
   }
 
-  /** The work chain that armed the pending wakeup; a session holds only one. */
-  get pendingWakeupWorkChainId(): string | undefined {
-    return this.wakeups.values().next().value?.todoWorkChainId;
+  /** Whether a wakeup or a session-only job of this work chain can still fire. */
+  hasWorkFromChain(workChainId: string): boolean {
+    if (this._disabled) return false;
+    const gated = [...this.gatesInFlight.values()].map(({ job }) => job);
+    return (
+      [...this.wakeups.values()].some(
+        (wakeup) => wakeup.todoWorkChainId === workChainId,
+      ) ||
+      [...this.jobs.values(), ...gated].some(
+        (job) => job.createdByWorkChainId === workChainId,
+      )
+    );
   }
 
   /**
@@ -1613,9 +1628,10 @@ export class CronScheduler {
   /**
    * Installs a listener called after a live job's queued fires are cancelled
    * (via `delete()`, `cancelSessionCron()`, `removeDurable()`, durable disk
-   * deletion/disable, `disable()`, or `destroy()`). Consumers use this to
-   * prune cancelled cron items immediately so they neither deliver nor hold
-   * queue slots. Replaces any previous listener; null removes.
+   * deletion/disable, `disable()`, or `destroy()`). Also called when a
+   * session-only job is removed before it has queued any fires. Consumers
+   * prune cancelled items and recheck whether they are still waiting on work.
+   * Replaces any previous listener; null removes.
    */
   setJobCancelledListener(listener: (() => void) | null): void {
     this.jobCancelledListener = listener;
@@ -1630,12 +1646,15 @@ export class CronScheduler {
     return controller.signal;
   }
 
-  private abortJobFires(key: string): void {
+  private abortJobFires(key: string, removedJob?: CronJob): void {
     const controller = this.jobCancelControllers.get(key);
-    if (!controller) return;
-    this.jobCancelControllers.delete(key);
-    controller.abort();
-    this.jobCancelledListener?.();
+    if (controller) {
+      this.jobCancelControllers.delete(key);
+      controller.abort();
+    }
+    if (controller || (removedJob && !removedJob.durable)) {
+      this.jobCancelledListener?.();
+    }
   }
 
   private abortAllJobFires(): void {

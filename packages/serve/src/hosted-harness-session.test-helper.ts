@@ -168,6 +168,7 @@ const state = vi.hoisted(() => ({
   backgroundActionParking: false,
   wakeActionParking: false,
   suspensionPlacementRelease: false,
+  stepHandOver: false,
   ephemeralTextDeltas: false,
   wakeStamps: [] as unknown[],
   assertWritable: vi.fn(async () => undefined),
@@ -178,6 +179,7 @@ const state = vi.hoisted(() => ({
   ownershipReleases: [] as Array<Record<string, unknown>>,
   ownershipTransitions: [] as string[],
   ingestRequests: [] as Array<Record<string, unknown>>,
+  ingestFault: undefined as (() => Error | undefined) | undefined,
   ownershipReleaseFault: undefined as
     | ((
         request: Record<string, unknown>,
@@ -188,6 +190,7 @@ const state = vi.hoisted(() => ({
   writerRenewalPauses: 0,
   writerRenewalResumes: 0,
   writerLocalStops: 0,
+  writerLocalStopHold: undefined as Promise<void> | undefined,
   /** A fenced writer's resume reports that it does not renew again. */
   writerRenewalFenced: false,
   writerRenewalError: undefined as (() => unknown) | undefined,
@@ -246,6 +249,7 @@ const state = vi.hoisted(() => ({
       promptId?: string;
       modelScope?: import('@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js').ManagedHookModelScope;
       resumeFromToolResults?: readonly unknown[];
+      stepBoundary?: () => Promise<void>;
       initialRound?: number;
       maxRounds?: number;
       textDeltas?: import('./hosted-text-deltas.js').HostedTextDeltaStream;
@@ -435,6 +439,7 @@ vi.mock(
         supportsWakeActionParking: () => state.wakeActionParking,
         supportsSuspensionPlacementRelease: () =>
           state.suspensionPlacementRelease,
+        supportsStepHandOver: () => state.stepHandOver,
         supportsEphemeralTextDeltas: () => state.ephemeralTextDeltas,
         journalStore,
         resourceStore,
@@ -466,6 +471,7 @@ vi.mock(
         stopLocal: async () => {
           locallyStopped = true;
           state.writerLocalStops += 1;
+          await state.writerLocalStopHold;
         },
         stopWriterRenewal: () => {
           state.writerRenewalStops += 1;
@@ -495,6 +501,8 @@ vi.mock(
           request: Record<string, unknown> & { throughSequence: number },
         ) => {
           state.ingestRequests.push(request);
+          const fault = state.ingestFault?.();
+          if (fault) throw fault;
           if (request['end'] !== undefined)
             state.ownershipTransitions.push(`ingest:${String(request['end'])}`);
           return {
@@ -680,6 +688,7 @@ beforeEach(({ task }) => {
   state.writerRenewalPauses = 0;
   state.writerRenewalResumes = 0;
   state.writerLocalStops = 0;
+  state.writerLocalStopHold = undefined;
   state.writerRenewalFenced = false;
   state.writerRenewalError = undefined;
   state.writerRenewalResume = undefined;
@@ -1189,11 +1198,13 @@ async function setupHostedTextSession() {
   state.root = await mkdtemp(path.join(tmpdir(), 'hosted-harness-test-'));
   state.toolResults = null;
   state.suspensionPlacementRelease = false;
+  state.stepHandOver = false;
   state.ephemeralTextDeltas = false;
   state.ownershipQuiesces.length = 0;
   state.ownershipReleases.length = 0;
   state.ownershipTransitions.length = 0;
   state.ingestRequests.length = 0;
+  state.ingestFault = undefined;
   state.ownershipReleaseFault = undefined;
   state.wakeStamps.length = 0;
   state.assertWritable.mockReset();

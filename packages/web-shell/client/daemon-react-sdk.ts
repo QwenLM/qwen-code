@@ -425,6 +425,18 @@ export type {
   DaemonCleanupSnapshot,
   /** Response body of `GET /daemon/cleanup`. */
   DaemonCleanupStatusResponse,
+  /** Single parsed log entry returned by `GET /daemon/logs`. */
+  DaemonLogEntry,
+  /** Severity level of a parsed daemon log entry. */
+  DaemonLogEntryLevel,
+  /** Filterable daemon log level (`INFO` | `WARN` | `ERROR`). */
+  DaemonLogLevelFilter,
+  /** Query parameters for `GET /daemon/logs`. */
+  DaemonLogsQuery,
+  /** Bounded, redacted log tail response from `GET /daemon/logs`. */
+  DaemonLogsResponse,
+  /** Structured reason when the daemon log file cannot be served. */
+  DaemonLogsUnavailableReason,
   /** Severity level reported by the daemon host/cgroup memory monitor. */
   DaemonHostMemoryLevel,
   /** Memory measurement scope (`cgroup`, `host`, or `daemon_tree`). */
@@ -455,6 +467,22 @@ export type {
   DaemonUsageDailyPoint,
   /** One heatmap cell: tokens (intensity) + cache-read rate. */
   DaemonUsageHeatmapDay,
+  /** Structured model failure category for usage error breakdown. */
+  DaemonUsageFailureReason,
+  /** One failure-reason bucket over the range. */
+  DaemonUsageErrorReason,
+  /** One day's failure count and failure rate. */
+  DaemonUsageErrorDay,
+  /** Per-model failure breakdown over the range. */
+  DaemonUsageErrorModel,
+  /** Aggregated model failure breakdown for the range. */
+  DaemonUsageErrors,
+  /** Severity status of a quota/rate-limit window. */
+  DaemonUsageQuotaWindowStatus,
+  /** Provenance of an observed quota/rate-limit window. */
+  DaemonUsageQuotaWindowSource,
+  /** Active observed rate-limit or quota window. */
+  DaemonUsageQuotaWindow,
   /** Full agent detail including system prompt, tools, and run config. */
   DaemonWorkspaceAgentDetail,
   /** Agent list entry: name, description, level, model, builtin flag. */

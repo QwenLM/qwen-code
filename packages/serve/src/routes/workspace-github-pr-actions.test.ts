@@ -4,17 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
-  createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
@@ -23,44 +20,10 @@ import {
   registerWorkspaceGitHubPrActionsRoutes,
   type WorkspaceGitHubPrActionsRouteDeps,
 } from './workspace-github-pr-actions.js';
+import { createRuntimeWithDirs } from './workspace-github-pr-decision.test-helper.js';
 
 const HEAD = 'a'.repeat(40);
 const MERGE_HEAD = 'b'.repeat(40);
-
-function createRuntimeWithDirs(
-  rootDir: string,
-  name: string,
-  primary: boolean,
-  trusted: boolean,
-  generationClosed = false,
-): WorkspaceRuntime {
-  const workspaceCwd = path.join(rootDir, name, 'repo');
-  const runtimeBaseDir = path.join(rootDir, name, 'runtime');
-  fs.mkdirSync(workspaceCwd, { recursive: true });
-  fs.mkdirSync(runtimeBaseDir, { recursive: true });
-  const bridge = {
-    markSessionCatalogChanged: vi.fn(),
-    publishWorkspaceEvent: vi.fn(),
-  } as unknown as AcpSessionBridge;
-  const generationGuard = createWorkspaceGenerationGuard();
-  if (generationClosed) {
-    generationGuard.close();
-  }
-  return {
-    workspaceId: randomUUID(),
-    workspaceCwd,
-    sessionRuntimeBaseDir: runtimeBaseDir,
-    primary,
-    trusted,
-    env: {
-      mode: 'parent-process',
-      overlayKeys: [],
-      effectiveEnv: { PATH: process.env['PATH'], CUSTOM_WS: name },
-    },
-    bridge,
-    generationGuard,
-  } as unknown as WorkspaceRuntime;
-}
 
 type RouteOverrides = Partial<
   Omit<

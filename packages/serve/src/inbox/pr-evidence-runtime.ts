@@ -169,9 +169,10 @@ export async function inspectPrSources(
   if (states.some((s) => !s)) return;
   if (completedTurn) {
     const { turnId, promptId } = completedTurn;
+    const boundStatus = bound ? view.status(bound) : undefined;
     if (
       !bound ||
-      view.status(bound) !== 'idle' ||
+      (boundStatus !== 'idle' && boundStatus !== 'cold') ||
       !stamp(service.getPromptLedgerPath(bound)) ||
       (await service.readSessionHeadOwnership(bound, 'active')) !== true
     )

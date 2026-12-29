@@ -580,7 +580,7 @@ describe('SessionPrBadge', () => {
         expect(tooltipIcon?.classList.contains(iconClass)).toBe(true);
       }
       expect(activeTooltip.textContent).toContain('Merge conflict');
-      expect(activeTooltip.textContent).toContain('CI failing (2)');
+      expect(activeTooltip.textContent).toContain('Checks failing (2)');
       expect(activeTooltip.textContent).toContain('CI / unit, CI / lint');
       expect(activeTooltip.textContent).toContain('Changes requested');
       expect(activeTooltip.textContent).toContain(
@@ -590,7 +590,7 @@ describe('SessionPrBadge', () => {
       expect(activeTooltip.textContent).toContain('Synced 2 min ago');
       expect(activeTooltip.textContent).not.toContain('2026-12-01T10:05:00Z');
       expect(anchor.getAttribute('aria-label')).toContain('Merge conflict');
-      expect(anchor.getAttribute('aria-label')).toContain('CI failing (2)');
+      expect(anchor.getAttribute('aria-label')).toContain('Checks failing (2)');
       expect(anchor.getAttribute('aria-label')).toContain('Changes requested');
       expect(anchor.getAttribute('aria-label')).toContain(
         'New comment by @octocat · 5 min ago',
@@ -1149,7 +1149,7 @@ describe('SessionPrBadge', () => {
         ...described,
         items: [
           ...described.items,
-          { kind: 'ci', tone: 'danger', label: 'CI failing' } as const,
+          { kind: 'ci', tone: 'danger', label: 'Checks failing' } as const,
         ],
       })?.kind,
     ).toBe('ci');
@@ -1605,7 +1605,7 @@ describe('SessionPrBadge', () => {
     expect(anchor.getAttribute('aria-label')).toContain(
       'Pull Request #101 (2 total)',
     );
-    expect(anchor.getAttribute('aria-label')).toContain('CI failing (1)');
+    expect(anchor.getAttribute('aria-label')).toContain('Checks failing (1)');
     expect(anchor.getAttribute('aria-label')).not.toContain('Merged');
   });
 
@@ -1723,7 +1723,7 @@ describe('SessionPrBadge', () => {
         otherRows[0]?.querySelector(`.${badgeStyles.attentionInfo}`),
       ).not.toBeNull();
       expect(otherRows[1]?.textContent).toContain('#101');
-      expect(otherRows[1]?.textContent).toContain('CI failing (1)');
+      expect(otherRows[1]?.textContent).toContain('Checks failing (1)');
       expect(
         otherRows[1]?.querySelector(`.${badgeStyles.attentionDanger}`),
       ).not.toBeNull();

@@ -263,6 +263,7 @@ How it works:
 - Ask for what you want in plain words, for example "tell me when a new issue with the label bug appears". The model looks up the server's event types with the `mcp_events` tool and subscribes with `subscribe_mcp_event`.
 - **You approve every subscription.** The dialog shows the server, the event type, the arguments and the purpose. No permission rule or approval mode skips it, and there is no "always allow". Subscribing is refused in YOLO mode and in plan mode, and a switch to YOLO stops all running subscriptions, because an event starts a turn while nobody reviews it.
 - When events arrive, the session gets a short notice with the number of unread events. The notice never contains data from the server. The model then reads the events with `mcp_events`, where they are marked as untrusted data, and works with the permissions of the current approval mode.
+- After 20 notices without a message from you, the notices of all subscriptions in the session pause, so that events do not keep starting turns while you are away. Events are still collected. When you send a message or approve another subscription, the model is told what is unread.
 - A subscription is a background task. It is listed with the other background tasks, labelled `[mcp events]`, and you or the model can stop it there (the model uses `task_stop`). It also stops when the server ends it, when its optional timeout passes, after 100 notices, or when the session ends. The model can still read the events that were unread when the server or the timeout ended it. Subscriptions are not restored when you resume a session.
 - When the connection to the server is lost, the subscription waits and continues from its last position after the server reconnects. If the server cannot replay what was missed, the next notice says that events may have been missed.
 - In Web Shell and IDE clients the approval is the client's permission dialog. A notice starts a turn at most once every 10 seconds, and a newer notice of the same subscription replaces one that is still waiting. Sessions of the daemon that share one server connection each subscribe on their own. A subscription belongs to its session: when the daemon closes a session, for example once its last client has left, its subscriptions end.
@@ -358,6 +359,20 @@ On 2026-07-28 connections, Qwen Code tries to reopen the change stream when
 it ends. If the server explicitly refuses, Qwen Code logs a warning and keeps
 the server connected. After three consecutive transport failures while
 reopening the stream, Qwen Code marks the server disconnected.
+
+### When the connection to a server is lost
+
+In `qwen serve` and other ACP sessions, Qwen Code reconnects by itself, and the
+server's tools come back once it is connected:
+
+- **Remote servers** (HTTP, SSE): after 1 second, then at growing
+  intervals of up to 30 seconds, until the server answers. A remote server that
+  is down when a session starts is tried in the same way.
+- **Stdio servers**: up to three times, 5 seconds apart. A server that fails to
+  start at the beginning of a session is not tried again.
+
+Qwen Code stops when the server refuses access (HTTP 401 or 403) or needs you to
+sign in. Sign in or select Reconnect to connect again.
 
 ### When a server changes its tools
 
@@ -519,6 +534,38 @@ Example:
   }
 }
 ```
+
+## Hosted provider examples
+
+### Kling AI
+
+Kling AI hosts Streamable HTTP Remote MCP servers using standard OAuth 2.1 (PKCE + dynamic client registration), with no local runtime or static API key required:
+
+- **Global (`kling.ai`)**: `https://kling.ai/mcp/plugin`
+- **China Mainland (`klingai.com`)**: `https://klingai.com/mcp/plugin`
+
+Add the server via CLI (use `https://klingai.com/mcp/plugin` for China Mainland accounts):
+
+```bash
+qwen mcp add --transport http kling-ai https://kling.ai/mcp/plugin
+```
+
+Or add the matching entry to `.qwen/settings.json` / `~/.qwen/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "kling-ai": {
+      "httpUrl": "https://kling.ai/mcp/plugin"
+    }
+  }
+}
+```
+
+Then start `qwen`, run `/mcp`, and authorize access with your Kling AI account for that region.
+
+- **Data & actions sent to Kling AI**: Prompts, reference media URLs or uploaded assets (`file_upload`), generation parameters, and OAuth account/credit/task queries are sent to Kling AI (`kling.ai` or `klingai.com`) to create or edit images and videos, manage reusable Elements, check credits, and poll asynchronous generation tasks (generations consume credits in the signed-in Kling account).
+- **Documentation & policies**: [Global MCP Guide](https://kling.ai/app/mcp/guide) ([China Mainland Guide](https://klingai.com/app/mcp/guide)), [Privacy Policy](https://kling.ai/docs/privacy-policy) ([China Mainland](https://klingai.com/docs/privacy-policy)), and [User Service Agreement (Terms)](https://kling.ai/docs/user-policy) ([China Mainland](https://klingai.com/docs/user-policy)).
 
 ## Troubleshooting
 

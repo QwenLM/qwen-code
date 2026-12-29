@@ -4,13 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { DaemonStatusReportIssue } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionSummary,
+  DaemonStatusReportIssue,
+} from '@qwen-code/sdk/daemon';
 import { normalizePrUrlKey } from '../../utils/autofixPrWatches';
 import {
+  deriveSessionPrSummary,
   getSessionIdentity,
   isLiveVoiceCard,
   type OverviewPrSignalKind,
+  type OverviewPrSummary,
   type SessionCard,
+  type SessionIdentity,
 } from '../overview/overview-model';
 import type {
   EventInboxFilter,
@@ -242,6 +248,107 @@ export function sessionErrorInboxKey(
     id: makeEventInboxId(identity, kind),
     fingerprint: `err:${updatedAt ?? ''}`,
   };
+}
+
+export function prAttentionInboxKey(
+  session: SessionIdentity,
+  summary: Pick<
+    OverviewPrSummary,
+    'prUrl' | 'prNumber' | 'kind' | 'count' | 'headSha'
+  >,
+): { entityKey: string; id: string; fingerprint: string } {
+  const entityKey = getSessionIdentity(session);
+  const prKey = normalizePrUrlKey(summary.prUrl ?? '') ?? summary.prNumber;
+  const headSuffix = summary.headSha ? `:${summary.headSha}` : '';
+  return {
+    entityKey,
+    id: makeEventInboxId(entityKey, 'pr_attention'),
+    fingerprint: `pr:${prKey}:${summary.kind}:${summary.count ?? 0}${headSuffix}`,
+  };
+}
+
+export function prReadyToMergeInboxKey(
+  session: SessionIdentity,
+  summary: Pick<OverviewPrSummary, 'prUrl' | 'prNumber'>,
+): { entityKey: string; id: string; fingerprint: string } {
+  const entityKey = getSessionIdentity(session);
+  const prKey = normalizePrUrlKey(summary.prUrl ?? '') ?? summary.prNumber;
+  return {
+    entityKey,
+    id: makeEventInboxId(entityKey, 'pr_ready_to_merge'),
+    fingerprint: `pr-ready:${prKey}`,
+  };
+}
+
+export interface SessionPrEventInboxAckTarget {
+  id: string;
+  fingerprint: string;
+  headSha?: string;
+}
+
+export function resolveSessionPrEventInboxAckTarget(
+  session: Pick<DaemonSessionSummary, 'sessionId' | 'workspaceCwd' | 'prs'>,
+  options?: {
+    prUrl?: string;
+    includeMergeReady?: boolean;
+    expectedHeadSha?: string;
+  },
+): SessionPrEventInboxAckTarget | null {
+  const { hasPrNeedsAction, prSummary } = deriveSessionPrSummary(
+    session.sessionId,
+    session.prs,
+  );
+  if (!prSummary) return null;
+  if (options?.prUrl) {
+    const targetKey = normalizePrUrlKey(options.prUrl);
+    const summaryKey = normalizePrUrlKey(prSummary.prUrl ?? '');
+    if (!targetKey || !summaryKey || targetKey !== summaryKey) return null;
+  }
+  if (
+    options?.expectedHeadSha !== undefined &&
+    prSummary.headSha !== options.expectedHeadSha
+  ) {
+    return null;
+  }
+  const identity: SessionIdentity = {
+    sessionId: session.sessionId,
+    workspaceCwd: session.workspaceCwd ?? '',
+  };
+  let key: { id: string; fingerprint: string } | undefined;
+  if (hasPrNeedsAction) {
+    key = prAttentionInboxKey(identity, prSummary);
+  } else if (options?.includeMergeReady && prSummary.kind === 'mergeReady') {
+    key = prReadyToMergeInboxKey(identity, prSummary);
+  }
+  if (!key) return null;
+  return {
+    id: key.id,
+    fingerprint: key.fingerprint,
+    ...(prSummary.headSha ? { headSha: prSummary.headSha } : {}),
+  };
+}
+
+export function acknowledgeSessionPrEventInEventInbox(
+  session: Pick<DaemonSessionSummary, 'sessionId' | 'workspaceCwd' | 'prs'>,
+  options?: {
+    prUrl?: string;
+    includeMergeReady?: boolean;
+    now?: number;
+    expectedHeadSha?: string;
+  },
+): boolean {
+  const target = resolveSessionPrEventInboxAckTarget(session, options);
+  if (!target) return false;
+  const current = readInboxAckMap();
+  if (current[target.id]?.fingerprint === target.fingerprint) return false;
+  writeInboxAckMap({
+    ...current,
+    [target.id]: {
+      fingerprint: target.fingerprint,
+      ackedAt: options?.now ?? Date.now(),
+    },
+  });
+  return true;
 }
 
 function parseTimestamp(iso: string | undefined, fallback: number): number {
@@ -496,14 +603,15 @@ export function reconcileEventInbox(
       prevSnap !== undefined &&
       prevSnap.prSignalKind !== card.prSummary?.kind;
     if (card.hasPrNeedsAction && card.prSummary) {
+      const prAttention = prAttentionInboxKey(card, card.prSummary);
       upsertEvent({
-        id: makeEventInboxId(entityKey, 'pr_attention'),
+        id: prAttention.id,
         entityKey,
         kind: 'pr_attention',
         severity: 'p1',
         inInbox: true,
         ackable: true,
-        fingerprint: `pr:${prKey}:${card.prSummary.kind}:${card.prSummary.count ?? 0}`,
+        fingerprint: prAttention.fingerprint,
         occurredAt: prSignalChanged ? now : cardTimestamp,
         isLiveEdge: prSignalChanged,
         occurrences: 1,
@@ -528,14 +636,15 @@ export function reconcileEventInbox(
         parentLabel,
       });
     } else if (card.prSummary?.kind === 'mergeReady') {
+      const prReady = prReadyToMergeInboxKey(card, card.prSummary);
       upsertEvent({
-        id: makeEventInboxId(entityKey, 'pr_ready_to_merge'),
+        id: prReady.id,
         entityKey,
         kind: 'pr_ready_to_merge',
         severity: 'p1',
         inInbox: true,
         ackable: true,
-        fingerprint: `pr-ready:${prKey}`,
+        fingerprint: prReady.fingerprint,
         occurredAt: prSignalChanged ? now : cardTimestamp,
         isLiveEdge: prSignalChanged,
         occurrences: 1,

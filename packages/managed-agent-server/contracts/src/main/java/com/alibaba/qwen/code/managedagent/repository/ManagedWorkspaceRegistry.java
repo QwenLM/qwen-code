@@ -12,6 +12,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public interface ManagedWorkspaceRegistry {
     public static void requireSessionVisibility(
@@ -53,6 +54,12 @@ public interface ManagedWorkspaceRegistry {
     public boolean externalFilesAvailable();
 
     public boolean externalFilesAllowed(ContextBinding binding);
+
+    /** Storage ids among the given ones not backed by LOCAL or SSH_LOCAL storage. */
+    default Set<String> unsupportedFileStorageIds(String tenantId,
+            Collection<String> storageIds) {
+        return Set.of();
+    }
 
     /** Whether this binding still identifies a registered, shared external package Workspace. */
     default boolean isExternalPackageWorkspace(ContextBinding binding) { return false; }

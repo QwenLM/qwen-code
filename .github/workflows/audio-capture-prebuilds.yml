@@ -38,6 +38,8 @@ jobs:
   build:
     name: 'prebuild ${{ matrix.os }} (${{ matrix.arch }})'
     runs-on: '${{ matrix.runner }}'
+    env:
+      QWEN_BUILD_AUDIO_CAPTURE: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -146,6 +148,7 @@ jobs:
           fi
           docker run --rm --user "$(id -u):$(id -g)" \
             -e HOME=/tmp -e COREPACK_HOME=/tmp/corepack \
+            -e QWEN_BUILD_AUDIO_CAPTURE=1 \
             -v "$PWD:/build" -w /build "$image" \
             bash -euc '
               if [ -f pnpm-lock.yaml ]; then

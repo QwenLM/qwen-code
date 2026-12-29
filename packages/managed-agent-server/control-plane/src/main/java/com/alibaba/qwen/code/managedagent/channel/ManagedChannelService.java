@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.channel;
 
+import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ChannelCredential;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ChannelInstanceView;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ClaimResponse;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ClaimedDelivery;
@@ -41,6 +42,7 @@ import com.alibaba.qwen.code.managedagent.repository.ChannelInstanceStore.Instan
 import com.alibaba.qwen.code.managedagent.repository.ChannelInstanceStore.InstancePage;
 import com.alibaba.qwen.code.managedagent.repository.ChannelInstanceStore.PendingDelivery;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -101,10 +103,16 @@ public class ManagedChannelService {
     private final boolean enabled;
     private final Supplier<Long> clock;
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+    private volatile WorkspaceGitHubCredentialStore githubCredentials;
 
     @Autowired(required = false)
     public void configureTracer(ManagedTracer value) {
         this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
+
+    @Autowired(required = false)
+    public void configureGitHubCredentials(WorkspaceGitHubCredentialStore value) {
+        this.githubCredentials = value;
     }
 
     @Autowired
@@ -180,19 +188,43 @@ public class ManagedChannelService {
             throw new ManagedAgentException(400, "invalid_request",
                     "The Workspace selection is invalid.");
         }
+        WorkspaceGitHubCredentialStore credentialStore =
+                "github".equalsIgnoreCase(request.platform()) ? githubCredentials : null;
+        if (credentialStore != null && request.credential() != null) {
+            credentialStore.validateChannelCredential(
+                    request.credential().token(), request.credential().host());
+        }
+        ChannelInstance candidate = new ChannelInstance(tenantId,
+                channelId, request.platform(), request.accountId(),
+                request.accountGeneration(), "connected",
+                request.actorId(), request.workspaceId(), cwd,
+                policyJson, 0, 0);
         ChannelInstance stored;
         try {
-            stored = instances.register(new ChannelInstance(tenantId,
-                    channelId, request.platform(), request.accountId(),
-                    request.accountGeneration(), "connected",
-                    request.actorId(), request.workspaceId(), cwd,
-                    policyJson, 0, 0));
+            if (credentialStore != null) {
+                stored = credentialStore.runInTransaction(() -> {
+                    ChannelInstance registered = instances.register(candidate);
+                    syncGitHubCredential(tenantId, channelId, request, credentialStore);
+                    return registered;
+                });
+            } else {
+                stored = instances.register(candidate);
+            }
         } catch (IllegalStateException error) {
             throw new ManagedAgentException(409, error.getMessage(),
                     "The channel registration conflicts with the stored"
                             + " connection.");
         }
         return view(stored);
+    }
+
+    private void syncGitHubCredential(String tenantId, String channelId,
+            RegisterChannelRequest request, WorkspaceGitHubCredentialStore store) {
+        ChannelCredential credential = request.credential();
+        store.syncChannelCredential(tenantId, request.workspaceId(),
+                channelId, request.accountGeneration(),
+                credential == null ? null : credential.token(),
+                credential == null ? null : credential.host());
     }
 
     public ChannelInstanceView disconnect(String tenantId,
@@ -400,14 +432,19 @@ public class ManagedChannelService {
 
     public ResendResponse resend(String tenantId, String channelId,
             String deliveryId) {
+        return resend(tenantId, channelId, deliveryId, null);
+    }
+
+    public ResendResponse resend(String tenantId, String channelId,
+            String deliveryId, String idempotencyKey) {
         requireInstance(tenantId, channelId);
         ChannelClaim claim = requireClaim(tenantId, channelId, deliveryId);
         return deliverSpan("resend", tenantId, channelId, deliveryId,
                 claim.sessionId()).link(claim.traceContext())
-                .call(span -> resend(claim));
+                .call(span -> resend(claim, idempotencyKey));
     }
 
-    private ResendResponse resend(ChannelClaim claim) {
+    private ResendResponse resend(ChannelClaim claim, String idempotencyKey) {
         String tenantId = claim.tenantId();
         String channelId = claim.channelId();
         String deliveryId = claim.deliveryId();
@@ -415,6 +452,9 @@ public class ManagedChannelService {
         body.put("operationId", UUID.randomUUID().toString());
         body.put("kind", "resend_delivery");
         body.put("deliveryId", deliveryId);
+        if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+            body.put("resendKey", idempotencyKey);
+        }
         Map<String, Object> result;
         try {
             result = HarnessClaimWait.awaiting(() -> harness.runChannelOperation(tenantId, claim.sessionId(),

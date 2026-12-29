@@ -19,6 +19,7 @@ import {
 } from './hosted-harness-session.test-helper.js';
 import {
   mockApprovalTurn,
+  mockModelQuestion,
   mockPublicShellApproval,
   sleep,
   statsOf,
@@ -1022,6 +1023,35 @@ describe('idle suspension', () => {
       wait.mockRestore();
       state.approvalSelections.clear();
     }
+  });
+
+  it('keeps the mount of a config-scoped Hook owner while a question waits', async () => {
+    const { definition, handbacks } = await mockHooksNativeTurn();
+    const warm = vi.mocked(HostedWorkspaceBroker.prototype.warm);
+    const warmed = warm.getMockImplementation()!;
+    warm.mockImplementation(async function (this: HostedWorkspaceBroker) {
+      await warmed.call(this);
+      this.provisionerKind = 'local-process';
+    });
+    mockModelQuestion();
+    const waiting = vi.spyOn(HostedApprovalWaiters.prototype, 'wait');
+    const server = await app(true, undefined, true, { idleSuspendMs: 150 });
+    const clientId = await createHooksNativeSession(server, {
+      ...definition,
+      mcpServers: undefined,
+      toolProfile: 'hosted-workspace-shell/1',
+    });
+    await vi.waitFor(() => expect(waiting).toHaveBeenCalledOnce(), {
+      timeout: 5000,
+    });
+    const saved = await approvalContinuation.findHostedApprovalContinuation(
+      (wakeDeps.last as { session: { managed: ManagedSession } }).session
+        .managed,
+      PROMPT_ID,
+    );
+    expect(saved!.plan.runtime).not.toHaveProperty('provisionerKind');
+    expect(handbacks).toEqual([]);
+    await endResidentApproval(server, clientId);
   });
 
   // Park teardown releases a Session-definition catalog's activation-scoped
@@ -2440,6 +2470,7 @@ describe('idle suspension', () => {
         call.requestDigest,
         managedToolDigest(input),
         PROMPT_ID,
+        expect.any(AbortSignal),
       );
       expect(mocks.execute).toHaveBeenCalledOnce();
     } else {
@@ -2450,6 +2481,7 @@ describe('idle suspension', () => {
         call.requestDigest,
         call.publicationId,
         PROMPT_ID,
+        expect.any(AbortSignal),
       );
       expect(mocks.executeV3).toHaveBeenCalledOnce();
     }
@@ -2963,6 +2995,7 @@ describe('idle suspension', () => {
           call.requestDigest,
           call.publicationId,
           PROMPT_ID,
+          expect.any(AbortSignal),
         );
         expect(executeV3).toHaveBeenCalledOnce();
         expect(

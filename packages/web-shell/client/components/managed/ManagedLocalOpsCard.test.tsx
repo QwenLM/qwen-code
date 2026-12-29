@@ -208,8 +208,11 @@ describe('ManagedLocalOpsCard', () => {
       );
     });
 
-    // Only status should be fetched initially; logs are strictly on-demand.
-    expect(requestedPaths).toEqual(['/managed/local/ops/status']);
+    // Logs are strictly on-demand.
+    expect(requestedPaths).toEqual([
+      '/managed/local/ops/status',
+      '/managed/local/worker',
+    ]);
     expect(container.textContent).toContain('Local Managed runtime');
     expect(container.textContent).toContain('Ready (UP)');
     expect(container.textContent).toContain('ACCEPTING');
@@ -353,7 +356,12 @@ describe('ManagedLocalOpsCard', () => {
         </I18nProvider>,
       );
     });
-    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenNthCalledWith(
+      2,
+      '/managed/local/worker',
+      expect.anything(),
+    );
     await act(async () => {
       root.render(
         <I18nProvider language="en">
@@ -361,7 +369,11 @@ describe('ManagedLocalOpsCard', () => {
         </I18nProvider>,
       );
     });
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenLastCalledWith(
+      '/managed/local/ops/status',
+      expect.anything(),
+    );
   });
 
   it('discloses partial storage walks and bounded worker scans', async () => {
@@ -620,7 +632,10 @@ describe('ManagedLocalOpsCard', () => {
         </I18nProvider>,
       );
     });
-    expect(injected).not.toHaveBeenCalled();
+    expect(injected).toHaveBeenCalledExactlyOnceWith(
+      '/managed/local/worker',
+      expect.objectContaining({ method: 'GET' }),
+    );
     expect(container.textContent).toContain('987654');
     expect(container.textContent).toContain(
       '/external/controller/managed-local',
@@ -633,7 +648,11 @@ describe('ManagedLocalOpsCard', () => {
 
     // Daemon path (embedded status dialog): the shared controller must also
     // suppress the internal daemon REST fetch.
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        Response.json({ paired: false, running: false, enabled: false }),
+      );
     await act(async () => {
       root.render(
         <I18nProvider language="en">
@@ -641,7 +660,33 @@ describe('ManagedLocalOpsCard', () => {
         </I18nProvider>,
       );
     });
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(String(url)).toMatch(/\/managed\/local\/worker$/);
+    expect(new Headers(init?.headers).get('Authorization')).toBe(
+      'Bearer test-token',
+    );
+    fetchSpy.mockResolvedValueOnce(Response.json({ items: [] }));
+    const resources = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Runtime resources',
+    );
+    await act(async () => resources!.click());
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    const [resourcesUrl, resourcesInit] = fetchSpy.mock.calls[1];
+    expect(String(resourcesUrl)).toMatch(/\/managed\/local\/resources$/);
+    expect(new Headers(resourcesInit?.headers).get('Authorization')).toBe(
+      'Bearer test-token',
+    );
+    expect(container.textContent).toContain('No runtime resources yet');
+    const panel = container.querySelector('[data-managed-local-ops]');
+    expect(panel?.getAttribute('data-view')).toBe('resources');
+    expect(resources!.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('[data-resources-open] input')).toBeNull();
+    await act(async () => resources!.click());
+    expect(panel?.hasAttribute('data-view')).toBe(false);
+    expect(resources!.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-resources-open]')).toBeNull();
+    expect(container.textContent).toContain('Pair this machine');
     expect(container.textContent).toContain('987654');
     expect(container.textContent).toContain(
       '/external/controller/managed-local',
@@ -702,7 +747,9 @@ describe('ManagedLocalOpsCard', () => {
           },
         },
       });
-      const request = vi.fn(async () => {
+      const request = vi.fn(async (path: string) => {
+        if (path === '/managed/local/worker')
+          return new Response(null, { status: 404 });
         fetchCalls += 1;
         return new Response(JSON.stringify(degradedPayload), {
           status: 200,
@@ -817,7 +864,9 @@ describe('ManagedLocalOpsCard', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-15T00:00:20.000Z'));
     let fetchCalls = 0;
-    const request = vi.fn(async () => {
+    const request = vi.fn(async (path: string) => {
+      if (path === '/managed/local/worker')
+        return new Response(null, { status: 404 });
       fetchCalls += 1;
       return new Response(JSON.stringify(makeStatus()), {
         status: 200,

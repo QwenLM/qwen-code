@@ -145,6 +145,22 @@ describe('InboxCaseProgress', () => {
       'Needs decision',
     );
     expect(screen.getByText('Not delivered')).toBeTruthy();
+    const failed = {
+      ...receipt,
+      state: 'awaiting_user' as const,
+      reason: 'dispatch_failed',
+      at: 9000,
+    };
+    rerender(
+      view({ revision: 9 }, [
+        { ...receipt, state: 'awaiting_user', reason: 'receipt_unknown' },
+        failed,
+      ]),
+    );
+    expect(container.querySelector('strong')?.textContent).toBe(
+      'Needs decision',
+    );
+    expect(screen.getByText('Dispatch failed')).toBeTruthy();
   });
 
   it.each(['intent', 'receipt_unknown'])(
@@ -172,6 +188,96 @@ describe('InboxCaseProgress', () => {
       expect(container.querySelector('strong')?.textContent).toBe('Cancelled');
     },
   );
+
+  it('clears prior intent uncertainty at a redirect boundary without a current decision', () => {
+    const history: DaemonInboxCaseDetail['history'] = [
+      {
+        at: 5000,
+        state: 'dispatching',
+        reason: 'intent',
+      },
+      { at: 7000, state: 'pending', reason: 'redirect' },
+    ];
+    const cancelled = { ...item, state: 'cancelled' as const, revision: 7 };
+    const { container, rerender } = render(
+      view({ ...cancelled, decision: undefined }, history),
+    );
+    expect(container.querySelector('strong')?.textContent).toBe('Cancelled');
+    expect(container.textContent).not.toContain('Delivery uncertain');
+    rerender(view({ state: 'awaiting_user', decision: undefined }, history));
+    expect(container.querySelector('strong')?.textContent).toBe(
+      'Needs decision',
+    );
+    expect(container.textContent).not.toContain('Delivery uncertain');
+  });
+
+  it('keeps unresolved receipt_unknown uncertainty across non-retry boundaries', () => {
+    const history: DaemonInboxCaseDetail['history'] = [
+      { at: 5000, state: 'awaiting_user', reason: 'receipt_unknown' },
+      { at: 6000, state: 'awaiting_user', reason: 'redirect' },
+    ];
+    const { container, rerender } = render(
+      view({ state: 'awaiting_user', decision: undefined }, history),
+    );
+    const summary = () => container.querySelector('strong')?.textContent;
+    expect(summary()).toMatch(/Delivery uncertain/);
+    rerender(
+      view(
+        { ...item, state: 'cancelled', decision: undefined, revision: 7 },
+        history,
+      ),
+    );
+    expect(summary()).toMatch(/Cancelled.*Delivery uncertain/);
+    rerender(
+      view({ state: 'awaiting_user', decision: undefined }, [
+        ...history,
+        { at: 7000, state: 'awaiting_user', reason: 'retry' },
+      ]),
+    );
+    expect(summary()).toBe('Needs decision');
+  });
+
+  it('clears uncertain delivery when the same decision records dispatch_failed', () => {
+    const awaitingHistory: DaemonInboxCaseDetail['history'] = [
+      {
+        ...receipt,
+        state: 'awaiting_user',
+        reason: 'receipt_unknown',
+        decisionId: decision.id,
+      },
+      {
+        ...receipt,
+        state: 'awaiting_user',
+        reason: 'dispatch_failed',
+        decisionId: decision.id,
+        at: 7000,
+      },
+    ];
+    const { container, rerender } = render(
+      view({ revision: 7 }, awaitingHistory),
+    );
+    const summary = () => container.querySelector('strong')?.textContent;
+    expect(summary()).toBe('Needs decision');
+    expect(summary()).not.toMatch(/Delivery uncertain/);
+    fireEvent.click(screen.getByText('History'));
+    expect(container.querySelectorAll('details li')).toHaveLength(2);
+    expect(container.textContent).toContain('Dispatch failed');
+
+    const cancelled = { ...item, state: 'cancelled' as const, revision: 7 };
+    rerender(
+      view(cancelled, [
+        { ...receipt, state: 'dispatching', reason: 'intent' },
+        { ...receipt, state: 'cancelled', reason: 'cancel', at: 7000 },
+        { ...receipt, state: 'cancelled', reason: 'dispatch_failed', at: 8000 },
+      ]),
+    );
+    expect(summary()).toBe('Cancelled');
+    expect(summary()).not.toMatch(/Delivery uncertain/);
+    expect(container.querySelectorAll('details li')).toHaveLength(3);
+    expect(container.textContent).toContain('intent');
+    expect(container.textContent).toContain('cancel');
+    expect(container.textContent).toContain('Dispatch failed');
+  });
 
   it('ties past acceptance to the same decision and resets the disclosure on case change', () => {
     const completed: DaemonInboxCase = {

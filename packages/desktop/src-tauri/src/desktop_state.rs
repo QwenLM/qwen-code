@@ -43,6 +43,16 @@ pub struct SettingsStore {
     settings: Mutex<DesktopSettings>,
 }
 
+#[cfg(test)]
+impl SettingsStore {
+    pub(crate) fn for_test() -> Self {
+        Self {
+            path: PathBuf::from("/tmp/qwen-desktop-test-settings.json"),
+            settings: Mutex::new(DesktopSettings::default()),
+        }
+    }
+}
+
 impl SettingsStore {
     pub fn load(app: &AppHandle) -> Result<Self, String> {
         let path = settings_path(app)?;

@@ -381,6 +381,13 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     }
 
     @Override
+    public CompletionStage<String> fence(RuntimeLease lease,
+            RuntimeSession session, Map<String, Object> reference) {
+        requireOriginalRuntime(lease, session);
+        return delegate.fence(lease, session, reference);
+    }
+
+    @Override
     public CompletionStage<Map<String, Object>> cancelV3(RuntimeLease lease,
             RuntimeSession session, Map<String, Object> reference) {
         requireOriginalRuntime(lease, session);

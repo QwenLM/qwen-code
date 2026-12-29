@@ -20,6 +20,7 @@ import {
   createServeAcpStandbyPool,
   isServeAcpStandbyEnabled,
   isStandbyRuntimeDirCwdRelative,
+  isStandbyWholeCliSandboxConfigured,
   SERVE_ACP_STANDBY_ENV,
 } from './acp-standby-controller.js';
 
@@ -94,20 +95,25 @@ describe('createServeAcpStandbyPool', () => {
   it('returns undefined when disabled without touching disk', () => {
     const registry = new ProcessRegistry();
     registries.push(registry);
-    expect(
-      createServeAcpStandbyPool({
-        enabled: false,
-        env: {},
-        processRegistry: registry,
-      }),
-    ).toBeUndefined();
-    expect(
+    const mk = (o: Partial<Parameters<typeof createServeAcpStandbyPool>[0]>) =>
       createServeAcpStandbyPool({
         enabled: true,
-        env: { [SERVE_ACP_STANDBY_ENV]: '0' },
+        env: {},
         processRegistry: registry,
-      }),
-    ).toBeUndefined();
+        ...o,
+      });
+    const offEnv = { [SERVE_ACP_STANDBY_ENV]: '0' };
+    expect(mk({ enabled: false })).toBeUndefined();
+    expect(mk({ enabled: false, standbyOnly: true })).toBeUndefined();
+    expect(() => mk({ standbyPoolSize: 0 })).toThrow(RangeError);
+    expect(mk({ env: offEnv })).toBeUndefined();
+    expect(mk({ standbyOnly: true, env: offEnv })).toBeUndefined();
+    const standbyPool = mk({
+      standbyOnly: true,
+      configuredRuntimeOutputDir: '.relative-runtime',
+    });
+    expect(standbyPool).toBeDefined();
+    pools.push(standbyPool!);
   });
 
   it('skips pre-warming for a workspace-relative runtime dir instead of parking an unclaimable child', () => {
@@ -170,6 +176,85 @@ describe('createServeAcpStandbyPool', () => {
     });
     expect(absolute).toBeDefined();
     if (absolute) pools.push(absolute);
+  });
+
+  it('skips pre-warming when whole-CLI sandboxing is configured unless already inside SANDBOX', () => {
+    const registry = new ProcessRegistry();
+    registries.push(registry);
+    const diagnostics: Array<{ line: string; level?: string }> = [];
+    const onDiagnosticLine = (
+      line: string,
+      level?: 'info' | 'warn' | 'error',
+    ): void => {
+      diagnostics.push({ line, level });
+    };
+
+    expect(
+      isStandbyWholeCliSandboxConfigured({
+        configuredSandbox: 'sandbox-exec',
+        env: {},
+      }),
+    ).toBe(true);
+    expect(
+      isStandbyWholeCliSandboxConfigured({
+        configuredSandbox: true,
+        env: {},
+      }),
+    ).toBe(true);
+    expect(
+      isStandbyWholeCliSandboxConfigured({
+        configuredSandbox: false,
+        env: { QWEN_SANDBOX: 'sandbox-exec' },
+      }),
+    ).toBe(true);
+    // Explicit QWEN_SANDBOX=false overrides settings tools.sandbox.
+    expect(
+      isStandbyWholeCliSandboxConfigured({
+        configuredSandbox: 'sandbox-exec',
+        env: { QWEN_SANDBOX: 'false' },
+      }),
+    ).toBe(false);
+    // Already inside a sandbox: child will not hop again.
+    expect(
+      isStandbyWholeCliSandboxConfigured({
+        configuredSandbox: 'sandbox-exec',
+        env: { SANDBOX: 'sandbox-exec' },
+      }),
+    ).toBe(false);
+
+    expect(
+      createServeAcpStandbyPool({
+        enabled: true,
+        env: {},
+        configuredSandbox: 'sandbox-exec',
+        processRegistry: registry,
+        onDiagnosticLine,
+      }),
+    ).toBeUndefined();
+    expect(diagnostics).toContainEqual({
+      line: 'ACP standby pre-warming disabled: whole-CLI sandbox is configured, so a pre-warmed child would re-exec into the sandbox',
+      level: 'info',
+    });
+
+    diagnostics.length = 0;
+    expect(
+      createServeAcpStandbyPool({
+        enabled: true,
+        env: { QWEN_SANDBOX: 'docker' },
+        processRegistry: registry,
+        onDiagnosticLine,
+      }),
+    ).toBeUndefined();
+    expect(diagnostics).toHaveLength(1);
+
+    const insideSandbox = createServeAcpStandbyPool({
+      enabled: true,
+      env: { SANDBOX: 'sandbox-exec' },
+      configuredSandbox: 'sandbox-exec',
+      processRegistry: registry,
+    });
+    expect(insideSandbox).toBeDefined();
+    if (insideSandbox) pools.push(insideSandbox);
   });
 
   it.skipIf(process.platform === 'win32')(

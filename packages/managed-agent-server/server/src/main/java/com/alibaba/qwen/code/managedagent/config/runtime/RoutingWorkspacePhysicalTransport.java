@@ -148,6 +148,12 @@ final class RoutingWorkspacePhysicalTransport implements WorkspacePhysicalTransp
     }
 
     @Override
+    public CompletionStage<String> fence(RuntimeLease lease,
+            RuntimeSession session, Map<String, Object> reference) {
+        return delegate(lease).fence(lease, session, reference);
+    }
+
+    @Override
     public CompletionStage<Map<String, Object>> cancelV3(RuntimeLease lease,
             RuntimeSession session, Map<String, Object> reference) {
         return delegate(lease).cancelV3(lease, session, reference);

@@ -49,9 +49,11 @@ export interface HostedEventIngest {
   pause(): Promise<void>;
   /** Drains committed events after pause and before sealing the writer. */
   flush(): Promise<void>;
-  /** After a clean seal: posts the remaining tail with the park marker. */
-  park(): Promise<void>;
+  /** After a clean seal: posts the remaining tail with the end marker. */
+  park(end?: 'parked' | 'handed_over'): Promise<void>;
   stop(): void;
+  /** Pushes the rest of the Turn from a Session that replaced this one. */
+  continueIn(session: HostedSession): void;
 }
 
 export function startHostedEventIngest(options: {
@@ -75,6 +77,7 @@ export function startHostedEventIngest(options: {
   // sending an empty heartbeat so it does not race the 202 admission reply.
   let lastSentAt = Date.now();
   let notReadySince: number | undefined;
+  let cancelling = false;
   let endRefusedThrough: number | undefined;
   let retryDelayMs = intervalMs;
   let backingOff = false;
@@ -289,6 +292,15 @@ export function startHostedEventIngest(options: {
             endRefusedThrough = request.throughSequence;
             return repeatedAtSameSequence;
           }
+          if (
+            reason === 'turn_state_unsupported' &&
+            cause.details?.['turnStatus'] === 'CANCELLING'
+          ) {
+            // The cancelled result still has to reach the control plane.
+            cancelling = true;
+            notReadySince = undefined;
+            return false;
+          }
           if (reason !== 'turn_state_unsupported' && !repeatedAtSameSequence) {
             notReadySince = undefined;
             endRefusedThrough = request.throughSequence;
@@ -311,6 +323,7 @@ export function startHostedEventIngest(options: {
 
   // The control plane's recovery probe, evaluated where its evidence lives.
   const recoveryBlocked = (): boolean =>
+    !cancelling &&
     session.active === undefined &&
     session.recoveredTurn === undefined &&
     (session.blocked ||
@@ -431,7 +444,7 @@ export function startHostedEventIngest(options: {
         );
       }
     },
-    async park() {
+    async park(end = 'parked') {
       await handle.pause();
       if (stopped) return;
       try {
@@ -449,7 +462,7 @@ export function startHostedEventIngest(options: {
                   afterSequence: cursor,
                   throughSequence: through,
                   events,
-                  end: 'parked',
+                  end,
                 },
                 sentDeltaThrough,
               );
@@ -477,6 +490,13 @@ export function startHostedEventIngest(options: {
       }
     },
     stop,
+    continueIn(next) {
+      startHostedEventIngest({
+        ...options,
+        session: next,
+        afterSequence: cursor,
+      });
+    },
   };
 
   session.eventIngests?.get(promptId)?.stop();

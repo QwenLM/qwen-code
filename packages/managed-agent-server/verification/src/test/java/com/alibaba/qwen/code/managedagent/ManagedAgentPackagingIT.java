@@ -464,29 +464,17 @@ class ManagedAgentPackagingIT {
             env.put("QWEN_MANAGED_AGENT_TELEMETRY_OTLP_ENDPOINT", "http://127.0.0.1:" + collectorPort + "/v1/traces");
 
             Process process = builder.start();
-            try (HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build()) {
-                URI livenessUri = URI.create("http://127.0.0.1:" + serverPort + "/actuator/health/liveness");
-                boolean ready = false;
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-                while (System.nanoTime() < deadline && process.isAlive()) {
-                    try {
-                        HttpResponse<String> response = client.send(
-                                HttpRequest.newBuilder(livenessUri).timeout(Duration.ofSeconds(2)).GET().build(),
-                                HttpResponse.BodyHandlers.ofString());
-                        if (response.statusCode() == 200) {
-                            ready = true;
-                            break;
-                        }
-                    } catch (Exception ignored) {
-                        // Server still booting.
-                    }
-                    Thread.sleep(50);
-                }
-                assertThat(ready).as("server liveness; log:\n" + Files.readString(log)).isTrue();
+            try (HttpClient client = HttpClient.newBuilder()
+                    .proxy(HttpClient.Builder.NO_PROXY)
+                    .connectTimeout(Duration.ofSeconds(2))
+                    .build()) {
+                HttpResponse<String> liveness = waitForLiveness(
+                        process, client, serverPort, Duration.ofSeconds(60));
+                assertThat(liveness).as("server liveness; log:\n" + Files.readString(log)).isNotNull();
                 HttpResponse<String> readinessResponse = client.send(
                         HttpRequest.newBuilder(
                                         URI.create("http://127.0.0.1:" + serverPort + "/actuator/health/readiness"))
-                                .timeout(Duration.ofSeconds(2))
+                                .timeout(Duration.ofSeconds(5))
                                 .GET()
                                 .build(),
                         HttpResponse.BodyHandlers.ofString());

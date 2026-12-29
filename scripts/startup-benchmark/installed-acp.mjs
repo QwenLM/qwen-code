@@ -43,10 +43,31 @@ assert(
 );
 // Without --single-process, ps samples the launcher. Compare worker RSS only in single-process runs.
 const emit = (row) => console.log(JSON.stringify(row));
+function incrementalMemoryResponseKey(body) {
+  if (
+    !body.messages?.some(
+      (message) =>
+        message.role === 'system' &&
+        JSON.stringify(message.content ?? '').includes(
+          'incremental-memory-extractor',
+        ),
+    )
+  )
+    return undefined;
+  return body.tools?.some(
+    ({ function: fn }) =>
+      fn?.name === 'respond_in_schema' &&
+      fn.parameters?.required?.includes('keep'),
+  )
+    ? 'keep'
+    : 'changes';
+}
+
 const calls = new Map();
 let sequence = 0;
 let unexpected = 0;
 let cancelledSuggestions = 0;
+let cancelledMemory = 0;
 const server = http.createServer(async (req, res) => {
   if (
     req.method === 'GET' &&
@@ -62,6 +83,7 @@ const server = http.createServer(async (req, res) => {
   res.once('close', () => {
     if (res.writableFinished) return;
     if (kind === 'suggestion') cancelledSuggestions++;
+    else if (kind === 'memory') cancelledMemory++;
     else unexpected++;
     emit({
       type: 'aborted',
@@ -78,15 +100,23 @@ const server = http.createServer(async (req, res) => {
     const body = JSON.parse(Buffer.concat(data).toString());
     const tail = JSON.stringify(body.messages?.at(-1) ?? '').slice(-1500);
     mark = tail.match(/QWEN_REPLAY_(\d+)_END/)?.[1];
-    kind = tail.includes('Reply with ONLY the suggestion')
-      ? 'suggestion'
-      : mark
-        ? 'main'
-        : 'other';
+    const memoryKey = incrementalMemoryResponseKey(body);
+    kind = memoryKey
+      ? 'memory'
+      : tail.includes('Reply with ONLY the suggestion')
+        ? 'suggestion'
+        : mark
+          ? 'main'
+          : 'other';
     if (kind === 'main') calls.set(mark, (calls.get(mark) ?? 0) + 1);
     if (delay && kind === 'suggestion') await sleep(delay);
     if (res.destroyed) return;
-    const content = kind === 'main' ? 'ACK_' + mark : 'Continue';
+    const content =
+      kind === 'main'
+        ? 'ACK_' + mark
+        : kind === 'memory'
+          ? JSON.stringify({ [memoryKey]: [] })
+          : 'Continue';
     const meta = {
       id: 'local-' + id,
       created: 1700000000,
@@ -265,6 +295,7 @@ try {
     turns,
     seconds: (performance.now() - start) / 1000,
     cancelledSuggestions,
+    cancelledMemory,
     singleProcess: values['single-process'],
     unexpected,
   });
