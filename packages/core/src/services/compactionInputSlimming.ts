@@ -16,6 +16,7 @@ import {
   TASK_NOTIFICATION_OPEN,
 } from '../core/environmentContext.js';
 import {
+  getFunctionResponseParts,
   USER_PROMPT_SUBMIT_CONTEXT_CLOSE,
   USER_PROMPT_SUBMIT_CONTEXT_OPEN,
 } from '../utils/transcript-records.js';
@@ -26,6 +27,8 @@ import {
   resolveResponsesReasoningReplay,
   resolveResponsesWireDialect,
 } from '../core/openaiResponsesContentGenerator/responses-dialect.js';
+
+export { getFunctionResponseParts };
 
 /**
  * Prepares `historyToCompress` for the side-query summary model by
@@ -371,21 +374,6 @@ export function estimatePartChars(
     return JSON.stringify(withoutSignature).length;
   }
   return JSON.stringify(part ?? {}).length;
-}
-
-/**
- * Returns the nested-parts array from a `functionResponse`, if present.
- * qwen-code attaches media here (see
- * `coreToolScheduler.createFunctionResponsePart`); the standard
- * `@google/genai` FunctionResponse type does not declare it.
- *
- * Exported so post-compact image extraction/counting walks the SAME
- * carrier the slimmer strips — otherwise the two disagree on where tool
- * media lives and screenshots silently vanish from restoration.
- */
-export function getFunctionResponseParts(part: Part): Part[] | undefined {
-  const fr = part.functionResponse as { parts?: unknown } | undefined;
-  return Array.isArray(fr?.parts) ? (fr.parts as Part[]) : undefined;
 }
 
 /**
