@@ -8134,6 +8134,36 @@ describe('loadCliConfig approval mode', () => {
     expect(config.getApprovalMode()).toBe(ApprovalMode.AUTO);
   });
 
+  it.each([
+    ['DEFAULT without a mode', [], {}, ApprovalMode.DEFAULT],
+    [
+      'the mode of the flag',
+      ['--approval-mode', 'auto'],
+      {},
+      ApprovalMode.AUTO,
+    ],
+    [
+      'the mode of the settings',
+      [],
+      { tools: { approvalMode: ApprovalMode.AUTO } },
+      ApprovalMode.AUTO,
+    ],
+  ])(
+    'should use %s with stream-JSON input',
+    async (_, flags, settings, mode) => {
+      process.argv = [
+        'node',
+        'script.js',
+        '--input-format=stream-json',
+        '--output-format=stream-json',
+        ...flags,
+      ];
+      const argv = await parseArguments();
+      const config = await loadCliConfig(settings, argv, undefined, []);
+      expect(config.getApprovalMode()).toBe(mode);
+    },
+  );
+
   it('should set PLAN approval mode when --approval-mode=plan', async () => {
     process.argv = ['node', 'script.js', '--approval-mode', 'plan'];
     const argv = await parseArguments();

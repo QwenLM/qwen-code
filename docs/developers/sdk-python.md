@@ -207,6 +207,10 @@ secrets manager rather than hardcoding them in source.
 When the CLI emits a `can_use_tool` control request, the SDK routes it through
 `can_use_tool(tool_name, tool_input, context)`.
 
+- Without a `permission_mode`, `tools.approvalMode` from the settings files
+  applies, or `default`. In `default`, file edits, web access, subagents, skills
+  and MCP tools need approval. An allow rule such as `mcp__<server>` in
+  `allowed_tools` approves them without a callback
 - Default behavior: deny
 - Default timeout: 60 seconds, configurable with `timeout.can_use_tool`
 - Timeout fallback: deny

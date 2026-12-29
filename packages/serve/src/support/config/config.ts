@@ -1600,10 +1600,11 @@ export async function loadCliConfig(
   } else if (!bareMode && !safeMode && settings.tools?.approvalMode) {
     approvalMode = parseApprovalModeValue(settings.tools.approvalMode);
     approvalModeRequested = true;
-  } else if (bareMode || safeMode) {
+  } else if (bareMode || safeMode || inputFormat === InputFormat.STREAM_JSON) {
     // Restricted modes strip permissions/allowlists and are meant to be
     // maximally restrictive, so they keep manual approval rather than the
-    // AUTO default that normal sessions now get.
+    // AUTO default that normal sessions now get. Programs on stream-JSON
+    // decide what they approve, so they have to choose the classifier.
     approvalMode = ApprovalMode.DEFAULT;
   } else {
     approvalMode = ApprovalMode.AUTO;
