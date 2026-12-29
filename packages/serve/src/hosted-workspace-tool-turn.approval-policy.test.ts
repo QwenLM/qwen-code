@@ -467,6 +467,8 @@ it('applies a live downgrade before a subsequent tool in the same Turn', async (
 });
 
 it('stops new tool admission when a live policy read fails even from Full Access', async () => {
+  const write = vi.fn(commit);
+  commit = write;
   turn = createTurn(false, {
     mode: 'yolo',
     readSettings: async () => {
@@ -476,6 +478,8 @@ it('stops new tool admission when a live policy read fails even from Full Access
   await expect(
     turn.execute(calls, parts, 'model', new AbortController().signal),
   ).rejects.toBeInstanceOf(HostedToolRecoveryRequiredError);
+  const assistant = write.mock.calls.find(([type]) => type === 'assistant');
+  expect(assistant?.[5]).toBe(false);
   expect(broker.prepare).not.toHaveBeenCalled();
   expect(broker.execute).not.toHaveBeenCalled();
 });

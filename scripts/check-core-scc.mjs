@@ -11,8 +11,6 @@
  * Scans the value-only module import graph of `packages/core/src` (and
  * `packages/core/index.ts`, excluding tests) using the same parser and
  * Tarjan SCC implementation as `scripts/ci/select-affected-tests.mjs`.
- * Keep the existing Config cycle on a separate budget. The test selector
- * still runs full suites when a change reaches that cycle.
  *
  * Usage:
  *   node scripts/check-core-scc.mjs [--root <dir>] [--max-size <N>] [--report]
@@ -26,15 +24,7 @@ import {
   computeLargeSccs,
 } from './ci/select-affected-tests.mjs';
 
-export const MAX_ALLOWED_CORE_SCC_SIZE = 11;
-const MAX_CONFIG_SCC_SIZE = 37;
-
-function componentLimit(component, maxSize) {
-  if (maxSize != null) return maxSize;
-  return component.includes('packages/core/src/config/config.ts')
-    ? MAX_CONFIG_SCC_SIZE
-    : MAX_ALLOWED_CORE_SCC_SIZE;
-}
+export const MAX_ALLOWED_CORE_SCC_SIZE = 6;
 
 export function checkCoreSccs(
   root = resolve(dirname(fileURLToPath(import.meta.url)), '..'),
@@ -57,9 +47,7 @@ export function checkCoreSccs(
     .map((comp) => [...comp].sort())
     .sort((a, b) => b.length - a.length || a[0].localeCompare(b[0]));
 
-  const offending = components.filter(
-    (comp) => comp.length > componentLimit(comp, options.maxSize),
-  );
+  const offending = components.filter((comp) => comp.length > maxAllowedSize);
   const largestSize = components.length > 0 ? components[0].length : 0;
 
   return {
@@ -122,7 +110,7 @@ if (isEntryPoint()) {
 
   if (args.report) {
     process.stdout.write(
-      `packages/core runtime SCCs: largest=${result.largestSize} ceiling=${result.maxAllowedSize} configCeiling=${args.maxSize ?? MAX_CONFIG_SCC_SIZE} count=${result.components.length}\n`,
+      `packages/core runtime SCCs: largest=${result.largestSize} ceiling=${result.maxAllowedSize} count=${result.components.length}\n`,
     );
     if (result.components.length > 0) {
       process.stdout.write(`${formatComponents(result.components)}\n`);
@@ -132,7 +120,7 @@ if (isEntryPoint()) {
   if (!result.ok) {
     const [first] = result.offending;
     process.stderr.write(
-      `ERROR: packages/core runtime circular dependency SCC exceeded ceiling (${first.length} > ${componentLimit(first, args.maxSize)}).\n` +
+      `ERROR: packages/core runtime circular dependency SCC exceeded ceiling (${first.length} > ${result.maxAllowedSize}).\n` +
         `Break the cycle (e.g., use \`import type\` or extract shared types/helpers into a leaf module) so scoped test selection stays fast.\n` +
         `${formatComponents(result.offending)}\n`,
     );
