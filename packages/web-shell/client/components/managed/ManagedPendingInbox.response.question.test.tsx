@@ -238,6 +238,62 @@ it('stops the open detail draft timer after a question expires', async () => {
   }
 });
 
+it('stops the retry-answer expiry timer after the detail closes', async () => {
+  const { open, listPending, respond } = setup();
+  listPending.mockResolvedValue([
+    {
+      kind: 'question' as const,
+      sessionId: 'owner',
+      actionId: 'a',
+      functionCallId: 'ask',
+      inputRevision: 1,
+      policyRevision: 'hosted-user-question/1',
+      toolName: 'ask_user_question',
+      inboxResponseEligible: true,
+      expiresAt: action.expiresAt,
+      questions: [
+        {
+          id: 'q1',
+          prompt: 'Which color?',
+          multiple: false,
+          required: true,
+          allowText: true,
+          options: [
+            { id: 'q1o1', label: 'Red', description: 'Warm' },
+            { id: 'q1o2', label: 'Blue', description: 'Cool' },
+          ],
+        },
+      ],
+    },
+  ]);
+  respond.mockRejectedValueOnce(Error('offline'));
+  vi.useFakeTimers({ now: Date.now() });
+  await open();
+  const set = vi.spyOn(globalThis, 'setTimeout');
+  try {
+    const longTimers = () =>
+      set.mock.calls.filter(
+        ([, delay]) => typeof delay === 'number' && delay > 1000,
+      ).length;
+    const beforeRetry = longTimers();
+    await press('Red');
+    await press('Submit');
+    expect(respond).toHaveBeenCalledTimes(1);
+    expect(longTimers()).toBeGreaterThan(beforeRetry);
+    await press('back');
+    await act(async () => {
+      vi.advanceTimersByTime(action.expiresAt - Date.now() + 10);
+    });
+    const afterExpiry = set.mock.calls.length;
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(set.mock.calls.length).toBe(afterExpiry);
+  } finally {
+    set.mockRestore();
+  }
+});
+
 it('stops the parent draft expiry timer after the detail closes', async () => {
   const { open, listPending } = setup();
   listPending.mockResolvedValue([
