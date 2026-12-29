@@ -1655,17 +1655,22 @@ async function readIncrementalLogTail(
   }
 }
 
-function extractMatchingExcerpt(logText: string, pattern: RegExp): string {
+function extractMatchingExcerpt(
+  logText: string,
+  pattern: RegExp,
+): { excerpt: string; matchedLine: string } {
   const lines = logText.split(/\r?\n/u);
   const index = lines.findIndex((line) => pattern.test(line));
   if (index < 0) {
-    return '';
+    return { excerpt: '', matchedLine: '' };
   }
-  return lines
+  const matchedLine = lines[index]?.trim() ?? '';
+  const excerpt = lines
     .slice(Math.max(0, index - 1), Math.min(lines.length, index + 4))
     .map((line) => line.trim())
     .filter(Boolean)
     .join('\n');
+  return { excerpt, matchedLine };
 }
 
 function redactExactSecrets(text: string, secrets?: readonly string[]): string {
@@ -1681,22 +1686,88 @@ function redactExactSecrets(text: string, secrets?: readonly string[]): string {
   return sanitized;
 }
 
-function extractDeniedSelectTable(excerpt?: string): string | undefined {
-  if (!excerpt) {
+const PERFORMANCE_SCHEMA_PROBE_TABLES = new Set([
+  'user_variables_by_thread',
+  'session_variables',
+]);
+
+const BASELINE_PERFORMANCE_SCHEMA_TABLE =
+  'performance_schema.user_variables_by_thread';
+
+interface DeniedSelectTarget {
+  table?: string;
+  column?: string;
+}
+
+function extractDatabaseSchema(databaseTarget?: string): string | undefined {
+  if (!databaseTarget) {
     return undefined;
   }
-  const match =
-    /SELECT command denied to user\b[^\r\n]*\bfor table\s+'([^'\r\n]+)'/i.exec(
-      excerpt,
+  const normalized = databaseTarget.trim();
+  if (!normalized) {
+    return undefined;
+  }
+  try {
+    const parsed = new URL(normalized);
+    const schema = parsed.pathname.replace(/^\/+/u, '').split('/')[0]?.trim();
+    return schema ? decodeURIComponent(schema) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isSelectCommandDenied(matchedLine?: string): boolean {
+  return Boolean(matchedLine && /SELECT command denied\b/i.test(matchedLine));
+}
+
+function extractDeniedSelectTarget(
+  matchedLine?: string,
+): DeniedSelectTarget | undefined {
+  if (!matchedLine || !isSelectCommandDenied(matchedLine)) {
+    return undefined;
+  }
+  const columnMatch =
+    /SELECT command denied\b[^\r\n]*\bfor column\s+'([^'\r\n]+)'\s+in table\s+'([^'\r\n]+)'/i.exec(
+      matchedLine,
     );
-  const table = match?.[1]?.trim();
-  return table || undefined;
+  if (columnMatch) {
+    const column = columnMatch[1]?.trim();
+    const table = columnMatch[2]?.trim();
+    if (column && table) {
+      return { table, column };
+    }
+  }
+  const tableMatch =
+    /SELECT command denied\b[^\r\n]*\bfor table\s+'([^'\r\n]+)'/i.exec(
+      matchedLine,
+    );
+  if (tableMatch) {
+    const table = tableMatch[1]?.trim();
+    if (table) {
+      return { table };
+    }
+  }
+  return {};
+}
+
+function formatDeniedSelectTable(
+  table: string,
+  databaseTarget?: string,
+): string {
+  if (table.includes('.')) {
+    return table;
+  }
+  if (PERFORMANCE_SCHEMA_PROBE_TABLES.has(table.toLowerCase())) {
+    return `performance_schema.${table}`;
+  }
+  const targetSchema = extractDatabaseSchema(databaseTarget);
+  return targetSchema ? `${targetSchema}.${table}` : `table '${table}'`;
 }
 
 function buildMySqlRecoverySteps(
   kind: ManagedLocalFailureKind,
   databaseTarget?: string,
-  excerpt?: string,
+  matchedLine?: string,
 ): string[] {
   const target = databaseTarget ? ` (${databaseTarget})` : '';
   if (kind === 'mysql-connection-failed') {
@@ -1712,17 +1783,41 @@ function buildMySqlRecoverySteps(
     ];
   }
   if (kind === 'mysql-catalog-invalid') {
-    const deniedTable = extractDeniedSelectTable(excerpt);
-    const selectPrivilegeTarget = !deniedTable
-      ? 'performance_schema.user_variables_by_thread'
-      : deniedTable.includes('.')
-        ? deniedTable
-        : deniedTable === 'user_variables_by_thread'
-          ? 'performance_schema.user_variables_by_thread'
-          : `performance_schema.${deniedTable} (or table '${deniedTable}' in its schema)`;
+    const deniedSelect = extractDeniedSelectTarget(matchedLine);
+    if (deniedSelect) {
+      if (deniedSelect.table) {
+        const formattedTable = formatDeniedSelectTable(
+          deniedSelect.table,
+          databaseTarget,
+        );
+        const isBaselineTable =
+          formattedTable.toLowerCase() === BASELINE_PERFORMANCE_SCHEMA_TABLE;
+        if (deniedSelect.column) {
+          if (isBaselineTable) {
+            return [
+              `Grant SELECT on column '${deniedSelect.column}' of ${BASELINE_PERFORMANCE_SCHEMA_TABLE} (or full SELECT on ${BASELINE_PERFORMANCE_SCHEMA_TABLE}, plus privileges on the target application database${target}) to your MySQL user, then retry.`,
+            ];
+          }
+          return [
+            `Grant SELECT on column '${deniedSelect.column}' of ${formattedTable} (and ensure privileges on the target application database${target} plus SELECT on ${BASELINE_PERFORMANCE_SCHEMA_TABLE}) to your MySQL user, then retry.`,
+          ];
+        }
+        if (isBaselineTable) {
+          return [
+            `Grant privileges on the target application database${target} plus SELECT on ${BASELINE_PERFORMANCE_SCHEMA_TABLE} to your MySQL user, then retry.`,
+          ];
+        }
+        return [
+          `Grant SELECT on ${formattedTable} (and ensure privileges on the target application database${target} plus SELECT on ${BASELINE_PERFORMANCE_SCHEMA_TABLE}) to your MySQL user, then retry.`,
+        ];
+      }
+      return [
+        `Grant SELECT on the table or column named in the log details (and ensure privileges on the target application database${target} plus SELECT on ${BASELINE_PERFORMANCE_SCHEMA_TABLE}) to your MySQL user, then retry.`,
+      ];
+    }
     return [
       `Create the target application database${target} in MySQL before starting qwen serve --managed.`,
-      `Grant privileges on that database plus SELECT on ${selectPrivilegeTarget} to your MySQL user, then retry.`,
+      `Grant privileges on that database plus SELECT on ${BASELINE_PERFORMANCE_SCHEMA_TABLE} to your MySQL user, then retry.`,
     ];
   }
   if (kind === 'mysql-session-requirements') {
@@ -1751,10 +1846,10 @@ function buildRecoverySteps(
   meta?: ManagedLocalStorageMeta,
   databaseEngine: 'h2' | 'mysql' = 'h2',
   databaseTarget?: string,
-  excerpt?: string,
+  matchedLine?: string,
 ): string[] {
   if (databaseEngine === 'mysql') {
-    return buildMySqlRecoverySteps(kind, databaseTarget, excerpt);
+    return buildMySqlRecoverySteps(kind, databaseTarget, matchedLine);
   }
   const databasePath = path.join(dataDirectory, 'database');
   if (kind === 'database-locked') {
@@ -1898,8 +1993,10 @@ export async function diagnoseManagedLocalStartupFailure(
   } catch {
     meta = undefined;
   }
-  const excerpt = redactExactSecrets(
-    extractMatchingExcerpt(logSlice, matched.regex),
+  const rawMatch = extractMatchingExcerpt(logSlice, matched.regex);
+  const excerpt = redactExactSecrets(rawMatch.excerpt, options.redactedSecrets);
+  const matchedLine = redactExactSecrets(
+    rawMatch.matchedLine,
     options.redactedSecrets,
   );
   const recoverySteps = buildRecoverySteps(
@@ -1910,7 +2007,7 @@ export async function diagnoseManagedLocalStartupFailure(
     meta,
     databaseEngine,
     options.databaseTarget,
-    excerpt,
+    matchedLine,
   );
   const backupDetail =
     backupPath && backupManifest

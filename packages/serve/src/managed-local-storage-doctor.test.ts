@@ -1045,8 +1045,106 @@ describe.skipIf(process.platform === 'win32')(
       expect(otherDiagnosis?.recoverySteps.join('\n')).toContain(
         'SELECT on performance_schema.session_variables',
       );
+      expect(otherDiagnosis?.recoverySteps.join('\n')).toContain(
+        'performance_schema.user_variables_by_thread',
+      );
       expect(otherDiagnosis?.recoverySteps.join('\n')).not.toContain(
-        'user_variables_by_thread',
+        'Create the target application database',
+      );
+
+      // Application-schema table denial should not invent performance_schema.<table_name>
+      // and should not ask the operator to create an already-existing database.
+      const appTableDenialLog = [
+        'Caused by: org.flywaydb.core.internal.exception.FlywaySqlException: Unable to query history',
+        "Caused by: java.sql.SQLSyntaxErrorException: SELECT command denied to user 'qwen_managed'@'localhost' for table 'flyway_schema_history'",
+      ].join('\n');
+      await writeFile(logPath, appTableDenialLog, { mode: 0o600 });
+      const appTableDiagnosis = await diagnoseManagedLocalStartupFailure({
+        dataDirectory: directory,
+        logPath,
+        databaseEngine: 'mysql',
+        databaseTarget: target,
+      });
+      expect(appTableDiagnosis?.kind).toBe('mysql-catalog-invalid');
+      const appTableSteps = appTableDiagnosis?.recoverySteps.join('\n') ?? '';
+      expect(appTableSteps).toContain(
+        'qwen_managed_agent.flyway_schema_history',
+      );
+      expect(appTableSteps).not.toContain(
+        'performance_schema.flyway_schema_history',
+      );
+      expect(appTableSteps).not.toContain(
+        'Create the target application database',
+      );
+      expect(appTableSteps).toContain(
+        'performance_schema.user_variables_by_thread',
+      );
+
+      // Column-level SELECT denial (ER_COLUMNACCESS_DENIED_ERROR) should name the column and table.
+      const columnDenialLog =
+        "Caused by: java.sql.SQLSyntaxErrorException: SELECT command denied to user 'qwen_managed'@'localhost' for column 'name' in table 'agents'\n";
+      await writeFile(logPath, columnDenialLog, { mode: 0o600 });
+      const columnDiagnosis = await diagnoseManagedLocalStartupFailure({
+        dataDirectory: directory,
+        logPath,
+        databaseEngine: 'mysql',
+        databaseTarget: target,
+      });
+      expect(columnDiagnosis?.kind).toBe('mysql-catalog-invalid');
+      const columnSteps = columnDiagnosis?.recoverySteps.join('\n') ?? '';
+      expect(columnSteps).toContain("column 'name'");
+      expect(columnSteps).toContain('qwen_managed_agent.agents');
+      expect(columnSteps).not.toContain('performance_schema.agents');
+      expect(columnSteps).not.toContain(
+        'Create the target application database',
+      );
+      expect(columnSteps).toContain(
+        'performance_schema.user_variables_by_thread',
+      );
+
+      // Unparseable SELECT denial should emit generic table/column guidance plus the baseline prerequisite.
+      const unparseableDenialLog =
+        "Caused by: java.sql.SQLSyntaxErrorException: SELECT command denied to user 'qwen_managed'@'localhost'\n";
+      await writeFile(logPath, unparseableDenialLog, { mode: 0o600 });
+      const unparseableDiagnosis = await diagnoseManagedLocalStartupFailure({
+        dataDirectory: directory,
+        logPath,
+        databaseEngine: 'mysql',
+        databaseTarget: target,
+      });
+      expect(unparseableDiagnosis?.kind).toBe('mysql-catalog-invalid');
+      const unparseableSteps =
+        unparseableDiagnosis?.recoverySteps.join('\n') ?? '';
+      expect(unparseableSteps).toContain(
+        'table or column named in the log details',
+      );
+      expect(unparseableSteps).not.toContain(
+        'Create the target application database',
+      );
+      expect(unparseableSteps).toContain(
+        'performance_schema.user_variables_by_thread',
+      );
+
+      // Adjacent denial line before the matched user_variables_by_thread line must not hijack extraction.
+      const adjacentDenialsLog = [
+        "Caused by: java.sql.SQLSyntaxErrorException: SELECT command denied to user 'qwen_managed'@'localhost' for table 'agents'",
+        "Caused by: java.sql.SQLSyntaxErrorException: SELECT command denied to user 'qwen_managed'@'localhost' for table 'user_variables_by_thread'",
+      ].join('\n');
+      await writeFile(logPath, adjacentDenialsLog, { mode: 0o600 });
+      const adjacentDiagnosis = await diagnoseManagedLocalStartupFailure({
+        dataDirectory: directory,
+        logPath,
+        databaseEngine: 'mysql',
+        databaseTarget: target,
+      });
+      expect(adjacentDiagnosis?.kind).toBe('mysql-catalog-invalid');
+      const adjacentSteps = adjacentDiagnosis?.recoverySteps.join('\n') ?? '';
+      expect(adjacentSteps).toContain(
+        'performance_schema.user_variables_by_thread',
+      );
+      expect(adjacentSteps).not.toContain('agents');
+      expect(adjacentSteps).not.toContain(
+        'Create the target application database',
       );
     });
 
