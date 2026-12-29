@@ -1946,11 +1946,11 @@ async function runPreparedHostedHarnessTextTurn(
       let sawToolCall = false;
       const canInterruptForSendNow =
         Boolean(input.userMessages) && !preparedRecovery;
-      const historyBeforeRound = canInterruptForSendNow
-        ? client.getHistory()
-        : undefined;
-      const historyLengthBeforeRound = historyBeforeRound?.length ?? 0;
-      const historyTailBeforeRound = historyBeforeRound?.at(-1);
+      // Only the length survives a second read: every history accessor rebuilds
+      // its entries, so comparing entry identity always reports "changed".
+      const historyLengthBeforeRound = canInterruptForSendNow
+        ? client.getHistory().length
+        : 0;
       const roundInterrupt = new AbortController();
       let finishReason: string | undefined;
       let modelFailure = true;
@@ -2187,8 +2187,6 @@ async function runPreparedHostedHarnessTextTurn(
                 }
                 await textDeltas?.retract();
                 text = '';
-              } else if (event.type === LlmEventType.ToolCallPreparation) {
-                sawToolCall = true;
               } else if (event.type === LlmEventType.ToolCallRequest) {
                 sawToolCall = true;
                 if (!input.toolTurn) {
@@ -2241,10 +2239,10 @@ async function runPreparedHostedHarnessTextTurn(
           activeRound.open = false;
           activeRound = undefined;
         }
+        if (loopFailure) throw loopFailure;
         if (roundInterrupt.signal.aborted && !input.signal.aborted) {
           interruptedForSendNow = true;
         }
-        if (loopFailure) throw loopFailure;
         calls = result.calls;
         preparedRecovery = undefined;
         guidanceRequest = false;
@@ -2278,11 +2276,18 @@ async function runPreparedHostedHarnessTextTurn(
           activeRound.open = false;
           activeRound = undefined;
         }
+        // Only a failure raised by the round interrupt steers the turn: an
+        // unrelated provider, loop or round-limit error that happens to land
+        // after the abort must still report StopFailure and propagate.
+        const causedBySendNowAbort =
+          roundInterrupt.signal.aborted &&
+          (cause === roundInterrupt.signal.reason ||
+            (cause instanceof Error && cause.name === 'AbortError'));
         if (
           !input.signal.aborted &&
           !(cause instanceof HostedHookRecoveryRequiredError) &&
           !(cause instanceof LlmRequestPreparationError) &&
-          (interruptedForSendNow || roundInterrupt.signal.aborted)
+          causedBySendNowAbort
         ) {
           interruptedForSendNow = true;
         } else {
@@ -2332,8 +2337,7 @@ async function runPreparedHostedHarnessTextTurn(
         if (earlyClaimInFlight) await earlyClaimInFlight;
         const historyAfterRound = client.getHistory();
         const requestRecorded =
-          historyAfterRound.length !== historyLengthBeforeRound ||
-          historyAfterRound.at(-1) !== historyTailBeforeRound;
+          historyAfterRound.length !== historyLengthBeforeRound;
         const tail = requestRecorded ? historyAfterRound.at(-1) : undefined;
         const tailHadFunctionCall =
           tail?.role === 'model' &&
@@ -2368,8 +2372,21 @@ async function runPreparedHostedHarnessTextTurn(
                 { role: 'model', parts: partialParts },
               ]);
           }
+          const display = await fire(
+            HookEventName.MessageDisplay,
+            modelOccurrence,
+            {
+              message_id: modelOccurrence,
+              displayed_text: partialParts
+                .map((part) => part.text ?? '')
+                .join(''),
+              is_final: true,
+            },
+          );
+          const suppressPartial = display?.suppressOutput ?? false;
+          if (suppressPartial) await textDeltas?.retract();
           await input.userMessages!.commitAssistant(
-            partialParts,
+            suppressPartial ? [] : partialParts,
             config.getModel(),
           );
           markHostedTurn('assistantCommitted');
