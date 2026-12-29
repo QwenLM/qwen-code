@@ -24,6 +24,7 @@ import {
   McpSettingsGate,
   ModelTransportManager,
   Storage,
+  type McpServerKey,
 } from '@qwen-code/core';
 import { resetConfigHomeDirCache } from '@qwen-code/core/sessions';
 import { LoadedSettings, type MergedSettings } from '@qwen-code/resource';
@@ -81,12 +82,15 @@ function fakeSessionConfig(options: {
   statuses?: Record<string, MCPServerStatus>;
   disabledNames?: Set<string>;
   blocked?: string[];
+  clientKey?: McpServerKey;
 }): Config {
   const disabledNames = options.disabledNames ?? new Set<string>();
   const blocked = options.blocked ?? [];
   const statuses = options.statuses ?? {};
   const mcpManager = {
     getMcpServers: () => options.servers,
+    getClient: () =>
+      options.clientKey ? { getServerKey: () => options.clientKey } : undefined,
     isServerEnabled: (name: string) =>
       !disabledNames.has(name) && options.servers[name]?.disabled !== true,
     getServerStatus: (name: string) =>
@@ -683,27 +687,35 @@ describe('workspace MCP control handlers', () => {
     const { workspaceCwd, userSettingsPath, workspaceSettingsPath } =
       await makeTempWorkspace();
     const sessions = new Map(
-      ['docs-a', 'docs-b', 'docs-a-other-session'].map((sessionId) => [
-        sessionId,
-        fakeSessionConfig({
-          cwd: workspaceCwd,
-          servers: {
-            docs: new MCPServerConfig(
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              sessionId === 'docs-b'
-                ? 'https://docs-b.example/sse'
-                : sessionId === 'docs-a'
-                  ? '${QWEN_TEST_R8_MCP_URL:-https://docs-a.example/sse}'
-                  : 'https://docs-a.example/sse/',
-            ),
-          },
-        }),
-      ]),
+      ['docs-a', 'docs-b', 'docs-a-other-session', 'docs-a-project'].map(
+        (sessionId) => [
+          sessionId,
+          fakeSessionConfig({
+            cwd: workspaceCwd,
+            clientKey: {
+              name: 'docs',
+              source:
+                sessionId === 'docs-a-project' ? 'file:project' : 'file:user',
+            },
+            servers: {
+              docs: new MCPServerConfig(
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                sessionId === 'docs-b'
+                  ? 'https://docs-b.example/sse'
+                  : sessionId === 'docs-a'
+                    ? '${QWEN_TEST_R8_MCP_URL:-https://docs-a.example/sse}'
+                    : 'https://docs-a.example/sse/',
+              ),
+            },
+          }),
+        ],
+      ),
     );
     const reconnectMcp = vi.fn(async () => ({ ok: true }));
+    const emitSessionMcpChanged = vi.fn();
     const host: WorkspaceMcpControlHost = {
       getActiveSessionIds: () => [...sessions.keys()],
       getSessionConfig: (sessionId) => sessions.get(sessionId),
@@ -711,7 +723,7 @@ describe('workspace MCP control handlers', () => {
       reconnectMcp,
       toggleMcp: vi.fn(async () => ({ ok: true })),
       reloadMcp: vi.fn(async () => ({ ok: true })),
-      emitSessionMcpChanged: vi.fn(),
+      emitSessionMcpChanged,
       discovery: createWorkspaceMcpDiscoveryTracker(),
       getUserSettingsPath: () => userSettingsPath,
       getWorkspaceSettingsPath: () => workspaceSettingsPath,
@@ -729,9 +741,15 @@ describe('workspace MCP control handlers', () => {
       });
       expect(reconnectMcp.mock.calls).toEqual([
         ['docs-a', 'docs'],
-        ['docs-a-other-session', 'docs'],
+        ['docs-a-project', 'docs'],
+      ]);
+      expect(emitSessionMcpChanged.mock.calls).toEqual([
+        ['docs-a'],
+        ['docs-a-other-session'],
+        ['docs-a-project'],
       ]);
       reconnectMcp.mockClear();
+      emitSessionMcpChanged.mockClear();
     }
 
     const endpointId = mcpEndpointId({ url: 'https://docs-b.example/sse' });
@@ -754,6 +772,7 @@ describe('workspace MCP control handlers', () => {
       ['docs-a', 'docs'],
       ['docs-b', 'docs'],
       ['docs-a-other-session', 'docs'],
+      ['docs-a-project', 'docs'],
     ]);
   });
 
@@ -957,20 +976,8 @@ describe('workspace MCP control handlers', () => {
   );
 
   it.each([
-    [
-      'user',
-      'http',
-      'user:docs',
-      { httpUrl: 'https://user.example/mcp' },
-      false,
-    ],
-    [
-      'project',
-      'sse',
-      '0123456789abcdef',
-      { url: 'https://project.example/sse' },
-      true,
-    ],
+    ['user', 'http', 'user:docs', { httpUrl: '${USER_MCP_URL}' }, false],
+    ['project', 'sse', '0123456789abcdef', { url: '${PROJECT_MCP_URL}' }, true],
     ['plugin', 'http', 'plugin:calendar%40local:docs', {}, false],
     ['plugin', 'sse', 'fedcba9876543210', {}, true],
     ['enterprise', 'http', 'enterprise:calendar:docs', {}, false],
@@ -979,7 +986,7 @@ describe('workspace MCP control handlers', () => {
     async (source, transport, serverId, config, project) => {
       const { workspaceCwd, userSettingsPath, workspaceSettingsPath } =
         await makeTempWorkspace();
-      const selected: DaemonMcpServerSummaryLike = {
+      const selected = {
         serverId,
         configKey: 'docs',
         source,
@@ -987,9 +994,9 @@ describe('workspace MCP control handlers', () => {
         transport,
         config,
         enabled: true,
-        status: MCPServerStatus.DISCONNECTED,
+        status: MCPServerStatus.DISCONNECTED as MCPServerStatus,
         hasCredentials: false,
-      };
+      } satisfies DaemonMcpServerSummaryLike;
       const userServer = {
         ...selected,
         serverId: 'user:docs',
@@ -999,6 +1006,9 @@ describe('workspace MCP control handlers', () => {
       };
       const userServers = [project ? userServer : selected];
       const projectServers = project ? [selected] : [];
+      const restartEndpointId = mcpEndpointId({
+        url: 'https://pool.example/mcp',
+      });
       const listDaemonMcpServers: NonNullable<
         WorkspaceMcpControlHost['listDaemonMcpServers']
       > = async (options) => ({
@@ -1007,10 +1017,12 @@ describe('workspace MCP control handlers', () => {
       const reconnectDaemonMcpServer = vi.fn(async () => ({
         ...selected,
         status: MCPServerStatus.CONNECTED,
+        restartEndpointId,
       }));
       const host: WorkspaceMcpControlHost = {
         getActiveSessionIds: () => [],
         getSessionConfig: () => undefined,
+        isTrustedParent: () => true,
         reconnectMcp: vi.fn(),
         toggleMcp: vi.fn(),
         reloadMcp: vi.fn(),
@@ -1036,14 +1048,38 @@ describe('workspace MCP control handlers', () => {
           mcpStatus: 'disconnected',
         }),
       ]);
+      const params = {
+        serverName: 'docs',
+        cwd: workspaceCwd,
+        entryIndex: 'configured',
+      };
       await expect(
         handleWorkspaceMcpRestart(
-          { serverName: 'docs', cwd: workspaceCwd, entryIndex: 'configured' },
+          { ...params, includePrivateEndpoint: true },
           host,
         ),
-      ).resolves.toMatchObject({ restarted: true });
+      ).resolves.toMatchObject({ restarted: true, restartEndpointId });
       expect(reconnectDaemonMcpServer).toHaveBeenCalledExactlyOnceWith(
         serverId,
+      );
+      await expect(
+        handleWorkspaceMcpRestart(params, host),
+      ).resolves.not.toHaveProperty('restartEndpointId');
+      selected.status = MCPServerStatus.CONNECTING;
+      await expect(
+        handleWorkspaceMcpRestart(
+          { ...params, includePrivateEndpoint: true },
+          host,
+        ),
+      ).resolves.toMatchObject({
+        restarted: false,
+        skipped: true,
+        reason: 'in_flight',
+        restartEndpointId,
+      });
+      expect(reconnectDaemonMcpServer).toHaveBeenLastCalledWith(
+        serverId,
+        'inspect',
       );
     },
   );

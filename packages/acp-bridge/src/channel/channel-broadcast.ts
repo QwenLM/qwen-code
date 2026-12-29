@@ -202,6 +202,10 @@ function mergeWorkspaceCommandResult(
   return merged;
 }
 
+function isMcpRestartInProgress(result: Record<string, unknown>): boolean {
+  return result['skipped'] === true && result['reason'] === 'in_flight';
+}
+
 async function restartMcpEndpointOnSiblings<T extends ShardBroadcastTarget>(
   ctx: ShardBroadcastContext<T>,
   siblings: readonly T[],
@@ -240,7 +244,9 @@ async function restartMcpEndpointOnSiblings<T extends ShardBroadcastTarget>(
       ? value['entries'].some(
           (entry) => !isObjectRecord(entry) || entry['restarted'] !== true,
         )
-      : value['restarted'] !== true && value['reason'] !== 'disabled';
+      : value['restarted'] !== true &&
+          value['reason'] !== 'disabled' &&
+          !isMcpRestartInProgress(value);
   });
   if (failed.length > 0) {
     throw new WorkspaceChangePartiallyAppliedError(
@@ -279,11 +285,13 @@ export async function fanOutWorkspaceCommandToShards<
     isObjectRecord(primaryResult)
   ) {
     const { restartEndpointId, ...result } = primaryResult;
+    const shouldRestart =
+      result['skipped'] !== true || isMcpRestartInProgress(result);
     if (
       isMcpEndpointId(restartEndpointId) &&
       typeof params?.['serverName'] === 'string'
     ) {
-      if (ctx && result['skipped'] !== true) {
+      if (ctx && shouldRestart) {
         await restartMcpEndpointOnSiblings(
           ctx,
           siblings,
@@ -299,7 +307,7 @@ export async function fanOutWorkspaceCommandToShards<
       restartEndpointId !== undefined ||
       params?.['entryIndex'] === 'configured'
     ) {
-      if (siblings.length > 0 && result['skipped'] !== true) {
+      if (siblings.length > 0 && shouldRestart) {
         throw new WorkspaceChangePartiallyAppliedError(
           0,
           'mcpRestart',
@@ -740,8 +748,13 @@ export async function finishWorkspaceMcpManage<T extends ShardBroadcastTarget>(
     oauthEndpointId,
     ...response
   } = result;
-  if (!ctx || response.action !== 'clear-auth' || !response.changed)
+  if (
+    !ctx ||
+    response.action !== 'clear-auth' ||
+    (oauthEndpointId === undefined && !response.changed)
+  ) {
     return response;
+  }
   const complete = await reconcileWorkspaceMcpOAuth(
     ctx,
     primary,

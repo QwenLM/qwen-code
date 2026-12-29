@@ -448,16 +448,25 @@ describe('ACP child session sharding (single-factory)', () => {
   });
 
   it.each([
-    { entryIndex: 'configured', olderSibling: false },
-    { entryIndex: undefined, olderSibling: false },
-    { entryIndex: 'configured', olderSibling: true },
+    { entryIndex: 'configured', olderSibling: false, connecting: false },
+    { entryIndex: undefined, olderSibling: false, connecting: false },
+    { entryIndex: 'configured', olderSibling: true, connecting: false },
+    { entryIndex: undefined, olderSibling: false, connecting: true },
+    { entryIndex: 'configured', olderSibling: false, connecting: true },
   ] as const)(
-    'restarts the endpoint selected by the status owner ($entryIndex, older sibling $olderSibling)',
-    async ({ entryIndex, olderSibling }) => {
+    'restarts the endpoint selected by the status owner ($entryIndex, older sibling $olderSibling, connecting $connecting)',
+    async ({ entryIndex, olderSibling, connecting }) => {
       const method = SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart;
       const statusMethod = SERVE_STATUS_EXT_METHODS.workspaceMcp;
       const endpointId = 'a'.repeat(64);
-      const result = { serverName: 'docs', restarted: true };
+      const restarted = { serverName: 'docs', restarted: true };
+      const inFlight = {
+        serverName: 'docs',
+        restarted: false,
+        skipped: true,
+        reason: 'in_flight',
+      };
+      const result = connecting ? inFlight : restarted;
       const channels = ['first', 'second', 'third'].map((name) =>
         makeShardChannel(name, {
           extMethodImpl: (called, params) => {
@@ -473,7 +482,9 @@ describe('ACP child session sharding (single-factory)', () => {
               );
             }
             return {
-              ...result,
+              ...(params['entryIndex'] === 'endpoint' && name === 'third'
+                ? restarted
+                : result),
               ...(params['includePrivateEndpoint'] === true ||
               params['entryIndex'] === 'endpoint'
                 ? { restartEndpointId: endpointId }
@@ -1925,7 +1936,9 @@ describe('ACP child session sharding (single-factory)', () => {
 
   it.each([
     { changed: true, endpointId: 'a'.repeat(64), expectChange: true },
-    { changed: false, endpointId: 'a'.repeat(64), expectChange: false },
+    { changed: false, endpointId: 'a'.repeat(64), expectChange: true },
+    { changed: false, endpointId: null, expectChange: false },
+    { changed: false, endpointId: undefined, expectChange: false },
     { changed: true, endpointId: undefined, expectChange: false },
     { changed: true, endpointId: null, expectChange: false },
     {
@@ -1935,7 +1948,7 @@ describe('ACP child session sharding (single-factory)', () => {
       refreshFails: true,
     },
   ])(
-    'reconciles a changed OAuth clear only with an endpoint ID ($changed, $endpointId, status fails=$refreshFails)',
+    'reconciles OAuth Clear when the child reports an endpoint ID ($changed, $endpointId, status fails=$refreshFails)',
     async ({ changed, endpointId, expectChange, refreshFails }) => {
       let cleared = false;
       const ch1 = makeShardChannel('oauth-clear', {
@@ -1980,7 +1993,7 @@ describe('ACP child session sharding (single-factory)', () => {
         const result = await manage;
         expect(result).not.toHaveProperty('oauthEndpointId');
         expect(result.messages).toEqual(
-          changed && endpointId !== null
+          (changed || endpointId !== undefined) && endpointId !== null
             ? [expect.stringContaining('Other sessions may still be connected')]
             : undefined,
         );

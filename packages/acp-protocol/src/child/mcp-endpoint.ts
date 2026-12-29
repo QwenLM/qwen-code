@@ -6,6 +6,18 @@
 
 import type { WorkspaceMcpRestartEntryIndex } from './families/mcp.js';
 
+export function normalizeMcpEndpointUrl(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    parsed.hash = '';
+    parsed.pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
 export function isMcpEndpointId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 }

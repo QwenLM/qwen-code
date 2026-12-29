@@ -1772,12 +1772,13 @@ describe('workspace-qualified core REST', () => {
   it('routes workspace-qualified MCP control through the selected runtime', async () => {
     const h = await makeHarness({ token: 'secret' });
     try {
-      for (const [route, entryIndex] of [
-        ['mcp', undefined],
-        ['mcp', '*'],
-        ['runtime/mcp', undefined],
-        ['runtime/mcp', '*'],
-        ['runtime/mcp', 'configured'],
+      for (const [route, entryIndex, expected] of [
+        ['mcp', undefined, { entryIndex: '*' }],
+        ['mcp', '*', { entryIndex: '*' }],
+        ['mcp', 0, { entryIndex: 0 }],
+        ['runtime/mcp', undefined, undefined],
+        ['runtime/mcp', '*', { entryIndex: '*' }],
+        ['runtime/mcp', 'configured', { entryIndex: 'configured' }],
       ] as const) {
         const restart = await request(h.app)
           .post(
@@ -1794,11 +1795,7 @@ describe('workspace-qualified core REST', () => {
         });
         expect(
           h.secondaryWorkspaceService.restartMcpServer,
-        ).toHaveBeenLastCalledWith(
-          expect.anything(),
-          'docs',
-          entryIndex === undefined ? undefined : { entryIndex },
-        );
+        ).toHaveBeenLastCalledWith(expect.anything(), 'docs', expected);
       }
 
       const dottedRestart = await request(h.app)

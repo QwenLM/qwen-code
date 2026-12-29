@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { normalizeMcpEndpointUrl } from '@qwen-code/acp-protocol/child/mcp-endpoint.js';
 import type { MCPOAuthConfig } from './oauth-provider.js';
 import type { MCPServerConfig } from '../config/config.js';
 import type { OAuthCredentials } from './token-storage/types.js';
@@ -12,19 +13,7 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 
 const debugLogger = createDebugLogger('MCP_OAUTH');
 
-export function normalizeMcpEndpointUrl(
-  raw: string | undefined,
-): string | undefined {
-  if (!raw) return undefined;
-  try {
-    const parsed = new URL(raw);
-    parsed.hash = '';
-    parsed.pathname = parsed.pathname.replace(/\/+$/, '') || '/';
-    return parsed.toString();
-  } catch {
-    return undefined;
-  }
-}
+export { normalizeMcpEndpointUrl };
 
 /** The name-keyed store can contain a login for a different MCP endpoint. */
 export function credentialsBindToConfiguredUrl(

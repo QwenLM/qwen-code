@@ -174,6 +174,9 @@ describe('createServeApp', () => {
       });
       expect(bridge.restartMcpServerCalls).toHaveLength(1);
       expect(bridge.restartMcpServerCalls[0]?.serverName).toBe('docs');
+      expect(bridge.restartMcpServerCalls[0]?.opts).toEqual({
+        entryIndex: '*',
+      });
     });
 
     it('forwards entryIndex=0 to the bridge', async () => {

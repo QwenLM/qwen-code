@@ -117,6 +117,23 @@ describe.each([
     ).rejects.toThrow(/^Token file corrupted$/);
   });
 
+  it('requests connection cleanup without deleting a different endpoint’s saved login', async () => {
+    const other = {
+      ...credential,
+      mcpServerUrl: 'https://elsewhere.example.test/mcp',
+    };
+    await store.setCredentials(other);
+    const saved = await store.getSavedCredentials(serverName);
+    expect(saved?.mcpServerUrl).toBe(other.mcpServerUrl);
+    const disconnect = vi.fn(async () => {});
+
+    await expect(
+      new McpAuthentication().clear(serverName, server, disconnect),
+    ).resolves.toEqual({ changed: false, endpointId });
+    expect(disconnect).toHaveBeenCalledOnce();
+    await expect(store.getSavedCredentials(serverName)).resolves.toEqual(saved);
+  });
+
   it('disconnects when Clear waits for and removes the grant a login just saved', async () => {
     const saving = deferred<void>();
     const finishSaving = deferred<void>();

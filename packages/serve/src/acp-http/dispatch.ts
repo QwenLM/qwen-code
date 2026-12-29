@@ -4313,6 +4313,7 @@ export class AcpDispatcher {
           const rawIdx = params['entryIndex'];
           if (
             rawIdx !== undefined &&
+            rawIdx !== '*' &&
             (typeof rawIdx !== 'number' ||
               !Number.isInteger(rawIdx) ||
               rawIdx < 0)
@@ -4322,7 +4323,7 @@ export class AcpDispatcher {
                 error(
                   id,
                   RPC.INVALID_PARAMS,
-                  '`entryIndex` must be a non-negative integer',
+                  '`entryIndex` must be a non-negative integer or "*"',
                 ),
               );
             }
@@ -4331,7 +4332,7 @@ export class AcpDispatcher {
           const result = await this.workspace.restartMcpServer(
             this.wsCtx(conn, method),
             serverName,
-            rawIdx !== undefined ? { entryIndex: rawIdx } : undefined,
+            { entryIndex: rawIdx ?? '*' },
           );
           assertGenerationOpen?.();
           this.replyConn(conn, id, result as unknown);

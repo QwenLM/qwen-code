@@ -6,7 +6,11 @@
 
 import type { AppPlugin } from '@qwen-code/cli';
 import type { AcpServer, AcpServerParams } from '@qwen-code/cli/acp';
-import { AcpAppFramework } from '@qwen-code/cli/framework';
+import {
+  AcpAppFramework,
+  createMcpManagerSettings,
+} from '@qwen-code/cli/framework';
+import { createDefaultMcpConnectorMap } from '@qwen-code/core';
 import {
   PRIVATE_PARENT_CAPABILITY_ENV,
   TOOL_GUARD_ENV,
@@ -19,6 +23,7 @@ import { DaemonSubSessionsPlugin } from './daemon-sub-sessions.js';
 import { DaemonToolGuardPlugin } from './daemon-tool-guard.js';
 import { QwenAcpServer } from './qwen-acp-server.js';
 import { wrapConnectionWithUpdateMeta } from './update-meta.js';
+import { WorkspaceMcpPool } from './workspace-mcp-pool.js';
 
 export class QwenAcpAppFramework extends AcpAppFramework {
   // Read here, before the framework starts MCP servers and hooks that would
@@ -55,12 +60,24 @@ export class QwenAcpAppFramework extends AcpAppFramework {
     ];
   }
 
+  protected override createMcpManager(): WorkspaceMcpPool {
+    const settings = createMcpManagerSettings(this.input.settings);
+    return new WorkspaceMcpPool(
+      this.resources!.get(),
+      createDefaultMcpConnectorMap(),
+      settings.clientVersion,
+      this.input.argv.debug === true,
+      settings.sanitizationConfig,
+    );
+  }
+
   override createAcpServer(params: AcpServerParams): AcpServer {
     const { connection, tracker } = wrapConnectionWithUpdateMeta(
       params.connection,
       { daemonModeVocabulary: this.parentCapability !== undefined },
     );
     this.toolGuard?.connect(connection);
+    const pool = this.mcpManager?.get();
     return new QwenAcpServer(
       { ...params, connection },
       {
@@ -69,6 +86,7 @@ export class QwenAcpAppFramework extends AcpAppFramework {
         midTurn: this.midTurn,
         subSessions: this.subSessions,
         updateMeta: tracker,
+        workspaceMcpPool: pool instanceof WorkspaceMcpPool ? pool : undefined,
         flagSettings: this.input?.settings?.flag?.settings as
           | Record<string, unknown>
           | undefined,

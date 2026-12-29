@@ -1034,6 +1034,19 @@ describe('acpRouteTable – matchRoute', () => {
     expect(params).toEqual({ serverName: 'fs', entryIndex: 0 });
   });
 
+  it('uses ACP’s all-entry request for an explicit REST wildcard', () => {
+    const route = matchRoute('/workspace/mcp/fs/restart', 'POST')!;
+    const extract = (query: string) =>
+      route.mapping.extractParams(
+        route.segments,
+        {},
+        'POST',
+        new URLSearchParams(query),
+      );
+    expect(extract('entryIndex=*')).toEqual(extract(''));
+    expect(extract('')).toEqual({ serverName: 'fs' });
+  });
+
   it('GET /workspace/auth/status maps to _qwen/workspace/auth/status', () => {
     const result = matchRoute('/workspace/auth/status', 'GET');
     expect(result).not.toBeNull();

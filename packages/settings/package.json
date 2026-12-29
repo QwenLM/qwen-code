@@ -19,6 +19,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@qwen-code/acp-protocol": "file:../acp-protocol",
     "@qwen-code/qwen-code-core": "file:../core",
     "dotenv": "^17.1.0",
     "jsonc-parser": "^3.3.1",

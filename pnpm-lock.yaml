@@ -2376,6 +2376,9 @@ importers:
 
   packages/settings:
     dependencies:
+      '@qwen-code/acp-protocol':
+        specifier: workspace:*
+        version: link:../acp-protocol
       '@qwen-code/qwen-code-core':
         specifier: workspace:*
         version: link:../core

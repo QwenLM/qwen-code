@@ -1055,11 +1055,19 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     await agentPromise;
   });
 
-  it.each([true, false])(
-    'disconnects after MCP clear-auth only when the endpoint login was removed (%s)',
-    async (changed) => {
+  it.each([
+    { changed: true, saved: false },
+    { changed: false, saved: false },
+    { changed: true, saved: true },
+    { changed: false, saved: true },
+  ])(
+    'disconnects after MCP clear-auth when no login remains ($changed, saved $saved)',
+    async ({ changed, saved }) => {
       const { MCPOAuthProvider } = await import(
         '@qwen-code/qwen-code-core/mcp/oauth-provider.js'
+      );
+      const { MCPOAuthTokenStorage } = await import(
+        '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js'
       );
       const revoke = vi
         .spyOn(
@@ -1070,6 +1078,18 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       const disconnectServer = vi.fn().mockResolvedValue(undefined);
       const oauth = { enabled: true, clientId: 'cid' };
       const url = 'https://mcp.example/mcp';
+      const readSaved = vi
+        .spyOn(MCPOAuthTokenStorage.prototype, 'getSavedCredentials')
+        .mockResolvedValue(
+          saved
+            ? {
+                serverName: 'docs',
+                mcpServerUrl: url,
+                token: { accessToken: 'fixture-token', tokenType: 'Bearer' },
+                updatedAt: 0,
+              }
+            : null,
+        );
       mockConfig = {
         ...mockConfig,
         getMcpServers: vi
@@ -1078,21 +1098,25 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
         getToolRegistry: vi.fn().mockReturnValue({ disconnectServer }),
       } as unknown as Config;
       const { agent, agentPromise } = await getAgent();
-      const response = await agent.extMethod(
-        SERVE_CONTROL_EXT_METHODS.workspaceMcpManage,
-        { serverName: 'docs', action: 'clear-auth' },
-      );
-      expect(response).toEqual({
-        serverName: 'docs',
-        action: 'clear-auth',
-        changed,
-        ok: true,
-      });
-      expect(revoke).toHaveBeenCalledWith('docs', oauth, url);
-      expect(disconnectServer.mock.calls).toEqual(changed ? [['docs']] : []);
-      revoke.mockRestore();
-      mockConnectionState.resolve();
-      await agentPromise;
+      try {
+        const response = await agent.extMethod(
+          SERVE_CONTROL_EXT_METHODS.workspaceMcpManage,
+          { serverName: 'docs', action: 'clear-auth' },
+        );
+        expect(response).toEqual({
+          serverName: 'docs',
+          action: 'clear-auth',
+          changed,
+          ok: true,
+        });
+        expect(revoke).toHaveBeenCalledWith('docs', oauth, url);
+        expect(disconnectServer.mock.calls).toEqual(saved ? [] : [['docs']]);
+      } finally {
+        revoke.mockRestore();
+        readSaved.mockRestore();
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
     },
   );
 
@@ -1419,6 +1443,9 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
         action: 'clear-auth',
         changed: false,
         ok: true,
+        messages: [
+          expect.stringContaining('Other sessions may still be connected'),
+        ],
       });
       expect(await status()).toMatchObject({
         hasOAuthTokens: false,

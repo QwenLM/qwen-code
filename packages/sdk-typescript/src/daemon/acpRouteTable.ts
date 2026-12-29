@@ -881,6 +881,8 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
       extractParams: (_s, body) => bodyRecord(body),
     },
   },
+  // ACP's omitted selector means all entries, including a REST `?entryIndex=*`.
+  // Keep that wire form for older Serve versions that only accept numeric selectors.
   // POST /workspace/mcp/:server/restart → _qwen/workspace/restart_mcp_server
   {
     httpMethod: 'POST',

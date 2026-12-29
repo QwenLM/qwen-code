@@ -74,6 +74,7 @@ import {
   type SendMcpMessageCallback,
 } from '@qwen-code/core';
 import { isLegacyFolderTrusted } from '../legacy-folder-trust.js';
+import type { WorkspaceMcpPool } from './workspace-mcp-pool.js';
 import {
   ActiveWorkReporter,
   evaluateSessionActiveWork,
@@ -217,6 +218,7 @@ export interface QwenAcpServerOptions {
   readonly midTurn?: DaemonMidTurnPlugin;
   readonly subSessions?: DaemonSubSessionsPlugin;
   readonly updateMeta?: UpdateMetaTracker;
+  readonly workspaceMcpPool?: WorkspaceMcpPool;
   readonly primaryDirectory?: string;
   readonly flagSettings?: Readonly<Record<string, unknown>>;
 }
@@ -1362,7 +1364,21 @@ export class QwenAcpServer extends AcpServer {
             : undefined,
         reconnectDaemonMcpServer:
           typeof this.manager.reconnectMcpServer === 'function'
-            ? (serverId) => this.manager.reconnectMcpServer(serverId)
+            ? async (serverId, action) => {
+                const reconnect = () =>
+                  this.manager.reconnectMcpServer(serverId);
+                const pool = this.options.workspaceMcpPool;
+                if (pool) {
+                  const { result, endpointId } =
+                    await pool.withDaemonRestartTarget(
+                      action ?? 'restart',
+                      reconnect,
+                    );
+                  return { ...result, restartEndpointId: endpointId };
+                }
+                if (action === 'inspect') return undefined;
+                return reconnect();
+              }
             : undefined,
         authDaemonMcpServer:
           typeof this.manager.authMcpServer === 'function'

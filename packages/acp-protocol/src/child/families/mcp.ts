@@ -423,7 +423,7 @@ export type RestartMcpServerResult =
     };
 
 export type WorkspaceMcpRestartChildResult = RestartMcpServerResult & {
-  /** Null means scoped restart succeeded locally with no shareable endpoint ID. */
+  /** Null means the scoped restart has no shareable endpoint ID. */
   restartEndpointId?: string | null;
 };
 
@@ -461,8 +461,8 @@ export interface WorkspaceMcpManageResult {
   /** Only with `includePrivateOAuth`. */
   oauthAttemptId?: string;
   /**
-   * Only with `includePrivateOAuth`: the endpoint whose login was cleared. Null
-   * when the other children have nothing to do.
+   * Only with `includePrivateOAuth`: the endpoint to disconnect if it has no
+   * saved login. Null when the other children have nothing to do.
    */
   oauthEndpointId?: string | null;
 }

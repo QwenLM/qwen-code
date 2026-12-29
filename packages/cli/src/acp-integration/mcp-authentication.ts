@@ -43,8 +43,7 @@ export function workspaceMcpClearResponse(
     action: 'clear-auth' as const,
     ok: true as const,
     changed: result.changed,
-    // Null tells the parent no sibling work is needed, for example when a
-    // newer login already replaced the grant that was cleared.
+    // Connection cleanup can be needed even when the stored grant did not change.
     ...(parent.scoped ? { oauthEndpointId: result.endpointId ?? null } : {}),
     ...(parent.trusted && !parent.scoped && result.endpointId
       ? { messages: [MCP_OAUTH_CLEAR_PARTIAL_MESSAGE] }
@@ -264,8 +263,6 @@ export class McpAuthentication {
       server.oauth,
       server.httpUrl ?? server.url,
     );
-    if (!changed) return { changed };
-
     const current = this.attempts.get(key);
     const phase = current?.phase;
     // The attempt records progress, while the store determines if a grant survived.

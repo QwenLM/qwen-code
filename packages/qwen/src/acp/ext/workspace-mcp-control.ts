@@ -12,17 +12,14 @@ import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods
 import { parseMcpRestartSelector } from '@qwen-code/acp-protocol/child/mcp-endpoint.js';
 import {
   clearProjectMcpJsonCache,
-  expandMcpEnvVars,
-  getMcpProcessEnvironment,
-  getPluginEnvironment,
   getProjectMcpJsonPath,
   getProjectMcpWriteOptions,
   homedir,
   MCPOAuthTokenStorage,
   MCPServerStatus,
+  mcpServerKeyId,
   Storage,
   type Config,
-  type MCPServerConfig,
   type SessionMcpManager,
 } from '@qwen-code/core';
 import {
@@ -38,8 +35,8 @@ import {
   getSystemDefaultsPath,
   getSystemSettingsPath,
 } from '@qwen-code/settings/config/storage-paths-lite.js';
-import { mcpEndpointId } from '@qwen-code/settings/config/mcp-endpoint.js';
 import { isLegacyFolderTrusted } from '../../legacy-folder-trust.js';
+import { workspaceMcpEndpointId } from '../workspace-mcp-pool.js';
 import type {
   DaemonMcpListLike,
   DaemonMcpServerSummaryLike,
@@ -68,6 +65,10 @@ export interface WorkspaceMcpDiscoveryTracker {
   ): { accepted: boolean };
   whenIdle(workspaceCwd?: string): Promise<void>;
 }
+
+type DaemonMcpRestartResult = DaemonMcpServerSummaryLike & {
+  restartEndpointId?: string;
+};
 
 export interface WorkspaceMcpControlHost {
   getActiveSessionIds(): readonly string[];
@@ -104,7 +105,8 @@ export interface WorkspaceMcpControlHost {
   }) => Promise<unknown>;
   reconnectDaemonMcpServer?: (
     serverId: string,
-  ) => Promise<DaemonMcpServerSummaryLike>;
+    action?: 'inspect',
+  ) => Promise<DaemonMcpRestartResult | undefined>;
   authDaemonMcpServer?: (
     request:
       | { readonly action: 'clear'; readonly serverId: string }
@@ -922,16 +924,6 @@ export function handleWorkspaceMcpReload(
   });
 }
 
-function sessionMcpEndpointId(config?: MCPServerConfig): string | undefined {
-  const url = config?.httpUrl ?? config?.url;
-  if (!config || !url) return undefined;
-  const env = {
-    ...getMcpProcessEnvironment(config),
-    ...getPluginEnvironment(config.plugin),
-  };
-  return mcpEndpointId({ url: expandMcpEnvVars(url, env) });
-}
-
 export async function handleWorkspaceMcpRestart(
   params: Record<string, unknown>,
   host: WorkspaceMcpControlHost,
@@ -970,7 +962,7 @@ export async function handleWorkspaceMcpRestart(
 
   const configuredManager = configured?.config?.getSessionMcpManager?.();
   const configuredServer = configuredManager?.getMcpServers()[serverName];
-  const endpointId = targeted ?? sessionMcpEndpointId(configuredServer);
+  const endpointId = targeted ?? workspaceMcpEndpointId(configuredServer);
   if (
     !endpointId &&
     (configuredServer?.httpUrl ||
@@ -989,7 +981,7 @@ export async function handleWorkspaceMcpRestart(
     const servers = session.mcpManager?.getMcpServers() ?? {};
     if (!Object.hasOwn(servers, serverName)) return false;
     const server = servers[serverName];
-    if (endpointId) return sessionMcpEndpointId(server) === endpointId;
+    if (endpointId) return workspaceMcpEndpointId(server) === endpointId;
     return (
       !configured || (configuredServer && !server?.httpUrl && !server?.url)
     );
@@ -1034,16 +1026,22 @@ export async function handleWorkspaceMcpRestart(
     }
 
     const start = Date.now();
+    const restartedKeys = new Set<string>();
     for (const session of eligibleSessions) {
-      const result = await host.reconnectMcp(session.sessionId, serverName);
-      const failure = unwrapMcpControlFailure(result);
-      if (failure) {
-        throw new RequestError(-32099, failure, {
-          errorKind: 'mcp_restart_failed',
-          serverName,
-          mcpStatus:
-            session.mcpManager?.getServerStatus(serverName) ?? 'disconnected',
-        });
+      const client = endpointId && session.mcpManager?.getClient?.(serverName);
+      const key = client ? mcpServerKeyId(client.getServerKey()) : undefined;
+      if (key === undefined || !restartedKeys.has(key)) {
+        const result = await host.reconnectMcp(session.sessionId, serverName);
+        const failure = unwrapMcpControlFailure(result);
+        if (failure) {
+          throw new RequestError(-32099, failure, {
+            errorKind: 'mcp_restart_failed',
+            serverName,
+            mcpStatus:
+              session.mcpManager?.getServerStatus(serverName) ?? 'disconnected',
+          });
+        }
+        if (key !== undefined) restartedKeys.add(key);
       }
       host.emitSessionMcpChanged(session.sessionId);
     }
@@ -1098,40 +1096,29 @@ export async function handleWorkspaceMcpRestart(
   if (!daemonEntry || (selector === 'configured' && !daemonRemote)) {
     throw serverNotFoundError(serverName);
   }
-  const daemonUrl = daemonEntry.config['httpUrl'] ?? daemonEntry.config['url'];
-  const daemonEndpointId =
-    typeof daemonUrl === 'string' && !daemonUrl.includes('${')
-      ? mcpEndpointId(daemonEntry.config)
-      : undefined;
-  const daemonEndpoint = reportEndpoint(
-    configured && daemonRemote ? (daemonEndpointId ?? null) : undefined,
-  );
-  if (!daemonEntry.enabled || excluded?.includes(serverName)) {
-    return {
-      serverName,
-      restarted: false,
-      skipped: true,
-      reason: 'disabled',
-      ...daemonEndpoint,
-    };
-  }
-  if (daemonEntry.status === MCPServerStatus.AUTH_REQUIRED) {
-    return {
-      serverName,
-      restarted: false,
-      skipped: true,
-      reason: 'authentication_required',
-      ...daemonEndpoint,
-    };
-  }
-  if (daemonEntry.status === MCPServerStatus.CONNECTING) {
-    return {
-      serverName,
-      restarted: false,
-      skipped: true,
-      reason: 'in_flight',
-      ...daemonEndpoint,
-    };
+  const scoped = configured && daemonRemote;
+  const skipReason =
+    !daemonEntry.enabled || excluded?.includes(serverName)
+      ? 'disabled'
+      : daemonEntry.status === MCPServerStatus.AUTH_REQUIRED
+        ? 'authentication_required'
+        : daemonEntry.status === MCPServerStatus.CONNECTING
+          ? 'in_flight'
+          : undefined;
+  const skipped = (reason: string, id?: string) => ({
+    serverName,
+    restarted: false,
+    skipped: true,
+    reason,
+    ...reportEndpoint(scoped ? (id ?? null) : undefined),
+  });
+  if (skipReason && skipReason !== 'in_flight') return skipped(skipReason);
+  if (skipReason) {
+    const inspected =
+      scoped && trustedParent && params['includePrivateEndpoint'] === true
+        ? await host.reconnectDaemonMcpServer?.(daemonEntry.serverId, 'inspect')
+        : undefined;
+    return skipped(skipReason, inspected?.restartEndpointId);
   }
   if (!host.reconnectDaemonMcpServer) {
     throw new RequestError(
@@ -1142,7 +1129,7 @@ export async function handleWorkspaceMcpRestart(
   }
 
   const start = Date.now();
-  let updated: DaemonMcpServerSummaryLike;
+  let updated: DaemonMcpRestartResult | undefined;
   try {
     updated = await host.reconnectDaemonMcpServer(daemonEntry.serverId);
   } catch (error) {
@@ -1156,14 +1143,14 @@ export async function handleWorkspaceMcpRestart(
       },
     );
   }
-  if (updated.status !== MCPServerStatus.CONNECTED) {
+  if (updated?.status !== MCPServerStatus.CONNECTED) {
     throw new RequestError(
       -32099,
-      `MCP server ${JSON.stringify(serverName)} did not reach a connected state after restart (status: ${updated.status}).`,
+      `MCP server ${JSON.stringify(serverName)} did not reach a connected state after restart (status: ${updated?.status ?? 'unknown'}).`,
       {
         errorKind: 'mcp_restart_failed',
         serverName,
-        mcpStatus: updated.status,
+        mcpStatus: updated?.status ?? 'unknown',
       },
     );
   }
@@ -1171,7 +1158,7 @@ export async function handleWorkspaceMcpRestart(
     serverName,
     restarted: true,
     durationMs: Date.now() - start,
-    ...daemonEndpoint,
+    ...reportEndpoint(scoped ? (updated.restartEndpointId ?? null) : undefined),
   };
 }
 

@@ -5,7 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { normalizeMcpEndpointUrl } from '@qwen-code/qwen-code-core/mcp/oauth-utils.js';
+import { normalizeMcpEndpointUrl } from '@qwen-code/acp-protocol/child/mcp-endpoint.js';
 
 export function mcpEndpointId(config?: {
   httpUrl?: unknown;

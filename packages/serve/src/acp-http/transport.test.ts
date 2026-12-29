@@ -1010,8 +1010,8 @@ const fakeWorkspace = {
   async initWorkspace() {
     return { path: '/ws/QWEN.md', action: 'created' as const };
   },
-  async restartMcpServer() {
-    return { ok: true };
+  async restartMcpServer(_ctx: unknown, _serverName: string, opts: unknown) {
+    return { ok: true, opts };
   },
   async reload() {
     return {
@@ -8948,7 +8948,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
   it('_qwen/workspace/set_tool_enabled + restart_mcp_server validate name', async () => {
     const connId = await initialize();
     const connStream = await openStream(connId);
-    const got = takeFrames(connStream, 3);
+    const got = takeFrames(connStream, 7);
     await new Promise((r) => setTimeout(r, 50));
     await post(connId, {
       jsonrpc: '2.0',
@@ -8968,6 +8968,19 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       method: '_qwen/workspace/set_tool_enabled',
       params: { toolName: 'shell', enabled: false },
     });
+    for (const [id, entryIndex] of [
+      [213, undefined],
+      [214, '*'],
+      [215, 0],
+      [216, 'configured'],
+    ] as const) {
+      await post(connId, {
+        jsonrpc: '2.0',
+        id,
+        method: '_qwen/workspace/restart_mcp_server',
+        params: { serverName: 'docs', entryIndex },
+      });
+    }
     const frames = (await got) as Array<{
       id: number;
       error?: { code: number };
@@ -8977,6 +8990,10 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
     expect(byId[210].error?.code).toBe(-32602);
     expect(byId[211].error?.code).toBe(-32602);
     expect(byId[212].result).toBeDefined();
+    expect(byId[213].result).toMatchObject({ opts: { entryIndex: '*' } });
+    expect(byId[214].result).toMatchObject({ opts: { entryIndex: '*' } });
+    expect(byId[215].result).toMatchObject({ opts: { entryIndex: 0 } });
+    expect(byId[216].error?.code).toBe(-32602);
   });
 
   it('dispatches _qwen/workspace/trust', async () => {

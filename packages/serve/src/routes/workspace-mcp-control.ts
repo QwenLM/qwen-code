@@ -215,11 +215,9 @@ export function registerWorkspaceMcpControlRoutes(
           'POST /workspace/mcp/:server/restart',
           clientId,
         );
-        const result = await workspace.restartMcpServer(
-          ctx,
-          serverName,
-          entryIndex !== undefined ? { entryIndex } : undefined,
-        );
+        const result = await workspace.restartMcpServer(ctx, serverName, {
+          entryIndex: entryIndex ?? '*',
+        });
         assertGenerationOpen();
         res.status(200).json(result);
       } catch (err) {
@@ -488,7 +486,7 @@ export function registerWorkspaceQualifiedMcpControlRoutes(
         const result = await runtime.workspaceService.restartMcpServer(
           ctx,
           serverName,
-          entryIndex !== undefined ? { entryIndex } : undefined,
+          { entryIndex: entryIndex ?? '*' },
         );
         runtime.generationGuard?.assertOpen();
         res.status(200).json(result);
