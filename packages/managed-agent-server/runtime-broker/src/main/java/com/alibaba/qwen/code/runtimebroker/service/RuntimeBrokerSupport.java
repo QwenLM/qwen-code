@@ -14,6 +14,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
+import com.alibaba.qwen.code.runtimebroker.RuntimePublicationGrant;
 import com.alibaba.qwen.code.runtimebroker.RuntimeRecoveryEvidence;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
@@ -460,6 +461,21 @@ final class RuntimeBrokerSupport {
             }
         }
         return true;
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> capture(RuntimePublicationGrant grant) {
+        Map<String, Object> binding = grant.binding();
+        Map<String, Object> key = (Map<String, Object>) binding.get("sessionKey");
+        return Map.of("tenantId", key.get("tenantId"), "sessionId", key.get("sessionId"),
+                "turnId", binding.get("turnId"), "executionCallId", binding.get("executionCallId"),
+                "bindingGeneration", binding.get("bindingGeneration"),
+                "capturePolicy", "complete_required");
+    }
+
+    static boolean ownsDispatch(ToolExecutionRecord current, ToolExecutionRecord claimed) {
+        return claimed.getDispatchGeneration() == current.getDispatchGeneration()
+                && claimed.getDispatchOwner().equals(current.getDispatchOwner());
     }
 
     static Map<String, Object> dispatchReference(ToolExecutionRecord record) {

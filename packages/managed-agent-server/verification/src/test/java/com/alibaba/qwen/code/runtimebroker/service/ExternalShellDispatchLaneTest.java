@@ -282,6 +282,36 @@ class ExternalShellDispatchLaneTest {
                         && timings.brokerDispatchMs() < 10_000L));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"closed", "cancelled", "fenced"})
+    @Timeout(15)
+    void pendingChannelRechecksBeforeStartingTheShell(String reason) {
+        var fixture = new Fixture();
+        fixture.channel = new CompletableFuture<>();
+        fixture.answer.complete(Map.of("state", "executing"));
+        fixture.statusAnswers.add(CompletableFuture.completedFuture(
+                Map.of("state", "settled", "result", fixture.workerEnvelope())));
+        fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, Fixture.PAYLOAD, fixture.grant);
+        if ("closed".equals(reason)) {
+            fixture.closed.set(true);
+            fixture.dispatcher.releaseExternalShells();
+        } else if ("cancelled".equals(reason)) {
+            var cancelled = mock(ToolExecutionRecord.class);
+            when(cancelled.getState()).thenReturn(ToolExecutionRecord.State.CANCEL_REQUESTED);
+            when(fixture.executions.claimDispatch("execution", "broker", Fixture.LEASE)).thenReturn(cancelled);
+        } else {
+            when(fixture.executions.claimDispatch("execution", "broker", Fixture.LEASE)).thenReturn(null);
+        }
+        fixture.channel.complete("channel");
+        verify(fixture.state, org.mockito.Mockito.timeout(2_000)).settleExecution(
+                eq(fixture.executing), argThat(result -> "not_started".equals(result.get("executionStatus"))));
+        verify(fixture.executions, org.mockito.Mockito.times("closed".equals(reason) ? 1 : 2))
+                .claimDispatch("execution", "broker", Fixture.LEASE);
+        assertNull(fixture.unknown.get());
+        assertEquals(List.of("begin"), fixture.events);
+        verify(fixture.transport, never()).executeV3(any(), any(), any(), any(), any());
+    }
+
     @Test
     @Timeout(15)
     void claimLostBeforeTheMoveLeavesTheCallUnknownWithoutPublishing() {
