@@ -1055,19 +1055,9 @@ export function SubSessionsOverview({
                 data-row-key={item.key}
               >
                 <span className={styles.resultLabel}>{item.label}</span>
-                {item.status === 'success' ? (
-                  <span className={styles.resultSuccess}>
-                    {batchItemText(batchResult.action, item)}
-                  </span>
-                ) : item.status === 'failure' ? (
-                  <span className={styles.resultFailure}>
-                    {batchItemText(batchResult.action, item)}
-                  </span>
-                ) : (
-                  <span className={styles.resultsSummary}>
-                    {batchItemText(batchResult.action, item)}
-                  </span>
-                )}
+                <span className={styles.resultStatus}>
+                  {batchItemText(batchResult.action, item)}
+                </span>
               </li>
             ))}
           </ul>
