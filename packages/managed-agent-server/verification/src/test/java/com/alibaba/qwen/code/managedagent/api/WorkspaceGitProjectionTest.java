@@ -64,6 +64,7 @@ class WorkspaceGitProjectionTest {
         var page = controller.webShellList(new TenantContext("tenant", "actor"),
                 new WorkspaceDiscoveryController.QueryRequest(null, 2)).getBody();
         verify(capabilities, times(1)).workspace("tenant", "actor", "b", "src");
+        assertThat(page.defaultWorkspace()).isSameAs(page.data().getLast());
         assertThat(json.valueToTree(page.data().getFirst()).has("gitOperations")).isFalse();
         assertThat(page.data().getLast().gitOperations()).containsExactly("preview", "stage");
     }
