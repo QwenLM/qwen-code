@@ -6,7 +6,7 @@
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { ModRuntime } from './runtime.js';
-import type { ModLog, ModPlugin } from './types.js';
+import { MOD_MAX_SOURCE_BYTES, type ModLog, type ModPlugin } from './types.js';
 
 const signal = () => new AbortController().signal;
 const command = (name: string) => `export function register(on) {
@@ -75,17 +75,28 @@ describe('loading several Mods', () => {
     expect(logs.map(({ plugin }) => plugin)).toEqual(['healthy']);
   });
 
-  it('loads several Mods with large bundled entries', async () => {
-    const { runtime } = await load(
-      Object.fromEntries(
-        Array.from({ length: 9 }, (_, i) => [
-          `large${i}`,
-          { source: `${command(`large${i}`)}\n/*${' '.repeat(1_000_000)}*/` },
-        ]),
-      ),
+  it('loads a full group of large bundles containing quotes', async () => {
+    const line = 'Labels: "ready", "loading", "done".\n';
+    const comment = line.repeat(
+      Math.floor((MOD_MAX_SOURCE_BYTES - 1024) / line.length),
     );
+    const bundles = Object.fromEntries(
+      Array.from({ length: 31 }, (_, i) => [
+        `large${i}`,
+        { source: `${command(`large${i}`)}\n/*${comment}*/` },
+      ]),
+    );
+    const { runtime } = await load({
+      ...bundles,
+      healthy: { source: command('healthy') },
+    });
     expect(runtime.failed.size).toBe(0);
-    expect(await runtime.runCommand('large8', '', signal())).toBe('large8 ran');
+    expect(await runtime.runCommand('large30', '', signal())).toBe(
+      'large30 ran',
+    );
+    expect(await runtime.runCommand('healthy', '', signal())).toBe(
+      'healthy ran',
+    );
   }, 30_000);
 
   it('uses the remaining Mods to determine hook order', async () => {
