@@ -712,7 +712,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'gitWorktrees.unavailable': 'Git غير متوفر لمساحة العمل هذه',
   'gitWorktrees.empty': 'لا توجد أشجار عمل',
   'gitWorktrees.noMatches': 'لا توجد أشجار عمل مطابقة',
-  'gitWorktrees.filter': 'تصفية حسب المسار أو الفرع',
   'gitWorktrees.newSession': 'جلسة شجرة عمل جديدة…',
   'gitWorktrees.main': 'رئيسي',
   'gitWorktrees.current': 'مساحة العمل هذه',

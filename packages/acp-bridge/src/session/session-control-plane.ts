@@ -193,11 +193,7 @@ import {
   SKIP_RETRY_DELAY_EXT_METHOD,
   STATUS_SCHEMA_VERSION,
   type BridgeModRowAnswer,
-  type ServeSessionAgentsStatus,
-  type ServeSessionTeamStatus,
-  type ServeSessionAgentTrace,
   type ServeSessionContextStatus,
-  type ServeSessionResourcesStatus,
   type ServeWorkspaceMcpResourcesStatus,
   type ServeWorkspaceMcpStatus,
   type ServeWorkspaceMcpToolsStatus,
@@ -215,6 +211,7 @@ import {
   META_KEYS,
   QWEN_AGENT_MESSAGE_META_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import type { SessionForkAgentResult } from '@qwen-code/acp-protocol/child/families/agents.js';
 import type {
   DeleteMessageGroupsResponse,
   SessionBranchParams,
@@ -488,6 +485,7 @@ import {
   type DaemonSessionArtifact,
   type SessionArtifactChange,
   type SessionArtifactMutationResult,
+  type SessionArtifactPersistence,
 } from './sessionArtifacts.js';
 
 const NOOP_BRIDGE_TELEMETRY: BridgeTelemetry = {
@@ -8145,26 +8143,20 @@ export function createSessionControlPlane(
   function createSessionArtifactPersistence(
     connection: ClientSideConnection,
     sessionId: string,
-  ) {
+  ): SessionArtifactPersistence {
     return {
-      recordEvent: async (payload: unknown): Promise<void> => {
-        await connection.extMethod(
+      recordEvent: async (payload) => {
+        await requestChild(
+          connection,
           SERVE_CONTROL_EXT_METHODS.sessionArtifactsPersist,
-          {
-            sessionId,
-            kind: 'event',
-            payload,
-          },
+          { sessionId, kind: 'event', payload },
         );
       },
-      recordSnapshot: async (payload: unknown): Promise<void> => {
-        await connection.extMethod(
+      recordSnapshot: async (payload) => {
+        await requestChild(
+          connection,
           SERVE_CONTROL_EXT_METHODS.sessionArtifactsPersist,
-          {
-            sessionId,
-            kind: 'snapshot',
-            payload,
-          },
+          { sessionId, kind: 'snapshot', payload },
         );
       },
     };
@@ -13739,16 +13731,16 @@ export function createSessionControlPlane(
                   : [];
                 // Let the child release the target writer before restore, even
                 // if copying sources exceeds the normal request timeout.
-                const copied = (await raceLongLived(
-                  entry.connection.extMethod(SESSION_SOURCES_METHODS.copy, {
+                const copied = await raceLongLived(
+                  requestChild(entry.connection, SESSION_SOURCES_METHODS.copy, {
                     sessionId,
                     targetSessionId: result.newSessionId,
                     targetCwd: boundWorkspace,
                     attachmentIds,
                   }),
                   getTransportClosedReject(entry),
-                )) as { warnings?: string[]; sourceError?: unknown };
-                if (copied.sourceError) {
+                );
+                if ('sourceError' in copied) {
                   sourceWarnings.push('Session sources could not be copied.');
                 } else {
                   sourceWarnings.push(...(copied.warnings ?? []));
@@ -14109,9 +14101,10 @@ export function createSessionControlPlane(
       ) {
         throw standaloneWorkingDirectoryMissingError();
       }
-      const response = (await withTimeout(
+      const response = await withTimeout(
         raceLongLived(
-          entry.connection.extMethod(
+          requestChild(
+            entry.connection,
             SERVE_CONTROL_EXT_METHODS.sessionManagedConversationBindingCommit,
             {
               sessionId,
@@ -14122,7 +14115,7 @@ export function createSessionControlPlane(
         ),
         initTimeoutMs,
         'commitManagedConversationBinding',
-      )) as { committed?: unknown };
+      );
       if (response?.committed !== true) {
         throw new Error(
           'commitManagedConversationBinding returned an invalid acknowledgement',
@@ -14188,9 +14181,10 @@ export function createSessionControlPlane(
       ) {
         throw standaloneWorkingDirectoryMissingError();
       }
-      const response = (await withTimeout(
+      const response = await withTimeout(
         raceLongLived(
-          entry.connection.extMethod(
+          requestChild(
+            entry.connection,
             SERVE_CONTROL_EXT_METHODS.sessionManagedConversationBindingRelease,
             {
               sessionId,
@@ -14201,7 +14195,7 @@ export function createSessionControlPlane(
         ),
         initTimeoutMs,
         'releaseManagedConversationBinding',
-      )) as { released?: unknown };
+      );
       if (response?.released !== true) {
         throw new Error(
           'releaseManagedConversationBinding returned an invalid acknowledgement',
@@ -14818,7 +14812,7 @@ export function createSessionControlPlane(
     async getSessionSources(sessionId, context) {
       resolveSessionSourcesEntry(sessionId, context?.clientId, false);
       return statusCache.read(sessionId, 'sources', () =>
-        requestSessionSources(sessionId, SESSION_SOURCES_METHODS.list),
+        requestSessionSources(sessionId, SESSION_SOURCES_METHODS.list, {}),
       );
     },
 
@@ -15620,34 +15614,31 @@ export function createSessionControlPlane(
     },
 
     async getSessionAgentsStatus(sessionId) {
-      return requestSessionStatus<ServeSessionAgentsStatus>(
+      return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionAgents,
+        {},
       );
     },
 
     async getSessionTeamStatus(sessionId, opts) {
-      return requestSessionStatus<ServeSessionTeamStatus>(
+      return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionTeam,
-        opts && (opts.teamName !== undefined || opts.createdAt !== undefined)
-          ? {
-              ...(opts.teamName !== undefined
-                ? { teamName: opts.teamName }
-                : {}),
-              ...(opts.createdAt !== undefined
-                ? { createdAt: opts.createdAt }
-                : {}),
-            }
-          : undefined,
+        {
+          ...(opts?.teamName !== undefined ? { teamName: opts.teamName } : {}),
+          ...(opts?.createdAt !== undefined
+            ? { createdAt: opts.createdAt }
+            : {}),
+        },
       );
     },
 
     async getSessionAgentTrace(sessionId, rootAgentId) {
-      return requestSessionStatus<ServeSessionAgentTrace>(
+      return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionAgentTrace,
-        rootAgentId === undefined ? undefined : { rootAgentId },
+        rootAgentId === undefined ? {} : { rootAgentId },
       );
     },
 
@@ -15724,9 +15715,10 @@ export function createSessionControlPlane(
       });
     },
     async getSessionResourcesStatus(sessionId) {
-      return requestSessionStatus<ServeSessionResourcesStatus>(
+      return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionResources,
+        {},
       );
     },
 
@@ -17315,7 +17307,8 @@ export function createSessionControlPlane(
       try {
         const response = await raceLongLived(
           withTimeout(
-            entry.connection.extMethod(
+            requestChild(
+              entry.connection,
               SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification,
               { sessionId, ...notification },
             ),
@@ -17324,7 +17317,7 @@ export function createSessionControlPlane(
           ),
           getTransportClosedReject(entry),
         );
-        return { sessionId, accepted: response['accepted'] === true };
+        return { sessionId, accepted: response.accepted === true };
       } finally {
         entry.pendingAgentNotificationCount = Math.max(
           0,
@@ -17349,7 +17342,8 @@ export function createSessionControlPlane(
       try {
         const response = await raceLongLived(
           withTimeout(
-            entry.connection.extMethod(
+            requestChild(
+              entry.connection,
               SERVE_CONTROL_EXT_METHODS.sessionExternalRecord,
               { sessionId, ...request },
             ),
@@ -17358,13 +17352,13 @@ export function createSessionControlPlane(
           ),
           getTransportClosedReject(entry),
         );
-        const recordId = response['recordId'];
-        if (response['deferred'] === true) {
+        const { recordId } = response;
+        if (response.deferred === true) {
           // The child holds the record until its running turn settles.
           return {
             sessionId,
             recordId: typeof recordId === 'string' ? recordId : '',
-            created: response['created'] === true,
+            created: response.created === true,
             deferred: true,
           };
         }
@@ -17373,7 +17367,7 @@ export function createSessionControlPlane(
             `${SERVE_CONTROL_EXT_METHODS.sessionExternalRecord} returned no recordId`,
           );
         }
-        const created = response['created'] === true;
+        const created = response.created === true;
         if (created) markSessionCatalogChanged();
         return { sessionId, recordId, created };
       } finally {
@@ -17497,14 +17491,12 @@ export function createSessionControlPlane(
           'info',
         );
 
-        let response: {
-          description?: string;
-          launched?: boolean;
-        };
+        let response: Partial<SessionForkAgentResult>;
         try {
-          response = (await raceLongLived(
+          response = await raceLongLived(
             withTimeout(
-              entry.connection.extMethod(
+              requestChild(
+                entry.connection,
                 SERVE_CONTROL_EXT_METHODS.sessionForkAgent,
                 {
                   sessionId,
@@ -17515,10 +17507,7 @@ export function createSessionControlPlane(
               SERVE_CONTROL_EXT_METHODS.sessionForkAgent,
             ),
             getTransportClosedReject(entry),
-          )) as {
-            description?: string;
-            launched?: boolean;
-          };
+          );
         } catch (error) {
           opts.onDiagnosticLine?.(
             `qwen serve: launchSessionForkAgent failed for session=${sessionId}: ${
@@ -18389,9 +18378,10 @@ export function createSessionControlPlane(
       return await harness.withWorkspaceControl(
         info.harness,
         async () =>
-          (await raceLongLived(
+          await raceLongLived(
             withTimeout(
-              info.connection.extMethod(
+              requestChild(
+                info.connection,
                 SERVE_CONTROL_EXT_METHODS.workspaceAgentGenerate,
                 { description },
               ),
@@ -18399,11 +18389,7 @@ export function createSessionControlPlane(
               SERVE_CONTROL_EXT_METHODS.workspaceAgentGenerate,
             ),
             getChannelClosedReject(info),
-          )) as {
-            name: string;
-            description: string;
-            systemPrompt: string;
-          },
+          ),
       );
     },
 
