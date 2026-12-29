@@ -834,7 +834,6 @@ export const ZH: Messages = {
   'gitWorktrees.unavailable': '此工作区不可用 Git',
   'gitWorktrees.empty': '没有 worktree',
   'gitWorktrees.noMatches': '没有匹配的 worktree',
-  'gitWorktrees.filter': '按路径或分支过滤',
   'gitWorktrees.newSession': '新建 worktree 会话…',
   'gitWorktrees.main': '主工作树',
   'gitWorktrees.current': '当前工作区',
