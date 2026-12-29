@@ -525,6 +525,8 @@ test('keeps task names visible and clear of status and acknowledge controls on n
         return {
           labelText: label?.textContent ?? '',
           label: box(label),
+          labelScrollWidth: label?.scrollWidth ?? 0,
+          labelClientWidth: label?.clientWidth ?? 0,
           status: box(status),
           ack: box(ack),
           row: box(row),
@@ -542,6 +544,9 @@ test('keeps task names visible and clear of status and acknowledge controls on n
     expect(overflow).toBeLessThanOrEqual(1);
     for (const row of rows) {
       expect(row.label?.width ?? 0).toBeGreaterThanOrEqual(48);
+      expect(row.labelScrollWidth).toBeLessThanOrEqual(
+        row.labelClientWidth + 1,
+      );
       expect(row.status).not.toBeNull();
       expect(row.ack).not.toBeNull();
       expect(row.status!.right).toBeLessThanOrEqual(row.row!.right + 1);

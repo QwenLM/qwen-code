@@ -186,6 +186,35 @@ it('keeps full-batch synthesis and only hides acknowledged failure entries', () 
   ).toEqual([]);
 });
 
+it('keeps aggregate drafts unavailable after acknowledging an interrupted task', () => {
+  const completed = task({
+    id: 'done',
+    sessionId: 'child-done',
+    label: 'Alpha',
+    endTime: now - 100,
+  });
+  const interrupted = task({
+    id: 'stopped',
+    sessionId: 'child-stopped',
+    label: 'Beta',
+    status: 'interrupted',
+    endTime: now,
+  });
+  expect(
+    statusActions({ ...owner, tasks: [completed, interrupted] }, now),
+  ).toEqual([]);
+  expect(
+    statusActions(
+      {
+        ...owner,
+        tasks: [completed, interrupted],
+        acknowledgedTasks: new Set([interrupted]),
+      },
+      now,
+    ),
+  ).toEqual([]);
+});
+
 it('retains duplicate-name disambiguation for pending retry targets', () => {
   const completed = task({ label: 'Alpha', endTime: now - 100 });
   const qaA = task({

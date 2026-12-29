@@ -541,7 +541,7 @@
 }
 
 .fleetLocation {
-  flex-shrink: 1;
+  flex-shrink: 100;
   min-width: 0;
   max-width: 110px;
   overflow: hidden;
@@ -561,12 +561,17 @@
 .fleetPrBadge {
   display: inline-flex;
   flex-shrink: 0;
+  box-sizing: border-box;
   align-items: center;
   padding-inline-end: 4px;
 }
 
 @supports (container-type: inline-size) {
   @container (max-width: 480px) {
+    .fleetRow > .listRowMain {
+      flex-basis: 100%;
+    }
+
     .fleetPrBadge {
       order: 3;
       width: 100%;
@@ -766,7 +771,8 @@
     background-clip: content-box;
   }
 
-  .fleetPanelButton {
+  .fleetPanelButton,
+  .fleetStopButton {
     min-height: 44px;
     padding: 0 12px;
   }
