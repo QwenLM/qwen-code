@@ -5,7 +5,6 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
   DaemonSessionPrInfo,
@@ -302,10 +301,14 @@ describe('core session-pr-service authority parity', () => {
   // Web Shell bundles for the browser and cannot import `@qwen-code/qwen-code-core`
   // (which pulls `node:fs`). Following `client/utils/goalCondition.test.ts`,
   // read the core authority source directly so silent drift fails loudly.
-  const repoRoot = fileURLToPath(new URL('../../../..', import.meta.url));
   const coreSource = stripTsComments(
     readFileSync(
-      join(repoRoot, 'packages/core/src/services/session-pr-service.ts'),
+      fileURLToPath(
+        new URL(
+          '../../../core/src/services/session-pr-service.ts',
+          import.meta.url,
+        ),
+      ),
       'utf8',
     ),
   );

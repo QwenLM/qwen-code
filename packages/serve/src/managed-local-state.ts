@@ -1177,6 +1177,7 @@ export async function openManagedLocalState(
           dataDirectory: canonical,
           logPath,
           logStartOffset,
+          runtimeFingerprint,
           backupPath:
             storageBackup.backupPath ?? storageBackup.latestBackupPath,
           originalError,

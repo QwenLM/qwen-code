@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   DaemonHttpError,
   DaemonPendingPromptLimitError,
+  type DaemonTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
 import {
   createPromptIdempotencyKey,
+  getRetryableTurnError,
   isDefinitelyRejectedPromptAdmission,
   isMcpAppPromptAdmissionRejected,
   PromptDispatchCancelledError,
@@ -137,5 +139,90 @@ describe('createPromptIdempotencyKey', () => {
     expect(second.length).toBeGreaterThan(0);
     expect(second.length).toBeLessThanOrEqual(200);
     expect(first).not.toBe(second);
+  });
+});
+
+describe('getRetryableTurnError', () => {
+  const turnError: DaemonTranscriptBlock = {
+    id: 'err-1',
+    kind: 'error',
+    source: 'turn_error',
+    text: 'Model overloaded',
+    clientReceivedAt: 1,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  it('skips replayed and live compaction dividers alongside model and effort dividers', () => {
+    const replayedCompaction: DaemonTranscriptBlock = {
+      id: 'cmp-replay',
+      kind: 'assistant',
+      text: 'Context compressed (128000 -> 32000).',
+      meta: {
+        source: 'chat_compression',
+        contextCompression: {
+          phase: 'done',
+          originalTokenCount: 128_000,
+          newTokenCount: 32_000,
+          originalTokenCountIsEstimated: false,
+          newTokenCountIsEstimated: false,
+        },
+      },
+      clientReceivedAt: 2,
+      createdAt: 2,
+      updatedAt: 2,
+    };
+    const liveCompaction: DaemonTranscriptBlock = {
+      id: 'cmp-live',
+      kind: 'assistant',
+      text: 'Compressing context...',
+      meta: {
+        source: 'slash_command',
+        contextCompression: { phase: 'progress' },
+      },
+      clientReceivedAt: 3,
+      createdAt: 3,
+      updatedAt: 3,
+    };
+    const modelDivider: DaemonTranscriptBlock = {
+      id: 'mdl-1',
+      kind: 'assistant',
+      text: 'Model switched: model-b',
+      meta: { source: 'model_change' },
+      clientReceivedAt: 4,
+      createdAt: 4,
+      updatedAt: 4,
+    };
+    const effortDivider: DaemonTranscriptBlock = {
+      id: 'eff-1',
+      kind: 'assistant',
+      text: 'Thinking Effort: high',
+      meta: { source: 'reasoning_effort_change' },
+      clientReceivedAt: 5,
+      createdAt: 5,
+      updatedAt: 5,
+    };
+
+    expect(
+      getRetryableTurnError([
+        turnError,
+        replayedCompaction,
+        liveCompaction,
+        modelDivider,
+        effortDivider,
+      ]),
+    ).toBe(turnError);
+  });
+
+  it('stops on a normal assistant message after a turn error', () => {
+    const assistantReply: DaemonTranscriptBlock = {
+      id: 'asst-1',
+      kind: 'assistant',
+      text: 'Recovered reply',
+      clientReceivedAt: 2,
+      createdAt: 2,
+      updatedAt: 2,
+    };
+    expect(getRetryableTurnError([turnError, assistantReply])).toBeUndefined();
   });
 });

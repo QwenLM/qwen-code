@@ -72,7 +72,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
         this.jdbc = jdbc;
         this.json = json;
         this.sessions = new AgentStoreRows(rules, jdbc, json, tracer);
-        this.sessionQueries = new AgentSessionQueries(sessions, null, jdbc, List.of());
+        this.sessionQueries = new AgentSessionQueries(sessions, null, jdbc, models == null ? null : models.catalogStore());
         this.journal = new JournalStoreRows(jdbc, null);
         this.workspaces = workspaces;
         this.models = models;
