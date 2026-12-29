@@ -8,6 +8,7 @@ import {
   DIAGRAM_STYLE,
   clearIcons,
   drawIcons,
+  expandUnavailableTabs,
   findTab,
   interactiveTabGroups,
   selectTab,
@@ -112,6 +113,7 @@ export class ViewSurface {
   private stopped = false;
   private hostStyle: HostStyle = {};
   private fittedWidth = 0;
+  private selectedPanels = new Set<string | HTMLElement>();
 
   constructor(
     private readonly frame: HTMLIFrameElement,
@@ -174,6 +176,7 @@ export class ViewSurface {
 
   attach(doc: Document, html: string, css: string): void {
     this.cleanup?.();
+    this.selectedPanels.clear();
     this.content = doc;
     this.applyHostStyle(doc);
     const style = doc.createElement('style');
@@ -182,8 +185,7 @@ export class ViewSurface {
     doc.body.replaceChildren(this.markup(html));
     this.validate(doc.body);
     this.fit({ redrawIcons: true });
-    // Content reflows with width, never with the height fit() writes, so a
-    // resize that keeps the width is the frame's own and needs no refit.
+    // fit() handles height-dependent tab styles before returning.
     const resize = () => {
       if (this.layoutWidth() !== this.fittedWidth) this.fit();
     };
@@ -372,11 +374,9 @@ export class ViewSurface {
       if (superseded) return { kind: 'superseded', inputs: current };
     }
     const redrawIcons = patches.some((patch) => patch.kind !== 'value');
-    const focusGroup = redrawIcons
-      ? findTab(body.ownerDocument.activeElement)?.group
-      : undefined;
+    const focusedTab = findTab(body.ownerDocument.activeElement);
     this.applyTo(body, patches);
-    this.fit({ redrawIcons, focusGroup });
+    this.fit({ redrawIcons, focusedTab });
     return { kind: 'applied', inputs: this.inputs() };
   }
 
@@ -429,11 +429,11 @@ export class ViewSurface {
   /** Updates the diagrams and sizes the frame to its content within the view height bounds. */
   fit({
     redrawIcons = false,
-    focusGroup,
+    focusedTab,
     selection,
   }: {
     redrawIcons?: boolean;
-    focusGroup?: Element;
+    focusedTab?: TabSelection;
     selection?: TabSelection;
   } = {}): void {
     const body = this.content?.body;
@@ -444,37 +444,50 @@ export class ViewSurface {
     if (!laidOut && !redrawIcons && !selection) return;
 
     const focus =
-      selection?.group ??
-      focusGroup ??
-      findTab(body.ownerDocument.activeElement)?.group;
+      selection ?? focusedTab ?? findTab(body.ownerDocument.activeElement);
+    const focusedId = focus?.button.getAttribute('aria-controls');
+    // IDs are unique within this view and survive replacement of a whole group.
+    const previous = this.selectedPanels;
+    this.selectedPanels = new Set();
     for (const group of interactiveTabGroups(body)) {
-      const { button, visibilityChanged } = syncTabs(
+      const { button, panel, visibilityChanged } = syncTabs(
         group,
         laidOut,
+        previous,
         selection?.group === group ? selection.button : undefined,
       );
+      if (panel) this.selectedPanels.add(panel.id || panel);
       redrawIcons ||= visibilityChanged;
       if (
-        group === focus &&
         button &&
-        button !== body.ownerDocument.activeElement
+        button !== body.ownerDocument.activeElement &&
+        (group === focus?.group || (focusedId && panel?.id === focusedId))
       ) {
         button.focus();
       }
     }
+    this.layout(body, redrawIcons);
+    // A height media rule can hide another bar after fitting. Each pass
+    // only expands groups, so conflicting media rules cannot oscillate.
+    while (laidOut && expandUnavailableTabs(body, false)) {
+      this.layout(body, true);
+    }
+  }
+
+  private layout(body: HTMLElement, redrawIcons: boolean): void {
     if (redrawIcons) {
       clearIcons(body);
       drawIcons(body, MAX_NODES);
     }
     // A hidden or zero-width frame lays its text out one character per line;
     // measuring then would flash a card thousands of pixels tall.
-    if (!laidOut) return;
+    if (!this.layoutWidth()) return;
     // The root's scroll height never drops below the frame, so measure the
     // body and its margins to let the frame shrink as well as grow. Measure at
     // the minimum height so content sized by the viewport (100vh, height:100%)
     // cannot grow the frame on every fit.
     this.frame.style.height = `${MIN_VIEW_HEIGHT}px`;
-    const style = view.getComputedStyle(body);
+    const style = body.ownerDocument.defaultView!.getComputedStyle(body);
     const content =
       body.getBoundingClientRect().height +
       (parseFloat(style.marginTop) || 0) +
@@ -492,6 +505,10 @@ export class ViewSurface {
     this.cancelMount = undefined;
     this.cleanup?.();
     this.frame.onload = null;
-    if (this.content) this.content.body.inert = true;
+    const body = this.content?.body;
+    if (body) {
+      body.inert = true;
+      if (expandUnavailableTabs(body, true)) this.layout(body, true);
+    }
   }
 }

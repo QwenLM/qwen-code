@@ -211,6 +211,9 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     await env.page.keyboard.press('Home');
     await expect.poll(visible).toEqual(['details']);
 
+    // Move focus to a different panel while the tab bar is unavailable.
+    await env.page.keyboard.press('End');
+    await expect.poll(visible).toEqual(['timeouts']);
     await resizeCard(380);
     await expect.poll(visible).toEqual(['paths', 'details', 'timeouts']);
     await query.fill('smaller');
@@ -218,6 +221,9 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     expect(await visible()).toEqual(['paths', 'details', 'timeouts']);
     await resizeCard(760);
     await expect.poll(visible).toEqual(['details']);
+    await env.page.keyboard.type('!');
+    expect(await query.inputValue()).toBe('smaller!');
+    await view.getByRole('tab', { name: 'Updated details (8)' }).waitFor();
     await view.getByRole('tab', { name: 'Paths' }).click();
     await expect.poll(visible).toEqual(['paths']);
     await env.page.keyboard.press('End');
@@ -229,6 +235,39 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     await expect.poll(visible).toEqual(['paths']);
     await resizeCard(560);
     await expect.poll(visible).toEqual(['details']);
+  }, 600_000);
+
+  it('keeps topics readable after fitting, redrawing and a runtime error', async () => {
+    const results = `<div class="gu-tabs">
+      <div><button>Paths</button><button>Timeouts</button></div>
+      <section id="paths">Paths</section>
+      <section id="timeouts"><button id="run">Run</button></section>
+    </div>`;
+    const script = singleCard({
+      title: 'Filtered paths',
+      summary: 'Filter results by topic.',
+      html: `<input id="filter"><div id="results">${results}</div>
+        <div class="gu-tabs">
+          <div id="bar"><button>A</button><button>B</button></div>
+          <section style="min-height:240px">A</section><section id="last">B</section>
+        </div>`,
+      css: '@media (min-height:200px) { #bar[role=tablist] { display:none } }',
+      javascript: `ui.on('filter', 'input', function () {
+        ui.html('results', ${JSON.stringify(results)}.replace('Run', 'Run filter'));
+      });
+      ui.on('run', 'click', function () { ui.text('missing', 'error'); });`,
+    });
+    env = await startAcceptanceEnv({ mode: { kind: 'replay', script } });
+    await env.startSession('Filter request paths and timeouts.');
+    const { app, view } = await env.waitForCard(0);
+    await env.waitForIdle();
+    await view.locator('#last').waitFor();
+    await view.getByRole('tab', { name: 'Timeouts' }).click();
+    await view.locator('#filter').fill('a');
+    await view.getByRole('button', { name: 'Run filter' }).click();
+    await app.locator('#status[data-state=error]').waitFor();
+    expect(await view.evaluate(() => document.body.inert)).toBe(true);
+    expect(await view.locator('section:visible').count()).toBe(4);
   }, 600_000);
 
   it('bill splitter', async () => {

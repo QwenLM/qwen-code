@@ -123,8 +123,6 @@ function isAvailableTab(button: HTMLButtonElement, laidOut: boolean) {
 }
 
 const originals = new WeakMap<Element, Map<string, string | null>>();
-// A markup update can replace the buttons while keeping the panels.
-const selectedPanels = new WeakMap<Element, HTMLElement>();
 const tabEventsSupported = new WeakMap<Document, boolean>();
 
 export function interactiveTabGroups(body: HTMLElement) {
@@ -163,30 +161,50 @@ function restoreAttribute(element: Element, name: string) {
   else element.setAttribute(name, value);
 }
 
-function restoreTabs(list: Element, buttons: Element[], panels: HTMLElement[]) {
-  const visibilityChanged = panels.some((panel) => panel.hidden);
-  for (const element of [list, ...buttons, ...panels]) {
+function restoreTabs(list: Element, panel?: HTMLElement) {
+  const group = list.parentElement!;
+  const panels = group.querySelectorAll(':scope > section');
+  const visibilityChanged = !!group.querySelector(':scope > section[hidden]');
+  for (const element of [list, ...tabButtons(list), ...panels]) {
     for (const name of originals.get(element)?.keys() ?? []) {
       restoreAttribute(element, name);
     }
     originals.delete(element);
   }
-  return { visibilityChanged };
+  return { panel, visibilityChanged };
+}
+
+export function expandUnavailableTabs(body: HTMLElement, stopped: boolean) {
+  let expanded = false;
+  for (const button of body.querySelectorAll<HTMLButtonElement>(
+    '.gu-tabs > [role=tablist] > button[aria-selected=true]',
+  )) {
+    if (!originals.has(button) || (!stopped && isAvailableTab(button, true)))
+      continue;
+    restoreTabs(button.parentElement!);
+    expanded = true;
+  }
+  return expanded;
 }
 
 export function syncTabs(
   group: Element,
   laidOut: boolean,
+  previous: ReadonlySet<string | HTMLElement>,
   selected?: HTMLButtonElement,
-): { button?: HTMLButtonElement; visibilityChanged: boolean } {
+): {
+  button?: HTMLButtonElement;
+  panel?: HTMLElement;
+  visibilityChanged: boolean;
+} {
   const list = group.firstElementChild;
   if (!list?.matches('div')) return { visibilityChanged: false };
   const buttons = tabButtons(list);
   const panels = Array.from(group.children).filter(
     (el): el is HTMLElement => el.tagName === 'SECTION',
   );
-  if (buttons.length !== panels.length)
-    return restoreTabs(list, buttons, panels);
+  const remembered = panels.find((panel) => previous.has(panel.id || panel));
+  if (buttons.length !== panels.length) return restoreTabs(list, remembered);
 
   remember(list, 'role');
   list.setAttribute('role', 'tablist');
@@ -194,19 +212,14 @@ export function syncTabs(
     remember(button, 'role', 'aria-selected', 'tabindex', 'aria-controls');
     button.setAttribute('role', 'tab');
   }
-  const previous = selectedPanels.get(group);
-  const previousIndex = previous
-    ? panels.findIndex(
-        (panel) =>
-          panel === previous || (previous.id && panel.id === previous.id),
-      )
-    : -1;
-  if (previousIndex === -1) selectedPanels.delete(group);
-  const available = buttons.filter((button) => isAvailableTab(button, laidOut));
-  const preferred = selected ?? buttons[previousIndex];
-  const current =
-    preferred && available.includes(preferred) ? preferred : available[0];
-  if (!current) return restoreTabs(list, buttons, panels);
+  const focused = group.ownerDocument.activeElement;
+  const current = [
+    selected,
+    buttons[panels.findIndex((panel) => panel.contains(focused))],
+    remembered && buttons[panels.indexOf(remembered)],
+    ...buttons,
+  ].find((button) => button && isAvailableTab(button, laidOut));
+  if (!current) return restoreTabs(list, remembered);
 
   let visibilityChanged = false;
   buttons.forEach((button, i) => {
@@ -217,7 +230,10 @@ export function syncTabs(
     if (panel.id) button.setAttribute('aria-controls', panel.id);
     remember(panel, 'role', 'aria-label', 'tabindex', 'hidden', 'style');
     panel.setAttribute('role', 'tabpanel');
-    panel.setAttribute('aria-label', button.textContent ?? '');
+    panel.setAttribute(
+      'aria-label',
+      button.getAttribute('aria-label') || button.textContent || '',
+    );
     panel.tabIndex = 0;
     const hidden = !active;
     visibilityChanged ||= panel.hidden !== hidden;
@@ -227,10 +243,12 @@ export function syncTabs(
     else panel.style.setProperty('display', 'none', 'important');
   });
   // Authored styles can also react to the selection attributes we just set.
-  if (!isAvailableTab(current, laidOut))
-    return restoreTabs(list, buttons, panels);
-  selectedPanels.set(group, panels[buttons.indexOf(current)]);
-  return { button: current, visibilityChanged };
+  if (!isAvailableTab(current, laidOut)) return restoreTabs(list, remembered);
+  return {
+    button: current,
+    panel: panels[buttons.indexOf(current)],
+    visibilityChanged,
+  };
 }
 
 export interface TabSelection {

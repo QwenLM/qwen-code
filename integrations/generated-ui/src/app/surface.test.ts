@@ -106,6 +106,31 @@ describe('technical diagrams', () => {
     },
   );
 
+  it('keeps keyboard focus on the same topic when a group is redrawn', () => {
+    const { content, surface } = harness(`<div id="results">${diagram}</div>`);
+    content.querySelectorAll<HTMLButtonElement>('[role=tab]')[1].click();
+    surface.apply([
+      {
+        kind: 'html',
+        id: 'results',
+        value: `<div class="gu-tabs">
+          <div><button>Paths</button><button aria-label="Timeline"><svg class="gu-clock"></svg></button></div>
+          <section id="paths">Paths</section><section id="events">Updated</section>
+        </div>`,
+      },
+    ]);
+    expect(content.activeElement?.getAttribute('aria-controls')).toBe('events');
+    const active = content.querySelector('section:not([hidden])');
+    expect(active?.getAttribute('aria-label')).toBe('Timeline');
+    content.activeElement!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Home', bubbles: true }),
+    );
+    expect(content.querySelector('section:not([hidden])')?.id).toBe('paths');
+    surface.stop();
+    expect(content.querySelector('section[hidden], [role=tab]')).toBeNull();
+    expect(content.body.inert).toBe(true);
+  });
+
   it('keeps keyboard selection inside the group after a markup update', () => {
     const h = harness('<div id="host"></div>' + diagram);
     h.surface.apply([
