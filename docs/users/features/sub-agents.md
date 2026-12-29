@@ -22,7 +22,17 @@ On native Windows, ACP agents such as `claude-code` can use an executable or a s
 
 The built-in `claude-code` subagent always runs `claude-agent-acp`. If the adapter requires Node.js or Qwen Code rejects its launcher, create a custom ACP subagent. In the YAML frontmatter of its Markdown file, set `executor.kind` to `acp`, set `executor.command` to the absolute path of your Node.js executable, and put the adapter's JavaScript entry point first in `executor.args`. This also works for wrappers that change the console code page. If the adapter relies on `NODE_PATH`, include its trusted dependency directories in `NODE_PATH` for the current shell session before starting Qwen Code.
 
-For custom ACP agents on native Windows, setting `executor.command` to `npx` resolves to Node's bundled `npx.cmd`, a hand-written wrapper Qwen Code does not recognize as a standard npm launcher. For a typical Node.js install, set `executor.command` to `C:\Program Files\nodejs\node.exe`, and set `executor.args` with `C:\Program Files\nodejs\node_modules\npm\bin\npx-cli.js` first, followed by the user's original `npx` arguments in order. For example, pass `-y` then `@agentclientprotocol/claude-agent-acp` for the Claude adapter.
+If `npx` on `PATH` resolves to the `npx.cmd` bundled with Node.js, Qwen Code reports `Unsupported Windows ACP launcher`. For a custom ACP agent, set `executor.command` to the absolute path of `node.exe`. Put the absolute path of `node_modules\npm\bin\npx-cli.js` from the same installation first in `executor.args`, followed by the original `npx` arguments in order. For example, adjust these paths for your installation to run `npx -y @agentclientprotocol/claude-agent-acp`.
+
+```yaml
+executor:
+  kind: acp
+  command: 'C:\Program Files\nodejs\node.exe'
+  args:
+    - 'C:\Program Files\nodejs\node_modules\npm\bin\npx-cli.js'
+    - '-y'
+    - '@agentclientprotocol/claude-agent-acp'
+```
 
 Run Codex in WSL on Windows.
 
