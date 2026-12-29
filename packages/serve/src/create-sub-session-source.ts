@@ -14,6 +14,13 @@ import type { LinkedLaunchEvent } from './daemon-link-client.js';
 
 const log = createDebugLogger('SUB_SESSION');
 
+// Within-window first_turn stop reasons that prove the prompt reached the model
+// on older daemons (which do not emit `dispatched`). Note that `sentCompletionStatus`
+// maps `max_tokens` and `max_turn_requests` to `'failed'` for completion
+// notifications, so if a turn times out on an older daemon and later ends with
+// either reason, the link only emits `settled({ status: 'failed' })` — which is
+// indistinguishable from a pre-write failure and intentionally stays unregistered.
+// Current daemons emit `dispatched` before the turn finishes, covering that case.
 const CONFIRMED_FIRST_TURN_STOP_REASONS = new Set([
   'end_turn',
   'max_tokens',

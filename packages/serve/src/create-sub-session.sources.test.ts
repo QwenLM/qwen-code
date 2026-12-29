@@ -210,28 +210,41 @@ describe('sub-session sources', () => {
       workspaceCwd: WS,
     } as const;
 
-    const firstTurnFake = makeFakeBridge();
-    const firstTurnRegistrar = createSessionSourceRegistrar(
+    // A bare accepted receipt without confirmation never registers a first-turn launch.
+    const acceptedOnlyFake = makeFakeBridge();
+    const acceptedOnlyRegistrar = createSessionSourceRegistrar(
       'parent',
-      { getBridge: () => firstTurnFake.bridge },
+      { getBridge: () => acceptedOnlyFake.bridge },
       new AbortController().signal,
       () => {},
     );
-    firstTurnRegistrar.linked(
+    acceptedOnlyRegistrar.linked(accepted, 'Review', 'devbox', false);
+    expect(acceptedOnlyFake.registerSessionSource).not.toHaveBeenCalled();
+
+    // Events arriving before an accepted receipt do not retroactively register on accepted.
+    const outOfOrderFake = makeFakeBridge();
+    const outOfOrderRegistrar = createSessionSourceRegistrar(
+      'parent',
+      { getBridge: () => outOfOrderFake.bridge },
+      new AbortController().signal,
+      () => {},
+    );
+    outOfOrderRegistrar.linked(
       { type: 'first_turn', stopReason: 'end_turn', result: 'ok' },
       'Review',
       'devbox',
       false,
     );
-    firstTurnRegistrar.linked(
+    outOfOrderRegistrar.linked(
       { type: 'settled', status: 'completed' },
       'Review',
       'devbox',
       false,
     );
-    firstTurnRegistrar.linked(accepted, 'Review', 'devbox', false);
-    expect(firstTurnFake.registerSessionSource).not.toHaveBeenCalled();
+    outOfOrderRegistrar.linked(accepted, 'Review', 'devbox', false);
+    expect(outOfOrderFake.registerSessionSource).not.toHaveBeenCalled();
 
+    // A sent launch registers immediately on accepted even if no settled event ever follows.
     const sentFake = makeFakeBridge();
     const sentRegistrar = createSessionSourceRegistrar(
       'parent',
@@ -240,6 +253,7 @@ describe('sub-session sources', () => {
       () => {},
     );
     sentRegistrar.linked(accepted, 'Review', 'devbox', true);
+    expect(sentFake.registerSessionSource).toHaveBeenCalledOnce();
     sentRegistrar.linked(
       { type: 'settled', status: 'completed' },
       'Review',
