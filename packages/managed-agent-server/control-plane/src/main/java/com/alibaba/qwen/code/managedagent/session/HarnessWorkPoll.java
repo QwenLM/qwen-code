@@ -19,6 +19,7 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Request;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PreDestroy;
@@ -138,6 +139,7 @@ public class HarnessWorkPoll implements SmartLifecycle {
     private final ExecutorService attempts = Executors.newThreadPerTaskExecutor(
             Thread.ofVirtual().name("managed-harness-work-attempt-", 0).factory());
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record SuspensionReport(
             long cleanSuspensions,
             long revertedAttempts,
@@ -178,6 +180,7 @@ public class HarnessWorkPoll implements SmartLifecycle {
      * receives its prompts as they come.
      * {@code suspension}: optional unacknowledged suspension deltas and reopen latency samples from the poller.
      */
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
             int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots,
             List<StartedClaim> startedClaims, Integer turnSlots, SuspensionReport suspension) {
@@ -213,6 +216,7 @@ public class HarnessWorkPoll implements SmartLifecycle {
         }
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record StartedClaim(String tenantId, String sessionId, long placementEpoch) {
     }
 
@@ -253,11 +257,13 @@ public class HarnessWorkPoll implements SmartLifecycle {
         }
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record RequestReply(String tenantId, String instanceId, String bootId, int status,
             Map<String, String> headers, byte[] body) {
     }
 
     /** A claim the poller's own load refused before it acquired a writer. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record ClaimRefusal(String tenantId, String sessionId, long placementEpoch, String instanceId,
             String bootId) {
     }

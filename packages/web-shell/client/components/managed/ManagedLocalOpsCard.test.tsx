@@ -472,6 +472,28 @@ describe('ManagedLocalOpsCard', () => {
     ).toBeNull();
   });
 
+  it('keeps a standalone runner reachable if ops status is unsupported', async () => {
+    const request = vi.fn(async (path: string) =>
+      path === '/v1/personal-workers/nodes'
+        ? Response.json({ nodes: [{ nodeId: 'ci', fleet: { enabled: true } }] })
+        : new Response(null, { status: 404 }),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} standalone />
+        </I18nProvider>,
+      );
+    });
+    expect(request.mock.calls.map(([path]) => path)).toContain(
+      '/managed/local/ops/status',
+    );
+    expect(
+      container.querySelector('[data-managed-local-ops="true"]'),
+    ).toBeNull();
+    expect(container.textContent).toContain('Drain runner');
+  });
+
   it('renders localized Simplified Chinese copy cleanly', async () => {
     const request = vi.fn(
       async () =>
@@ -666,6 +688,26 @@ describe('ManagedLocalOpsCard', () => {
     expect(new Headers(init?.headers).get('Authorization')).toBe(
       'Bearer test-token',
     );
+    fetchSpy.mockResolvedValueOnce(Response.json({ items: [] }));
+    const resources = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Runtime resources',
+    );
+    await act(async () => resources!.click());
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    const [resourcesUrl, resourcesInit] = fetchSpy.mock.calls[1];
+    expect(String(resourcesUrl)).toMatch(/\/managed\/local\/resources$/);
+    expect(new Headers(resourcesInit?.headers).get('Authorization')).toBe(
+      'Bearer test-token',
+    );
+    expect(container.textContent).toContain('No runtime resources yet');
+    const panel = container.querySelector('[data-managed-local-ops]');
+    expect(panel?.getAttribute('data-view')).toBe('resources');
+    expect(resources!.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('[data-resources-open] input')).toBeNull();
+    await act(async () => resources!.click());
+    expect(panel?.hasAttribute('data-view')).toBe(false);
+    expect(resources!.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-resources-open]')).toBeNull();
     expect(container.textContent).toContain('Pair this machine');
     expect(container.textContent).toContain('987654');
     expect(container.textContent).toContain(
@@ -727,7 +769,17 @@ describe('ManagedLocalOpsCard', () => {
           },
         },
       });
+      let nodeReads = 0;
       const request = vi.fn(async (path: string) => {
+        if (path === '/v1/personal-workers/nodes') {
+          nodeReads++;
+          return Response.json({
+            nodes:
+              nodeReads === 1
+                ? []
+                : [{ nodeId: 'ci', fleet: { enabled: true } }],
+          });
+        }
         if (path === '/managed/local/worker')
           return new Response(null, { status: 404 });
         fetchCalls += 1;
@@ -789,10 +841,13 @@ describe('ManagedLocalOpsCard', () => {
       expect(copyBtn.textContent).toBe('Copied');
 
       // 5s interval polls silently while visible.
+      expect(nodeReads).toBe(1);
+      expect(container.textContent).not.toContain('GitHub Actions');
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
       expect(fetchCalls).toBe(2);
+      expect(nodeReads).toBe(1);
 
       // Hidden document suppresses timer polls; returning to visible triggers a catch-up poll.
       docHidden = true;
@@ -806,6 +861,7 @@ describe('ManagedLocalOpsCard', () => {
         document.dispatchEvent(new Event('visibilitychange'));
       });
       expect(fetchCalls).toBe(3);
+      expect(container.textContent).toContain('Report expired');
 
       // Pause refresh stops polling; Resume refresh re-enables it.
       const pauseBtn = container.querySelector<HTMLButtonElement>(
@@ -820,16 +876,24 @@ describe('ManagedLocalOpsCard', () => {
         await vi.advanceTimersByTimeAsync(15_000);
       });
       expect(fetchCalls).toBe(3);
+      expect(nodeReads).toBe(2);
 
       // Resuming immediately catches up and restarts the 5s timer.
       await act(async () => {
         pauseBtn.click();
       });
       expect(fetchCalls).toBe(4);
+      expect(nodeReads).toBe(3);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
       expect(fetchCalls).toBe(5);
+      expect(nodeReads).toBe(3);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(fetchCalls).toBe(6);
+      expect(nodeReads).toBe(4);
     } finally {
       if (originalHidden) {
         Object.defineProperty(document, 'hidden', originalHidden);
@@ -840,12 +904,57 @@ describe('ManagedLocalOpsCard', () => {
     }
   });
 
+  it('stops polling unsupported worker routes but still refreshes local status', async () => {
+    vi.useFakeTimers();
+    let nodes = 0;
+    let status = 0;
+    const request = async (path: string) => {
+      if (path === '/v1/personal-workers/nodes') {
+        nodes++;
+        if (nodes > 1)
+          return Response.json({
+            nodes: [{ nodeId: 'ci', fleet: { enabled: true } }],
+          });
+      }
+      if (path === '/managed/local/ops/status') {
+        status++;
+        return Response.json(makeStatus());
+      }
+      return new Response(null, { status: 404 });
+    };
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} standalone />
+        </I18nProvider>,
+      );
+    });
+    for (let tick = 0; tick < 3; tick++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+    }
+    expect(status).toBe(4);
+    expect(nodes).toBe(1);
+    expect(container.textContent).not.toContain('GitHub Actions');
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-managed-local-ops-refresh]')!
+        .click(),
+    );
+    expect(nodes).toBe(2);
+    expect(container.textContent).toContain('Drain runner');
+  });
+
   it('clears the derived lease-takeover issue when the countdown expires while refresh is paused', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-15T00:00:20.000Z'));
     let fetchCalls = 0;
     const request = vi.fn(async (path: string) => {
-      if (path === '/managed/local/worker')
+      if (
+        path === '/managed/local/worker' ||
+        path === '/v1/personal-workers/nodes'
+      )
         return new Response(null, { status: 404 });
       fetchCalls += 1;
       return new Response(JSON.stringify(makeStatus()), {

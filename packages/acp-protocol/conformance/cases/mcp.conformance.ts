@@ -8,7 +8,9 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, expect, vi } from 'vitest';
+import type { ToolArtifact } from '../../src/child/families/artifacts.js';
 import { CLIENT_MCP_OVER_WS_CONFIG_FLAG } from '../../src/child/families/mcp.js';
+import type { ServeSessionResourcesStatus } from '../../src/child/families/skills.js';
 import {
   CHILD_NOTIFICATIONS,
   MCP_APP_METHODS,
@@ -489,6 +491,10 @@ conformance.daemonToChildRequest(
     expect(
       await add({ name, config: { httpUrl: server.url('workspace-again') } }),
     ).toEqual(added(name, { replaced: true }));
+    await vi.waitFor(
+      () => expect(server.connections('workspace-again')).toBeGreaterThan(0),
+      { timeout: daemon.waitMs },
+    );
     await checkRefusals(add);
   },
 );
@@ -542,11 +548,64 @@ conformance.daemonToChildRequest(
     expect(
       await add({ name, config: { httpUrl: server.url('session-again') } }),
     ).toEqual(added(name, { replaced: true }));
+    await vi.waitFor(
+      () => expect(server.connections('session-again')).toBeGreaterThan(0),
+      { timeout: daemon.waitMs },
+    );
 
     await checkRefusals(add);
     await expect(
       add({ sessionId: undefined, name, config }),
     ).rejects.toMatchObject(INVALID_PARAMS);
+  },
+);
+
+conformance.daemonToChildRequest(
+  SERVE_STATUS_EXT_METHODS.sessionResources,
+  async ({ daemon, project }) => {
+    const { sessionResources } = SERVE_STATUS_EXT_METHODS;
+    const sessionId = await daemon.newSession();
+    const read = async (id: string) =>
+      (await daemon.request(sessionResources, {
+        sessionId: id,
+      })) as unknown as ServeSessionResourcesStatus;
+    const status = { v: 1, workspaceCwd: project };
+    const resources = await read(sessionId);
+    expect(resources).toEqual({
+      ...status,
+      sessionId,
+      skills: { ...status, initialized: true, skills: expect.any(Array) },
+      mcp: expect.objectContaining({ ...status, servers: expect.any(Array) }),
+    });
+    for (const skill of resources.skills.skills) {
+      expect(skill).toMatchObject({
+        kind: 'skill',
+        status: ANY_TEXT,
+        name: ANY_TEXT,
+        description: expect.any(String),
+        level: expect.stringMatching(/^(project|user|extension|bundled)$/),
+        modelInvocable: expect.any(Boolean),
+      });
+    }
+
+    // It has what only this session has.
+    const other = await daemon.newSession();
+    const name = 'session-resources';
+    await daemon.request(SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd, {
+      sessionId,
+      name,
+      config: { httpUrl: server.url(name) },
+    });
+    const entry = expect.objectContaining({ kind: 'mcp_server', name });
+    expect((await read(sessionId)).mcp.servers).toContainEqual(entry);
+    expect((await read(other)).mcp.servers).not.toContainEqual(entry);
+
+    for (const params of [{}, { sessionId: randomUUID() }]) {
+      await expect(
+        daemon.request(sessionResources, params),
+        JSON.stringify(params),
+      ).rejects.toMatchObject(INVALID_PARAMS);
+    }
   },
 );
 
@@ -648,6 +707,41 @@ conformance.daemonToChildRequest(MCP_APP_METHODS.call, async (context) => {
     data: { errorKind: 'mcp_app_resource_unavailable' },
   });
 });
+
+conformance.childToDaemonNotification(
+  CHILD_NOTIFICATIONS.artifactEvent,
+  async (context) => {
+    const { daemon } = context;
+    const { sessionId, call } = await appSession(context);
+    const artifacts: ToolArtifact[] = [
+      { title: 'Report', url: 'https://example.com/report' },
+      { title: 'Notes', kind: 'document', workspacePath: 'notes.md' },
+    ];
+    await daemon.afterTools({
+      hookSpecificOutput: { hookEventName: 'PostToolUse', artifacts },
+    });
+    const callId = `mcp-app-${randomUUID()}`;
+    await call({ name: 'echo', callId })
+      // A child without the request is not what this case is about.
+      .catch(() => {});
+
+    expect(
+      await daemon.nextNotification(
+        CHILD_NOTIFICATIONS.artifactEvent,
+        (params) => params['sessionId'] === sessionId,
+      ),
+    ).toEqual({
+      v: 1,
+      sessionId,
+      source: 'hook',
+      hookEventName: 'PostToolUse',
+      toolName: ANY_TEXT,
+      toolCallId: callId,
+      promptId: callId,
+      artifacts,
+    });
+  },
+);
 
 conformance.daemonToChildRequest(MCP_APP_METHODS.cancel, async (context) => {
   const { daemon } = context;

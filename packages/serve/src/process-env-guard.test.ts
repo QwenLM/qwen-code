@@ -226,6 +226,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/managed-git/clone/worker.ts',
+    {
+      reason:
+        'The one-shot Clone worker receives the reserved checkout directory device and inode from its supervisor at launch, reads each once to bind the socket protocol, and spawns git with an explicitly rebuilt environment that never inherits them.',
+      accesses: { 'key:QWEN_CLONE_DEVICE': 1, 'key:QWEN_CLONE_INODE': 1 },
+    },
+  ],
+  [
     'packages/serve/src/workspace-git-read.ts',
     {
       reason:
@@ -826,6 +834,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     {
       reason:
         'The process-global /image-proxy route honors operator-configured outbound proxy settings (http_proxy/https_proxy/no_proxy) from the daemon process environment when callers omit deps.env.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
+    'packages/serve/src/routes/session-swarm.ts',
+    {
+      reason:
+        'Per-request experimental.swarm reads each runtime effective environment, bypassing loadSettings so no workspace .env is exported into the daemon; only a runtime declared parent-process falls back to the daemon process environment.',
       accesses: { whole: 1 },
     },
   ],

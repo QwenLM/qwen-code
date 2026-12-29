@@ -100,7 +100,6 @@ import {
 import { createHostedLoopFireClassifier } from '../hosted-harness-model.js';
 import { hostedRecoveryImages } from '../hosted-harness-profile.js';
 import {
-  hostedConfigScopedOwnerId,
   HostedHookSession,
   parseHostedHookPin,
 } from '../hosted-hook-session.js';
@@ -2744,10 +2743,7 @@ export function registerHostedSessionOpenRoutes({
         if (extensionBundle)
           await HostedMcpSession.releaseSupersededDrained(
             managed,
-            hostedConfigScopedOwnerId(
-              managed.authority.sessionHeader.sessionKey,
-              extensionBundle.configRevision,
-            ),
+            extensionManagement!.ownerId(extensionBundle.configRevision),
           );
         session.mcp = new HostedMcpSession(
           { ...brokerOptions, lifecycleAuthority: () => session.lifecycle },
@@ -2765,12 +2761,8 @@ export function registerHostedSessionOpenRoutes({
           effectiveHookCatalog,
           session.mcp?.broker,
           () => session.lifecycleProtocolVersion === 2,
-          extensionBundle
-            ? hostedConfigScopedOwnerId(
-                session.managed.authority.sessionHeader.sessionKey,
-                extensionBundle.configRevision,
-              )
-            : undefined,
+          extensionBundle &&
+            extensionManagement!.ownerId(extensionBundle.configRevision),
           !!(externalPackageChildren && publicChildExtensionAgent),
         );
       if (extensionBundle && extensionManagement)
@@ -4041,9 +4033,11 @@ export function registerHostedSessionOpenRoutes({
         }) as typeof res.end;
       }
     }
-    // The control plane may push without an attachment; the push route itself
-    // still rejects an empty or foreign client ID.
-    const unattachedPush = req.method === 'POST' && req.path === '/events/push';
+    // The control plane may push or wake queued send-now without an attachment;
+    // the route itself still rejects an empty or foreign client ID.
+    const unattachedPush =
+      req.method === 'POST' &&
+      (req.path === '/events/push' || req.path === '/user-messages:send-now');
     if (instance && session && req.method !== 'GET') {
       if (!identity(req, sessions, req.method === 'DELETE' || unattachedPush))
         return error(res, 404, 'hosted_session_not_found');
@@ -4056,6 +4050,7 @@ export function registerHostedSessionOpenRoutes({
             '/prompt',
             '/heartbeat',
             '/cancel',
+            '/user-messages:send-now',
             '/managed-runtime/cancel',
             '/lifecycle',
             '/detach',
@@ -4101,7 +4096,13 @@ export function registerHostedSessionOpenRoutes({
     if (
       session &&
       req.method !== 'GET' &&
-      !['/lifecycle', '/detach', '/heartbeat', '/cancel'].includes(req.path) &&
+      ![
+        '/lifecycle',
+        '/detach',
+        '/heartbeat',
+        '/cancel',
+        '/user-messages:send-now',
+      ].includes(req.path) &&
       !session.lifecycle
     ) {
       const legacyClose = req.method === 'DELETE' && req.path === '/';
