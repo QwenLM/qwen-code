@@ -490,11 +490,11 @@ function resolveLeafSymlink(inputPath: string): string {
     if (path.isAbsolute(target)) {
       current = target;
     } else {
-      const realpath = fs.realpathSync.native ?? fs.realpathSync;
       let step = path.dirname(current);
       for (const seg of target.split(/[\\/]+/)) {
         if (!seg || seg === '.') continue;
         try {
+          const realpath = fs.realpathSync.native ?? fs.realpathSync;
           step = realpath(step);
         } catch {
           // keep lexical prefix once path enters missing segments
@@ -517,8 +517,8 @@ function resolveLeafSymlink(inputPath: string): string {
  * resolving it would let a checked-in symlink relocate the boundary.
  */
 export function realpathNearestExisting(inputPath: string): string {
-  const realpath = fs.realpathSync.native ?? fs.realpathSync;
   try {
+    const realpath = fs.realpathSync.native ?? fs.realpathSync;
     return realpath(path.resolve(inputPath));
   } catch {
     // Fall back to resolving a dangling leaf symlink + nearest existing ancestor.
@@ -537,6 +537,7 @@ export function realpathNearestExisting(inputPath: string): string {
   }
 
   try {
+    const realpath = fs.realpathSync.native ?? fs.realpathSync;
     return path.join(realpath(current), ...missingSegments);
   } catch {
     return resolved;
