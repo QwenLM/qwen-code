@@ -72,7 +72,8 @@ PR changes a single package or a few unit tests:
     every workspace with `test:ci` to the reverse-import selector. This includes
     consumers without a manifest dependency, so these runs bypass the
     manifest-based pass cache. Selection also follows the path-based launches
-    of the fuzzy search worker, Code Mode host and both sandbox relays.
+    of the fuzzy search worker, Code Mode host, sandbox file worker and both
+    sandbox relays.
     These links affect test selection only. The cycle check uses module imports.
     The managed event envelope source scan, standalone runtime checks and
     no-AK integration stay enabled. Root exports,
@@ -80,20 +81,37 @@ PR changes a single package or a few unit tests:
     indirect dependencies on Core retain full suites. An unmapped Core source
     or a selector error also runs all suites. Setup dependencies, large runtime
     cycles and selections above 65% retain the existing workspace fallbacks.
-  - **Core cycles**. Child agents use the original approval methods on
-    `Config.prototype`. CI caps the cycle containing `config/config.ts` at 37
-    files and other cycles at 11. The selector still runs full suites for Core
-    and its dependents when a change reaches a cycle of 20 or more files.
+  - **Core cycles**. Approval-mode derivation and extension lifecycle telemetry
+    no longer form a runtime cycle with `config/config.ts`, and remaining leaf
+    cycles in `llm-chat`, `mcp-pool-key`, and `telemetry/sdk` are broken. CI
+    enforces a single unified ceiling of 6 files across all of `packages/core`
+    (failing closed if no Core production files are discovered), well below the
+    selector's 20-file large-SCC fallback threshold.
   - `skip_unit_tests` & `skip_no_ak_integration`: Dedicated lightweight scopes
     handle `integration-tests/**`-only PRs (`skip_unit_tests: true`,
     `run_ci_meta_tests: true`, keeping `test_build` + `integration_no_ak` +
-    `typecheck:integration` + `scripts/tests` + `HELPER_TESTS`) and
+    `typecheck:integration` + `scripts/tests` + `HELPER_TESTS`),
     `packages/web-shell/client/e2e/**` (+ `playwright*.config.ts`)-only PRs
     (`skip_unit_tests: true`, `skip_no_ak_integration: true`, keeping
     `test_build` + `web_shell_e2e_smoke`, plus `mockDaemon-fixture.test.ts` via
     `extra_tests` when `playwright.config.ts` or `global-setup.ts` changes, and
     `run_ci_meta_tests: true` for `playwright*.config.ts`, `client/e2e/visuals/`,
-    and `sessionListDensityFixture.ts`).
+    and `sessionListDensityFixture.ts`), and pure `TEST_READ_MARKDOWN` /
+    helper-read Markdown PRs such as `AGENTS.md` + `CONTRIBUTING.md` or
+    `docs/users/configuration/settings.md` (`skip_unit_tests: true`,
+    `skip_no_ak_integration: true`, running only the exact audited product
+    Vitest files via `extra_tests`, with key-parity and repo-wide fs-read drift
+    guards in `pr-test-scope.test.mjs` run on every `full` PR by a dedicated
+    `lint_and_static` step — the helper battery that also carries that suite
+    skips when `run_ci_meta_tests` is false, which is exactly the product PR
+    that adds a new Markdown read — and keeping `run_ci_meta_tests: true`
+    whenever any changed Markdown file is read by `HELPER_TESTS` or
+    `scripts/tests`). A scoped Markdown or web-shell E2E path beside a direct
+    `packages/core/src` change no longer fails Core's direct-source check, so
+    that pair keeps file selection instead of falling back to every suite.
+    Mapped scoped-Markdown tests stay in `extra_tests` even when their
+    workspace is already in the affected closure, because the file selector
+    can narrow that workspace to `selected` tests rather than its full suite.
     `skip_no_ak_integration` is also `true` for pure unit-test-only PRs or
     scoped closures that do not touch any package exercised by the no-AK
     integration suite.
@@ -101,8 +119,11 @@ PR changes a single package or a few unit tests:
   - Introduces `ci_meta_only` (strictly fail-closed) for PRs confined to
     non-core-CI `.github/workflows/*.yml` (excluding `ci.yml`, `e2e.yml`,
     `codeql.yml`, `build-*.yml`, and `qwen-autofix.yml`), non-core-CI
-    `.github/scripts/**` (excluding `ci.yml`'s own gate/classifier/runner
-    scripts and product-read scripts), non-`dist` CI-meta `scripts/tests`,
+    `.github/scripts/**` (including pure PR classifier and scope-selection
+    scripts whose `classify_pr` execution always runs the trusted base copy and
+    whose coverage lives entirely in `HELPER_TESTS` and `scripts/tests`, while
+    still excluding `ci.yml`'s build/runner/full-lint-gate scripts and
+    product-read scripts), non-`dist` CI-meta `scripts/tests`,
     `CI_META_READ_MARKDOWN` (the 30 verified Markdown files read only by
     `scripts/tests` / `.github/scripts`), and audited non-workspace satellite
     trees (`packages/sdk-python/`, `packages/mobile-shell/` excluding
@@ -170,10 +191,12 @@ PR changes a single package or a few unit tests:
 
 - A covered Core leaf schedules each matching Core and downstream test once
   across three shards. Adding an unmapped source to that PR runs all suites.
-- Changes to the Config cycle or its dependencies trigger full suites for
-  Core and its dependents. Growth beyond either cycle limit fails CI.
+- Every runtime cycle in `packages/core` stays at or below the unified 6-file
+  ceiling (with no `config/config.ts` exception); growth above the ceiling or
+  an empty Core graph fails CI.
 - Changes to either relay's status parser include the shared Linux relay test.
-  Changes to worker or host code reach tests through the launcher.
+  Changes to worker (including `sandbox/file-worker.ts`) or host code reach
+  their tests through scoped launcher selection.
 - Unit tests cover `pr-test-scope.mjs`, `select-scripts-tests.mjs`, and the
   tightened `classify-web-shell-smoke.mjs` rules (including fail-closed cases).
 - CI workflow contract tests (`ci-platform-lanes.test.js`,

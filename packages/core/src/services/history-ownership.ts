@@ -83,6 +83,44 @@ function claim(
 // A transfer can run on the owning daemon. Never exempt a recorder simply
 // because it happens to be running in the same process.
 const localRuntimes = new Map<string, () => boolean>();
+const activeClaims = new Set<() => void>();
+const HISTORY_PREFIX_PATTERN = /^\.history-[a-f0-9]{64}\./;
+
+function releaseActiveClaimsOnExit() {
+  for (const release of [...activeClaims]) {
+    release();
+  }
+}
+
+function pruneStaleLocalClaims(dirRoot: string) {
+  const domain = localDomain();
+  if (!domain) return;
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dirRoot, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  const exitedByPid = new Map<number, boolean>();
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const prefix = HISTORY_PREFIX_PATTERN.exec(entry.name)?.[0];
+    if (!prefix) continue;
+    const owner = localClaim(entry.name.slice(prefix.length), domain);
+    if (!owner || owner.pid === process.pid) continue;
+    let exited = exitedByPid.get(owner.pid);
+    if (exited === undefined) {
+      exited = hasExited(owner.pid);
+      exitedByPid.set(owner.pid, exited);
+    }
+    if (!exited) continue;
+    try {
+      fs.rmdirSync(path.join(dirRoot, entry.name));
+    } catch {
+      // Best-effort cleanup of confirmed-exited claim markers.
+    }
+  }
+}
 
 export function holdHistoryOwner(
   root: string,
@@ -123,7 +161,14 @@ export function holdHistoryOwner(
       for (const item of claims)
         localRuntimes.set(path.join(dirRoot, item.name), item.owns);
     }
-    return () => {
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      activeClaims.delete(release);
+      if (activeClaims.size === 0) {
+        process.off('exit', releaseActiveClaimsOnExit);
+      }
       for (const item of claims) {
         localRuntimes.delete(path.join(dirRoot, item.name));
         try {
@@ -133,18 +178,24 @@ export function holdHistoryOwner(
         }
       }
     };
+    if (activeClaims.size === 0) {
+      process.on('exit', releaseActiveClaimsOnExit);
+    }
+    activeClaims.add(release);
+    pruneStaleLocalClaims(dirRoot);
+    return release;
   } catch {
     // Publishing an owner must never make a foreground session unavailable.
     return undefined;
   }
 }
 
-function localClaim(marker: string) {
+function localClaim(marker: string, domain = localDomain()) {
   const match =
     /^(owner|maintenance|offline)-([a-f0-9]{64})-([1-9]\d*)-[a-zA-Z0-9]{6}$/.exec(
       marker,
     );
-  if (!match || match[2] !== localDomain()) return undefined;
+  if (!match || !domain || match[2] !== domain) return undefined;
   return { kind: match[1], pid: Number(match[3]) };
 }
 
