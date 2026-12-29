@@ -42,7 +42,9 @@ The CLI group runs the package's `test` script, which is `test:ci` without the b
 
 ### Windows failures
 
-The Windows suites still have known failures, so a failing suite only leaves a warning, as before. A Windows group fails when its setup fails or it reaches the limit. The scripts group also fails when the installer tests or the Hosted process suite fail. Once a suite passes on Windows, its warning can become a failure.
+The Windows suites still have known failures, so failing tests only leave a warning, as before. A suite that does not run to its end is not one of them. In the first nightly with these groups the script tests ran out of memory after 95 of 265 files, and the job was still green. So after a failure the group script reads the JUnit report of every suite in the group. Vitest writes the totals only once a run is over, so a report without them means that the suite crashed or never started. Then the script names the suite and the group fails.
+
+A Windows group also fails when its setup fails or it reaches the limit. The scripts group fails when the installer tests or the Hosted process suite fail, too. Its first pass leaves the installer tests out on Windows, because the pass that gates them runs them anyway. Once a suite passes on Windows, its warning can become a failure.
 
 Serve gets the same 60-second test and hook ceilings on the Windows runners as on macOS. On the slowest run, three of its tests timed out that pass on other nights.
 

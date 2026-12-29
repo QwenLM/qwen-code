@@ -760,7 +760,7 @@ describe('package asset scripts', () => {
     // the reported message carries `\`. The two multi-segment entries above
     // (`mem0/main.js`, `mem0/write-confirmation.js`) are spelled with `/`, so
     // normalise the separator before matching; otherwise they pass on POSIX and
-    // go red in the test_windows lane (which runs test:scripts).
+    // go red in the test_windows_shards lane (which runs the script tests).
     expect(
       console.error.mock.calls.some(([message]) =>
         reportsMissingArtifact(message, missingArtifact),

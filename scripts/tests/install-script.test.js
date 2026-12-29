@@ -2880,7 +2880,7 @@ describe('standalone release packaging', () => {
   // diverge ('win-x64' -> 'win32-x64'), and packaging it with the gate on
   // reddens a swap of either name. Nothing here is POSIX-specific — the
   // packager is host-independent — so this arm is live on every lane instead
-  // of only on test_windows.
+  // of only on test_windows_shards.
   itWithZip(
     'bundles the win-x64 node-pty prebuild under its win32-x64 dir name',
     () => {

@@ -961,8 +961,8 @@ describe('mountRootFor', () => {
   // check below refuses all of them there. That is the shipped behaviour (see
   // `mountRootFor`, and the win32 test at the end of this block), but it makes
   // "which root is mountable" a question Windows cannot be asked, and these
-  // three cases exist only to ask it. `test_windows` is merge_group-only, so
-  // an ungated assertion here would first go red inside the merge queue.
+  // three cases exist only to ask it. `test_windows_shards` skips pull requests,
+  // so an ungated assertion here would first go red after the merge.
   const itWhereRootsCanMount = it.skipIf(process.platform === 'win32');
 
   itWhereRootsCanMount('refuses a root the -v grammar cannot spell', () => {
