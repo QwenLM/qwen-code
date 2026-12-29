@@ -117,16 +117,21 @@ final class WorkspaceGitMutationsWire {
 
     void checkPlan(WorkspaceGitMutations.Plan plan) {
         require(text(plan.isolationId()).matches("[A-Za-z0-9_.:-]{1,256}")
-                && input.get("expectedHead").equals(plan.before().get("head")) && !plan.before().equals(plan.intended()));
-        boolean sameHead = plan.before().get("head").equals(plan.intended().get("head"));
-        String changed = switch (operation) {
-            case "commit", "createBranch" -> "refs";
-            case "switchBranch" -> "symbolicRef";
-            case "stage", "unstage" -> "index";
-            default -> "config";
+                && input.get("expectedHead").equals(plan.before().get("head")));
+        if ("switchBranch".equals(operation)) {
+            require(!plan.before().get("symbolicRef").equals(plan.intended().get("symbolicRef")));
+            return;
+        }
+        Set<String> mutable = switch (operation) {
+            case "stage", "unstage" -> Set.of("index");
+            case "commit" -> Set.of("head", "refs");
+            case "createBranch" -> Set.of("refs");
+            default -> Set.of("config");
         };
-        require(!plan.before().get(changed).equals(plan.intended().get(changed))
-                && ("switchBranch".equals(operation) || sameHead != "commit".equals(operation)));
+        for (String field : List.of("head", "symbolicRef", "index", "files", "refs", "config")) {
+            boolean same = plan.before().get(field).equals(plan.intended().get(field));
+            require(mutable.contains(field) ? !same : same);
+        }
     }
 
     static void checkActual(Map<String, Object> actual) {

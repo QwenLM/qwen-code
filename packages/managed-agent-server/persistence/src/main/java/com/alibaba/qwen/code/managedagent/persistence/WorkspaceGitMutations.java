@@ -120,8 +120,18 @@ public final class WorkspaceGitMutations {
     }
 
     private Map<String, Object> inspect(Target target, String operation) {
+        Map<String, Object> reply;
         try {
-            return WorkspaceGitMutationsWire.response(operation, runner.inspect(target, Map.of("operation", operation)));
+            reply = runner.inspect(target, Map.of("operation", operation));
+        } catch (RuntimeException error) {
+            if (error instanceof ManagedAgentException failure && failure.getStatus() == 409
+                    && "workspace_git_unsupported".equals(failure.getCode())) {
+                throw WorkspaceGitProtocol.unsupported();
+            }
+            throw unavailable();
+        }
+        try {
+            return WorkspaceGitMutationsWire.response(operation, reply);
         } catch (RuntimeException error) {
             throw unavailable();
         }

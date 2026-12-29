@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.runtimebroker.provisioning.NativeStorageIdentityRea
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.TransactionSystemException;
@@ -155,6 +156,12 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         if (holder() != null) {
             checks++;
         }
+        if (fault.equals("unsupported")) {
+            throw WorkspaceGitProtocol.unsupported();
+        }
+        if (fault.equals("inspectFailure")) {
+            throw new IllegalStateException("secret inspect failure");
+        }
         if ("refs".equals(input.get("operation"))) {
             return Map.of("operation", "refs", "data", Map.of("v", 1, "head", HEAD, "refsVersion", VERSION,
                     "branches", List.of(Map.of("name", "main", "oid", HEAD, "current", true, "occupied", false)),
@@ -190,7 +197,11 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         if (fault.equals("lostCapability") || fault.equals("unprovenStart")) {
             throw new IllegalStateException();
         }
-        return new Plan(snapshot(input.get("operation"), VERSION), snapshot(input.get("operation"), OTHER), "domain");
+        var intended = new HashMap<>(snapshot(input.get("operation"), OTHER));
+        if (fault.startsWith("planExtra:")) {
+            intended.put(fault.substring("planExtra:".length()), "e".repeat(64));
+        }
+        return new Plan(snapshot(input.get("operation"), VERSION), Map.copyOf(intended), "domain");
     }
 
     @Override
@@ -265,6 +276,41 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
             assertThat(error.getStatus()).isEqualTo(status);
             assertThat(error.getMessage()).doesNotContain("secret");
         });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"preview", "refs"})
+    void distinguishesUnsupportedInspectionFromMalformedOrFailedReplies(String operation) {
+        var query = Map.<String, Object>of("operation", operation, "workspaceId", workspace, "cwdRelative", "src");
+        fault = "unsupported";
+        assertThatThrownBy(() -> handle(query)).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+            assertThat(error.getStatus()).isEqualTo(409);
+            assertThat(error.getCode()).isEqualTo("workspace_git_unsupported");
+        });
+        fault = "inspectFailure";
+        refused(query, 503);
+        if (operation.equals("preview")) {
+            previewPath = "../invalid";
+            refused(query, 503);
+        } else {
+            fault = "url";
+            refused(query, 503);
+        }
+        assertThat(runs).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace_git_journal", Integer.class)).isZero();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"stage,config", "unstage,config", "commit,index", "createBranch,config",
+            "addRemote,refs", "setRemote,refs", "removeRemote,refs"})
+    void rejectsOutOfScopePlanChangesBeforeDispatch(String operation, String extraField) {
+        var write = request(operation);
+        fault = "planExtra:" + extraField;
+        refused(write, 409);
+        assertThat(runs).isZero();
+        assertThat(observations).isZero();
+        assertThat(holder()).isNull();
+        assertThat(journal.get("tenant", "actor", operationId).state()).isEqualTo("failed");
     }
 
     @ParameterizedTest
