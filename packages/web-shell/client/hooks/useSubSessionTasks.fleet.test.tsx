@@ -162,10 +162,17 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
     await act(async () => root!.render(<Probe />));
     act(() => ref.current!.fleet.onAcknowledge!([failed]));
     expect(ref.current!.fleet.subSessions).toEqual([interrupted, waiting]);
+    expect(ref.current!.currentTasks).toEqual(tasks);
+    expect(ref.current!.acknowledgedTasks?.has(failed)).toBe(true);
     act(() => ref.current!.fleet.onAcknowledge!([interrupted]));
     act(() => root!.render(null));
     await act(async () => root!.render(<Probe />));
-    expect(ref.current!.currentTasks).toEqual([waiting]);
+    expect(ref.current!.currentTasks).toEqual(tasks);
+    const acknowledgedTasks = ref.current!.acknowledgedTasks!;
+    expect(acknowledgedTasks.size).toBe(2);
+    expect(acknowledgedTasks.has(failed)).toBe(true);
+    expect(acknowledgedTasks.has(interrupted)).toBe(true);
+    expect(acknowledgedTasks.has(waiting)).toBe(false);
     expect(ref.current!.props.subSessions).toEqual(tasks);
     expect(ref.current!.props.subSessions[0]).toBe(failed);
     const acknowledged = ref.current!.props.acknowledgedSubSessions!;

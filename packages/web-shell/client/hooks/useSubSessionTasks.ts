@@ -364,7 +364,8 @@ export function useEnvironmentSubSessions(deps: {
   return useMemo(
     () => ({
       tasks,
-      currentTasks: currentTasks?.filter((task) => !acknowledged.has(task)),
+      currentTasks,
+      acknowledgedTasks: acknowledged,
       props: {
         subSessions: tasks,
         acknowledgedSubSessions: acknowledged,

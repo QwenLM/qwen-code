@@ -456,3 +456,104 @@ test('keeps mobile top area clear and expands sub-session fleet popover cleanly 
     });
   }
 });
+
+test('keeps task names visible and clear of status and acknowledge controls on narrow viewports', async ({
+  page,
+}, testInfo) => {
+  const now = Date.now();
+  const subSessions = [
+    launch({
+      id: 'compile',
+      sessionId: 'child-compile',
+      label: 'Compile parser',
+      status: 'failed',
+      lostContact: true,
+      daemonLink: 'production-stage',
+      endTime: now - 10_000,
+    }),
+    launch({
+      id: 'unit',
+      sessionId: 'child-unit',
+      label: 'Run unit tests',
+      status: 'failed',
+      lostContact: true,
+      daemonLink: 'production-stage',
+      endTime: now - 5_000,
+    }),
+  ];
+  await mountFleetSession(page, testInfo, {
+    subSessions,
+    viewport: { width: 390, height: 844 },
+    theme: 'light',
+  });
+
+  const chip = page
+    .getByTestId('composer-task-chips')
+    .locator('button[data-kind="session"][data-fleet="true"]');
+  await expect(chip).toBeVisible();
+  await chip.click();
+  const list = page.getByTestId('composer-task-list');
+  await expect(list).toBeVisible();
+
+  for (const width of [390, 360]) {
+    await page.setViewportSize({ width, height: 844 });
+    const rows = await list.evaluate((el) =>
+      Array.from(
+        el.querySelectorAll<HTMLElement>('[data-testid="composer-task-row"]'),
+      ).map((row) => {
+        const box = (node: Element | null | undefined) => {
+          if (!node) return null;
+          const rect = node.getBoundingClientRect();
+          return {
+            left: rect.left,
+            right: rect.right,
+            top: rect.top,
+            bottom: rect.bottom,
+            width: rect.width,
+            height: rect.height,
+          };
+        };
+        const label = row.querySelector<HTMLElement>(
+          '[title="Compile parser"], [title="Run unit tests"]',
+        );
+        const status = Array.from(
+          row.querySelectorAll<HTMLElement>('span'),
+        ).find((span) => span.textContent === 'Status unknown');
+        const ack = Array.from(
+          row.querySelectorAll<HTMLButtonElement>('button'),
+        ).find((button) => button.textContent === 'Acknowledge');
+        return {
+          labelText: label?.textContent ?? '',
+          label: box(label),
+          status: box(status),
+          ack: box(ack),
+          row: box(row),
+        };
+      }),
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.labelText).sort()).toEqual([
+      'Compile parser',
+      'Run unit tests',
+    ]);
+    const overflow = await list.evaluate(
+      (el) => el.scrollWidth - el.clientWidth,
+    );
+    expect(overflow).toBeLessThanOrEqual(1);
+    for (const row of rows) {
+      expect(row.label?.width ?? 0).toBeGreaterThanOrEqual(48);
+      expect(row.status).not.toBeNull();
+      expect(row.ack).not.toBeNull();
+      expect(row.status!.right).toBeLessThanOrEqual(row.row!.right + 1);
+      expect(row.label!.right).toBeLessThanOrEqual(row.status!.left + 1);
+      const overlap = !(
+        row.status!.right <= row.ack!.left + 1 ||
+        row.ack!.right <= row.status!.left + 1 ||
+        row.status!.bottom <= row.ack!.top + 1 ||
+        row.ack!.bottom <= row.status!.top + 1
+      );
+      expect(overlap).toBe(false);
+      expect(row.ack!.right).toBeLessThanOrEqual(row.row!.right + 1);
+    }
+  }
+});

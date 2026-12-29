@@ -27409,6 +27409,7 @@ export function App({
       worktreePath: sessionWorktree?.path,
       git: selectedWorkspaceGitStatus,
       tasks: subSessions.currentTasks,
+      acknowledgedTasks: subSessions.acknowledgedTasks,
       showTasks: environmentPanelItems.includes('subSessions'),
       onTasks: subSessions.fleet.onOpenPanel,
       onGit: handleOpenGitDiff,

@@ -108,6 +108,7 @@
     --web-shell-text-xs,
     calc(12px * var(--web-shell-font-scale, 1))
   );
+  white-space: nowrap;
 }
 
 .chip[data-kind='shell'] {
@@ -511,11 +512,16 @@
 
 .fleetRow {
   flex-wrap: wrap;
-  row-gap: 2px;
+  justify-content: flex-end;
+  row-gap: 4px;
 }
 
 .fleetRow > .listRowMain {
-  flex: 1 1 0;
+  flex: 1 1 240px;
+}
+
+.fleetRow .rowLabel {
+  min-width: 48px;
 }
 
 .fleetRowIconCompleted {
@@ -535,7 +541,8 @@
 }
 
 .fleetLocation {
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
   max-width: 110px;
   overflow: hidden;
   padding: 1px 6px;

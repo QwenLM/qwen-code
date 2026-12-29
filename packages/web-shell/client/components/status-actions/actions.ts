@@ -18,6 +18,7 @@ export interface StatusInput {
   git?: DaemonWorkspaceGitStatus;
   checkout?: string;
   tasks?: readonly DaemonSessionSubSessionTaskStatus[];
+  acknowledgedTasks?: ReadonlySet<DaemonSessionSubSessionTaskStatus>;
   skipPrNumbers?: ReadonlySet<number>;
 }
 
@@ -74,6 +75,7 @@ export function statusActions(
     git,
     checkout,
     tasks,
+    acknowledgedTasks,
     skipPrNumbers,
   }: StatusInput,
   now: number,
@@ -131,10 +133,11 @@ export function statusActions(
   );
   if (scopedTasks?.length) {
     let latestFailure = 0;
+    let latestPendingFailure = 0;
     let earliestEnd = Infinity;
     let settled = true;
     const completedTasks: string[] = [];
-    const failedTasks: string[] = [];
+    const pendingFailedTasks: string[] = [];
     const labels = scopedTasks.map(taskLabel);
     const seen = new Set<string>();
     const duplicates = new Set<string>();
@@ -158,7 +161,10 @@ export function statusActions(
       }
       if (task.status === 'failed') {
         latestFailure = Math.max(latestFailure, end);
-        failedTasks.push(name);
+        if (!acknowledgedTasks?.has(task)) {
+          latestPendingFailure = Math.max(latestPendingFailure, end);
+          pendingFailedTasks.push(name);
+        }
       } else if (task.status === 'completed') {
         completedTasks.push(name);
       } else {
@@ -167,24 +173,27 @@ export function statusActions(
       }
       earliestEnd = Math.min(earliestEnd, end);
     }
-    if (latestFailure) {
-      actions.push({ kind: 'failed', expires: latestFailure + statusLifetime });
+    if (latestPendingFailure) {
+      actions.push({
+        kind: 'failed',
+        expires: latestPendingFailure + statusLifetime,
+      });
       if (settled && completedTasks.length > 0) {
         const expires = earliestEnd + statusLifetime;
         actions.push({
           kind: 'analyze',
           expires,
           completedTasks,
-          failedTasks,
+          failedTasks: pendingFailedTasks,
         });
         actions.push({
           kind: 'retry',
           expires,
           completedTasks,
-          failedTasks,
+          failedTasks: pendingFailedTasks,
         });
       }
-    } else if (settled) {
+    } else if (settled && !latestFailure) {
       const expires = earliestEnd + statusLifetime;
       actions.push({ kind: 'draft', expires, completedTasks });
       if (completedTasks.length > 1)

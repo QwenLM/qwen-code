@@ -140,6 +140,97 @@ it('offers analysis and retry only for reliable partial failures', () => {
   expect(kinds([completed, failed], now + statusLifetime)).toEqual([]);
 });
 
+it('keeps full-batch synthesis and only hides acknowledged failure entries', () => {
+  const completedA = task({
+    id: 'a',
+    sessionId: 'child-a',
+    label: 'Alpha',
+    endTime: now - 100,
+  });
+  const completedB = task({
+    id: 'b',
+    sessionId: 'child-b',
+    label: 'Beta',
+    endTime: now - 50,
+  });
+  const failed = task({
+    id: 'c',
+    sessionId: 'child-c',
+    label: 'Gamma',
+    status: 'failed',
+    endTime: now,
+  });
+  const lost = task({
+    id: 'd',
+    sessionId: 'child-d',
+    label: 'Delta',
+    status: 'failed',
+    lostContact: true,
+    endTime: now,
+  });
+  const all = [completedA, completedB, failed, lost];
+  expect(
+    statusActions({ ...owner, tasks: all }, now).map((action) => action.kind),
+  ).toEqual(['failed']);
+  expect(
+    statusActions(
+      { ...owner, tasks: all, acknowledgedTasks: new Set([lost]) },
+      now,
+    ).map((action) => action.kind),
+  ).toEqual(['failed']);
+  expect(
+    statusActions(
+      { ...owner, tasks: all, acknowledgedTasks: new Set([lost, failed]) },
+      now,
+    ),
+  ).toEqual([]);
+});
+
+it('retains duplicate-name disambiguation for pending retry targets', () => {
+  const completed = task({ label: 'Alpha', endTime: now - 100 });
+  const qaA = task({
+    id: 'qa-a',
+    sessionId: 'child-a',
+    label: 'QA',
+    status: 'failed',
+    endTime: now,
+  });
+  const qaB = task({
+    id: 'qa-b',
+    sessionId: 'child-b',
+    label: 'QA',
+    status: 'failed',
+    endTime: now,
+  });
+  const actions = statusActions(
+    {
+      ...owner,
+      tasks: [completed, qaA, qaB],
+      acknowledgedTasks: new Set([qaA]),
+    },
+    now,
+  );
+  expect(actions.map((action) => action.kind)).toEqual([
+    'failed',
+    'analyze',
+    'retry',
+  ]);
+  expect(actions.find((action) => action.kind === 'retry')).toMatchObject({
+    completedTasks: ['Alpha'],
+    failedTasks: ['QA (qa-b)'],
+  });
+  expect(
+    statusActions(
+      {
+        ...owner,
+        tasks: [completed, qaA, qaB],
+        acknowledgedTasks: new Set([qaA, qaB]),
+      },
+      now,
+    ),
+  ).toEqual([]);
+});
+
 it('isolates tasks by workspace and falls back to real task ids', () => {
   expect(kinds([task({ workspaceCwd: '/other', label: 'Elsewhere' })])).toEqual(
     [],
