@@ -27,8 +27,36 @@ export interface Actions {
   /** Starts the shell command and ends the tool call while it still runs. */
   runInBackground: { command: string };
   generateVideo: { prompt: string };
+  /** Prompts the session at these times for as long as it is open. */
+  promptLater: { cron: string; prompt: string };
+  /** The same with a task that the daemon keeps for this session. */
+  scheduleTask: { cron: string; prompt: string };
   /** Answers a request for a title, in a child that has a tool for that. */
   giveTitle: { title: string };
+  /** The same for a request for an agent definition. */
+  giveAgent: { name: string; description: string; systemPrompt: string };
+  /** In the background, the tool call ends while the agent still runs. */
+  startAgent: { description: string; prompt: string; background: boolean };
+  /** Only for a child where a session has no team until it makes one. */
+  createTeam: { name: string };
+  /** Starts an agent as a member of the session's team. */
+  startTeammate: { name: string; prompt: string };
+  createSubSession: {
+    prompt: string;
+    completion: 'sent' | 'first-turn';
+    name?: string;
+    workspace?: string;
+    /** An existing session, to send the prompt to. */
+    sessionId?: string;
+  };
+  listSubSessions: Record<string, never>;
+  waitForSubSessions: { taskIds: string[]; timeoutMs: number };
+  /** Reads a session that the prompt mentions as `@session:<id>`. */
+  readSession: { sessionId: string; cursor?: string };
+  /** Ends the watch of a pull request, after a prompt with `/autofix-pr`. */
+  endWatch: { pr: number };
+  /** Adds the link to the references of the session. */
+  addSource: { title: string; url: string };
 }
 
 export interface ToolCall {
@@ -56,7 +84,11 @@ export interface ChildUnderTest {
   launch(sandbox: {
     home: string;
     cwd: string;
-    /** Every model request must go here. Set up two models, for a switch. */
+    /**
+     * Every model request must go here. Set up two models, for a switch. The
+     * settings also have to allow workflows and agent teams, and to ask for
+     * permission; the cases grant it.
+     */
     modelBaseUrl: string;
     /** An OpenAI Videos service; `env` makes Node.js trust its certificate. */
     videoBaseUrl: string;
@@ -65,6 +97,8 @@ export interface ChildUnderTest {
      * `{"terminalSequence": "…"}`.
      */
     promptHook: string;
+    /** One for a hook that runs after each tool call that worked. */
+    toolHook: string;
     env: Record<string, string>;
   }): Launch | Promise<Launch>;
   /** The child's tool call for each action; leave out what it has no tool for. */

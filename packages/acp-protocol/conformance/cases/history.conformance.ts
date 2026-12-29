@@ -5,7 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import { expect, vi } from 'vitest';
@@ -19,6 +19,7 @@ import {
 import { conformance } from '../conformance.js';
 import type { Daemon } from '../daemon.js';
 import { reply, type FakeModel, type Step } from '../fake-model.js';
+import { sessionFiles } from '../session-files.js';
 
 type Params = Record<string, unknown>;
 
@@ -415,20 +416,17 @@ conformance.daemonToChildRequest(
 conformance.childToDaemonNotification(
   CHILD_NOTIFICATIONS.recordingDegraded,
   async (context) => {
-    const { daemon, runtimeDir } = context;
+    const { daemon } = context;
     const sessionId = await daemon.newSession();
     await turn(context, sessionId, 'ONE');
 
-    // This fails when the child removes a directory meanwhile.
-    const files = await vi.waitFor(() =>
-      readdir(runtimeDir, { recursive: true }),
-    );
     // No child can write to a directory.
-    for (const file of files) {
-      if (path.basename(file) !== `${sessionId}.jsonl`) continue;
-      await rm(path.join(runtimeDir, file));
-      await mkdir(path.join(runtimeDir, file));
-    }
+    await vi.waitFor(async () => {
+      for (const file of await sessionFiles(context, sessionId)) {
+        await rm(file, { recursive: true });
+        await mkdir(file);
+      }
+    });
     await turn(context, sessionId, 'TWO').catch(() => {});
 
     expect(
