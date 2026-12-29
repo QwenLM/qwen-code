@@ -6,13 +6,17 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import express from 'express';
 import * as tar from 'tar';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ManagedExtensionRuntime,
+  registerManagedExtensionRuntimeRoutes,
   type ManagedExtensionRuntimeDependencies,
 } from './managed-extension-runtime.js';
 
@@ -934,5 +938,223 @@ describe('content-only component degradation', () => {
     for (const root of superseded[0]!.roots) {
       await expect(fs.access(root)).rejects.toThrow();
     }
+  });
+
+  it('schedules background prematerialization and warmCompile after upload, deduplicates, and drains on close', async () => {
+    const warmed: Array<{ directory: string; digest: string }> = [];
+    let releaseWarm!: () => void;
+    let warmStarted!: () => void;
+    const warmStartedPromise = new Promise<void>((resolve) => {
+      warmStarted = resolve;
+    });
+    const deps: ManagedExtensionRuntimeDependencies = {
+      ...dependencies(),
+      warmCompile: async (directory, digest) => {
+        warmed.push({ directory, digest });
+        warmStarted();
+        await new Promise<void>((resolve) => {
+          releaseWarm = resolve;
+        });
+      },
+    };
+    const runtime = new ManagedExtensionRuntime(deps);
+    const archive = await packageArchive('bg-warm');
+    await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+
+    runtime.schedulePackageWarm(archive.digest);
+    runtime.schedulePackageWarm(archive.digest);
+    await warmStartedPromise;
+    expect(warmed).toHaveLength(1);
+    expect(warmed[0]!.digest).toBe(archive.digest);
+    const templateDir = path.join(
+      runtime.cache.directory,
+      'materialized',
+      archive.digest,
+    );
+    await expect(fs.stat(templateDir)).resolves.toBeDefined();
+
+    const closePromise = runtime.closeSkillSnapshots();
+    releaseWarm();
+    await closePromise;
+
+    // Scheduling after close is ignored.
+    const archive2 = await packageArchive('bg-warm-after-close');
+    await runtime.cache.upload(archive2.digest, Readable.from(archive2.bytes));
+    runtime.schedulePackageWarm(archive2.digest);
+    await runtime.drainBackgroundWarmups();
+    expect(warmed).toHaveLength(1);
+  });
+
+  it('triggers non-blocking background prematerialize and warmCompile from the PUT upload route', async () => {
+    const warmed: string[] = [];
+    let warmStarted!: () => void;
+    let releaseWarm!: () => void;
+    const warmStartedPromise = new Promise<void>((resolve) => {
+      warmStarted = resolve;
+    });
+    const runtime = new ManagedExtensionRuntime({
+      ...dependencies(),
+      warmCompile: async (_directory, digest) => {
+        warmed.push(digest);
+        warmStarted();
+        await new Promise<void>((resolve) => {
+          releaseWarm = resolve;
+        });
+      },
+    });
+    const app = express();
+    const identity = {
+      token: 'secret-token',
+      leaseId: 'lease-1',
+      epoch: 1,
+      tenantId: 'tenant-1',
+      workspaceId: 'workspace-1',
+    };
+    registerManagedExtensionRuntimeRoutes(app, identity, runtime);
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    try {
+      const { port } = server.address() as AddressInfo;
+      const archive = await packageArchive('put-bg-warm');
+      const response = await fetch(
+        `http://127.0.0.1:${port}/internal/managed-runtime/v3/extensions/packages/${archive.digest}`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${identity.token}`,
+            'Cache-Control': 'no-store',
+            'X-Qwen-Managed-Lease-Id': identity.leaseId,
+            'X-Qwen-Managed-Lease-Epoch': String(identity.epoch),
+            'Content-Type': 'application/gzip',
+          },
+          body: new Uint8Array(archive.bytes),
+        },
+      );
+      expect(response.status).toBe(200);
+      await warmStartedPromise;
+      expect(warmed).toEqual([archive.digest]);
+    } finally {
+      releaseWarm?.();
+      await runtime.closeSkillSnapshots();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
+  });
+
+  it('keeps closeSkillSnapshots pending until the in-flight warm compile finishes', async () => {
+    let releaseWarm!: () => void;
+    let warmStarted!: () => void;
+    const warmStartedPromise = new Promise<void>((resolve) => {
+      warmStarted = resolve;
+    });
+    const runtime = new ManagedExtensionRuntime({
+      ...dependencies(),
+      warmCompile: async () => {
+        warmStarted();
+        await new Promise<void>((resolve) => {
+          releaseWarm = resolve;
+        });
+      },
+    });
+    const archive = await packageArchive('close-drains-warm');
+    await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+
+    runtime.schedulePackageWarm(archive.digest);
+    await warmStartedPromise;
+
+    let closed = false;
+    const closePromise = runtime.closeSkillSnapshots().then(() => {
+      closed = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(closed).toBe(false);
+    releaseWarm();
+    await closePromise;
+    expect(closed).toBe(true);
+  });
+
+  it('skips the warm compile when close lands while prematerialize is in flight', async () => {
+    const warmed: string[] = [];
+    let enteredPrematerialize!: () => void;
+    let releasePrematerialize!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => {
+      enteredPrematerialize = resolve;
+    });
+    const runtime = new ManagedExtensionRuntime({
+      ...dependencies(),
+      warmCompile: async (_directory, digest) => {
+        warmed.push(digest);
+      },
+    });
+    const archive = await packageArchive('close-skips-compile');
+    await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+    const prematerialize = runtime.cache.prematerialize.bind(runtime.cache);
+    vi.spyOn(runtime.cache, 'prematerialize').mockImplementation(
+      async (digest: string) => {
+        enteredPrematerialize();
+        await new Promise<void>((resolve) => {
+          releasePrematerialize = resolve;
+        });
+        return prematerialize(digest);
+      },
+    );
+
+    try {
+      runtime.schedulePackageWarm(archive.digest);
+      await enteredPromise;
+      const closePromise = runtime.closeSkillSnapshots();
+      releasePrematerialize();
+      await closePromise;
+      expect(warmed).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('runs at most four warm compiles at once and drains every queued digest', async () => {
+    const warmed: string[] = [];
+    let inFlight = 0;
+    let peak = 0;
+    let gateOpen = false;
+    let openGate!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      openGate = resolve;
+    });
+    let fourStarted!: () => void;
+    const fourStartedPromise = new Promise<void>((resolve) => {
+      fourStarted = resolve;
+    });
+    const runtime = new ManagedExtensionRuntime({
+      ...dependencies(),
+      warmCompile: async (_directory, digest) => {
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        warmed.push(digest);
+        if (inFlight === 4) fourStarted();
+        if (!gateOpen) await gate;
+        inFlight--;
+      },
+    });
+    const digests: string[] = [];
+    for (let index = 0; index < 6; index++) {
+      const archive = await packageArchive(`warm-cap-${index}`);
+      await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+      digests.push(archive.digest);
+    }
+
+    for (const digest of digests) runtime.schedulePackageWarm(digest);
+    await fourStartedPromise;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(peak).toBe(4);
+
+    gateOpen = true;
+    openGate();
+    await runtime.drainBackgroundWarmups();
+    expect(peak).toBe(4);
+    expect(warmed).toHaveLength(6);
+    await runtime.closeSkillSnapshots();
   });
 });
