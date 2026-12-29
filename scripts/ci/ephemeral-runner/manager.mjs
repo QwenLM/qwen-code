@@ -466,32 +466,38 @@ export function createManager(config, dependencies = {}) {
       (status === 403 &&
         (remaining === 0 || retry !== undefined || limitMessage));
     const exhausted = remaining === 0;
-    const resetAt = reset * 1000 > now ? reset * 1000 : 0;
-    if (limited || exhausted) {
-      const deadline = Math.max(
-        exhausted ? resetAt : 0,
-        retry ? now + retry * 1000 : 0,
-      );
-      quota.failures = (quota.failures ?? 0) + 1;
-      quota.until = Math.max(
-        quota.until ?? 0,
-        deadline || now + backoffDelay(quota.failures, true),
-      );
-      response.retryAt = quota.until;
-    } else if (status >= 200 && status < 300) quota.failures = 0;
-    expireWindow(now);
     const previousWindow = reset !== undefined && reset * 1000 <= now;
+    const resetAt = reset * 1000 > now ? reset * 1000 : 0;
+    if (!previousWindow) {
+      if (limited || exhausted) {
+        const deadline = Math.max(
+          exhausted ? resetAt : 0,
+          retry ? now + retry * 1000 : 0,
+        );
+        quota.failures = (quota.failures ?? 0) + 1;
+        quota.until = Math.max(
+          quota.until ?? 0,
+          deadline || now + backoffDelay(quota.failures, true),
+        );
+        response.retryAt = quota.until;
+      } else if (status >= 200 && status < 300) quota.failures = 0;
+    } else if (limited && retry !== undefined) {
+      quota.failures = (quota.failures ?? 0) + 1;
+      quota.until = Math.max(quota.until ?? 0, now + retry * 1000);
+      response.retryAt = quota.until;
+    }
+    expireWindow(now);
     if (
+      !previousWindow &&
       remaining !== undefined &&
-      (resetAt || (remaining > 0 && remaining <= reserve)) &&
-      !(previousWindow && quota.resetAt > now)
+      (resetAt || (remaining > 0 && remaining <= reserve))
     ) {
       // Concurrent responses can arrive out of order. Never refund spent calls.
       quota.left = Math.min(quota.left ?? Infinity, remaining);
       if (resetAt) quota.headerResetAt = resetAt;
       quota.resetAt = resetAt || quota.resetAt || now + 30000;
     }
-    if (limited || remaining <= reserve)
+    if (!previousWindow && (limited || remaining <= reserve))
       log(
         `GitHub budget HTTP ${status}: remaining=${remaining ?? 'unknown'} reset=${reset ?? 'unknown'} retry-after=${retry ?? 'unknown'}`,
       );

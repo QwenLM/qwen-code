@@ -150,7 +150,14 @@ for (const [label, options, count] of [
   ['wrong runner', { jobs: [{ ...job, runner_id: 2 }] }, 2],
   ['wrong attempt', { jobs: [{ ...job, run_attempt: 1 }] }, 2],
   ['ambiguous', { jobs: [job, { ...job, id: 79 }] }, 2],
+  ['invalid job id', { jobs: [{ ...job, id: 0 }] }, 2],
+  ['invalid job name', { jobs: [{ ...job, name: '\u202e' }] }, 2],
   ['completed', { jobs: [{ ...job, status: 'completed' }] }, 2],
+  [
+    'completed_at set',
+    { jobs: [{ ...job, completed_at: '2026-01-01T00:00:00Z' }] },
+    2,
+  ],
   ['partial', { partial: true }, 2],
   ['too many runs', { runs: Array(6).fill(run) }, 1],
   [
@@ -212,6 +219,16 @@ test('does not query github.com from an enterprise host', async (t) => {
   read();
   await flush();
   assert.deepEqual(calls, []);
+});
+
+test('does not scan jobs when remaining calls are within the cleanup reserve', async (t) => {
+  const quota = {};
+  const { read, calls } = await busy(t, { quota });
+  Object.assign(quota, { left: 3, resetAt: Date.now() + 60_000 });
+  read();
+  await flush();
+  assert.deepEqual(calls, []);
+  assert.equal(quota.left, 3);
 });
 
 test('leaves cleanup reserve untouched', async (t) => {

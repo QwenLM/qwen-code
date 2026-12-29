@@ -462,8 +462,8 @@ test('budget cooldown defers cleanup without reporting a cleanup failure', async
   let attempts = 0;
   const f = fixture(async () => {
     if (++attempts === 1)
-      throw Object.assign(new Error('GitHub budget paused'), {
-        retryAt: Date.now() + 60_000,
+      throw Object.assign(new Error('wrapped cleanup cooldown'), {
+        cause: { retryAt: Date.now() + 60_000 },
       });
   });
   await f.run([false]);

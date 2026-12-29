@@ -91,7 +91,7 @@ export async function runFleet(
       state = 'stopped';
       cleanupFailed = false;
     } catch (error) {
-      if (error?.retryAt) {
+      if (error?.retryAt ?? error?.cause?.retryAt) {
         console.error(
           'fleet: cleanup deferred by budget cooldown',
           error.message,

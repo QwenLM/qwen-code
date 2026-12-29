@@ -217,3 +217,74 @@ test('a stale previous-hour response cannot lower the current budget', async (t)
   await manager.cycle(3);
   assert.equal(posts, before + 1);
 });
+
+test('a stale previous-hour response arriving first cannot poison a new window', async (t) => {
+  const f = await managerFixture(t);
+  clock(t);
+  const quota = {};
+  let posts = 0;
+  const manager = createManager(
+    { ...f.config, slots: 3 },
+    {
+      quota,
+      async command(program, args, options) {
+        const result = await f.command(program, args, options);
+        if (program === 'gh' && args.includes('POST')) {
+          posts++;
+          if (posts === 1) return response(2, Date.now() / 1000 - 100, result);
+          if (posts === 2)
+            return response(4999, Date.now() / 1000 + 3600, result);
+        }
+        return result;
+      },
+    },
+  );
+  await manager.cycle(1);
+  await manager.cycle(2);
+  assert.ok(quota.left > 100);
+  assert.ok(quota.resetAt > Date.now());
+  const before = posts;
+  await manager.cycle(3);
+  assert.equal(posts, before + 1);
+});
+
+test('a stale previous-window rate-limit response does not start a cooldown', async (t) => {
+  const f = await managerFixture(t);
+  clock(t);
+  const quota = {};
+  const manager = createManager(f.config, {
+    quota,
+    async command(program, args, options) {
+      if (program === 'gh' && args.includes('POST'))
+        throw Object.assign(new Error('old limit'), {
+          status: 429,
+          remaining: 0,
+          reset: Date.now() / 1000 - 100,
+        });
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1));
+  assert.equal(quota.until, undefined);
+});
+
+test('an explicit Retry-After is honored even when the response reset has passed', async (t) => {
+  const f = await managerFixture(t);
+  clock(t);
+  const quota = {};
+  const manager = createManager(f.config, {
+    quota,
+    async command(program, args, options) {
+      if (program === 'gh' && args.includes('POST'))
+        throw Object.assign(new Error('old window retry'), {
+          status: 429,
+          remaining: 0,
+          reset: Date.now() / 1000 - 100,
+          retry: 90,
+        });
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1));
+  assert.equal(quota.until, Date.now() + 90_000);
+});

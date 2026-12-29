@@ -20,7 +20,7 @@ async function drainHarness(t) {
   return { f, clock };
 }
 
-test('a permission-denied retirement backs off instead of using the poll cadence', async (t) => {
+test('a 403 retirement backs off instead of using the poll cadence', async (t) => {
   const { f, clock } = await drainHarness(t);
   f.config.drainTimeoutSeconds = 600;
   f.setRejectFirstDelete(403);
@@ -46,6 +46,6 @@ test('a permission-denied retirement backs off instead of using the poll cadence
   const gap = deleteTimes[1] - deleteTimes[0];
   assert.ok(
     gap >= 20_000,
-    `a permission-denied retirement must back off, but retried after ${gap}ms`,
+    `a 403 retirement must back off, but retried after ${gap}ms`,
   );
 });
