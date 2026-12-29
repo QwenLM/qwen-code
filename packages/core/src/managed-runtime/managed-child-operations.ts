@@ -32,7 +32,7 @@ import {
 // every revision body the child Session runtime commits, plus the launch
 // admission bounds and the idempotency identities the control plane's relay
 // derives from them. Writers go through the verb funnel
-// (packages/cli/src/serve/hosted-child-agent-session.ts), which serializes
+// (packages/serve/src/hosted-child-agent-session.ts), which serializes
 // these builders onto `commitExtensionRecord`; the Java store replays the
 // same bodies for its own checks. See
 // docs/design/2026-10-07-managed-child-session-runtime.md.

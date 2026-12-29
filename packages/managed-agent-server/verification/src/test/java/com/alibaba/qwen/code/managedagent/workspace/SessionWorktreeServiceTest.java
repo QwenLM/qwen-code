@@ -73,7 +73,7 @@ class SessionWorktreeServiceTest {
         context.registerBean(ManagedAgentProperties.class, ManagedAgentProperties::new);
         context.registerBean(HarnessRules.class, SdkHarnessRules::new);
         context.registerBean(MessageMaterializer.class, () -> mock(MessageMaterializer.class));
-        context.registerBean(WorktreeFiles.class, LocalWorktreeFiles::new);
+        context.registerBean(WorktreeFiles.class, () -> new LocalWorktreeFiles());
         context.registerBean(SessionWorktreeOperations.Factory.class,
                 () -> (git, timeout) -> new SessionWorktreeGit(new ChildWorktreeGit(git, timeout)));
         context.registerBean("worktrees", SessionWorktreeService.class, () -> service);

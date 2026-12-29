@@ -2735,6 +2735,7 @@ dependencies = [
  "block2",
  "command-group",
  "dunce",
+ "libc",
  "objc2",
  "objc2-foundation",
  "objc2-user-notifications",
@@ -2750,6 +2751,7 @@ dependencies = [
  "tauri-plugin-updater",
  "ureq",
  "url",
+ "winapi",
 ]
 
 [[package]]

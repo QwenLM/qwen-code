@@ -18,6 +18,7 @@ import { ArrowKeyHistoryContext } from '../../../WebShellContexts';
 import { isMacOSDesktopShell } from '../../../utils/externalOpen';
 import { useBrowserNotificationSettings } from '../../../browser-turn-notifications';
 import { ReadAloudSettingsRow } from '../../../read-aloud/ReadAloudSettingsRow';
+import { MarkdownSelectionActionsSettingsRow } from '../../artifacts/MarkdownSelectionActionsSettingsRow';
 import { LiveVoiceSettingsCard } from '../../../live/LiveVoiceSettingsCard';
 import { AppearanceSettings } from '../../../themes/AppearanceSettings';
 import type { UseLiveVoiceSetupResult } from '../../../live/useLiveVoiceSetup';
@@ -50,9 +51,12 @@ import { Switch } from '../../ui/switch';
 import { CareModeSettingsRow } from '../../../care-mode';
 import {
   OUTPUT_LANGUAGE_SETTING_KEY,
+  PR_WATCH_ACTIONS_SETTING_KEY,
   SESSION_RECAP_SETTING_KEY,
 } from '../../../settings';
+import { PrActionTemplatesEditor } from '../../settings/PrActionTemplatesEditor';
 import { FontSizeSettingsControl } from '../../../typography/FontSizeSettingsControl';
+import { ChatNoiseModeSettingsRow } from '../../../chat-noise-mode/ChatNoiseModeSettingsRow';
 import {
   formatDefaultSettingValue,
   isSettingHonoredInScope,
@@ -67,6 +71,10 @@ import {
   SettingInput,
   formatThresholdPercent,
 } from './SettingInput';
+import {
+  formatSubDialogTooltip,
+  type ModelValueLookup,
+} from '../../../settings/model-setting-target';
 import {
   formatSettingDescription,
   formatSettingLabel,
@@ -95,6 +103,8 @@ export interface SettingsPageRowItemProps {
   hasConnectionsCategory: boolean;
   onOpenDaemonStatus?: () => void;
   onSelectCategory: (categoryId: string) => void;
+  onGuardNavigation?: (action: () => void) => void;
+  modelValueLookup?: ModelValueLookup;
   categoryButtonRefs: MutableRefObject<Map<string, HTMLButtonElement>>;
   chatWidthMode: ChatWidthMode;
   onChatWidthModeChange: (mode: ChatWidthMode) => void;
@@ -118,6 +128,7 @@ export interface SettingsPageRowItemProps {
   hasAppearance: boolean;
   localAppearance: boolean;
   workspaceRecapWritable?: boolean;
+  voiceModel?: DaemonSettingDescriptor;
 }
 
 export function settingsPageItemKey(
@@ -180,6 +191,7 @@ function SettingControl({
   onThemeChange,
   hasAppearance,
   localAppearance,
+  modelValueLookup,
   setFieldError,
   clearFieldError,
   clearLocalFieldError,
@@ -200,6 +212,7 @@ function SettingControl({
   onThemeChange: (theme: WebShellTheme) => void;
   hasAppearance: boolean;
   localAppearance: boolean;
+  modelValueLookup?: ModelValueLookup;
   setFieldError: (key: string, nextError: string, local?: boolean) => void;
   clearFieldError: (key: string) => void;
   clearLocalFieldError: (scopedKey: string) => void;
@@ -252,11 +265,12 @@ function SettingControl({
   }
 
   if (setting.key === OUTPUT_LANGUAGE_SETTING_KEY) {
-    // Model output language is a user-level preference applied by the
-    // language command (which rewrites output-language.md and refreshes
-    // running sessions); an empty value means follow the user's input. The
-    // combobox offers the supported names but still accepts any language.
-    const effective = String(value ?? '').trim();
+    // Only user preferences go through the session's language command.
+    const scopedValue =
+      scope === 'user'
+        ? (setting.values.user ?? setting.values.userEffective ?? value)
+        : value;
+    const effective = String(scopedValue ?? '').trim();
     return (
       <OutputLanguageCombobox
         name={setting.key}
@@ -265,7 +279,12 @@ function SettingControl({
         options={setting.options ?? []}
         placeholder={t('settings.placeholder.general.outputLanguage')}
         disabled={disabled}
-        onCommit={(next) => onOutputLanguageChange(String(next ?? '').trim())}
+        onCommit={(next) => {
+          const language = String(next ?? '').trim();
+          return scope === 'workspace'
+            ? onSetValue(setting.key, language || 'auto')
+            : onOutputLanguageChange(language);
+        }}
       />
     );
   }
@@ -282,16 +301,24 @@ function SettingControl({
   }
 
   if (SUB_DIALOG_KEYS.has(setting.key)) {
+    const displayValue = formatValue(setting, scope, t, modelValueLookup);
+    const title = formatSubDialogTooltip(
+      setting.key,
+      resolveValue(setting, scope),
+    );
     return (
       <Button
         type="button"
         variant="outline"
         size="sm"
         disabled={disabled}
-        className="max-w-[260px] truncate"
+        title={title}
+        className="max-w-[min(260px,100%)] min-w-0 @2xl/field-group:w-[260px]"
         onClick={() => onSubDialog(setting.key, scope)}
       >
-        {formatValue(setting, scope, t) || t('settings.action.select')}
+        <span className="truncate">
+          {displayValue || t('settings.action.select')}
+        </span>
       </Button>
     );
   }
@@ -396,6 +423,11 @@ function SettingControl({
             : 'text'
       }
       value={value}
+      placeholder={
+        setting.key === 'general.voice.language'
+          ? t('settings.dictation.auto')
+          : undefined
+      }
       minimum={setting.minimum}
       maximum={setting.maximum}
       disabled={disabled}
@@ -423,6 +455,8 @@ export function SettingsPageRowItem({
   hasConnectionsCategory,
   onOpenDaemonStatus,
   onSelectCategory,
+  onGuardNavigation,
+  modelValueLookup,
   categoryButtonRefs,
   chatWidthMode,
   onChatWidthModeChange,
@@ -442,6 +476,7 @@ export function SettingsPageRowItem({
   hasAppearance,
   localAppearance,
   workspaceRecapWritable,
+  voiceModel,
 }: SettingsPageRowItemProps) {
   const { t } = useI18n();
   const arrowKeyHistory = useContext(ArrowKeyHistoryContext);
@@ -449,9 +484,15 @@ export function SettingsPageRowItem({
   const separator = index > 0 && (
     <Separator className="mx-5 w-auto max-md:mx-4" />
   );
+  const focusHighlightClass =
+    'transition-colors data-[settings-focused=true]:rounded-lg data-[settings-focused=true]:bg-accent/40 data-[settings-focused=true]:ring-2 data-[settings-focused=true]:ring-primary/40';
   if (item.type === 'local' && item.localKey === 'appearance') {
     return (
-      <div key={item.localKey}>
+      <div
+        key={item.localKey}
+        data-settings-focus-id={`local:${item.localKey}`}
+        className={focusHighlightClass}
+      >
         {separator}
         <AppearanceSettings />
       </div>
@@ -459,7 +500,11 @@ export function SettingsPageRowItem({
   }
   if (item.type === 'local' && item.localKey === 'careMode') {
     return (
-      <div key={item.localKey}>
+      <div
+        key={item.localKey}
+        data-settings-focus-id={`local:${item.localKey}`}
+        className={focusHighlightClass}
+      >
         {separator}
         <CareModeSettingsRow />
       </div>
@@ -473,7 +518,11 @@ export function SettingsPageRowItem({
     const label = t('settings.arrowKeyHistory.label');
     const disabled = arrowKeyHistory.setEnabled === undefined;
     return (
-      <div key={item.localKey}>
+      <div
+        key={item.localKey}
+        data-settings-focus-id={`local:${item.localKey}`}
+        className={focusHighlightClass}
+      >
         {separator}
         <SettingsRow
           title={label}
@@ -518,7 +567,11 @@ export function SettingsPageRowItem({
                 : 'waiting'
               : 'disabled';
     return (
-      <div key={item.localKey}>
+      <div
+        key={item.localKey}
+        data-settings-focus-id={`local:${item.localKey}`}
+        className={focusHighlightClass}
+      >
         {separator}
         <SettingsRow
           title={t('browserNotifications.label')}
@@ -565,23 +618,59 @@ export function SettingsPageRowItem({
   }
   if (item.type === 'local' && item.localKey === 'fontSize') {
     return (
-      <div key={item.localKey}>
+      <div
+        key={item.localKey}
+        data-settings-focus-id={`local:${item.localKey}`}
+        className={focusHighlightClass}
+      >
         {separator}
         <FontSizeSettingsControl />
       </div>
     );
   }
+  if (item.type === 'local' && item.localKey === 'chatNoiseMode') {
+    return (
+      <div
+        key={item.localKey}
+        data-settings-focus-id={`local:${item.localKey}`}
+        className={focusHighlightClass}
+      >
+        {separator}
+        <ChatNoiseModeSettingsRow />
+      </div>
+    );
+  }
   if (item.type === 'local' && item.localKey === 'readAloud') {
     return (
-      <div key={item.localKey}>
+      <div
+        key={item.localKey}
+        data-settings-focus-id={`local:${item.localKey}`}
+        className={focusHighlightClass}
+      >
         {separator}
         <ReadAloudSettingsRow />
       </div>
     );
   }
+  if (item.type === 'local' && item.localKey === 'markdownSelectionActions') {
+    return (
+      <div
+        key={item.localKey}
+        data-settings-focus-id={`local:${item.localKey}`}
+        className={focusHighlightClass}
+      >
+        {separator}
+        <MarkdownSelectionActionsSettingsRow />
+      </div>
+    );
+  }
   if (item.type === 'local') {
     return (
-      <div key={item.localKey}>
+      <div
+        key={item.localKey}
+        data-settings-focus-id={`local:${item.localKey}`}
+        className={focusHighlightClass}
+      >
         {separator}
         <SettingsRow
           title={t('settings.label.ui.chatWidth')}
@@ -612,7 +701,11 @@ export function SettingsPageRowItem({
   }
   if (item.type === 'live') {
     return liveSetup ? (
-      <div key="live-voice-setup">
+      <div
+        key="live-voice-setup"
+        data-settings-focus-id="card:live"
+        className={focusHighlightClass}
+      >
         {separator}
         <LiveVoiceSettingsCard setup={liveSetup} />
       </div>
@@ -620,7 +713,11 @@ export function SettingsPageRowItem({
   }
   if (item.type === 'local-control') {
     return (
-      <div key="local-control">
+      <div
+        key="local-control"
+        data-settings-focus-id="card:local-control"
+        className={focusHighlightClass}
+      >
         {separator}
         <LocalControlSettingsCard />
         {(hasConnectionsCategory || onOpenDaemonStatus) && (
@@ -635,11 +732,15 @@ export function SettingsPageRowItem({
                 size="sm"
                 className="max-md:min-h-10"
                 onClick={() => {
-                  onSelectCategory('Connections');
-                  // The pressed button unmounts with the swapped item
-                  // group; move focus to the destination nav pill so
-                  // keyboard users do not drop to body.
-                  categoryButtonRefs.current.get('Connections')?.focus();
+                  const openConnections = () => {
+                    onSelectCategory('Connections');
+                    // The pressed button unmounts with the swapped item
+                    // group; move focus to the destination nav pill so
+                    // keyboard users do not drop to body.
+                    categoryButtonRefs.current.get('Connections')?.focus();
+                  };
+                  if (onGuardNavigation) onGuardNavigation(openConnections);
+                  else openConnections();
                 }}
               >
                 <CableIcon data-icon="inline-start" aria-hidden="true" />
@@ -652,7 +753,10 @@ export function SettingsPageRowItem({
                 variant="outline"
                 size="sm"
                 className="max-md:min-h-10"
-                onClick={onOpenDaemonStatus}
+                onClick={() => {
+                  if (onGuardNavigation) onGuardNavigation(onOpenDaemonStatus);
+                  else onOpenDaemonStatus();
+                }}
               >
                 <ActivityIcon data-icon="inline-start" aria-hidden="true" />
                 {t('settings.localControl.openDaemonStatus')}
@@ -673,6 +777,9 @@ export function SettingsPageRowItem({
   const setting = item.setting;
   const label = formatSettingLabel(setting, t, hasAppearance);
   const description = formatSettingDescription(setting, t, hasAppearance);
+  const needsVoiceModel =
+    setting.key === 'general.voice.enabled' &&
+    (!voiceModel || !String(resolveValue(voiceModel, scope) ?? '').trim());
   const tightenHint =
     scope === 'workspace' && isTightenOnlySetting(setting)
       ? t('settings.tightenOnlyHint')
@@ -722,6 +829,7 @@ export function SettingsPageRowItem({
   // daemon rejects disallowed keys regardless of scope.
   const disabled =
     isBusy ||
+    (needsVoiceModel && resolveValue(setting, scope) !== true) ||
     (scope === 'workspace' &&
       setting.key === SESSION_RECAP_SETTING_KEY &&
       workspaceRecapWritable === false);
@@ -766,17 +874,80 @@ export function SettingsPageRowItem({
     </Badge>
   ) : null;
 
+  if (setting.key === PR_WATCH_ACTIONS_SETTING_KEY) {
+    const rowError = fieldErrors[`${scope}:${setting.key}`]?.message;
+    return (
+      <div key={`${scope}:${setting.key}`}>
+        {separator}
+        <div className="space-y-2.5 px-5 py-3 max-md:px-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium">{label}</span>
+                {primaryBadge}
+                {restartHintBadge}
+              </div>
+              {description && (
+                <p className="text-xs text-muted-foreground">{description}</p>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {isBusy && <Spinner />}
+              {canReset && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={isBusy}
+                  data-reset-setting={setting.key}
+                  aria-label={t('settings.reset.ariaLabel', { label })}
+                  className="gap-1 text-xs text-muted-foreground hover:text-foreground"
+                  onClick={() => onUnsetValue(setting.key)}
+                >
+                  <RotateCcwIcon className="size-3.5" aria-hidden="true" />
+                  {t('settings.action.reset')}
+                </Button>
+              )}
+            </div>
+          </div>
+          {rowError && (
+            <p role="alert" className="text-xs text-destructive">
+              {rowError}
+            </p>
+          )}
+          <PrActionTemplatesEditor
+            value={resolveValue(setting, scope)}
+            disabled={disabled || !isSettingWritableInScope(setting, scope)}
+            onCommit={(next) => onSetValue(setting.key, next)}
+            onUnset={canUnset ? () => onUnsetValue(setting.key) : undefined}
+            modeSwitchConfirmationRequired={!scopeHasValue(setting, scope)}
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
     // Scope-keyed so a scope switch remounts the row: a rollback restores the
     // snapshot of the scope that started the write, and reusing the input
     // across scopes would copy that value into the other scope's field.
     // Saving alone must not remount it — that would drop the draft.
-    <div key={`${scope}:${setting.key}`}>
+    <div
+      key={`${scope}:${setting.key}`}
+      data-settings-focus-id={`setting:${setting.key}`}
+      className={focusHighlightClass}
+    >
       {separator}
       <SettingsRow
         title={label}
         description={
-          [description, tightenHint, scopeHint, defaultHint]
+          [
+            needsVoiceModel && t('settings.dictation.chooseModel'),
+            description,
+            tightenHint,
+            scopeHint,
+            defaultHint,
+          ]
             .filter(Boolean)
             .join(' · ') || undefined
         }
@@ -792,7 +963,7 @@ export function SettingsPageRowItem({
         control={
           // Keep the control mounted while saving: unmounting it would drop
           // the draft and defeat the rollback on a rejected write.
-          <div className="flex flex-wrap items-center justify-end gap-2 max-md:justify-start">
+          <div className="flex max-w-full flex-wrap items-center justify-start gap-2 @xl/field-group:justify-end">
             {isBusy && <Spinner />}
             <SettingControl
               setting={setting}
@@ -807,6 +978,7 @@ export function SettingsPageRowItem({
               onThemeChange={onThemeChange}
               hasAppearance={hasAppearance}
               localAppearance={localAppearance}
+              modelValueLookup={modelValueLookup}
               setFieldError={setFieldError}
               clearFieldError={clearFieldError}
               clearLocalFieldError={clearLocalFieldError}

@@ -7,12 +7,14 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AUTO_SKILL_ARCHIVE_AFTER_MS,
+  AUTO_SKILL_CURATOR_PROCESS_COOLDOWN_MS,
   getAutoSkillCuratorStatus,
   maybeRunAutoSkillCurator,
   recordAutoSkillUsage,
+  resetAutoSkillCuratorCooldownForTesting,
   restoreArchivedAutoSkill,
   runAutoSkillCurator,
   setAutoSkillPinned,
@@ -721,5 +723,63 @@ describe('auto-skill curator', () => {
     await expect(restoreArchivedAutoSkill(projectRoot, evil)).rejects.toThrow(
       JSON.stringify(evil),
     );
+  });
+
+  it('lets only one concurrent automatic check seed an empty project', async () => {
+    const results = await Promise.all([
+      maybeRunAutoSkillCurator(projectRoot, now),
+      maybeRunAutoSkillCurator(projectRoot, now),
+    ]);
+    expect(results).toEqual([
+      { status: 'seeded', checked: 0 },
+      { status: 'not_due' },
+    ]);
+  });
+
+  it('skips lock creation when empty and cools down repeat runs per projectRoot', async () => {
+    resetAutoSkillCuratorCooldownForTesting();
+    await fs.mkdir(qwenPath('skills'), { recursive: true });
+    const { default: lockfile } = await import('proper-lockfile');
+    const lockSpy = vi.spyOn(lockfile, 'lock');
+
+    const first = await maybeRunAutoSkillCurator(projectRoot, now);
+    expect(first).toEqual({ status: 'seeded', checked: 0 });
+    expect(lockSpy).not.toHaveBeenCalled();
+    lockSpy.mockRestore();
+    await expect(fs.lstat(qwenPath('skill-curator.lock'))).rejects.toThrow();
+
+    // Plant a corrupt state file that would throw if readState touched disk.
+    await fs.writeFile(statePath(), '{not-json');
+    try {
+      const withinCooldown = await maybeRunAutoSkillCurator(
+        projectRoot,
+        new Date(now.getTime() + AUTO_SKILL_CURATOR_PROCESS_COOLDOWN_MS - 1000),
+      );
+      expect(withinCooldown).toEqual({ status: 'not_due' });
+
+      // A different projectRoot is isolated from this cooldown entry.
+      const otherRoot = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-skill-curator-other-'),
+      );
+      try {
+        const otherResult = await maybeRunAutoSkillCurator(
+          otherRoot,
+          new Date(now.getTime() + 1000),
+        );
+        expect(otherResult).toEqual({ status: 'seeded', checked: 0 });
+      } finally {
+        await fs.rm(otherRoot, { recursive: true, force: true });
+      }
+
+      // After the cooldown window elapses, disk state is re-read (hitting the corrupt file).
+      await expect(
+        maybeRunAutoSkillCurator(
+          projectRoot,
+          new Date(now.getTime() + AUTO_SKILL_CURATOR_PROCESS_COOLDOWN_MS),
+        ),
+      ).rejects.toThrow();
+    } finally {
+      resetAutoSkillCuratorCooldownForTesting();
+    }
   });
 });

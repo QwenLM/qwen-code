@@ -40,7 +40,9 @@ import type {
   Config,
 } from '@qwen-code/qwen-code-core';
 import { IdeClient } from '@qwen-code/qwen-code-core/ide/ide-client.js';
+import { formatAutoModeMessage } from '@qwen-code/qwen-code-core/permissions/auto-mode-messages.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { getCurrentLanguage, setLanguageAsync } from '../../../i18n/index.js';
 import {
   renderWithProviders,
   withProviders,
@@ -360,6 +362,36 @@ describe('ToolConfirmationMessage', () => {
     );
 
     expect(lastFrame() ?? '').not.toContain('command substitution');
+  });
+
+  it('localizes the AUTO warning and keeps the diagnostic', async ({
+    onTestFinished,
+  }) => {
+    const previous = getCurrentLanguage();
+    onTestFinished(() => setLanguageAsync(previous));
+    await setLanguageAsync('zh');
+    const reason = 'classifier_unavailable';
+    const { lastFrame } = renderWithProviders(
+      <ToolConfirmationMessage
+        confirmationDetails={{
+          type: 'exec',
+          title: 'Run',
+          command: 'ls',
+          rootCommand: 'ls',
+          onConfirm: vi.fn(),
+          autoModeFallback: {
+            reason,
+            detail: 'timeout',
+            message: formatAutoModeMessage(reason, 'timeout'),
+          },
+        }}
+        config={mockConfig}
+        availableTerminalHeight={20}
+        contentWidth={160}
+      />,
+    );
+    expect(lastFrame()).toContain('自动模式无法判断此操作是否安全 (timeout)');
+    expect(lastFrame()).not.toContain("Auto Mode couldn't classify");
   });
 
   it('renders classifier fallback guidance and the Default Mode option', async () => {

@@ -21,7 +21,7 @@
 `executor.ts` 导出供后续 HTTP 与 SDK 层共享的传输类型：
 
 - `InboxExecutableActionKind`：`'archive_session' | 'dispatch_playbook'`
-- `InboxActionCandidate`：由服务端签发的可执行候选动作，包含 `actionId`、`kind`、`workspaceId`、`sessionId`、`eventId`、`eventVersion`、可选 `playbookId` / `promptText` / PR 级 `watchKey`、`title`、`reason` 与 `issuedAt`
+- `InboxActionCandidate`：由服务端签发的可执行候选动作，包含 `actionId`、`kind`、`workspaceId`、`sessionId`、`eventId`、`eventVersion`、可选 `mergedEvents`（最多 16 项合并兄弟 `{ eventId, eventVersion }` 对）、可选 `playbookId` / `promptText` / PR 级 `watchKey`、`title`、`reason` 与 `issuedAt`
 - `InboxAuditStatus`：`'succeeded' | 'skipped_stale' | 'skipped_busy' | 'skipped_watching' | 'failed' | 'undone'`
 - `InboxAuditEntry`：记录的执行结果，包含 `executionId`、`actionId`、`kind`、`workspaceId`、`sessionId`、`eventId`、`eventVersion`、`title`、`status`、可选脱敏 `detail`、`executedAt`、可选 `undoneAt` 与 `canUndo`
 - `InboxExecutorDeps<TRuntime>`：注入的受信任运行时查找、逐事件版本校验、实时空闲探测、PR watch 探测、归档/取消归档/派发回调、可选 `auditFilePath`、时钟 `now` 与上限配置（`candidateTtlMs`、`maxCandidates`、`maxAuditEntries`）
@@ -33,7 +33,7 @@
 
 - 候选动作仅由服务端注册，保存在有界内存 `Map` 中（默认 `maxCandidates = 500`，`candidateTtlMs = 30 * 60 * 1000`）。
 - 批次校验具原子性：在修改内部状态前先校验每条候选的 `actionId`、`workspaceId`、`sessionId`、`eventId`、`eventVersion`、`issuedAt`、`title`、`reason` 与 `kind`。`workspaceId` 与 `sessionId` 禁止包含 NUL（`\0`），避免复合锁键碰撞。`dispatch_playbook` 必须提供非空 `promptText`。
-- 校验通过的候选会做防御性浅拷贝，防止调用方后续修改原对象篡改已存字段。先清理过期候选；超出 `maxCandidates` 时按最早 `issuedAt` 淘汰。
+- 校验通过的候选（含 `mergedEvents` 数组）会做防御性克隆，防止调用方后续修改原对象篡改已存字段。先清理过期候选；超出 `maxCandidates` 时优先按最早 `issuedAt` 淘汰严格早于最新批次（`issuedAt < newestIssuedAt`）的旧候选，避免单次大规划自驱逐同批候选，并受 `Math.max(maxCandidates * 4, 2000)` 硬安全上限约束。
 - `execute()` 仅接受 `{ actionIds, confirmed }`——客户端永远无法在执行期传入 `promptText`、`workspaceId`、`sessionId` 或 `kind`。
 
 ### 2. 显式确认、去重与原子消费（`execute`）
@@ -48,10 +48,10 @@
 - 执行与撤销共享以 `${workspaceId}\0${sessionId}` 为键的按目标在途锁。同一 `(workspaceId, sessionId)` 上的重叠操作会立即返回 `skipped_busy`（`execute`）或抛出 `InboxExecutionError(409)`（`undo`），不阻塞其他无关会话或工作区。
 - 在按目标锁内部，每条动作按严格顺序复核实时状态：
   1. **受信任工作区检查**：`getTrustedRuntime(workspaceId)` 必须返回对应运行时；绝不回退到 primary 运行时。工作区缺失或不受信任时记录 `status: 'failed'`、`detail: 'Workspace unavailable or untrusted'`。
-  2. **逐事件乐观锁**：`isEventVersionCurrent(eventId, eventVersion)` 必须返回 `true`。事件在规划后发生变更时记录 `status: 'skipped_stale'`、`detail: 'Event changed since planning'`，不影响同批次其他动作。
+  2. **逐事件乐观锁**：主 `(eventId, eventVersion)` 及 `mergedEvents` 中每条兄弟事件均须满足 `isEventVersionCurrent(ref.eventId, ref.eventVersion) === true`。任一事件在规划后发生变更即记录 `status: 'skipped_stale'`、`detail: 'Event changed since planning'`，不影响同批次其他动作。
   3. **实时空闲检查**：`await isSessionIdle(runtime, sessionId)` 必须返回 `true`；非空闲记录 `status: 'skipped_busy'`、`detail: 'Session is no longer idle'`；探测抛错时 fail-closed 记录 `status: 'failed'`。
   4. **PR watch 冲突检查（仅限 `dispatch_playbook`）**：`await hasActivePrWatch(runtime, sessionId, candidate.watchKey)` 必须严格返回 `false`（PR 关注类 playbook 按目标 PR 键精确匹配，其余动作按整会话检查任意活跃 watch）。返回 `true`（`'Active PR watch owns this session'`）或 `undefined` / 抛错（`'PR watch status unavailable'`）均 fail-closed 返回 `status: 'skipped_watching'`。
-  5. **动作派发与确定性幂等键**：`dispatch_playbook` 计算 `idempotencyKey = 'inbox:' + sha256(JSON.stringify([workspaceId, sessionId, eventId, eventVersion, playbookId ?? '']))` 并调用 `dispatchPrompt`；`archive_session` 调用 `archiveSession`。
+  5. **动作派发与确定性幂等键**：`dispatch_playbook` 计算 `idempotencyKey = 'inbox:' + sha256(JSON.stringify([workspaceId, sessionId, eventId, eventVersion, playbookId ?? '', promptText, ...(sortedMergedRefs.length > 0 ? [sortedMergedRefs] : [])]))`（其中 `sortedMergedRefs` 为 `mergedEvents` 每项按 `${eventId}@${eventVersion}` 排序的数组）并调用 `dispatchPrompt`；`archive_session` 调用 `archiveSession`。
   6. **脱敏审计记录**：`detail` 剥离堆栈帧与控制字符并截断在 200 字符以内；依赖抛出的异常绝不回显原始供应商报错或堆栈。仅当 `kind === 'archive_session' && status === 'succeeded'` 时设置 `canUndo: true`。
 
 ### 4. 受保护撤销（`undo`）与不可变审计账本（`listAudit`）

@@ -137,6 +137,12 @@ export const planCommand: SlashCommand = {
       return;
     }
 
+    // Entering after a previous exit starts a new plan iteration: allocate a
+    // fresh file instead of appending to the previous plan.
+    config.planStateManager.beginNewPlanIteration(
+      config.getSessionId(),
+      config.storage.getPlansDir(),
+    );
     // Enter plan state via PlanStateManager (not setPermissionMode).
     config.planStateManager.enter();
     config.resetPreApprovedPrompts?.();

@@ -34,6 +34,14 @@ const EN_COPY: FallbackCopy = {
   retry: 'Try again',
   reload: 'Reload page',
 };
+const JA_COPY: FallbackCopy = {
+  title: '問題が発生しました',
+  body: '予期しないエラーが発生したため、このコンテンツを表示できませんでした。',
+  managedMount:
+    'マネージドエージェントをマウントするには、managedAgentProvider または baseUrl を指定してください。',
+  retry: '再試行',
+  reload: 'ページを再読み込み',
+};
 
 const COPY: Record<WebShellLanguage, FallbackCopy> = {
   en: EN_COPY,
@@ -67,6 +75,7 @@ const COPY: Record<WebShellLanguage, FallbackCopy> = {
     retry: 'إعادة المحاولة',
     reload: 'إعادة تحميل الصفحة',
   },
+  ja: JA_COPY,
 };
 
 // The boundary wraps the whole App, so this surface renders when the themed

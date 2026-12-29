@@ -335,7 +335,7 @@ vi.mock('../config/settings-cache.js', async () => {
     loadSettingsCached: (cwd: string) => settings.loadSettings(cwd),
   };
 });
-vi.mock('../config/config.js', () => ({
+vi.mock('@qwen-code/serve/support/config/config.js', () => ({
   loadCliConfig: vi.fn(),
   buildDisabledSkillNamesProvider: vi.fn(() => () => new Set<string>()),
   buildEnabledSkillNamesProvider: vi.fn(() => () => new Set<string>()),

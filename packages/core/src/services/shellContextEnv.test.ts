@@ -16,6 +16,7 @@ import {
 } from '../utils/promptIdContext.js';
 import {
   sessionIdContext,
+  sessionModelContext,
   registerSessionProjectDir,
   unregisterSessionProjectDir,
   registerSessionModel,
@@ -453,6 +454,28 @@ describe('getShellContextEnvVars', () => {
       );
       unregisterSessionModel('sess-X');
       expect(inSession('sess-X')['QWEN_CODE_MODEL_IDENTITY']).toBe('');
+    });
+
+    it('keeps the model binding when LRU eviction removes the session registration', () => {
+      registerSessionModel('sess-evict', 'model-evict', 'model-evict@11111111');
+      const env = sessionModelContext.run(
+        { model: 'model-evict', identity: 'model-evict@11111111' },
+        () => {
+          unregisterSessionModel('sess-evict');
+          return inSession('sess-evict');
+        },
+      );
+      expect(env['QWEN_CODE_MODEL']).toBe('model-evict');
+      expect(env['QWEN_CODE_MODEL_IDENTITY']).toBe('model-evict@11111111');
+    });
+
+    it('blanks a foreign global identity when a sessionModel binding has no identity', () => {
+      process.env['QWEN_CODE_MODEL_IDENTITY'] = 'model-evict@11111111';
+      const env = sessionModelContext.run({ model: 'model-evict' }, () =>
+        inSession('sess-evict'),
+      );
+      expect(env['QWEN_CODE_MODEL']).toBe('model-evict');
+      expect(env['QWEN_CODE_MODEL_IDENTITY']).toBe('');
     });
 
     it('matches on the whole model id, `@` in the name included', () => {

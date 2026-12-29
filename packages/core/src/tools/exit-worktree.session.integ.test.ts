@@ -25,6 +25,7 @@ import { GitWorktreeService } from '../services/gitWorktreeService.js';
 import { Storage } from '../config/storage.js';
 import { writeRuntimeStatus } from '../utils/runtimeStatus.js';
 import type { Config } from '../config/config.js';
+import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 
 type ExitParams = Parameters<ExitWorktreeTool['build']>[0];
 
@@ -57,7 +58,8 @@ const writeOldSessionStatus = (dir: string, pid: number) =>
 // Real git invocations + user-global hooks can take 10-20s on slow
 // runners; bump per-test and per-hook timeouts. (Phase C #4174.)
 describe('ExitWorktreeTool — WorktreeSession sidecar cleanup', () => {
-  vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+  const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
+  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
 
   let repoRoot: string;
   let sessionService: SessionService;

@@ -58,6 +58,8 @@ export function GitDialog({
   workspaceCwd,
   gitCwd,
   initialView,
+  initialPrNumber,
+  initialPrUrl,
   sessionId,
   lockedWorkspaceCwd,
   resolveSessionForWorkspace,
@@ -68,6 +70,8 @@ export function GitDialog({
   workspaceCwd: string;
   gitCwd?: string;
   initialView: GitDialogView;
+  initialPrNumber?: number;
+  initialPrUrl?: string;
   sessionId?: string;
   lockedWorkspaceCwd?: string;
   resolveSessionForWorkspace?: (
@@ -505,9 +509,9 @@ export function GitDialog({
           ) : (
             <GitHubPrsContent
               workspaceCwd={workspaceCwd}
-              gitCwd={gitCwd}
-              gitSessionId={gitSessionId}
               sessionId={sessionId}
+              initialPrNumber={initialPrNumber}
+              initialPrUrl={initialPrUrl}
               onOpenSession={
                 onOpenSession
                   ? (targetSessionId) => {

@@ -78,6 +78,52 @@ describe('background results that arrive during a prompt', () => {
     ).toHaveLength(19);
   });
 
+  it.each([59_999, 60_000])(
+    'annotates only stale results at %i ms and preserves the original transcript',
+    async (delay) => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(100_000);
+      const notify = mockBackgroundShellRegistry.setNotificationCallback.mock
+        .calls[0][0] as Notify;
+      const xml =
+        '<task-notification>\n<task-id>bg_test</task-id>\n</task-notification>';
+      try {
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockImplementationOnce(async () => {
+            notify('shell complete', xml, {
+              shellId: 'bg_test',
+              status: 'completed',
+            });
+            clock.mockReturnValue(100_000 + delay);
+            return completedText('Initial response');
+          })
+          .mockImplementation(async () => completedText('Noted'));
+        await start();
+        await vi.waitFor(() =>
+          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2),
+        );
+        await session.waitForActiveTurnsToSettle();
+        const sent = vi.mocked(mockChat.sendMessageStream).mock.calls[1][1]
+          .message;
+        expect(sent).toContainEqual({
+          text:
+            delay < 60_000
+              ? xml
+              : expect.stringContaining(
+                  '<delivery-delay-ms>60000</delivery-delay-ms>',
+                ),
+        });
+        expect(
+          mockChatRecordingService.recordNotification.mock.calls.map(
+            ([message]) => message,
+          ),
+        ).toEqual([[{ text: xml }]]);
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+
   it('delivers monitor, workflow and shell results in a turn each and then releases the shell', async () => {
     const callback = (mock: { mock: { calls: unknown[][] } }) =>
       mock.mock.calls[0][0] as Notify;
@@ -128,6 +174,59 @@ describe('background results that arrive during a prompt', () => {
         (text) => expect.arrayContaining([{ text }]),
       ),
     );
+  });
+});
+
+// MCP Events notices come from a task that is still running; plain monitor
+// pulses stay dropped in ACP.
+describe('MCP Events notices', () => {
+  setupSessionTests();
+
+  it('delivers one turn per subscription with its newest notice and holds the next one', async () => {
+    mockMonitorRegistry.getAll.mockReturnValue([
+      {
+        id: 'sub',
+        description: 'new issues',
+        droppedLines: 0,
+        source: { type: 'mcp_events', server: 'tracker', event: 'created' },
+      },
+      { id: 'tail', description: 'tail logs', droppedLines: 0 },
+    ]);
+    const notify = (monitorId: string, text: string) =>
+      (mockMonitorRegistry.setNotificationCallback.mock.calls[0][0] as Notify)(
+        text,
+        text,
+        { monitorId, status: 'running', eventCount: 1 },
+      );
+    mockChat.sendMessageStream = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        notify('sub', 'EVENTS_1');
+        notify('tail', 'PULSE');
+        notify('sub', 'EVENTS_2');
+        return completedText('Initial response');
+      })
+      .mockImplementation(async () => completedText('Read them'));
+
+    await expect(start()).resolves.toEqual({ stopReason: 'end_turn' });
+    await vi.waitFor(() =>
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2),
+    );
+    const messages = () =>
+      vi
+        .mocked(mockChat.sendMessageStream)
+        .mock.calls.slice(1)
+        .map(([, request]) => JSON.stringify(request.message));
+    expect(messages()).toEqual([expect.stringContaining('EVENTS_2')]);
+
+    notify('sub', 'EVENTS_3');
+    // Without the interval gate the next turn would start at once.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+    expect(
+      (session as unknown as { notificationQueue: unknown[] })
+        .notificationQueue,
+    ).toHaveLength(1);
   });
 });
 

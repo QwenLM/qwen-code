@@ -9,9 +9,26 @@
  * Anything callback-shaped or carrying a runtime instance lives in the SDK
  * package, not here.
  */
-import type { BetaMessage, BetaRawMessageStreamEvent, BetaUsage, BetaStopReason } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs';
+import type {
+  BetaMessage as AnthropicMessage,
+  BetaRawMessageDeltaEvent,
+  BetaRawMessageStartEvent,
+  BetaRawMessageStreamEvent as AnthropicStreamEvent,
+  BetaUsage,
+  BetaStopReason,
+} from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs';
 import type { MessageParam } from '@anthropic-ai/sdk/resources';
-export type { BetaMessage, BetaRawMessageStreamEvent, BetaUsage, BetaStopReason, MessageParam, };
+export type { BetaUsage, BetaStopReason, MessageParam };
+
+// Anthropic SDK 0.91.1 要求提供 stop_details，CLI 的 JSONL 协议和历史消息没有这个字段。
+export type BetaMessage = Omit<AnthropicMessage, 'stop_details'>;
+export type BetaRawMessageStreamEvent =
+  | Exclude<AnthropicStreamEvent, BetaRawMessageStartEvent | BetaRawMessageDeltaEvent>
+  | (Omit<BetaRawMessageStartEvent, 'message'> & { message: BetaMessage })
+  | (Omit<BetaRawMessageDeltaEvent, 'delta'> & {
+      delta: Omit<BetaRawMessageDeltaEvent['delta'], 'stop_details'>;
+    });
+
 /**
  * Wire-level UUID. We deliberately type it as plain `string` rather than
  * `crypto.UUID`'s template literal — the wire is a string, and using a

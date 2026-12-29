@@ -24,12 +24,16 @@ import { parse } from 'yaml';
 const triageDoc = parse(
   readFileSync('.github/workflows/qwen-triage.yml', 'utf8'),
 );
+const preflightDoc = parse(
+  readFileSync('.github/workflows/qwen-verify-preflight.yml', 'utf8'),
+);
 const cancelDoc = parse(
   readFileSync('.github/workflows/qwen-verify-cancel-on-close.yml', 'utf8'),
 );
 
 const permStep = triageDoc.jobs.authorize.steps.find((s) => s.id === 'perm');
-const resolveStep = triageDoc.jobs.verify.steps.find(
+const preflightCall = triageDoc.jobs['verify-preflight'];
+const resolveStep = preflightDoc.jobs.preflight.steps.find(
   (s) => s.name === 'Resolve PR and snapshot metadata',
 );
 const preWipeStep = triageDoc.jobs.verify.steps.find(
@@ -114,6 +118,8 @@ function evalGhaExpr(rawExpr, ctx = {}) {
     shouldRun: '',
     prDecision: '',
     effectiveTrust: '',
+    preflightResult: 'success',
+    preflightDecision: 'run',
     verifyOnPushDisabled: '',
     ecsDisabled: '',
     ...ctx,
@@ -195,6 +201,12 @@ function evalGhaExpr(rawExpr, ctx = {}) {
           should_run: c.shouldRun,
         },
       },
+      'verify-preflight': {
+        result: c.preflightResult,
+        outputs: {
+          decision: c.preflightDecision,
+        },
+      },
     },
     'needs',
   );
@@ -222,6 +234,7 @@ function evalGhaExpr(rawExpr, ctx = {}) {
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/\bneeds\.precheck-pr\b/g, "needs['precheck-pr']")
+    .replace(/\bneeds\.verify-preflight\b/g, "needs['verify-preflight']")
     .replace(/\bgithub\.event\.pull_request\./g, 'github.event.pull_request?.')
     .replace(/\.head\.repo\./g, '.head?.repo?.')
     .replace(/\.owner\./g, '.owner?.')
@@ -298,20 +311,25 @@ describe('qwen-triage automatic verify for maintainer personal forks', () => {
     for (const [k, v] of Object.entries(expectedPermEnv)) {
       expect(permStep.env[k], k).toBe(v);
     }
-    expect(resolveStep.env.VERIFY_TRUST).toBe(
+    expect(preflightCall.with.verify_trust).toBe(
       '${{ needs.authorize.outputs.verify_trust }}',
     );
-    expect(resolveStep.env.SPONSORED_OID).toBe(
+    expect(preflightCall.with.verify_head_oid).toBe(
       '${{ needs.authorize.outputs.verify_head_oid }}',
     );
-    expect(evalGhaExpr(resolveStep.env.AUTOMATIC_FORK_ROUND, {})).toBe(true);
+    expect(resolveStep.env.VERIFY_TRUST).toBe('${{ inputs.verify_trust }}');
+    expect(resolveStep.env.SPONSORED_OID).toBe('${{ inputs.verify_head_oid }}');
+    expect(resolveStep.env.AUTOMATIC_FORK_ROUND).toBe(
+      '${{ inputs.automatic_fork_round }}',
+    );
+    expect(evalGhaExpr(preflightCall.with.automatic_fork_round, {})).toBe(true);
     expect(
-      evalGhaExpr(resolveStep.env.AUTOMATIC_FORK_ROUND, {
+      evalGhaExpr(preflightCall.with.automatic_fork_round, {
         headRepoFullName: 'QwenLM/qwen-code',
       }),
     ).toBe(false);
     expect(
-      evalGhaExpr(resolveStep.env.AUTOMATIC_FORK_ROUND, {
+      evalGhaExpr(preflightCall.with.automatic_fork_round, {
         eventName: 'issue_comment',
         isIssuePr: true,
       }),

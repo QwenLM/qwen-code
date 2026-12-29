@@ -5,7 +5,10 @@
  */
 
 import type { Config } from '../config/config.js';
-import { ENV_CLIENT_VERSION, getClientMetadata } from '../config/brand.js';
+import {
+  ENV_CLIENT_VERSION,
+  getClientMetadata,
+} from '../config/clientIdentity.js';
 import { getVersion } from '../utils/version.js';
 import {
   COMMON_EXTENSION_KEYS,

@@ -79,6 +79,16 @@ function withoutCacheControl(value: unknown): unknown {
 }
 
 describe('buildChatCompletionsStreamReq', () => {
+  it.each([
+    ['https://api.openai.com', 'max_completion_tokens', 'max_tokens'],
+    ['https://api.openai.com.test', 'max_tokens', 'max_completion_tokens'],
+  ])('maps the output budget for %s', (origin, field, omitted) => {
+    const input = req({}, { context: { maxOutputTokens: 16 } });
+    const body = buildChatCompletionsStreamReq(input, origin);
+    expect(body).toHaveProperty(field, 16);
+    expect(body).not.toHaveProperty(omitted);
+  });
+
   describe.each([true, false])('连续请求，provider 缓存开启=%s', (enabled) => {
     it.each([
       { name: '字符串', content: 'read output', uncachedContent: 'read output' },

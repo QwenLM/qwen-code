@@ -51,7 +51,7 @@ final class ExternalPackageChildAdmission {
         return Optional.of(proof.mcpServers());
     }
 
-    static ArrayNode extensionPins(JdbcTemplate jdbc, JdbcManagedExtensionRecordStore configRecords, ObjectMapper objectMapper,
+    static ArrayNode extensionPins(JdbcTemplate jdbc, ManagedExtensionRecordReader configRecords, ObjectMapper objectMapper,
             SessionRecord child, SessionLineage lineage, JsonNode descriptor, JsonNode ref) {
         var pins = objectMapper.createArrayNode();
         if (ManagedReceipts.hasExternalPackageChildAdmission(jdbc, child.tenantId(), child.sessionId())) {
@@ -65,7 +65,7 @@ final class ExternalPackageChildAdmission {
         return pins;
     }
 
-    static JsonNode childExtensionBootstrapCommand(JdbcTemplate jdbc, JdbcManagedExtensionRecordStore configRecords,
+    static JsonNode childExtensionBootstrapCommand(JdbcTemplate jdbc, ManagedExtensionRecordReader configRecords,
             ObjectMapper objectMapper, SessionRecord child, SessionLineage lineage) {
         if (configRecords == null) {
             throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "Package agent validation is unavailable");

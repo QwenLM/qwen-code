@@ -2,7 +2,7 @@ import { expect, test } from './utils/test';
 import type { JavaAgentSession } from '../components/managed/java-managed-agent-client';
 
 for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
-  test(`accepted retry from ${retryFrom} clears the remounted owning composer and preserves a foreign draft @smoke`, async ({
+  test(`accepted retry from ${retryFrom} clears the remounted owning composer and preserves a foreign draft`, async ({
     page,
   }) => {
     const gatewayError = retryFrom === 'owner';
@@ -163,7 +163,10 @@ for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
     ).toHaveAttribute('aria-current', 'page');
     await expect(editor).toHaveAttribute('contenteditable', 'true');
     await expect(editor).not.toContainText('Accepted A input');
-    await expect(send).toBeDisabled();
+    await expect(send).toBeHidden();
+    await expect(
+      page.locator('[data-web-shell-composer-continue]'),
+    ).toHaveCount(0);
     expect(requests).toHaveLength(2);
     expect(requests[1]).toMatchObject({
       sessionId: 'session-a',
@@ -179,7 +182,7 @@ for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
   });
 }
 
-test('a foreign pending keeps its composer editable and resolves through its owner @smoke', async ({
+test('a foreign pending keeps its composer editable and resolves through its owner', async ({
   page,
 }) => {
   const sessions: JavaAgentSession[] = ['a', 'b'].map((id) => ({

@@ -190,8 +190,6 @@ describe('HookEventHandler', () => {
             undefined,
             undefined,
             undefined,
-            undefined,
-            undefined,
             attribution,
           );
         else
@@ -200,8 +198,6 @@ describe('HookEventHandler', () => {
             {},
             'error',
             'call',
-            undefined,
-            undefined,
             undefined,
             undefined,
             undefined,
@@ -234,7 +230,7 @@ describe('HookEventHandler', () => {
   });
 
   it.each(['PostToolUse', 'PostToolUseFailure'] as const)(
-    'post tool plugin context serializes %s attribution',
+    'keeps %s subagent attribution in internal options only',
     async (event) => {
       const hook = {
         type: HookType.Command,
@@ -280,8 +276,7 @@ describe('HookEventHandler', () => {
           undefined,
           undefined,
           undefined,
-          undefined,
-          subagent,
+          { subagentContext: subagent },
         );
       else
         await hookEventHandler.firePostToolUseFailureEvent(
@@ -295,18 +290,20 @@ describe('HookEventHandler', () => {
           undefined,
           undefined,
           undefined,
-          undefined,
-          subagent,
+          { subagentContext: subagent },
         );
       expect(received).toMatchObject({
         hook_event_name: event,
-        subagent_context: subagent,
       });
+      expect(received).not.toHaveProperty('subagent_context');
+      expect(
+        vi.mocked(mockHookRunner.executeHooksParallel).mock.calls[0][6]?.requestAttribution,
+      ).toMatchObject({ subagentContext: subagent });
     },
   );
 
   it.each(['PreToolUse', 'PostToolUse', 'PostToolUseFailure'] as const)(
-    'serializes Skill attribution into the %s consumer input',
+    'keeps %s Skill attribution in internal options only',
     async (event) => {
       mockConfig.getWorkspaceContext = vi.fn().mockReturnValue({
         getDirectories: () => ['/test/project'],
@@ -339,7 +336,7 @@ describe('HookEventHandler', () => {
         await Reflect.apply(
           hookEventHandler.firePreToolUseEvent,
           hookEventHandler,
-          ['Skill', { skill: 'review' }, 'skill-call', ...extra, skillContext],
+          ['Skill', { skill: 'review' }, 'skill-call', ...extra, { skillContext }],
         );
       } else if (event === 'PostToolUse') {
         await Reflect.apply(
@@ -352,7 +349,7 @@ describe('HookEventHandler', () => {
             'skill-call',
             ...extra,
             undefined,
-            skillContext,
+            { skillContext },
           ],
         );
       } else {
@@ -370,15 +367,18 @@ describe('HookEventHandler', () => {
             true,
             undefined,
             undefined,
-            skillContext,
+            { skillContext },
           ],
         );
       }
       expect(received).toMatchObject({
         tool_use_id: 'skill-call',
         tool_name: 'Skill',
-        skill_context: skillContext,
       });
+      expect(received).not.toHaveProperty('skill_context');
+      expect(
+        vi.mocked(mockHookRunner.executeHooksParallel).mock.calls[0][6]?.requestAttribution,
+      ).toMatchObject({ skillContext });
       if (event === 'PostToolUseFailure')
         expect(received).toHaveProperty('is_interrupt', true);
     },

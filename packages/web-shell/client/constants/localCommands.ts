@@ -13,6 +13,7 @@ export function getLocalCommands(
   t: Translate,
   options: {
     sideTaskAvailable?: boolean;
+    artifactsAvailable?: boolean;
     subscriptionAvailable?: boolean;
     /** The daemon accepts `/send` (`session_sub_session_send`). */
     sendAvailable?: boolean;
@@ -114,6 +115,14 @@ export function getLocalCommands(
             argumentHint: options.sendDaemonAvailable
               ? '[[--daemon <link>] --workspace <path|id>] [--session-id <id>] <message>'
               : '[--workspace <name>] [--session-id <id>] <message>',
+          },
+        ]
+      : []),
+    ...(options.artifactsAvailable
+      ? [
+          {
+            name: 'artifacts',
+            description: t('workspaceArtifactLibrary.description'),
           },
         ]
       : []),

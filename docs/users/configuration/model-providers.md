@@ -646,6 +646,21 @@ Most local inference servers (vLLM, Ollama, LM Studio, etc.) provide an OpenAI-c
 }
 ```
 
+Set `baseUrl` to the server's `/v1` root (not the full `/v1/chat/completions` path), and set `id` to a model ID exactly as the server reports it. Many local servers expose a served alias or a repository-style path (for example `org/model-name`) rather than a canonical model name, so list the available IDs first:
+
+```bash
+curl http://localhost:8000/v1/models
+```
+
+```json
+{
+  "object": "list",
+  "data": [{ "id": "org/model-name", "object": "model" }]
+}
+```
+
+Copy the `id` value verbatim (including any `org/` prefix) into the provider entry's `id`. If the configured `id` does not match a served model, requests fail with an error such as `404 The model ... does not exist` or `model_not_found`.
+
 For queued or slow local OpenAI-compatible servers, `streamIdleTimeoutMs`
 controls how long this model may stay silent between streamed chunks. It
 overrides the global `QWEN_STREAM_IDLE_TIMEOUT_MS` value for the selected

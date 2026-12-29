@@ -16,6 +16,7 @@ from zipfile import ZipFile
 PACKAGES = (
     ("cli", "cli"),
     ("core", "core"),
+    ("serve", "serve"),
     ("web-shell", "web-shell/client"),
 )
 
@@ -30,7 +31,7 @@ def read_run(directory, run):
         raise ValueError(f"Expected a successful pull_request run matching {run}")
 
     times = {}
-    for shard in (1, 2):
+    for shard in (1, 2, 3):
         with ZipFile(directory / f"{run}-{shard}.zip") as reports:
             members = set(reports.namelist())
             for package, key_prefix in PACKAGES:

@@ -133,7 +133,7 @@ import {
 import { OpenTuiVoiceIndicator } from './OpenTuiVoiceIndicator.js';
 import { Command, matchesCommand, toOriginalKey } from './key-map.js';
 import { loadInteractiveCommands } from './slash-dispatch.js';
-import { useSubscriptionCommandVisibility } from '../hooks/use-subscription-command-visibility.js';
+import { usePresentedCommands } from '../hooks/use-presented-commands.js';
 import {
   CompletionMode,
   EscapeClearModel,
@@ -569,10 +569,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
   const restoredQueueDraftRef = useRef<OpenTuiRestoredDraft | null>(null);
   const dismissedUntilChangeRef = useRef<string | null>(null);
   const [commands, setCommands] = useState<readonly SlashCommand[]>([]);
-  const presentedCommands = useSubscriptionCommandVisibility(
-    commands,
-    config ?? null,
-  );
+  const presentedCommands = usePresentedCommands(commands, config ?? null);
   const commandsRef = useRef(presentedCommands);
   useLayoutEffect(() => {
     commandsRef.current = presentedCommands;
@@ -1131,10 +1128,27 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
     ],
   );
 
+  const voiceInput = usePromptVoiceInput({
+    ...props.voice,
+    config,
+    buffer,
+    onSubmit: (text) => {
+      invalidateImportedInput();
+      void submitDraft(text);
+    },
+  });
+  const { isActive: isVoiceActive } = voiceInput;
+
   useEffect(() => {
     if (!props.composerHandle) return;
     props.composerHandle.current = {
       getText: () => bufferRef.current.text,
+      isInputBusy: () =>
+        claimedDraftRef.current !== null ||
+        cancelPendingRef.current ||
+        draftRef.current.pending !== null ||
+        (searchActiveRef.current && searchSnapshot.current.text !== '') ||
+        isVoiceActive?.() === true,
       setText: (text) => {
         replaceText(text);
       },
@@ -1156,6 +1170,8 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
     props.composerHandle,
     cancelTurn,
     submitDraft,
+    isVoiceActive,
+    searchActiveRef,
     invalidateImportedInput,
     replaceText,
     restoreSubmission,
@@ -1283,7 +1299,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
         notify('Could not save clipboard image. Paste the image again.');
       }
       if (!isCurrent()) return { paths: [] };
-      const text = await readClipboardText();
+      const text = await readClipboardText(notify);
       return { paths: [], ...(text ? { fallback: text } : {}) };
     });
   }, [queuePaste]);
@@ -1484,16 +1500,6 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
       }
     }
   }, [props.preferredEditor, renderer, onNotice, replaceText]);
-
-  const voiceInput = usePromptVoiceInput({
-    ...props.voice,
-    config,
-    buffer,
-    onSubmit: (text) => {
-      invalidateImportedInput();
-      void submitDraft(text);
-    },
-  });
 
   // ── keyboard: global handlers run BEFORE the focused editor, so
   //    preventDefault here keeps the editor from double-handling a key ─────

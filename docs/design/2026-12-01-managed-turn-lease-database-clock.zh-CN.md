@@ -25,7 +25,7 @@ Session writer 租约、`ma_operation` 认领、Harness pull 认领和 Runtime B
 
 不在范围内，留作后续：
 
-- 其他仍由调用方传入 Java 时间的租约：Session 消息中继、子 Workspace、automation 台账、渠道投递认领和 Session worktree 认领。
+- 其他仍由调用方传入 Java 时间的租约：Session 消息中继、子 Workspace、automation 台账、渠道投递认领和 Session worktree 认领。已在 [2026-12-22-managed-claim-database-clock](2026-12-22-managed-claim-database-clock.zh-CN.md) 中完成。
 - pull 认领截止时间。它拿受理实例写下的 `ma_turn.gmt_create` 与派发实例的时钟比较。
 - `wake_seal_parked_until`。它由 Harness 提供，`parkTurnForAction` 把它复制进 `retry_after`。
 - `gmt_modified` 和事件时间戳。它们不是租约输入，保持现有来源。

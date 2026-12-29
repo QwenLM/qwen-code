@@ -8,6 +8,7 @@ import {
   LoaderCircleIcon,
 } from 'lucide-react';
 import type { ACPToolCall } from '../../../adapters/types';
+import { backgroundShellTaskId } from '../../../adapters/toolClassification';
 import { useSharedNow } from '../../../hooks/useSharedNow';
 import { parseShellLiveOutput } from './shellLiveOutput';
 import { formatElapsed } from './toolDisplay';
@@ -118,6 +119,9 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
     !!result?.error ||
     !!result?.signal;
   const cancelled = tool.wasCancelled || result?.outcome === 'cancelled';
+  // A sticky cancellation marker can outlive an active status, and such a card
+  // already labels itself Cancelled, so it keeps the settled spacing.
+  const waiting = active && !cancelled && !output;
   const StatusIcon =
     active && !cancelled
       ? LoaderCircleIcon
@@ -147,6 +151,9 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
                   ? 'shell.result.success'
                   : 'shell.result.completed',
               );
+
+  const documentTaskId = documentMode && backgroundShellTaskId(tool);
+  if (documentTaskId) return `${t('tasks.kind.shell')} · ${documentTaskId}`;
 
   if (documentMode && !result) {
     return (
@@ -193,7 +200,11 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
           </span>
         </div>
       </div>
-      <div className={`${styles.expandedCardBody} ${styles.shellBody}`}>
+      <div
+        className={`${styles.expandedCardBody} ${styles.shellBody}${
+          waiting ? ` ${styles.shellBodyWaiting}` : ''
+        }`}
+      >
         {!command && getToolDescription(tool) && (
           <div className={styles.expandedCardDetail}>
             {getToolDescription(tool)}
@@ -243,7 +254,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
                 following.current =
                   el.scrollHeight - el.scrollTop - el.clientHeight < 24;
               }}
-              className={`${styles.expandedOutput} ${styles.shellOutput}`}
+              className={`${styles.expandedOutput} ${waiting ? styles.shellWaiting : styles.shellOutput}`}
               dir={output ? 'ltr' : undefined}
             >
               {output

@@ -9,6 +9,7 @@ import type {
   DaemonToolTranscriptBlock,
   DaemonTranscriptBlock,
   DaemonTranscriptTimingMeta,
+  DaemonTranscriptToolPhaseBreakdown,
   DaemonTurnUsage,
 } from '@qwen-code/sdk/daemon';
 
@@ -44,21 +45,36 @@ export type TrajectoryEntry =
       missingUsage?: 'input' | 'output' | 'both';
     }
   /**
-   * Turn-level coarse lifecycle phase timings (Managed Agent).
-   * Kept out of the block stream so ordinary transcript consumers ignore it.
+   * Turn-level coarse/fine lifecycle phase timings and optional traceId
+   * (Managed Agent). Kept out of the block stream so ordinary transcript
+   * consumers ignore it.
    */
   | {
       kind: 'turnPhase';
       turnId?: string;
-      phaseTimings: TrajectoryTurnPhaseTimings;
+      phaseTimings?: TrajectoryTurnPhaseTimings;
+      traceId?: string;
+    }
+  /**
+   * Tool-level sanitized phase breakdown / traceId carried separately when
+   * executor-measured `executionDurationMs` is absent, so missing measurements
+   * are never fabricated into `durationMs`.
+   */
+  | {
+      kind: 'toolPhase';
+      callId: string;
+      toolName?: string;
+      phaseBreakdown?: DaemonTranscriptToolPhaseBreakdown;
+      traceId?: string;
     };
 
 export type TrajectoryEnvironmentStatus = 'ready' | 'failed';
 
 /**
- * Coarse turn-level phase timings derived from recorded lifecycle timestamps.
- * Only recorded non-negative measurements appear here; missing fields mean
- * "not recorded", never zero.
+ * Turn-level lifecycle phase timings derived from recorded lifecycle timestamps
+ * (P0) and sanitized backend turn-timing diagnostics (P1). Only recorded
+ * non-negative measurements appear here; missing fields mean "not recorded",
+ * never zero.
  */
 export interface TrajectoryTurnPhaseTimings {
   wallMs?: number;
@@ -66,6 +82,10 @@ export interface TrajectoryTurnPhaseTimings {
   environmentProvisionMs?: number;
   environmentStartedAt?: number;
   environmentStatus?: TrajectoryEnvironmentStatus;
+  claimWaitMs?: number;
+  harnessQueueWaitMs?: number;
+  harnessExecutionMs?: number;
+  dispatchAttempts?: number;
 }
 
 /**
@@ -129,6 +149,8 @@ export interface TrajectoryRequestRow extends TrajectoryRowBase {
   subagentId?: string;
   /** Tool call that spawned the subagent, when resolvable. */
   parentToolCallId?: string;
+  /** Validated 32-char lowercase hex W3C traceId, when recorded. */
+  traceId?: string;
 }
 
 export interface TrajectoryMessageRow extends TrajectoryRowBase {
@@ -143,6 +165,10 @@ export interface TrajectoryToolRow extends TrajectoryRowBase {
   /** Absent for an in-flight call, or a window with no timing frames. */
   timing?: TrajectoryTiming;
   toolStatus?: 'success' | 'error' | 'cancelled';
+  /** Sanitized non-execution tool phase breakdown (ms), when recorded. */
+  phaseBreakdown?: DaemonTranscriptToolPhaseBreakdown;
+  /** Validated 32-char lowercase hex W3C traceId, when recorded. */
+  traceId?: string;
   /** Present on a tool call that spawned a subagent. */
   subagentSummary?: TrajectorySubagentSummary;
 }
@@ -183,8 +209,10 @@ export interface TrajectoryTurn {
   requestMs: number;
   /** The window cut this turn's head off. */
   partial: boolean;
-  /** Coarse turn-level lifecycle phase timings, when recorded. */
+  /** Turn-level lifecycle phase timings, when recorded. */
   phaseTimings?: TrajectoryTurnPhaseTimings;
+  /** Validated 32-char lowercase hex W3C traceId, when recorded. */
+  traceId?: string;
 }
 
 export interface Trajectory {

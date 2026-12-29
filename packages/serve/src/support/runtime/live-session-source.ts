@@ -9,6 +9,7 @@ import {
   STANDALONE_SESSION_SOURCE_TYPE,
 } from '@qwen-code/acp-bridge/sessionSource';
 import { normalizeSessionIdForLookup } from '../config/session-id.js';
+import { isHiddenCatalogSource } from './agent-session-source.js';
 
 export const LIVE_SESSION_SOURCE_PREFIX = 'realtime_voice:';
 export { STANDALONE_SESSION_SOURCE_TYPE };
@@ -75,6 +76,16 @@ export function isReservedStandaloneSessionSource(source: {
   sourceType?: string;
 }): boolean {
   return source.sourceType === STANDALONE_SESSION_SOURCE_TYPE;
+}
+
+export function isWorkspaceSession(
+  source: LiveSessionCreationMetadata,
+): boolean {
+  return (
+    !isHiddenCatalogSource(source.sourceType) &&
+    !isReservedLiveSessionSource(source) &&
+    !isReservedStandaloneSessionSource(source)
+  );
 }
 
 function isCompatibleLegacyStandaloneSource(source: {

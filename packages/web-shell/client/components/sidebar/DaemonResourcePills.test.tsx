@@ -669,6 +669,7 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
       'zh-TW': '已用',
       ru: 'занято',
       ar: 'مستهلكة',
+      ja: '使用済み',
     };
     for (const lang of [
       'en',
@@ -676,6 +677,7 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
       'zh-TW',
       'ru',
       'ar',
+      'ja',
     ] as const satisfies readonly WebShellLanguage[]) {
       const copy = getDaemonResourceCopy(lang);
       const line = formatResourceSummaryLine(headroom, lang);
@@ -809,6 +811,54 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
     });
     expect(detail).toContain('invalid selector format');
     expect(detail).not.toContain('future_issue');
+  });
+
+  it('caps the expanded sidebar load bar at its threshold', () => {
+    const el = renderNode(
+      <DaemonResourcePills
+        variant="sidebar"
+        headroom={buildDaemonResourceHeadroom({
+          loadAdmission: { ...healthySnapshots.loadAdmission, loadRatio: 3 },
+        })}
+        language="en"
+        onInspect={vi.fn()}
+      />,
+    );
+    expect(
+      el.querySelector<HTMLElement>(`.${pillStyles.pillBarFill}`)?.style.width,
+    ).toBe('100%');
+  });
+
+  it('shows compact resource levels and routes each rail action', () => {
+    const onInspect = vi.fn();
+    const el = renderNode(
+      <DaemonResourcePills
+        variant="rail"
+        headroom={buildDaemonResourceHeadroom(healthySnapshots)}
+        language="ar"
+        onInspect={onInspect}
+      />,
+    );
+    const pills = el.querySelectorAll<HTMLButtonElement>(
+      '[data-daemon-resource-pills="rail"] button',
+    );
+    expect(
+      Array.from(pills, (pill) => pill.firstElementChild?.textContent),
+    ).toEqual(['ح', 'ذ', 'ق']);
+    expect(
+      Array.from(
+        pills,
+        (pill) =>
+          pill.querySelector<HTMLElement>(`.${pillStyles.pillBarFill}`)?.style
+            .width,
+      ),
+    ).toEqual(['30%', '50%', '75%']);
+    act(() => pills.forEach((pill) => pill.click()));
+    expect(onInspect.mock.calls).toEqual([
+      ['metrics'],
+      ['overview'],
+      ['overview'],
+    ]);
   });
 
   it('isolates Arabic summary numerals with LRI/PDI while leaving LTR locales bare', () => {

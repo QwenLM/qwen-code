@@ -86,6 +86,7 @@ import {
   applyExtensionUpdate,
   applyExtensionUpdateCheck,
 } from './dialog-data.js';
+import { OpenTuiArtifactsDialog } from './ArtifactsDialog.js';
 import { OpenTuiThemeDialog } from './dialogs-theme.js';
 import { OpenTuiSettingsDialog } from './dialogs-settings.js';
 import { OpenTuiModelDialog } from './dialogs-model.js';
@@ -751,6 +752,15 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
             await props.onRewind?.(turn, option);
           }}
           onCancel={onClose}
+        />
+      );
+
+    case 'artifacts':
+      return (
+        <OpenTuiArtifactsDialog
+          config={config}
+          onClose={onClose}
+          height={props.availableTerminalHeight}
         />
       );
 

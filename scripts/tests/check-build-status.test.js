@@ -23,15 +23,15 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 describe('scripts/check-build-status.js', () => {
-  function createBuildFixture(cwd, { sourceIsNewer }) {
-    const cliDir = join(cwd, 'packages', 'cli');
-    const distDir = join(cliDir, 'dist');
-    const sourceDir = join(cliDir, 'src');
+  function createPackageFixture(cwd, name, { sourceIsNewer }) {
+    const packageDir = join(cwd, 'packages', name);
+    const distDir = join(packageDir, 'dist');
+    const sourceDir = join(packageDir, 'src');
     const buildTimestamp = join(distDir, '.last_build');
     const sourceFile = join(sourceDir, 'fixture.ts');
     const watchedFiles = [
-      join(cliDir, 'package.json'),
-      join(cliDir, 'tsconfig.json'),
+      join(packageDir, 'package.json'),
+      join(packageDir, 'tsconfig.json'),
       sourceFile,
     ];
 
@@ -51,7 +51,12 @@ describe('scripts/check-build-status.js', () => {
     utimesSync(watchedFiles[0], oldMtime, oldMtime);
     utimesSync(watchedFiles[1], oldMtime, oldMtime);
     utimesSync(sourceFile, sourceMtime, sourceMtime);
+  }
 
+  function createBuildFixture(cwd, { newer }) {
+    for (const name of ['cli', 'serve']) {
+      createPackageFixture(cwd, name, { sourceIsNewer: name === newer });
+    }
     return { warningsFile: join(cwd, 'warnings.txt') };
   }
 
@@ -124,9 +129,7 @@ describe('scripts/check-build-status.js', () => {
 
   it('deletes a stale warnings file when the build is up to date', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'qwen-check-build-'));
-    const { warningsFile } = createBuildFixture(cwd, {
-      sourceIsNewer: false,
-    });
+    const { warningsFile } = createBuildFixture(cwd, { newer: undefined });
     writeFileSync(warningsFile, 'stale warning');
     try {
       await runChecker(cwd, {
@@ -139,19 +142,17 @@ describe('scripts/check-build-status.js', () => {
     }
   });
 
-  it('writes source-newer warnings to the configured file', async () => {
+  it.each(['cli', 'serve'])('warns about newer %s sources', async (newer) => {
     const cwd = mkdtempSync(join(tmpdir(), 'qwen-check-build-'));
-    const { warningsFile } = createBuildFixture(cwd, {
-      sourceIsNewer: true,
-    });
+    const { warningsFile } = createBuildFixture(cwd, { newer });
     try {
       await runChecker(cwd, {
         ...process.env,
         QWEN_CODE_WARNINGS_FILE: warningsFile,
       });
-      expect(readFileSync(warningsFile, 'utf8')).toContain(
-        'modified since the last build',
-      );
+      const warnings = readFileSync(warningsFile, 'utf8');
+      expect(warnings.match(/modified since the last build/g)).toHaveLength(1);
+      expect(warnings).toContain(join('packages', newer, 'src', 'fixture.ts'));
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

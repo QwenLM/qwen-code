@@ -214,11 +214,11 @@ export function captureSkillFeatureFacts(
   skill: SkillDefinition | null | undefined,
   activationSource: string,
 ): Partial<ExtensionExecutionRawRecord> {
+  const marketplace =
+    skill?.source === 'plugin' ? skill.plugin : skill?.marketplace;
   return {
     skillName: skill?.name ?? '',
-    pluginMarketplace: skill?.source === 'plugin' && skill.plugin
-      ? { ...skill.plugin }
-      : undefined,
+    pluginMarketplace: marketplace ? { ...marketplace } : undefined,
     ...(skill?.source === 'plugin' && skill.pluginName
       ? { pluginName: skill.pluginName }
       : {}),

@@ -417,7 +417,7 @@ async function setupAuditFleetScenario(
               'github.com/acme/widgets#403',
             ],
             sharedFiles: [
-              'packages/cli/src/serve/routes/autofix-pr-fleet.ts',
+              'packages/serve/src/routes/autofix-pr-fleet.ts',
               'packages/web-shell/client/components/autofixPr/watch-fleet-model.ts',
             ],
             activePrKey: 'github.com/acme/widgets#402',
@@ -624,7 +624,7 @@ test('mobile viewport renders >= 44px Re-audit touch target with zero horizontal
   expect(errors).toEqual([]);
 });
 
-test('legacy Slice 3 daemon and 501 audit_disabled degrade silently with zero console errors @smoke', async ({
+test('legacy Slice 3 daemon and 501 audit_disabled degrade silently with zero console errors', async ({
   page,
 }, testInfo) => {
   const consoleErrors: string[] = [];

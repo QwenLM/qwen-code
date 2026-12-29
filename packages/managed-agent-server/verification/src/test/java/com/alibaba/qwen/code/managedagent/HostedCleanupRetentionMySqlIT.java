@@ -170,7 +170,6 @@ class HostedCleanupRetentionMySqlIT {
                     "--qwen.managed-agent.harness.capability-digest=" + CAPABILITY_DIGEST,
                     "--qwen.managed-agent.harness.workspace-files-enabled=true",
                     "--qwen.managed-agent.harness.approval-mode=yolo",
-                    "--qwen.managed-agent.harness.heartbeat-interval=1s",
                     "--qwen.managed-agent.harness.request-timeout=10s",
                     "--qwen.managed-agent.runtime-broker.enabled=true",
                     "--qwen.managed-agent.runtime-broker.token=" + HARNESS_TOKEN,

@@ -37,6 +37,7 @@ export const ToolNames = {
   WEB_FETCH: 'web_fetch',
   WEB_SEARCH: 'web_search',
   IMAGE_GEN: 'image_gen',
+  VIDEO_GEN: 'video_gen',
   LS: 'list_directory',
   LSP: 'lsp',
   ASK_USER_QUESTION: 'ask_user_question',
@@ -51,6 +52,7 @@ export const ToolNames = {
   LIST_SUB_SESSIONS: 'list_sub_sessions',
   WAIT_SUB_SESSIONS: 'wait_sub_sessions',
   LIST_AGENTS: 'list_agents',
+  GET_CONTEXT_REMAINING: 'get_context_remaining',
   TASK_STOP: 'task_stop',
   TASK_CREATE: 'task_create',
   TASK_UPDATE: 'task_update',
@@ -66,6 +68,8 @@ export const ToolNames = {
   TOOL_CALL: 'tool_call',
   TOOL_SEARCH: 'tool_search',
   READ_MCP_RESOURCE: 'read_mcp_resource',
+  MCP_EVENTS: 'mcp_events',
+  SUBSCRIBE_MCP_EVENT: 'subscribe_mcp_event',
   ADVISOR: 'advisor',
   ENTER_WORKTREE: 'enter_worktree',
   EXIT_WORKTREE: 'exit_worktree',
@@ -99,6 +103,8 @@ export const ToolNames = {
   DISPLAY_IMAGE: 'display_image',
   PRUNE_TOOL_RESULT: 'prune_tool_result',
 } as const;
+
+export const CREATE_PROJECT_TOOL_NAME = 'create_project';
 
 /**
  * The only tools an agent-host session declares and runs. The Host is
@@ -136,6 +142,7 @@ export const ToolDisplayNames = {
   WEB_FETCH: 'WebFetch',
   WEB_SEARCH: 'WebSearch',
   IMAGE_GEN: 'ImageGen',
+  VIDEO_GEN: 'VideoGen',
   LS: 'ListFiles',
   LSP: 'Lsp',
   ASK_USER_QUESTION: 'AskUserQuestion',
@@ -150,6 +157,7 @@ export const ToolDisplayNames = {
   LIST_SUB_SESSIONS: 'ListSubSessions',
   WAIT_SUB_SESSIONS: 'WaitSubSessions',
   LIST_AGENTS: 'ListAgents',
+  GET_CONTEXT_REMAINING: 'GetContextRemaining',
   TASK_STOP: 'TaskStop',
   TASK_CREATE: 'TaskCreate',
   TASK_UPDATE: 'TaskUpdate',
@@ -165,6 +173,8 @@ export const ToolDisplayNames = {
   TOOL_CALL: 'ToolCall',
   TOOL_SEARCH: 'ToolSearch',
   READ_MCP_RESOURCE: 'ReadMcpResource',
+  MCP_EVENTS: 'McpEvents',
+  SUBSCRIBE_MCP_EVENT: 'SubscribeMcpEvent',
   ADVISOR: 'Advisor',
   ENTER_WORKTREE: 'EnterWorktree',
   EXIT_WORKTREE: 'ExitWorktree',
