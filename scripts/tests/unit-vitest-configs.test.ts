@@ -524,42 +524,55 @@ describe('shared-pool test timeout', () => {
     }
   });
 
-  it('keys the cli hook and test ceilings on the macOS runner, not the host platform', async () => {
-    // cli gives the contended macOS nightly hosts the pool's hook AND test
-    // ceilings (the test ceiling moved here from a runtime vi.setConfig so it
-    // cannot outrank the autofix gate's --testTimeout; R4-1). Sample the
-    // runner signal against the host platform in both directions so this
-    // reads the config's logic on any host: dropping, inverting or flattening
-    // either arm fails here, and so does keying it on process.platform, which
-    // cannot tell a 3-core nightly runner from an idle laptop. The ECS arm
-    // stays pinned by `autofix gate load clamps`.
-    const originalPlatform = process.platform;
-    const setPlatform = (platform: NodeJS.Platform) =>
-      Object.defineProperty(process, 'platform', {
-        configurable: true,
-        enumerable: true,
-        value: platform,
-      });
-    vi.stubEnv('RUNNER_NAME', undefined);
-    try {
-      for (const [runnerOs, platform, hookTimeout, testTimeout] of [
-        ['macOS', 'linux', 60_000, 60_000],
-        ['Linux', 'darwin', undefined, 15_000],
-        [undefined, 'darwin', undefined, 15_000],
-      ] as const) {
-        vi.stubEnv('RUNNER_OS', runnerOs);
-        setPlatform(platform);
-        vi.resetModules();
-        const cli = await configModules['packages/cli']!();
-        const label = `RUNNER_OS=${runnerOs} platform=${platform}`;
-        expect(cli.default.test?.hookTimeout, label).toBe(hookTimeout);
-        expect(cli.default.test?.testTimeout, label).toBe(testTimeout);
+  it.each([
+    ['cli', ['macOS']],
+    ['serve', ['macOS', 'Windows']],
+  ])(
+    'keys the %s hook and test ceilings on the %s runners, not the host platform',
+    async (workspace, raised) => {
+      // These give the contended nightly hosts the pool's hook AND test
+      // ceilings (the test ceiling moved here from a runtime vi.setConfig so it
+      // cannot outrank the autofix gate's --testTimeout; R4-1). Sample the
+      // runner signal against the host platform in both directions so this
+      // reads the config's logic on any host: dropping, inverting or flattening
+      // either arm fails here, and so does keying it on process.platform, which
+      // cannot tell a 3-core nightly runner from an idle laptop. The ECS arm
+      // stays pinned by `autofix gate load clamps`.
+      const originalPlatform = process.platform;
+      const setPlatform = (platform: NodeJS.Platform) =>
+        Object.defineProperty(process, 'platform', {
+          configurable: true,
+          enumerable: true,
+          value: platform,
+        });
+      vi.stubEnv('RUNNER_NAME', undefined);
+      try {
+        for (const [runnerOs, platform] of [
+          ['macOS', 'linux'],
+          ['Windows', 'linux'],
+          ['Linux', 'darwin'],
+          [undefined, 'darwin'],
+          [undefined, 'win32'],
+        ] as const) {
+          vi.stubEnv('RUNNER_OS', runnerOs);
+          setPlatform(platform);
+          vi.resetModules();
+          const config = await configModules[`packages/${workspace}`]!();
+          const label = `RUNNER_OS=${runnerOs} platform=${platform}`;
+          const slow = raised.includes(runnerOs ?? '');
+          expect(config.default.test?.hookTimeout, label).toBe(
+            slow ? 60_000 : undefined,
+          );
+          expect(config.default.test?.testTimeout, label).toBe(
+            slow ? 60_000 : 15_000,
+          );
+        }
+      } finally {
+        setPlatform(originalPlatform);
+        vi.unstubAllEnvs();
       }
-    } finally {
-      setPlatform(originalPlatform);
-      vi.unstubAllEnvs();
-    }
-  });
+    },
+  );
 
   it('registers every guarded config in exactly one off-pool arm', () => {
     // OFF_POOL_DEFAULT and OFF_POOL_PINNED are hand-maintained: dropping a
