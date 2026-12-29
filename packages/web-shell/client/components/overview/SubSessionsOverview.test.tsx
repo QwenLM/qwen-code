@@ -9,9 +9,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import type {
-  DaemonCapabilities,
-  DaemonSessionSubSessionTaskStatus,
+import {
+  DaemonHttpError,
+  type DaemonCapabilities,
+  type DaemonSessionSubSessionTaskStatus,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
 import type { SessionCard } from './overview-model';
@@ -221,6 +222,14 @@ function setTextareaValue(textarea: HTMLTextAreaElement, value: string): void {
   )!.set!;
   setter.call(textarea, value);
   textarea.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function submitFollowUp(message: string) {
+  const trigger = '[data-web-shell-subsession-batch-follow-up]';
+  const confirm = '[data-testid="subsessions-follow-up-confirm"]';
+  act(() => click(container!.querySelector(trigger)!));
+  act(() => setTextareaValue(document.querySelector('textarea')!, message));
+  act(() => click(document.querySelector(confirm)!));
 }
 
 function rows(): HTMLElement[] {
@@ -694,8 +703,10 @@ describe('SubSessionsOverview', () => {
     workspaceClient.sendToSubSession!.mockImplementation(
       async (_caller: string, request: { targetSessionId?: string }) => {
         if (request.targetSessionId === 'child-2') {
-          throw new Error(
-            'Open the destination worktree session before sending a follow-up.',
+          throw new DaemonHttpError(
+            400,
+            { code: 'invalid_sub_session_target' },
+            'Invalid target',
           );
         }
         return { sessionId: request.targetSessionId, taskId: 'task-1' };
@@ -762,9 +773,7 @@ describe('SubSessionsOverview', () => {
       ),
     ).toEqual(['success', 'failure']);
     expect(items[0]!.textContent).toContain('Sent');
-    expect(items[1]!.textContent).toContain(
-      'Open the destination worktree session before sending a follow-up.',
-    );
+    expect(items[1]!.textContent).toContain('Invalid target');
     expect(
       document.querySelector('[data-testid="subsessions-follow-up-dialog"]'),
     ).toBeNull();
@@ -774,6 +783,65 @@ describe('SubSessionsOverview', () => {
     expect(selectCheckbox('child-2').getAttribute('data-state')).toBe(
       'checked',
     );
+    workspaceClient.sendToSubSession!.mockRejectedValueOnce(
+      new TypeError('offline'),
+    );
+    submitFollowUp('Retry');
+    await flushAsync();
+    expect(workspaceClient.sendToSubSession).toHaveBeenCalledTimes(3);
+    expect(workspaceClient.sendToSubSession).toHaveBeenLastCalledWith(
+      'current-session',
+      { prompt: 'Retry', targetSessionId: 'child-2' },
+      'client-1',
+    );
+    expect(selectCheckbox('child-2').getAttribute('data-state')).toBe(
+      'unchecked',
+    );
+    expect(container!.textContent).toContain('Delivery unknown');
+  });
+
+  it('does not send queued items or apply late results after a caller change', async () => {
+    cardsState = Array.from({ length: 6 }, (_, i) =>
+      makeCard({
+        sessionId: `child-${i}`,
+        parentSessionId: 'parent-1',
+        workspaceCwd: '/ws/a',
+      }),
+    );
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const send = workspaceClient.sendToSubSession!;
+    send.mockImplementation(async (_caller, request) => {
+      await promise;
+      return { sessionId: request.targetSessionId };
+    });
+    renderOverview();
+    await flushAsync();
+    act(() =>
+      click(
+        container!.querySelector('[data-web-shell-subsession-select-all]')!,
+      ),
+    );
+    submitFollowUp('Check');
+    expect(container!.textContent).toContain('4 sending · 2 queued');
+    expect(send).toHaveBeenCalledTimes(4);
+    searchQueryState = 'child-0';
+    renderOverview();
+    expect(container!.textContent).toContain('4 sending · 2 queued');
+    searchQueryState = '';
+    renderOverview();
+    act(() => click(selectCheckbox('child-0')));
+    connectionState = { ...connectionState, sessionId: 'other' };
+    renderOverview();
+    resolve();
+    await flushAsync();
+    expect(send).toHaveBeenCalledTimes(4);
+    expect(selectCheckbox('child-0').getAttribute('data-state')).toBe(
+      'unchecked',
+    );
+    expect(onRefreshCatalog).not.toHaveBeenCalled();
+    expect(
+      container!.querySelector('[data-web-shell-subsession-batch-results]'),
+    ).toBeNull();
   });
 
   it('adds the target workspace parameter for cross-workspace follow-up', async () => {

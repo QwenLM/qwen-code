@@ -337,7 +337,7 @@ test('groups cross-parent sub-sessions by workspace, filters, opens in the side 
   );
   await expect(resultItems.nth(1)).toHaveAttribute(
     'data-web-shell-subsession-batch-result',
-    'failure',
+    'unknown',
   );
   await expect(resultItems.nth(1)).toContainText(
     'Open the destination worktree session before sending a follow-up.',

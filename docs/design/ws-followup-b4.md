@@ -1,0 +1,17 @@
+# Bounded sub-session follow-ups (B4)
+
+[English](ws-followup-b4.md) | [简体中文](ws-followup-b4.zh-CN.md)
+
+## Problem and scope
+
+`SubSessionsOverview.tsx` starts every eligible send together and waits for the slowest before showing results. Limit changes to batch dispatch, the results panel, its messages and tests. Parent scope and entry (B1), row presentation (B2), dialog ownership, issue acknowledgement, session cancellation and managed-host capabilities stay unchanged.
+
+## Proposed behavior
+
+Snapshot eligible requests at confirmation. Up to 4 workers share a cursor; each settlement frees one slot. Publish ordered per-target states and live counts. Stop marks only queued work unsent; in-flight sends still settle. Invalidate the queue on unmount or scope change so late replies cannot update another view.
+
+Keep explicit rejections selected for manual retry through the existing confirmation flow. Clear successes, unsent and uncertain outcomes from the batch selection. Lost responses may mean delivery: show uncertainty and never replay automatically. No persistent queue or server changes.
+
+## Verification and open question
+
+Hold more than 4 sends, settle out of order, stop, then confirm again: only explicit failures should be selected for retry. Check teardown, touch and desktop controls, existing stop behavior and managed-host isolation. Confirm the parent reset key with B1 before integration.

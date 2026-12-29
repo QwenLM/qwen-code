@@ -116,6 +116,47 @@ test('sub-sessions overview is touch-usable and opens sessions in the side panel
   });
 });
 
+test('stopping queued follow-ups keeps in-flight sends on mobile', async ({
+  page,
+}, testInfo) => {
+  const { panel } = await openOverviewOnMobile(page, testInfo);
+  await panel.locator('[data-web-shell-overview-view="subSessions"]').tap();
+  await expect(panel.locator('[data-web-shell-subsession-row]')).toHaveCount(7);
+  const sends: string[] = [];
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**/session/parent-alpha/sub-sessions', async (route) => {
+    const sessionId = route.request().postDataJSON().targetSessionId as string;
+    sends.push(sessionId);
+    await held;
+    await route.fulfill({ status: 202, json: { sessionId } });
+  });
+  await panel.locator('[data-web-shell-subsession-select-all]').tap();
+  await panel.locator('[data-web-shell-subsession-batch-follow-up]').tap();
+  await page
+    .getByRole('textbox', { name: 'Follow-up message' })
+    .fill('Check progress');
+  await page.getByTestId('subsessions-follow-up-confirm').tap();
+  const results = panel.locator(
+    '[data-web-shell-subsession-batch-results="followUp"]',
+  );
+  try {
+    await expect.poll(() => sends.length).toBe(4);
+    await results.getByRole('button', { name: 'Stop queued sends' }).tap();
+    await expect(results.getByText('Not sent').first()).toBeVisible();
+    await expect(results.getByText('Sending', { exact: true })).toHaveCount(4);
+    expect(
+      await results.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(0);
+  } finally {
+    release();
+  }
+  await expect(results.getByText('Sent', { exact: true })).toHaveCount(4);
+  expect(sends).toHaveLength(4);
+});
+
 test('mobile batch follow-up and stop report per-item results', async ({
   page,
 }, testInfo) => {

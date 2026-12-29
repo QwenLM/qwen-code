@@ -194,6 +194,14 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.stopSucceeded': 'Stopped',
   'sessionsOverview.subSessions.resultFailed': (v) =>
     `Failed: ${v?.['details'] ?? ''}`,
+  'sessionsOverview.subSessions.progress': (v) =>
+    `${v?.['sending']} sending · ${v?.['queued']} queued · ${v?.['succeeded']} of ${v?.['total']} sent`,
+  'sessionsOverview.subSessions.stopQueued': 'Stop queued sends',
+  'sessionsOverview.subSessions.delivery.queued': 'Queued',
+  'sessionsOverview.subSessions.delivery.sending': 'Sending',
+  'sessionsOverview.subSessions.delivery.unsent': 'Not sent',
+  'sessionsOverview.subSessions.delivery.unknown':
+    'Delivery unknown. Check the session before resending.',
   'sessionsOverview.subSessions.batchResultsTitle': 'Batch results',
   'sessionsOverview.subSessions.batchResultsSummary': (v) =>
     `${v?.['succeeded'] ?? 0} of ${v?.['total'] ?? 0} succeeded`,
@@ -640,6 +648,14 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.stopSucceeded': '停止済み',
   'sessionsOverview.subSessions.resultFailed': (v) =>
     `失敗: ${v?.['details'] ?? ''}`,
+  'sessionsOverview.subSessions.progress': (v) =>
+    `送信中 ${v?.['sending']} · 待機中 ${v?.['queued']} · 送信済み ${v?.['succeeded']}/${v?.['total']}`,
+  'sessionsOverview.subSessions.stopQueued': '待機中の送信を停止',
+  'sessionsOverview.subSessions.delivery.queued': '待機中',
+  'sessionsOverview.subSessions.delivery.sending': '送信中',
+  'sessionsOverview.subSessions.delivery.unsent': '未送信',
+  'sessionsOverview.subSessions.delivery.unknown':
+    '送信結果が不明です。再送前にセッションを確認してください。',
   'sessionsOverview.subSessions.batchResultsTitle': '一括処理の結果',
   'sessionsOverview.subSessions.batchResultsSummary': (v) =>
     `${v?.['succeeded'] ?? 0} / ${v?.['total'] ?? 0} 成功`,
@@ -1066,6 +1082,14 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.stopSucceeded': '已停止',
   'sessionsOverview.subSessions.resultFailed': (v) =>
     `失败：${v?.['details'] ?? ''}`,
+  'sessionsOverview.subSessions.progress': (v) =>
+    `发送中 ${v?.['sending']} · 排队 ${v?.['queued']} · 已发送 ${v?.['succeeded']}/${v?.['total']}`,
+  'sessionsOverview.subSessions.stopQueued': '停止发送排队项',
+  'sessionsOverview.subSessions.delivery.queued': '排队中',
+  'sessionsOverview.subSessions.delivery.sending': '发送中',
+  'sessionsOverview.subSessions.delivery.unsent': '未发送',
+  'sessionsOverview.subSessions.delivery.unknown':
+    '送达结果未知，重发前请先检查会话。',
   'sessionsOverview.subSessions.batchResultsTitle': '批量结果',
   'sessionsOverview.subSessions.batchResultsSummary': (v) =>
     `${v?.['succeeded'] ?? 0}/${v?.['total'] ?? 0} 个成功`,
@@ -1478,6 +1502,14 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.stopSucceeded': '已停止',
   'sessionsOverview.subSessions.resultFailed': (v) =>
     `失敗：${v?.['details'] ?? ''}`,
+  'sessionsOverview.subSessions.progress': (v) =>
+    `傳送中 ${v?.['sending']} · 排隊 ${v?.['queued']} · 已傳送 ${v?.['succeeded']}/${v?.['total']}`,
+  'sessionsOverview.subSessions.stopQueued': '停止傳送排隊項目',
+  'sessionsOverview.subSessions.delivery.queued': '排隊中',
+  'sessionsOverview.subSessions.delivery.sending': '傳送中',
+  'sessionsOverview.subSessions.delivery.unsent': '未傳送',
+  'sessionsOverview.subSessions.delivery.unknown':
+    '送達結果未知，重傳前請先檢查工作階段。',
   'sessionsOverview.subSessions.batchResultsTitle': '批次結果',
   'sessionsOverview.subSessions.batchResultsSummary': (v) =>
     `${v?.['succeeded'] ?? 0}/${v?.['total'] ?? 0} 個成功`,
@@ -1910,6 +1942,14 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.stopSucceeded': 'Остановлено',
   'sessionsOverview.subSessions.resultFailed': (v) =>
     `Ошибка: ${v?.['details'] ?? ''}`,
+  'sessionsOverview.subSessions.progress': (v) =>
+    `Отправляется: ${v?.['sending']} · В очереди: ${v?.['queued']} · Отправлено: ${v?.['succeeded']} из ${v?.['total']}`,
+  'sessionsOverview.subSessions.stopQueued': 'Остановить очередь',
+  'sessionsOverview.subSessions.delivery.queued': 'В очереди',
+  'sessionsOverview.subSessions.delivery.sending': 'Отправляется',
+  'sessionsOverview.subSessions.delivery.unsent': 'Не отправлено',
+  'sessionsOverview.subSessions.delivery.unknown':
+    'Доставка не подтверждена. Проверьте сеанс перед повторной отправкой.',
   'sessionsOverview.subSessions.batchResultsTitle': 'Результаты пакета',
   'sessionsOverview.subSessions.batchResultsSummary': (v) =>
     `Успешно: ${v?.['succeeded'] ?? 0} из ${v?.['total'] ?? 0}`,
@@ -2350,6 +2390,14 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.stopSucceeded': 'تم الإيقاف',
   'sessionsOverview.subSessions.resultFailed': (v) =>
     `فشل: ${v?.['details'] ?? ''}`,
+  'sessionsOverview.subSessions.progress': (v) =>
+    `قيد الإرسال: ${v?.['sending']} · في الانتظار: ${v?.['queued']} · تم إرسال ${v?.['succeeded']} من ${v?.['total']}`,
+  'sessionsOverview.subSessions.stopQueued': 'إيقاف الرسائل المنتظرة',
+  'sessionsOverview.subSessions.delivery.queued': 'في الانتظار',
+  'sessionsOverview.subSessions.delivery.sending': 'قيد الإرسال',
+  'sessionsOverview.subSessions.delivery.unsent': 'لم يتم الإرسال',
+  'sessionsOverview.subSessions.delivery.unknown':
+    'التسليم غير مؤكد. تحقق من الجلسة قبل إعادة الإرسال.',
   'sessionsOverview.subSessions.batchResultsTitle': 'نتائج الدفعة',
   'sessionsOverview.subSessions.batchResultsSummary': (v) =>
     `نجح ${v?.['succeeded'] ?? 0} من ${v?.['total'] ?? 0}`,

@@ -8,6 +8,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -87,6 +88,10 @@ import {
   type SubSessionTaskUnknownReason,
 } from './sub-sessions-overview-model';
 import { useSubSessionParentTasks } from './use-sub-session-parent-tasks';
+import {
+  sendFollowUpBatch,
+  type BatchResultItem,
+} from './sub-session-follow-up-batch';
 import styles from './SubSessionsOverview.module.css';
 
 export interface SubSessionOpenTarget {
@@ -113,13 +118,6 @@ export interface SubSessionsOverviewProps {
   onRefreshCatalog?: () => Promise<unknown> | unknown;
   onRefreshWorkspace?: (workspaceCwd: string) => void;
   refreshVersion?: number;
-}
-
-interface BatchResultItem {
-  key: string;
-  label: string;
-  ok: boolean;
-  error?: string;
 }
 
 interface BatchResult {
@@ -311,7 +309,7 @@ export function SubSessionsOverview({
   );
   const groups = useMemo(() => groupSubSessionRows(visibleRows), [visibleRows]);
 
-  const selectionResetKey = `${searchQuery}\u0000${filter}\u0000${workspaceCwd ?? ''}\u0000${[
+  const workspaceScopeKey = `${workspaceCwd ?? ''}\u0000${[
     ...excludedWorkspaceCwds,
   ]
     .sort()
@@ -320,7 +318,7 @@ export function SubSessionsOverview({
     setSelectedKeys((previous) => (previous.size === 0 ? previous : new Set()));
     setFollowUpOpen(false);
     setPendingStopRows(null);
-  }, [selectionResetKey]);
+  }, [searchQuery, filter, workspaceScopeKey]);
   useEffect(() => {
     setSelectedKeys((previous) => {
       if (previous.size === 0) return previous;
@@ -362,6 +360,27 @@ export function SubSessionsOverview({
     connectionFeatures,
     workspaceCwd,
     workspaceFeatures,
+  ]);
+  const activeFollowUp = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    setBatchResult((result) => (result?.action === 'followUp' ? null : result));
+    return () => {
+      const batch = activeFollowUp.current;
+      if (!batch) return;
+      activeFollowUp.current = null;
+      batch.abort();
+      setSelectedKeys(new Set());
+      setBatchBusy(false);
+    };
+  }, [
+    client,
+    connection.clientId,
+    followUpPolicy.callerSessionId,
+    followUpPolicy.callerWorkspaceCwd,
+    followUpPolicy.connected,
+    followUpPolicy.sendSupported,
+    followUpPolicy.sendDaemonSupported,
+    workspaceScopeKey,
   ]);
   const cancelCurrentAction = actions.cancel;
 
@@ -510,51 +529,45 @@ export function SubSessionsOverview({
     if (targets.length === 0) return;
     setFollowUpOpen(false);
     setFollowUpPrompt('');
-    setBatchResult(null);
     setBatchBusy(true);
+    const batch = new AbortController();
+    activeFollowUp.current = batch;
     const clientId = connection.clientId;
     void (async () => {
       try {
-        const settled = await Promise.allSettled(
-          targets.map(async ({ request }) => {
-            await client.sendToSubSession(callerSessionId, request, clientId);
-          }),
+        const items = await sendFollowUpBatch(
+          targets,
+          (request) =>
+            client.sendToSubSession(callerSessionId, request, clientId),
+          batch.signal,
+          (progress) => {
+            if (activeFollowUp.current === batch)
+              setBatchResult({ action: 'followUp', items: progress });
+          },
         );
-        if (!mountedRef.current) return;
-        const items: BatchResultItem[] = settled.map((outcome, index) => {
-          const row = targets[index]!.row;
-          if (outcome.status === 'fulfilled') {
-            return { key: row.key, label: row.label, ok: true };
+        if (activeFollowUp.current !== batch) return;
+        setSelectedKeys((previous) => {
+          const next = new Set(previous);
+          for (const item of items) {
+            if (item.status !== 'failure') next.delete(item.key);
           }
-          return {
-            key: row.key,
-            label: row.label,
-            ok: false,
-            error: errorMessage(outcome.reason),
-          };
+          return next;
         });
-        setBatchResult({ action: 'followUp', items });
-        const succeededKeys = new Set(
-          items.filter((item) => item.ok).map((item) => item.key),
-        );
-        if (succeededKeys.size > 0) {
-          setSelectedKeys((previous) => {
-            const next = new Set(previous);
-            for (const key of succeededKeys) next.delete(key);
-            return next;
-          });
-          for (const { row } of targets) {
-            if (!row.daemonLink && succeededKeys.has(row.key)) {
-              onRefreshWorkspace?.(row.workspaceCwd);
-            }
-          }
-        }
+        const workspaces = new Set<string>();
+        targets.forEach(({ row }, index) => {
+          if (!row.daemonLink && items[index]!.status === 'success')
+            workspaces.add(row.workspaceCwd);
+        });
+        for (const cwd of workspaces) onRefreshWorkspace?.(cwd);
         await Promise.resolve()
           .then(() => onRefreshCatalog?.())
           .catch(() => undefined);
-        refreshParentTasks();
+        if (activeFollowUp.current === batch) refreshParentTasks();
       } finally {
-        if (mountedRef.current) setBatchBusy(false);
+        if (activeFollowUp.current === batch) {
+          activeFollowUp.current = null;
+          setBatchBusy(false);
+        }
       }
     })();
   }, [
@@ -625,14 +638,16 @@ export function SubSessionsOverview({
             ? {
                 key: row.key,
                 label: row.label,
-                ok: false,
+                status: 'failure',
                 error: failure.error,
               }
-            : { key: row.key, label: row.label, ok: true };
+            : { key: row.key, label: row.label, status: 'success' };
         });
         setBatchResult({ action: 'stop', items });
         const succeededKeys = new Set(
-          items.filter((item) => item.ok).map((item) => item.key),
+          items
+            .filter((item) => item.status === 'success')
+            .map((item) => item.key),
         );
         if (succeededKeys.size > 0) {
           setSelectedKeys((previous) => {
@@ -653,7 +668,7 @@ export function SubSessionsOverview({
           items: stoppableRows.map((row) => ({
             key: row.key,
             label: row.label,
-            ok: false,
+            status: 'failure',
             error: message,
           })),
         });
@@ -745,8 +760,13 @@ export function SubSessionsOverview({
 
   const resultSummaryCounts = batchResult
     ? {
-        succeeded: batchResult.items.filter((item) => item.ok).length,
+        succeeded: batchResult.items.filter((item) => item.status === 'success')
+          .length,
         total: batchResult.items.length,
+        queued: batchResult.items.filter((item) => item.status === 'queued')
+          .length,
+        sending: batchResult.items.filter((item) => item.status === 'sending')
+          .length,
       }
     : undefined;
 
@@ -891,40 +911,54 @@ export function SubSessionsOverview({
       {batchResult && resultSummaryCounts && (
         <div
           className={styles.resultsPanel}
-          role="status"
-          aria-live="polite"
           data-web-shell-subsession-batch-results={batchResult.action}
         >
           <div className={styles.resultsHeader}>
             <strong>
               {t('sessionsOverview.subSessions.batchResultsTitle')}
             </strong>
-            <span className={styles.resultsSummary}>
-              {t('sessionsOverview.subSessions.batchResultsSummary', {
-                succeeded: resultSummaryCounts.succeeded,
-                total: resultSummaryCounts.total,
-              })}
+            <span className={styles.resultsSummary} role="status">
+              {resultSummaryCounts.sending > 0
+                ? t(
+                    'sessionsOverview.subSessions.progress',
+                    resultSummaryCounts,
+                  )
+                : t(
+                    'sessionsOverview.subSessions.batchResultsSummary',
+                    resultSummaryCounts,
+                  )}
             </span>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={() => setBatchResult(null)}
-            >
-              {t('sessionsOverview.subSessions.batchResultsDismiss')}
-            </Button>
+            {resultSummaryCounts.queued > 0 ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => activeFollowUp.current?.abort()}
+              >
+                {t('sessionsOverview.subSessions.stopQueued')}
+              </Button>
+            ) : (
+              resultSummaryCounts.sending === 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setBatchResult(null)}
+                >
+                  {t('sessionsOverview.subSessions.batchResultsDismiss')}
+                </Button>
+              )
+            )}
           </div>
           <ul className={styles.resultsList}>
             {batchResult.items.map((item) => (
               <li
                 key={item.key}
-                data-web-shell-subsession-batch-result={
-                  item.ok ? 'success' : 'failure'
-                }
+                data-web-shell-subsession-batch-result={item.status}
                 data-row-key={item.key}
               >
                 <span className={styles.resultLabel}>{item.label}</span>
-                {item.ok ? (
+                {item.status === 'success' ? (
                   <span className={styles.resultSuccess}>
                     {t(
                       batchResult.action === 'followUp'
@@ -932,11 +966,16 @@ export function SubSessionsOverview({
                         : 'sessionsOverview.subSessions.stopSucceeded',
                     )}
                   </span>
-                ) : (
+                ) : item.status === 'failure' ? (
                   <span className={styles.resultFailure}>
                     {t('sessionsOverview.subSessions.resultFailed', {
                       details: item.error ?? '',
                     })}
+                  </span>
+                ) : (
+                  <span className={styles.resultsSummary}>
+                    {t(`sessionsOverview.subSessions.delivery.${item.status}`)}{' '}
+                    {item.error}
                   </span>
                 )}
               </li>
