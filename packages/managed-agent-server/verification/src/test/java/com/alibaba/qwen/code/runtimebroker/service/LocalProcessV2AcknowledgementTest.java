@@ -29,6 +29,7 @@ import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -48,6 +49,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class LocalProcessV2AcknowledgementTest {
@@ -251,6 +253,50 @@ class LocalProcessV2AcknowledgementTest {
         verify(transport, never()).acknowledgeV4(any(), any(), any(), any(), any());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"runtimeProtocol", "deferred_v3"})
+    void sshMeasuredV4NotStartedDrainSkipsLegacyWorkerAcknowledgement(String mode) {
+        JdbcDataSource source = newH2("ssh-v4-skip-ack-" + mode);
+        ManagedSchema.initialize(source);
+        RuntimeBindingRepository bindings = new JdbcRuntimeBindingRepository(source, PROTECTOR);
+        RuntimeSessionRepository sessions = new JdbcRuntimeSessionRepository(source);
+        RuntimeScope scope = new RuntimeScope("tenant-1", "ws-1", "1", "/workspace",
+                WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST, "session");
+        RuntimeProvisionRequest request = new RuntimeProvisionRequest(
+                scope, "harness-ssh", "ssh-process", "storage-1");
+        RuntimeBindingRecord binding = readyBinding(bindings, request);
+        RuntimeSession rtSession = new RuntimeSession("harness-ssh", "rt-sess-ssh", "bootstrap", scope);
+        admitReadySession(bindings, sessions, binding, rtSession);
+        Map<String, Object> reference = new LinkedHashMap<>();
+        reference.put("sessionId", "rt-sess-ssh");
+        reference.put("promptId", "prompt-ssh");
+        reference.put("callId", "call-ssh");
+        reference.put("argsDigest", "sha256:" + "e".repeat(64));
+        reference.put("resultProtocol", 4);
+        if ("runtimeProtocol".equals(mode)) {
+            reference.put("runtimeProtocol", 3);
+            reference.put("inputDigest", "e".repeat(64));
+        } else {
+            reference.put("dispatchMode", "deferred_v3");
+            reference.put("publicationId", "pub-ssh");
+            reference.put("payloadDigest", "sha256:" + "e".repeat(64));
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("executionStatus", "not_started");
+        result.put("responseParts", List.of());
+        result.put("capture", null);
+        ToolExecutionRecord settled = new ToolExecutionRecord(
+                "exec-ssh", "idem-ssh", binding.getBindingId(), binding.getGeneration(),
+                "harness-ssh", "rt-sess-ssh", "prompt-ssh", "call-ssh",
+                "sha256:" + "e".repeat(64), reference,
+                ToolExecutionRecord.State.SETTLED, "not_started", result, 1L, false,
+                null, null, 0L, 0L, Instant.now());
+        RuntimeTransport transport = mock(RuntimeTransport.class);
+        new RuntimeToolAcknowledgements(sessions, transport)
+                .acknowledgePersistedTools(binding, settled).toCompletableFuture().join();
+        verifyNoInteractions(transport);
+    }
+
     static RuntimeBindingRecord readyBinding(RuntimeBindingRepository bindings,
             RuntimeProvisionRequest request) {
         RuntimeBindingRecord created = bindings.findOrCreate(request);
@@ -265,7 +311,7 @@ class LocalProcessV2AcknowledgementTest {
                 seed.getEpoch());
         Instant now = Instant.now();
         return bindings.compareAndSet(claimed, claimed.withAttestation(
-                lease, new RuntimeResourceHandle("local-process", 1, Map.of("pid", 1)), now, now));
+                lease, new RuntimeResourceHandle(request.getProvisionerKind(), 1, Map.of("pid", 1)), now, now));
     }
 
     static void admitReadySession(RuntimeBindingRepository bindings,

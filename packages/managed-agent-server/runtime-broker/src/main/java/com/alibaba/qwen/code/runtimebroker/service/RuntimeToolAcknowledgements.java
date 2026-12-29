@@ -102,6 +102,12 @@ final class RuntimeToolAcknowledgements {
             // terminal outcome is proved by the original worker's hold control.
             return CompletableFuture.completedFuture(null);
         }
+        if (RuntimeToolMeasurements.selected(execution.getReference())
+                && execution.getResult() != null
+                && !execution.getResult().containsKey(RuntimeToolMeasurements.FIELD)
+                && "not_started".equals(execution.getResult().get("executionStatus"))) {
+            return CompletableFuture.completedFuture(null);
+        }
         if (noStart != null) {
             CompletionStage<Map<String, Object>> acknowledgement = isPublicationV3(execution.getReference())
                     ? transport.acknowledgeV3(binding.getLease(), session.getSession(), execution.getReference(), noStart)
@@ -117,12 +123,6 @@ final class RuntimeToolAcknowledgements {
         if (external && authority != null) {
             original = new RuntimeSession(original.getHarnessSessionId(), original.getRuntimeSessionId(),
                     original.getTurnKind(), original.getScope().withLifecycleAuthority(authority));
-        }
-        if (RuntimeToolMeasurements.selected(execution.getReference())
-                && execution.getResult() != null
-                && !execution.getResult().containsKey(RuntimeToolMeasurements.FIELD)
-                && "not_started".equals(execution.getResult().get("executionStatus"))) {
-            return CompletableFuture.completedFuture(null);
         }
         CompletionStage<Void> acknowledgement = RuntimeToolMeasurements.selected(
                         execution.getReference())
