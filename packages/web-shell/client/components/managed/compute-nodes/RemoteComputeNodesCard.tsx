@@ -586,7 +586,15 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           setLoading(false);
       }
     },
-    [client, copy, alwaysVisible, fleetOnly, pruneExpiredReports, timedRequest],
+    [
+      client,
+      copy,
+      alwaysVisible,
+      fleetOnly,
+      monotonicNow,
+      pruneExpiredReports,
+      timedRequest,
+    ],
   );
 
   const refresh = useCallback(() => {
@@ -657,7 +665,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', expire);
     };
-  }, [nodes, getReportDeadline, pruneExpiredReports]);
+  }, [nodes, getReportDeadline, monotonicNow, pruneExpiredReports]);
 
   const handleConnected = useCallback(
     (node: WorkerGatewayNode) => {
@@ -687,7 +695,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       );
       notifyPersonalWorkerCatalogRefresh();
     },
-    [pruneExpiredReports],
+    [monotonicNow, pruneExpiredReports],
   );
 
   const handleProbe = async (nodeId: string) => {
