@@ -74,6 +74,10 @@ import { randomUUID } from 'node:crypto';
 import * as desktopProject from '../desktop-project-permission.js';
 import { forwardPrompt } from '../channel/channel-connection.js';
 import { requestChild } from '../channel/request-child.js';
+import {
+  isHumanPrompt,
+  reportUserMessageAccepted,
+} from './session-user-message.js';
 import * as modelSwitch from './model-switch-guard.js';
 import * as path from 'node:path';
 import {
@@ -312,6 +316,7 @@ import {
   type ActiveWorkHeartbeatCapabilityV1,
   type ActiveWorkHoldCategory,
   type ActiveWorkSnapshotV1,
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
   CHANNEL_OUTPUT_MODE_META_KEY,
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
@@ -12299,6 +12304,20 @@ export function createSessionControlPlane(
         state: isQueued ? 'queued' : 'running',
       };
       entry.pendingPromptList.push(pendingEntry);
+      const requestedRetry = (req as { retry?: unknown }).retry === true;
+      if (
+        !isPromotedMidTurn &&
+        !requestedRetry &&
+        modelPrompt === undefined &&
+        req.prompt.length > 0 &&
+        isHumanPrompt(context)
+      ) {
+        void reportUserMessageAccepted(
+          entry.connection,
+          entry.sessionId,
+          context?.channelAttendance,
+        );
+      }
       if (context?.restoreAskUserQuestion === true) {
         unansweredRestorePrompts.add(pendingEntry);
       }
@@ -12524,8 +12543,6 @@ export function createSessionControlPlane(
                   },
                 );
                 assertLivePromptEntry(sessionId, entry);
-                const requestedRetry =
-                  (req as unknown as { retry?: unknown }).retry === true;
                 const isRetry = requestedRetry && entry.retryAllowed;
                 entry.retryAllowed = false;
                 // Trusted continuation: only `continueSession` sets this on the
@@ -12599,6 +12616,7 @@ export function createSessionControlPlane(
                   // metadata; the daemon prompt route validates the worker
                   // authorization and re-arms it through the trusted
                   // `channelPrompt` context flag below.
+                  delete meta[CHANNEL_ATTENDANCE_META_KEY];
                   delete meta[CHANNEL_PROMPT_META_KEY];
                   delete meta[CHANNEL_OUTPUT_MODE_META_KEY];
                   delete meta[CHANNEL_WORKFLOW_ORIGIN_META_KEY];
@@ -16900,6 +16918,13 @@ export function createSessionControlPlane(
       return { removed: true };
     },
 
+    async reportChannelUserMessageAccepted(sessionId, clientId, keys) {
+      const entry = byId.get(sessionId);
+      return entry && resolveTrustedClientId(entry, clientId)
+        ? reportUserMessageAccepted(entry.connection, sessionId, keys)
+        : false;
+    },
+
     enqueueMidTurnMessage(
       sessionId,
       message,
@@ -17079,6 +17104,8 @@ export function createSessionControlPlane(
           mediaBlocks.length > 0 ? mediaBlocks : undefined,
           eventDetailMode,
         );
+        if (promoted)
+          void reportUserMessageAccepted(entry.connection, sessionId);
         return promoted ? { accepted: true, messageId } : { accepted: false };
       }
       // Bound the drain queue. Rejected requests remain unowned.
@@ -17102,7 +17129,10 @@ export function createSessionControlPlane(
           : {}),
       };
       entry.midTurnMessageQueue.push(queuedMessage);
-      if (!queuedMessage.queueOnly) entry.wakeUserInputWait?.();
+      if (!queuedMessage.queueOnly) {
+        void reportUserMessageAccepted(entry.connection, sessionId);
+        entry.wakeUserInputWait?.();
+      }
       // UI enqueues only: an anonymous enqueue (live steering) is an internal
       // delegation prompt — publishing it would surface its raw text in every
       // attached client's queue view and reconciliation snapshot.
