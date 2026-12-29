@@ -14,6 +14,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const DOCKER_CONTAINER_ID = /^[0-9a-f]{64}$/;
@@ -398,7 +399,7 @@ export function createManager(config, dependencies = {}) {
   const storage = dependencies.storage ?? {};
   const hard = config.storage?.mode === 'hard';
   const layers = new Map();
-  const cleanupFailures = new Set();
+  const storageNow = dependencies.now ?? (() => performance.now());
   const metric = (n) => (Number.isSafeInteger(n) && n >= 0 ? n : undefined);
   function trip(reason) {
     if (!storage.blocked) {
@@ -437,7 +438,7 @@ export function createManager(config, dependencies = {}) {
         const controller = new AbortController();
         const disk = await Promise.race([
           diskStats(root),
-          sleep(1000, undefined, { signal: controller.signal }),
+          delay(1000, undefined, { signal: controller.signal }),
         ]).finally(() => controller.abort());
         if (!disk) throw new Error('Docker root check timed out');
         freeBytes = metric(disk.bavail * disk.bsize);
@@ -449,10 +450,15 @@ export function createManager(config, dependencies = {}) {
     const unsupported =
       driver === 'overlay2' && ['extfs', 'ext4', 'ext3'].includes(filesystem);
     const candidate = driver === 'overlay2' && filesystem === 'xfs';
+    const now = storageNow();
     const samples = [...layers.values()];
+    const requireBytes = config.storage?.mode === 'soft';
+    const requireInodes = config.storage?.inodes !== undefined;
+    if (samples.some((s) => s.until <= now && (requireBytes || requireInodes)))
+      trip('sampling');
     const peak = (key) =>
       samples.length &&
-      samples.every((s) => s.until > performance.now() && s[key] !== undefined)
+      samples.every((s) => s.until > now && s[key] !== undefined)
         ? Math.max(...samples.map((s) => s[key]))
         : undefined;
     const peakBytes = peak('bytes');
@@ -463,8 +469,7 @@ export function createManager(config, dependencies = {}) {
       (config.minFreeInodes !== undefined &&
         (freeInodes === undefined || freeInodes < config.minFreeInodes));
     let risk = 'none';
-    if (cleanupFailures.size) risk = 'cleanup';
-    else if (storage.blocked) risk = storage.blocked;
+    if (storage.blocked) risk = storage.blocked;
     else if (hard && !candidate) risk = 'quota';
     else if (reserve) risk = 'reserve';
     else if (
@@ -491,8 +496,16 @@ export function createManager(config, dependencies = {}) {
   }
 
   async function observeLayer(slot, id, signal) {
-    const sample = { until: performance.now() + 15000 };
-    if (!layers.has(slot)) layers.set(slot, sample);
+    const started = storageNow();
+    const sample = { until: started + 15000 };
+    const previous = layers.get(slot);
+    if (!previous) layers.set(slot, sample);
+    else if (previous.until > started) previous.until = sample.until;
+    else if (
+      config.storage?.mode === 'soft' ||
+      config.storage?.inodes !== undefined
+    )
+      trip('sampling');
     try {
       const [size, upper] = (
         await run(
@@ -501,7 +514,7 @@ export function createManager(config, dependencies = {}) {
             'inspect',
             '--size',
             '--format',
-            '{{json .SizeRw}}\n{{json .GraphDriver.Data.UpperDir}}',
+            '{{json .SizeRw}}\n{{with .GraphDriver}}{{json .Data.UpperDir}}{{else}}null{{end}}',
             id,
           ],
           { timeout: 3000, signal },
@@ -1062,18 +1075,6 @@ export function createManager(config, dependencies = {}) {
   }
 
   async function cleanup(slot, state) {
-    try {
-      await reconcileSlot(slot, state);
-      cleanupFailures.delete(slot);
-    } catch (error) {
-      if (!cleanupFailures.has(slot))
-        log(`CLEANUP ALERT slot ${slot}: reconciliation failed`);
-      cleanupFailures.add(slot);
-      throw error;
-    }
-  }
-
-  async function reconcileSlot(slot, state) {
     const containers = await listContainers(slot);
     const networks = await listNetworks(slot);
     let orphanLabels = null;
@@ -1394,7 +1395,6 @@ export function createManager(config, dependencies = {}) {
     if (dependencies.observeSlots || config.storage || config.minFreeInodes) {
       const { risk } = await storageReport();
       if (risk === 'quota') {
-        trip('quota');
         throw new Error('Hard storage quota unavailable');
       }
       if (risk !== 'none' && risk !== 'unknown') {

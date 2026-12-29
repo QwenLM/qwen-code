@@ -419,19 +419,25 @@ Optional local policy example: `"storage": {"mode":"soft","bytes":32212254720,"i
 Omit `storage` for observation only. Limits are positive integers per writable
 layer. `soft` is sampled, not isolation. `hard` requires overlay2/XFS and passes
 `--storage-opt size=<bytes>` at create, checking Docker's recorded value before
-start. Unknown or unsupported prerequisites block startup; create or readback
-failure never falls back. Configuration readback is not a write-to-exhaustion
-test. Inodes are always a soft budget. Neither policy covers logs or volumes.
+start. Capability probe failures reject that provisioning attempt without
+latching quota; create or readback failures latch quota and never fall back.
+Configuration readback is not a write-to-exhaustion test. Inodes are always a
+soft budget. Neither policy covers logs or volumes.
 Both new options require `fleet.mjs`; standalone and SSH managers reject them.
 
 Layer peaks are maxima across live runners, not host totals. SizeRw and GNU
-`du --inodes` on UpperDir are sampled about every 10 seconds. Inaccessible
-layers or slow scans can leave measurements unknown. With an inode budget,
-a failed scan gets one retry. Unavailable required measurements (soft bytes or
-configured inodes) stop replenishment and drain, just like reaching a budget.
-Advisory metrics alone never trip this latch. After a sampling or budget trip or
-hard quota create/readback failure, inspect the host and cleanup alerts before
-restarting fleet to clear the latch. A saved grant alone cannot clear it.
+`du --inodes` on UpperDir are sampled about every 10 seconds. Missing GraphDriver
+reads null without discarding SizeRw; only an inode budget requires UpperDir.
+Inaccessible layers or slow scans can leave optional measurements unknown. With
+an inode budget, a failed scan gets one retry. A replacement scan started while
+the prior sample is still valid extends that sample through the scan. Required
+measurements (soft bytes or configured inodes) that are missing or expire after
+the latest scan start stop replenishment and drain, just like reaching a budget.
+Advisory metrics alone never trip this latch. Runtime single-slot cleanup failures retain their state
+and retry on that slot; startup and post-shutdown cleanup failures still keep
+the pool draining until clean. After a sampling or budget trip or hard quota
+create/readback failure, inspect the host and cleanup alerts before restarting
+fleet to clear the latch. A saved grant alone cannot clear it.
 
 Disable the node to drain. A rejected, invalid or timed-out report (5 seconds)
 also stops replenishment. In-flight jobs get the existing `drainTimeoutSeconds`

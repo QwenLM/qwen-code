@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdir, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { command, createManager } from './manager.mjs';
 import { runFleet } from './fleet.mjs';
@@ -10,10 +10,12 @@ async function fixture(t, mode = 'hard') {
   const f = await managerFixture(t);
   if (mode) f.config.storage = { mode, bytes: 1048576, inodes: 100 };
   const storage = {};
+  const layerCalls = [];
   const probe = {
     fs: 'xfs',
     readback: '1048576',
     bytes: 200,
+    upper: '"/fixture/upper"',
     inodes: 42,
     free: 80,
   };
@@ -35,13 +37,22 @@ async function fixture(t, mode = 'hard') {
         throw new Error('unsupported size');
       if (args[0] === 'inspect' && args[2]?.includes('StorageOpt'))
         return probe.readback;
-      if (args.includes('--size')) return `${probe.bytes}\n"/fixture/upper"`;
+      if (args.includes('--size')) {
+        layerCalls.push(args);
+        return `${probe.bytes}\n${probe.upper}`;
+      }
       if (program === 'du') return `${probe.inodes}\t/fixture/upper`;
       if (args[0] === 'wait' && probe.exit) return probe.exit.promise;
       return f.command(program, args, options);
     },
   };
-  return { ...f, probe, deps, manager: createManager(f.config, deps) };
+  return {
+    ...f,
+    probe,
+    deps,
+    layerCalls,
+    manager: createManager(f.config, deps),
+  };
 }
 
 test('refuses invalid local policies and unknown or unsupported hard capability before JIT', async (t) => {
@@ -160,6 +171,310 @@ for (const excess of [{ bytes: 1048577 }, { inodes: 101 }])
       'budget',
     );
   });
+
+test('a runtime cleanup failure keeps its slot state and retries on that slot', async (t) => {
+  const f = await fixture(t, null);
+  f.setRejectFirstDelete(422);
+  const manager = createManager(f.config, f.deps);
+  await assert.rejects(manager.cycle(1), /deletion was rejected/);
+  const state = JSON.parse(
+    await readFile(join(f.config.stateDir, 'slot-1.json'), 'utf8'),
+  );
+  assert.equal(state.runnerId, 1);
+  assert.equal((await manager.storageReport()).risk, 'none');
+  assert.equal(f.deps.storage.blocked, undefined);
+  assert.equal(manager.slotUsage().draining, 0);
+  await manager.cycle(1);
+  assert.equal(
+    f.calls.filter(
+      (c) =>
+        c.program === 'gh' &&
+        c.args.includes('DELETE') &&
+        c.args.includes('/repos/owner/repo/actions/runners/1'),
+    ).length,
+    2,
+  );
+  assert.deepEqual(f.runnerList(), []);
+});
+
+test('a runtime cleanup failure does not block a sibling slot or mark pool storage risk', async (t) => {
+  const f = await fixture(t, null);
+  f.config.slots = 2;
+  f.setRejectFirstDelete(422);
+  let jitRequests = 0;
+  let retainedBeforeSibling;
+  const manager = createManager(f.config, {
+    ...f.deps,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.includes('/repos/owner/repo/actions/runners/generate-jitconfig') &&
+        ++jitRequests === 2
+      )
+        retainedBeforeSibling = f.runnerList().map((runner) => runner.id);
+      return f.deps.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1), /deletion was rejected/);
+  assert.deepEqual(
+    f.runnerList().map((runner) => runner.id),
+    [1],
+  );
+  assert.equal((await manager.storageReport()).risk, 'none');
+  assert.equal(f.deps.storage.blocked, undefined);
+  assert.equal(manager.slotUsage().draining, 0);
+  await manager.cycle(2);
+  assert.ok(retainedBeforeSibling?.includes(1));
+  assert.equal(jitRequests, 2);
+  assert.equal(
+    f.calls.filter(
+      (c) =>
+        c.program === 'gh' &&
+        c.args.includes('DELETE') &&
+        c.args.includes('/repos/owner/repo/actions/runners/1'),
+    ).length,
+    1,
+  );
+});
+
+test('a transient hard capability probe failure rejects without latching quota', async (t) => {
+  const f = await fixture(t, 'hard');
+  let failInfo = true;
+  const manager = createManager(f.config, {
+    ...f.deps,
+    async command(program, args, options) {
+      if (
+        failInfo &&
+        program === 'docker' &&
+        args[0] === 'info' &&
+        args[2]?.includes('DriverStatus')
+      ) {
+        failInfo = false;
+        throw new Error('daemon busy');
+      }
+      return f.deps.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1), /Hard storage quota unavailable/);
+  assert.equal(f.deps.storage.blocked, undefined);
+  assert.equal((await manager.storageReport()).risk, 'none');
+  await manager.cycle(1);
+  assert.equal(
+    f.calls.filter((c) => c.program === 'docker' && c.args[0] === 'create')
+      .length,
+    1,
+  );
+});
+
+test('a valid prior sample survives a slow replacement scan and expires only past its new deadline', async (t) => {
+  const f = await fixture(t, 'soft');
+  let storageTime = 1000;
+  let wall = 1_000_000;
+  t.mock.method(Date, 'now', () => wall);
+  const sleepStarted = Promise.withResolvers();
+  let nextTick;
+  f.probe.exit = Promise.withResolvers();
+  const firstScanned = Promise.withResolvers();
+  const secondStarted = Promise.withResolvers();
+  const releaseSecond = Promise.withResolvers();
+  const secondScanned = Promise.withResolvers();
+  let scan = 0;
+  const manager = createManager(f.config, {
+    ...f.deps,
+    now: () => storageTime,
+    sleep() {
+      sleepStarted.resolve();
+      return new Promise((resolve) => {
+        nextTick = resolve;
+      });
+    },
+    async command(program, args, options) {
+      if (args.includes('--size')) {
+        scan++;
+        if (scan === 1) return '200\n"/fixture/upper"';
+        secondStarted.resolve();
+        await releaseSecond.promise;
+        return '300\n"/fixture/upper"';
+      }
+      if (program === 'du') {
+        if (scan === 1) firstScanned.resolve();
+        else secondScanned.resolve();
+        return `${scan === 1 ? 42 : 50}\t/fixture/upper`;
+      }
+      return f.deps.command(program, args, options);
+    },
+  });
+  const cycle = manager.cycle(1);
+  await firstScanned.promise;
+  await sleepStarted.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  let report = await manager.storageReport();
+  assert.equal(report.peakBytes, 200);
+  assert.equal(report.risk, 'none');
+  wall += 10001;
+  storageTime += 10001;
+  nextTick();
+  await secondStarted.promise;
+  storageTime += 6000;
+  report = await manager.storageReport();
+  assert.equal(report.risk, 'none');
+  assert.equal(report.peakBytes, 200);
+  assert.equal(f.deps.storage.blocked, undefined);
+  storageTime += 10000;
+  report = await manager.storageReport();
+  assert.equal(report.risk, 'sampling');
+  assert.equal(f.deps.storage.blocked, 'sampling');
+  releaseSecond.resolve();
+  await secondScanned.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  f.probe.exit.resolve('0');
+  await cycle;
+});
+
+test('first required sample in validity is unknown; expiry latches sampling and blocks replenishment', async (t) => {
+  const f = await fixture(t, 'soft');
+  f.config.slots = 2;
+  let now = 1000;
+  const inspected = Promise.withResolvers();
+  const exit = Promise.withResolvers();
+  f.probe.exit = exit;
+  let releaseInspect;
+  const manager = createManager(f.config, {
+    ...f.deps,
+    now: () => now,
+    async command(program, args, options) {
+      if (args.includes('--size')) {
+        inspected.resolve();
+        return new Promise((resolve) => {
+          releaseInspect = () => resolve('200\n"/fixture/upper"');
+        });
+      }
+      return f.deps.command(program, args, options);
+    },
+    async sleep() {
+      await exit.promise;
+    },
+  });
+  const cycle = manager.cycle(1);
+  await inspected.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  let report = await manager.storageReport();
+  assert.equal(report.peakBytes, undefined);
+  assert.equal(report.risk, 'unknown');
+  assert.equal(f.deps.storage.blocked, undefined);
+  now += 15001;
+  await assert.rejects(manager.cycle(2), /Storage admission refused: sampling/);
+  report = await manager.storageReport();
+  assert.equal(report.risk, 'sampling');
+  assert.equal(f.deps.storage.blocked, 'sampling');
+  assert.equal(
+    f.calls.filter(
+      (c) =>
+        c.program === 'gh' &&
+        c.args.includes('/repos/owner/repo/actions/runners/generate-jitconfig'),
+    ).length,
+    1,
+  );
+  assert.equal(f.runnerList().length, 1);
+  releaseInspect();
+  exit.resolve('0');
+  await cycle;
+  assert.deepEqual(f.runnerList(), []);
+  assert.deepEqual(f.networkIds(), []);
+});
+
+test('expired advisory readings stay unknown without latching', async (t) => {
+  const f = await fixture(t, null);
+  f.config.storage = { mode: 'hard', bytes: 1048576 };
+  let now = 1000;
+  const ready = Promise.withResolvers();
+  f.probe.exit = Promise.withResolvers();
+  const manager = createManager(f.config, {
+    ...f.deps,
+    now: () => now,
+    async sleep() {
+      ready.resolve();
+      await f.probe.exit.promise;
+    },
+  });
+  const cycle = manager.cycle(1);
+  await ready.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal((await manager.storageReport()).risk, 'none');
+  now += 15001;
+  const report = await manager.storageReport();
+  assert.equal(report.risk, 'unknown');
+  assert.equal(f.deps.storage.blocked, undefined);
+  f.probe.exit.resolve('0');
+  await cycle;
+});
+
+for (const withInodes of [false, true])
+  test(`missing GraphDriver still reads bytes; inode budget is required=${withInodes}`, async (t) => {
+    const f = await fixture(t, null);
+    f.config.storage = {
+      mode: 'soft',
+      bytes: 1048576,
+      ...(withInodes && { inodes: 100 }),
+    };
+    f.probe.upper = 'null';
+    const ready = Promise.withResolvers();
+    f.probe.exit = Promise.withResolvers();
+    const manager = createManager(f.config, {
+      ...f.deps,
+      async sleep() {
+        ready.resolve();
+        await f.probe.exit.promise;
+      },
+    });
+    const cycle = manager.cycle(1);
+    await ready.promise;
+    await new Promise((resolve) => setImmediate(resolve));
+    const report = await manager.storageReport();
+    f.probe.exit.resolve('0');
+    await cycle;
+    assert.ok(
+      f.layerCalls.some((args) =>
+        args.includes(
+          '{{json .SizeRw}}\n{{with .GraphDriver}}{{json .Data.UpperDir}}{{else}}null{{end}}',
+        ),
+      ),
+    );
+    assert.equal(report.peakBytes, 200);
+    assert.equal(report.peakInodes, undefined);
+    if (withInodes) {
+      assert.equal(report.risk, 'sampling');
+      assert.equal(f.deps.storage.blocked, 'sampling');
+      assert.equal(manager.slotUsage().draining, 1);
+    } else {
+      assert.notEqual(report.risk, 'sampling');
+      assert.equal(f.deps.storage.blocked, undefined);
+      assert.equal(manager.slotUsage().draining, 0);
+    }
+  });
+
+test('soft mode missing byte reading latches sampling', async (t) => {
+  const f = await fixture(t, 'soft');
+  f.probe.bytes = '?';
+  const ready = Promise.withResolvers();
+  f.probe.exit = Promise.withResolvers();
+  const manager = createManager(f.config, {
+    ...f.deps,
+    async sleep() {
+      ready.resolve();
+      await f.probe.exit.promise;
+    },
+  });
+  const cycle = manager.cycle(1);
+  await ready.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  const report = await manager.storageReport();
+  assert.equal(report.risk, 'sampling');
+  assert.equal(f.deps.storage.blocked, 'sampling');
+  assert.equal(manager.slotUsage().draining, 1);
+  f.probe.exit.resolve('0');
+  await cycle;
+});
 
 test('a slow root read times out without granting capacity', async (t) => {
   const f = await fixture(t, null);
