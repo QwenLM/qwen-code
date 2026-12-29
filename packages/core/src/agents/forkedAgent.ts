@@ -47,17 +47,15 @@ import { FunctionCallingConfigMode } from '../core/genai-compat.js';
 import { createRuntimeContentGeneratorView } from '../models/content-generator-config.js';
 import { createApprovalModeOverride } from '../tools/agent/agent.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { AgentHeadless, ContextState } from './runtime/agent-headless.js';
+import { AgentEventEmitter, AgentEventType } from './runtime/agent-events.js';
 import {
-  AgentHeadless,
-  AgentEventEmitter,
-  AgentEventType,
   AgentTerminateMode,
-  ContextState,
   type ModelConfig,
   type PromptConfig,
   type RunConfig,
   type ToolConfig,
-} from './index.js';
+} from './runtime/agent-types.js';
 import { toModelVisibleSubagentResult } from './subagent-result.js';
 import {
   buildModelIdContext,
