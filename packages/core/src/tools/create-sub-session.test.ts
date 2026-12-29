@@ -607,38 +607,47 @@ describe('CreateSubSessionTool', () => {
     expect(spawner).not.toHaveBeenCalled();
   });
 
-  it('cancels execution while the workspace resolver is pending', async () => {
-    const spawner = vi.fn();
-    const controller = new AbortController();
-    const resolveWorkspace = vi.fn(
-      () => new Promise<SubSessionWorkspaceBinding>(() => {}),
-    );
-    const config = makeConfig(spawner);
-    config.getSubSessionWorkspaceResolver = () => resolveWorkspace;
-    const invocation = new CreateSubSessionTool(config).build({
-      prompt: 'do X',
-      workspace: '/repos/b',
-    });
-
-    const execution = invocation.execute(controller.signal);
-    await vi.waitFor(() => expect(resolveWorkspace).toHaveBeenCalledOnce());
-    const timeout = new Promise<never>((_, reject) => {
-      setTimeout(
-        () => reject(new Error('workspace resolution did not cancel')),
-        50,
+  it.each([undefined, 'kid'])(
+    'cancels execution while the workspace resolver is pending (sessionId: %s)',
+    async (sessionId) => {
+      const spawner = vi.fn();
+      const controller = new AbortController();
+      const resolveWorkspace = vi.fn(
+        () => new Promise<SubSessionWorkspaceBinding>(() => {}),
       );
-    });
-    controller.abort('cancelled while resolving');
+      const config = makeConfig(spawner);
+      config.getSubSessionWorkspaceResolver = () => resolveWorkspace;
+      const invocation = new CreateSubSessionTool(config).build({
+        prompt: 'do X',
+        workspace: '/repos/b',
+        ...(sessionId ? { sessionId } : {}),
+      });
 
-    const res = await Promise.race([execution, timeout]);
-    expect(res).toMatchObject({
-      returnDisplay: 'Cancelled',
-      interruptedBeforeCompletion: true,
-    });
-    expect(res.llmContent).not.toContain('Dispatch outcome unknown');
-    expect(res.llmContent).not.toContain('list_sub_sessions');
-    expect(spawner).not.toHaveBeenCalled();
-  });
+      const execution = invocation.execute(controller.signal);
+      await vi.waitFor(() => expect(resolveWorkspace).toHaveBeenCalledOnce());
+      const timeout = new Promise<never>((_, reject) => {
+        setTimeout(
+          () => reject(new Error('workspace resolution did not cancel')),
+          50,
+        );
+      });
+      controller.abort('cancelled while resolving');
+
+      const res = await Promise.race([execution, timeout]);
+      expect(res).toMatchObject({
+        returnDisplay: 'Cancelled',
+        interruptedBeforeCompletion: true,
+      });
+      expect(res.llmContent).toContain(
+        sessionId
+          ? 'cancelled before sending the follow-up'
+          : 'cancelled before it started. No sub-session was created.',
+      );
+      expect(res.llmContent).not.toContain('Dispatch outcome unknown');
+      expect(res.llmContent).not.toContain('list_sub_sessions');
+      expect(spawner).not.toHaveBeenCalled();
+    },
+  );
 
   it('does not retain a destination resolved after cancellation', async () => {
     const spawner = vi.fn(async () => ({
@@ -1094,6 +1103,20 @@ describe('CreateSubSessionTool', () => {
     expect(spawner).not.toHaveBeenCalled();
     expect(res.error?.message.match(/Prompt not sent\./g)).toHaveLength(1);
     expect(res.llmContent).toBe(res.error?.message);
+  });
+
+  it('reports a follow-up as unsent when the workspace resolver is missing', async () => {
+    const spawner = vi.fn(async () => ({ sessionId: 'kid' }));
+    const config = makeConfig(spawner);
+    config.getSubSessionWorkspaceResolver = () => undefined;
+    const res = await new CreateSubSessionTool(config)
+      .build({ prompt: 'x', workspace: 'repo-b', sessionId: 'kid' })
+      .execute(new AbortController().signal);
+    expect(spawner).not.toHaveBeenCalled();
+    expect(res.error?.message).toMatch(/^Follow-up to kid: Prompt not sent\. /);
+    expect(res.error?.message.match(/Prompt not sent\./g)).toHaveLength(1);
+    expect(res.llmContent).toBe(res.error?.message);
+    expect(res.llmContent).not.toContain('list_sub_sessions');
   });
 
   it('first-turn (default): passes trimmed params to the spawner and returns its result', async () => {
