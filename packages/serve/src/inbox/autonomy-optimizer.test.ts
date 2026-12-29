@@ -12,61 +12,17 @@ import {
   selectInboxAutonomyCandidate,
   type InboxAutonomyCandidate,
   type InboxAutonomyLevel,
-  type InboxAutonomyOptimizerInput,
   type InboxAutonomySample,
 } from './autonomy-optimizer.js';
-
-const HOUR_MS = 60 * 60 * 1000;
-const DAY_MS = 24 * HOUR_MS;
-const BASE_TIME = 1_760_000_000_000;
-const WINDOW = {
-  startAt: BASE_TIME - 30 * DAY_MS,
-  endAt: BASE_TIME,
-} as const;
-
-function verifiedSample(
-  index: number,
-  overrides: Partial<InboxAutonomySample> = {},
-): InboxAutonomySample {
-  return {
-    id: `sample-${index}`,
-    routineId: 'pr-maintenance',
-    recordedAt: BASE_TIME - index * HOUR_MS,
-    outcome: 'success',
-    verification: 'verified',
-    verifiedHead: 'sha-current',
-    currentHead: 'sha-current',
-    feedback: 'agree',
-    attempts: 1,
-    duplicateDispatches: 0,
-    cost: 0.1,
-    rolledBack: false,
-    ...overrides,
-  };
-}
-
-function verifiedSamples(
-  count: number,
-  overrides: Partial<InboxAutonomySample> = {},
-): InboxAutonomySample[] {
-  return Array.from({ length: count }, (_, index) =>
-    verifiedSample(index + 1, overrides),
-  );
-}
-
-function baseInput(
-  overrides: Partial<InboxAutonomyOptimizerInput> = {},
-): InboxAutonomyOptimizerInput {
-  return {
-    routineId: 'pr-maintenance',
-    currentLevel: 'recommend',
-    hardCeiling: 'autonomous',
-    sampleWindow: WINDOW,
-    samples: verifiedSamples(5),
-    now: BASE_TIME,
-    ...overrides,
-  };
-}
+import {
+  BASE_TIME,
+  DAY_MS,
+  WINDOW,
+  baseInput,
+  makeCandidate,
+  verifiedSample,
+  verifiedSamples,
+} from './autonomy-optimizer.test-helper.js';
 
 describe('optimizeInboxAutonomy', () => {
   it('promotes at most one level per evaluation across observe -> recommend -> assisted -> autonomous', () => {
@@ -336,6 +292,8 @@ describe('optimizeInboxAutonomy', () => {
       nextLevel: 'recommend',
       change: 'hold',
       rollback: false,
+      confidence: 0.8,
+      metrics: { verifiedSuccessCount: 4 },
     });
     expect(explicitConflict.reasonCodes).toContain('conflicting_feedback');
 
@@ -352,6 +310,8 @@ describe('optimizeInboxAutonomy', () => {
       nextLevel: 'recommend',
       change: 'hold',
       rollback: false,
+      confidence: 0.8,
+      metrics: { verifiedSuccessCount: 4 },
     });
     expect(mixedFeedback.reasonCodes).toContain('conflicting_feedback');
     expect(mixedFeedback.reasonCodes).toContain('negative_feedback');
@@ -416,46 +376,54 @@ describe('optimizeInboxAutonomy', () => {
     expect([oldRetry.nextLevel, oldRetry.change]).toEqual(['assisted', 'hold']);
     expect(oldRetry.metrics.retryCount).toBe(1);
     expect(oldRetry.reasonCodes).toContain('multiple_attempts');
+    expect(oldRetry.reasonCodes).not.toContain('recent_degradation');
   });
 
   it.each<{
     name: string;
     patch: Partial<InboxAutonomySample>;
     expectedReason: string;
+    expectedVerifiedFailureCount: number;
   }>([
     {
       name: 'verified failure',
       patch: { outcome: 'failure', verification: 'verified' },
       expectedReason: 'failure',
+      expectedVerifiedFailureCount: 1,
     },
     {
       name: 'unverified failure',
       patch: { outcome: 'failure', verification: 'unverified' },
       expectedReason: 'failure',
+      expectedVerifiedFailureCount: 0,
     },
     {
       name: 'recorded rollback even on verified success',
       patch: { outcome: 'success', verification: 'verified', rolledBack: true },
       expectedReason: 'rollback',
+      expectedVerifiedFailureCount: 0,
     },
     {
       name: 'human takeover',
       patch: { humanIntervention: 'takeover' },
       expectedReason: 'human_intervention',
+      expectedVerifiedFailureCount: 0,
     },
     {
       name: 'human correction',
       patch: { humanIntervention: 'correction' },
       expectedReason: 'human_intervention',
+      expectedVerifiedFailureCount: 0,
     },
     {
       name: 'duplicate dispatch',
       patch: { duplicateDispatches: 1 },
       expectedReason: 'duplicate_dispatch',
+      expectedVerifiedFailureCount: 0,
     },
   ])(
     'immediately demotes or flags rollback on $name (including at observe floor)',
-    ({ patch, expectedReason }) => {
+    ({ patch, expectedReason, expectedVerifiedFailureCount }) => {
       const samples = [...verifiedSamples(4), verifiedSample(5, patch)];
 
       const demoted = optimizeInboxAutonomy(
@@ -472,6 +440,9 @@ describe('optimizeInboxAutonomy', () => {
         reason: expectedReason,
       });
       expect(demoted.metrics.verifiedSuccessCount).toBe(4);
+      expect(demoted.metrics.verifiedFailureCount).toBe(
+        expectedVerifiedFailureCount,
+      );
 
       // Even at observe (cannot go lower), rollback MUST still be flagged true.
       const atFloor = optimizeInboxAutonomy(
@@ -533,10 +504,21 @@ describe('optimizeInboxAutonomy', () => {
     });
     try {
       const samples = verifiedSamples(5);
-      const frozenInput = Object.freeze(
-        baseInput({ samples: Object.freeze(samples) }),
+      const frozenSamples = Object.freeze(
+        samples.map((sample) => Object.freeze(sample)),
       );
+      const frozenInput = Object.freeze(baseInput({ samples: frozenSamples }));
       const baseline = optimizeInboxAutonomy(frozenInput);
+      expect(optimizeInboxAutonomy(baseInput({ now: undefined }))).toEqual(
+        baseline,
+      );
+      const defaultNowSelection = selectInboxAutonomyCandidate({
+        routineId: 'pr-maintenance',
+        authority: { hardCeiling: 'autonomous' },
+        sampleWindow: WINDOW,
+        candidates: [makeCandidate('cand-a')],
+      });
+      expect(defaultNowSelection.selected?.candidateId).toBe('cand-a');
 
       const reorderedWithNoise = optimizeInboxAutonomy(
         baseInput({
@@ -582,6 +564,20 @@ describe('optimizeInboxAutonomy', () => {
         baseInput({ samples: verifiedSamples(5, { cost: undefined }) }),
       );
       expect(unknownCost.metrics.averageCost).toBeNull();
+
+      const partialCost = optimizeInboxAutonomy(
+        baseInput({
+          samples: [
+            verifiedSample(1, { cost: 0.2 }),
+            verifiedSample(2, { cost: 0.2 }),
+            verifiedSample(3, { cost: undefined }),
+            verifiedSample(4, { cost: undefined }),
+            verifiedSample(5, { cost: undefined }),
+          ],
+        }),
+      );
+      expect(partialCost.metrics.averageCost).toBe(0.2);
+      expect(partialCost.metrics.totalCost).toBe(0.4);
     } finally {
       dateNowSpy.mockRestore();
     }
@@ -615,28 +611,17 @@ describe('optimizeInboxAutonomy', () => {
     expect(() => optimizeInboxAutonomy(baseInput({ now: Number.NaN }))).toThrow(
       RangeError,
     );
-    expect(DEFAULT_INBOX_AUTONOMY_THRESHOLDS.minSamples).toBe(5);
+    expect(DEFAULT_INBOX_AUTONOMY_THRESHOLDS).toEqual({
+      minSamples: 5,
+      minVerifiedSuccesses: 4,
+      minSuccessRate: 0.8,
+      recentWindowMs: 7 * DAY_MS,
+      maxRecentNegativeSamples: 0,
+    });
   });
 });
 
 describe('selectInboxAutonomyCandidate', () => {
-  function makeCandidate(
-    candidateId: string,
-    overrides: Partial<InboxAutonomyCandidate> = {},
-  ): InboxAutonomyCandidate {
-    return {
-      candidateId,
-      routineId: 'pr-maintenance',
-      currentLevel: 'recommend',
-      hardCeiling: 'autonomous',
-      workspaceId: 'ws-main',
-      modelPoolId: 'pool-approved',
-      permissions: ['pr:comment'],
-      samples: verifiedSamples(5, { cost: 0.2 }),
-      ...overrides,
-    };
-  }
-
   it('uses cost strictly as a tie-breaker among equal-quality candidates (by per-run average cost)', () => {
     const highCost = makeCandidate('high-cap', {
       samples: verifiedSamples(5, { cost: 0.5 }),
@@ -670,6 +655,8 @@ describe('selectInboxAutonomyCandidate', () => {
     });
     // flash has averageCost 0.2 (totalCost 1.6) < mid averageCost 0.3 (totalCost 1.5)
     expect(selection.selected?.candidateId).toBe('flash');
+    expect(selection.selected?.workspaceId).toBe('ws-main');
+    expect(selection.selected?.modelPoolId).toBe('pool-approved');
     expect(selection.selected?.effectiveCost).toBe(0.2);
     expect(selection.selected?.recommendation.metrics.sampleCount).toBe(8);
     expect(selection.selected?.recommendation.metrics.totalCost).toBe(1.6);
@@ -875,7 +862,7 @@ describe('selectInboxAutonomyCandidate', () => {
       },
       {
         candidateId: 'unknown-cost-under-budget',
-        reasons: ['budget_exceeded'],
+        reasons: ['cost_unknown'],
       },
     ]);
 
@@ -913,6 +900,7 @@ describe('selectInboxAutonomyCandidate', () => {
       ],
     });
     expect(zeroBudget.selected?.candidateId).toBe('free-local');
+    expect(zeroBudget.selectionReason).toBe('single_candidate');
     expect(zeroBudget.rejected).toEqual([
       { candidateId: 'micro-paid', reasons: ['budget_exceeded'] },
       { candidateId: 'paid', reasons: ['budget_exceeded'] },
@@ -935,8 +923,8 @@ describe('selectInboxAutonomyCandidate', () => {
     });
     // Unknown cost must not falsely pose as $0 to beat a known cost.
     expect(knownVsUnknown.selected?.candidateId).toBe('cand-z');
-    expect(knownVsUnknown.selectionReason).toBe('deterministic_tie_breaker');
-    expect(knownVsUnknown.costTieBreakApplied).toBe(false);
+    expect(knownVsUnknown.selectionReason).toBe('cost_tie_breaker');
+    expect(knownVsUnknown.costTieBreakApplied).toBe(true);
 
     // Equal quality and equal cost resolve deterministically by candidateId regardless of input order.
     const candA = makeCandidate('cand-a', {
@@ -986,6 +974,7 @@ describe('selectInboxAutonomyCandidate', () => {
     expect(dupId.rejected).toEqual([
       { candidateId: 'dup', reasons: ['duplicate_candidate_id'] },
     ]);
+    expect(dupId.fingerprint).not.toBe(orderAB.fingerprint);
 
     expect(() =>
       selectInboxAutonomyCandidate({

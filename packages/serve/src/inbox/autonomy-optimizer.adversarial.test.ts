@@ -15,81 +15,17 @@ import {
   type InboxAutonomyOutcome,
   type InboxAutonomySample,
 } from './autonomy-optimizer.js';
-
-const HOUR_MS = 60 * 60 * 1000;
-const DAY_MS = 24 * HOUR_MS;
-const BASE_TIME = 1_760_000_000_000;
-const WINDOW = {
-  startAt: BASE_TIME - 30 * DAY_MS,
-  endAt: BASE_TIME,
-} as const;
-
-function verifiedSample(
-  index: number,
-  overrides: Partial<InboxAutonomySample> = {},
-): InboxAutonomySample {
-  return {
-    id: `sample-${index}`,
-    routineId: 'pr-maintenance',
-    recordedAt: BASE_TIME - index * HOUR_MS,
-    outcome: 'success',
-    verification: 'verified',
-    verifiedHead: 'sha-current',
-    currentHead: 'sha-current',
-    feedback: 'agree',
-    attempts: 1,
-    duplicateDispatches: 0,
-    cost: 0.1,
-    rolledBack: false,
-    ...overrides,
-  };
-}
-
-function verifiedSamples(
-  count: number,
-  overrides: Partial<InboxAutonomySample> = {},
-): InboxAutonomySample[] {
-  return Array.from({ length: count }, (_, index) =>
-    verifiedSample(index + 1, overrides),
-  );
-}
-
-function baseInput(
-  overrides: Partial<InboxAutonomyOptimizerInput> = {},
-): InboxAutonomyOptimizerInput {
-  return {
-    routineId: 'pr-maintenance',
-    currentLevel: 'recommend',
-    hardCeiling: 'autonomous',
-    sampleWindow: WINDOW,
-    samples: verifiedSamples(5),
-    now: BASE_TIME,
-    ...overrides,
-  };
-}
-
-function makeCandidate(
-  candidateId: string,
-  overrides: Partial<InboxAutonomyCandidate> = {},
-): InboxAutonomyCandidate {
-  return {
-    candidateId,
-    routineId: 'pr-maintenance',
-    currentLevel: 'recommend',
-    hardCeiling: 'autonomous',
-    workspaceId: 'ws-main',
-    modelPoolId: 'pool-approved',
-    permissions: ['pr:comment'],
-    samples: verifiedSamples(5, { cost: 0.2 }),
-    ...overrides,
-  };
-}
-
-const neutralNonSuccess = {
-  outcome: 'unknown' as const,
-  verification: 'verified' as const,
-  feedback: 'unknown' as const,
-};
+import {
+  BASE_TIME,
+  DAY_MS,
+  HOUR_MS,
+  WINDOW,
+  baseInput,
+  makeCandidate,
+  neutralNonSuccess,
+  verifiedSample,
+  verifiedSamples,
+} from './autonomy-optimizer.test-helper.js';
 
 describe('autonomy-optimizer adversarial & edge contracts', () => {
   it('fails closed on invalid runtime enum values and blank explicit heads', () => {
@@ -258,8 +194,18 @@ describe('autonomy-optimizer adversarial & edge contracts', () => {
         }),
       ],
     });
-    expect(extremeTimes.metrics.sampleCount).toBe(5);
-    expect(extremeTimes.nextLevel).toBe('assisted');
+    expect(extremeTimes).toMatchObject({
+      nextLevel: 'observe',
+      change: 'lower',
+      rollback: true,
+      metrics: {
+        sampleCount: 7,
+        verifiedSuccessCount: 5,
+        failureCount: 2,
+        verifiedFailureCount: 2,
+      },
+    });
+    expect(extremeTimes.reasonCodes).toContain('failure');
   });
 
   it('preserves full negative signal set on contradictory sample.id conflicts', () => {
@@ -615,25 +561,30 @@ describe('autonomy-optimizer adversarial & edge contracts', () => {
     expect(withPollution).toEqual(baseline);
     expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
 
-    const cleanCandidateJson = JSON.stringify(makeCandidate('cand-clean'));
+    const cleanCandidate = makeCandidate('cand-clean', {
+      hardCeiling: undefined,
+      samples: verifiedSamples(5, { cost: 0.1 }),
+    });
+    const cleanCandidateJson = JSON.stringify(cleanCandidate);
     const pollutedCandidate = JSON.parse(
-      `${cleanCandidateJson.slice(0, -1)},"__proto__":{"polluted":true,"hardCeiling":"autonomous"},"extra":"ignored"}`,
+      `${cleanCandidateJson.slice(0, -1)},"__proto__":{"polluted":true,"hardCeiling":"observe"},"extra":"ignored"}`,
     ) as InboxAutonomyCandidate;
     expect(Object.hasOwn(pollutedCandidate, '__proto__')).toBe(true);
     const cleanSelection = selectInboxAutonomyCandidate({
       routineId: 'pr-maintenance',
-      authority: { hardCeiling: 'recommend' },
+      authority: { hardCeiling: 'autonomous' },
       sampleWindow: WINDOW,
       now: BASE_TIME,
-      candidates: [makeCandidate('cand-clean')],
+      candidates: [cleanCandidate],
     });
     const pollutedSelection = selectInboxAutonomyCandidate({
       routineId: 'pr-maintenance',
-      authority: { hardCeiling: 'recommend' },
+      authority: { hardCeiling: 'autonomous' },
       sampleWindow: pollutedWindow,
       now: BASE_TIME,
       candidates: [pollutedCandidate],
     });
+    expect(cleanSelection.selected?.recommendation.nextLevel).toBe('assisted');
     expect(pollutedSelection).toEqual(cleanSelection);
     expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
 
@@ -946,7 +897,10 @@ describe('autonomy-optimizer adversarial & edge contracts', () => {
       nextLevel: 'recommend',
       change: 'hold',
       reason: 'low_success_rate',
-      metrics: { verifiedSuccessCount: 19999, verifiedSuccessRate: 0.8 },
+      metrics: {
+        verifiedSuccessCount: 19999,
+        verifiedSuccessRate: 19999 / 25000,
+      },
     });
 
     expect(

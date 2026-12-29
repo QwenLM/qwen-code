@@ -86,12 +86,12 @@ export type InboxAutonomyReasonCode =
   | 'negative_feedback'
   | 'dispatch_not_verified'
   | 'stale_verification'
+  | 'missing_sample_id'
   | 'unverified_success'
   | 'insufficient_samples'
   | 'low_success_rate'
   | 'promotion_ready'
-  | 'at_hard_ceiling'
-  | 'stable';
+  | 'at_hard_ceiling';
 
 export interface InboxAutonomyMetrics {
   readonly sampleCount: number;
@@ -100,6 +100,7 @@ export interface InboxAutonomyMetrics {
   readonly verifiedSuccessRate: number;
   readonly unverifiedSuccessCount: number;
   readonly staleVerificationCount: number;
+  readonly blankIdSampleCount: number;
   readonly dispatchOnlyCount: number;
   readonly failureCount: number;
   readonly rollbackCount: number;
@@ -169,7 +170,8 @@ export type InboxAutonomyCandidateRejectionReason =
   | 'workspace_not_authorized'
   | 'model_pool_not_authorized'
   | 'permission_not_authorized'
-  | 'budget_exceeded';
+  | 'budget_exceeded'
+  | 'cost_unknown';
 
 export interface InboxAutonomyCandidateEvaluation {
   readonly candidateId: string;
@@ -228,6 +230,8 @@ const REASON_EXPLANATIONS: Record<InboxAutonomyReasonCode, string> = {
     'Dispatch alone is not a verified success and cannot justify promotion.',
   stale_verification:
     'Stale or head-mismatched verification cannot justify promotion.',
+  missing_sample_id:
+    'A sample with a blank identifier cannot be audited for promotion.',
   unverified_success:
     'Unverified success is not sufficient evidence for promotion.',
   insufficient_samples:
@@ -237,7 +241,6 @@ const REASON_EXPLANATIONS: Record<InboxAutonomyReasonCode, string> = {
     'Verified routine outcomes satisfy the promotion thresholds.',
   at_hard_ceiling:
     'Verified evidence cannot raise the level above its ceiling.',
-  stable: 'No promotion or rollback condition was met.',
 };
 
 interface NormalizedSample {
@@ -324,8 +327,13 @@ function assertControlParams(
   levels: ReadonlyArray<[unknown, string]>,
   window: unknown,
   now: unknown,
-): { now: number; sampleWindow: InboxAutonomySampleWindow } {
-  if (typeof routineId !== 'string' || routineId.trim().length === 0) {
+): {
+  routineId: string;
+  now: number;
+  sampleWindow: InboxAutonomySampleWindow;
+} {
+  const normalizedRoutineId = trimOrNull(routineId);
+  if (normalizedRoutineId === null) {
     throw new RangeError('Invalid routineId: must be a non-empty string');
   }
   for (const [value, label] of levels) {
@@ -353,6 +361,7 @@ function assertControlParams(
     endAt: normalizeZero(window['endAt']),
   };
   return {
+    routineId: normalizedRoutineId,
     now: normalizeZero(now === undefined ? sampleWindow.endAt : now),
     sampleWindow,
   };
@@ -483,7 +492,8 @@ function normalizeSample(sample: InboxAutonomySample): NormalizedSample {
   }
   return {
     id: typeof sample.id === 'string' ? sample.id.trim() : '',
-    routineId: sample.routineId,
+    routineId:
+      typeof sample.routineId === 'string' ? sample.routineId.trim() : '',
     recordedAt: normalizeZero(sample.recordedAt),
     outcome,
     verification,
@@ -502,9 +512,25 @@ function normalizeSample(sample: InboxAutonomySample): NormalizedSample {
 const isStale = (s: NormalizedSample) =>
   s.verification === 'stale' ||
   s.headInvalid ||
-  (s.verification === 'verified' &&
-    s.currentHead !== null &&
-    s.verifiedHead !== s.currentHead);
+  (s.currentHead !== null && s.verifiedHead !== s.currentHead);
+
+const sampleDedupeKey = (s: NormalizedSample) =>
+  JSON.stringify([
+    s.id,
+    s.routineId,
+    s.recordedAt,
+    s.outcome,
+    s.verification,
+    s.verifiedHead,
+    s.currentHead,
+    s.headInvalid,
+    s.humanIntervention,
+    s.feedback,
+    s.duplicateDispatches,
+    s.attempts,
+    s.cost,
+    s.rolledBack,
+  ]);
 
 const isCleanVerifiedSuccess = (s: NormalizedSample) =>
   s.id.length > 0 &&
@@ -526,20 +552,35 @@ const isNegative = (s: NormalizedSample) =>
   s.duplicateDispatches > 0 ||
   s.attempts > 1;
 
-function filterWindowSamples(
+function prepareWindowSamples(
   samples: readonly InboxAutonomySample[],
   routineId: string,
   window: InboxAutonomySampleWindow,
 ): InboxAutonomySample[] {
-  return samples.filter(
-    (s) =>
-      isRecord(s) &&
-      s.routineId === routineId &&
-      typeof s.recordedAt === 'number' &&
-      Number.isFinite(s.recordedAt) &&
-      s.recordedAt >= window.startAt &&
-      s.recordedAt <= window.endAt,
-  );
+  const prepared: InboxAutonomySample[] = [];
+  for (const s of samples) {
+    if (!isRecord(s)) continue;
+    if (trimOrNull(s.routineId) !== routineId) continue;
+    const sample = s as unknown as InboxAutonomySample;
+    if (
+      typeof sample.recordedAt !== 'number' ||
+      !Number.isFinite(sample.recordedAt)
+    ) {
+      prepared.push({
+        ...sample,
+        recordedAt: window.endAt,
+        outcome: 'failure',
+      });
+      continue;
+    }
+    if (
+      sample.recordedAt >= window.startAt &&
+      sample.recordedAt <= window.endAt
+    ) {
+      prepared.push(sample);
+    }
+  }
+  return prepared;
 }
 
 function parseDecimal(value: number): { digits: bigint; scale: number } {
@@ -653,7 +694,7 @@ function evaluateInboxAutonomy(input: InboxAutonomyOptimizerInput): {
   if (!isRecord(input) || !Array.isArray(input.samples)) {
     throw new RangeError('Invalid optimizer input: samples must be an array');
   }
-  const { now, sampleWindow } = assertControlParams(
+  const { routineId, now, sampleWindow } = assertControlParams(
     input.routineId,
     [
       [input.currentLevel, 'currentLevel'],
@@ -664,17 +705,13 @@ function evaluateInboxAutonomy(input: InboxAutonomyOptimizerInput): {
   );
   const thresholds = resolveThresholds(input.thresholds);
 
-  const sorted = filterWindowSamples(
-    input.samples,
-    input.routineId,
-    sampleWindow,
-  )
+  const sorted = prepareWindowSamples(input.samples, routineId, sampleWindow)
     .map(normalizeSample)
     .sort(
       (a, b) =>
         cmpNum(a.recordedAt, b.recordedAt) ||
         cmpStr(a.id, b.id) ||
-        cmpStr(canonicalJson(a), canonicalJson(b)),
+        cmpStr(sampleDedupeKey(a), sampleDedupeKey(b)),
     );
 
   // Deduplicate exact replay rows and group by sample ID so replays cannot
@@ -684,7 +721,7 @@ function evaluateInboxAutonomy(input: InboxAutonomyOptimizerInput): {
   const groups = new Map<string, NormalizedSample[]>();
   let anonIndex = 0;
   for (const s of sorted) {
-    const key = canonicalJson(s);
+    const key = sampleDedupeKey(s);
     if (seen.has(key)) continue;
     seen.add(key);
     normalized.push(s);
@@ -700,6 +737,7 @@ function evaluateInboxAutonomy(input: InboxAutonomyOptimizerInput): {
     verifiedFailure: 0,
     unverifiedSuccess: 0,
     stale: 0,
+    blankId: 0,
     dispatchOnly: 0,
     failure: 0,
     rollback: 0,
@@ -720,9 +758,13 @@ function evaluateInboxAutonomy(input: InboxAutonomyOptimizerInput): {
   };
   let totalCostRaw = 0;
   let runningMeanCost = 0;
+  let sampleCount = 0;
   const groupCosts: number[] = [];
 
   for (const rows of groups.values()) {
+    const blankId = rows[0]!.id.length === 0;
+    if (blankId) counts.blankId++;
+    else sampleCount++;
     const idConflict = rows.length > 1;
     const cleanSuccess = !idConflict && isCleanVerifiedSuccess(rows[0]!);
     if (idConflict) counts.conflict++;
@@ -761,8 +803,18 @@ function evaluateInboxAutonomy(input: InboxAutonomyOptimizerInput): {
     if (rows.some((r) => r.feedback === 'agree')) counts.agree++;
     if (rows.some((r) => r.feedback === 'disagree')) counts.disagreement++;
 
-    const dupDispatches = Math.max(...rows.map((r) => r.duplicateDispatches));
-    const attempts = Math.max(...rows.map((r) => r.attempts));
+    let dupDispatches = 0;
+    let attempts = 1;
+    let maxGroupCost: number | null = null;
+    for (const r of rows) {
+      if (r.duplicateDispatches > dupDispatches) {
+        dupDispatches = r.duplicateDispatches;
+      }
+      if (r.attempts > attempts) attempts = r.attempts;
+      if (r.cost !== null && (maxGroupCost === null || r.cost > maxGroupCost)) {
+        maxGroupCost = r.cost;
+      }
+    }
     counts.duplicateDispatch = saturateAdd(
       counts.duplicateDispatch,
       dupDispatches,
@@ -770,36 +822,33 @@ function evaluateInboxAutonomy(input: InboxAutonomyOptimizerInput): {
     counts.retry = saturateAdd(counts.retry, Math.max(0, attempts - 1));
     counts.totalAttempts = saturateAdd(counts.totalAttempts, attempts);
 
-    const costs = rows
-      .map((r) => r.cost)
-      .filter((c): c is number => c !== null);
-    if (costs.length > 0) {
-      const maxGroupCost = Math.max(...costs);
+    if (maxGroupCost !== null) {
       groupCosts.push(maxGroupCost);
       totalCostRaw += maxGroupCost;
       counts.costSamples++;
       runningMeanCost += (maxGroupCost - runningMeanCost) / counts.costSamples;
     }
 
-    if (rows.some((r) => r.recordedAt >= recentStart)) {
-      counts.recentSamples++;
-      if (cleanSuccess) counts.recentVerifiedSuccess++;
-      if (idConflict || rows.some(isNegative)) counts.recentNegative++;
-    } else {
-      counts.earlierSamples++;
-      if (cleanSuccess) counts.earlierVerifiedSuccess++;
+    if (!blankId) {
+      if (rows.some((r) => r.recordedAt >= recentStart)) {
+        counts.recentSamples++;
+        if (cleanSuccess) counts.recentVerifiedSuccess++;
+        if (idConflict || rows.some(isNegative)) counts.recentNegative++;
+      } else {
+        counts.earlierSamples++;
+        if (cleanSuccess) counts.earlierVerifiedSuccess++;
+      }
     }
   }
 
-  const sampleCount = groups.size;
   const conflictCount =
     counts.conflict + (counts.agree > 0 && counts.disagreement > 0 ? 1 : 0);
   const verifiedSuccessRate =
-    sampleCount === 0 ? 0 : round(counts.verifiedSuccess / sampleCount);
+    sampleCount === 0 ? 0 : counts.verifiedSuccess / sampleCount;
   const recentVerifiedSuccessRate =
     counts.recentSamples === 0
       ? null
-      : round(counts.recentVerifiedSuccess / counts.recentSamples);
+      : counts.recentVerifiedSuccess / counts.recentSamples;
 
   const rawAverageCost =
     counts.costSamples === 0
@@ -818,6 +867,7 @@ function evaluateInboxAutonomy(input: InboxAutonomyOptimizerInput): {
     verifiedSuccessRate,
     unverifiedSuccessCount: counts.unverifiedSuccess,
     staleVerificationCount: counts.stale,
+    blankIdSampleCount: counts.blankId,
     dispatchOnlyCount: counts.dispatchOnly,
     failureCount: counts.failure,
     rollbackCount: counts.rollback,
@@ -869,6 +919,7 @@ function evaluateInboxAutonomy(input: InboxAutonomyOptimizerInput): {
     meetsMinSuccessRate &&
     counts.unverifiedSuccess === 0 &&
     counts.stale === 0 &&
+    counts.blankId === 0 &&
     counts.dispatchOnly === 0 &&
     conflictCount === 0 &&
     counts.disagreement === 0 &&
@@ -898,6 +949,7 @@ function evaluateInboxAutonomy(input: InboxAutonomyOptimizerInput): {
   if (counts.disagreement > 0) reasonCodes.push('negative_feedback');
   if (counts.dispatchOnly > 0) reasonCodes.push('dispatch_not_verified');
   if (counts.stale > 0) reasonCodes.push('stale_verification');
+  if (counts.blankId > 0) reasonCodes.push('missing_sample_id');
   if (counts.unverifiedSuccess > 0) reasonCodes.push('unverified_success');
   if (!hasEnoughSamples) reasonCodes.push('insufficient_samples');
   if (hasEnoughSamples && !meetsMinSuccessRate) {
@@ -909,7 +961,6 @@ function evaluateInboxAutonomy(input: InboxAutonomyOptimizerInput): {
   if (promotionEligible && currentIndex === ceilingIndex) {
     reasonCodes.push('at_hard_ceiling');
   }
-  if (reasonCodes.length === 0) reasonCodes.push('stable');
 
   const confidence =
     sampleCount === 0
@@ -927,8 +978,8 @@ function evaluateInboxAutonomy(input: InboxAutonomyOptimizerInput): {
         : 'hold';
   const rollback = change === 'lower' || hasRollbackTrigger;
   const fingerprint = sha256Hex({
-    version: 1,
-    routineId: input.routineId,
+    version: 2,
+    routineId,
     currentLevel: input.currentLevel,
     hardCeiling: input.hardCeiling,
     sampleWindow,
@@ -948,7 +999,7 @@ function evaluateInboxAutonomy(input: InboxAutonomyOptimizerInput): {
 
   return {
     recommendation: {
-      routineId: input.routineId,
+      routineId,
       grantsAuthority: false,
       currentLevel: input.currentLevel,
       hardCeiling: input.hardCeiling,
@@ -1068,35 +1119,50 @@ function parseAllowlist(
   return { list: normalized, set: new Set(normalized) };
 }
 
+function normalizedStringKey(
+  value: unknown,
+): string | null | { invalid: string } {
+  if (value === undefined) return null;
+  if (typeof value === 'string') return trimOrNull(value);
+  return { invalid: typeof value };
+}
+
 function canonicalCandidateKey(
-  candidate: unknown,
-  fallbackRoutineId: string,
+  candidate: Record<string, unknown>,
+  routineId: string,
+  authorityCeiling: InboxAutonomyLevel,
   sampleWindow: InboxAutonomySampleWindow,
 ): { key: string; candidateId: string } {
-  if (!isRecord(candidate)) {
-    return {
-      key: canonicalJson({ validObject: false, valueType: typeof candidate }),
-      candidateId: '',
-    };
-  }
   const candidateId = trimOrNull(candidate['candidateId']) ?? '';
-  const routineId =
-    typeof candidate['routineId'] === 'string' ? candidate['routineId'] : null;
+  const routineIdKey = normalizedStringKey(candidate['routineId']);
   const rawPerms = candidate['permissions'];
-  const permissionsKey =
-    rawPerms === undefined
-      ? null
-      : Array.isArray(rawPerms)
-        ? rawPerms.every((p) => typeof p === 'string' && p.trim().length > 0)
-          ? [...new Set((rawPerms as string[]).map((p) => p.trim()))].sort(
-              cmpStr,
-            )
-          : {
-              invalid: rawPerms.map((p) =>
-                typeof p === 'string' ? `str:${p}` : `type:${typeof p}`,
-              ),
-            }
-        : { invalidType: typeof rawPerms };
+  let permissionsKey: unknown = null;
+  if (rawPerms !== undefined) {
+    if (
+      Array.isArray(rawPerms) &&
+      rawPerms.every((p) => typeof p === 'string' && p.trim().length > 0)
+    ) {
+      const normalized = [
+        ...new Set((rawPerms as string[]).map((p) => p.trim())),
+      ].sort(cmpStr);
+      permissionsKey = normalized.length > 0 ? normalized : null;
+    } else if (Array.isArray(rawPerms)) {
+      permissionsKey = {
+        invalid: rawPerms.map((p) =>
+          typeof p === 'string' ? `str:${p}` : `type:${typeof p}`,
+        ),
+      };
+    } else {
+      permissionsKey = { invalidType: typeof rawPerms };
+    }
+  }
+  const rawHardCeiling = candidate['hardCeiling'];
+  const hardCeilingKey =
+    rawHardCeiling === undefined
+      ? authorityCeiling
+      : isLevel(rawHardCeiling)
+        ? minLevel(authorityCeiling, rawHardCeiling)
+        : { invalid: typeof rawHardCeiling };
   const rawEstimated = candidate['estimatedCostPerRun'];
   const estimatedCostKey =
     rawEstimated === undefined
@@ -1104,20 +1170,19 @@ function canonicalCandidateKey(
       : typeof rawEstimated === 'number' &&
           Number.isFinite(rawEstimated) &&
           rawEstimated >= 0
-        ? { ok: normalizeZero(rawEstimated) }
+        ? normalizeZero(rawEstimated)
         : { invalid: typeof rawEstimated, tag: safeTag(rawEstimated) };
   const rawSamples = candidate['samples'];
   let samplesKey: unknown;
   if (!Array.isArray(rawSamples)) {
     samplesKey = { invalidType: typeof rawSamples };
   } else {
-    const targetRoutine = routineId ?? fallbackRoutineId;
-    const filtered = filterWindowSamples(
+    const prepared = prepareWindowSamples(
       rawSamples as readonly InboxAutonomySample[],
-      targetRoutine,
+      routineId,
       sampleWindow,
     );
-    const entries = filtered.map((s) =>
+    const entries = prepared.map((s) =>
       canonicalJson({
         sample: normalizeSample(s),
         invalidCost: isInvalidSampleCost(s.cost)
@@ -1130,32 +1195,14 @@ function canonicalCandidateKey(
   const key = canonicalJson({
     candidateId,
     candidateIdValid: typeof candidate['candidateId'] === 'string',
-    routineId:
-      routineId !== null
-        ? { ok: routineId }
-        : { invalid: typeof candidate['routineId'] },
+    routineId: routineIdKey,
     currentLevel:
       typeof candidate['currentLevel'] === 'string'
-        ? { ok: candidate['currentLevel'] }
+        ? candidate['currentLevel']
         : { invalid: typeof candidate['currentLevel'] },
-    hardCeiling:
-      candidate['hardCeiling'] === undefined
-        ? null
-        : typeof candidate['hardCeiling'] === 'string'
-          ? { ok: candidate['hardCeiling'] }
-          : { invalid: typeof candidate['hardCeiling'] },
-    workspaceId:
-      candidate['workspaceId'] === undefined
-        ? null
-        : typeof candidate['workspaceId'] === 'string'
-          ? { ok: trimOrNull(candidate['workspaceId']) }
-          : { invalid: typeof candidate['workspaceId'] },
-    modelPoolId:
-      candidate['modelPoolId'] === undefined
-        ? null
-        : typeof candidate['modelPoolId'] === 'string'
-          ? { ok: trimOrNull(candidate['modelPoolId']) }
-          : { invalid: typeof candidate['modelPoolId'] },
+    hardCeiling: hardCeilingKey,
+    workspaceId: normalizedStringKey(candidate['workspaceId']),
+    modelPoolId: normalizedStringKey(candidate['modelPoolId']),
     permissions: permissionsKey,
     estimatedCostPerRun: estimatedCostKey,
     samples: samplesKey,
@@ -1175,7 +1222,7 @@ export function selectInboxAutonomyCandidate(
       'Invalid candidate selection input: requires authority and candidates array',
     );
   }
-  const { now, sampleWindow } = assertControlParams(
+  const { routineId, now, sampleWindow } = assertControlParams(
     input.routineId,
     [[input.authority.hardCeiling, 'authority.hardCeiling']],
     input.sampleWindow,
@@ -1208,29 +1255,9 @@ export function selectInboxAutonomyCandidate(
     'authority.allowedPermissions',
   );
 
-  const uniqueCandidates: unknown[] = [];
+  const uniqueCandidates: Array<Record<string, unknown>> = [];
   const seenPayloads = new Set<string>();
   const idVariants = new Map<string, Set<string>>();
-  for (const c of input.candidates) {
-    const { key, candidateId } = canonicalCandidateKey(
-      c,
-      input.routineId,
-      sampleWindow,
-    );
-    if (seenPayloads.has(key)) continue;
-    seenPayloads.add(key);
-    uniqueCandidates.push(c);
-    if (candidateId.length > 0) {
-      const variants = idVariants.get(candidateId) ?? new Set<string>();
-      variants.add(key);
-      idVariants.set(candidateId, variants);
-    }
-  }
-
-  const ranked: Array<{
-    evaluation: InboxAutonomyCandidateEvaluation;
-    exactCost: ExactCost | null;
-  }> = [];
   const rejectedMap = new Map<
     string,
     { candidateId: string; reasons: Set<InboxAutonomyCandidateRejectionReason> }
@@ -1250,17 +1277,39 @@ export function selectInboxAutonomyCandidate(
     rejectedMap.set(key, entry);
   };
 
-  for (const rawCandidate of uniqueCandidates) {
-    if (!isRecord(rawCandidate)) {
+  for (const c of input.candidates) {
+    if (!isRecord(c)) {
       reject('', ['invalid_candidate']);
       continue;
     }
+    const { key, candidateId } = canonicalCandidateKey(
+      c,
+      routineId,
+      input.authority.hardCeiling,
+      sampleWindow,
+    );
+    if (seenPayloads.has(key)) continue;
+    seenPayloads.add(key);
+    uniqueCandidates.push(c);
+    if (candidateId.length > 0) {
+      const variants = idVariants.get(candidateId) ?? new Set<string>();
+      variants.add(key);
+      idVariants.set(candidateId, variants);
+    }
+  }
+
+  const ranked: Array<{
+    evaluation: InboxAutonomyCandidateEvaluation;
+    exactCost: ExactCost | null;
+  }> = [];
+
+  for (const rawCandidate of uniqueCandidates) {
     const c = rawCandidate as unknown as InboxAutonomyCandidate;
     const candidateId = trimOrNull(c.candidateId) ?? '';
     const reasons: InboxAutonomyCandidateRejectionReason[] = [];
     const hasSamplesArray = Array.isArray(c.samples);
     const windowSamples = hasSamplesArray
-      ? filterWindowSamples(c.samples, input.routineId, sampleWindow)
+      ? prepareWindowSamples(c.samples, routineId, sampleWindow)
       : [];
     const hasInvalidCostSample = windowSamples.some((s) =>
       isInvalidSampleCost(s.cost),
@@ -1296,7 +1345,7 @@ export function selectInboxAutonomyCandidate(
     ) {
       reasons.push('duplicate_candidate_id');
     }
-    if (c.routineId !== input.routineId) reasons.push('routine_mismatch');
+    if (trimOrNull(c.routineId) !== routineId) reasons.push('routine_mismatch');
     const workspaceId = trimOrNull(c.workspaceId);
     if (
       allowedWorkspaces !== undefined &&
@@ -1329,7 +1378,7 @@ export function selectInboxAutonomyCandidate(
     }
 
     const { recommendation, groupCosts } = evaluateInboxAutonomy({
-      routineId: input.routineId,
+      routineId,
       currentLevel: c.currentLevel,
       hardCeiling: minLevel(
         input.authority.hardCeiling,
@@ -1357,15 +1406,19 @@ export function selectInboxAutonomyCandidate(
           ? normalizeZero(rawEstimated)
           : null;
 
-    if (
-      maxCostPerRun !== undefined &&
-      (effectiveCost === null ||
+    if (maxCostPerRun !== undefined) {
+      if (effectiveCost === null) {
+        reject(candidateId, ['cost_unknown']);
+        continue;
+      }
+      if (
         (rawEstimated !== undefined && rawEstimated > maxCostPerRun) ||
         (groupCosts.length > 0 &&
-          exceedsPerRunBudget(groupCosts, maxCostPerRun)))
-    ) {
-      reject(candidateId, ['budget_exceeded']);
-      continue;
+          exceedsPerRunBudget(groupCosts, maxCostPerRun))
+      ) {
+        reject(candidateId, ['budget_exceeded']);
+        continue;
+      }
     }
 
     ranked.push({
@@ -1418,11 +1471,7 @@ export function selectInboxAutonomyCandidate(
       ) !== 0
     ) {
       selectionReason = 'quality';
-    } else if (
-      winner.exactCost !== null &&
-      runnerUp.exactCost !== null &&
-      compareExactCost(winner.exactCost, runnerUp.exactCost) < 0
-    ) {
+    } else if (compareExactCost(winner.exactCost, runnerUp.exactCost) < 0) {
       selectionReason = 'cost_tie_breaker';
       costTieBreakApplied = true;
     } else {
@@ -1431,8 +1480,8 @@ export function selectInboxAutonomyCandidate(
   }
 
   const fingerprint = sha256Hex({
-    version: 1,
-    routineId: input.routineId,
+    version: 2,
+    routineId,
     authority: {
       hardCeiling: input.authority.hardCeiling,
       allowedWorkspaces: allowedWorkspaces?.list,
@@ -1457,7 +1506,7 @@ export function selectInboxAutonomyCandidate(
   });
 
   return {
-    routineId: input.routineId,
+    routineId,
     grantsAuthority: false,
     hardCeiling: input.authority.hardCeiling,
     selected,
