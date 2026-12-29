@@ -25,6 +25,43 @@ export type Locator =
   | { sessionId: string }
   | { workspaceId: string; cwdRelative: string };
 
+export interface GitScope {
+  workspaceId: string;
+  cwdRelative: string;
+  sessionId?: string;
+  worktreeId?: string;
+  worktreeRevision?: number;
+}
+
+export class InvalidWorkspaceGitCapabilitiesError extends Error {}
+
+export function normalizeGitCwd(value: string): string {
+  const hasControl = [...value].some((ch) => {
+    const code = ch.codePointAt(0)!;
+    return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+  });
+  if (
+    value.length < 1 ||
+    [...value].length > 1024 ||
+    hasControl ||
+    value.includes('\\') ||
+    value.startsWith('/') ||
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(
+      value,
+    )
+  )
+    throw new Error('Invalid relative directory');
+  const segments: string[] = [];
+  for (const segment of value.split('/')) {
+    if (segment === '..') throw new Error('Invalid relative directory');
+    if (!segment || segment === '.') continue;
+    segments.push(segment);
+  }
+  const joined = segments.join('/');
+  if (/^[A-Za-z]:/.test(joined)) throw new Error('Invalid relative directory');
+  return joined || '.';
+}
+
 export type Query =
   | { operation: 'status' }
   | { operation: 'diff' }

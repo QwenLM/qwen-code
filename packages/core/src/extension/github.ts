@@ -12,11 +12,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as tar from 'tar';
 import { createDebugLogger } from '../utils/debugLogger.js';
-import {
-  ExtensionUpdateState,
-  type Extension,
-  type ExtensionConfig,
-  type ExtensionManager,
+import { ExtensionUpdateState } from './extension-update-state.js';
+import type {
+  Extension,
+  ExtensionConfig,
+  ExtensionManager,
 } from './extensionManager.js';
 import type { ExtensionInstallMetadata } from '../config/config.js';
 import { checkNpmUpdate } from './npm.js';
