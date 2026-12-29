@@ -796,17 +796,19 @@ export type SessionPrDependencyRefusal =
   | 'not-bound'
   | 'not-delivery'
   | 'ambiguous'
+  | 'conflict'
   | 'self'
   | 'invalid';
 
 export type SessionPrDependencyResult =
-  | { status: 'ok'; pr: SessionPr }
+  | { status: 'ok'; pr: SessionPr; unchanged?: true }
   | { status: SessionPrDependencyRefusal };
 
 export function setSessionPrDependency(
   filePath: string,
   deliveryUrl: string,
   upstreamUrl: string | null,
+  { ifEmpty = false }: { ifEmpty?: boolean } = {},
 ): Promise<SessionPrDependencyResult> {
   return enqueuePrMutation(filePath, async () => {
     const deliveryRef = parseDependencyRef(deliveryUrl);
@@ -837,6 +839,22 @@ export function setSessionPrDependency(
     const delivery = matches[0];
     if (!delivery) return { status: 'not-bound' };
     if (!isDelivery(delivery)) return { status: 'not-delivery' };
+    if (ifEmpty) {
+      if (!upstreamRef) return { status: 'malformed' };
+      // A sanitized read may have dropped an invalid dependency, not an empty one.
+      if (
+        read.droppedSnapshots?.length ||
+        dependencyNumber(delivery.url) !== delivery.number
+      )
+        return { status: 'unreadable' };
+      const existing = delivery.dependsOnPrs?.[0];
+      if (existing) {
+        return canonicalSessionPrUrl(existing.url) ===
+          canonicalSessionPrUrl(upstreamRef.url)
+          ? { status: 'ok', pr: delivery, unchanged: true }
+          : { status: 'conflict' };
+      }
+    }
     if (upstreamRef) {
       if (dependencyNumber(delivery.url) !== deliveryRef.number)
         delivery.url = deliveryRef.url;

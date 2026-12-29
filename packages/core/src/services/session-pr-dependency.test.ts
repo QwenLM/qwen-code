@@ -55,6 +55,60 @@ describe('PR dependency sidecar', () => {
     await rm(dir, { recursive: true, force: true });
   });
 
+  const confirm = (url = sibling.url) =>
+    setSessionPrDependency(path, delivery.url, url, { ifEmpty: true });
+
+  it('serializes concurrent confirmations without touching the winning timestamp', async () => {
+    const [first, duplicate, other] = await Promise.all([
+      confirm(),
+      confirm(),
+      confirm(upstream.url),
+    ]);
+    const bound = await expectOk(first);
+    expect(duplicate).toEqual({ status: 'ok', unchanged: true, pr: bound });
+    expect(other.status).toBe('conflict');
+    expect(await readSessionPrs(path)).toEqual([bound, sibling]);
+  });
+
+  it('preserves a manual edit during confirmation and still allows manual replace and clear', async () => {
+    const manual = await expectOk(
+      await setSessionPrDependency(path, delivery.url, upstream.url),
+    );
+    expect((await confirm()).status).toBe('conflict');
+    expect(
+      (
+        await setSessionPrDependency(path, delivery.url, null, {
+          ifEmpty: true,
+        })
+      ).status,
+    ).toBe('malformed');
+    expect(await readSessionPrs(path)).toEqual([manual, sibling]);
+    await expectOk(
+      await setSessionPrDependency(path, delivery.url, sibling.url),
+    );
+    await expectOk(await setSessionPrDependency(path, delivery.url, null));
+    await expectOk(await confirm());
+  });
+
+  it('refuses sanitized data and never recreates the active sidecar after archive', async () => {
+    const raw = JSON.stringify({ prs: [{ ...delivery, dependsOnPrs: [] }] });
+    await writeFile(path, raw);
+    expect((await confirm()).status).toBe('unreadable');
+    expect(await readSessionPrsDetailed(path)).toHaveProperty(
+      'droppedSnapshots',
+    );
+    await writeSessionPrs(path, [delivery]);
+    const archive = join(dir, 'archived.pr.json');
+    await moveSessionPrSidecar(path, archive);
+    expect((await confirm()).status).toBe('not-bound');
+    expect((await readSessionPrsDetailed(path)).status).toBe('absent');
+    await expectOk(
+      await setSessionPrDependency(archive, delivery.url, sibling.url, {
+        ifEmpty: true,
+      }),
+    );
+  });
+
   it('edits only the selected binding and clears without rebinding', async () => {
     const bound = await expectOk(
       await setSessionPrDependency(path, delivery.url, upstream.url),
