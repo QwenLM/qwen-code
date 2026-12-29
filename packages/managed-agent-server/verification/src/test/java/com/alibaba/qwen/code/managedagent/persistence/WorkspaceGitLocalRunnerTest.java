@@ -99,6 +99,28 @@ class WorkspaceGitLocalRunnerTest {
         verify(supervisor, never()).read(any(), any());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"preview", "refs"})
+    void onlyExactUnsupportedInspectionIsAConflict(String operation) throws Exception {
+        when(supervisor.capabilities()).thenReturn(JSON.writeValueAsBytes(Map.of("protocolVersion", 1,
+                "capabilities", Map.of("workspaceGitIndex", 1, "workspaceGitPlan", 1, "workspaceGitRefs", 1, "workspaceGitRefsPlan", 1))));
+        String key = operation.equals("refs") ? "gitRefs" : "gitIndex";
+        var error = Map.of("code", "workspace_git_unsupported");
+        var input = Map.<String, Object>of("operation", operation);
+        when(supervisor.read(eq(ROOT), any())).thenReturn(envelope(key, Map.of("protocolVersion", 1, "error", error)),
+                envelope(key, Map.of("protocolVersion", 1, "error", error, "data", Map.of())),
+                envelope(key, Map.of("protocolVersion", 1, "error", Map.of("code", "workspace_git_unsupported", "extra", true))),
+                envelope(key, Map.of("protocolVersion", 1, "error", Map.of("code", "workspace_git_conflict"))));
+        assertThatThrownBy(() -> runner.inspect(TARGET, input)).isInstanceOfSatisfying(ManagedAgentException.class, failure -> {
+            assertThat(failure.getStatus()).isEqualTo(409);
+            assertThat(failure.getCode()).isEqualTo("workspace_git_unsupported");
+        });
+        for (int i = 0; i < 3; i++) {
+            assertThatThrownBy(() -> runner.inspect(TARGET, input)).isInstanceOfSatisfying(ManagedAgentException.class,
+                    failure -> assertThat(failure.getStatus()).isEqualTo(503));
+        }
+    }
+
     @Test
     void oldRefsWorkerCannotReadOrReserveARefsPlan() throws Exception {
         when(supervisor.capabilities()).thenReturn(JSON.writeValueAsBytes(Map.of("protocolVersion", 1,
@@ -117,8 +139,9 @@ class WorkspaceGitLocalRunnerTest {
         runner.end(start);
     }
 
-    @Test
-    void refsUseTheSharedPlanAndDispatchOnlyThroughGitRefs() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void refsUseTheSharedPlanAndDispatchOnlyThroughGitRefs(boolean unsupported) throws Exception {
         when(supervisor.capabilities()).thenReturn(JSON.writeValueAsBytes(Map.of("protocolVersion", 1,
                 "capabilities", Map.of("workspaceGitIndex", 1, "workspaceGitPlan", 1, "workspaceGitRefs", 1, "workspaceGitRefsPlan", 1))));
         var input = Map.<String, Object>of("operation", "createBranch", "name", "topic", "expectedHead", HEAD, "refsVersion", HASH);
@@ -140,10 +163,20 @@ class WorkspaceGitLocalRunnerTest {
             var refs = JSON.readTree(bytes).path("gitRefs");
             assertThat(refs.path("refsVersion").asText()).isEqualTo(HASH);
             assertThat(refs.path("operation").asText()).isEqualTo("createBranch");
+            if (unsupported) {
+                return envelope("gitRefs", Map.of("protocolVersion", 1, "error", Map.of("code", "workspace_git_unsupported")));
+            }
             return reply("gitRefs", "createBranch", Map.of("v", 1, "head", HEAD));
         });
         begin();
         var plan = runner.prepare(start, ROOT, input);
+        if (unsupported) {
+            assertThatThrownBy(() -> runner.run(write, ROOT, input)).isInstanceOfSatisfying(ManagedAgentException.class,
+                    failure -> assertThat(failure.getStatus()).isEqualTo(503));
+            assertThatThrownBy(() -> runner.proof(start)).isInstanceOf(ManagedAgentException.class);
+            runner.end(start);
+            return;
+        }
         assertThat(runner.run(write, ROOT, input).rejected()).isFalse();
         when(domain.sealed()).thenReturn(true);
         assertThat(witness.verify(entry(true), runner.proof(write))).isTrue();
@@ -228,7 +261,10 @@ class WorkspaceGitLocalRunnerTest {
     }
 
     private byte[] reply(String key, String operation, Map<String, Object> data) throws Exception {
-        return JSON.writeValueAsBytes(Map.of("protocolVersion", 1, "ok", true, "result", Map.of("qwenVersion", "test",
-                key, Map.of("protocolVersion", 1, "operation", operation, "data", data))));
+        return envelope(key, Map.of("protocolVersion", 1, "operation", operation, "data", data));
+    }
+
+    private byte[] envelope(String key, Map<String, Object> answer) throws Exception {
+        return JSON.writeValueAsBytes(Map.of("protocolVersion", 1, "ok", true, "result", Map.of("qwenVersion", "test", key, answer)));
     }
 }

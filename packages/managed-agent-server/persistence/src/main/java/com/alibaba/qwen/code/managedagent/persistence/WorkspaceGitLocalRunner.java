@@ -91,8 +91,11 @@ public final class WorkspaceGitLocalRunner implements WorkspaceGitMutations.Runn
         require(refs || input.equals(Map.of("operation", "preview")));
         requireCapabilities(supervisor.capabilities(), refs);
         String operation = refs ? "refs" : "preview";
-        var data = read(target, refs ? REFS : INDEX, operation, input);
-        return Map.of("operation", operation, "data", data);
+        var answer = read(target, refs ? REFS : INDEX, input);
+        if (answer.equals(Map.of("protocolVersion", 1, "error", Map.of("code", "workspace_git_unsupported")))) {
+            throw WorkspaceGitProtocol.unsupported();
+        }
+        return Map.of("operation", operation, "data", success(answer, operation));
     }
 
     public static void requireCapabilities(byte[] bytes, boolean refs) {
@@ -189,14 +192,14 @@ public final class WorkspaceGitLocalRunner implements WorkspaceGitMutations.Runn
         if (claim.commitTime != null) {
             payload.put("commitTime", claim.commitTime);
         }
-        var data = read(claim.target, PLAN, phase, payload);
+        var data = success(read(claim.target, PLAN, payload), phase);
         require(Integer.valueOf(1).equals(data.get("v")));
         return data;
     }
 
-    private Map<String, Object> read(Target target, String key, String operation, Map<String, Object> input) {
+    private Map<String, Object> read(Target target, String key, Map<String, Object> input) {
         byte[] bytes = supervisor.read(target.root(), request(target, key, input));
-        return success(reply(bytes, key), operation);
+        return reply(bytes, key);
     }
 
     private byte[] request(Target target, String key, Map<String, Object> input) {
