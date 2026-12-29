@@ -522,11 +522,14 @@ export function createManager(config, dependencies = {}) {
     const knownResetAt = replacesReset ? resetAt : quota.resetAt || resetAt;
     const retryDelayMs =
       retryHonored && retry * 1000 <= MAX_RATE_LIMIT_WAIT_MS ? retry * 1000 : 0;
+    const syntheticUntilReplaceable =
+      quota.resetSynthetic === true &&
+      (quota.until === undefined || quota.until <= quota.resetAt);
     const shortenSynthetic =
       exhausted &&
       resetAt === 0 &&
-      quota.resetSynthetic === true &&
       quota.resetAt !== undefined &&
+      syntheticUntilReplaceable &&
       retryDelayMs > 0 &&
       now + retryDelayMs < quota.resetAt;
     if (limited || (exhausted && !staleReset)) {
@@ -535,10 +538,13 @@ export function createManager(config, dependencies = {}) {
         retryDelayMs ? now + retryDelayMs : 0,
       );
       quota.failures = (quota.failures ?? 0) + 1;
-      quota.until = Math.max(
-        quota.until ?? 0,
-        deadline || now + backoffDelay(quota.failures, true),
-      );
+      quota.until =
+        syntheticUntilReplaceable && (shortenSynthetic || replacesReset)
+          ? deadline
+          : Math.max(
+              quota.until ?? 0,
+              deadline || now + backoffDelay(quota.failures, true),
+            );
       response.retryAt = quota.until;
     } else if (status >= 200 && status < 300) quota.failures = 0;
     if (replacesReset) {

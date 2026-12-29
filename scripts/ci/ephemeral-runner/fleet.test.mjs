@@ -838,6 +838,15 @@ test('fleet CLI reports the underlying startup error', async (t) => {
   assert.equal(malformed.status, 1);
   assert.match(malformed.stderr, /Invalid paired worker configuration JSON/);
   assert.doesNotMatch(malformed.stderr, /qw_secret/);
+  await writeFile(cfg, '{"repo":"secret_manager_value",}');
+  const malformedManager = spawnSync(
+    process.execPath,
+    [fileURLToPath(new URL('./fleet.mjs', import.meta.url)), cfg, workerPath],
+    { env: { ...process.env, GH_TOKEN: 'local-test' }, encoding: 'utf8' },
+  );
+  assert.equal(malformedManager.status, 1);
+  assert.match(malformedManager.stderr, /Invalid manager configuration JSON/);
+  assert.doesNotMatch(malformedManager.stderr, /secret_manager_value/);
 });
 
 test('pre-aborted fleet does not start a manager or send reports', async (t) => {

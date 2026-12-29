@@ -299,7 +299,9 @@ markers on any status) the pool honors positive numeric or future HTTP-date
 Retry-After on non-2xx responses (2xx, zero and already-past values are
 ignored) and exhausted Core reset times even beyond 300 s up to a two-hour
 sanity bound,
-falling back to 30 s doubling to a 300 s cap with jitter. Responses to requests
+falling back to 30 s doubling to a 300 s cap with jitter. A synthetic fallback
+window may be shortened by a shorter Retry-After or an authoritative reset;
+explicit longer retry deadlines are never shortened. Responses to requests
 sent before a window expired do not alter the new window's supply or cooldown;
 fresh non-2xx responses still honor Retry-After even when their reset header is stale.
 Confirmed rate-limit signals on a JIT failure whose status could still have

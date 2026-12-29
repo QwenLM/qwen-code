@@ -133,36 +133,98 @@ test('stale-reset 429 honors Retry-After without extending the new window', asyn
   assert.ok(quota.left > 0);
 });
 
-test('short Retry-After shortens a preexisting synthetic window', async (t) => {
+async function concurrentQuotaErrors(t, errors) {
   const f = await managerFixture(t);
   clock(t);
-  const quota = { left: 3, resetAt: 1_030_000, resetSynthetic: true };
-  const manager = createManager(f.config, {
-    ...f,
-    quota,
-    async command(program, args, options) {
-      if (
-        program === 'gh' &&
-        args.some((arg) => arg.includes('/actions/runners?'))
-      )
-        return 'HTTP/2 429 Too Many Requests\nX-RateLimit-Remaining: 0\nRetry-After: 1\n\n{"runners":[],"total_count":0}';
-      return f.command(program, args, options);
+  t.mock.method(Math, 'random', () => 0);
+  const quota = {};
+  const gates = errors.map(() => Promise.withResolvers());
+  const allStarted = Promise.withResolvers();
+  let started = 0;
+  const manager = createManager(
+    { ...f.config, slots: errors.length },
+    {
+      quota,
+      async command(program, args, options) {
+        if (
+          program === 'gh' &&
+          args.some((arg) => arg.includes('generate-jitconfig'))
+        ) {
+          const index = started++;
+          if (started === errors.length) allStarted.resolve();
+          await gates[index].promise;
+          throw Object.assign(new Error('gh failed'), errors[index]);
+        }
+        return f.command(program, args, options);
+      },
     },
-  });
-  await manager.cleanup(1, {
-    name: 'ecs-qwen-trial-1-77777777-7777-4777-8777-777777777777',
-    runnerName: 'slot1',
-    runnerId: 1,
-  });
+  );
+  const runs = Promise.allSettled(
+    errors.map((_, index) => manager.cycle(index + 1)),
+  );
+  await allStarted.promise;
+  return { quota, gates, runs };
+}
+
+test('short Retry-After shortens a preexisting synthetic window', async (t) => {
+  const { quota, gates, runs } = await concurrentQuotaErrors(t, [
+    { status: 403, remaining: 0 },
+    { status: 429, remaining: 0, retry: 1 },
+  ]);
+  gates[0].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(quota.until, 1_015_000);
+  assert.equal(quota.resetAt, 1_015_000);
+  assert.equal(quota.resetSynthetic, true);
+  gates[1].resolve();
+  await runs;
   assert.equal(quota.until, 1_001_000);
   assert.equal(quota.resetAt, 1_001_000);
   assert.equal(quota.resetSynthetic, true);
 });
 
+test('short Retry-After does not shorten an explicit longer retry deadline', async (t) => {
+  const { quota, gates, runs } = await concurrentQuotaErrors(t, [
+    { status: 403, remaining: 0 },
+    { status: 429, remaining: 0, retry: 60 },
+    { status: 429, remaining: 0, retry: 1 },
+  ]);
+  gates[0].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  gates[1].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(quota.until, 1_060_000);
+  gates[2].resolve();
+  await runs;
+  assert.equal(quota.until, 1_060_000);
+});
+
+test('authoritative reset replaces a synthetic window deadline', async (t) => {
+  const { quota, gates, runs } = await concurrentQuotaErrors(t, [
+    { status: 403, remaining: 0 },
+    { status: 429, remaining: 0, reset: 1006 },
+  ]);
+  gates[0].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(quota.until, 1_015_000);
+  gates[1].resolve();
+  await runs;
+  assert.equal(quota.until, 1_006_000);
+  assert.equal(quota.resetAt, 1_006_000);
+  assert.equal(quota.resetSynthetic, false);
+});
+
 test('rejects overlength repository names', async (t) => {
   const f = await managerFixture(t);
-  assert.throws(
-    () => createManager({ ...f.config, repo: `${'a'.repeat(101)}/repo` }),
-    /Invalid manager configuration/,
+  for (const repo of [`${'a'.repeat(101)}/repo`, `owner/${'b'.repeat(101)}`])
+    assert.throws(
+      () => createManager({ ...f.config, repo }),
+      /Invalid manager configuration/,
+    );
+  assert.doesNotThrow(() =>
+    createManager({
+      ...f.config,
+      repo: `${'a'.repeat(100)}/${'b'.repeat(100)}`,
+    }),
   );
 });
