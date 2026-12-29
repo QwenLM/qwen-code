@@ -43,7 +43,8 @@ interface MockSharedTokenManager {
 const mockOpenBrowserSecurely = vi.hoisted(() => vi.fn());
 
 // Mock SharedTokenManager
-vi.mock('./sharedTokenManager.js', () => ({
+vi.mock('./sharedTokenManager.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./sharedTokenManager.js')>()),
   withQwenCredentialWriteLock: (_path: string, write: () => Promise<void>) =>
     write(),
   SharedTokenManager: class {
@@ -83,19 +84,6 @@ vi.mock('./sharedTokenManager.js', () => ({
     clearCache(): void {
       // Do nothing in mock
     }
-  },
-  TokenManagerError: class extends Error {
-    constructor(message: string) {
-      super(message);
-      this.name = 'TokenManagerError';
-    }
-  },
-  TokenError: {
-    REFRESH_FAILED: 'REFRESH_FAILED',
-    NO_REFRESH_TOKEN: 'NO_REFRESH_TOKEN',
-    LOCK_TIMEOUT: 'LOCK_TIMEOUT',
-    FILE_ACCESS_ERROR: 'FILE_ACCESS_ERROR',
-    NETWORK_ERROR: 'NETWORK_ERROR',
   },
 }));
 
@@ -659,6 +647,7 @@ describe('QwenOAuth2Client', () => {
 
       expect(error).toBeInstanceOf(Error);
       expect(error.cause).toBe(networkError);
+      expect(error).toMatchObject({ type: TokenError.NETWORK_ERROR });
       expect(error.message).toContain('Token refresh failed:');
       expect(error.message).toContain(
         'https://chat.qwen.ai/api/v1/oauth2/token',
@@ -734,20 +723,36 @@ describe('getQwenOAuthClient', () => {
     restore();
   });
 
-  it('never starts device authorization on repeated background failures', async () => {
-    const restore = stubManager(failingManager('Token refresh failed'));
-    try {
-      for (let attempt = 0; attempt < 3; attempt++) {
-        await expect(getQwenOAuthClient(s.config)).rejects.toThrow(
-          'Qwen OAuth credentials expired',
-        );
+  it.each([
+    [TokenError.NETWORK_ERROR, /network/i],
+    [TokenError.LOCK_TIMEOUT, /lock/i],
+    [TokenError.FILE_ACCESS_ERROR, /file/i],
+    [TokenError.REFRESH_FAILED, /retry|try again/i],
+  ] as const)(
+    'reports background %s without prompting for login',
+    async (type, reason) => {
+      const cause = new TokenManagerError(type, 'internal detail');
+      const restore = stubManager({
+        getValidCredentials: vi.fn().mockRejectedValue(cause),
+      });
+      try {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const result = getQwenOAuthClient(s.config);
+          await expect(result).rejects.toMatchObject({
+            cause,
+            message: expect.stringMatching(reason),
+          });
+          await expect(result).rejects.not.toThrow(
+            /expired|\/auth|internal detail/i,
+          );
+        }
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(mockOpenBrowserSecurely).not.toHaveBeenCalled();
+      } finally {
+        restore();
       }
-      expect(global.fetch).not.toHaveBeenCalled();
-      expect(mockOpenBrowserSecurely).not.toHaveBeenCalled();
-    } finally {
-      restore();
-    }
-  });
+    },
+  );
 
   it('should handle cached credentials refresh failure', async () => {
     const restore = stubManager(failingManager('Token refresh failed'));
@@ -760,8 +765,17 @@ describe('getQwenOAuthClient', () => {
     restore();
   });
 
-  it('should not start device flow when requireCachedCredentials is true', async () => {
-    const restore = stubManager(failingManager()); // hit the fallback path
+  it.each([
+    new TokenManagerError(TokenError.NO_REFRESH_TOKEN, 'Missing credentials'),
+    new TokenManagerError(
+      TokenError.REFRESH_FAILED,
+      'Rejected',
+      new CredentialsClearRequiredError('invalid_grant'),
+    ),
+  ])('asks for login without starting device flow for %s', async (cause) => {
+    const restore = stubManager({
+      getValidCredentials: vi.fn().mockRejectedValue(cause),
+    });
     // If requireCachedCredentials is honored, no device-flow request starts.
     respond({ ok: true } as Response);
 

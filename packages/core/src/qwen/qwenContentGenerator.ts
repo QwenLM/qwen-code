@@ -7,7 +7,10 @@
 import { OpenAIContentGenerator } from '../core/openaiContentGenerator/index.js';
 import { DashScopeOpenAICompatibleProvider } from '../core/openaiContentGenerator/provider/dashscope.js';
 import type { IQwenOAuth2Client } from './qwenOAuth2.js';
-import { SharedTokenManager } from './sharedTokenManager.js';
+import {
+  cachedCredentialErrorMessage,
+  SharedTokenManager,
+} from './sharedTokenManager.js';
 import { type Config } from '../config/config.js';
 import type {
   GenerateContentParameters,
@@ -104,9 +107,7 @@ export class QwenContentGenerator extends OpenAIContentGenerator {
         throw error;
       }
       this.debugLogger.warn('Failed to get token from shared manager:', error);
-      throw new Error(
-        'Failed to obtain valid Qwen access token. Please re-authenticate.',
-      );
+      throw new Error(cachedCredentialErrorMessage(error), { cause: error });
     }
   }
 
