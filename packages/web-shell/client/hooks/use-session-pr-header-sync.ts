@@ -26,7 +26,10 @@ import {
   subscribeSessionCatalogWorkspacePages,
   type SessionCatalogRouteCapabilities,
 } from '../session-catalog/session-catalog-store';
-import { canonicalSessionPrUrl } from '../utils/pr-command';
+import {
+  canonicalPrUrl,
+  canonicalSessionPrBindingUrl,
+} from '../utils/pr-command';
 
 export type SessionSummaryMergeSource = 'catalog' | 'status' | 'standalone';
 
@@ -187,7 +190,14 @@ function mergePrActivity(
 }
 
 function sessionPrIdentityKey(pr: DaemonSessionPrInfo): string {
-  return `${pr.number}\0${canonicalSessionPrUrl(pr.url)}`;
+  return `${pr.number}\0${canonicalSessionPrBindingUrl(pr.url)}`;
+}
+
+function canonicalDependencyDeliveryUrl(url: string): string {
+  const parsed = canonicalPrUrl(url);
+  return parsed
+    ? parsed.url.replace(/^http:/i, 'https:')
+    : canonicalSessionPrBindingUrl(url);
 }
 
 function mergeSingleStatusPr(
@@ -201,7 +211,10 @@ function mergeSingleStatusPr(
   // Same-number rebind to another repository: a frozen /status response still
   // pointing at the replaced URL must not overwrite the catalog's rebound PR
   // unless /status carries a provably newer activity stamp.
-  if (canonicalSessionPrUrl(prev.url) !== canonicalSessionPrUrl(next.url)) {
+  if (
+    canonicalSessionPrBindingUrl(prev.url) !==
+    canonicalSessionPrBindingUrl(next.url)
+  ) {
     return hasPrevObs && hasNextObs && nextObsMs > prevObsMs ? next : prev;
   }
   const { activity, usedPrevBase } = mergePrActivity(
@@ -240,7 +253,11 @@ function mergeSingleStatusPr(
     : (next.issues ?? prev.issues);
   const statusSnapshotIsStale =
     hasPrevObs && (!hasNextObs || prevObsMs > nextObsMs);
-  const role = statusSnapshotIsStale ? prev.role : next.role;
+  const nextProvidesFreshObservation =
+    hasNextObs && (!hasPrevObs || nextObsMs > prevObsMs);
+  const role = statusSnapshotIsStale
+    ? prev.role
+    : (next.role ?? (nextProvidesFreshObservation ? undefined : prev.role));
   const prevDependencyTime = parseTimestampMs(prev.dependsOnPrsUpdatedAt);
   const nextDependencyTime = parseTimestampMs(next.dependsOnPrsUpdatedAt);
   let dependencySource: DaemonSessionPrInfo;
@@ -284,7 +301,10 @@ function mergeSingleStatusPr(
   delete merged.role;
   if (role !== undefined) merged.role = role;
   if (dependsOnPrs === undefined) delete merged.dependsOnPrs;
-  else merged.dependsOnPrs = dependsOnPrs;
+  else {
+    merged.dependsOnPrs = dependsOnPrs;
+    merged.url = canonicalDependencyDeliveryUrl(dependencySource.url);
+  }
   if (dependsOnPrsUpdatedAt === undefined) delete merged.dependsOnPrsUpdatedAt;
   else merged.dependsOnPrsUpdatedAt = dependsOnPrsUpdatedAt;
   return merged;

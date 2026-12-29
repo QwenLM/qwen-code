@@ -7,6 +7,7 @@
 import { existsSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import lockfile from 'proper-lockfile';
 import { isNodeError } from '../utils/errors.js';
 import { atomicWriteJSON } from '../utils/atomicFileWrite.js';
@@ -105,8 +106,24 @@ export function isValidSessionPrMergeStateStatus(
   );
 }
 
+export type PrAttentionReason = {
+  kind: 'review' | 'thread' | 'ci' | 'conflict' | 'behind';
+  key: string;
+  state: 'action' | 'waiting' | 'unknown' | 'cleared';
+  evidence: string;
+};
+
+export type PrAttention = {
+  headSha: string;
+  observedAt: string;
+  validUntil: string;
+  complete: boolean;
+  reasons: PrAttentionReason[];
+};
+
 export interface SessionPrActivity {
   observedAt: string;
+  inboxAttention?: PrAttention;
   /** Last successful comment-activity query; absent when never read or failing. */
   commentsObservedAt?: string;
   headSha?: string;
@@ -447,6 +464,60 @@ function isValidReviewerLoginList(
   );
 }
 
+const PR_ATTENTION_EVIDENCE_KEYS = new Set([
+  'rerequested',
+  'head_updated',
+  'prior_review',
+  'changes_requested',
+  'recheck_requested',
+  'review_resolved',
+  'unresolved',
+  'threads_resolved',
+  'checks_failed',
+  'checks_passed',
+  'checks_pending',
+  'conflicting',
+  'mergeable',
+  'behind',
+  'up_to_date',
+  'incomplete',
+]);
+
+export function isPrAttention(value: unknown): value is PrAttention {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Partial<PrAttention>;
+  if (
+    typeof v.headSha !== 'string' ||
+    !/^[0-9a-f]{7,64}$/i.test(v.headSha) ||
+    !isValidTimestamp(v.observedAt) ||
+    !isValidTimestamp(v.validUntil) ||
+    typeof v.complete !== 'boolean' ||
+    !Array.isArray(v.reasons) ||
+    v.reasons.length > 5
+  ) {
+    return false;
+  }
+  const seen = new Set<string>();
+  for (const reason of v.reasons) {
+    if (
+      !reason ||
+      !['review', 'thread', 'ci', 'conflict', 'behind'].includes(reason.kind) ||
+      seen.has(reason.kind) ||
+      !['action', 'waiting', 'unknown', 'cleared'].includes(reason.state) ||
+      typeof reason.key !== 'string' ||
+      reason.key.length > 256 ||
+      !reason.key.trim() ||
+      hasControlOrBidiCharacter(reason.key) ||
+      typeof reason.evidence !== 'string' ||
+      !PR_ATTENTION_EVIDENCE_KEYS.has(reason.evidence)
+    ) {
+      return false;
+    }
+    seen.add(reason.kind);
+  }
+  return true;
+}
+
 function isValidActivity(value: unknown): value is SessionPrActivity {
   if (value === null || typeof value !== 'object') return false;
   const v = value as Record<string, unknown>;
@@ -457,6 +528,9 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
     (v['headSha'] === undefined ||
       (typeof v['headSha'] === 'string' &&
         /^[0-9a-f]{7,64}$/i.test(v['headSha']))) &&
+    (v['inboxAttention'] === undefined ||
+      (isPrAttention(v['inboxAttention']) &&
+        v['inboxAttention'].headSha === v['headSha'])) &&
     (v['isDraft'] === undefined || typeof v['isDraft'] === 'boolean') &&
     (v['mergeable'] === undefined ||
       v['mergeable'] === 'mergeable' ||
@@ -664,7 +738,7 @@ function dependencyNumber(url: unknown): number | undefined {
   return parsed.ok ? parsed.number : undefined;
 }
 
-function canonicalDependencyBindingUrl(url: string): string | undefined {
+export function canonicalDependencyBindingUrl(url: string): string | undefined {
   if (!URL.canParse(url)) return undefined;
   const parsed = new URL(url);
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
@@ -675,6 +749,10 @@ function canonicalDependencyBindingUrl(url: string): string | undefined {
     );
   if (!match) return undefined;
   return `https://${parsed.host}/${match[1]}/${match[2]}/pull/${match[3]}`.toLowerCase();
+}
+
+function sessionPrIdentityUrl(url: string): string {
+  return canonicalDependencyBindingUrl(url) ?? canonicalSessionPrUrl(url);
 }
 
 function isDelivery(pr: { source?: unknown; role?: unknown }): boolean {
@@ -1267,12 +1345,8 @@ export function mergeSessionPrLists(
     const sameInstant = entryTime === knownTime;
     const [newer, older] =
       entryTime >= knownTime ? [entry, known] : [known, entry];
-    // A dependency write may have normalized just one half of a split pair.
     const samePr =
-      (canonicalDependencyBindingUrl(newer.url) ??
-        canonicalSessionPrUrl(newer.url)) ===
-      (canonicalDependencyBindingUrl(older.url) ??
-        canonicalSessionPrUrl(older.url));
+      sessionPrIdentityUrl(newer.url) === sessionPrIdentityUrl(older.url);
     const source =
       samePr &&
       sessionPrSourceAuthority(older.source) >
@@ -1584,7 +1658,7 @@ export function upsertSessionPr(
     const known = existing.find(
       (entry) =>
         entry.number === pr.number &&
-        canonicalSessionPrUrl(entry.url) === canonicalSessionPrUrl(pr.url),
+        sessionPrIdentityUrl(entry.url) === sessionPrIdentityUrl(pr.url),
     );
     // An explicit source upgrades the entry (review → create) but never
     // DOWNGRADES it: the worktree convention binding names the PR the
@@ -1702,8 +1776,7 @@ export function upsertSessionPrs(
       }
       if (
         known &&
-        canonicalSessionPrUrl(known.url) ===
-          canonicalSessionPrUrl(candidate.url)
+        sessionPrIdentityUrl(known.url) === sessionPrIdentityUrl(candidate.url)
       ) {
         let upgraded = known;
         if (
@@ -1820,6 +1893,7 @@ export function sameSessionPrActivity(
     left.observedAt === right.observedAt &&
     left.commentsObservedAt === right.commentsObservedAt &&
     left.headSha === right.headSha &&
+    isDeepStrictEqual(left.inboxAttention, right.inboxAttention) &&
     left.isDraft === right.isDraft &&
     left.mergeable === right.mergeable &&
     left.mergeStateStatus === right.mergeStateStatus &&
@@ -1902,7 +1976,7 @@ export function updateSessionPrStates(
       const fetched = states.get(entry.number);
       if (
         fetched === undefined ||
-        canonicalSessionPrUrl(fetched.url) !== canonicalSessionPrUrl(entry.url)
+        sessionPrIdentityUrl(fetched.url) !== sessionPrIdentityUrl(entry.url)
       ) {
         return entry;
       }
@@ -2044,11 +2118,11 @@ export function removeSessionPr(
       return { status: 'ok', prs: detailed.prs, removed: false };
     }
     const targetCanonical =
-      target.url !== undefined ? canonicalSessionPrUrl(target.url) : undefined;
+      target.url !== undefined ? sessionPrIdentityUrl(target.url) : undefined;
     const matches = (entry: SessionPr): boolean =>
       entry.number === target.number &&
       (targetCanonical === undefined ||
-        canonicalSessionPrUrl(entry.url) === targetCanonical);
+        sessionPrIdentityUrl(entry.url) === targetCanonical);
     const removedPr = detailed.prs.find(matches);
     if (!removedPr) {
       return { status: 'ok', prs: detailed.prs, removed: false };

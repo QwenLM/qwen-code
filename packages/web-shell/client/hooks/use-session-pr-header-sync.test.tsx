@@ -223,6 +223,77 @@ describe('mergeSessionSummary', () => {
       .prs?.[0];
     expect(merged?.role).toBeUndefined();
     expect(merged?.dependsOnPrs).toEqual([upstream]);
+
+    const clearVariant = makeSummary('s1', {
+      prs: [
+        {
+          ...base,
+          url: `${base.url}/files`,
+          dependsOnPrsUpdatedAt: t3,
+          activity: { observedAt: t3 },
+        },
+      ],
+    });
+    const variantMerged = mergeSessionSummary(edge, clearVariant, 'status')
+      .prs?.[0];
+    expect(variantMerged).not.toHaveProperty('dependsOnPrs');
+    expect(variantMerged?.dependsOnPrsUpdatedAt).toBe(t3);
+
+    const edgeVariant = makeSummary('s1', {
+      prs: [
+        {
+          ...base,
+          url: `${base.url}/files`,
+          dependsOnPrs: [upstream],
+          dependsOnPrsUpdatedAt: t3,
+        },
+      ],
+    });
+    const keptEdge = mergeSessionSummary(edge, edgeVariant, 'status').prs?.[0];
+    expect(keptEdge).toMatchObject({
+      url: base.url,
+      dependsOnPrs: [upstream],
+      dependsOnPrsUpdatedAt: t3,
+    });
+
+    const attestedUrl = 'https://github.com/QwenLM/qwen-code/pull/42';
+    const attestedEdge = makeSummary('s1', {
+      prs: [
+        {
+          ...base,
+          url: attestedUrl,
+          dependsOnPrs: [upstream],
+          dependsOnPrsUpdatedAt: t2,
+        },
+      ],
+    });
+    const attestedVariant = makeSummary('s1', {
+      prs: [
+        {
+          ...base,
+          url: `${attestedUrl}/files`,
+          dependsOnPrs: [upstream],
+          dependsOnPrsUpdatedAt: t3,
+        },
+      ],
+    });
+    expect(
+      mergeSessionSummary(attestedEdge, attestedVariant, 'status').prs?.[0]
+        ?.url,
+    ).toBe(attestedUrl);
+  });
+
+  it('preserves a role when neither side carries a newer status observation', () => {
+    const pr = {
+      number: 42,
+      url: 'https://github.com/example/repo/pull/42',
+      source: 'create' as const,
+    };
+    const prev = makeSummary('s1', { prs: [{ ...pr, role: 'review' }] });
+    const next = makeSummary('s1', { prs: [{ ...pr }] });
+    expect(mergeSessionSummary(prev, next, 'status').prs?.[0]?.role).toBe(
+      'review',
+    );
   });
 
   it('prevents frozen bind-time /status snapshots from regressing merged/activity/source, handles comment skew, and matches daemon number identity and 10-PR cap', () => {

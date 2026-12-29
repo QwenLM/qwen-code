@@ -293,6 +293,15 @@ describe('PR layer diff', () => {
         detail([legacyUp, { ...down, prs: [delivery] }])?.querySelectorAll('a'),
       ).toHaveLength(3);
     }
+    for (const upstreamUrl of [`${repo}/pull/1.diff`, `${repo}/pull/1.patch`]) {
+      const legacyUp: DaemonSessionSummary = {
+        ...up,
+        prs: [{ ...lower, url: upstreamUrl }],
+      };
+      expect(
+        detail([legacyUp, { ...down, prs: [delivery] }])?.querySelectorAll('a'),
+      ).toHaveLength(3);
+    }
     const legacyTarget: DaemonSessionSummary = {
       ...down,
       prs: [{ ...down.prs![0]!, url: `${repo}/pull/2/files` }],

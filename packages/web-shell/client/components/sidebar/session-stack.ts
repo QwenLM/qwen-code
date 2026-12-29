@@ -8,12 +8,10 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import { canonicalDependencyBindingUrl } from '../../utils/pr-command';
+
 export function isDelivery(pr: DaemonSessionPrInfo): boolean {
-  return (
-    (pr.source === 'create' || pr.source === 'worktree') &&
-    pr.role !== 'review' &&
-    pr.role !== 'verify'
-  );
+  return pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify';
 }
 
 /** Canonical browser-safe PR identity for stored binding and compare matching. */
@@ -43,7 +41,7 @@ export function prBindingIdentity(pr: { number: number; url: string }) {
   }
   const pathname = parsed.pathname.replace(/\/+$/, '');
   const match =
-    /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)(?:\/(?:files|commits))?$/.exec(
+    /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)(?:(?:\/(?:files|commits))|\.(?:diff|patch))?$/i.exec(
       pathname,
     );
   if (!match) return;
@@ -74,10 +72,10 @@ function dependencyKey(
   session: DaemonSessionSummary,
   pr: Pick<DaemonSessionPrInfo, 'url' | 'number'>,
 ): string | undefined {
-  if (!session.workspaceCwd) return undefined;
-  const identity = prBindingIdentity(pr);
-  if (!identity) return undefined;
-  return `${session.workspaceCwd}\u0000${identity.url}`;
+  if (!session.workspaceCwd || typeof pr?.url !== 'string') return undefined;
+  const identity = canonicalDependencyBindingUrl(pr.url);
+  if (!identity || !identity.endsWith(`/pull/${pr.number}`)) return undefined;
+  return `${session.workspaceCwd}\u0000${identity}`;
 }
 
 /**
@@ -144,7 +142,7 @@ export function prRepoKey(url: string): string | undefined {
   }
   const path = parsed.pathname.replace(/\/+$/, '');
   const match =
-    /^\/([\w.-]+)\/([\w.-]+)\/pull\/\d+(?:\/(?:files|commits))?$/.exec(path);
+    /^\/([\w.-]+)\/([\w.-]+)\/pull\/\d+(?:\/(?:files|commits))?$/i.exec(path);
   if (!match) return undefined;
   return `${parsed.host.toLowerCase()}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}`;
 }
@@ -280,13 +278,20 @@ function topologicalOrder(
 /** All PR, Git and explicit edges before the sidebar breaks cycles for display. */
 export function collectStackCandidates(
   sessions: readonly DaemonSessionSummary[],
-): {
-  byId: Map<string, DaemonSessionSummary>;
-  edges: StackEdge[];
-} {
-  const byId = new Map<string, DaemonSessionSummary>();
+) {
+  // Count all PR owners, but the ID-keyed graph cannot represent a reused ID
+  // that belongs to different workspaces.
+  const byId = new Map<string, DaemonSessionSummary | undefined>();
   for (const session of sessions) {
-    byId.set(session.sessionId, session);
+    const id = session.sessionId;
+    if (!byId.has(id)) {
+      byId.set(id, session);
+    } else {
+      const existing = byId.get(id);
+      if (existing && existing.workspaceCwd !== session.workspaceCwd) {
+        byId.set(id, undefined);
+      }
+    }
   }
 
   // head ref (repo-qualified) and branch name → the sessions owning them.
@@ -343,7 +348,7 @@ export function collectStackCandidates(
 
   const candidates = new Map<string, StackEdge>();
   const offer = (edge: StackEdge): void => {
-    if (!byId.has(edge.upstream) || !byId.has(edge.downstream)) return;
+    if (!byId.get(edge.upstream) || !byId.get(edge.downstream)) return;
     const key = `${edge.downstream}\u0000${edge.upstream}`;
     const known = candidates.get(key);
     if (
@@ -416,12 +421,6 @@ export function deriveSessionStacks(
   sessions: readonly DaemonSessionSummary[],
 ): Map<string, SessionStackInfo> {
   const { byId, edges } = collectStackCandidates(sessions);
-  const seenIds = new Set<string>();
-  const ambiguousIds = new Set<string>();
-  for (const session of sessions) {
-    if (seenIds.has(session.sessionId)) ambiguousIds.add(session.sessionId);
-    else seenIds.add(session.sessionId);
-  }
   const upstreamOf = new Map<string, string[]>();
   const downstreamOf = new Map<string, string[]>();
   // Equal-strength edges break ties by session id, not by catalog position:
@@ -429,21 +428,16 @@ export function deriveSessionStacks(
   // the same direction on every page order, and a session with several
   // upstreams must list them in the same order, or the pill's jump target
   // changes as pages load.
-  const orderedEdges = edges
-    .filter(
-      (edge) =>
-        !ambiguousIds.has(edge.upstream) && !ambiguousIds.has(edge.downstream),
-    )
-    .sort(
-      (a, b) =>
-        RELATION_PRIORITY[a.source] - RELATION_PRIORITY[b.source] ||
-        (a.downstream < b.downstream
-          ? -1
-          : a.downstream > b.downstream
-            ? 1
-            : 0) ||
-        (a.upstream < b.upstream ? -1 : a.upstream > b.upstream ? 1 : 0),
-    );
+  const orderedEdges = edges.sort(
+    (a, b) =>
+      RELATION_PRIORITY[a.source] - RELATION_PRIORITY[b.source] ||
+      (a.downstream < b.downstream
+        ? -1
+        : a.downstream > b.downstream
+          ? 1
+          : 0) ||
+      (a.upstream < b.upstream ? -1 : a.upstream > b.upstream ? 1 : 0),
+  );
   for (const edge of orderedEdges) {
     // Adding downstream → upstream closes a cycle exactly when the upstream
     // already reaches the downstream. `reachesUpstream` also answers true for
@@ -492,9 +486,13 @@ export function deriveSessionStacks(
     // Restore the page order so the tie-break inside the topological sort is
     // the sidebar's own, not the traversal's.
     const memberSet = new Set(members);
-    const ordered = sessions
-      .filter((s) => memberSet.has(s.sessionId))
-      .map((s) => s.sessionId);
+    const ordered: string[] = [];
+    const orderedIds = new Set<string>();
+    for (const s of sessions) {
+      if (!memberSet.has(s.sessionId) || orderedIds.has(s.sessionId)) continue;
+      orderedIds.add(s.sessionId);
+      ordered.push(s.sessionId);
+    }
     const chain = topologicalOrder(ordered, upstreamOf, downstreamOf);
     const stackMembers = chain.map((id) => byId.get(id)!);
     chain.forEach((id, position) => {
@@ -520,7 +518,11 @@ export function sortSessionStackSiblings(
   siblings: readonly DaemonSessionSummary[],
   stacks: ReadonlyMap<string, SessionStackInfo>,
 ): readonly DaemonSessionSummary[] {
-  const present = new Set(siblings.map((s) => s.sessionId));
+  const present = new Set<string>();
+  for (const sibling of siblings) {
+    if (present.has(sibling.sessionId)) return siblings;
+    present.add(sibling.sessionId);
+  }
   const upstreamOf = new Map<string, readonly string[]>();
   const downstreamOf = new Map<string, string[]>();
   const slots: number[] = [];

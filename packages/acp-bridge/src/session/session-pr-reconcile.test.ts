@@ -168,7 +168,7 @@ describe('AcpSessionBridge.reconcileSessionPrs', () => {
     ]);
 
     bridge.updateSessionMetadata(session.sessionId, {
-      pr: { number: 3001, url: `${url}/?tab=files`, state: 'open' },
+      pr: { number: 3001, url: `${url}/files`, state: 'open' },
     });
     expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([
       expect.objectContaining({
@@ -193,6 +193,45 @@ describe('AcpSessionBridge.reconcileSessionPrs', () => {
       bridge.getSessionSummary(session.sessionId).prs?.[0],
     ).not.toHaveProperty('dependsOnPrsUpdatedAt');
 
+    await bridge.closeSession(session.sessionId);
+    await bridge.shutdown();
+  });
+
+  it('treats a URL-variant rebind of the same state as unchanged metadata', async () => {
+    const bridge = makeBridge({
+      channelFactory: async () => makeChannel().channel,
+    });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const url = 'https://github.com/QwenLM/qwen-code/pull/3003';
+    const upstream = { number: 8, url: 'https://github.com/other/repo/pull/8' };
+    const marker = '2026-12-29T00:00:00.000Z';
+    bridge.seedSessionPrs?.(session.sessionId, [
+      {
+        number: 3003,
+        url,
+        state: 'open',
+        source: 'create',
+        dependsOnPrs: [upstream],
+        dependsOnPrsUpdatedAt: marker,
+      },
+    ]);
+    const revision = bridge.getSessionCatalogVersion().revision;
+
+    bridge.updateSessionMetadata(session.sessionId, {
+      pr: { number: 3003, url: `${url}/files`, state: 'open' },
+    });
+
+    expect(bridge.getSessionCatalogVersion().revision).toBe(revision);
+    expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([
+      expect.objectContaining({
+        number: 3003,
+        url,
+        state: 'open',
+        source: 'create',
+        dependsOnPrs: [upstream],
+        dependsOnPrsUpdatedAt: marker,
+      }),
+    ]);
     await bridge.closeSession(session.sessionId);
     await bridge.shutdown();
   });

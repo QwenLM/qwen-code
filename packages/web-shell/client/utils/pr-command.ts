@@ -156,6 +156,31 @@ export function canonicalSessionPrUrl(url: string): string {
   }
 }
 
+/**
+ * Dependency binding identity: matches core `canonicalDependencyBindingUrl`
+ * across host case, http vs https, and `/files`/`.diff`/`.patch` spellings.
+ */
+export function canonicalDependencyBindingUrl(url: string): string | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+    return undefined;
+  const match =
+    /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)(?:\/|\.(?:diff|patch)$|$)/i.exec(
+      parsed.pathname,
+    );
+  if (!match) return undefined;
+  return `https://${parsed.host}/${match[1]}/${match[2]}/pull/${match[3]}`.toLowerCase();
+}
+
+export function canonicalSessionPrBindingUrl(url: string): string {
+  return canonicalDependencyBindingUrl(url) ?? canonicalSessionPrUrl(url);
+}
+
 function parseSinglePrRef(
   raw: string,
 ):

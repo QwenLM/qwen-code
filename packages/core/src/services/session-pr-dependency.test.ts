@@ -13,8 +13,10 @@ import {
   moveSessionPrSidecar,
   readSessionPrs,
   readSessionPrsDetailed,
+  removeSessionPr,
   setSessionPrDependency,
   toSessionPrInfo,
+  updateSessionPrStates,
   upsertSessionPr,
   upsertSessionPrs,
   writeSessionPrs,
@@ -460,6 +462,76 @@ describe('PR dependency sidecar', () => {
     expect(
       result.prs.find((pr) => pr.number === delivery.number)?.dependsOnPrs,
     ).toBeUndefined();
+  });
+
+  it('matches suffix URL identity across rebind, refresh, and unbind', async () => {
+    const variantUrl = `${delivery.url}/files`;
+    const marker = '2026-01-02T00:00:00.000Z';
+    await writeSessionPrs(path, [
+      {
+        ...delivery,
+        state: 'open',
+        role: 'fix',
+        dependsOnPrs: [upstream],
+        dependsOnPrsUpdatedAt: marker,
+      },
+    ]);
+
+    const upserted = await upsertSessionPr(path, {
+      number: delivery.number,
+      url: variantUrl,
+    });
+    expect(upserted.find((pr) => pr.number === delivery.number)).toMatchObject({
+      url: delivery.url,
+      role: 'fix',
+      state: 'open',
+      dependsOnPrs: [upstream],
+      dependsOnPrsUpdatedAt: marker,
+    });
+
+    const upsertedMany = await upsertSessionPrs(path, [
+      { number: delivery.number, url: variantUrl, state: 'merged' },
+    ]);
+    expect(
+      upsertedMany.prs.find((pr) => pr.number === delivery.number),
+    ).toMatchObject({
+      url: delivery.url,
+      role: 'fix',
+      state: 'merged',
+      dependsOnPrs: [upstream],
+      dependsOnPrsUpdatedAt: marker,
+    });
+
+    const updated = await updateSessionPrStates(
+      path,
+      new Map([
+        [
+          delivery.number,
+          {
+            url: variantUrl,
+            state: 'closed' as const,
+            headRefName: 'feat/closed',
+          },
+        ],
+      ]),
+    );
+    expect(updated).toBe(1);
+    expect(await readSessionPrs(path)).toEqual([
+      expect.objectContaining({
+        url: delivery.url,
+        state: 'closed',
+        headRefName: 'feat/closed',
+        dependsOnPrs: [upstream],
+        dependsOnPrsUpdatedAt: marker,
+      }),
+    ]);
+
+    const removed = await removeSessionPr(path, {
+      number: delivery.number,
+      url: variantUrl,
+    });
+    expect(removed.removed).toBe(true);
+    expect(await readSessionPrs(path)).toEqual([]);
   });
 
   it('records malformed and non-delivery edges in droppedSnapshots on read', async () => {

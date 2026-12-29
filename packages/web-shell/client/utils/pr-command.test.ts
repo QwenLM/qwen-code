@@ -18,6 +18,7 @@ import {
   BARE_PR_NUMBER_PATTERN,
   canRunDirectPrCommand,
   canonicalPrUrl,
+  canonicalSessionPrBindingUrl,
   canonicalSessionPrUrl,
   dispatchDirectPrCommand,
   executeDirectPrCommand,
@@ -207,6 +208,42 @@ describe('parsePrCommandInput & canonicalPrUrl & canonicalSessionPrUrl', () => {
     expect(
       canonicalSessionPrUrl('  HTTPS://GitHub.com:99999/o/r/pull/42/  '),
     ).toBe('https://github.com:99999/o/r/pull/42');
+  });
+
+  it('matches core dependency binding identity across case and suffix variants', () => {
+    for (const [input, expected] of [
+      ['http://github.com/o/r/PULL/42', 'https://github.com/o/r/pull/42'],
+      ['https://github.com/o/r/pull/42.DIFF', 'https://github.com/o/r/pull/42'],
+      [
+        'https://github.com/o/r/pull/42.patch',
+        'https://github.com/o/r/pull/42',
+      ],
+      [
+        'https://github.com/o/r/PULL/42/files',
+        'https://github.com/o/r/pull/42',
+      ],
+      [
+        'https://github.com/o/r/pull/42/?w=1#diff',
+        'https://github.com/o/r/pull/42',
+      ],
+      // Core's validated binding regex rejects leading zeroes, so identity
+      // falls back to the lowercase canonical path rather than renumbering.
+      ['https://github.com/o/r/pull/042', 'https://github.com/o/r/pull/042'],
+    ] as const) {
+      expect(canonicalSessionPrBindingUrl(input)).toBe(expected);
+    }
+  });
+
+  it('does not depend on URL.canParse for binding identity', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(URL, 'canParse');
+    Reflect.deleteProperty(URL, 'canParse');
+    try {
+      expect(
+        canonicalSessionPrBindingUrl('https://github.com/o/r/pull/5'),
+      ).toBe('https://github.com/o/r/pull/5');
+    } finally {
+      if (descriptor) Object.defineProperty(URL, 'canParse', descriptor);
+    }
   });
 
   it.each([
