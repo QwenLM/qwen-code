@@ -10,7 +10,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
-import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
+import {
+  readSettingsSnapshot,
+  type LoadedSettings,
+} from '@qwen-code/settings/config/settings.js';
 import {
   assertVoiceBaseUrlNetworkAllowed,
   clearVoiceDnsCacheForTesting,
@@ -163,6 +166,81 @@ describe('voice-transcriber', () => {
       baseUrl: 'https://dashscope.example/v1',
       apiKey: 'runtime-key',
     });
+  });
+
+  it('uses the Windows credential from the winning settings layer for both voice transports', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-voice-settings-'));
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const envKey = 'exampleVoiceKey';
+    const voiceModel = 'qwen3-asr-flash-realtime';
+    const config = createConfig([
+      {
+        id: voiceModel,
+        label: 'ASR',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: 'https://voice.example/v1',
+        envKey,
+      },
+    ]);
+    try {
+      fs.writeFileSync(
+        path.join(root, 'settings.json'),
+        JSON.stringify({ $version: 4, env: { [envKey]: 'fixture-value' } }),
+      );
+      Object.defineProperty(process, 'platform', {
+        ...platform,
+        value: 'win32',
+      });
+      const systemPath = path.join(root, 'system.json');
+      const snapshotOptions = {
+        environment: {
+          QWEN_HOME: root,
+          QWEN_CODE_SYSTEM_DEFAULTS_PATH: path.join(root, 'defaults.json'),
+          QWEN_CODE_SYSTEM_SETTINGS_PATH: systemPath,
+        },
+        workspaceTrusted: false,
+      };
+      const userSettings = readSettingsSnapshot(root, snapshotOptions);
+      const fromUser = {
+        config,
+        settings: userSettings,
+        voiceModel,
+        env: {},
+      };
+      expect(resolveVoiceTranscriptionConfig(fromUser).apiKey).toBe(
+        'fixture-value',
+      );
+      expect(resolveVoiceStreamConfig(fromUser).apiKey).toBe('fixture-value');
+
+      fs.writeFileSync(
+        systemPath,
+        JSON.stringify({
+          $version: 4,
+          env: { [envKey.toUpperCase()]: 'system-value' },
+        }),
+      );
+      const fromSystem = {
+        ...fromUser,
+        settings: readSettingsSnapshot(root, snapshotOptions),
+      };
+      expect(resolveVoiceTranscriptionConfig(fromSystem).apiKey).toBe(
+        'system-value',
+      );
+      expect(resolveVoiceStreamConfig(fromSystem).apiKey).toBe('system-value');
+      const fromRuntime = {
+        ...fromSystem,
+        env: { [envKey.toUpperCase()]: 'runtime-value' },
+      };
+      expect(resolveVoiceTranscriptionConfig(fromRuntime).apiKey).toBe(
+        'runtime-value',
+      );
+      expect(resolveVoiceStreamConfig(fromRuntime).apiKey).toBe(
+        'runtime-value',
+      );
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('reports a missing envKey instead of crashing when it names an Object.prototype member', () => {

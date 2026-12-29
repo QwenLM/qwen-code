@@ -274,6 +274,35 @@ describe('daemon model-health routes', () => {
     expect(envDefault[0]?.baseUrl).toBe('https://api.openai.com/v1');
   });
 
+  it('resolves Windows health credentials from settings and applies a runtime override', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const settings = {
+      modelProviders: {
+        openai: [
+          {
+            id: 'm',
+            healthUrl: 'https://gw.example/health',
+            envKey: 'exampleKey',
+          },
+        ],
+      },
+      env: { examplekey: 'settings-value' },
+    };
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      expect(
+        collectConfiguredProviderHealthTargetsFromSettings(settings)[0]?.apiKey,
+      ).toBe('settings-value');
+      expect(
+        collectConfiguredProviderHealthTargetsFromSettings(settings, {
+          EXAMPLEKEY: 'runtime-value',
+        })[0]?.apiKey,
+      ).toBe('runtime-value');
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   it('uses settings security apiKey and settings.env with auth-type compatibility gating', () => {
     const fromAuth = collectConfiguredProviderHealthTargetsFromSettings(
       {

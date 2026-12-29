@@ -210,6 +210,31 @@ describe('Live provider credentials', () => {
       expect(credential.apiKey).toBe('settings-env-secret');
     });
 
+    it('matches Windows key names in the runtime and settings environments', () => {
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      Object.defineProperty(process, 'platform', {
+        ...platform,
+        value: 'win32',
+      });
+      try {
+        const input = routed(
+          {},
+          { openai: [{ ...route, envKey: 'exampleVoiceKey' }] },
+          { env: { EXAMPLEVOICEKEY: 'settings-value' } },
+        );
+        expect(resolveLiveProviderCredential(input, { env: {} }).apiKey).toBe(
+          'settings-value',
+        );
+        expect(
+          resolveLiveProviderCredential(input, {
+            env: { EXAMPLEVOICEKEY: 'runtime-value' },
+          }).apiKey,
+        ).toBe('runtime-value');
+      } finally {
+        Object.defineProperty(process, 'platform', platform);
+      }
+    });
+
     it('names the missing variable instead of using the legacy key', () => {
       expect(() =>
         resolveLiveProviderCredential(routed({ apiKey: 'legacy-secret' }), {

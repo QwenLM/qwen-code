@@ -8,7 +8,10 @@ import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getErrorMessage } from '../utils/errors.js';
-import { openNoFollow } from '../utils/no-follow-open.js';
+import {
+  isUnverifiableIdentityError,
+  openNoFollow,
+} from '../utils/no-follow-open.js';
 import { stripAnsiAndControl } from '../utils/textUtils.js';
 import { isPathWithin } from './agent-plugins-v1/paths.js';
 
@@ -53,6 +56,7 @@ export async function readClaudeMcpConfig(
         await handle.close();
       }
     } catch (error) {
+      if (isUnverifiableIdentityError(error)) throw error;
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
       debugLogger.warn(

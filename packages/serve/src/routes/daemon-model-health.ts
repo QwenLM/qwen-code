@@ -15,6 +15,8 @@ import type {
   ProviderProtocolConfig,
 } from '@qwen-code/qwen-code-core/models/types.js';
 import type { Settings } from '@qwen-code/settings/config/settings.js';
+import { normalizeSettingsEnv } from '@qwen-code/settings/config/environment.js';
+import { readOwnEnvironmentEntry } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { requestWasAuthenticated } from '../auth.js';
 import { listenerIdentityOf } from '../local-control/index.js';
 import {
@@ -50,18 +52,19 @@ export function collectConfiguredProviderHealthTargetsFromSettings(
   >,
   env: Record<string, string | undefined> = {},
 ): ConfiguredProviderHealthTarget[] {
-  const effectiveEnv: Record<string, string | undefined> = {
-    ...(settings.env ?? {}),
-  };
+  const runtimeEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
     if (value !== undefined && value !== '') {
-      effectiveEnv[key] = value;
+      runtimeEnv[key] = value;
     }
   }
   return collectConfiguredProviderHealthTargets(
     settings.modelProviders,
     settings.providerProtocol,
-    effectiveEnv,
+    {
+      ...normalizeSettingsEnv(settings.env),
+      ...normalizeSettingsEnv(runtimeEnv),
+    },
     settings,
   );
 }
@@ -95,6 +98,7 @@ export function collectConfiguredProviderHealthTargets(
           ? model.baseUrl
           : undefined;
       const authMatches = settingsAuthMatches(authType);
+      const envKey = model.envKey;
       const resolvedConfig = resolveModelConfig({
         authType,
         settings: {
@@ -105,7 +109,10 @@ export function collectConfiguredProviderHealthTargets(
             ? { apiKey: settings.security.auth.apiKey }
             : {}),
         },
-        env,
+        env:
+          envKey && process.platform === 'win32'
+            ? { ...env, [envKey]: readOwnEnvironmentEntry(env, envKey) }
+            : env,
         modelProvider: model,
       });
       const resolvedBaseUrl =

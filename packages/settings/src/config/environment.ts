@@ -167,8 +167,10 @@ export function applyInheritedEnvProvenanceFromEnv(
   ) {
     throw new Error('Invalid inherited environment provenance.');
   }
-  for (const key of sources.dotEnv) inheritedDotEnvKeys.add(key);
-  for (const key of sources.settingsEnv) inheritedSettingsEnvKeys.add(key);
+  for (const key of sources.dotEnv)
+    inheritedDotEnvKeys.add(environmentKey(key));
+  for (const key of sources.settingsEnv)
+    inheritedSettingsEnvKeys.add(environmentKey(key));
   // Older relaunch payloads predate workspace provenance; treat absence as empty.
   if (Array.isArray(workspaceRaw)) {
     for (const key of workspaceRaw)
@@ -217,7 +219,7 @@ function rememberRequestTimeEnvKeys(settings: Settings): void {
         !isHardcodedProjectEnvExclusion(envKey) &&
         !isLoaderEnvKey(envKey)
       ) {
-        requestTimeEnvKeys.add(envKey);
+        requestTimeEnvKeys.add(environmentKey(envKey));
       }
     }
   }
@@ -446,29 +448,13 @@ export function resetEnvironmentTrackingForTesting(): void {
  * variable and not file-sourced.
  */
 export function isFileSourcedEnvKey(key: string): boolean {
-  const sources = [
+  const name = environmentKey(key);
+  return [
     dotEnvSourcedKeys,
     settingsEnvSourcedKeys,
     inheritedDotEnvKeys,
     inheritedSettingsEnvKeys,
-  ];
-  if (sources.some((keys) => keys.has(key))) {
-    return true;
-  }
-  // Case-INSENSITIVELY on Windows, where env lookup is: a `.env` committed as
-  // `docker_host=…` writes that spelling into the tracking set and reaches the
-  // child exactly as `DOCKER_HOST` would, so an exact-case membership test
-  // answers "not from a file" about a value that is. `config/shared-env-keys.ts`
-  // folds case for the same reason, and this file's own callers ask a security
-  // question rather than a bookkeeping one.
-  if (process.platform !== 'win32') return false;
-  const lower = key.toLowerCase();
-  for (const keys of sources) {
-    for (const tracked of keys) {
-      if (tracked.toLowerCase() === lower) return true;
-    }
-  }
-  return false;
+  ].some((keys) => keys.has(name));
 }
 
 /**
@@ -1013,21 +999,21 @@ export function buildRuntimeEnvironment(
     );
   }
 
-  if (settings.env) {
+  const settingsEnv = normalizeSettingsEnv(settings.env);
+  if (settingsEnv) {
+    const workspaceEnv = normalizeSettingsEnv(workspaceSettingsEnv) ?? {};
     const excludedVars =
       settings?.advanced?.excludedEnvVars || DEFAULT_EXCLUDED_ENV_VARS;
-    for (const [key, value] of Object.entries(settings.env)) {
+    for (const [key, value] of Object.entries(settingsEnv)) {
       if (!canApplySettingsEnvKey(key, isExcluded)) continue;
       if (excludedVars.includes(key)) continue;
       if (typeof value !== 'string') continue;
-      const name = environmentKey(key);
-      if (!isEffectivelyUnset(effectiveEnv, name)) continue;
-      effectiveEnv[name] = value;
-      if (Object.hasOwn(workspaceSettingsEnv, key))
-        workspaceOverlayKeySet.add(name);
-      else workspaceOverlayKeySet.delete(name);
+      if (!isEffectivelyUnset(effectiveEnv, key)) continue;
+      effectiveEnv[key] = value;
+      if (Object.hasOwn(workspaceEnv, key)) workspaceOverlayKeySet.add(key);
+      else workspaceOverlayKeySet.delete(key);
     }
-    reportRejectedSettingsEnv(settings.env, startDir);
+    reportRejectedSettingsEnv(settingsEnv, startDir);
   }
 
   const overlayKeys = Object.keys(effectiveEnv)
@@ -1097,23 +1083,24 @@ export function loadEnvironment(
       if (isExcludedManagedEnvKey(key, isExcluded)) continue;
       if (!canApplyParsedEnvKey(envFile, key, excludedVars)) continue;
 
-      const existingValue = process.env[key];
+      const name = environmentKey(key);
+      const existingValue = process.env[name];
       const isEffectivelyUnset =
-        !Object.hasOwn(process.env, key) ||
-        (existingValue === '' && !keepsEmptyHomeEnvValue(key));
+        !Object.hasOwn(process.env, name) ||
+        (existingValue === '' && !keepsEmptyHomeEnvValue(name));
       if (isEffectivelyUnset) {
-        process.env[key] = envFile.parsedEnv[key];
-        dotEnvSourcedKeys.add(key);
+        process.env[name] = envFile.parsedEnv[key];
+        dotEnvSourcedKeys.add(name);
         // A workspace-supplied file (not the operator's home-level .env) is
         // repo-controlled: record it so MCP expansion can refuse it. A later
         // home-scoped file that fills the same effectively-unset slot wins the
         // value, so any earlier workspace mark for it is stale.
-        setWorkspaceEnvSource(key, !envFile.isHomeScopedEnvFile);
+        setWorkspaceEnvSource(name, !envFile.isHomeScopedEnvFile);
       }
       // Seed snapshot with ALL parsed keys (not just written ones)
       // so child processes can detect deletions on first reload.
-      if (!lastReloadSnapshotSeeded && !lastReloadSnapshot.has(key)) {
-        lastReloadSnapshot.set(key, envFile.parsedEnv[key]!);
+      if (!lastReloadSnapshotSeeded && !lastReloadSnapshot.has(name)) {
+        lastReloadSnapshot.set(name, envFile.parsedEnv[key]!);
       }
     }
     reportRejectedLoaderKeys(
@@ -1125,8 +1112,10 @@ export function loadEnvironment(
   // Step 2: settings.env fallback (lowest priority, no-override).
   // Storage-routing vars must never come from settings.json — a workspace
   // settings.json could otherwise redirect global state after path bootstrap.
-  if (settings.env) {
-    for (const [key, value] of Object.entries(settings.env)) {
+  const settingsEnv = normalizeSettingsEnv(settings.env);
+  const workspaceEnv = normalizeSettingsEnv(workspaceSettingsEnv);
+  if (settingsEnv) {
+    for (const [key, value] of Object.entries(settingsEnv)) {
       if (!canApplySettingsEnvKey(key, isExcluded)) continue;
       // Allow settings.env to fill in when process.env has the key but its
       // value is empty string — an empty export (e.g. `DASHSCOPE_API_KEY=`
@@ -1137,8 +1126,7 @@ export function loadEnvironment(
         settingsEnvSourcedKeys.add(key);
         setWorkspaceEnvSource(
           key,
-          workspaceSettingsEnv !== undefined &&
-            Object.hasOwn(workspaceSettingsEnv, key),
+          workspaceEnv !== undefined && Object.hasOwn(workspaceEnv, key),
         );
       }
       if (
@@ -1149,10 +1137,10 @@ export function loadEnvironment(
         lastReloadSnapshot.set(key, value);
       }
     }
-    reportRejectedSettingsEnv(settings.env, startDir);
+    reportRejectedSettingsEnv(settingsEnv, startDir);
   }
-  if (workspaceSettingsEnv !== undefined) {
-    workspaceSettingsEnvSnapshot = workspaceSettingsEnv;
+  if (workspaceEnv !== undefined) {
+    workspaceSettingsEnvSnapshot = workspaceEnv;
   }
   lastReloadSnapshotSeeded = true;
   if (isExcluded) {
@@ -1230,18 +1218,16 @@ export function reloadEnvironment(
       if (!canApplyParsedEnvKey(envFile, key, excludedVars, { reload: true })) {
         continue;
       }
-      const existingDotEnvValue = newDotEnvKeys.get(key);
-      if (
-        !newDotEnvKeys.has(key) ||
-        (envFile.isHomeScopedEnvFile && existingDotEnvValue === '')
-      ) {
-        newDotEnvKeys.set(key, envFile.parsedEnv[key]!);
+      const name = environmentKey(key);
+      const existingDotEnvValue = newDotEnvKeys.get(name);
+      if (existingDotEnvValue === undefined || existingDotEnvValue === '') {
+        newDotEnvKeys.set(name, envFile.parsedEnv[key]!);
         if (!envFile.isHomeScopedEnvFile) {
-          newWorkspaceKeys.add(key);
+          newWorkspaceKeys.add(name);
         } else {
           // A home-scoped file may fill an empty workspace placeholder; the
           // workspace mark from that placeholder must not survive.
-          newWorkspaceKeys.delete(key);
+          newWorkspaceKeys.delete(name);
         }
       }
     }
@@ -1251,8 +1237,9 @@ export function reloadEnvironment(
     );
   }
 
-  if (settings.env) {
-    for (const [key, value] of Object.entries(settings.env)) {
+  const settingsEnv = normalizeSettingsEnv(settings.env);
+  if (settingsEnv) {
+    for (const [key, value] of Object.entries(settingsEnv)) {
       if (!canApplySettingsEnvKey(key, isExcluded)) continue;
       if (typeof value !== 'string') continue;
       const dotEnvValue = newDotEnvKeys.get(key);
@@ -1263,7 +1250,7 @@ export function reloadEnvironment(
       if (dotEnvReadFailed && lastReloadSnapshot.has(key)) continue;
       newSettingsEnvKeys.set(key, value);
     }
-    reportRejectedSettingsEnv(settings.env, workspaceCwd);
+    reportRejectedSettingsEnv(settingsEnv, workspaceCwd);
   }
 
   // Re-derive workspace ownership of settings.env from the current
@@ -1279,8 +1266,9 @@ export function reloadEnvironment(
       : workspaceSettingsEnvSnapshot;
   const workspaceSettingsKeys = new Set<string>();
   for (const [key, value] of Object.entries(workspaceEnv)) {
-    if (typeof value === 'string' && newSettingsEnvKeys.get(key) === value) {
-      workspaceSettingsKeys.add(key);
+    const name = environmentKey(key);
+    if (typeof value === 'string' && newSettingsEnvKeys.get(name) === value) {
+      workspaceSettingsKeys.add(name);
     }
   }
 
@@ -1300,12 +1288,12 @@ export function reloadEnvironment(
   if (!dotEnvReadFailed) {
     for (const key of newDotEnvKeys.keys()) {
       if (!newWorkspaceKeys.has(key)) {
-        inheritedWorkspaceKeys.delete(environmentKey(key));
+        inheritedWorkspaceKeys.delete(key);
       }
     }
     for (const key of newSettingsEnvKeys.keys()) {
       if (!newWorkspaceKeys.has(key) && !workspaceSettingsKeys.has(key)) {
-        inheritedWorkspaceKeys.delete(environmentKey(key));
+        inheritedWorkspaceKeys.delete(key);
       }
     }
   }

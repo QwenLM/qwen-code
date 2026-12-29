@@ -16,6 +16,7 @@ import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth
 import { fetchSubscriptionInference } from '@qwen-code/qwen-code-core/qwen/subscription-request.js';
 import type { AvailableModel } from '@qwen-code/qwen-code-core';
 import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
+import { readOwnEnvironmentEntry } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { buildVoiceKeyterms } from './voice-keyterms.js';
 import {
   formatUnsupportedVoiceModelMessage,
@@ -138,8 +139,7 @@ function readSettingsEnv(
   settings: LoadedSettings,
   envKey: string,
 ): string | undefined {
-  const env = settings.merged.env as Record<string, unknown> | undefined;
-  const value = env?.[envKey];
+  const value = readOwnEnvironmentEntry(settings.merged.env, envKey);
   return typeof value === 'string' && value.trim().length > 0
     ? value.trim()
     : undefined;
@@ -677,12 +677,7 @@ function readApiKey(
     return undefined;
   }
   const envKey = model.envKey ?? DEFAULT_OPENAI_API_KEY;
-  const envSource = env ?? process.env;
-  // Object.hasOwn keeps an envKey naming an inherited Object.prototype member
-  // (e.g. "constructor") from reaching .trim() as a function.
-  const envValue = Object.hasOwn(envSource, envKey)
-    ? envSource[envKey]
-    : undefined;
+  const envValue = readOwnEnvironmentEntry(env ?? process.env, envKey);
   if (envValue && envValue.trim().length > 0) {
     return envValue.trim();
   }

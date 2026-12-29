@@ -24,6 +24,7 @@ import type {
   ProviderSetupInputs,
 } from '@qwen-code/qwen-code-core';
 import { preserveModelProviderPlaceholders } from '@qwen-code/qwen-code-core/providers/model-config-serialization.js';
+import { readOwnEnvironmentEntry } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { t } from '../../i18n/index.js';
 import { normalizeModelIds, maskApiKey } from './useAuth.js';
 
@@ -193,7 +194,7 @@ export function useProviderSetupFlow(
           typeof config.envKey === 'function'
             ? config.envKey(proto, resolved)
             : config.envKey;
-        prefillKey = existingEnv[envKeyName] ?? '';
+        prefillKey = readOwnEnvironmentEntry(existingEnv, envKeyName) ?? '';
       }
       setApiKey(prefillKey);
 

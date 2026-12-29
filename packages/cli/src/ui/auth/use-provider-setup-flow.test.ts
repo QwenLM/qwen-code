@@ -304,6 +304,22 @@ describe('useProviderSetupFlow API selection', () => {
     expect(submit.mock.calls[0]![1]).not.toHaveProperty('wireApi');
   });
 
+  it('prefills the saved credential using Windows environment name matching', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      const { result } = renderHook(() => useProviderSetupFlow(vi.fn()));
+      act(() =>
+        result.current.start(preset, AuthType.USE_OPENAI, {
+          deepseek_api_key: 'fixture-value',
+        }),
+      );
+      expect(result.current.state.apiKey).toBe('fixture-value');
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   it.each([false, true])(
     'preserves saved preset APIs without broadcasting a hidden choice (mixed: %s)',
     (mixed) => {

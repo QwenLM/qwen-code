@@ -774,14 +774,32 @@ function mergeSettings(
   // 2. User Settings
   // 3. Workspace Settings
   // 4. System Settings (as overrides)
+  const scopes = [
+    systemDefaults,
+    user,
+    safeWorkspace,
+    tagMcpServerScope(system, 'system'),
+  ];
   const merged = customDeepMerge(
     getMergeStrategyForPath,
     {}, // Start with an empty object
-    normalizeEnvironmentKeys(systemDefaults),
-    normalizeEnvironmentKeys(user),
-    normalizeEnvironmentKeys(safeWorkspace),
-    normalizeEnvironmentKeys(tagMcpServerScope(system, 'system')),
+    ...scopes.map(normalizeEnvironmentKeys),
   ) as Settings;
+  if (process.platform === 'win32' && merged.env) {
+    // Settings readers also use these names outside process.env. Preserve the
+    // winning declaration's spelling after merging case-insensitively.
+    const spellings = new Map<string, string>();
+    for (const scope of scopes) {
+      for (const key of Object.keys(scope.env ?? {}))
+        spellings.set(key.toUpperCase(), key);
+    }
+    merged.env = Object.fromEntries(
+      Object.entries(merged.env).map(([key, value]) => [
+        spellings.get(key) ?? key,
+        value,
+      ]),
+    );
+  }
   const operatorMem0 = [systemDefaults, user, system].reduce<
     NonNullable<Settings['memory']>['mem0'] | null
   >(

@@ -113,6 +113,21 @@ export function readEnvironmentVariable(
   return spawnedEnvironmentView(env)[name];
 }
 
+/** Read a single own entry using Windows environment name matching. */
+export function readOwnEnvironmentEntry<T>(
+  env: Readonly<Record<string, T>> | undefined,
+  name: string,
+): T | undefined {
+  if (!env) return undefined;
+  if (Object.hasOwn(env, name)) return env[name];
+  if (process.platform !== 'win32') return undefined;
+  const canonical = name.toUpperCase();
+  const key = Object.keys(env).find(
+    (entry) => entry.toUpperCase() === canonical,
+  );
+  return key === undefined ? undefined : env[key];
+}
+
 /**
  * The environment a process spawned with `env` sees in its own
  * `process.env`, as a record to look names up in. Its keys are the names that

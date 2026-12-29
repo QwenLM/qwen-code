@@ -10,7 +10,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as environment from '@qwen-code/settings/config/environment.js';
 import { PRIVATE_RELAUNCH_ENV_PROVENANCE } from '@qwen-code/settings/config/shared-env-keys.js';
-import { replaceRuntimeEffectiveEnvironment } from './run-qwen-serve-mcp-provenance.js';
+import { bindRuntimeEffectiveEnvironment } from './run-qwen-serve-mcp-provenance.js';
 import { createRuntimeEnvironmentExclusions } from './runtime-env-exclusions.js';
 
 function workspaceMarks(env: NodeJS.ProcessEnv): string[] {
@@ -55,8 +55,11 @@ describe('workspace environment provenance passed to daemon children', () => {
         root,
         true,
       );
-      const target: NodeJS.ProcessEnv = {};
-      replaceRuntimeEffectiveEnvironment(target, snapshot, root, undefined);
+      const { effectiveEnv: target } = bindRuntimeEffectiveEnvironment(
+        snapshot,
+        root,
+        undefined,
+      );
       expect(target['MOD_DIALECT']).toBe(exported);
       expect(target['WORKSPACE_ONLY']).toBe('repo');
       expect(workspaceMarks(target)).toEqual(['WORKSPACE_ONLY']);
@@ -72,19 +75,26 @@ describe('workspace environment provenance passed to daemon children', () => {
     environment.resetEnvironmentTrackingForTesting();
     environment.recordWorkspaceSourcedEnvKeys(['OPERATOR_BASE']);
 
-    const target: NodeJS.ProcessEnv = {};
     const declarations: Array<Record<string, string>> = [
       { WORKSPACE_NEW: 'new' },
       {},
     ];
-    for (const workspaceSettingsEnv of declarations) {
-      const snapshot = runtime.buildExcludedRuntimeEnvironment(
+    const snapshots = declarations.map((workspaceSettingsEnv) =>
+      runtime.buildExcludedRuntimeEnvironment(
         environment,
         { merged: { env: workspaceSettingsEnv }, workspaceSettingsEnv },
         root,
         true,
-      );
-      replaceRuntimeEffectiveEnvironment(target, snapshot, root, root);
+      ),
+    );
+    const { effectiveEnv: target, replace } = bindRuntimeEffectiveEnvironment(
+      snapshots[0]!,
+      root,
+      root,
+    );
+    for (const [index, snapshot] of snapshots.entries()) {
+      replace(snapshot);
+      const workspaceSettingsEnv = declarations[index]!;
       expect(target['WORKSPACE_BASE']).toBe('repo');
       expect(target['OPERATOR_BASE']).toBe('operator');
       expect(target['WORKSPACE_NEW']).toBe(
@@ -101,14 +111,17 @@ describe('workspace environment provenance passed to daemon children', () => {
   it('replaces an old mark when the same value comes from operator settings on reload', () => {
     const runtime = createRuntimeEnvironmentExclusions({}, {});
     const env = { MOD_DIALECT: 'same-value' };
-    const target: NodeJS.ProcessEnv = {};
     const first = runtime.buildExcludedRuntimeEnvironment(
       environment,
       { merged: { env }, workspaceSettingsEnv: env },
       root,
       true,
     );
-    replaceRuntimeEffectiveEnvironment(target, first, root, undefined);
+    const { effectiveEnv: target, replace } = bindRuntimeEffectiveEnvironment(
+      first,
+      root,
+      undefined,
+    );
     expect(workspaceMarks(target)).toEqual(['MOD_DIALECT']);
 
     const next = runtime.buildExcludedRuntimeEnvironment(
@@ -117,8 +130,34 @@ describe('workspace environment provenance passed to daemon children', () => {
       root,
       false,
     );
-    replaceRuntimeEffectiveEnvironment(target, next, root, undefined);
+    replace(next);
     expect(target['MOD_DIALECT']).toBe('same-value');
     expect(workspaceMarks(target)).toEqual([]);
   });
+
+  it.each(['workspace', 'operator', 'unset'])(
+    'keeps the value and source of the initial %s memory path through reload',
+    (source) => {
+      const key = 'QWEN_CODE_MEMORY_BASE_DIR';
+      const pinned = source === 'unset' ? undefined : root;
+      const initialMarks = source === 'workspace' ? [key] : [];
+      const { effectiveEnv: target, replace } = bindRuntimeEffectiveEnvironment(
+        { effectiveEnv: { [key]: pinned }, workspaceOverlayKeys: initialMarks },
+        root,
+        pinned,
+      );
+      const changed = {
+        effectiveEnv: { [key]: 'new-path' },
+        workspaceOverlayKeys: [key],
+      };
+      for (const snapshot of [
+        changed,
+        { effectiveEnv: {}, workspaceOverlayKeys: [] },
+      ]) {
+        replace(snapshot);
+        expect(target[key]).toBe(pinned);
+        expect(workspaceMarks(target)).toEqual(initialMarks);
+      }
+    },
+  );
 });

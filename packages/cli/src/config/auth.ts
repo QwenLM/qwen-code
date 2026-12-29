@@ -14,6 +14,7 @@ import { hasVertexProjectConfigured } from '@qwen-code/qwen-code-core/core/conte
 import { VERTEX_ADC_HINT } from '@qwen-code/qwen-code-core/models/modelConfigErrors.js';
 import { resolveModelSelectionAuthType } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { readOwnEnvironmentEntry } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { loadEnvironment, loadSettings, type Settings } from './settings.js';
 import { collectProviderModelsForProtocol } from '../utils/modelConfigUtils.js';
 import { t } from '../i18n/index.js';
@@ -103,8 +104,7 @@ function hasEnvValue(settings: Settings, envKey: string | undefined): boolean {
   if (process.env[envKey]) {
     return true;
   }
-  const settingsEnv = settings.env as Record<string, unknown> | undefined;
-  const settingsEnvValue = settingsEnv?.[envKey];
+  const settingsEnvValue = readOwnEnvironmentEntry(settings.env, envKey);
   return (
     typeof settingsEnvValue === 'string' && settingsEnvValue.trim().length > 0
   );
@@ -228,13 +228,12 @@ function isVertexAdcEligible(settings: Settings, config?: Config): boolean {
 
 /** Reads the project through the shared predicate, settings.env included. */
 function hasVertexProject(settings: Settings): boolean {
-  const settingsEnv = settings.env as Record<string, unknown> | undefined;
   return hasVertexProjectConfigured((key) => {
     const fromProcess = process.env[key];
     if (fromProcess !== undefined) {
       return fromProcess;
     }
-    const fromSettings = settingsEnv?.[key];
+    const fromSettings = readOwnEnvironmentEntry(settings.env, key);
     return typeof fromSettings === 'string' ? fromSettings : undefined;
   });
 }

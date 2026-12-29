@@ -339,6 +339,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { LoadedSettings } from '../config/settings.js';
+import { readOwnEnvironmentEntry } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { getSubscriptionStartupFallbackModel } from '../config/modelProvidersScope.js';
 import {
   getOperatorTrustSettings,
@@ -1932,8 +1933,7 @@ function readSettingsEnv(
   envKey: string | undefined,
 ): string | undefined {
   if (!envKey) return undefined;
-  const env = toRecord((settings.merged as Record<string, unknown>)['env']);
-  const value = env[envKey];
+  const value = readOwnEnvironmentEntry(settings.merged.env, envKey);
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 

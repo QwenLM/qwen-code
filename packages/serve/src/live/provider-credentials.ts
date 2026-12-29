@@ -5,6 +5,7 @@
  */
 
 import type { Settings } from '@qwen-code/settings/config/settings.js';
+import { readOwnEnvironmentEntry } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { deriveWebSocketBase } from '../support/ui/voice/voice-stream-session.js';
 
 export const DEFAULT_LIVE_VOICE_MODEL = 'qwen3.5-omni-plus-realtime';
@@ -254,15 +255,9 @@ function readRouteApiKey(
   envKey: string,
   env: Readonly<Record<string, string | undefined>>,
 ): string | undefined {
-  // Object.hasOwn keeps an envKey naming an Object.prototype member (e.g.
-  // "constructor") from being read as a value.
-  const fromEnv = Object.hasOwn(env, envKey) ? env[envKey] : undefined;
+  const fromEnv = readOwnEnvironmentEntry(env, envKey);
   if (typeof fromEnv === 'string' && fromEnv.trim()) return fromEnv.trim();
-  const settingsEnv = settings.env as Record<string, unknown> | undefined;
-  const fromSettings =
-    settingsEnv && Object.hasOwn(settingsEnv, envKey)
-      ? settingsEnv[envKey]
-      : undefined;
+  const fromSettings = readOwnEnvironmentEntry(settings.env, envKey);
   return typeof fromSettings === 'string' && fromSettings.trim()
     ? fromSettings.trim()
     : undefined;

@@ -140,7 +140,7 @@ import {
 } from './fast-path-settings.js';
 import type { RuntimeEnvironmentSnapshot } from '@qwen-code/settings/config/environment.js';
 import { snapshotGeneratedUiModelEnv } from './support/config/generated-ui-settings.js';
-import { replaceRuntimeEffectiveEnvironment } from './run-qwen-serve-mcp-provenance.js';
+import { bindRuntimeEffectiveEnvironment } from './run-qwen-serve-mcp-provenance.js';
 import {
   createRuntimeEnvironmentExclusions,
   scrubExcludedChildEnvKeys,
@@ -5423,16 +5423,11 @@ async function runQwenServeImpl(
             workspace,
           )
         : memoryBaseOverride;
-      const effectiveEnv: NodeJS.ProcessEnv = {};
-      const replace = (next: RuntimeEnvironmentSnapshot): void =>
-        replaceRuntimeEffectiveEnvironment(
-          effectiveEnv,
-          next,
-          runtimeBaseDir,
-          pinnedMemoryBase,
-        );
-      replace(initialSnapshot);
-      return { effectiveEnv, replace };
+      return bindRuntimeEffectiveEnvironment(
+        initialSnapshot,
+        runtimeBaseDir,
+        pinnedMemoryBase,
+      );
     };
     const retainHistory = await historyOwners.loadRetainHistory();
     workspaceInputs[0]!.openaiLoggingDir =
