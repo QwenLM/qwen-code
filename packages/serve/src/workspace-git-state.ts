@@ -44,7 +44,7 @@ interface WorkspaceGitEntry {
   /** Last computed working-tree summary; served as last-known on fast paths. */
   status?: GitWorkingTreeStatus;
   /** Cache identity includes the short SHA for a detached HEAD. */
-  statusBranch?: string | null;
+  statusBranch?: string;
   statusComputedAt?: number;
   /** In-flight working-tree computation, shared by all callers. */
   statusPromise?: Promise<GitWorkingTreeStatus | undefined>;
@@ -224,13 +224,18 @@ export class WorkspaceGitState {
     const run = (async () => {
       // A reflog watcher may be missing. Detached status has no commit ID,
       // so bracket the read with HEAD checks, reusing the initial entry read.
-      if (!firstRefresh) await this.refreshBranch(workspaceCwd, entry, bridge);
-      const branchAtStart = entry.branch;
+      const branchAtStart = firstRefresh
+        ? entry.branch
+        : await this.refreshBranch(workspaceCwd, entry, bridge, entry.branch);
+      const previous = entry.branch;
       const status = await getGitWorkingTreeStatus(workspaceCwd);
       if (!status) return;
-      await this.refreshBranch(workspaceCwd, entry, bridge);
+      // Git can resolve a HEAD that a direct read cannot. A watcher that
+      // advanced during the read takes precedence over the summary.
+      const fallback = entry.branch === previous ? status.branch : entry.branch;
+      await this.refreshBranch(workspaceCwd, entry, bridge, fallback);
       const statusBranch = status.detached ? branchAtStart : status.branch;
-      if (statusBranch == null || entry.branch !== statusBranch) return;
+      if (entry.branch !== statusBranch) return;
       const changed =
         entry.statusBranch !== statusBranch ||
         !entry.status ||
@@ -300,11 +305,14 @@ export class WorkspaceGitState {
     workspaceCwd: string,
     entry: WorkspaceGitEntry,
     bridge: WorkspaceEventPublisher,
-  ): Promise<void> {
+    fallback?: string | null,
+  ): Promise<string | undefined> {
     const previous = entry.branch;
-    const branch = await resolveBranchName(workspaceCwd);
-    if (entry.disposed || entry.branch !== previous || branch === previous)
-      return;
+    const head = await resolveBranchName(workspaceCwd);
+    if (entry.disposed || entry.branch !== previous) return entry.branch;
+    // A cached fallback is safe for display, never as a detached commit ID.
+    const branch = head ?? fallback ?? undefined;
+    if (branch === previous) return head;
     entry.branch = branch;
     try {
       bridge.publishWorkspaceEvent({
@@ -314,5 +322,6 @@ export class WorkspaceGitState {
     } catch {
       // A failed notification must not discard a valid status read.
     }
+    return head;
   }
 }
