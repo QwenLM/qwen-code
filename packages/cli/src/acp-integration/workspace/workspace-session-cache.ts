@@ -115,14 +115,6 @@ function nonHookSettingsHaveEnvReferences(settings: LoadedSettings): boolean {
   );
 }
 
-function mergedSettingsHaveUnresolvedEnvReferences(
-  settings: LoadedSettings,
-): boolean {
-  return Object.entries(settings.merged as Record<string, unknown>).some(
-    ([key, value]) => key !== 'hooks' && containsEnvReference(value),
-  );
-}
-
 function hookSettingsHaveEnvReferences(settings: LoadedSettings): boolean {
   return settingsObjectsForEnvScan(settings).some((obj) =>
     containsEnvReference(obj['hooks']),
@@ -500,7 +492,6 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
     // have changed since the snapshot was captured.
     if (nonHookSettingsHaveEnvReferences(settings)) {
       if (
-        mergedSettingsHaveUnresolvedEnvReferences(settings) ||
         snapshot.hasUnappliedWorkspaceEnv ||
         !this.isSameEnvGeneration(snapshot.envGeneration) ||
         snapshot.ownEnvStamp === undefined ||
