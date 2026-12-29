@@ -397,6 +397,44 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     }
   });
 
+  it('treats a timed-out response that later resolves as a refresh failure', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    let calls = 0;
+    const request: WorkerGatewayRequester = async (path, init) => {
+      if (path !== '/v1/personal-workers/nodes')
+        return jsonResponse({ workspaces: [] });
+      calls += 1;
+      if (calls === 1) return jsonResponse({ nodes: [] });
+      return new Promise<Response>((resolve) => {
+        init?.signal?.addEventListener('abort', () =>
+          resolve(new Response('', { status: 200 })),
+        );
+      });
+    };
+    try {
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(
+          <I18nProvider language="en">
+            <RemoteComputeNodesCard request={request} fleetOnly />
+          </I18nProvider>,
+        );
+      });
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(calls).toBe(2);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+        await Promise.resolve();
+      });
+      expect(view.container.querySelector('[role="alert"]')).not.toBeNull();
+    } finally {
+      cleanup();
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('renders a lone-surrogate node id without crashing', async () => {
     const request: WorkerGatewayRequester = async () =>
       jsonResponse({

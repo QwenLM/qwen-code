@@ -414,10 +414,11 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           signal: controller.signal,
         });
         if (
-          controller.signal.aborted ||
+          (controller.signal.aborted && !timedOut) ||
           mutationVersionRef.current !== mutationVersion
         )
           return;
+        if (timedOut) throw new Error('timeout');
         if (!nodeResult.supported) {
           if (background) {
             setRefreshError(copy.loadFailed);
