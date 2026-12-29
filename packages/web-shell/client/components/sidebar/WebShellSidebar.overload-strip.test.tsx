@@ -964,6 +964,24 @@ describe('WebShellSidebar overload strip', () => {
     },
   );
 
+  it('marks More only while disconnected, independently of pressure', async () => {
+    const props = { layout: 'rail' as const, overloadPaused: true };
+    for (const status of ['connecting', 'disconnected', 'connected'] as const) {
+      connection.status = status;
+      renderSidebar({ ...props, collapsed: status === 'connected' });
+      await flushSidebar();
+      const more = container.querySelector(
+        '[data-web-shell-rail-more-trigger]',
+      )!;
+      expect(more.querySelector('.lucide-ellipsis')).not.toBeNull();
+      expect(
+        more
+          .querySelector('[data-web-shell-status-ring]')
+          ?.getAttribute('data-level'),
+      ).toBe(status === 'disconnected' ? 'critical' : undefined);
+    }
+  });
+
   it('keeps one resource status dot on the rail trigger including overload pause', async () => {
     const healthyMemory = {
       enabled: true,
@@ -993,9 +1011,7 @@ describe('WebShellSidebar overload strip', () => {
     });
     await flushSidebar();
     let dots = container.querySelectorAll('[data-web-shell-status-ring]');
-    expect(dots).toHaveLength(1);
-    expect(dots[0].getAttribute('data-level')).toBe('normal');
-    expect(dots[0].closest('[data-web-shell-resource-trigger]')).toBeNull();
+    expect(dots).toHaveLength(0);
 
     renderSidebar({
       collapsed: true,

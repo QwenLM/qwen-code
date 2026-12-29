@@ -299,11 +299,7 @@ test('pinned readings fit the collapsed rail at extra-large text sizes', async (
   expect(height).toBeGreaterThanOrEqual(28);
   expect(height).toBeLessThanOrEqual(32);
   await page.locator('[data-web-shell-sidebar-collapse]').click();
-  await expect(page.locator('[data-web-shell-status-ring]')).toHaveCount(1);
-  await expect(page.locator('[data-web-shell-status-ring]')).toHaveAttribute(
-    'data-level',
-    'normal',
-  );
+  await expect(page.locator('[data-web-shell-status-ring]')).toHaveCount(0);
   const trigger = page.locator('[data-web-shell-resource-trigger]');
   await trigger.hover();
   await expect(page.getByRole('tooltip')).toContainText('123ms');

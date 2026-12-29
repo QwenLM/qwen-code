@@ -10094,6 +10094,7 @@ export function WebShellSidebar({
             entries={primaryNavEntries}
             mobileOpen={mobileOpen}
             theme={theme}
+            disconnected={connection.status === 'disconnected'}
             statusLevel={railResourceStatusLevel}
             aboveFooter={
               !phoneNav &&

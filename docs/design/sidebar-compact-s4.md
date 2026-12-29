@@ -8,9 +8,9 @@ The expanded desktop footer reserves a row across both columns even with reading
 
 ## Design
 
-- `WebShellSidebar` reuses `SidebarRail`'s vertical Activity, Settings and brand More controls in both desktop states. Version stays in More. Keep mobile drawers, explicit host footer content, permission gates, and session rows unchanged.
+- `WebShellSidebar` reuses `SidebarRail`'s vertical Activity, Settings and horizontal three-dot More controls in both desktop states. Version stays in More. Keep mobile drawers, explicit host footer content, permission gates, and session rows unchanged.
 - In the default desktop grid, the list spans both rows. `WebShellSidebar.module.css` reserves no bottom space unless `SidebarHealthStrips` has content. Normal pinned readings take one 28–32 px line only with data and `ui.sidebar.showResourceStrip`. No new setting or polling.
-- With data and host permission for `daemonStatus`, `DaemonResourcePills` always provides a summary on hover/focus and details on activation. One pressure dot moves from the brand to Activity under pressure; it is not connection state. Keep separate alerts, overflow navigation and keyboard access at short heights.
+- With data and host permission for `daemonStatus`, `DaemonResourcePills` always provides a summary on hover/focus and details on activation. Only Activity shows resource pressure (yellow/red). The default More button has no healthy dot and shows red only when `connection.status === 'disconnected'`. Keep separate alerts, overflow navigation and keyboard access at short heights.
 
 ## Acceptance
 

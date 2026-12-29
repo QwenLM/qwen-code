@@ -141,7 +141,9 @@ describe('SidebarRail', () => {
       if (expanded) return;
       expect(
         trigger.querySelector('[data-testid="qwen-brand-mark"]'),
-      ).not.toBeNull();
+      ).toBeNull();
+      expect(trigger.querySelectorAll('svg circle')).toHaveLength(3);
+      expect(trigger.getAttribute('aria-label')).toBe('More');
     },
   );
 

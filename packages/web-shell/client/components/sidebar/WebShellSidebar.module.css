@@ -4567,6 +4567,12 @@ button.livePendingSession:hover {
   padding: 2px 0 4px;
 }
 
+.railMoreButton {
+  position: relative;
+  /* Match the rail center: only the footer's end border takes layout space. */
+  margin-inline-start: 1px;
+}
+
 .railBrandButton {
   position: relative;
   flex: 0 0 auto;
@@ -4637,7 +4643,8 @@ button.livePendingSession:hover {
 
 .railLayout .rail .pluginButton,
 .railLayout .rail .footerButton,
-.railLayout .rail .collapseButton {
+.railLayout .rail .collapseButton,
+.railLayout .railMoreButton {
   flex: 0 0 auto;
   width: 40px;
   height: 40px;
@@ -4667,6 +4674,7 @@ button.livePendingSession:hover {
   margin-top: 0;
 }
 
+.railLayout .railMoreButton:is(:hover, :focus-visible, [aria-current='page']),
 .railLayout
   .rail
   :is(.pluginButton, .footerButton, .collapseButton):is(
@@ -4775,6 +4783,7 @@ button.livePendingSession:hover {
 
 @media (pointer: coarse) {
   .railBrandButton,
+  .railMoreButton,
   .railOverflowPill,
   .unifiedPrimaryTrigger,
   .unifiedFooterRow [data-web-shell-settings-shortcut] {

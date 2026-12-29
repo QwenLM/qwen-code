@@ -8,9 +8,9 @@
 
 ## 设计
 
-- `WebShellSidebar` 在桌面展开和收起时都复用 `SidebarRail` 的纵向 Activity、设置、品牌更多。版本留在更多。移动抽屉、显式宿主底栏内容、权限门控和会话行不变。
+- `WebShellSidebar` 在桌面展开和收起时都复用 `SidebarRail` 的纵向 Activity、设置、横向三点「更多」。版本留在更多。移动抽屉、显式宿主底栏内容、权限门控和会话行不变。
 - 默认桌面网格中列表跨两行。`WebShellSidebar.module.css` 在 `SidebarHealthStrips` 无内容时不预留底部空间。仅有数据且开启 `ui.sidebar.showResourceStrip` 时常驻一行 28–32 px 的正常读数。不增加配置或轮询。
-- 有数据且宿主允许 `daemonStatus` 入口时，`DaemonResourcePills` 始终支持悬停或聚焦看摘要、激活看详情。有压力时唯一状态点从品牌移到 Activity，不表示连接状态。保留独立告警、溢出导航及短窗口键盘访问。
+- 有数据且宿主允许 `daemonStatus` 入口时，`DaemonResourcePills` 始终支持悬停或聚焦看摘要、激活看详情。资源压力仅由 Activity 黄点或红点表示。默认「更多」正常时无绿点，仅当 `connection.status === 'disconnected'` 时显示红点。保留独立告警、溢出导航及短窗口键盘访问。
 
 ## 验收
 

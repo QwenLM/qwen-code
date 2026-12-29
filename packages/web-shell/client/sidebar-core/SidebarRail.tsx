@@ -106,6 +106,7 @@ export interface SidebarRailProps {
   aboveFooter?: ReactNode;
   expandedFooter?: ExpandedSidebarFooter;
   theme?: WebShellTheme;
+  disconnected?: boolean;
   statusLevel?: SidebarUnifiedFooterProps['statusLevel'];
   /** Custom content for the single collapsed bottom-left menu trigger. */
   railFooterSlot?: ReactNode;
@@ -336,6 +337,7 @@ export function SidebarRail({
   aboveFooter,
   expandedFooter,
   theme = WebShellThemeId.Dark,
+  disconnected,
   statusLevel = 'normal',
   railFooterSlot,
   collapsedHeadroom,
@@ -618,6 +620,8 @@ export function SidebarRail({
         above={aboveFooter}
         expanded={expandedFooter}
         theme={theme}
+        mobileOpen={mobileOpen}
+        disconnected={disconnected}
         railFooterSlot={railFooterSlot}
         statusLevel={statusLevel}
         showStatusRing={!(collapsedHeadroom && statusLevel !== 'normal')}

@@ -5,7 +5,7 @@
  */
 
 import { useRef, type ReactNode } from 'react';
-import { ChevronUpIcon } from 'lucide-react';
+import { ChevronUpIcon, MoreHorizontal } from 'lucide-react';
 import { useBrandName } from '../brandContext';
 import { useI18n } from '../i18n';
 import {
@@ -39,6 +39,8 @@ export interface SidebarUnifiedFooterProps {
   above?: ReactNode;
   expanded?: ExpandedSidebarFooter;
   theme: WebShellTheme;
+  mobileOpen?: boolean;
+  disconnected?: boolean;
   railFooterSlot?: ReactNode;
   statusLevel?: 'normal' | 'elevated' | 'warning' | 'critical';
   showStatusRing?: boolean;
@@ -55,6 +57,8 @@ export function SidebarUnifiedFooter({
   above,
   expanded,
   theme,
+  mobileOpen,
+  disconnected,
   railFooterSlot,
   statusLevel = 'normal',
   showStatusRing = true,
@@ -75,6 +79,8 @@ export function SidebarUnifiedFooter({
   );
   if (!waterline && !above && !hasRow) return null;
 
+  const useEllipsis = !expanded && !mobileOpen && railFooterSlot == null;
+  const showDisconnect = useEllipsis && disconnected;
   const label = expanded ? (
     (primary ?? (
       <>
@@ -98,14 +104,18 @@ export function SidebarUnifiedFooter({
     ))
   ) : (
     <>
-      {railFooterSlot ?? (
-        <SidebarBrandMark theme={theme} className={styles.railBrandMark} />
+      {useEllipsis ? (
+        <MoreHorizontal size={17} strokeWidth={1.8} aria-hidden="true" />
+      ) : (
+        (railFooterSlot ?? (
+          <SidebarBrandMark theme={theme} className={styles.railBrandMark} />
+        ))
       )}
-      {showStatusRing && (
+      {(useEllipsis ? disconnected : showStatusRing) && (
         <span
           className={styles.railStatusRing}
           data-web-shell-status-ring
-          data-level={statusLevel}
+          data-level={showDisconnect ? 'critical' : statusLevel}
           aria-hidden="true"
         />
       )}
@@ -139,9 +149,14 @@ export function SidebarUnifiedFooter({
                   className={
                     expanded
                       ? styles.unifiedPrimaryTrigger
-                      : styles.railBrandButton
+                      : useEllipsis
+                        ? `${styles.collapseButton} ${styles.railMoreButton}`
+                        : styles.railBrandButton
                   }
                   aria-label={t('sidebar.more')}
+                  aria-description={
+                    showDisconnect ? t('status.disconnected') : undefined
+                  }
                   title={expanded ? undefined : t('sidebar.more')}
                   aria-current={moreActive ? 'page' : undefined}
                   data-web-shell-rail-more-trigger
