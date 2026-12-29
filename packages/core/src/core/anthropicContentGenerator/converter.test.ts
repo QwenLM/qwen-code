@@ -1762,7 +1762,7 @@ describe('AnthropicContentConverter', () => {
       expect(toolCallArgumentsWereComplete(call!)).toBe(true);
     });
 
-    it('does not mark malformed string tool_use input complete', () => {
+    it('marks malformed string tool_use input incomplete', () => {
       const response = respond({
         stop_reason: 'max_tokens',
         content: [
@@ -1777,7 +1777,7 @@ describe('AnthropicContentConverter', () => {
 
       const call = response.functionCalls?.[0];
       expect(toolCallArgumentsWereComplete(call!)).toBe(false);
-      expect(toolCallArgumentsWereIncomplete(call!)).toBe(false);
+      expect(toolCallArgumentsWereIncomplete(call!)).toBe(true);
     });
 
     it('surfaces a refusal stop-details category', () => {

@@ -30,8 +30,14 @@ import { createDebugLogger } from '../../utils/debugLogger.js';
 import { normalizeMcpToolName } from '../../utils/tool-name-utils.js';
 import { isResponsesReasoningSignature } from '../../utils/thoughtUtils.js';
 import { trailingReattachPartCount } from '../../services/image-payload-references.js';
-import { markToolCallArgumentsComplete } from '../incomplete-tool-call-args.js';
-import { parseToolCallArguments } from '../tool-call-arguments.js';
+import {
+  markToolCallArgumentsComplete,
+  markToolCallArgumentsIncomplete,
+} from '../incomplete-tool-call-args.js';
+import {
+  hasUnterminatedJsonStructure,
+  parseToolCallArguments,
+} from '../tool-call-arguments.js';
 
 type AnthropicMessageParam = Anthropic.MessageParam;
 // `scope: 'global'` is sent under the `prompt-caching-scope-2026-01-05` beta
@@ -560,6 +566,12 @@ export class AnthropicContentConverter {
           (typeof input === 'string' && parseToolCallArguments(input).ok)
         ) {
           markToolCallArgumentsComplete([{ functionCall }]);
+        } else if (
+          typeof input === 'string' &&
+          hasUnterminatedJsonStructure(input)
+        ) {
+          // Repaired input must retain the truncation fact for scheduler guards.
+          markToolCallArgumentsIncomplete([{ functionCall }]);
         }
         parts.push({ functionCall });
       } else if (blockType === 'thinking') {
