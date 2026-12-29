@@ -9,6 +9,7 @@ import {
   buildPermissionRules,
   matchesPathPattern,
   matchesToolPattern,
+  normalizeBashRuleContinuedCommand,
   splitCompoundCommandSegments,
 } from './rule-parser.js';
 import type { CompoundCommandSegment } from './rule-parser.js';
@@ -48,6 +49,36 @@ describe('root directory permissions', () => {
         filePath: '/docs/notes.txt',
       }),
     ).toEqual(['Read(//docs/**)']);
+  });
+});
+
+describe('normalizeBashRuleContinuedCommand', () => {
+  const continued = 'npm \\\n  test -- ';
+
+  it.each([
+    '$TEST_FILE',
+    '"$TEST_FILE"',
+    '${TEST_FILE}',
+    '"${TEST_FILE}"',
+    '"$1"',
+    '"${10}"',
+    '"$?"',
+    '"$$"',
+    "'fixture\\\nname'",
+  ])('keeps the spelling of the argument %j', (argument) => {
+    expect(normalizeBashRuleContinuedCommand(continued + argument)).toBe(
+      'npm test -- ' + argument,
+    );
+  });
+
+  it.each([
+    '"$(printf fixture)"',
+    '"${TEST_FILE:-fixture}"',
+    '"fixture" > output.txt',
+    '"fixture" # comment',
+  ])('keeps the original command for non-simple syntax %j', (argument) => {
+    const command = continued + argument;
+    expect(normalizeBashRuleContinuedCommand(command)).toBe(command);
   });
 });
 

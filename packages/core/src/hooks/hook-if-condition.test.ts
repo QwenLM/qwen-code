@@ -56,16 +56,16 @@ describe('hookIfMatches', () => {
     { shellType: 'powershell', matches: false },
     { shellType: null, matches: false },
   ])(
-    'matches a continued version query with shell type $shellType',
+    'matches a continued command with a variable in shell type $shellType',
     async ({ shellType, matches }) => {
       for (const [condition, tool_name] of [
-        ['Bash(node -v)', 'run_shell_command'],
-        ['Monitor(node -v)', 'monitor'],
+        ['Bash(npm test)', 'run_shell_command'],
+        ['Monitor(npm test)', 'monitor'],
       ] as const) {
         const input = {
           cwd: root,
           tool_name,
-          tool_input: { command: 'node -v' },
+          tool_input: { command: 'npm test -- "$TEST_FILE"' },
         };
         const invocationRuntime = { ...runtime, getShellType: () => shellType };
         expect(
@@ -80,7 +80,10 @@ describe('hookIfMatches', () => {
           await hookIfMatches(
             condition,
             HookEventName.PreToolUse,
-            { ...input, tool_input: { command: ['node \\', '-v'].join('\n') } },
+            {
+              ...input,
+              tool_input: { command: 'npm \\\n  test -- "$TEST_FILE"' },
+            },
             invocationRuntime,
           ),
         ).toBe(matches);
@@ -199,9 +202,9 @@ describe('hookIfMatches', () => {
     ]) {
       expect(
         await runs(
-          'Bash(node -v)',
+          'Bash(npm test)',
           'run_shell_command',
-          { command: ['node \\', '-v'].join('\n') },
+          { command: 'npm \\\n  test -- "$TEST_FILE"' },
           eventName,
         ),
       ).toBe(true);

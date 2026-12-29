@@ -968,7 +968,7 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       const pm = createSessionPermissionManager(config);
       pm.initialize();
       vi.mocked(config.getPermissionManager).mockReturnValue(pm);
-      const command = 'npm \\\n  test';
+      const command = 'npm \\\n  test -- "$TEST_FILE"';
       const decide = async (command: string) =>
         (
           await evaluatePermissionFlow(config, mockInvocation(), toolName, {
@@ -984,6 +984,8 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       'np\\\nm test',
       'npm \\\n\ttest | tail -5',
       'npm \\\n  test -- "local fixture"',
+      'npm \\\n  test -- "$TEST_FILE"',
+      'npm \\\n  test -- "${TEST_FILE}" | tail -5',
     ])(
       'matches an allow rule across a Bash continuation: %j',
       async (command) => {
@@ -998,7 +1000,7 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       );
     });
 
-    it.each(['cmd', 'powershell'] as const)(
+    it.each(['cmd', 'powershell', null] as const)(
       'does not apply Bash continuation matching to %s',
       async (shellType) => {
         const pm = new PermissionManager({
@@ -1007,7 +1009,7 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
           getPermissionsDeny: () => [],
         });
         pm.initialize();
-        const command = 'npm \\\n  test';
+        const command = 'npm \\\n  test -- "$TEST_FILE"';
         expect(await pm.evaluate({ toolName, command, shellType })).toBe('ask');
       },
     );
@@ -1022,7 +1024,7 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
           getPermissionsDeny: () => (decision === 'deny' ? [restricted] : []),
         });
         pm.initialize();
-        const ctx = { toolName, command: 'npm \\\n  test' };
+        const ctx = { toolName, command: 'npm \\\n  test -- "$TEST_FILE"' };
         expect(await pm.evaluate(ctx)).toBe(decision);
         if (decision === 'ask') {
           expect(pm.hasMatchingAskRule(ctx)).toBe(true);

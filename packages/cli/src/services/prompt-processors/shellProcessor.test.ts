@@ -258,17 +258,22 @@ describe('ShellProcessor', () => {
     expect(mockShellExecute).not.toHaveBeenCalled();
   });
 
-  it.skipIf(os.platform() === 'win32')(
-    'runs a Bash continuation covered by an explicit rule',
-    async () => {
+  it
+    .skipIf(os.platform() === 'win32')
+    .each([
+      'npm \\\n  test',
+      'npm \\\n  test -- "$TEST_FILE"',
+      'npm \\\n  test -- "${TEST_FILE}" | head -n 1',
+    ])(
+    'runs the original Bash continuation when an explicit rule matches %j',
+    async (command) => {
       const manager = new PermissionManager({
-        getPermissionsAllow: () => ['Shell(node -v)'],
+        getPermissionsAllow: () => ['Shell(npm test)', 'Shell(head -n 1)'],
         getPermissionsAsk: () => [],
         getPermissionsDeny: () => [],
       });
       manager.initialize();
       (mockConfig.getPermissionManager as Mock).mockReturnValue(manager);
-      const command = 'node \\\n  -v';
       await new ShellProcessor('test-command').process(
         createPromptPipelineContent('!{' + command + '}'),
         context,

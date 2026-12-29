@@ -1251,10 +1251,22 @@ export function splitCompoundCommand(command: string): string[] {
   return commands.length > 0 ? commands : [command];
 }
 
-// Match only simple Bash words. Comments, substitutions, and redirections
-// keep the original spelling for rule matching.
-const CONTINUED_BASH_RULE_PART =
-  /\\[^\r]|'[^'\r]*'|"(?:\\[^\r]|[^"\\$`\r])*"|[ \t]+|[^\s\\'"$`#<>&|;(){}]+/gy;
+// Ordinary word text matches the rest of an unbraced parameter name.
+const BASH_PARAMETER_PART =
+  /\$(?:[\w*@#?$!-]|\{(?:[a-zA-Z_]\w*|\d+|[*@#?$!-])\})/.source;
+const BASH_DOUBLE_QUOTED_CHARACTER = /\\[^\r]|[^"\\$`\r]/.source;
+
+// Match simple Bash words, including parameter references. Keep the original
+// spelling when a command contains comments, substitutions, or redirections.
+const CONTINUED_BASH_RULE_PART = new RegExp(
+  [
+    /\\[^\r]|'[^'\r]*'/.source,
+    `"(?:${BASH_DOUBLE_QUOTED_CHARACTER}|${BASH_PARAMETER_PART})*"`,
+    BASH_PARAMETER_PART,
+    /[ \t]+|[^\s\\'"$`#<>&|;(){}]+/.source,
+  ].join('|'),
+  'gy',
+);
 
 export function normalizeBashRuleContinuedCommand(command: string): string {
   let normalized = '';
