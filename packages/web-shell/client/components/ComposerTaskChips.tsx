@@ -1706,6 +1706,7 @@ export const ComposerTaskChips = forwardRef<
                   groups.length + (showScheduledChip ? 1 : 0),
                 )
               }
+              onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 setOpenKind(null);
                 subSessionFleet?.onOpenOverview?.(event.currentTarget);
