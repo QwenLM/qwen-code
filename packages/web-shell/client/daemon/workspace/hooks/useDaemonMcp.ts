@@ -8,6 +8,7 @@ import { useCallback, useMemo } from 'react';
 import type { DaemonWorkspaceMcpServerStatus } from '@qwen-code/sdk/daemon';
 import { useDaemonWorkspaceEventSignals } from '../../session/DaemonSessionProvider.js';
 import { useDaemonWorkspace } from '../DaemonWorkspaceProvider.js';
+import { projectConfiguredMcpStatus } from '../actions.js';
 import type { DaemonResourceOptions } from '../types.js';
 import { useDaemonResource } from './useDaemonResource.js';
 import { useWorkspaceEventReload } from './useWorkspaceEventReload.js';
@@ -28,7 +29,9 @@ export function useDaemonMcp(options: DaemonMcpOptions = {}) {
   );
   const load = useCallback(
     () =>
-      workspaceClient ? workspaceClient.runtimeMcp() : actions.loadMcpStatus(),
+      workspaceClient
+        ? workspaceClient.runtimeMcp().then(projectConfiguredMcpStatus)
+        : actions.loadMcpStatus(),
     [actions, workspaceClient],
   );
   const result = useDaemonResource(load, resourceOptions);

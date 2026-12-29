@@ -611,12 +611,23 @@ describe('workspace actions', () => {
     expect(reloadRuntimeMcp).toHaveBeenCalledOnce();
   });
 
-  it('loads MCP status from the selected workspace runtime', async () => {
+  it('loads the configured endpoint status without changing the SDK status row', async () => {
+    const server = {
+      name: 'docs',
+      status: 'ok',
+      mcpStatus: 'connected',
+      transportState: 'live',
+      configuredEndpointStatus: {
+        status: 'error',
+        mcpStatus: 'disconnected',
+        requiresAuth: true,
+      },
+    };
     const runtimeMcp = vi.fn().mockResolvedValue({
       v: 1,
       workspaceCwd: '/secondary',
-      initialized: false,
-      servers: [],
+      initialized: true,
+      servers: [server],
     });
     const workspaceByCwd = vi.fn(() => ({ runtimeMcp }));
     const actions = createDaemonWorkspaceActions({
@@ -627,7 +638,17 @@ describe('workspace actions', () => {
 
     await expect(actions.loadMcpStatus()).resolves.toMatchObject({
       workspaceCwd: '/secondary',
+      servers: [
+        {
+          name: 'docs',
+          status: 'error',
+          mcpStatus: 'disconnected',
+          requiresAuth: true,
+          transportState: undefined,
+        },
+      ],
     });
+    expect(server.mcpStatus).toBe('connected');
     expect(workspaceByCwd).toHaveBeenCalledWith('/secondary');
   });
 

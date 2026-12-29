@@ -948,7 +948,7 @@ export async function handleWorkspaceMcpRestart(
   const targeted =
     typeof selector === 'object' ? selector.endpointId : undefined;
   const configured =
-    selector === undefined || selector === 'configured'
+    selector === 'configured'
       ? resolveWorkspaceMcpConfig({ cwd: workspaceCwd }, host)
       : undefined;
   const filterByCwd =
@@ -992,37 +992,25 @@ export async function handleWorkspaceMcpRestart(
 
   if (sessionsWithServer.length > 0) {
     const eligibleSessions: LiveSessionTarget[] = [];
-    let firstSkipReason:
-      | 'disabled'
-      | 'authentication_required'
-      | 'in_flight'
-      | undefined;
+    const skipped = new Set<
+      'disabled' | 'authentication_required' | 'in_flight'
+    >();
 
     for (const session of sessionsWithServer) {
       if (isServerDisabledInSession(session, serverName, excluded)) {
-        firstSkipReason ??= 'disabled';
+        skipped.add('disabled');
         continue;
       }
       const currentStatus = session.mcpManager?.getServerStatus(serverName);
       if (currentStatus === MCPServerStatus.AUTH_REQUIRED) {
-        firstSkipReason ??= 'authentication_required';
+        skipped.add('authentication_required');
         continue;
       }
       if (currentStatus === MCPServerStatus.CONNECTING) {
-        firstSkipReason ??= 'in_flight';
+        skipped.add('in_flight');
         continue;
       }
       eligibleSessions.push(session);
-    }
-
-    if (eligibleSessions.length === 0) {
-      return {
-        serverName,
-        restarted: false,
-        skipped: true,
-        reason: firstSkipReason ?? 'disabled',
-        ...reportEndpoint(endpointId),
-      };
     }
 
     const start = Date.now();
@@ -1065,10 +1053,17 @@ export async function handleWorkspaceMcpRestart(
       );
     }
 
+    const reason =
+      endpointId && skipped.has('in_flight')
+        ? 'in_flight'
+        : eligibleSessions.length === 0
+          ? (skipped.values().next().value ?? 'disabled')
+          : undefined;
     return {
       serverName,
-      restarted: true,
-      durationMs: Date.now() - start,
+      ...(reason
+        ? { restarted: false, skipped: true, reason }
+        : { restarted: true, durationMs: Date.now() - start }),
       ...reportEndpoint(endpointId),
     };
   }

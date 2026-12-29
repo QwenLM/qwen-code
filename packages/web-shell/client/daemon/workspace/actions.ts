@@ -18,6 +18,7 @@ import {
   type DaemonStatusReport,
   type DaemonStatusReportDetail,
   type DaemonStatusRequestOptions,
+  type DaemonWorkspaceMcpStatus,
   type GoalControlRequest,
   type GoalSnapshotV2,
   type GoalStateResponse,
@@ -47,6 +48,26 @@ const inFlightUsageDashboardByClient = new WeakMap<
   DaemonClient,
   Map<string, Promise<Awaited<ReturnType<DaemonClient['usageDashboard']>>>>
 >();
+
+export function projectConfiguredMcpStatus(
+  status: DaemonWorkspaceMcpStatus,
+): DaemonWorkspaceMcpStatus {
+  return {
+    ...status,
+    servers: status.servers.map((server) => {
+      const endpoint = server.configuredEndpointStatus;
+      return endpoint
+        ? {
+            ...server,
+            status: endpoint.status,
+            mcpStatus: endpoint.mcpStatus,
+            transportState: endpoint.transportState,
+            requiresAuth: endpoint.requiresAuth,
+          }
+        : server;
+    }),
+  };
+}
 
 function parseInputHistorySnapshot(
   raw: unknown,
@@ -614,7 +635,7 @@ export function createDaemonWorkspaceActions({
         'Load MCP status failed',
       );
       return withActionTimeout(
-        workspace.runtimeMcp(),
+        workspace.runtimeMcp().then(projectConfiguredMcpStatus),
         'Load MCP status timed out',
       );
     },

@@ -448,14 +448,17 @@ describe('ACP child session sharding (single-factory)', () => {
   });
 
   it.each([
-    { entryIndex: 'configured', olderSibling: false, connecting: false },
-    { entryIndex: undefined, olderSibling: false, connecting: false },
-    { entryIndex: 'configured', olderSibling: true, connecting: false },
-    { entryIndex: undefined, olderSibling: false, connecting: true },
-    { entryIndex: 'configured', olderSibling: false, connecting: true },
+    { entryIndex: undefined, primary: 'complete', sibling: 'complete' },
+    { entryIndex: '*', primary: 'complete', sibling: 'complete' },
+    { entryIndex: 'configured', primary: 'complete', sibling: 'complete' },
+    { entryIndex: 'configured', primary: 'complete', sibling: 'older' },
+    { entryIndex: 'configured', primary: 'connecting', sibling: 'complete' },
+    { entryIndex: 'configured', primary: 'complete', sibling: 'connecting' },
+    { entryIndex: 'configured', primary: 'complete', sibling: 'no match' },
+    { entryIndex: 'configured', primary: 'partial', sibling: 'connecting' },
   ] as const)(
-    'restarts the endpoint selected by the status owner ($entryIndex, older sibling $olderSibling, connecting $connecting)',
-    async ({ entryIndex, olderSibling, connecting }) => {
+    'restarts $entryIndex with owner $primary and sibling $sibling',
+    async ({ entryIndex, primary, sibling }) => {
       const method = SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart;
       const statusMethod = SERVE_STATUS_EXT_METHODS.workspaceMcp;
       const endpointId = 'a'.repeat(64);
@@ -466,27 +469,41 @@ describe('ACP child session sharding (single-factory)', () => {
         skipped: true,
         reason: 'in_flight',
       };
-      const result = connecting ? inFlight : restarted;
+      const partial = {
+        serverName: 'docs',
+        entries: [
+          { entryIndex: 0, restarted: true },
+          { entryIndex: 1, restarted: false },
+        ],
+      };
+      const result =
+        primary === 'connecting'
+          ? inFlight
+          : primary === 'partial'
+            ? partial
+            : restarted;
       const channels = ['first', 'second', 'third'].map((name) =>
         makeShardChannel(name, {
           extMethodImpl: (called, params) => {
             if (called === statusMethod) return { servers: [{ name }] };
-            if (
-              called === method &&
-              params['entryIndex'] === 'endpoint' &&
-              olderSibling
-            ) {
-              throw RequestError.invalidParams(
-                undefined,
-                'Unknown restart selector',
-              );
+            if (params['entryIndex'] === 'endpoint') {
+              if (sibling === 'older') {
+                throw RequestError.invalidParams(
+                  undefined,
+                  'Unknown restart selector',
+                );
+              }
+              const outcome =
+                sibling === 'no match'
+                  ? { serverName: 'docs', entries: [] }
+                  : sibling === 'connecting'
+                    ? inFlight
+                    : restarted;
+              return { ...outcome, restartEndpointId: endpointId };
             }
             return {
-              ...(params['entryIndex'] === 'endpoint' && name === 'third'
-                ? restarted
-                : result),
-              ...(params['includePrivateEndpoint'] === true ||
-              params['entryIndex'] === 'endpoint'
+              ...result,
+              ...(params['includePrivateEndpoint'] === true
                 ? { restartEndpointId: endpointId }
                 : {}),
             };
@@ -511,14 +528,18 @@ describe('ACP child session sharding (single-factory)', () => {
         serverName: 'docs',
         ...selection,
       });
-      if (olderSibling) {
+      if (sibling === 'older' || primary === 'partial') {
         await expect(restart).rejects.toMatchObject({
           kind: 'mcpRestart',
           result,
-          unacknowledgedChannelIds: expect.any(Array),
+          unacknowledgedChannelIds: {
+            length: primary === 'partial' ? 1 : channels.length - 1,
+          },
         });
       } else {
-        await expect(restart).resolves.toEqual(result);
+        await expect(restart).resolves.toEqual(
+          sibling === 'connecting' ? inFlight : result,
+        );
       }
       channels.forEach((channel, index) => {
         expect(
@@ -527,12 +548,14 @@ describe('ACP child session sharding (single-factory)', () => {
           {
             method,
             params:
-              index === owner
+              entryIndex !== 'configured' || index === owner
                 ? {
                     serverName: 'docs',
                     ...selection,
                     cwd: WS_A,
-                    includePrivateEndpoint: true,
+                    ...(entryIndex === 'configured'
+                      ? { includePrivateEndpoint: true }
+                      : {}),
                   }
                 : {
                     serverName: 'docs',

@@ -1778,6 +1778,7 @@ describe('workspace-qualified core REST', () => {
         ['mcp', 0, { entryIndex: 0 }],
         ['runtime/mcp', undefined, undefined],
         ['runtime/mcp', '*', { entryIndex: '*' }],
+        ['runtime/mcp', 0, { entryIndex: 0 }],
         ['runtime/mcp', 'configured', { entryIndex: 'configured' }],
       ] as const) {
         const restart = await request(h.app)

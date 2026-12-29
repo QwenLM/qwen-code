@@ -9,6 +9,46 @@ import { AcpHttpTransport } from '../../src/daemon/AcpHttpTransport.js';
 import { AcpWsTransport } from '../../src/daemon/AcpWsTransport.js';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
 
+it('keeps the legacy runtime restart request and sends configured scope only when requested', async () => {
+  const all = {
+    serverName: 'docs',
+    entries: [
+      { entryIndex: 0, restarted: true },
+      { entryIndex: 1, restarted: true },
+    ],
+  };
+  const configured = {
+    serverName: 'docs',
+    entries: [{ entryIndex: 0, restarted: true }],
+  };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json(all))
+    .mockResolvedValueOnce(Response.json(configured));
+  const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+  const workspace = client.workspaceByCwd('/work');
+
+  await expect(workspace.restartRuntimeMcpServer('docs')).resolves.toEqual(all);
+  await expect(
+    workspace.restartRuntimeMcpServer('docs', 'configured'),
+  ).resolves.toEqual(configured);
+  expect(
+    fetch.mock.calls.map(([url, init]) => [
+      String(url),
+      init?.method,
+      init?.body,
+    ]),
+  ).toEqual([
+    ['http://daemon/workspaces/%2Fwork/runtime/mcp/docs/restart', 'POST', '{}'],
+    [
+      'http://daemon/workspaces/%2Fwork/runtime/mcp/docs/restart?entryIndex=configured',
+      'POST',
+      '{}',
+    ],
+  ]);
+  client.dispose();
+});
+
 it.each(['http', 'ws'] as const)(
   'keeps the ACP %s all-entry reconnect compatible with older daemons',
   async (kind) => {

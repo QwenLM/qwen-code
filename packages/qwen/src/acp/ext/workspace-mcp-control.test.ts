@@ -686,12 +686,15 @@ describe('workspace MCP control handlers', () => {
   it('reconnects the endpoint selected for workspace status across matching sessions', async () => {
     const { workspaceCwd, userSettingsPath, workspaceSettingsPath } =
       await makeTempWorkspace();
+    const peerStatus = { docs: MCPServerStatus.CONNECTED };
     const sessions = new Map(
       ['docs-a', 'docs-b', 'docs-a-other-session', 'docs-a-project'].map(
         (sessionId) => [
           sessionId,
           fakeSessionConfig({
             cwd: workspaceCwd,
+            statuses:
+              sessionId === 'docs-a-other-session' ? peerStatus : undefined,
             clientKey: {
               name: 'docs',
               source:
@@ -729,14 +732,20 @@ describe('workspace MCP control handlers', () => {
       getWorkspaceSettingsPath: () => workspaceSettingsPath,
     };
     const params = { serverName: 'docs', cwd: workspaceCwd };
-    for (const entryIndex of [undefined, 'configured']) {
+    for (const status of [
+      MCPServerStatus.CONNECTED,
+      MCPServerStatus.CONNECTING,
+    ]) {
+      peerStatus.docs = status;
       await expect(
         handleWorkspaceMcpRestart(
-          { ...params, entryIndex, includePrivateEndpoint: true },
+          { ...params, entryIndex: 'configured', includePrivateEndpoint: true },
           host,
         ),
       ).resolves.toMatchObject({
-        restarted: true,
+        ...(status === MCPServerStatus.CONNECTING
+          ? { restarted: false, skipped: true, reason: 'in_flight' }
+          : { restarted: true }),
         restartEndpointId: mcpEndpointId({ url: 'https://docs-a.example/sse' }),
       });
       expect(reconnectMcp.mock.calls).toEqual([
@@ -745,7 +754,9 @@ describe('workspace MCP control handlers', () => {
       ]);
       expect(emitSessionMcpChanged.mock.calls).toEqual([
         ['docs-a'],
-        ['docs-a-other-session'],
+        ...(status === MCPServerStatus.CONNECTED
+          ? [['docs-a-other-session']]
+          : []),
         ['docs-a-project'],
       ]);
       reconnectMcp.mockClear();
@@ -765,15 +776,22 @@ describe('workspace MCP control handlers', () => {
     expect(reconnectMcp.mock.calls).toEqual([['docs-b', 'docs']]);
     reconnectMcp.mockClear();
 
-    await expect(
-      handleWorkspaceMcpRestart({ ...params, entryIndex: '*' }, host),
-    ).resolves.toMatchObject({ restarted: true });
-    expect(reconnectMcp.mock.calls).toEqual([
-      ['docs-a', 'docs'],
-      ['docs-b', 'docs'],
-      ['docs-a-other-session', 'docs'],
-      ['docs-a-project', 'docs'],
-    ]);
+    peerStatus.docs = MCPServerStatus.CONNECTED;
+    for (const entryIndex of [undefined, '*']) {
+      const restart = handleWorkspaceMcpRestart(
+        { ...params, entryIndex, includePrivateEndpoint: true },
+        host,
+      );
+      await expect(restart).resolves.toMatchObject({ restarted: true });
+      await expect(restart).resolves.not.toHaveProperty('restartEndpointId');
+      expect(reconnectMcp.mock.calls).toEqual([
+        ['docs-a', 'docs'],
+        ['docs-b', 'docs'],
+        ['docs-a-other-session', 'docs'],
+        ['docs-a-project', 'docs'],
+      ]);
+      reconnectMcp.mockClear();
+    }
   });
 
   it('does not leak workspace-scoped reload or restart to sessions in another cwd', async () => {

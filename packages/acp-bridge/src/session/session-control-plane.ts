@@ -15250,16 +15250,22 @@ export function createSessionControlPlane(
       }
       // Workspace directory management must work before the first session
       // exists: the Settings panel edits it for a freshly opened workspace.
+      const isMcpRestart =
+        method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart;
       const startsWorkspaceChannel =
-        method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart ||
+        isMcpRestart ||
         method === SERVE_CONTROL_EXT_METHODS.workspaceDirectories ||
         method === SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan;
       const restartConfiguredEndpoint =
-        method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart &&
-        (params?.['entryIndex'] === undefined ||
-          params['entryIndex'] === 'configured');
-      const commandParams = restartConfiguredEndpoint
-        ? { ...params, cwd: boundWorkspace, includePrivateEndpoint: true }
+        isMcpRestart && params?.['entryIndex'] === 'configured';
+      const commandParams = isMcpRestart
+        ? {
+            ...params,
+            cwd: boundWorkspace,
+            ...(restartConfiguredEndpoint
+              ? { includePrivateEndpoint: true }
+              : {}),
+          }
         : (params ?? {});
       const invoke = async (info: ChannelInfo) => {
         const run = async (): Promise<T> => {
@@ -15277,10 +15283,7 @@ export function createSessionControlPlane(
             timeout,
             method,
           );
-          if (
-            method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart &&
-            typeof params?.['serverName'] === 'string'
-          ) {
+          if (isMcpRestart && typeof params?.['serverName'] === 'string') {
             invalidateWorkspaceMcpDetailCache(params['serverName']);
             await requestWorkspaceStatus(
               SERVE_STATUS_EXT_METHODS.workspaceMcp,
@@ -15310,7 +15313,7 @@ export function createSessionControlPlane(
             primary,
             primaryResult,
             method,
-            params,
+            commandParams,
             invokeOpts?.timeoutMs ?? initTimeoutMs,
           );
         return shardingEnabled && isShardFanoutMethod(method)

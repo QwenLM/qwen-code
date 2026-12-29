@@ -19,6 +19,16 @@ describe('workspace MCP endpoint-scoped OAuth support', () => {
     'projects a %s owner capability of %s as %s',
     async (source, ownerSupport, publicSupport) => {
       const app = express();
+      const server = {
+        name: 'docs',
+        status: 'ok',
+        mcpStatus: 'connected',
+        transportState: 'live',
+        configuredEndpointStatus: {
+          status: 'error',
+          mcpStatus: 'disconnected',
+        },
+      };
       const runtime = {
         trusted: true,
         workspaceCwd: process.cwd(),
@@ -28,7 +38,7 @@ describe('workspace MCP endpoint-scoped OAuth support', () => {
             workspaceCwd: process.cwd(),
             initialized: true,
             source,
-            servers: [],
+            servers: [server],
             configuredRestartSupportedByOwner: true,
             endpointScopedMcpAuthSupportedByOwner: ownerSupport,
           }),
@@ -47,6 +57,7 @@ describe('workspace MCP endpoint-scoped OAuth support', () => {
 
       const response = await request(app).get('/workspace/runtime/mcp');
       expect(response.status).toBe(200);
+      expect(response.body.servers).toEqual([server]);
       expect(response.body.supportsEndpointScopedMcpAuth).toBe(publicSupport);
       expect(response.body).not.toHaveProperty(
         'endpointScopedMcpAuthSupportedByOwner',

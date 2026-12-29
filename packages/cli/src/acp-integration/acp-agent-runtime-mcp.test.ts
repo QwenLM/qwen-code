@@ -40,6 +40,7 @@ import { loadCliConfig } from '../config/config.js';
 import {
   SERVE_STATUS_EXT_METHODS,
   SERVE_CONTROL_EXT_METHODS,
+  type ServeWorkspaceMcpStatus,
 } from '@qwen-code/acp-bridge/status';
 import { mcpEndpointId } from '@qwen-code/settings/config/mcp-endpoint.js';
 import { resolveOutputLanguageOrPreserveAuto } from '@qwen-code/serve/support/i18n/languageUtils.js';
@@ -1106,7 +1107,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
         expect(response).toEqual({
           serverName: 'docs',
           action: 'clear-auth',
-          changed,
+          changed: changed || !saved,
           ok: true,
         });
         expect(revoke).toHaveBeenCalledWith('docs', oauth, url);
@@ -1438,14 +1439,15 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       });
       expect(oldParentClear).not.toHaveProperty('oauthEndpointId');
       expect(disconnectServer).toHaveBeenCalledOnce();
+      await expect(manage('clear-auth')).resolves.toMatchObject({
+        changed: false,
+        oauthEndpointId: mcpEndpointId(getServers().docs),
+      });
       await expect(manage('clear-auth', false)).resolves.toEqual({
         serverName: 'docs',
         action: 'clear-auth',
-        changed: false,
+        changed: true,
         ok: true,
-        messages: [
-          expect.stringContaining('Other sessions may still be connected'),
-        ],
       });
       expect(await status()).toMatchObject({
         hasOAuthTokens: false,
@@ -1528,8 +1530,11 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     }
   });
 
-  it('shows the configured endpoint as disconnected and restarts a selected live pool entry', async () => {
-    const server = { httpUrl: 'https://current.example/mcp' };
+  it.each(['httpUrl', 'url'])('scopes %s reconnects', async (transport) => {
+    const { MCPOAuthTokenStorage: EndpointOAuthTokenStorage } = await import(
+      '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js'
+    );
+    const server = { [transport]: 'https://current.example/mcp' };
     const getServers = () => ({ docs: server });
     let status = MCPServerStatus.DISCONNECTED;
     const discoverToolsForServer = vi.fn(async () => {
@@ -1556,7 +1561,11 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     const { agent, agentPromise } = await getAgent({
       privateParentCapability: 'parent',
     });
-    const entry = { entryIndex: 1, refs: 1, status: MCPServerStatus.CONNECTED };
+    const entry = {
+      entryIndex: 1,
+      refs: 1,
+      status: MCPServerStatus.CONNECTED,
+    };
     const restart = vi
       .fn()
       .mockResolvedValue([{ entryIndex: 1, restarted: true }]);
@@ -1565,6 +1574,11 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     const endpointStatus = vi
       .fn()
       .mockReturnValue(MCPServerStatus.DISCONNECTED);
+    const readCredentials = vi
+      .spyOn(EndpointOAuthTokenStorage.prototype, 'getCredentials')
+      .mockResolvedValue(null);
+    const storage = vi.mocked(MCPOAuthTokenStorage);
+    const previousStorage = storage.getMockImplementation();
     Object.assign(agent, {
       mcpPool: {
         getSnapshot: () => ({
@@ -1582,12 +1596,29 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     const workspaceStatus = () =>
       agent.extMethod(SERVE_STATUS_EXT_METHODS.workspaceMcp, {});
     try {
+      storage.mockImplementation(
+        () =>
+          ({
+            getCredentials: readCredentials,
+          }) as unknown as MCPOAuthTokenStorage,
+      );
       await agent.initialize({
         clientCapabilities: {},
         _meta: { 'qwen-code/private-parent-capability': 'parent' },
       });
       await expect(workspaceStatus()).resolves.toMatchObject({
-        servers: [{ mcpStatus: 'disconnected', entrySummary: [entry] }],
+        servers: [
+          {
+            mcpStatus: 'connected',
+            status: 'ok',
+            transportState: 'live',
+            configuredEndpointStatus: {
+              mcpStatus: 'disconnected',
+              status: 'error',
+            },
+            entrySummary: [entry],
+          },
+        ],
       });
       expect(endpointStatus).toHaveBeenCalledWith('docs', server);
       restart.mockResolvedValueOnce([]);
@@ -1595,10 +1626,14 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
         agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
           serverName: 'docs',
           entryIndex: 'configured',
+          includePrivateEndpoint: true,
         }),
-      ).resolves.toMatchObject({ restarted: true });
+      ).resolves.toMatchObject({
+        restarted: true,
+        restartEndpointId: mcpEndpointId(server),
+      });
       expect(restart).toHaveBeenCalledWith('docs', {
-        endpoint: server.httpUrl,
+        endpoint: server[transport],
       });
       expect(discoverToolsForServer).toHaveBeenCalledOnce();
       expect(beginManualReconnect).toHaveBeenCalledWith('docs');
@@ -1610,17 +1645,6 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
           ...params,
         });
       const endpointId = mcpEndpointId(server);
-      restart.mockResolvedValueOnce([]);
-      await expect(
-        restartServer({ includePrivateEndpoint: true }),
-      ).resolves.toMatchObject({
-        restarted: true,
-        restartEndpointId: endpointId,
-      });
-      expect(restart).toHaveBeenLastCalledWith('docs', {
-        endpoint: server.httpUrl,
-      });
-
       await expect(
         restartServer({ entryIndex: 'endpoint', endpointId }),
       ).resolves.toMatchObject({
@@ -1628,12 +1652,11 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
         restartEndpointId: endpointId,
       });
       expect(restart).toHaveBeenLastCalledWith('docs', {
-        endpoint: server.httpUrl,
+        endpoint: server[transport],
       });
 
-      const otherEndpoint = mcpEndpointId({
-        httpUrl: 'https://other.example/mcp',
-      });
+      const otherUrl = 'https://other.example/mcp';
+      const otherEndpoint = mcpEndpointId({ httpUrl: otherUrl });
       restart.mockClear();
       await expect(
         restartServer({ entryIndex: 'endpoint', endpointId: otherEndpoint }),
@@ -1642,26 +1665,44 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
         restartEndpointId: otherEndpoint,
       });
       expect(restart).not.toHaveBeenCalled();
-      await expect(restartServer({ entryIndex: '*' })).resolves.toMatchObject({
-        entries: [{ restarted: true }],
-      });
-      expect(restart).toHaveBeenLastCalledWith('docs', {});
-
       status = MCPServerStatus.DISCONNECTED;
       Object.assign(server, { oauth: { enabled: true } });
-      await expect(workspaceStatus()).resolves.toMatchObject({
-        servers: [{ mcpStatus: 'disconnected', requiresAuth: true }],
+      readCredentials.mockResolvedValue({
+        serverName: 'docs',
+        mcpServerUrl: otherUrl,
+        token: { accessToken: 'other-fixture-token', tokenType: 'Bearer' },
+        updatedAt: 0,
       });
+      const { servers } = await workspaceStatus();
+      const [row] = servers as ServeWorkspaceMcpStatus['servers'];
+      expect(row).toMatchObject({
+        mcpStatus: 'connected',
+        configuredEndpointStatus: {
+          mcpStatus: 'disconnected',
+          requiresAuth: true,
+        },
+      });
+      expect(row).not.toHaveProperty('requiresAuth');
       await expect(
-        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
-          serverName: 'docs',
-          entryIndex: 1,
-        }),
+        restartServer({ entryIndex: 'configured' }),
       ).resolves.toMatchObject({
-        entries: [{ entryIndex: 1, restarted: true }],
+        restarted: false,
+        reason: 'authentication_required',
       });
+      expect(restart).not.toHaveBeenCalled();
+      for (const params of [{}, { entryIndex: '*' }, { entryIndex: 1 }]) {
+        await expect(restartServer(params)).resolves.toEqual({
+          serverName: 'docs',
+          entries: [{ entryIndex: 1, restarted: true }],
+        });
+      }
+      expect(restart).toHaveBeenNthCalledWith(1, 'docs', {});
+      expect(restart).toHaveBeenNthCalledWith(2, 'docs', {});
       expect(restart).toHaveBeenCalledWith('docs', { entryIndex: 1 });
     } finally {
+      readCredentials.mockRestore();
+      if (previousStorage) storage.mockImplementation(previousStorage);
+      else storage.mockReset();
       mockConnectionState.resolve();
       await agentPromise;
     }

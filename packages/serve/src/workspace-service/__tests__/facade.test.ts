@@ -4367,13 +4367,11 @@ describe('createDaemonWorkspaceService', () => {
         'blocked',
       );
 
-      expect(publishWorkspaceEvent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          type: 'mcp_server_restart_refused',
-          data: expect.objectContaining({ serverName: 'blocked' }),
-          originatorClientId: 'c-1',
-        }),
-      );
+      expect(publishWorkspaceEvent).toHaveBeenCalledExactlyOnceWith({
+        type: 'mcp_server_restart_refused',
+        data: { serverName: 'blocked', reason: 'in_flight' },
+        originatorClientId: 'c-1',
+      });
     });
 
     it('translates mcp_server_not_found errorKind into McpServerNotFoundError', async () => {

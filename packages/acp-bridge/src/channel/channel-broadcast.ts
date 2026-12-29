@@ -13,6 +13,7 @@ import {
 import type { WorkspaceChangeParams } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import {
   MCP_OAUTH_CLEAR_PARTIAL_MESSAGE,
+  type RestartMcpServerResult,
   type WorkspaceMcpManageResult,
 } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import { PERMISSIONS_SET_RULES_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
@@ -202,52 +203,68 @@ function mergeWorkspaceCommandResult(
   return merged;
 }
 
-function isMcpRestartInProgress(result: Record<string, unknown>): boolean {
-  return result['skipped'] === true && result['reason'] === 'in_flight';
+function mcpEndpointRestartOutcome(result: Record<string, unknown>) {
+  if (Array.isArray(result['entries'])) {
+    return result['entries'].every(
+      (entry) => isObjectRecord(entry) && entry['restarted'] === true,
+    )
+      ? 'complete'
+      : 'failed';
+  }
+  if (result['restarted'] === true) return 'complete';
+  if (result['skipped'] === true) {
+    if (result['reason'] === 'disabled') return 'complete';
+    if (result['reason'] === 'in_flight') return 'in_flight';
+  }
+  return 'failed';
 }
 
-async function restartMcpEndpointOnSiblings<T extends ShardBroadcastTarget>(
-  ctx: ShardBroadcastContext<T>,
+async function finishMcpEndpointRestart<T extends ShardBroadcastTarget>(
+  ctx: ShardBroadcastContext<T> | undefined,
+  primary: T,
   siblings: readonly T[],
   serverName: string,
   endpointId: string,
   timeoutMs: number,
   result: Record<string, unknown>,
-): Promise<void> {
+): Promise<Record<string, unknown>> {
   const settled = await Promise.allSettled(
-    siblings.map((sibling) =>
-      ctx.withWorkspaceControl(
-        sibling.harness,
-        () =>
-          ctx.invokeChannel(
-            sibling,
-            SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart,
-            {
-              serverName,
-              entryIndex: 'endpoint',
-              endpointId,
-              cwd: ctx.boundWorkspace,
-            },
-            timeoutMs,
+    ctx
+      ? siblings.map((sibling) =>
+          ctx.withWorkspaceControl(
+            sibling.harness,
+            () =>
+              ctx.invokeChannel(
+                sibling,
+                SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart,
+                {
+                  serverName,
+                  entryIndex: 'endpoint',
+                  endpointId,
+                  cwd: ctx.boundWorkspace,
+                },
+                timeoutMs,
+              ),
+            true,
+            false,
           ),
-        true,
-        false,
-      ),
-    ),
-  );
-  const failed = siblings.filter((_, index) => {
-    const outcome = settled[index];
-    if (outcome?.status !== 'fulfilled') return true;
-    const value = outcome.value;
-    if (value['restartEndpointId'] !== endpointId) return true;
-    return Array.isArray(value['entries'])
-      ? value['entries'].some(
-          (entry) => !isObjectRecord(entry) || entry['restarted'] !== true,
         )
-      : value['restarted'] !== true &&
-          value['reason'] !== 'disabled' &&
-          !isMcpRestartInProgress(value);
-  });
+      : [],
+  );
+  const outcomes = [
+    { id: primary.id, state: mcpEndpointRestartOutcome(result) },
+    ...siblings.map(({ id }, index) => {
+      const outcome = settled[index];
+      const state =
+        outcome?.status === 'fulfilled' &&
+        isObjectRecord(outcome.value) &&
+        outcome.value['restartEndpointId'] === endpointId
+          ? mcpEndpointRestartOutcome(outcome.value)
+          : 'failed';
+      return { id, state };
+    }),
+  ];
+  const failed = outcomes.filter(({ state }) => state === 'failed');
   if (failed.length > 0) {
     throw new WorkspaceChangePartiallyAppliedError(
       0,
@@ -256,6 +273,15 @@ async function restartMcpEndpointOnSiblings<T extends ShardBroadcastTarget>(
       result,
     );
   }
+  if (outcomes.some(({ state }) => state === 'in_flight')) {
+    return {
+      serverName,
+      restarted: false,
+      skipped: true,
+      reason: 'in_flight',
+    } satisfies RestartMcpServerResult;
+  }
+  return result;
 }
 
 /**
@@ -286,14 +312,16 @@ export async function fanOutWorkspaceCommandToShards<
   ) {
     const { restartEndpointId, ...result } = primaryResult;
     const shouldRestart =
-      result['skipped'] !== true || isMcpRestartInProgress(result);
+      result['skipped'] !== true ||
+      mcpEndpointRestartOutcome(result) === 'in_flight';
     if (
       isMcpEndpointId(restartEndpointId) &&
       typeof params?.['serverName'] === 'string'
     ) {
-      if (ctx && shouldRestart) {
-        await restartMcpEndpointOnSiblings(
+      if (shouldRestart) {
+        return await finishMcpEndpointRestart(
           ctx,
+          primary,
           siblings,
           params['serverName'],
           restartEndpointId,

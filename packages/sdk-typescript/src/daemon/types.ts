@@ -2710,6 +2710,11 @@ export interface DaemonWorkspaceMcpServerStatus extends DaemonStatusCell {
    * `'connected'`; absent on older daemons or when not connected.
    */
   transportState?: DaemonMcpTransportState;
+  /** Connection status for the configured endpoint when it differs from the name-wide row. */
+  configuredEndpointStatus?: Pick<
+    DaemonWorkspaceMcpServerStatus,
+    'status' | 'mcpStatus' | 'transportState' | 'requiresAuth'
+  >;
   transport: DaemonMcpTransport;
   disabled: boolean;
   hasOAuthTokens?: boolean;

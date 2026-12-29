@@ -170,6 +170,11 @@ export interface ServeWorkspaceMcpServerStatus extends ServeStatusCell {
    * `'connected'`; absent on older daemons or when not connected.
    */
   transportState?: ServeMcpTransportState;
+  /** Connection status for the configured endpoint when it differs from the name-wide row. */
+  configuredEndpointStatus?: Pick<
+    ServeWorkspaceMcpServerStatus,
+    'status' | 'mcpStatus' | 'transportState' | 'requiresAuth'
+  >;
   transport: ServeMcpTransport;
   disabled: boolean;
   hasOAuthTokens?: boolean;
@@ -388,7 +393,7 @@ export type WorkspaceMcpRestartParams = {
   serverName: string;
   /**
    * Only this connection, as `entrySummary` numbers them, or the endpoint in
-   * the settings of `cwd`. `*` explicitly selects all same-name connections.
+   * the settings of `cwd`. Omission and `*` select all same-name connections.
    */
   entryIndex?: WorkspaceMcpRestartEntryIndex | 'endpoint';
   cwd?: string;
@@ -475,7 +480,7 @@ export interface WorkspaceMcpOAuthOutcome {
 }
 
 export const MCP_OAUTH_CLEAR_PARTIAL_MESSAGE =
-  'The saved login was cleared. Other sessions may still be connected. Restart the affected sessions to disconnect them.';
+  'Other sessions may still be connected. Restart the affected sessions to disconnect them.';
 
 /**
  * Reverse tool channel marker (issue #5626, Phase 2). The parent serve process

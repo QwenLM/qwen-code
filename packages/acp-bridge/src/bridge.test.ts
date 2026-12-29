@@ -3148,7 +3148,7 @@ describe('createAcpSessionBridge', () => {
     expect(channelFactory).toHaveBeenCalledTimes(1);
     expect(handle.agent.extMethodCalls).toContainEqual({
       method: SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart,
-      params: { serverName: 'aone' },
+      params: { serverName: 'aone', cwd: WS_A },
     });
     expect(handle.killed).toBe(true);
     await expect(

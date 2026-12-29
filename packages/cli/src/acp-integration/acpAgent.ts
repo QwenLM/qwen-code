@@ -9096,54 +9096,42 @@ class QwenAgent implements Agent {
             }
           }
           const poolRow = poolByName[name];
-          const pooledEndpointStatus =
-            poolRow && (oauthServer.httpUrl || oauthServer.url)
-              ? this.mcpPool?.aggregateStatusByName?.(name, oauthServer)
-              : undefined;
-          const rawStatus =
-            pooledEndpointStatus !== undefined
-              ? aggregateMcpStatuses([
-                  pooledEndpointStatus,
-                  manager?.getServerStatus?.(name) ??
-                    MCPServerStatus.DISCONNECTED,
-                ])
-              : poolRow
-                ? aggregatePoolRowStatus(poolRow)
-                : this.getMcpServerStatus(config, name);
-          const transportState =
-            pooledEndpointStatus !== undefined &&
-            rawStatus === MCPServerStatus.CONNECTED
-              ? 'live'
-              : resolveMcpTransportState({
-                  rawStatus,
-                  poolRow,
-                  manager,
-                  serverName: name,
-                });
+          const rawStatus = poolRow
+            ? aggregatePoolRowStatus(poolRow)
+            : this.getMcpServerStatus(config, name);
           const requiresAuth =
             scope === 'workspace' &&
-            rawStatus !== MCPServerStatus.CONNECTED &&
             (isMcpOAuthRequired(name, oauthServer) ||
               (oauthServer.oauth?.enabled === true && !hasOAuthTokens));
-          const refusedByBudget = refusedSet.has(name);
-          // Config-disable takes precedence over budget-refusal.
-          const effectivelyRefused = refusedByBudget && !disabled;
+          const effectivelyRefused = refusedSet.has(name) && !disabled;
+          const connectionStatus = (
+            status: MCPServerStatus,
+            transportState?: ServeWorkspaceMcpServerStatus['transportState'],
+          ) => ({
+            status: effectivelyRefused
+              ? ('error' as const)
+              : this.mcpCellStatus(status, disabled),
+            mcpStatus: this.mcpStatus(status),
+            ...(transportState !== undefined ? { transportState } : {}),
+            ...(requiresAuth && status !== MCPServerStatus.CONNECTED
+              ? { requiresAuth: true }
+              : {}),
+          });
           const out: ServeWorkspaceMcpServerStatus = {
             kind: 'mcp_server',
-            // Refused-by-budget shadows the raw status: the rawStatus
-            // is `DISCONNECTED` (we never tried to connect), but the
-            // operator-facing severity is `error` with an explanatory
-            // errorKind rather than the generic disconnected `error`.
-            status: effectivelyRefused
-              ? 'error'
-              : this.mcpCellStatus(rawStatus, disabled),
             name,
-            mcpStatus: this.mcpStatus(rawStatus),
-            ...(transportState !== undefined ? { transportState } : {}),
+            ...connectionStatus(
+              rawStatus,
+              resolveMcpTransportState({
+                rawStatus,
+                poolRow,
+                manager,
+                serverName: name,
+              }),
+            ),
             transport: this.mcpTransport(server),
             disabled,
             ...(hasOAuthTokens !== undefined ? { hasOAuthTokens } : {}),
-            ...(requiresAuth ? { requiresAuth: true } : {}),
             ...(scope === 'workspace' &&
               this.mcpAuthentication.getStatus(name, oauthServer)),
           };
@@ -9162,6 +9150,27 @@ class QwenAgent implements Agent {
                 out.mcpStatus = 'disconnected';
                 delete out.transportState;
               }
+            }
+          }
+          const pooledEndpointStatus =
+            poolRow &&
+            !disabled &&
+            !out.approvalState &&
+            (oauthServer.httpUrl || oauthServer.url)
+              ? this.mcpPool?.aggregateStatusByName?.(name, oauthServer)
+              : undefined;
+          if (pooledEndpointStatus !== undefined) {
+            const endpointStatus = aggregateMcpStatuses([
+              pooledEndpointStatus,
+              manager?.getServerStatus?.(name) ?? MCPServerStatus.DISCONNECTED,
+            ]);
+            if (endpointStatus !== rawStatus) {
+              out.configuredEndpointStatus = connectionStatus(
+                endpointStatus,
+                endpointStatus === MCPServerStatus.CONNECTED
+                  ? 'live'
+                  : undefined,
+              );
             }
           }
           if (effectivelyRefused) {
@@ -12716,9 +12725,7 @@ class QwenAgent implements Agent {
           manager?.getEffectiveMcpServers?.()[serverName] ??
           servers[serverName]!;
         const selected =
-          selector === undefined || selector === 'configured' || targeted
-            ? server
-            : undefined;
+          selector === 'configured' || targeted ? server : undefined;
         const endpoint = selected?.httpUrl ?? selected?.url;
         const endpointId = mcpEndpointId(selected);
         const respond = (result: RestartMcpServerResult) =>
@@ -12744,12 +12751,11 @@ class QwenAgent implements Agent {
             'The configured MCP endpoint is unavailable',
           );
         }
-        const targetsPoolEntry =
-          entryIndex !== undefined &&
+        const poolHasEntries =
           (this.mcpPool?.getSnapshot()?.byName[serverName]?.entryCount ?? 0) >
-            0;
+          0;
         if (
-          !targetsPoolEntry &&
+          (selected || !poolHasEntries) &&
           (await requiresMcpLogin(serverName, server)) &&
           manager?.getServerStatus?.(serverName) !==
             MCPServerStatus.CONNECTED &&
@@ -12831,10 +12837,6 @@ class QwenAgent implements Agent {
         }
         // Pool-mode routing: when the pool holds entries for this name,
         // route through the pool. Legacy path stays as fallback.
-        const poolSnapshot = this.mcpPool?.getSnapshot();
-        const poolHasEntries =
-          poolSnapshot !== undefined &&
-          (poolSnapshot.byName[serverName]?.entryCount ?? 0) > 0;
         const restartResults =
           this.mcpPool && (poolHasEntries || endpoint)
             ? await this.mcpPool.restartByName(serverName, {

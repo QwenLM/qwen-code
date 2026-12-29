@@ -70,13 +70,14 @@ vi.mock('../../session/DaemonSessionProvider.js', () => ({
   useDaemonWorkspaceEventSignals: () => undefined,
 }));
 vi.mock('./useDaemonResource.js', () => ({
-  useDaemonResource: () => resource,
+  useDaemonResource: vi.fn(() => resource),
 }));
 vi.mock('./useWorkspaceEventReload.js', () => ({
   useWorkspaceEventReload: () => undefined,
 }));
 
 const { useDaemonMcp } = await import('./useDaemonMcp.js');
+const { useDaemonResource } = await import('./useDaemonResource.js');
 
 const remoteServer: DaemonWorkspaceMcpServerStatus = {
   kind: 'mcp_server',
@@ -128,6 +129,43 @@ describe('useDaemonMcp', () => {
     expect(current?.reloadConfig).toBe(first?.reloadConfig);
     expect(current?.reload).toBe(first?.reload);
     expect(current?.loadTools).toBe(first?.loadTools);
+  });
+
+  it('shows configured status and explicitly reconnects it in a different workspace', async () => {
+    const status = {
+      ...workspaceStatus({
+        ...remoteServer,
+        status: 'ok',
+        mcpStatus: 'connected',
+        transportState: 'live',
+        configuredEndpointStatus: {
+          status: 'error',
+          mcpStatus: 'disconnected',
+        },
+      }),
+      workspaceCwd: '/secondary',
+      supportsConfiguredRestart: true,
+    };
+    workspaceClient.runtimeMcp.mockResolvedValue(status);
+    let current: ReturnType<typeof useDaemonMcp> | undefined;
+    function TestComponent() {
+      current = useDaemonMcp({ workspaceCwd: '/secondary' });
+      return null;
+    }
+    await act(async () => root.render(<TestComponent />));
+    const [load] = vi.mocked(useDaemonResource).mock.lastCall!;
+    const projected = (await load()) as DaemonWorkspaceMcpStatus;
+    expect(projected.servers[0]).toMatchObject({
+      ...remoteServer,
+      transportState: undefined,
+    });
+    await current!.restartServer(projected.servers[0]!);
+    expect(actions.restartMcpServer).toHaveBeenCalledExactlyOnceWith(
+      'docs',
+      'configured',
+      { workspaceCwd: '/secondary', client },
+    );
+    expect(status.servers[0]?.mcpStatus).toBe('connected');
   });
 
   it.each([

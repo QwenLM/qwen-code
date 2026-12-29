@@ -42,10 +42,12 @@ export function workspaceMcpClearResponse(
     serverName,
     action: 'clear-auth' as const,
     ok: true as const,
-    changed: result.changed,
+    // Legacy callers also count disconnecting the endpoint as a change.
+    changed:
+      result.changed || (!parent.scoped && result.endpointId !== undefined),
     // Connection cleanup can be needed even when the stored grant did not change.
     ...(parent.scoped ? { oauthEndpointId: result.endpointId ?? null } : {}),
-    ...(parent.trusted && !parent.scoped && result.endpointId
+    ...(parent.trusted && !parent.scoped && result.changed && result.endpointId
       ? { messages: [MCP_OAUTH_CLEAR_PARTIAL_MESSAGE] }
       : {}),
   };

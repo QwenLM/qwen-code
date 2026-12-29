@@ -204,6 +204,7 @@ type McpServerStatusObservabilityInSync = Assert<
       | 'source'
       | 'removable'
       | 'transportState'
+      | 'configuredEndpointStatus'
       | 'entryCount'
       | 'entrySummary'
     >,
@@ -213,6 +214,7 @@ type McpServerStatusObservabilityInSync = Assert<
       | 'source'
       | 'removable'
       | 'transportState'
+      | 'configuredEndpointStatus'
       | 'entryCount'
       | 'entrySummary'
     >
