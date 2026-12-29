@@ -146,6 +146,19 @@ export function isBrokerContention(cause: unknown): boolean {
   );
 }
 
+/**
+ * Whether the provider confirmed that the Runtime of this request is gone for
+ * good, so that nothing of it runs any more. Without the confirmation the same
+ * code only means that the Worker is lost, and it may still run.
+ */
+export function isRuntimeTerminated(cause: unknown): boolean {
+  return (
+    cause instanceof HostedWorkspaceBrokerRejection &&
+    cause.code === 'runtime_broker_runtime_lost' &&
+    cause.details?.['terminated'] === true
+  );
+}
+
 export class HostedWorkspaceBrokerTransportError extends Error {
   constructor(cause: TypeError | DOMException) {
     super(`Runtime Broker execution poll failed: ${cause.message}`, { cause });

@@ -992,3 +992,59 @@ it('keeps the memoized timeline unchanged across streaming text and search typin
   await type('Message');
   expect(timelineRender).toHaveBeenCalledTimes(openRenders);
 });
+
+it('does not count synthetic timeline divider assistant blocks toward the search trigger threshold', async () => {
+  mocks.transcript = {
+    blocks: [
+      ...blocks(10),
+      {
+        id: 'div-model',
+        kind: 'assistant',
+        text: 'Model switched: model-b',
+        meta: {
+          source: 'model_change',
+          modelChange: { previousModelId: 'model-a', modelId: 'model-b' },
+        },
+        streaming: false,
+        createdAt: 11,
+        updatedAt: 11,
+        clientReceivedAt: 11,
+      },
+      {
+        id: 'div-effort',
+        kind: 'assistant',
+        text: 'Thinking Effort: high',
+        meta: {
+          source: 'reasoning_effort_change',
+          reasoningEffortChange: { previous: 'medium', next: 'high' },
+        },
+        streaming: false,
+        createdAt: 12,
+        updatedAt: 12,
+        clientReceivedAt: 12,
+      },
+      {
+        id: 'div-compaction',
+        kind: 'assistant',
+        text: 'Context compressed (128000 -> 32000).',
+        meta: {
+          source: 'chat_compression',
+          contextCompression: {
+            phase: 'done',
+            originalTokenCount: 128_000,
+            newTokenCount: 32_000,
+            originalTokenCountIsEstimated: false,
+            newTokenCountIsEstimated: false,
+          },
+        },
+        streaming: false,
+        createdAt: 13,
+        updatedAt: 13,
+        clientReceivedAt: 13,
+      },
+    ],
+  };
+
+  await render({ threshold: 10 });
+  expect(trigger()).toBeNull();
+});

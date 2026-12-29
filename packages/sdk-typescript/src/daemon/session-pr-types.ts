@@ -63,8 +63,24 @@ export type DaemonSessionPrMergeStateStatus =
   | 'unknown'
   | 'unstable';
 
+export type PrAttentionReason = {
+  kind: 'review' | 'thread' | 'ci' | 'conflict' | 'behind';
+  key: string;
+  state: 'action' | 'waiting' | 'unknown' | 'cleared';
+  evidence: string;
+};
+
+export type PrAttention = {
+  headSha: string;
+  observedAt: string;
+  validUntil: string;
+  complete: boolean;
+  reasons: PrAttentionReason[];
+};
+
 export interface DaemonSessionPrActivity {
   observedAt: string;
+  inboxAttention?: PrAttention;
   commentsObservedAt?: string;
   headSha?: string;
   isDraft?: boolean;
