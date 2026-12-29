@@ -155,39 +155,28 @@ describe('model-pool-runtime pure logic', () => {
     expect(states.has('flash-a')).toBe(false);
     expect(states.has(`${flashARoute.id}:medium`)).toBe(false);
     expect(states.has(httpRoute.id)).toBe(false);
+  });
 
-    // Unhealthy route caused by 401 auth failure maps to config-invalid (stops fallback).
-    const authTracker = new ModelRouteHealthTracker({ now: () => 2_000 });
-    authTracker.recordLocalEvent({
+  it.each([
+    [401, 'config-invalid'],
+    [402, 'quota'],
+    [403, 'config-invalid'],
+  ] as const)('maps an unhealthy HTTP %i route to %s', (statusCode, reason) => {
+    const tracker = new ModelRouteHealthTracker({ now: () => 2_000 });
+    tracker.recordLocalEvent({
       kind: 'error',
       routeKey: flashARoute.registryRouteKey,
       authType: 'openai',
       modelId: 'flash-a',
       durationMs: 25,
-      statusCode: 401,
-      failureReason: 'authentication_failed',
+      statusCode,
       timestamp: 1_500,
     });
-    const authStates = buildInboxModelPoolModelStates({
-      routes: [flashARoute, flashBRoute],
-      healthSnapshot: authTracker.snapshot(),
+    const states = buildInboxModelPoolModelStates({
+      routes: [flashARoute],
+      healthSnapshot: tracker.snapshot(),
     });
-    expect(authStates.get(flashARoute.id)?.failure).toBe('config-invalid');
-    authTracker.recordLocalEvent({
-      kind: 'error',
-      routeKey: flashBRoute.registryRouteKey,
-      authType: 'openai',
-      modelId: 'flash-b',
-      durationMs: 25,
-      statusCode: 402,
-      timestamp: 1_500,
-    });
-    expect(
-      buildInboxModelPoolModelStates({
-        routes: [flashBRoute],
-        healthSnapshot: authTracker.snapshot(),
-      }).get(flashBRoute.id)?.failure,
-    ).toBe('quota');
+    expect(states.get(flashARoute.id)?.failure).toBe(reason);
   });
 
   it('selects maintenance pools deterministically and never escalates across pools or purposes', () => {
