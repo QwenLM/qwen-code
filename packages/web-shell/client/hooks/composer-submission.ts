@@ -692,16 +692,34 @@ function stripPreviewSpans(
   let knownSamples: Set<string> | undefined;
   for (const tail of tableValuesTails(text)) {
     const gap = /^\r?\n[ \t]*\r?\n/.exec(text.slice(tail.end));
-    if (gap && /\n[ \t]*\r?\n$/.test(text.slice(0, tail.start))) {
+    const isolated = gap && /\n[ \t]*\r?\n$/.test(text.slice(0, tail.start));
+    const { cell } = tail;
+    if (cell) {
+      const before = text.slice(0, tail.start).trimEnd();
+      if (before.endsWith('[') || before.endsWith(',')) {
+        const line = before.slice(before.lastIndexOf('\n') + 1);
+        if (!hasBareProseWords(line.slice(Math.max(0, line.indexOf('{'))))) {
+          continue;
+        }
+      }
+      // A quoted question can be on the line above the closing delimiters.
+      if (
+        (tail.split || isolated) &&
+        !knownPreviews.some((preview) => preview.includes(cell))
+      ) {
+        continue;
+      }
+    } else if (isolated) {
       const samples = tablePreviewSamples(text.slice(tail.start, tail.end));
       const known = (knownSamples ??= new Set(
         knownPreviews.flatMap(tablePreviewSamples),
       ));
       if (!samples.some((sample) => known.has(sample))) continue;
-      ranges.push({ start: tail.start, end: tail.end + gap[0].length });
-    } else {
-      ranges.push(tail);
     }
+    ranges.push({
+      start: tail.start,
+      end: tail.end + (isolated ? gap[0].length : 0),
+    });
   }
   const { markers, strongMarkers } = collectMarkerPositions(text);
   const edited = editedPreviewEnds(text, knownPreviews);

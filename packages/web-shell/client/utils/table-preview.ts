@@ -86,8 +86,7 @@ export function tablePreviewSamples(text: string): string[] {
   return samples;
 }
 
-// A bare values field with the closing row, rows array and preview delimiters
-// can survive edits at both ends of a preview. Inline examples stay prose.
+// A values field or the last quoted cell can survive edits at both ends.
 // The raw history gate must also catch examples between paragraphs.
 export function* tableValuesTails(text: string) {
   const pattern =
@@ -96,6 +95,15 @@ export function* tableValuesTails(text: string) {
     const previous = text.slice(0, match.index).trimEnd();
     if (previous.endsWith('{') || previous.endsWith(',')) continue;
     yield { start: match.index, end: match.index + match[0].length };
+  }
+  const cell = /^("(?:[^"\\\r\n]|\\.)*")(\s*)]\s*}\s*]\s*,/gm;
+  for (const match of text.matchAll(cell)) {
+    yield {
+      start: match.index,
+      end: match.index + match[0].length,
+      cell: match[1]!,
+      split: /[\r\n]/.test(match[2]!),
+    };
   }
 }
 
@@ -107,7 +115,6 @@ export function hasPossibleTablePreview(text: string): boolean {
     /"rowBasis"\s*:|"omitted"\s*:\s*\{\s*"rows"\s*:/.test(
       text.replace(/[\r\n\t]/g, ''),
     ) ||
-    /^"(?:[^"\\\r\n]|\\.)*"(?=\s*]\s*}\s*]\s*,)/m.test(text) ||
     !tableValuesTails(text).next().done
   );
 }

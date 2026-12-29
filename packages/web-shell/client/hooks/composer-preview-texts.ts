@@ -21,7 +21,7 @@ const MAX_KNOWN_PREVIEW_TEXTS = 64;
 export function previewValueIndices(text: string, known: ReadonlySet<string>) {
   if (
     !known.size ||
-    (!text.includes('"values"') && !text.includes('"omitted"'))
+    (!text.includes('"values"') && !/]\s*}\s*]\s*,/.test(text))
   )
     return undefined;
   const previews = [...known];

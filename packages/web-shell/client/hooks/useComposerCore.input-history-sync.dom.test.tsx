@@ -381,6 +381,14 @@ describe('useComposerCore cross-device input history sync', () => {
         ],
         ['split key after remount', splitKey + '}', true],
         ['short values tail after remount', '"values":["Bob",27]}]}', true],
+        ['bare cell', '"CONFIDENTIAL-alpha"]}],', false],
+        [
+          'bare cell after remount',
+          'Check Q3\n\n"CONFIDENTIAL-alpha"]}],',
+          true,
+          '',
+          'Check Q3\n\ncompare',
+        ],
         [
           'quoted sample after remount',
           '"CONFIDENTIAL-alpha"\n]}],"omitted":{"rows":0}}',

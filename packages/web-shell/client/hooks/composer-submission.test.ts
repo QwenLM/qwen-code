@@ -693,6 +693,33 @@ it('recognizes a split key even when the preview lost its last field', () => {
   }
 });
 
+it('filters a clipped cell without consuming a question or JSON example', () => {
+  const cell = '"sample"]}],';
+  const preview = previewTag().serialized!;
+  const example = `Explain\n\n${cell}\n\nwhy?`;
+  expect(withoutRestoredSnapshots(example, [])).toBe(example);
+  expect(withoutRestoredSnapshots(example, [], [preview])).toBe(
+    'Explain\n\nwhy?',
+  );
+  for (const known of [[], [preview]]) {
+    expect(withoutRestoredSnapshots(cell, [], known)).toBe('');
+    expect(withoutRestoredSnapshots(`${cell} why?`, [], known)).toBe('why?');
+    for (const question of ['Compare these two,', 'See the values [']) {
+      expect(withoutRestoredSnapshots(`${question}\n${cell}`, [], known)).toBe(
+        question,
+      );
+    }
+    for (const text of [
+      `Explain ${cell} please`,
+      `[{"rows":[{"values":[\n${cell}"x":1}]`,
+      `Check [{"rows":[{"values":["other",\n${cell}"x":1}]`,
+      '"Why did Q3 drop?"\n]}],\nask',
+    ]) {
+      expect(withoutRestoredSnapshots(text, [], known)).toBe(text);
+    }
+  }
+});
+
 it('removes a standalone values tail but keeps inline examples', () => {
   const tail = '"values":["Bob",27]}]}';
   expect(withoutRestoredSnapshots('compare\n' + tail, [])).toBe('compare');
