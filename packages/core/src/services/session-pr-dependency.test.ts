@@ -157,6 +157,15 @@ describe('PR dependency sidecar', () => {
     expect(mergeSessionPrLists([older], [reviewRebind])).toEqual([
       { ...reviewRebind, source: 'create', dependsOnPrs: [upstream] },
     ]);
+    const variantRebind = { ...reviewRebind, url: `${delivery.url}/?view=1` };
+    expect(mergeSessionPrLists([older], [variantRebind])).toEqual([
+      {
+        ...variantRebind,
+        url: delivery.url,
+        source: 'create',
+        dependsOnPrs: [upstream],
+      },
+    ]);
     const cleared = {
       ...delivery,
       createdAt: '2026-01-02T00:00:00Z',

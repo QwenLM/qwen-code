@@ -1203,8 +1203,11 @@ export function mergeSessionPrLists(
           ? newer.dependsOnPrs
           : older.dependsOnPrs
         : undefined;
+    const url =
+      dependsOnPrs !== undefined && !isDelivery(newer) ? older.url : newer.url;
     byNumber.set(entry.number, {
       ...newer,
+      ...(url !== newer.url ? { url } : {}),
       ...(source !== undefined ? { source } : {}),
       ...(dependsOnPrs ? { dependsOnPrs } : {}),
     });
