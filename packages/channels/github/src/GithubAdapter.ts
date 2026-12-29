@@ -62,6 +62,7 @@ import {
   isInboundTaskRecord,
   isRecoverableInboundTask,
   mergeFanoutSlots,
+  normalizeInboundTaskSource,
   pruneCommentTimes as pruneCursorCommentTimes,
   RECOVERY_YIELD_BUDGET,
   reportPrunedGroupPolicyTasks,
@@ -77,6 +78,11 @@ import {
   type PrunedGroupPolicyEntry,
   type StaticGroupDenialReason,
 } from './inbound-task-helpers.js';
+import {
+  githubBatchInputSource,
+  githubInputSource,
+  isMachineAuthor,
+} from './github-input-source.js';
 import { testBotMention, stripBotMention } from './mention.js';
 import { resolveGithubWebOrigin } from './web-origin.js';
 import {
@@ -85,6 +91,7 @@ import {
   singleNoticeFields,
   validateTrustedCiBotLogin,
   type GithubEnvelope,
+  type GithubNoticeInput,
 } from './pr-ci-failure.js';
 
 interface RepoFilterConfigFields {
@@ -354,17 +361,6 @@ interface GithubComment {
   user?: { login?: string; type?: string } | null;
 }
 
-/**
- * An account no human posts from: a GitHub App bot, or an integration account
- * whose login ends in `[bot]`.
- */
-function isMachineAuthor(
-  user?: { login?: string; type?: string } | null,
-): boolean {
-  if (!user) return false;
-  return user.type === 'Bot' || (user.login ?? '').endsWith('[bot]');
-}
-
 /** An inline pull-request review comment (pulls.listReviewComments). */
 interface GithubReviewComment {
   id: number;
@@ -396,7 +392,7 @@ interface GithubMeta {
   body?: string | null;
   state?: string;
   draft?: boolean;
-  user?: { login?: string } | null;
+  user?: { login?: string; type?: string } | null;
   head?: { ref?: string } | null;
   base?: { ref?: string } | null;
 }
@@ -3370,6 +3366,11 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         channelName: this.name,
         senderId,
         senderName: comment.user?.login || 'unknown',
+        inputSource: githubInputSource(
+          comment.user,
+          hasMention,
+          this.trustedCiBotLogin,
+        ),
         chatId: ctx.chatId,
         threadId: ctx.threadId,
         messageId: String(comment.id),
@@ -3484,6 +3485,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       // GitHub issue-event IDs are not comment IDs. Prefix them so lifecycle
       // acknowledgements only target real comment messages.
       messageId: `event-${trigger.id}`,
+      inputSource: 'automated',
       text:
         reason === 'review_requested'
           ? BOUND_DELIVERY_COPY.en.reviewRequestedInstruction
@@ -3611,6 +3613,11 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       chatId: ctx.chatId,
       threadId: ctx.threadId,
       messageId: batchId,
+      inputSource: githubBatchInputSource(
+        comments,
+        botUsername,
+        this.trustedCiBotLogin,
+      ),
       text: `${AGGREGATE_COMMENTS_PROMPT_PREFIX}${summary}`,
       isGroup: true,
       isMentioned: true,
@@ -3875,6 +3882,11 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       chatId,
       threadId,
       messageId: `issue-body-${issueNumber}`,
+      inputSource: githubInputSource(
+        issue.user,
+        isMentioned,
+        this.trustedCiBotLogin,
+      ),
       text,
       isGroup: true,
       isMentioned,
@@ -3949,9 +3961,16 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
     );
   }
 
-  private identifyNotice(event: Envelope, body: string, pr: number): void {
-    const { trustedCiBotLogin } = this.config as GithubConfig;
-    identifyNotice(event, trustedCiBotLogin, body, pr, this.webOrigin);
+  private get trustedCiBotLogin(): string | undefined {
+    return (this.config as GithubConfig).trustedCiBotLogin;
+  }
+
+  private identifyNotice(
+    event: GithubNoticeInput,
+    body: string,
+    pr: number,
+  ): void {
+    identifyNotice(event, this.trustedCiBotLogin, body, pr, this.webOrigin);
   }
 
   private async dispatchEnvelope(
@@ -5510,8 +5529,10 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
           }${typeof badId === 'string' ? ` (${badId})` : ''}`,
         );
       }
-      this.inboundTaskSnapshot = parsed;
-      return parsed;
+      this.inboundTaskSnapshot = parsed.map((task) =>
+        normalizeInboundTaskSource(task, this.trustedCiBotLogin),
+      );
+      return this.inboundTaskSnapshot;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         this.inboundTaskSnapshot = [];
@@ -6949,7 +6970,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       const { sessionId, role } = target;
       const key = boundEventKey(
         envelope,
-        (this.config as GithubConfig).trustedCiBotLogin,
+        this.trustedCiBotLogin,
         this.webOrigin,
         task.issueNumber,
         role,
@@ -6963,6 +6984,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
           task.boundText,
         ),
         key,
+        ...(envelope.inputSource === 'human-mention' ? ['human' as const] : []),
       );
     };
     try {
@@ -7695,6 +7717,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         threadId,
         messageId: commentKey,
         text: `${BOUND_DELIVERY_COPY.en.newCommentLead(author)}\n${rendered.text}\nComment: ${url}`,
+        inputSource: 'automated',
         isGroup: true,
         isMentioned: true,
         isExplicitMention: testBotMention(comment.body ?? '', author),
@@ -7753,6 +7776,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
           threadId,
           messageId: commentKey,
           text: `${BOUND_DELIVERY_COPY.en.newInlineReviewCommentLead(author)}\n${location}\n${rendered.text}\nComment: ${url}`,
+          inputSource: 'automated',
           isGroup: true,
           isMentioned: true,
           isReplyToBot: false,
@@ -8011,6 +8035,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
           threadId,
           messageId: digestId,
           text: renderFor('en', rendered),
+          inputSource: 'automated',
           isGroup: true,
           isMentioned: true,
           isReplyToBot: false,
