@@ -30,7 +30,7 @@ const mockState = vi.hoisted(() => ({
 
 const mockMetrics = vi.hoisted(() => ({ recordApiRequestBreakdown: vi.fn() }));
 
-vi.mock('./sdk.js', () => ({
+vi.mock('./sdk-state.js', () => ({
   isTelemetrySdkInitialized: () => mockState.sdkInitialized,
 }));
 

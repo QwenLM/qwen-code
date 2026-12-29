@@ -175,15 +175,39 @@ final class WorkspaceCreationRoots {
         }
     }
 
-    Path prepare(String tenant, String receiptKey) {
-        if (!enabled() || !receiptKey.matches("[a-f0-9]{64}")) {
+    Path cloneParent(String tenant, boolean prepare) {
+        Path parent = tenantDirectory(tenant);
+        try {
+            if (prepare && createDirectory(parent) && !"Mac OS X".equals(System.getProperty("os.name"))) {
+                Files.setLastModifiedTime(parent, FileTime.fromMillis(1));
+            }
+            directoryKey(parent);
+            return parent;
+        } catch (IOException error) {
+            throw WorkspaceExecutionStore.unavailable(error);
+        }
+    }
+
+    private Path tenantDirectory(String tenant) {
+        if (!enabled()) {
             throw WorkspaceExecutionStore.unavailable();
         }
         try {
             if (!Objects.equals(baseKey, directoryKey(base))) {
                 throw WorkspaceExecutionStore.unavailable();
             }
-            Path tenantRoot = base.resolve(ManagedSchemaKeys.key(tenant));
+            return base.resolve(ManagedSchemaKeys.key(tenant));
+        } catch (IOException error) {
+            throw WorkspaceExecutionStore.unavailable(error);
+        }
+    }
+
+    Path prepare(String tenant, String receiptKey) {
+        if (!receiptKey.matches("[a-f0-9]{64}")) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        try {
+            Path tenantRoot = tenantDirectory(tenant);
             createDirectory(tenantRoot);
             Path root = tenantRoot.resolve(receiptKey);
             createDirectory(root);
@@ -222,13 +246,16 @@ final class WorkspaceCreationRoots {
         }
     }
 
+    static boolean validDisplayName(String name) {
+        return StringUtils.isNotBlank(name) && name.codePointCount(0, name.length()) <= 128
+                && name.codePoints().noneMatch(Character::isISOControl);
+    }
+
     static Details details(String resultJson, String receiptKey) {
         try {
             Details value = JSON.readValue(resultJson, Details.class);
             UUID.fromString(value.registrationId());
-            if (StringUtils.isBlank(value.displayName())
-                    || value.displayName().length() > 128
-                    || value.displayName().codePoints().anyMatch(Character::isISOControl)
+            if (!validDisplayName(value.displayName())
                     || !("workspace-" + receiptKey).equals(value.workspaceId())
                     || value.sourceWorkspaceId() == null && (!(("created-" + receiptKey).equals(value.storageId())
                             || (IMPORTED_PREFIX + receiptKey).equals(value.storageId()) && value.localRoot() != null)
@@ -256,14 +283,16 @@ final class WorkspaceCreationRoots {
         }
     }
 
-    private static void createDirectory(Path path) throws IOException {
+    private static boolean createDirectory(Path path) throws IOException {
         try {
             Files.createDirectory(path, PosixFilePermissions.asFileAttribute(
                     PosixFilePermissions.fromString("rwx------")));
         } catch (FileAlreadyExistsException existing) {
             directoryKey(path);
+            return false;
         }
         directoryKey(path);
+        return true;
     }
 
     private static Object directoryKey(Path root) throws IOException {

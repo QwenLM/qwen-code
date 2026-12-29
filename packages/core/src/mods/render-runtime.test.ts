@@ -11,7 +11,7 @@ import type {
   ModBandInput,
   ModThinkingInput,
 } from './render-tree.js';
-import { MOD_MAX_BYTES, type ModLog } from './types.js';
+import { MOD_MAX_BYTES, type ModLog, type ModSessionFacts } from './types.js';
 
 const signal = () => new AbortController().signal;
 const band = (props: Partial<ModBandInput['props']> = {}): ModBandInput => ({
@@ -42,6 +42,7 @@ describe('ui.render through the real QuickJS worker', () => {
     sources: string[],
     render: ModRenderHost | null = host,
     entry = '/fixture/mod.js',
+    conversation?: () => Pick<ModSessionFacts, 'id' | 'generation'>,
   ) => {
     const runtime = await ModRuntime.createGroup(
       sources.map((source, index) => ({
@@ -56,7 +57,16 @@ describe('ui.render through the real QuickJS worker', () => {
       undefined,
       'terminal',
       '1.0.0',
-      undefined,
+      conversation &&
+        (() => ({
+          ...conversation(),
+          cwd: '/workspace',
+          root: '/workspace',
+          model: '',
+          turns: 0,
+          usage: { startedAt: 0, context: { window: 0 }, rateLimits: [] },
+          identity: { kind: 'none', isVerified: false },
+        })),
       undefined,
       render ?? undefined,
     );
@@ -69,6 +79,62 @@ describe('ui.render through the real QuickJS worker', () => {
     await Promise.all(runtimes.splice(0).map((runtime) => runtime.dispose()));
     logs.length = 0;
     invalidated.length = 0;
+  });
+
+  it('lists render registrations that do not match any site the host draws', async () => {
+    const reply = mod(`
+      on('ui.render', { component: 'AssistantMessage' }, ($, e, next) => next(e));
+      on('ui.*', { component: 'Thinking' }, ($, e, next) => next(e));
+    `);
+    const shared = mod(
+      `on('ui.render', { component: ['Thinking', 'AbovePrompt'] }, ($, e, next) => next(e));`,
+    );
+    const scrollback = await create([reply, shared]);
+    expect([...scrollback.skipped]).toEqual([
+      ['mod-0', ['ui.render (AssistantMessage)', 'ui.render (Thinking)']],
+    ]);
+    expect(scrollback.renderHooksFor('AbovePrompt')).toEqual(['mod-1']);
+    expect(logs).toEqual([]);
+
+    const buffered = await create([reply, shared], {
+      ...host,
+      sites: ['AbovePrompt', 'AssistantMessage', 'Thinking'],
+    });
+    expect(buffered.skipped.size).toBe(0);
+    expect(buffered.renderHooksFor('AssistantMessage')).toEqual(['mod-0']);
+
+    const headless = await create([reply], null);
+    expect(headless.skipped.get('mod-0')).toEqual(['ui.render']);
+  });
+
+  it('reports the same render failure once in each conversation', async () => {
+    let session = { id: 'first', generation: 0 };
+    const runtime = await create(
+      [mod(`on('ui.render', () => { throw new Error('band failed'); });`)],
+      host,
+      '/fixture/mod.js',
+      () => session,
+    );
+    await runtime.render(band(), signal());
+    await runtime.render(band(), signal());
+    expect(logs.filter(({ hookFailed }) => hookFailed)).toHaveLength(1);
+
+    await runtime.end(session.id, 'clear', signal());
+    session = { id: 'second', generation: 1 };
+    await runtime.render(band(), signal());
+    await runtime.render(band(), signal());
+    expect(logs.filter(({ hookFailed }) => hookFailed)).toHaveLength(2);
+
+    await runtime.end(session.id, 'resume', signal());
+    session = { id: 'first', generation: 2 };
+    await runtime.render(band(), signal());
+    expect(logs.filter(({ hookFailed }) => hookFailed)).toHaveLength(3);
+
+    // The host may switch away and back while all hooks are disabled.
+    session.generation += 2;
+    await runtime.render(band(), signal());
+    await runtime.render(band(), signal());
+    expect(logs.filter(({ hookFailed }) => hookFailed)).toHaveLength(4);
   });
 
   it('draws the Token Weather band from the table $.ui.resolve hands out', async () => {
@@ -335,11 +401,13 @@ describe('ui.render through the real QuickJS worker', () => {
       {
         plugin: 'mod-1',
         to: 'debug',
+        hookFailed: true,
         text: 'ui.render hook skipped: returned the wrong shape (a tree AbovePrompt refuses: Box prop "color" is not allowed)',
       },
       {
         plugin: 'mod-2',
         to: 'debug',
+        hookFailed: true,
         text: 'ui.render hook skipped: returned the wrong shape (a tree AbovePrompt refuses: the root must be an element)',
       },
     ]);
