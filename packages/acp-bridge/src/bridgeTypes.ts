@@ -15,14 +15,8 @@ import type {
   ApprovalMode,
   ManagedToolV2Client,
   SessionGroupPresetColor,
-  SessionSourceInput,
-  SessionSourcesResult,
-  SessionSourceUpsertResult,
-  SessionSourceRemoveResult,
   GeneratedUiStateSnapshot,
   GeneratedUiStateWriteResult,
-  SessionExternalRecordRequest,
-  SessionExternalRecordResponse,
   SessionPromptReconciliationResult,
   SessionPromptReconciliationTarget,
 } from '@qwen-code/qwen-code-core';
@@ -138,6 +132,18 @@ import type {
   SessionGoalResult,
 } from '@qwen-code/acp-protocol/child/families/goal.js';
 import type {
+  BridgeBackgroundNotification,
+  SessionBackgroundNotificationResult,
+  SessionExternalRecordRequest,
+  SessionExternalRecordResponse,
+} from '@qwen-code/acp-protocol/child/families/session-records.js';
+import type {
+  SessionSourceInput,
+  SessionSourceRemoveResult,
+  SessionSourcesResult,
+  SessionSourceUpsertResult,
+} from '@qwen-code/acp-protocol/child/families/sources.js';
+import type {
   SessionTaskCancelParams,
   SessionTaskCancelResult,
   SessionWorkflowTaskActionParams,
@@ -211,6 +217,8 @@ export type {
   BridgeSessionTitleSuggestionResult,
   BridgeWorkspaceGenerationOptions,
 } from '@qwen-code/acp-protocol/child/families/generation.js';
+
+export type { BridgeBackgroundNotification } from '@qwen-code/acp-protocol/child/families/session-records.js';
 
 export type BridgePromptContentBlock =
   | ContentBlock
@@ -2057,7 +2065,6 @@ export type BridgeWorkspaceGenerationStreamEvent =
   | BridgeWorkspaceGenerationNotificationEvent
   | GenerationDone;
 
-/** A daemon-owned worker completion injected into its parent session. */
 /**
  * `SessionExternalRecordRequest` without `sessionId` (the bridge method takes
  * it separately). Distributive, so `kind` still discriminates `payload`; a
@@ -2069,18 +2076,6 @@ export type BridgeSessionExternalRecordRequest =
       ? Omit<T, 'sessionId'>
       : never
     : never;
-
-export interface BridgeBackgroundNotification {
-  displayText: string;
-  modelText: string;
-  taskId: string;
-  status: 'completed' | 'failed' | 'cancelled';
-  kind: 'agent';
-  toolUseId?: string;
-  label?: string;
-  fromSession?: { sessionId: string; workspaceCwd: string };
-  sentMessageContext?: string;
-}
 
 export interface WorkspaceEventPublisher {
   /**
@@ -3472,7 +3467,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   enqueueBackgroundNotification(
     sessionId: string,
     notification: BridgeBackgroundNotification,
-  ): Promise<{ sessionId: string; accepted: boolean }>;
+  ): Promise<SessionBackgroundNotificationResult>;
 
   /**
    * Session multi-agent: ask the session's ACP child to write an
