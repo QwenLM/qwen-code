@@ -160,6 +160,22 @@ describe('PR layer diff', () => {
     }
   });
 
+  it('does not revive a cleared dependency from matching branches', () => {
+    const dependsOnPrsUpdatedAt = '2026-12-29T00:00:00.000Z';
+    const bound = { ...delivery, dependsOnPrsUpdatedAt };
+    expect(
+      detail([up, { ...down, prs: [bound] }])?.querySelectorAll('a'),
+    ).toHaveLength(3);
+    for (const invalid of [
+      { ...bound, dependsOnPrs: undefined },
+      { ...bound, dependsOnPrsUpdatedAt: 'not-a-date' },
+    ]) {
+      const view = detail([up, { ...down, prs: [invalid] }]);
+      expect(view?.querySelectorAll('a')).toHaveLength(1);
+      expect(view?.querySelector('a')?.href).toBe(`${repo}/pull/2/files`);
+    }
+  });
+
   it('never falls back to branch inference for an invalid exact binding', () => {
     for (const dependsOnPrs of [
       [],

@@ -59,7 +59,8 @@ function resolveLayer(
   if (targets.length !== 1) return null;
   const { session: target, bound: down } = targets[0]!;
   const slug = identity(down)!.repoSlug.toLowerCase();
-  const exact = down.dependsOnPrs !== undefined;
+  const exact =
+    down.dependsOnPrs !== undefined || down.dependsOnPrsUpdatedAt !== undefined;
   let up: typeof down | undefined;
   let stale = false;
   if (exact) {
