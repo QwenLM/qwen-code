@@ -55,6 +55,7 @@ const TYPED_DAEMON_TO_CHILD_REQUESTS = [
   'qwen/control/session/title/suggest/cancel',
   'qwen/control/session/turnSkillLease',
   'qwen/control/session/turn_status',
+  'qwen/control/session/user_message_accepted',
   'qwen/control/user/language',
   'qwen/control/workspace/agents/generate',
   'qwen/control/workspace/change',

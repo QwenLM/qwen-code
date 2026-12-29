@@ -119,6 +119,7 @@ import {
 import { shellResultText } from '@qwen-code/qwen-code-core/shellResult';
 import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit-context.js';
 import { runUserPromptSubmit } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
+import { recordMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/attendance.js';
 import { setHookTerminalSequenceSink } from '@qwen-code/qwen-code-core/hooks/hook-terminal-sequence.js';
 import { runPermissionDeniedHooks } from '@qwen-code/qwen-code-core/permissions/permission-denied-hooks.js';
 import {
@@ -369,6 +370,7 @@ import {
 } from '@qwen-code/qwen-code-core/core/permissionFlow.js';
 import { NOT_CURRENTLY_GENERATING_CANCEL_MESSAGE } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_OUTPUT_MODE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
   CHANNEL_TASK_OUTPUT_META_KEY,
@@ -431,6 +433,7 @@ import {
   CHILD_NOTIFICATIONS,
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
+import { readChannelAttendance } from '@qwen-code/acp-protocol/child/channel-attendance.js';
 import { observeFirstLlmRequestDispatch } from './llm-dispatch-notifier.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type { BridgeMcpAppToolCall } from '@qwen-code/acp-protocol/child/families/mcp.js';
@@ -7246,6 +7249,25 @@ export class Session implements SessionContext {
                 ? getChannelWorkflowOrigin()?.userInitiated === true
                 : promptMetadata?.[DAEMON_USER_PROMPT_META_KEY] !== false &&
                   (!delegatedPromptSource || checkDelegatedPrompt));
+            const channelAttendance = channelTurn
+              ? readChannelAttendance(
+                  promptMetadata?.[CHANNEL_ATTENDANCE_META_KEY],
+                )
+              : undefined;
+            // The daemon reports acceptance before its queue dispatches.
+            if (
+              !getInvocationContext() &&
+              !delegatedPromptSource &&
+              modelPrompt === undefined &&
+              (channelTurn
+                ? isFreshUserTurn && channelAttendance !== undefined
+                : isNewUserPrompt)
+            ) {
+              recordMcpEventAttendance(
+                this.config,
+                channelAttendance === 'human' ? undefined : channelAttendance,
+              );
+            }
             const hookSubmittedPrompt =
               isUserSubmissionTurn && submittedPrompt.trim().length > 0
                 ? submittedPrompt

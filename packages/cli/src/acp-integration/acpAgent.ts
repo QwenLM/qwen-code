@@ -12,6 +12,7 @@ import {
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { MCPOAuthProvider } from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
+import { recordMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/attendance.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
 import * as baseUrlLayers from './base-url-layers.js';
 import { handleChapterTitle } from './chapter-title.js';
@@ -289,6 +290,7 @@ import {
 import type { QwenHookConfig, QwenHookDefinition } from './hook-settings.js';
 import {
   ACP_EVENT_LOOP_STALL_RESTART_MS,
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
   CHANNEL_OUTPUT_MODE_META_KEY,
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
@@ -660,6 +662,10 @@ import {
   SESSION_LOAD_UPDATES_METHOD,
   SESSION_SOURCES_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
+import {
+  isChannelAttendanceKeys,
+  readChannelAttendance,
+} from '@qwen-code/acp-protocol/child/channel-attendance.js';
 import {
   META_KEYS,
   RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY,
@@ -8191,6 +8197,7 @@ class QwenAgent implements Agent {
         : meta[SUBMITTED_PROMPT_META_KEY];
     const userPrompt = meta[DAEMON_USER_PROMPT_META_KEY];
     const promptSource = meta[DAEMON_PROMPT_SOURCE_META_KEY];
+    const suppliedChannelAttendance = meta[CHANNEL_ATTENDANCE_META_KEY];
     const suppliedChannelPrompt = meta[CHANNEL_PROMPT_META_KEY];
     const suppliedChannelOutputMode = meta[CHANNEL_OUTPUT_MODE_META_KEY];
     const suppliedChannelWorkflowOrigin =
@@ -8217,6 +8224,7 @@ class QwenAgent implements Agent {
     if (typeof submittedPrompt === 'string' && suppliedChannelPrompt !== true) {
       meta[DAEMON_SUBMITTED_PROMPT_META_KEY] = submittedPrompt;
     }
+    delete meta[CHANNEL_ATTENDANCE_META_KEY];
     delete meta[CHANNEL_PROMPT_META_KEY];
     delete meta[CHANNEL_OUTPUT_MODE_META_KEY];
     delete meta[CHANNEL_WORKFLOW_ORIGIN_META_KEY];
@@ -8247,6 +8255,8 @@ class QwenAgent implements Agent {
       suppliedChannelPrompt === true
     ) {
       meta[CHANNEL_PROMPT_META_KEY] = true;
+      const attendance = readChannelAttendance(suppliedChannelAttendance);
+      if (attendance) meta[CHANNEL_ATTENDANCE_META_KEY] = attendance;
       if (suppliedChannelOutputMode === 'per_task') {
         meta[CHANNEL_OUTPUT_MODE_META_KEY] = suppliedChannelOutputMode;
       }
@@ -11030,6 +11040,7 @@ class QwenAgent implements Agent {
           : params;
       if (
         (method === PREPARE_SHUTDOWN_EXT_METHOD ||
+          method === SERVE_CONTROL_EXT_METHODS.sessionUserMessageAccepted ||
           method === SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification ||
           method === SERVE_CONTROL_EXT_METHODS.sessionExternalRecord) &&
         this.privateParentState !== 'trusted'
@@ -11268,6 +11279,22 @@ class QwenAgent implements Agent {
         }
         this.sessions.get(sessionId)?.sendMidTurnInputNow();
         return {};
+      }
+      case SERVE_CONTROL_EXT_METHODS.sessionUserMessageAccepted: {
+        const sessionId = readRequiredString(params['sessionId'], 'sessionId');
+        const session = this.sessions.get(sessionId);
+        if (!session) {
+          throw RequestError.invalidParams(
+            undefined,
+            `Unknown session ${sessionId}`,
+          );
+        }
+        const keys = params['attendanceKeys'];
+        if (keys !== undefined && !isChannelAttendanceKeys(keys)) {
+          throw RequestError.invalidParams(undefined, 'Invalid event IDs');
+        }
+        recordMcpEventAttendance(session.getConfig(), keys);
+        return childResult(method, {});
       }
       case 'qwen/providers/list': {
         return {

@@ -10,6 +10,7 @@ import type {
   SessionAutomaticMemoryPolicy,
 } from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
 import type { ChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
+import type { ChannelAttendance } from '@qwen-code/acp-protocol/child/channel-attendance.js';
 import type {
   ApprovalMode,
   ManagedToolV2Client,
@@ -723,6 +724,7 @@ export type BridgeStandaloneRestoreSessionRequest = Omit<
 
 export {
   ACTIVE_WORK_HEARTBEAT_META_KEY,
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_LIVENESS_META_KEY,
   CHANNEL_OUTPUT_MODE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
@@ -1685,6 +1687,8 @@ export interface BridgeClientRequestContext {
    */
   channelPrompt?: boolean;
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
+  /** Human input established by an authenticated channel worker. */
+  channelAttendance?: ChannelAttendance;
   /** Trusted Channel delivery correlation injected by the daemon prompt
    * route. Never populated from caller-controlled ACP metadata. */
   channelDelivery?: {
@@ -3321,6 +3325,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     directive: string,
     context?: BridgeClientRequestContext,
   ): Promise<BridgeForkAgentResult>;
+
+  reportChannelUserMessageAccepted?(
+    sessionId: string,
+    clientId: string,
+    attendanceKeys: readonly string[],
+  ): Promise<boolean>;
 
   /**
    * Queue a daemon-owned mid-turn user message. The ACP child drains it between

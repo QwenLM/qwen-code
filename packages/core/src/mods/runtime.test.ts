@@ -401,32 +401,34 @@ describe('ModRuntime with the real QuickJS worker', () => {
     expect(await runtime.runCommand('hello', '', signal())).toBe('still works');
   });
 
-  it('fails initialization for skipped hooks when the plugin opts in', async () => {
-    await expect(
-      ModRuntime.createGroup(
-        [
-          {
-            id: 'strict',
-            name: 'strict',
-            options: {},
-            unsupportedEvents: 'reject',
-            source: {
-              root: '/fixture',
-              entry: '/fixture/mod.js',
-              source: `export function register(on) {
+  it('leaves out a plugin with skipped hooks when it opts in', async () => {
+    const runtime = await ModRuntime.createGroup(
+      [
+        {
+          id: 'strict',
+          name: 'strict',
+          options: {},
+          unsupportedEvents: 'reject',
+          source: {
+            root: '/fixture',
+            entry: '/fixture/mod.js',
+            source: `export function register(on) {
                 on('turn.step', ($, e, next) => next(e));
                 on('prompt.submit', ($, e, next) => next(e));
                 on('session.start', ($, e, next) => next(e));
               }`,
-            },
           },
-        ],
-        '/workspace',
-        (log) => logs.push(log),
-        signal(),
-      ),
-    ).rejects.toThrow(
-      'Mod strict: Mod events not supported: prompt.submit, turn.step',
+        },
+      ],
+      '/workspace',
+      (log) => logs.push(log),
+      signal(),
+    );
+    runtimes.push(runtime);
+    expect(runtime.failed).toEqual(
+      new Map([
+        ['strict', 'Error: Mod events not supported: prompt.submit, turn.step'],
+      ]),
     );
     expect(logs).toEqual([]);
   });
