@@ -38,11 +38,19 @@ describe('isDaemonSessionPrInfo', () => {
       [{ ...ref, url: ref.url + '?x' }],
       [{ ...ref, url: 'https://github.com./a/b/pull/9517' }],
       [{ ...ref, url: 'https://github..com/a/b/pull/9517' }],
+      [{ ...ref, extra: true }],
       [null],
       'bad',
     ]) {
       expect(isDaemonSessionPrInfo({ ...delivery, dependsOnPrs })).toBe(false);
     }
+    expect(
+      isDaemonSessionPrInfo({
+        ...delivery,
+        number: 42,
+        dependsOnPrs: [ref],
+      }),
+    ).toBe(false);
   });
 
   it('rejects a state outside the enum', () => {

@@ -482,8 +482,16 @@ export function isDaemonSessionPrInfo(
       v['role'] === 'verify'
     )
       return false;
+    const ref = refs[0];
+    if (
+      typeof ref !== 'object' ||
+      ref === null ||
+      Array.isArray(ref) ||
+      Object.keys(ref).length !== 2
+    )
+      return false;
     const delivery = dependencyUrl(v);
-    const upstream = dependencyUrl(refs[0]);
+    const upstream = dependencyUrl(ref);
     if (!delivery || !upstream || delivery === upstream) return false;
   }
   return (
