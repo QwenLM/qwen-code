@@ -2920,6 +2920,8 @@ jobs:
     timeout-minutes: 75
     permissions:
       contents: 'read'
+    env:
+      QWEN_USAGE_STATISTICS_ENABLED: 'false'
     steps:
       # On a reused pool workspace a prior containerised job can leave
       # root-owned, read-only files. Restore them unconditionally before
@@ -3742,6 +3744,8 @@ jobs:
     timeout-minutes: '${{ fromJSON(contains(needs.classify_pr.outputs.lint_runner || ''["ubuntu-latest"]'', ''self-hosted'') && ''60'' || ''30'') }}'
     permissions:
       contents: 'read'
+    env:
+      QWEN_USAGE_STATISTICS_ENABLED: 'false'
     steps:
       # This lane's fork code starts at the local checkout action and the
       # install (lifecycle scripts AND scripts/prepare.js — build+bundle),
@@ -4145,6 +4149,7 @@ jobs:
       OPENAI_API_KEY: '${{ secrets.OPENAI_API_KEY }}'
       OPENAI_BASE_URL: '${{ secrets.OPENAI_BASE_URL }}'
       OPENAI_MODEL: '${{ secrets.OPENAI_MODEL }}'
+      QWEN_USAGE_STATISTICS_ENABLED: 'false'
     steps:
       # Self-hosted runners reuse the workspace; a prior containerised job can
       # leave root-owned, read-only files anywhere in it. Restore ownership and

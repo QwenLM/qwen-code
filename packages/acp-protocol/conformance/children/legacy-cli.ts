@@ -57,6 +57,7 @@ const legacyCli: ChildUnderTest = {
         OPENAI_BASE_URL: modelBaseUrl,
         OPENAI_MODEL: 'fake-model',
         QWEN_CODE_MODELS_DEV_REFRESH: 'off',
+        QWEN_USAGE_STATISTICS_ENABLED: 'false',
       },
     };
   },
