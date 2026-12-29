@@ -5,6 +5,8 @@ time. A loaded session still has one writer. Live activation belongs only to
 the exact publisher of the stable Live locator; losing Live publication does
 not disable standalone conversations.
 
+For encrypted snapshots and restoring ordinary files or offline Managed H2 after data loss, see [Backup and disaster recovery](./backup-recovery.md).
+
 ## A conversation will not open
 
 `session_writer_conflict` means the writer fence prevented access. It can mean

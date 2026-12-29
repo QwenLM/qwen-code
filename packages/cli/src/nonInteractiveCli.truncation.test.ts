@@ -132,6 +132,7 @@ describe('headless output truncation', () => {
         expect(processStderrSpy).toHaveBeenCalledWith(`${message}\n`);
         expect(processStdoutSpy.mock.calls).toEqual([
           ['\\u001b[31mPartial\\u001b[0m answer\n'],
+          ['Monitor reply\n'],
         ]);
       } else {
         const frames = processStdoutSpy.mock.calls.flatMap(
@@ -214,7 +215,10 @@ describe('headless output truncation', () => {
       expect(mockLlmClient.sendMessageStream.mock.calls[1]?.[3]).toMatchObject({
         type: SendMessageType.Teammate,
       });
-      expect(processStdoutSpy.mock.calls).toEqual([['Final leader answer\n']]);
+      expect(processStdoutSpy.mock.calls).toEqual([
+        ...(initial === FinishReason.STOP ? [['Initial answer\n']] : []),
+        ['Final leader answer\n'],
+      ]);
       expect(exitCode).toBe(expected);
     },
   );
