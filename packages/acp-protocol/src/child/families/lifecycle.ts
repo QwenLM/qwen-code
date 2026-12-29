@@ -30,6 +30,20 @@ export interface LifecycleRequests {
     params: SessionCdParams;
     result: SessionCdResult;
   };
+  /**
+   * A `standalone` session works in a directory of its own. It takes no prompt
+   * until the daemon has moved it there with `sessionCd`, committed the move
+   * and released the session, each time with the same expectation. Out of
+   * order, or when the directory is another one by now, the answer is `-32004`.
+   */
+  [SERVE_CONTROL_EXT_METHODS.sessionManagedConversationBindingCommit]: {
+    params: ManagedConversationBindingParams;
+    result: { sessionId: string; committed: true };
+  };
+  [SERVE_CONTROL_EXT_METHODS.sessionManagedConversationBindingRelease]: {
+    params: ManagedConversationBindingParams;
+    result: { sessionId: string; released: true };
+  };
   [SERVE_CONTROL_EXT_METHODS.sessionParent]: {
     params: { sessionId: string; parentSessionId: string };
     result: SessionParentResult;
@@ -159,6 +173,7 @@ export interface BridgeConversationDirectoryExpectation {
     inode: number;
   };
   child: {
+    /** `conversation-` and the SHA-256 of the session's id. */
     name: string;
     canonicalPath: string;
     device: number;
@@ -175,6 +190,11 @@ export type SessionCdParams = {
   managedRelocation?: 'live-conversation';
   /** Needs `managedRelocation`. */
   conversationDirectoryExpectation?: BridgeConversationDirectoryExpectation;
+};
+
+export type ManagedConversationBindingParams = {
+  sessionId: string;
+  conversationDirectoryExpectation: BridgeConversationDirectoryExpectation;
 };
 
 export interface SessionCdResult {
