@@ -496,6 +496,263 @@ describe('blockReadsOutsideWorkingDirectories & AUTO containment', () => {
       }),
     ).toEqual({ via: 'fallback', reason: 'external_write' });
   });
+
+  it('preserves prompt-free AUTO reads/searches and exact matches across multi-workspace sibling, temp, Qwen subdirs, and scoped rules (R1-1..R1-5)', async () => {
+    const runtimeRoot = path.join(layout.base, 'multi-runtime');
+    const qwenHome = path.join(layout.base, 'multi-qwen-home');
+    const agentWs = path.join(runtimeRoot, 'w', 'agent');
+    const agentSrc = path.join(agentWs, 'src');
+    const addedWs = path.join(runtimeRoot, 'w', 'added');
+    const siblingDir = path.join(runtimeRoot, 'w', 'sibling');
+    const sharedTmp = path.join(runtimeRoot, 'tmp');
+    const otherTmp = path.join(sharedTmp, 'other-project-hash');
+    const multiSkills = path.join(qwenHome, 'skills', 'demo');
+    const multiExts = path.join(qwenHome, 'extensions', 'ext');
+    const ordinaryQwenDirs = [
+      'plans',
+      'commands',
+      'agents',
+      'output-styles',
+    ].map((name) => path.join(qwenHome, name));
+    const otherTranscriptDir = path.join(
+      runtimeRoot,
+      'projects',
+      'other-project',
+    );
+    for (const dir of [
+      agentSrc,
+      addedWs,
+      siblingDir,
+      otherTmp,
+      multiSkills,
+      multiExts,
+      ...ordinaryQwenDirs,
+      otherTranscriptDir,
+    ]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(path.join(agentWs, 'top.txt'), 'TOP', 'utf8');
+    fs.writeFileSync(path.join(addedWs, 'added.md'), 'ADDED', 'utf8');
+    fs.writeFileSync(path.join(siblingDir, 'note.md'), 'SIBLING_NOTE', 'utf8');
+    fs.writeFileSync(path.join(sharedTmp, 'root.md'), 'TMP_ROOT', 'utf8');
+    fs.writeFileSync(path.join(otherTmp, 'out.md'), 'TMP_OTHER', 'utf8');
+    fs.writeFileSync(path.join(multiSkills, 'SKILL.md'), 'SKILL_DOC', 'utf8');
+    fs.writeFileSync(path.join(multiExts, 'ext.md'), 'EXT_DOC', 'utf8');
+    for (const dir of ordinaryQwenDirs) {
+      fs.writeFileSync(path.join(dir, 'guide.md'), 'QWEN_GUIDE', 'utf8');
+    }
+    fs.writeFileSync(path.join(qwenHome, 'settings.json'), '{}', 'utf8');
+    fs.writeFileSync(path.join(otherTranscriptDir, 'session.jsonl'), '{}');
+
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(qwenHome);
+    vi.spyOn(Storage, 'getRuntimeBaseDir').mockReturnValue(runtimeRoot);
+    vi.spyOn(Storage, 'getGlobalTempDir').mockReturnValue(sharedTmp);
+    vi.spyOn(Storage, 'getUserExtensionsDir').mockReturnValue(
+      path.join(qwenHome, 'extensions'),
+    );
+
+    const makeMultiConfig = (rules?: {
+      allow?: string[];
+      ask?: string[];
+      deny?: string[];
+    }): Config => {
+      const wsCtx = new WorkspaceContext(agentWs, [addedWs]);
+      const cfg = Object.assign(Object.create(makeConfig()), {
+        getApprovalMode: () => ApprovalMode.AUTO,
+        requireExternalReadApprovalInAuto: false,
+        getWorkspaceContext: () => wsCtx,
+        getTargetDir: () => agentWs,
+        getProjectRoot: () => agentWs,
+        getCwd: () => agentWs,
+        getFileService: () => new FileDiscoveryService(agentWs),
+        getFileFilteringOptions: () => ({}),
+        getTruncateToolOutputThreshold: () => 10_000,
+        getPlansDir: () => path.join(qwenHome, 'plans'),
+        getUseRipgrep: () => false,
+        getPermissionsAllow: () => rules?.allow ?? [],
+        getPermissionsAsk: () => rules?.ask ?? [],
+        getPermissionsDeny: () => rules?.deny ?? [],
+        storage: {
+          getProjectTempDir: () => path.join(sharedTmp, 'agent-hash'),
+          getProjectDir: () => path.join(runtimeRoot, 'projects', '-agent'),
+          getWorkflowRunsDir: () => path.join(runtimeRoot, 'workflow-runs'),
+          getUserSkillsDirs: () => [path.join(qwenHome, 'skills')],
+        },
+      }) as Config;
+      if (rules) {
+        const pm = new PermissionManager(cfg);
+        pm.initialize();
+        cfg.getPermissionManager = () => pm;
+      }
+      return cfg;
+    };
+
+    const assertPromptFreeAndContains = async (
+      cfg: Config,
+      toolName: string,
+      inv: AnyToolInvocation,
+      params: Record<string, unknown>,
+      expectedSubstring: string,
+    ) => {
+      const flow = await evaluatePermissionFlow(cfg, inv, toolName, params);
+      expect(flow.finalPermission).not.toBe('deny');
+      if (flow.finalPermission !== 'allow') {
+        const auto = await evaluateAutoMode({
+          ctx: flow.pmCtx,
+          pmForcedAsk: flow.pmForcedAsk,
+          forceReview: inv.requiresAutoReviewOnAllow?.() === true,
+          toolParams: params,
+          messages: [],
+          config: cfg,
+          signal: new AbortController().signal,
+        });
+        expect(auto).toEqual({ via: 'fast-path:non-shell' });
+      }
+      const res = await inv.execute(new AbortController().signal);
+      expect(String(res.llmContent)).toContain(expectedSubstring);
+    };
+
+    // R1-5 + R1-1: multi-workspace sibling searches stay prompt-free and return hits
+    // both with and without unrelated allow rules.
+    for (const cfg of [
+      makeMultiConfig(),
+      makeMultiConfig({
+        allow: [`Read(/${addedWs.replaceAll(path.sep, '/')}/**)`],
+      }),
+    ]) {
+      const glob = new GlobTool(cfg);
+      for (const params of [
+        { pattern: '../sibling/*.md' },
+        { pattern: `${siblingDir.replaceAll(path.sep, '/')}/*.md` },
+        { path: siblingDir, pattern: '*.md' },
+      ]) {
+        await assertPromptFreeAndContains(
+          cfg,
+          ToolNames.GLOB,
+          glob.build(params),
+          params,
+          'note.md',
+        );
+      }
+      // In-workspace parent-relative glob stays prompt-free and returns match.
+      const inWsParent = { path: agentSrc, pattern: '../*.txt' };
+      await assertPromptFreeAndContains(
+        cfg,
+        ToolNames.GLOB,
+        glob.build(inWsParent),
+        inWsParent,
+        'top.txt',
+      );
+    }
+
+    // R1-2: ordinary temporary output searches under P/tmp and P/tmp/<other-project>.
+    const autoCfg = makeMultiConfig();
+    const glob = new GlobTool(autoCfg);
+    const grep = new GrepTool(autoCfg);
+    const ls = new LSTool(autoCfg);
+    for (const [dir, expected] of [
+      [sharedTmp, 'root.md'],
+      [otherTmp, 'out.md'],
+    ] as const) {
+      await assertPromptFreeAndContains(
+        autoCfg,
+        ToolNames.GLOB,
+        glob.build({ path: dir, pattern: '**/*.md' }),
+        { path: dir, pattern: '**/*.md' },
+        expected,
+      );
+      await assertPromptFreeAndContains(
+        autoCfg,
+        ToolNames.GLOB,
+        glob.build({ pattern: `${dir.replaceAll(path.sep, '/')}/**/*.md` }),
+        { pattern: `${dir.replaceAll(path.sep, '/')}/**/*.md` },
+        expected,
+      );
+      await assertPromptFreeAndContains(
+        autoCfg,
+        ToolNames.LS,
+        ls.build({ path: dir }),
+        { path: dir },
+        expected,
+      );
+      await assertPromptFreeAndContains(
+        autoCfg,
+        ToolNames.GREP,
+        grep.build({ pattern: 'TMP_', path: dir }),
+        { pattern: 'TMP_', path: dir },
+        expected,
+      );
+    }
+
+    // R1-3: ordinary Markdown under default Qwen directories stays prompt-free and returns guide.md.
+    for (const dir of ordinaryQwenDirs) {
+      await assertPromptFreeAndContains(
+        autoCfg,
+        ToolNames.GLOB,
+        glob.build({ path: dir, pattern: '*.md' }),
+        { path: dir, pattern: '*.md' },
+        'guide.md',
+      );
+      await assertPromptFreeAndContains(
+        autoCfg,
+        ToolNames.LS,
+        ls.build({ path: dir }),
+        { path: dir },
+        'guide.md',
+      );
+    }
+
+    // R1-4: primary-workspace ask/deny rules do not block absolute pathless globs targeting
+    // added workspace, user skills, or user extensions.
+    const primaryRule = `Read(/${agentWs.replaceAll(path.sep, '/')}/**)`;
+    for (const rules of [{ ask: [primaryRule] }, { deny: [primaryRule] }]) {
+      const scopedCfg = makeMultiConfig(rules);
+      const scopedGlob = new GlobTool(scopedCfg);
+      for (const [dir, expected] of [
+        [addedWs, 'added.md'],
+        [multiSkills, 'SKILL.md'],
+        [multiExts, 'ext.md'],
+      ] as const) {
+        const pattern = `${dir.replaceAll(path.sep, '/')}/*.md`;
+        await assertPromptFreeAndContains(
+          scopedCfg,
+          ToolNames.GLOB,
+          scopedGlob.build({ pattern }),
+          { pattern },
+          expected,
+        );
+      }
+      const primaryInv = scopedGlob.build({ pattern: '*.txt' });
+      const primaryFlow = await evaluatePermissionFlow(
+        scopedCfg,
+        primaryInv,
+        ToolNames.GLOB,
+        { pattern: '*.txt' },
+      );
+      expect(primaryFlow.finalPermission).toBe('ask' in rules ? 'ask' : 'deny');
+    }
+
+    // Safeguards preserved: sensitive Qwen settings and other-project transcripts still prompt.
+    for (const target of [
+      path.join(qwenHome, 'settings.json'),
+      path.join(otherTranscriptDir, 'session.jsonl'),
+    ]) {
+      expect(
+        await evaluateAutoMode({
+          ctx: {
+            toolName: ToolNames.READ_FILE,
+            filePath: target,
+            toolParams: { file_path: target },
+          },
+          pmForcedAsk: false,
+          toolParams: { file_path: target },
+          messages: [],
+          config: autoCfg,
+          signal: new AbortController().signal,
+        }),
+      ).toEqual({ via: 'fallback', reason: 'external_read' });
+    }
+  });
 });
 
 describe('managed read root alignment across search and list tools', () => {

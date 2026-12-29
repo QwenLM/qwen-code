@@ -379,11 +379,20 @@ class GlobToolInvocation extends BaseToolInvocation<
       let searchLocationDescription: string;
 
       if (this.params.path) {
-        const searchDirAbs = resolveAndValidatePath(
+        let searchDirAbs = resolveAndValidatePath(
           this.config,
           this.params.path,
           { allowExternalPaths: true },
         );
+        if (this.containmentRoot === undefined) {
+          try {
+            if (fs.lstatSync(searchDirAbs).isSymbolicLink()) {
+              searchDirAbs = fs.realpathSync(searchDirAbs);
+            }
+          } catch {
+            // Keep validated lexical path when lstat/realpath fails.
+          }
+        }
         searchTasks.push({ dir: searchDirAbs, branchPattern: pattern });
         searchLocationDescription = `within ${searchDirAbs}`;
       } else {
