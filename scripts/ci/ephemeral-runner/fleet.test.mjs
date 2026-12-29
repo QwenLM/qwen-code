@@ -944,6 +944,18 @@ test('a stalled report times out before the lease and cannot extend it', async (
   assert.deepEqual(f.events, ['start', 'stop']);
 });
 
+test('a successful report renews the running lease', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(async () => {}, { reportTimeout: 100 });
+  await f.run([true, true, true], async (ms) => {
+    t.mock.timers.tick(ms);
+  });
+  assert.deepEqual(
+    f.requests.map(({ body }) => JSON.parse(body).runner.state),
+    ['stopped', 'running', 'running'],
+  );
+});
+
 test('shutdown while stopped discards a late grant without starting a manager', async () => {
   const f = fixture();
   await f.run([

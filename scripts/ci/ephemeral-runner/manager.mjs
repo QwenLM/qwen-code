@@ -1847,18 +1847,19 @@ export function createManager(config, dependencies = {}) {
           if ((dependencies.observeSlots || config.storage) && !remoteSsh) {
             let nextLayerAt = 0;
             const scanLayer = () => {
+              const now = storageNow();
               if (
                 controller.signal.aborted ||
                 layerScans.has(slot) ||
-                Date.now() < nextLayerAt
+                now < nextLayerAt
               )
                 return;
-              nextLayerAt = Date.now() + 10000;
+              nextLayerAt = now + 10000;
               const scan = {};
               layerScans.set(slot, scan);
               void observeLayer(slot, id, controller.signal).finally(() => {
                 if (layerScans.get(slot) === scan) layerScans.delete(slot);
-                if (!controller.signal.aborted && Date.now() >= nextLayerAt)
+                if (!controller.signal.aborted && storageNow() >= nextLayerAt)
                   scanLayer();
               });
             };
