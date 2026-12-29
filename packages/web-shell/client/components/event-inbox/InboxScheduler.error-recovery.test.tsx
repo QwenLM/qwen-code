@@ -157,7 +157,7 @@ function deferred<T>() {
 }
 
 describe('InboxScheduler error recovery', () => {
-  it('does not focus the inbox when the document is not focused', async () => {
+  it('waits to restore focus until the document regains focus', async () => {
     const { client } = makeClient([]);
     const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
     render(
@@ -178,6 +178,15 @@ describe('InboxScheduler error recovery', () => {
     expect(document.activeElement).toBe(document.body);
     expect(screen.getByTestId('inbox-scheduler-settings-panel')).not.toBe(
       document.activeElement,
+    );
+    hasFocus.mockReturnValue(true);
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByTestId('inbox-scheduler-settings-panel'),
+      ),
     );
   });
 
