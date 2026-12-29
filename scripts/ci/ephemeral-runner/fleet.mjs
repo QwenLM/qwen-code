@@ -334,6 +334,8 @@ export async function runFleet(
           .finally(() => {
             clearTimeout(lease);
             state = 'draining';
+            const currentCleanup = manager.cleanupStatus?.() ?? {};
+            if (currentCleanup.pendingCleanup) unresolved = currentCleanup;
             manager = newManager();
             return reconcile();
           });

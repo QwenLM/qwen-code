@@ -1342,16 +1342,22 @@ export function createManager(config, dependencies = {}) {
         // `validRunnerName` in the slot-state validation above (bare legacy
         // display name, or that name plus a `-<8 hex>` suffix); the three
         // copies change together.
-        const owned = (await listRunners()).filter(
+        const matching = (await listRunners()).filter(
           (runner) =>
             typeof runner.name === 'string' &&
-            runner.status === 'offline' &&
             (runner.name === runnerName(slot) ||
               (runner.name.startsWith(`${runnerName(slot)}-`) &&
                 /^[0-9a-f]{8}$/.test(
                   runner.name.slice(runnerName(slot).length + 1),
                 ))),
         );
+        if (matching.some((runner) => runner.status !== 'offline')) {
+          progress.phase = 'identity';
+          throw new Error(
+            'Runner status unconfirmed; keeping orphaned resources to retry',
+          );
+        }
+        const owned = matching;
         if (new Set(owned.map((runner) => runner.name)).size !== owned.length) {
           progress.phase = 'identity';
           throw new Error(

@@ -597,7 +597,10 @@ test('the identity-less sweep never deletes an online registration', async (t) =
     status: 'online',
     busy: true,
   });
-  await createManager(f.config, { command: f.command }).cycle(1);
+  await assert.rejects(
+    createManager(f.config, { command: f.command }).cycle(1),
+    /Runner status unconfirmed/,
+  );
   assert.ok(
     !f.calls.some(
       (c) =>
@@ -606,6 +609,12 @@ test('the identity-less sweep never deletes an online registration', async (t) =
         c.args.includes('/repos/owner/repo/actions/runners/77'),
     ),
     'an online registration may belong to a live runner elsewhere',
+  );
+  assert.equal(
+    f.calls.filter((c) => c.program === 'docker' && c.args[0] === 'create')
+      .length,
+    0,
+    'the slot stays blocked while the online registration is unconfirmed',
   );
 });
 
@@ -826,32 +835,47 @@ test('a foreign or missing identity blocks sweeping even this slot offline regis
   );
 });
 
-test('the identity-less sweep never deletes a registration without a status', async (t) => {
-  const f = await fixture(t);
-  const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };
-  f.addOrphanContainer({
-    ...pool,
-    'qwen.instance': 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
-  });
-  f.addOrphanContainer({
-    ...pool,
-    'qwen.instance': 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
-  });
-  f.setRunner({
-    id: 77,
-    name: 'ecs-qwen-trial-01-deadbeef',
-    status: undefined,
-  });
-  await createManager(f.config, { command: f.command }).cycle(1);
-  assert.ok(
-    !f.calls.some(
-      (c) =>
-        c.program === 'gh' &&
-        c.args.includes('DELETE') &&
-        c.args.includes('/repos/owner/repo/actions/runners/77'),
-    ),
-    'only registrations GitHub explicitly reports offline may be swept',
-  );
+test('the identity-less sweep blocks while a matching registration has no confirmed offline status', async (t) => {
+  for (const status of [undefined, 'online', null]) {
+    const f = await fixture(t);
+    const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };
+    f.addOrphanContainer({
+      ...pool,
+      'qwen.instance': 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+    });
+    f.addOrphanContainer({
+      ...pool,
+      'qwen.instance': 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+    });
+    f.setRunner({
+      id: 77,
+      name: 'ecs-qwen-trial-01-deadbeef',
+      status,
+    });
+    await assert.rejects(
+      createManager(f.config, { command: f.command }).cycle(1),
+      /Runner status unconfirmed/,
+    );
+    assert.ok(
+      !f.calls.some(
+        (c) =>
+          c.program === 'gh' &&
+          c.args.includes('DELETE') &&
+          c.args.includes('/repos/owner/repo/actions/runners/77'),
+      ),
+      'only registrations GitHub explicitly reports offline may be swept',
+    );
+    assert.equal(
+      f.calls.filter((c) => c.program === 'docker' && c.args[0] === 'create')
+        .length,
+      0,
+      'the slot stays blocked while the registration is unconfirmed',
+    );
+    assert.ok(
+      !f.calls.some((c) => c.program === 'docker' && c.args[0] === 'rm'),
+      'the orphan resources remain as the retry anchor',
+    );
+  }
 });
 
 test('the identity-less sweep only deletes registrations under the slot naming scheme', async (t) => {

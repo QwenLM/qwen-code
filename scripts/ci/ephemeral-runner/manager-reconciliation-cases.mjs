@@ -393,6 +393,55 @@ test('fleet keeps the last pending cleanup evidence when a later probe fails ear
   });
 });
 
+test('fleet carries running-manager cleanup evidence into the next failed reconciliation', async (t) => {
+  const f = await managerFixture(t);
+  const shutdown = new AbortController();
+  const reports = [];
+  let managers = 0;
+  await runFleet(
+    f.config,
+    {
+      version: 1,
+      nodeId: 'local',
+      serverUrl: 'https://example.invalid',
+      deviceToken: 'fake',
+    },
+    shutdown.signal,
+    {
+      makeManager: () => {
+        const index = managers++;
+        return {
+          async start(options) {
+            if (index === 0 || (index === 3 && options)) return;
+            throw new Error('docker daemon unavailable');
+          },
+          stop() {},
+          cleanupStatus: () =>
+            index === 0 ? { pendingCleanup: 1, cleanupIssue: 'access' } : {},
+        };
+      },
+      async request(_, options) {
+        reports.push(JSON.parse(options.body));
+        return Response.json({ enabled: reports.length === 1 });
+      },
+      async wait() {
+        if (reports.length === 1) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        } else {
+          shutdown.abort();
+        }
+      },
+    },
+  );
+  assert.equal(reports[0].runner.state, 'stopped');
+  assert.equal(reports[1].runner.state, 'draining');
+  assert.deepEqual(reports[1].resources.budget, {
+    pendingCleanup: 1,
+    cleanupIssue: 'access',
+    cleanupFailed: true,
+  });
+});
+
 test('fleet stays draining through settlement and failed local removal', async (t) => {
   const { f, record } = await setup(t, 'local');
   const shutdown = new AbortController();
