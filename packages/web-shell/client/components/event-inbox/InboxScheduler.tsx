@@ -353,6 +353,7 @@ export function InboxScheduler({
   const [busy, setBusy] = useState(false);
   const controller = useRef<AbortController | null>(null);
   const settingsPanel = useRef<HTMLDivElement>(null);
+  const mouseDownTarget = useRef<EventTarget | null>(null);
   const selectionRef = useRef(0);
   const activeSelectionRef = useRef<number | null>(null);
   const detailRef = useRef(detail);
@@ -1311,9 +1312,21 @@ export function InboxScheduler({
                 tabIndex={-1}
                 className="min-h-0 flex-1 space-y-2 overflow-y-auto focus:outline-none"
                 data-testid="inbox-scheduler-settings-panel"
+                onMouseDownCapture={(event) => {
+                  // Mouse focus runs before mouseup. Moving its target can cancel the click.
+                  mouseDownTarget.current = event.target;
+                  setTimeout(() => {
+                    mouseDownTarget.current = null;
+                  }, 0);
+                }}
                 onFocus={(event) => {
                   const viewport = event.currentTarget;
-                  if (event.target === viewport) return;
+                  const pressed = mouseDownTarget.current;
+                  if (
+                    event.target === viewport ||
+                    (pressed instanceof Node && event.target.contains(pressed))
+                  )
+                    return;
                   const actions = viewport.querySelector(
                     '[data-inbox-settings-actions]',
                   );

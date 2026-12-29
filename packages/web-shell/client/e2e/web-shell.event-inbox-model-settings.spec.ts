@@ -154,6 +154,28 @@ async function openModelSettings(page: Page) {
   ).toBeVisible();
 }
 
+test('Model settings keeps Add knowledge under the pointer through mouseup @smoke', async ({
+  page,
+}, testInfo) => {
+  await setupInbox(page, testInfo, { width: 320, height: 700 });
+  await openModelSettings(page);
+  await expect(page.getByTestId('inbox-scheduler-tab-learning')).toBeVisible();
+  const panel = page.getByTestId('inbox-scheduler-settings-panel');
+  const add = panel.getByRole('button', { name: 'Add knowledge' });
+  const bar = panel.locator('[data-inbox-settings-actions]');
+  const barTop = await bar.evaluate((el) => el.getBoundingClientRect().top);
+  const bottom = await add.evaluate((el) => el.getBoundingClientRect().bottom);
+  await panel.evaluate((el, offset) => {
+    el.scrollTop += offset;
+  }, bottom - barTop);
+  const point = await add.evaluate((button) => {
+    const rect = button.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.bottom - 3 };
+  });
+  await page.mouse.click(point.x, point.y);
+  await expect(panel.getByRole('group', { name: 'Knowledge 1' })).toBeVisible();
+});
+
 for (const viewport of [
   { width: 320, height: 700 },
   { width: 390, height: 740 },
