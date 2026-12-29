@@ -63,6 +63,12 @@ import {
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type * as mcp from '@qwen-code/acp-protocol/child/families/mcp.js';
+import {
+  MAX_SCHEDULED_TASK_CRON_CHARS,
+  MAX_SCHEDULED_TASK_PROMPT_CHARS,
+  type CurrentSessionScheduledTaskCreateResult,
+  type WorkflowAncestorTrustResponse,
+} from '@qwen-code/acp-protocol/child/families/tasks.js';
 import type {
   BackgroundTurnStartResult,
   MidTurnInputWaitResult,
@@ -188,8 +194,6 @@ import {
 } from './session/sessionAttachments.js';
 import { handleLlmRequestDispatchedNotification } from './session/prompt-dispatch-waiter.js';
 
-const MAX_SCHEDULED_TASK_CRON_CHARS = 200;
-const MAX_SCHEDULED_TASK_PROMPT_CHARS = 100_000;
 /**
  * A per-run scheduled task prompt is the task's own prompt (already capped at
  * the same ceiling by the scheduled-task REST route) plus a short execution
@@ -2425,9 +2429,10 @@ export class BridgeClient implements Client {
       );
     }
     const { sessionId, canonicalTargetDir, ancestorDirs } = request;
-    const count = ancestorDirs.length;
-    const denied = () => ({ v: 1, trusted: Array<boolean>(count).fill(false) });
-    if (count === 0) return { v: 1, trusted: [] };
+    const answer = (trusted: readonly boolean[]) =>
+      ({ v: 1, trusted }) satisfies WorkflowAncestorTrustResponse;
+    const denied = () => answer(ancestorDirs.map(() => false));
+    if (ancestorDirs.length === 0) return answer([]);
     if (!this.ownsSession(sessionId)) return denied();
     const entry = this.resolveEntry(sessionId);
     if (!entry || entry.sessionId !== sessionId) return denied();
@@ -2459,7 +2464,7 @@ export class BridgeClient implements Client {
       });
       const response: unknown = { v: 1, trusted: decision?.trusted };
       if (
-        !isWorkflowAncestorTrustResponse(response, count) ||
+        !isWorkflowAncestorTrustResponse(response, ancestorDirs.length) ||
         typeof decision.isCurrent !== 'function'
       )
         return denied();
@@ -2470,7 +2475,7 @@ export class BridgeClient implements Client {
         decision.isCurrent() !== true
       )
         return denied();
-      return { v: 1, trusted: decisions };
+      return answer(decisions);
     } catch {
       return denied();
     }
@@ -3086,11 +3091,7 @@ export class BridgeClient implements Client {
         SERVE_CONTROL_EXT_METHODS.createCurrentSessionScheduledTask,
       );
     }
-    const callerSessionId = params['callerSessionId'];
-    const promptId = params['promptId'];
-    const cron = params['cron'];
-    const prompt = params['prompt'];
-    const recurring = params['recurring'];
+    const { callerSessionId, promptId, cron, prompt, recurring, gate } = params;
     if (
       typeof callerSessionId !== 'string' ||
       callerSessionId.length === 0 ||
@@ -3135,7 +3136,6 @@ export class BridgeClient implements Client {
     }
     // Shape only: the daemon route validates the command itself with the
     // same rule `cron_create` applies.
-    const gate = params['gate'];
     if (
       gate !== undefined &&
       (typeof gate !== 'string' ||
@@ -3207,7 +3207,7 @@ export class BridgeClient implements Client {
       id: result.id,
       cron: result.cron,
       ...(result.gate !== undefined ? { gate: result.gate } : {}),
-    };
+    } satisfies CurrentSessionScheduledTaskCreateResult;
   }
 
   private async handleLiveScreenContextCapture(

@@ -494,8 +494,9 @@ export function isPlanModeBlocked(
  * Check if AUTO_EDIT mode auto-approves the tool.
  *
  * This must be called AFTER getting confirmationDetails because it needs
- * `confirmationDetails.type`. With `editsOnly`, for one-shot runs, it does not
- * approve calls that only inform, such as a web fetch.
+ * `confirmationDetails.type`. It approves edits and, without `editsOnly` (for
+ * one-shot runs), calls that only inform, such as a web fetch, unless they set
+ * `autoEditAsks`.
  */
 export function isAutoEditApproved(
   approvalMode: ApprovalMode,
@@ -505,6 +506,8 @@ export function isAutoEditApproved(
   return (
     approvalMode === ApprovalMode.AUTO_EDIT &&
     (confirmationDetails?.type === 'edit' ||
-      (confirmationDetails?.type === 'info' && !editsOnly))
+      (confirmationDetails?.type === 'info' &&
+        !editsOnly &&
+        !confirmationDetails.autoEditAsks))
   );
 }
