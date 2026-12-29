@@ -2693,6 +2693,19 @@ describe('ChatRecordingService', () => {
       expect(record.message).toBeUndefined();
       expect(record.usageMetadata?.totalTokenCount).toBe(30);
     });
+
+    it('records the session-bound model when a fallback model served the turn', async () => {
+      reply('primary reply');
+      svc.recordAssistantTurn({
+        model: 'fallback-model',
+        message: [{ text: 'fallback reply' }],
+      });
+
+      const records = await flushedAll();
+      expect(records[0]!.sessionModelId).toBeUndefined();
+      expect(records[1]!.model).toBe('fallback-model');
+      expect(records[1]!.sessionModelId).toBe('gemini-pro');
+    });
   });
 
   describe('recordRealtimeConversation', () => {
@@ -2718,6 +2731,7 @@ describe('ChatRecordingService', () => {
         subtype: 'realtime_message',
         provenance: 'assistant_output',
         model: 'qwen3.5-omni-plus-realtime',
+        sessionModelId: 'gemini-pro',
         message: { role: 'model', parts: [{ text: '你好！' }] },
       });
       expect(records[1]?.parentUuid).toBe(records[0]?.uuid);

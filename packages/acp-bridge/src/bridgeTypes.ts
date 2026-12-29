@@ -125,6 +125,17 @@ import type {
   WorkspaceMcpReloadParams,
 } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type {
+  BridgeSessionFeedbackRequest,
+  BridgeSessionFeedbackResult,
+  BridgeSessionRecapResult,
+  BridgeSessionTitleSuggestionResult,
+  BridgeWorkspaceGenerationOptions,
+  BtwGenerationEvent,
+  GenerationEvent,
+  GenerationResult,
+  SessionTitleSuggestParams,
+} from '@qwen-code/acp-protocol/child/families/generation.js';
+import type {
   DaemonToChildRequests,
   ParamsOf,
   ResultOf,
@@ -182,6 +193,16 @@ export {
   type RuntimeMcpServerAddResult,
   type RuntimeMcpServerRemoveResult,
 } from '@qwen-code/acp-protocol/child/families/mcp.js';
+
+export type {
+  BridgeGenerationModelSource,
+  BridgeSessionFeedbackRequest,
+  BridgeSessionFeedbackResult,
+  BridgeSessionRecapResult,
+  BridgeSessionTitleSuggestionReason,
+  BridgeSessionTitleSuggestionResult,
+  BridgeWorkspaceGenerationOptions,
+} from '@qwen-code/acp-protocol/child/families/generation.js';
 
 export type BridgePromptContentBlock =
   | ContentBlock
@@ -427,6 +448,8 @@ export interface BridgeSpawnRequest {
   /** Optional source-specific identifier. Valid only with `sourceType`. */
   sourceId?: string;
   approvalMode?: ApprovalMode;
+  /** Suppress initial startup event-bus publishes so `lastEventId` stays 0 pre-prompt. */
+  suppressStartupEvents?: boolean;
   /** Enter plan mode while preserving `approvalMode` as the plan execution policy. */
   planMode?: boolean;
   /** Per-session automatic memory policy ('default' or 'off'). */
@@ -640,6 +663,8 @@ export interface BridgeRestoreSessionRequest {
   promptReconciliationTarget?: SessionPromptReconciliationTarget;
   /** Load-only live-turn replay projection; defaults to the complete journal. */
   liveReplayMode?: LiveReplayMode;
+  /** Hold recovered-shell report markers until the caller confirms delivery. */
+  deferShellAck?: boolean;
   /** Load response projection for durable replay; defaults to full. */
   compactedReplayMode?: LiveReplayMode;
   /** Keep inherited fork records as model context without replaying them. */
@@ -1899,60 +1924,10 @@ export interface BridgeTurnStatus {
   originatorClientId?: string;
 }
 
-export type BridgeSessionTitleSuggestionReason =
-  | 'empty_history'
-  | 'no_model'
-  | 'no_client'
-  | 'empty_result'
-  | 'aborted'
-  | 'rate_limited'
-  | 'auth_error'
-  | 'network_error'
-  | 'timeout'
-  | 'invalid_response'
-  | 'model_error'
-  | 'transcript_too_large';
-
-export interface BridgeSuggestSessionTitleOptions {
-  /** Authoritative archive state resolved for a cold/persisted session. */
-  archiveState?: 'active' | 'archived';
-  /** Underlying storage session id when standalone storage differs. */
-  storageSessionId?: string;
+export interface BridgeSuggestSessionTitleOptions
+  extends Omit<SessionTitleSuggestParams, 'sessionId' | 'requestId'> {
   /** Caller cancellation signal (e.g. HTTP client disconnect). */
   signal?: AbortSignal;
-}
-
-export interface BridgeSessionRecapResult {
-  sessionId: string;
-  recap: string | null;
-  outcome?:
-    | 'success'
-    | 'insufficient_context'
-    | 'model_unavailable'
-    | 'generation_failed'
-    | 'cancelled';
-  contentVersion?: string;
-}
-
-export interface BridgeSessionTitleSuggestionResult {
-  sessionId: string;
-  title: string | null;
-  reason?: BridgeSessionTitleSuggestionReason;
-}
-
-/** A per-turn satisfied/not-satisfied mark bound for telemetry. */
-export interface BridgeSessionFeedbackRequest {
-  /** The turn's admitted prompt id — the daemon's per-turn identity. */
-  promptId: string;
-  rating: 'up' | 'down';
-}
-
-export interface BridgeSessionFeedbackResult {
-  /**
-   * False when the session workspace's `ui.enableUserFeedback` setting
-   * suppresses collection; true once the event reached `logUserFeedback`.
-   */
-  recorded: boolean;
 }
 
 export interface BridgeDaemonStatusLimits {
@@ -2059,79 +2034,26 @@ export interface BridgeExtensionsChangedData {
   error?: string;
 }
 
-export type BridgeGenerationModelSource = 'fast' | 'main';
+type GenerationDone = {
+  type: 'done';
+  requestId: string;
+} & GenerationResult;
+
+export type BridgeGenerationNotificationEvent = BtwGenerationEvent & {
+  requestId: string;
+};
 
 export type BridgeGenerationStreamEvent =
-  | {
-      type: 'started';
-      requestId: string;
-      model: string;
-      modelSource: BridgeGenerationModelSource;
-    }
-  | {
-      type: 'thinking';
-      requestId: string;
-    }
-  | {
-      type: 'delta';
-      requestId: string;
-      seq: number;
-      text: string;
-    }
-  | {
-      /** A retry restarted the answer; text from earlier deltas is void. */
-      type: 'reset';
-      requestId: string;
-    }
-  | {
-      type: 'done';
-      requestId: string;
-      model: string;
-      modelSource: BridgeGenerationModelSource;
-      inputTokens?: number;
-      outputTokens?: number;
-    };
+  | BridgeGenerationNotificationEvent
+  | GenerationDone;
 
-export type BridgeGenerationNotificationEvent = Exclude<
-  BridgeGenerationStreamEvent,
-  { type: 'done' }
->;
+export type BridgeWorkspaceGenerationNotificationEvent = GenerationEvent & {
+  requestId: string;
+};
 
 export type BridgeWorkspaceGenerationStreamEvent =
-  | {
-      type: 'started';
-      requestId: string;
-      model: string;
-      modelSource: BridgeGenerationModelSource;
-    }
-  | {
-      type: 'thinking';
-      requestId: string;
-    }
-  | {
-      type: 'delta';
-      requestId: string;
-      seq: number;
-      text: string;
-    }
-  | {
-      type: 'done';
-      requestId: string;
-      model: string;
-      modelSource: BridgeGenerationModelSource;
-      inputTokens?: number;
-      outputTokens?: number;
-    };
-
-export type BridgeWorkspaceGenerationNotificationEvent = Exclude<
-  BridgeWorkspaceGenerationStreamEvent,
-  { type: 'done' }
->;
-
-export interface BridgeWorkspaceGenerationOptions {
-  modelPolicy?: 'fast-only';
-  reasoningEffort?: Exclude<SessionStartupConfig['reasoningEffort'], 'default'>;
-}
+  | BridgeWorkspaceGenerationNotificationEvent
+  | GenerationDone;
 
 /** A daemon-owned worker completion injected into its parent session. */
 /**
@@ -2290,6 +2212,9 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * session is already live in this daemon.
    */
   loadSession(req: BridgeRestoreSessionRequest): Promise<BridgeRestoredSession>;
+
+  /** Confirm a deferred load delivered its recovered-shell notices. */
+  ackRecoveredShells?(sessionId: string): Promise<void>;
 
   /**
    * Resume an existing persisted session without requesting history replay.
@@ -2564,6 +2489,18 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
 
   /** True when the live session was freshly spawned and has not yet admitted a prompt. */
   isFreshZeroTurnSession?(sessionId: string): boolean;
+
+  /**
+   * Wait for the ACP child's first outbound LLM request dispatch timestamp
+   * (epoch ms) for `(sessionId, promptId)`, resolving `undefined` on prompt
+   * settlement, abort, or timeout without waiting for the first LLM token.
+   */
+  waitForPromptLlmDispatch?(
+    sessionId: string,
+    promptId: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<number | undefined>;
 
   /**
    * Return the original event cursor for an admitted prompt. Retries must use

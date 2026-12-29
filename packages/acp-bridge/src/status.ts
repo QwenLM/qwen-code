@@ -154,6 +154,7 @@ export class MissingCliEntryError extends Error {
 }
 
 export {
+  PREPARE_SHUTDOWN_EXT_METHOD,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
   SKIP_RETRY_DELAY_EXT_METHOD,
@@ -440,6 +441,7 @@ export interface ServeSessionShellTaskStatus {
   cwd: string;
   pid?: number;
   exitCode?: number;
+  signal?: string | number;
   error?: string;
   toolUseId?: string;
 }

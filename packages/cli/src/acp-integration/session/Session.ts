@@ -5,12 +5,21 @@
  */
 
 import { attachVideoTasks, hasLiveVideoTasks } from './session-video-tasks.js';
+import { notificationForModel } from './session-notification-delay.js';
+import {
+  type MovedShellMoveState,
+  movedShellReasonForCloseMode,
+  requestMovedShellCancel,
+  type SessionCloseMode,
+  stopMovedShell,
+} from './session-shell-interruptions.js';
 import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
 import type { ChannelSample } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
 import {
+  buildAutoCompressionMeta,
   formatCompressionDiagnostic,
   maskApiKeyForDisplay,
 } from './session-display-formatting.js';
@@ -422,6 +431,7 @@ import {
   CHILD_NOTIFICATIONS,
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
+import { observeFirstLlmRequestDispatch } from './llm-dispatch-notifier.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type { BridgeMcpAppToolCall } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type { SessionContinueResult } from '@qwen-code/acp-protocol/child/families/turn-control.js';
@@ -562,7 +572,10 @@ import {
   type PersistedReasoningScope,
   type PersistReasoningPreferenceResult,
 } from './reasoning-preference-persistence.js';
-import { recordDaemonSessionModel } from '../session-model-persistence.js';
+import {
+  buildSessionModelSwitchPayload,
+  recordDaemonSessionModel,
+} from '../session-model-persistence.js';
 import { SessionEffortPersistence } from './session-effort-persistence.js';
 import { disposeSessionRecap } from '../session-recap-ext.js';
 import {
@@ -703,7 +716,7 @@ interface MovableShell {
   /** Resolves when the shell's tool call settles. */
   settled: Promise<void>;
   settle(): void;
-  move?: { shellId?: string; stopRequested?: true };
+  move?: MovedShellMoveState;
 }
 /** The failure a Goal turn stopped by loop protection pauses with. */
 const GOAL_LOOP_STOP_FAILURE = 'loop detected';
@@ -1513,6 +1526,7 @@ export interface BackgroundNotificationQueueItem {
 }
 
 interface QueuedBackgroundNotification extends BackgroundNotificationQueueItem {
+  enqueuedAt?: number;
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
   recordedBy?: ChatRecordingService;
   turn?: BackgroundNotificationTurn;
@@ -2263,6 +2277,8 @@ export class Session implements SessionContext {
   // on a session whose registries are already unregistered.
   private disposed = false;
   private closing = false;
+  shutdownPrepared = false;
+  private closeMovedShellReason = movedShellReasonForCloseMode();
   private closeAbortReason = SESSION_DISPOSE_ABORT_REASON;
   private historyMutationActive = false;
   private pendingDeletedApiPromptIds: Set<string> | undefined;
@@ -3532,7 +3548,10 @@ export class Session implements SessionContext {
           onRegistered: (shellId) => {
             move.shellId = shellId;
             if (move.stopRequested) {
-              this.config.getBackgroundShellRegistry().requestCancel(shellId);
+              requestMovedShellCancel(
+                this.config.getBackgroundShellRegistry(),
+                move,
+              );
             }
           },
         } satisfies ShellAbortReason);
@@ -3558,10 +3577,11 @@ export class Session implements SessionContext {
   #stopMovedShell(shell: MovableShell | undefined): void {
     const move = shell?.move;
     if (!move || move.stopRequested) return;
-    move.stopRequested = true;
-    if (move.shellId) {
-      this.config.getBackgroundShellRegistry().requestCancel(move.shellId);
-    }
+    stopMovedShell(
+      move,
+      this.closing ? this.closeMovedShellReason : undefined,
+      this.config.getBackgroundShellRegistry(),
+    );
   }
 
   clearActiveTodoPlanRevision(): void {
@@ -4692,7 +4712,7 @@ export class Session implements SessionContext {
     };
   }
 
-  beginClose(cancelReason?: 'user'): () => void {
+  beginClose(cancelReason?: SessionCloseMode): () => void {
     if (this.closing) {
       throw RequestError.invalidParams(
         undefined,
@@ -4700,6 +4720,7 @@ export class Session implements SessionContext {
       );
     }
     this.closing = true;
+    this.closeMovedShellReason = movedShellReasonForCloseMode(cancelReason);
     this.followupAbort?.abort();
     void this.messageEmitter.flushBestEffort();
     this.closeAbortReason =
@@ -4724,6 +4745,7 @@ export class Session implements SessionContext {
       resolveGate();
       if (this.disposed) return;
       this.closing = false;
+      this.closeMovedShellReason = undefined;
       this.closeAbortReason = SESSION_DISPOSE_ABORT_REASON;
       void this.#drainGoalQueue();
       void this.#drainCronQueue();
@@ -4731,11 +4753,13 @@ export class Session implements SessionContext {
     };
   }
 
-  beginCloseIfAvailable(): (() => void) | null {
+  beginCloseIfAvailable(mode?: SessionCloseMode): (() => void) | null {
     if (this.disposed) {
       throw RequestError.invalidParams(undefined, 'Session has been disposed');
     }
-    return this.closing ? null : this.beginClose();
+    if (!this.closing) return this.beginClose(mode);
+    if (mode === 'shutdown') this.closeMovedShellReason = 'daemon_shutdown';
+    return null;
   }
 
   waitForCloseGateToRelease(): Promise<void> {
@@ -4893,6 +4917,7 @@ export class Session implements SessionContext {
         .clearStatusChangeCallback(this.#statusChangeCallback);
       this.#statusChangeCallback = undefined;
     }
+    this.config.getMonitorRegistry().abortAll?.({ notify: false });
     this.config.getMonitorRegistry().setNotificationCallback(undefined);
     if (this.#monitorStatusChangeCallback) {
       this.config
@@ -4901,6 +4926,7 @@ export class Session implements SessionContext {
       this.#monitorStatusChangeCallback = undefined;
     }
     const shellRegistry = this.config.getBackgroundShellRegistry();
+    shellRegistry.abortAll?.('session_dispose');
     shellRegistry.setNotificationCallback(undefined);
     if (this.#shellStatusChangeCallback) {
       shellRegistry.clearStatusChangeCallback(this.#shellStatusChangeCallback);
@@ -5504,16 +5530,22 @@ export class Session implements SessionContext {
     );
     if (admissionCancellation?.aborted) recordAdmissionCancellation();
     try {
-      let result = await this.#promptWithTurnRecording(
-        params,
-        invocationContext,
-        admissionCancellation,
-        modelPrompt,
-        scheduledGoalTurn,
-        turnRecording,
-        channelTask,
-        restricted,
-        promptAbort,
+      let result = await observeFirstLlmRequestDispatch(
+        this.client,
+        this.sessionId,
+        invocationContext?.promptId,
+        () =>
+          this.#promptWithTurnRecording(
+            params,
+            invocationContext,
+            admissionCancellation,
+            modelPrompt,
+            scheduledGoalTurn,
+            turnRecording,
+            channelTask,
+            restricted,
+            promptAbort,
+          ),
       );
       if (
         restricted &&
@@ -8444,6 +8476,7 @@ export class Session implements SessionContext {
                     this.config.getModel(),
                   ),
                   `Failed to emit compression notification for prompt ${promptId}`,
+                  buildAutoCompressionMeta(event.value),
                 );
                 break;
               case LlmEventType.SessionTokenLimitExceeded:
@@ -9143,7 +9176,10 @@ export class Session implements SessionContext {
         payload,
         recording.finalAnswer.historyPromptId,
       );
-      if (state === 'cancelled') {
+      if (
+        state === 'cancelled' ||
+        recording.recordingService?.hasDeferredInitialWrite?.()
+      ) {
         await recording.recordingService?.flush();
       }
     } catch (recordError) {
@@ -9545,18 +9581,23 @@ export class Session implements SessionContext {
   async #emitAgentDiagnosticMessageSafely(
     text: string,
     failureContext: string,
+    meta?: Record<string, unknown>,
   ): Promise<void> {
     try {
-      await this.#emitAgentDiagnosticMessage(text);
+      await this.#emitAgentDiagnosticMessage(text, meta);
     } catch (notifyError) {
       debugLogger.warn(`${failureContext}: ${this.#formatError(notifyError)}`);
     }
   }
 
-  async #emitAgentDiagnosticMessage(text: string): Promise<void> {
+  async #emitAgentDiagnosticMessage(
+    text: string,
+    meta?: Record<string, unknown>,
+  ): Promise<void> {
     await this.sendUpdate({
       sessionUpdate: 'agent_message_chunk',
       content: { type: 'text', text },
+      ...(meta ? { _meta: meta } : {}),
     });
   }
 
@@ -11100,18 +11141,16 @@ export class Session implements SessionContext {
             .catch(() => {
               // Best-effort, matching the vendor notification below.
             });
-          void this.client
-            .extNotification(CHILD_NOTIFICATIONS.titleUpdate, {
-              v: 1,
-              sessionId,
-              title: customTitle,
-              titleSource,
-              ...(explicitRename ? { explicitRename: true } : {}),
-            })
-            .catch(() => {
-              // Best-effort: a dropped notification only delays the title
-              // until the client's next session-list refresh.
-            });
+          void notifyDaemon(this.client, CHILD_NOTIFICATIONS.titleUpdate, {
+            v: 1,
+            sessionId,
+            title: customTitle,
+            titleSource,
+            ...(explicitRename ? { explicitRename: true } : {}),
+          }).catch(() => {
+            // Best-effort: a dropped notification only delays the title
+            // until the client's next session-list refresh.
+          });
         },
       );
 
@@ -11162,6 +11201,7 @@ export class Session implements SessionContext {
   }
 
   #enqueueBackgroundNotification(item: QueuedBackgroundNotification): void {
+    if (['shell', 'agent'].includes(item.kind)) item.enqueuedAt ??= Date.now();
     const backgroundQueue = this.notificationQueue.filter(
       (queued) => queued.kind !== 'peer',
     );
@@ -11195,6 +11235,10 @@ export class Session implements SessionContext {
       }
     }
     this.notificationQueue.push(item);
+    const displayOnlyRecord =
+      this.disposed ||
+      this.shutdownPrepared ||
+      (this.closing && this.closeMovedShellReason !== undefined);
     this.config.getChatRecordingService()?.recordBackgroundTaskCompleted?.({
       displayText: item.displayText,
       backgroundTask: {
@@ -11203,6 +11247,7 @@ export class Session implements SessionContext {
         status: item.status,
         kind: item.kind,
         toolUseId: item.toolUseId,
+        ...(displayOnlyRecord ? { displayOnly: true } : {}),
         ...item.structured,
       },
     });
@@ -11631,7 +11676,7 @@ export class Session implements SessionContext {
           },
         );
       }
-      parts.push({ text: item.modelText });
+      parts.push({ text: notificationForModel(item) });
       await this.#emitBackgroundNotificationDisplay(item);
     }
     if (parts.length > 0) this.#activeWorkChanged();
@@ -12040,7 +12085,9 @@ export class Session implements SessionContext {
             }
             this.pendingExternalAgentContext.delete(`send:${item.taskId}`);
           }
-          const notificationParts: Part[] = [{ text: modelText }];
+          const notificationParts: Part[] = [
+            { text: notificationForModel(item, modelText) },
+          ];
           if (droppedSummary) {
             notificationParts.unshift({ text: droppedSummary.modelText });
           }
@@ -12670,6 +12717,7 @@ export class Session implements SessionContext {
     const previousModelKey = this.config.getModelPreferenceKey?.({
       includeInactive: true,
     });
+    const previousReasoningEffort = this.effortPersistence.effectiveEffort;
     const selectedAuthType = parsed.authType ?? previousAuthType;
 
     if (!selectedAuthType) {
@@ -12822,17 +12870,21 @@ export class Session implements SessionContext {
         previousBaseUrl !== this.config.getCurrentModelRegistryBaseUrl?.(),
     );
     const reasoningEffort = this.effortPersistence.recorded;
-    void recordDaemonSessionModel(this.config, {
-      ...(reasoningEffort ? { reasoningEffort } : {}),
-      modelId: isRuntime
-        ? (resolvedRoute?.modelId ?? parsed.modelId)
-        : effectiveModelId,
-      authType: effectiveAuthType,
-      ...(resolvedRoute && !isRuntime && resolvedRoute.baseUrl !== undefined
-        ? { baseUrl: resolvedRoute.baseUrl ?? '' }
-        : {}),
-      ...(isRuntime ? { isRuntime: true } : {}),
-    });
+    void recordDaemonSessionModel(
+      this.config,
+      buildSessionModelSwitchPayload({
+        reasoningEffort,
+        modelId: isRuntime
+          ? (resolvedRoute?.modelId ?? parsed.modelId)
+          : effectiveModelId,
+        authType: effectiveAuthType,
+        baseUrl: isRuntime ? undefined : resolvedRoute?.baseUrl,
+        isRuntime,
+        previousModelId,
+        previousReasoningEffort,
+        nextReasoningEffort: this.effortPersistence.effectiveEffort,
+      }),
+    );
     const activeRuntimeSnapshot = this.config.getActiveRuntimeModelSnapshot?.();
     const currentAcpModelId = getCurrentAcpModelId(
       buildAcpModelOptions(this.config.getAllConfiguredModels()),
@@ -12998,8 +13050,12 @@ export class Session implements SessionContext {
 
   async setSessionReasoningSelection(
     selection: ReasoningSelection | undefined,
+    transition?: {
+      previousReasoningEffort?: ReasoningSelection;
+      nextReasoningEffort?: ReasoningSelection;
+    },
   ): Promise<void> {
-    await this.effortPersistence.setSelection(selection);
+    await this.effortPersistence.setSelection(selection, transition);
   }
 
   getSessionReasoningSelection(): ReasoningSelection | undefined {
