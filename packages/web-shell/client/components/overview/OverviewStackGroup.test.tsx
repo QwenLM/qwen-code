@@ -94,6 +94,92 @@ describe('OverviewStackGroup', () => {
     expect(host.querySelector('button')).toBeNull();
   });
 
+  it('matches each verdict to the right same-named branch', () => {
+    const left = { ...member('left', ['base'], ['join']), label: 'Build' };
+    const right = { ...member('right', ['base'], ['join']), label: 'Build' };
+    const join = member('join', ['left', 'right'], []);
+    const onOpenSession = vi.fn();
+    render({
+      ...props,
+      members: [member('base', [], ['left', 'right']), right, left, join],
+      onOpenSession,
+      dependencies: (card) =>
+        card === join
+          ? {
+              state: 'blocked',
+              edges: [
+                {
+                  upstreamSessionId: 'left',
+                  state: 'satisfied',
+                  reason: 'merged',
+                },
+                {
+                  upstreamSessionId: 'right',
+                  state: 'blocked',
+                  reason: 'open',
+                },
+              ],
+            }
+          : undefined,
+    });
+    expect(host.querySelector('p')?.textContent).toBe(
+      'Required by: Build · left · Build · right',
+    );
+    expect(host.querySelector('li:last-child p:last-child')?.textContent).toBe(
+      'Build · right · Blocked: open',
+    );
+    const button = host.querySelector<HTMLButtonElement>(
+      '[aria-label="Open stacked session: Build · right"]',
+    )!;
+    expect(button.textContent).toBe('Build · right');
+    button.click();
+    expect(onOpenSession.mock.calls[0]?.[0]).toBe(right);
+  });
+
+  it('announces the open action for a merged PR even with a same-numbered review', () => {
+    const card = member('base', [], []);
+    card.prs = [
+      {
+        number: 42,
+        url: 'https://github.com/org/one/pull/42',
+        state: 'merged',
+      },
+      { number: 42, url: 'https://github.com/org/two/pull/42', role: 'review' },
+    ];
+    render({
+      ...props,
+      members: [card],
+      t: getTranslator('zh-CN'),
+      onOpenPr: vi.fn(),
+    });
+    const button = host.querySelector('button')!;
+    expect(button.textContent).toBe('#42');
+    expect(button.getAttribute('aria-label')).toBe('打开 PR #42');
+  });
+
+  it('distinguishes same-numbered deliveries in actions and read-only text', () => {
+    const card = member('base', [], []);
+    card.prs = ['one', 'two'].map((repo) => ({
+      number: 42,
+      url: `https://github.com/org/${repo}/pull/42`,
+    }));
+    const onOpenPr = vi.fn();
+    const members = [card];
+    render({ ...props, members, onOpenPr });
+    const labels = ['github.com/org/one#42', 'github.com/org/two#42'];
+    for (const [i, label] of labels.entries()) {
+      const button = host.querySelector<HTMLButtonElement>(
+        `[aria-label="Open PR ${label}"]`,
+      )!;
+      expect(button?.textContent).toBe(label);
+      button.click();
+      expect(onOpenPr.mock.calls[i]?.[1]).toBe(card.prs[i]);
+    }
+    act(() => root.render(<OverviewStackGroup {...props} members={members} />));
+    expect(host.querySelector('button')).toBeNull();
+    for (const label of labels) expect(host.textContent).toContain(label);
+  });
+
   it('keeps missing and ambiguous edges anonymous and passes the exact card and delivery binding', () => {
     const left = member('left', ['base', 'hidden'], []);
     left.prs = [1, 2, 3].map((number) => ({

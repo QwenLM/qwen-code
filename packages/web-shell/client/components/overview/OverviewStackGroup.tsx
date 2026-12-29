@@ -5,7 +5,9 @@
  */
 
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
+import { parseGitHubPrUrl } from '../pr-panel/pr-link';
 import { Button } from '../ui/button';
+import { supervisorNames } from './SupervisorIdentity';
 import {
   getSessionIdentity,
   indexSessionCardsBySessionId,
@@ -48,9 +50,14 @@ export function OverviewStackGroup({
 }) {
   if (!members.length) return null;
   const index = indexSessionCardsBySessionId(members);
+  const names = supervisorNames(
+    new Map(members.map((card) => [getSessionIdentity(card), card])),
+  );
   function memberName(id: string) {
     const matches = index.get(id);
-    return matches?.length === 1 ? matches[0]?.label || id.slice(0, 8) : '—';
+    return matches?.length === 1
+      ? names.get(getSessionIdentity(matches[0]!))
+      : '—';
   }
   function relations(label: string, ids: readonly string[] | undefined) {
     if (!ids?.length) return null;
@@ -79,9 +86,16 @@ export function OverviewStackGroup({
       <ul className="divide-y divide-border">
         {members.map((card) => {
           const summary = dependencies(card);
-          const name = card.label || card.sessionId.slice(0, 8);
+          const identity = getSessionIdentity(card);
+          const name = names.get(identity)!;
+          const deliveries = card.prs?.filter(
+            (pr) =>
+              pr.source !== 'review' &&
+              pr.role !== 'review' &&
+              pr.role !== 'verify',
+          );
           return (
-            <li key={getSessionIdentity(card)} className="space-y-1 p-3">
+            <li key={identity} className="space-y-1 p-3">
               <div className="flex flex-wrap items-center gap-2">
                 {onOpenSession ? (
                   <Button
@@ -96,29 +110,33 @@ export function OverviewStackGroup({
                 ) : (
                   <bdi className="font-medium">{name}</bdi>
                 )}
-                {card.prs
-                  ?.filter(
-                    (pr) =>
-                      pr.source !== 'review' &&
-                      pr.role !== 'review' &&
-                      pr.role !== 'verify',
-                  )
-                  .map((pr) =>
-                    onOpenPr ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        className="min-h-11 min-w-11 tabular-nums"
-                        key={pr.url}
-                        aria-label={`${t('supervisor.openPr')} #${pr.number}`}
-                        onClick={() => onOpenPr(card, pr)}
-                      >
-                        #{pr.number}
-                      </Button>
-                    ) : (
-                      <span key={pr.url}>#{pr.number}</span>
-                    ),
-                  )}
+                {deliveries?.map((pr) => {
+                  const repeated = deliveries.some(
+                    (other) => other !== pr && other.number === pr.number,
+                  );
+                  const repo = repeated
+                    ? parseGitHubPrUrl(pr.url)?.repoSlug
+                    : '';
+                  const label = `${repo ?? ''}#${pr.number}`;
+                  return onOpenPr ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-auto min-h-11 min-w-11 max-w-full whitespace-normal tabular-nums"
+                      key={pr.url}
+                      aria-label={t('sessionsOverview.openStackPr', {
+                        name: label,
+                      })}
+                      onClick={() => onOpenPr(card, pr)}
+                    >
+                      <bdi dir="ltr">{label}</bdi>
+                    </Button>
+                  ) : (
+                    <bdi key={pr.url} dir="ltr">
+                      {label}
+                    </bdi>
+                  );
+                })}
               </div>
               {summary ? (
                 <>
