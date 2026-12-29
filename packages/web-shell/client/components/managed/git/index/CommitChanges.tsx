@@ -223,6 +223,10 @@ function Checkout({
     }
   }, [active]);
   const previewGranted = gitOperations.includes('preview');
+  const commitGranted = gitOperations.includes('commit');
+  useEffect(() => {
+    if (!commitGranted) setConfirmed(false);
+  }, [commitGranted]);
   const wasGranted = useRef(previewGranted);
   useEffect(() => {
     if (!previewGranted) {

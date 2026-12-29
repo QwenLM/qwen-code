@@ -3107,9 +3107,9 @@ function ManagedSessionsContent({
     activeWorkspaceId: activeManagedWorkspaceId,
   });
   const recordWorkspaces = useCallback(
-    (items: ManagedAgentWorkspace[]) => {
+    (items: ManagedAgentWorkspace[], canCreateWorkspace: boolean) => {
       setGitWorkspaces(items);
-      handleKnownWorkspacesChange(items);
+      handleKnownWorkspacesChange(items, canCreateWorkspace);
     },
     [handleKnownWorkspacesChange],
   );

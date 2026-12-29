@@ -296,7 +296,7 @@ function Panel({
               disabled={disabled}
               aria-label={
                 change.operation === 'switchBranch'
-                  ? `${t('managed.gitRefs.switchTo')} ${change.name}`
+                  ? `${t('managed.gitRefs.switchTo')} ${sanitizeControlChars(change.name)}`
                   : change.operation === 'removeRemote'
                     ? `${label} ${sanitizeControlChars(change.name)}`
                     : undefined
