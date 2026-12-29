@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -24,6 +30,7 @@ describe('createChannelWorkerSupervisor IPC failures', () => {
     const supervisor = createChannelWorkerSupervisor({
       cliEntryPath: '/repo/dist/index.js',
       daemonUrl: 'http://127.0.0.1:4170',
+      daemonToken: 'secret-token',
       workspace: '/workspace',
       selection: { mode: 'all' },
       spawnWorker: () => child,
@@ -34,19 +41,20 @@ describe('createChannelWorkerSupervisor IPC failures', () => {
     await started;
     const unregister = { type: 'channel_loop_mcp_unregister', sessionId: 's' };
     child.emit('message', { ...unregister, id: 'a' });
+    child.emit('message', { ...unregister, id: 'b' });
     await new Promise((resolve) => setImmediate(resolve));
-    const controlResultCallback = child.send.mock.calls[0]![1]!;
-    controlResultCallback(new Error('write EPIPE'));
-    controlResultCallback(new Error('write EPIPE'));
+    expect(child.send).toHaveBeenCalledTimes(2);
+    child.send.mock.calls[0]![1]!(new Error('write EPIPE secret-token'));
+    child.send.mock.calls[1]![1]!(new Error('write EPIPE secret-token'));
     expect(onLog).toHaveBeenCalledTimes(1);
     expect(onLog).toHaveBeenCalledWith({
       stream: 'stderr',
-      line: 'Channel worker IPC send failed: write EPIPE',
+      line: 'Channel worker IPC send failed: write EPIPE <redacted>',
     });
-    child.emit('message', { ...unregister, id: 'b' });
+    child.emit('message', { ...unregister, id: 'c' });
     Object.assign(child, { connected: false });
     await new Promise((resolve) => setImmediate(resolve));
-    expect(child.send).toHaveBeenCalledOnce();
+    expect(child.send).toHaveBeenCalledTimes(2);
     expect(child.kill).not.toHaveBeenCalled();
     child.emit('error', new Error('write EPIPE'));
     expect(child.kill).toHaveBeenCalledOnce();
