@@ -194,7 +194,13 @@ function runnerConfigPaths(command: string, definition: string): string[] {
   // The disconnecting shell can override HOME independently of systemd.
   // CLI-generated absolute paths never need this lookup.
   const serviceHome = () => {
-    const home = os.userInfo().homedir;
+    let home: string;
+    try {
+      home = os.userInfo().homedir;
+    } catch {
+      // A container UID may have no passwd entry.
+      return refuseAmbiguousConfig();
+    }
     if (
       home !== os.homedir() ||
       /^\s*(?:EnvironmentFile\s*=|(?:Pass)?Environment\s*=.*\bHOME\b)/m.test(

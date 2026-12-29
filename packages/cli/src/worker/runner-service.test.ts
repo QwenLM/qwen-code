@@ -278,6 +278,7 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
 
   it.each([
     '',
+    '--config " "',
     '--config %h/.qwen/personal-worker.json',
     '--config ${HOME}/.qwen/personal-worker.json',
     '--config .qwen/personal-worker.json',
@@ -314,6 +315,23 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     await assertRunnerDisconnected(config);
   });
 
+  it('explains a missing login home only when the pairing depends on it', async () => {
+    await manageRunnerService('enable', args);
+    const userInfo = vi.spyOn(os, 'userInfo').mockImplementation(() => {
+      throw new Error('uv_os_get_passwd returned ENOENT');
+    });
+    await assertRunnerDisconnected('/tmp/unrelated.json');
+    expect(userInfo).not.toHaveBeenCalled();
+    await fs.writeFile(
+      file,
+      '[Service]\nExecStart=/bin/qwen worker runner start --manager-config /tmp/runner.json\n',
+    );
+    await expect(assertRunnerDisconnected('/tmp/worker.json')).rejects.toThrow(
+      /cannot determine the pairing.*stop and remove/i,
+    );
+    expect(userInfo).toHaveBeenCalled();
+  });
+
   it('inspects a readable unit owned by a different user without managing it', async () => {
     await manageRunnerService('enable', args);
     run.mockClear();
@@ -346,6 +364,9 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     expect(await fs.readFile(override, 'utf8')).toBe(contents);
     await fs.rename(override, `${override}.bak`);
     await assertRunnerDisconnected(config);
+    await fs.rename(`${override}.bak`, override);
+    await fs.unlink(file);
+    await assertRunnerDisconnected(config);
   });
 
   it('refuses disconnect if systemd reports an override outside the user directory', async () => {
@@ -364,6 +385,7 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     ['WorkingDirectory=/tmp', '--config second.json'],
     ['Environment=QWEN_PERSONAL_WORKER_CONFIG=/tmp/second.json', ''],
     ['PassEnvironment=QWEN_PERSONAL_WORKER_CONFIG', ''],
+    ['PassEnvironment=HOME', '--config ${HOME}/second.json'],
     ['Environment=HOME=/tmp', '--config ${HOME}/second.json'],
     ['EnvironmentFile=/tmp/runner.env', ''],
     ['', '--config %t/second.json'],
