@@ -281,12 +281,7 @@ describe('OverviewStackGroup', () => {
         (button) => button.textContent,
       );
     const [, leftName, rightName] = names();
-    expect(names()).toEqual([
-      'base',
-      expect.stringMatching(/^Build .+/),
-      expect.stringMatching(/^Build .+/),
-      'join',
-    ]);
+    expect(names()).toEqual(['base', 'Build · left', 'Build · right', 'join']);
     expect(leftName).not.toBe(rightName);
     expect(host.querySelector('li p')?.textContent).toBe(
       `Required by: ${leftName} · ${rightName}`,
@@ -326,7 +321,12 @@ describe('OverviewStackGroup', () => {
         url: 'https://github.com/org/one/pull/42',
         state: 'merged',
       },
-      { number: 42, url: 'https://github.com/org/two/pull/42', role: 'verify' },
+      { number: 42, url: 'https://github.com/org/two/pull/42', role: 'review' },
+      {
+        number: 42,
+        url: 'https://github.com/org/four/pull/42',
+        role: 'verify',
+      },
       { number: 42, url: 'https://github.com/org/three/pull/43' },
     ];
     render({
@@ -354,8 +354,8 @@ describe('OverviewStackGroup', () => {
     const onOpenPr = vi.fn();
     render({ ...props, members: [card], onOpenPr });
     const labels = [
-      'org/one#42',
-      'org/two#42',
+      'github.com/org/one#42',
+      'github.com/org/two#42',
       'code.example.invalid/org/one#42',
     ];
     expect(
@@ -369,8 +369,12 @@ describe('OverviewStackGroup', () => {
       expect(onOpenPr.mock.calls[i]?.[1]).toBe(card.prs![i]);
     });
     act(() => root.render(<OverviewStackGroup {...props} members={[card]} />));
+    expect(host.querySelector('button')).toBeNull();
     expect(
-      Array.from(host.querySelectorAll('li span'), (el) => el.textContent),
+      Array.from(
+        host.querySelectorAll('li bdi[dir="ltr"]'),
+        (el) => el.textContent,
+      ),
     ).toEqual(labels);
     expect(host.innerHTML).not.toContain('tab=hidden');
   });

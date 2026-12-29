@@ -237,6 +237,7 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
     `Stack ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sessionsOverview.stackMember': (v) =>
     `Open stacked session: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.openStackPr': (v) => `Open PR ${v?.['name'] ?? ''}`,
   'sessionsOverview.stackCurrent': 'current',
   'sessionsOverview.expandGroup': (v) =>
     `Expand sub-sessions for ${v?.['name'] ?? ''}`,
@@ -687,6 +688,7 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
     `スタック ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sessionsOverview.stackMember': (v) =>
     `スタックされたセッションを開く: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.openStackPr': (v) => `PR ${v?.['name'] ?? ''} を開く`,
   'sessionsOverview.stackCurrent': '現在',
   'sessionsOverview.expandGroup': (v) =>
     `サブセッションを展開 ${v?.['name'] ?? ''}`,
@@ -1112,6 +1114,7 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.stackPosition': (v) =>
     `堆叠 ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sessionsOverview.stackMember': (v) => `打开堆叠会话：${v?.['name'] ?? ''}`,
+  'sessionsOverview.openStackPr': (v) => `打开 PR ${v?.['name'] ?? ''}`,
   'sessionsOverview.stackCurrent': '当前',
   'sessionsOverview.expandGroup': (v) => `展开「${v?.['name'] ?? ''}」的子会话`,
   'sessionsOverview.collapseGroup': (v) =>
@@ -1527,6 +1530,7 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `堆疊 ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sessionsOverview.stackMember': (v) =>
     `開啟堆疊工作階段：${v?.['name'] ?? ''}`,
+  'sessionsOverview.openStackPr': (v) => `開啟 PR ${v?.['name'] ?? ''}`,
   'sessionsOverview.stackCurrent': '目前',
   'sessionsOverview.expandGroup': (v) =>
     `展開「${v?.['name'] ?? ''}」的子工作階段`,
@@ -1962,6 +1966,7 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
     `Стек ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sessionsOverview.stackMember': (v) =>
     `Открыть сессию стека: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.openStackPr': (v) => `Открыть PR ${v?.['name'] ?? ''}`,
   'sessionsOverview.stackCurrent': 'текущая',
   'sessionsOverview.expandGroup': (v) =>
     `Развернуть подсессии для ${v?.['name'] ?? ''}`,
@@ -2403,6 +2408,7 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
     `المكدس ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sessionsOverview.stackMember': (v) =>
     `فتح جلسة المكدس: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.openStackPr': (v) => `فتح طلب السحب ${v?.['name'] ?? ''}`,
   'sessionsOverview.stackCurrent': 'الحالية',
   'sessionsOverview.expandGroup': (v) =>
     `توسيع الجلسات الفرعية لـ ${v?.['name'] ?? ''}`,

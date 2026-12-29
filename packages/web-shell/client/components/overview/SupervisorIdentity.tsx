@@ -30,20 +30,14 @@ export function workspaceSuffix(
 
 export function supervisorNames(
   cards: ReadonlyMap<string, SessionCard>,
-  missing: string[],
-  stale: string,
+  missing: string[] = [],
+  stale = '',
 ) {
-  return disambiguateNames(
-    [...cards.keys(), ...missing].map((id) => {
-      const label = cards.get(id)?.label ?? stale;
-      return [id, label === id ? id.slice(0, 8) : label];
-    }),
-  );
-}
-
-export function disambiguateNames(entries: readonly [string, string][]) {
   const groups = new Map<string, string[]>();
-  for (const [id, name] of entries) {
+  for (const id of [...cards.keys(), ...missing]) {
+    const card = cards.get(id);
+    const label = card ? card.label || card.sessionId.slice(0, 8) : stale;
+    const name = label === id ? id.slice(0, 8) : label;
     const ids = groups.get(name) ?? [];
     ids.push(id);
     groups.set(name, ids);
@@ -57,7 +51,8 @@ export function disambiguateNames(entries: readonly [string, string][]) {
     const used = new Set<string>();
     let index = 1;
     for (const id of ids.sort()) {
-      let candidate = `${name} · ${id.slice(-6)}`;
+      const sessionId = cards.get(id)?.sessionId ?? id;
+      let candidate = `${name} · ${sessionId.slice(-6)}`;
       while (groups.has(candidate) || used.has(candidate)) {
         candidate = `${name} · #${index++}`;
       }

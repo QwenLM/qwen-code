@@ -13,7 +13,7 @@ import {
   isStackDeliveryPr,
   type SessionCard,
 } from './overview-model';
-import { disambiguateNames } from './SupervisorIdentity';
+import { supervisorNames } from './SupervisorIdentity';
 
 type DependencyState = 'unknown' | 'blocked' | 'satisfied';
 
@@ -27,11 +27,7 @@ function deliveryLabels(card: SessionCard) {
     if (!parsed || parsed.number !== pr.number) continue;
     if (numbers.has(pr.number)) repeated.add(pr.number);
     numbers.add(pr.number);
-    const repo =
-      parsed.host === 'github.com'
-        ? `${parsed.owner}/${parsed.repo}`
-        : parsed.repoSlug;
-    bindings.push({ pr, repo });
+    bindings.push({ pr, repo: parsed.repoSlug });
   }
   return bindings.map(({ pr, repo }) => ({
     pr,
@@ -78,18 +74,11 @@ export function OverviewStackGroup({
 )) {
   if (!members.length) return null;
   const index = indexSessionCardsBySessionId(members);
-  const names = disambiguateNames(
-    members
-      .filter((card) => index.get(card.sessionId)?.length === 1)
-      .map((card) => [
-        card.sessionId,
-        card.label || card.sessionId.slice(0, 8),
-      ]),
+  const names = supervisorNames(
+    new Map(members.map((card) => [getSessionIdentity(card), card])),
   );
   function displayName(card: SessionCard) {
-    return (
-      names.get(card.sessionId) || card.label || card.sessionId.slice(0, 8)
-    );
+    return names.get(getSessionIdentity(card))!;
   }
   function memberName(
     id: string,
@@ -166,15 +155,17 @@ export function OverviewStackGroup({
                       variant="outline"
                       className="h-auto min-h-11 min-w-11 max-w-full whitespace-normal tabular-nums wrap-anywhere"
                       key={pr.url}
-                      aria-label={`${t('changeOverview.openPr')} ${label}`}
+                      aria-label={t('sessionsOverview.openStackPr', {
+                        name: label,
+                      })}
                       onClick={() => onOpenPr(card, pr)}
                     >
-                      <bdi>{label}</bdi>
+                      <bdi dir="ltr">{label}</bdi>
                     </Button>
                   ) : (
-                    <span key={pr.url} dir="auto">
+                    <bdi key={pr.url} dir="ltr">
                       {label}
-                    </span>
+                    </bdi>
                   ),
                 )}
               </div>

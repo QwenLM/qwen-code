@@ -4,12 +4,16 @@
 
 ## Gap and scope
 
-Session Overview already groups stacks. A chain shows order, not which siblings depend on one another. Use the existing position popover on Stack group headers in both desktop and mobile lists. No new entry, managed-host imports, daemon calls, polling or sample data in production.
+Session Overview already groups stacks. A chain shows order but leaves dependencies between siblings unclear. Use the existing position popover on Stack group headers in both desktop and mobile lists. No new entry, managed-host imports, daemon calls, polling or sample data in production.
 
 ## Design
 
-Render `OverviewStackGroup.tsx` once per authorized group in `packages/web-shell/client/components/overview`. Keep the supplied `SessionCard` order. Label both direct adjacency lists separately, resolving names only within the group. Never infer edges from positions. Consume the display fields of A4's summary and ordered edges, not its candidates. Show `unknown`, `blocked` and `satisfied` with supplied localized labels and reasons, preserving repeated edges. Without a summary, show topology only. Use session names rather than guessing a PR for an edge. Use shared buttons to pass the original card and exact PR binding back to the host. Do not select a workspace, open URLs or derive readiness here.
+Render `OverviewStackGroup.tsx` on demand in `packages/web-shell/client/components/overview`. Keep the supplied `SessionCard` order. Label both direct adjacency lists separately, resolving names only within the filtered group. Never infer edges from positions. Use shared buttons to pass the original card and exact delivery PR binding back to the host. The component does not select a workspace, open URLs or derive readiness.
+
+When session names repeat, reuse the overview's distinguishing suffix on each row, its button and all references to that session. Keep missing or ambiguous IDs anonymous. If validated delivery PR numbers repeat on a row, include the host and repository in both the visible and accessible labels. The overview catalog supplies the action text.
+
+The optional A4 input contains summary and ordered edge display fields, not candidate data. Preserve repeated edges and use supplied localized labels and reasons for `unknown`, `blocked` and `satisfied`. A validated exact prerequisite can show its number as plain text without an owner. Only name a unique visible external owner in the same workspace. Without a summary, show topology only.
 
 ## Verification and handoff
 
-Test a diamond, absent members, multiple bindings, absent actions and empty input. Check wrapping and 44px touch targets in a narrow browser and keyboard use on desktop. Pass only filtered `groupMembers` to the group header; leave expanded rows, selection, bulk controls, pagination and the sub-session entry intact. Exclude ambiguous workspace IDs and review/verification PR evidence before deriving the overview graph. Reuse session navigation and the workspace PR console with external fallback. Verify hidden members cannot be opened from grouped details and managed-host stays isolated. Until A4 assembles scoped edge inputs, omit verdicts entirely.
+Test a diamond with same-named branches, absent members, same-numbered PRs in different repositories, absent actions and empty input. Check wrapping and 44px touch targets in a narrow browser and keyboard use on desktop. Pass only filtered `groupMembers` to the group header; leave expanded rows, selection, bulk controls, pagination and the sub-session entry intact. Exclude ambiguous workspace IDs and review/verification PR evidence before deriving the overview graph. Reuse session navigation and the workspace PR console with external fallback. Verify hidden members cannot be opened from grouped details and managed-host stays isolated. Production omits verdicts until the scoped A4 inputs are wired.
