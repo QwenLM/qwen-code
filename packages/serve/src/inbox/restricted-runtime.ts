@@ -830,6 +830,13 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
             turnOptions?.modelOverride?.reasoningEffort,
           )
         : undefined;
+      const workerRouteKey = modelRoute
+        ? getModelPreferenceKey(
+            AuthType.USE_OPENAI,
+            modelRoute.model,
+            modelRoute.baseUrl,
+          )
+        : undefined;
       return await entry.handle.run(
         (client) =>
           turns.run(
@@ -853,14 +860,18 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
             },
             modelRoute ? { ...turnOptions, modelRoute } : turnOptions,
           ),
-        route && deps.onModelRouteHealth
+        route && workerRouteKey && deps.onModelRouteHealth
           ? (event) => {
               if (
-                event.routeKey === route.registryRouteKey &&
+                event.routeKey === workerRouteKey &&
                 event.modelId === route.model &&
                 event.authType === AuthType.USE_OPENAI
               ) {
-                deps.onModelRouteHealth?.(event);
+                deps.onModelRouteHealth?.(
+                  event.routeKey === route.registryRouteKey
+                    ? event
+                    : { ...event, routeKey: route.registryRouteKey },
+                );
               }
             }
           : undefined,

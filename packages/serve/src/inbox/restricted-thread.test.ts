@@ -435,6 +435,21 @@ describe('openRestrictedThread fail-closed boundaries', () => {
           restore: key,
         });
         await clean.close();
+        appendPromptLedgerRecord(ledgerPath, {
+          v: 1,
+          promptId: randomUUID(),
+          terminal: 'interrupted',
+          code: 'daemon_lost',
+          at: Date.now(),
+        });
+        const afterInterrupted = await openRestrictedThread(
+          f.options,
+          bound,
+          f.store,
+          { restore: key },
+        );
+        await afterInterrupted.close();
+        writeFileSync(ledgerPath, originalLedger);
         const rows = original
           .trim()
           .split('\n')

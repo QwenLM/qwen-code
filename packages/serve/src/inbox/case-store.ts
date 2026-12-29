@@ -377,6 +377,8 @@ export function createInboxCaseStore(deps: Dependencies) {
       row.case.modelRouting = inboxModelRoutingAuditSchema.parse(
         structuredClone(modelRouting),
       );
+    } else {
+      delete row.case.modelRouting;
     }
     record(row, 'result', reason);
     return save(
@@ -939,6 +941,8 @@ export function createInboxCaseStore(deps: Dependencies) {
         row.case.modelRouting = inboxModelRoutingAuditSchema.parse(
           structuredClone(modelRouting),
         );
+      } else {
+        delete row.case.modelRouting;
       }
       if (manual) {
         row.manual = true;
@@ -992,6 +996,8 @@ export function createInboxCaseStore(deps: Dependencies) {
       if (d.action !== 'archive_session') delete row.verified;
       if (parsedRouting !== undefined) {
         row.case.modelRouting = parsedRouting;
+      } else {
+        delete row.case.modelRouting;
       }
       row.intents.push({
         key,

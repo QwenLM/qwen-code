@@ -40,10 +40,24 @@ export const INBOX_MODEL_POOL_PAUSE_REASONS = [
   'config-invalid',
   'task-category-mismatch',
   'no-available-candidate',
+  'settings-unreadable',
+  'preferences-unreadable',
 ] as const;
 
 export type InboxModelPoolPauseReason =
   (typeof INBOX_MODEL_POOL_PAUSE_REASONS)[number];
+
+export const INBOX_MODEL_POOL_PAUSE_CAUSES = [
+  'conflicting-preferences',
+  'missing-preferred-tier-pool',
+  'multiple-preferred-tier-pools',
+  'multiple-flash-pools',
+  'multiple-high-pools',
+  'multiple-purpose-pools',
+] as const;
+
+export type InboxModelPoolPauseCause =
+  (typeof INBOX_MODEL_POOL_PAUSE_CAUSES)[number];
 
 export interface InboxModelRoutingSkippedAudit {
   modelServiceId: string;
@@ -58,6 +72,7 @@ export interface InboxModelRoutingAudit {
   reasoningEffort?: ReasoningEffort;
   fallbackReason?: InboxModelPoolFailureReason;
   pauseReason?: InboxModelPoolPauseReason;
+  pauseCause?: InboxModelPoolPauseCause;
   skipped?: InboxModelRoutingSkippedAudit[];
 }
 
@@ -77,6 +92,7 @@ export const inboxModelRoutingAuditSchema = z.strictObject({
   reasoningEffort: z.enum(REASONING_EFFORT_TIERS).optional(),
   fallbackReason: z.enum(INBOX_MODEL_POOL_FAILURE_REASONS).optional(),
   pauseReason: z.enum(INBOX_MODEL_POOL_PAUSE_REASONS).optional(),
+  pauseCause: z.enum(INBOX_MODEL_POOL_PAUSE_CAUSES).optional(),
   skipped: z
     .array(inboxModelRoutingSkippedAuditSchema)
     .max(MAX_SKIPPED_AUDIT_ENTRIES)
@@ -87,7 +103,7 @@ function failureFromUnhealthyRoute(
   row: DaemonModelRouteHealth,
 ): InboxModelPoolFailureReason | undefined {
   if (row.status !== 'unhealthy') return undefined;
-  const err = row.local?.lastError ?? row.lastError;
+  const err = row.lastError;
   if (!err) return undefined;
   const reason = err.failureReason?.toLowerCase();
   if (
@@ -100,9 +116,10 @@ function failureFromUnhealthyRoute(
   if (
     err.statusCode === 401 ||
     err.statusCode === 403 ||
+    err.statusCode === 404 ||
     reason === 'authentication_failed' ||
     reason === 'permission_denied' ||
-    reason === 'model_not_found'
+    reason === 'not_found'
   ) {
     return 'config-invalid';
   }
@@ -176,6 +193,7 @@ export type InboxModelPoolSelectionResult =
       mode: 'pause';
       poolId?: string;
       reason: InboxModelPoolPauseReason;
+      cause?: InboxModelPoolPauseCause;
       detail: string;
     };
 
@@ -210,6 +228,7 @@ export function selectAuthorizedInboxModelPool(input: {
       return {
         mode: 'pause',
         reason: 'config-invalid',
+        cause: 'conflicting-preferences',
         detail: 'Conflicting confirmed maintenance model preferences',
       };
     }
@@ -222,6 +241,7 @@ export function selectAuthorizedInboxModelPool(input: {
         return {
           mode: 'pause',
           reason: 'config-invalid',
+          cause: 'missing-preferred-tier-pool',
           detail: `No authorized ${preference.costTier} maintenance model pool matches confirmed preference`,
         };
       }
@@ -229,6 +249,7 @@ export function selectAuthorizedInboxModelPool(input: {
         return {
           mode: 'pause',
           reason: 'config-invalid',
+          cause: 'multiple-preferred-tier-pools',
           detail: `Multiple authorized ${preference.costTier} maintenance model pools configured`,
         };
       }
@@ -247,6 +268,7 @@ export function selectAuthorizedInboxModelPool(input: {
       return {
         mode: 'pause',
         reason: 'config-invalid',
+        cause: 'multiple-flash-pools',
         detail: 'Multiple authorized flash maintenance model pools configured',
       };
     }
@@ -260,6 +282,7 @@ export function selectAuthorizedInboxModelPool(input: {
     return {
       mode: 'pause',
       reason: 'config-invalid',
+      cause: 'multiple-high-pools',
       detail: 'Multiple authorized high maintenance model pools configured',
     };
   }
@@ -270,6 +293,7 @@ export function selectAuthorizedInboxModelPool(input: {
   return {
     mode: 'pause',
     reason: 'config-invalid',
+    cause: 'multiple-purpose-pools',
     detail: `Multiple authorized ${input.taskCategory} model pools configured`,
   };
 }
@@ -322,6 +346,7 @@ export type InboxModelPoolAttemptOutcome<T> =
       error?: unknown;
       failureReason?: InboxModelPoolFailureReason;
       detail?: string;
+      cancelled?: true;
     };
 
 export type ExecuteWithInboxModelPoolResult<T> =
@@ -340,6 +365,7 @@ export type ExecuteWithInboxModelPoolResult<T> =
       ok: false;
       paused: false;
       delivered: boolean;
+      cancelled?: true;
       routing: InboxModelRoutingAudit;
       detail: string;
       error?: unknown;
@@ -353,7 +379,7 @@ function toSkippedAudit(
   }>,
 ): InboxModelRoutingSkippedAudit[] | undefined {
   if (skipped.length === 0) return undefined;
-  return skipped.slice(0, MAX_SKIPPED_AUDIT_ENTRIES).map((item) => ({
+  return skipped.slice(-MAX_SKIPPED_AUDIT_ENTRIES).map((item) => ({
     modelServiceId: item.modelServiceId,
     ...(item.reasoningEffort !== undefined
       ? { reasoningEffort: item.reasoningEffort }
@@ -377,7 +403,7 @@ function appendSkipped(
   ) {
     list.push(extra);
   }
-  return list.slice(0, MAX_SKIPPED_AUDIT_ENTRIES);
+  return list.slice(-MAX_SKIPPED_AUDIT_ENTRIES);
 }
 
 export function formatModelPoolPauseDetail(
@@ -485,6 +511,7 @@ export async function executeWithInboxModelPool<T>(input: {
         ok: false,
         paused: false,
         delivered: true,
+        ...(outcome.cancelled ? { cancelled: true as const } : {}),
         routing,
         detail:
           outcome.detail ??

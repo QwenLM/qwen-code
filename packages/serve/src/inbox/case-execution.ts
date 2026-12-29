@@ -317,10 +317,21 @@ function lockModelPool(
         return [];
       }
     },
-    pauseReason(routing: InboxModelRoutingAudit) {
-      return unreadable
-        ? 'model_pool_paused:settings-unreadable'
-        : `model_pool_paused:${routing.pauseReason ?? 'no-available-candidate'}`;
+    pause(routing: InboxModelRoutingAudit) {
+      if (!unreadable) {
+        return {
+          reason: `model_pool_paused:${routing.pauseReason ?? 'no-available-candidate'}`,
+          routing,
+        };
+      }
+      return {
+        reason: 'model_pool_paused:settings-unreadable',
+        routing: {
+          ...routing,
+          outcome: 'paused' as const,
+          pauseReason: 'settings-unreadable' as const,
+        },
+      };
     },
   };
 }
@@ -866,9 +877,22 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
           };
           const head = result.evidence.head;
           const prNumber = request.pr.number;
-          const confirmedPreferences = deps.readPreferences
-            ? deps.readPreferences(workspaceId)
-            : undefined;
+          let confirmedPreferences:
+            | ReturnType<NonNullable<typeof deps.readPreferences>>
+            | undefined;
+          try {
+            confirmedPreferences = deps.readPreferences?.(workspaceId);
+          } catch (error) {
+            debugLogger.warn(
+              'Model pool preferences unreadable',
+              error instanceof Error ? error.constructor.name : typeof error,
+            );
+            hold(c, 'model_pool_paused:preferences-unreadable', false, {
+              outcome: 'paused',
+              pauseReason: 'preferences-unreadable',
+            });
+            return;
+          }
           const poolSelection = selectAuthorizedInboxModelPool({
             settings: execSettings,
             taskCategory: 'maintenance',
@@ -881,11 +905,61 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
               outcome: 'paused',
               ...(poolSelection.poolId ? { poolId: poolSelection.poolId } : {}),
               pauseReason: poolSelection.reason,
+              ...(poolSelection.cause
+                ? { pauseCause: poolSelection.cause }
+                : {}),
             });
             return;
           }
           const getRoutes = () => deps.listModelRoutes?.() ?? [];
           const getHealthSnapshot = () => deps.getModelRouteHealthSnapshot?.();
+          const toPoolAttemptOutcome = (error: unknown) => {
+            if (isRestrictedTurnSideEffectFreeFailureError(error)) {
+              return {
+                ok: false as const,
+                sideEffectFree: true,
+                failureReason: mapRestrictedFailureCodeToPoolReason(
+                  error.failureCode,
+                ),
+                error,
+              };
+            }
+            if (isRestrictedNotDeliveredError(error)) {
+              const reason = classifyInboxModelPoolFailure(error);
+              if (reason !== undefined) {
+                return {
+                  ok: false as const,
+                  sideEffectFree: true,
+                  failureReason: reason,
+                  error,
+                };
+              }
+            }
+            return { ok: false as const, sideEffectFree: false, error };
+          };
+          const settlePoolFailure = (
+            authorization: ReturnType<typeof lockModelPool>,
+            execution: Awaited<ReturnType<typeof executeWithInboxModelPool>>,
+          ) => {
+            if (!execution.ok) {
+              if (execution.paused) {
+                const paused = authorization.pause(execution.routing);
+                if (key !== undefined) {
+                  store.notDeliveredInternal(
+                    id,
+                    key,
+                    paused.reason,
+                    paused.routing,
+                  );
+                } else {
+                  hold(c, paused.reason, false, paused.routing);
+                }
+                return false;
+              }
+              throw execution.error ?? new Error(execution.detail);
+            }
+            return true;
+          };
 
           if (action === 'dispatch_playbook') {
             const selected = await resolveInboxSession(lifecycle, request, {
@@ -961,50 +1035,11 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
                     });
                     return { ok: true, value: undefined };
                   } catch (error) {
-                    if (isRestrictedTurnSideEffectFreeFailureError(error)) {
-                      return {
-                        ok: false,
-                        sideEffectFree: true,
-                        failureReason: mapRestrictedFailureCodeToPoolReason(
-                          error.failureCode,
-                        ),
-                        error,
-                      };
-                    }
-                    if (isRestrictedNotDeliveredError(error)) {
-                      const reason = classifyInboxModelPoolFailure(error);
-                      if (reason !== undefined) {
-                        return {
-                          ok: false,
-                          sideEffectFree: true,
-                          failureReason: reason,
-                          error,
-                        };
-                      }
-                    }
-                    return { ok: false, sideEffectFree: false, error };
+                    return toPoolAttemptOutcome(error);
                   }
                 },
               });
-              if (!execution.ok) {
-                if (execution.paused) {
-                  const pauseReason = authorization.pauseReason(
-                    execution.routing,
-                  );
-                  if (key !== undefined) {
-                    store.notDeliveredInternal(
-                      id,
-                      key,
-                      pauseReason,
-                      execution.routing,
-                    );
-                  } else {
-                    hold(c, pauseReason, false, execution.routing);
-                  }
-                  return;
-                }
-                throw execution.error ?? new Error(execution.detail);
-              }
+              if (!settlePoolFailure(authorization, execution)) return;
             } else {
               reserve(target);
               await admit({
@@ -1105,50 +1140,11 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
                     );
                     return { ok: true, value: undefined };
                   } catch (error) {
-                    if (isRestrictedTurnSideEffectFreeFailureError(error)) {
-                      return {
-                        ok: false,
-                        sideEffectFree: true,
-                        failureReason: mapRestrictedFailureCodeToPoolReason(
-                          error.failureCode,
-                        ),
-                        error,
-                      };
-                    }
-                    if (isRestrictedNotDeliveredError(error)) {
-                      const reason = classifyInboxModelPoolFailure(error);
-                      if (reason !== undefined) {
-                        return {
-                          ok: false,
-                          sideEffectFree: true,
-                          failureReason: reason,
-                          error,
-                        };
-                      }
-                    }
-                    return { ok: false, sideEffectFree: false, error };
+                    return toPoolAttemptOutcome(error);
                   }
                 },
               });
-              if (!execution.ok) {
-                if (execution.paused) {
-                  const pauseReason = authorization.pauseReason(
-                    execution.routing,
-                  );
-                  if (key !== undefined) {
-                    store.notDeliveredInternal(
-                      id,
-                      key,
-                      pauseReason,
-                      execution.routing,
-                    );
-                  } else {
-                    hold(c, pauseReason, false, execution.routing);
-                  }
-                  return;
-                }
-                throw execution.error ?? new Error(execution.detail);
-              }
+              if (!settlePoolFailure(authorization, execution)) return;
             } else {
               const outcome = await resolveInboxSession(
                 {

@@ -93,6 +93,7 @@ function createFakeConfig(initial?: {
     );
 
   const config = {
+    getSessionId: () => 'session-test-id',
     getAllConfiguredModels: () =>
       models.map((m) => ({
         id: m.id,
@@ -313,12 +314,95 @@ describe('withSessionTurnModelOverride', () => {
     ).rejects.toThrow('429');
 
     // Inside the turn, xhigh did NOT leak onto qwen-flash.
-    expect(seenReasoning).not.toEqual({ effort: 'xhigh' });
+    expect(seenReasoning).toBeUndefined();
     // After the thrown error, claude-opus + xhigh is fully restored.
     expect(config.getModel()).toBe('claude-opus');
     expect(config.getAuthType()).toBe(AuthType.USE_ANTHROPIC);
     expect(config.getReasoningEffort()).toBe('xhigh');
     expect(generation.reasoning).toEqual({ effort: 'xhigh' });
+  });
+
+  it('resets manual effort when the override names the active route without effort', async () => {
+    const { config, deps, generation, switchCalls } = createFakeConfig({
+      authType: AuthType.USE_ANTHROPIC,
+      model: 'claude-opus',
+      reasoningEffort: 'xhigh',
+    });
+    let seenReasoning: ContentGeneratorConfig['reasoning'] = {
+      effort: 'xhigh',
+    };
+    await withSessionTurnModelOverride(
+      deps,
+      { modelServiceId: 'claude-opus(anthropic)' },
+      async () => {
+        seenReasoning = generation.reasoning;
+      },
+    );
+    expect(switchCalls).toHaveLength(0);
+    expect(seenReasoning).toBeUndefined();
+    expect(config.getReasoningEffort()).toBe('xhigh');
+    expect(generation.reasoning).toEqual({ effort: 'xhigh' });
+  });
+
+  it('surfaces restore failure and still attempts reasoning restore when switching back fails', async () => {
+    const { config, deps, generation } = createFakeConfig({
+      authType: AuthType.USE_ANTHROPIC,
+      model: 'claude-opus',
+      reasoningEffort: 'xhigh',
+    });
+    const switchImpl = vi.mocked(config.switchModel).getMockImplementation()!;
+    let switchCount = 0;
+    vi.mocked(config.switchModel).mockImplementation(async (...args) => {
+      switchCount++;
+      if (switchCount === 2) {
+        throw new Error('credential refresh failed during restore');
+      }
+      return await switchImpl(...args);
+    });
+    await expect(
+      withSessionTurnModelOverride(
+        deps,
+        { modelServiceId: 'qwen-flash(openai)', reasoningEffort: 'low' },
+        async () => 'ok',
+      ),
+    ).rejects.toThrow(
+      /Failed to restore session model state after turn model override \(session session-test-id\)/,
+    );
+    expect(switchCount).toBe(2);
+    expect(config.getReasoningEffort()).toBe('xhigh');
+    expect(generation.reasoning).toEqual({ effort: 'xhigh' });
+  });
+
+  it('honours a matching wire-pinned GPT effort during override', async () => {
+    const { deps } = createFakeConfig({
+      authType: AuthType.USE_ANTHROPIC,
+      model: 'claude-opus',
+      reasoningEffort: 'high',
+      generation: { samplingParams: { reasoning_effort: 'high' } },
+      models: [
+        {
+          id: 'claude-opus',
+          authType: AuthType.USE_ANTHROPIC,
+          baseUrl: 'https://api.anthropic.com',
+          supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+        },
+        {
+          id: 'gpt-5',
+          authType: AuthType.USE_OPENAI,
+          baseUrl: 'https://api.openai.com/v1',
+          supportedEfforts: ['low', 'medium', 'high'],
+        },
+      ],
+    });
+    const run = vi.fn(async () => 'ok');
+    await expect(
+      withSessionTurnModelOverride(
+        deps,
+        { modelServiceId: 'gpt-5(openai)', reasoningEffort: 'high' },
+        run,
+      ),
+    ).resolves.toBe('ok');
+    expect(run).toHaveBeenCalledOnce();
   });
 
   it('fails closed with model_context_incompatible when target model rejects reasoningEffort and restores prior model', async () => {
@@ -399,6 +483,24 @@ describe('classifyRestrictedTurnFailure & runRestrictedTurn modelOverride', () =
         Object.assign(new Error('Too Many Requests'), { status: 429 }),
       ),
     ).toBe('rate_limit');
+    expect(
+      classifyRestrictedTurnFailure(
+        Object.assign(
+          new Error(
+            '[API Error: Rate limit exceeded]\nPossible quota limitations in place or slow response times detected. Please wait and try again later.',
+          ),
+          { status: 429, code: 'rate_limit_exceeded' },
+        ),
+      ),
+    ).toBe('rate_limit');
+    expect(
+      classifyRestrictedTurnFailure(
+        Object.assign(new Error('Rate limited'), {
+          status: 429,
+          code: 'Throttling.AllocationQuota',
+        }),
+      ),
+    ).toBe('quota');
     for (const error of [
       { status: 401 },
       { status: 403 },

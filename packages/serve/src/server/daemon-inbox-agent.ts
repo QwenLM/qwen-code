@@ -11,6 +11,7 @@ import {
   type InboxAgentAdapters,
 } from '../inbox/daemon-agent.js';
 import { inboxRoutes } from '../inbox/conversation-model.js';
+import { InboxKnowledgePreferencesUnavailableError } from '../inbox/knowledge-preference-store.js';
 import type { InboxKnowledgePreferenceList } from '../inbox/model-pool-runtime.js';
 import {
   DEFAULT_INBOX_AGENT_SETTINGS,
@@ -53,8 +54,12 @@ export function createInboxExecutorModelPoolBindings(args: {
             DEFAULT_INBOX_AGENT_SETTINGS,
         );
       },
-      readConfirmedPreferences: (workspaceId: string) =>
-        readConfirmedPreferences?.(workspaceId) ?? [],
+      readConfirmedPreferences: (workspaceId: string) => {
+        if (!readConfirmedPreferences) {
+          throw new InboxKnowledgePreferencesUnavailableError();
+        }
+        return readConfirmedPreferences(workspaceId);
+      },
     },
     mountDeps: {
       modelRouteHealthTracker: args.modelRouteHealthTracker,

@@ -331,6 +331,7 @@ export interface SessionPromptAdmissionInput {
   extensionGeneration?: number;
   onPromptAdmitted?: (promptId: string) => void;
   onTurnFailed?: (outcome?: 'cancelled' | 'failed') => void;
+  onTurnCancelled?: () => void;
   onTurnError?: (error: unknown) => void;
 }
 
@@ -613,8 +614,10 @@ export function admitSessionPrompt(
   const settled = promptPromise
     .then(
       (result) => {
-        if (input.onTurnFailed && result?.stopReason === 'cancelled')
-          failTurn('cancelled');
+        if (result?.stopReason === 'cancelled') {
+          input.onTurnCancelled?.();
+          if (input.onTurnFailed) failTurn('cancelled');
+        }
         if (daemonLog) {
           daemonLog.info('prompt turn completed', {
             sessionId,

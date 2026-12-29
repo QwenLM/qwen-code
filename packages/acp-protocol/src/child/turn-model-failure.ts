@@ -126,7 +126,7 @@ const NON_RETRYABLE_CODES = new Set([
 ]);
 
 const QUOTA_RE =
-  /insufficient[_ ]quota|quota[_ ]?(exceeded|exhausted|limit)|allocationquota|exceeded your current quota|billing[_ ]?(hard[_ ]?limit|not[_ ]?active)|out of (credits|quota)|credit balance|token[_ ]?plan.*quota|额度/i;
+  /insufficient[_ ]quota|\bquota[_ ]?(?:exceeded|exhausted|limit)\b|allocationquota|exceeded your current quota|billing[_ ]?(hard[_ ]?limit|not[_ ]?active)|out of (credits|quota)|credit balance|token[_ ]?plan.*quota|额度/i;
 const RATE_LIMIT_RE =
   /\bhttp\s*429\b|\bstatus(?:\s+code)?\s*[:=]?\s*429\b|\b429\s+too\s+many\s+requests\b|rate[_ -]?limit|too many requests|throttl(ed|ing)|requests per minute|\brpm\b|\btpm\b|concurrency limit/i;
 const CONFIG_INVALID_RE =
@@ -164,16 +164,14 @@ export function classifyRestrictedTurnFailure(
   if (code === 'rate_limit') return 'rate_limit';
   if (code === 'service_unavailable') return 'service_unavailable';
 
-  // Quota takes precedence over generic 429 rate-limit signals so HTTP 429
-  // quota exhaustion (e.g. insufficient_quota / Throttling.AllocationQuota)
-  // is accurately attributed as `quota`.
+  // Structured status/code signals outrank provider prose. Quota exhaustion
+  // still wins over generic 429 rate-limit signals when structurally encoded.
   if (
     status === 402 ||
     code === 'insufficient_quota' ||
     code === 'quota_exceeded' ||
     code === 'billing_hard_limit_reached' ||
-    code === 'throttling.allocationquota' ||
-    QUOTA_RE.test(text)
+    code === 'throttling.allocationquota'
   ) {
     return 'quota';
   }
@@ -185,9 +183,24 @@ export function classifyRestrictedTurnFailure(
     code === 'model_not_found' ||
     code === 'invalid_api_key' ||
     code === 'authentication_error' ||
-    code === 'permission_error' ||
-    CONFIG_INVALID_RE.test(text)
+    code === 'permission_error'
   ) {
+    return 'config_invalid';
+  }
+
+  if (QUOTA_RE.test(text)) {
+    return 'quota';
+  }
+
+  if (
+    status === 429 ||
+    code === 'rate_limit_exceeded' ||
+    code === 'too_many_requests'
+  ) {
+    return 'rate_limit';
+  }
+
+  if (CONFIG_INVALID_RE.test(text)) {
     return 'config_invalid';
   }
 
@@ -195,12 +208,7 @@ export function classifyRestrictedTurnFailure(
     return 'context_incompatible';
   }
 
-  if (
-    status === 429 ||
-    code === 'rate_limit_exceeded' ||
-    code === 'too_many_requests' ||
-    RATE_LIMIT_RE.test(text)
-  ) {
+  if (RATE_LIMIT_RE.test(text)) {
     return 'rate_limit';
   }
 

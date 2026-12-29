@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
+import type { ModelRouteHealthEvent } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import type { InboxModelRoute } from './conversation-model.js';
 import {
@@ -146,5 +147,61 @@ describe('restricted turn model override capability checks', () => {
         error instanceof RestrictedTurnSideEffectFreeFailureError &&
         error.failureCode === 'context_incompatible',
     );
+  });
+
+  it('accepts forwarded route health for path-less base URLs using the daemon registry key', async () => {
+    const rawBaseUrl = 'https://api.deepseek.com';
+    const route: InboxModelRoute = {
+      id: 'qwen-route:v1:pathless',
+      label: 'qwen-test',
+      model: 'qwen-test',
+      protocol: 'openai',
+      registryRouteKey: getModelPreferenceKey(
+        AuthType.USE_OPENAI,
+        'qwen-test',
+        rawBaseUrl,
+      ),
+      endpoint: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-user-only',
+    };
+    const events: ModelRouteHealthEvent[] = [];
+    const f = await createRuntimeFixture({
+      listModelRoutes: () => [route],
+      onModelRouteHealth: (event) => events.push(event),
+    });
+    const defaults = validUserSettings();
+    f.setUserSettings({
+      ...defaults,
+      modelProviders: {
+        openai: [
+          {
+            ...defaults.modelProviders!['openai'][0],
+            baseUrl: rawBaseUrl,
+          },
+        ],
+      },
+    });
+    const op = f.makeOp();
+    await f.admission.admit(op);
+    const row = await f.runtime.runToolFreeTurn(
+      {
+        workspaceId: f.workspaceId,
+        sessionId: op.sessionId,
+        key: randomUUID(),
+        caseId: op.caseId,
+        decisionId: op.decisionId,
+        action: 'dispatch_playbook',
+      },
+      'diagnose',
+      () => {},
+      { modelOverride: { modelServiceId: route.id } },
+    );
+    expect(row.terminal).toBe('completed');
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      routeKey: route.registryRouteKey,
+      modelId: route.model,
+      authType: AuthType.USE_OPENAI,
+    });
   });
 });

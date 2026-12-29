@@ -47,6 +47,18 @@ function createValidators() {
         'config-invalid',
         'task-category-mismatch',
         'no-available-candidate',
+        'settings-unreadable',
+        'preferences-unreadable',
+      ),
+    ),
+    pauseCause: optional(
+      choice(
+        'conflicting-preferences',
+        'missing-preferred-tier-pool',
+        'multiple-preferred-tier-pools',
+        'multiple-flash-pools',
+        'multiple-high-pools',
+        'multiple-purpose-pools',
       ),
     ),
     skipped: optional(

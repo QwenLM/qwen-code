@@ -92,7 +92,9 @@ introduce a trusted per-turn override channel:
     rather than silently ignoring effort.
   - Always restore the developer's exact prior model and reasoning state in
     `finally`, leaving transcript `session_model` records and settings
-    untouched.
+    untouched. Attempt reasoning restoration even when model restoration
+    throws, and surface any restore failure by failing the turn with the
+    session ID rather than silently leaving the session on the override model.
   - An overridden turn receives HTTP retry events even for the first backoff
     below two seconds. Ordinary turns keep the existing notification threshold.
     While a per-turn override is active, `createTurnModelFailFastGuard` aborts
@@ -112,11 +114,13 @@ Add `packages/serve/src/inbox/model-pool-runtime.ts`:
     route's `registryRouteKey` into `modelStates` keyed strictly by full
     authorized `modelServiceId` (excluding `inbox-http:` routes, never bare
     model names or model+effort pairs), per M5.
-  - Inspects `lastError` on `unhealthy` routes so hard local auth/permission
-    failures (`401`/`403`, `authentication_failed`, `permission_denied`,
-    `model_not_found`) map to `config-invalid` (stopping fallback immediately),
-    billing/quota faults (`402`, `quota_exceeded`, `payment_required`) map to
-    `quota`, and `429`/`rate_limited` map to `rate-limit`.
+  - Inspects the top-level `lastError` on `unhealthy` routes (never a stale
+    local-bucket error when the provider result is authoritative) so hard
+    auth/permission/not-found failures (`401`/`403`/`404`,
+    `authentication_failed`, `permission_denied`, `not_found`) map to
+    `config-invalid` (stopping fallback immediately), billing/quota faults
+    (`402`, `quota_exceeded`, `payment_required`) map to `quota`, and
+    `429`/`rate_limited` map to `rate-limit`.
   - Merges per-attempt runtime failures (`quota`, `rate-limit`,
     `service-unavailable`, `config-invalid`, `context-incompatible`) and
     per-service `incompatibleReasoningEfforts` so a service-level quota or rate
@@ -137,16 +141,23 @@ Add `packages/serve/src/inbox/model-pool-runtime.ts`:
     exists); falls back to a unique `costTier: 'high'` maintenance pool only if
     no `flash` maintenance pool is configured. Ambiguous multiple pools in the
     selected tier fail closed (`pause(config-invalid)`).
+  - Selection-time pauses carry a bounded `pauseCause` audit slug
+    (`conflicting-preferences`, `missing-preferred-tier-pool`,
+    `multiple-preferred-tier-pools`, `multiple-flash-pools`,
+    `multiple-high-pools`, `multiple-purpose-pools`) so operators can
+    distinguish misconfigurations in `modelRouting`.
   - Once selected, only `[selectedPool]` is ever passed to
     `resolveInboxModelPoolCandidate`, structurally preventing cross-pool
     escalation.
 - **Failure classification (`classifyInboxModelPoolFailure`)**:
   - Aborts, queue-full, busy-session, and lifecycle closures return `undefined`
     (never retried).
-  - Quota (`402`, `insufficient_quota`, `quota_exceeded`,
-    `Throttling.AllocationQuota`, billing/credit exhaustion, including 429
-    carrying quota signals) is classified as `'quota'` before checking generic
-    429 `'rate-limit'`.
+  - Structured signals outrank provider prose: `402`, `insufficient_quota`,
+    `quota_exceeded`, `billing_hard_limit_reached`, and
+    `Throttling.AllocationQuota` classify as `'quota'`; quota prose (for
+    example `insufficient quota` or `quota exceeded`, but not the guidance
+    phrase `quota limitations`) still precedes generic `429` / rate-limit
+    classification.
   - Invalid/unauthorized/unregistered model or auth failures (`401`, non-quota
     `403`, `404` model/route not found, `model_config_invalid`, `model_not_found`,
     `invalid_api_key`, `incorrect api key`, `forbidden`, `permission denied`,
@@ -163,7 +174,11 @@ Add `packages/serve/src/inbox/model-pool-runtime.ts`:
   - Retries only when `sideEffectFree === true`, `pool.allowFallback !== false`,
     and `reason` is not `'config-invalid'`.
   - Stops immediately without retry whenever output/tool execution has begun
-    (`sideEffectFree === false`) to prevent duplicate dispatch.
+    (`sideEffectFree === false`) to prevent duplicate dispatch. A cancelled
+    terminal (`stopReason: 'cancelled'`) is non-retriable, is not treated as
+    delivery, and does not record the member as `selected`.
+  - Skipped-member audit arrays are capped at the newest 16 entries so the
+    decisive failure that triggered a pause is retained.
 
 ### 3. Execution Wiring and Redacted Audit Attribution
 
@@ -175,10 +190,14 @@ Add `packages/serve/src/inbox/model-pool-runtime.ts`:
   - During `dispatchPlaybookWithModelPool`, subscribe to the session's live
     bridge event stream for the admitted `promptId`:
     - First non-empty `agent_message_chunk`, `agent_thought_chunk`, `tool_call`,
-      `tool_call_update`, or `turn_complete` marks `delivered = true` and
-      resolves immediately without waiting for long tool execution (synthetic
-      empty-text metadata carriers such as `_meta.executionLifecycle` are
-      ignored so pre-LLM lifecycle markers never mask a 429/quota failure).
+      `tool_call_update`, or non-cancelled `turn_complete` marks
+      `delivered = true` and resolves immediately without waiting for long tool
+      execution. Synthetic carrier frames — `_meta.executionLifecycle`,
+      discrete-message metadata (`qwenDiscreteMessage`/`discreteMessage`) such
+      as compression diagnostics, and `source` values starting with
+      `background_` — are ignored even when they carry display text, and a
+      cancelled `turn_complete` is never delivery, so pre-LLM carriers never
+      mask a 429/quota failure or cancellation.
     - Rejection before any output/tool call (`delivered === false`) drains up
       to `endEventId` to prove zero side effects, releases the shared
       idempotency key (`releaseIdempotencyKey`) so post-exhaustion retries do
@@ -189,8 +208,10 @@ Add `packages/serve/src/inbox/model-pool-runtime.ts`:
     - If 15 seconds elapse while still in flight with neither
       output nor error, treat as in-flight/delivered (never duplicate-dispatch).
   - Record redacted `modelRouting` (`outcome`, `poolId`, `modelServiceId`,
-    `reasoningEffort`, `fallbackReason`, `pauseReason`, `skipped`) on
-    `InboxAuditEntry` and `InboxExecutionResult`.
+    `reasoningEffort`, `fallbackReason`, `pauseReason`, `pauseCause`, `skipped`)
+    on `InboxAuditEntry` and `InboxExecutionResult`. A legacy attempt that runs
+    without a pool clears any stale `modelRouting` left by an earlier pooled
+    attempt.
 - **Autonomous Case Execution (`case-execution.ts`, `case-store.ts`,
   `session-lifecycle.ts`, `restricted-runtime.ts`, `restricted-thread.ts`,
   `restricted-turn.ts`, `daemon-agent.ts`)**:
@@ -206,8 +227,12 @@ Add `packages/serve/src/inbox/model-pool-runtime.ts`:
     before settling the case, and hold when exhausted or on `config-invalid`.
   - A private worker receives the exact authorized OpenAI-compatible provider route over private IPC for one turn. The daemon verifies its registry key, credentials and explicit context window using the restricted settings. Opening a thread does not run inference. Before opening a turn, the daemon also fails closed with `context_incompatible` when the selected provider's configured reasoning capability (`capabilities.reasoning.efforts` or a disabled `generationConfig.reasoning` without declared capabilities) does not support the requested effort. The worker applies the selected effort in a turn-local generator, attempts each request once and stops fallback on the first response, before any tool or transcript write.
   - Before each attempt, check membership and authorization against the same
-    settings snapshot. A read failure pauses the case with
-    `model_pool_paused:settings-unreadable` and logs only the error type.
+    settings snapshot. A settings read failure pauses the case with
+    `model_pool_paused:settings-unreadable` and sets the persisted routing's
+    `pauseReason` to `settings-unreadable`; a preference-read failure or an
+    unavailable learning preference source pauses with
+    `model_pool_paused:preferences-unreadable` and routing `pauseReason:
+'preferences-unreadable'`. Only the error type is logged.
   - For an overridden turn the worker sends provider health events over private
     IPC. The daemon accepts samples only for the active session, model, protocol
     and registry route key.
@@ -237,14 +262,18 @@ Add `packages/serve/src/inbox/model-pool-runtime.ts`:
    - `packages/acp-bridge/src/session/turn-model-override.test.ts`
    - `packages/cli/src/acp-integration/session/turn-model-override.test.ts`
    - `packages/serve/src/inbox/model-pool-execution.test.ts`
+   - `packages/serve/src/inbox/model-pool-execution.regressions.test.ts`
    - `packages/serve/src/inbox/restricted-runtime.model-override.test.ts`
    - `packages/serve/src/inbox/case-execution.model-pool.test.ts`
 2. Full `npm run build && npm run typecheck`, Prettier, Oxlint, ESLint,
-   `node scripts/ts-file-size-ratchet.mjs`, and
-   `node .github/scripts/check-test-file-size.mjs`.
-3. Local real-environment verification using an isolated temporary
-   `HOME`/`QWEN_HOME` and local loopback mock OpenAI provider returning HTTP
-   429 / `insufficient_quota` for member 1 and 200 for member 2:
+   `node scripts/ts-file-size-ratchet.mjs --base "$(git merge-base HEAD origin/main)" --head HEAD`, and
+   `node .github/scripts/check-test-file-size.mjs --base "$(git merge-base HEAD origin/main)" --head HEAD`
+   (offline mode requires `--base`; `BASE_SHA`/`HEAD_SHA` alone still require
+   `GITHUB_TOKEN`).
+3. Local real-environment verification using an isolated temporary directory
+   with `HOME`, `QWEN_HOME`, and `QWEN_RUNTIME_DIR` all set to that directory
+   plus a local loopback mock OpenAI provider returning HTTP 429 /
+   `insufficient_quota` for member 1 and 200 for member 2:
    - Replay a successful fallback, revoke a member between attempts, and verify duplicate-free daemon restart and explicit worker restore after fallback.
    - Verify automatic same-pool fallback from member 1 to member 2 with
      selected `reasoningEffort` transmitted and recorded in audit entries.

@@ -294,6 +294,10 @@ describe('case-execution model pool routing and same-pool fallback', () => {
     expect(detail.history.at(-1)?.reason).toBe(
       'model_pool_paused:settings-unreadable',
     );
+    expect(detail.case.modelRouting).toMatchObject({
+      outcome: 'paused',
+      pauseReason: 'settings-unreadable',
+    });
     expect(JSON.stringify(detail)).not.toContain('private settings content');
   });
 
@@ -405,5 +409,224 @@ describe('case-execution model pool routing and same-pool fallback', () => {
       modelServiceId: flashARoute.id,
       reasoningEffort: 'medium',
     });
+  });
+
+  it('pauses as preferences-unreadable when the preference reader throws', async () => {
+    const f = await fixture();
+    f.settings.modelPools = [flashPool, highPool];
+    f.view.modelServiceIds = [
+      'm',
+      flashARoute.id,
+      flashBRoute.id,
+      highRoute.id,
+    ];
+    f.deps.listModelRoutes = () => [flashARoute, flashBRoute, highRoute];
+    f.deps.readPreferences = () => {
+      throw new Error('private preference snapshot content');
+    };
+    await f.decide(dispatch);
+    await f.execute();
+    expect(f.deps.restricted!.admit).not.toHaveBeenCalled();
+    const detail = f.store.get(f.id);
+    expect(detail.case.state).toBe('awaiting_user');
+    expect(detail.history.at(-1)?.reason).toBe(
+      'model_pool_paused:preferences-unreadable',
+    );
+    expect(detail.case.modelRouting).toMatchObject({
+      outcome: 'paused',
+      pauseReason: 'preferences-unreadable',
+    });
+    expect(JSON.stringify(detail)).not.toContain(
+      'private preference snapshot content',
+    );
+  });
+
+  it('routes case dispatch through confirmed preference tiers for high_capability and low_cost', async () => {
+    const cases = [
+      ['high_capability', highPool, highRoute] as const,
+      ['low_cost', flashPool, flashARoute] as const,
+    ];
+    for (const [preference, expectedPool, expectedRoute] of cases) {
+      const f = await fixture();
+      f.settings.modelPools = [flashPool, highPool];
+      f.view.modelServiceIds = [
+        'm',
+        flashARoute.id,
+        flashBRoute.id,
+        highRoute.id,
+      ];
+      f.deps.listModelRoutes = () => [flashARoute, flashBRoute, highRoute];
+      f.deps.readPreferences = () => [
+        {
+          workspaceId: f.current().workspaceId,
+          eventKind: 'pr_attention',
+          routine: 'maintenance',
+          preference,
+        },
+      ];
+      const seen: Array<TurnModelOverride | undefined> = [];
+      const origAdmit = f.deps.restricted!.admit;
+      f.deps.restricted!.admit = vi.fn(async (op) => {
+        seen.push(op.modelOverride);
+        return origAdmit(op);
+      });
+      await f.decide(dispatch);
+      await f.execute();
+      expect(seen[0]?.modelServiceId).toBe(expectedRoute.id);
+      expect(f.current().modelRouting).toMatchObject({
+        outcome: 'selected',
+        poolId: expectedPool.id,
+      });
+    }
+  });
+
+  it('distinguishes selection pause causes in held case modelRouting', async () => {
+    const fAmbiguous = await fixture();
+    fAmbiguous.settings.modelPools = [
+      flashPool,
+      { ...structuredClone(flashPool), id: 'pool-flash-case-2' },
+    ];
+    fAmbiguous.view.modelServiceIds = [
+      'm',
+      flashARoute.id,
+      flashBRoute.id,
+      highRoute.id,
+    ];
+    fAmbiguous.deps.listModelRoutes = () => [flashARoute, flashBRoute];
+    await fAmbiguous.decide(dispatch);
+    await fAmbiguous.execute();
+    const ambiguous = fAmbiguous.store.get(fAmbiguous.id).case;
+    expect(ambiguous.state).toBe('awaiting_user');
+    expect(ambiguous.modelRouting).toMatchObject({
+      outcome: 'paused',
+      pauseReason: 'config-invalid',
+      pauseCause: 'multiple-flash-pools',
+    });
+
+    const fPreference = await fixture();
+    fPreference.settings.modelPools = [highPool];
+    fPreference.view.modelServiceIds = ['m', highRoute.id];
+    fPreference.deps.listModelRoutes = () => [highRoute];
+    fPreference.deps.readPreferences = () => [
+      {
+        workspaceId: fPreference.current().workspaceId,
+        eventKind: 'pr_attention',
+        routine: 'maintenance',
+        preference: 'flash',
+      },
+    ];
+    await fPreference.decide(dispatch);
+    await fPreference.execute();
+    const preference = fPreference.store.get(fPreference.id).case;
+    expect(preference.state).toBe('awaiting_user');
+    expect(preference.modelRouting).toMatchObject({
+      outcome: 'paused',
+      pauseReason: 'config-invalid',
+      pauseCause: 'missing-preferred-tier-pool',
+    });
+  });
+
+  it('pauses create_session before reserving when the pool is unhealthy, and clears intents on quota exhaustion', async () => {
+    const fHealthy = await fixture();
+    fHealthy.sessions.length = 0;
+    Object.assign(fHealthy.settings.session, {
+      allowCreate: true,
+      useWorktree: false,
+    });
+    fHealthy.settings.limits.maxAttemptsPerCase = 3;
+    fHealthy.settings.modelPools = [flashPool];
+    fHealthy.view.modelServiceIds = ['m', flashARoute.id, flashBRoute.id];
+    fHealthy.deps.listModelRoutes = () => [flashARoute, flashBRoute];
+    const tracker = new ModelRouteHealthTracker({ now: () => 6_000 });
+    for (const route of [flashARoute, flashBRoute]) {
+      for (let index = 0; index < 2; index++) {
+        tracker.recordLocalEvent({
+          kind: 'error',
+          routeKey: route.registryRouteKey,
+          authType: 'openai',
+          modelId: route.model,
+          durationMs: 50,
+          statusCode: 503,
+          timestamp: 5_000 + index,
+        });
+      }
+    }
+    fHealthy.deps.getModelRouteHealthSnapshot = () => tracker.snapshot();
+    const healthyAdmit = vi.fn(fHealthy.deps.restricted!.admit);
+    fHealthy.deps.restricted!.admit = healthyAdmit;
+    await fHealthy.decide({ action: 'create_session' });
+    await fHealthy.execute();
+    const paused = fHealthy.store.get(fHealthy.id);
+    expect(paused.case.state).toBe('awaiting_user');
+    expect(paused.history.at(-1)?.reason).toBe(
+      'model_pool_paused:no-available-candidate',
+    );
+    expect(paused.case.modelRouting).toMatchObject({
+      outcome: 'paused',
+      pauseReason: 'no-available-candidate',
+    });
+    expect(fHealthy.store.journal(fHealthy.id).intents).toEqual([]);
+    expect(healthyAdmit).not.toHaveBeenCalled();
+
+    const fQuota = await fixture();
+    fQuota.sessions.length = 0;
+    Object.assign(fQuota.settings.session, {
+      allowCreate: true,
+      useWorktree: false,
+    });
+    fQuota.settings.limits.maxAttemptsPerCase = 3;
+    fQuota.settings.modelPools = [flashPool, highPool];
+    fQuota.view.modelServiceIds = [
+      'm',
+      flashARoute.id,
+      flashBRoute.id,
+      highRoute.id,
+    ];
+    fQuota.deps.listModelRoutes = () => [flashARoute, flashBRoute, highRoute];
+    const quotaAdmit = vi.fn(async () => {
+      throw new RestrictedTurnSideEffectFreeFailureError('quota');
+    });
+    fQuota.deps.restricted!.admit = quotaAdmit;
+    await fQuota.decide({ action: 'create_session' });
+    await fQuota.execute();
+    const exhausted = fQuota.store.get(fQuota.id);
+    expect(exhausted.case.state).toBe('awaiting_user');
+    expect(exhausted.history.at(-1)?.reason).toBe(
+      'model_pool_paused:no-available-candidate',
+    );
+    expect(exhausted.case.modelRouting).toMatchObject({
+      outcome: 'paused',
+      pauseReason: 'no-available-candidate',
+    });
+    expect(fQuota.store.journal(fQuota.id).intents).toEqual([]);
+    expect(fQuota.store.journal(fQuota.id).feedback.at(-1)).toMatchObject({
+      outcome: 'model_pool_paused:no-available-candidate',
+    });
+    expect(quotaAdmit).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears stale modelRouting when a retried case runs through the legacy branch', async () => {
+    const f = await fixture();
+    f.settings.modelPools = [flashPool];
+    f.view.modelServiceIds = ['m', flashARoute.id, flashBRoute.id];
+    f.deps.listModelRoutes = () => [flashARoute, flashBRoute];
+    const originalAdmit = f.deps.restricted!.admit;
+    f.deps.restricted!.admit = vi.fn(async () => {
+      throw new RestrictedTurnSideEffectFreeFailureError('quota');
+    });
+    await f.decide(dispatch);
+    await f.execute();
+    expect(f.current().modelRouting).toMatchObject({
+      outcome: 'paused',
+      poolId: flashPool.id,
+    });
+
+    f.settings.modelPools = undefined;
+    f.deps.restricted!.admit = originalAdmit;
+    f.store.retry(f.id, f.current().revision);
+    await f.decide(dispatch);
+    await f.execute();
+    expect(f.current().state).toBe('running');
+    expect(f.current().modelRouting).toBeUndefined();
   });
 });

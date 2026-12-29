@@ -917,6 +917,35 @@ describe('native ACP per-prompt tool ceiling', () => {
       false,
     );
 
+    // A per-turn model override forces singleAttempt=true for the tool-free request.
+    const overridden = await runRestrictedTurn(
+      {
+        ...baseParams,
+        promptId: randomUUID(),
+        modelOverride: { modelServiceId: 'qwen-flash(openai)' },
+      },
+      mockConfig,
+      () => true,
+      (req, capture) =>
+        session.prompt(
+          req,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          capture,
+        ),
+    );
+    expect(overridden.terminal).toBe('completed');
+    expect(generateContent).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      { tools: [] },
+      expect.any(AbortSignal),
+      expect.any(String),
+      expect.any(String),
+      true,
+    );
+
     // Explicit read-only-workspace ceiling executes in-process read_file and commits plain text.
     generateContent
       .mockResolvedValueOnce({
@@ -952,7 +981,12 @@ describe('native ACP per-prompt tool ceiling', () => {
 
     const roPromptId = randomUUID();
     const roResult = await runRestrictedTurn(
-      { ...baseParams, promptId: roPromptId, ceiling: 'read-only-workspace' },
+      {
+        ...baseParams,
+        promptId: roPromptId,
+        ceiling: 'read-only-workspace',
+        modelOverride: { modelServiceId: 'qwen-flash(openai)' },
+      },
       mockConfig,
       () => true,
       (req, capture) =>
@@ -968,6 +1002,9 @@ describe('native ACP per-prompt tool ceiling', () => {
     expect(roResult.terminal).toBe('completed');
     expect(roResult.turnId).toEqual(expect.any(String));
     expect(roResult.turnId).not.toBe(roPromptId);
+    expect(generateContent.mock.calls.slice(-2).map((call) => call[5])).toEqual(
+      [true, true],
+    );
     expect(recordAssistantTurn).toHaveBeenLastCalledWith(
       expect.objectContaining({
         message: [{ text: 'note.txt says secret-free-fact=42' }],

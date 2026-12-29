@@ -24,7 +24,6 @@ import { isTurnResultRecordPayload } from '@qwen-code/qwen-code-core/services/ch
 import {
   danglingInFlightPromptIds,
   isPromptLedgerTerminalRecord,
-  isUndeliveredInboxPrompt,
   readPromptLedgerRecordsAsync,
 } from '@qwen-code/acp-bridge/promptLedger';
 import {
@@ -182,7 +181,7 @@ async function history(service: SessionService, input: Opening) {
   );
   const terminals = ledger
     .filter(isPromptLedgerTerminalRecord)
-    .filter((entry) => !isUndeliveredInboxPrompt(entry));
+    .filter((entry) => entry.terminal === 'completed');
   check(
     terminals.length === turns.length &&
       terminals.every(

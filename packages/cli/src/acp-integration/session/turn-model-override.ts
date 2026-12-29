@@ -17,7 +17,6 @@ import {
 } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { RUNTIME_SNAPSHOT_PREFIX } from '@qwen-code/qwen-code-core/utils/runtimeModelPrefix.js';
 import { classifyRestrictedTurnFailure } from '@qwen-code/acp-protocol/child/turn-model-failure.js';
 import type { LoadedSettings } from '../../config/settings.js';
@@ -39,8 +38,6 @@ import {
 } from '../model-configuration.js';
 
 export { classifyRestrictedTurnFailure };
-
-const debugLogger = createDebugLogger('TURN_MODEL_OVERRIDE');
 
 const MAX_MODEL_SERVICE_ID_LENGTH = 256;
 const INBOX_HTTP_PREFIX = 'inbox-http:';
@@ -210,19 +207,27 @@ export async function withSessionTurnModelOverride<T>(
   let reasoningMutated = false;
 
   const restoreState = async () => {
-    try {
-      if (switched && previousAuthType && previousModelId) {
-        const previousSwitchOptions =
-          typeof previousBaseUrl === 'string' && previousBaseUrl.length > 0
-            ? { baseUrl: previousBaseUrl }
-            : undefined;
+    let restoreError: unknown;
+    const recordRestoreError = (error: unknown) => {
+      if (restoreError === undefined) restoreError = error;
+    };
+    if (switched && previousAuthType && previousModelId) {
+      const previousSwitchOptions =
+        typeof previousBaseUrl === 'string' && previousBaseUrl.length > 0
+          ? { baseUrl: previousBaseUrl }
+          : undefined;
+      try {
         await config.switchModel(
           previousAuthType,
           previousModelId,
           previousSwitchOptions,
         );
+      } catch (error) {
+        recordRestoreError(error);
       }
-      if (switched || reasoningMutated) {
+    }
+    if (switched || reasoningMutated) {
+      try {
         const restoredGeneration = config.getContentGeneratorConfig?.();
         if (restoredGeneration && previousGenerationState) {
           if (previousGenerationState.reasoning === undefined) {
@@ -278,11 +283,18 @@ export async function withSessionTurnModelOverride<T>(
           }
         }
         config.setReasoningEffort?.(previousReasoningEffort);
+      } catch (error) {
+        recordRestoreError(error);
       }
-    } catch (restoreError) {
-      debugLogger.warn(
-        'Failed to restore session model after turn model override',
-        restoreError,
+    }
+    if (restoreError !== undefined) {
+      const sessionId =
+        typeof config.getSessionId === 'function'
+          ? config.getSessionId()
+          : 'unknown';
+      throw new Error(
+        `Failed to restore session model state after turn model override (session ${sessionId})`,
+        { cause: restoreError },
       );
     }
   };
@@ -406,9 +418,14 @@ export async function withSessionTurnModelOverride<T>(
         .buildConfigOptions(config, effectiveDefaultReasoning)
         .find((candidate) => candidate.id === 'reasoning_effort');
       const confirmedValue = confirmedOption?.currentValue;
+      const reasoningOverrideState = getGptReasoningOverrideState(
+        generation,
+        modelReasoning,
+        config,
+      );
       const blocked = Boolean(
-        getGptReasoningOverrideState(generation, modelReasoning, config)
-          ?.blocksTierChange,
+        reasoningOverrideState?.blocksTierChange &&
+          reasoningOverrideState.effort !== validated.selected,
       );
       if (confirmedValue !== validated.selected || blocked) {
         throwContextIncompatible(

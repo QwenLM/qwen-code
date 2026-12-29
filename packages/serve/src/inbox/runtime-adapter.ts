@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type {
   BridgeSessionSummary,
   SessionPrInfo,
@@ -1138,6 +1139,7 @@ export function createInboxRuntimeExecutorDeps(
   ): boolean {
     if (event.type === 'turn_complete') {
       const data = event.data as Record<string, unknown> | undefined;
+      if (data?.['stopReason'] === 'cancelled') return false;
       return data?.['promptId'] === undefined || data['promptId'] === promptId;
     }
     if (event.type !== 'session_update') return false;
@@ -1147,7 +1149,17 @@ export function createInboxRuntimeExecutorDeps(
     if (typeof kind !== 'string' || !DELIVERY_UPDATES.has(kind)) return false;
     if (kind === 'tool_call' || kind === 'tool_call_update') return true;
     const meta = update?.['_meta'] as Record<string, unknown> | undefined;
-    if (meta && 'executionLifecycle' in meta) return false;
+    if (
+      meta &&
+      ('executionLifecycle' in meta ||
+        meta[META_KEYS.discreteMessage] === true ||
+        meta['discreteMessage'] === true ||
+        (typeof meta['source'] === 'string' &&
+          (meta['source'].startsWith('background_') ||
+            meta['source'] === 'chat_compression')))
+    ) {
+      return false;
+    }
     const content = update?.['content'] as Record<string, unknown> | undefined;
     if (content === undefined) {
       return meta === undefined;
@@ -1209,6 +1221,7 @@ export function createInboxRuntimeExecutorDeps(
 
     let turnError: unknown;
     let sawTurnErrorCallback = false;
+    let turnCancelled = false;
     let startEventId = 0;
     let admission: ReturnType<typeof admitSessionPrompt>;
     try {
@@ -1284,6 +1297,9 @@ export function createInboxRuntimeExecutorDeps(
                     ...(candidate.reasoningEffort !== undefined
                       ? { reasoningEffort: candidate.reasoningEffort }
                       : {}),
+                  },
+                  onTurnCancelled: () => {
+                    turnCancelled = true;
                   },
                   onTurnError: (error) => {
                     turnError = error;
@@ -1390,6 +1406,14 @@ export function createInboxRuntimeExecutorDeps(
       if (delivered) {
         return { ok: true, value: undefined };
       }
+      if (turnCancelled) {
+        return {
+          ok: false,
+          sideEffectFree: false,
+          cancelled: true,
+          detail: 'Execution cancelled',
+        };
+      }
       if (!sawTurnErrorCallback) {
         return { ok: true, value: undefined };
       }
@@ -1476,9 +1500,28 @@ export function createInboxRuntimeExecutorDeps(
             if (!settings?.modelPools?.length) {
               return { mode: 'legacy' };
             }
-            const confirmedPreferences = deps.readConfirmedPreferences
-              ? deps.readConfirmedPreferences(input.workspaceId)
-              : undefined;
+            let confirmedPreferences: InboxKnowledgePreferenceList | undefined;
+            try {
+              confirmedPreferences = deps.readConfirmedPreferences?.(
+                input.workspaceId,
+              );
+            } catch (error) {
+              daemonLog?.warn('Model pool preferences unreadable', {
+                workspaceId: input.workspaceId,
+                errorType:
+                  error instanceof Error
+                    ? error.constructor.name
+                    : typeof error,
+              });
+              return {
+                ok: false,
+                reason: 'Model pool preferences unreadable',
+                modelRouting: {
+                  outcome: 'paused',
+                  pauseReason: 'preferences-unreadable',
+                },
+              };
+            }
             const selection = selectAuthorizedInboxModelPool({
               settings,
               taskCategory: 'maintenance',
@@ -1497,6 +1540,7 @@ export function createInboxRuntimeExecutorDeps(
                   outcome: 'paused',
                   ...(selection.poolId ? { poolId: selection.poolId } : {}),
                   pauseReason: selection.reason,
+                  ...(selection.cause ? { pauseCause: selection.cause } : {}),
                 },
               };
             }
@@ -1524,10 +1568,12 @@ export function createInboxRuntimeExecutorDeps(
                 modelRouting: execution.value ?? execution.routing,
               };
             }
+            const cancelled =
+              'cancelled' in execution && execution.cancelled === true;
             return {
               ok: false,
               reason: execution.detail,
-              modelRouting: execution.routing,
+              ...(cancelled ? {} : { modelRouting: execution.routing }),
             };
           },
         }
