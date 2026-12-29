@@ -11601,23 +11601,20 @@ class QwenAgent implements Agent {
         );
       }
       case SERVE_STATUS_EXT_METHODS.sessionAgents: {
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
-        return (await this.buildSessionAgentsStatus(
-          sessionId,
-        )) as unknown as Record<string, unknown>;
+        return childResult(
+          SERVE_STATUS_EXT_METHODS.sessionAgents,
+          await this.buildSessionAgentsStatus(sessionIdOf(params)),
+        );
       }
       case SERVE_STATUS_EXT_METHODS.sessionTeam: {
-        return (await handleSessionTeamStatusExtMethod(
-          params,
-          (id) => this.sessionOrThrow(id),
-          (id) => this.activePromptCalls.has(id),
-        )) as unknown as Record<string, unknown>;
+        return childResult(
+          SERVE_STATUS_EXT_METHODS.sessionTeam,
+          await handleSessionTeamStatusExtMethod(
+            params,
+            (id) => this.sessionOrThrow(id),
+            (id) => this.activePromptCalls.has(id),
+          ),
+        );
       }
       case SERVE_STATUS_EXT_METHODS.sessionAgentTrace: {
         const sessionId = params['sessionId'];
@@ -11635,10 +11632,10 @@ class QwenAgent implements Agent {
             'Invalid sessionId or rootAgentId',
           );
         }
-        return (await this.buildSessionAgentTrace(
-          sessionId,
-          rootAgentId,
-        )) as unknown as Record<string, unknown>;
+        return childResult(
+          SERVE_STATUS_EXT_METHODS.sessionAgentTrace,
+          await this.buildSessionAgentTrace(sessionId, rootAgentId),
+        );
       }
       case SERVE_STATUS_EXT_METHODS.sessionLspStatus: {
         const sessionId = sessionIdOf(params);
@@ -13182,11 +13179,14 @@ class QwenAgent implements Agent {
         // rejects the caller — this generator keeps running until it
         // finishes naturally. A real fix requires wiring an abort
         // signal through the ext-method protocol.
-        return (await subagentGenerator(
-          description.trim(),
-          this.config,
-          AbortSignal.timeout(5 * 60_000),
-        )) as unknown as Record<string, unknown>;
+        return childResult(
+          SERVE_CONTROL_EXT_METHODS.workspaceAgentGenerate,
+          await subagentGenerator(
+            description.trim(),
+            this.config,
+            AbortSignal.timeout(5 * 60_000),
+          ),
+        );
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceGenerationCancel: {
         const requestId = requestIdOf(params);
@@ -14887,13 +14887,7 @@ class QwenAgent implements Agent {
             'Managed external tool guard v1 does not support /fork.',
           );
         }
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
+        const sessionId = sessionIdOf(params);
         const directive =
           typeof params['directive'] === 'string' ? params['directive'] : '';
         const trimmed = directive.trim();
@@ -14968,7 +14962,11 @@ class QwenAgent implements Agent {
           debugLogger.debug('Failed to record fork event in history:', error);
         }
 
-        return { sessionId, description, launched: true };
+        return childResult(SERVE_CONTROL_EXT_METHODS.sessionForkAgent, {
+          sessionId,
+          description,
+          launched: true,
+        });
       }
       case SERVE_CONTROL_EXT_METHODS.sessionModRow: {
         const sessionId = params['sessionId'];
