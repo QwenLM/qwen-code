@@ -75,8 +75,8 @@ const {
 
   /**
    * Minimal Config stand-in. Every cron tool now goes through
-   * `getCronManager()`; CronCreate additionally reads the session id,
-   * ScheduleWakeup nothing else.
+   * `getCronManager()`; CronCreate additionally reads the session id for
+   * telemetry and ScheduleWakeup nothing else.
    */
   const fakeConfig = {
     getSessionId: () => 'test-session',
@@ -174,7 +174,9 @@ describe('CronCreateTool', () => {
       'ping',
       true,
       false,
-      { permanent: false, expiresAt: undefined, customContext: undefined },
+      // createdBy is persisted for telemetry: a fire in another process has no
+      // other way to report how the task was created.
+      { permanent: false, expiresAt: undefined, createdBy: 'agent_tool' },
     );
     // Scheduler must be lazily started after the first successful create.
     expect(ensureStartedMock).toHaveBeenCalledTimes(1);
@@ -198,7 +200,7 @@ describe('CronCreateTool', () => {
       longPrompt,
       true, // default recurring
       false, // default durable
-      { permanent: false, expiresAt: undefined, customContext: undefined },
+      { permanent: false, expiresAt: undefined, createdBy: 'agent_tool' },
     );
   });
 

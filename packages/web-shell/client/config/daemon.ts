@@ -54,7 +54,7 @@ export function syncFanoutParams(origins: readonly string[]): void {
   window.history.replaceState(window.history.state, '', url);
 }
 
-function isLoopbackHostname(hostname: string): boolean {
+export function isLoopbackHostname(hostname: string): boolean {
   const ipv4 = hostname.split('.');
   return (
     hostname === 'localhost' ||
@@ -102,6 +102,10 @@ export function isPageOriginDaemon(baseUrl: string | undefined): boolean {
   } catch {
     return false;
   }
+}
+
+export function isAuditUnavailableStatus(status: number): boolean {
+  return status === 403 || status === 404 || status === 503;
 }
 
 const cachedDaemonTokens = new Map<string, string>();
@@ -345,6 +349,7 @@ export function buildDaemonConnectionUrl(
   // Session-scoped like the rest: a `?split=` deep link names sessions of the
   // daemon being left behind.
   url.searchParams.delete('split');
+  url.searchParams.delete('inboxEvent');
   if (daemonOrigin === url.origin) {
     url.searchParams.delete('daemon');
   } else {

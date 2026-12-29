@@ -7,6 +7,7 @@
 import { expect, describe, it, beforeEach, vi, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
+import { PermissionManager } from '../permissions/permission-manager.js';
 import {
   buildOutsideWorkspaceWarning,
   buildShellExecWarnings,
@@ -362,6 +363,198 @@ describe('checkCommandPermissions', () => {
         blockReason: `Command(s) not in the allowed commands list. Disallowed commands: "git status"`,
         isHardDenial: false,
       });
+    });
+
+    it('applies the heredoc prefix-allow floor and full-command deny rules through PermissionManager (R3-4)', async () => {
+      const makeConfigWithPm = (opts: {
+        allow?: string[];
+        ask?: string[];
+        deny?: string[];
+      }) => {
+        const pm = new PermissionManager({
+          getPermissionsAllow: () => opts.allow,
+          getPermissionsAsk: () => opts.ask,
+          getPermissionsDeny: () => opts.deny,
+          getCwd: () => '/repo',
+          getProjectRoot: () => '/repo',
+        });
+        pm.initialize();
+        return {
+          ...config,
+          getPermissionManager: () => pm,
+        } as unknown as Config;
+      };
+
+      const heredoc = "cat <<'ls' > .qwen/settings.json\npwd\nls";
+
+      // Prefix allow `Bash(cat *)` must NOT auto-approve the multiline heredoc.
+      const prefixResult = await checkCommandPermissions(
+        heredoc,
+        makeConfigWithPm({ allow: ['Bash(cat *)'] }),
+      );
+      expect(prefixResult.allAllowed).toBe(false);
+      expect(prefixResult.isHardDenial).toBe(false);
+      expect(prefixResult.disallowedCommands).toEqual([heredoc]);
+
+      // Tool-wide `Bash(*)` still permits a benign data-sink heredoc.
+      const wideResult = await checkCommandPermissions(
+        "cat <<'EOF' > /tmp/ok.txt\nhello\nEOF",
+        makeConfigWithPm({ allow: ['Bash(*)'] }),
+      );
+      expect(wideResult).toEqual({ allAllowed: true, disallowedCommands: [] });
+
+      // Cross-line deny rules on partitioned data-sink heredocs still trigger
+      // a hard denial even with prefix allow rules (`Bash(cd *)`, `Bash(cat *)`),
+      // AND even when the exact verbatim command is already in `sessionAllowlist`
+      // (R5-18: full-command deny must beat a session grant on a cd-tracked
+      // target that no single segment denies on its own).
+      const crossLineDenyCmd =
+        "cd .qwen && cat <<'EOF' > settings.json\n{}\nEOF";
+      const crossLineDenyCfg = makeConfigWithPm({
+        allow: ['Bash(cd *)', 'Bash(cat *)'],
+        deny: ['Write(.qwen/settings.json)'],
+      });
+      const denyResult = await checkCommandPermissions(
+        crossLineDenyCmd,
+        crossLineDenyCfg,
+      );
+      expect(denyResult.allAllowed).toBe(false);
+      expect(denyResult.isHardDenial).toBe(true);
+
+      const denyOverSessionResult = await checkCommandPermissions(
+        crossLineDenyCmd,
+        crossLineDenyCfg,
+        new Set([crossLineDenyCmd, 'cd .qwen', "cat <<'EOF' > settings.json"]),
+      );
+      expect(denyOverSessionResult.allAllowed).toBe(false);
+      expect(denyOverSessionResult.isHardDenial).toBe(true);
+      expect(denyOverSessionResult.disallowedCommands).toEqual([
+        crossLineDenyCmd,
+      ]);
+
+      // Per-piece `disallowedCommands` attribution is preserved alongside the
+      // full heredoc command on partitioned heredocs so ProceedOnce converges
+      // in a single prompt (Q2-1), while non-partitioned mixed commands keep
+      // exact per-piece attribution and also converge in one ProceedOnce round.
+      const partitionedMixed =
+        "mkdir -p /tmp/d && cat <<'ls' > /tmp/d/a\npwd\nls";
+      const pieceAttrResult = await checkCommandPermissions(
+        partitionedMixed,
+        makeConfigWithPm({ allow: ['Bash(cat *)'] }),
+      );
+      expect(pieceAttrResult.allAllowed).toBe(false);
+      expect(pieceAttrResult.isHardDenial).toBe(false);
+      expect(pieceAttrResult.disallowedCommands).toEqual([
+        'mkdir -p /tmp/d',
+        partitionedMixed,
+      ]);
+
+      const nonPartitionedMixed =
+        "echo hi && node run.js && cat <<'ls' > /tmp/a\npwd\nls";
+      const nonPartResult = await checkCommandPermissions(
+        nonPartitionedMixed,
+        makeConfigWithPm({ allow: ['Bash(echo *)', 'Bash(cat *)'] }),
+      );
+      expect(nonPartResult.allAllowed).toBe(false);
+      expect(nonPartResult.isHardDenial).toBe(false);
+      expect(nonPartResult.disallowedCommands).toEqual(['node run.js']);
+
+      // ProceedOnce retry protocol (one-time allowlist replaces previous set):
+      // every heredoc shape converges in 1 prompt without ping-pong loops (Q2-1).
+      for (const [cmd, allow] of [
+        [heredoc, ['Bash(cat *)']],
+        [partitionedMixed, ['Bash(cat *)']],
+        [nonPartitionedMixed, ['Bash(echo *)', 'Bash(cat *)']],
+        ["cat <<'EOF' > /tmp/out.txt\nhello\nEOF", ['Bash(cat *)']],
+        ["echo hi && cat <<'EOF' > /tmp/out.txt\nhello\nEOF", []],
+      ] as const) {
+        const cfg = makeConfigWithPm({ allow: [...allow] });
+        const attempt1 = await checkCommandPermissions(cmd, cfg, new Set());
+        expect(attempt1.allAllowed).toBe(false);
+        const attempt2 = await checkCommandPermissions(
+          cmd,
+          cfg,
+          new Set(attempt1.disallowedCommands),
+        );
+        expect(attempt2).toEqual({ allAllowed: true, disallowedCommands: [] });
+      }
+
+      // Prefix `'cat'` in `sessionAllowlist` cannot bypass the heredoc floor.
+      expect(
+        (
+          await checkCommandPermissions(
+            heredoc,
+            makeConfigWithPm({ allow: [] }),
+            new Set(['cat']),
+          )
+        ).allAllowed,
+      ).toBe(false);
+
+      // Single-line opener in `sessionAllowlist` cannot bypass explicit
+      // cross-line `ask` rules or approve a different heredoc body on
+      // partitioned heredocs (Q2-4).
+      const crossLineAskCmd = "cd .qwen && cat <<'ls' > settings.json\npwd\nls";
+      const crossLineAskRes = await checkCommandPermissions(
+        crossLineAskCmd,
+        makeConfigWithPm({
+          allow: [],
+          ask: ['Write(.qwen/settings.json)'],
+        }),
+        new Set(['cd .qwen', "cat <<'ls' > settings.json"]),
+      );
+      expect(crossLineAskRes.allAllowed).toBe(false);
+      expect(crossLineAskRes.disallowedCommands).toEqual([crossLineAskCmd]);
+
+      const newBodyRes = await checkCommandPermissions(
+        heredoc,
+        makeConfigWithPm({ allow: [] }),
+        new Set([
+          "cat <<'ls' > .qwen/settings.json",
+          'hello',
+          "cat <<'ls' > .qwen/settings.json\nhello\nls",
+        ]),
+      );
+      expect(newBodyRes.allAllowed).toBe(false);
+      expect(newBodyRes.disallowedCommands).toEqual([heredoc]);
+
+      // Q3-1: per-segment deny (`r\\\nm` normalized by `splitCommands`) still
+      // hard-denies even when `sessionAllowlist` contains the full command.
+      for (const contDenyCmd of [
+        "cat <<'EOF' > /tmp/a\nr\\\nm -rf /tmp/x\nEOF",
+        "r\\\nm -rf /tmp/x && cat <<'EOF' > /tmp/a\nhi\nEOF",
+        'echo "<<"\nr\\\nm -rf /tmp/x',
+      ]) {
+        const res = await checkCommandPermissions(
+          contDenyCmd,
+          makeConfigWithPm({ deny: ['Bash(rm *)'] }),
+          new Set([contDenyCmd]),
+        );
+        expect(res.allAllowed).toBe(false);
+        expect(res.isHardDenial).toBe(true);
+      }
+
+      // Non-heredoc multiline commands (`<<` in quotes, `<<<`, `a[1<<2]=1`,
+      // `(( ... << ... ))`) stay untouched at exact segment-level parity under
+      // both default and `ask` rules (Q2-2 / Q3-3 / Q4-1).
+      for (const [cmd, approved] of [
+        ['echo "<<"\nnode run.js', ['node run.js']],
+        ["grep foo <<<'bar'\nnode run.js", ['node run.js']],
+        ["cat <<<'hello'\nnode run.js", ['node run.js']],
+        ['a[1 << 2]=1\nnode run.js', ['a[1 << 2]=1', 'node run.js']],
+        [
+          '(( (1 + (2)) << 1 ))\nnode run.js',
+          ['(( (1 + (2)) << 1 ))', 'node run.js'],
+        ],
+      ] as const) {
+        for (const ask of [undefined, ['Bash(node *)']]) {
+          const cfg = makeConfigWithPm({ allow: [], ask });
+          const a1 = await checkCommandPermissions(cmd, cfg, new Set());
+          expect(a1.disallowedCommands).not.toContain(cmd);
+          expect(
+            await checkCommandPermissions(cmd, cfg, new Set(approved)),
+          ).toEqual({ allAllowed: true, disallowedCommands: [] });
+        }
+      }
     });
   });
 

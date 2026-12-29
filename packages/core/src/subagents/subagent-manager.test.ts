@@ -15,7 +15,8 @@ import {
   SubagentErrorCode,
 } from './types.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
-import type { Config } from '../config/config.js';
+import { type Config, deriveApprovalModeConfig } from '../config/config.js';
+import { getToolApprovalMode } from '../core/permissionFlow.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import { AuthType } from '../core/contentGenerator.js';
@@ -2302,6 +2303,28 @@ describe('SubagentManager', () => {
           mockAgentHeadlessCreate,
         );
 
+      it.each([ApprovalMode.DEFAULT, ApprovalMode.AUTO])(
+        'forwards selected Plan policy %s to an external executor',
+        async (policy) => {
+          vi.spyOn(mockConfig, 'isTrustedFolder').mockReturnValue(true);
+          mockConfig.setApprovalMode(ApprovalMode.YOLO);
+          mockConfig.setPlanMode(true, policy);
+          const owner = deriveApprovalModeConfig(mockConfig, ApprovalMode.PLAN);
+          const create = stubExecutor(vi.fn().mockResolvedValue({}));
+          try {
+            const { dispose } = await manager.createAgentHeadless(
+              executorConfig,
+              owner.config,
+            );
+            const context = create.mock.calls[0][0].runtimeContext as Config;
+            expect(getToolApprovalMode(context, ToolNames.SHELL)).toBe(policy);
+            await dispose();
+          } finally {
+            owner.cleanup();
+          }
+        },
+      );
+
       afterEach(() => {
         mockAgentHeadlessCreate.mockReset();
         vi.restoreAllMocks();
@@ -2832,6 +2855,30 @@ describe('SubagentManager', () => {
         expect(mockCreateContentGenerator).not.toHaveBeenCalled();
         expect(destructureAgentHeadlessCall().runtimeView).toBeUndefined();
       });
+
+      it.each([ApprovalMode.DEFAULT, ApprovalMode.AUTO])(
+        'preserves selected Plan policy %s at the AgentHeadless boundary',
+        async (policy) => {
+          vi.spyOn(mockConfig, 'isTrustedFolder').mockReturnValue(true);
+          mockConfig.setApprovalMode(ApprovalMode.YOLO);
+          mockConfig.setPlanMode(true, policy);
+          const owner = deriveApprovalModeConfig(mockConfig, ApprovalMode.PLAN);
+          try {
+            const { dispose } = await manager.createAgentHeadless(
+              agentConfig,
+              owner.config,
+            );
+            const context = destructureAgentHeadlessCall()
+              .runtimeContext as Config;
+            expect(getToolApprovalMode(context, ToolNames.SHELL)).toBe(policy);
+            owner.config.setApprovalMode(ApprovalMode.DEFAULT);
+            expect(context.getPlanExecutionMode()).toBeUndefined();
+            await dispose();
+          } finally {
+            owner.cleanup();
+          }
+        },
+      );
     });
 
     describe('createAgentHeadless — caller-driven dispose contract', () => {

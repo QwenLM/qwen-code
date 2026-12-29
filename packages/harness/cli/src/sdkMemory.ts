@@ -5,13 +5,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import fs from 'node:fs/promises';
+import fs, { constants } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
   directoryPermissionPattern,
   estimateTextTokens,
   type PermissionUpdate,
+  type ContextMemoryEntry,
 } from '@qwen-code/core';
 
 export type SdkMemoryRoot = {
@@ -72,6 +73,7 @@ type NativeMemoryIndexFileState = {
 
 export type LoadedSdkMemoryConsumption = {
   context?: Record<string, string>;
+  contextUsageEntries: readonly ContextMemoryEntry[];
   result: SdkMemoryConsumptionResult;
   fileStates: SdkMemoryConsumptionFileState[];
   fatalError?: string;
@@ -356,10 +358,13 @@ export async function prepareSdkMemoryRoots(
       .map((root) => fs.mkdir(root.path, { recursive: true })),
   );
   return Promise.all(
-    roots.map(async (root) => ({
-      ...root,
-      path: await fs.realpath(root.path),
-    })),
+    roots.map(async (root) => {
+      const canonicalPath = await fs.realpath(root.path);
+      const readMode = constants.R_OK | constants.X_OK;
+      const mode = root.access === 'read-write' ? readMode | constants.W_OK : readMode;
+      await fs.access(canonicalPath, mode);
+      return { ...root, path: canonicalPath };
+    }),
   );
 }
 
@@ -379,7 +384,16 @@ export async function loadSdkMemoryConsumption(
   config: NonNullable<SdkMemoryConfig['consumption']>,
 ): Promise<LoadedSdkMemoryConsumption> {
   const details: SdkMemoryConsumptionResult['files'] = [];
-  const rendered: string[] = [];
+  const contextUsageEntries: ContextMemoryEntry[] = [];
+  const appendRendered = (file: SdkMemoryConsumptionFile, content: string) => {
+    contextUsageEntries.push({
+      label: file.id,
+      path: file.path,
+      fileType: 'sdk_memory',
+      scope: 'sdk',
+      renderedText: `## ${file.id}\nPath: ${file.path}\n\n${content}`,
+    });
+  };
   const fileStates: SdkMemoryConsumptionFileState[] = [];
   let remaining = config.maxTokens ?? Number.POSITIVE_INFINITY;
   let fatalError: string | undefined;
@@ -415,7 +429,7 @@ export async function loadSdkMemoryConsumption(
           path: file.path,
           status: 'truncated',
         });
-        rendered.push(`## ${file.id}\nPath: ${file.path}\n\n${truncated}`);
+        appendRendered(file, truncated);
         remaining = 0;
         continue;
       }
@@ -425,7 +439,7 @@ export async function loadSdkMemoryConsumption(
         timestamp: Math.floor(stats.mtimeMs),
       });
       details.push({ id: file.id, path: file.path, status: 'loaded' });
-      rendered.push(`## ${file.id}\nPath: ${file.path}\n\n${content}`);
+      appendRendered(file, content);
       remaining -= estimatedTokens;
     } catch (error) {
       const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
@@ -461,9 +475,14 @@ export async function loadSdkMemoryConsumption(
       : 'success';
 
   return {
-    context: rendered.length > 0
-      ? { sdkMemory: `# Persistent memory\n\n${rendered.join('\n\n')}` }
+    context: contextUsageEntries.length > 0
+      ? {
+          sdkMemory: `# Persistent memory\n\n${contextUsageEntries
+            .map((entry) => entry.renderedText)
+            .join('\n\n')}`,
+        }
       : undefined,
+    contextUsageEntries,
     result: { status, files: details },
     fileStates,
     fatalError,

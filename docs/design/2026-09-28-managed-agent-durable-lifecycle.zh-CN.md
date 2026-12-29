@@ -100,7 +100,7 @@ archive 只需要 Java 这一个权威，因此在同一个事务里完成：Ses
 
 停止写入该 Session journal 的 Harness 同样无法关闭它。任何一次 journal 提交失败之后（例如在 Java 或其数据库不可用时发生的提交），Harness 会拒绝该 Session 之后的所有提交；而它的关闭要先记录其 activation 已结束，因此它对每次尝试都返回 `503`。它的 writer 租约可能仍然有效，因为 writer 自己的续约还在继续，所以其他服务器也无法完成这个 close；operation 一直保持 `running`，直到该 Harness 重启（连接器会如上所述采纳新 boot），或者直到该租约过期——预算不会终结 writer 仍然存活的 operation。只有该租约也过期后，另一台服务器的 Harness 才能完成它（第 2 步）。预算用尽之前，D4 不会在没有 Harness 的情况下完成这样的 close：[契约][contract]第 10 节让 close 与 delete 仍经过既有的 Hooks 与资源结算，而只有 Harness 能报告它的 Session 已结算。
 
-两个步骤都是幂等的，因此重复的尝试是安全的。租约与 Turn 租约一样使用各服务器自己的时钟，而不是[契约收敛][closure]第 1 节要求的数据库时间，并且不续约。在默认租约（60 秒）与 Harness 请求超时（30 秒）下，同一服务器上的尝试只有在 worker 丢失后才会重叠；但时钟偏差、更短的租约或较慢的首次连接也可能让尝试重叠。认领代次让过期的尝试无法完成，重复的关闭也不会造成影响。
+两个步骤都是幂等的，因此重复的尝试是安全的。最初实现时，认领使用各服务器自己的时钟，并且不续约。现在认领按[契约收敛][closure]第 1 节的要求使用数据库时间，worker 在投递期间持续续约。Turn 调度租约随后也在 [2026-12-01-managed-turn-lease-database-clock](2026-12-01-managed-turn-lease-database-clock.zh-CN.md) 中改用数据库时间。因此，只有 worker 丢失且其认领过期后，尝试才会重叠。认领代次让过期的尝试无法完成，重复的关闭也不会造成影响。
 
 delete 不动共享 Workspace：worker 只关闭该 Session 并排空它自己的 Runtime 绑定。
 
@@ -141,7 +141,7 @@ V17 把每条待定的 `ARCHIVE_SESSION` 与 `DELETE_SESSION` 命令转换为待
 不支持新旧版本混跑的滚动升级：V17 运行之前必须停掉所有旧版本服务器。升级之后由旧服务器留下的待定 archive 或 delete 不会被转换，它的待定命令会让该 Session 之后的所有生命周期变更都返回 `409 session_operation_active`；旧服务器的 unarchive 还会重新打开被 D4 关闭的 Session。
 
 W0e（#12839）先占用了 V16，因此本迁移为 V17，即 `main` 上下一个空闲版本号。使用 V17 或更高版本的未合并 PR 必须重新编号到它之后；如果改为留出空号，已经应用了更高版本的数据库会被 Flyway 拒绝启动。
-本分支的 O2 publication 迁移接续使用 V18 和 V19。升级测试按此顺序应用迁移后再启动服务。两个迁移目录之间的版本号唯一性由 `scripts/check-flyway-migrations.js` 在不依赖数据库的情况下强制校验，它在 SDK Java workflow 的每个 pull request 与 push 上运行（#12940）。该检查只看到 pull request 与它运行那一刻的 `main` 合并的结果，所以每次改动迁移的 `main` push，以及每 30 分钟一次的定时任务，都会针对 `main` 重新检查开放的 pull request，并在每个新增迁移的 PR 上设置 `Flyway migration version uniqueness (latest main)` 状态：它新增的某个版本号在与 `main` 的合并结果中已被占用时为失败，其他情况为成功，并列出占用同一版本号的其他开放 PR。无法完整读取文件列表的 PR 改为错误，除非已读到的文件已经撞号。已带有该状态的 head 即使不再新增迁移也会被重新评估，因此过期的失败状态会被清除（#13742）。
+本分支的 O2 publication 迁移接续使用 V18 和 V19。升级测试按此顺序应用迁移后再启动服务。运行时唯一的扫描路径 `classpath:db/managed-schema`（位于模块根目录或 `persistence/` 子模块下）上的版本号唯一性由 `scripts/check-flyway-migrations.js` 在不依赖数据库的情况下强制校验，它在 SDK Java workflow 的每个 pull request 与 push 上运行（#12940）。该检查只看到 pull request 与它运行那一刻的 `main` 合并的结果，所以每次改动迁移的 `main` push，以及每 30 分钟一次的定时任务，都会针对 `main` 重新检查开放的 pull request，并在每个新增迁移的 PR 上设置 `Flyway migration version uniqueness (latest main)` 状态：它新增的某个版本号在与 `main` 的合并结果中已被占用，或它把迁移新增到该位置之外（Flyway 运行时会忽略这类文件）时为失败，其他情况为成功，并列出占用同一版本号的其他开放 PR。无法完整读取文件列表的 PR 改为错误，除非已读到的文件已经构成失败。已带有该状态的 head 即使不再新增迁移也会被重新评估，因此过期的失败状态会被清除（#13742）。
 
 ## 5. 测试
 
@@ -179,7 +179,7 @@ W0e（#12839）先占用了 V16，因此本迁移为 V17，即 `main` 上下一�
 - 重试窗口过后清理墓碑与 operation，以及清除已删除 Session 的内容。
 - D7 把其输入与取消 operation 加入同一张表与路由。
 - 让 journal 写入因失败而停止的 Harness 仍能封存其 writer 并释放该 Session，使 close 能够完成结算（4.5）。
-- 使用数据库时间并续约的租约，即契约收敛第 1 节对持久投递的要求。
+- 使用数据库时间并续约的租约，即契约收敛第 1 节对持久投递的要求。现已完成（4.5）。
 - WebShell 的 capability 对象实现后提供 `sessionLifecycle`。
 
 [contract]: https://github.com/doudouOUC/code_agent/blob/689121646cc25ca08a34508a5f5555ae15308833/qwen-code/feature/managed-agents/managed-agent-api-contract.md

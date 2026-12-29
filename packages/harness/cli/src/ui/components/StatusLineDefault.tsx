@@ -18,7 +18,7 @@ import {
   calculateTokenWarningStateForContextWindow,
   getRawContextWindowSize,
   getSummaryReserveTokens,
-  sessionStatsService,
+  uiTelemetryService,
   type Model,
 } from '@qwen-code/core';
 import { useUIState } from '../contexts/UIStateContext.js';
@@ -229,22 +229,22 @@ const StatusLineDefaultInner: React.FC = () => {
     const handler = () => {
       forceRender();
     };
-    sessionStatsService.on('update', handler);
+    uiTelemetryService.on('update', handler);
     return () => {
-      sessionStatsService.off('update', handler);
+      uiTelemetryService.off('update', handler);
     };
   }, []);
   // Always read the latest value synchronously from the singleton —
   // this is guaranteed fresh because the 'update' event fires AFTER the
   // value is written.
-  const promptTokenCount = sessionStatsService.getLastPromptTokenCount();
+  const promptTokenCount = uiTelemetryService.getLastPromptTokenCount();
 
   const listed = useModel(config, uiState.currentModel);
   const model = resolveModelId(listed, uiState.currentModel);
   const targetDir = config.getTargetDir();
   const terminalWidth = uiState.terminalWidth;
-  const added = sessionStats.stats.files.totalLinesAdded;
-  const removed = sessionStats.stats.files.totalLinesRemoved;
+  const added = sessionStats.metrics.files.totalLinesAdded;
+  const removed = sessionStats.metrics.files.totalLinesRemoved;
 
   // Context window usage — promptTokenCount is updated via direct event
   // subscription above (guaranteed fresh on every API response).

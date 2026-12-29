@@ -233,9 +233,9 @@ describe('createModelPolicyCallback: 非法响应必须抛，不回落', () => {
 });
 
 describe('createModelPolicyCallback: sub_task 可观测性', () => {
-  // 背景：sub_task 此前在默认日志里完全不可见——BusinessInfo 的 JSON 日志是 debug 级
-  // 且仅子代理分支，其余路径拿不到它。"宿主以为设了其实没生效"因此无从排查，
-  // 这里钉住默认级别的那条日志。
+  // 背景：sub_task 此前在默认日志里完全不可见——OTel 属性受 telemetry 门禁（默认关）、
+  // BusinessInfo 的 JSON 日志是 debug 级且仅子代理分支、business-finish 上报体不含它。
+  // 「宿主以为设了其实没生效」因此无从排查，这里钉住默认级别的那条日志。
 
   beforeEach(() => {
     h.log.mockClear();

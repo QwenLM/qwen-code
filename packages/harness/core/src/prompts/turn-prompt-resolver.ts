@@ -9,11 +9,9 @@
  * @fileoverview Per-turn system prompt resolver shared by every host surface.
  *
  * A turn's prompt depends on the *effective model*, which is only known once the
- * request is about to be sent, while everything else (source, render inputs,
- * policy snapshot) is stable for the turn. So hosts prepare once via
- * `createTurnPromptResolver()` and then call the returned resolver with the
- * model. SessionQueryRunner and the local TUI orchestrator both use this,
- * so the model-aware bundle policy cannot drift between the two entry points.
+ * request is about to be sent. Hosts capture the prompt source and policy via
+ * `createTurnPromptResolver()` and resolve the prompt after request preparation,
+ * when tool availability for the turn is known.
  */
 
 import process from 'node:process';
@@ -27,6 +25,7 @@ import {
   getPromptPolicySnapshot,
   type PromptPolicySnapshot,
 } from '../config-service/features/promptPolicy.js';
+import { generatedMemoryPromptVersion } from '../memory/auto-memory-prompt.js';
 import {
   resolveLocalPromptMode,
   resolvePromptPolicy,
@@ -38,10 +37,7 @@ import {
   readPromptBehaviorOverrides,
   type PromptBehaviorOverrides,
 } from './behavior-policy.js';
-import {
-  resolveEffectivePromptSource,
-  type ResolvedPromptSource,
-} from './effective-prompt.js';
+import { resolveEffectivePromptSource } from './effective-prompt.js';
 import {
   createMemoryPromptInput,
   createPromptRenderInputs,
@@ -100,7 +96,7 @@ function resolveFixedSdkMemoryState(
   return Object.freeze({
     owner: 'sdk',
     prompt: state.promptsByBundle[bundle],
-    version: 'skill',
+    version: generatedMemoryPromptVersion(bundle),
     shapeKey: state.shapeKey,
   });
 }
@@ -131,17 +127,21 @@ export async function createTurnPromptResolver(
     customSystemPrompt: options.customSystemPrompt,
   });
 
-  // Only assembled sources render sections; override / agent prompts are fixed.
-  // Everything the assembled path needs hangs off one discriminant, so the
-  // resolver below cannot construct a half-populated context.
-  const assembled = prepareAssembledSource(
-    resolvedSource.source,
-    agentLoopContext,
-    promptSurface,
-    sdkMemoryState,
-  );
+  const source = resolvedSource.source;
+  const assembledPolicy =
+    source === 'default'
+      ? {
+          source,
+          policy: getPromptPolicySnapshot(),
+          behaviorOverrides: readPromptBehaviorOverrides(),
+          localMode: resolveLocalPromptMode(process.env[SIMPLE_SYSTEM_PROMPT_ENV]),
+        }
+      : undefined;
+  let cachedAssembly: AssembledPromptPrep | undefined;
+  let assembledModel: Model | string | undefined;
+  let assembledToolNames: string | undefined;
   const fixedSdkMemoryPolicy =
-    assembled === undefined &&
+    assembledPolicy === undefined &&
     sdkMemoryState.owner === 'sdk' &&
     'promptsByBundle' in sdkMemoryState
       ? Object.freeze({
@@ -153,6 +153,37 @@ export async function createTurnPromptResolver(
       : undefined;
 
   return async (effectiveModel, selectedModel) => {
+    const renderModel = selectedModel ?? effectiveModel;
+    const declaredToolNames = assembledPolicy
+      ? (await agentLoopContext.toolRegistry.getSchema(effectiveModel)).map(
+          ({ name }) => name,
+        )
+      : undefined;
+    const toolNamesKey = declaredToolNames
+      ? JSON.stringify([...new Set(declaredToolNames)].sort())
+      : undefined;
+    if (
+      assembledPolicy &&
+      (assembledModel !== renderModel || assembledToolNames !== toolNamesKey)
+    ) {
+      // A model, permission or visibility change can alter the next request's
+      // tools even when its model stays the same. Schema array identity is not
+      // stable after async filters, so cache by the actual declared name set.
+      cachedAssembly = {
+        ...assembledPolicy,
+        renderInputs: createPromptRenderInputs(
+          agentLoopContext,
+          assembledPolicy.source,
+          promptSurface,
+          sdkMemoryState,
+          effectiveModel,
+          declaredToolNames,
+        ),
+      };
+      assembledModel = renderModel;
+      assembledToolNames = toolNamesKey;
+    }
+    const assembled = cachedAssembly;
     let frontendGuidance: PromptAssemblyContext['frontendGuidance'];
     const profile = assembled?.policy.behaviorByModel?.[effectiveModel];
     if (
@@ -227,30 +258,6 @@ function isSystemCatalogModel(model: QoderListedModel): boolean {
   return isQwenServerModel(model) && model.catalogSource === 'system';
 }
 
-function prepareAssembledSource(
-  source: ResolvedPromptSource['source'],
-  agentLoopContext: AgentLoopContext,
-  promptSurface: PromptSurface,
-  sdkMemoryState: SdkMemoryPromptState,
-): AssembledPromptPrep | undefined {
-  if (source !== 'default') return undefined;
-  const renderInputs = createPromptRenderInputs(
-    agentLoopContext,
-    source,
-    promptSurface,
-    sdkMemoryState,
-  );
-  const policy = getPromptPolicySnapshot();
-  const behaviorOverrides = readPromptBehaviorOverrides();
-  return {
-    source,
-    renderInputs,
-    policy,
-    behaviorOverrides,
-    localMode: resolveLocalPromptMode(process.env[SIMPLE_SYSTEM_PROMPT_ENV]),
-  };
-}
-
 function buildAssemblyContext(
   prep: AssembledPromptPrep,
   surface: PromptSurface,
@@ -263,13 +270,19 @@ function buildAssemblyContext(
     policy: prep.policy,
     behaviorOverrides: prep.behaviorOverrides,
   });
+  const modelBehavior =
+    prep.policy.behaviorByModel &&
+    Object.hasOwn(prep.policy.behaviorByModel, effectiveModel)
+      ? prep.policy.behaviorByModel[effectiveModel]
+      : undefined;
   return Object.freeze({
     source: 'default',
     bundle: resolvedPolicy.bundle,
     frontendGuidance,
     skillApplicabilityGuidance:
-      prep.policy.behaviorByModel?.[effectiveModel]?.skillApplicabilityGuidance ===
-      true,
+      modelBehavior?.skillApplicabilityGuidance === true,
+    agentExplicitRequestGuidance:
+      modelBehavior?.agentExplicitRequestGuidance === true,
     surface,
     renderInputs: prep.renderInputs,
     enabledSectionGates: resolvedPolicy.enabledSectionGates,

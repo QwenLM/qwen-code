@@ -121,6 +121,7 @@ describe('$.prompt.submit in a headless run', () => {
     );
     const env = {
       PATH: process.env['PATH'],
+      TMPDIR: process.env['TMPDIR'],
       HOME: home,
       USERPROFILE: home,
       QWEN_HOME: qwenHome,

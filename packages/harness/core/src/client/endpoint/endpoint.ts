@@ -29,6 +29,8 @@ export const CUSTOM_PROVIDER = 'custom-provider' as EndpointSource;
 /** 一个具体端点：解析键、ORIGIN 与归属节点池。 */
 export interface Endpoint {
   readonly origin: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly skipTlsVerify?: boolean;
   readonly type: EndpointType;
   readonly scope: EndpointScope;
 }

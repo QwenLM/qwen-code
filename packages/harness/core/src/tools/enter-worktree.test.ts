@@ -28,7 +28,9 @@ describe('EnterWorktreeTool', () => {
   let config: Config;
   let prepare: MockInstance<typeof worktreeSessionService.prepare>;
   let enter: MockInstance<typeof worktreeSessionService.enter>;
-  let recordWorktreeState: ReturnType<typeof vi.fn>;
+  let recordWorktreeState: ReturnType<
+    typeof vi.fn<Config['recordWorktreeState']>
+  >;
 
   const settings: WorktreeSettings = {
     name: 'feature',

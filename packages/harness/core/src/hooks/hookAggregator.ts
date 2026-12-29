@@ -24,12 +24,23 @@ import {
 import { runLogger } from '../utils/runLogger.js';
 import type { HookAttachment } from '../attachments/types.js';
 
+/**
+ * Aggregated hook result
+ */
+export interface UserPromptSubmitHookTiming {
+  count: number;
+  blockingMs: number;
+  startedAtMs: number;
+  completedAtMs: number;
+}
+
 export interface AggregatedHookResult {
   success: boolean;
   /** True only when no synchronous or background hooks were dispatched. */
   hooksSkipped?: boolean;
   /** Number of hook processes that completed successfully. */
   successfulHookCount?: number;
+  userPromptSubmitTiming?: UserPromptSubmitHookTiming;
   finalOutput?: DefaultHookOutput;
   allOutputs: HookOutput[];
   errors: Error[];

@@ -62,6 +62,7 @@ function createHeadlessConfig(): Config {
       emptyFile(),
       false,
     ),
+    usageStatisticsEnabled: false,
     debugMode: false,
     sessionId: 'export',
     proxy: undefined,

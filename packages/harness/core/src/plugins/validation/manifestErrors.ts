@@ -15,7 +15,7 @@ import { getErrorMessage } from '../../utils/errors.js';
  * `skills[0-9]: Path must start with ./`.
  *
  * Plain string output, suitable for embedding in error messages,
- * diagnostics, and CLI status lines that must stay single-line.
+ * telemetry, and CLI status lines that must stay single-line.
  */
 export function formatZodIssues(error: ZodError): string {
   type IssueGroup = {

@@ -165,7 +165,7 @@ describe('chat transcript cross-host contract', () => {
     const exportSchema = readJson<Record<string, unknown>>(
       resolve(
         repoRoot,
-        'packages/cli/src/ui/utils/export/export-transcript-document-v1.schema.json',
+        'packages/serve/src/support/ui/utils/export/export-transcript-document-v1.schema.json',
       ),
     );
     const expectedExport = readJson<ExpectedExport>(

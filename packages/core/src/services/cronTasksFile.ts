@@ -8,7 +8,7 @@
  * Session-only tasks never touch this module.
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { Mutex } from 'async-mutex';
@@ -94,6 +94,7 @@ export const MAX_TASK_RUNS = 20;
 
 export const MAX_CHANNEL_DELIVERY_NAME_LENGTH = 2048;
 export const MAX_CHANNEL_DELIVERY_TARGET_ID_LENGTH = 2048;
+export const MAX_SCHEDULED_TASK_DELIVERIES = 16;
 
 export interface CronTaskDelivery {
   kind: 'channel';
@@ -133,7 +134,35 @@ export interface CronGateStatus {
   lastError?: string;
 }
 
-export interface DurableCronTask {
+interface CronTaskDeliveryFields {
+  delivery?: CronTaskDelivery;
+  deliveries?: CronTaskDelivery[];
+}
+
+export function getCronTaskDeliveries(
+  task: CronTaskDeliveryFields,
+): CronTaskDelivery[] {
+  return task.deliveries ?? (task.delivery ? [task.delivery] : []);
+}
+
+/** Keep the legacy on-disk shape for one destination. */
+export function cronTaskDeliveryFields(
+  deliveries: CronTaskDelivery[],
+): CronTaskDeliveryFields {
+  if (deliveries.length === 0) return {};
+  if (deliveries.length === 1) return { delivery: deliveries[0] };
+  return { deliveries };
+}
+
+export interface DurableCronTask extends CronTaskDeliveryFields {
+  prLink?: {
+    url: string;
+    owner: string;
+    changedAt: number;
+    state: 'active' | 'paused' | 'closed' | 'merged';
+    coveredUntil?: number;
+    probeAfter?: number;
+  };
   id: string;
   cron: string;
   prompt: string;
@@ -177,7 +206,6 @@ export interface DurableCronTask {
   modelServiceId?: string;
   /** Named session group assigned to each fresh per-run session. */
   groupId?: string;
-  delivery?: CronTaskDelivery;
   /**
    * Bounded, newest-last history of recent fires (capped at MAX_TASK_RUNS).
    * Absent on tool-created tasks and on any task that has not fired yet.
@@ -599,6 +627,14 @@ export async function readCronTasks(
     throw err;
   }
 
+  return parseCronTasks(raw, filePath);
+}
+
+/** Shared validation for scheduled execution and synchronous archive guards. */
+export function parseCronTasks(
+  raw: string,
+  filePath: string,
+): DurableCronTask[] {
   // A file that exists but doesn't parse is corruption, not an empty
   // schedule: returning [] here would let a reload reconcile every loaded
   // durable job away, and let the next read-modify-write replace the
@@ -644,6 +680,13 @@ export async function readCronTasks(
       throw new Error(
         `Invalid task entry at index ${index} in ${filePath} — fix or delete the entry; refusing to drop it from the schedule.`,
       );
+    }
+    // A single-destination daemon preserves the unknown deliveries field
+    // when a user selects a new destination or switches to fresh sessions.
+    // Recover that edit on upgrade, after validating both stored fields.
+    if (task.deliveries && (task.delivery || task.sessionMode === 'per_run')) {
+      delete task.deliveries;
+      if (task.sessionMode === 'per_run') delete task.delivery;
     }
   }
   return normalized;
@@ -726,6 +769,57 @@ async function acquireUpdateLock(
 
     await new Promise((resolve) => setTimeout(resolve, UPDATE_LOCK_RETRY_MS));
   }
+}
+
+// Hashed so the deletion log keeps no recipients once the task is gone.
+function autoRemovalKey(
+  sessionId: string,
+  taskId: string,
+  targets: ReadonlyArray<CronTaskDelivery['target']>,
+): string {
+  const keys = targets
+    .map(({ channelName, type, id }) => JSON.stringify([channelName, type, id]))
+    .sort();
+  const hash = createHash('sha256').update(JSON.stringify(keys)).digest('hex');
+  return JSON.stringify(['auto-removed', sessionId, taskId, hash]);
+}
+
+/**
+ * Recorded when the scheduler itself removes a task (a one-shot that fired, or
+ * an expiry), which tells it apart from one a user deleted.
+ */
+export function cronTaskAutoRemovalId(task: DurableCronTask): string[] {
+  const targets = getCronTaskDeliveries(task).map(({ target }) => target);
+  return task.sessionId && targets.length > 0
+    ? [autoRemovalKey(task.sessionId, task.id, targets)]
+    : [];
+}
+
+/** Whether these are still the task's destinations, or were when it ended. */
+export async function isCronDeliveryCurrent(
+  projectRoot: string,
+  sessionId: string,
+  taskId: string,
+  targets: ReadonlyArray<CronTaskDelivery['target']>,
+): Promise<boolean> {
+  const requested = autoRemovalKey(sessionId, taskId, targets);
+  const task = (await readCronTasks(projectRoot)).find(
+    (t) => t.id === taskId && t.sessionId === sessionId,
+  );
+  if (task) return cronTaskAutoRemovalId(task).includes(requested);
+  const state = await readTaskDeletionGenerationsOrUnknown(
+    getCronFilePath(projectRoot),
+  );
+  const generation = (id: string) => state?.generations.get(id) ?? 0;
+  // A user's deletion can still land after the scheduler removed the task.
+  return (
+    generation(requested) >
+    Math.max(
+      generation(JSON.stringify([sessionId, taskId])),
+      generation(cronTaskLegacyDeletionId(taskId)),
+      generation(cronTaskSessionDeletionId(sessionId)),
+    )
+  );
 }
 
 export function cronTaskLegacyDeletionId(taskId: string): string {
@@ -977,6 +1071,51 @@ function isValidDelivery(value: unknown): value is CronTaskDelivery {
   );
 }
 
+export function isValidCronTaskDeliveries(
+  value: unknown,
+): value is CronTaskDelivery[] {
+  if (!Array.isArray(value) || value.length > MAX_SCHEDULED_TASK_DELIVERIES) {
+    return false;
+  }
+  const channels = new Set<string>();
+  for (const delivery of value) {
+    if (
+      !isValidDelivery(delivery) ||
+      channels.has(delivery.target.channelName)
+    ) {
+      return false;
+    }
+    channels.add(delivery.target.channelName);
+  }
+  return true;
+}
+
+const PR_LINK_STATES: ReadonlySet<string> = new Set([
+  'active',
+  'paused',
+  'closed',
+  'merged',
+]);
+
+function isValidPrLink(
+  value: unknown,
+): value is NonNullable<DurableCronTask['prLink']> {
+  if (typeof value !== 'object' || value === null) return false;
+  const link = value as Record<string, unknown>;
+  return (
+    typeof link['url'] === 'string' &&
+    link['url'].length > 0 &&
+    typeof link['owner'] === 'string' &&
+    link['owner'].length > 0 &&
+    isFiniteTimestamp(link['changedAt']) &&
+    typeof link['state'] === 'string' &&
+    PR_LINK_STATES.has(link['state']) &&
+    (link['coveredUntil'] === undefined ||
+      isFiniteTimestamp(link['coveredUntil'])) &&
+    (link['probeAfter'] === undefined || isFiniteTimestamp(link['probeAfter']))
+  );
+}
+
 function isValidTask(value: unknown): value is DurableCronTask {
   if (typeof value !== 'object' || value === null) return false;
   const obj = value as Record<string, unknown>;
@@ -1010,11 +1149,15 @@ function isValidTask(value: unknown): value is DurableCronTask {
     (obj['groupId'] === undefined ||
       isValidCronTaskRoutingId(obj['groupId'])) &&
     (obj['delivery'] === undefined || isValidDelivery(obj['delivery'])) &&
+    (obj['deliveries'] === undefined ||
+      (isValidCronTaskDeliveries(obj['deliveries']) &&
+        obj['deliveries'].length >= 2)) &&
     (obj['runs'] === undefined || isValidRuns(obj['runs'])) &&
     // A gate is a command: an empty string would be run as nothing and
     // deliver on every slot, so it fails validation like any corrupt field.
     (obj['gate'] === undefined ||
       (typeof obj['gate'] === 'string' && obj['gate'].length > 0)) &&
-    (obj['gateStatus'] === undefined || isValidGateStatus(obj['gateStatus']))
+    (obj['gateStatus'] === undefined || isValidGateStatus(obj['gateStatus'])) &&
+    (obj['prLink'] === undefined || isValidPrLink(obj['prLink']))
   );
 }

@@ -702,6 +702,77 @@ class ManagedEventStreamServiceTest {
         assertThat(emitter.completedWithError).isFalse();
     }
 
+    @Test
+    void heartbeatsDoNotTriggerSpuriousReconciliationsBeforePollInterval() throws Exception {
+        ManagedAgentService agentService = mock(ManagedAgentService.class);
+        when(agentService.requireReadableSession("tenant", null, "session"))
+                .thenReturn(SESSION);
+        AtomicInteger streamReads = new AtomicInteger();
+        when(agentService.streamEvents(SESSION, 0)).thenAnswer(ignored -> {
+            streamReads.incrementAndGet();
+            return List.of();
+        });
+        ManagedAgentProperties properties = new ManagedAgentProperties();
+        properties.getEvents().setPollInterval(Duration.ofSeconds(10));
+        properties.getEvents().setHeartbeatInterval(Duration.ofMillis(50));
+        CountDownLatch heartbeats = new CountDownLatch(3);
+        SseEmitter emitter = new SseEmitter() {
+            @Override
+            public void send(SseEventBuilder builder) {
+                heartbeats.countDown();
+            }
+        };
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        ManagedEventStreamService service = new ManagedEventStreamService(
+                agentService, new SessionEventHub(), executor, properties) {
+            @Override
+            SseEmitter emitter() {
+                return emitter;
+            }
+        };
+        try {
+            service.webShellStream("tenant", null, "session", 0);
+            assertThat(heartbeats.await(2, TimeUnit.SECONDS)).isTrue();
+            // Only the initial catch-up read should have executed; none of the heartbeats
+            // should trigger a spurious DB reconciliation before pollInterval elapses.
+            assertThat(streamReads.get()).isEqualTo(1);
+        } finally {
+            executor.shutdownNow();
+            assertThat(executor.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
+    void periodicReconciliationRunsOncePollIntervalElapses() throws Exception {
+        ManagedAgentService agentService = mock(ManagedAgentService.class);
+        when(agentService.requireReadableSession("tenant", null, "session"))
+                .thenReturn(SESSION);
+        CountDownLatch twoReads = new CountDownLatch(2);
+        when(agentService.streamEvents(SESSION, 0)).thenAnswer(ignored -> {
+            twoReads.countDown();
+            return List.of();
+        });
+        ManagedAgentProperties properties = new ManagedAgentProperties();
+        properties.getEvents().setPollInterval(Duration.ofMillis(100));
+        properties.getEvents().setHeartbeatInterval(Duration.ofSeconds(30));
+        SseEmitter emitter = new SseEmitter();
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        ManagedEventStreamService service = new ManagedEventStreamService(
+                agentService, new SessionEventHub(), executor, properties) {
+            @Override
+            SseEmitter emitter() {
+                return emitter;
+            }
+        };
+        try {
+            service.webShellStream("tenant", null, "session", 0);
+            assertThat(twoReads.await(2, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            executor.shutdownNow();
+            assertThat(executor.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
     private static final class DisconnectingEmitter extends SseEmitter {
         private final CountDownLatch sendAttempt = new CountDownLatch(1);
         private final AtomicBoolean completedWithError = new AtomicBoolean();

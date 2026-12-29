@@ -17,7 +17,7 @@ import {
   waitUntil,
 } from '../helpers/hosted-harness-process.js';
 import { startHostedSessionStore } from '../helpers/hosted-session-store.js';
-import { debugLog, loopEnv, mode, saveEvidence } from './evidence.js';
+import { debugEnv, debugLog, saveEvidence } from './evidence.js';
 
 type TranscriptEvent = {
   type: string;
@@ -76,14 +76,16 @@ afterEach(async () => {
   }
 });
 
-it(`Hosted workflow_launch executes agent() on the ${mode} loop`, async () => {
+it('Hosted workflow_launch executes agent() on the event-bus kernel', async () => {
   sessionId = randomUUID();
   const parentSessionId = randomUUID();
   const sentinel = `HOSTED_SUBAGENT_${randomUUID()}`;
   model = await startFakeOpenAIServer(() => ({
     content: sentinel,
   }));
-  cli = await new HostedHarnessProcess().start(model.baseUrl, { env: loopEnv });
+  cli = await new HostedHarnessProcess().start(model.baseUrl, {
+    env: debugEnv,
+  });
   store = await startHostedSessionStore(sessionId);
 
   const connection = {
@@ -234,14 +236,12 @@ it(`Hosted workflow_launch executes agent() on the ${mode} loop`, async () => {
   // fail.
   const loopMarker =
     /\[AgentCore\] subagent \S+ round \d+ on the shared agent loop[^\n]*/;
-  let executedLoop = '';
+  let debug = '';
   await waitUntil(async () => {
-    const debug = await debugLog(path.join(cli!.root, 'runtime'));
-    executedLoop = debug.match(loopMarker)?.[0] ?? '';
-    return executedLoop !== '';
+    debug = await debugLog(path.join(cli!.root, 'runtime'));
+    return loopMarker.test(debug);
   });
-  if (mode === 'kernel') expect(executedLoop).toContain('on the event bus');
-  else expect(executedLoop).not.toContain('on the event bus');
+  expect(debug).toContain('runAgentLoopOnBus started');
 
   passed = true;
 });

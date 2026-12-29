@@ -7,6 +7,8 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
+export const AUTO_MEMORY_ARCHIVE_DIRNAME = 'archive';
+
 function isWithin(root: string, candidate: string): boolean {
   const relative = path.relative(comparable(root), comparable(candidate));
   return (
@@ -38,6 +40,16 @@ export interface TrustedMemoryAccessOptions {
    * mid-walk) stays silent.
    */
   onUnreadableDir?: (relativeDir: string) => void;
+  /**
+   * Called once per readable directory entered during the walk (root and
+   * non-archive subdirectories) with its resolved absolute path.
+   */
+  onVisitedDir?: (resolvedDirPath: string) => void;
+  /**
+   * Called when the walk observes a transient ENOENT/EACCES error or an
+   * out-of-root entry so listing caches know not to persist a partial result.
+   */
+  onTransientError?: () => void;
 }
 
 export async function resolveTrustedMemoryRoot(
@@ -111,8 +123,18 @@ export async function listTrustedMemoryMarkdownFiles(
     relativeDir: string,
   ): Promise<void> => {
     const entries = await fs.readdir(directory, { withFileTypes: true });
+    options.onVisitedDir?.(
+      relativeDir === '' ? resolvedRoot : path.join(resolvedRoot, relativeDir),
+    );
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue;
+      if (
+        relativeDir === '' &&
+        entry.isDirectory() &&
+        entry.name.toLowerCase() === AUTO_MEMORY_ARCHIVE_DIRNAME
+      ) {
+        continue;
+      }
       const relativePath = relativeDir
         ? path.join(relativeDir, entry.name)
         : entry.name;
@@ -134,11 +156,14 @@ export async function listTrustedMemoryMarkdownFiles(
                   : relativePath,
               resolvedPath,
             });
+          } else {
+            options.onTransientError?.();
           }
         }
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code !== 'ENOENT' && code !== 'EACCES') throw error;
+        options.onTransientError?.();
         // A subdirectory this process cannot read leaves the walk silently
         // partial; surface it so scan callers can mark the scope incomplete.
         // File-entry EACCES (a realpath race) stays quiet — the per-file

@@ -12,7 +12,50 @@ import type { CliArgs } from '../../config/config.js';
 import {
   PermissionManager,
   type PluginManagerFactory,
+  type SkillManager,
 } from '@qwen-code/core';
+
+export function formatSkillList(
+  skillManager: SkillManager,
+  all: boolean,
+): string {
+  const skills = skillManager
+    .getAllSkills()
+    .filter(
+      (skill) =>
+        skill.managed?.userVisible !== false && (all || !skill.isBuiltin),
+    );
+  skills.sort((a, b) => {
+    if (a.isBuiltin === b.isBuiltin) return a.name.localeCompare(b.name);
+    return a.isBuiltin ? 1 : -1;
+  });
+  if (!skills.length) return 'No skills discovered.\n';
+
+  const locks = skillManager.getSkillManagementLocks();
+  const lines = [chalk.bold('Discovered Agent Skills:'), ''];
+  for (const skill of skills) {
+    const state = skillManager.getSkillState(skill);
+    const status =
+      state.state === 'off'
+        ? chalk.red('[off]')
+        : state.state === 'on'
+          ? chalk.green('[on]')
+          : chalk.yellow(`[${state.state}]`);
+    const lockedBy = locks.get(skill.name);
+    const lock = lockedBy ? chalk.gray(` [locked by ${lockedBy}]`) : '';
+    const builtin = skill.isBuiltin ? chalk.gray(' [Built-in]') : '';
+    lines.push(
+      `${chalk.bold(skill.name)} ${status}${lock}${builtin}`,
+      `  Description: ${skill.description}`,
+    );
+    if (skill.whenToUse) lines.push(`  When to use: ${skill.whenToUse}`);
+    if (skill.model) lines.push(`  Model:       ${skill.model}`);
+    if (skill.allowedTools?.length)
+      lines.push(`  Tools:       ${skill.allowedTools.join(', ')}`);
+    lines.push(`  Location:    ${skill.location}`, '');
+  }
+  return lines.join('\n') + '\n';
+}
 
 export async function handleList(
   args: { all?: boolean },
@@ -21,9 +64,9 @@ export async function handleList(
   const { loadCliConfig } = await import('../../config/config.js');
 
   const workspaceDir = process.cwd();
-  const { restoreLoadedEnvironment,
-    getFlagSettingsInput,
-  } = await import('../../config/settings.js');
+  const { restoreLoadedEnvironment, getFlagSettingsInput } = await import(
+    '../../config/settings.js'
+  );
   const { eagerParseSettingSourcesFlag } = await import(
     '../../config/flagSettings.js'
   );
@@ -55,48 +98,7 @@ export async function handleList(
   // Initialize to trigger extension loading and skill discovery
   await config.initialize();
 
-  const skillManager = config.getSkillManager();
-  const skills = args.all
-    ? skillManager.getAllSkills()
-    : skillManager.getAllSkills().filter((s) => !s.isBuiltin);
-
-  // Sort skills: non-built-in first, then alphabetically by name
-  skills.sort((a, b) => {
-    if (a.isBuiltin === b.isBuiltin) {
-      return a.name.localeCompare(b.name);
-    }
-    return a.isBuiltin ? 1 : -1;
-  });
-
-  if (skills.length === 0) {
-    process.stdout.write('No skills discovered.\n');
-    return;
-  }
-
-  process.stdout.write(chalk.bold('Discovered Agent Skills:') + '\n\n');
-
-  for (const skill of skills) {
-    const status = skill.disabled
-      ? chalk.red('[Disabled]')
-      : chalk.green('[Enabled]');
-
-    const builtinSuffix = skill.isBuiltin ? chalk.gray(' [Built-in]') : '';
-
-    process.stdout.write(
-      `${chalk.bold(skill.name)} ${status}${builtinSuffix}\n`,
-    );
-    process.stdout.write(`  Description: ${skill.description}\n`);
-    if (skill.whenToUse) {
-      process.stdout.write(`  When to use: ${skill.whenToUse}\n`);
-    }
-    if (skill.model) {
-      process.stdout.write(`  Model:       ${skill.model}\n`);
-    }
-    if (skill.allowedTools && skill.allowedTools.length > 0) {
-      process.stdout.write(`  Tools:       ${skill.allowedTools.join(', ')}\n`);
-    }
-    process.stdout.write(`  Location:    ${skill.location}\n\n`);
-  }
+  process.stdout.write(formatSkillList(config.getSkillManager(), !!args.all));
 }
 
 export function createListCommand(): Command {

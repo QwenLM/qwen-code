@@ -74,11 +74,14 @@ export interface ManagedExtensionMcpChange {
   readonly servers: readonly ManagedExtensionMcpSelection[];
 }
 
+const DEGRADED_COMPONENTS = ['agents', 'mcp', 'hooks', 'workflows'] as const;
+export type ManagedDegradedComponent = (typeof DEGRADED_COMPONENTS)[number];
+
 export interface ManagedExtensionPackageView {
   readonly pin: ManagedExtensionPin;
   readonly assetRoot: string;
   readonly contributionsRef: ManagedSessionDurableRef;
-  readonly degradedComponents?: ReadonlyArray<'mcp' | 'hooks'>;
+  readonly degradedComponents?: readonly ManagedDegradedComponent[];
 }
 
 export interface ManagedExtensionEffectiveBundle {
@@ -100,7 +103,7 @@ export interface ManagedExtensionPreparedPackage {
   readonly pin: ManagedExtensionPin;
   readonly assetRoot: string;
   readonly contributions: ManagedPackageContributions;
-  readonly degradedComponents?: ReadonlyArray<'mcp' | 'hooks'>;
+  readonly degradedComponents?: readonly ManagedDegradedComponent[];
 }
 
 export interface ManagedExtensionPrepareResult {
@@ -419,20 +422,21 @@ function mcpChange(value: unknown): ManagedExtensionMcpChange {
   };
 }
 
-function degradedComponents(value: unknown): ReadonlyArray<'mcp' | 'hooks'> {
+function degradedComponents(
+  value: unknown,
+): readonly ManagedDegradedComponent[] {
   if (value === undefined) return [];
-  if (!Array.isArray(value) || value.length > 2) invalid('package degradation');
+  if (!Array.isArray(value)) invalid('package degradation');
   const declared = new Set<unknown>(value);
   if (
     declared.size !== value.length ||
     [...declared].some(
-      (component) => component !== 'mcp' && component !== 'hooks',
+      (component) =>
+        !(DEGRADED_COMPONENTS as readonly unknown[]).includes(component),
     )
   )
     invalid('package degradation');
-  return (['mcp', 'hooks'] as const).filter((component) =>
-    declared.has(component),
-  );
+  return DEGRADED_COMPONENTS.filter((component) => declared.has(component));
 }
 
 function object(value: unknown, label: string): Record<string, unknown> {

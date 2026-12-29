@@ -8,6 +8,7 @@
 export type DaemonMcpErrorCode =
   | 'BUSY'
   | 'IDENTITY_CHANGED'
+  | 'INVALID_DIRECTORY'
   | 'UNSUPPORTED'
   | 'SETTINGS_UNREADABLE'
   | 'NOT_FOUND'

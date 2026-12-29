@@ -153,6 +153,51 @@ function indexPage(
 }
 
 describe('createDaemonTurnNavigationStore', () => {
+  it('uses only chapter directories that cover the entire turn index', async () => {
+    const { client, getTurnIndexPage } = createClient();
+    const turns = ['a', 'b', 'c'];
+    const first = {
+      start: 0,
+      endExclusive: 1,
+      firstTurnId: 'a',
+      lastTurnId: 'a',
+      closed: true,
+    };
+    const last = {
+      start: 1,
+      endExclusive: 3,
+      firstTurnId: 'b',
+      lastTurnId: 'c',
+      closed: false,
+    };
+    getTurnIndexPage.mockResolvedValue(
+      turnPage(0, turns, { chapters: [first, last] }),
+    );
+    const store = createDaemonTurnNavigationStore();
+    await ready(store, client);
+    expect(store.getSnapshot().chapters).toEqual([first, last]);
+
+    for (const chapters of [[first], [first, { ...last, start: 2 }]]) {
+      getTurnIndexPage.mockResolvedValue(turnPage(0, turns, { chapters }));
+      await store.refreshHead();
+      expect(store.getSnapshot().chapters).toBeUndefined();
+    }
+  });
+
+  it('discards a chapter title returned by a previous session client', async () => {
+    const { client, getTurnIndexPage } = createClient();
+    getTurnIndexPage.mockResolvedValue(turnPage(0, ['a']));
+    const title = Promise.withResolvers<string | null>();
+    client.getChapterTitle = vi.fn(() => title.promise);
+    const store = createDaemonTurnNavigationStore();
+    await ready(store, client);
+    const pending = store.getChapterTitle('a', 'a');
+    expect(client.getChapterTitle).toHaveBeenCalledWith('a', 'a');
+    await ready(store, { ...client, owner: {} });
+    title.resolve('Old chapter');
+    await expect(pending).resolves.toBeNull();
+  });
+
   it('protects the legacy selected page when opening a sequential viewport', async () => {
     const { client, getTurnIndexPage, getTranscriptPage } = createClient();
     getTurnIndexPage.mockResolvedValue(turnPage(0, ['turn-0']));
@@ -336,6 +381,7 @@ describe('createDaemonTurnNavigationStore', () => {
     'searches across a trimmed live boundary only when it can reopen (reachable=%s)',
     async (reachable) => {
       const { client, getTurnIndexPage, getTranscriptPage } = createClient();
+      client.chapterTimeZone = 'UTC';
       const originalMaterialize = client.materializeTranscriptEvents;
       client.materializeTranscriptEvents = (...args) => {
         const result = originalMaterialize(...args);
@@ -360,6 +406,9 @@ describe('createDaemonTurnNavigationStore', () => {
         }),
       });
       await ready(store, client);
+      expect(getTurnIndexPage).toHaveBeenCalledWith(
+        expect.objectContaining({ chapterTimeZone: 'UTC' }),
+      );
       store.observeLiveBlocks([assistantBlock('live-one', 'a1')]);
       await store.locateOrdinal(0);
       expect(store.getViewportSnapshot().ranges[0]?.newer.kind).toBe('live');
@@ -372,9 +421,14 @@ describe('createDaemonTurnNavigationStore', () => {
           { targetRecordId: 'turn' },
         ),
       );
+      getTurnIndexPage.mockClear();
       const hit = (
         await store.scanConversation('a1', { isCurrent: () => true })
       ).hits[0]!;
+      expect(getTurnIndexPage).toHaveBeenCalled();
+      expect(getTurnIndexPage.mock.calls[0]?.[0]).not.toHaveProperty(
+        'chapterTimeZone',
+      );
       expect(hit).toMatchObject({
         recordId: 'a1',
         turnId: 'turn',
@@ -714,7 +768,13 @@ describe('createDaemonTurnNavigationStore', () => {
     expect(getTurnIndexPage).not.toHaveBeenCalled();
   });
 
-  it('recovers evicted newer pages through backward-only gaps and resumes forward cursors', async () => {
+  it('recovers evicted newer pages through backward-only gaps and resumes forward cursors', () =>
+    verifyGapRecovery(8));
+
+  it('resumes paging down after scrolling beyond the first turn and back up', () =>
+    verifyGapRecovery(0));
+
+  async function verifyGapRecovery(anchor: number) {
     const ids = Array.from({ length: 12 }, (_, i) => `turn-${i}`);
     const store = createDaemonTurnNavigationStore({ maxHistoricalPages: 3 });
     const { client, getTurnIndexPage, getTranscriptPage } = createClient();
@@ -749,7 +809,7 @@ describe('createDaemonTurnNavigationStore', () => {
       });
     });
     await ready(store, client);
-    const location = await store.locateOrdinal(8);
+    const location = await store.locateOrdinal(anchor);
     const rangeId = location.rangeId!;
     const records = () =>
       store
@@ -757,7 +817,14 @@ describe('createDaemonTurnNavigationStore', () => {
         .historicalRanges[0]!.pageIds.flatMap((pageId) => [
           ...store.getSnapshot().historicalPages.get(pageId)!.recordIds,
         ]);
-    for (const selected of [8, 6, 4, 2]) {
+    if (anchor === 0) {
+      for (const selected of [0, 2, 4, 6, 8]) {
+        await store.locateOrdinal(selected);
+        await store.loadNewer(rangeId);
+      }
+      expect(records()).toEqual(ids.slice(6));
+    }
+    for (const selected of anchor === 0 ? [6, 4, 2] : [8, 6, 4, 2]) {
       await store.locateOrdinal(selected);
       await store.loadOlder(rangeId);
       expect(store.getSnapshot().historicalPages.size).toBeLessThanOrEqual(3);
@@ -768,7 +835,7 @@ describe('createDaemonTurnNavigationStore', () => {
       kind: 'loadable',
       request: {
         kind: 'gap',
-        anchorRecordId: 'turn-8',
+        anchorRecordId: `turn-${anchor}`,
         afterRecordId: 'turn-5',
       },
     });
@@ -786,7 +853,7 @@ describe('createDaemonTurnNavigationStore', () => {
     expect(store.getSnapshot().historicalRanges[0]!.newer).toEqual({
       kind: 'end',
     });
-  });
+  }
 
   it.each(['overlap', 'disconnect', 'no-progress'] as const)(
     'guards %s while recovering a newer gap',

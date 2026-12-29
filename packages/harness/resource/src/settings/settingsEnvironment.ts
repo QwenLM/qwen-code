@@ -9,6 +9,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { parse } from 'dotenv';
 import { BRAND_FIXED_ENV_PREFIX } from '../brand.js';
 
+type EnvLookup = (name: string) => string | undefined;
+
 /**
  * Resolves environment variables in a string.
  * Replaces $VAR_NAME, ${VAR_NAME}, and ${VAR_NAME:-DEFAULT_VALUE} with their corresponding
@@ -16,7 +18,7 @@ import { BRAND_FIXED_ENV_PREFIX } from '../brand.js';
  * value is provided, the original placeholder is preserved.
  *
  * @param value - The string that may contain environment variable placeholders
- * @param customEnv - Optional record of environment variables to use before process.env
+ * @param lookup - Reads a variable from the environment selected by the caller.
  * @returns The string with environment variables resolved
  *
  * @example
@@ -25,10 +27,7 @@ import { BRAND_FIXED_ENV_PREFIX } from '../brand.js';
  * resolveEnvVarsInString("URL: ${MISSING_VAR:-https://default.com}") // Returns "URL: https://default.com"
  * resolveEnvVarsInString("Missing: $UNDEFINED_VAR") // Returns "Missing: $UNDEFINED_VAR"
  */
-function resolveEnvVarsInString(
-  value: string,
-  customEnv?: Record<string, string>,
-): string {
+function resolveEnvVarsInString(value: string, lookup: EnvLookup): string {
   // Regex matches $VAR_NAME, ${VAR_NAME}, and ${VAR_NAME:-DEFAULT_VALUE}
   const envVarRegex = /\$(?:(\w+)|{([^}]+?)(?::-([^}]*))?})/g;
 
@@ -46,12 +45,8 @@ function resolveEnvVarsInString(
         return match;
       }
 
-      if (customEnv && typeof customEnv[varName] === 'string') {
-        return customEnv[varName];
-      }
-      if (process && process.env && typeof process.env[varName] === 'string') {
-        return process.env[varName];
-      }
+      const resolved = lookup(varName);
+      if (typeof resolved === 'string') return resolved;
       if (defaultValue !== undefined) {
         return defaultValue;
       }
@@ -92,26 +87,19 @@ export function resolveEnvVarsInObject<T>(
     rootSkipKeys?: ReadonlySet<string>;
   },
 ): T {
-  return resolveEnvVarsInObjectInternal(
+  return resolveEnvVarsWithLookup(
     obj,
-    new WeakSet(),
-    options?.customEnv,
+    (name) => options?.customEnv?.[name] ?? process.env[name],
     options?.rootSkipKeys,
   );
 }
 
-/**
- * Internal implementation of resolveEnvVarsInObject with circular reference protection.
- *
- * @param obj - The object to process
- * @param visited - WeakSet to track visited objects and prevent circular references
- * @returns A new object with environment variables resolved
- */
-function resolveEnvVarsInObjectInternal<T>(
+/** Use the same lookup for every nested value, including unresolved variables. */
+export function resolveEnvVarsWithLookup<T>(
   obj: T,
-  visited: WeakSet<object>,
-  customEnv?: Record<string, string>,
+  lookup: EnvLookup,
   rootSkipKeys?: ReadonlySet<string>,
+  visited = new WeakSet<object>(),
 ): T {
   if (
     obj === null ||
@@ -123,7 +111,7 @@ function resolveEnvVarsInObjectInternal<T>(
   }
 
   if (typeof obj === 'string') {
-    return resolveEnvVarsInString(obj, customEnv) as unknown as T;
+    return resolveEnvVarsInString(obj, lookup) as unknown as T;
   }
 
   if (Array.isArray(obj)) {
@@ -136,7 +124,7 @@ function resolveEnvVarsInObjectInternal<T>(
     visited.add(obj);
     const result = obj.map((item) =>
       // eslint-disable-next-line @typescript-eslint/no-unsafe-return
-      resolveEnvVarsInObjectInternal(item, visited, customEnv),
+      resolveEnvVarsWithLookup(item, lookup, undefined, visited),
     ) as unknown as T;
     visited.delete(obj);
     return result;
@@ -157,10 +145,11 @@ function resolveEnvVarsInObjectInternal<T>(
         if (rootSkipKeys?.has(key)) {
           continue;
         }
-        newObj[key] = resolveEnvVarsInObjectInternal(
+        newObj[key] = resolveEnvVarsWithLookup(
           newObj[key],
+          lookup,
+          undefined,
           visited,
-          customEnv,
         );
       }
     }

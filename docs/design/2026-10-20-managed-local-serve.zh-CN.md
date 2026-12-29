@@ -94,9 +94,9 @@ schema 校验，继续拒绝外来、部分、仅历史表或不支持的 catalo
 与 Workspace。认证 boot 创建 Java provider，传给正常 standalone WebShell 已有
 的共享项目导航，不再提供执行方式 tab。Local 会话使用启动目录，这不代表把该目录导入 Managed
 存储。
-代理 API 面限于 `/api/agent/web-shell/v1/**`，以及精确的附件内容 GET/HEAD 路径
-`/v1/agents/sessions/:sessionId/artifacts/:artifactId/content`，后者是现有 Java
-client 所需路径。前门清除调用者身份和私有认证头，
+Java client 使用的代理 API 面限于 `/api/agent/web-shell/v1/**`、精确的附件内容 GET/HEAD
+路径 `/v1/agents/sessions/:sessionId/artifacts/:artifactId/content`，以及精确的 Hook
+目录 GET 路径 `/v1/agents/sessions/:sessionId/hook-catalog`。前门清除调用者身份和私有认证头，
 使用服务端固定 tenant、actor 对经过大小限制的原始请求字节签名。持久 Workspace
 和实时 Session 授权继续由 Java 校验。SSE 流式转发、保留背压，客户端断连即中止
 上游。前门不暴露内部 writer、Runtime Broker、维护接口或其他 Java 路由。

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # PR/REPO/BRANCH/ISSUE/WORKDIR come from the review-address job env, AUTOFIX_BOT/MAX_ROUNDS/TAKEOVER_* from the workflow env, and OUTCOME/CHECKED_OUT_HEAD/NEWEST/KISS_AUDIT/RESANITIZE_SHA256/TRUSTED_PATH/GROWTH_BASE_* from the 'Push and report' step env in qwen-autofix.yml; RUNNER_TEMP/GITHUB_RUN_ID/GITHUB_STEP_SUMMARY are runner-provided.
 # Push the round's commit to the PR head and post the round report.
 #
 # The body below is the 'Push and report' step of review-address in
@@ -35,12 +36,13 @@
 # step outputs unguarded, and adding `-u` would change behaviour rather than
 # preserve it.
 #
-# SHELLCHECK: `scripts/lint.js --shellcheck` adds `--enable=all` on top of
-# `--severity=style`, which every script here trips (26 findings for
-# run-autofix-review-verification.sh, 9 for upsert-deferred-issue.sh, 32 here)
-# and which the lane cannot fail on — its pipeline ends in `sed`. This file is
-# clean at the lane's severity WITHOUT `--enable=all`, which is the bar its
-# siblings meet, and the three codes below are what that bar reports:
+# SHELLCHECK: the lane now runs at `--severity=warning` (no `--enable=all`)
+# and gates on the aggregate xargs exit status, so a finding here really does
+# fail the lane — the old `--severity=style` + `--enable=all` + `sed` downgrade
+# pipe, which let every finding pass, is gone. The file-wide SC2154 disable at
+# the top of this file covers the workflow-injected variables; the three codes
+# below are what the warning floor still reports here and why each is
+# suppressed:
 #   SC1007 — the empty prefix assignments before the clean-child launches
 #            (`VAR= VAR= cmd`) clear those variables for one command. That is
 #            the intent, not a mistyped assignment. Spelled generically here

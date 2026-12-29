@@ -56,6 +56,26 @@ class ManagedHistoryMaintenanceRecordsTest {
     }
 
     @Test
+    void v3CarriesApiErrorDetailOnlyOnFailedSettlement() {
+        ObjectNode active = record("generating", "running", 1).put("schemaVersion", 3).putNull("modelStatsRef")
+                .putNull("apiErrorDetail");
+        ManagedHistoryMaintenanceRecords.requireRecord(active);
+        ObjectNode failed = record("settled", "failed", 1).put("schemaVersion", 3).putNull("modelStatsRef")
+                .put("outcome", "failed").put("failureCode", "context_compression_failed")
+                .put("apiErrorDetail", "HTTP 429 (rate-limit)");
+        ManagedHistoryMaintenanceRecords.requireRecord(failed);
+        assertThat(ManagedHistoryMaintenanceRecords.isSuccessor(active, failed)).isTrue();
+        ObjectNode activeWithDetail = active.deepCopy().put("apiErrorDetail", "unexpected");
+        assertThatThrownBy(() -> ManagedHistoryMaintenanceRecords.requireRecord(activeWithDetail))
+                .isInstanceOf(ManagedExtensionRecords.InvalidRecordException.class);
+        ObjectNode noop = failed.deepCopy().put("outcome", "noop").putNull("failureCode")
+                .put("apiErrorDetail", "unexpected");
+        noop.withObject("/run").put("state", "settled");
+        assertThatThrownBy(() -> ManagedHistoryMaintenanceRecords.requireRecord(noop))
+                .isInstanceOf(ManagedExtensionRecords.InvalidRecordException.class);
+    }
+
+    @Test
     void noopAndKnownFailureCannotCarryACompactionRevision() {
         for (String outcome : List.of("noop", "failed")) {
             ObjectNode settled = record("settled", outcome.equals("failed") ? "failed" : "settled", 1);

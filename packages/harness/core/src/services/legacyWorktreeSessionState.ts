@@ -7,7 +7,10 @@
 
 import type { TranscriptWorktreeSession } from '../protocol/transcript/entry.js';
 import { runLogger } from '../utils/runLogger.js';
-import { SessionStateDecryptionError } from './session-state-crypto.js';
+import {
+  SessionStateCorruptJsonError,
+  SessionStateDecryptionError,
+} from './session-state-crypto.js';
 import type { SessionStateStore } from './session-state-store.js';
 import { TranscriptRepository } from './transcript/repository.js';
 
@@ -91,6 +94,12 @@ export async function getLegacyWorktreeState(
       LEGACY_WORKTREE_STATE_SEGMENT_KEY,
     );
   } catch (error) {
+    if (error instanceof SessionStateCorruptJsonError) {
+      runLogger.warn(
+        '[legacy-worktree-session-state] session state sidecar contains corrupt JSON; treating legacy worktree state as unavailable.',
+      );
+      return null;
+    }
     if (
       error instanceof SessionStateDecryptionError &&
       !options.failOnDecryptionError

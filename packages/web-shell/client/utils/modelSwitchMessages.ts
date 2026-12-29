@@ -1,72 +1,135 @@
-import type { Message, SystemMessage } from '../adapters/types';
+import type { Message } from '../adapters/types.js';
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
+export type MessageProjectionDelta =
+  | {
+      readonly kind: 'replace-one';
+      readonly previous: readonly Message[];
+      readonly index: number;
+    }
+  | {
+      readonly kind: 'append-tail';
+      readonly previous: readonly Message[];
+      readonly appendedStartIndex: number;
+    };
 
-export function parseModelSwitchStatusModel(content: string): string | null {
-  const prefix = 'Model switched: ';
-  if (!content.startsWith(prefix)) return null;
-  const rawModel = content.slice(prefix.length).trim();
-  return rawModel.replace(/\([^()]+\)$/, '');
-}
+type StoredMessageProjectionDelta =
+  | {
+      readonly kind: 'replace-one';
+      readonly previousRef: WeakRef<readonly Message[]>;
+      readonly index: number;
+    }
+  | {
+      readonly kind: 'append-tail';
+      readonly previousRef: WeakRef<readonly Message[]>;
+      readonly appendedStartIndex: number;
+    };
 
-export function isModelSwitchSummaryMessage(
-  message: Message,
-): message is SystemMessage {
-  return (
-    message.role === 'system' &&
-    message.variant === 'info' &&
-    message.source === 'model_switch_summary'
+// Hold `previous` weakly so long streaming runs do not retain a chain of
+// superseded message arrays; active caches keep the immediate predecessor alive.
+const messageProjectionDeltas = new WeakMap<
+  readonly Message[],
+  StoredMessageProjectionDelta
+>();
+
+export function recordMessageProjectionDelta(
+  messages: readonly Message[],
+  delta: MessageProjectionDelta,
+): void {
+  if (delta.previous === messages) return;
+  messageProjectionDeltas.set(
+    messages,
+    delta.kind === 'replace-one'
+      ? {
+          kind: 'replace-one',
+          previousRef: new WeakRef(delta.previous),
+          index: delta.index,
+        }
+      : {
+          kind: 'append-tail',
+          previousRef: new WeakRef(delta.previous),
+          appendedStartIndex: delta.appendedStartIndex,
+        },
   );
 }
 
-function getModelSwitchSummaryMessageModel(message: Message): string | null {
-  if (!isModelSwitchSummaryMessage(message) || !isRecord(message.data)) {
-    return null;
-  }
-  const modelId = message.data['modelId'];
-  return typeof modelId === 'string' && modelId ? modelId : null;
-}
-
-function filterDuplicateModelSwitchMessages(
+export function getMessageProjectionDelta(
   messages: readonly Message[],
-): Message[] {
-  const summarizedModels = new Set<string>();
-  for (const message of messages) {
-    if (!isModelSwitchSummaryMessage(message)) continue;
-    const model = getModelSwitchSummaryMessageModel(message);
-    if (model) summarizedModels.add(model);
-  }
-  if (summarizedModels.size === 0) return [...messages];
-  return messages.filter((message) => {
-    if (message.role !== 'system' || message.variant !== 'info') return true;
-    const statusModel = parseModelSwitchStatusModel(message.content);
-    return !statusModel || !summarizedModels.has(statusModel);
-  });
+): MessageProjectionDelta | undefined {
+  const stored = messageProjectionDeltas.get(messages);
+  if (!stored) return undefined;
+  const previous = stored.previousRef.deref();
+  if (!previous) return undefined;
+  return stored.kind === 'replace-one'
+    ? { kind: 'replace-one', previous, index: stored.index }
+    : {
+        kind: 'append-tail',
+        previous,
+        appendedStartIndex: stored.appendedStartIndex,
+      };
 }
 
-function isModelSwitchMessage(message: Message): boolean {
+export function isModelSwitchMessage(message: Message): boolean {
   if (message.role !== 'system' || message.variant !== 'info') return false;
   return (
-    parseModelSwitchStatusModel(message.content) !== null ||
-    isModelSwitchSummaryMessage(message)
+    message.source === 'model_switch_summary' ||
+    (message.source === undefined &&
+      message.content.startsWith('Model switched: '))
   );
 }
 
-function filterLeadingModelSwitchMessages(
+export interface HiddenModelSwitchScan {
+  /** Visible messages from the scanned slice, or `target` when provided. */
+  readonly filtered: Message[] | undefined;
+  /** Number of hidden model-switch notices within the scanned slice. */
+  readonly hiddenCount: number;
+  /**
+   * Absolute index into the full `messages` array of the last hidden notice in
+   * the scanned slice, or `-1` when `hiddenCount === 0`.
+   */
+  readonly lastHiddenIndex: number;
+}
+
+/**
+ * Scans `messages[start..end)` and omits hidden model-switch notices.
+ *
+ * Without `target`, `filtered` stays `undefined` until the first hidden notice
+ * is seen (so a clean slice allocates nothing) and is a new visible array
+ * afterwards. With `target`, visible messages are appended directly into
+ * `target`, which is also returned as `filtered`.
+ *
+ * `hiddenCount` and `filtered` are scoped to `[start, end)`. `lastHiddenIndex`
+ * is an absolute index into `messages` (or `-1` when `hiddenCount === 0`).
+ */
+export function filterHiddenModelSwitchSlice(
   messages: readonly Message[],
-): Message[] {
-  const firstContentIndex = messages.findIndex(
-    (message) => !isModelSwitchMessage(message),
-  );
-  return firstContentIndex < 0 ? [] : messages.slice(firstContentIndex);
+  start = 0,
+  end = messages.length,
+  target?: Message[],
+): HiddenModelSwitchScan {
+  let hiddenCount = 0;
+  let lastHiddenIndex = -1;
+  let filtered = target;
+  for (let i = start; i < end; i += 1) {
+    const message = messages[i]!;
+    if (isModelSwitchMessage(message)) {
+      hiddenCount += 1;
+      lastHiddenIndex = i;
+      filtered ??= messages.slice(start, i);
+    } else if (filtered) {
+      filtered.push(message);
+    }
+  }
+  return { filtered, hiddenCount, lastHiddenIndex };
 }
 
+/**
+ * Returns `messages` with model-switch notices omitted. May return the input
+ * array directly when nothing is filtered; callers must treat it as read-only.
+ */
 export function filterModelSwitchMessages(
   messages: readonly Message[],
 ): Message[] {
-  return filterLeadingModelSwitchMessages(
-    filterDuplicateModelSwitchMessages(messages),
+  return (
+    filterHiddenModelSwitchSlice(messages).filtered ?? (messages as Message[])
   );
 }

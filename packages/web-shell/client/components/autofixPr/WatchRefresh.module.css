@@ -1,0 +1,71 @@
+.refresh {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.4;
+  color: var(--muted-foreground);
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+  background: var(--accent);
+}
+
+.button:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: 2px;
+}
+
+.button:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.spinning {
+  animation: watch-refresh-spin 0.9s linear infinite;
+}
+
+@keyframes watch-refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.status {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.statusError {
+  color: var(--error-color);
+}
+
+@media (pointer: coarse) {
+  .button {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinning {
+    animation: none;
+  }
+}

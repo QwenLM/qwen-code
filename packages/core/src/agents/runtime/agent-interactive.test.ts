@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { DefaultHookOutput } from '../../hooks/types.js';
 import {
   getHookExecutionOwner,
   runWithHookExecutionOwner,
@@ -384,6 +385,63 @@ describe('AgentInteractive', () => {
 
     await agent.shutdown();
     expect(agent.getStatus()).toBe('completed');
+  });
+
+  it('checks direct user submissions without replaying a denial or intercepting delegation', async () => {
+    const { core } = createMockCore();
+    const firePortableSubagentPrompt = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new DefaultHookOutput({
+          decision: 'block',
+          reason: 'denied',
+          hookSpecificOutput: { additionalContext: 'discard' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new DefaultHookOutput({
+          hookSpecificOutput: { additionalContext: 'approved context' },
+        }),
+      );
+    Object.assign(core, {
+      runtimeContext: {
+        getHookSystem: () => ({
+          hasHooksForEvent: () => true,
+          getEventHandler: () => ({ firePortableSubagentPrompt }),
+        }),
+      },
+    });
+    const agent = await startAgent(core);
+    agent.enqueueMessage('private prompt', 'user');
+    agent.enqueueMessage('internal task');
+    agent.enqueueMessage('follow up', 'user');
+    await waitForStatus(agent, 'idle');
+    expect(firePortableSubagentPrompt.mock.calls.map(([text]) => text)).toEqual(
+      ['private prompt', 'follow up'],
+    );
+    expect(agent.getMessages()[0]).toMatchObject({
+      role: 'info',
+      content: 'denied',
+    });
+    expect(core.runReasoningLoop).toHaveBeenCalledTimes(2);
+    const inputs = vi
+      .mocked(core.runReasoningLoop)
+      .mock.calls.map(([, messages]) => messages);
+    expect(inputs).toEqual([
+      [{ role: 'user', parts: [{ text: 'internal task' }] }],
+      [
+        {
+          role: 'user',
+          parts: [
+            { text: 'follow up' },
+            expect.objectContaining({
+              text: expect.stringContaining('approved context'),
+            }),
+          ],
+        },
+      ],
+    ]);
+    await agent.shutdown();
   });
 
   it('should process enqueued messages', async () => {

@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedAgentDefinitionStore;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptNamespace;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptScope;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -57,7 +58,12 @@ public class JdbcManagedAgentDefinitionStore
         }
         DefinitionRevision created = new DefinitionRevision(agentId, 1,
                 digest, definitionJson, now);
-        insertRevision(tenantId, created);
+        try {
+            insertRevision(tenantId, created);
+        } catch (DuplicateKeyException error) {
+            throw new ConcurrentWriteException("agent_definition_conflict",
+                    "The agent definition was created concurrently.");
+        }
         return record(tenantId, idempotencyKey, requestDigest, created, now);
     }
 
@@ -97,21 +103,27 @@ public class JdbcManagedAgentDefinitionStore
         DefinitionRevision revision = find(session.tenantId(),
                 session.agentId(), Long.parseLong(session.agentRevision()))
                 .orElseThrow(ManagedAgentDefinitionStore::notFound);
-        Map<String, Object> content;
-        try {
-            content = JSON.readValue(revision.definitionJson(),
-                    new TypeReference<Map<String, Object>>() { });
-        } catch (Exception error) {
-            throw new IllegalStateException("Invalid pinned definition", error);
-        }
-        if (!revision.digest().equals(session.agentDefinitionDigest())
-                || !digests.digest(content)
-                        .equals("sha256:" + session.agentDefinitionDigest())) {
+        return parseAndVerify(revision, session.agentDefinitionDigest());
+    }
+
+    private Map<String, Object> parseAndVerify(DefinitionRevision revision, String expectedDigest) {
+        Map<String, Object> content = parseDefinition(revision);
+        if (!revision.digest().equals(expectedDigest)
+                || !digests.digest(content).equals("sha256:" + expectedDigest)) {
             throw new ManagedAgentException(409,
                     "hosted_agent_definition_conflict",
                     "The pinned agent definition digest does not match.");
         }
         return content;
+    }
+
+    private static Map<String, Object> parseDefinition(DefinitionRevision revision) {
+        try {
+            return JSON.readValue(revision.definitionJson(),
+                    new TypeReference<Map<String, Object>>() { });
+        } catch (Exception error) {
+            throw new IllegalStateException("Invalid pinned definition", error);
+        }
     }
 
     public Optional<DefinitionRevision> latest(String tenantId,
@@ -124,17 +136,17 @@ public class JdbcManagedAgentDefinitionStore
     }
 
     /**
-     * The latest revision read inside the caller's transaction with the
-     * agent's rows write-locked (D8b): a Session pinned to "latest" cannot
-     * interleave with a concurrent update writing that same next revision.
-     * FOR UPDATE stands for both engines: H2 has no FOR SHARE.
+     * The latest revision read inside the caller's transaction with a shared
+     * locking read (D8b): a Session pinned to "latest" cannot interleave with
+     * a concurrent update writing that same next revision. Falls back to
+     * FOR UPDATE on H2, which lacks FOR SHARE.
      */
     public Optional<DefinitionRevision> latestForUpdate(String tenantId,
             String agentId) {
         return first(jdbc.query("SELECT agent_id, revision, digest,"
                 + " definition_json, gmt_create FROM ma_agent_definition"
                 + " WHERE tenant_id = ? AND agent_id = ?"
-                + " ORDER BY revision DESC LIMIT 1 FOR UPDATE",
+                + " ORDER BY revision DESC LIMIT 1" + JdbcLockClauses.share(jdbc),
                 JdbcManagedAgentDefinitionStore::row, tenantId, agentId));
     }
 

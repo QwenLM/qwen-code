@@ -700,8 +700,8 @@ export interface WorkflowOrchestratorEmitter {
   workflowCallsTruncated?(): void;
   /** Sandbox `phase(title)` was called. */
   phaseStarted?(title: string): void;
-  /** Sandbox `log(...)` produced one line of output (or `console.log`). */
-  logAppended?(line: string): void;
+  /** Append a log line. A tool timeout also refreshes the live status. */
+  logAppended?(line: string, refresh?: boolean): void;
   /** Orchestrator's `countedDispatch` is about to invoke `dispatch(...)`. */
   agentDispatched?(label?: string): void;
   /** `dispatch(...)` settled (success or thrown). `error` set on rejection. */

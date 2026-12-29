@@ -20,7 +20,7 @@ import type {
 } from '../attachments/types.js';
 import type { HookCoordinatorAdapter } from '../core/hook-coordinator-types.js';
 import type { Config } from '../config/config.js';
-import type { DirectSkillActivation } from '../skills/selectedSkillActivation.js';
+import type { DirectSkillActivation } from '../skills/skillActivationTelemetry.js';
 
 // ============================================================================
 // PastedContent — TUI clipboard paste tracking
@@ -106,7 +106,11 @@ export interface SelectedSkillInput {
 
 export type MessageOrigin =
   | { kind: 'human' }
-  | { kind: 'task-notification' }
+  | {
+      kind: 'task-notification';
+      producer?: 'session-task';
+      taskType?: 'local_bash' | 'local_agent' | 'monitor' | 'monitor_ws';
+    }
   | { kind: 'coordinator' }
   | {
       kind: 'peer';
@@ -337,6 +341,8 @@ export interface ProcessInputResult {
 
   /** Prompt slash-command invocation that produced this model query. */
   commandInvocationId?: string;
+
+  handledSlashCommand?: boolean;
 
   /**
    * Expanded slash-command text used for attachment and JIT context discovery.

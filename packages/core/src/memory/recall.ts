@@ -9,6 +9,8 @@ import type { Config } from '../config/config.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import type { ProjectMemoryOwner } from './paths.js';
 import {
+  MAX_MEMORY_DESCRIPTION_CHARS,
+  MAX_MEMORY_TITLE_CHARS,
   MAX_USAGE_SCENARIO_CHARS,
   rereadAutoMemoryDocument,
   sanitizeAutoMemoryPromptField,
@@ -34,7 +36,7 @@ import {
   type AutoMemoryTreeSnapshot,
 } from './tree.js';
 
-const MAX_RELEVANT_DOCS = 5;
+export const MAX_RELEVANT_DOCS = 5;
 /**
  * Upper bound on the deterministic fast result. Deliberately far below
  * MAX_RELEVANT_DOCS: this path has no model judgement behind it, so it takes
@@ -43,6 +45,7 @@ const MAX_RELEVANT_DOCS = 5;
  */
 export const MAX_FAST_RECALL_DOCS = 2;
 const MAX_DOC_BODY_CHARS = 1_200;
+export const MAX_LEGACY_RECALL_PROMPT_CHARS = 12_000;
 const MAX_HEURISTIC_QUERY_TOKENS = 64;
 const MAX_MODEL_CANDIDATE_DOCS = 200;
 const RECENT_MODEL_CANDIDATE_RESERVE = 20;
@@ -303,6 +306,12 @@ function scoreDocument(
     if (useStructuredMetadata && usageScenarios.includes(token)) {
       lexicalScore += 3;
     }
+    // In structured mode, exclude CJK bigrams from body scoring as noise
+    // suppression: overlapping two-character bigrams collide frequently across
+    // body snippets and can otherwise flood lexical candidates or outscore
+    // validated metadata matches. Legacy mode retains CJK body scoring because
+    // files may lack structured metadata; structured sessions still have
+    // explicit-keyword CJK body fallback via `search_memory`.
     const cjkBigram = CJK_BIGRAM.test(token);
     if ((!useStructuredMetadata || !cjkBigram) && body.includes(token)) {
       lexicalScore += 1;
@@ -319,6 +328,25 @@ function scoreDocument(
     2,
   );
   return lexicalScore + typeBoost;
+}
+
+// CJK edges and neighbors split non-CJK tokens without a separator; other
+// edges still need boundaries so Git文档 cannot match inside Legit文档.
+export function includesMemoryTerm(
+  text: string,
+  value: string,
+  cjkNeighbors: boolean,
+): boolean {
+  if (!value || !text.includes(value)) return false;
+  const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const boundary = cjkNeighbors
+    ? `(?:${CJK_CLASS}|[^\\p{L}\\p{N}])`
+    : '[^\\p{L}\\p{N}]';
+  const leftBoundary = CJK_RUN_START.test(value) ? '' : `(?:^|${boundary})`;
+  const rightBoundary = CJK_RUN_END.test(value) ? '' : `(?:$|${boundary})`;
+  return new RegExp(`${leftBoundary}${escaped}${rightBoundary}`, 'u').test(
+    text,
+  );
 }
 
 function matchesTitleOrKeyword(
@@ -340,19 +368,8 @@ function matchesTitleOrKeyword(
   const keywords = doc.keywords
     .map((keyword) => normalizeRecallText(keyword).trim())
     .filter(Boolean);
-  // CJK edges and neighbors split non-CJK tokens without a separator; other
-  // edges still need boundaries so Git文档 cannot match inside Legit文档.
-  const includesValue = (value: string) => {
-    const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const boundary = requireTokenBoundary
-      ? `(?:${CJK_CLASS}|[^\\p{L}\\p{N}])`
-      : '[^\\p{L}\\p{N}]';
-    const leftBoundary = CJK_RUN_START.test(value) ? '' : `(?:^|${boundary})`;
-    const rightBoundary = CJK_RUN_END.test(value) ? '' : `(?:$|${boundary})`;
-    return new RegExp(`${leftBoundary}${escaped}${rightBoundary}`, 'u').test(
-      normalizedQuery,
-    );
-  };
+  const includesValue = (value: string) =>
+    includesMemoryTerm(normalizedQuery, value, requireTokenBoundary);
   const includesKeyword = (keyword: string) =>
     requireTokenBoundary || /^[a-z0-9]{1,2}$/.test(keyword)
       ? includesValue(keyword)
@@ -462,33 +479,94 @@ function selectModelCandidateDocuments(
   };
 }
 
+const LEGACY_RECALL_PROMPT_HEADER = [
+  '## Relevant memory',
+  '',
+  'Use the following memories only when they are directly relevant to the current request. Verify file/function claims before relying on them.',
+  '',
+].join('\n');
+
+function formatLegacyOmittedNotice(omitted: number): string {
+  return `> NOTE: ${omitted} additional relevant ${omitted === 1 ? 'memory' : 'memories'} omitted for prompt budget.`;
+}
+
+function formatLegacyRelevantAutoMemoryDoc(
+  doc: ScannedAutoMemoryDocument,
+): string {
+  const title = sanitizeAutoMemoryPromptField(
+    doc.title,
+    MAX_MEMORY_TITLE_CHARS,
+  );
+  const description = sanitizeAutoMemoryPromptField(
+    doc.description,
+    MAX_MEMORY_DESCRIPTION_CHARS,
+  );
+  const normalized = normalizeBody(doc.body);
+  const body =
+    normalized.length <= MAX_DOC_BODY_CHARS
+      ? normalized
+      : `${normalized.slice(0, MAX_DOC_BODY_CHARS).trimEnd()}\n\n> NOTE: Relevant memory truncated for prompt budget.`;
+  const staleness = memoryFreshnessText(doc.mtimeMs);
+  return [
+    `### ${title} (${doc.relativePath || path.basename(doc.filePath)})`,
+    `Saved ${memoryAge(doc.mtimeMs)}.`,
+    description,
+    '',
+    body || '_No detailed entries yet._',
+    ...(staleness ? ['', `> NOTE: ${staleness}`] : []),
+    '',
+  ].join('\n');
+}
+
+function renderLegacyRelevantAutoMemoryPrompt(
+  docs: readonly ScannedAutoMemoryDocument[],
+  charBudget = MAX_LEGACY_RECALL_PROMPT_CHARS,
+): { prompt: string; displayed: number } {
+  if (docs.length === 0) {
+    return { prompt: '', displayed: 0 };
+  }
+  const blocks = docs.map(formatLegacyRelevantAutoMemoryDoc);
+  const fullPrompt = [LEGACY_RECALL_PROMPT_HEADER, ...blocks].join('\n');
+  if (fullPrompt.length <= charBudget) {
+    return { prompt: fullPrompt, displayed: docs.length };
+  }
+
+  const included: string[] = [];
+  let totalLength = LEGACY_RECALL_PROMPT_HEADER.length;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i]!;
+    const remaining = blocks.length - (i + 1);
+    const notice = formatLegacyOmittedNotice(remaining);
+    const nextLength = totalLength + 1 + block.length;
+    if (remaining === 0 || nextLength + 1 + notice.length > charBudget) {
+      break;
+    }
+    included.push(block);
+    totalLength = nextLength;
+  }
+
+  const omitted = docs.length - included.length;
+  debugLogger.warn(
+    `Legacy recall prompt budget dropped ${omitted} of ${docs.length} selected memories (budget=${charBudget}, delivered=${included.length}).`,
+  );
+  if (included.length === 0) {
+    return { prompt: '', displayed: 0 };
+  }
+  return {
+    prompt: [
+      LEGACY_RECALL_PROMPT_HEADER,
+      ...included,
+      formatLegacyOmittedNotice(omitted),
+    ].join('\n'),
+    displayed: included.length,
+  };
+}
+
 export function buildLegacyRelevantAutoMemoryPrompt(
   docs: readonly ScannedAutoMemoryDocument[],
+  charBudget = MAX_LEGACY_RECALL_PROMPT_CHARS,
 ): string {
-  if (docs.length === 0) return '';
-  return [
-    '## Relevant memory',
-    '',
-    'Use the following memories only when they are directly relevant to the current request. Verify file/function claims before relying on them.',
-    '',
-    ...docs.flatMap((doc) => {
-      const normalized = normalizeBody(doc.body);
-      const body =
-        normalized.length <= MAX_DOC_BODY_CHARS
-          ? normalized
-          : `${normalized.slice(0, MAX_DOC_BODY_CHARS).trimEnd()}\n\n> NOTE: Relevant memory truncated for prompt budget.`;
-      const staleness = memoryFreshnessText(doc.mtimeMs);
-      return [
-        `### ${doc.title} (${doc.relativePath || path.basename(doc.filePath)})`,
-        `Saved ${memoryAge(doc.mtimeMs)}.`,
-        doc.description,
-        '',
-        body || '_No detailed entries yet._',
-        ...(staleness ? ['', `> NOTE: ${staleness}`] : []),
-        '',
-      ];
-    }),
-  ].join('\n');
+  return renderLegacyRelevantAutoMemoryPrompt(docs, charBudget).prompt;
 }
 
 export interface ResolveRelevantAutoMemoryPromptOptions {
@@ -545,8 +623,13 @@ function createRecallResult(
   legacy = false,
 ): RelevantAutoMemoryPromptResult {
   if (legacy) {
-    const focusedPrompt = buildLegacyRelevantAutoMemoryPrompt(selectedDocs);
-    return { focusedPrompt, prompt: focusedPrompt, selectedDocs, strategy };
+    const rendered = renderLegacyRelevantAutoMemoryPrompt(selectedDocs);
+    return {
+      focusedPrompt: rendered.prompt,
+      prompt: rendered.prompt,
+      selectedDocs: selectedDocs.slice(0, rendered.displayed),
+      strategy,
+    };
   }
   const rendered = renderAutoMemoryFocusedSubtree(selectedDocs, {
     bodyPresentVersions,
@@ -644,6 +727,9 @@ export async function resolveRelevantAutoMemoryPromptForQuery(
   query: string,
   options: ResolveRelevantAutoMemoryPromptOptions = {},
 ): Promise<RelevantAutoMemoryPromptResult> {
+  if (options.config?.getManagedAutoMemoryEnabled?.() === false) {
+    return createRecallResult(undefined, [], 'none', undefined, true);
+  }
   const t0 = Date.now();
   const legacy =
     (options.config?.getMemoryRecallMode?.() ?? 'legacy') === 'legacy';

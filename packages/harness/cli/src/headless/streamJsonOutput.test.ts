@@ -7,11 +7,18 @@
 
 import { describe, expect, it } from 'vitest';
 import { StreamJsonOutput } from './streamJsonOutput.js';
+import {
+  createAttachmentMessage,
+  FileAttachment,
+  PDFFileAttachment,
+} from '@qwen-code/core';
+import { projectQueryEvent } from '../thread-manager/thread-session/query/queryProjection.js';
 import type { ThreadEvent } from '../thread-manager/thread-session/contract/hostContext.js';
 
 function collect(options?: {
   includeHookEvents?: boolean;
   replayUserMessages?: boolean;
+  emitReferenceContent?: boolean;
 }) {
   const lines: string[] = [];
   const output = new StreamJsonOutput((line) => lines.push(line), {
@@ -38,6 +45,84 @@ const snapshot = {
 };
 
 describe('StreamJsonOutput', () => {
+  it('does not project reference frames without opt-in', () => {
+    const event = createAttachmentMessage(
+      new FileAttachment({
+        type: 'file',
+        filename: '/file.txt',
+        displayPath: 'file.txt',
+        content: 'reference body',
+      }),
+    );
+    expect([
+      ...projectQueryEvent(
+        event,
+        {
+          sessionId: 'sess-1',
+          includePartialMessages: false,
+        },
+        () => {},
+      ),
+    ]).toEqual([]);
+  });
+
+  it.each([undefined, false, true])(
+    'projects referenced text and PDF images only with opt-in (%s)',
+    (emitReferenceContent) => {
+      const { output, lines } = collect({ emitReferenceContent });
+      const attachments = [
+        new FileAttachment({
+          type: 'file',
+          filename: '/file.txt',
+          displayPath: 'file.txt',
+          content: 'reference body',
+        }),
+        new PDFFileAttachment({
+          type: 'pdf_file',
+          filename: '/file.pdf',
+          displayPath: 'file.pdf',
+          fileSize: 1024,
+          pageCount: 1,
+          pages: [{ mediaType: 'image/jpeg', base64: 'cGFnZQ==' }],
+        }),
+      ];
+      for (const attachment of attachments) {
+        for (const message of projectQueryEvent(
+          createAttachmentMessage(attachment),
+          {
+            sessionId: 'sess-1',
+            includePartialMessages: false,
+            emitReferenceContent: true,
+          },
+          () => {},
+        )) {
+          output.handle({ kind: 'threadMessage', message });
+        }
+      }
+      output.handle({
+        kind: 'threadMessage',
+        message: {
+          type: 'user',
+          uuid: 'prompt',
+          session_id: 'sess-1',
+          parent_tool_use_id: null,
+          message: { role: 'user', content: 'ordinary input' },
+        },
+      });
+      expect(lines).toHaveLength(emitReferenceContent ? 2 : 0);
+      if (emitReferenceContent) {
+        expect(lines[0]).toContain('reference body');
+        expect(JSON.parse(lines[1]).message.content).toContainEqual({
+          type: 'image',
+          source: {
+            type: 'base64',
+            media_type: 'image/jpeg',
+            data: 'cGFnZQ==',
+          },
+        });
+      }
+    },
+  );
   it('dedupes consecutive init frames but re-emits one for the next turn', () => {
     const { output, lines } = collect();
     const snapshotEvent = {
@@ -197,6 +282,86 @@ describe('StreamJsonOutput', () => {
 
     expect(lines).toHaveLength(1);
     expect(JSON.parse(lines[0]!)).toMatchObject({ type: 'user', uuid: 'u2' });
+  });
+
+  it('keeps synthetic, subagent and replay user frames', () => {
+    const { output, lines } = collect();
+    const base = {
+      type: 'user',
+      session_id: 'sess-1',
+      message: { role: 'user', content: [{ type: 'text', text: 'body' }] },
+    };
+    output.handle({
+      kind: 'threadMessage',
+      message: {
+        ...base,
+        uuid: 'u-summary',
+        isSynthetic: true,
+      },
+    } as unknown as ThreadEvent);
+    output.handle({
+      kind: 'threadMessage',
+      message: {
+        ...base,
+        uuid: 'u-subagent',
+        parent_tool_use_id: 'tool-1',
+      },
+    } as unknown as ThreadEvent);
+    output.handle({
+      kind: 'threadMessage',
+      message: {
+        ...base,
+        uuid: 'u-replay',
+        isReplay: true,
+      },
+    } as unknown as ThreadEvent);
+
+    expect(lines).toHaveLength(3);
+    expect(lines.map((line) => JSON.parse(line).uuid)).toEqual([
+      'u-summary',
+      'u-subagent',
+      'u-replay',
+    ]);
+  });
+
+  it('flushes pending hook_diagnostics before compact_boundary so the summary follows immediately', () => {
+    const { output, lines } = collect();
+    output.handle({
+      kind: 'notice',
+      notice: {
+        kind: 'hookDiagnostics',
+        snapshot: { readStatus: 'complete', checkedAt: 'now', diagnostics: [] },
+      },
+    } as unknown as ThreadEvent);
+    output.handle({
+      kind: 'threadMessage',
+      message: {
+        type: 'system',
+        subtype: 'compact_boundary',
+        compact_metadata: { trigger: 'auto', pre_tokens: 1234 },
+        uuid: 'b-1',
+        session_id: 'sess-1',
+      },
+    } as unknown as ThreadEvent);
+    output.handle({
+      kind: 'threadMessage',
+      message: {
+        type: 'user',
+        isSynthetic: true,
+        message: {
+          role: 'user',
+          content: [{ type: 'text', text: 'Summary of earlier conversation.' }],
+        },
+        uuid: 'u-summary',
+        session_id: 'sess-1',
+      },
+    } as unknown as ThreadEvent);
+
+    expect(lines.map((line) => JSON.parse(line))).toMatchObject([
+      { type: 'system', subtype: 'hook_diagnostics' },
+      { type: 'system', subtype: 'compact_boundary', uuid: 'b-1' },
+      { type: 'user', isSynthetic: true, uuid: 'u-summary' },
+    ]);
   });
 
   it('forwards session messages and ignores non-documented event kinds', () => {

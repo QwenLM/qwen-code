@@ -22,7 +22,7 @@ import {
   getCanUseToolDescription,
   getCanUseToolTitle,
 } from './sessionPermissionPrompt.js';
-import { recordSessionAsk } from './sessionAskChannel.js';
+import { recordSessionAsk } from './sessionAskMetrics.js';
 import {
   REPEATED_TOOL_CALL_PERMISSION_KIND,
   createAskHandler,
@@ -68,6 +68,20 @@ export interface ThreadPermissionHandlingParams {
   readonly onInterrupt: () => void;
 }
 
+// TODO(permissions): let each host compose its own ask handler (headless serial vs channel race)
+// so the non-interactive wording is owned by the host instead of living here.
+const NON_INTERACTIVE_DENIAL: AskSettlement = {
+  kind: 'rejected',
+  reason:
+    'Tool use was denied: this call requires approval, but this session has ' +
+    'no approval surface (nobody can answer a permission prompt), so it was ' +
+    'denied automatically. The action was NOT performed and nothing was ' +
+    'changed; do not claim it succeeded. Do not retry this call: it, and any ' +
+    'other action that requires approval, will be denied the same way for the ' +
+    'rest of this session. Continue with the parts of the task that do not ' +
+    'require approval.',
+};
+
 /**
  * 权限裁决的会话侧分流：宿主提供 canUseTool 时装 can_use_tool 控制通道，与
  * PermissionRequest hook 竞速；没提供则只留 hook-only handler。
@@ -97,7 +111,14 @@ export function installThreadPermissionHandling(
   // 「没人可问」的唯一安全解读是拒绝每一次 ask。
   const bridge = createPermissionRequestHookBridge(params.config);
   params.config.setPermissionAskHandler(
-    bridge ? withPermissionRequestHookHandler(undefined, bridge) : undefined,
+    bridge
+      ? withPermissionRequestHookHandler(
+          undefined,
+          bridge,
+          undefined,
+          NON_INTERACTIVE_DENIAL,
+        )
+      : undefined,
   );
   // doom-loop 守卫同理解读：没人可问，续跑必须被拒绝而不是被假定同意。
   params.config.confirmContinuation = undefined;
@@ -215,8 +236,11 @@ export function createThreadPermissionChannel(
                   },
                 );
                 recordSessionAsk(
-                  params.config.permissionAskChannel.askFacts,
+                  params.config.permissionTelemetry.askMetrics,
                   prompt.toolUseId,
+                  params.promptChannel,
+                  startedAt,
+                  { kind: 'aborted' },
                 );
                 settle({ kind: 'aborted' });
               }
@@ -267,8 +291,11 @@ export function createThreadPermissionChannel(
                 waitMs: Date.now() - startedAt,
               });
               recordSessionAsk(
-                params.config.permissionAskChannel.askFacts,
+                params.config.permissionTelemetry.askMetrics,
                 prompt.toolUseId,
+                params.promptChannel,
+                startedAt,
+                { kind: 'aborted' },
               );
               settle({ kind: 'aborted' });
               return;
@@ -290,8 +317,11 @@ export function createThreadPermissionChannel(
               // 正是这条 record 让执行门把拒绝归成 winnerParty 'prompt'，从而落盘
               // toolDenialKind 'user-rejected' 与拒绝理由。
               recordSessionAsk(
-                params.config.permissionAskChannel.askFacts,
+                params.config.permissionTelemetry.askMetrics,
                 prompt.toolUseId,
+                params.promptChannel,
+                startedAt,
+                settlement,
               );
               settle(settlement);
               return;
@@ -312,8 +342,11 @@ export function createThreadPermissionChannel(
                 : {}),
             };
             recordSessionAsk(
-              params.config.permissionAskChannel.askFacts,
+              params.config.permissionTelemetry.askMetrics,
               prompt.toolUseId,
+              params.promptChannel,
+              startedAt,
+              settlement,
             );
             settle(settlement);
           } catch (error) {
@@ -328,8 +361,11 @@ export function createThreadPermissionChannel(
                 error,
               });
               recordSessionAsk(
-                params.config.permissionAskChannel.askFacts,
+                params.config.permissionTelemetry.askMetrics,
                 prompt.toolUseId,
+                params.promptChannel,
+                startedAt,
+                { kind: 'aborted' },
               );
               settle({ kind: 'aborted' });
             }
@@ -358,7 +394,7 @@ export function createThreadPermissionChannel(
       getCurrentMode: () => params.config.getPermissionMode(),
       // recheck 落定的询问由 createAskHandler 自己记 winnerParty 'recheck'，走同一个
       // store；缺了它，执行门读到 undefined，拒绝归因失效。
-      getAskFacts: () => params.config.permissionAskChannel.askFacts,
+      getAskMetrics: () => params.config.permissionTelemetry.askMetrics,
     },
   );
 

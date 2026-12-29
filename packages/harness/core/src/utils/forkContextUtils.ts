@@ -18,10 +18,13 @@
  */
 
 import type { Message } from '../protocol/transcript/message.js';
-import { normalizeMessagesForAPI } from '../protocol/index.js';
 import type { ModelStreamMessage } from '../provider/modelStreamRequest.js';
-import type { NormalizeMessagesForAPIOptions } from '../protocol/provider/request-converter.js';
+import {
+  normalizeMessagesWithInstructionBudget,
+  type NormalizeMessagesForAPIOptions,
+} from '../protocol/provider/request-converter.js';
 import { buildStartupMemoryPrefix } from '../prompts/context-injection.js';
+import { getProjectRuleRoots } from '../utils/projectInstructionBudget.js';
 
 // ---------------------------------------------------------------------------
 // Private helpers
@@ -76,7 +79,7 @@ function getTrailingUnpairedToolUseIds(
  *   1. Prepend startup memory context at the runtime Message[] layer
  *   2. Project to MessageParam[] via normalizeMessagesForAPI()
  *   3. Handle unpaired tool_use blocks with placeholder tool_results
- *      The startup memory user message (agentsMd / autoMemory / currentDate)
+ *      The startup memory user message (agentsMd / autoMemory)
  *      is byte-aligned with the per-request prepend the main loop applies via
  *      buildRequestMessages.
  *
@@ -100,10 +103,24 @@ export function buildForkContextMessages(
   startupMemoryContext?: Readonly<Record<string, string>>,
   projectionOptions: NormalizeMessagesForAPIOptions = {},
 ): ModelStreamMessage[] {
-  return buildForkContextMessagesFromPrefix(
+  return buildForkContextWithInstructionBudget(
+    messages,
+    startupMemoryContext,
+    projectionOptions,
+  ).forkContextMessages;
+}
+
+/** Rebuild a fork prefix and retain its remaining project-instruction budget. */
+export function buildForkContextWithInstructionBudget(
+  messages: readonly Message[],
+  startupMemoryContext?: Readonly<Record<string, string>>,
+  projectionOptions: NormalizeMessagesForAPIOptions = {},
+) {
+  return projectForkContext(
     messages,
     buildStartupMemoryPrefix(startupMemoryContext),
     projectionOptions,
+    getProjectRuleRoots(startupMemoryContext),
   );
 }
 
@@ -118,13 +135,33 @@ export function buildForkContextMessagesFromPrefix(
   messages: readonly Message[],
   requestPrefixMessages?: readonly Message[],
   projectionOptions: NormalizeMessagesForAPIOptions = {},
+  projectRuleRoots?: readonly string[],
 ): ModelStreamMessage[] {
-  const projected = normalizeMessagesForAPI([
-    ...(requestPrefixMessages ?? []),
-    ...messages,
-  ], projectionOptions);
+  return projectForkContext(
+    messages,
+    requestPrefixMessages ?? [],
+    projectionOptions,
+    projectRuleRoots,
+  ).forkContextMessages;
+}
 
-  return completeForkContextMessages(projected);
+function projectForkContext(
+  messages: readonly Message[],
+  requestPrefixMessages: readonly Message[],
+  projectionOptions: NormalizeMessagesForAPIOptions,
+  projectRuleRoots?: readonly string[],
+) {
+  const projected = normalizeMessagesWithInstructionBudget(
+    [...requestPrefixMessages, ...messages],
+    projectionOptions,
+    undefined,
+    undefined,
+    projectRuleRoots,
+  );
+  return {
+    forkContextMessages: completeForkContextMessages(projected.messages),
+    projectInstructionRemainingBytes: projected.remainingBytes,
+  };
 }
 
 /**

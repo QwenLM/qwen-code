@@ -26,6 +26,30 @@ class MessageMaterializerTest {
             new MaterializationTarget("tenant", "poison");
 
     @Test
+    void reportsWhetherAnotherPassShouldFollow() {
+        AgentStateStore store = mock(AgentStateStore.class);
+        MessageMaterializer materializer = new MessageMaterializer(store);
+        when(store.materializeNextBatch(eq("tenant"), eq("poison"), anyInt()))
+                .thenThrow(new IllegalStateException("gap"));
+
+        when(store.findMaterializationTargets(33)).thenReturn(List.of());
+        assertThat(materializer.materialize()).isFalse();
+        when(store.findMaterializationTargets(33)).thenReturn(
+                List.of(new MaterializationTarget("tenant", "live")));
+        assertThat(materializer.materialize()).isTrue();
+        when(store.findMaterializationTargets(33)).thenReturn(List.of(POISON));
+        assertThat(materializer.materialize()).isFalse();
+        // A saturated window means rows wait behind it, even when no batch
+        // in it ran.
+        List<MaterializationTarget> crowded = new ArrayList<>();
+        for (int index = 0; index < 33; index++) {
+            crowded.add(POISON);
+        }
+        when(store.findMaterializationTargets(33)).thenReturn(crowded);
+        assertThat(materializer.materialize()).isTrue();
+    }
+
+    @Test
     void backsOffAndRotatesAFailingTarget() {
         AgentStateStore store = mock(AgentStateStore.class);
         when(store.findMaterializationTargets(33))

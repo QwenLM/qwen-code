@@ -8,13 +8,18 @@ import { AuthType } from '@qwen-code/resource';
 import type { SettingsService } from '@qwen-code/resource';
 import {
   AuthType as CoreAuthType,
+  ModelTransportManager,
+  OPENAI_RESPONSES,
   QODER_ENV_ACCOUNT_REGION,
   setDefaultAuthType,
-  type ModelTransportManager,
+  type ResponsesTransport,
 } from '@qwen-code/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createPublicProviders } from './resourceInitialization.js';
+import {
+  createPublicProviders,
+  createPublicTransports,
+} from './resourceInitialization.js';
 import {
   createQoderProviders,
   isQoderAccountConfigured,
@@ -30,6 +35,57 @@ const settings = {
   peekUserSettingsSource: () => ({ read: () => undefined }),
 } as unknown as SettingsService;
 const transports = {} as ModelTransportManager;
+
+it('个人 Responses transport 将主系统提示词发送为首条 developer 消息', async () => {
+  const transport = new ModelTransportManager(createPublicTransports()).resolve(
+    OPENAI_RESPONSES,
+  );
+  type Client = Parameters<ResponsesTransport['stream']>[0];
+  const stream = vi.fn<Client['api']['inference']['responses']['stream']>(
+    async function* () {
+      yield* [];
+    },
+  );
+  const client = {
+    api: { inference: { responses: { stream } } },
+  } as unknown as Client;
+  const events = transport.stream(client, {
+    resolution: {
+      model: {
+        source: 'custom',
+        key: 'custom/m',
+        displayName: 'm',
+        capabilities: {
+          tools: false,
+          vision: false,
+          reasoning: { supported: false, supportedEfforts: [] },
+          contextWindows: [],
+        },
+        limits: { maxContextTokens: 1024 },
+      },
+      config: {},
+    },
+    prompt: {
+      messages: [
+        { role: 'system', content: 'Follow the application rules.' },
+        { role: 'user', content: 'Hello.' },
+      ],
+    },
+  });
+  await events.next();
+  const body = stream.mock.calls[0]?.[0];
+  expect(body).not.toHaveProperty('instructions');
+  expect(body).toMatchObject({
+    input: [
+      {
+        type: 'message',
+        role: 'developer',
+        content: 'Follow the application rules.',
+      },
+      { type: 'message', role: 'user', content: 'Hello.' },
+    ],
+  });
+});
 
 describe('createPublicProviders', () => {
   beforeEach(() => {

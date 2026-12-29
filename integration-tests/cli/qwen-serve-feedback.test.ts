@@ -12,7 +12,7 @@
  * statistics are disabled in the spawned daemons so no test data leaves
  * for the production RUM sink; the locally observable proof is the
  * `system/ui_telemetry` chat record `logUserFeedback` appends to the
- * session JSONL.
+ * session telemetry sidecar.
  */
 import { mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import * as path from 'node:path';
@@ -117,7 +117,7 @@ async function startRig(opts: {
     let raw: string;
     try {
       raw = readFileSync(
-        path.join(projectDir, 'chats', `${sessionId}.jsonl`),
+        path.join(projectDir, 'chats', `${sessionId}.telemetry.json`),
         'utf8',
       );
     } catch {

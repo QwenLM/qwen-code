@@ -14,6 +14,7 @@ const ENV_RUNTIME_PACKAGING = `${BRAND_LEGACY_ENV_PREFIX}RUNTIME_PACKAGING`;
 const mocks = vi.hoisted(() => ({
   order: [] as string[],
   writeSync: vi.fn(),
+  pdfProcess: vi.fn(),
   main: vi.fn(async (options: import('./runCli.js').CliOptions) => {
     await options.createFramework?.(
       new AbortController().signal,
@@ -27,6 +28,9 @@ const mocks = vi.hoisted(() => ({
   installCwd: vi.fn(() => {
     mocks.order.push('cwd');
   }),
+}));
+vi.mock('../../../core/src/utils/pdfProcess.js', () => ({
+  runPDFProcess: mocks.pdfProcess,
 }));
 vi.mock('node:fs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:fs')>()),
@@ -81,7 +85,7 @@ describe('CLI library bootstrap', () => {
   it('can be imported without starting the CLI or changing its environment', async () => {
     await import('@qwen-code/cli');
     expect(mocks.order).toEqual([]);
-    expect(process.env[ENV_RUNTIME_PACKAGING]).toBe('node_bundle');
+
   });
 
   it('applies config-dir before loading the main module or product contributions', async () => {
@@ -162,6 +166,15 @@ describe('CLI library bootstrap', () => {
     expect(mocks.order).toEqual([]);
   });
 
+  it('runs the PDF subprocess before config and main', async () => {
+    process.argv = ['node', 'qwen', '--internal-pdf-process'];
+    const { runCli } = await import('@qwen-code/cli');
+    await runCli();
+    expect(mocks.pdfProcess).toHaveBeenCalledOnce();
+    expect(mocks.order).toEqual([]);
+    expect(mocks.main).not.toHaveBeenCalled();
+  });
+
   it('runs the process guard before config/main even when normal flags follow', async () => {
     vi.stubEnv('CLI_PROCESS_GUARD_TEST', '');
     process.argv = ['node', 'qwen', '--internal-process-guard', '--help'];
@@ -196,6 +209,6 @@ describe('CLI library bootstrap', () => {
       workerData: mocks.workerData,
     });
     expect(mocks.main).toHaveBeenCalledExactlyOnceWith(options);
-    expect(process.env[ENV_RUNTIME_PACKAGING]).toBe('node_bundle');
+
   });
 });

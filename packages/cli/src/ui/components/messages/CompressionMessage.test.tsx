@@ -7,9 +7,11 @@
 import { render } from 'ink-testing-library';
 import type { CompressionDisplayProps } from './CompressionMessage.js';
 import { CompressionMessage } from './CompressionMessage.js';
-import { CompressionStatus } from '@qwen-code/qwen-code-core';
+import { CompressionStatus } from '@qwen-code/qwen-code-core/core/turn.js';
 import type { CompressionProps } from '../../types.js';
-import { describe, it, expect } from 'vitest';
+import { setLanguageAsync } from '../../../i18n/index.js';
+import { SUPPORTED_LANGUAGES } from '../../../i18n/languages.js';
+import { afterEach, describe, it, expect } from 'vitest';
 
 describe('<CompressionMessage />', () => {
   const createCompressionProps = (
@@ -238,6 +240,10 @@ describe('<CompressionMessage />', () => {
       });
     });
 
+    afterEach(async () => {
+      await setLanguageAsync('en');
+    });
+
     it('shows API error message when compression side-query fails', () => {
       const props = createCompressionProps({
         isPending: false,
@@ -251,6 +257,41 @@ describe('<CompressionMessage />', () => {
       expect(output).toContain(
         'Could not compress chat history due to an API error.',
       );
+    });
+
+    it('shows API error detail when provided, including in localized locales', async () => {
+      const detail = 'HTTP 429 (rate-limit)';
+      const props = createCompressionProps({
+        isPending: false,
+        originalTokenCount: 100000,
+        newTokenCount: 100000,
+        compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+        apiErrorDetail: detail,
+      });
+
+      const enFrame = render(<CompressionMessage {...props} />).lastFrame();
+      expect(enFrame).toContain(
+        'Could not compress chat history due to an API error: HTTP 429 (rate-limit).',
+      );
+
+      await setLanguageAsync('zh');
+      const zhFrame = render(<CompressionMessage {...props} />).lastFrame();
+      expect(zhFrame).toContain(
+        '由于 API 错误，无法压缩聊天历史：HTTP 429 (rate-limit)。',
+      );
+
+      for (const language of SUPPORTED_LANGUAGES) {
+        await setLanguageAsync(language.code);
+        const frame = render(<CompressionMessage {...props} />).lastFrame();
+        const normalized = frame?.replace(/\s+/g, ' ') ?? '';
+        expect(normalized).toContain(detail);
+        expect(normalized).not.toContain('{{detail}}');
+        if (language.code !== 'en') {
+          expect(normalized).not.toContain(
+            'Could not compress chat history due to an API error:',
+          );
+        }
+      }
     });
 
     it('shows the input-too-large failure message (#9455)', () => {

@@ -50,7 +50,12 @@ public final class ExtensionRecordJournal {
 
     /** Acquires the writer and commits the Session's genesis. */
     public ExtensionRecordJournal open() {
-        acquire().commit(genesis(
+        return open(60_000L);
+    }
+
+    /** Acquires the writer with an explicit lease, then commits the genesis. */
+    public ExtensionRecordJournal open(long leaseMillis) {
+        acquire(leaseMillis).commit(genesis(
                 "{\"subtype\":\"session_execution_engine\"}\n"
                         + "{\"subtype\":\"managed_session_header_v1\"}\n",
                 List.of()));
@@ -60,8 +65,13 @@ public final class ExtensionRecordJournal {
 
     /** Acquires the writer and leaves the genesis to the test. */
     public ExtensionRecordJournal acquire() {
+        return acquire(60_000L);
+    }
+
+    /** Acquires the writer with an explicit lease, leaving the genesis to the test. */
+    public ExtensionRecordJournal acquire(long leaseMillis) {
         writerGeneration = store.acquireWriter(tenantId, sessionId, TOKEN,
-                new AcquireWriterRequest(workspaceId, WRITER, 60_000L))
+                new AcquireWriterRequest(workspaceId, WRITER, leaseMillis))
                 .writerGeneration();
         return this;
     }

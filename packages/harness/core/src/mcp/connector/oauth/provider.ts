@@ -6,10 +6,12 @@
  */
 
 import * as crypto from 'node:crypto';
+import { OAuthErrorCode } from '@modelcontextprotocol/client';
+import { McpOAuthMissingIssuerError } from '../../authError.js';
 import { URL } from 'node:url';
 import { openBrowserSecurely } from '../../../utils/secure-browser-launcher.js';
 import { unmanagedRequest } from '../../../utils/fetch.js';
-import type { OAuthToken } from '../../token-storage/types.js';
+import type { OAuthCredentials, OAuthToken } from '../../token-storage/types.js';
 
 const OAUTH_REQUEST_TIMEOUT_MS = 30_000;
 
@@ -103,6 +105,7 @@ import {
   buildAuthorizationUrl,
   exchangeCodeForToken,
   isInvalidCredentialsError,
+  OAuthTokenEndpointError,
   refreshAccessToken as refreshAccessTokenShared,
   REDIRECT_PATH,
   type OAuthFlowConfig,
@@ -213,14 +216,34 @@ export interface OAuthClientRegistrationResponse {
   scope?: string;
 }
 
+/** A legacy credential may serve access requests, but cannot prove refresh ownership. */
+export function missingIssuerReauthenticationError(
+  serverName: string,
+  trigger: 'expired' | 'unauthorized',
+): McpOAuthMissingIssuerError {
+  runLogger.warn(
+    `[mcp] oauth refresh skipped server=${JSON.stringify(serverName)} reason=missing_issuer trigger=${trigger} action=reauthenticate; no refresh token was sent. Use /mcp -> Authenticate.`,
+  );
+  return new McpOAuthMissingIssuerError(
+    `MCP server '${serverName}' requires reauthentication: the stored OAuth credential has no issuer and its access token ${trigger === 'expired' ? 'has expired' : 'was rejected (401)'}. Use /mcp -> Authenticate.`,
+  );
+}
+
 /**
  * Provider for handling OAuth authentication for MCP servers.
  */
 export class MCPOAuthProvider {
   private readonly tokenStorage: MCPOAuthTokenStorage;
+  private unsavedRefresh?: { refreshed: OAuthToken; stored: OAuthToken };
 
   constructor(tokenStorage: MCPOAuthTokenStorage = new MCPOAuthTokenStorage()) {
     this.tokenStorage = tokenStorage;
+  }
+
+  /** A failed write leaves the previous token in storage for this refresh only. */
+  expectedStoredToken(token: OAuthToken): OAuthToken {
+    const pending = this.unsavedRefresh;
+    return pending?.refreshed === token ? pending.stored : token;
   }
 
   /**
@@ -387,19 +410,20 @@ export class MCPOAuthProvider {
    * @param config OAuth configuration
    * @param refreshToken The refresh token
    * @param tokenUrl The token endpoint URL
+   * @param resource The resource the sign-in was for (RFC 8707)
    * @returns The new token response
    */
   async refreshAccessToken(
     config: MCPOAuthConfig,
     refreshToken: string,
     tokenUrl: string,
+    resource?: string,
     signal?: AbortSignal,
   ): Promise<OAuthTokenResponse> {
     if (!config.clientId) {
       throw new Error('Missing required clientId for token refresh');
     }
 
-    // Refreshes carry no resource (Work's gateway expects none).
     return refreshAccessTokenShared(
       {
         clientId: config.clientId,
@@ -409,7 +433,8 @@ export class MCPOAuthProvider {
       },
       refreshToken,
       tokenUrl,
-      ...((signal ? [undefined, signal] : []) as [string?, AbortSignal?]),
+      resource,
+      signal,
     );
   }
 
@@ -784,13 +809,15 @@ ${authUrl}
 
     runLogger.debug('✓ Authorization code received, exchanging for tokens...');
 
-    // Exchange code for tokens
-    // The token exchange carries no resource (Work's gateway expects none).
+    // Exchange code for tokens. The token request names the same resource as
+    // the authorization request (RFC 8707): a server that requires it rejects
+    // the exchange when it is missing.
     const tokenResponse = await exchangeCodeForToken(
       flowConfig,
       code,
       pkceParams.codeVerifier,
       redirectPort,
+      resource,
     );
 
     // Convert to our token format
@@ -878,6 +905,7 @@ ${authUrl}
     config: MCPOAuthConfig,
     signal?: AbortSignal,
   ): Promise<OAuthToken | null> {
+    this.unsavedRefresh = undefined;
     runLogger.debug(`Getting valid token for server: ${serverName}`);
     const credentials = await this.tokenStorage.getCredentials(serverName);
     signal?.throwIfAborted();
@@ -898,21 +926,31 @@ ${authUrl}
       return token;
     }
 
-    // Try to refresh if we have a refresh token.
-    // Use a cross-process file lock to serialize refresh across multiple CLI
-    // instances — prevents race conditions where concurrent refreshes
-    // invalidate a one-time-use refresh_token.
-    if (token.refreshToken && config.clientId && credentials.tokenUrl) {
-      return this.refreshTokenWithLock(
-        serverName,
-        config,
-        credentials.tokenUrl,
-        credentials.mcpServerUrl,
-        signal,
-      );
+    if (!token.issuer) {
+      throw missingIssuerReauthenticationError(serverName, 'expired');
     }
 
-    return null;
+    // The five-minute refresh window is not the access token's expiry.
+    if (!token.refreshToken) {
+      return token.expiresAt && token.expiresAt > Date.now() ? token : null;
+    }
+    if (!credentials.tokenUrl) return null;
+
+    // URL-only servers discover or register their client at sign-in. Reuse
+    // that public client under the same refresh lock as a configured one.
+    // Never pair a configured secret with an inferred client identity.
+    if (!config.clientId) {
+      if (
+        config.clientSecret ||
+        !credentials.clientId ||
+        credentials.issuer !== token.issuer ||
+        (config.issuer && config.issuer !== token.issuer)
+      ) {
+        return null;
+      }
+      config = { ...config, clientId: credentials.clientId };
+    }
+    return this.refreshTokenWithLock(serverName, config, credentials, signal);
   }
 
   /**
@@ -925,8 +963,7 @@ ${authUrl}
   private async refreshTokenWithLock(
     serverName: string,
     config: MCPOAuthConfig,
-    tokenUrl: string,
-    mcpServerUrl?: string,
+    credentials: OAuthCredentials,
     signal?: AbortSignal,
   ): Promise<OAuthToken | null> {
     let refreshLock: FileLock;
@@ -974,11 +1011,35 @@ ${authUrl}
         return storedToken;
       }
 
-      // The latest refresh token: another process may have stored a new one.
-      const currentRefreshToken = storedToken.refreshToken;
-      if (!currentRefreshToken) {
+      if (!storedToken.issuer) {
+        throw missingIssuerReauthenticationError(serverName, 'expired');
+      }
+
+      // A sign-in during the wait can replace both issuer and client. The
+      // caller's config (including its client secret) still belongs to the
+      // original identity; only token rotation within that identity is safe.
+      if (
+        storedToken.issuer !== credentials.token.issuer ||
+        freshCredentials.issuer !== credentials.issuer ||
+        freshCredentials.clientId !== credentials.clientId ||
+        freshCredentials.tokenUrl !== credentials.tokenUrl
+      ) {
+        runLogger.warn(
+          `[mcp] oauth refresh skipped server=${JSON.stringify(serverName)} reason=credential_identity_changed; no refresh token or client secret was sent.`,
+        );
         return null;
       }
+
+      // The latest refresh token: another process may have stored a new one.
+      const currentRefreshToken = storedToken.refreshToken;
+      const { tokenUrl, mcpServerUrl } = freshCredentials;
+      if (!currentRefreshToken || !tokenUrl) {
+        return null;
+      }
+      // The refresh request names the resource the sign-in used (RFC 8707);
+      // credentials saved without one fall back to their recorded address.
+      const resource =
+        freshCredentials.resource ?? this.buildResourceParam(mcpServerUrl);
 
       // A lost refresh lock may mean a peer is already spending this token.
       try {
@@ -999,7 +1060,8 @@ ${authUrl}
         config,
         currentRefreshToken,
         tokenUrl,
-        ...(signal ? [signal] : []),
+        resource,
+        signal,
       );
       signal?.throwIfAborted();
 
@@ -1014,10 +1076,7 @@ ${authUrl}
       if (newTokenResponse.expires_in) {
         newToken.expiresAt = Date.now() + newTokenResponse.expires_in * 1000;
       }
-      const issuer = storedToken.issuer ?? config.issuer;
-      if (issuer) {
-        newToken.issuer = issuer;
-      }
+      newToken.issuer = storedToken.issuer;
 
       try {
         const saved = await this.tokenStorage.saveRefreshedToken(
@@ -1027,8 +1086,8 @@ ${authUrl}
           config.clientId,
           tokenUrl,
           mcpServerUrl,
-          ...((signal ? [undefined, () => signal.throwIfAborted()] : []) as [
-            string?,
+          resource,
+          ...((signal ? [() => signal.throwIfAborted()] : []) as [
             (() => void)?,
           ]),
         );
@@ -1046,6 +1105,7 @@ ${authUrl}
         signal?.throwIfAborted();
         // The refresh worked; only keeping it did not. The stored credentials
         // are not invalid, so they stay, and the fresh token still serves now.
+        this.unsavedRefresh = { refreshed: newToken, stored: storedToken };
         runLogger.warn(
           `Refreshed token for MCP server ${serverName} could not be saved: ${getErrorMessage(saveError)}`,
         );
@@ -1054,7 +1114,31 @@ ${authUrl}
       return newToken;
     } catch (error) {
       signal?.throwIfAborted();
-      coreEvents.emitFeedback('error', 'Failed to refresh auth token.', error);
+      if (error instanceof McpOAuthMissingIssuerError) throw error;
+      // Token endpoints may echo credentials in the response description.
+      let diagnostic = error;
+      if (error instanceof OAuthTokenEndpointError) {
+        const code = Object.values(OAuthErrorCode).find((v) => v === error.code);
+        diagnostic = new Error(
+          `OAuth refresh failed (HTTP ${error.status}): ${code ?? 'unknown'}`,
+        );
+      }
+      // Keep both tokens during the early refresh window. Re-read in case
+      // another process signed in or cleared the grant during the request.
+      if (storedToken?.expiresAt && storedToken.expiresAt > Date.now()) {
+        runLogger.warn(
+          `[mcp] ${getErrorMessage(diagnostic)} for '${serverName}', keeping credentials for retry`,
+        );
+        const current = (await this.tokenStorage.getCredentials(serverName))?.token;
+        signal?.throwIfAborted();
+        if (current?.expiresAt && current.expiresAt <= Date.now()) return null;
+        return current ?? null;
+      }
+      coreEvents.emitFeedback(
+        'error',
+        'Failed to refresh auth token.',
+        diagnostic,
+      );
       // Only an answer that the credentials are invalid removes them, and
       // only while they are still the ones refreshed. Any other failure — the
       // network, the server — says nothing about them: they stay for the

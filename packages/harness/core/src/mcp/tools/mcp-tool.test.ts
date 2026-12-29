@@ -31,18 +31,10 @@ import { type ToolResult } from '../../tools/tools.js';
 import type { CallableTool, Part } from '@google/genai';
 import { processImageBufferWithTokenBudget } from '../../utils/imageReader.js';
 import { getToolParameterDiagnosticData } from '../../tools/tool-parameter-diagnostics.js';
-import { MCP_POLICY_BLOCKED_MESSAGE } from '../gate.js';
 import { ProtocolError, ProtocolErrorCode, SdkError, SdkErrorCode } from '@modelcontextprotocol/client';
 import { ToolErrorType } from '../../tools/tool-error.js';
 import type { Client } from '@modelcontextprotocol/client';
 import type { McpClientContext } from '../mcpClientContext.js';
-
-/**
- * Stands in for the wording a host gate supplies with its denial. Core no longer
- * owns this sentence — it only records and replays whatever the gate gave it.
- */
-const HOST_POLICY_MESSAGE =
-  'This MCP server has been disabled by enterprise policy. Contact your administrator.';
 
 vi.mock('../../utils/imageReader.js', async (importOriginal) => {
   const actual =
@@ -290,55 +282,6 @@ describe('DiscoveredMCPTool', () => {
       expect(tool.schema.parametersJsonSchema).toEqual(inputSchema);
       expect(tool.serverToolName).toBe(serverToolName);
     });
-  });
-
-  it('re-checks the MCP gate immediately before a tool call', async () => {
-    const governedTool = new DiscoveredMCPTool(
-      mockCallableToolInstance,
-      serverName,
-      serverToolName,
-      baseDescription,
-      inputSchema,
-      undefined,
-      undefined,
-      undefined,
-      {
-        setUserInteractedWithMcp: vi.fn(),
-        canUseMcpServer: vi.fn().mockReturnValue(false),
-        getMcpServerDenyMessage: vi.fn().mockReturnValue(HOST_POLICY_MESSAGE),
-      } as never,
-    );
-
-    await expect(
-      governedTool
-        .build({ param: 'value' })
-        .execute(new AbortController().signal),
-    ).rejects.toThrow(/disabled by enterprise policy/);
-    expect(mockCallTool).not.toHaveBeenCalled();
-  });
-
-  it('blocks with a generic message when the gate recorded no wording', async () => {
-    const governedTool = new DiscoveredMCPTool(
-      mockCallableToolInstance,
-      serverName,
-      serverToolName,
-      baseDescription,
-      inputSchema,
-      undefined,
-      undefined,
-      undefined,
-      {
-        setUserInteractedWithMcp: vi.fn(),
-        canUseMcpServer: vi.fn().mockReturnValue(false),
-      } as never,
-    );
-
-    await expect(
-      governedTool
-        .build({ param: 'value' })
-        .execute(new AbortController().signal),
-    ).rejects.toThrow(MCP_POLICY_BLOCKED_MESSAGE);
-    expect(mockCallTool).not.toHaveBeenCalled();
   });
 
   describe('toClassifierInput', () => {
