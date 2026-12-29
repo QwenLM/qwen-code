@@ -169,7 +169,7 @@ export async function run(ctx: Context, input: Input): Promise<Output> {
       if (!symref) throw new Error();
       branch = symref;
       await command('check-ref-format', '--branch', branch);
-      await command('remote', 'set-branches', 'origin', branch);
+      await command('remote', 'set-branches', 'origin', '--', branch);
       await command(
         '-c',
         `http.proxy=${tunnel.proxy}`,

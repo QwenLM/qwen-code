@@ -10,6 +10,7 @@ import {
   lstat,
   mkdtemp,
   mkdir,
+  readdir,
   readFile,
   realpath,
   rm,
@@ -473,4 +474,58 @@ itPosix('rejects a default branch that is not a valid local name', async () => {
   await expect(run(ctx(), input)).rejects.toThrow('Clone failed');
   expect(progress).toHaveBeenLastCalledWith(10);
   await expect(requests).toHaveBeenCalledTimes(1);
+});
+
+itPosix('rejects listings above the output cap before checkout', async () => {
+  const blob = Buffer.from(
+    git('-C', 'source', 'rev-parse', 'HEAD:file').toString().trim(),
+    'hex',
+  );
+  const parts: Buffer[] = [];
+  for (let i = 0; i < 80_000; i++) {
+    parts.push(
+      Buffer.from(
+        `100644 file${String(i).padStart(6, '0')}` + 'x'.repeat(50) + '\0',
+      ),
+      blob,
+    );
+  }
+  const tree = execFileSync(
+    '/usr/bin/git',
+    [
+      '-C',
+      'source',
+      'hash-object',
+      '-w',
+      '--literally',
+      '-t',
+      'tree',
+      '--stdin',
+    ],
+    { cwd: dir, input: Buffer.concat(parts) },
+  )
+    .toString()
+    .trim();
+  const commit = execFileSync(
+    '/usr/bin/git',
+    [
+      '-C',
+      'source',
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.invalid',
+      'commit-tree',
+      tree,
+      '-m',
+      'huge',
+    ],
+    { cwd: dir },
+  )
+    .toString()
+    .trim();
+  git('-C', 'source', 'update-ref', 'refs/heads/develop', commit);
+  await expect(run(ctx(), input)).rejects.toThrow('Clone failed');
+  expect(progress).toHaveBeenLastCalledWith(75);
+  expect(await readdir(root)).toEqual(['.git']);
 });
