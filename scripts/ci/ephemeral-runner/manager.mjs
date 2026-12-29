@@ -263,6 +263,7 @@ export function createManager(config, dependencies = {}) {
   const uniqueRunnerName = (slot) =>
     `${runnerName(slot)}-${randomUUID().slice(0, 8)}`;
   const execute = dependencies.command || command;
+  const removeEntry = dependencies.rm ?? rm;
   const remoteSsh = config.dockerHost
     ? parseSshDockerHost(config.dockerHost)
     : null;
@@ -1202,8 +1203,15 @@ export function createManager(config, dependencies = {}) {
         (!error.status && error.retryAt)
       ) {
         try {
-          await rm(slotPath(slot), { force: true });
+          await removeEntry(slotPath(slot), { force: true });
         } catch (cleanupError) {
+          try {
+            await save(slot, { ...state, rejected: true });
+          } catch (saveError) {
+            log(
+              `slot ${slot}: failed to mark JIT intent rejected (${saveError.code})`,
+            );
+          }
           log(
             `slot ${slot}: failed to remove JIT intent (${cleanupError.code})`,
           );

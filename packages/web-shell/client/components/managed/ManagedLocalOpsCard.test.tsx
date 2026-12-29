@@ -909,10 +909,12 @@ describe('ManagedLocalOpsCard', () => {
         </I18nProvider>,
       );
     });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(5_000);
-    });
-    expect(status).toBe(2);
+    for (let tick = 0; tick < 3; tick++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+    }
+    expect(status).toBe(4);
     expect(nodes).toBe(1);
     expect(container.textContent).not.toContain('GitHub Actions');
     await act(async () =>

@@ -368,6 +368,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   const supportedRef = useRef(supported);
   supportedRef.current = supported;
   const mutationVersionRef = useRef(0);
+  const diagnosticsLoadedRef = useRef(false);
   const reportExpiriesRef = useRef(new Map<string, number>());
   const pruneExpiredReports = useCallback(
     (list: readonly WorkerGatewayNode[]) => {
@@ -441,6 +442,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           setNodes([]);
           setWorkspaces([]);
           setExternalShellEnabled(null);
+          diagnosticsLoadedRef.current = false;
           reportExpiriesRef.current = new Map();
           return;
         }
@@ -457,7 +459,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         reportExpiriesRef.current = expiries;
         setLoadError(null);
         setNodes(pruneExpiredReports(nodeResult.nodes));
-        if (fleetOnly || background) return;
+        if (fleetOnly || (background && diagnosticsLoadedRef.current)) return;
 
         // Optional diagnostics can take longer than workspace discovery. Keep the
         // previous policy visible until the new one resolves so an unchanged
@@ -481,6 +483,9 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         if (!controller.signal.aborted && result?.supported) {
           setWorkspaces(result.workspaces);
         }
+        if (!controller.signal.aborted && result !== null) {
+          diagnosticsLoadedRef.current = true;
+        }
       } catch (failure) {
         if (
           controller.signal.aborted ||
@@ -493,12 +498,14 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           copy.loadFailed,
         );
         if (background) {
+          setError(null);
           setLoadError(formatted);
           return;
         }
         if (isWorkerGatewayClientError(failure) && failure.isUnsupported) {
           setSupported(false);
           setNodes([]);
+          diagnosticsLoadedRef.current = false;
           reportExpiriesRef.current = new Map();
           return;
         }
@@ -506,11 +513,13 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           isWorkerGatewayClientError(failure) &&
           failure.code !== 'network_error' &&
           !failure.code.startsWith('http_');
+        const transientFailure = !isWorkerGatewayClientError(failure);
         if (
           fleetOnly ||
           alwaysVisible ||
           supportedRef.current === true ||
-          knownGatewayError
+          knownGatewayError ||
+          transientFailure
         ) {
           setSupported(true);
           setLoadError(formatted);

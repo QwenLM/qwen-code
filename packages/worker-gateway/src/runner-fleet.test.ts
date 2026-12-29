@@ -47,12 +47,18 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       );
       expect(status).toBe(200);
       const url = () => `${base()}/nodes/${json['nodeId']}`;
+      const deviceHeaders = {
+        Authorization: `Bearer ${json['deviceToken']}`,
+      };
       return {
         url,
+        headers: deviceHeaders,
         report: (body: unknown) =>
-          postJson(gateway.publicUrl + '/v1/worker/v1/runner-report', body, {
-            Authorization: `Bearer ${json['deviceToken']}`,
-          }),
+          postJson(
+            gateway.publicUrl + '/v1/worker/v1/runner-report',
+            body,
+            deviceHeaders,
+          ),
         read: async () =>
           (await fetch(url(), { headers })).json() as Promise<{
             fleet?: { revision: string; remainingMs?: number };
@@ -88,6 +94,24 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       },
     );
     expect(malformed.status).toBe(401);
+    const malformedAuthenticated = await fetch(
+      gateway.publicUrl + '/v1/worker/v1/runner-report',
+      {
+        method: 'POST',
+        headers: { ...a.headers, 'content-type': 'application/json' },
+        body: '{',
+      },
+    );
+    expect(malformedAuthenticated.status).toBe(400);
+    const oversizedAuthenticated = await fetch(
+      gateway.publicUrl + '/v1/worker/v1/runner-report',
+      {
+        method: 'POST',
+        headers: { ...a.headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ ...body, padding: 'x'.repeat(8192) }),
+      },
+    );
+    expect(oversizedAuthenticated.status).toBe(413);
     for (const invalid of measurements.invalidCapacity) {
       expect(
         (

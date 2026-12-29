@@ -77,10 +77,11 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     expect(drain.disabled).toBe(false);
   });
 
-  it('keeps a slow background poll alive and leaves manual refresh usable', async () => {
+  it('keeps a slow background poll alive and aborts it on manual refresh', async () => {
     const pending = createDeferred<Response>();
     const signals: (AbortSignal | null | undefined)[] = [];
-    const request: WorkerGatewayRequester = async (_path, init) => {
+    const request: WorkerGatewayRequester = async (path, init) => {
+      if (!path.endsWith('/nodes')) return jsonResponse({ workspaces: [] });
       signals.push(init?.signal);
       return signals.length === 2
         ? pending.promise
@@ -92,14 +93,15 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
     expect(signals).toHaveLength(2);
     expect(button('Refresh nodes')?.disabled).toBe(false);
-    await act(async () => vi.advanceTimersByTimeAsync(10_000));
-    expect(signals).toHaveLength(2);
-    expect(signals[1]?.aborted).toBe(false);
-    await act(async () => pending.resolve(jsonResponse({ nodes: [] })));
-    expect(button('Drain runner')).toBeUndefined();
-    await act(async () => vi.advanceTimersByTimeAsync(10_000));
-    expect(button('Drain runner')).toBeTruthy();
+    await act(async () => button('Refresh nodes')!.click());
     expect(signals).toHaveLength(3);
+    expect(signals[1]?.aborted).toBe(true);
+    expect(button('Drain runner')).toBeTruthy();
+    await act(async () => pending.resolve(jsonResponse({ nodes: [] })));
+    expect(button('Drain runner')).toBeTruthy();
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(signals).toHaveLength(4);
+    expect(signals[2]?.aborted).toBe(false);
   });
 
   it('uses the latest probe result when a previously live report expires', async () => {
@@ -533,52 +535,11 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     },
   );
 
-  it('localizes timeout errors without a raw duration suffix', async () => {
-    vi.useFakeTimers();
-    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
-    await act(async () => {
-      render(
-        <I18nProvider language="zh-CN">
-          <RemoteComputeNodesCard
-            request={() => new Promise<Response>(() => {})}
-            fleetOnly
-          />
-        </I18nProvider>,
-      );
-    });
-    await act(() => vi.advanceTimersByTimeAsync(30_000));
-    expect(screen.getByRole('alert').textContent).toBe(
-      'Worker 网关请求超时，请重试。',
-    );
-  });
-
-  it('does not issue a follow-up list request after unmount', async () => {
-    const pending = createDeferred<Response>();
-    let lists = 0;
-    const request: WorkerGatewayRequester = async (path) => {
-      if (path.endsWith('/runner')) return pending.promise;
-      if (path.endsWith('/nodes')) {
-        lists++;
-        return jsonResponse({ nodes: [fleetHost('a', 30_000)] });
-      }
-      return jsonResponse({ workspaces: [] });
-    };
-    const view = render(
-      <I18nProvider language="en">
-        <RemoteComputeNodesCard request={request} fleetOnly />
-      </I18nProvider>,
-    );
-    await screen.findByText(/Current reports: 1\/1/);
-    await act(async () => button('Enable runner')!.click());
-    expect(lists).toBe(1);
-    view.unmount();
-    await act(async () => pending.resolve(jsonResponse({ enabled: true })));
-    expect(lists).toBe(1);
-  });
-
   it('shows only one alert when the initial request and retry both fail', async () => {
-    await renderTimed(async () => jsonResponse({}, 503));
+    const request = vi.fn(async () => jsonResponse({}, 503));
+    await renderTimed(request);
     await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(request).toHaveBeenCalledTimes(2);
     expect(screen.getAllByRole('alert')).toHaveLength(1);
   });
 

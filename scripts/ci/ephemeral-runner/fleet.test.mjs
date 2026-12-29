@@ -23,13 +23,14 @@ const worker = {
   deviceToken: 'device_secret',
 };
 
-function fixture(cleanup = async () => {}) {
+function fixture(cleanup = async () => {}, options = {}) {
   const shutdown = new AbortController();
   const events = [];
   const requests = [];
   const managers = [];
   const run = (responses, wait = async () => {}) =>
     runFleet(config, worker, shutdown.signal, {
+      ...options,
       statfs: async () => ({ bavail: 3, bsize: 4096, blocks: 10 }),
       makeManager(localConfig, { fleetNodeId }) {
         assert.equal(localConfig, config);
@@ -398,11 +399,12 @@ test('weights CPU by sampled processors and resets the baseline on hotplug', asy
     [cpu(100, 0), cpu(100, 0)],
     [cpu(125, 75), cpu(150, 50)],
     [cpu(200, 100)],
+    [cpu(400, 200)],
   ];
   t.mock.method(os, 'cpus', () => samples.shift());
   t.mock.method(os, 'availableParallelism', () => 1);
   const f = fixture();
-  await f.run([false, false, false]);
+  await f.run([false, false, false, false]);
   assert.deepEqual(
     f.requests.map(({ body }) => {
       const { cpuCount, cpuUsagePercent } = JSON.parse(body).resources;
@@ -412,6 +414,7 @@ test('weights CPU by sampled processors and resets the baseline on hotplug', asy
       [2, undefined],
       [2, 37.5],
       [1, undefined],
+      [1, 66.7],
     ],
   );
 });
@@ -498,29 +501,24 @@ for (const [reason, reply] of [
   });
 }
 
-test('the five-second deadline aborts the request and drains before retry', async (t) => {
+test('the report deadline aborts a stalled request and drains before retry', async (t) => {
   const log = t.mock.method(console, 'error', () => {});
-  let timeout;
-  const timer = t.mock.method(AbortSignal, 'timeout', () => {
-    timeout = new AbortController();
-    return timeout.signal;
-  });
-  const f = fixture();
+  const f = fixture(async () => {}, { reportTimeout: 100 });
   await f.run(
     [
       true,
-      ({ signal }) => {
-        timeout.abort(new DOMException('timeout', 'TimeoutError'));
-        signal.throwIfAborted();
-        return Response.json({ enabled: true });
-      },
+      ({ signal }) =>
+        new Promise((_, reject) => {
+          const abort = () => reject(signal.reason);
+          if (signal.aborted) abort();
+          else signal.addEventListener('abort', abort, { once: true });
+        }),
       true,
     ],
     async () => {
       if (f.requests.length === 3) f.managers[0].resolve();
     },
   );
-  assert.equal(timer.mock.calls[1].arguments[0], 5000);
   assert.equal(f.requests[1].signal.aborted, true);
   assert.match(log.mock.calls[0].arguments[0], /report failed \(timeout\)/);
   assert.equal(JSON.parse(f.requests[2].body).runner.state, 'draining');
@@ -713,7 +711,7 @@ test('shutdown stops cleanup-only managers created after an aborted running mana
   assert.ok(stops.includes(1));
 });
 
-test('signal interrupts a report and discards a late grant', async () => {
+test('abort during a running report ignores a late grant and stops the manager', async () => {
   const f = fixture();
   await f.run([
     true,

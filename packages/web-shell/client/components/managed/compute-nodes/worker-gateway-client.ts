@@ -439,10 +439,15 @@ function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
     !fleet.revision ||
     !runner ||
     typeof runner.repo !== 'string' ||
+    !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(runner.repo) ||
     typeof runner.poolId !== 'string' ||
+    !/^[a-zA-Z0-9][\w.-]{0,39}$/.test(runner.poolId) ||
     !Array.isArray(runner.labels) ||
     !runner.labels.length ||
-    !runner.labels.every((label) => typeof label === 'string') ||
+    runner.labels.length > 100 ||
+    !runner.labels.every(
+      (label) => typeof label === 'string' && /^[\w-]{1,63}$/.test(label),
+    ) ||
     !['running', 'draining', 'stopped'].includes(runner.state) ||
     !resources ||
     !Number.isSafeInteger(resources.cpuCount) ||
@@ -511,7 +516,40 @@ function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
     delete resources.usedMemoryBytes;
     delete resources.availableMemoryBytes;
   }
-  return fleet;
+  return {
+    enabled: fleet.enabled,
+    revision: fleet.revision,
+    ...(remainingMs !== undefined ? { remainingMs } : {}),
+    report: {
+      runner: {
+        repo: runner.repo,
+        poolId: runner.poolId,
+        labels: [...runner.labels],
+        state: runner.state,
+      },
+      resources: {
+        cpuCount: resources.cpuCount,
+        memoryBytes: resources.memoryBytes,
+        freeDiskBytes: resources.freeDiskBytes,
+        slots,
+        ...(resources.cpuUsagePercent !== undefined
+          ? { cpuUsagePercent: resources.cpuUsagePercent }
+          : {}),
+        ...(resources.usedMemoryBytes !== undefined
+          ? { usedMemoryBytes: resources.usedMemoryBytes }
+          : {}),
+        ...(resources.availableMemoryBytes !== undefined
+          ? { availableMemoryBytes: resources.availableMemoryBytes }
+          : {}),
+        ...(resources.diskBytes !== undefined
+          ? { diskBytes: resources.diskBytes }
+          : {}),
+        ...(resources.slotUsage !== undefined
+          ? { slotUsage: resources.slotUsage }
+          : {}),
+      },
+    },
+  };
 }
 
 function normalizeWorkerNode(raw: Record<string, unknown>): WorkerGatewayNode {

@@ -95,6 +95,46 @@ test('an unlink failure preserves the JIT rejection and retry deadline', async (
   await assert.rejects(manager.cycle(1), { status: 429, retryAt: 1_060_000 });
 });
 
+test('a refused JIT-intent unlink records rejection so the slot can replenish', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  const file = join(f.config.stateDir, 'slot-1.json');
+  let jitCalls = 0;
+  let failRemove = true;
+  const manager = createManager(f.config, {
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.includes('/repos/owner/repo/actions/runners/generate-jitconfig')
+      ) {
+        jitCalls++;
+        if (jitCalls === 1)
+          throw Object.assign(new Error('gh failed (exit 1, HTTP 429)'), {
+            status: 429,
+            retry: 60,
+            limitMessage: true,
+          });
+      }
+      return f.command(program, args, options);
+    },
+    async rm(path, options) {
+      if (failRemove && path === file) {
+        failRemove = false;
+        throw Object.assign(new Error('busy'), { code: 'EACCES' });
+      }
+      return rm(path, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1), { status: 429 });
+  const pending = JSON.parse(await readFile(file, 'utf8'));
+  assert.equal(pending.uncertain, true);
+  assert.equal(pending.rejected, true);
+  advance(60001);
+  await manager.cycle(1);
+  assert.equal(jitCalls, 2);
+  await assert.rejects(readFile(file), { code: 'ENOENT' });
+});
+
 test('403 with only a secondary limit message pauses other requests', async (t) => {
   const f = await managerFixture(t);
   clock(t);
@@ -170,7 +210,9 @@ for (const elapsed of [0, 50_000, 100_000])
   test(`reserve admits cleanup; new window after ${elapsed}ms`, async (t) => {
     const f = await managerFixture(t);
     const advance = clock(t);
+    const quota = {};
     const manager = createManager(f.config, {
+      quota,
       async command(program, args, options) {
         const result = await f.command(program, args, options);
         if (args.includes('POST'))
@@ -190,7 +232,48 @@ for (const elapsed of [0, 50_000, 100_000])
       advance(100000);
     }
     await manager.cycle(1);
+    if (elapsed === 50_000) {
+      assert.equal(quota.left, 500);
+      assert.equal(quota.resetSynthetic, false);
+    } else if (elapsed === 100_000) {
+      assert.equal(quota.left, undefined);
+      assert.equal(quota.resetAt, undefined);
+      assert.equal(quota.resetSynthetic, false);
+    } else {
+      assert.equal(quota.left, 0);
+      assert.equal(quota.resetSynthetic, false);
+    }
   });
+
+test('a fresh response after a window expires records a new budget window', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  const quota = {};
+  let posts = 0;
+  const manager = createManager(f.config, {
+    quota,
+    async command(program, args, options) {
+      const result = await f.command(program, args, options);
+      if (args.includes('POST')) {
+        posts++;
+        return response(
+          posts === 1 ? 2 : 500,
+          Date.now() / 1000 + (posts === 1 ? 100 : 3600),
+          result,
+        );
+      }
+      return result;
+    },
+  });
+  await manager.cycle(1);
+  assert.deepEqual(f.runnerList(), []);
+  advance(100_000);
+  await manager.cycle(1);
+  assert.equal(posts, 2);
+  assert.equal(quota.left, 498);
+  assert.equal(quota.resetSynthetic, false);
+  assert.equal(quota.resetAt, 4_700_000);
+});
 
 for (const [remaining, reset] of [
   [1, 1005],
@@ -619,7 +702,11 @@ test('fresh 429 replaces a synthetic fallback window and honors Retry-After', as
   assert.equal(quota.resetSynthetic, false);
   assert.equal(quota.until, 1_060_001);
   manager.stop();
-  await Promise.allSettled([first, second]);
+  const [firstResult, secondResult] = await Promise.allSettled([first, second]);
+  assert.equal(firstResult.status, 'rejected');
+  assert.match(firstResult.reason.message, /budget paused/);
+  assert.equal(firstResult.reason.retryAt, 1_060_001);
+  assert.equal(secondResult.reason.status, 429);
   await assert.rejects(manager.cycle(1), /budget paused/);
 });
 
@@ -887,6 +974,59 @@ test('implausible rate-limit headers fall back to bounded backoff', async (t) =>
   assert.equal(quota.left, 0);
   assert.equal(quota.resetAt, started + 30000);
   assert.equal(quota.until, started + 15000);
+});
+
+test('a later shorter failure cannot lower an existing quota pause', async (t) => {
+  const f = await managerFixture(t);
+  clock(t);
+  const quota = {};
+  const firstStarted = Promise.withResolvers();
+  const secondStarted = Promise.withResolvers();
+  const releaseFirst = Promise.withResolvers();
+  const releaseSecond = Promise.withResolvers();
+  let jitCalls = 0;
+  const manager = createManager(
+    { ...f.config, slots: 2 },
+    {
+      quota,
+      async command(program, args, options) {
+        if (
+          program === 'gh' &&
+          args.includes('/repos/owner/repo/actions/runners/generate-jitconfig')
+        ) {
+          jitCalls++;
+          if (jitCalls === 1) {
+            firstStarted.resolve();
+            await releaseFirst.promise;
+            throw Object.assign(new Error('limited'), {
+              status: 429,
+              retry: 60,
+              limitMessage: true,
+            });
+          }
+          if (jitCalls === 2) {
+            secondStarted.resolve();
+            await releaseSecond.promise;
+            throw Object.assign(new Error('limited'), {
+              status: 429,
+              retry: 5,
+              limitMessage: true,
+            });
+          }
+        }
+        return f.command(program, args, options);
+      },
+    },
+  );
+  const first = manager.cycle(1);
+  const second = manager.cycle(2);
+  await Promise.all([firstStarted.promise, secondStarted.promise]);
+  releaseFirst.resolve();
+  await assert.rejects(first, { status: 429 });
+  assert.equal(quota.until, 1_060_000);
+  releaseSecond.resolve();
+  await assert.rejects(second, { status: 429 });
+  assert.equal(quota.until, 1_060_000);
 });
 
 test('HTTP-date Retry-After becomes a bounded wait', async (t) => {

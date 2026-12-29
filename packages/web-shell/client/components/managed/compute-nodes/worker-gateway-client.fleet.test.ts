@@ -80,4 +80,68 @@ describe('worker gateway fleet reports', () => {
     expect(nodes[0].fleet).toEqual({ enabled: true });
     expect(nodes[1].fleet).toBeUndefined();
   });
+
+  it('discards runner reports that violate gateway identity constraints', async () => {
+    const read = async (runner: Record<string, unknown>) => {
+      const client = createWorkerGatewayClient({
+        request: async () =>
+          jsonResponse({
+            nodes: [
+              {
+                nodeId: 'ci',
+                fleet: {
+                  enabled: true,
+                  revision: 'r1',
+                  report: {
+                    runner: {
+                      repo: 'org/repo',
+                      poolId: 'ci',
+                      labels: ['x64'],
+                      state: 'running',
+                      ...runner,
+                    },
+                    resources: {
+                      cpuCount: 1,
+                      memoryBytes: 1,
+                      freeDiskBytes: 0,
+                      slots: 1,
+                    },
+                  },
+                },
+              },
+            ],
+          }),
+      });
+      return (await client.listNodes()).nodes[0].fleet;
+    };
+    for (const runner of [
+      { repo: '' },
+      { repo: 'org/repo/extra' },
+      { poolId: 'bad/pool' },
+      { labels: ['a b'] },
+      { labels: ['a'.repeat(64)] },
+      { labels: Array.from({ length: 101 }, (_, i) => `label-${i}`) },
+    ]) {
+      expect(await read(runner)).toEqual({ enabled: true });
+    }
+    const cleaned = await read({});
+    expect(cleaned).toEqual({
+      enabled: true,
+      revision: 'r1',
+      report: {
+        runner: {
+          repo: 'org/repo',
+          poolId: 'ci',
+          labels: ['x64'],
+          state: 'running',
+        },
+        resources: {
+          cpuCount: 1,
+          memoryBytes: 1,
+          freeDiskBytes: 0,
+          slots: 1,
+        },
+      },
+    });
+  });
 });

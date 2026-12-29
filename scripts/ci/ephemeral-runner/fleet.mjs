@@ -43,6 +43,7 @@ export async function runFleet(
     makeManager = createManager,
     wait = sleep,
     statfs: diskStats = statfs,
+    reportTimeout = timeout,
   } = {},
 ) {
   const url = reportUrl(worker);
@@ -97,7 +98,10 @@ export async function runFleet(
       if (state === 'draining' && !completion) await reconcile();
       if (signal.aborted) break;
       const started = performance.now();
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+      const deadline = AbortSignal.any([
+        signal,
+        AbortSignal.timeout(reportTimeout),
+      ]);
       const reported = state;
       let enabled = false;
       let failure;
@@ -202,7 +206,7 @@ export async function runFleet(
       // started during drain cannot grant a new manager permission to run.
       if (state === 'running') {
         clearTimeout(lease);
-        lease = setTimeout(drain, interval + timeout);
+        lease = setTimeout(drain, interval + reportTimeout);
       }
       if (signal.aborted) break;
       await wait(
