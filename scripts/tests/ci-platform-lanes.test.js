@@ -2302,9 +2302,14 @@ describe('GitHub helper tests', () => {
       'manager.quota-cases.test.mjs',
       'manager.quota-review-cases.test.mjs',
       'manager.quota-shutdown-cases.test.mjs',
+      'manager.quota-reset-cases.test.mjs',
     ])
       expect(
         readFileSync('scripts/ci/ephemeral-runner/manager.test.mjs', 'utf8'),
+      ).toContain(`import './${suite}';`);
+    for (const suite of ['fleet.lifecycle.test.mjs', 'fleet.r9.test.mjs'])
+      expect(
+        readFileSync('scripts/ci/ephemeral-runner/fleet.test.mjs', 'utf8'),
       ).toContain(`import './${suite}';`);
   });
 

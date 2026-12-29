@@ -166,7 +166,7 @@ function parseSshDockerHost(value) {
 
 function validate(c) {
   if (
-    !/^[\w.-]+\/[\w.-]+$/.test(c.repo || '') ||
+    !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(c.repo || '') ||
     !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$/.test(c.poolId || '') ||
     !/^(?:[a-zA-Z0-9][a-zA-Z0-9._:/-]*@)?sha256:[a-f0-9]{64}$/.test(
       c.image || '',
@@ -522,9 +522,16 @@ export function createManager(config, dependencies = {}) {
     const knownResetAt = replacesReset ? resetAt : quota.resetAt || resetAt;
     const retryDelayMs =
       retryHonored && retry * 1000 <= MAX_RATE_LIMIT_WAIT_MS ? retry * 1000 : 0;
+    const shortenSynthetic =
+      exhausted &&
+      resetAt === 0 &&
+      quota.resetSynthetic === true &&
+      quota.resetAt !== undefined &&
+      retryDelayMs > 0 &&
+      now + retryDelayMs < quota.resetAt;
     if (limited || (exhausted && !staleReset)) {
       const deadline = Math.max(
-        exhausted && !staleReset ? knownResetAt : 0,
+        exhausted && !staleReset && !shortenSynthetic ? knownResetAt : 0,
         retryDelayMs ? now + retryDelayMs : 0,
       );
       quota.failures = (quota.failures ?? 0) + 1;
@@ -556,12 +563,7 @@ export function createManager(config, dependencies = {}) {
         quota.resetSynthetic = !resetAt;
       } else {
         quota.left = Math.min(quota.left ?? Infinity, remaining);
-        if (
-          remaining === 0 &&
-          quota.resetSynthetic === true &&
-          quota.until !== undefined &&
-          quota.until < quota.resetAt
-        )
+        if (shortenSynthetic && quota.until < quota.resetAt)
           quota.resetAt = quota.until;
       }
     }

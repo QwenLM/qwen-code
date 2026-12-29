@@ -412,13 +412,15 @@ set -a; . /etc/qwen-ephemeral-runner/credentials.env; set +a
 node scripts/ci/ephemeral-runner/fleet.mjs /etc/qwen-ephemeral-runner/config.json "$HOME/.qwen/personal-worker.json"
 ```
 
-For persistent operation, run the command under your own supervisor as the
-manager account. Start it at boot after Docker and the network are ready.
-Use absolute paths to both scripts and the paired JSON. For systemd, create
-a separate fleet unit with `EnvironmentFile=/etc/qwen-ephemeral-runner/credentials.env`,
-`Restart=always`, `RestartSec=10`, `KillMode=mixed` and `TimeoutStopSec=3300`.
-Increase the timeout if needed to exceed `drainTimeoutSeconds` plus
-`shutdownGraceSeconds` and allow time for cleanup. Enable only the fleet unit.
+This foreground command does not survive a logout or reboot. For continuous
+operation, copy the supplied unit to `qwen-runner-fleet.service`, install
+both scripts in its working directory and replace its `ExecStart` with
+`/usr/bin/env node /opt/qwen-ephemeral-runner/fleet.mjs /etc/qwen-ephemeral-runner/config.json /absolute/path/to/personal-worker.json`.
+Use the paired account and its actual paths. Start after Docker and network
+readiness. Keep the credentials file, restart policy and `KillMode=mixed`. Set
+`TimeoutStopSec` above `drainTimeoutSeconds + shutdownGraceSeconds` with
+time for final cleanup. Run `systemctl daemon-reload` and enable only the
+fleet unit with `systemctl enable --now qwen-runner-fleet.service`.
 
 At startup and after shutdown of a manager, fleet takes the manager lock
 and reconciles only slots with local state files, containers or networks.
@@ -433,10 +435,11 @@ not remote Docker capacity. The manager still checks the Docker disk itself.
 Disable the node to drain. A rejected, invalid or timed-out report (5 seconds)
 also stops replenishment. In-flight jobs get the existing `drainTimeoutSeconds`
 plus `shutdownGraceSeconds` window, followed by cleanup. Reports continue
-while draining; re-enabling requires a fresh grant after cleanup. SIGTERM or
-SIGINT drains running slots and also stops an in-progress cleanup-only
-reconciliation while draining at its next cleanup step, then exits without
-changing the saved enablement. If cleanup verification fails during shutdown, fleet retries once
+while draining; re-enabling requires a current grant revision and the manager
+starts only after cleanup completes. An expired report needs a fresh grant.
+SIGTERM or SIGINT drains running slots and also stops an in-progress
+cleanup-only reconciliation while draining at its next cleanup step, then
+exits without changing the saved enablement. If cleanup verification fails during shutdown, fleet retries once
 and exits nonzero if resources still cannot be verified clean. Restart after changing either
 configuration or rotating the device token. After changing the label set or
 slot count or rotating the token, refresh **Local service status** and enable
