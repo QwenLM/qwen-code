@@ -1045,7 +1045,10 @@ export class ChatCompressionService {
       // not the effective `baseUrl` the registry fills with a default.
       const [compactionSelector, compactionEndpoint] =
         effectiveCompactionModel.split('\0');
-      const resolved = resolveModelId(compactionSelector);
+      const resolved = resolveModelId(
+        compactionSelector,
+        buildModelIdContext(config),
+      );
       if (resolved) {
         const models = resolved.authType
           ? config.getAllConfiguredModels([resolved.authType])
@@ -1057,9 +1060,7 @@ export class ChatCompressionService {
             : undefined) ?? sameId[0];
         const window = entry?.contextWindowSize;
         const candidateAuthType =
-          entry?.authType ??
-          resolved.authType ??
-          contentGeneratorConfig.authType;
+          resolved.authType ?? contentGeneratorConfig.authType;
         const candidateBaseUrl =
           entry?.baseUrl ?? entry?.registryBaseUrl ?? coldBaseUrl;
         if (

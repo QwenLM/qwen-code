@@ -201,51 +201,63 @@ interface LastAssistantOutputEstimate {
   conservative: number;
 }
 
-function estimateLastAssistantOutputTokens(
-  contents: Content[],
+function estimateResponseOutputTokens(
+  parts: Part[],
   imageTokenEstimate: number,
   authType?: AuthType,
   baseUrl?: string,
 ): LastAssistantOutputEstimate {
+  const conservativeParts: Part[] = parts.map((part) => {
+    if (
+      typeof part.thoughtSignature !== 'string' ||
+      isThoughtSignatureSentOnWire(part, authType, baseUrl)
+    ) {
+      return part;
+    }
+    const { thoughtSignature: _signature, ...rest } = part;
+    return rest;
+  });
+  let tokens = 0;
+  for (const part of conservativeParts) {
+    if (!part.inlineData && !part.fileData && typeof part.text === 'string') {
+      tokens += estimateContextTextTokens(part.text);
+      if (
+        typeof part.thoughtSignature === 'string' &&
+        part.thoughtSignature.length > 0
+      ) {
+        tokens += estimateContextTextTokens(part.thoughtSignature);
+      }
+    } else {
+      tokens += estimateContentTokens(
+        [{ role: 'model', parts: [part] }],
+        imageTokenEstimate,
+      );
+    }
+  }
+  // Signatures are prompt bytes, not generated output tokens, so even
+  // wire-forwarded signatures are stripped from the lower bound.
+  const withoutSignatures: Part[] = parts.map((part) => {
+    if (typeof part.thoughtSignature !== 'string') return part;
+    const { thoughtSignature: _signature, ...rest } = part;
+    return rest;
+  });
+  const lowerBound = estimateContentTokens(
+    [{ role: 'model', parts: withoutSignatures }],
+    imageTokenEstimate,
+  );
+  return {
+    lowerBound,
+    conservative: Math.max(Math.ceil(tokens), lowerBound),
+  };
+}
+
+function getLastAssistantParts(contents: Content[]): Part[] {
   for (let index = contents.length - 1; index >= 0; index--) {
     const entry = contents[index]!;
     if (entry.role !== 'model' || !entry.parts?.length) continue;
-    const parts: Part[] = entry.parts.map((part) => {
-      if (
-        typeof part.thoughtSignature !== 'string' ||
-        isThoughtSignatureSentOnWire(part, authType, baseUrl)
-      ) {
-        return part;
-      }
-      const { thoughtSignature: _signature, ...rest } = part;
-      return rest;
-    });
-    let tokens = 0;
-    for (const part of parts) {
-      if (!part.inlineData && !part.fileData && typeof part.text === 'string') {
-        tokens += estimateContextTextTokens(part.text);
-        if (
-          typeof part.thoughtSignature === 'string' &&
-          part.thoughtSignature.length > 0
-        ) {
-          tokens += estimateContextTextTokens(part.thoughtSignature);
-        }
-      } else {
-        tokens += estimateContentTokens(
-          [{ role: entry.role, parts: [part] }],
-          imageTokenEstimate,
-        );
-      }
-    }
-    return {
-      lowerBound: estimateContentTokens(
-        [{ role: entry.role, parts }],
-        imageTokenEstimate,
-      ),
-      conservative: Math.ceil(tokens),
-    };
+    return entry.parts;
   }
-  return { lowerBound: 0, conservative: 0 };
+  return [];
 }
 
 export function computeRecoveryPromptEstimate(options: {
@@ -256,6 +268,7 @@ export function computeRecoveryPromptEstimate(options: {
   imageTokenEstimate: number;
   authType?: AuthType;
   baseUrl?: string;
+  lastResponseOutputParts?: Part[];
   getRecoveryContents: () => Content[];
 }): number {
   const {
@@ -266,6 +279,7 @@ export function computeRecoveryPromptEstimate(options: {
     imageTokenEstimate,
     authType,
     baseUrl,
+    lastResponseOutputParts,
     getRecoveryContents,
   } = options;
   const countBased =
@@ -296,29 +310,26 @@ export function computeRecoveryPromptEstimate(options: {
     // message_delta. Only override a reported count that is below the chars/4
     // lower bound; accurate provider counts (including CJK output) remain
     // authoritative instead of being replaced by the 1.5x CJK heuristic.
-    const lastAssistantOutput = estimateLastAssistantOutputTokens(
-      getRecoveryContents(),
+    // Price only what THIS response produced (pre-merge continuation parts)
+    // so a re-sent transport prefix already inside lastPromptTokenCount does
+    // not masquerade as output.
+    const lastAssistantOutput = estimateResponseOutputTokens(
+      lastResponseOutputParts ?? getLastAssistantParts(getRecoveryContents()),
       imageTokenEstimate,
       authType,
       baseUrl,
     );
     if (lastOutputTokenCount < lastAssistantOutput.lowerBound) {
-      const outputTokens = Math.max(
-        lastOutputTokenCount,
+      return estimatePromptTokens(
+        [],
+        recoveryUserContent,
+        lastPromptTokenCount,
         lastAssistantOutput.conservative,
+        imageTokenEstimate,
+        true,
+        authType,
+        baseUrl,
       );
-      if (outputTokens > lastOutputTokenCount) {
-        return estimatePromptTokens(
-          [],
-          recoveryUserContent,
-          lastPromptTokenCount,
-          outputTokens,
-          imageTokenEstimate,
-          true,
-          authType,
-          baseUrl,
-        );
-      }
     }
     return countBased;
   }

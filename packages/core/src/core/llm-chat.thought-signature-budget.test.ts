@@ -653,6 +653,122 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
     expect(compressedInfos[0]!.originalTokenCount).toBeLessThan(10_000);
   });
 
+  it('keeps a window-clamped recovery budget after a transport continuation ends in MAX_TOKENS', async () => {
+    const capturedMaxOutputs: Array<number | undefined> = [];
+    let callCount = 0;
+    const socketCut = () =>
+      Object.assign(new TypeError('terminated'), {
+        cause: Object.assign(new Error('other side closed'), {
+          code: 'UND_ERR_SOCKET',
+        }),
+      });
+    const generateContentStream = vi.fn(
+      async (req: GenerateContentParameters) => {
+        capturedMaxOutputs.push(req.config?.maxOutputTokens);
+        callCount++;
+        if (callCount === 1) {
+          return (async function* () {
+            yield modelChunk([{ text: 'a'.repeat(224_000) }]);
+            throw socketCut();
+          })();
+        }
+        if (callCount === 2) {
+          return streamOf(
+            modelChunk([{ text: 'b'.repeat(256_000) }], 'MAX_TOKENS', {
+              promptTokenCount: 70_400,
+              candidatesTokenCount: 64_000,
+              totalTokenCount: 134_400,
+            }),
+          );
+        }
+        return streamOf(
+          modelChunk([{ text: 'done' }], 'STOP', {
+            promptTokenCount: 134_500,
+            candidatesTokenCount: 5,
+            totalTokenCount: 134_505,
+          }),
+        );
+      },
+    );
+    const { config } = makeChatConfig({
+      model: 'claude-sonnet-4-6',
+      authType: AuthType.USE_ANTHROPIC,
+      contextWindowSize: 180_000,
+      generateContentStream,
+    });
+    const chat = new LlmChat(config, {}, []);
+    chat.setHistory([userText('write a long answer')]);
+
+    for await (const _event of await chat.sendMessageStream(
+      'claude-sonnet-4-6',
+      { message: 'go' },
+      'transport-continuation-max-tokens',
+    )) {
+      // drain events
+    }
+
+    expect(capturedMaxOutputs).toHaveLength(3);
+    expect(capturedMaxOutputs[2]!).toBeGreaterThan(20_000);
+    expect(capturedMaxOutputs[2]!).toBeLessThan(40_000);
+  });
+
+  it('does not count a wire-forwarded signature in the recovery output floor', async () => {
+    const capturedMaxOutputs: Array<number | undefined> = [];
+    let callCount = 0;
+    const signature = 'gAAAAAB' + 's'.repeat(40_000);
+    const generateContentStream = vi.fn(
+      async (req: GenerateContentParameters) => {
+        capturedMaxOutputs.push(req.config?.maxOutputTokens);
+        callCount++;
+        if (callCount === 1) {
+          return streamOf(
+            modelChunk(
+              [
+                {
+                  text: 'x'.repeat(8_000),
+                  thought: true,
+                  thoughtSignature: signature,
+                },
+              ],
+              'MAX_TOKENS',
+              {
+                promptTokenCount: 20_000,
+                candidatesTokenCount: 2_000,
+                totalTokenCount: 22_000,
+              },
+            ),
+          );
+        }
+        return streamOf(
+          modelChunk([{ text: 'done' }], 'STOP', {
+            promptTokenCount: 22_100,
+            candidatesTokenCount: 5,
+            totalTokenCount: 22_105,
+          }),
+        );
+      },
+    );
+    const { config } = makeChatConfig({
+      model: 'claude-sonnet-4-6',
+      authType: AuthType.USE_ANTHROPIC,
+      generateContentStream,
+    });
+    const chat = new LlmChat(config, {}, []);
+    chat.setHistory([userText('earlier turn'), modelText('earlier reply')]);
+    chat.setLastPromptTokenCount(20_000);
+
+    for await (const _event of await chat.sendMessageStream(
+      'claude-sonnet-4-6',
+      { message: 'continue' },
+      'signature-floor-recovery',
+    )) {
+      // drain events
+    }
+
+    expect(capturedMaxOutputs).toHaveLength(2);
+    expect(capturedMaxOutputs[1]!).toBeGreaterThan(30_000);
+  });
+
   it('does not subtract unsent Anthropic thoughtSignatures from lastPromptTokenCount in compressFast on OpenAI', () => {
     const { config } = makeChatConfig({
       model: 'gpt-6.3-astra',

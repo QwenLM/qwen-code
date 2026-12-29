@@ -2397,6 +2397,13 @@ export class LlmChat {
   private lastOutputTokenCount = 0;
 
   /**
+   * Parts produced by the most recently accepted model response before any
+   * transport-continuation prefix was folded back into the history turn.
+   * MAX_TOKENS recovery measures this response's own output against this.
+   */
+  private lastCompletedResponseOutputParts: Part[] | undefined;
+
+  /**
    * Per-chat last cached-content token count from usageMetadata. Mirrors
    * UiTelemetryService for the main session so /context in a `serve`
    * daemon does not subtract another session's cache from this chat's
@@ -6135,6 +6142,7 @@ export class LlmChat {
               ).imageTokenEstimate,
               authType: retryRoute.cgConfig?.authType ?? requestAuthType,
               baseUrl: retryRoute.cgConfig?.baseUrl ?? requestBaseUrl,
+              lastResponseOutputParts: self.lastCompletedResponseOutputParts,
               getRecoveryContents: () => {
                 self.history.push(recoveryUserContent);
                 const contents = self.getRequestHistoryForRoute(
@@ -8541,6 +8549,7 @@ export class LlmChat {
     // `pendingPartialAssistantRecord` path below) — the prefix belongs to an
     // attempt that did not survive, and a fresh-restart retry discards it via
     // `resetTransportContinuation`.
+    const responseRemainderParts: Part[] = [...consolidatedHistoryParts];
     if (streamError === null && transportContinuationPrefix) {
       const mergedParts = mergeDeliveredParts(
         transportContinuationPrefix,
@@ -8685,6 +8694,7 @@ export class LlmChat {
       }
     }
     this.unaccountedContextSnapshots = new WeakSet<Part>();
+    this.lastCompletedResponseOutputParts = responseRemainderParts;
     this.history.push({
       role: 'model',
       parts: acceptedTurnParts,
