@@ -17,6 +17,7 @@ import { REMOTE_ACCESS_APPROVAL_MESSAGES_ZH_TW } from './components/remote-acces
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
 import { PR_DISCUSSION_MESSAGES_ZH_TW } from './components/pr/pr-discussion-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_ZH_TW } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_ZH_TW } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_ZH_TW } from './typography/font-scale-messages.js';
 import { CHAT_NOISE_MODE_MESSAGES_ZH_TW } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH_TW } from './components/dialogs/workspace-hooks-messages.js';
@@ -4773,10 +4774,23 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.compressUnavailable':
     '會話連線正常、空閒且有上下文壓縮權限時可用。',
   'contextCompression.result': (v) =>
-    `上下文已壓縮 ${v?.from ?? ''} → ${v?.to ?? ''}`,
+    `上下文已壓縮 · ${v?.from ?? ''} → ${v?.to ?? ''} tokens`,
   'contextCompression.instructionsTruncated': (v) =>
     `壓縮指令已截斷為 ${v?.max ?? ''} 個字元。`,
   'contextCompression.noop': '無需壓縮。',
+  'timelineDivider.model': (v) => `模型 · ${v?.to ?? ''}`,
+  'timelineDivider.modelTransition': (v) =>
+    `模型 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.modelPending': (v) => `正在切換模型 · ${v?.to ?? ''}…`,
+  'timelineDivider.modelPendingTransition': (v) =>
+    `正在切換模型 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffort': (v) => `思考強度 · ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortTransition': (v) =>
+    `思考強度 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortPending': (v) =>
+    `正在調整思考強度 · ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffortPendingTransition': (v) =>
+    `正在調整思考強度 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
   'contextUsage.retry': '重試',
   'contextUsage.loadError': '上下文使用情況載入失敗。',
   'contextUsage.previousReading': '重新整理失敗，當前顯示先前讀數。',
@@ -8118,6 +8132,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...DAEMON_STATUS_MESSAGES_ZH_TW,
   ...PR_DISCUSSION_MESSAGES_ZH_TW,
   ...DAEMON_CLEANUP_MESSAGES_ZH_TW,
+  ...DAEMON_LOGS_MESSAGES_ZH_TW,
   'hooks.source.user': '使用者',
   'hooks.source.project': '專案',
   'hooks.source.system': '系統',

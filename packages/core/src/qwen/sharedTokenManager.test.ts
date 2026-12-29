@@ -105,7 +105,7 @@ function createMockQwenClient(
 
   return {
     setCredentials: vi.fn((creds: QwenCredentials) => {
-      credentials = { ...credentials, ...creds };
+      credentials = creds;
     }),
     getCredentials: vi.fn(() => credentials),
     getAccessToken: vi.fn(),
@@ -289,9 +289,13 @@ describe('SharedTokenManager', () => {
       expect(mockClient.refreshAccessToken).not.toHaveBeenCalled();
     });
 
-    it.each(['unchanged', 'rotated'])(
-      'refreshes a new client with an %s credential file',
-      async (state) => {
+    it.each([
+      ['unchanged', 1000],
+      ['rotated', 2000],
+      ['rotated', 1000],
+    ] as const)(
+      'refreshes a new client with %s credentials at mtime %i',
+      async (state, mtime) => {
         const saved = createExpiredCredentials();
         Object.assign(cacheOf(tokenManager), {
           credentials: saved,
@@ -300,10 +304,9 @@ describe('SharedTokenManager', () => {
         });
         const rotated = state === 'rotated';
         const expected = rotated ? 'rotated-token' : saved.refresh_token;
-        statAt(rotated ? 2000 : 1000);
+        statAt(mtime);
         const file = JSON.stringify({ ...saved, refresh_token: expected });
-        if (rotated) mockFs.readFile.mockResolvedValueOnce(file);
-        mockFs.readFile.mockResolvedValueOnce(file);
+        mockFs.readFile.mockResolvedValue(file);
         resolveFs('writeFile', 'mkdir');
         const client = createMockQwenClient({ refresh_token: undefined });
         vi.mocked(client.refreshAccessToken).mockImplementation(async () => {
@@ -391,6 +394,7 @@ describe('SharedTokenManager', () => {
     });
 
     it('should throw TokenManagerError when refresh token is missing', async () => {
+      mockFs.stat.mockRejectedValue(enoent());
       const mockClient = createMockQwenClient({
         access_token: 'expired_token',
         refresh_token: undefined, // No refresh token
@@ -575,19 +579,24 @@ describe('SharedTokenManager', () => {
       await expectRejects(mockClient);
     });
 
-    it('should handle missing file gracefully', async () => {
-      const mockClient = createMockQwenClient();
-      const validCredentials = createValidCredentials();
-      mockFs.stat.mockRejectedValue(
-        Object.assign(new Error('File not found'), { code: 'ENOENT' }),
+    it('stops serving a valid token after another process signs out', async () => {
+      const client = createMockQwenClient();
+      const saved = createValidCredentials();
+      storedCredentials(saved);
+      await expect(tokenManager.getValidCredentials(client)).resolves.toEqual(
+        saved,
       );
+      cacheOf(tokenManager).lastCheck = 0;
+      mockFs.stat.mockRejectedValue(enoent());
 
-      // Set valid credentials in cache
-      cacheOf(tokenManager).credentials = validCredentials;
-
-      const result = await tokenManager.getValidCredentials(mockClient);
-
-      expect(result).toEqual(validCredentials);
+      await expect(
+        tokenManager.getValidCredentials(client),
+      ).rejects.toMatchObject({
+        type: TokenError.NO_REFRESH_TOKEN,
+      });
+      expect(tokenManager.getCurrentCredentials()).toBeNull();
+      expect(client.getCredentials()).toEqual({});
+      expect(client.refreshAccessToken).not.toHaveBeenCalled();
     });
 
     it('should handle lock timeout scenarios', async () => {
@@ -671,16 +680,58 @@ describe('SharedTokenManager', () => {
           mockFs.readFile.mockResolvedValue('invalid json content');
         }
 
-        await expectRejects(client, 'No refresh token available');
+        await expect(
+          tokenManager.getValidCredentials(client),
+        ).rejects.toMatchObject({
+          type: TokenError.FILE_ACCESS_ERROR,
+        });
         expect(client.refreshAccessToken).not.toHaveBeenCalled();
         expect(atomicWriteFile).not.toHaveBeenCalled();
 
         const saved = createValidCredentials();
         mockFs.readFile.mockResolvedValue(JSON.stringify(saved));
-        cacheOf(tokenManager).lastCheck = 0;
         await expect(tokenManager.getValidCredentials(client)).resolves.toEqual(
           saved,
         );
+      },
+    );
+
+    it.each(['read error', 'invalid JSON', 'invalid credentials'])(
+      'does not publish a refresh or sign out on a post-refresh %s',
+      async (failure) => {
+        const saved = createExpiredCredentials();
+        storedCredentials(saved);
+        resolveFs('writeFile', 'mkdir');
+        const client = createMockQwenClient(saved);
+        vi.mocked(client.refreshAccessToken).mockImplementation(async () => {
+          if (failure === 'read error') {
+            mockFs.readFile.mockRejectedValueOnce(
+              Object.assign(new Error('Access denied'), { code: 'EACCES' }),
+            );
+          } else {
+            mockFs.readFile.mockResolvedValueOnce(
+              failure === 'invalid JSON' ? '{' : '{}',
+            );
+          }
+          const renewed = createSuccessfulRefreshResponse();
+          client.setCredentials(renewed);
+          return renewed;
+        });
+
+        await expect(
+          tokenManager.getValidCredentials(client),
+        ).rejects.toMatchObject({
+          type: TokenError.FILE_ACCESS_ERROR,
+        });
+        expect(tokenManager.getCurrentCredentials()).toEqual(saved);
+        expect(client.getCredentials()).toEqual(saved);
+        expect(atomicWriteFile).not.toHaveBeenCalled();
+        const next = createValidCredentials();
+        storedCredentials(next);
+        await expect(tokenManager.getValidCredentials(client)).resolves.toEqual(
+          next,
+        );
+        expect(client.refreshAccessToken).toHaveBeenCalledOnce();
       },
     );
 
@@ -883,7 +934,7 @@ describe('SharedTokenManager', () => {
           ),
       );
       statAt(12345);
-      mockFs.readFile.mockResolvedValueOnce(JSON.stringify(mockCredentials));
+      mockFs.readFile.mockResolvedValue(JSON.stringify(mockCredentials));
       resolveFs('writeFile', 'mkdir', 'rename', 'unlink');
 
       // Attempt to get valid credentials should fail and clear cache
@@ -945,7 +996,7 @@ describe('SharedTokenManager', () => {
       const clearTimeoutSpy = vi.spyOn(global, 'clearTimeout');
 
       // Mock file stat to resolve quickly (before timeout)
-      statAt(12345);
+      storedCredentials(createValidCredentials());
 
       // Call checkAndReloadIfNeeded which uses withTimeout internally
       const checkMethod = getPrivateProperty(

@@ -8,6 +8,7 @@ import * as crypto from 'node:crypto';
 import { inspect } from 'node:util';
 import { extractErrorCode, extractErrorMessage } from '@qwen-code/acp-bridge';
 import {
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
@@ -15,6 +16,10 @@ import {
   DAEMON_USER_PROMPT_META_KEY,
   SUBMITTED_PROMPT_META_KEY,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  readChannelAttendance,
+  type ChannelAttendance,
+} from '@qwen-code/acp-protocol/child/channel-attendance.js';
 import {
   parseChannelWorkflowOrigin,
   type ChannelWorkflowOrigin,
@@ -162,6 +167,7 @@ export interface SessionPromptClassification {
    */
   channelPrompt: boolean;
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
+  channelAttendance?: ChannelAttendance;
   /** The display projection, accepted only from an authorized channel worker. */
   promptDisplayText?: string;
   /** The submitted prompt source, accepted only from a plain client. */
@@ -208,6 +214,9 @@ export function classifyPromptRequest(
     forwardedMeta?.[DAEMON_PROMPT_DISPLAY_TEXT_META_KEY];
   const channelPrompt = forwardedMeta?.[CHANNEL_PROMPT_META_KEY];
   const workflowOrigin = forwardedMeta?.[CHANNEL_WORKFLOW_ORIGIN_META_KEY];
+  const channelAttendance = readChannelAttendance(
+    forwardedMeta?.[CHANNEL_ATTENDANCE_META_KEY],
+  );
   const boundRelay = forwardedMeta?.[CHANNEL_BOUND_RELAY_META_KEY];
   if (forwardedMeta) {
     delete forwardedMeta[CHANNEL_WORKER_PROMPT_AUTHORIZATION_META_KEY];
@@ -216,6 +225,7 @@ export function classifyPromptRequest(
     delete forwardedMeta[DAEMON_SUBMITTED_PROMPT_META_KEY];
     delete forwardedMeta[DAEMON_USER_PROMPT_META_KEY];
     delete forwardedMeta[CHANNEL_PROMPT_META_KEY];
+    delete forwardedMeta[CHANNEL_ATTENDANCE_META_KEY];
     delete forwardedMeta[CHANNEL_WORKFLOW_ORIGIN_META_KEY];
     delete forwardedMeta[CHANNEL_BOUND_RELAY_META_KEY];
     if (Object.keys(forwardedMeta).length > 0) {
@@ -255,6 +265,9 @@ export function classifyPromptRequest(
     classification: {
       channelPrompt: authenticatedChannelPrompt,
       ...(channelWorkflowOrigin ? { channelWorkflowOrigin } : {}),
+      ...(authenticatedChannelPrompt && channelAttendance
+        ? { channelAttendance }
+        : {}),
       ...(typeof promptDisplayText === 'string' && channelWorkerAuthorized
         ? { promptDisplayText }
         : {}),
@@ -287,6 +300,8 @@ export interface SessionPromptAdmissionInput {
    * service's prompt dispatch for a standalone session.
    */
   sessionId: string;
+  /** Optional caller-minted prompt id (defaults to a random UUID). */
+  promptId?: string;
   /** The prompt's content blocks, already validated. */
   prompt: unknown[];
   /** The rest of the bridge request (see {@link classifyPromptRequest}). */
@@ -362,7 +377,7 @@ export function admitSessionPrompt(
       `idempotencyKey must be a non-empty string of at most ${PROMPT_IDEMPOTENCY_KEY_MAX_LENGTH} characters`,
     );
   }
-  const promptId = crypto.randomUUID();
+  const promptId = input.promptId ?? crypto.randomUUID();
   if (idempotencyKey !== undefined) {
     const receipt = findPromptReceipt(receiptScope, idempotencyKey);
     if (receipt !== undefined) {
@@ -454,6 +469,9 @@ export function admitSessionPrompt(
         ...(classification.channelPrompt ? { channelPrompt: true } : {}),
         ...(classification.channelWorkflowOrigin
           ? { channelWorkflowOrigin: classification.channelWorkflowOrigin }
+          : {}),
+        ...(classification.channelAttendance
+          ? { channelAttendance: classification.channelAttendance }
           : {}),
         ...(delivery !== undefined
           ? {

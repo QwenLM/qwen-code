@@ -30,6 +30,7 @@ import { Input } from '../ui/input';
 import { Textarea } from '../ui/textarea';
 import { errorStatus } from './inbox-error-status';
 import { InboxKnowledgePanel } from './InboxKnowledgePanel';
+import { InboxObservationsPanel } from './InboxObservationsPanel';
 import {
   InboxManagedSkillsSection,
   InboxSkillInstallControl,
@@ -285,6 +286,8 @@ export function InboxLearningPanel({
     text: string;
   } | null>(null);
   const [experiencesStale, setExperiencesStale] = useState(true);
+  const [observationsRefreshVersion, setObservationsRefreshVersion] =
+    useState(0);
   const [busy, setBusy] = useState(false);
   const controllerRef = useRef<AbortController | null>(null);
 
@@ -676,6 +679,19 @@ export function InboxLearningPanel({
           )}
         </section>
       )}
+
+      <InboxObservationsPanel
+        learning={learning}
+        workspaceId={
+          workspaceFilter && authorizedWorkspaces.includes(workspaceFilter)
+            ? workspaceFilter
+            : undefined
+        }
+        learningEnabled={learningEnabled}
+        effectiveMode={view.settings.mode}
+        settingsRevision={view.revision}
+        refreshToken={refreshToken + observationsRefreshVersion}
+      />
 
       {/* Proposals section */}
       <section className="min-w-0 space-y-2">
@@ -1812,6 +1828,7 @@ export function InboxLearningPanel({
                       if (signal.aborted) return;
                       setConfirmingClear(null);
                       setReplays({});
+                      setObservationsRefreshVersion((n) => n + 1);
                       await loadAll(
                         signal,
                         workspaceFilter,
