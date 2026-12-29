@@ -432,9 +432,6 @@ export function InboxScheduler({
     onSnapshotView &&
     decisions !== undefined &&
     (decisions.available || decisions.reason === 'failed');
-  const showListError =
-    listError !== null &&
-    (listError === 'request' || !snapshotOwnsDecisionList);
   const hasListResult = useSnapshotDecisions || page !== undefined;
   const wakeItem = useMemo(() => {
     if (!item) return undefined;
@@ -485,6 +482,11 @@ export function InboxScheduler({
     wakeContext,
     wakeMap,
   ]);
+  const snapshotFailureVisible = snapshotFailed && groups.length === 0;
+  const showListError =
+    listError !== null &&
+    !snapshotFailureVisible &&
+    (listError === 'request' || !snapshotOwnsDecisionList);
 
   useEffect(() => {
     if (resolvedWakes.length) {
@@ -827,6 +829,12 @@ export function InboxScheduler({
     });
   }
 
+  function retryDecisions() {
+    if (onRetryDecisions) onRetryDecisions();
+    else decisions?.revalidate();
+    if (listError === 'request') retryList();
+  }
+
   function decide(choice: DaemonInboxCaseChoice['choice'], sessionId?: string) {
     if (!item) return;
     const selected = item;
@@ -995,9 +1003,7 @@ export function InboxScheduler({
             variant="outline"
             disabled={busy}
             data-testid="event-inbox-scheduler-retry"
-            onClick={() =>
-              onRetryDecisions ? onRetryDecisions() : decisions?.revalidate()
-            }
+            onClick={retryDecisions}
           >
             {label('retry')}
           </Button>
@@ -1248,6 +1254,7 @@ export function InboxScheduler({
                 key === 'decisions' &&
                 (decisions?.available || decisions?.reason === 'failed')
               ) {
+                setNotice((current) => (current === 'failed' ? '' : current));
                 decisions.revalidate();
               } else {
                 void run((signal) => load(signal, key));

@@ -278,14 +278,11 @@ for (const viewport of [
         reachedActions = true;
         break;
       }
-      if (focus.inPanel) {
-        expect(focus.intersectsActions, JSON.stringify(focus)).toBe(false);
-        expect(focus.hitSelf, JSON.stringify(focus)).toBe(true);
-        expect(focus.visible, JSON.stringify(focus)).toBe(true);
-        if (focus.tag === 'BUTTON') focusedButtons.push(focus.label);
-      } else if (focus.label === 'BODY') {
-        break;
-      }
+      if (!focus.inPanel) break;
+      expect(focus.intersectsActions, JSON.stringify(focus)).toBe(false);
+      expect(focus.hitSelf, JSON.stringify(focus)).toBe(true);
+      expect(focus.visible, JSON.stringify(focus)).toBe(true);
+      if (focus.tag === 'BUTTON') focusedButtons.push(focus.label);
     }
     expect(reachedActions).toBe(true);
     expect(focusedButtons).toContain('Add knowledge');
