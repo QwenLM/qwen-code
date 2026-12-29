@@ -165,8 +165,11 @@ describe('assembleStackDependencyEdges', () => {
           }),
         ],
         down,
-      )?.state,
-    ).toBe('satisfied');
+      ),
+    ).toMatchObject({
+      state: 'unknown',
+      edges: [{ reason: 'missing-pr' }],
+    });
   });
 
   it('does not assume an owner for duplicate PR claims or duplicate local rows', () => {

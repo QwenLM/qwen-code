@@ -91,7 +91,7 @@ function repository(pr: PrRef): string | undefined {
     return undefined;
   const path = parsed.pathname.replace(/\/+$/, '');
   const match =
-    /^\/([\w.-]+)\/([\w.-]+)\/pull\/\d+(?:\/(?:files|commits))?$/i.exec(path);
+    /^\/([\w.-]+)\/([\w.-]+)\/pull\/\d+(?:\/(?:files|commits))?$/.exec(path);
   if (!match) return undefined;
   return `${parsed.host.toLowerCase()}/${match[1]}/${match[2]}`.toLowerCase();
 }
