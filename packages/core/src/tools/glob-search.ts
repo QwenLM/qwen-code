@@ -71,6 +71,19 @@ export async function searchGlobDirectory(
   const searchDir = realpathOf(requestedSearchDir) ?? requestedSearchDir;
   const projectRoot = realpathOf(requestedProjectRoot) ?? requestedProjectRoot;
   let effectivePattern = pattern;
+  if (
+    path.isAbsolute(effectivePattern) &&
+    !/(?:^|[/\\])\.\.(?:[/\\]|$)/.test(effectivePattern) &&
+    !effectivePattern.includes('{') &&
+    isPathWithinRoot(effectivePattern, requestedSearchDir)
+  ) {
+    const rel = path
+      .relative(requestedSearchDir, effectivePattern)
+      .replaceAll(path.sep, '/');
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      effectivePattern = rel;
+    }
+  }
   const fullPath = path.join(searchDir, effectivePattern);
   if (fs.existsSync(fullPath)) {
     effectivePattern = escape(effectivePattern);

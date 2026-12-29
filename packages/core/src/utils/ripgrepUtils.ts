@@ -301,6 +301,19 @@ export async function resolveRipgrep(
   return null;
 }
 
+export function buildSanitizedRipgrepEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (key.toUpperCase() !== 'RIPGREP_CONFIG_PATH') {
+      env[key] = value;
+    }
+  }
+  env['RIPGREP_CONFIG_PATH'] = '';
+  return env;
+}
+
 // execFile's abort callback can run before the child has exited.
 function probeRipgrepUntilClosed(
   command: string,
@@ -656,17 +669,6 @@ function toRunResult(
     result.error = attempt.error;
   }
   return result;
-}
-
-function buildSanitizedRipgrepEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (key.toUpperCase() !== 'RIPGREP_CONFIG_PATH') {
-      env[key] = value;
-    }
-  }
-  env['RIPGREP_CONFIG_PATH'] = '';
-  return env;
 }
 
 async function runRipgrepOnce(

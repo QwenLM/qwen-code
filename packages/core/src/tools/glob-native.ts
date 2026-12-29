@@ -20,6 +20,7 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { findGitRoot } from '../utils/gitUtils.js';
 import {
+  buildSanitizedRipgrepEnv,
   isRipgrepThreadEagain,
   resolveHealthyRipgrep,
   withSingleRipgrepThread,
@@ -228,7 +229,6 @@ export function globPatternHasDynamicParentTraversal(pattern: string): boolean {
 }
 
 function stepPathInKernelOrder(baseDir: string, rawPath: string): string {
-  const realpath = fs.realpathSync.native ?? fs.realpathSync;
   let step = path.isAbsolute(rawPath) ? path.parse(rawPath).root : baseDir;
   const body = path.isAbsolute(rawPath)
     ? rawPath.slice(path.parse(rawPath).root.length)
@@ -236,6 +236,7 @@ function stepPathInKernelOrder(baseDir: string, rawPath: string): string {
   for (const seg of body.split(/[\\/]+/)) {
     if (!seg || seg === '.') continue;
     try {
+      const realpath = fs.realpathSync.native ?? fs.realpathSync;
       step = realpath(step);
     } catch {
       // Keep lexical prefix once traversal enters missing segments.
@@ -247,10 +248,10 @@ function stepPathInKernelOrder(baseDir: string, rawPath: string): string {
 
 export function globPatternLeavesRoots(
   pattern: string,
-  roots: readonly string[],
-  allowExternalPrefix?: (prefix: string) => boolean,
+  baseDirs: readonly string[],
+  isAllowedTarget?: (concreteTarget: string) => boolean,
 ): boolean {
-  if (roots.length === 0) return true;
+  if (baseDirs.length === 0) return true;
   let matcher: Minimatch;
   try {
     matcher = new Minimatch(pattern, NATIVE_MINIMATCH_OPTIONS);
@@ -260,15 +261,30 @@ export function globPatternLeavesRoots(
   if (matcher.set.some((row) => row.some((s) => segmentCanMatch(s, '..')))) {
     return true;
   }
-  return matcher.globSet.some((expanded) =>
-    path.isAbsolute(expanded)
-      ? LITERAL_DOT_SEGMENT_RE.test(expanded) ||
-        (!roots.some((root) => isPathWithinRoot(expanded, root)) &&
-          !(
-            allowExternalPrefix?.(extractConcreteGlobPrefix(expanded)) ?? false
-          ))
-      : process.platform === 'win32' && WINDOWS_DRIVE_PREFIX_RE.test(expanded),
-  );
+  return matcher.globSet.some((expanded) => {
+    if (path.isAbsolute(expanded)) {
+      if (LITERAL_DOT_SEGMENT_RE.test(expanded)) return true;
+    } else if (
+      process.platform === 'win32' &&
+      WINDOWS_DRIVE_PREFIX_RE.test(expanded)
+    ) {
+      return true;
+    }
+    if (isAllowedTarget) {
+      // Every branch is judged by its resolved target, never by lexical
+      // containment: a workspace-relative spelling can be a symlink out of it.
+      const prefix = extractConcreteGlobPrefix(expanded);
+      return (
+        path.isAbsolute(prefix)
+          ? [prefix]
+          : baseDirs.map((dir) => path.resolve(dir, prefix))
+      ).some((target) => !isAllowedTarget(target));
+    }
+    return (
+      path.isAbsolute(expanded) &&
+      !baseDirs.some((root) => isPathWithinRoot(expanded, root))
+    );
+  });
 }
 
 export function globPatternLeavesRoot(pattern: string, root: string): boolean {
@@ -277,9 +293,10 @@ export function globPatternLeavesRoot(pattern: string, root: string): boolean {
 
 export function getGlobPatternConcreteTargets(
   pattern: string,
-  baseDir: string,
+  baseDirs: string | readonly string[],
   posixPaths = false,
 ): string[] {
+  const dirs = typeof baseDirs === 'string' ? [baseDirs] : baseDirs;
   const pathMod = posixPaths ? path.posix : path;
   let branches: readonly string[];
   try {
@@ -294,17 +311,52 @@ export function getGlobPatternConcreteTargets(
       continue;
     }
     const prefix = extractConcreteGlobPrefix(branch);
-    if (!posixPaths && LITERAL_DOT_SEGMENT_RE.test(prefix)) {
-      targets.add(stepPathInKernelOrder(baseDir, prefix));
-    } else {
-      targets.add(
-        pathMod.isAbsolute(prefix) ? prefix : pathMod.resolve(baseDir, prefix),
-      );
+    if (pathMod.isAbsolute(prefix)) {
+      if (!posixPaths && LITERAL_DOT_SEGMENT_RE.test(prefix)) {
+        targets.add(stepPathInKernelOrder(dirs[0] ?? '', prefix));
+      } else {
+        targets.add(prefix);
+      }
+      continue;
+    }
+    for (const baseDir of dirs) {
+      if (!posixPaths && LITERAL_DOT_SEGMENT_RE.test(prefix)) {
+        targets.add(stepPathInKernelOrder(baseDir, prefix));
+      } else {
+        targets.add(pathMod.resolve(baseDir, prefix));
+      }
     }
   }
   return [...targets];
 }
 
+export function splitPathlessGlobBranches(pattern: string): {
+  relativeBranches: string[];
+  absoluteBranches: Array<{ pattern: string; prefix: string }>;
+} | null {
+  let branches: readonly string[];
+  try {
+    branches = new Minimatch(pattern, NATIVE_MINIMATCH_OPTIONS).globSet;
+  } catch {
+    return null;
+  }
+  const relativeBranches: string[] = [];
+  const absoluteBranches: Array<{ pattern: string; prefix: string }> = [];
+  for (const branch of branches) {
+    if (
+      path.isAbsolute(branch) ||
+      (process.platform === 'win32' && WINDOWS_DRIVE_PREFIX_RE.test(branch))
+    ) {
+      absoluteBranches.push({
+        pattern: branch,
+        prefix: extractConcreteGlobPrefix(branch),
+      });
+    } else {
+      relativeBranches.push(branch);
+    }
+  }
+  return { relativeBranches, absoluteBranches };
+}
 function hasSymlinkAncestorBetween(
   baseDir: string,
   targetPath: string,
@@ -554,20 +606,6 @@ function buildNativeWalkPlan(
     rgArgs,
     applyQwenPostFilter,
   };
-}
-
-function buildSanitizedRipgrepEnv(): NodeJS.ProcessEnv {
-  // Strip any case variant (for Windows env case-insensitivity) and pin
-  // RIPGREP_CONFIG_PATH empty so user-level rg configs cannot inject flags
-  // such as `--follow` or `--no-ignore`.
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (key.toUpperCase() !== 'RIPGREP_CONFIG_PATH') {
-      env[key] = value;
-    }
-  }
-  env['RIPGREP_CONFIG_PATH'] = '';
-  return env;
 }
 
 async function runRipgrepFileWalk(

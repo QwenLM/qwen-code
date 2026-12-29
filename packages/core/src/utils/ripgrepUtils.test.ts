@@ -858,20 +858,16 @@ describe('ripgrepUtils', () => {
     it('scrubs RIPGREP_CONFIG_PATH before probing and executing ripgrep', async () => {
       vi.stubEnv('RIPGREP_CONFIG_PATH', '/tmp/custom-ripgreprc');
       vi.stubEnv('ripgrep_config_path', '/tmp/custom-ripgreprc-lower');
-      try {
-        systemWorks();
-        mockRipgrepAttempt({ stdout: '' });
+      systemWorks();
+      mockRipgrepAttempt({ stdout: '' });
 
-        await runRipgrep(['--no-config', '--version']);
-        for (const spy of [systemProbe, execFile]) {
-          const opts = spy.mock.calls[0]?.[2] as
-            | { env?: NodeJS.ProcessEnv }
-            | undefined;
-          expect(opts?.env?.['RIPGREP_CONFIG_PATH']).toBe('');
-          expect(opts?.env?.['ripgrep_config_path']).toBeUndefined();
-        }
-      } finally {
-        vi.unstubAllEnvs();
+      await runRipgrep(['--no-config', '--version']);
+      for (const opts of [
+        systemProbe.mock.calls[0]?.[2],
+        execFile.mock.calls[0]?.[2],
+      ] as Array<{ env?: NodeJS.ProcessEnv } | undefined>) {
+        expect(opts?.env?.['RIPGREP_CONFIG_PATH']).toBe('');
+        expect(opts?.env?.['ripgrep_config_path']).toBeUndefined();
       }
     });
 

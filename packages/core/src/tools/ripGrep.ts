@@ -16,8 +16,8 @@ import {
   resolvePath,
   unescapePath,
 } from '../utils/paths.js';
-import { getSearchDefaultPermission } from './file-read-permission.js';
 import { getErrorMessage } from '../utils/errors.js';
+import { getSearchDefaultPermission } from './file-read-permission.js';
 import type { Config } from '../config/config.js';
 import { runRipgrep, type RipgrepRunResult } from '../utils/ripgrepUtils.js';
 import { SchemaValidator } from '../utils/schemaValidator.js';
@@ -170,6 +170,10 @@ class GrepToolInvocation extends BaseToolInvocation<
     super(params);
   }
 
+  /**
+   * Returns 'ask' for paths outside the workspace, so that external grep
+   * searches require user confirmation.
+   */
   override async getDefaultPermission(): Promise<PermissionDecision> {
     if (!this.params.path) {
       return 'allow'; // Default workspace directory

@@ -9,13 +9,13 @@ import path from 'node:path';
 import type { ToolInvocation, ToolResult } from './tools.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { makeRelative, shortenPath, unescapePath } from '../utils/paths.js';
+import { getSearchDefaultPermission } from './file-read-permission.js';
 import type { Config } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import { DEFAULT_FILE_FILTERING_OPTIONS } from '../utils/file-filtering-options.js';
 import { ToolErrorType } from './tool-error.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
-import { getSearchDefaultPermission } from './file-read-permission.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import { getCurrentToolCallSource } from '../code-mode/tool-call-runtime.js';
 
@@ -120,6 +120,10 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
     return shortenPath(relativePath);
   }
 
+  /**
+   * Returns 'ask' for paths outside the workspace/userSkills directories,
+   * so that external directory listings require user confirmation.
+   */
   override async getDefaultPermission(): Promise<PermissionDecision> {
     return getSearchDefaultPermission(
       this.config,

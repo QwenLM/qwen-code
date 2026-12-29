@@ -4,10 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
 import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
-import { isAnyAutoMemPath } from '../memory/paths.js';
+import {
+  getAutoMemoryRoot,
+  getUserAutoMemoryRoot,
+  isAnyAutoMemPath,
+} from '../memory/paths.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import {
   isSubpath,
@@ -20,6 +25,12 @@ import {
   getGlobPatternConcreteTargets,
   globPatternLeavesRoots,
 } from './glob-native.js';
+
+function isSubpathCaseAware(parent: string, child: string): boolean {
+  return process.platform === 'win32' || process.platform === 'darwin'
+    ? isSubpath(parent.toLowerCase(), child.toLowerCase())
+    : isSubpath(parent, child);
+}
 
 function isNetworkPathSpelling(filePath: string): boolean {
   if (/^(?:\\\\(?!\?[\\/][A-Za-z]:)|\\\?\?\\UNC\\)/i.test(filePath)) {
@@ -121,10 +132,17 @@ export function filterSafeLocalReadRoots(
   roots: ReadonlyArray<string | undefined>,
   options: { userOwned?: boolean; preserveOriginal?: boolean } = {},
 ): string[] {
-  const ws = config.getWorkspaceContext?.();
-  const wsDirs = (ws?.getDirectories?.() ?? []).map((dir) => path.resolve(dir));
-  const globalQwenCanonical = realpathNearestExisting(
+  const workspaceAnchors = (
+    config.getWorkspaceContext?.()?.getDirectories?.() ?? []
+  ).map((dir) => ({
+    resolved: path.resolve(dir),
+    canonical: realpathNearestExisting(path.resolve(dir)),
+  }));
+  const qwenDirCanonical = realpathNearestExisting(
     path.resolve(Storage.getGlobalQwenDir()),
+  );
+  const runtimeDirCanonical = realpathNearestExisting(
+    path.resolve(Storage.getRuntimeBaseDir()),
   );
   const safe: string[] = [];
   for (const raw of roots) {
@@ -132,54 +150,59 @@ export function filterSafeLocalReadRoots(
     if (isNetworkPathSpelling(raw) && !isWithinNetworkWorkspace(config, raw)) {
       continue;
     }
-    const lexical = path.resolve(raw);
-    const canonical = realpathNearestExisting(lexical);
+    const resolved = path.resolve(raw);
+    const canonical = realpathNearestExisting(resolved);
     if (
       isNetworkPathSpelling(canonical) &&
       !isWithinNetworkWorkspace(config, canonical)
     ) {
       continue;
     }
-    if (
-      !options.userOwned &&
-      wsDirs.some((dir) => isPathWithinRoot(lexical, dir)) &&
-      !(ws?.isPathWithinWorkspace?.(canonical) ?? false) &&
-      !isSubpath(globalQwenCanonical, canonical)
-    ) {
-      continue;
+    const isOperatorOwned =
+      Boolean(options.userOwned) ||
+      isSubpathCaseAware(qwenDirCanonical, canonical) ||
+      isSubpathCaseAware(runtimeDirCanonical, canonical);
+    const escapesWorkspace =
+      !isOperatorOwned &&
+      workspaceAnchors.some(
+        (anchor) =>
+          (isSubpathCaseAware(anchor.resolved, resolved) ||
+            isSubpathCaseAware(anchor.canonical, resolved)) &&
+          !isSubpathCaseAware(anchor.canonical, canonical),
+      );
+    if (!escapesWorkspace) {
+      safe.push(options.preserveOriginal ? raw : canonical);
     }
-    safe.push(options.preserveOriginal ? raw : canonical);
   }
   return safe;
 }
 
-function getManagedReadRoots(config: Config): string[] {
-  const outputDirectory = config.getExecutionEnvironment?.()?.outputDirectory;
-  const userOwned = filterSafeLocalReadRoots(
-    config,
-    [
-      outputDirectory,
-      Storage.getGlobalTempDir(),
-      ...(config.storage?.getUserSkillsDirs?.() ?? []),
-      Storage.getUserExtensionsDir(),
-      Storage.getUserWorkflowsDir(),
-    ],
-    { userOwned: true },
-  );
-  const projectScoped = filterSafeLocalReadRoots(config, [
-    config.storage?.getProjectTempDir?.(),
-    config.storage?.getProjectDir
-      ? path.join(config.storage.getProjectDir(), 'subagents')
-      : undefined,
-    config.getPlansDir?.(),
-    config.storage?.getWorkflowRunsDir?.(),
+function getManagedReadRoots(
+  config: Config,
+  options: { includeCrossProjectReadRoots?: boolean } = {},
+): string[] {
+  const storage = config.storage;
+  const projectDir = storage?.getProjectDir?.();
+  // SYNC: Keep aligned with AcpAgent.buildAcpLocalReadRoots' mirrored
+  // ReadFileTool group (filtered via filterSafeLocalReadRoots).
+  return filterSafeLocalReadRoots(config, [
+    storage?.getProjectTempDir?.(),
+    config.getExecutionEnvironment?.()?.outputDirectory,
+    projectDir ? path.join(projectDir, 'subagents') : undefined,
+    ...(storage?.getUserSkillsDirs?.() ?? []),
+    Storage.getUserExtensionsDir(),
+    Storage.getUserWorkflowsDir(),
+    storage?.getWorkflowRunsDir?.(),
+    ...(options.includeCrossProjectReadRoots
+      ? [Storage.getGlobalTempDir(), config.getPlansDir?.()]
+      : []),
   ]);
-  return [...userOwned, ...projectScoped];
 }
 
-function isAllowedManagedReadPath(
+export function isAllowedManagedReadPath(
   config: Config,
   requestedPath: string,
+  options: { includeCrossProjectReadRoots?: boolean } = {},
 ): boolean {
   const ws = checkWorkspaceContainment(config, requestedPath);
   if (ws.allowed || ws.localCanonical === undefined) {
@@ -187,7 +210,11 @@ function isAllowedManagedReadPath(
   }
   const targetDir = config.getTargetDir?.() ?? config.getCwd?.() ?? '';
   return (
-    isSubpaths(getManagedReadRoots(config), ws.localCanonical) ||
+    isSubpaths(getManagedReadRoots(config, options), ws.localCanonical) ||
+    // Asymmetric on purpose: filePath is canonicalized, the memory roots stay
+    // lexical. In local-memory mode that root sits under a repo-tracked
+    // `.qwen/`, so canonicalizing it would let a checked-in `.qwen -> /outside`
+    // relocate the allowed root (see getAutoMemoryTrustedAnchor).
     (Boolean(targetDir) &&
       isAnyAutoMemPath(
         ws.localCanonical,
@@ -208,7 +235,62 @@ export function getFileReadDefaultPermission(
   config: Config,
   requestedPath: string,
 ): PermissionDecision {
-  return isAllowedManagedReadPath(config, requestedPath) ? 'allow' : 'ask';
+  return isAllowedManagedReadPath(config, requestedPath, {
+    includeCrossProjectReadRoots: true,
+  })
+    ? 'allow'
+    : 'ask';
+}
+
+export function pathlessGlobLeavesManagedRoots(
+  config: Config,
+  pattern: string,
+): boolean {
+  const baseDir = config.getTargetDir?.() ?? config.getCwd?.() ?? '';
+  const baseDirs = [
+    baseDir,
+    ...(config.getWorkspaceContext?.()?.getDirectories?.() ?? []),
+  ]
+    .filter((dir): dir is string => Boolean(dir))
+    .map((dir) => path.resolve(dir));
+  return globPatternLeavesRoots(pattern, baseDirs, (target) =>
+    isAllowedManagedReadPath(config, target),
+  );
+}
+
+export function resolveAuthorizedGlobSearchDir(
+  config: Config,
+  candidatePath: string,
+): string | undefined {
+  const resolved = path.resolve(candidatePath);
+  const canonical = realpathNearestExisting(resolved);
+  const wsDirs = (config.getWorkspaceContext?.()?.getDirectories?.() ?? []).map(
+    (d) => realpathNearestExisting(path.resolve(d)),
+  );
+  const targetDir = config.getTargetDir?.() ?? config.getCwd?.() ?? '';
+  const owner = config.getProjectMemoryOwner?.();
+  const memRoots =
+    targetDir && isAnyAutoMemPath(canonical, targetDir, owner)
+      ? [getAutoMemoryRoot(targetDir, owner), getUserAutoMemoryRoot()]
+      : [];
+  const authRoot =
+    wsDirs.find((d) => isSubpathCaseAware(d, canonical)) ??
+    getManagedReadRoots(config).find((r) => isSubpathCaseAware(r, canonical)) ??
+    memRoots.find((r) => isSubpathCaseAware(r, canonical));
+  if (!authRoot) return undefined;
+
+  let dir = resolved;
+  while (isSubpathCaseAware(authRoot, realpathNearestExisting(dir))) {
+    try {
+      if (fs.statSync(dir).isDirectory()) return dir;
+    } catch {
+      // Climb toward authRoot when leaf does not exist yet.
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return authRoot;
 }
 
 /**
@@ -285,9 +367,7 @@ export function globPatternLeavesSearchRoots(
   ]
     .filter((dir): dir is string => Boolean(dir))
     .map((dir) => path.resolve(dir));
-  return globPatternLeavesRoots(
-    pattern,
-    roots,
-    (prefix) => getSearchDefaultPermission(config, prefix) === 'allow',
+  return globPatternLeavesRoots(pattern, roots, (target) =>
+    isAllowedManagedReadPath(config, target),
   );
 }
