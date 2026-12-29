@@ -306,6 +306,8 @@ export function SkillsManagerPage({
     setSkillSourceInfo(null);
     setCreateOpen(false);
     setRefreshOpen(false);
+    setInstallOpen(false);
+    setDeleteOpen(false);
     clearPendingLeaveAction();
     pendingCreatedSkillRef.current = null;
     return () => {
@@ -444,7 +446,9 @@ export function SkillsManagerPage({
   ): Promise<void> {
     setListNotice(null);
     setInstallWarning(null);
+    const installScope = archiveScope;
     await install(request);
+    if (!installScope.active) return;
     setListNotice(t('skills.install.succeeded', { name: request.name.trim() }));
     await reloadConfig().catch(() => undefined);
   }
@@ -535,14 +539,17 @@ export function SkillsManagerPage({
   async function deleteSkill(): Promise<void> {
     if (!selectedSkill) return;
     const scope = selectedSkill.level === 'project' ? 'workspace' : 'global';
+    const deleteScope = archiveScope;
     setBusySkill(selectedSkill.name);
     try {
       await remove(selectedSkill.name, scope);
+      if (!deleteScope.active) return;
       setDeleteOpen(false);
       setSelectedName(null);
       setListNotice(t('skills.delete.succeeded', { name: selectedSkill.name }));
       await reloadConfig().catch(() => undefined);
     } catch (deleteError) {
+      if (!deleteScope.active) return;
       setDeleteOpen(false);
       setNotice({
         skillName: selectedSkill.name,
@@ -553,7 +560,7 @@ export function SkillsManagerPage({
         error: true,
       });
     } finally {
-      setBusySkill(null);
+      if (deleteScope.active) setBusySkill(null);
     }
   }
 

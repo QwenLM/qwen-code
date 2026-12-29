@@ -44,6 +44,13 @@ function descriptorFor(
 ): SkillDescriptor {
   return { name, level, installedPath };
 }
+function mkSkill(workspace: string, name: string, description: string) {
+  return createWorkspaceSkill(workspace, {
+    name,
+    description,
+    scope: 'workspace',
+  });
+}
 function writeSkillFile(
   workspace: string,
   descriptor: SkillDescriptor,
@@ -131,11 +138,7 @@ describe('workspace-skill-files', () => {
       'description: "Reviews PRs: handles \\"quotes\\" and #hashes"',
     );
     expect(manifest).toContain('Follow the checklist carefully.');
-    const numericName = await createWorkspaceSkill(workspace, {
-      name: '123',
-      description: 'YAML-like scalar name remains a string',
-      scope: 'workspace',
-    });
+    const numericName = await mkSkill(workspace, '123', 'Numeric name');
     expect(numericName.skillName).toBe('123');
     await expect(
       createWorkspaceSkill(workspace, {
@@ -158,11 +161,7 @@ describe('workspace-skill-files', () => {
   });
   it('lists, reads, writes, validates SKILL.md frontmatter, and deletes companion files', async () => {
     const workspace = await makeTempDir('qwen-skill-edit-');
-    const created = await createWorkspaceSkill(workspace, {
-      name: 'docs-helper',
-      description: 'Helps write docs',
-      scope: 'workspace',
-    });
+    const created = await mkSkill(workspace, 'docs-helper', 'Helps write docs');
     const descriptor = descriptorFor('docs-helper', created.installedPath);
     const written = await writeSkillFile(
       workspace,
@@ -280,11 +279,7 @@ describe('workspace-skill-files', () => {
     const outsideDir = await makeTempDir('qwen-skill-outside-');
     const secretFile = path.join(outsideDir, 'secret.txt');
     await fs.writeFile(secretFile, 'top-secret', 'utf8');
-    const created = await createWorkspaceSkill(workspace, {
-      name: 'safe-skill',
-      description: 'Symlink test',
-      scope: 'workspace',
-    });
+    const created = await mkSkill(workspace, 'safe-skill', 'Symlink test');
     const skillDir = path.dirname(created.installedPath!);
     await fs.symlink(secretFile, path.join(skillDir, 'leak.txt'));
     await fs.symlink(outsideDir, path.join(skillDir, 'escape-dir'));
@@ -351,11 +346,7 @@ describe('workspace-skill-files', () => {
   });
   it('rejects non-UTF-8 files and hard-linked files outside the skill', async () => {
     const workspace = await makeTempDir('qwen-skill-encoding-');
-    const created = await createWorkspaceSkill(workspace, {
-      name: 'encoding-skill',
-      description: 'Encoding checks',
-      scope: 'workspace',
-    });
+    const created = await mkSkill(workspace, 'encoding-skill', 'Encoding test');
     const skillDir = path.dirname(created.installedPath!);
     const descriptor = descriptorFor('encoding-skill', created.installedPath);
     await fs.writeFile(
@@ -494,11 +485,7 @@ describe('workspace-skill-files', () => {
   it('keeps read, write, create, and delete inside the skill when a directory is swapped for a symlink mid-flight', async () => {
     const workspace = await makeTempDir('qwen-skill-race-');
     const outside = await makeTempDir('qwen-skill-race-outside-');
-    const created = await createWorkspaceSkill(workspace, {
-      name: 'race-skill',
-      description: 'Race test',
-      scope: 'workspace',
-    });
+    const created = await mkSkill(workspace, 'race-skill', 'Race test');
     const skillDir = path.dirname(created.installedPath!);
     const subDir = path.join(skillDir, 'sub');
     await fs.mkdir(subDir);
@@ -588,11 +575,7 @@ describe('workspace-skill-files', () => {
   });
   it('rejects binary files and files exceeding 1 MiB', async () => {
     const workspace = await makeTempDir('qwen-skill-limits-');
-    const created = await createWorkspaceSkill(workspace, {
-      name: 'limit-skill',
-      description: 'Limits test',
-      scope: 'workspace',
-    });
+    const created = await mkSkill(workspace, 'limit-skill', 'Limits test');
     const skillDir = path.dirname(created.installedPath!);
     await fs.writeFile(
       path.join(skillDir, 'asset.bin'),
@@ -625,11 +608,7 @@ describe('workspace-skill-files', () => {
   });
   it('keeps the listed tree within the editable depth limit', async () => {
     const workspace = await makeTempDir('qwen-skill-depth-');
-    const created = await createWorkspaceSkill(workspace, {
-      name: 'deep-skill',
-      description: 'Depth boundary test',
-      scope: 'workspace',
-    });
+    const created = await mkSkill(workspace, 'deep-skill', 'Depth test');
     const skillDir = path.dirname(created.installedPath!);
     const allowedSegments = [
       ...Array.from({ length: 15 }, (_, index) => `d${index + 1}`),
@@ -657,11 +636,7 @@ describe('workspace-skill-files', () => {
     'preserves an existing file mode when rewriting it',
     async () => {
       const workspace = await makeTempDir('qwen-skill-mode-');
-      const created = await createWorkspaceSkill(workspace, {
-        name: 'mode-skill',
-        description: 'Mode preservation test',
-        scope: 'workspace',
-      });
+      const created = await mkSkill(workspace, 'mode-skill', 'Mode test');
       const scriptPath = path.join(
         path.dirname(created.installedPath!),
         'scripts',
@@ -681,11 +656,11 @@ describe('workspace-skill-files', () => {
   );
   it('rejects create-only overwrites and concurrent create collisions', async () => {
     const workspace = await makeTempDir('qwen-skill-create-only-');
-    const created = await createWorkspaceSkill(workspace, {
-      name: 'create-only-skill',
-      description: 'Create-only checks',
-      scope: 'workspace',
-    });
+    const created = await mkSkill(
+      workspace,
+      'create-only-skill',
+      'Create test',
+    );
     const descriptor = descriptorFor(
       'create-only-skill',
       created.installedPath,
@@ -805,11 +780,7 @@ describe('workspace-skill-files', () => {
   });
   it('rejects refreshing a case-variant skill directory instead of installing a duplicate', async () => {
     const workspace = await makeTempDir('qwen-skill-refresh-case-');
-    await createWorkspaceSkill(workspace, {
-      name: 'remote-demo',
-      description: 'One',
-      scope: 'workspace',
-    });
+    await mkSkill(workspace, 'remote-demo', 'One');
     const skillsRoot = path.join(workspace, '.qwen', 'skills');
     const skillDir = path.join(skillsRoot, 'Remote-Demo');
     await fs.rename(path.join(skillsRoot, 'remote-demo'), skillDir);
@@ -872,11 +843,7 @@ describe('workspace-skill-files', () => {
   });
   it('keeps the original file when an update write fails', async () => {
     const workspace = await makeTempDir('qwen-skill-atomic-');
-    const created = await createWorkspaceSkill(workspace, {
-      name: 'atomic-skill',
-      description: 'Atomic write',
-      scope: 'workspace',
-    });
+    const created = await mkSkill(workspace, 'atomic-skill', 'Atomic write');
     const skillDir = path.dirname(created.installedPath!);
     const notesPath = path.join(skillDir, 'notes.md');
     await fs.writeFile(notesPath, 'original bytes', 'utf8');

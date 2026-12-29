@@ -826,4 +826,40 @@ describe('SkillsManagerPage', () => {
       expect(runButton()?.disabled).toBe(true);
     },
   );
+  it('ignores a delete response that resolves after a workspace switch', async () => {
+    workspaceState.current.capabilities.features.push('workspace_skill_manage');
+    skillsState.current.skills = [
+      {
+        kind: 'skill',
+        status: 'ok',
+        name: 'review',
+        description: 'Review code',
+        level: 'user',
+        modelInvocable: true,
+      },
+    ];
+    let resolveRemove!: () => void;
+    skillsState.current.remove.mockReturnValue(
+      new Promise<void>((resolve) => {
+        resolveRemove = resolve;
+      }),
+    );
+    await renderPage();
+    await openSkill('review');
+    await selectSkillAction('Delete skill');
+    const confirm = Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>(
+        '[role="alertdialog"] button',
+      ),
+    ).find((button) => button.textContent?.trim() === 'Delete skill')!;
+    await act(async () => confirm.click());
+    workspaceState.current.client = { switched: true };
+    await renderPage();
+    await act(async () => resolveRemove());
+    await act(async () => Promise.resolve());
+    expect(container.textContent).not.toContain('deleted successfully');
+    expect(
+      container.querySelector('[data-testid="skill-actions"]'),
+    ).not.toBeNull();
+  });
 });
