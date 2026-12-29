@@ -134,11 +134,50 @@ export class ManagedExtensionCache {
         throw new Error('Package archive digest mismatch.');
       await this.validateArchive(temporary);
       const target = this.archivePath(digest);
-      await fs.rename(temporary, target);
+      await this.publishArchive(temporary, target, digest);
       const fp = await this.statArchive(target);
       if (fp) setLru(this.verifiedArchives, digest, fp, MAX_VERIFIED_ARCHIVES);
     } finally {
       await fs.rm(temporary, { force: true });
+    }
+  }
+
+  private async publishArchive(
+    temporary: string,
+    target: string,
+    digest: string,
+  ): Promise<void> {
+    try {
+      await fs.link(temporary, target);
+      // Unlink the staging hard link before returning so nlink settles to 1
+      // and ctime is stable before statArchive snapshots the fingerprint.
+      await fs.rm(temporary, { force: true });
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        code === 'EPERM' ||
+        code === 'EXDEV' ||
+        code === 'ENOTSUP' ||
+        code === 'ENOSYS'
+      ) {
+        await fs.rename(temporary, target);
+        return;
+      }
+      if (code !== 'EEXIST') throw error;
+    }
+    try {
+      await this.hashAndValidateArchive(target, digest);
+      return;
+    } catch {
+      // Existing archive is corrupt or unreadable; replace it atomically.
+    }
+    const quarantine = path.join(this.directory, `.replace-${randomUUID()}`);
+    try {
+      await fs.rename(target, quarantine).catch(() => undefined);
+      await fs.rename(temporary, target);
+    } finally {
+      await fs.rm(quarantine, { force: true }).catch(() => undefined);
     }
   }
 

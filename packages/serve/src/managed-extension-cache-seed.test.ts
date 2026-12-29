@@ -13,6 +13,7 @@ import * as tar from 'tar';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ManagedExtensionCache } from './managed-extension-cache.js';
 import {
+  MAX_SEED_MANIFEST_BYTES,
   MAX_SEED_PACKAGES,
   parseSeedExtensionCacheArgs,
   parseSeedExtensionCacheManifest,
@@ -355,25 +356,68 @@ describe('seedManagedExtensionCache & CLI', () => {
     );
     expect(symlinkRun.exitCode).toBe(1);
     expect(symlinkRun.stderr).toContain('non-symlink');
+
+    // Symlinked --manifest path is refused fail-closed.
+    const realManifest = path.join(temporary, 'real-manifest.json');
+    await fs.writeFile(realManifest, JSON.stringify({ packages: [] }), 'utf8');
+    const symlinkManifest = path.join(temporary, 'symlink-manifest.json');
+    await fs.symlink(realManifest, symlinkManifest);
+    const symlinkManifestRun = await runCli([
+      '--cache-dir',
+      cacheDir,
+      '--manifest',
+      symlinkManifest,
+    ]);
+    expect(symlinkManifestRun.exitCode).toBe(1);
+    expect(symlinkManifestRun.stderr).toContain('non-symlink');
+
+    // Oversized manifest files and stdin inputs (> MAX_SEED_MANIFEST_BYTES) are rejected.
+    const oversizePayload = `{"packages":[]}${' '.repeat(MAX_SEED_MANIFEST_BYTES + 1)}`;
+    const oversizeFile = path.join(temporary, 'oversize-manifest.json');
+    await fs.writeFile(oversizeFile, oversizePayload, 'utf8');
+    const oversizeFileRun = await runCli([
+      '--cache-dir',
+      cacheDir,
+      '--manifest',
+      oversizeFile,
+    ]);
+    expect(oversizeFileRun.exitCode).toBe(1);
+    expect(oversizeFileRun.stderr).toContain('size limit');
+
+    const oversizeStdinRun = await runCli(
+      ['--cache-dir', cacheDir, '--stdin'],
+      oversizePayload,
+    );
+    expect(oversizeStdinRun.exitCode).toBe(1);
+    expect(oversizeStdinRun.stderr).toContain('size limit');
   });
 
-  it('is safe under concurrent seeding of overlapping digests', async () => {
-    const pkg = await makeArchive('ext-concurrent');
+  it('is safe under concurrent seeding of overlapping digests across multiple cache instances', async () => {
+    const pkgA = await makeArchive('ext-concurrent-a');
+    const pkgB = await makeArchive('ext-concurrent-b');
+    const pkgC = await makeArchive('ext-concurrent-c');
     const cacheDir = path.join(temporary, 'cache');
-    const entries = [{ digest: pkg.digest, archivePath: pkg.archivePath }];
+    const entries = [
+      { digest: pkgA.digest, archivePath: pkgA.archivePath },
+      { digest: pkgB.digest, archivePath: pkgB.archivePath },
+      { digest: pkgC.digest, archivePath: pkgC.archivePath },
+    ];
 
-    const [a, b] = await Promise.all([
-      seedManagedExtensionCache(cacheDir, entries),
-      seedManagedExtensionCache(cacheDir, entries),
-    ]);
-    expect(a.failed).toEqual([]);
-    expect(b.failed).toEqual([]);
-    expect(a.seeded.length + a.reused.length).toBe(1);
-    expect(b.seeded.length + b.reused.length).toBe(1);
+    const results = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        seedManagedExtensionCache(cacheDir, entries),
+      ),
+    );
+    for (const result of results) {
+      expect(result.failed).toEqual([]);
+      expect(result.seeded.length + result.reused.length).toBe(3);
+    }
 
     const reader = new ManagedExtensionCache(cacheDir);
-    await expect(
-      reader.verifyMaterialized(pkg.digest, reader.snapshotPath(pkg.digest)),
-    ).resolves.toBeUndefined();
+    for (const pkg of [pkgA, pkgB, pkgC]) {
+      await expect(
+        reader.verifyMaterialized(pkg.digest, reader.snapshotPath(pkg.digest)),
+      ).resolves.toBeUndefined();
+    }
   });
 });

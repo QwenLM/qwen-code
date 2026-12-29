@@ -194,6 +194,7 @@ async function readStreamBounded(
     const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
     total += buf.byteLength;
     if (total > maxBytes) {
+      stream.destroy();
       throw new Error(`${label} exceeds size limit (${maxBytes} bytes).`);
     }
     chunks.push(buf);
@@ -204,12 +205,22 @@ async function readStreamBounded(
 }
 
 async function readManifestFile(filePath: string): Promise<string> {
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
+  if (filePath.endsWith('/') || filePath.endsWith('\\')) {
+    throw new Error('Seed manifest path must be a regular non-symlink file.');
+  }
+  const linkStat = await fs.lstat(filePath);
+  if (linkStat.isSymbolicLink() || !linkStat.isFile()) {
+    throw new Error('Seed manifest path must be a regular non-symlink file.');
+  }
+  const flags =
+    fsConstants.O_RDONLY |
+    (fsConstants.O_NOFOLLOW ?? 0) |
+    (fsConstants.O_NONBLOCK ?? 0);
   const handle = await fs.open(filePath, flags);
   try {
     const stat = await handle.stat();
     if (!stat.isFile()) {
-      throw new Error('Seed manifest path must be a regular file.');
+      throw new Error('Seed manifest path must be a regular non-symlink file.');
     }
     if (stat.size > MAX_SEED_MANIFEST_BYTES) {
       throw new Error(

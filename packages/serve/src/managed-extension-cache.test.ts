@@ -255,4 +255,28 @@ describe('ManagedExtensionCache', () => {
       cache.restoreMaterialized(digest, expectedSnapshot),
     ).rejects.toThrow('digest');
   });
+
+  it('preserves existing valid archive inode on redundant upload and replaces corrupt archives', async () => {
+    const { bytes, digest } = await archive();
+    const cachePath = path.join(temporary, 'cache');
+    const cacheA = new ManagedExtensionCache(cachePath);
+    const cacheB = new ManagedExtensionCache(cachePath);
+    const target = path.join(cachePath, `${digest}.tar.gz`);
+
+    await cacheA.upload(digest, Readable.from(bytes));
+    const before = await fs.lstat(target, { bigint: true });
+
+    // A redundant upload of the same digest must not replace the existing valid inode.
+    await cacheB.upload(digest, Readable.from(bytes));
+    const after = await fs.lstat(target, { bigint: true });
+    expect(after.ino).toBe(before.ino);
+    expect(after.ctimeNs).toBe(before.ctimeNs);
+
+    // Corrupting the existing archive causes a fresh upload to replace it cleanly.
+    await fs.writeFile(target, 'corrupt');
+    await cacheB.upload(digest, Readable.from(bytes));
+    expect(await cacheA.hasArchive(digest)).toBe(true);
+    const entries = await fs.readdir(cachePath);
+    expect(entries).toEqual([`${digest}.tar.gz`]);
+  });
 });
