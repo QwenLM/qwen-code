@@ -18,7 +18,11 @@ import {
 } from '@qwen-code/serve/backup/managed.js';
 import { openManagedLocalState } from '@qwen-code/serve/managed-local-state.js';
 import { backupCommand } from './backup.js';
-import { restoreBackup } from './backup-restore.js';
+import {
+  restoreBackup,
+  restoreMarker,
+  restoreStagingPrefix,
+} from './backup-restore.js';
 
 vi.mock('node:child_process', async (original) => {
   const actual = await original<typeof import('node:child_process')>();
@@ -166,7 +170,7 @@ it('reports single-pass counts for a successful non-atomic Managed restore', asy
   });
   expect(
     (await fs.readdir(root)).filter((name) =>
-      name.startsWith('.qwen-restore-'),
+      name.startsWith(restoreStagingPrefix),
     ),
   ).toEqual([]);
   expect(
@@ -185,7 +189,7 @@ it.runIf(process.platform === 'linux')(
     expect(publication).toBe('atomic-no-replace');
     expect(
       (await fs.readdir(root)).filter((name) =>
-        name.startsWith('.qwen-restore-'),
+        name.startsWith(restoreStagingPrefix),
       ),
     ).toEqual([]);
     expect(
@@ -283,10 +287,10 @@ it('rolls back a late Managed import failure during non-atomic publication', asy
   );
   expect(await fs.readdir(target)).toEqual([]);
   const staging = (await fs.readdir(root)).find((name) =>
-    name.startsWith('.qwen-restore-'),
+    name.startsWith(restoreStagingPrefix),
   );
   expect(
-    await fs.readFile(path.join(root, staging!, 'INCOMPLETE'), 'utf8'),
+    await fs.readFile(path.join(root, staging!, restoreMarker), 'utf8'),
   ).toContain(JSON.stringify(target));
 });
 
@@ -345,7 +349,7 @@ it('does not clean up a replacement staging tree', async () => {
     expect.stringContaining('cleanup failed'),
   );
   const staging = (await fs.readdir(root)).find((name) =>
-    name.startsWith('.qwen-restore-'),
+    name.startsWith(restoreStagingPrefix),
   )!;
   expect(
     await fs.readFile(path.join(root, staging, 'data/sentinel'), 'utf8'),
@@ -366,10 +370,10 @@ it('leaves recovery instructions and preserves a competing file on fallback fail
   expect(warning).toHaveBeenCalledWith(expect.stringContaining('Non-atomic'));
   expect(await fs.readFile(sentinel, 'utf8')).toBe('other');
   const staging = (await fs.readdir(root)).find((name) =>
-    name.startsWith('.qwen-restore-'),
+    name.startsWith(restoreStagingPrefix),
   )!;
   const marker = await fs.readFile(
-    path.join(root, staging, 'INCOMPLETE'),
+    path.join(root, staging, restoreMarker),
     'utf8',
   );
   expect(marker).toContain(JSON.stringify(target));

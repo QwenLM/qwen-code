@@ -15,7 +15,10 @@ import {
   getMemoryBaseDir,
   USER_AUTO_MEMORY_DIRNAME,
 } from '@qwen-code/qwen-code-core/memory/paths.js';
-import { DirectoryBackupStorage } from '@qwen-code/serve/backup/directory.js';
+import {
+  DirectoryBackupStorage,
+  repositoryRoot,
+} from '@qwen-code/serve/backup/directory.js';
 import { BackupService } from '@qwen-code/serve/backup/engine.js';
 import { exportManagedBackupStream } from '@qwen-code/serve/backup/managed.js';
 import {
@@ -27,6 +30,7 @@ import { assertManagedLocalH2PathShape } from '@qwen-code/serve/managed-local-st
 import { openNoFollowRegularFileForRead } from '@qwen-code/serve/no-follow-open.js';
 import { resolvePersistedHistoryRuntimeBaseDir } from '@qwen-code/serve/session-runtime-base-dir.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
+import { diagnoseBackup } from './backup-doctor.js';
 import { restoreBackup, restoreAdvice } from './backup-restore.js';
 import { commandMetadata } from './command-metadata.js';
 
@@ -253,6 +257,7 @@ type Options = {
       managedDataDir?: string;
     }
   | { action: 'list'; from: string }
+  | { action: 'doctor'; from: string; restoreParent?: string }
   | {
       action: 'restore';
       from: string;
@@ -292,6 +297,67 @@ async function run(options: Options) {
       throw new Error(
         '--oss-region and --oss-credentials-file are only valid for oss:// repositories',
       );
+    if (action === 'doctor' && options.restoreParent !== undefined) {
+      // Rejected before the verification pass, which can read gigabytes.
+      step = 'validate --restore-parent';
+      const parent = options.restoreParent;
+      if (typeof parent !== 'string')
+        throw new Error('pass --restore-parent once.');
+      // Shape before roots, but only for an argument whose form is already
+      // valid: outsideRoots names a relative or ".." argument precisely, while
+      // its own realpath would surface a bare ENOENT for a host directory that
+      // has not been created yet — the common case on a fresh restore host.
+      const shaped =
+        path.isAbsolute(parent) && !parent.split(path.sep).includes('..');
+      if (shaped) {
+        // ENOENT and ENOTDIR are shapes the operator can fix. Any other errno
+        // — an unreadable ancestor, a stale NFS handle, I/O, a name past the
+        // system limit — means the directory may well exist, so the errno is
+        // kept rather than replaced by a claim that it is missing.
+        const stat = await lstat(parent).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (
+              error.code === 'ENOENT' ||
+              error.code === 'ENOTDIR' ||
+              error.code === 'ELOOP'
+            )
+              return undefined;
+            throw error;
+          },
+        );
+        if (!stat || (!stat.isDirectory() && !stat.isSymbolicLink()))
+          throw new Error(
+            `Restore parent must be an existing directory: ${parent}`,
+          );
+      }
+      await outsideRoots(parent, []);
+      // The directory being scanned has to be canonical too, or the scan would
+      // refuse a symlinked root and come back as a bare "incomplete". This runs
+      // after outsideRoots so a symlink in an ancestor still gets the message
+      // that names which segment resolved. lstat did not follow a symlink leaf,
+      // so realpath still has to report its non-shape errnos itself.
+      if (shaped) {
+        const resolved = await realpath(parent).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (
+              error.code === 'ENOENT' ||
+              error.code === 'ENOTDIR' ||
+              error.code === 'ELOOP'
+            )
+              return undefined;
+            throw error;
+          },
+        );
+        if (!resolved)
+          throw new Error(
+            `Restore parent must be an existing directory: ${parent}`,
+          );
+        if (path.relative(resolved, parent))
+          throw new Error(
+            `Restore parent must be a canonical path without symlinks: ${parent}`,
+          );
+      }
+    }
     step = 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)';
     const { roots: sources, settings } = await sourceRoots(
       action === 'create' && options.managedDataDir === undefined,
@@ -454,6 +520,15 @@ async function run(options: Options) {
         };
         break;
       }
+      case 'doctor':
+        step = 'check backup integrity';
+        result = await diagnoseBackup(
+          service,
+          oss ? undefined : repositoryRoot(target, repositoryId),
+          options.restoreParent,
+        );
+        if (!result.ok) process.exitCode = 1;
+        break;
       case 'list':
         step = 'list snapshots';
         result = await service.list((id) => {
@@ -511,7 +586,12 @@ async function run(options: Options) {
       ),
     );
   } catch (cause) {
-    if (oss) throw new Error(`Backup failed to ${step}.`);
+    // OSS hides transport diagnostics, which is the only thing that can carry
+    // a credential or provider text. Argument validation is composed here from
+    // the operator's own flags, so hiding it leaves them with no reason at all
+    // — and the documented OSS command line is exactly that case.
+    if (oss && step !== 'validate --restore-parent')
+      throw new Error(`Backup failed to ${step}.`);
     const detail =
       cause instanceof Error && cause.message ? ` (${cause.message})` : '';
     throw new Error(`Backup failed to ${step}.${detail}`, { cause });
@@ -574,6 +654,18 @@ export const backupCommand: CommandModule = {
         'List authenticated snapshots',
         (y) => common(y).option('from', location),
         (argv) => run({ ...argv, action: 'list' }),
+      )
+      .command(
+        'doctor',
+        'Verify snapshots and report interrupted residue, read-only (residue: Linux only)',
+        (y) =>
+          common(y).option('from', location).option('restore-parent', {
+            type: 'string',
+            requiresArg: true,
+            describe:
+              'Absolute directory that holds restore staging: the parent of a restore destination, whether --to or --managed-data-dir (Linux only)',
+          }),
+        (argv) => run({ ...argv, action: 'doctor' }),
       )
       .command(
         'restore <id>',
