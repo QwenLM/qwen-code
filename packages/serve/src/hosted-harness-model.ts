@@ -1026,6 +1026,7 @@ async function runPreparedHostedHarnessTextTurn(
     occurrence: string,
     fields: Record<string, unknown>,
     signal = input.signal,
+    batchSettled = false,
   ) => {
     if (!input.hooks) return undefined;
     const includeMessages = input.hooks.hasHooks?.(event) !== false;
@@ -1048,6 +1049,9 @@ async function runPreparedHostedHarnessTextTurn(
       },
       signal,
       runPromptHook,
+      undefined,
+      undefined,
+      batchSettled ? { batchSettled: true } : undefined,
     );
     return result ? createHookOutput(event, result) : undefined;
   };
@@ -1095,7 +1099,13 @@ async function runPreparedHostedHarnessTextTurn(
       )
         return empty;
       try {
-        const output = await fire(event, occurrenceId, stableFields, signal);
+        const output = await fire(
+          event,
+          occurrenceId,
+          stableFields,
+          signal,
+          event === HookEventName.InstructionsLoaded,
+        );
         return {
           ...empty,
           allOutputs: output ? [output] : [],
@@ -1351,9 +1361,15 @@ async function runPreparedHostedHarnessTextTurn(
         startupId,
       )
         ? undefined
-        : await fire(HookEventName.SessionStart, startupId, {
-            source: 'startup',
-          });
+        : await fire(
+            HookEventName.SessionStart,
+            startupId,
+            {
+              source: 'startup',
+            },
+            input.signal,
+            true,
+          );
       if (start?.shouldStopExecution() || start?.isBlockingDecision())
         throw new Error('Hook blocked the model request.');
       for (const queued of initializationHooks)
@@ -1365,10 +1381,16 @@ async function runPreparedHostedHarnessTextTurn(
       const submit =
         input.userPrompt === false
           ? undefined
-          : await fire(HookEventName.UserPromptSubmit, input.promptId, {
-              prompt: input.prompt,
-              submitted_prompt: input.prompt,
-            });
+          : await fire(
+              HookEventName.UserPromptSubmit,
+              input.promptId,
+              {
+                prompt: input.prompt,
+                submitted_prompt: input.prompt,
+              },
+              input.signal,
+              true,
+            );
       if (submit?.shouldStopExecution() || submit?.isBlockingDecision())
         throw new Error('Hook blocked the model request.');
       const updated = submit?.hookSpecificOutput?.['updatedPrompt'];
@@ -1829,10 +1851,16 @@ async function runPreparedHostedHarnessTextTurn(
       for (const message of messages) {
         input.signal.throwIfAborted();
         let parts = message.parts;
-        const submit = await fire(HookEventName.UserPromptSubmit, message.id, {
-          prompt: message.text,
-          submitted_prompt: message.text,
-        });
+        const submit = await fire(
+          HookEventName.UserPromptSubmit,
+          message.id,
+          {
+            prompt: message.text,
+            submitted_prompt: message.text,
+          },
+          input.signal,
+          true,
+        );
         if (submit?.shouldStopExecution() || submit?.isBlockingDecision())
           throw new Error('Hook blocked queued user input.');
         const updated = submit?.hookSpecificOutput?.['updatedPrompt'];
