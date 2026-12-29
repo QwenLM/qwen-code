@@ -5,7 +5,13 @@
  */
 
 /**
- * Hard ceiling on output tokens requested for the compression side-query.
+ * Hard cap on compression generation. The cold path asks providers to omit
+ * returned thoughts. The cache-sharing path preserves Anthropic's
+ * cache-sensitive thinking setting and makes the same returned-thought request
+ * for Google GenAI. On Google this does not disable thinking or prevent its
+ * tokens from sharing the output budget. Mirrors claude-code's
+ * MAX_OUTPUT_TOKENS_FOR_SUMMARY (autoCompact.ts:30), which is based on p99.99
+ * of real compaction outputs.
  */
 export const COMPACT_MAX_OUTPUT_TOKENS = 20_000;
 
@@ -69,7 +75,8 @@ export interface CompactionThresholds {
  * room for the summarization request), and a pathological window that is
  * too small for even the ceiling (≤ SUMMARY_RESERVE + AUTOCOMPACT_BUFFER) falls
  * back to pct * window instead of going negative. `tokenLimit` is an optional
- * hard cap (e.g. `sessionTokenLimit`); when omitted it defaults to Infinity.
+ * cap on the `auto` (and derived `warn`) tier (e.g. `config.autoCompactTokenLimit`);
+ * `hard` is computed from the window alone. When omitted it defaults to Infinity.
  * `pct` defaults to DEFAULT_PCT.
  *
  * Pure function — no I/O, no shared state — safe to call repeatedly.
