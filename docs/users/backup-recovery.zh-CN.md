@@ -89,7 +89,7 @@ qwen backup create --to "$target" "${opts[@]}" --managed-data-dir /srv/managed
 qwen backup list --from "$target" "${opts[@]}"
 ```
 
-出现 `Skipping unreadable backup manifest: <id>` 时，即使退出码为 0，结果也可能不完整。如果存在清单但全部不可读，列举会失败。保留仓库并排查权限或损坏问题。列举只验证清单，不能证明每个数据块都可读。
+出现 `Skipping unreadable backup manifest: <id>` 时，即使退出码为 0，结果也可能不完整。如果存在清单但全部不可读，列举会失败。保留仓库并排查权限或损坏问题。列举只验证清单，不能证明每个数据块都可读——[只校验仓库而不恢复](#只校验仓库而不恢复)会逐块验证。
 
 根据 `createdAt` 和 `sources` 选择事故前已知可用的快照。替换下方的示例**快照** ID，不要填仓库 ID。先在活动数据和仓库之外准备一个已存在的私有父目录，并使用规范的绝对父路径（不含符号链接或 `..`）。目标目录本身**必须不存在**，空目录也不行。Managed 恢复还要求目标位于**所有** Git 工作区之外（比守护进程启动时更严格），且不能是主目录或 Qwen 主目录本身；路径中不能包含 `.git` 路径段、`;` 或 `GIT_CEILING_DIRECTORIES` 使用的路径列表分隔符（POSIX 下为 `:`，Windows 下为 `;`），首尾也不能有空白。Managed 恢复成功后目标目录权限设为 `0700`。每次恢复只选一种模式：
 
@@ -115,13 +115,13 @@ qwen backup restore 22222222222222222222222222222222 --from "$target" "${opts[@]
 qwen backup doctor --from "$target" "${opts[@]}"
 ```
 
-它把每个已列举快照所引用的每一块数据，按恢复校验流程完整读一遍，且不写任何东西：不修复、不删除、不落盘恢复。退出 0 且 `"ok": true` 表示所有可见快照都端到端通过认证。退出 1 有多种成因，由 `integrity` 说明是哪一种；`failedSnapshotIds` 只在确有快照失败时列出损坏的快照——空仓库、列举提前停止、或仅有残留发现时它都是空数组。空仓库、清单不可读、摘要不符或列举不完整，绝不会报告健康。`verified` 是通过认证的快照数；`applicationRestart` 始终是 `"not-checked"`，所以校验不能证明应用能启动，通过认证的快照仍可能含当前 `restore` 拒绝的条目，历史缺失也无法被发现。`scope` 随每次报告一同输出，说明本次覆盖与未覆盖什么。
+它把每个已列举快照所引用的每一块数据，按恢复校验流程完整读一遍，且不写任何东西：不修复、不删除、不落盘恢复。退出 0 且 `"ok": true` 表示所有可见快照都端到端通过认证。退出 1 有多种成因，其中与快照有关的那一类由 `integrity` 说明；`failedSnapshotIds` 只在确有快照失败时列出损坏的快照——空仓库与仅有残留发现时它是空数组，列举提前停止时它只含停止前已看过的那些。空仓库、清单不可读、摘要不符或列举不完整，绝不会报告健康。`verified` 是通过认证的快照数；`applicationRestart` 始终是 `"not-checked"`，所以校验不能证明应用能启动，通过认证的快照仍可能含当前 `restore` 拒绝的条目，历史缺失也无法被发现。`scope` 随每次报告一同输出，说明本次覆盖与未覆盖什么。
 
-再加 `--restore-parent DIR`——承载恢复目标的目录，也就是 `--to` 或 `--managed-data-dir` 的父目录——可同时报告**该目录下**中断的恢复暂存。恢复目标不可能位于仓库之内，所以仓库那一侧只报告发布残留。
+再加 `--restore-parent DIR`——承载恢复目标的目录，也就是 `--to` 或 `--managed-data-dir` 的父目录——可同时报告**该目录下**中断的恢复暂存。恢复目标不可能位于仓库之内，所以仓库那一侧只报告发布残留。该父目录必须已存在且是规范目录：相对路径、含 `..`、不存在或不是目录、或是符号链接，都会在读取任何东西之前被拒绝，只给消息、不产生报告——与密钥错误或运行时根未配置（`QWEN_RUNTIME_DIR`，见上文 `list` 一节）形态相同，请读 stderr。文件系统根与你家目录本身则在报告之内被拒绝：`restoreResidue: "unsafe"`，附一行 stderr，退出 1。
 
-两个残留臂要么是计数对象、要么是字符串。`publicationResidue` 报告 `candidates`（发布者可能仍持有的暂存名）与 `orphanCandidates`（快照 ID 从未出现在列举中的对象目录）；`restoreResidue` 报告 `candidates` 与 `incompleteMarkers`。发布残留仅在 Linux 目录仓库上扫描，OSS 仓库为 `"unsupported-oss"`、非 Linux 为 `"unsupported-platform"`；`restoreResidue` 在不传 `--restore-parent` 时是 `"not-requested"`，而在任何位置都会扫描——包括 OSS 仓库旁边——因为那一臂从不接触 provider。起点被拒是 `"unsafe"`、分量读不动是 `"incomplete"`，两者都没有计数。
+两个残留臂要么是计数对象、要么是字符串。`publicationResidue` 报告 `candidates`——发布者可能仍持有的暂存名，加上 `objects/` 下名字形如快照 ID 却不是目录的条目（没有任何清单引用它）——以及 `orphanCandidates`（快照 ID 从未出现在列举中的对象目录）；`restoreResidue` 报告 `candidates` 与 `incompleteMarkers`。所以 `publicationResidue.candidates` 非 0 的含义是「仓库里有东西看起来像中断的发布」，不一定是 `.pending-*` 文件：请先看两个计数再决定去翻什么。两臂都只在 Linux 运行，其他平台报告 `"unsupported-platform"`。发布残留还额外仅限目录仓库，OSS 仓库为 `"unsupported-oss"`；`restoreResidue` 在不传 `--restore-parent` 时是 `"not-requested"`，传了就对任何位置形态（目录或 OSS）扫描，因为那一臂从不接触 provider。起点被拒是 `"unsafe"`、分量读不动是 `"incomplete"`，两者都没有计数；没跑完的那一侧还会丢弃它已数到的计数，而树中间的符号链接是设计上拒绝跟随的，重试不会变好。
 
-计数只是线索，可能来自仍在进行的操作，绝不等于可安全删除；孤立计数是下限，空的或混合的残留目录不会被报告。请把计数与 0 比较而不是用 `>`，因为快照列举提前停止时 `orphanCandidates` 会变成字符串 `"unknown"`，而 `"unknown" > 0` 为假。
+计数只是线索，可能来自仍在进行的操作，绝不等于可安全删除；孤立计数是下限，空的、混合的或含硬链接的残留目录不会被报告。请把计数与 0 比较而不是用 `>`，因为快照列举提前停止时 `orphanCandidates` 会变成字符串 `"unknown"`，而 `"unknown" > 0` 为假。
 
 ## 定时备份普通数据到目录
 
@@ -158,4 +158,4 @@ qwen serve --hostname 127.0.0.1 --backup-config /srv/private/schedule.json
 
 - 无效的私有 `--backup-config` 文件或含不支持文件名的全局 `context.fileName` 会阻止守护进程启动（`Invalid or inaccessible private --backup-config file` 或 `Unsupported context.fileName for --backup-config`）。出现 `Invalid or duplicate backup schedules disabled` 时检查 ID、名称和周期。出现 `Backup failed` 时检查挂载、空间、权限、密钥、ID 和源文件稳定性。出现 `Backup cancelled` 或 `Backup shutdown timeout` 时核对最后发布的快照，不要假定成功。
 - `Backup target disk: Possible backup source loss` 会阻止发布。相较最近一次普通快照，非会话来源消失、要求包含会话但原有会话全部消失、文件数减少**超过 50%** 或总字节数减少**超过 70%** 都可能触发。统计时排除会话；若两份快照都有会话，还会比较包含会话的总量。
-- 暂停调度，检查挂载、根目录、环境和误删情况后再重试。手动 `create` **不执行**该检查，可能改变比较基准。保留完好的快照。失败的任务可能留下没有已发布清单的加密块，请监测容量，不要仅凭对象存在就判断备份成功。
+- 暂停调度，检查挂载、根目录、环境和误删情况后再重试。手动 `create` **不执行**该检查，可能改变比较基准。保留完好的快照。失败的任务可能留下没有已发布清单的加密块，请监测容量，不要仅凭对象存在就判断备份成功。`publicationResidue.orphanCandidates` 计数的正是这些目录，而且它是下限、不能证明空间可回收——见[只校验仓库而不恢复](#只校验仓库而不恢复)。

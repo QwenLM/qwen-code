@@ -15,9 +15,9 @@ import { restoreMarker, restoreStagingPrefix } from './backup-restore.js';
 const objectId = /^[0-9a-f]{32}$/u;
 
 /** What each scan can report about itself. A publication scan counts staging
- *  names and orphan object directories; a restore scan counts staging
- *  directories and how many carry an INCOMPLETE marker. Neither reports a
- *  count it could not have produced. */
+ *  names, stray entries shaped like snapshot IDs, and orphan object
+ *  directories; a restore scan counts staging directories and how many carry
+ *  an INCOMPLETE marker. Neither reports a count it could not have produced. */
 type PublicationScan = {
   candidates: number;
   orphanCandidates: number | 'unknown';
@@ -51,29 +51,28 @@ async function scan(
   const target = path.resolve(root);
   if (target === path.parse(target).root) return 'unsafe';
   // Absent, or a component that is not a directory: an argument to fix, not a
-  // run to repeat. Any other read failure (unreadable ancestor, stale handle,
-  // I/O) is a scan that cannot finish, and the open below reports it as such.
-  const rootStat = await lstat(target).then(
-    (stat) => stat,
-    (error: NodeJS.ErrnoException) =>
-      error.code === 'ENOENT' || error.code === 'ENOTDIR' ? undefined : null,
-  );
-  if (rootStat !== null && !rootStat?.isDirectory()) return 'unsafe';
-  // Refuse HOME. homedir() throws when HOME is unset and the uid has no passwd
-  // entry, and returns an empty string for HOME="", which is not a directory
-  // and must not be resolved against the working directory.
+  // run to repeat. Reached only through the module boundary for a root the
+  // command layer has already statted, so it needs no separate errno handling.
+  if (!(await lstat(target).catch(() => undefined))?.isDirectory())
+    return 'unsafe';
+  // Refuse HOME, compared by resolved form. homedir() throws when HOME is unset
+  // and the uid has no passwd entry, and returns an empty string for HOME="",
+  // which is not a directory and must not be resolved against the working
+  // directory. A relative spelling is resolved first, so it refuses the
+  // directory the process would actually treat as home.
   let home: string | undefined;
   try {
     home = homedir();
   } catch {
     home = undefined;
   }
-  const spelled = home ? path.resolve(home) : undefined;
-  if (spelled === target) return 'unsafe';
-  // A HOME that is itself a symlink reaches the same files under another
-  // spelling, which needs no privileges to construct. Comparing resolved forms
-  // catches that; a HOME that cannot be resolved leaves the spelling check on.
-  if (spelled && (await realpath(spelled).catch(() => undefined)) === target)
+  // Comparing spellings as well would add no testable scope: a root that equals
+  // an unresolvable HOME is absent, and absent roots are refused above, while
+  // the symlinked-HOME case below needs the resolved form to see at all.
+  if (
+    home &&
+    (await realpath(path.resolve(home)).catch(() => undefined)) === target
+  )
     return 'unsafe';
   // Residue scanning pins each component through /proc/self/fd and is
   // implemented and verified on Linux only. Elsewhere report it and keep the
@@ -252,6 +251,6 @@ export async function diagnoseBackup(
     publicationResidue,
     restoreResidue,
     scope:
-      'Read-only check of visible snapshots; missing history, restore policy and application restart are not covered, so a verified snapshot can still hold entries the current restore refuses. Staging and orphan counts are hints that may reflect an active operation and never mean safe deletion; an object directory counts only when every entry is a single-link regular block, so empty, mixed or link-bearing residue is not reported. Each residue arm is either an object of counts or a string: publicationResidue is "unsupported-oss" off a directory repository, both are "unsupported-platform" off Linux, restoreResidue is "not-requested" without --restore-parent, and "unsafe" or "incomplete" means no counts were produced. Publication residue is scanned only on Linux directory repositories; restore staging is scanned on any location, including beside an OSS repository, but only with --restore-parent (the directory holding a restore destination, whether --to or --managed-data-dir). Compare counts to zero rather than with greater-than: orphanCandidates is the string "unknown" when the snapshot listing stopped early, and "unknown" > 0 is false. A refused ("unsafe") or unfinished ("incomplete") arm fails the verdict; an unavailable one is disclosed without gating it.',
+      'Read-only check of visible snapshots; missing history, restore policy and application restart are not covered, so a verified snapshot can still hold entries the current restore refuses. Residue counts are hints that may reflect an active operation and never mean safe deletion: publicationResidue.candidates counts staging names the publisher may still own plus any objects/ entry shaped like a snapshot ID that is not a directory, and an object directory counts as an orphan only when every entry is a single-link regular block, so empty, mixed or link-bearing residue is not reported. Each residue arm is either an object of counts or a string, and both arms scan only on Linux: off Linux each reports "unsupported-platform". Publication residue additionally requires a directory repository — an OSS repository reports "unsupported-oss" — while restoreResidue reports "not-requested" until --restore-parent is given and then scans any location kind, directory or OSS, because that scan never touches the provider. A refused root is "unsafe" and an unreadable component "incomplete", both with no counts. Compare counts to zero rather than with greater-than: orphanCandidates is the string "unknown" when the snapshot listing stopped early, and "unknown" > 0 is false. A refused ("unsafe") or unfinished ("incomplete") arm fails the verdict; an unavailable one is disclosed without gating it. An unfinished arm discards the counts it collected, so read the stderr line before repeating: a symbolic link inside the tree is refused by design and will not resolve on a retry.',
   };
 }

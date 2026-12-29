@@ -300,21 +300,34 @@ async function run(options: Options) {
     if (action === 'doctor' && options.restoreParent !== undefined) {
       // Rejected before the verification pass, which can read gigabytes.
       step = 'validate --restore-parent';
-      if (typeof options.restoreParent !== 'string')
+      const parent = options.restoreParent;
+      if (typeof parent !== 'string')
         throw new Error('pass --restore-parent once.');
-      await outsideRoots(options.restoreParent, []);
-      // outsideRoots canonicalizes the parent of the argument; the directory
-      // being scanned has to be canonical too, or the scan would silently
-      // refuse a symlinked root and report "incomplete" instead of a reason.
-      if (
-        path.relative(
-          await realpath(options.restoreParent),
-          options.restoreParent,
+      // Shape before roots, but only for an argument whose form is already
+      // valid: outsideRoots names a relative or ".." argument precisely, while
+      // its own realpath would surface a bare ENOENT for a host directory that
+      // has not been created yet — the common case on a fresh restore host.
+      if (path.isAbsolute(parent) && !parent.split(path.sep).includes('..')) {
+        const stat = await lstat(parent).catch(() => undefined);
+        const resolved = stat
+          ? await realpath(parent).catch(() => undefined)
+          : undefined;
+        if (
+          !stat ||
+          (!stat.isDirectory() && !stat.isSymbolicLink()) ||
+          !resolved
         )
-      )
-        throw new Error(
-          `Restore parent must be a canonical path without symlinks: ${options.restoreParent}`,
-        );
+          throw new Error(
+            `Restore parent must be an existing directory: ${parent}`,
+          );
+        // A symlinked start is refused rather than followed, so the scan cannot
+        // come back as a bare "incomplete" for something the operator can fix.
+        if (path.relative(resolved, parent))
+          throw new Error(
+            `Restore parent must be a canonical path without symlinks: ${parent}`,
+          );
+      }
+      await outsideRoots(parent, []);
     }
     step = 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)';
     const { roots: sources, settings } = await sourceRoots(

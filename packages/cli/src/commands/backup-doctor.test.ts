@@ -216,6 +216,12 @@ it.skipIf(process.platform !== 'linux')(
         ok: true,
         restoreResidue: { candidates: 0 },
       });
+      // Aimed at the working directory itself, which is exactly what resolving
+      // an empty HOME would produce: still a scan, not a refusal.
+      expect(await diagnoseBackup(verifier(), repo, root)).toMatchObject({
+        ok: true,
+        restoreResidue: { candidates: 0 },
+      });
       // A relative spelling is still a home somewhere; resolving it against the
       // working directory refuses the directory it actually points at.
       for (const home of ['parent', './parent']) {
@@ -413,7 +419,7 @@ async function fingerprint(dir: string) {
       entries.push(
         `${p.slice(dir.length)} ${
           stat.isDirectory() ? 'd' : stat.isFile() ? 'f' : 'l'
-        } ${stat.size} ${stat.nlink}`,
+        } ${stat.size} ${stat.nlink} ${stat.mode}`,
       );
       if (stat.isDirectory()) await walk(p);
     }
@@ -421,6 +427,35 @@ async function fingerprint(dir: string) {
   await walk(dir);
   return entries.join('\n');
 }
+
+it.skipIf(process.platform !== 'linux')(
+  'says on stderr which arm stopped, and carries its own coverage statement',
+  async () => {
+    const { root } = await fixture();
+    // The repository path is derived from --from, so naming the fixture root as
+    // the repository exercises the publication arm's disclosure rather than the
+    // restore arm's, which the other cases already pin.
+    const refused = await withStderr(() => diagnoseBackup(verifier(), root));
+    expect(refused.value.publicationResidue).toBe('unsafe');
+    expect(refused.value.ok).toBe(false);
+    expect(refused.errors).toBe(
+      'Backup publication residue scan refused its root.\n',
+    );
+    // The user documents name `scope` as the authority on what a run covered,
+    // so it has to keep naming the fields and values the report can produce.
+    for (const field of [
+      'publicationResidue',
+      'restoreResidue',
+      'orphanCandidates',
+      'unsupported-oss',
+      'unsupported-platform',
+      'not-requested',
+      'unsafe',
+      'incomplete',
+    ])
+      expect(refused.value.scope).toContain(field);
+  },
+);
 
 it.skipIf(process.platform !== 'linux')(
   'changes nothing anywhere in the tree while reporting residue',
@@ -438,7 +473,11 @@ it.skipIf(process.platform !== 'linux')(
     const before = await fingerprint(root);
     await doctor();
     await doctor('--restore-parent', parent);
-    await doctor('--restore-parent', root).catch(() => {});
+    // root is the stubbed HOME, so the scan refuses it: a verdict, not a throw.
+    expect(await doctor('--restore-parent', root)).toMatchObject({
+      ok: false,
+      restoreResidue: 'unsafe',
+    });
     expect(await fingerprint(root)).toBe(before);
   },
 );
@@ -463,6 +502,30 @@ it('asks for a single --restore-parent', async () => {
     /^Backup failed to validate --restore-parent\. \(pass --restore-parent once\.\)$/,
   );
   expect(list).not.toHaveBeenCalled();
+});
+
+it('names a restore parent that has not been created yet', async () => {
+  // A fresh restore host has no parent directory yet, so this is the most
+  // likely unusable argument; it must read as advice, not as Node's errno.
+  const { root, key, doctor } = await fixture();
+  const list = vi.spyOn(DirectoryBackupStorage.prototype, 'list');
+  await expect(
+    doctor('--restore-parent', path.join(root, 'not-created')),
+  ).rejects.toThrow(
+    /^Backup failed to validate --restore-parent\. \(Restore parent must be an existing directory: /,
+  );
+  expect(list).not.toHaveBeenCalled();
+  // A file is not a directory either, and says so the same way.
+  await expect(doctor('--restore-parent', key)).rejects.toThrow(
+    /Restore parent must be an existing directory: /,
+  );
+  // A dangling symlink names nothing that exists, so it gets the same message
+  // rather than the canonical-path one reserved for a live link.
+  const dangling = path.join(root, 'dangling');
+  await fs.symlink(path.join(root, 'never'), dangling);
+  await expect(doctor('--restore-parent', dangling)).rejects.toThrow(
+    /Restore parent must be an existing directory: /,
+  );
 });
 
 it.skipIf(process.platform !== 'linux')(
@@ -504,7 +567,7 @@ it.skipIf(process.platform !== 'linux')(
 );
 
 it.skipIf(process.platform !== 'linux')(
-  'refuses the home directory by spelling even when it cannot be resolved',
+  'refuses a restore parent that does not exist',
   async () => {
     const { root, repo } = await fixture();
     const missing = path.join(root, 'no-such-home');

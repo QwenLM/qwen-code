@@ -226,7 +226,14 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     try {
       // root is the stubbed HOME, so the scan refuses it as a root.
       expect(
-        await run('doctor', '--from', uri, '--restore-parent', root, ...flags()),
+        await run(
+          'doctor',
+          '--from',
+          uri,
+          '--restore-parent',
+          root,
+          ...flags(),
+        ),
       ).toMatchObject({
         ok: false,
         publicationResidue: 'unsupported-oss',
