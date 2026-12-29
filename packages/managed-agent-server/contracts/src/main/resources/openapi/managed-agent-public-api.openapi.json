@@ -21489,6 +21489,9 @@
             ]
           },
           "revision": { "type": "integer", "minimum": 1 },
+          "gitOperations": {
+            "$ref": "#/components/schemas/WebShellGitOperations"
+          },
           "errorCode": {
             "type": ["string", "null"]
           }
@@ -22591,6 +22594,25 @@
           "command": { "type": "string", "minLength": 1, "maxLength": 8192 }
         }
       },
+      "WebShellGitOperations": {
+        "type": "array",
+        "description": "Actor-specific hints for this exact checkout only. Each request rechecks authorization.",
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "enum": [
+            "preview",
+            "stage",
+            "unstage",
+            "commit",
+            "refs",
+            "createBranch",
+            "addRemote",
+            "setRemote",
+            "removeRemote"
+          ]
+        }
+      },
       "WebShellWorkspace": {
         "type": "object",
         "additionalProperties": false,
@@ -22612,6 +22634,9 @@
             "minLength": 1,
             "maxLength": 2048,
             "description": "Persisted default working directory for new WebShell Sessions; absent means dot."
+          },
+          "gitOperations": {
+            "$ref": "#/components/schemas/WebShellGitOperations"
           },
           "canSelectDirectory": {
             "type": "boolean",

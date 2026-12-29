@@ -14,6 +14,7 @@ import com.alibaba.qwen.code.managedagent.api.WorkspaceDiscoveryController;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitCapabilities;
 import com.alibaba.qwen.code.managedagent.model.ApiModels;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CreateSessionRequest;
@@ -4010,6 +4011,12 @@ class ManagedAgentApiContractTest {
             ((com.fasterxml.jackson.databind.node.ObjectNode) refsNode.at("/data/branches/0")).put("name", ws);
             assertThat(CONTRACT.validate(inspect, refsNode)).isNotEmpty();
         }
+    }
+
+    @Test
+    void webShellGitOperationsEnumMatchesProviderAllowlist() {
+        assertThat(CONTRACT.node("/components/schemas/WebShellGitOperations/items/enum"))
+                .extracting(JsonNode::asText).containsExactlyInAnyOrderElementsOf(WorkspaceGitCapabilities.ALLOWED_OPERATIONS);
     }
 
     @Test
