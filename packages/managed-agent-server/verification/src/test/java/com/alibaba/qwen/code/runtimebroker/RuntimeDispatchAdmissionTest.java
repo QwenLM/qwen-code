@@ -38,7 +38,7 @@ class RuntimeDispatchAdmissionTest {
     }
 
     @Test
-    void jdbcDispatchAdmissionCapsTheBindingSessionAndExecutionLockQueries() {
+    void jdbcDispatchAdmissionLocksStorageBeforeSessionAndCapsAllLockQueries() {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:dispatch-timeout-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
@@ -77,10 +77,10 @@ class RuntimeDispatchAdmissionTest {
         timeouts.clear();
         assertEquals(ToolExecutionRecord.State.EXECUTING, bindings.authorizeDispatch(
                 sessions, executions, claimed, "owner", claimed.getDispatchGeneration()).getState());
-        assertEquals(3, queries.size());
-        assertEquals(List.of("ma_runtime_binding", "ma_runtime_session", "ma_tool_execution"),
-                queries.stream().map(sql -> sql.substring(sql.indexOf(" FROM ") + 6).split(" ")[0]).toList());
-        assertEquals(List.of(10, 10, 10), timeouts);
+        assertEquals(List.of("ma_runtime_binding", "ma_storage_owner", "ma_runtime_session", "ma_tool_execution"),
+                queries.stream().map(sql -> sql.contains("JOIN ma_storage_owner ") ? "ma_storage_owner"
+                        : sql.substring(sql.indexOf(" FROM ") + 6).split(" ")[0]).toList());
+        assertEquals(List.of(10, 10, 10, 10), timeouts);
     }
 
     private static Object invoke(Object target, Method method, Object[] arguments) throws Throwable {

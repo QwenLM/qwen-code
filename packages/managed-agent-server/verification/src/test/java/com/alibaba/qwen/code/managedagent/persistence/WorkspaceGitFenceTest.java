@@ -15,6 +15,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
+import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
@@ -375,7 +376,7 @@ class WorkspaceGitFenceTest {
                 new JdbcToolExecutionRepository(fixture.source), "broker", Duration.ofMinutes(1), Duration.ofMinutes(1))) {
             assertThatThrownBy(() -> broker.mcpDefinitions(session, null).toCompletableFuture().join())
                     .hasRootCauseInstanceOf(TimeoutException.class);
-            jdbc.update("UPDATE ma_runtime_binding SET storage_id = NULL");
+            assertThat(jdbc.queryForObject("SELECT storage_id FROM ma_runtime_binding", String.class)).isNull();
             assertThatThrownBy(() -> broker.mcpDefinitions(session, null).toCompletableFuture().join())
                     .hasRootCauseInstanceOf(TimeoutException.class);
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_operation_work WHERE state = 'CONTROL_DISPATCH'",
@@ -383,6 +384,27 @@ class WorkspaceGitFenceTest {
             org.mockito.Mockito.verify(transport, org.mockito.Mockito.times(2))
                     .mcpDefinitions(org.mockito.Mockito.any());
         }
+    }
+
+    @Test
+    void explicitSshStorageSkipsRegistrationEvenBeforeControlCompletes() {
+        assertThat(jdbc.update("UPDATE ma_storage SET storage_kind = 'SSH_LOCAL'")).isOne();
+        assertThat(jdbc.update("UPDATE ma_storage_owner SET storage_kind = 'SSH_LOCAL'")).isOne();
+        var scope = new RuntimeScope("tenant", binding.getWorkspaceId(), "1", root.toString(),
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session");
+        var bindings = new JdbcRuntimeBindingRepository(fixture.source, new AesGcmSecretProtector("test", new byte[32]));
+        var request = new RuntimeProvisionRequest(scope, session, "ssh-process", binding.getStorageId());
+        var initial = bindings.findOrCreate(request);
+        var claimed = bindings.claimOperation(initial.getBindingId(), "setup", Duration.ofMinutes(1));
+        var seed = claimed.getProvisionSeed();
+        var lease = new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create("http://127.0.0.1:9"),
+                seed.getToken(), seed.getLeaseId(), seed.getEpoch());
+        var handle = new RuntimeResourceHandle(request.getProvisionerKind(), 1, Map.of("resource", "ssh"));
+        var ready = bindings.compareAndSet(claimed, claimed.withAttestation(lease, handle, Instant.now(), Instant.now()));
+        assertThat(ready.getRequest().getStorageId()).isEqualTo(binding.getStorageId());
+        Runnable release = bindings.beginControlDispatch(ready);
+        assertThat(controlCount()).isZero();
+        release.run();
     }
 
     @Test

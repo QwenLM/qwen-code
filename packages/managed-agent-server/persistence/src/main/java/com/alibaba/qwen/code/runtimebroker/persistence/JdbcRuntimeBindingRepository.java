@@ -842,19 +842,19 @@ public final class JdbcRuntimeBindingRepository
         return JdbcRepositorySupport.transaction(
                 dataSource,
                 connection -> {
-                    // Dispatch orders root -> binding -> Runtime Session -> execution
-                    // (design 2026-11-06-managed-binding-control-tenant-guards): lock
-                    // the root, or placement without one, before the binding row.
+                    // Lock the root (or placement) before the binding, then storage
+                    // before the Runtime Session. Rewind holds the storage owner
+                    // while updating that same session.
                     lockBindingControl(connection, expected.getBindingId(), true);
                     RuntimeBindingRecord binding = selectById(connection, expected.getBindingId(), LockMode.SHARE, 10);
                     RuntimeAdmission.requireReady(binding, expected.getRuntimeGeneration());
+                    RuntimeAdmissionFences.requireBindingStorage(connection, expected.getBindingId());
                     RuntimeAdmission.requireSession(
                             jdbcSessions.findByIdForUpdate(
                                     connection,
                                     binding.getRequest().getScope(),
                                     expected.getRuntimeSessionId()),
                             expected);
-                    RuntimeAdmissionFences.requireBindingStorage(connection, expected.getBindingId());
                     return JdbcToolExecutionRepository.authorizeDispatch(
                             connection, expected, owner, dispatchGeneration, binding.getVersion());
                 });
@@ -1067,12 +1067,13 @@ public final class JdbcRuntimeBindingRepository
     @Override
     public Runnable beginControlDispatch(RuntimeBindingRecord binding) {
         return JdbcRepositorySupport.transaction(dataSource, connection -> {
+            byte[] physical = RuntimeAdmissionFences.controlStorage(connection, binding);
             RuntimeBindingRecord current = selectById(connection, binding.getBindingId(), LockMode.SHARE, 10);
             if (!binding.sameIdentity(current) || !current.hasSameLease(binding.getLease())
                     || current.getState() != RuntimeBindingRecord.State.READY && current.getState() != RuntimeBindingRecord.State.DRAINING) {
                 throw admissionClosed();
             }
-            return RuntimeAdmissionFences.reserveControl(connection, dataSource, current);
+            return RuntimeAdmissionFences.reserveControl(connection, dataSource, current, physical);
         });
     }
 

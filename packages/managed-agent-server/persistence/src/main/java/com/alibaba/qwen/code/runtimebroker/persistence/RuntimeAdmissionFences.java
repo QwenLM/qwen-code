@@ -145,6 +145,7 @@ public final class RuntimeAdmissionFences {
 
     private static byte[] requireGitAdmission(Connection connection, String sql, String... keys) throws SQLException {
         try (var statement = connection.prepareStatement(sql + JdbcLockClauses.share(connection))) {
+            statement.setQueryTimeout(10);
             for (int index = 0; index < keys.length; index++) {
                 statement.setString(index + 1, keys[index]);
             }
@@ -158,8 +159,21 @@ public final class RuntimeAdmissionFences {
         }
     }
 
-    static Runnable reserveControl(Connection connection, DataSource source, RuntimeBindingRecord binding) throws SQLException {
-        byte[] physical = requireBindingStorage(connection, binding.getBindingId());
+    static byte[] controlStorage(Connection connection, RuntimeBindingRecord binding) throws SQLException {
+        var request = binding.getRequest();
+        if (request.getStorageId() == null) {
+            return requireBindingStorage(connection, binding.getBindingId());
+        }
+        // Operator recovery locks managed storage before the binding. The caller
+        // revalidates this request under the binding lock before publishing.
+        return requireGitAdmission(connection, "SELECT o.holder_id, o.physical_id FROM ma_storage s"
+                + " JOIN ma_storage_owner o ON o.physical_id = s.physical_id"
+                + " WHERE s.tenant_id = ? AND s.storage_id = ? AND s.storage_kind = 'LOCAL'",
+                request.getScope().getTenantId(), request.getStorageId());
+    }
+
+    static Runnable reserveControl(Connection connection, DataSource source, RuntimeBindingRecord binding, byte[] physical)
+            throws SQLException {
         if (physical == null) {
             return () -> {};
         }
