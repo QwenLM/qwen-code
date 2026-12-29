@@ -14,7 +14,14 @@ const CLI = fileURLToPath(new URL('../../../../dist/cli.js', import.meta.url));
 /** `qwen --acp`, from the bundle. */
 const legacyCli: ChildUnderTest = {
   name: 'legacy-cli',
-  async launch({ home, modelBaseUrl, videoBaseUrl, promptHook, env }) {
+  async launch({
+    home,
+    modelBaseUrl,
+    videoBaseUrl,
+    promptHook,
+    toolHook,
+    env,
+  }) {
     const qwenHome = path.join(home, '.qwen');
     await mkdir(qwenHome, { recursive: true });
     await writeFile(
@@ -29,6 +36,7 @@ const legacyCli: ChildUnderTest = {
           UserPromptSubmit: [
             { hooks: [{ type: 'command', command: promptHook }] },
           ],
+          PostToolUse: [{ hooks: [{ type: 'command', command: toolHook }] }],
         },
         modelProviders: {
           openai: [
@@ -108,6 +116,10 @@ const legacyCli: ChildUnderTest = {
     endWatch: ({ pr }) => ({
       name: 'autofix_pr',
       input: { command: 'cleanup', pr },
+    }),
+    addSource: ({ title, url }) => ({
+      name: 'record_source',
+      input: { title, locator: { type: 'url', url } },
     }),
   },
   unsupported: {},

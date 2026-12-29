@@ -97,6 +97,7 @@ import {
 } from '../ui/select';
 import { workspaceLabel } from '../../utils/workspace';
 import { ChannelEditorDialog } from './ChannelEditorDialog';
+import { ChannelPairingManager } from './ChannelPairingManager';
 import {
   ChannelPlatformPicker,
   ChannelMethodDetails,
@@ -1125,6 +1126,14 @@ export function ChannelsManagerPage({
                       </div>
                       <CardAction className={styles.cardActionGroup}>
                         {renderPrimaryAction(channel)}
+                        {canManage && activeWorkspaceCwd && descriptor ? (
+                          <ChannelPairingManager
+                            descriptor={descriptor}
+                            workspaceCwd={activeWorkspaceCwd}
+                            instance={channel}
+                            pairing={pairing}
+                          />
+                        ) : null}
                         {onInspectLogs ? (
                           <Button
                             size="sm"
