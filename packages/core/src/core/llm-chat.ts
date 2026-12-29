@@ -719,6 +719,8 @@ export function llmPreparedProviderPin(
 
 export interface LlmChatSendOptions {
   onChannelSample?: (sample: ChannelSample) => void;
+  /** Let a host stop even the first short HTTP backoff before a resend. */
+  reportAllHttpRetries?: boolean;
   /** The caller supplied only tool results before runtime context was added. */
   toolResultsOnly?: boolean;
   onPreparedRequest?: LlmPreparedRequestCallback;
@@ -4914,6 +4916,7 @@ export class LlmChat {
                     lastRateLimitState?.error,
                     lastRateLimitState?.statusCode,
                   ),
+                  options?.reportAllHttpRetries,
                 ),
               (retryInfo): StreamEvent => ({
                 type: StreamEventType.RETRY,
@@ -6630,6 +6633,7 @@ export class LlmChat {
     onChannelSample?: LlmChatSendOptions['onChannelSample'],
     stalledError?: StalledToolError,
     maxInnerAttempts?: number,
+    reportAllHttpRetries?: boolean,
   ): Promise<AsyncGenerator<GenerateContentResponse>> {
     requestContents = projectSessionReferenceHistory(
       requestContents,
@@ -6789,6 +6793,7 @@ export class LlmChat {
             info,
             innerPolicy.progressMaxAttempts,
             onHttpRetryProgress,
+            reportAllHttpRetries,
           );
           logApiRetry(
             this.config,

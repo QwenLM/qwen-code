@@ -17,6 +17,7 @@ import {
   unescapePath,
 } from '../utils/paths.js';
 import { getErrorMessage } from '../utils/errors.js';
+import { getSearchDefaultPermission } from './file-read-permission.js';
 import type { Config } from '../config/config.js';
 import { runRipgrep, type RipgrepRunResult } from '../utils/ripgrepUtils.js';
 import { SchemaValidator } from '../utils/schemaValidator.js';
@@ -177,15 +178,10 @@ class GrepToolInvocation extends BaseToolInvocation<
     if (!this.params.path) {
       return 'allow'; // Default workspace directory
     }
-    const workspaceContext = this.config.getWorkspaceContext();
-    const resolvedPath = resolvePath(
-      this.config.getTargetDir(),
-      this.params.path,
+    return getSearchDefaultPermission(
+      this.config,
+      resolvePath(this.config.getTargetDir(), this.params.path),
     );
-    if (workspaceContext.isPathWithinWorkspace(resolvedPath)) {
-      return 'allow';
-    }
-    return 'ask';
   }
 
   async execute(signal: AbortSignal): Promise<ToolResult> {
@@ -530,6 +526,7 @@ class GrepToolInvocation extends BaseToolInvocation<
     const { pattern, paths, glob } = options;
 
     const rgArgs: string[] = [
+      '--no-config',
       '--json',
       '--no-messages',
       '--path-separator',
