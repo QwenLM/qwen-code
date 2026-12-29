@@ -902,6 +902,8 @@ interface WebShellSidebarProps {
    * registration is unavailable; locked workspaces hide the action separately.
    */
   onOpenAddWorkspace?: () => void;
+  /** Renders the workspace creation entry as a labeled header button. */
+  newWorkspaceLabeled?: boolean;
   workspaces?: DaemonWorkspaceCapability[];
   lockedWorkspaceCwd?: string;
   lockedWorkspace?: WebShellSidebarLockedWorkspace;
@@ -1136,6 +1138,7 @@ export function WebShellSidebar({
   onOpenGitWorktrees,
   onOpenPrConsole,
   onOpenAddWorkspace,
+  newWorkspaceLabeled,
   workspaces: providedWorkspaces,
   lockedWorkspaceCwd,
   lockedWorkspace: lockedWorkspaceOptions,
@@ -7692,12 +7695,7 @@ export function WebShellSidebar({
                               <button
                                 key={id}
                                 type="button"
-                                className={cx(
-                                  styles.sessionActionButton,
-                                  id === 'pin' &&
-                                    session.isPinned &&
-                                    styles.activeSessionActionButton,
-                                )}
+                                className={styles.sessionActionButton}
                                 disabled={!action || action.disabled}
                                 aria-label={label}
                                 title={disabledTitle}
@@ -10754,6 +10752,7 @@ export function WebShellSidebar({
                       renderSearchToggle(styles.projectsHeaderAction)}
                     {!channelView &&
                       !lockedWorkspaceCwd &&
+                      !newWorkspaceLabeled &&
                       onOpenAddWorkspace && (
                         <button
                           className={styles.projectsHeaderAction}
@@ -10767,6 +10766,22 @@ export function WebShellSidebar({
                         </button>
                       )}
                   </div>
+                  {!channelView &&
+                    !lockedWorkspaceCwd &&
+                    newWorkspaceLabeled &&
+                    onOpenAddWorkspace && (
+                      <button
+                        className={styles.projectsHeaderNewWorkspace}
+                        type="button"
+                        title={t('sidebar.newWorkspace')}
+                        data-add-workspace-trigger="true"
+                        aria-label={t('sidebar.newWorkspace')}
+                        onClick={onOpenAddWorkspace}
+                      >
+                        <PlusIcon />
+                        <span>{t('sidebar.newWorkspace')}</span>
+                      </button>
+                    )}
                 </div>
               )}
               {/* Managed 历史由外部 App Host 注入，不受本地 Workspaces

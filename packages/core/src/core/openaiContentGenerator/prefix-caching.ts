@@ -5,7 +5,8 @@
  */
 
 import type OpenAI from 'openai';
-import { AuthType, type ContentGeneratorConfig } from '../contentGenerator.js';
+import { AuthType } from '../../utils/auth-type.js';
+import type { ContentGeneratorConfig } from '../contentGenerator.js';
 
 type OpenAIRequestWithExplicitCaching =
   OpenAI.Chat.ChatCompletionCreateParams & {

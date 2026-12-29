@@ -4,20 +4,44 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type * as agents from '@qwen-code/acp-protocol/child/families/agents.js';
 import type * as contextStatus from '@qwen-code/acp-protocol/child/families/context-status.js';
+import type * as generation from '@qwen-code/acp-protocol/child/families/generation.js';
+import type * as goal from '@qwen-code/acp-protocol/child/families/goal.js';
 import type * as history from '@qwen-code/acp-protocol/child/families/history.js';
 import type * as mcp from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type * as modeModel from '@qwen-code/acp-protocol/child/families/mode-model.js';
+import type * as subSessions from '@qwen-code/acp-protocol/child/families/sub-sessions.js';
+import type * as tasks from '@qwen-code/acp-protocol/child/families/tasks.js';
 import type * as turnControl from '@qwen-code/acp-protocol/child/families/turn-control.js';
+import type { AgentTrace } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
+import type { SessionTeamSnapshotResult } from '@qwen-code/qwen-code-core/agents/team/team-snapshot.js';
 import type { ApprovalMode } from '@qwen-code/qwen-code-core/config/config.js';
 import type { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import type {
+  SubSessionSpawnRequest,
+  SubSessionSpawnResult,
+  SubSessionWorkspaceBinding,
+} from '@qwen-code/qwen-code-core/config/sub-session-spawner.js';
+import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import type {
+  GOAL_PAUSE_REASON_MAX_CHARACTERS,
+  GoalControlRequest,
+  GoalSnapshotV2,
+  GoalStateResponse,
+} from '@qwen-code/qwen-code-core/goals/goal-protocol.js';
+import type {
+  TitleSource,
   TurnResultCode,
   TurnResultErrorPayload,
   TurnResultRecordPayload,
 } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import type { SessionReferenceService } from '@qwen-code/qwen-code-core/services/session-reference-service.js';
 import type { SessionTranscriptTurnIndexPage } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
-import type { VideoArtifact } from '@qwen-code/qwen-code-core/services/video-task-manager.js';
+import type {
+  VideoArtifact,
+  VideoTaskSnapshot,
+} from '@qwen-code/qwen-code-core/services/video-task-manager.js';
 import type { ModelFailureReason } from '@qwen-code/qwen-code-core/telemetry/constants.js';
 import type { ModelRouteHealthEvent } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
 import type { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
@@ -26,6 +50,7 @@ import type {
   McpBudgetEvent,
   RemoveRuntimeMcpServerResult,
 } from '@qwen-code/qwen-code-core/tools/mcp-client-manager.js';
+import type { SubSessionQuery } from '@qwen-code/qwen-code-core/tools/sub-session-constants.js';
 import type { McpAppToolResult } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { BackgroundNotificationTurn } from '@qwen-code/qwen-code-core/utils/background-turn-context.js';
 import type {
@@ -33,6 +58,7 @@ import type {
   DeleteMessageGroupsResult,
   MessageGroupsSnapshot,
 } from '@qwen-code/qwen-code-core/utils/message-group-deletion.js';
+import type { SubagentGeneratedContent } from '@qwen-code/qwen-code-core/utils/subagentGenerator.js';
 import type { SubscriptionQuotaDisplay } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import { expectTypeOf, it } from 'vitest';
 
@@ -72,9 +98,45 @@ it('describes what core puts on the wire as the protocol does', () => {
   expectTypeOf<typeof RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG>().toEqualTypeOf<
     typeof mcp.RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG
   >();
+  expectTypeOf<TitleSource>().toEqualTypeOf<generation.SessionTitleSource>();
+  expectTypeOf<ReasoningEffort | 'none'>().toEqualTypeOf<
+    NonNullable<generation.BridgeWorkspaceGenerationOptions['reasoningEffort']>
+  >();
+  expectTypeOf<VideoTaskSnapshot>().toEqualTypeOf<tasks.VideoTaskSnapshot>();
+  expectTypeOf<GoalSnapshotV2>().toEqualTypeOf<goal.GoalSnapshotV2>();
+  expectTypeOf<GoalControlRequest>().toEqualTypeOf<goal.GoalControlRequest>();
+  expectTypeOf<GoalStateResponse>().toEqualTypeOf<goal.GoalStateResponse>();
+  expectTypeOf<typeof GOAL_PAUSE_REASON_MAX_CHARACTERS>().toEqualTypeOf<
+    typeof goal.GOAL_PAUSE_REASON_MAX_CHARACTERS
+  >();
+  expectTypeOf<SubagentGeneratedContent>().toEqualTypeOf<agents.WorkspaceAgentGenerateResult>();
+  expectTypeOf<AgentTrace>().toEqualTypeOf<
+    Omit<agents.ServeSessionAgentTrace, 'v' | 'sessionId'>
+  >();
+  expectTypeOf<SessionTeamSnapshotResult>().toEqualTypeOf<
+    Omit<agents.ServeSessionTeamStatus, 'v' | 'sessionId'>
+  >();
+  // The spawner's callers do not run scheduled tasks.
+  expectTypeOf<SubSessionSpawnRequest>().toEqualTypeOf<
+    Omit<
+      subSessions.CreateSubSessionParams,
+      'callerSessionId' | 'groupId' | 'sourceType' | 'sourceId'
+    >
+  >();
+  expectTypeOf<SubSessionSpawnResult>().toEqualTypeOf<subSessions.CreateSubSessionResult>();
+  expectTypeOf<SubSessionWorkspaceBinding>().toEqualTypeOf<subSessions.SubSessionWorkspaceBinding>();
+  expectTypeOf<SubSessionQuery>().toEqualTypeOf<
+    Omit<subSessions.QuerySubSessionsParams, 'callerSessionId' | 'requestId'>
+  >();
+  expectTypeOf<
+    Awaited<ReturnType<SessionReferenceService['readPage']>>
+  >().toEqualTypeOf<subSessions.SessionReferencePage>();
 
   // The comparison notices a field that one of the two lacks.
   expectTypeOf<
     Omit<TurnResultRecordPayload, 'cancelReason'>
   >().not.toEqualTypeOf<turnControl.TurnResultRecordPayload>();
+  expectTypeOf<
+    Omit<GoalSnapshotV2, 'clearedGoal'>
+  >().not.toEqualTypeOf<goal.GoalSnapshotV2>();
 });
