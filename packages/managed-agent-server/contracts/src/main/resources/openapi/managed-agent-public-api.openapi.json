@@ -1582,6 +1582,10 @@
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "Reasoning effort selection is unavailable on this deployment (unsupported_feature)."
+          },
           "413": { "$ref": "#/components/responses/PayloadTooLarge" }
         }
       }

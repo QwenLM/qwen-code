@@ -478,13 +478,17 @@ export function useAutofixPrFleet({
               return;
             }
             try {
-              await fallbackStartInSession({
+              const started = await fallbackStartInSession({
                 prompt: request.fallbackPrompt,
                 sessionId,
                 workspaceCwd: request.workspaceCwd,
                 keepView: true,
                 surfaceFailure: true,
               });
+              if (started === false) {
+                skipped = true;
+                options.onGuardCancel?.();
+              }
             } catch (err) {
               if (isSettingsGuardCancelError(err)) options.onGuardCancel?.();
               throw err;

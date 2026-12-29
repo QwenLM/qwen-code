@@ -266,15 +266,17 @@ describe('SettingsMessage managed model default draft guard', () => {
       ).length,
     ).toBeGreaterThan(queriesBefore);
   });
-  it('keeps the Managed draft mounted when Modified only hides the card', async () => {
+  it('keeps the unsaved Managed draft visible and counted under Modified only', async () => {
     const { container } = await renderManagedSettings();
     await choose(container, 1, 'Beta');
     expect(indicator(container)).not.toBeNull();
     act(() => modifiedButton(container).click());
     expect(alertDialog()).toBeNull();
     expect(modifiedButton(container).getAttribute('aria-pressed')).toBe('true');
+    expect(modifiedButton(container).textContent).toContain('Modified only1');
     expect(indicator(container)).not.toBeNull();
-    expect(modelSelect(container)?.closest('.hidden')).not.toBeNull();
+    expect(modelSelect(container)?.closest('.hidden')).toBeNull();
+    expect(modelSelect(container)?.textContent).toContain('Beta');
     act(() => modifiedButton(container).click());
     await flush();
     expect(modelSelect(container)?.textContent).toContain('Beta');

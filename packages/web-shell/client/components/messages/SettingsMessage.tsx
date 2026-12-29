@@ -790,9 +790,11 @@ export function SettingsMessage({
   const modifiedCount = useMemo(
     () =>
       countModifiedSettings(categories, scope, workspaceSettingsWritable) +
-      modelDefaults.controller.modifiedKeys.size,
+      modelDefaults.controller.modifiedKeys.size +
+      Number(managedDraftDirty),
     [
       categories,
+      managedDraftDirty,
       modelDefaults.controller.modifiedKeys.size,
       scope,
       workspaceSettingsWritable,
@@ -1133,16 +1135,22 @@ export function SettingsMessage({
         group.items.some((item) => item.type === 'model-management'),
       ),
   );
+  const managedModifiedMatch =
+    managedDefaultsAvailable &&
+    modifiedOnly &&
+    managedDraftDirty &&
+    (!normalizedQuery || matchesManagedDefaults(normalizedQuery, t));
   const managedSearchMatch =
     managedDefaultsAvailable &&
     !modifiedOnly &&
     !!normalizedQuery &&
     matchesManagedDefaults(normalizedQuery, t);
+  const managedFilterMatch = managedModifiedMatch || managedSearchMatch;
   const searchResultCount =
-    filteredTotalCount + Number(codexSearchMatch) + Number(managedSearchMatch);
+    filteredTotalCount + Number(codexSearchMatch) + Number(managedFilterMatch);
   const managedCardVisible = Boolean(
     managedProvider?.modelPreferences &&
-      (showFilteredResults ? managedSearchMatch : showModelManagement),
+      (showFilteredResults ? managedFilterMatch : showModelManagement),
   );
   useEffect(() => {
     if (managedCardVisible) setManagedCardMounted(true);
