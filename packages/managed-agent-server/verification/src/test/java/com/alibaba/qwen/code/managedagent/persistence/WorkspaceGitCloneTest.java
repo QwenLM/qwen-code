@@ -356,7 +356,18 @@ class WorkspaceGitCloneTest {
         var request = new HashMap<String, Object>(START);
         request.put("name", name);
         request.put("requestId", "emoji-clone");
-        assertThat(service.handle("t", "a", request, ledger)).containsEntry("state", "queued");
+        var job = service.handle("t", "a", request, ledger);
+        assertThat(job).containsEntry("state", "queued");
+        String id = (String) job.get("jobId");
+        service.execute("t", "a", id, ledger, (root, url, progress, cancelled) -> {
+            bind(id);
+            String head = checkout(root, url);
+            stop(id, false);
+            return head;
+        });
+        assertThat(status(id)).containsEntry("state", "succeeded");
+        assertThat(jdbc.queryForObject("SELECT display_name FROM ma_workspace", String.class)).isEqualTo(name);
+
         var tooLong = new HashMap<String, Object>(request);
         tooLong.put("name", "a".repeat(128) + "😀");
         tooLong.put("requestId", "emoji-clone-over");

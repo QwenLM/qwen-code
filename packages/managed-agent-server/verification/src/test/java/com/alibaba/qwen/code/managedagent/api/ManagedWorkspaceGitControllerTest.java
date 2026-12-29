@@ -268,7 +268,9 @@ class ManagedWorkspaceGitControllerTest {
         for (String name : List.of(".", "..", ".git", ".GIT", "a/b", "a\\b", ".git ", ".git.", "\u00a0", " foo")) {
             send("clone", CLONE.replace("\"n\"", mapper.writeValueAsString(name)), 400);
         }
-        send("mutate", STAGE.replace("a b", "a\uFFFD"), 400);
+        for (String path : List.of("a\uFFFD", "a\u202Eb", "K:dir", "\u212A:dir", "\u017F:dir")) {
+            send("mutate", STAGE.replace("a b", path), 400);
+        }
         String commit = "{" + COMMON + "\"operation\":\"commit\",\"previewId\":\"" + HASH
                 + "\",\"identity\":{\"name\":\"%s\",\"email\":\"a@b\"},\"message\":\"msg\"}";
         for (String name : List.of("\\\"alice\\\"", "alice.", "<alice>", " alice")) {

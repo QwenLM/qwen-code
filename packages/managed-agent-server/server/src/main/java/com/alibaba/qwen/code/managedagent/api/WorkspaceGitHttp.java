@@ -2,10 +2,10 @@ package com.alibaba.qwen.code.managedagent.api;
 
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitProtocol;
 
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -204,11 +204,7 @@ final class WorkspaceGitHttp {
             var row = object(item);
             String path = text(row, "path");
             require(row.size() == (preview ? 4 : 2) && text(row, "version").matches(HASH) && paths.add(path)
-                    && path.codePointCount(0, path.length()) <= 1024 && !path.contains("\\") && !path.contains("\uFFFD")
-                    && !path.matches("(?s)[A-Za-z]:.*") && !UNSAFE.matcher(path).find());
-            for (String part : path.toLowerCase(Locale.ROOT).split("/", -1)) {
-                require(!Set.of("", ".", "..", ".git", ".qwen-child-workspaces").contains(part) && !part.startsWith(".qwen-managed-"));
-            }
+                    && WorkspaceGitProtocol.indexPath(path));
             if (preview) {
                 require(row.get("staged") instanceof Boolean && row.get("unstaged") instanceof Boolean);
             }
