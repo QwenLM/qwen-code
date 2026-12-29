@@ -72,6 +72,32 @@ const cases = [
     verdict: 'inconclusive',
   },
   {
+    name: 'soft throwing matcher',
+    file: 'soft-throw.test.js',
+    body: "import { it, expect } from 'vitest'; expect.extend({ toBeTwo(){ throw new Error('not two') } }); it('soft',()=>expect.soft(1).toBeTwo());",
+    verdict: 'gated',
+  },
+  {
+    name: 'soft async mismatch',
+    file: 'soft-async.test.js',
+    body: "import { it, expect } from 'vitest'; expect.extend({ async toBeTwo(){ return {pass:false,message:()=> 'not two'} } }); it('soft',async()=>{await expect.soft(1).toBeTwo()});",
+    verdict: 'gated',
+  },
+  {
+    name: 'soft matcher in teardown only',
+    file: 'soft-cleanup.test.js',
+    body: "import { afterEach, it, expect } from 'vitest'; expect.extend({ toBeTwo(){ throw new Error('not two') } }); afterEach(()=>expect.soft(1).toBeTwo()); it('ok',()=>expect(1).toBe(1));",
+    verdict: 'inconclusive',
+    reason: 'non-assertion-failure',
+  },
+  {
+    name: 'unrecognized assertion helper',
+    file: 'custom-check.test.js',
+    body: "import { it } from 'vitest'; function check(){throw Object.assign(new Error('not two'),{name:'AssertionError'})} it('fails',()=>check());",
+    verdict: 'inconclusive',
+    reason: 'unclassified-body-failure',
+  },
+  {
     name: 'soft assertion',
     file: 'soft.test.js',
     body: "import { it, expect } from 'vitest'; it('soft',()=>expect.soft(1).toBe(2));",
@@ -275,10 +301,13 @@ describe('classifyProbeRun with real Vitest reporter output', () => {
     if (root) rmSync(root, { recursive: true, force: true });
   });
 
-  it.each(cases)('$name is $verdict', ({ file, verdict }) => {
+  it.each(cases)('$name is $verdict', (entry) => {
+    const { file, verdict } = entry;
     const actual = classifyProbeRun(exitCode, stdout, [file]);
     expect(actual).toHaveLength(1);
     expect(actual[0].verdict).toBe(verdict);
+    if ('reason' in entry)
+      expect(actual[0]).toMatchObject({ reason: entry.reason });
     expect(classifyMutantRun(actual)).toBe(
       { inert: 'survived', gated: 'killed', inconclusive: 'inconclusive' }[
         verdict
@@ -321,9 +350,44 @@ describe('classifyProbeRun', () => {
         ),
       );
       expect(got.verdict).toBe('inconclusive');
-      expect(reasonOf(got)).toBe('non-assertion-failure');
+      expect(reasonOf(got)).toBe('reporter-unavailable');
     },
   );
+
+  it('leaves an unsupported runner alone and treats missing metadata as inconclusive', () => {
+    const run = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import Reporter from '${PROBE_REPORTER.replaceAll("'", '%27')}';
+      const config = {};
+      new Reporter().onInit({version: '4.1.12', projects: [{config}]});
+      console.log(JSON.stringify(config));`,
+        process.execPath,
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(run.status).toBe(0);
+    expect(run.stderr).toContain('unsupported Vitest runner version');
+    expect(JSON.parse(run.stdout)).toEqual({});
+    const [result] = classifyProbeRun(
+      1,
+      json({
+        testResults: [
+          {
+            name: 'x.test.ts',
+            assertionResults: [{ status: 'failed', meta: {} }],
+          },
+        ],
+      }),
+      ['x.test.ts'],
+    );
+    expect(result).toMatchObject({
+      verdict: 'inconclusive',
+      reason: 'reporter-unavailable',
+    });
+  });
 
   it.each(['suite', 'test'])(
     'flattens the %s diagnostic before reporting it',

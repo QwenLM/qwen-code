@@ -22,12 +22,23 @@ function makeRunner(VitestTestRunner, getFn, chai, AssertionError, AsyncLocalSto
     if (error && typeof error === 'object') attempt.getStore()?.add(error);
     throw error;
   }
-  function watch(target, key) {
+  function watch(target, key, matcher = false) {
     const original = target[key];
     target[key] = function (...args) {
+      // A soft matcher serializes its own error and returns normally. Only
+      // observe writes made during a watched call inside the current body.
+      const body = attempt.getStore();
+      const test = body && matcher && chai.util.flag(this, 'soft') && chai.util.flag(this, 'vitest-test');
+      const first = test?.result?.errors?.length ?? 0;
+      function finish(value) {
+        if (test && attempt.getStore() === body && test.result.errors?.length > first) {
+          test.meta.qwenBodyAssertion = true;
+        }
+        return value;
+      }
       try {
         const value = original.apply(this, args);
-        return value instanceof Promise ? value.catch(record) : value;
+        return value instanceof Promise ? value.then(finish, record) : finish(value);
       } catch (error) {
         record(error);
       }
@@ -36,7 +47,7 @@ function makeRunner(VitestTestRunner, getFn, chai, AssertionError, AsyncLocalSto
   const extend = chai.expect.extend;
   chai.expect.extend = function (expect, matchers) {
     const value = extend.call(this, expect, matchers);
-    for (const name of Object.keys(matchers)) watch(chai.Assertion.prototype, name);
+    for (const name of Object.keys(matchers)) watch(chai.Assertion.prototype, name, true);
     return value;
   };
 
@@ -48,6 +59,7 @@ function makeRunner(VitestTestRunner, getFn, chai, AssertionError, AsyncLocalSto
     onBeforeTryTask(test, options) {
       // A retry can fail in setup without ever entering runTask.
       test.meta.qwenBodyAssertion = false;
+      test.meta.qwenUnclassifiedBodyError = false;
       return super.onBeforeTryTask(test, options);
     }
     // A thrown error is still the original object here. Vitest serializes it
@@ -58,10 +70,11 @@ function makeRunner(VitestTestRunner, getFn, chai, AssertionError, AsyncLocalSto
       try {
         await attempt.run(mismatches, getFn(test));
       } catch (error) {
-        test.meta.qwenBodyAssertion = (Array.isArray(error) ? error : [error]).some(e =>
+        test.meta.qwenBodyAssertion ||= (Array.isArray(error) ? error : [error]).some(e =>
           mismatches.has(e) || e instanceof chai.AssertionError ||
           e instanceof AssertionError || e?.name === 'TestingLibraryElementError'
         );
+        test.meta.qwenUnclassifiedBodyError = !test.meta.qwenBodyAssertion;
         throw error;
       } finally {
         // expect.soft records its error directly instead of throwing.

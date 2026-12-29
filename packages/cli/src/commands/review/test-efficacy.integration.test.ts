@@ -1073,13 +1073,14 @@ process.stdout.write(JSON.stringify({
   });
 
   it('re-classes every survivor and spends nothing when the positive control fails', async () => {
-    // The control's WHOLE point, and the half no other case reaches. This is
-    // the same tree as the survivor test above — one uncovered `state.clear()`
-    // and an inert probe file — run against a DEAD runner: one that reports
-    // `passed` for every file it is handed, including the injected
-    // always-failing control. Against that runner the survivor above is not a
-    // coverage gap, it is the runner not executing assertions, and reporting
-    // it would be the false gap-report this command exists to prevent.
+    await checkControl(false);
+  });
+
+  it('withholds survivors without claiming an uninstrumented red control passed', async () => {
+    await checkControl(true);
+  });
+
+  async function checkControl(missingMetadata: boolean) {
     // Two separated change blocks, so the diff carries a mutant candidate AND
     // a hunk candidate: the filler keeps them more than two context windows
     // apart, and `selectHunkProbes` drops the hunk that already contains a
@@ -1125,24 +1126,25 @@ process.stdout.write(JSON.stringify({
         ],
       }),
     );
-    // A runner that reports green unconditionally — it never reads the file,
-    // so the injected control is green too. Three real defects share this
-    // shape (a runner that executes nothing, a collector that skips the
-    // injected test, a reporter that drops failures) and none can kill.
+    // Both runners pass the baseline. Only the second reports the injected
+    // failure, but it lacks metadata to identify the failing assertion.
     writeFileSync(
       vitestScript(),
       `#!/usr/bin/env node
 import path from 'node:path';
+import fs from 'node:fs';
 const files = process.argv.slice(2).filter((a) => a.includes('.test.'));
+const failed = ${missingMetadata} && files.some(f=>fs.readFileSync(f,'utf8').includes('QWEN-REVIEW-POSITIVE-CONTROL'));
 const results = files.map((f) => ({
   name: path.resolve(f),
-  assertionResults: [{ status: 'passed' }],
+  assertionResults: [{ status: failed ? 'failed' : 'passed' }],
 }));
 process.stdout.write(JSON.stringify({
-  numPassedTests: results.length,
-  numFailedTests: 0,
+  numPassedTests: failed ? 0 : results.length,
+  numFailedTests: failed ? results.length : 0,
   testResults: results,
 }));
+process.exitCode = failed ? 1 : 0;
 `,
     );
 
@@ -1154,9 +1156,7 @@ process.stdout.write(JSON.stringify({
     });
 
     const out = JSON.parse(readFileSync(join(repo, 'out.json'), 'utf8'));
-    expect(out.harnessValidated).toBe(false);
-    // Nothing was spent after the control came back green: a mutant run
-    // against a runner that cannot kill only manufactures survivors.
+    expect(out.harnessValidated).toBe(missingMetadata ? null : false);
     expect(out.mutants.probed).toEqual([]);
     expect(out.hunks.probed).toEqual([]);
     // …and the candidates it declined are counted under their OWN reason.
@@ -1165,18 +1165,28 @@ process.stdout.write(JSON.stringify({
     expect(out.mutants.skippedForControl).toBe(1);
     expect(out.mutants.skippedForBudget).toBe(0);
     expect(out.hunks.skippedForControl).toBeGreaterThan(0);
-    expect(out.mutants.note).toContain('positive control FAILED');
+    expect(out.mutants.note).toContain(
+      missingMetadata ? 'no assertion metadata' : 'positive control FAILED',
+    );
     // The file-level revert probe's `inert` is the same survivor claim one
     // level up — a dead runner reports every reverted file green too — so it
     // is re-classed with the rest.
     expect(out.probed.map((p: { verdict: string }) => p.verdict)).toEqual([
       'inconclusive',
     ]);
-    expect(out.probed[0].detail).toContain('positive control failed');
+    expect(out.probed[0].detail).toContain(
+      missingMetadata
+        ? 'positive control inconclusive'
+        : 'positive control failed',
+    );
+    if (missingMetadata)
+      expect(JSON.stringify(out)).not.toMatch(
+        /stayed green|did not turn the run red/,
+      );
     // The re-class happens UPSTREAM of findings: nothing a reader acts on may
     // carry a survivor claim this run cannot support.
     expect(out.findings).toEqual([]);
-  });
+  }
 
   it('holds a mutant at inconclusive when its OWN test was red in the baseline', async () => {
     // Measured live on PR #8213: six hunks in `bridge.ts` were correctly held
