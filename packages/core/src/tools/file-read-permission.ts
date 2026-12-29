@@ -118,7 +118,7 @@ export function checkWorkspaceContainment(
  */
 export function filterSafeLocalReadRoots(
   config: Config,
-  roots: readonly (string | undefined)[],
+  roots: ReadonlyArray<string | undefined>,
   options: { userOwned?: boolean } = {},
 ): string[] {
   const ws = config.getWorkspaceContext?.();
